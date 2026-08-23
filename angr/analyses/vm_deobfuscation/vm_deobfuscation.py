@@ -2356,6 +2356,18 @@ class VMDeobfuscation(Analysis):
             new_jumpkind = "Ijk_Ret"
             ## Last node return from here?
 
+        # A block that falls through to one successor still carries the original jump target. The structuring of angr
+        # reads the jump target to tell which successor a branch reaches, so we replace the jump target with the
+        # synthetic address of the successor.
+        if (
+            new_jumpkind == "Ijk_Boring"
+            and len(successors) == 1
+            and isinstance(new_next, pyvex.expr.Const)
+            and not successors[0].is_simprocedure
+            and successors[0].addr not in decomp_function_addresses
+        ):
+            succ_addr_enc = self.convert_addr_to_int(successors[0].addr, successors[0].block_id)
+            new_next = pyvex.expr.Const(U64(succ_addr_enc) if self.project.arch.bits == 64 else U32(succ_addr_enc))
 
         # We number every instruction of this node inside the reserved range of the node, so that the address of the
         # node is also the address of its first instruction. Branch targets are encoded from the address of the node,
