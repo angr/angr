@@ -6,6 +6,8 @@ import os
 import time
 from typing import Any, TypeVar, overload
 
+from claripy.errors import ClaripyZ3Error
+
 from angr import claripy
 from angr import sim_options as o
 from angr.errors import SimSolverModeError, SimSolverOptionError, SimUnsatError, SimValueError
@@ -305,7 +307,10 @@ class SimSolver(SimStatePlugin, SupportsMerge):
 
         if o.ABSTRACT_SOLVER in self.state.options:
             self._stored_solver = claripy.SolverVSA()
-        if o.REPLACEMENT_SOLVER in self.state.options:
+        # PUSHAN runs its CFG states in fastpath mode without SYMBOLIC and still needs the replacement
+        # solver. So we check REPLACEMENT_SOLVER alone here.
+        # This check must stay in the elif chain so that it does not overwrite the VSA solver.
+        elif o.REPLACEMENT_SOLVER in self.state.options:
             self._stored_solver = claripy.SolverReplacement(auto_replace=False)
         elif o.SYMBOLIC in self.state.options and o.CACHELESS_SOLVER in self.state.options:
             self._stored_solver = claripy.SolverCacheless(track=track)
@@ -937,6 +942,26 @@ class SimSolver(SimStatePlugin, SupportsMerge):
             if "default" in kwargs:
                 return kwargs.pop("default")
             raise
+        # we only catch Z3 timeouts and interrupts
+        except (ClaripyZ3Error, claripy.ClaripySolverInterruptError):
+            self._reload_frontend_preserve_replacements()
+            raise
+
+    def _reload_frontend_preserve_replacements(self):
+        """
+        Rebuild the Claripy frontend with a fresh Z3 context and restore the replacement rules.
+        """
+        rf = self._solver
+
+        self.reload_solver()
+
+        rf2 = self._solver
+        if hasattr(rf2, "_replacements"):
+            repl = dict(getattr(rf, "_replacements", {}))
+            rf2._replacements = repl
+        if hasattr(rf2, "_replacement_cache"):
+            repl = dict(getattr(rf, "_replacements", {}))
+            rf2._replacement_cache = repl
 
     @overload
     def eval_atmost(self, e: claripy.ast.BV, n: int, cast_to: None = ..., **kwargs) -> list[int]: ...
