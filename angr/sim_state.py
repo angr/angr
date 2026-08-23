@@ -533,6 +533,10 @@ class SimState[IPTypeConc, IPTypeSym](PluginHub[SimStatePlugin]):
 
         You may pass in any number of symbolic booleans as variadic positional arguments.
         """
+        # VM state merges can create constraints that simplify to False.
+        # We drop these constraints because they make the whole state unsatisfiable.
+        constraints = tuple(c for c in constraints if not self.solver.is_false(c))
+
         return self.solver.add(*constraints)
 
     def satisfiable(self, **kwargs):
