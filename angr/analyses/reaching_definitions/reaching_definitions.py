@@ -510,9 +510,10 @@ class ReachingDefinitionsAnalysis(
             block = node
             block_key = (node.addr, node.idx)
             engine = self._engine_ail
-        elif isinstance(node, Block):
+        elif isinstance(node, Block) and node._vex is not None:
             # The VM-deobfuscation analyses pass Blocks that wrap rewritten IRSBs. We do not lift the
-            # bytes at `node.addr` again because that would discard the rewrite.
+            # bytes at `node.addr` again because that would discard the rewrite. Any other Block is
+            # lifted again in the way of stock angr, with its own lifting options.
             block = node
             engine = self._engine_vex
             block_key = node.addr

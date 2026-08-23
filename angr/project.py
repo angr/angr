@@ -186,6 +186,9 @@ class Project:
         self.rep_movsb_addr = set()
 
         self.prev_symbolic_expr_locations = None
+        # True while a VMDeobfuscation analysis owns this project. pushan deviates from stock angr in
+        # several places only when this flag is True.
+        self.vm_deobfuscation = False
         # a map from an address to the IRSB of a block that was created and not lifted from the binary
         self.synthetic_irsbs = {}
 

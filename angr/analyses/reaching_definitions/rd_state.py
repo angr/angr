@@ -304,7 +304,9 @@ class ReachingDefinitionsState:
             initializer.initialize_function_state(self, subject.cc, func_addr, rtoc_value)
         elif subject.type == SubjectType.Block:
             # Block-wise RDA still has to track stack variables, so we seed sp. We also seed bp with TOP
-            # because the distance from sp is unknown at a block boundary.
+            # because the distance from sp is unknown at a block boundary. Stock angr seeds nothing here.
+            if project is None or not getattr(project, "vm_deobfuscation", False):
+                return self
             ex_loc = ExternalCodeLocation()
             sp_atom = Register(self.arch.sp_offset, self.arch.bytes)
             sp_def = Definition(sp_atom, ex_loc, tags={InitialValueTag()})
