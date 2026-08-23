@@ -308,9 +308,11 @@ class SimSolver(SimStatePlugin, SupportsMerge):
         if o.ABSTRACT_SOLVER in self.state.options:
             self._stored_solver = claripy.SolverVSA()
         # PUSHAN runs its CFG states in fastpath mode without SYMBOLIC and still needs the replacement
-        # solver. So we check REPLACEMENT_SOLVER alone here.
+        # solver. So REPLACEMENT_SOLVER alone is enough inside the VM deobfuscation pipeline.
         # This check must stay in the elif chain so that it does not overwrite the VSA solver.
-        elif o.REPLACEMENT_SOLVER in self.state.options:
+        elif o.REPLACEMENT_SOLVER in self.state.options and (
+            o.SYMBOLIC in self.state.options or getattr(self.state.project, "vm_deobfuscation", False)
+        ):
             self._stored_solver = claripy.SolverReplacement(auto_replace=False)
         elif o.SYMBOLIC in self.state.options and o.CACHELESS_SOLVER in self.state.options:
             self._stored_solver = claripy.SolverCacheless(track=track)
