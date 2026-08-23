@@ -54,63 +54,6 @@ class ThemidaCondSimplify2(PeepholeOptimizationExprBase):
         return None
 
 
-class _StackReferenceUndoer(ailment.AILBlockRewriter):
-    """
-    Rewrite `Reference(vvar{stack N}) ± k` into the plain stack address, so that the next stack-variable SSA pass can
-    turn that slot into a virtual variable.
-
-    We only rewrite offsets that land outside the referenced variable.
-    An offset inside the referenced variable names storage that already lives in the virtual variable.
-    """
-
-    def __init__(self, ail_manager, arch_bits):
-        super().__init__(update_block=True)
-        self._ail_manager = ail_manager
-        self._arch_bits = arch_bits
-
-    @classmethod
-    def _resolve(cls, expr):
-        """
-        Resolve a chain of constant additions and subtractions over the address of a stack variable.
-        Return the vvar and the absolute stack offset, or None.
-        """
-        if (
-            isinstance(expr, Expr.UnaryOp)
-            and expr.op == "Reference"
-            and isinstance(expr.operand, Expr.VirtualVariable)
-            and expr.operand.was_stack
-            and expr.operand.stack_offset is not None
-        ):
-            return expr.operand, expr.operand.stack_offset
-        if isinstance(expr, Expr.BinaryOp) and expr.op in ("Add", "Sub"):
-            base, offset = expr.operands
-            if expr.op == "Add" and isinstance(base, Expr.Const):
-                base, offset = offset, base
-            if isinstance(offset, Expr.Const):
-                resolved = cls._resolve(base)
-                if resolved is not None:
-                    vvar, value = resolved
-                    return vvar, (value + offset.value if expr.op == "Add" else value - offset.value)
-        return None
-
-    def _convert(self, expr):
-        resolved = self._resolve(expr)
-        if resolved is None:
-            return None
-        vvar, value = resolved
-        if value > (1 << (self._arch_bits - 1)) - 1:
-            value -= 1 << self._arch_bits
-        if vvar.stack_offset <= value < vvar.stack_offset + vvar.size:
-            return None
-        return Expr.StackBaseOffset(self._ail_manager.next_atom(), expr.bits, value, **expr.tags)
-
-    def _handle_BinaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-        converted = self._convert(expr)
-        if converted is not None:
-            return converted
-        return super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
-
-
 class VMDeobfuscationSimplifierMixin:
     """
     The AIL graph transforms that PUSHAN runs on a devirtualized function.
@@ -230,20 +173,6 @@ class VMDeobfuscationSimplifierMixin:
             text = block.dbg_repr()
             memory_ops += text.count("Load(") + text.count("STORE(")
         return stmts, memory_ops
-
-    def _vm_unreference_stack_addrs(self, ail_graph):
-        """
-        Rewrite `Reference(vvar{stack N})` back into `StackBaseOffset(N)`.
-
-        Ssailification turns a stack address that escapes a Load or a Store into a Reference.
-        After the operand-stack pointer of the VM is propagated, these references are inside Load and Store
-        addresses again. A new stack-variable SSA pass can only turn each slot into a virtual variable if the
-        address is a StackBaseOffset.
-        """
-        rewriter = _StackReferenceUndoer(self._ail_manager, self.project.arch.bits)
-        for block in list(ail_graph.nodes()):
-            rewriter.walk(block)
-        return ail_graph
 
     def _vm_drop_unreachable(self, ail_graph):
         """
