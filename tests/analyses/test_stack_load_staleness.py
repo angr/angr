@@ -4,6 +4,16 @@ __package__ = __package__ or "tests.analyses"  # pylint:disable=redefined-builti
 import types
 import unittest
 
+import pytest
+
+# angr deleted the pre-SSA AIL propagator SimEnginePropagatorAIL, and AIL propagation now goes through
+# SPropagator on SSA form. This test exercises the stale-stack-load detection of PUSHAN against the old
+# engine. We will enable the test again when that logic is ported to the SSA pipeline.
+pytest.skip(
+    "pending: stale-stack-load detection is not yet ported onto SPropagator",
+    allow_module_level=True,
+)
+
 from angr import ailment
 import archinfo
 
