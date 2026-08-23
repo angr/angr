@@ -43,10 +43,12 @@ class SimEngineRDVEX(
     Implements the VEX execution engine for reaching definition analysis.
     """
 
-    # The VM-deobfuscation CFGs inline callee bodies into the caller, so a call to a non-hooked
-    # address has already been walked through. We do not run the function handler on this call
-    # again. PUSHAN always sets this flag.
-    _skip_inlined_functions = True
+    @property
+    def _skip_inlined_functions(self) -> bool:
+        # The VM-deobfuscation CFGs inline callee bodies into the caller, so a call to a non-hooked
+        # address has already been walked through. We do not run the function handler on this call
+        # again.
+        return getattr(self.project, "vm_deobfuscation", False)
 
     def __init__(self, project, function_handler: FunctionHandler, functions: FunctionManager):
         super().__init__(project)
@@ -235,7 +237,9 @@ class SimEngineRDVEX(
 
     def _handle_stmt_CAS(self, stmt):
         # Themida lowers xchg to a CAS. We do not model the comparison. We only model the swap, where
-        # the value that is read goes to `oldLo` and `dataLo` is written back.
+        # the value that is read goes to `oldLo` and `dataLo` is written back. Stock angr treats CAS as a no-op.
+        if not getattr(self.project, "vm_deobfuscation", False):
+            return None
         addr = self._expr(stmt.addr)
         data = self._expr(stmt.dataLo)
         _ = self._expr(stmt.expdLo)
