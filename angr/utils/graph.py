@@ -21,6 +21,17 @@ l = logging.getLogger(__name__)
 _NO_IDX = sys.maxsize
 
 
+def as_networkx(graph) -> networkx.DiGraph:
+    """
+    Return a plain networkx DiGraph for `graph`.
+
+    The graph of a CFGModel is a SpillingCFG, which networkx algorithms cannot run on directly.
+    We return a networkx graph unchanged.
+    """
+    to_networkx = getattr(graph, "to_networkx", None)
+    return to_networkx() if to_networkx is not None else graph
+
+
 def shallow_reverse[T](g: networkx.DiGraph[T]) -> networkx.DiGraph[T]:
     """
     Make a shallow copy of a directional graph and reverse the edges. This is a workaround to solve the issue that one

@@ -67,6 +67,11 @@ class VEXMixin(SimEngine):
 
     # expressions dependent on the state impl
 
+    def _handle_vex_expr_DataSensitiveRdTmp(self, expr):
+        # DataSensitiveRdTmp of pyvex is an RdTmp that records its originating block. Only the
+        # data-sensitive analyses read the block, so we evaluate it like an RdTmp.
+        return self._handle_vex_expr_RdTmp(expr)
+
     def _handle_vex_expr_RdTmp(self, expr: pyvex.expr.RdTmp):
         return self._perform_vex_expr_RdTmp(expr.tmp)
 
