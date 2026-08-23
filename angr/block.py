@@ -507,7 +507,13 @@ class Block(Serializable):
                     if self._project.loader.memory_ro_view is not None
                     else self._project.loader.memory
                 )
-                self._bytes = mem.load(addr, self.size)
+                try:
+                    self._bytes = mem.load(addr, self.size)
+                except KeyError:
+                    if self._vex is None:
+                        raise
+                    # a block that is built from a given IRSB has no bytes at its address
+                    self._bytes = b""
         return self._bytes
 
     @property

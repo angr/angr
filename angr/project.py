@@ -186,6 +186,8 @@ class Project:
         self.rep_movsb_addr = set()
 
         self.prev_symbolic_expr_locations = None
+        # a map from an address to the IRSB of a block that was created and not lifted from the binary
+        self.synthetic_irsbs = {}
 
         # Step 1: Load the binary
 

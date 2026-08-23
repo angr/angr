@@ -381,6 +381,13 @@ class AngrObjectFactory:
         if insn_bytes is not None:
             byte_string = insn_bytes
 
+        # Blocks that the VM deobfuscator creates have no bytes at their addresses. The project holds
+        # the IRSB that the VM deobfuscator built for each of these blocks.
+        if byte_string is None:
+            synthetic = self.project.synthetic_irsbs.get(addr, None)
+            if synthetic is not None:
+                return Block(addr, project=self.project, vex=synthetic, thumb=thumb)
+
         return Block(
             addr,
             project=self.project,

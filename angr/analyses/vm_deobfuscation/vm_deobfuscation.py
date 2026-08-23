@@ -648,6 +648,9 @@ class VMDeobfuscation(Analysis):
                  remove_vmp_semantically_same_branch=False, use_ctf_vpc_finder=False,
                  enable_pre_decompilation_vex_simplifications=False):
 
+        # maps `(vm_vpc, addr, stmt_idx)` to a synthetic address
+        self._synthetic_addrs = {}
+
         # This is the address of the node where the virtual machine implementation starts
         self.vm_start_addr = vm_start_addr
         self.vsp_reg = vsp_reg
@@ -2130,6 +2133,13 @@ class VMDeobfuscation(Analysis):
 
         self.project.new_block_id_embed_dict = new_block_id_embed_dict
 
+        # The nodes of the virtualized function live at synthetic addresses that have no bytes. We register the IRSBs
+        # of the nodes so that every analysis that lifts a block by address sees the deobfuscated code.
+        for node in VM_1_func.transition_graph.nodes():
+            node_irsb = getattr(node, "irsb", None)
+            if node_irsb is not None:
+                self.project.synthetic_irsbs[node.addr] = node_irsb
+
         dec = self.project.analyses.Decompiler(VM_1_func, calls_as_rets=calls_as_rets, allow_global_dead_ass_elim=allow_global_dead_ass_elim,
                                                ail_propagator_init_values=ail_propagator_init_values)
 
@@ -2382,11 +2392,22 @@ class VMDeobfuscation(Analysis):
         new_block_id_embed_dict[old_node.block_id] = new_cur_node
         return new_cur_node, calls_as_rets
 
+    #: The base of synthetic block addresses. The base is far above any real mapping and fits in 64 bits, which AIL
+    #: requires.
+    SYNTHETIC_ADDR_BASE = 0x7000_0000_0000_0000
+    SYNTHETIC_ADDR_STRIDE = 0x100
+
     def convert_addr_to_int(self, addr, block_id, stmt_idx=0):
-        if block_id:
-            enc_addr = int.from_bytes(bytes(str(block_id.vm_vpc) + str(addr) + str(stmt_idx), 'utf-8'), "big")
-        else:
-            enc_addr = int.from_bytes(bytes(str(addr) + str(stmt_idx), 'utf-8'), "big")
+        """
+        Get a unique synthetic address for a block context, an address and a statement index.
+
+        We allocate synthetic addresses sequentially and keep the reverse map.
+        """
+        key = (block_id.vm_vpc if block_id else None, addr, stmt_idx)
+        enc_addr = self._synthetic_addrs.get(key)
+        if enc_addr is None:
+            enc_addr = self.SYNTHETIC_ADDR_BASE + len(self._synthetic_addrs) * self.SYNTHETIC_ADDR_STRIDE
+            self._synthetic_addrs[key] = enc_addr
         self.project.enc_stmt_addr_to_original[enc_addr] = (addr, stmt_idx, block_id)
         return enc_addr
 
