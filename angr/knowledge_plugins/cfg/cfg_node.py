@@ -539,6 +539,18 @@ class CFGENode(CFGNode):
         self.return_target = None
 
     @property
+    def block(self) -> Block | SootBlock | None:
+        # The VM deobfuscation passes rewrite the IRSB of each node in place. `CFGNode.block` lifts the
+        # bytes at `self.addr` again and loses the rewritten IRSB, so we build the block from the IRSB.
+        if self.irsb is not None and not (self.is_simprocedure or self.is_syscall):
+            project = self._cfg_model.project if self._cfg_model is not None else None
+            if project is not None:
+                from angr.block import Block as _Block  # angr.block imports this module
+
+                return _Block(self.irsb.addr, project=project, vex=self.irsb)
+        return CFGNode.block.fget(self)
+
+    @property
     def callstack_key(self):
         return self._callstack_key
 
