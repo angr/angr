@@ -2427,7 +2427,9 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):    # pylint: disabl
         :return:                    None
         """
 
-        for callee_func in noreturns:
+        for callee in noreturns:
+            # noreturns may contain addresses or Function objects
+            callee_func = self.functions[callee] if isinstance(callee, int) else callee
             # consult the callgraph to find callers of each function
             if callee_func.addr not in self.functions.callgraph:
                 continue
