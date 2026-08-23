@@ -49,8 +49,9 @@ def is_alignment_mask(n):
         0xFFFFFFC0,
         0xFFFFFFE0,
         0xFFFFFFF0,
-        0xFFFFFFFC,
         0xFFFFFFF8,
+        0xFFFFFFFC,
+        0xF0,
     }
 
 
