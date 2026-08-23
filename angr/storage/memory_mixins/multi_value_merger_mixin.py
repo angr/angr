@@ -13,7 +13,8 @@ class MultiValueMergerMixin(MemoryMixin):
         self,
         *args,
         element_limit=5,
-        annotation_limit=40,  # we cap the number of annotations in VM state merges
+        annotation_limit=256,
+        merge_stripped_annotations: bool = False,
         top_func=None,
         is_top_func=None,
         phi_maker=None,
@@ -22,6 +23,11 @@ class MultiValueMergerMixin(MemoryMixin):
     ):
         self._element_limit = element_limit
         self._annotation_limit = annotation_limit
+        # We collapse values that differ only in their annotations into one value.
+        # The VM deobfuscator needs this because two stack pointers with the same value and
+        # different annotations confuse variable recovery and RDA after a merge.
+        # This option changes what stock angr reports, so this option is opt-in.
+        self._merge_stripped_annotations = merge_stripped_annotations
         self._top_func: Callable = top_func
         self._is_top_func: Callable = is_top_func
         self._phi_maker: Callable | None = phi_maker
@@ -96,8 +102,10 @@ class MultiValueMergerMixin(MemoryMixin):
         else:
             merged_val = values_set
 
-        # This is to deal with values that are the same but have different annotations, and only one value exists
-        # This was added because of issues in variable recovery and reaching defs after merging when two stack pointers have same value but different annots
+        if not self._merge_stripped_annotations:
+            return merged_val
+
+        # Values can be the same and carry different annotations, where only one value exists.
         # claripy ASTs no longer expose `cache_key`, and `==` on an AST builds a constraint.
         # So we use `hash()` as the key and keep the AST as the value.
         stripped_values = {}
@@ -122,6 +130,7 @@ class MultiValueMergerMixin(MemoryMixin):
 
     def copy(self, memo=None):
         copied = super().copy(memo)
+        copied._merge_stripped_annotations = self._merge_stripped_annotations
         copied._element_limit = self._element_limit
         copied._annotation_limit = self._annotation_limit
         copied._top_func = self._top_func
