@@ -530,7 +530,14 @@ class Clinic(Analysis, Serializable):
         self._skip_stages = skip_stages
 
         self._blocks_by_addr_and_size = {}
-        self.entry_node_addr: ailment.Address = self.function.addr, 0
+        # The address of a function is normally the address of its entry block. The VM deobfuscator can build a
+        # function whose start point is an interior node of the recovered graph, so we use the address of the start
+        # point when the two addresses differ.
+        entry_addr = self.function.addr
+        startpoint = self.function.startpoint
+        if startpoint is not None and startpoint.addr != entry_addr:
+            entry_addr = startpoint.addr
+        self.entry_node_addr: ailment.Address = entry_addr, 0
 
         self._fold_callexprs_into_conditions = fold_callexprs_into_conditions
         self._fold_expressions = fold_expressions
