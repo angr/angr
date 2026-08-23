@@ -102,6 +102,59 @@ class VMDeobfuscationSimplifierMixin:
             self._dump_vm_transform(idx, name, ail_graph)
         return ail_graph
 
+    def _vm_drop_unreachable(self, ail_graph):
+        """
+        Remove the blocks that the entry block no longer reaches.
+        Dephication fails on these blocks, because liveness only covers the blocks that the entry block reaches.
+        """
+        entry = next((bb for bb in ail_graph if (bb.addr, bb.idx) == self.entry_node_addr), None)
+        if entry is None:
+            return ail_graph
+        reachable = networkx.descendants(ail_graph, entry) | {entry}
+        unreachable = [bb for bb in ail_graph if bb not in reachable]
+        if unreachable:
+            l.debug("Dropping %d block(s) the devirtualized entry no longer reaches", len(unreachable))
+            ail_graph.remove_nodes_from(unreachable)
+        return ail_graph
+
+    def _vm_repair_phis(self, ail_graph):
+        """
+        Remove the phi entries whose source blocks are no longer predecessors.
+        The transforms remove and rewire blocks, and dephication raises on the stale entries.
+        A phi that keeps a single source becomes a plain copy.
+        """
+        new_blocks = {}
+        for block in ail_graph.nodes():
+            preds = {(p.addr, p.idx) for p in ail_graph.predecessors(block)}
+            new_statements = None
+            for idx, stmt in enumerate(block.statements):
+                if not (isinstance(stmt, Stmt.Assignment) and isinstance(stmt.src, Expr.Phi)):
+                    continue
+                kept = [(src, vvar) for src, vvar in stmt.src.src_and_vvars if src in preds]
+                if len(kept) == len(stmt.src.src_and_vvars):
+                    continue
+                if not kept:
+                    # No entry is left. We keep one entry without a value for each current predecessor, so that
+                    # the block keys exist.
+                    kept = [(src, None) for src in sorted(preds)]
+                    if not kept:
+                        continue
+                if new_statements is None:
+                    new_statements = list(block.statements)
+                if len(kept) == 1 and kept[0][1] is not None:
+                    new_src = kept[0][1]
+                else:
+                    new_src = Expr.Phi(stmt.src.idx, stmt.src.bits, kept, **stmt.src.tags)
+                new_statements[idx] = Stmt.Assignment(stmt.idx, stmt.dst, new_src, **stmt.tags)
+            if new_statements is not None:
+                new_block = block.copy()
+                new_block.statements = new_statements
+                new_blocks[block] = new_block
+
+        if new_blocks:
+            AILGraphWalker(ail_graph, lambda node: new_blocks.get(node, None), replace_nodes=True).walk()
+        return ail_graph
+
     def _dump_vm_transform(self, idx, name, ail_graph):
         directory = os.environ.get("CLINIC_STAGE_DUMP")
         if not directory:
