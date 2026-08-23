@@ -548,7 +548,9 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         self._fold_callexprs_into_conditions = fold_callexprs_into_conditions
         self._fold_expressions = fold_expressions
         self._insert_labels = insert_labels
-        self._remove_dead_memdefs = remove_dead_memdefs
+        # A devirtualized VM body has many dead stack stores that the deobfuscator could not remove at the VEX
+        # level, so we always remove dead memory definitions for VM code.
+        self._remove_dead_memdefs = True if vm_deobfuscation else remove_dead_memdefs
         self._exception_edges = exception_edges
         self._sp_tracker_track_memory = sp_tracker_track_memory
         self._cfg: CFGModel | None = cfg
