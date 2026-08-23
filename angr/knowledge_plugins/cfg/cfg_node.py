@@ -517,8 +517,12 @@ class CFGENode(CFGNode):
             name=name,
         )
 
-        # each CFGENode owns its IRSB because the VM deobfuscation passes rewrite the statements of each node
-        self.irsb = copy.deepcopy(irsb)
+        # Each CFGENode owns its IRSB because the VM deobfuscation passes rewrite the statements of each node.
+        # Some lifters, such as pcode, hold native objects that cannot be copied, so we share the IRSB.
+        try:
+            self.irsb = copy.deepcopy(irsb)
+        except (TypeError, ValueError):
+            self.irsb = irsb
         self.vm_vpc = vm_vpc
         self.input_state = input_state
         self._syscall_name = syscall_name
