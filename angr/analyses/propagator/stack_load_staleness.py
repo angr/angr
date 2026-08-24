@@ -10,34 +10,57 @@ AliasKey = Tuple[Any, ...]
 Aliases = Dict[AliasKey, int]
 
 
+_CHILD_ATTRS = (
+    "addr",
+    "data",
+    "dst",
+    "src",
+    "condition",
+    "target",
+    "true_target",
+    "false_target",
+    "args",
+    "ret_expr",
+    "fp_ret_expr",
+    "ret_exprs",
+)
+
+# The names in `_CHILD_ATTRS` that each ailment class declares.
+_CHILD_ATTRS_BY_CLASS: Dict[type, Tuple[str, ...]] = {}
+
+
 def _children(obj) -> Iterable:
     operands = getattr(obj, "operands", None)
     if operands is not None:
         yield from operands
 
-    for attr in (
-        "addr",
-        "data",
-        "dst",
-        "src",
-        "condition",
-        "target",
-        "true_target",
-        "false_target",
-        "args",
-        "ret_expr",
-        "fp_ret_expr",
-        "ret_exprs",
-    ):
-        if not hasattr(obj, attr):
-            continue
-        child = getattr(obj, attr)
+    cls = type(obj)
+    attrs = _CHILD_ATTRS_BY_CLASS.get(cls)
+    if attrs is None:
+        attrs = _CHILD_ATTRS_BY_CLASS[cls] = tuple(a for a in _CHILD_ATTRS if hasattr(cls, a))
+
+    for attr in attrs:
+        child = getattr(obj, attr, None)
         if child is None:
             continue
         if isinstance(child, (list, tuple)):
             yield from (item for item in child if item is not None)
         else:
             yield child
+
+    # tags belong to each instance, so we check them separately
+    tags = getattr(obj, "_tags", None)
+    if tags:
+        for attr in _CHILD_ATTRS:
+            if attr in attrs or attr not in tags:
+                continue
+            child = tags[attr]
+            if child is None:
+                continue
+            if isinstance(child, (list, tuple)):
+                yield from (item for item in child if item is not None)
+            else:
+                yield child
 
 
 def _alias_key(expr) -> Optional[AliasKey]:
