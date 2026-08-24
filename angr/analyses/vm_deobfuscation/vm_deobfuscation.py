@@ -985,7 +985,7 @@ class VMDeobfuscation(Analysis):
 
         self.draw_graph(new_cfg, self.project_dir / "after_all_symb_and_split.svg")
 
-        # self.draw_graph_flag = False
+        self.draw_graph_flag = False
 
         import pickle
         pickled_file_name = self.project_dir / "pickled_load_addr_mba_to_jump_addr_mapping"
@@ -6763,6 +6763,8 @@ class VMDeobfuscation(Analysis):
     def draw_graph(self, cfg, filename, start_node_str=None, without_insts=True, super_graph_only=True):
         if not self.draw_graph_flag:
             print("skip graph drawing")
+            return
+        if not _project_bool_attr(self.project, "vm_deob_draw_graphs", True):
             return
         node_limit = 10000
         no_nodes = 0
