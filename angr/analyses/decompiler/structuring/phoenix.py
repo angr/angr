@@ -4323,6 +4323,11 @@ class PhoenixStructurer(StructurerBase):
             if owner is None:
                 return False
 
+        # The region view can name a sibling overlay where the complete graph names its entry block.
+        entry = dst
+        while isinstance(entry, RegionOverlay):
+            entry = entry.head
+
         # if the last statement of src is a conditional jump, we rewrite it into a Condition(Jump) and a direct jump
         try:
             last_stmt = self.cond_proc.get_last_statement(block)
@@ -4376,9 +4381,13 @@ class PhoenixStructurer(StructurerBase):
                     block.addr, nodes=[self._copy_without_last_statement(block), cond_node, goto1_node]
                 )
         elif isinstance(last_stmt, Jump) and (
-            not isinstance(last_stmt.target, Const) or last_stmt.target.value == target_addr
+            not isinstance(last_stmt.target, Const)
+            or (
+                last_stmt.target.value == target_addr
+                and (raw_edge is not None or tuple(self._region.manager.graph.successors(block)) != (entry,))
+            )
         ):
-            # the jump already goes to dst
+            # An abnormal entry or another successor leaves the fallthrough destination ambiguous.
             pass
         elif isinstance(last_stmt, IncompleteSwitchCaseHeadStatement) and any(
             case_target_addr == target_addr for _, _, case_target_addr, _, _ in last_stmt.case_addrs
@@ -4389,9 +4398,8 @@ class PhoenixStructurer(StructurerBase):
             # get_last_statement() only saw one arm; no path falls through, so a trailing goto would be unreachable
             pass
         else:
-            # get_last_statement() may return a jump nested in a one-armed ConditionNode; the fall-through path still
-            # needs its own goto
-            # insert a Jump at the end
+            # A jump in one arm does not cover the other paths to the same successor. They need an
+            # explicit destination before the enclosing region can give them a different fallthrough.
             stmt_addr = block.addr
             goto_node = Block(
                 stmt_addr,
@@ -4400,6 +4408,9 @@ class PhoenixStructurer(StructurerBase):
                     Jump(
                         self.ail_manager.next_atom(),
                         Const(self.ail_manager.next_atom(), target_addr, self.project.arch.bits),
+                        target_idx=entry.idx
+                        if isinstance(entry, (Block, MultiNode)) and entry.addr == target_addr
+                        else 0,
                         ins_addr=stmt_addr,
                         stmt_idx=0,
                     )
