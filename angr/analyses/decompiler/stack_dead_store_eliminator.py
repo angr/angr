@@ -88,10 +88,21 @@ class StackDeadStoreEliminator:
     """
 
     def __init__(
-        self, arch, ail_graph: networkx.DiGraph, sp_alignment: int = 16, sp_shift: int = 0, ail_manager=None
+        self,
+        arch,
+        ail_graph: networkx.DiGraph,
+        sp_alignment: int = 16,
+        sp_shift: int = 0,
+        ail_manager=None,
+        single_valued_bp: bool = True,
     ):
         self.arch = arch
         self._graph = ail_graph
+        # When `single_valued_bp` is set, we collapse a frame pointer that merges several frame
+        # addresses into one address.
+        # This is a deobfuscation heuristic and it is not sound. A store may then remove an earlier
+        # store that some path still reads.
+        self._single_valued_bp = single_valued_bp
         # The alignment of the incoming stack pointer. We can resolve a mask that clears no more bits
         # than this alignment. The value 1 disables the mask resolution.
         self._sp_alignment = sp_alignment if sp_alignment and sp_alignment > 0 else 1
@@ -106,6 +117,8 @@ class StackDeadStoreEliminator:
 
         self._vvar_addr: dict[int, tuple[StackAddr, ...]] = {}
         self._vvar_def: dict[int, Expression] = {}
+        self._bp_vvars: set[int] = set()
+        self.collapsed_bp = 0
         self.removed = 0
         self.bailed_reason: str | None = None
         self.n_loads = 0
@@ -295,6 +308,20 @@ class StackDeadStoreEliminator:
             for stmt in block.statements:
                 if isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable):
                     self._vvar_def[stmt.dst.varid] = stmt.src
+                    if self._root_base(stmt.dst) == "bp":
+                        self._bp_vvars.add(stmt.dst.varid)
+
+    @staticmethod
+    def _canonical_frame_addr(addrs: tuple[StackAddr, ...]) -> StackAddr:
+        """
+        Choose the frame address that we treat as the frame pointer among several merged frame addresses.
+
+        We choose the address with the fewest derivation steps. Ties go to the highest offset, and then to the chain.
+        """
+        return min(
+            addrs,
+            key=lambda a: (len(a.chain), 0 if a.offset is not None else 1, -(a.offset or 0), a.chain),
+        )
 
     def _propagate(self) -> None:
         """
@@ -310,6 +337,9 @@ class StackDeadStoreEliminator:
                     continue
                 resolved = self._resolve_phi(src) if isinstance(src, Phi) else self.resolve(src)
                 if resolved is not None:
+                    if self._single_valued_bp and len(resolved) > 1 and varid in self._bp_vvars:
+                        resolved = (self._canonical_frame_addr(resolved),)
+                        self.collapsed_bp += 1
                     self._vvar_addr[varid] = resolved
                     changed = True
             if not changed:
