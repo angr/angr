@@ -2377,6 +2377,11 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             else:
                 continue
 
+            # A real tail jump has no successor inside the function. If the block already has a successor, the jump is
+            # a call that an obfuscator created, e.g., `push retaddr; jmp func`, and the successor is the return site
+            # of the call. We do not add a Return block in this case.
+            block_has_fallthrough = replace_last_stmt and ail_graph.out_degree[block] > 0
+
             for slot_name, target in slots:
                 if not isinstance(target, ailment.Const) or not self.kb.functions.contains_addr(target.value):
                     continue
@@ -2422,7 +2427,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                     )
                     block.statements[-1] = last_stmt
 
-                if target_func.returning:
+                if target_func.returning and not block_has_fallthrough:
                     ret_stmt = ailment.Stmt.Return(self._ail_manager.next_atom(), [], **last_stmt.tags)
                     ret_block = ailment.Block(self.new_block_addr(), 1, statements=[ret_stmt])
                     ail_graph.add_edge(call_block, ret_block, type="fake_return")
