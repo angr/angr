@@ -1,0 +1,536 @@
+from __future__ import annotations
+
+import logging
+from collections import defaultdict
+from typing import TYPE_CHECKING, NamedTuple
+
+from angr.ailment.expression import (
+    BinaryOp,
+    Call,
+    Const,
+    Convert,
+    Expression,
+    Load,
+    Phi,
+    StackBaseOffset,
+    VirtualVariable,
+)
+from angr.ailment.statement import Assignment, Return, Statement, Store
+
+if TYPE_CHECKING:
+    import networkx
+
+l = logging.getLogger(name=__name__)
+
+#: The maximum number of candidate addresses that one expression may resolve to.
+#: We treat an expression that resolves to more addresses as unknown.
+MAX_ADDRS = 8
+
+
+class StackAddr(NamedTuple):
+    """
+    An address of a store or a load, which is relative to a frame register.
+
+    `chain` is the sequence of operations that we apply to the frame register.
+    Two addresses that are computed in the same way have the same `chain`.
+    We keep an alignment mask in `chain`, because the slots of a devirtualized VM body are at
+    `((sp - c) & ~0xf) +/- d`.
+
+    `offset` is the total constant displacement when `chain` only has additions.
+    `offset` is None when `chain` has a mask.
+    """
+
+    base: str  # "sp" or "bp"
+    chain: tuple[tuple[str, int], ...]
+    offset: int | None
+
+    def is_affine(self) -> bool:
+        return self.offset is not None
+
+
+class StackDeadStoreEliminator:
+    """
+    Remove the stores to frame slots that no statement reads.
+
+    StackPointerTracker cannot track the stack pointer of a devirtualized VM body, because the VM
+    computes its own stack pointer.
+    This pass follows the SSA definitions of each frame register variable back to the incoming sp or
+    bp of the function instead.
+
+    An expression resolves to a set of candidate addresses, because a phi variable often merges the
+    frame pointers of two paths.
+    A load reads every address that the load may access.
+    We only remove a store when none of the addresses that the store may write aliases an address
+    that is read.
+
+    We keep a store in the following cases:
+
+    * The address of the store does not resolve to sp or bp. A load whose address does not resolve
+      may read any frame slot, so this load disables the pass.
+    * Two addresses with different frame registers may alias. Two addresses whose chains differ at
+      an alignment mask may alias.
+    * A slot whose address escapes is read. The address of a slot escapes when the address is passed
+      to a call or stored as data.
+
+    We assume that a call only reads the escaped slots. This pass is opt-in because of this
+    assumption.
+
+    We assume that the incoming stack pointer is aligned to `sp_alignment`, which is 16 by default.
+    Under this assumption, `(sp + off) & ~0xf` is `sp + (off - (off & 0xf))`, which is a plain
+    offset.
+    We only resolve a mask that clears no more bits than the alignment of the incoming stack pointer.
+
+    A load through a pointer that is not frame-derived can only read an escaped slot, and we keep
+    every escaped slot.
+    A load whose address is frame-derived but does not resolve may read any slot, so this load
+    disables the pass.
+    """
+
+    def __init__(self, arch, ail_graph: networkx.DiGraph, sp_alignment: int = 16):
+        self.arch = arch
+        self._graph = ail_graph
+        # The alignment of the incoming stack pointer. We can resolve a mask that clears no more bits
+        # than this alignment. The value 1 disables the mask resolution.
+        self._sp_alignment = sp_alignment if sp_alignment and sp_alignment > 0 else 1
+        self._sp_offset = arch.sp_offset
+        self._bp_offset = getattr(arch, "bp_offset", None)
+
+        self._vvar_addr: dict[int, tuple[StackAddr, ...]] = {}
+        self._vvar_def: dict[int, Expression] = {}
+        self.removed = 0
+        self.bailed_reason: str | None = None
+        self.n_loads = 0
+        self.n_unresolved_loads = 0
+        self.n_opaque_loads = 0
+
+    #
+    # address resolution
+    #
+
+    def _root_base(self, vvar: VirtualVariable) -> str | None:
+        """Check whether this variable is the incoming sp or bp."""
+        if not getattr(vvar, "was_reg", False):
+            return None
+        oident = vvar.oident
+        if oident == self._sp_offset:
+            return "sp"
+        if self._bp_offset is not None and oident == self._bp_offset:
+            return "bp"
+        return None
+
+    @staticmethod
+    def _extend(addrs: tuple[StackAddr, ...], op: str, value: int) -> tuple[StackAddr, ...]:
+        out = []
+        for addr in addrs:
+            chain = (*addr.chain, (op, value))
+            if op == "add" and addr.offset is not None:
+                out.append(StackAddr(addr.base, chain, addr.offset + value))
+            else:
+                # the offset is unknown after a mask, but the chain still identifies the slot
+                out.append(StackAddr(addr.base, chain, None))
+        return _dedup(out)
+
+    def _apply_mask(self, addrs: tuple[StackAddr, ...], mask: int) -> tuple[StackAddr, ...]:
+        """
+        Apply `& mask` to addresses.
+
+        We resolve an alignment mask exactly when its granularity divides the assumed alignment of the
+        incoming sp. An alignment mask is a mask that clears a run of low bits.
+        """
+        full = (1 << self.arch.bits) - 1
+        low = (~mask) & full  # the bits that this mask clears
+        exact = low & (low + 1) == 0 and (low + 1) <= self._sp_alignment and self._sp_alignment % (low + 1) == 0
+
+        out: list[StackAddr] = []
+        for addr in addrs:
+            if exact and addr.base == "sp" and addr.offset is not None:
+                aligned = addr.offset - (addr.offset & low)
+                out.append(StackAddr(addr.base, (*addr.chain, ("add", aligned - addr.offset)), aligned))
+            else:
+                # we keep the mask in the chain when we cannot resolve the mask exactly
+                out.append(StackAddr(addr.base, (*addr.chain, ("and", mask)), None))
+        return _dedup(out)
+
+    def resolve(self, expr: Expression, depth: int = 0) -> tuple[StackAddr, ...] | None:
+        """Resolve an address expression to its candidate frame addresses, or None."""
+        if depth > 16:
+            return None
+
+        if isinstance(expr, StackBaseOffset):
+            off = expr.offset if isinstance(expr.offset, int) else None
+            if off is None:
+                return None
+            return (StackAddr("sp", (("add", off),), off),)
+
+        if isinstance(expr, VirtualVariable):
+            known = self._vvar_addr.get(expr.varid)
+            if known is not None:
+                return known
+            base = self._root_base(expr)
+            if base is not None and expr.varid not in self._vvar_def:
+                # this variable has no definition, so it is the register value on entry
+                return (StackAddr(base, (), 0),)
+            return None
+
+        if isinstance(expr, BinaryOp):
+            op0, op1 = expr.operands
+            if expr.op in ("Add", "Sub"):
+                # the displacement is a constant
+                if isinstance(op1, Const) and isinstance(op1.value, int):
+                    inner = self.resolve(op0, depth + 1)
+                    if inner is None:
+                        return None
+                    delta = op1.value if expr.op == "Add" else -op1.value
+                    return self._extend(inner, "add", _signed(delta, self.arch.bits))
+                if expr.op == "Add" and isinstance(op0, Const) and isinstance(op0.value, int):
+                    inner = self.resolve(op1, depth + 1)
+                    if inner is None:
+                        return None
+                    return self._extend(inner, "add", _signed(op0.value, self.arch.bits))
+                # we accept a non-constant displacement that has only a few possible values
+                for base_expr, index_expr in ((op0, op1), (op1, op0)):
+                    if expr.op == "Sub" and base_expr is op1:
+                        continue
+                    inner = self.resolve(base_expr, depth + 1)
+                    if inner is None:
+                        continue
+                    values = self._bounded_values(index_expr, depth + 1)
+                    if values is None or not values or len(values) * len(inner) > MAX_ADDRS:
+                        continue
+                    sign = -1 if expr.op == "Sub" else 1
+                    out: list[StackAddr] = []
+                    for value in sorted(values):
+                        out.extend(self._extend(inner, "add", sign * value))
+                    return _dedup(out)
+                return None
+            if expr.op == "And" and isinstance(op1, Const) and isinstance(op1.value, int):
+                inner = self.resolve(op0, depth + 1)
+                if inner is None:
+                    return None
+                return self._apply_mask(inner, op1.value)
+            return None
+
+        # Convert changes the width, so we do not resolve the address
+        return None
+
+    def _bounded_values(self, expr: Expression, depth: int = 0) -> frozenset[int] | None:
+        """
+        Return the values that an expression may take, or None when there are too many values to enumerate.
+
+        A VM indexes its frame with terms like `(64 & x) >> 3` or `(extract(bp) & 15) >> 3`.
+        The mask bounds the masked operand, because `x & m` only has bits of `m`.
+        A shift narrows the values further.
+        """
+        if depth > 8:
+            return None
+
+        if isinstance(expr, Const) and isinstance(expr.value, int):
+            return frozenset({_signed(expr.value, self.arch.bits)})
+
+        if isinstance(expr, Convert):
+            # widening or narrowing does not change a small non-negative value
+            return self._bounded_values(expr.operand, depth + 1)
+
+        if isinstance(expr, BinaryOp):
+            op0, op1 = expr.operands
+            if expr.op == "And":
+                # the mask may be on either side of And
+                mask_expr = op1 if isinstance(op1, Const) else (op0 if isinstance(op0, Const) else None)
+                if mask_expr is None or not isinstance(mask_expr.value, int):
+                    return None
+                mask = mask_expr.value & ((1 << self.arch.bits) - 1)
+                if bin(mask).count("1") > 6:
+                    return None
+                bits = [1 << i for i in range(self.arch.bits) if mask & (1 << i)]
+                values = {0}
+                for bit in bits:
+                    values |= {v | bit for v in values}
+                return frozenset(values)
+            if expr.op in ("Shr", "Sar", "Shl") and isinstance(op1, Const) and isinstance(op1.value, int):
+                inner = self._bounded_values(op0, depth + 1)
+                if inner is None:
+                    return None
+                shift = op1.value
+                if shift < 0 or shift >= self.arch.bits:
+                    return None
+                if expr.op == "Shl":
+                    return frozenset(v << shift for v in inner)
+                # we only shift non-negative values to the right
+                if any(v < 0 for v in inner):
+                    return None
+                return frozenset(v >> shift for v in inner)
+        return None
+
+    def _is_frame_derived(self, expr: Expression, depth: int = 0) -> bool:
+        """
+        Check whether any part of an address comes from the frame pointer.
+
+        An unresolved address that is frame-derived may refer to any slot.
+        A pointer that is not frame-derived can only reach a slot whose address escaped.
+        """
+        if depth > 16 or expr is None:
+            return False
+        if self.resolve(expr) is not None:
+            return True
+        if isinstance(expr, VirtualVariable):
+            return expr.varid in self._vvar_addr or self._root_base(expr) is not None
+        return any(self._is_frame_derived(sub, depth + 1) for sub in _subexpressions(expr))
+
+    #
+    # propagation
+    #
+
+    def _collect_definitions(self) -> None:
+        for block in self._graph:
+            for stmt in block.statements:
+                if isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable):
+                    self._vvar_def[stmt.dst.varid] = stmt.src
+
+    def _propagate(self) -> None:
+        """
+        Resolve every frame-derived virtual variable until a fixed point.
+
+        We need more than one round, because we can only resolve a phi variable after its inputs.
+        """
+        self._collect_definitions()
+        for _ in range(32):
+            changed = False
+            for varid, src in self._vvar_def.items():
+                if varid in self._vvar_addr:
+                    continue
+                resolved = self._resolve_phi(src) if isinstance(src, Phi) else self.resolve(src)
+                if resolved is not None:
+                    self._vvar_addr[varid] = resolved
+                    changed = True
+            if not changed:
+                break
+
+    def _resolve_phi(self, phi: Phi) -> tuple[StackAddr, ...] | None:
+        """
+        Return the union of the frame addresses that the inputs of a phi variable may hold.
+
+        Every input must be frame-relative, but the inputs do not need to agree.
+        """
+        merged: list[StackAddr] = []
+        for _, vvar in phi.src_and_vvars:
+            if vvar is None:
+                return None
+            resolved = self._vvar_addr.get(vvar.varid)
+            if resolved is None:
+                base = self._root_base(vvar)
+                if base is not None and vvar.varid not in self._vvar_def:
+                    resolved = (StackAddr(base, (), 0),)
+            if resolved is None:
+                return None
+            merged.extend(resolved)
+            if len(merged) > MAX_ADDRS * 4:
+                return None
+        out = _dedup(merged)
+        return out if len(out) <= MAX_ADDRS else None
+
+    #
+    # aliasing
+    #
+
+    @staticmethod
+    def _relative(a: StackAddr, b: StackAddr) -> tuple[int, int] | None:
+        """
+        Return the displacements of two addresses from their common computation, or None if they are incomparable.
+
+        The longest shared prefix of the two chains evaluates to the same value.
+        If each remaining suffix only has additions, the two addresses differ by the difference of the suffixes.
+        This handles an alignment-masked frame `((sp - c) & ~0xf) +/- d`.
+        """
+        n = 0
+        while n < len(a.chain) and n < len(b.chain) and a.chain[n] == b.chain[n]:
+            n += 1
+        off_a = off_b = 0
+        for op, value in a.chain[n:]:
+            if op != "add":
+                return None
+            off_a += value
+        for op, value in b.chain[n:]:
+            if op != "add":
+                return None
+            off_b += value
+        return off_a, off_b
+
+    def _may_alias(self, a: StackAddr, a_size: int, b: StackAddr, b_size: int) -> bool:
+        if a.base != b.base:
+            # sp and bp usually point to the same frame, so we assume aliasing
+            return True
+        rel = self._relative(a, b)
+        if rel is None:
+            # the chains differ at a mask, so we assume aliasing
+            return True
+        off_a, off_b = rel
+        return off_a < off_b + b_size and off_b < off_a + a_size
+
+    def _any_alias(self, addrs: tuple[StackAddr, ...], size: int, others: list[tuple[StackAddr, int]]) -> bool:
+        return any(self._may_alias(a, size, o, o_size) for a in addrs for o, o_size in others)
+
+    #
+    # escape analysis
+    #
+
+    def _escaping(self) -> list[tuple[StackAddr, int]]:
+        """Collect the frame addresses that are passed to a call or written into memory."""
+        escaped: list[tuple[StackAddr, int]] = []
+
+        def scan(expr: Expression, depth: int = 0) -> None:
+            if depth > 16 or expr is None:
+                return
+            resolved = self.resolve(expr)
+            if resolved is not None:
+                escaped.extend((a, self.arch.bytes) for a in resolved)
+                return
+            for sub in _subexpressions(expr):
+                scan(sub, depth + 1)
+
+        for block in self._graph:
+            for stmt in block.statements:
+                for call in _calls_in(stmt):
+                    for arg in call.args or ():
+                        if isinstance(arg, Expression):
+                            scan(arg)
+                if isinstance(stmt, Store):
+                    # we scan the stored data, not the destination
+                    scan(stmt.data)
+                elif isinstance(stmt, Return):
+                    for value in getattr(stmt, "ret_exprs", None) or ():
+                        if isinstance(value, Expression):
+                            scan(value)
+        return escaped
+
+    #
+    # entry point
+    #
+
+    def run(self) -> tuple[networkx.DiGraph, int]:
+        self._propagate()
+
+        reads: list[tuple[StackAddr, int]] = []
+        examples: list[str] = []
+        n_loads = n_unresolved = n_opaque = 0
+        for block in self._graph:
+            for stmt in block.statements:
+                for load in _loads_in(stmt):
+                    n_loads += 1
+                    resolved = self.resolve(load.addr)
+                    if resolved is not None:
+                        reads.extend((a, load.size) for a in resolved)
+                        continue
+                    if _is_constant_address(load.addr):
+                        # a global address is not a frame slot
+                        continue
+                    if not self._is_frame_derived(load.addr):
+                        # An opaque pointer can only reach a slot whose address escaped.
+                        # We keep every escaped slot below.
+                        n_opaque += 1
+                        continue
+                    n_unresolved += 1
+                    if len(examples) < 3:
+                        examples.append(str(load.addr)[:100])
+        self.n_loads = n_loads
+        self.n_unresolved_loads = n_unresolved
+        self.n_opaque_loads = n_opaque
+
+        if n_unresolved:
+            # a load that we cannot resolve may read any frame slot, so we remove nothing
+            self.bailed_reason = (
+                f"{n_unresolved} of {n_loads} load addresses do not reduce to the frame; examples: {examples}"
+            )
+            return self._graph, 0
+
+        escaped = self._escaping()
+
+        dead: dict[tuple[int, int | None], set[int]] = defaultdict(set)
+        candidates = 0
+        for block in self._graph:
+            for idx, stmt in enumerate(block.statements):
+                if not isinstance(stmt, Store):
+                    continue
+                addrs = self.resolve(stmt.addr)
+                if addrs is None:
+                    continue
+                candidates += 1
+                # A store with several possible destinations has to be dead for all of them.
+                if self._any_alias(addrs, stmt.size, reads):
+                    continue
+                if self._any_alias(addrs, stmt.size, escaped):
+                    continue
+                dead[(block.addr, block.idx)].add(idx)
+
+        if not dead:
+            l.debug(
+                "StackDeadStoreEliminator: %d resolvable stores, none provably dead "
+                "(%d reads, %d opaque pointer reads, %d escaped addresses).",
+                candidates, len(reads), n_opaque, len(escaped),
+            )
+            return self._graph, 0
+
+        for block in list(self._graph):
+            key = (block.addr, block.idx)
+            if key not in dead:
+                continue
+            drop = dead[key]
+            block.statements = [s for i, s in enumerate(block.statements) if i not in drop]
+            self.removed += len(drop)
+
+        l.debug("StackDeadStoreEliminator: removed %d of %d resolvable stack stores.", self.removed, candidates)
+        return self._graph, self.removed
+
+
+def _dedup(addrs) -> tuple[StackAddr, ...]:
+    seen: dict[StackAddr, None] = {}
+    for a in addrs:
+        seen[a] = None
+    return tuple(seen)
+
+
+def _signed(value: int, bits: int) -> int:
+    value &= (1 << bits) - 1
+    return value - (1 << bits) if value >= (1 << (bits - 1)) else value
+
+
+def _is_constant_address(expr: Expression) -> bool:
+    return isinstance(expr, Const)
+
+
+def _subexpressions(expr: Expression):
+    for attr in ("operands", "args"):
+        seq = getattr(expr, attr, None)
+        if seq:
+            yield from (s for s in seq if isinstance(s, Expression))
+    for attr in ("operand", "addr", "expr"):
+        sub = getattr(expr, attr, None)
+        if isinstance(sub, Expression):
+            yield sub
+
+
+def _calls_in(stmt: Statement):
+    """Find every Call expression inside a statement."""
+    yield from _walk(stmt, Call)
+
+
+def _loads_in(stmt: Statement):
+    """Find every Load inside a statement."""
+    yield from _walk(stmt, Load)
+
+
+def _walk(stmt: Statement, cls):
+    stack: list = [stmt]
+    seen = 0
+    while stack and seen < 8192:
+        cur = stack.pop()
+        seen += 1
+        if isinstance(cur, cls):
+            yield cur
+        for attr in ("addr", "data", "src", "dst", "expr", "operand", "condition", "target", "ret_expr"):
+            sub = getattr(cur, attr, None)
+            if isinstance(sub, Expression):
+                stack.append(sub)
+        for attr in ("operands", "args"):
+            seq = getattr(cur, attr, None)
+            if seq:
+                stack.extend(s for s in seq if isinstance(s, Expression))

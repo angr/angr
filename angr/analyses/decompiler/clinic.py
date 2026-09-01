@@ -497,6 +497,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         allow_global_dead_ass_elim: bool = False,
         ail_propagator_init_values=None,
         vm_deobfuscation: bool = False,
+        stack_dead_store_elimination: bool = False,
     ):
         if not func.normalized and mode == ClinicMode.DECOMPILE:
             raise ValueError("Decompilation must work on normalized function graphs.")
@@ -554,6 +555,10 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         # A devirtualized VM body has many dead stack stores that the deobfuscator could not remove at the VEX
         # level, so we always remove dead memory definitions for VM code.
         self._remove_dead_memdefs = True if vm_deobfuscation else remove_dead_memdefs
+        # Frame slots that the VM accesses through its own stack pointer never become stack variables, so we enable
+        # the stack dead store elimination for VM code. This elimination assumes that a callee only reads the frame
+        # of its caller through pointers that the callee receives, so it is disabled by default.
+        self._stack_dead_store_elimination = True if vm_deobfuscation else stack_dead_store_elimination
         self._exception_edges = exception_edges
         self._sp_tracker_track_memory = sp_tracker_track_memory
         self._cfg: CFGModel | None = cfg
@@ -1266,6 +1271,26 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
     def _stage_track_stack_pointers(self) -> None:
         self._spt = self._track_stack_pointers()
 
+    @timethis
+    def _eliminate_dead_stack_stores(self) -> None:
+        """
+        Remove the stores to frame slots that nothing reads.
+
+        This method is only useful when StackPointerTracker cannot resolve the frame. A devirtualized VM body
+        computes its own stack pointer, so its frame slots never become stack variables.
+        """
+        if not self._stack_dead_store_elimination or self._ail_graph is None:
+            return
+
+        from angr.analyses.decompiler.stack_dead_store_eliminator import StackDeadStoreEliminator
+
+        eliminator = StackDeadStoreEliminator(self.project.arch, self._ail_graph)
+        self._ail_graph, removed = eliminator.run()
+        if eliminator.bailed_reason is not None:
+            l.debug("Dead stack store elimination skipped: %s.", eliminator.bailed_reason)
+        elif removed:
+            l.debug("Dead stack store elimination removed %d stores.", removed)
+
     def _stage_transform_to_ssa_level1(self) -> None:
         self._update_progress(37.0, text="Transforming to partial-SSA form (stack variables)")
         # rewrite (qualified) stack variables into SSA form
@@ -1297,6 +1322,8 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         self._rewrite_alloca(self._ail_graph)
         # recognize & excise GCC's variable-length-array probe idiom while it is still in its clean form
         self._excise_vla(self._ail_graph)
+
+        self._eliminate_dead_stack_stores()
 
         # Run simplification passes
         self._update_progress(40.0, text="Running simplifications 1")
