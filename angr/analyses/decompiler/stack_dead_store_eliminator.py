@@ -578,6 +578,9 @@ class StackDeadStoreEliminator:
         """Build a `StackBaseOffset` for an address with one exact frame offset, or return None."""
         if isinstance(addr_expr, StackBaseOffset):
             return None
+        if addr_expr.bits != self.arch.bits:
+            # a narrowed frame register is not a frame address
+            return None
         addrs = self.resolve(addr_expr)
         if addrs is None or len(addrs) != 1:
             return None
@@ -588,19 +591,21 @@ class StackDeadStoreEliminator:
         return StackBaseOffset(idx, addr_expr.bits, addr.offset + self._sp_shift)
 
     def _rewrite_addresses(self) -> int:
+        """
+        Rewrite resolved frame addresses into StackBaseOffset.
+
+        SPropagator does this rewrite when StackPointerTracker can follow the stack pointer.
+        Without this rewrite, variable recovery creates no local variables, and the C output has stack pointer
+        arithmetic like `rsp = rsp - 216`.
+
+        We rewrite the addresses of loads and stores.
+        We also rewrite the source of an assignment whose destination is the frame register, so that SPropagator
+        folds the definition into its uses and dead code elimination removes the assignment.
+        """
         if self._ail_manager is None:
             # we need an atom source to create new expressions
             return 0
 
-        """
-        Turn resolved frame addresses into StackBaseOffset.
-
-        This is the rewrite SPropagator would have done if StackPointerTracker could follow the
-        stack pointer. Without it the frame is never expressed in terms of the stack base, so
-        variable recovery creates no locals and the emitted C is stack-pointer arithmetic --
-        ``rsp = rsp - 216`` and loads through it -- instead of variables. The dead-store analysis
-        already knows each address exactly; this hands that knowledge to the rest of the pipeline.
-        """
         eliminator = self
 
         class _Rewriter(AILBlockRewriter):
@@ -608,13 +613,30 @@ class StackDeadStoreEliminator:
                 super().__init__(update_block=False)
                 self.count = 0
 
+            def _rewrite(self, expr):
+                sba = eliminator._stack_base_offset(expr)
+                if sba is None:
+                    return None
+                self.count += 1
+                return sba
+
+            def _handle_Assignment(self, stmt_idx, stmt, block):
+                # we do not walk the destination, which must stay an atom
+                src = self._handle_expr(1, stmt.src, stmt_idx, stmt, block)
+                if src is None:
+                    src = stmt.src
+                if eliminator._root_base(stmt.dst) is not None:
+                    src = self._rewrite(src) or src
+                if src != stmt.src:
+                    return Assignment(stmt.idx, stmt.dst, src, **stmt.tags)
+                return stmt
+
             def _handle_Store(self, stmt_idx, stmt, block):
                 rebuilt = super()._handle_Store(stmt_idx, stmt, block)
                 current = rebuilt if rebuilt is not None else stmt
-                sba = eliminator._stack_base_offset(current.addr)
+                sba = self._rewrite(current.addr)
                 if sba is None:
                     return rebuilt
-                self.count += 1
                 return Store(
                     current.idx, sba, current.data, current.size, current.endness,
                     current.guard, **current.tags,
@@ -623,10 +645,9 @@ class StackDeadStoreEliminator:
             def _handle_Load(self, expr_idx, expr, stmt_idx, stmt, block):
                 rebuilt = super()._handle_Load(expr_idx, expr, stmt_idx, stmt, block)
                 current = rebuilt if rebuilt is not None else expr
-                sba = eliminator._stack_base_offset(current.addr)
+                sba = self._rewrite(current.addr)
                 if sba is None:
                     return rebuilt
-                self.count += 1
                 return Load(
                     current.idx, sba, current.size, current.endness,
                     guard=current.guard, alt=current.alt, **current.tags,

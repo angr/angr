@@ -101,6 +101,7 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         variable_map=None,
         ail_manager=None,
         flavor: str = Flavors.DEFAULT_FLAVOR,
+        displaced_ptr_spans: bool = True,
     ):
         super().__init__(project)
         self.simos = simos
@@ -116,6 +117,11 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         self.bp_as_gpr = bp_as_gpr
         self.stackvars = stackvars
         self.use_tmps = use_tmps
+        # An access through a pointer to slot X that is displaced by k normally creates one variable that
+        # spans both slots. A devirtualised VM displaces pointers to individual slots all the time, and
+        # spanning would merge unrelated slots into one huge object. For a VM, we attribute the access to
+        # slot X+k.
+        self.displaced_ptr_spans = displaced_ptr_spans
         self.functions = functions
         self.variable_map: VariableMap | None = variable_map
         self._next_atom = ail_manager.next_atom if ail_manager is not None else count(1 << 30).__next__
@@ -278,6 +284,9 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
             return self.stackvar_get(base_offset + extra_offset, 0, base_size)
         if self._out_of_frame_base(base_offset, extra_offset):
             return self.stackvar_get(base_offset + extra_offset, 0, base_size)
+        if not self.displaced_ptr_spans and extra_offset:
+            base_offset += extra_offset
+            extra_offset = 0
         concrete_offset = base_offset + extra_offset
         offset = min(concrete_offset, base_offset)
         end_offset = max(concrete_offset, base_offset) + base_size
@@ -354,6 +363,9 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         if self._out_of_frame_base(base_offset, extra_offset):
             self.stackvar_set(base_offset + extra_offset, 0, base_size, value)
             return
+        if not self.displaced_ptr_spans and extra_offset:
+            base_offset += extra_offset
+            extra_offset = 0
         concrete_offset = base_offset + extra_offset
         offset = min(concrete_offset, base_offset)
         end_offset = max(concrete_offset, base_offset) + base_size
