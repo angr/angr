@@ -102,6 +102,7 @@ class StackDeadStoreEliminator:
         self.n_loads = 0
         self.n_unresolved_loads = 0
         self.n_opaque_loads = 0
+        self.n_overwritten = 0
 
     #
     # address resolution
@@ -403,6 +404,138 @@ class StackDeadStoreEliminator:
         return escaped
 
     #
+    # overwritten stores
+    #
+
+    def _slot_universe(self):
+        """
+        Collect every distinct slot that a store writes.
+
+        These slots are the domain of the liveness analysis.
+        """
+        slots: dict[tuple[str, tuple, int], tuple[StackAddr, int]] = {}
+        for block in self._graph:
+            for stmt in block.statements:
+                if not isinstance(stmt, Store):
+                    continue
+                addrs = self.resolve(stmt.addr)
+                if addrs is None or len(addrs) != 1:
+                    continue
+                addr = addrs[0]
+                slots[(addr.base, addr.chain, stmt.size)] = (addr, stmt.size)
+        return slots
+
+    def _block_events(self, block, slots, escaped):
+        """
+        Compute the `(gen, kill)` of each statement over the slot universe, in program order.
+
+        `gen` has every slot that a load may read.
+        `kill` is a slot that a store must overwrite, which requires one known destination and a matching width.
+        """
+        all_keys = frozenset(slots)
+        call_gen = frozenset(
+            key for key, (addr, size) in slots.items()
+            if any(self._may_alias(addr, size, e, e_size) for e, e_size in escaped)
+        )
+
+        events = []
+        for idx, stmt in enumerate(block.statements):
+            gen: set = set()
+            for load in _loads_in(stmt):
+                resolved = self.resolve(load.addr)
+                if resolved is None:
+                    if not _is_constant_address(load.addr):
+                        gen |= all_keys  # an opaque pointer may read any slot
+                    continue
+                for read_addr in resolved:
+                    gen |= {
+                        key for key, (addr, size) in slots.items()
+                        if self._may_alias(addr, size, read_addr, load.size)
+                    }
+            if next(_calls_in(stmt), None) is not None:
+                gen |= call_gen
+
+            kill = None
+            if isinstance(stmt, Store):
+                addrs = self.resolve(stmt.addr)
+                if addrs is not None and len(addrs) == 1:
+                    kill = (addrs[0].base, addrs[0].chain, stmt.size)
+
+            events.append((idx, frozenset(gen), kill))
+        return events
+
+    @staticmethod
+    def _transfer(events, live_out, collect_dead=False):
+        """
+        Walk a block backwards and return the live set at its entry.
+
+        A statement reads before it writes, so we apply the write first and then the reads.
+        """
+        live = live_out
+        dead: set[int] = set()
+        for idx, gen, kill in reversed(events):
+            if kill is not None:
+                if kill not in live and collect_dead:
+                    dead.add(idx)
+                live = live - {kill}
+            if gen:
+                live = live | gen
+        return live, dead
+
+    def _dead_by_liveness(self, escaped: list[tuple[StackAddr, int]]) -> dict[tuple[int, int | None], set[int]]:
+        """
+        Find the stores whose values no path reads.
+
+        This is a backward fixed point over the block graph.
+        It covers a store that is overwritten later, and a store to a slot that nothing reads.
+        Only the escaped slots are live at a function exit.
+        """
+        slots = self._slot_universe()
+        if not slots:
+            return {}
+
+        blocks = {(b.addr, b.idx): b for b in self._graph}
+        events = {key: self._block_events(b, slots, escaped) for key, b in blocks.items()}
+        exit_live = frozenset(
+            key for key, (addr, size) in slots.items()
+            if any(self._may_alias(addr, size, e, e_size) for e, e_size in escaped)
+        )
+
+        succs = {key: [(x.addr, x.idx) for x in self._graph.successors(b)] for key, b in blocks.items()}
+        preds = {key: [(x.addr, x.idx) for x in self._graph.predecessors(b)] for key, b in blocks.items()}
+        live_in: dict[tuple[int, int | None], frozenset] = {key: frozenset() for key in blocks}
+
+        def live_out_of(key):
+            if not succs[key]:
+                return exit_live
+            out: frozenset = frozenset()
+            for succ in succs[key]:
+                out |= live_in[succ]
+            return out
+
+        worklist = list(blocks)
+        rounds = 0
+        limit = 200 * max(len(blocks), 1)
+        while worklist and rounds < limit:
+            rounds += 1
+            key = worklist.pop()
+            new_in, _ = self._transfer(events[key], live_out_of(key))
+            if new_in != live_in[key]:
+                live_in[key] = new_in
+                worklist.extend(preds[key])
+
+        if rounds >= limit:
+            l.debug("StackDeadStoreEliminator: liveness did not converge; removing nothing.")
+            return {}
+
+        dead: dict[tuple[int, int | None], set[int]] = defaultdict(set)
+        for key in blocks:
+            _, block_dead = self._transfer(events[key], live_out_of(key), collect_dead=True)
+            if block_dead:
+                dead[key] |= block_dead
+        return dead
+
+    #
     # entry point
     #
 
@@ -461,6 +594,12 @@ class StackDeadStoreEliminator:
                     continue
                 dead[(block.addr, block.idx)].add(idx)
 
+        overwritten = self._dead_by_liveness(escaped)
+        n_never_read = sum(len(v) for v in dead.values())
+        for key, indices in overwritten.items():
+            dead[key] |= indices
+        self.n_overwritten = sum(len(v) for v in dead.values()) - n_never_read
+
         if not dead:
             l.debug(
                 "StackDeadStoreEliminator: %d resolvable stores, none provably dead "
@@ -477,7 +616,11 @@ class StackDeadStoreEliminator:
             block.statements = [s for i, s in enumerate(block.statements) if i not in drop]
             self.removed += len(drop)
 
-        l.debug("StackDeadStoreEliminator: removed %d of %d resolvable stack stores.", self.removed, candidates)
+        l.debug(
+            "StackDeadStoreEliminator: removed %d of %d resolvable stack stores "
+            "(%d never read, %d dead by liveness).",
+            self.removed, candidates, self.removed - self.n_overwritten, self.n_overwritten,
+        )
         return self._graph, self.removed
 
 
