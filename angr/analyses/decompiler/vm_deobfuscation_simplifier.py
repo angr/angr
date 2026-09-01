@@ -1042,6 +1042,9 @@ class VMDeobfuscationSimplifierMixin:
 
     def remove_all_empty_nodes(self, ail_graph):
         def handle_node(node: ailment.Block):
+            # we never remove the entry block, which has no predecessors
+            if (node.addr, node.idx) == self.entry_node_addr:
+                return None
             if (len(node.statements) == 1 and isinstance(node.statements[0], ailment.statement.Label)) or \
                 (len(node.statements) == 2 and isinstance(node.statements[0], ailment.statement.Label) and \
                  isinstance(node.statements[1], ailment.statement.Jump)) or \
