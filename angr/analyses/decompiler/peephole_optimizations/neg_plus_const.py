@@ -57,9 +57,10 @@ class NegPlusConstToSub(PeepholeOptimizationExprBase):
             constant, inner = split
             displacement = other.value if expr.op == "Add" else -other.value
             total = (constant + displacement) & ((1 << expr.bits) - 1)
-            if total >= 1 << (expr.bits - 1):
-                # we skip the fold when it leaves a negative constant, which prints as a full-width
-                # hex literal
+            if expr.bits > 16 and total >= 1 << (expr.bits - 1):
+                # A negative constant prints as a full-width hex literal, which is longer than the
+                # negation that it replaces. We only skip the fold above 16 bits because `163 - x`
+                # is readable at 8 or 16 bits.
                 continue
             return BinaryOp(
                 expr.idx,
