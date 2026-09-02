@@ -258,3 +258,197 @@ class MBATemplateSimplifier:
         }
         builder = table.get(label)
         return builder() if builder is not None else None
+
+
+#: The number of random probes that we add to a signature.
+_PROBE_VECTORS = 6
+#: The maximum cost of a synthesized expression, as computed by `_cost_of`.
+_MAX_SYNTH_SIZE = 9
+#: The cost of a boolean operator. An arithmetic operator costs 1.
+#: This pass removes mixed boolean-arithmetic, so boolean operators cost more. We only accept a candidate when
+#: the candidate is cheaper than the expression that it replaces.
+_BOOLEAN_COST = 3
+#: The maximum number of variables in an expression that we synthesize.
+_MAX_SYNTH_VARS = 3
+
+
+class LinearMBASolver:
+    """
+    Synthesize the simplest expression that matches the behavior of an MBA expression.
+
+    We enumerate expressions over the leaves of the subtree from the smallest one, and we keep one expression for each
+    distinct signature. The signature of an expression is the list of its values on the all-zeroes and all-ones
+    assignments and on a few random probes.
+    The first candidate whose signature matches the target is the smallest expression that behaves like the target.
+
+    We only return a candidate after the solver confirms that the candidate is equivalent to the target.
+    """
+
+    def __init__(self, ail_manager: Manager | None = None, max_size: int = _MAX_SYNTH_SIZE):
+        self._ail_manager = ail_manager
+        self._max_size = max_size
+        self.attempted = 0
+        self.synthesized = 0
+        self.proof_rejected = 0
+        self._helper = MBATemplateSimplifier(ail_manager=ail_manager)
+
+    @staticmethod
+    def _cost_of(expr, depth: int = 0) -> int:
+        """Compute the cost of an expression. Boolean operators cost more than arithmetic operators."""
+        if depth > 64:
+            return 1 << 20
+        if isinstance(expr, BinaryOp):
+            own = _BOOLEAN_COST if expr.op in _BOOLEAN_BINOPS else 1
+            return own + sum(LinearMBASolver._cost_of(o, depth + 1) for o in expr.operands)
+        if isinstance(expr, UnaryOp):
+            own = _BOOLEAN_COST if expr.op in _BOOLEAN_UNOPS else 1
+            return own + LinearMBASolver._cost_of(expr.operand, depth + 1)
+        return 1
+
+    @staticmethod
+    def _probe_points(n: int, bits: int) -> list[list[int]]:
+        mask = (1 << bits) - 1
+        points = []
+        for pattern in range(1 << n):
+            points.append([mask if (pattern >> i) & 1 else 0 for i in range(n)])
+        # the pseudo-random probes are the same on every run
+        state = 0x9E3779B97F4A7C15
+        for _ in range(_PROBE_VECTORS):
+            row = []
+            for _ in range(n):
+                state = (state * 6364136223846793005 + 1442695040888963407) & 0xFFFFFFFFFFFFFFFF
+                row.append(state & mask)
+            points.append(row)
+        return points
+
+    def _signature_of(self, evaluate, points) -> tuple[int, ...] | None:
+        out = []
+        for row in points:
+            try:
+                value = evaluate(row)
+            except Exception:  # pylint:disable=broad-except
+                return None
+            out.append(value)
+        return tuple(out)
+
+    def synthesize(self, expr: Expression):
+        """Return the smallest expression that is equivalent to `expr`, or None."""
+        if self._ail_manager is None:
+            return None
+        bits = getattr(expr, "bits", None)
+        if not bits:
+            return None
+
+        leaves: dict[str, Expression] = {}
+        try:
+            nodes = self._helper._collect(expr, leaves, 0)  # pylint:disable=protected-access
+        except _Unsupported:
+            return None
+        n = len(leaves)
+        if not n or n > _MAX_SYNTH_VARS or nodes < 3 or nodes > MAX_NODES:
+            return None
+        # we only search for an expression that is strictly cheaper than `expr`
+        budget = min(self._max_size, self._cost_of(expr) - 1)
+        if budget < 1:
+            return None
+        if any(getattr(leaf, "bits", None) != bits for leaf in leaves.values()):
+            return None
+
+        names = list(leaves)
+        points = self._probe_points(n, bits)
+        mask = (1 << bits) - 1
+
+        def evaluate_target(row):
+            env = {name: claripy.BVV(row[i], bits) for i, name in enumerate(names)}
+            value = self._helper._to_claripy(expr, env, bits)  # pylint:disable=protected-access
+            if value.op != "BVV":
+                raise _Unsupported
+            return value.args[0]
+
+        self.attempted += 1
+        target = self._signature_of(evaluate_target, points)
+        if target is None:
+            return None
+
+        found = self._search(names, leaves, points, bits, mask, target, budget)
+        if found is None:
+            return None
+        if not self._proves_equivalent(expr, found, names, leaves, bits):
+            self.proof_rejected += 1
+            return None
+        self.synthesized += 1
+        return found
+
+    def _search(self, names, leaves, points, bits, mask, target, budget):
+        """Enumerate expressions from the smallest one and keep one for each signature."""
+        idx = self._ail_manager.next_atom
+
+        def sig(values):
+            return tuple(v & mask for v in values)
+
+        # size 1 covers the leaves and the constants 0, 1 and 2
+        pool: dict[tuple[int, ...], tuple[int, object]] = {}
+        for i, name in enumerate(names):
+            pool.setdefault(sig([row[i] for row in points]), (1, leaves[name]))
+        for value in (0, 1, 2):
+            pool.setdefault(sig([value] * len(points)), (1, Const(idx(), value & mask, bits)))
+
+        by_size: dict[int, list[tuple[tuple[int, ...], object]]] = {1: [(k, e) for k, (_, e) in pool.items()]}
+
+        def record(signature, size, builder):
+            if signature in pool:
+                return
+            pool[signature] = (size, builder)
+            by_size.setdefault(size, []).append((signature, builder))
+            if signature == target:
+                raise _Found(builder)
+
+        try:
+            if sig(target) in pool:
+                return pool[target][1]
+            for size in range(2, budget + 1):
+                # unary operators
+                for prev_sig, prev in by_size.get(size - _BOOLEAN_COST, []):
+                    record(sig([(~v) for v in prev_sig]), size, UnaryOp(idx(), "BitwiseNeg", prev))
+                for prev_sig, prev in by_size.get(size - 1, []):
+                    record(sig([(-v) for v in prev_sig]), size, UnaryOp(idx(), "Neg", prev))
+                # binary operators, where we split the budget between the two operands
+                for op, fn, own in (
+                    ("Add", lambda a, b: a + b, 1),
+                    ("Sub", lambda a, b: a - b, 1),
+                    ("And", lambda a, b: a & b, _BOOLEAN_COST),
+                    ("Or", lambda a, b: a | b, _BOOLEAN_COST),
+                    ("Xor", lambda a, b: a ^ b, _BOOLEAN_COST),
+                ):
+                    for left_size in range(1, size - own):
+                        right_size = size - own - left_size
+                        for ls, le in by_size.get(left_size, []):
+                            for rs, re in by_size.get(right_size, []):
+                                record(
+                                    sig([fn(a, b) for a, b in zip(ls, rs)]),
+                                    size,
+                                    BinaryOp(idx(), op, [le, re], False, bits=bits),
+                                )
+        except _Found as hit:
+            return hit.expression
+        return None
+
+    def _proves_equivalent(self, original, candidate, names, leaves, bits) -> bool:
+        env = {name: claripy.BVS(f"mba_{i}", bits, explicit_name=True) for i, name in enumerate(names)}
+        try:
+            a = self._helper._to_claripy(original, env, bits)  # pylint:disable=protected-access
+            b = self._helper._to_claripy(candidate, env, bits)  # pylint:disable=protected-access
+        except (_Unsupported, KeyError):
+            return False
+        solver = claripy.Solver()
+        solver.add(a != b)
+        try:
+            return not solver.satisfiable()
+        except Exception:  # pylint:disable=broad-except
+            return False
+
+
+class _Found(Exception):
+    def __init__(self, expression):
+        super().__init__()
+        self.expression = expression
