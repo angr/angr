@@ -5,8 +5,11 @@ from typing import TYPE_CHECKING
 
 from angr import claripy
 
+from angr.ailment.statement import Assignment
 from angr.ailment.expression import (
     BinaryOp,
+    Extract,
+    Insert,
     Const,
     Convert,
     Expression,
@@ -452,3 +455,246 @@ class _Found(Exception):
     def __init__(self, expression):
         super().__init__()
         self.expression = expression
+
+
+#: The largest input space that we enumerate exhaustively, which is two bytes or one 16-bit value.
+MAX_INPUT_SPACE = 1 << 16
+#: The number of points that we sample when the input space is too large to enumerate.
+SAMPLE_POINTS = 512
+
+#: The maximum number of inputs that a value may depend on.
+MAX_COMPOSED_INPUTS = 2
+
+
+_RUNAWAY = frozenset({"<runaway>"})
+
+
+class ComposedMBASimplifier:
+    """
+    Simplify an MBA-obfuscated value by composing the definitions of the value.
+
+    The VM spreads a computation over a chain of statements. Each statement does 8-bit arithmetic on one byte lane of a
+    wider register.
+    We walk the definition chain to find the inputs of the value. Then we evaluate the chain concretely once for each
+    point of the input space.
+    """
+
+    def __init__(self, ail_graph, ail_manager: Manager | None = None, max_inputs: int = MAX_COMPOSED_INPUTS):
+        self._ail_manager = ail_manager
+        self.max_inputs = max_inputs
+        self._defs: dict[int, Expression] = {}
+        for block in ail_graph:
+            for stmt in block.statements or []:
+                if isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable):
+                    self._defs[stmt.dst.varid] = stmt.src
+        self.characterized = 0
+        self.simplified = 0
+        self._input_memo: dict[int, frozenset[str] | None] = {}
+        self._input_widths: dict[str, int] = {}
+
+    #
+    # composition
+    #
+
+    def _as_input(self, expr) -> tuple[str, int] | None:
+        """
+        Check whether an expression is an atomic input, and return its name and its width.
+
+        A byte lane reads a wide register through `Extract(reg, 8bits@k)`. We take the extracted byte as the input, and
+        we do not take the whole register.
+        """
+        if isinstance(expr, VirtualVariable):
+            if expr.varid not in self._defs:
+                return str(expr), expr.bits
+            return None
+        if isinstance(expr, Extract):
+            base = expr.base
+            if isinstance(base, VirtualVariable) and base.varid not in self._defs:
+                return str(expr), expr.bits
+            return None
+        if self._children(expr) is None:
+            return str(expr)[:64], getattr(expr, "bits", None) or 64
+        return None
+
+    def _inputs_of(self, expr, seen: frozenset[int], depth: int = 0) -> set[str] | None:
+        """Collect the leaves that a value depends on by following definitions. Return None on failure."""
+        if depth > 400:
+            return None
+        if isinstance(expr, Const):
+            return set()
+        atomic = self._as_input(expr)
+        if atomic is not None:
+            self._input_widths[atomic[0]] = atomic[1]
+            return {atomic[0]}
+        if isinstance(expr, VirtualVariable):
+            if expr.varid in self._defs and expr.varid not in seen:
+                cached = self._input_memo.get(expr.varid)
+                if cached is not None:
+                    return set(cached) if cached is not _RUNAWAY else None
+                got = self._inputs_of(self._defs[expr.varid], seen | {expr.varid}, depth + 1)
+                self._input_memo[expr.varid] = _RUNAWAY if got is None else frozenset(got)
+                return got
+            return {str(expr)}
+        children = self._children(expr)
+        if children is None:
+            return {str(expr)[:64]}  # an opaque expression such as a load, a call, or a phi
+        out: set[str] = set()
+        for child in children:
+            got = self._inputs_of(child, seen, depth + 1)
+            if got is None:
+                return None
+            out |= got
+            if len(out) > self.max_inputs:
+                return None
+        return out
+
+    @staticmethod
+    def _children(expr):
+        if isinstance(expr, BinaryOp):
+            return list(expr.operands)
+        if isinstance(expr, (UnaryOp, Convert)):
+            return [expr.operand]
+        if isinstance(expr, Extract):
+            return [expr.base]
+        if isinstance(expr, Insert):
+            return [expr.base, expr.value]
+        return None
+
+    def evaluate(self, expr, assignment: dict[str, int], cache: dict, depth: int = 0) -> int:
+        """Return the value of `expr` under a concrete assignment of the inputs."""
+        if depth > 400:
+            raise _Unsupported
+        bits = getattr(expr, "bits", None) or 64
+        mask = (1 << bits) - 1
+
+        if isinstance(expr, Const):
+            return expr.value & mask
+        atomic = self._as_input(expr)
+        if atomic is not None:
+            if atomic[0] not in assignment:
+                raise _Unsupported
+            return assignment[atomic[0]] & mask
+        if isinstance(expr, VirtualVariable):
+            key = str(expr)
+            if expr.varid in self._defs:
+                hit = cache.get(expr.varid)
+                if hit is None:
+                    hit = self.evaluate(self._defs[expr.varid], assignment, cache, depth + 1)
+                    cache[expr.varid] = hit
+                return hit & mask
+            if key not in assignment:
+                raise _Unsupported
+            return assignment[key] & mask
+        if isinstance(expr, BinaryOp):
+            a = self.evaluate(expr.operands[0], assignment, cache, depth + 1)
+            b = self.evaluate(expr.operands[1], assignment, cache, depth + 1)
+            op = expr.op
+            if op == "Add":
+                return (a + b) & mask
+            if op == "Sub":
+                return (a - b) & mask
+            if op == "Mul":
+                return (a * b) & mask
+            if op == "And":
+                return a & b & mask
+            if op == "Or":
+                return (a | b) & mask
+            if op == "Xor":
+                return (a ^ b) & mask
+            if op == "Shl":
+                return (a << (b & 0xFF)) & mask
+            if op == "Shr":
+                return (a >> (b & 0xFF)) & mask
+            raise _Unsupported
+        if isinstance(expr, UnaryOp):
+            inner = self.evaluate(expr.operand, assignment, cache, depth + 1)
+            if expr.op in _BOOLEAN_UNOPS:
+                return (~inner) & mask
+            if expr.op in _ARITH_UNOPS:
+                return (-inner) & mask
+            raise _Unsupported
+        if isinstance(expr, Convert):
+            inner = self.evaluate(expr.operand, assignment, cache, depth + 1)
+            return inner & mask
+        if isinstance(expr, Extract):
+            base = self.evaluate(expr.base, assignment, cache, depth + 1)
+            shift = self._byte_offset(expr) * 8
+            return (base >> shift) & mask
+        if isinstance(expr, Insert):
+            base = self.evaluate(expr.base, assignment, cache, depth + 1)
+            value = self.evaluate(expr.value, assignment, cache, depth + 1)
+            width = getattr(expr.value, "bits", 8)
+            shift = self._byte_offset(expr) * 8
+            field = ((1 << width) - 1) << shift
+            return ((base & ~field) | ((value << shift) & field)) & mask
+        raise _Unsupported
+
+    @staticmethod
+    def _byte_offset(expr) -> int:
+        offset = expr.offset
+        if isinstance(offset, Const):
+            return offset.value
+        raise _Unsupported
+
+    #
+    # entry point
+    #
+
+    def characterize(self, expr) -> tuple[list[str], list[int], int] | None:
+        """Return the inputs of a value and the complete table of the value over them, or None."""
+        bits = getattr(expr, "bits", None)
+        if not bits:
+            return None
+        inputs = self._inputs_of(expr, frozenset())
+        if not inputs or len(inputs) > self.max_inputs:
+            return None
+
+        names = sorted(inputs)
+        widths = [self._input_widths.get(name) for name in names]
+        if any(w is None for w in widths):
+            return None
+        space = 1
+        for w in widths:
+            space *= 1 << w
+            if space > MAX_INPUT_SPACE:
+                space = None
+                break
+
+        if space is not None:
+            points = []
+            for point in range(space):
+                assignment, rest = {}, point
+                for name, width in zip(names, widths):
+                    assignment[name] = rest & ((1 << width) - 1)
+                    rest >>= width
+                points.append(assignment)
+        else:
+            # We cannot enumerate an input that is too wide. We sample the input, and the result is not a
+            # proof.
+            points = []
+            state = 0x9E3779B97F4A7C15
+            for _ in range(SAMPLE_POINTS):
+                assignment = {}
+                for name, width in zip(names, widths):
+                    state = (state * 6364136223846793005 + 1442695040888963407) & 0xFFFFFFFFFFFFFFFF
+                    assignment[name] = state & ((1 << width) - 1)
+                points.append(assignment)
+
+        table = []
+        for assignment in points:
+            try:
+                table.append(self.evaluate(expr, assignment, {}))
+            except (_Unsupported, RecursionError):
+                return None
+        self.characterized += 1
+        return names, table, space if space is not None else -len(points)
+
+    @staticmethod
+    def _width_of(name: str) -> int | None:
+        """Return the bit width of an input, which we parse from its printed form such as `vvar_15180{s-16|1b}`."""
+        if "|" not in name or "b}" not in name:
+            return None
+        try:
+            return int(name.split("|")[-1].split("b}")[0]) * 8
+        except ValueError:
+            return None
