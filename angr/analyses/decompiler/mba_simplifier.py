@@ -459,6 +459,9 @@ class _Found(Exception):
 
 #: The largest input space that we enumerate exhaustively, which is two bytes or one 16-bit value.
 MAX_INPUT_SPACE = 1 << 16
+#: The number of points in the signature that the search uses as the key.
+SEARCH_SIGNATURE_POINTS = 64
+
 #: The number of points that we sample when the input space is too large to enumerate.
 SAMPLE_POINTS = 512
 
@@ -467,6 +470,9 @@ MAX_COMPOSED_INPUTS = 2
 
 
 _RUNAWAY = frozenset({"<runaway>"})
+
+
+_MISSING = object()
 
 
 class ComposedMBASimplifier:
@@ -491,6 +497,9 @@ class ComposedMBASimplifier:
         self.simplified = 0
         self._last_points: list[dict[str, int]] = []
         self.narrowed = False
+        self._char_cache: dict[str, object] = {}
+        self._simplify_cache: dict[str, object] = {}
+        self.cache_hits = 0
         self._input_memo: dict[int, frozenset[str] | None] = {}
         self._input_widths: dict[str, int] = {}
         self._input_exprs: dict[str, Expression] = {}
@@ -646,6 +655,17 @@ class ComposedMBASimplifier:
 
     def characterize(self, expr) -> tuple[list[str], list[int], int] | None:
         """Return the inputs of a value and the complete table of the value over them, or None."""
+        key = str(expr)
+        cached = self._char_cache.get(key, _MISSING)
+        if cached is not _MISSING:
+            self.cache_hits += 1
+            got, self._last_points, self.narrowed = cached
+            return got
+        got = self._characterize_uncached(expr)
+        self._char_cache[key] = (got, self._last_points, self.narrowed)
+        return got
+
+    def _characterize_uncached(self, expr) -> tuple[list[str], list[int], int] | None:
         bits = getattr(expr, "bits", None)
         if not bits:
             return None
@@ -771,6 +791,25 @@ class ComposedMBASimplifier:
         return total
 
     def simplify(self, expr, max_cost: int = 9):
+        """A cached wrapper of `_simplify_uncached`."""
+        key = (str(expr), max_cost)
+        cached = self._simplify_cache.get(key, _MISSING)
+        if cached is _MISSING:
+            cached = self._simplify_uncached(expr, max_cost)
+            self._simplify_cache[key] = cached
+        else:
+            self.cache_hits += 1
+        if cached is None:
+            return None
+        # each use needs its own atom indices, so we return a copy
+        if self._ail_manager is not None:
+            try:
+                return cached.deep_copy(self._ail_manager)
+            except Exception:  # pylint:disable=broad-except
+                return cached
+        return cached
+
+    def _simplify_uncached(self, expr, max_cost: int = 9):
         """
         Return the simplest expression that behaves like this value, or None.
 
@@ -791,7 +830,23 @@ class ComposedMBASimplifier:
         points = self._last_points
         bits = getattr(expr, "bits", None) or 8
         mask = (1 << bits) - 1
-        target = tuple(v & mask for v in table)
+        full_target = tuple(v & mask for v in table)
+
+        # We use a subsample of the table as the key of the search. We check each match against every point
+        # before we accept the match.
+        stride = max(1, len(full_target) // SEARCH_SIGNATURE_POINTS)
+        probe_idx = list(range(0, len(full_target), stride))[:SEARCH_SIGNATURE_POINTS]
+        target = tuple(full_target[i] for i in probe_idx)
+
+        def confirmed(candidate) -> bool:
+            """Check that a candidate agrees with the target on every point."""
+            try:
+                for i, value in enumerate(full_target):
+                    if self.evaluate(candidate, points[i], {}) & mask != value:
+                        return False
+            except (_Unsupported, RecursionError):
+                return False
+            return True
 
         # we replace the whole definition chain of the value, so we use the cost of the chain
         original_cost = self._composed_cost(expr)
@@ -808,17 +863,17 @@ class ComposedMBASimplifier:
                 return False
             pool[signature] = (cost, builder)
             by_cost.setdefault(cost, []).append((signature, builder))
-            return signature == target
+            return signature == target and confirmed(builder)
 
         for name in names:
             source = self._input_exprs.get(name)
             if source is None:
                 return None
-            if add(tuple(p[name] & mask for p in points), 1, source):
+            if add(tuple(points[i][name] & mask for i in probe_idx), 1, source):
                 self.simplified += 1
                 return source
         for value in (0, 1, 2):
-            if add(tuple(value & mask for _ in points), 1, Const(idx(), value & mask, bits)):
+            if add(tuple(value & mask for _ in probe_idx), 1, Const(idx(), value & mask, bits)):
                 self.simplified += 1
                 return Const(idx(), value & mask, bits)
 
