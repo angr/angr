@@ -32,6 +32,8 @@ use pyo3::types::{PyDict, PyMapping, PyTuple};
 use pyo3::{Borrowed, Py, PyAny};
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::ailment::Addr;
+
 /// Value stored in the `extras` bucket for cold / unknown tag keys.
 ///
 /// The primitive variants serde-round-trip cleanly; the `Opaque` variant
@@ -47,6 +49,18 @@ pub enum TagExtra {
     StrList(Vec<String>),
     /// Non-primitive Python value. Serde skips it.
     Opaque(#[serde(skip_serializing, deserialize_with = "deserialize_none")] Py<PyAny>),
+    /// Values above `i64::MAX`. Postcard uses variant indices, so append new variants.
+    UInt(u64),
+}
+
+impl TagExtra {
+    /// Store an unsigned value in its canonical signed or unsigned variant.
+    fn from_u64(v: u64) -> Self {
+        match i64::try_from(v) {
+            Ok(i) => TagExtra::Int(i),
+            Err(_) => TagExtra::UInt(v),
+        }
+    }
 }
 
 impl PartialEq for TagExtra {
@@ -55,6 +69,7 @@ impl PartialEq for TagExtra {
         match (self, other) {
             (Bool(a), Bool(b)) => a == b,
             (Int(a), Int(b)) => a == b,
+            (UInt(a), UInt(b)) => a == b,
             (Float(a), Float(b)) => a == b,
             (Str(a), Str(b)) => a == b,
             (IntList(a), IntList(b)) => a == b,
@@ -104,6 +119,7 @@ pub enum TagKey {
 enum TagValueKind {
     Bool,
     Int,
+    Addr,
     Str,
     IntList,
 }
@@ -157,7 +173,8 @@ impl TagKey {
     /// accept any primitive).
     fn value_kind(&self) -> Option<TagValueKind> {
         Some(match self {
-            TagKey::DerefSrcAddr | TagKey::OrigInsAddr | TagKey::WriteSize => TagValueKind::Int,
+            TagKey::DerefSrcAddr | TagKey::OrigInsAddr => TagValueKind::Addr,
+            TagKey::WriteSize => TagValueKind::Int,
             TagKey::AlwaysPropagate
             | TagKey::ExtraDef
             | TagKey::IsPrototypeGuessed
@@ -170,6 +187,18 @@ impl TagKey {
     }
 }
 
+/// Extract an address-like integer, trying `u64` first for high addresses but
+/// retaining the negative values accepted by the previous signed fields.
+fn addr_from_py(value: &Bound<'_, PyAny>) -> PyResult<TagExtra> {
+    match value.extract::<u64>() {
+        Ok(u) => Ok(TagExtra::from_u64(u)),
+        Err(unsigned_err) => match value.extract::<i64>() {
+            Ok(i) => Ok(TagExtra::Int(i)),
+            Err(_) => Err(unsigned_err),
+        },
+    }
+}
+
 /// Convert an arbitrary Python primitive into a [`TagExtra`]. Non-primitive
 /// values fall back to `Opaque` (held but not serialized).
 fn extra_from_py(value: &Bound<'_, PyAny>) -> TagExtra {
@@ -177,6 +206,8 @@ fn extra_from_py(value: &Bound<'_, PyAny>) -> TagExtra {
         TagExtra::Bool(b)
     } else if let Ok(i) = value.extract::<i64>() {
         TagExtra::Int(i)
+    } else if let Ok(u) = value.extract::<u64>() {
+        TagExtra::UInt(u)
     } else if let Ok(f) = value.extract::<f64>() {
         TagExtra::Float(f)
     } else if let Ok(s) = value.extract::<String>() {
@@ -199,6 +230,7 @@ impl<'py> IntoPyObject<'py> for &TagExtra {
         match self {
             TagExtra::Bool(b) => b.into_bound_py_any(py),
             TagExtra::Int(i) => i.into_bound_py_any(py),
+            TagExtra::UInt(u) => u.into_bound_py_any(py),
             TagExtra::Float(f) => f.into_bound_py_any(py),
             TagExtra::Str(s) => s.into_bound_py_any(py),
             TagExtra::IntList(l) => l.into_bound_py_any(py),
@@ -212,8 +244,10 @@ impl<'py> IntoPyObject<'py> for &TagExtra {
 /// `extras`. See the module docs.
 #[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Tags {
-    pub ins_addr: Option<i64>,
-    pub vex_block_addr: Option<i64>,
+    #[serde(with = "crate::ailment::addr_repr::option")]
+    pub ins_addr: Option<Addr>,
+    #[serde(with = "crate::ailment::addr_repr::option")]
+    pub vex_block_addr: Option<Addr>,
     pub vex_stmt_idx: Option<i32>,
     pub block_idx: Option<i32>,
     /// Cold known keys and arbitrary custom keys, keyed by [`TagKey`]. Hot
@@ -365,6 +399,7 @@ impl Tags {
                 let extra = match other.value_kind() {
                     Some(TagValueKind::Bool) => TagExtra::Bool(value.extract()?),
                     Some(TagValueKind::Int) => TagExtra::Int(value.extract()?),
+                    Some(TagValueKind::Addr) => addr_from_py(value)?,
                     Some(TagValueKind::Str) => TagExtra::Str(value.extract()?),
                     Some(TagValueKind::IntList) => TagExtra::IntList(value.extract()?),
                     None => extra_from_py(value),
@@ -794,6 +829,51 @@ mod tests {
     }
 
     #[test]
+    fn address_keys_are_declared_addresses() {
+        for k in [TagKey::DerefSrcAddr, TagKey::OrigInsAddr] {
+            assert!(matches!(k.value_kind(), Some(TagValueKind::Addr)));
+        }
+        assert!(matches!(
+            TagKey::WriteSize.value_kind(),
+            Some(TagValueKind::Int)
+        ));
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn int_tag_layout() {
+        assert_eq!(std::mem::size_of::<TagExtra>(), 32);
+        assert_eq!(std::mem::align_of::<TagExtra>(), 8);
+    }
+
+    #[test]
+    fn unsigned_int_tag_is_canonical() {
+        assert_eq!(TagExtra::from_u64(0), TagExtra::Int(0));
+        assert_eq!(TagExtra::from_u64(i64::MAX as u64), TagExtra::Int(i64::MAX));
+        assert_eq!(
+            TagExtra::from_u64(1 << 63),
+            TagExtra::UInt(0x8000_0000_0000_0000)
+        );
+        assert_eq!(TagExtra::from_u64(u64::MAX), TagExtra::UInt(u64::MAX));
+    }
+
+    #[test]
+    fn int_tag_keeps_its_released_encoding() {
+        for v in [0i64, 1, -1, i64::MIN, i64::MAX] {
+            let bytes = postcard::to_allocvec(&TagExtra::Int(v)).unwrap();
+            assert_eq!(bytes[0], 1, "variant index moved for {v}");
+            let back: TagExtra = postcard::from_bytes(&bytes).unwrap();
+            assert_eq!(back, TagExtra::Int(v));
+        }
+        for v in [1u64 << 63, u64::MAX] {
+            let bytes = postcard::to_allocvec(&TagExtra::UInt(v)).unwrap();
+            assert_eq!(bytes[0], 7);
+            let back: TagExtra = postcard::from_bytes(&bytes).unwrap();
+            assert_eq!(back, TagExtra::UInt(v));
+        }
+    }
+
+    #[test]
     fn serde_round_trip_hot_cold_custom() {
         let mut t = Tags {
             ins_addr: Some(0x4000),
@@ -805,6 +885,11 @@ mod tests {
         t.insert_extra(TagKey::RegName, TagExtra::Str("rax".into()));
         t.insert_extra(TagKey::Uninitialized, TagExtra::Bool(true));
         t.insert_extra(TagKey::Custom("mine".into()), TagExtra::Int(99));
+        t.insert_extra(TagKey::Custom("negative".into()), TagExtra::Int(-8));
+        t.insert_extra(
+            TagKey::DerefSrcAddr,
+            TagExtra::from_u64(0xffff_ffff_8100_0330),
+        );
 
         let bytes = postcard::to_allocvec(&t).unwrap();
         let back: Tags = postcard::from_bytes(&bytes).unwrap();

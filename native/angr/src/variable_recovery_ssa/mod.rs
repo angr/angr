@@ -11,6 +11,7 @@ use pyo3::intern;
 use pyo3::types::{PyList, PyTuple};
 use rustc_hash::FxHashMap;
 
+use crate::ailment::Addr;
 use crate::ailment::ail_stmt::Statement;
 use crate::ailment::block::Block;
 use crate::claripy::prelude::*;
@@ -270,7 +271,7 @@ fn run<'py>(
     successors: Vec<Vec<usize>>,
     flags: Vec<(bool, bool)>,
     config: (
-        i64,
+        Addr,
         u32,
         i64,
         u32,

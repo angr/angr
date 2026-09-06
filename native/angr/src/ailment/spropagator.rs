@@ -16,6 +16,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PySet, PyString, PyTuple};
 
+use crate::ailment::Addr;
 use crate::ailment::ail_expr::{
     AilExpression, CFGTarget, ExprHeader, ExprInner, Expression, OIdent,
 };
@@ -401,7 +402,7 @@ pub(crate) fn int_equals_float(x: i128, y: f64) -> bool {
 }
 
 /// Python `value == addr` for the value of a constant.
-fn const_equals(value: &ConstValue, addr: i64) -> bool {
+fn const_equals(value: &ConstValue, addr: Addr) -> bool {
     match value {
         ConstValue::Int(v) => *v == addr as i128,
         ConstValue::Float(f) => int_equals_float(addr as i128, *f),
@@ -1402,7 +1403,7 @@ impl<'a, 'py> Run<'a, 'py> {
     fn is_last_reg_write_in_insn(
         &self,
         def: StmtRef,
-        ins_addr: i64,
+        ins_addr: Addr,
         reg_offset: i64,
     ) -> ResultAndReason<bool> {
         let block = &self.blocks[def.0 as usize];
@@ -1443,7 +1444,7 @@ impl<'a, 'py> Run<'a, 'py> {
         varid: i64,
         use_ref: StmtRef,
         reg_offset: i64,
-        func_addr: Option<i64>,
+        func_addr: Option<Addr>,
     ) -> ResultAndReason<Option<i128>> {
         let use_block = &self.blocks[use_ref.0 as usize];
         let use_ins = use_block.du.ins_addrs[use_ref.1];
@@ -1486,7 +1487,7 @@ impl<'a, 'py> Run<'a, 'py> {
         tracker: &Bound<'py, PyAny>,
         arch: &ArchInfo,
         bp_as_gpr: &Bound<'py, PyAny>,
-        func_addr: Option<i64>,
+        func_addr: Option<Addr>,
         manager: &Bound<'py, Manager>,
     ) -> ResultAndReason<()> {
         let py = self.py;
@@ -1728,14 +1729,14 @@ impl<'a, 'py> Run<'a, 'py> {
 /// The stack pointer tracker of the caller. We ask it once for each instruction and register.
 struct SpTracker<'a, 'py> {
     tracker: &'a Bound<'py, PyAny>,
-    memo: HashMap<(Option<i64>, i64, bool), Option<i128>>,
+    memo: HashMap<(Option<Addr>, i64, bool), Option<i128>>,
 }
 
 impl<'py> SpTracker<'_, 'py> {
     /// `offset_after(ins_addr, reg_offset)` if `after`, else `offset_before(ins_addr, reg_offset)`.
     fn offset(
         &mut self,
-        ins_addr: Option<i64>,
+        ins_addr: Option<Addr>,
         reg_offset: i64,
         after: bool,
     ) -> ResultAndReason<Option<i128>> {
@@ -1782,7 +1783,7 @@ pub fn spropagator_run<'py>(
     sp_tracker: Option<&Bound<'py, PyAny>>,
     arch_info: Option<ArchInfo>,
     bp_as_gpr: &Bound<'py, PyAny>,
-    func_addr: Option<i64>,
+    func_addr: Option<Addr>,
     ail_manager: &Bound<'py, PyAny>,
     replacements: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PySet>> {
@@ -1820,7 +1821,7 @@ fn run<'py>(
     sp_tracker: Option<&Bound<'py, PyAny>>,
     arch_info: Option<ArchInfo>,
     bp_as_gpr: &Bound<'py, PyAny>,
-    func_addr: Option<i64>,
+    func_addr: Option<Addr>,
     manager: Option<&Bound<'py, Manager>>,
     replacements: &Bound<'py, PyDict>,
 ) -> ResultAndReason<Bound<'py, PySet>> {
@@ -1847,7 +1848,7 @@ fn run<'py>(
     };
 
     // the blocks and their def/use sites
-    let mut index: HashSet<(i64, i64)> = HashSet::new();
+    let mut index: HashSet<(Addr, i64)> = HashSet::new();
     for item in blocks.try_iter()? {
         let item = item?;
         let Ok(block) = item.cast::<Block>() else {
