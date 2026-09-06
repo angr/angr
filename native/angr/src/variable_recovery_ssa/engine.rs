@@ -12,6 +12,7 @@ use pyo3::types::{PyDict, PyList};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::types::{ConstKey, Constraint, Label, Ty, TyKey, TypeVars};
+use crate::ailment::Addr;
 use crate::ailment::ail_expr::{AilExpression, ExprInner, OIdent, ParameterOIdent};
 use crate::ailment::ail_stmt::AilStatement;
 use crate::ailment::enums::VirtualVariableCategory;
@@ -20,7 +21,7 @@ use crate::claripy::prelude::*;
 pub type Val = AstRef<'static>;
 pub type VarId = u32;
 pub type VarList = Vec<(i64, VarId)>;
-type StmtKey = (i64, i64, usize);
+type StmtKey = (Addr, i64, usize);
 type VarOffsets = Vec<(VarId, Option<i64>)>;
 /// The type variable of an argument, the callee, the index and the type of the parameter, and the identifier of the
 /// argument if the argument is a virtual variable.
@@ -294,14 +295,14 @@ pub struct VarTypes {
 pub struct PendingPhi {
     pub block: usize,
     pub stmt_idx: usize,
-    pub ins_addr: Option<i64>,
+    pub ins_addr: Option<Addr>,
     pub phi: Arc<AilExpression>,
     pub tv: Ty,
     pub vvars: Vec<Arc<AilExpression>>,
 }
 
 pub struct BlockInfo {
-    pub addr: i64,
+    pub addr: Addr,
     pub idx: i64,
     pub idx_py: Py<PyAny>,
     pub stmts: Vec<Py<crate::ailment::ail_stmt::Statement>>,
@@ -351,7 +352,7 @@ pub struct Engine<'py> {
     pub blocks: Vec<BlockInfo>,
     pub block: usize,
     pub stmt_idx: usize,
-    pub ins_addr: Option<i64>,
+    pub ins_addr: Option<Addr>,
     pub tmps: FxHashMap<i64, R>,
 
     pub pending_phis: Vec<PendingPhi>,
@@ -797,7 +798,7 @@ impl<'py> Engine<'py> {
 
     // The variable manager of the function
 
-    fn key(&self) -> (i64, i64, usize) {
+    fn key(&self) -> StmtKey {
         let b = &self.blocks[self.block];
         (b.addr, b.idx, self.stmt_idx)
     }

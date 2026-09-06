@@ -20,6 +20,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 
+use crate::ailment::Addr;
 use crate::ailment::ail_expr::{
     AilExpression, CFGTarget, ExprInner, Expression, OIdent, RoundingModeOrExpr,
 };
@@ -68,6 +69,7 @@ pub(crate) fn tag_truthy(py: Python<'_>, tags: &Tags, key: &TagKey) -> bool {
         None => false,
         Some(TagExtra::Bool(b)) => *b,
         Some(TagExtra::Int(i)) => *i != 0,
+        Some(TagExtra::UInt(i)) => *i != 0,
         Some(TagExtra::Float(f)) => *f != 0.0,
         Some(TagExtra::Str(s)) => !s.is_empty(),
         Some(TagExtra::IntList(v)) => !v.is_empty(),
@@ -1100,12 +1102,12 @@ impl VexHelperFinder {
 /// garbage collector to track. ``collect_uses_defs`` builds the Python values on each request.
 #[derive(Debug)]
 pub struct BlockDefUse {
-    pub(crate) addr: i64,
+    pub(crate) addr: Addr,
     pub(crate) idx: i64,
     /// version of the statements list the sites were taken from
     version: u64,
     /// ``ins_addr`` of every statement
-    pub(crate) ins_addrs: Vec<Option<i64>>,
+    pub(crate) ins_addrs: Vec<Option<Addr>>,
     /// vvar definitions in traversal order
     pub(crate) vvar_defs: Vec<VVarSite>,
     /// vvar uses in traversal order
@@ -1142,7 +1144,7 @@ pub struct BlockDefUse {
 
 impl BlockDefUse {
     /// True iff the block still holds the statements that were scanned.
-    fn matches(&self, addr: i64, idx: i64, stmts: &Bound<'_, PyList>) -> bool {
+    fn matches(&self, addr: Addr, idx: i64, stmts: &Bound<'_, PyList>) -> bool {
         addr == self.addr && idx == self.idx && StatementList::version_of(stmts) == self.version
     }
 }
@@ -1226,7 +1228,7 @@ fn is_kept_for_side_effects(stmt: &AilStatement, has_call: bool) -> bool {
 /// entry contributes nothing.
 fn scan_block(
     py: Python<'_>,
-    addr: i64,
+    addr: Addr,
     idx: i64,
     stmts: &Bound<'_, PyList>,
 ) -> PyResult<(BlockDefUse, bool)> {
@@ -1239,7 +1241,7 @@ fn scan_block(
         phi_dst_varid: None,
     };
     let cacheable = version != 0;
-    let mut ins_addrs: Vec<Option<i64>> = Vec::with_capacity(stmts.len());
+    let mut ins_addrs: Vec<Option<Addr>> = Vec::with_capacity(stmts.len());
     let mut argless_calls = Vec::new();
     let mut assign_dsts: Vec<Option<i64>> = Vec::with_capacity(stmts.len());
     let mut has_call: Vec<bool> = Vec::with_capacity(stmts.len());
@@ -1439,7 +1441,7 @@ pub fn collect_uses_defs<'py>(
         }
         if tmp_deflocs.is_some() || tmp_uselocs.is_some() {
             let tmp_cls = tmp_atom(py)?;
-            let block_loc = PyTuple::new(py, [du.addr, du.idx])?;
+            let block_loc = (du.addr, du.idx).into_pyobject(py)?;
             if let Some(td) = tmp_deflocs
                 && !du.tmp_defs.is_empty()
             {
@@ -1505,7 +1507,7 @@ type RegDefs = IndexMap<(i64, u32), (usize, i64)>;
 pub struct UsesDefs {
     blocks: Vec<Arc<BlockDefUse>>,
     /// ``(addr, idx)`` of each block -> its index in ``blocks``
-    block_index: HashMap<(i64, i64), u32>,
+    block_index: HashMap<(Addr, i64), u32>,
     defs: IndexMap<i64, SiteRef>,
     uses: IndexMap<i64, Vec<SiteRef>>,
     /// ``AILCodeLocation`` of the statements asked about so far, per block
@@ -1928,7 +1930,7 @@ impl UsesDefs {
             if du.argless_calls.is_empty() {
                 continue;
             }
-            let block_loc = PyTuple::new(py, [du.addr, du.idx])?;
+            let block_loc = (du.addr, du.idx).into_pyobject(py)?;
             for stmt_idx in &du.argless_calls {
                 out.append((&block_loc, *stmt_idx))?;
             }
@@ -2021,7 +2023,7 @@ impl UsesDefs {
     }
 
     /// The varids whose definitions are in one block.
-    fn vvar_def_ids_in_block(&self, addr: i64, idx: i64) -> Vec<i64> {
+    fn vvar_def_ids_in_block(&self, addr: Addr, idx: i64) -> Vec<i64> {
         let Some(bi) = self.block_index.get(&(addr, idx)) else {
             return Vec::new();
         };
@@ -2093,7 +2095,7 @@ impl UsesDefs {
     }
 
     /// The varids used at one statement, once per use.
-    fn uses_at(&self, addr: i64, idx: i64, stmt_idx: usize) -> Vec<i64> {
+    fn uses_at(&self, addr: Addr, idx: i64, stmt_idx: usize) -> Vec<i64> {
         let Some(bi) = self.block_index.get(&(addr, idx)) else {
             return Vec::new();
         };
@@ -2108,7 +2110,7 @@ impl UsesDefs {
     }
 
     /// The varids defined at one statement.
-    fn defs_at(&self, addr: i64, idx: i64, stmt_idx: usize) -> Vec<i64> {
+    fn defs_at(&self, addr: Addr, idx: i64, stmt_idx: usize) -> Vec<i64> {
         let Some(bi) = self.block_index.get(&(addr, idx)) else {
             return Vec::new();
         };
@@ -2197,7 +2199,7 @@ impl UsesDefs {
         edited_blocks: &Bound<'_, PyAny>,
     ) -> PyResult<Self> {
         let mut blocks = self.blocks.clone();
-        let mut added: HashMap<(i64, i64), usize> = HashMap::new();
+        let mut added: HashMap<(Addr, i64), usize> = HashMap::new();
         for item in edited_blocks.try_iter()? {
             let item = item?;
             let block = item.cast::<Block>().map_err(|_| {
@@ -2260,7 +2262,7 @@ impl UsesDefs {
         removed: &Bound<'py, PySet>,
         propagator_dead: &Bound<'py, PySet>,
         func_args: Option<&Bound<'py, PyAny>>,
-        implicit_uses: Vec<(i64, i64, i64, usize)>,
+        implicit_uses: Vec<(i64, Addr, i64, usize)>,
         retpoints: &Bound<'py, PySet>,
         stackarg_vvars: Option<&Bound<'py, PySet>>,
         remove_dead_memdefs: bool,
@@ -2352,7 +2354,7 @@ impl UsesDefs {
         let mut implicit_at: HashMap<usize, Vec<usize>> = HashMap::new();
         let mut implicit_ids: HashSet<i64> = HashSet::new();
         if !implicit_uses.is_empty() {
-            let block_of: HashMap<(i64, i64), usize> = self
+            let block_of: HashMap<(Addr, i64), usize> = self
                 .blocks
                 .iter()
                 .enumerate()
@@ -2644,7 +2646,7 @@ impl UsesDefs {
                     }
                 }
             }
-            let block_loc = PyTuple::new(py, [du.addr, du.idx])?;
+            let block_loc = (du.addr, du.idx).into_pyobject(py)?;
             for (tmp_idx, s) in merged {
                 out.append((&block_loc, defs[&tmp_idx], s))?;
             }

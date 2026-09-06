@@ -31,6 +31,14 @@ from typing import Any, ClassVar, Self
 from angr.code_location import AILCodeLocation
 
 # ---------------------------------------------------------------------------
+# Addresses
+# ---------------------------------------------------------------------------
+
+# An AIL address is an unsigned 64-bit guest address. INVALID_ADDR is the
+# address of a node that stands for control flow rather than for lifted code.
+INVALID_ADDR: int
+
+# ---------------------------------------------------------------------------
 # Tags
 # ---------------------------------------------------------------------------
 

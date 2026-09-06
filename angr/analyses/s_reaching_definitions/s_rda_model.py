@@ -456,9 +456,10 @@ class SRDAModel:
         self, block_loc: AILCodeLocation
     ) -> set[Definition[atoms.VirtualVariable | atoms.Tmp, AILCodeLocation]]:
         sites = self.current_sites
-        extern = AILCodeLocation.make_extern(0)
-        if block_loc.addr == extern.addr and block_loc.block_idx == extern.block_idx:
-            vvar_ids = self.extern_vvar_ids()
+        if block_loc.is_extern:
+            # Only make_extern's block owns definitions. A converted ExternalCodeLocation has no block.
+            extern = AILCodeLocation.make_extern(0)
+            vvar_ids = self.extern_vvar_ids() if block_loc.block_idx == extern.block_idx else []
         else:
             vvar_ids = sites.vvar_def_ids_in_block(block_loc.addr, block_loc.block_idx)
         s: set[Definition[atoms.VirtualVariable | atoms.Tmp, AILCodeLocation]] = set()

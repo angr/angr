@@ -101,6 +101,23 @@ def make_blocks() -> list[Block]:
 
 
 class TestBlockDefUse(unittest.TestCase):
+    def test_high_address_sites(self):
+        addr = 0xFFFFFFFF81000330
+        block = Block(
+            addr,
+            statements=[
+                Assignment(0, vv(1, 2), Const(2, 3, 64), ins_addr=addr),
+                Return(1, [vv(3, 2)], ins_addr=addr + 4),
+            ],
+            idx=-1,
+        )
+        sites = UsesDefs([block])
+        assert sites.vvar_def_ids_in_block(addr, -1) == [2]
+        assert sites.defs_at(addr, -1, 0) == [2]
+        assert sites.uses_at(addr, -1, 1) == [2]
+        _, loc = sites.vvar_defs()[2]
+        assert loc.block_addr == loc.ins_addr == addr
+
     def test_replaced_statement_invalidates_that_block_only(self):
         b0 = make_blocks()[0]
         b1 = b0.copy()

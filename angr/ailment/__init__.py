@@ -5,7 +5,7 @@ import logging
 import pyvex
 
 from angr.engines.pcode.lifter import IRSB as PCodeIRSB
-from angr.rustylib.ailment import BinaryOpKind, ExpressionKind, UnaryOpKind, VEXIRSBConverter
+from angr.rustylib.ailment import INVALID_ADDR, BinaryOpKind, ExpressionKind, UnaryOpKind, VEXIRSBConverter
 
 from . import expression, statement
 from .block import Block
@@ -44,6 +44,7 @@ class IRSBConverter(Converter):
 
 
 __all__ = [
+    "INVALID_ADDR",
     "AILBlockRewriter",
     "AILBlockViewer",
     "AILBlockWalker",
