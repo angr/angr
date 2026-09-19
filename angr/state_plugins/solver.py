@@ -951,17 +951,11 @@ class SimSolver(SimStatePlugin, SupportsMerge):
         """
         Rebuild the Claripy frontend with a fresh Z3 context and restore the replacement rules.
         """
-        rf = self._solver
-
+        old = self._solver
         self.reload_solver()
-
-        rf2 = self._solver
-        if hasattr(rf2, "_replacements"):
-            repl = dict(getattr(rf, "_replacements", {}))
-            rf2._replacements = repl
-        if hasattr(rf2, "_replacement_cache"):
-            repl = dict(getattr(rf, "_replacements", {}))
-            rf2._replacement_cache = repl
+        new = self._solver
+        if isinstance(old, claripy.SolverReplacement) and isinstance(new, claripy.SolverReplacement):
+            new.import_replacements(old)
 
     @overload
     def eval_atmost(self, e: claripy.ast.BV, n: int, cast_to: None = ..., **kwargs) -> list[int]: ...
