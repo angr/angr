@@ -3057,9 +3057,12 @@ class CFGConcreteExecution(ForwardAnalysis, CFGBase):    # pylint: disable=abstr
                 old_solver = new_state.solver._solver
                 new_solver = old_solver.blank_copy()
                 new_solver.add(preserved_constraints)
-                if isinstance(new_solver, claripy.SolverReplacement):
-                    # `blank_copy` drops the replacements that the old solver collected, so we import them
+                try:
+                    # blank_copy drops the replacements that the old solver collected, so we import them.
+                    # A solver that is not a replacement solver raises ClaripyError.
                     new_solver.import_replacements(old_solver)
+                except claripy.errors.ClaripyError:
+                    pass
                 new_state.solver._stored_solver = new_solver
                 # Swap them
                 saved_state, job.state = job.state, new_state
