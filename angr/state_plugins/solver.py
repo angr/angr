@@ -6,7 +6,7 @@ import os
 import time
 from typing import Any, TypeVar, overload
 
-from claripy.errors import ClaripyZ3Error
+from angr.claripy.errors import ClaripySolverInterruptError
 
 from angr import claripy
 from angr import sim_options as o
@@ -943,7 +943,7 @@ class SimSolver(SimStatePlugin, SupportsMerge):
                 return kwargs.pop("default")
             raise
         # we only catch Z3 timeouts and interrupts
-        except (ClaripyZ3Error, claripy.ClaripySolverInterruptError):
+        except (ClaripySolverInterruptError, claripy.ClaripySolverInterruptError):
             self._reload_frontend_preserve_replacements()
             raise
 
