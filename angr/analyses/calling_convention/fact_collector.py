@@ -567,6 +567,8 @@ class FactCollector(Analysis):
         init_state.bp_value = init_state.sp_value
 
         traversed = set()
+        # nodes that are already in the queue
+        enqueued = set()
         # the last element marks a tail call
         queue: list[
             tuple[
@@ -667,7 +669,9 @@ class FactCollector(Analysis):
                     elif edge_type == "transition" and not outside:
                         if succ not in traversed:
                             successor_added = True
-                            queue.append((depth + 1, state.copy(), succ, None, False))
+                            if succ not in enqueued:
+                                enqueued.add(succ)
+                                queue.append((depth + 1, state.copy(), succ, None, False))
                     elif edge_type in {"call", "syscall"} or (edge_type == "transition" and outside):
                         # a call or a tail-call
                         # note that it's ok to traverse a called function multiple times
