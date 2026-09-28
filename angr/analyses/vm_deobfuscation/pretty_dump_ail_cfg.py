@@ -380,7 +380,11 @@ class PrettyVariableObj(PrettyBlockCodeObj):
 # Output Linear AIL
 #
 
-def pretty_dump_ail_cfg(ail_cfg, proj, output="ail_cfg.pickle"):
+def pretty_dump_ail_cfg(ail_cfg, proj, output=None):
+    # when `output` is None, we use the artifacts directory of the project
+    if output is None:
+        from angr.utils.pushan_artifacts import store_for
+        output = store_for(proj).path("ail_cfg.pickle")
     str_cfg = nx.DiGraph()
     str_cfg.name = ail_cfg.name
     proj_cfg = proj.kb.cfgs.get_most_accurate()
