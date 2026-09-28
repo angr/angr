@@ -8,6 +8,7 @@ from angr.analyses.decompiler.optimization_passes import (
     ConstantDereferencesSimplifier,
     DeadblockRemover,
     DefortifyCalls,
+    DuplicateBranchMerger,
     DetermineLoadSizes,
     EagerStdStringConcatenationPass,
     ExclusiveAccessLoopSimplifier,
@@ -81,6 +82,7 @@ preset_fast = DecompilationPreset(
         LoweredSwitchSimplifier,
         ReturnDuplicatorLow,
         ReturnDeduplicator,
+        DuplicateBranchMerger,
         FlipBooleanCmp,
         LoopConditionMSERewriter,
         # Simplify string transformation loops before other inlined string/memory operations use simplified output
