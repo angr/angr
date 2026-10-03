@@ -50,11 +50,40 @@ class DeadblockRemover(OptimizationPass):
 
         dead_edges = self._find_dead_edges(cond_proc, acyclic_graph)
         unreachable = {blk for blk, cond in cond_proc.reaching_conditions.items() if claripy.is_false(cond)}
+        if unreachable and not self._entry_is_a_source(acyclic_graph):
+            # recover_reaching_conditions() starts every path at a block with no in-edges. When the entry block has an
+            # in-edge, a False condition may only say that a block cannot be reached from those other blocks, and the
+            # entry block itself can be one of them. Keep only the blocks that stay False when paths may also start at
+            # the entry. The edge conditions _find_dead_edges() reads do not depend on where the paths start.
+            unreachable &= self._unreachable_with_entry_as_start(acyclic_graph)
         if not dead_edges and not unreachable:
             return False, None
 
         cache = {"unreachable": unreachable, "dead_edges": dead_edges}
         return True, cache
+
+    def _entry_block(self, acyclic_graph: networkx.DiGraph):
+        return next((blk for blk in acyclic_graph if (blk.addr, blk.idx) == self.entry_node_addr), None)
+
+    def _entry_is_a_source(self, acyclic_graph: networkx.DiGraph) -> bool:
+        entry = self._entry_block(acyclic_graph)
+        return entry is not None and acyclic_graph.in_degree(entry) == 0
+
+    def _unreachable_with_entry_as_start(self, acyclic_graph: networkx.DiGraph) -> set:
+        """
+        The blocks whose reaching condition is False once the entry block's in-edges are dropped, so that the entry
+        block is a source and paths may start there. The entry block itself is never among them.
+        """
+        entry = self._entry_block(acyclic_graph)
+        if entry is None:
+            return set()
+        graph = acyclic_graph.copy()
+        graph.remove_edges_from(list(graph.in_edges(entry)))
+        cond_proc = ConditionProcessor(self.project.arch, self.manager)
+        cond_proc.recover_reaching_conditions(
+            region=None, graph=graph, simplify_conditions=False, with_guarding_conditions=False
+        )
+        return {blk for blk, cond in cond_proc.reaching_conditions.items() if claripy.is_false(cond)}
 
     def _find_dead_edges(self, cond_proc: ConditionProcessor, acyclic_graph: networkx.DiGraph) -> list[tuple]:
         """
