@@ -1,9 +1,17 @@
 from __future__ import annotations
 
 import unittest
+from typing import cast
 
 from angr.analyses.decompiler.structured_codegen import DummyStructuredCodeGenerator
-from angr.analyses.decompiler.structured_codegen.c import CExpression, CIfElse, CLabel, CReturn, CStatements
+from angr.analyses.decompiler.structured_codegen.c import (
+    CExpression,
+    CIfElse,
+    CLabel,
+    CReturn,
+    CStatements,
+    CStructuredCodeGenerator,
+)
 
 
 class _Condition(CExpression):
@@ -21,7 +29,7 @@ class _Codegen(DummyStructuredCodeGenerator):
     indent_delta: int
 
 
-def _codegen():
+def _codegen() -> CStructuredCodeGenerator:
     codegen = _Codegen(
         "c",
         expr_comments={},
@@ -32,7 +40,7 @@ def _codegen():
     codegen.braces_on_own_lines = False
     codegen.display_block_addrs = False
     codegen.indent_delta = 4
-    return codegen
+    return cast(CStructuredCodeGenerator, codegen)
 
 
 def _render(node, indent=0):
@@ -99,6 +107,21 @@ class TestCStatementsRendering(unittest.TestCase):
         statements = CStatements([conditional, CReturn(None, codegen=codegen)], codegen=codegen)
 
         self.assertEqual(_render(statements), "if (condition)\nLABEL_400000:\n    ;\nreturn;\n")
+
+    def test_deep_statement_tree_does_not_add_a_generator_frame_per_sequence(self):
+        codegen = _codegen()
+        statement = CReturn(None, codegen=codegen)
+        for _ in range(350):
+            statement = CIfElse(
+                [(_Condition(codegen=codegen), CStatements([statement], codegen=codegen))],
+                cstyle_ifs=True,
+                codegen=codegen,
+            )
+
+        rendered = _render(CStatements([statement], codegen=codegen))
+
+        self.assertEqual(rendered.count("if (condition)"), 350)
+        self.assertTrue(rendered.endswith("return;\n"))
 
 
 if __name__ == "__main__":
