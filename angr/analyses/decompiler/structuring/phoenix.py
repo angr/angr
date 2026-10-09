@@ -12,7 +12,8 @@ import networkx
 
 from angr import claripy
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, MultiStatementExpression, UnaryOp
+from angr.ailment.block_walker import AILBlockViewer
+from angr.ailment.expression import BinaryOp, Const, Expression, MultiStatementExpression, UnaryOp
 from angr.ailment.statement import ConditionalJump, IncompleteSwitchCaseHeadStatement, Jump, Label, Return, Statement
 from angr.analyses.decompiler.counters.call_counter import AILCallCounter
 from angr.analyses.decompiler.node_replacer import NodeReplacer
@@ -71,6 +72,19 @@ class GraphChangedNotification(Exception):
     A notification for graph that is currently worked on being changed. Once this notification is caught, the graph
     schema matching process for the current region restarts.
     """
+
+
+class MultiStatementExpressionFinder(AILBlockViewer):
+    """
+    Check if an AIL expression contains a multi-statement expression.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.found = False
+
+    def _handle_MultiStatementExpression(self, expr_idx, expr, stmt_idx, stmt, block):
+        self.found = True
 
 
 class MultiStmtExprMode(StrEnum):
@@ -3370,16 +3384,11 @@ class PhoenixStructurer(StructurerBase):
             if self._has_phi_assignments(left):
                 # left is absorbed into the condition, which would drop its phi assignments
                 return False
-            if not self._is_single_statement_block(left):
-                if not self._should_use_multistmtexprs(left):
-                    return False
-                # create a MultiStatementExpression for left_right_cond
-                r = self._build_multistatementexpr_statements(left)
-                assert r is not None
-                stmts, _ = r
-                left_right_cond_expr = MultiStatementExpression(
-                    self.ail_manager.next_atom(), stmts, left_right_cond_expr, ins_addr=left.addr
-                )
+            # we do not use a multi-statement expression as an operand of a short-circuit condition
+            if not self._is_single_statement_block(left) or self._contains_multistmtexpr(
+                left_cond_expr, left_right_cond_expr
+            ):
+                return False
             cond = BinaryOp(
                 self.ail_manager.next_atom(),
                 "LogicalOr",
@@ -3414,16 +3423,11 @@ class PhoenixStructurer(StructurerBase):
             if self._has_phi_assignments(right):
                 # right is absorbed into the condition, which would drop its phi assignments
                 return False
-            if not self._is_single_statement_block(right):
-                if not self._should_use_multistmtexprs(right):
-                    return False
-                # create a MultiStatementExpression for left_right_cond
-                r = self._build_multistatementexpr_statements(right)
-                assert r is not None
-                stmts, _ = r
-                right_left_cond_expr = MultiStatementExpression(
-                    self.ail_manager.next_atom(), stmts, right_left_cond_expr, ins_addr=left.addr
-                )
+            # we do not use a multi-statement expression as an operand of a short-circuit condition
+            if not self._is_single_statement_block(right) or self._contains_multistmtexpr(
+                left_cond_expr, right_left_cond_expr
+            ):
+                return False
             cond = BinaryOp(
                 self.ail_manager.next_atom(),
                 "LogicalOr",
@@ -3458,16 +3462,11 @@ class PhoenixStructurer(StructurerBase):
             if self._has_phi_assignments(left):
                 # left is absorbed into the condition, which would drop its phi assignments
                 return False
-            if not self._is_single_statement_block(left):
-                if not self._should_use_multistmtexprs(left):
-                    return False
-                # create a MultiStatementExpression for left_right_cond
-                r = self._build_multistatementexpr_statements(left)
-                assert r is not None
-                stmts, _ = r
-                left_succ_cond_expr = MultiStatementExpression(
-                    self.ail_manager.next_atom(), stmts, left_succ_cond_expr, ins_addr=left.addr
-                )
+            # we do not use a multi-statement expression as an operand of a short-circuit condition
+            if not self._is_single_statement_block(left) or self._contains_multistmtexpr(
+                left_cond_expr, left_succ_cond_expr
+            ):
+                return False
             left_succ_cond_expr_neg = UnaryOp(
                 self.ail_manager.next_atom(), "Not", left_succ_cond_expr, ins_addr=start_node.addr
             )
@@ -3504,16 +3503,11 @@ class PhoenixStructurer(StructurerBase):
             if self._has_phi_assignments(left):
                 # left is absorbed into the condition, which would drop its phi assignments
                 return False
-            if not self._is_single_statement_block(left):
-                if not self._should_use_multistmtexprs(left):
-                    return False
-                # create a MultiStatementExpression for left_right_cond
-                r = self._build_multistatementexpr_statements(left)
-                assert r is not None
-                stmts, _ = r
-                left_right_cond_expr = MultiStatementExpression(
-                    self.ail_manager.next_atom(), stmts, left_right_cond_expr, ins_addr=left.addr
-                )
+            # we do not use a multi-statement expression as an operand of a short-circuit condition
+            if not self._is_single_statement_block(left) or self._contains_multistmtexpr(
+                left_cond_expr, left_right_cond_expr
+            ):
+                return False
             cond = BinaryOp(
                 self.ail_manager.next_atom(),
                 "LogicalAnd",
@@ -3538,6 +3532,13 @@ class PhoenixStructurer(StructurerBase):
             return True
 
         return False
+
+    @staticmethod
+    def _contains_multistmtexpr(*exprs: Expression) -> bool:
+        finder = MultiStatementExpressionFinder()
+        for expr in exprs:
+            finder.walk_expression(expr)
+        return finder.found
 
     def _match_acyclic_short_circuit_conditions_type_a(self, graph, full_graph, start_node) -> tuple | None:
         #   if (a) goto right

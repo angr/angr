@@ -91,6 +91,10 @@ class TestHeadControlledLoops(unittest.TestCase):
         # dephication copies the phi destination (vA = vB) because the pointer is read in the latch after its
         # increment; the copy-back for the exit phi (vB = vA) is a no-op and must not survive
         assert re.search(r"(v\d+) = (v\d+);\s*\2 = \1;", t) is None
+        # the loop exit on ecx == 0 must stay a break statement and must not be merged into the loop condition
+        assert "&& (" not in t
+        assert "|| (" not in t
+        assert t.count("break;") == 3
 
     def test_is_head_controlled_loop_block_requires_an_out_of_block_target(self):
         def c(v):
