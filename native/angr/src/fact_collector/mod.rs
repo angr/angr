@@ -43,6 +43,7 @@ const SP_MASKS: [u128; 8] = [
 pub struct FactCollectorConfig {
     target: Option<LiftTarget>,
     is_arm: bool,
+    is_aarch64: bool,
     bits: u32,
     bytes: u32,
     sp_offset: i64,
@@ -103,6 +104,7 @@ impl FactCollectorConfig {
         Ok(Self {
             target,
             is_arm: name.starts_with("ARM"),
+            is_aarch64: name == "AARCH64",
             bits: arch.getattr("bits")?.extract()?,
             bytes: arch.getattr("bytes")?.extract()?,
             sp_offset: arch.getattr("sp_offset")?.extract()?,
@@ -519,6 +521,7 @@ impl FactCollectorCore {
         let Some(args) = self.callee_args(py, addr)? else {
             return Ok(());
         };
+        let config = self.config.get();
         let mut vals = Vec::new();
         for footprint in &args.arg_locs {
             let mut val: Fact = None;
@@ -529,6 +532,17 @@ impl FactCollectorCore {
                         reg_offset,
                         size,
                     } => {
+                        // A w register read inferred from a callee's 32-bit argument alone is
+                        // evidence of forwarding only up to the first call that can clobber it.
+                        // Keep tracking values explicitly saved and passed on by the caller.
+                        if state.after_call
+                            && config.is_aarch64
+                            && *size == 4
+                            && !config.fp_arg_reg_offsets.contains(base_offset)
+                            && !state.reg_writes.contains(base_offset)
+                        {
+                            continue;
+                        }
                         state.register_read(base_offset + reg_offset, *size);
                         if self.track_arg_passthru {
                             val = state
@@ -649,6 +663,7 @@ impl FactCollectorCore {
                 {
                     Self::clobber(&mut state, clobbers);
                 }
+                state.after_call |= !func.is_syscall;
                 // the callee has read its arguments, which may include the return register
                 state.settle_call_ret(config.ret_offset, config.bytes);
                 match retnode {
