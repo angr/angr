@@ -3222,6 +3222,10 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         CFGBase._post_analysis(self)
 
+        # every pass that decides on instruction lists has run, so normalize() splits can now stop listing the
+        # instruction they cut
+        self._drop_cut_instructions()
+
         # paged graph store: write dirty segments back so that the runtime db holds a complete copy
         self.model.graph.flush()
 

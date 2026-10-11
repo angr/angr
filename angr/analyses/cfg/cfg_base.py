@@ -48,6 +48,7 @@ from angr.knowledge_plugins.functions.function_manager import FunctionManager
 from angr.procedures.procedure_dict import SIM_PROCEDURES
 from angr.procedures.stubs.UnresolvableJumpTarget import UnresolvableJumpTarget
 from angr.utils.constants import DEFAULT_STATEMENT
+from angr.utils.ins_addr_list import InsAddrList
 from angr.utils.orderedset import OrderedSet
 from angr.utils.vex import block_branch_ins_addr, block_is_single_instruction
 
@@ -172,6 +173,8 @@ class CFGBase(Analysis):
         self._updated_nonreturning_functions: set[int | SootMethodDescriptor] | None = None
 
         self._normalize = normalize
+        # (block_id, addr, size) of nodes normalize() shortened that may still list the instruction the split cut
+        self._normalize_maybe_cut: list[tuple[Any, int, int]] = []
 
         # Flag, whether to track memory writes in stack pointer tracking
         self._sp_tracking_track_memory = sp_tracking_track_memory
@@ -1406,6 +1409,32 @@ class CFGBase(Analysis):
 
         self.normalized = True
 
+    def _drop_cut_instructions(self) -> None:
+        """
+        Drop the last listed instruction from each node normalize() shortened in the middle of that instruction.
+
+        _normalize_core() cannot drop it when it splits the node: the later checks in normalize() and
+        _remove_redundant_overlapping_blocks() decide on the instruction lists as they stand, and changing a list there
+        changes which blocks they split or remove. Call this once no later pass reads the lists to make such decisions.
+
+        A node that lists one instruction keeps it: callers read a node's last listed instruction, and an empty list
+        would leave them nothing to read.
+        """
+        arch = self.project.arch
+        for block_id, addr, size in self._normalize_maybe_cut:
+            node = self._model.get_node(block_id)
+            if node is None or node.addr != addr or node.size != size or len(node.instruction_addrs) < 2:
+                continue
+            last = get_real_address_if_arm(arch, node.instruction_addrs[-1])
+            try:
+                last_size = self.project.factory.block(last, num_inst=1, thumb=node.thumb).size
+            except (SimEngineError, SimMemoryError):
+                continue
+            if last_size and last + last_size > get_real_address_if_arm(arch, node.addr) + node.size:
+                node.instruction_addrs = InsAddrList.from_addr_list(list(node.instruction_addrs)[:-1])
+                node.dirty = True
+        self._normalize_maybe_cut = []
+
     def _normalize_core(
         self,
         graph: networkx.DiGraph[CFGNode] | SpillingCFG,
@@ -1455,6 +1484,13 @@ class CFGBase(Analysis):
                     else:
                         # should not happen if the instruction_addrs list is normal...
                         break
+                else:
+                    # every recorded instruction starts before the new end, so no later address took the branch
+                    # above, yet the last one may still run past the new end. the checks above and
+                    # _remove_redundant_overlapping_blocks() decide on this list as it stands, so it is left alone
+                    # here and corrected by _drop_cut_instructions() once they have run.
+                    if self.tag == "CFGFast" and len(instruction_addrs) > 1:
+                        self._normalize_maybe_cut.append((n.block_id, n.addr, new_size))
 
                 if self.tag == "CFGFast":
                     new_node = CFGNode(

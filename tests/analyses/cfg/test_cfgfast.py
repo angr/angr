@@ -1223,6 +1223,25 @@ class TestCfgfast(unittest.TestCase):
         assert node_1 is None  # this overlapping node is currently removed, but maybe we want to keep it?
         # assert node_1.instruction_addrs == [0x21514B690C, 0x21514B690E, 0x21514B690F]
 
+    def test_normalize_does_not_list_the_instruction_a_split_cuts(self):
+        # normalize() breaks the block at 0x140001c8a where another block starts, at 0x140001c9b. That falls inside the
+        # six-byte jne at 0x140001c96, the last instruction recorded for the block, so the block must stop listing it.
+        path = os.path.join(test_location, "x86_64", "windows", "pitou.sys")
+        proj = angr.Project(path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+
+        node = cfg.model.get_any_node(0x140001C8A)
+        assert node is not None
+        end = node.addr + node.size
+        assert end == 0x140001C9B
+        for ins_addr in node.instruction_addrs:
+            if ins_addr >= end:
+                continue
+            ins_size = proj.factory.block(ins_addr, num_inst=1).size
+            assert ins_size is not None
+            ins_end = ins_addr + ins_size
+            assert ins_end <= end, f"{node!r} lists {ins_addr:#x}, which runs to {ins_end:#x}"
+
     def test_elfcore_without_main_object(self):
         # issue #7411: the core has no identifiable main object; CFGFast must complete with an empty graph
         path = os.path.join(test_location, "aarch64", "elfcore_freebsd_aarch64.core")
