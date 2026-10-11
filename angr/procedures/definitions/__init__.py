@@ -27,6 +27,8 @@ from angr.sim_type import (
     mangled_long_double_as_double,
     parse_cpp_file,
     parse_file,
+    wchar_t_type,
+    with_wchar_t,
 )
 from angr.utils.json_utils import json_decode
 
@@ -327,13 +329,15 @@ class SimLibrary:
             if name in self.non_returning:
                 self.non_returning.add(alt)
 
-    def _apply_metadata(self, proc, arch):
+    def _apply_metadata(self, proc, arch, os_name: str | None = None):
         if (proc.cc is None or proc.cc.arch != arch) and arch.name in self.default_ccs:
             proc.cc = self.default_ccs[arch.name](arch)
         if (proc.cc is None or proc.cc.arch != arch) and arch.name in self.fallback_cc:
             proc.cc = self.fallback_cc[arch.name]["Linux"](arch)
         if self.has_prototype(proc.display_name):
-            proc.prototype = self.get_prototype(proc.display_name, deref=True).with_arch(arch)  # type: ignore
+            prototype = self.get_prototype(proc.display_name, arch=arch, deref=True, os_name=os_name)
+            assert prototype is not None
+            proc.prototype = prototype
             proc.guessed_prototype = False
             if proc.prototype.arg_names is None:
                 # Use inspect to extract the parameters from the run python function
@@ -344,23 +348,25 @@ class SimLibrary:
             proc.returns = False
         proc.library_name = self.name
 
-    def get(self, name, arch):
+    def get(self, name, arch, os_name: str | None = None):
         """
         Get an implementation of the given function specialized for the given arch, or a stub procedure if none exists.
 
         :param name:    The name of the function as a string
         :param arch:    The architecure to use, as either a string or an archinfo.Arch instance
+        :param os_name: The name of the target's SimOS, which decides the size of wchar_t with arch; None for a target
+                        other than Windows, UEFI or Xbox.
         :return:        A SimProcedure instance representing the function as found in the library
         """
         if type(arch) is str:
             arch = archinfo.arch_from_id(arch)
         if name in self.procedures:
             proc = copy.deepcopy(self.procedures[name])
-            self._apply_metadata(proc, arch)
+            self._apply_metadata(proc, arch, os_name=os_name)
             return proc
-        return self.get_stub(name, arch)
+        return self.get_stub(name, arch, os_name=os_name)
 
-    def get_stub(self, name, arch):
+    def get_stub(self, name, arch, os_name: str | None = None):
         """
         Get a stub procedure for the given function, regardless of if a real implementation is available. This will
         apply any metadata, such as a default calling convention or a function prototype.
@@ -370,19 +376,25 @@ class SimLibrary:
 
         :param name:    The name of the function as a string
         :param arch:    The architecture to use, as either a string or an archinfo.Arch instance
+        :param os_name: The name of the target's SimOS, which decides the size of wchar_t with arch; None for a target
+                        other than Windows, UEFI or Xbox.
         :return:        A SimProcedure instance representing a plausable stub as could be found in the library.
         """
         proc = self.fallback_proc(display_name=name, is_stub=True)
-        self._apply_metadata(proc, arch)
+        self._apply_metadata(proc, arch, os_name=os_name)
         return proc
 
-    def get_prototype(self, name: str, arch=None, deref: bool = False) -> SimTypeFunction | None:
+    def get_prototype(
+        self, name: str, arch=None, deref: bool = False, os_name: str | None = None
+    ) -> SimTypeFunction | None:
         """
         Get a prototype of the given function name, optionally specialize the prototype to a given architecture.
 
         :param name:    Name of the function.
         :param arch:    The architecture to specialize to.
         :param deref:   True if any SimTypeRefs in the prototype should be dereferenced using library information.
+        :param os_name: The name of the target's SimOS, which with arch decides the size of wchar_t (see
+                        wchar_t_type); None means a target other than Windows, UEFI or Xbox. Ignored when arch is None.
         :return:        Prototype of the function, or None if the prototype does not exist.
         """
         if name not in self.prototypes and name in self.prototypes_json:
@@ -411,7 +423,7 @@ class SimLibrary:
             proto = dereference_simtype_by_lib(proto, self.name)
             assert isinstance(proto, SimTypeFunction)
         if arch is not None:
-            return proto.with_arch(arch)
+            return with_wchar_t(proto, wchar_t_type(arch, os_name)).with_arch(arch)
         return proto
 
     def has_metadata(self, name):
@@ -469,17 +481,23 @@ class SimCppLibrary(SimLibrary):
         return ast or name
 
     @staticmethod
-    def _proto_from_demangled_name(name: str) -> SimTypeFunction | None:
+    def _proto_from_demangled_name(
+        name: str, arch: archinfo.Arch, os_name: str | None = None
+    ) -> SimTypeFunction | None:
         """
         Attempt to extract arguments and calling convention information for a C++ function whose name was mangled
         according to the Itanium C++ ABI symbol mangling language.
 
         :param name:    The demangled function name.
+        :param arch:    The architecture of the target, which decides the size of wchar_t with os_name.
+        :param os_name: The name of the target's SimOS (MinGW binaries import from libstdc++ too); None for a target
+                        other than Windows, UEFI or Xbox.
         :return:        A prototype or None if a prototype cannot be found.
         """
 
+        predefined_types = {"wchar_t": wchar_t_type(arch, os_name)}
         try:
-            parsed, _ = parse_cpp_file(name, with_param_names=False)
+            parsed, _ = parse_cpp_file(name, with_param_names=False, predefined_types=predefined_types)
         except ValueError:
             return None
         if not parsed:
@@ -487,21 +505,24 @@ class SimCppLibrary(SimLibrary):
         _, func_proto = next(iter(parsed.items()))
         return func_proto
 
-    def get(self, name, arch):
+    def get(self, name, arch, os_name: str | None = None):
         """
         Get an implementation of the given function specialized for the given arch, or a stub procedure if none exists.
         Demangle the function name if it is a mangled C++ name.
 
         :param str name:    The name of the function as a string
         :param arch:    The architecure to use, as either a string or an archinfo.Arch instance
+        :param os_name: The name of the target's SimOS, which decides the size of wchar_t with arch; None for a target
+                        other than Windows, UEFI or Xbox.
         :return:        A SimProcedure instance representing the function as found in the library
         """
         demangled_name = self._try_demangle(name)
         if demangled_name not in self.procedures:
-            return self.get_stub(name, arch)  # get_stub() might use the mangled name to derive the function prototype
-        return super().get(demangled_name, arch)
+            # get_stub() might use the mangled name to derive the function prototype
+            return self.get_stub(name, arch, os_name=os_name)
+        return super().get(demangled_name, arch, os_name=os_name)
 
-    def get_stub(self, name, arch):
+    def get_stub(self, name, arch, os_name: str | None = None):
         """
         Get a stub procedure for the given function, regardless of if a real implementation is available. This will
         apply any metadata, such as a default calling convention or a function prototype. Demangle the function name
@@ -509,14 +530,16 @@ class SimCppLibrary(SimLibrary):
 
         :param str name:    The name of the function as a string
         :param arch:        The architecture to use, as either a string or an archinfo.Arch instance
+        :param os_name:     The name of the target's SimOS, which decides the size of wchar_t with arch; None for a
+                            target other than Windows, UEFI or Xbox.
         :return:            A SimProcedure instance representing a plausable stub as could be found in the library.
         """
         demangled_name = self._try_demangle(name)
-        stub = super().get_stub(demangled_name, arch)
+        stub = super().get_stub(demangled_name, arch, os_name=os_name)
         # try to determine a prototype from the function name if possible
         if demangled_name != name:
             # mangled function name
-            stub.prototype = self._proto_from_demangled_name(demangled_name)
+            stub.prototype = self._proto_from_demangled_name(demangled_name, arch, os_name)
             if stub.prototype is not None:
                 stub.prototype = mangled_long_double_as_double(stub.prototype, arch).with_arch(arch)
                 stub.guessed_prototype = False
@@ -524,7 +547,9 @@ class SimCppLibrary(SimLibrary):
                     stub.num_args = len(stub.prototype.args)
         return stub
 
-    def get_prototype(self, name: str, arch=None, deref: bool = False) -> SimTypeFunction | None:
+    def get_prototype(
+        self, name: str, arch=None, deref: bool = False, os_name: str | None = None
+    ) -> SimTypeFunction | None:
         """
         Get a prototype of the given function name, optionally specialize the prototype to a given architecture. The
         function name will be demangled first.
@@ -532,10 +557,12 @@ class SimCppLibrary(SimLibrary):
         :param name:    Name of the function.
         :param arch:    The architecture to specialize to.
         :param deref:   True if any SimTypeRefs in the prototype should be dereferenced using library information.
+        :param os_name: The name of the target's SimOS, which with arch decides the size of wchar_t (see
+                        wchar_t_type); None means a target other than Windows, UEFI or Xbox. Ignored when arch is None.
         :return:        Prototype of the function, or None if the prototype does not exist.
         """
         demangled_name = self._try_demangle(name)
-        return super().get_prototype(demangled_name, arch=arch, deref=deref)
+        return super().get_prototype(demangled_name, arch=arch, deref=deref, os_name=os_name)
 
     def has_metadata(self, name):
         """
@@ -726,13 +753,13 @@ class SimSyscallLibrary(SimLibrary):
             if name in self.non_returning:
                 self.non_returning.add(alt)
 
-    def _apply_metadata(self, proc, arch):
+    def _apply_metadata(self, proc, arch, os_name: str | None = None):
         # this function is a no-op in SimSyscallLibrary; users are supposed to explicitly call
         # _apply_numerical_metadata instead.
         pass
 
     # pylint: disable=arguments-differ
-    def get(self, number, arch, abi_list=()):  # type: ignore
+    def get(self, number, arch, abi_list=(), os_name: str | None = None):  # type: ignore
         """
         The get() function for SimSyscallLibrary looks a little different from its original version.
 
@@ -745,26 +772,28 @@ class SimSyscallLibrary(SimLibrary):
         :param number:      The syscall number
         :param arch:        The architecture being worked with, as either a string name or an archinfo.Arch
         :param abi_list:    A list of ABI names that could be used
+        :param os_name:     The name of the target's SimOS, passed on to SimLibrary.get()
         :return:            A SimProcedure representing the implementation of the given syscall, or a stub if no
                             implementation is available
         """
         name, arch, abi = self._canonicalize(number, arch, abi_list)
-        proc = super().get(name, arch)
+        proc = super().get(name, arch, os_name=os_name)
         proc.is_syscall = True
         self._apply_numerical_metadata(proc, number, arch, abi)
         return proc
 
-    def get_stub(self, number, arch, abi_list=()):  # type: ignore
+    def get_stub(self, number, arch, abi_list=(), os_name: str | None = None):  # type: ignore
         """
         Pretty much the intersection of SimLibrary.get_stub() and SimSyscallLibrary.get().
 
         :param number:      The syscall number
         :param arch:        The architecture being worked with, as either a string name or an archinfo.Arch
         :param abi_list:    A list of ABI names that could be used
+        :param os_name:     The name of the target's SimOS, passed on to SimLibrary.get_stub()
         :return:            A SimProcedure representing a plausable stub that could model the syscall
         """
         name, arch, abi = self._canonicalize(number, arch, abi_list)
-        proc = super().get_stub(name, arch)
+        proc = super().get_stub(name, arch, os_name=os_name)
         self._apply_numerical_metadata(proc, number, arch, abi)
         l.debug("unsupported syscall: %s", number)
         return proc
