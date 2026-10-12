@@ -409,10 +409,45 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         if def_as is not None:
             stackvar_defs.assign(offset, end_offset, def_as)
 
+    def _reaching_upper_lanes(self, base: int, end: int, read_end: int, popped: set[int]) -> set[Def]:
+        # Merging a full-register write with split writes keeps definitions per byte, but the
+        # full-register base hides the other lane's offset. Only complete lanes are independent
+        # definitions. A partially overwritten value already survives as the base of an Insert.
+        defs = self.state.register_defs
+        lanes: set[Def] = set()
+        for off in range(base + 1, end):
+            if off in popped:
+                continue
+            for d in defs.get(off, ()):
+                info = self.def_info[d]
+                if info.variable_offset != off or not all(d in defs.get(i, ()) for i in info.variable_range):
+                    continue
+                if info.variable_endoffset != end:
+                    # An interior write (e.g. the middle clear of a movss load) would leave
+                    # a gap. Do not merge just the outer lanes of a multi-part value.
+                    return set()
+                # A scalar read also needs the other half of the same instruction's write,
+                # e.g. the zero-fill of a movsd load. Unrelated writes above it stay separate.
+                if off < read_end or (
+                    info.loc.ins_addr is not None
+                    and any(
+                        low.loc.ins_addr == info.loc.ins_addr
+                        and low.loc.block_addr == info.loc.block_addr
+                        and low.store_offset + low.store_size == off
+                        for low in (self.def_info[d0] for d0 in defs.get(base, ()))
+                    )
+                ):
+                    lanes.add(d)
+        return lanes
+
     def register_get(self, offset: int, size: int, def_: Def | None) -> Value:
         full_offset, full_size, popped = self.state.register_unify(offset, size)
 
         secret_stash: defaultdict[int, set[Def]] = defaultdict(set)
+        if full_offset in popped and full_size > self.arch.bytes:
+            secret_stash[full_offset].update(
+                self._reaching_upper_lanes(full_offset, full_offset + full_size, offset + size, popped)
+            )
         while True:  # this loop should run until the UH OH is never reached
             for popped_offset in popped:
                 secret_stash[popped_offset].update(self.state.register_defs.pop(popped_offset, set()))
