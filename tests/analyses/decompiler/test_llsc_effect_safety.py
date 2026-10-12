@@ -23,7 +23,8 @@ from angr.analyses.decompiler.optimization_passes.duplication_reverter.duplicati
 from angr.analyses.decompiler.region_simplifiers.expr_folding import ExpressionCounter
 from angr.analyses.decompiler.structurer_nodes import SequenceNode
 from angr.knowledge_plugins.key_definitions.atoms import ConstantSrc, MemoryLocation
-from tests.common import bin_location
+from angr.utils.ssa import VVarAndTmpUsesCollector
+from tests.common import bin_location, load_project_with_scoped_cfg
 
 
 def _project():
@@ -205,6 +206,74 @@ def test_load_linked_reads_its_address_and_its_guard():
     assert location not in io_finder.outputs_by_stmt[0]
     # the guard is read too
     assert ConstantSrc(7, 8) in io_finder.inputs_by_stmt[0]
+
+
+def test_llsc_address_metadata_is_collected_as_a_use():
+    operand = ailment.Expr.Tmp(1, 0, 64)
+    maddr = ailment.Expr.Tmp(2, 0, 64)
+    block = ailment.Block(
+        0x1000,
+        1,
+        statements=[
+            ailment.Stmt.Assignment(
+                0,
+                ailment.Expr.Tmp(3, 1, 64),
+                DirtyExpression(
+                    4,
+                    "load_linked_le",
+                    [operand],
+                    mfx="Ifx_Read",
+                    maddr=maddr,
+                    msize=8,
+                    bits=64,
+                ),
+                ins_addr=0x1000,
+            )
+        ],
+    )
+
+    collector = VVarAndTmpUsesCollector()
+    collector.walk(block)
+
+    uses = collector.tmp_and_uselocs[(0, 64)]
+    assert {(expr.idx, stmt_idx) for expr, stmt_idx in uses} == {(1, 0), (2, 0)}
+
+
+def test_llsc_address_metadata_survives_ssa_and_dephication():
+    binary = os.path.join(bin_location, "tests", "armel", "decompiler", "nuttx_O2_noinline")
+    project, cfg = load_project_with_scoped_cfg(
+        binary,
+        0x800D725,
+        expand_call_tree=False,
+        run_ccc=False,
+    )
+    decompilation = project.analyses.Decompiler(
+        cfg.functions[0x800D725],
+        cfg=cfg,
+        fail_fast=True,  # pyright: ignore[reportCallIssue]
+    )
+    assert decompilation.clinic is not None
+
+    atomic_statements = []
+    for block in decompilation.clinic.graph.nodes:
+        for stmt_idx, stmt in enumerate(block.statements):
+            if (
+                isinstance(stmt, ailment.Stmt.Assignment)
+                and isinstance(stmt.src, DirtyExpression)
+                and is_llsc_expression(stmt.src)
+            ):
+                atomic_statements.append((block, stmt_idx, stmt.src))
+
+    assert [expr.callee for _, _, expr in atomic_statements] == ["load_linked_le", "store_conditional_le"]
+    for block, stmt_idx, expr in atomic_statements:
+        assert expr.maddr is not None and expr.maddr.likes(expr.operands[0])
+        io_finder = BlockIOFinder(block, project, as_atom=False)
+        assert stmt_idx in io_finder.side_effects_at
+        assert expr.maddr in io_finder.derefed_at[stmt_idx]
+        if is_store_conditional_expression(expr):
+            assert expr.maddr in io_finder.outputs_by_stmt[stmt_idx]
+        else:
+            assert expr.maddr in io_finder.inputs_by_stmt[stmt_idx]
 
 
 def test_llsc_expression_reads_as_a_call_to_the_block_simplifier():

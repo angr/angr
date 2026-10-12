@@ -503,6 +503,9 @@ class AILBlockWalker[ExprType, StmtType, BlockType]:
         guard = expr.guard
         if guard is not None:
             self._handle_expr(len(ops) + 1, guard, stmt_idx, stmt, block)
+        maddr = expr.maddr
+        if maddr is not None:
+            self._handle_expr(len(ops) + 2, maddr, stmt_idx, stmt, block)
         return self._top(expr_idx, expr, stmt_idx, stmt, block)
 
     def _handle_VEXCCallExpression(
@@ -713,6 +716,9 @@ class AILBlockViewer(AILBlockWalker[None, None, None]):
         guard = expr.guard
         if guard is not None:
             self._handle_expr(len(ops) + 1, guard, stmt_idx, stmt, block)
+        maddr = expr.maddr
+        if maddr is not None:
+            self._handle_expr(len(ops) + 2, maddr, stmt_idx, stmt, block)
 
     def _handle_VEXCCallExpression(
         self, expr_idx: int, expr: VEXCCallExpression, stmt_idx: int, stmt: Statement | None, block: Block | None
@@ -1202,8 +1208,15 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
         new_guard = None
         guard_in = expr.guard
         if guard_in is not None:
-            new_guard = self._handle_expr(2, guard_in, stmt_idx, stmt, block)
+            new_guard = self._handle_expr(len(operands_in) + 1, guard_in, stmt_idx, stmt, block)
             changed |= new_guard != guard_in
+
+        maddr_in = expr.maddr
+        if maddr_in is not None:
+            new_maddr = self._handle_expr(len(operands_in) + 2, maddr_in, stmt_idx, stmt, block)
+            changed |= new_maddr != maddr_in
+        else:
+            new_maddr = None
 
         if changed:
             return DirtyExpression(
@@ -1212,7 +1225,7 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
                 new_operands,
                 guard=new_guard,
                 mfx=expr.mfx,
-                maddr=expr.maddr,
+                maddr=new_maddr,
                 msize=expr.msize,
                 bits=expr.bits,
                 **expr.tags,

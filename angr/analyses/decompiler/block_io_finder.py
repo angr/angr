@@ -232,6 +232,8 @@ class BlockIOFinder(AILBlockViewer):
             load_loc = MemoryLocation(SpOffset(self._project.arch.bits, expr.stack_offset), expr.bits)
             self._add_or_update_dict(self.derefed_at, stmt_idx, load_loc)
             return load_loc
+        if not self._as_atom:
+            return expr
         return None
 
     def _handle_Call(
