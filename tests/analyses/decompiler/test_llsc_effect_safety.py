@@ -254,9 +254,11 @@ def test_llsc_address_metadata_survives_ssa_and_dephication():
     )
     clinic = decompilation.clinic
     assert clinic is not None
+    graph = clinic.graph
+    assert graph is not None
 
     atomic_statements = []
-    for block in clinic.graph.nodes:
+    for block in graph.nodes:
         for stmt_idx, stmt in enumerate(block.statements):
             if (
                 isinstance(stmt, ailment.Stmt.Assignment)
