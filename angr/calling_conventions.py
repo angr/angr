@@ -840,7 +840,7 @@ class SimCC:
 
     ArgSession = ArgSession  # import this from global scope so SimCC subclasses can subclass it if they like
 
-    def arg_session(self, ret_ty: SimType | None) -> ArgSession:
+    def arg_session(self, ret_ty: SimType | None, *, variadic: bool = False) -> ArgSession:
         """
         Return an arg session.
 
@@ -849,7 +849,8 @@ class SimCC:
         slots, and an infinite number of generic slots, and when an argument of a given type is requested, the most
         slot available is used. If you need different behavior, subclass ArgSession.
 
-        You need to provide the return type of the function in order to kick off an arg layout session.
+        You need to provide the return type of the function in order to kick off an arg layout session. Calling
+        conventions which distinguish variadic functions may also use the variadic flag.
         """
         session = self.ArgSession(self)
         if ret_ty is not None and self.return_in_implicit_outparam(ret_ty):
@@ -1031,7 +1032,7 @@ class SimCC:
     def arg_locs(self, prototype) -> list[SimFunctionArgument]:
         if prototype._arch is None:
             prototype = prototype.with_arch(self.arch)
-        session = self.arg_session(prototype.returnty)
+        session = self.arg_session(prototype.returnty, variadic=prototype.variadic)
         x87_locs = self.x87_arg_locs(prototype)
         return x87_locs + [self.next_arg(session, arg_ty) for arg_ty in prototype.args[len(x87_locs) :]]
 
@@ -1189,7 +1190,7 @@ class SimCC:
 
         if state.arch.sp_offset is not None and prototype is not None:
             if force_callee_cleanup or self.CALLEE_CLEANUP:
-                session = self.arg_session(prototype.returnty)
+                session = self.arg_session(prototype.returnty, variadic=prototype.variadic)
                 if self.return_in_implicit_outparam(prototype.returnty):
                     extra = [cast(SimReferenceArgument, self.return_val(prototype.returnty)).ptr_loc]
                 else:
@@ -1620,7 +1621,7 @@ class SimCCMicrosoftThiscall(SimCCCdecl):
     def arg_locs(self, prototype) -> list[SimFunctionArgument]:
         if prototype._arch is None:
             prototype = prototype.with_arch(self.arch)
-        session = self.arg_session(prototype.returnty)
+        session = self.arg_session(prototype.returnty, variadic=prototype.variadic)
         if not prototype.args:
             return []
         return [SimRegArg("ecx", self.arch.bytes)] + [self.next_arg(session, arg_ty) for arg_ty in prototype.args[1:]]  # type: ignore
@@ -2814,6 +2815,40 @@ class SimCCARM(SimCC):
         return result
 
 
+class SimCCARMHFArgSession(ArgSession):
+    __slots__ = ("variadic", "vfp_free")
+
+    def __init__(self, cc):
+        super().__init__(cc)
+        self.variadic = False
+        self.vfp_free = (1 << len(cc.FP_ARG_REGS)) - 1
+
+    def getstate(self):  # type: ignore[reportIncompatibleMethodOverride]
+        return (*super().getstate(), self.vfp_free)
+
+    def setstate(self, state):
+        super().setstate(state[:3])
+        self.vfp_free = state[3]
+
+    def allocate_vfp(self, slots):
+        # A double needs an even-aligned pair, but an odd slot skipped for it remains available to a later float.
+        for start in range(len(self.cc.FP_ARG_REGS) - slots + 1):
+            if start % slots != 0:
+                continue
+            mask = ((1 << slots) - 1) << start
+            if self.vfp_free & mask == mask:
+                self.vfp_free &= ~mask
+                return [
+                    SimRegArg(self.cc.FP_ARG_REGS[index], self.cc.arg_slot_size)
+                    for index in range(start, start + slots)
+                ]
+        raise StopIteration
+
+    def exhaust_vfp_argument_registers(self):
+        self.vfp_free = 0
+        self.fp_iter.setstate(len(self.cc.FP_ARG_REGS))
+
+
 class SimCCARMHF(SimCCARM):
     ARG_REGS = ["r0", "r1", "r2", "r3"]
     FP_ARG_REGS = [f"s{i}" for i in range(16)]  # regular arg regs are used as fp arg regs
@@ -2824,8 +2859,18 @@ class SimCCARMHF(SimCCARM):
     OVERFLOW_RETURN_VAL = SimRegArg("r1", 4)
     ARCH = archinfo.ArchARMHF
     EXTRA_ARCHES = (archinfo.ArchARMCortexM,)
+    ArgSession = SimCCARMHFArgSession
 
-    def next_arg(self, session: ArgSession, arg_type):
+    def arg_session(self, ret_ty: SimType | None, *, variadic: bool = False) -> ArgSession:
+        session = super().arg_session(ret_ty, variadic=variadic)
+        assert isinstance(session, SimCCARMHFArgSession)
+        session.variadic = variadic
+        return session
+
+    def next_arg(self, session: ArgSession, arg_type: SimType) -> SimFunctionArgument:
+        assert isinstance(session, SimCCARMHFArgSession)
+        if session.variadic:
+            return super().next_arg(session, arg_type)
         if isinstance(arg_type, TypeRef):
             arg_type = arg_type.type
         if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray)):  # hack
@@ -2836,19 +2881,7 @@ class SimCCARMHF(SimCCARM):
             mapped_classes = []
             for cls in classification:
                 if cls == "DOUBLEP":
-                    if session.getstate()[1] % 2 == 1:  # doubles must start on an even register
-                        next(session.int_iter)
-
-                    if session.getstate()[1] == len(self.ARG_REGS) - 2:
-                        mapped_classes.append(next(session.int_iter))
-                        mapped_classes.append(next(session.both_iter))
-                    else:
-                        try:
-                            mapped_classes.append(next(session.int_iter))
-                            mapped_classes.append(next(session.int_iter))
-                        except StopIteration:
-                            mapped_classes.append(next(session.both_iter))
-                            mapped_classes.append(next(session.both_iter))
+                    mapped_classes.extend(session.allocate_vfp(2))
                 elif cls == "NO_CLASS":
                     raise NotImplementedError("Bug. Report to @rhelmot")
                 elif cls == "MEMORY":
@@ -2859,15 +2892,20 @@ class SimCCARMHF(SimCCARM):
                     except StopIteration:
                         mapped_classes.append(next(session.both_iter))
                 elif cls == "SINGLEP":
-                    try:
-                        mapped_classes.append(next(session.fp_iter))
-                    except StopIteration:
-                        mapped_classes.append(next(session.both_iter))
+                    mapped_classes.extend(session.allocate_vfp(1))
                 else:
                     raise NotImplementedError("Bug. Report to @rhelmot")
         except StopIteration:
             session.setstate(state)
-            mapped_classes = [next(session.both_iter) for _ in classification]
+            if any(cls in {"DOUBLEP", "SINGLEP"} for cls in classification):
+                session.exhaust_vfp_argument_registers()
+            if "DOUBLEP" in classification:
+                while session.both_iter.getstate() % 8 != 0:
+                    next(session.both_iter)
+            assert arg_type.size is not None
+            size = arg_type.size // self.arch.byte_width
+            slots = max(1, (size + self.arg_slot_size - 1) // self.arg_slot_size)
+            mapped_classes = [next(session.both_iter) for _ in range(slots)]
 
         return refine_locs_with_struct_type(self.arch, mapped_classes, arg_type)
 
