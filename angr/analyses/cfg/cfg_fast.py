@@ -8,7 +8,7 @@ import math
 import re
 import string
 import time
-from collections import OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Iterator
 from enum import Enum, unique
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -680,6 +680,13 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         }
     }
 
+    # PackingDetector uses the same normalized threshold for bytes that CFG recovery did not cover. Here it protects
+    # the opposite boundary: a direct call in a high-entropy executable section must not turn another arbitrary
+    # offset in that section into a function without independent evidence that the target is code. The size floor
+    # keeps smaller protected or virtualized sections on the normal discovery path.
+    _LARGE_HIGH_ENTROPY_SECTION_MIN_BYTES = 16 * 1024 * 1024
+    _LARGE_HIGH_ENTROPY_SECTION_THRESHOLD = 0.88 * 8
+
     tag = "CFGFast"
     addr_type = "int"
 
@@ -1012,6 +1019,12 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         # mapping to all known thunks
         self._known_thunks = {}
 
+        # Direct-call admission state. The function starts are populated before recovery; section classifications are
+        # cached on demand. Neither includes functions inferred from calls during recovery: using those inferred
+        # functions as evidence would make the high-entropy filter self-defeating.
+        self._known_function_starts: set[int] = set()
+        self._high_entropy_section_cache: dict[tuple[int, int], bool] = {}
+
         # Go runtime functions that never return, that return through gogo without a ret, and the stack-growth
         # stubs, each mapped to the evidence that identified them
         self._go_noreturn_funcs: dict[int, str] = {}
@@ -1122,10 +1135,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             size = len(data)
 
         data = bytes(memoryview(data)[:size])
-        for x in range(256):
-            p_x = float(data.count(x)) / size
-            if p_x > 0:
-                entropy += -p_x * math.log2(p_x)
+        for count in Counter(data).values():
+            p_x = count / size
+            entropy += -p_x * math.log2(p_x)
         return entropy
 
     #
@@ -1818,6 +1830,16 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
             # if the new address is already occupied
             if not self._seg_list.is_occupied(addr):
+                section = self.project.loader.find_section_containing(addr)
+                if (
+                    section is not None
+                    and self.project.arch.name in {"X86", "AMD64"}
+                    and self._is_high_entropy_section(section)
+                ):
+                    # All metadata-backed starts and prologue matches are exhausted before smart scanning begins.
+                    # Do not make every remaining gap in a high-entropy executable section a speculative function.
+                    self._next_addr = section.max_addr
+                    continue
                 if addr < next_allowed_addr:
                     self._seg_list.occupy(addr, self.project.arch.instruction_alignment, "skip")
                     continue
@@ -2057,10 +2079,13 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         if self._extra_function_starts:
             starting_points |= set(self._extra_function_starts)
 
+        self._known_function_starts = starting_points.copy()
+
         # Sort it; we reverse the list so that popping from the end is faster
         sorted_starting_points: list[int] = sorted(starting_points, reverse=False)
 
         if self._start_at_entry and self.project.entry is not None and self._inside_regions(self.project.entry):
+            self._known_function_starts.add(self.project.entry)
             if self.project.entry not in starting_points:
                 # make sure self.project.entry is inserted
                 sorted_starting_points = [self.project.entry, *sorted_starting_points]
@@ -2083,6 +2108,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         if self._use_eh_frame:
             eh_frame_addrs = {a for a in self._function_addresses_from_eh_frame if self._inside_regions(a)}
+            self._known_function_starts |= eh_frame_addrs
             self._remaining_eh_frame_addrs = sorted(eh_frame_addrs, reverse=True)
             if self._eh_frame_boundaries and isinstance(self._binary, cle.ELF):
                 # PE exception records describe function chunks as well as functions, so only ELF FDEs are trusted
@@ -2101,6 +2127,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     filtered_func_addrs_from_prologs.append(fa)
                 func_addrs_from_prologs = filtered_func_addrs_from_prologs
             self._function_prologue_addrs = set(func_addrs_from_prologs)
+            self._known_function_starts |= set(func_addrs_from_prologs)
             self._remaining_function_prologue_addrs = sorted(func_addrs_from_prologs, reverse=True)
         self._used_function_prologue_addrs = set()
 
@@ -3896,6 +3923,40 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 return None
         return None
 
+    def _is_high_entropy_section(self, section) -> bool:
+        if (
+            section is None
+            or not section.is_readable
+            or not section.is_executable
+            or section.memsize < self._LARGE_HIGH_ENTROPY_SECTION_MIN_BYTES
+        ):
+            return False
+
+        cache_key = section.vaddr, section.memsize
+        if cache_key not in self._high_entropy_section_cache:
+            try:
+                section_data = self.project.loader.memory.load(section.vaddr, section.memsize)
+            except KeyError:
+                return False
+            self._high_entropy_section_cache[cache_key] = (
+                self._calc_entropy(section_data) >= self._LARGE_HIGH_ENTROPY_SECTION_THRESHOLD
+            )
+
+        return self._high_entropy_section_cache[cache_key]
+
+    def _should_follow_direct_call(self, source_addr: int, target_addr: int) -> bool:
+        """Decide whether a concrete call target has enough evidence to be traced as a function."""
+        if self.project.arch.name not in {"X86", "AMD64"}:
+            return True
+        if target_addr in self._known_function_starts or self.project.is_hooked(target_addr):
+            return True
+
+        source_section = self.project.loader.find_section_containing(source_addr)
+        if source_section is None or not source_section.contains_addr(target_addr):
+            return True
+
+        return not self._is_high_entropy_section(source_section)
+
     def _create_jobs(
         self,
         target: Any,
@@ -4173,6 +4234,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     target_addr,
                     jumpkind,
                     is_syscall=is_syscall,
+                    follow_successors=is_syscall or self._should_follow_direct_call(addr, target_addr),
                 )
 
             else:
@@ -4194,6 +4256,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         target_addr: int | None,
         jumpkind: str,
         is_syscall: bool = False,
+        follow_successors: bool = True,
     ) -> list[CFGJob]:
         """
         Generate a CFGJob for target address, also adding to _pending_entries
@@ -4208,10 +4271,17 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         :param target_addr:     Destination of the call
         :param jumpkind:        The jumpkind of the edge going to this node
         :param is_syscall:      Is the jump kind (and thus this) a system call
+        :param follow_successors: Whether the decoded call has enough evidence to trace its target and fall-through
         :return:                A list of CFGJobs
         """
 
         jobs: list[CFGJob] = []
+
+        # A concrete call in a high-entropy executable section does not provide evidence for either successor.
+        # Treating the rejected target like an unresolved, returning call would still enqueue its fall-through and
+        # linearly decode the section, recreating the same false graph one block at a time.
+        if not follow_successors:
+            return jobs
 
         if is_syscall:
             assert irsb is not None

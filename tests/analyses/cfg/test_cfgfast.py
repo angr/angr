@@ -1223,6 +1223,32 @@ class TestCfgfast(unittest.TestCase):
         assert node_1 is None  # this overlapping node is currently removed, but maybe we want to keep it?
         # assert node_1.instruction_addrs == [0x21514B690C, 0x21514B690E, 0x21514B690F]
 
+    def test_high_entropy_executable_section_does_not_explode(self):
+        path = os.path.join(
+            test_location,
+            "x86_64",
+            "windows",
+            "7107ab06446ce4a51226196453066e7d361972364ad1543fe8a3a03a957e1bd5",
+        )
+        proj = angr.Project(path, auto_load_libs=False)
+
+        def abort_if_exploding(_percentage, *, cfg=None, **_kwargs):
+            if cfg is not None and len(cfg.kb.functions) > 1000:
+                cfg.abort()
+
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            data_references=False,
+            resolve_indirect_jumps=True,
+            show_progressbar=False,
+            progress_callback=abort_if_exploding,
+        )
+
+        assert not cfg.should_abort
+        assert proj.entry in cfg.kb.functions
+        assert len(cfg.kb.functions) < 500
+        assert cfg.graph.number_of_nodes() < 5000
+
     def test_elfcore_without_main_object(self):
         # issue #7411: the core has no identifiable main object; CFGFast must complete with an empty graph
         path = os.path.join(test_location, "aarch64", "elfcore_freebsd_aarch64.core")
