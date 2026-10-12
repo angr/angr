@@ -17,9 +17,6 @@ from angr.ailment.utils import (
 from angr.analyses.decompiler.block_io_finder import BlockIOFinder
 from angr.analyses.decompiler.block_simplifier import BlockSimplifier
 from angr.analyses.decompiler.block_walkers import HasCallExprWalker, HasCallNotification
-from angr.analyses.decompiler.optimization_passes.duplication_reverter.duplication_reverter import (
-    DuplicationReverter,
-)
 from angr.analyses.decompiler.region_simplifiers.expr_folding import ExpressionCounter
 from angr.analyses.decompiler.structurer_nodes import SequenceNode
 from angr.knowledge_plugins.key_definitions.atoms import ConstantSrc, MemoryLocation
@@ -126,9 +123,7 @@ def test_store_conditional_is_a_motion_and_region_folding_barrier():
 
     assert io_finder.side_effects_at == {1}
     assert not io_finder.can_swap(ordinary_stmt, block, 1)
-    mover = object.__new__(DuplicationReverter)
-    assert not mover.stmt_can_move_to(ordinary_stmt, block, 1, io_finder=io_finder)
-    assert not mover.stmt_can_move_to(atomic_stmt, block, 0, io_finder=io_finder)
+    assert not io_finder.can_swap(atomic_stmt, block, -1)
 
     nested_atomic = ailment.Expr.MultiStatementExpression(
         8,
@@ -336,8 +331,7 @@ def test_an_atomic_statement_blocks_movement_across_it_in_both_directions():
     io_finder = BlockIOFinder(block, project)
     assert io_finder.side_effects_at == {1}
 
-    mover = object.__new__(DuplicationReverter)
     # neither ordinary statement is itself a side effect, so the barrier is the
     # atomic statement they would have to cross
-    assert not mover.stmt_can_move_to(first, block, 2, io_finder=io_finder)
-    assert not mover.stmt_can_move_to(last, block, 0, io_finder=io_finder)
+    assert not io_finder.can_swap(first, block, 1)
+    assert not io_finder.can_swap(last, block, -1)
