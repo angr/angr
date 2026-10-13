@@ -141,8 +141,8 @@ def _build_fabsf(_ctx: PatternContext) -> KnownPattern:
 def _flip_sign(cap: str, sign: int) -> PChoice:
     """``x ^ sign``, the -x bit pattern: the 128-bit vector op, or the scalar
     XOR it is narrowed to. A scalar XOR with INT_MIN is also plain integer
-    code, so the narrowed arm is only accepted for an operand that lives in a
-    vector register (see ``_narrowed_in_vector_reg``)."""
+    code, so require a vector register or a mask wider than a general-purpose
+    register (see ``_narrowed_in_vector_reg``)."""
     return PChoice(
         PBinOp(BinaryOpKind.Xor, (_sse_operand(cap), PConst(sign, bits=128)), commutative=True),
         PBinOp(BinaryOpKind.Xor, (PVVar(cap), _scalar_mask(sign)), commutative=True, name="narrowed"),
@@ -158,7 +158,12 @@ def _narrowed_in_vector_reg(ctx: PatternContext, cap: str) -> Callable[[dict[str
     offsets = _vector_register_offsets(ctx.arch_name)
 
     def where(bindings: dict[str, Expression]) -> bool:
-        if "narrowed" not in bindings:
+        narrowed = bindings.get("narrowed")
+        if narrowed is None:
+            return True
+        if narrowed.bits > ctx.bits:
+            # A narrowed i386 XMM sign flip is still 64 bits wide, even after propagation
+            # replaces its operand with the float64 argument loaded from the stack.
             return True
         x = bindings[cap]
         return isinstance(x, VirtualVariable) and x.category == VirtualVariableCategory.REGISTER and x.oident in offsets
