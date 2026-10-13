@@ -3934,7 +3934,6 @@ class PhoenixStructurer(StructurerBase):
         except EmptyBlockNotice:
             last_stmt = None
         new_src = None
-        remove_src_last_stmt = False
         if isinstance(last_stmt, ConditionalJump):
             if isinstance(last_stmt.true_target, Const) and last_stmt.true_target.value == target_addr:
                 goto0_condition = self.cond_proc.claripy_ast_from_ail_condition(
@@ -3977,8 +3976,10 @@ class PhoenixStructurer(StructurerBase):
                         )
                     ],
                 )
-                remove_src_last_stmt = True
-                new_src = SequenceNode(block.addr, nodes=[block, cond_node, goto1_node])
+                # we copy the block because a rolled-back structuring attempt still uses the original block
+                new_src = SequenceNode(
+                    block.addr, nodes=[self._copy_without_last_statement(block), cond_node, goto1_node]
+                )
         elif isinstance(last_stmt, Jump) and (
             not isinstance(last_stmt.target, Const) or last_stmt.target.value == target_addr
         ):
@@ -4024,8 +4025,6 @@ class PhoenixStructurer(StructurerBase):
                 owner.replace_nodes(block, new_src)
                 # block is an underlying node of the overlay, never an overlay itself
                 self._graph_helper.replace_node(cast("Block | BaseNode", block), new_src)
-        if remove_src_last_stmt:
-            remove_last_statements(block)
         final_src = src if owner is not None else (new_src if new_src is not None else block)
         return not self._region.view_with_successors().has_edge(final_src, dst)
 
@@ -4299,6 +4298,18 @@ class PhoenixStructurer(StructurerBase):
         if isinstance(node, (MultiNode, SequenceNode)):
             return sum(PhoenixStructurer._count_statements(nn) for nn in node.nodes)
         return 1
+
+    @staticmethod
+    def _copy_without_last_statement(node: BaseNode | Block) -> BaseNode | Block:
+        last = node
+        while isinstance(last, (SequenceNode, MultiNode)) and last.nodes:
+            last = last.nodes[-1]
+        if not isinstance(last, Block) or not last.statements:
+            return node
+        new_last = last.copy(statements=last.statements[:-1])
+        if last is node:
+            return new_last
+        return NodeReplacer(node, {last: new_last}).result
 
     @staticmethod
     def _is_single_statement_block(node: BaseNode | Block) -> bool:
