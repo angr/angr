@@ -832,14 +832,10 @@ class CallSiteMaker:
                 for field_name in arg_loc.struct.fields:
                     if field_name not in arg_loc.locs:
                         continue
-                    expanded_arg_locs += self._expand_arglocs(
-                        [arg_loc.locs[field_name]], preserve_stack_structs=preserve_stack_structs
-                    )
+                    expanded_arg_locs += self._expand_arglocs([arg_loc.locs[field_name]])
             elif isinstance(arg_loc, SimArrayArg):
                 # a fixed-size array field: one location per element
-                expanded_arg_locs += self._expand_arglocs(
-                    list(arg_loc.locs), preserve_stack_structs=preserve_stack_structs
-                )
+                expanded_arg_locs += self._expand_arglocs(list(arg_loc.locs))
             elif isinstance(arg_loc, (SimRegArg, SimStackArg, SimReferenceArgument)):
                 expanded_arg_locs.append(arg_loc)
             else:

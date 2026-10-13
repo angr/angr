@@ -11,7 +11,7 @@ from angr import ailment
 from angr.analyses.decompiler.block_simplifier import BlockSimplifier
 from angr.analyses.decompiler.callsite_maker import CallSiteMaker
 from angr.analyses.decompiler.counters.call_counter import AILBlockCallCounter
-from angr.calling_conventions import SimArrayArg, SimCCCdecl, SimCCGoX86, SimStackArg, SimStructArg
+from angr.calling_conventions import SimArrayArg, SimCCCdecl, SimCCGoX86, SimRegArg, SimStackArg, SimStructArg
 from angr.sim_type import SimStruct, SimTypeChar, SimTypeFixedSizeArray, SimTypeFunction, SimTypeInt
 from tests.common import bin_location
 
@@ -118,6 +118,21 @@ class TestCallsiteMaker(unittest.TestCase):
         assert isinstance(expanded[0], SimStackArg)
         assert expanded[0].stack_offset == 4
         assert expanded[0].size == 8
+
+    def test_expand_arglocs_flattens_a_nested_stack_struct_in_a_mixed_struct(self):
+        project, maker = self._empty_callsite_maker()
+        arch = project.arch
+        inner_ty = SimStruct({"first": SimTypeChar(), "second": SimTypeChar()}, name="Inner").with_arch(arch)
+        outer_ty = SimStruct({"inner": inner_ty, "register": SimTypeInt()}, name="Outer").with_arch(arch)
+        first = SimStackArg(4, 1)
+        second = SimStackArg(5, 1)
+        register = SimRegArg("eax", 4)
+        inner = SimStructArg(inner_ty, {"first": first, "second": second})
+        outer = SimStructArg(outer_ty, {"inner": inner, "register": register})
+
+        expanded = maker._expand_arglocs([outer], preserve_stack_structs=True)
+
+        assert expanded == [first, second, register]
 
     def test_stack_backed_struct_stays_one_call_argument(self):
         project = angr.Project(
