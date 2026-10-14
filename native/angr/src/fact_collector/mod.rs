@@ -1050,7 +1050,9 @@ impl FactCollectorCore {
                         }
                         block_retval = Some((put_size.max(1), stmt_idx));
                     }
-                    if Some(*offset) == config.overflow_retreg_offset {
+                    // In a block that calls or jumps to another function, the overflow register holds an argument
+                    // or scratch that the callee clobbers, not the second word of a return value.
+                    if Some(*offset) == config.overflow_retreg_offset && func_succs.is_empty() {
                         overflow_retval_sizes.push(put_size.max(1));
                     }
                 }
