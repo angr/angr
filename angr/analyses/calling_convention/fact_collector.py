@@ -15,6 +15,7 @@ from angr.codenode import BlockNode
 from angr.engines.vex.lifter import VEXLifter
 from angr.knowledge_plugins.functions import Function, FunctionManager
 from angr.knowledge_plugins.functions.function import PrototypeSource
+from angr.procedures import SIM_PROCEDURES
 from angr.project import Project
 from angr.rustylib.fact_collector import FactCollectorConfig, FactCollectorCore
 from angr.sim_type import SimTypeBottom, SimTypeFloat, SimTypeFunction
@@ -181,6 +182,27 @@ class FactCollectorCallbacks:
             return self._project.factory.block(addr, size=size, opt_level=0).vex
         return self._project.factory.block(addr, size=size).vex
 
+    def _definitely_never_returns(self, func: Function) -> bool:
+        """Whether a call or jump to ``func`` definitely never comes back.
+
+        ``Function.returning`` is also false for unresolved jumps, which may still reach a returning function. Exclude
+        those from the stronger fact consumed by the endpoint result analysis.
+        """
+        if func.returning is not False:
+            return False
+        if self._project.is_hooked(func.addr):
+            return not isinstance(
+                self._project.hooked_by(func.addr), SIM_PROCEDURES["stubs"]["UnresolvableJumpTarget"]
+            )
+        for block_addr in func.block_addrs_set:
+            node = func.get_node(block_addr)
+            if node is None or node.size == 0 or func.transition_out_edges(node):
+                continue
+            irsb = self._project.factory.block(node.addr, size=node.size).vex
+            if irsb.jumpkind == "Ijk_Boring" and not isinstance(irsb.next, pyvex.IRExpr.Const):
+                return False
+        return True
+
     def callee_query(self, addr: int, query: int):
         """
         Answer a query of FactCollectorCore about the function at an address. Returns None if no function exists at
@@ -206,6 +228,7 @@ class FactCollectorCallbacks:
                 func.get_prototype_source(self._flavor) >= PrototypeSource.SIMPROC,
                 func.is_syscall,
                 func.returning is False,
+                self._definitely_never_returns(func),
                 ret_kind,
                 func.is_prototype_guessed_for(self._flavor),
                 func.name == "_security_check_cookie",
