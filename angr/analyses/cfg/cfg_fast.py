@@ -5039,9 +5039,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, CFGJob], CFGBase): 
         functions = self.functions
         functions_store = functions._store if isinstance(functions, RecoveryFunctionManager) else functions
 
-        # go over the list. for each node that is the beginning of a function and is not properly aligned, if its
-        # leading instruction is a single-byte or multi-byte nop, make sure there is another CFGNode starts after the
-        # nop instruction
+        # Split leading padding from possible function starts found by the linear sweep.
         node_keys_to_append = {}
         while (head := scan.next_head(self.graph._graph, functions_store)) is not None:
             self._split_leading_nops(head[0], function_alignment, is_arm, node_keys_to_append, nop_length=head[2])
@@ -5084,6 +5082,11 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, CFGJob], CFGBase): 
         that start right after the nops. The block is lifted to find the length of the leading nops if `nop_length` is
         None.
         """
+
+        # A function symbol identifies the entry even without a call edge. For example, Go's runtime.goexit on
+        # x86 starts with a nop that belongs to the function.
+        if addr in self._function_addresses_from_symbols and self.project.arch.name in {"X86", "AMD64"}:
+            return
 
         a = self.model.get_any_node(addr)
         assert a is not None
