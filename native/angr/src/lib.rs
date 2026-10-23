@@ -1,6 +1,7 @@
 pub mod ailment;
 pub mod automaton;
 pub mod cfg_graph;
+pub mod cfg_scan;
 pub mod claripy;
 pub mod fact_collector;
 pub mod function_graph;
@@ -89,6 +90,7 @@ fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
         graph_utils::graph_utils,
     )?;
     import_submodule(m.py(), m, "angr.rustylib", "vexlift", vexlift::vexlift)?;
+    import_submodule(m.py(), m, "angr.rustylib", "cfg_scan", cfg_scan::cfg_scan)?;
     import_submodule(m.py(), m, "angr.rustylib", "x87", x87::x87)?;
 
     let py = m.py();
