@@ -21,6 +21,7 @@ class SootFunction(Function):
     A representation of a Soot function.
     """
 
+    # addr is a SootMethodDescriptor, which the integer FunctionCore.addr cannot hold
     __slots__ = (
         "_addr_to_block_node",
         "_block_sizes",
@@ -33,6 +34,7 @@ class SootFunction(Function):
         "_ret_sites",
         "_retout_sites",
         "_startpoint",
+        "addr",
     )
 
     def __init__(self, function_manager, addr, name=None, syscall=None):
@@ -43,16 +45,10 @@ class SootFunction(Function):
         :param name:            (Optional) The name of the function.
         :param syscall:         (Optional) Whether this function is a syscall or not.
         """
-        self._dirty = False
-        self.meta_only = False
-        self.read_only = False
-        self.evicted = False
-        self._is_default_name = False
-        self._ran_cca = False
         self._transition_graph: networkx.DiGraph[CodeNode] = networkx.DiGraph()
         self._local_transition_graph = None
         # The Shimple CFG is already normalized.
-        self._normalized = True
+        self.normalized = True
 
         # block nodes at whose ends the function returns
         self._ret_sites = set()
@@ -70,7 +66,7 @@ class SootFunction(Function):
         self._call_sites = {}
         self.addr = addr
         self._function_manager = function_manager
-        self._is_syscall = syscall
+        self._is_syscall = bool(syscall)
         self._from_signature = None
 
         self._project = project = self._function_manager.kb.project
@@ -91,7 +87,7 @@ class SootFunction(Function):
             binary_name = os.path.basename(self.binary.binary)
 
         self._name = addr.__repr__()
-        self._binary_name = binary_name
+        self.binary_name = binary_name
 
         # Stack offsets of those arguments passed in stack variables
         self._argument_stack_variables = []
@@ -100,7 +96,7 @@ class SootFunction(Function):
         self.bp_on_stack = False
         self.retaddr_on_stack = False
 
-        self._sp_delta = 0
+        self.sp_delta = 0
 
         # Calling convention
         self._calling_convention = None
@@ -115,7 +111,7 @@ class SootFunction(Function):
         # Whether this function returns or not. `None` means it's not determined yet
         self._returning = None
 
-        self._is_alignment = None
+        self._is_alignment = False
 
         # Determine returning status for SimProcedures and Syscalls
         hooker = None
@@ -259,9 +255,12 @@ class SootFunction(Function):
 
     def __getstate__(self):
         # self._local_transition_graph is a cache. don't pickle it
-        d = {
-            k: getattr(self, k) for k in Function.__slots__ + self.__slots__ if k != "__weakref__" and hasattr(self, k)
-        }
+        d = self._core_state()
+        d.update(
+            (k, getattr(self, k))
+            for k in Function.__slots__ + self.__slots__
+            if k != "__weakref__" and hasattr(self, k)
+        )
         d["_local_transition_graph"] = None
         d["_project"] = None
         d["_function_manager"] = None
@@ -673,12 +672,6 @@ class SootFunction(Function):
     def holes(self, min_size: int = 8) -> int:
         raise NotImplementedError("SootFunction does not support holes()")
 
-    def read_only_copy(self, meta_only: bool = False) -> SootFunction:  # pylint:disable=unused-argument
-        # A SootFunction does not have a meta-only form
-        func = self.copy()
-        func.read_only = True
-        return func
-
     def copy(self):
         func = SootFunction(self._function_manager, self.addr, name=self.name, syscall=self.is_syscall)
         func._transition_graph = networkx.DiGraph(self.transition_graph)
@@ -695,7 +688,7 @@ class SootFunction(Function):
         func.binary_name = self.binary_name
         func.bp_on_stack = self.bp_on_stack
         func.retaddr_on_stack = self.retaddr_on_stack
-        func._sp_delta = self._sp_delta
+        func.sp_delta = self.sp_delta
         func._calling_convention = self._calling_convention
         func._prototypes = dict(self._prototypes)
         func._prototype_sources = dict(self._prototype_sources)
