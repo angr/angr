@@ -9,6 +9,7 @@ pub mod function_graph;
 pub mod fuzzer;
 pub mod graph_utils;
 pub mod icicle;
+pub mod memory_data;
 pub mod ordered_map;
 pub mod recovery_functions;
 pub mod segmentlist;
@@ -101,6 +102,13 @@ fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "angr.rustylib",
         "recovery_functions",
         recovery_functions::recovery_functions,
+    )?;
+    import_submodule(
+        m.py(),
+        m,
+        "angr.rustylib",
+        "memory_data",
+        memory_data::memory_data,
     )?;
     import_submodule(m.py(), m, "angr.rustylib", "x87", x87::x87)?;
 
