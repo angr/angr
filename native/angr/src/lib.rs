@@ -9,6 +9,7 @@ pub mod graph_utils;
 pub mod icicle;
 pub mod segmentlist;
 pub mod variable_recovery_ssa;
+pub mod vexlift;
 pub mod winemu;
 pub mod x87;
 
@@ -87,6 +88,7 @@ fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "graph_utils",
         graph_utils::graph_utils,
     )?;
+    import_submodule(m.py(), m, "angr.rustylib", "vexlift", vexlift::vexlift)?;
     import_submodule(m.py(), m, "angr.rustylib", "x87", x87::x87)?;
 
     let py = m.py();
