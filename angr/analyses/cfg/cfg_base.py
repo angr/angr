@@ -1387,6 +1387,9 @@ class CFGBase(Analysis):
         :return: None
         """
 
+        if self._normalize_with_rust():
+            return
+
         graph = self.graph
 
         smallest_nodes = {}  # indexed by end address of the node
@@ -1895,6 +1898,12 @@ class CFGBase(Analysis):
     #
     # Job management
     #
+
+    def _normalize_with_rust(self) -> bool:
+        """
+        Run normalize() in Rust if this CFG supports it; returns False to run the Python code.
+        """
+        return False
 
     def _register_analysis_job(self, func_addr, job):
         """
