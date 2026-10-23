@@ -8,6 +8,7 @@ pub mod fuzzer;
 pub mod graph_utils;
 pub mod icicle;
 pub mod segmentlist;
+pub mod vexlift;
 pub mod winemu;
 
 use pyo3::prelude::*;
@@ -78,6 +79,7 @@ fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "graph_utils",
         graph_utils::graph_utils,
     )?;
+    import_submodule(m.py(), m, "angr.rustylib", "vexlift", vexlift::vexlift)?;
 
     let py = m.py();
     let claripy_module = PyModule::new(py, "angr.rustylib.claripy")?;
