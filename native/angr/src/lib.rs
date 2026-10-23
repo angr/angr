@@ -7,6 +7,7 @@ pub mod cfg_post;
 pub mod cfg_scan;
 pub mod claripy;
 pub mod fact_collector;
+pub mod function_core;
 pub mod function_graph;
 pub mod fuzzer;
 pub mod graph_utils;
@@ -85,6 +86,13 @@ fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "angr.rustylib",
         "graph_utils",
         graph_utils::graph_utils,
+    )?;
+    import_submodule(
+        m.py(),
+        m,
+        "angr.rustylib",
+        "function_core",
+        function_core::function_core,
     )?;
     import_submodule(m.py(), m, "angr.rustylib", "vexlift", vexlift::vexlift)?;
     import_submodule(m.py(), m, "angr.rustylib", "cfg_scan", cfg_scan::cfg_scan)?;
