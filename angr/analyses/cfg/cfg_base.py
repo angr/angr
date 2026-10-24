@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 import archinfo
@@ -46,8 +46,10 @@ from angr.knowledge_plugins.cfg import CFGENode, CFGModel, CFGNode, IndirectJump
 from angr.knowledge_plugins.cfg.spilling_cfg import block_key_to_addr, block_key_to_size, get_block_key
 from angr.knowledge_plugins.functions.function import Function, FunctionRecord
 from angr.knowledge_plugins.functions.function_manager import FunctionManager
+from angr.knowledge_plugins.functions.soot_function import SootFunction
 from angr.procedures.procedure_dict import SIM_PROCEDURES
 from angr.rustylib.cfg_funcs import FunctionsBuilder
+from angr.rustylib.function_graph import NodeKind, SiteKind  # pylint:disable=import-error,no-name-in-module
 from angr.utils.constants import DEFAULT_STATEMENT
 from angr.utils.orderedset import OrderedSet
 from angr.utils.vex import block_branch_ins_addr, block_ends_with_branch, block_is_single_instruction
@@ -1148,7 +1150,7 @@ class CFGBase(Analysis):
         if not all_funcs_completed and func.addr not in self._completed_functions:
             return None
 
-        if not func.block_addrs_set:
+        if (func.local_block_count() if self._graph_backed(func) else len(func.block_addrs_set)) == 0:
             # there is no block inside this function
             # it might happen if the function has been incorrectly identified as part of another function
             # the error will be corrected during post-processing. In fact at this moment we cannot say anything
@@ -1157,14 +1159,12 @@ class CFGBase(Analysis):
 
         bail_out = False
 
-        goout_sites = [(site, "jumpout") for site in func.jumpout_sites] + [
-            (site, "retout") for site in func.retout_sites
-        ]
+        goout_sites = list(self._goout_site_successors(func))
         reached, undecided = self._nodes_reached_by_startpoint(func) if goout_sites else (set(), set())
 
         # if this function has jump-out sites or ret-out sites, it returns as long as any of the target function
         # returns
-        for goout_site, type_ in goout_sites:
+        for goout_site, is_retout, goout_site_successors in goout_sites:
             if goout_site not in reached:
                 # This site is behind a call that is not known to return, so it does not prove that this function
                 # returns. We only ignore the site when all functions are completed and the call does not return.
@@ -1172,47 +1172,45 @@ class CFGBase(Analysis):
                     bail_out = True
                 continue
 
-            # determine where it jumps/returns to
-            goout_site_successors = goout_site.successors()
-            known_successors = [n for n in goout_site_successors if n.addr != self._unresolvable_jump_target_addr]
+            known_successors = [
+                succ for succ in goout_site_successors if succ[1] != self._unresolvable_jump_target_addr
+            ]
             if len(known_successors) != len(goout_site_successors):
                 # An unresolvable jump may lead to code that returns, so it never makes this function non-returning
                 bail_out = True
-
             if not known_successors:
                 # not sure where it jumps to. bail out
                 bail_out = True
                 continue
 
             # for ret-out sites, determine what function it calls
-            if type_ == "retout":
+            if is_retout:
                 # see whether the function being called returns or not
-                func_successors = [succ for succ in known_successors if isinstance(succ, FuncNode)]
+                func_successors = [addr for is_func, addr in known_successors if is_func]
                 if func_successors and all(
-                    self.functions.is_func_nonreturning(succ.addr)
-                    or self.functions.is_func_returning_unknown(succ.addr)
-                    for succ in func_successors
+                    self.functions.is_func_nonreturning(addr) or self.functions.is_func_returning_unknown(addr)
+                    for addr in func_successors
                 ):
                     # the returning of all possible function calls are undetermined, or they do not return
                     # ignore this site
                     continue
 
-            if type_ == "retout":
-                goout_target = next((succ for succ in known_successors if not isinstance(succ, FuncNode)), None)
+            if is_retout:
+                goout_target = next((addr for is_func, addr in known_successors if not is_func), None)
             else:
-                goout_target = known_successors[0]
+                goout_target = known_successors[0][1]
             if goout_target is None:
                 # there is no jumpout site, which is weird, but what can we do...
                 continue
-            if goout_target.addr == func.addr:
+            if goout_target == func.addr:
                 # A jump to the start of this function does not tell whether this function returns
                 continue
-            if not self.kb.functions.contains_addr(goout_target.addr):
+            if not self.kb.functions.contains_addr(goout_target):
                 # wait it does not jump to a function?
                 bail_out = True
                 continue
 
-            target_func = self.kb.functions[goout_target.addr]
+            target_func = self.kb.functions[goout_target]
             if target_func.returning is True:
                 return True
             if target_func.returning is None:
@@ -1229,6 +1227,10 @@ class CFGBase(Analysis):
 
         # well this function does not return then
         return False
+
+    @staticmethod
+    def _graph_backed(func) -> bool:
+        return not isinstance(func, SootFunction)
 
     def _ends_with_unresolvable_call(self, func: Function, all_funcs_completed: bool) -> bool:
         """
@@ -1254,6 +1256,31 @@ class CFGBase(Analysis):
             return True
         reached, undecided = self._nodes_reached_by_startpoint(func)
         return any(site in reached or site in undecided for site in sites)
+
+    def _goout_site_successors(self, func) -> Iterator[tuple[CodeNode, bool, list[tuple[bool, int]]]]:
+        """
+        The jump-out sites, then the ret-out sites of a function, as (site, is ret-out, successors). Each successor is
+        (is a FuncNode, address). The successors in function graphs are read by node ID, so no CodeNode objects are
+        created for them.
+        """
+        if not self._graph_backed(func):
+            for is_retout, sites in ((False, func.jumpout_sites), (True, func.retout_sites)):
+                for site in sites:
+                    yield (
+                        site,
+                        is_retout,
+                        [(isinstance(n, FuncNode), n.addr) for n in site.successors()],
+                    )
+            return
+
+        graph = func._graph
+        site_lists = [(False, graph.sites(SiteKind.JUMPOUT)), (True, graph.sites(SiteKind.RETOUT))]
+        for is_retout, sites in site_lists:
+            for site in sites:
+                if not graph.contains_node(site):
+                    raise networkx.NetworkXError(f"The node {func._node_obj(site)} is not in the graph.")
+                nodes = [graph.node(idx) for idx in graph.successors(site)]
+                yield func._node_obj(site), is_retout, [(kind == NodeKind.FUNC, addr) for kind, addr, _, _ in nodes]
 
     def _nodes_reached_by_startpoint(self, func: Function) -> tuple[set[CodeNode], set[CodeNode]]:
         """

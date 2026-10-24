@@ -3314,7 +3314,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 # Scan all functions, and make sure .returning for all functions are either True or False
                 if f.returning is None:
                     # An unresolvable call is not an endpoint, but its callee may return
-                    f.returning = len(f.endpoints) > 0 or self._ends_with_unresolvable_call(f, True)
+                    f.returning = f.has_endpoints() or self._ends_with_unresolvable_call(f, True)
 
             # optional: find and mark functions that must be alignments
             self.mark_function_alignments()
