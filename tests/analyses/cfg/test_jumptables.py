@@ -3563,5 +3563,16 @@ class TestJumpTableResolverArmComputedJumps(unittest.TestCase):
             assert node is not None and node.function_address == 0x400000
 
 
+class TestJumpTableResolverTruncatedBounds(unittest.TestCase):
+    def test_bound_on_the_low_half_of_a_register(self):
+        # `main` has `add eax, 0x83; cmp eax, 0x113; ja default; movsxd rax, [rbx + rax*4]; add rax, rbx; jmp rax`.
+        # The bound is on eax, and the table is indexed with rax.
+        proj = angr.Project(os.path.join(test_location, "x86_64", "ls_ubuntu_2004"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x404DA0, 0x4067C0)])
+        ij = cfg.indirect_jumps[0x40507A]
+        assert ij.jumptable_addr == 0x418158
+        assert len(ij.resolved_targets) == 276
+
+
 if __name__ == "__main__":
     unittest.main()
