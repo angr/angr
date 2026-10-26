@@ -2240,6 +2240,10 @@ class VMDeobfuscation(Analysis):
         VM_1_func.prototype = decomp_main_func_prototype
 
         self.project.kb.functions[VM_1_func.addr] = VM_1_func
+        # We build the networkx view now so that the view is updated edge by edge and lists predecessors in insertion
+        # order. A view that is built afterwards orders predecessors by source node, which changes the predecessor that
+        # we pick as a return site below.
+        _ = VM_1_func.transition_graph
         # We set the startpoint to the converted start node below. Setting the raw start node here would also add the
         # raw start node to the function graph.
 
