@@ -814,17 +814,22 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         records: list[tuple[bytes, bytes]] = []
         evicting = []
         saving = []
+        pinned = []
         error: Exception | None = None
         # pop from the LRU front instead of iterating: no snapshot of _lru_order is needed, and a concurrent reader
         # that touches the LRU in the meantime cannot invalidate an iterator we no longer hold
         while len(evicting) < n:
             try:
-                lru_addr, _ = self._lru_order.popitem(last=False)
+                lru_addr, lru_value = self._lru_order.popitem(last=False)
             except KeyError:
                 break  # emptied concurrently
             func = self.data.get(lru_addr)
             if func is None:
                 # stale LRU entry: the function is not in memory
+                continue
+            if func._block_ids:
+                # VM deobfuscation functions have interned block IDs and cannot be serialized, so we keep them
+                pinned.append((lru_addr, lru_value))
                 continue
             # We must set `evicted` before we serialize the function. A modification that the serialization misses then
             # puts the function back into the cache.
@@ -851,6 +856,9 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
 
         # persist first, then drop from memory: a concurrent reader always finds a function either cached or
         # (spilled and present in LMDB), never in between
+        for lru_addr, lru_value in reversed(pinned):
+            self._lru_order[lru_addr] = lru_value
+            self._lru_order.move_to_end(lru_addr, last=False)
         if records:
             try:
                 self._save_to_lmdb(records)
