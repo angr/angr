@@ -692,6 +692,15 @@ class FormatParser(SimProcedure):
         if o.REPLACEMENT_SOLVER in self.state.options:
             # with a replacement solver, the pointer is usually symbolic in name only
             conc_fmtstr_ptr = self.state.solver._solver.apply_replacements(self.state.solver.simplify(fmtstr_ptr))
+            if self.state.solver.symbolic(conc_fmtstr_ptr):
+                # The native simplifier of claripy does not cancel additive terms like `a - (c + y) + y + c`,
+                # so a pointer with a single value can keep dead variables. We ask the solver instead.
+                try:
+                    values = self.state.solver.eval_upto(conc_fmtstr_ptr, 2)
+                except SimSolverError:
+                    values = []
+                if len(values) == 1:
+                    conc_fmtstr_ptr = claripy.BVV(values[0], conc_fmtstr_ptr.size())
             if not self.state.solver.symbolic(conc_fmtstr_ptr):
                 fmtstr_ptr = conc_fmtstr_ptr
             else:
