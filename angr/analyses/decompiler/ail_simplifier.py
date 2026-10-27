@@ -78,6 +78,7 @@ from .ailgraph_walker import AILGraphWalker
 from .block_simplifier import BlockSimplifier
 from .block_walkers import HasCallExprWalker, HasCallNotification
 from .ccall_rewriters import CCALL_REWRITERS
+from .dead_global_stores import find_dead_global_stores
 from .counters.expression_counters import SingleExpressionCounter
 from .dirty_rewriters import DIRTY_REWRITERS
 from .expression_narrower import EffectiveSizeExtractor, ExpressionNarrower, ExprNarrowingInfo
@@ -347,6 +348,7 @@ class AILSimplifier(Analysis):
         secondary_stackvars: set[int] | None = None,
         remove_dead_assignments: bool | None = True,
         keep_referenced_arg_copies: bool = False,
+        allow_global_dead_ass_elim: bool = False,
     ):
         self.func = func
         self.func_graph = func_graph
@@ -358,6 +360,7 @@ class AILSimplifier(Analysis):
         self._should_remove_dead_assignments = remove_dead_assignments
         # a stack copy of an argument register whose address is taken is not replaced by the register
         self._keep_referenced_arg_copies = keep_referenced_arg_copies
+        self._allow_global_dead_ass_elim = allow_global_dead_ass_elim
         self._unify_vars = unify_variables
         self._ail_manager = ail_manager
         self._gp = gp
@@ -2599,6 +2602,9 @@ class AILSimplifier(Analysis):
         stmts_to_remove_per_block, stmts_to_keep_per_block, dead_vvar_ids = self._find_dead_statements(
             rd, blocks, retpoints
         )
+        if self._allow_global_dead_ass_elim:
+            for block_key, stmt_ids in find_dead_global_stores(self.func_graph, self.blocks).items():
+                stmts_to_remove_per_block[block_key] |= stmt_ids
 
         for codeloc in self._calls_to_remove | self._assignments_to_remove:
             # this call can be removed. make sure it exists in stmts_to_remove_per_block
