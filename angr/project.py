@@ -189,6 +189,8 @@ class Project:
         # True while a VMDeobfuscation analysis owns this project. pushan deviates from stock angr in
         # several places only when this flag is True.
         self.vm_deobfuscation = False
+        # Track calls and returns in the callstack of each successor. VM deobfuscation turns this off.
+        self.manage_callstack = True
         # a map from an address to the IRSB of a block that was created and not lifted from the binary
         self.synthetic_irsbs = {}
 
