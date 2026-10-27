@@ -758,6 +758,9 @@ class VMDeobfuscation(Analysis):
                  enable_pre_decompilation_vex_simplifications=False, artifacts_dir=None):
 
         self.project.vm_deobfuscation = True
+        # We disable callstack management as pushan dcb3dbb12 does. Callstack management pushes frames that later
+        # block state merges.
+        self.project.manage_callstack = False
         # the Windows targets reach msvcrt through imports that have no declarations
         msvcr_defs.publish_procedure_prototypes()
 
