@@ -25,6 +25,43 @@ from .optimization_passes.duplicate_branch_merger import (
 l = logging.getLogger(name=__name__)
 
 
+def _same_vvar(a, b) -> bool:
+    if a is None or b is None:
+        return a is b
+    return a.varid == b.varid
+
+
+def _phi_sources_moved(block, old_src, new_srcs):
+    """
+    Return the statements of `block` with every phi entry of the predecessor `old_src` moved to `new_srcs`.
+
+    This function returns None if no phi names `old_src`.
+    This function returns False if a phi already has an entry from one of `new_srcs` with a different value.
+    """
+    new_statements = None
+    for idx, stmt in enumerate(block.statements):
+        if not (isinstance(stmt, Stmt.Assignment) and isinstance(stmt.src, Expr.Phi)):
+            continue
+        srcs = list(stmt.src.src_and_vvars)
+        moved = [vvar for src, vvar in srcs if src == old_src]
+        if not moved:
+            continue
+        value = moved[0]
+        kept = [(src, vvar) for src, vvar in srcs if src != old_src]
+        for new_src in new_srcs:
+            existing = [vvar for src, vvar in kept if src == new_src]
+            if existing:
+                if any(not _same_vvar(e, value) for e in existing):
+                    return False
+            else:
+                kept.append((new_src, value))
+        if new_statements is None:
+            new_statements = list(block.statements)
+        new_phi = Expr.Phi(stmt.src.idx, stmt.src.bits, kept, **stmt.src.tags)
+        new_statements[idx] = Stmt.Assignment(stmt.idx, stmt.dst, new_phi, **stmt.tags)
+    return new_statements
+
+
 class ThemidaCondSimplify2(PeepholeOptimizationExprBase):
     """
     Remove the mask that a Themida flag check applies to `amd64g_calculate_rflags_all` with Or or And, when the
@@ -1102,13 +1139,22 @@ class VMDeobfuscationSimplifierMixin:
                 if len(preds) == 1 and len(succs) == 1:
                     pred = preds[0]
                     succ = succs[0]
+                    # The phis of `succ` name this node as a source. They must name `pred` after we remove this node.
+                    succ_statements = _phi_sources_moved(succ, (node.addr, node.idx), [(pred.addr, pred.idx)])
+                    if succ_statements is False:
+                        return None
+
+                    def _remove():
+                        if succ_statements is not None:
+                            succ.statements = succ_statements
+                        raise RemoveNodeNotice()
 
                     # update the last statement of pred
                     if pred.statements and isinstance(pred.statements[-1], ailment.Stmt.Jump):
                         last_stmt = pred.statements[-1]
                         last_stmt.target = Expr.Const(None, succ.addr, last_stmt.target.bits)
                         ail_graph.add_edge(pred, succ)
-                        raise RemoveNodeNotice()
+                        _remove()
 
                     # update the last statement of pred
                     elif pred.statements and isinstance(pred.statements[-1], ailment.Stmt.ConditionalJump):
@@ -1129,12 +1175,17 @@ class VMDeobfuscationSimplifierMixin:
 
                         if value_updated:
                             ail_graph.add_edge(pred, succ)
-                            raise RemoveNodeNotice()
+                            _remove()
                     elif pred.statements and not isinstance(pred.statements[-1], ailment.Stmt.ConditionalJump):
                         ail_graph.add_edge(pred, succ)
-                        raise RemoveNodeNotice()
+                        _remove()
                 elif len(preds) ==2 and len(succs) == 1:
                     succ = succs[0]
+                    succ_statements = _phi_sources_moved(
+                        succ, (node.addr, node.idx), [(pred.addr, pred.idx) for pred in preds]
+                    )
+                    if succ_statements is False:
+                        return None
                     edges_to_add = set()
                     for pred in preds:
                         # update the last statement of pred
@@ -1169,6 +1220,8 @@ class VMDeobfuscationSimplifierMixin:
                     for n1, n2 in edges_to_add:
                         ail_graph.add_edge(n1, n2)
 
+                    if succ_statements is not None:
+                        succ.statements = succ_statements
                     raise RemoveNodeNotice()
 
                 elif not preds or not succs:
