@@ -95,6 +95,7 @@ from .tidy_stack_addr import TidyStackAddr
 from .vector_rol_ror import VectorRolRorRewriter
 from .x87_fp_logic_fold import X87FpLogicFold
 from .x87_narrowing_store import X87NarrowingStore
+from .vm_bool_select import BoolPlusConstToITE, DisjointAddToOr, ITEConstArms, MulPow2ShrCancel
 from .vm_protect_sub_as_not import VMPSubAsNot
 from .xor_simplifications import XorSimplifications
 
@@ -209,6 +210,11 @@ VM_PEEPHOLE_OPTS: list[Any] = [
     TwoSubToAdd,
     VMPSubAsNot,
     XorSimplifications,
+    # the flag-merge and branch-select idiom of VMProtect
+    DisjointAddToOr,
+    MulPow2ShrCancel,
+    BoolPlusConstToITE,
+    ITEConstArms,
 ]
 
 
