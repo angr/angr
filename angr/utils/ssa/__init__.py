@@ -523,6 +523,10 @@ def is_vvar_propagatable(
             # This stack slot holds the address of another stack slot. A devirtualized VM keeps its
             # operand-stack pointer in this slot, so we fold the address into its uses.
             return True
+        if propagate_stack_addresses and not isinstance(def_stmt.src, Phi):
+            # A devirtualized VM body computes through frame slots the way native code computes through
+            # registers. The caller checks the use count and that no use takes the address of the slot.
+            return True
         if (
             stack_arg_offsets is not None
             and vvar.stack_offset in stack_arg_offsets
