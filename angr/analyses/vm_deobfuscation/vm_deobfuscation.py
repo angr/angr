@@ -712,12 +712,29 @@ def logtime(func):
     return timed_func
 
 
+def _script_prototype(proto, arch):
+    """
+    Normalize a prototype that an evaluation script provides.
+
+    We return a copy of the prototype that is bound to `arch`. We replace a None `returnty` with void.
+    """
+    from angr.sim_type import SimTypeBottom  # pylint:disable=import-outside-toplevel
+
+    if proto is None:
+        return None
+    proto = proto.copy()
+    if proto.returnty is None:
+        proto.returnty = SimTypeBottom(label="void")
+    return proto.with_arch(arch)
+
+
 def _hooked_callee_prototype(hook, arch):
     """
     Get a copy of the prototype that the decompilation of VM_1 uses for a hooked callee.
 
     - We replace a guessed prototype with the library declaration of the callee.
     - We set the disposition of each pointer argument to unknown.
+    - We replace a None return type with void.
     """
     from angr.procedures.definitions import SIM_LIBRARIES  # pylint:disable=import-outside-toplevel
     from angr.sim_type import SimTypePointer, PointerDisposition  # pylint:disable=import-outside-toplevel
@@ -729,9 +746,9 @@ def _hooked_callee_prototype(hook, arch):
             if lib.has_prototype(hook.display_name):
                 proto = lib.get_prototype(hook.display_name, deref=True)
                 break
+    proto = _script_prototype(proto, arch)
     if proto is None:
         return None
-    proto = proto.copy().with_arch(arch)
     args = []
     for arg in proto.args:
         if isinstance(arg, SimTypePointer) and arg.disposition != PointerDisposition.UNKNOWN:
@@ -2260,7 +2277,7 @@ class VMDeobfuscation(Analysis):
         #set the calling convention
         VM_1_func.calling_convention = self.project.factory.cc()
         # prototype for toy samples
-        VM_1_func.prototype = decomp_main_func_prototype
+        VM_1_func.prototype = _script_prototype(decomp_main_func_prototype, self.project.arch)
 
         self.project.kb.functions[VM_1_func.addr] = VM_1_func
         # We build the networkx view now so that the view is updated edge by edge and lists predecessors in insertion
@@ -2322,10 +2339,7 @@ class VMDeobfuscation(Analysis):
                     if succ_proc:
                         succ_func=self.project.kb.functions.function(succ.addr, create=True)
                         # get the prototype from the sim procedure
-                        succ_func.prototype = succ_proc.prototype
-                        if succ_func.prototype._arch is None:
-                            succ_func.prototype._arch = self.project.arch
-                            succ_func.prototype.returnty._arch = self.project.arch
+                        succ_func.prototype = _hooked_callee_prototype(succ_proc, self.project.arch)
                         succ_func.calling_convention = succ_proc.cc
                     else:
                         # probably a Nop simprocedure so we try to get the prototype from the hooks
@@ -2383,11 +2397,12 @@ class VMDeobfuscation(Analysis):
                     succ_func.calling_convention = self.project.factory.cc()
 
                     if succ.addr in decomp_function_prototypes:
+                        script_proto = _script_prototype(decomp_function_prototypes[succ.addr], self.project.arch)
                         self.project.kb.callsite_prototypes.set_prototype(new_cur_node.addr,
                                                                           self.project.factory.cc(),
-                                                                          decomp_function_prototypes[succ.addr],
+                                                                          script_proto,
                                                                           manual=True)
-                        succ_func.prototype = decomp_function_prototypes[succ.addr]
+                        succ_func.prototype = script_proto
 
                     if succ_func.prototype:
                         succ_func.prototype = succ_func.prototype.with_arch(self.project.arch)
