@@ -24,7 +24,6 @@ from angr.analyses.s_propagator import SPropagator
 from angr.code_location import AILCodeLocation
 from angr.knowledge_plugins.key_definitions import atoms
 from angr.rustylib.ailment import block_tmp_defs_uses  # pylint:disable=import-error
-from angr.rustylib.ailment import replace_and_build as replace_and_build_rust  # pylint:disable=import-error
 from angr.utils.ail import GraphVVarDefs, dirty_has_side_effects
 from angr.utils.ssa import has_reference_to_vvar
 
@@ -348,43 +347,15 @@ class BlockSimplifier:
         max_expr_depth: int | None = 13,
         max_stmt_size: int = 20_000,
         limit_rejections: list[tuple[AILCodeLocation, Expression]] | None = None,
+        depth_exempt: set[tuple[AILCodeLocation, int]] | None = None,
     ) -> tuple[bool, Block]:
         """
         Apply replacements to a block.
 
         :param limit_rejections: Records the location and the replaced expression of each replacement that is rejected
                                  by the depth limit or the statement size limit. None to disable the recording.
+        :param depth_exempt: Pairs of `(use location, varid)` whose replacement ignores `max_expr_depth`.
         :return: A tuple of (True if any replacement is applied, the new block or the original block).
-        """
-        return replace_and_build_rust(
-            block,
-            replacements,
-            ail_manager,
-            replace_assignment_dsts,
-            replace_loads,
-            gp,
-            replace_registers,
-            max_expr_depth,
-            max_stmt_size,
-            _STMT_GROWTH_WATCH_MIN_REPLACEMENTS,
-            limit_rejections,
-        )
-
-    @staticmethod
-    def _replace_and_build_py(
-        block: Block,
-        replacements: Mapping[AILCodeLocation, Mapping[Expression, Expression]],
-        ail_manager: Manager,
-        replace_assignment_dsts: bool = False,
-        replace_loads: bool = False,
-        gp: int | None = None,
-        replace_registers: bool = True,
-        max_expr_depth: int | None = 13,
-        max_stmt_size: int = 20_000,
-        limit_rejections: list[tuple[AILCodeLocation, Expression]] | None = None,
-    ) -> tuple[bool, Block]:
-        """
-        The Python implementation of `replace_and_build`, which no longer runs.
         """
         new_statements = block.statements[::]
         replaced = False
@@ -425,6 +396,11 @@ class BlockSimplifier:
                 new = new.deep_copy(ail_manager)
                 limit_rejected = False
                 stmt = new_statements[codeloc.stmt_idx]
+                exempt = (
+                    depth_exempt is not None
+                    and isinstance(old, VirtualVariable)
+                    and (codeloc, old.varid) in depth_exempt
+                )
                 if (
                     not replace_loads
                     and isinstance(old, Load)
@@ -477,6 +453,7 @@ class BlockSimplifier:
                             if (
                                 r
                                 and max_expr_depth is not None
+                                and not exempt
                                 and new.depth > 1
                                 and new_src.depth >= old.depth
                                 and new_src.depth > max_expr_depth
@@ -492,6 +469,7 @@ class BlockSimplifier:
                         if (
                             r
                             and max_expr_depth is not None
+                            and not exempt
                             and new.depth > 1
                             and new_stmt.depth >= stmt.depth
                             and new_stmt.depth > max_expr_depth - 1

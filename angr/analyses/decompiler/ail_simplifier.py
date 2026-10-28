@@ -1199,10 +1199,14 @@ class AILSimplifier(Analysis):
         if not replacements_by_block_addrs_and_idx:
             return False
 
-        return self._replace_exprs_in_blocks(replacements_by_block_addrs_and_idx)
+        return self._replace_exprs_in_blocks(
+            replacements_by_block_addrs_and_idx, depth_exempt=propagator.model.depth_exempt
+        )
 
     def _replace_exprs_in_blocks(
-        self, replacements: dict[tuple[int, int], dict[AILCodeLocation, dict[Expression, Expression]]]
+        self,
+        replacements: dict[tuple[int, int], dict[AILCodeLocation, dict[Expression, Expression]]],
+        depth_exempt: set[tuple[AILCodeLocation, int]] | None = None,
     ) -> bool:
         """
         Apply replacements and rebuild the blocks.
@@ -1248,6 +1252,7 @@ class AILSimplifier(Analysis):
                     gp=self._gp,
                     replace_loads=replace_loads,
                     limit_rejections=rejections,
+                    depth_exempt=depth_exempt,
                 )
                 if r:
                     new_blocks[block] = new_block
