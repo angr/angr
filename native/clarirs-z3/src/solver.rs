@@ -618,6 +618,58 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
             .into_bitvec()
             .ok_or(ClarirsError::TypeError("Expected AstRef".to_string()))
     }
+
+    fn eval_n(&mut self, expr: &AstRef<'c>, n: u32) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+        let mut results = Vec::new();
+
+        // The simplifier of z3 can only short-circuit a concrete result. We solve on the claripy form, as
+        // claripy does.
+        let z3_simplified = expr.simplify_z3()?;
+        if z3_simplified.concrete() {
+            return Ok(vec![z3_simplified]);
+        }
+        let expr = expr.simplify()?;
+
+        let ctx = self.context();
+        let z3_expr = expr.to_z3()?;
+
+        // We create and fill the Z3 solver once, and apply the params of this solver, which include the timeout.
+        let mut z3_solver = self.new_z3_solver()?;
+        for assertion in &self.assertions {
+            z3_solver.assert(&assertion.to_z3()?)?;
+        }
+
+        // we exclude found values inside a scope, as claripy does
+        if n > 1 {
+            z3_solver.push()?;
+        }
+
+        for _ in 0..n {
+            match z3_solver.check()? {
+                Z3_L_TRUE => {}
+                Z3_L_FALSE => break,
+                _ => return Err(ClarirsError::SolverUnknown(z3_solver.reason_unknown())),
+            }
+
+            // `Z3_model_eval` is called with model completion, so bits left
+            // unconstrained by the assertions default to zero.
+            let model = z3_solver.model()?;
+            let solution = AstRef::from_z3(ctx, model.eval(&z3_expr)?)?;
+
+            // We exclude this solution from later iterations. Float disequality
+            // follows IEEE, where NaN != NaN always holds and +0.0 != -0.0 never
+            // holds. So we exclude a float by its NaN-ness or its bit pattern.
+            let exclude = match solution.op() {
+                AstOp::FPV(f) if f.is_nan() => ctx.not(&ctx.fp_is_nan(&expr)?)?,
+                AstOp::FPV(f) => ctx.neq(&ctx.fp_to_ieeebv(&expr)?, &ctx.bvv(f.to_ieee_bits())?)?,
+                _ => ctx.neq(&expr, &solution)?,
+            };
+            z3_solver.assert(&exclude.to_z3()?)?;
+            results.push(solution);
+        }
+
+        Ok(results)
+    }
 }
 
 #[cfg(test)]
