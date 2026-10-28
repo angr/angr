@@ -5437,11 +5437,12 @@ class VMDeobfuscation(Analysis):
             all_defs = rd.all_definitions
             statements = node.irsb.statements
             next_tmp = node.irsb.next.tmp if isinstance(node.irsb.next, DataSensitiveRdTmp) else None
-            # This option is opt-in with `project.vm_deob_dae_block_fixpoint = True`. We then run reaching definitions
-            # once per block instead of once per removed layer. A definition whose only uses are in dead statements is
-            # also dead. Blocks shrink earlier with this option, so join_basic_blocks numbers tmps differently and the
-            # vvar ids in the comments of the decompiled output change.
-            block_fixpoint = _project_bool_attr(self.project, "vm_deob_dae_block_fixpoint", False)
+            # This option is on by default, and `project.vm_deob_dae_block_fixpoint = False` restores one layer per
+            # round. We run reaching definitions once per block instead of once per removed layer. A definition
+            # whose only uses are in dead statements is also dead. Blocks shrink earlier with this option, so
+            # join_basic_blocks numbers tmps differently and the vvar ids in the comments of the decompiled output
+            # change.
+            block_fixpoint = _project_bool_attr(self.project, "vm_deob_dae_block_fixpoint", True)
 
             def _live_uses(uses, dead):
                 if not dead:
