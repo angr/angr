@@ -11,6 +11,7 @@ from angr.utils.graph import as_networkx
 from angr.utils.debug_trap import debug_trap
 from angr.errors import AngrRuntimeError
 from angr.analyses.cfg.vm_cfg_model import VMCFGModel
+from angr.analyses.vm_deobfuscation.data_references import collect_data_references
 import logging
 import pyvex
 from angr import claripy
@@ -2300,8 +2301,8 @@ class VMDeobfuscation(Analysis):
         # We set the startpoint to the converted start node below. Setting the raw start node here would also add the
         # raw start node to the function graph.
 
-        decomp_model = self.project.kb.cfgs.new_model("decomp_graph")
-        decomp_model.graph = networkx.DiGraph()
+        # we use a VMCFGModel so that the node lookups of the decompiler work on the plain networkx graph
+        decomp_model = VMCFGModel.from_model(self.project.kb.cfgs.new_model("decomp_graph"))
         new_block_id_embed_dict = {}
         # This stores all the returns that are actually calls for later adjusting the stack args location in callsite_maker.py
         # These are addresses for huffman, that are manually specified becasue the Rets are already converted to calls in replace_jumpkinds, so we loos that information when using pickled cfg
@@ -2485,6 +2486,10 @@ class VMDeobfuscation(Analysis):
             if node_irsb is not None:
                 self.project.synthetic_irsbs[node.addr] = node_irsb
 
+        # CFGFast never lifts the deobfuscated code, so we collect its string and global references here. The
+        # decompiler renders string arguments from the memory data of this model.
+        collect_data_references(self.project, self.project.kb, decomp_model, VM_1_func.transition_graph.nodes())
+
         # Optionally, we dump the deobfuscated graph so that another angr version or a later run can decompile the
         # graph without repeating the deobfuscation.
         dump_path = getattr(self.project, "vm_deob_dump_path", None)
@@ -2502,7 +2507,8 @@ class VMDeobfuscation(Analysis):
         # Decompiler only raises its exceptions when `fail_fast` is set. Otherwise a failure only shows as a None
         # `codegen`. Set `PUSHAN_DECOMP_FAIL_FAST` to 1 to raise the underlying error.
         _fail_fast = os.environ.get("PUSHAN_DECOMP_FAIL_FAST", "").lower() in {"1", "true", "yes", "y"}
-        dec = self.project.analyses.Decompiler(VM_1_func, calls_as_rets=calls_as_rets, allow_global_dead_ass_elim=allow_global_dead_ass_elim,
+        dec = self.project.analyses.Decompiler(VM_1_func, cfg=decomp_model, calls_as_rets=calls_as_rets,
+                                               allow_global_dead_ass_elim=allow_global_dead_ass_elim,
                                                ail_propagator_init_values=ail_propagator_init_values,
                                                vm_deobfuscation=True,
                                                fail_fast=_fail_fast)
