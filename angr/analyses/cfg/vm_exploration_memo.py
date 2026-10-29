@@ -95,7 +95,7 @@ class MemoRecord:
 
 
 class PassStats:
-    __slots__ = ("jobs", "hits", "symb_misses", "parent_misses", "new", "records", "unrecorded")
+    __slots__ = ("jobs", "hits", "symb_misses", "parent_misses", "new", "records", "unrecorded", "capped")
 
     def __init__(self):
         self.jobs = 0
@@ -105,6 +105,7 @@ class PassStats:
         self.new = 0  # no record for this job id
         self.records = 0
         self.unrecorded = 0  # executed but not recorded because the memory floor was reached
+        self.capped = 0  # executed but not recorded because the record cap was reached
 
     @property
     def misses(self):
@@ -113,20 +114,25 @@ class PassStats:
     def __repr__(self):
         return (f"jobs={self.jobs} hits={self.hits} re-executed: changed-inputs={self.symb_misses} "
                 f"parent-changed={self.parent_misses} new={self.new}; records kept={self.records}"
-                f" not recorded (memory floor)={self.unrecorded}")
+                f" not recorded: cap={self.capped} memory floor={self.unrecorded}")
 
 
 class ExplorationMemo:
     """
     The records of an exploration memo hold the successor states of one pass.
 
-    We stop recording for the rest of a pass once MemAvailable drops below `min_available` bytes.
+    Two limits bound the records.
+    - `max_records` is the maximum number of records that exist at any time.
+    - `min_available` is a floor of MemAvailable. We stop recording for the rest of a pass once MemAvailable
+      drops below this floor, and we release all records when a pass ends below this floor.
     """
 
     ROOT = 0
     _CHECK_EVERY = 256
+    # a record takes about 250 KB on libpng-themida and about 410 KB on libpng-vmp
+    DEFAULT_MAX_RECORDS = 30000
 
-    def __init__(self, min_available=None):
+    def __init__(self, min_available=None, max_records=None):
         self._key_ids = {}
         self._records = {}
         self._visited = set()
@@ -136,6 +142,7 @@ class ExplorationMemo:
             total = _meminfo_bytes("MemTotal")
             min_available = int(total * 0.35) if total is not None else 0
         self.min_available = min_available
+        self.max_records = self.DEFAULT_MAX_RECORDS if max_records is None else max_records
         self._saturated = False
         self._since_check = 0
 
@@ -219,6 +226,9 @@ class ExplorationMemo:
     def record(self, job_id, entry_block_id, block_id, jumpkind, hook, symbolizations, sim_successors,
                exception_info, swapped_state):
         """Store the result of a job. Return the record, or None when the memory floor stopped recording."""
+        if job_id not in self._records and len(self._records) >= self.max_records:
+            self.stats.capped += 1
+            return None
         if self._memory_low():
             # the job was executed again, so we remove the stale record from an earlier pass
             self._records.pop(job_id, None)

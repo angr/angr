@@ -964,13 +964,19 @@ class VMDeobfuscation(Analysis):
             max_symbolizer_iterations = 0
         # A job whose inputs did not change since the previous pass replays its recorded successors. Set
         # `vm_deob_exploration_memo` to False or `PUSHAN_EXPLORATION_MEMO` to 0 to disable the exploration memo.
+        # Two project attributes bound the size of the exploration memo. `vm_deob_exploration_memo_max_records`
+        # defaults to 30000. `vm_deob_exploration_memo_min_available_gb` defaults to 35% of MemTotal.
+        # The `PUSHAN_EXPLORATION_MEMO_*` environment variables override both project attributes.
         self._exploration_memo = None
         if max_symbolizer_iterations > 1 and _project_bool_attr(self.project, "vm_deob_exploration_memo", True) \
                 and os.environ.get("PUSHAN_EXPLORATION_MEMO", "1").lower() not in {"0", "false", "no", "off"}:
             floor_gb = os.environ.get("PUSHAN_EXPLORATION_MEMO_MIN_AVAILABLE_GB",
                                       getattr(self.project, "vm_deob_exploration_memo_min_available_gb", None))
+            max_records = os.environ.get("PUSHAN_EXPLORATION_MEMO_MAX_RECORDS",
+                                         getattr(self.project, "vm_deob_exploration_memo_max_records", None))
             self._exploration_memo = ExplorationMemo(
-                min_available=int(float(floor_gb) * 2**30) if floor_gb not in (None, "") else None)
+                min_available=int(float(floor_gb) * 2**30) if floor_gb not in (None, "") else None,
+                max_records=int(max_records) if max_records not in (None, "") else None)
         #THe symbolizer should be run till all branches are explored.. Constant loops determine this
         for symb_iter in range(max_symbolizer_iterations):
             proj.merger_top_dict_debug = {}
