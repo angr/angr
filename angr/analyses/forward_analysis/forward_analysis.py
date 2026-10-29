@@ -410,11 +410,12 @@ class ForwardAnalysis[AnalysisState, NodeType, JobType, JobKey, SuccessorType]:
             except AngrSkipJobNotice:
                 # consume and skip this job
                 self._job_info_queue.popleft()
-                self._job_map.pop(self._job_key(job_info.job), None)
+                self._job_map.pop(job_info.key, None)
                 continue
 
-            # remove the job info from the map
-            self._job_map.pop(self._job_key(job_info.job), None)
+            # We remove the job info from the map with the key that the job was inserted under, because
+            # `_pre_job_handling` may change the key of the job.
+            self._job_map.pop(job_info.key, None)
             self._job_info_queue.popleft()
 
             self._process_job_and_get_successors(job_info)
