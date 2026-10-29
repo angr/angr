@@ -550,6 +550,7 @@ class CFGENode(CFGNode):
         depth=None,
         callstack_key=None,
         creation_failure_info=None,
+        irsb_owned=False,
     ):
         super().__init__(
             addr,
@@ -569,10 +570,14 @@ class CFGENode(CFGNode):
 
         # Each CFGENode owns its IRSB because the VM deobfuscation passes rewrite the statements of each node.
         # Some lifters, such as pcode, hold native objects that cannot be copied, so we share the IRSB.
-        try:
-            self.irsb = clone_irsb(irsb)
-        except (TypeError, ValueError):
+        # With `irsb_owned`, the caller passes a clone that nobody else holds.
+        if irsb_owned:
             self.irsb = irsb
+        else:
+            try:
+                self.irsb = clone_irsb(irsb)
+            except (TypeError, ValueError):
+                self.irsb = irsb
         self.vm_vpc = vm_vpc
         self.input_state = input_state
         self._syscall_name = syscall_name

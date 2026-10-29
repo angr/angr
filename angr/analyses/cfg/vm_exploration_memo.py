@@ -11,6 +11,7 @@ Each record keeps the SimSuccessors of a job with pristine copies of the states.
 """
 from __future__ import annotations
 
+import copy
 import logging
 from collections import defaultdict
 
@@ -39,10 +40,24 @@ def live_symbolizations(entries):
     return tuple(live)
 
 
+def _isolated_copy(state):
+    """
+    Copy a state together with the containers in `state.globals`.
+    `SimState.copy` shares these containers between copies, and `_pre_job_handling` appends to them in place.
+    We only copy one level of containers.
+    """
+    c = state.copy()
+    for k, v in list(c.globals.items()):
+        if isinstance(v, (list, dict, set)):
+            c.globals[k] = copy.copy(v)
+    return c
+
+
 class MemoRecord:
     __slots__ = (
         "entry_block_id", "block_id", "jumpkind", "hook", "symbolizations", "states", "membership",
         "addr", "sort", "engine", "processed", "description", "artifacts", "exception_info", "swapped_state",
+        "irsb_clone",
     )
 
     def __init__(self):
@@ -61,6 +76,9 @@ class MemoRecord:
         self.artifacts = {}
         self.exception_info = None
         self.swapped_state = None
+        # The IRSB clone that belongs to the CFGENode created from this record. The node of the next pass
+        # reuses this clone.
+        self.irsb_clone = None
 
 
 class PassStats:
@@ -164,7 +182,7 @@ class ExplorationMemo:
         rec.description = sim_successors.description
         rec.artifacts = dict(sim_successors.artifacts)
         rec.exception_info = exception_info
-        rec.swapped_state = swapped_state.copy() if swapped_state is not None else None
+        rec.swapped_state = _isolated_copy(swapped_state) if swapped_state is not None else None
         # we keep one pristine copy of each distinct state and record the lists and positions of the state
         index_of = {}
         for name in _LISTS:
@@ -173,7 +191,7 @@ class ExplorationMemo:
                 if idx is None:
                     idx = len(rec.states)
                     index_of[id(state)] = idx
-                    rec.states.append(state.copy())
+                    rec.states.append(_isolated_copy(state))
                 rec.membership.append((name, pos, idx))
         self._records[job_id] = rec
         return rec
@@ -187,12 +205,12 @@ class ExplorationMemo:
         succ.processed = record.processed
         succ.description = record.description
         succ.artifacts = dict(record.artifacts)
-        copies = [s.copy() for s in record.states]
+        copies = [_isolated_copy(s) for s in record.states]
         lists = {name: [] for name in _LISTS}
         for name, pos, idx in record.membership:
             assert len(lists[name]) == pos
             lists[name].append(copies[idx])
         for name in _LISTS:
             setattr(succ, name, lists[name])
-        swapped = record.swapped_state.copy() if record.swapped_state is not None else None
+        swapped = _isolated_copy(record.swapped_state) if record.swapped_state is not None else None
         return succ, record.exception_info, swapped
