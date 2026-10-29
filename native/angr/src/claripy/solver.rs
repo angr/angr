@@ -836,6 +836,14 @@ impl PySolver {
         Ok(self.inner.replacements()?.len())
     }
 
+    /// Return `(hash of the constraint sequence, hash of the replacement map)`. Solvers with equal
+    /// signatures have identical content, so a query gets the same answer.
+    /// Only SolverReplacement supports this.
+    #[getter]
+    fn signature(&self) -> Result<(u64, u64), ClaripyError> {
+        Ok(self.inner.signature()?)
+    }
+
     /// Copy every replacement registered on `other` into this solver. Only supported
     /// for SolverReplacement.
     fn import_replacements<'py>(

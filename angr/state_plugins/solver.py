@@ -505,6 +505,17 @@ class SimSolver(SimStatePlugin, SupportsMerge):
         """
         return self._solver.constraints
 
+    def query_signature(self):
+        """
+        Return the signature of this solver, which is the hash of the constraint sequence and the hash
+        of the replacement map. Two solvers with equal signatures give equal answers to the same query.
+        We return None for a solver that does not support signatures.
+        """
+        try:
+            return self._solver.signature
+        except Exception:  # pylint:disable=broad-except
+            return None
+
     @timed_function
     @ast_stripping_decorator
     @error_converter
