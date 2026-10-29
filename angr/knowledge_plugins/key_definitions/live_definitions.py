@@ -379,8 +379,12 @@ class LiveDefinitions:
         """
 
         # strip existing definition annotations
+        annotations = symvar.annotations
+        if all(type(anno) is DefinitionAnnotation for anno in annotations):
+            # all existing annotations are definition annotations, so we replace all of them
+            return symvar.replace_annotations([DefinitionAnnotation(definition)])
         annotations_to_remove = []
-        for anno in symvar.annotations:
+        for anno in annotations:
             if isinstance(anno, DefinitionAnnotation):
                 annotations_to_remove.append(anno)
 
