@@ -23,6 +23,40 @@ def _concrete_byte(state, byte, sentinel):
         return sentinel
 
 
+def _concrete_byte_cached(cache, state, mo, addr, byte, sentinel):
+    """
+    Return the same result as `_concrete_byte` with fewer solver calls.
+
+    We solve the whole memory object once per state and object, for up to two solutions.
+    One solution means that every byte has a single value. Two solutions are witnesses, and every byte
+    on which the witnesses differ gets `sentinel`. The other bytes go through `_concrete_byte`.
+    """
+    if not state.solver.symbolic(byte):
+        return byte.concrete_value
+    key = (id(state), id(mo))
+    witnesses = cache.get(key, cache)
+    if witnesses is cache:
+        witnesses = None
+        obj = mo.object
+        if isinstance(obj, claripy.ast.BV):
+            try:
+                solutions = state.partial_symbolic_constraint_solver.eval_upto(obj, 2)
+                witnesses = [
+                    SimMemoryObject(claripy.BVV(v, len(obj)), mo.base, mo.endness, byte_width=mo._byte_width)
+                    for v in solutions
+                ]
+            except Exception:  # pylint:disable=broad-except
+                witnesses = None
+        cache[key] = witnesses
+    if witnesses:
+        first = witnesses[0].bytes_at(addr, 1).concrete_value
+        if len(witnesses) == 1:
+            return first
+        if witnesses[1].bytes_at(addr, 1).concrete_value != first:
+            return sentinel
+    return _concrete_byte(state, byte, sentinel)
+
+
 class ListPage(MemoryObjectMixin, PageBase):
     """
     This class implements a page memory mixin with lists as the main content store.
@@ -278,6 +312,7 @@ class ListPage(MemoryObjectMixin, PageBase):
 
         byte_width = 8  # TODO: Introduce self.state if we want to use self.state.arch.byte_width
         differences: set[int] = set()
+        solutions: dict = {}
         for c in candidates:
             s_contains = self._contains(c, page_addr)
             o_contains = other._contains(c, page_addr)
@@ -313,8 +348,12 @@ class ListPage(MemoryObjectMixin, PageBase):
                         if all_states:
                             # this is a symbolizer or constant-propagation merge, so we compare solved values
                             if not (self_byte == other_byte).is_true():
-                                conc_self = _concrete_byte(all_states[0], self_byte, "mismatch1")
-                                conc_other = _concrete_byte(all_states[1], other_byte, "mismatch2")
+                                conc_self = _concrete_byte_cached(
+                                    solutions, all_states[0], self.content[c], page_addr + c, self_byte, "mismatch1"
+                                )
+                                conc_other = _concrete_byte_cached(
+                                    solutions, all_states[1], other.content[c], page_addr + c, other_byte, "mismatch2"
+                                )
                                 if conc_self != conc_other:
                                     differences.add(c)
                         else:
