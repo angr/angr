@@ -279,13 +279,13 @@ class VEXLifter(SimEngine):
     # The bytes that libVEX may read around the lift window. libVEX decodes an instruction that starts
     # inside the window, and rolls the instruction back if the instruction crosses the end. On thumb,
     # libVEX inspects the 9 halfwords before the block to decide whether the block can start inside an
-    # IT block. libVEX only does this when more than 18 bytes precede the block in the buffer.
+    # IT block. libVEX only does this when at least 18 bytes precede the block in the buffer.
     _LIFT_LOOKAHEAD = 32
     _LIFT_LOOKBEHIND = 18
 
     @classmethod
     def _lift_window(cls, buff, offset: int, size: int) -> tuple[bytes, bool]:
-        lookback = offset > cls._LIFT_LOOKBEHIND
+        lookback = offset >= cls._LIFT_LOOKBEHIND
         start = offset - cls._LIFT_LOOKBEHIND if lookback else offset
         end = offset + size + cls._LIFT_LOOKAHEAD
         if isinstance(buff, (bytes, bytearray, memoryview)):
@@ -302,14 +302,14 @@ class VEXLifter(SimEngine):
             start, _ = next(self.project.loader.memory.backers(addr))
         except StopIteration:
             return False
-        return start + self._LIFT_LOOKBEHIND < addr
+        return start + self._LIFT_LOOKBEHIND <= addr
 
     def _load_state_bytes(self, state, addr: int, max_size: int):
         """
         Load the bytes of the block from the state, together with the surrounding bytes that libVEX may
         inspect. A lift from the state then gets the same IR and cache key as a lift from the loader memory.
         """
-        lb = self._LIFT_LOOKBEHIND + 1 if self._clemory_has_lookbehind(addr) else 0
+        lb = self._LIFT_LOOKBEHIND if self._clemory_has_lookbehind(addr) else 0
         for lookbehind in (lb, 0) if lb else (0,):
             n = lookbehind + max_size + self._LIFT_LOOKAHEAD
             try:
