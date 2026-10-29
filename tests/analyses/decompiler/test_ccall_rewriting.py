@@ -1073,10 +1073,9 @@ class TestAMD64RFlagsAll(unittest.TestCase):
                 stack.extend(getattr(item, "operands", None) or ())
 
     def test_unsupported_ops_are_left_alone(self):
-        # the rewriter does not model shifts, rotates, ADC, SBB, the multiplies and the BMI ops
+        # The rewriter does not model rotates, ADC, SBB, the multiplies and the BMI ops.
+        # Shifts are modelled, and test_ccall_flags_word.py tests them.
         for name in (
-            "G_CC_OP_SHLQ",
-            "G_CC_OP_SHRQ",
             "G_CC_OP_ROLQ",
             "G_CC_OP_RORQ",
             "G_CC_OP_ADCQ",
