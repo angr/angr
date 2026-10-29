@@ -131,6 +131,7 @@ from .ailgraph_walker import AILGraphWalker, RemoveNodeNotice
 from .cross_function_type_inference import CrossFunctionTypeInference
 from .decompilation_options import DEFAULT_MAX_AIL_STATEMENTS
 from .edits.cache import restore_user_edits, snapshot_user_edits
+from .dead_global_stores import CallGlobalReads
 from .ireg_resolver import IRegisterResolver
 from .notes import DecompilationNote
 from .optimization_passes import (
@@ -154,6 +155,12 @@ from .utils import (
     update_jump_target,
 )
 from .variable_map import VariableMap
+from .vm_context_globals import (
+    VMContextLayout,
+    find_vm_context_layout,
+    forward_vm_context_stores,
+    spin_lock_words,
+)
 
 if TYPE_CHECKING:
     from angr.knowledge_plugins.cfg import CFGModel
@@ -511,6 +518,8 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         self.allow_global_dead_ass_elim = allow_global_dead_ass_elim
         self.ail_propagator_init_values = ail_propagator_init_values
         self.vm_deobfuscation = vm_deobfuscation
+        self._vm_context_layout: VMContextLayout | None = None
+        self._vm_lock_words: set[int] = set()
 
         self.graph = None
         self.flavor = flavor
@@ -1256,6 +1265,9 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         self._update_progress(35.0, text="Transforming to partial-SSA form (registers)")
         assert self.func_args is not None
         self._ail_graph = self._transform_to_ssa_level0(self._ail_graph, self.func_args)
+        if self.vm_deobfuscation:
+            # the VM lock identifies the VM context, so we record it before simplification removes it
+            self._vm_lock_words |= spin_lock_words(self._ail_graph)
 
     def _stage_constant_propagation(self) -> None:
         # full-function constant-only propagation
@@ -1273,6 +1285,26 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
 
     def _stage_track_stack_pointers(self) -> None:
         self._spt = self._track_stack_pointers()
+
+    def _forward_vm_context_globals(self) -> bool:
+        """
+        Forward the values stored into the global context of a devirtualized VM to the loads that read them.
+        See `vm_context_globals`.
+        """
+        if not self.vm_deobfuscation or self._ail_graph is None:
+            return False
+        if self._vm_context_layout is None:
+            # simplification removes the lock operations that identify the VM context, so we only find the layout once
+            self._vm_context_layout = find_vm_context_layout(self.project, self._ail_graph, self._vm_lock_words)
+        if not self._vm_context_layout:
+            return False
+        call_reads = CallGlobalReads(self.project, self.variable_map)
+        return (
+            forward_vm_context_stores(
+                self._ail_graph, self._vm_context_layout, self._ail_manager, call_reads, self.function.addr
+            )
+            > 0
+        )
 
     @timethis
     def _eliminate_dead_stack_stores(self) -> None:
@@ -1301,6 +1333,15 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             l.debug("Dead stack store elimination removed %d stores.", removed)
 
     def _stage_transform_to_ssa_level1(self) -> None:
+        if self._forward_vm_context_globals():
+            self._simplify_function(
+                self._ail_graph,
+                remove_dead_memdefs=False,
+                unify_variables=False,
+                narrow_expressions=False,
+                fold_callexprs_into_conditions=self._fold_callexprs_into_conditions,
+                arg_vvars=self.arg_vvars,
+            )
         self._update_progress(37.0, text="Transforming to partial-SSA form (stack variables)")
         # rewrite (qualified) stack variables into SSA form
         assert self.func_args is not None
@@ -1550,6 +1591,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             self._ail_graph = self._vm_repair_phis(self._ail_graph)
             self._ail_graph = self._transform_to_ssa_level1(self._ail_graph, self.func_args)
             self._ail_graph = self._vm_sink_equivalent_definitions(self._ail_graph)
+            self._forward_vm_context_globals()
             self._ail_graph = self._vm_deobf_resimplify(self._ail_graph)
             fingerprint = self._vm_graph_fingerprint(self._ail_graph)
             l.info("VM stack-SSA round %d: %s", round_idx, fingerprint)
@@ -2834,6 +2876,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             avoid_vvar_ids=preserve_vvar_ids,
             remove_dead_assignments=remove_dead_assignments,
             allow_global_dead_ass_elim=self.allow_global_dead_ass_elim,
+            vm_context_layout=self._vm_context_layout or None,
         )
         # cache the simplifier's RDA analysis
         self.reaching_definitions = simp._reaching_definitions
