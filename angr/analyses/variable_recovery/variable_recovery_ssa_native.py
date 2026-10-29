@@ -324,9 +324,10 @@ class VariableRecoverySSANativeSupport:
         """
         :return: The number of fixed arguments and the types of the variadic arguments of a format string call.
         """
-        types = format_string_arg_types(self._project, func_name, arg_values)
-        if not types:
+        typed_args = format_string_arg_types(self._project, func_name, arg_values)
+        if not typed_args:
             return None
+        types = [ty for ty, _ in typed_args]
         if prototype is not None and prototype.variadic:
             return len(prototype.args), types
         for idx, value in enumerate(arg_values):

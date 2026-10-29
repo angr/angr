@@ -23,7 +23,7 @@ from angr.analyses.typehoon.translator import TypeTranslator
 from angr.engines.light.engine import SimEngineNostmtAIL, ail_binop_handler, ail_unop_handler
 from angr.errors import SimMemoryMissingError
 from angr.procedures.stubs.format_parser import FormatParser, FormatSpecifier, ScanfFormatParser
-from angr.sim_type import SimTypeBottom, SimTypeFunction, SimTypePointer
+from angr.sim_type import SimTypeArray, SimTypeBottom, SimTypeFunction, SimTypePointer
 from angr.sim_variable import SimStackVariable, SimVariable
 from angr.storage.memory_mixins.paged_memory.pages.multi_values import MultiValues
 from angr.utils.constants import MAX_ACCESS_SIZE
@@ -71,7 +71,9 @@ def format_string_arg_types(project, func_name: str, arg_values: list[int | None
     Parse the format string of a call to a printf-family or scanf-family function.
 
     :param arg_values:  The values of the integer constant arguments of the call. None for other arguments.
-    :return:            The types of the variadic arguments. None if the call does not have a format string.
+    :return:            A pair for each variadic argument. The pair holds the type of the argument and the type of
+                        the single object that a scanf conversion stores through the argument. The second type is
+                        None for a buffer or a printf argument. None if the call does not have a format string.
     """
     is_scanf = "scanf" in func_name
     is_printf = "printf" in func_name
@@ -105,7 +107,10 @@ def format_string_arg_types(project, func_name: str, arg_values: list[int | None
         if is_scanf and not isinstance(ty, SimTypePointer):
             # scanf arguments are pointers to the destination type
             ty = SimTypePointer(ty)
-        arg_types.append(ty)
+        # by C11 7.21.6.2, every conversion except %c, %s and %[ takes a pointer to one object of its type
+        conv = spec.string[-1:]
+        single = is_scanf and conv not in (b"c", b"s", b"[") and not isinstance(spec.ty, SimTypePointer)
+        arg_types.append((ty, spec.ty if single else None))
     return arg_types
 
 
@@ -639,7 +644,9 @@ class SimEngineVRAIL(
 
     def _get_format_string_arg_types(self, func_name: str, call_args) -> list | None:
         """
-        For printf/scanf-family functions, parse the format string and return the types of variadic arguments.
+        For printf/scanf-family functions, parse the format string and return a pair for each variadic argument.
+        The pair holds the type of the argument and the type of the single object that a scanf conversion stores
+        through the argument. The second type is None for a buffer or a printf argument.
 
         For scanf-family functions, each format specifier type is wrapped in a SimTypePointer since scanf arguments
         are pointers to the destination variables.
@@ -684,9 +691,13 @@ class SimEngineVRAIL(
                 return
 
         variadic_args = args[n_fixed:]
-        for arg, fmt_ty in zip(variadic_args, fmt_arg_types):
+        for arg, (fmt_ty, obj_ty) in zip(variadic_args, fmt_arg_types):
             if arg.typevar is None:
                 continue
+            if obj_ty is not None:
+                # C11 6.5.6p7 treats a pointer to one object as a pointer to an array of length one. The explicit
+                # length keeps the pointee from growing into an array that fills its stack slot.
+                fmt_ty = SimTypePointer(SimTypeArray(obj_ty, length=1)).with_arch(self.arch)
             lifted_ty = self.type_lifter.lift(fmt_ty)
             if isinstance(lifted_ty, (typeconsts.TypeConstant, typevars.TypeVariable, typevars.DerivedTypeVariable)):
                 self.state.add_type_constraint(typevars.Subtype(arg.typevar, lifted_ty))
