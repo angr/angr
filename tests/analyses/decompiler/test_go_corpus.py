@@ -276,6 +276,19 @@ class TestGoCorpusLinuxAmd64Stdlib(CorpusChecks, GoDecompilationTarget):
         assert ".Inter" not in text and ".Size_" not in text, text
 
 
+class TestGoCorpusLinuxAmd64SharedSwitchDefault(CorpusChecks, GoDecompilationTarget):
+    """Two lowered switches whose defaults reach one panic block."""
+
+    BINARY = AGE_KEYGEN
+    FUNCS = ("crypto/internal/fips140/sha512.(*Digest).Reset",)
+
+    def check_shared_default(self):
+        # A goto from one switch into the other switch's default is invalid in Go.
+        text = self.texts["crypto/internal/fips140/sha512.(*Digest).Reset"]
+        assert text.count('panic("unknown size")') == 2, text
+        assert "goto " not in text, text
+
+
 class TestGoCorpusDarwinArm64(CorpusChecks, GoDecompilationTarget):
     BINARY = os.path.join(test_location, "aarch64", "go", "corpus", "age-v1.3.1-darwin-arm64")
     FUNCS = (

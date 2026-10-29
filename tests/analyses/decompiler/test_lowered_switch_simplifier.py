@@ -56,6 +56,21 @@ SWITCH_TREE_CODE = bytes.fromhex(
 
 
 class TestLoweredSwitchSimplifier(unittest.TestCase):
+    def test_shared_case_labels(self):
+        # The inner and outer switches share the case that returns 1. A copy must not turn a jump to
+        # that return into a jump to its own label.
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "decbench_bash_O2_noinline")
+        proj, cfg = load_project_with_scoped_cfg(bin_path, 0x4662D0, expand_call_tree=False, include_plt=True)
+        dec = proj.analyses.Decompiler(cfg.functions[0x4662D0], cfg=cfg.model)
+        assert not dec.errors
+        assert dec.codegen is not None and dec.codegen.text is not None
+        text = dec.codegen.text
+        assert "case 38:" in text and "return 1;" in text, text
+        labels = re.findall(r"^(LABEL_\w+):$", text, re.MULTILINE)
+        assert len(labels) == len(set(labels)), text
+        assert set(re.findall(r"\bgoto (LABEL_\w+)", text)) <= set(labels), text
+        assert not re.search(r"^(LABEL_\w+):\s+goto \1;", text, re.MULTILINE), text
+
     def test_sorted_o0_chain_with_dead_gt_branches(self):
         # human_fstype() from coreutils stat at -O0: a sparse 130-case switch lowered into a sorted chain where gcc
         # emits one "eq" node and one "gt" node per case, and every "gt" node jumps to the default. the "gt" node
