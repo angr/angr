@@ -97,6 +97,7 @@ from .vector_rol_ror import VectorRolRorRewriter
 from .x87_fp_logic_fold import X87FpLogicFold
 from .x87_narrowing_store import X87NarrowingStore
 from .vm_bool_select import BoolMulXor, BoolPlusConstToITE, DisjointAddToOr, ITEConstArms, MulPow2ShrCancel
+from .known_bits import KnownBitsAndMask
 from .vm_protect_sub_as_not import VMPSubAsNot
 from .xor_simplifications import XorSimplifications
 
@@ -218,6 +219,7 @@ VM_PEEPHOLE_OPTS: list[Any] = [
     BoolMulXor,
     BoolPlusConstToITE,
     ITEConstArms,
+    KnownBitsAndMask,
 ]
 
 
