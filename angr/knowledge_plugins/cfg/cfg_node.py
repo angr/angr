@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import archinfo
 from archinfo.arch_soot import SootAddressDescriptor
+from pyvex.enums import VEXObject
 
 from angr.codenode import BlockNode, HookNode, SyscallNode
 from angr.engines.successors import SimSuccessors
@@ -25,6 +26,55 @@ _l = logging.getLogger(__name__)
 
 
 AddressType = int | SootAddressDescriptor
+
+_IR_SLOTS: dict[type, tuple[str, ...]] = {}
+
+
+def _ir_slots(cls: type) -> tuple[str, ...]:
+    slots = _IR_SLOTS.get(cls)
+    if slots is None:
+        names: list[str] = []
+        for klass in cls.__mro__:
+            for name in getattr(klass, "__slots__", ()):
+                if name not in ("__dict__", "__weakref__") and name not in names:
+                    names.append(name)
+        slots = _IR_SLOTS[cls] = tuple(names)
+    return slots
+
+
+def _clone_ir(obj, memo: dict):
+    t = type(obj)
+    if t is list:
+        return [_clone_ir(x, memo) for x in obj]
+    if t is tuple:
+        return tuple(_clone_ir(x, memo) for x in obj)
+    if isinstance(obj, VEXObject):
+        new = memo.get(id(obj))
+        if new is not None:
+            return new
+        new = object.__new__(t)
+        memo[id(obj)] = new
+        for name in _ir_slots(t):
+            try:
+                value = getattr(obj, name)
+            except AttributeError:
+                continue
+            setattr(new, name, _clone_ir(value, memo))
+        attrs = getattr(obj, "__dict__", None)
+        if attrs:
+            new.__dict__.update({k: _clone_ir(v, memo) for k, v in attrs.items()})
+        return new
+    if t in (int, str, bytes, bool, float, type(None)) or isinstance(obj, archinfo.Arch):
+        return obj
+    return copy.deepcopy(obj, memo)
+
+
+def clone_irsb(irsb):
+    """
+    Create a deep copy of a VEX IRSB. The copy shares the arch, and we clone the IR objects
+    structurally. We still deep-copy anything that is not VEX IR.
+    """
+    return _clone_ir(irsb, {})
 
 
 class CFGNodeCreationFailure:
@@ -520,7 +570,7 @@ class CFGENode(CFGNode):
         # Each CFGENode owns its IRSB because the VM deobfuscation passes rewrite the statements of each node.
         # Some lifters, such as pcode, hold native objects that cannot be copied, so we share the IRSB.
         try:
-            self.irsb = copy.deepcopy(irsb)
+            self.irsb = clone_irsb(irsb)
         except (TypeError, ValueError):
             self.irsb = irsb
         self.vm_vpc = vm_vpc
