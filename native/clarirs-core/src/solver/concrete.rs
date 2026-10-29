@@ -42,6 +42,15 @@ impl<'c> Solver<'c> for ConcreteSolver<'c> {
         Ok(true)
     }
 
+    fn eval_n(&mut self, expr: &AstRef<'c>, n: u32) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+        // `eval_n` is `batch_eval_n` with a single expression
+        Ok(self
+            .batch_eval_n(std::slice::from_ref(expr), n)?
+            .into_iter()
+            .filter_map(|mut row| row.pop())
+            .collect())
+    }
+
     fn batch_eval_n(
         &mut self,
         exprs: &[AstRef<'c>],
