@@ -300,8 +300,8 @@ class Block(Serializable):
 
         if byte_string is None:
             if backup_state is not None:
-                buffer, _, offset = self._vex_engine._load_bytes(addr - thumb, size, state=backup_state)
-                self._bytes = bytes(memoryview(buffer)[offset : offset + size])
+                buffer, n, offset = self._vex_engine._load_bytes(addr - thumb, size, state=backup_state)
+                self._bytes = bytes(memoryview(buffer)[offset : offset + n])
             else:
                 self._bytes = None
         elif type(byte_string) is bytes:
