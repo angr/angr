@@ -71,6 +71,13 @@ pub trait Solver<'c>: Clone + HasContext<'c> {
             .collect()
     }
 
+    /// Run `eval_n(expr, 2)` for callers that only need to know whether `expr` has a single value.
+    /// One result is the single value, and no result means that the constraints are unsatisfiable.
+    /// Two results only mean that `expr` has more than one value.
+    fn eval_unique(&mut self, expr: &AstRef<'c>) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+        self.eval_n(expr, 2)
+    }
+
     /// Evaluate several expressions against one shared model, returning one
     /// value per expression in order. Returns [`ClarirsError::Unsat`] if the
     /// constraints are unsatisfiable.
