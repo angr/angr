@@ -2556,6 +2556,10 @@ class VMDeobfuscation(Analysis):
 
         # Optionally, we dump the deobfuscated graph so that another angr version or a later run can decompile the
         # graph without repeating the deobfuscation.
+        # Decompiler only raises its exceptions when `fail_fast` is set. Otherwise a failure only shows as a None
+        # `codegen`. Set `PUSHAN_DECOMP_FAIL_FAST` to 1 to raise the underlying error.
+        _fail_fast = os.environ.get("PUSHAN_DECOMP_FAIL_FAST", "").lower() in {"1", "true", "yes", "y"}
+
         dump_path = getattr(self.project, "vm_deob_dump_path", None)
         if dump_path:
             from .deobf_writer import dump_decompilation_input
@@ -2563,14 +2567,11 @@ class VMDeobfuscation(Analysis):
                                      calls_as_rets=calls_as_rets,
                                      allow_global_dead_ass_elim=allow_global_dead_ass_elim,
                                      ail_propagator_init_values=ail_propagator_init_values,
-                                     vm_deobfuscation=True)
+                                     vm_deobfuscation=True,
+                                     fail_fast=_fail_fast)
             if getattr(self.project, "vm_deob_dump_only", False):
                 l.info("vm_deob_dump_only is set; skipping decompilation")
                 return
-
-        # Decompiler only raises its exceptions when `fail_fast` is set. Otherwise a failure only shows as a None
-        # `codegen`. Set `PUSHAN_DECOMP_FAIL_FAST` to 1 to raise the underlying error.
-        _fail_fast = os.environ.get("PUSHAN_DECOMP_FAIL_FAST", "").lower() in {"1", "true", "yes", "y"}
         dec = self.project.analyses.Decompiler(VM_1_func, cfg=decomp_model, calls_as_rets=calls_as_rets,
                                                allow_global_dead_ass_elim=allow_global_dead_ass_elim,
                                                ail_propagator_init_values=ail_propagator_init_values,
