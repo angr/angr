@@ -27,8 +27,8 @@ def _concrete_byte_cached(cache, state, mo, addr, byte, sentinel):
     """
     Return the same result as `_concrete_byte` with fewer solver calls.
 
-    We solve the whole memory object once per state and object, for up to two solutions.
-    One solution means that every byte has a single value. Two solutions are witnesses, and every byte
+    We solve the whole memory object once per state and object, for one value or two witnesses.
+    One solution means that every byte has a single value. When there are two witnesses, every byte
     on which the witnesses differ gets `sentinel`. The other bytes go through `_concrete_byte`.
     """
     if not state.solver.symbolic(byte):
@@ -40,7 +40,10 @@ def _concrete_byte_cached(cache, state, mo, addr, byte, sentinel):
         obj = mo.object
         if isinstance(obj, claripy.ast.BV):
             try:
-                solutions = state.partial_symbolic_constraint_solver.eval_upto(obj, 2)
+                solver = state.partial_symbolic_constraint_solver
+                # any two distinct solutions can be the witnesses, so we use the uniqueness query
+                eval_unique = getattr(solver, "_eval_unique", None)
+                solutions = eval_unique(obj) if eval_unique is not None else solver.eval_upto(obj, 2)
                 witnesses = [
                     SimMemoryObject(claripy.BVV(v, len(obj)), mo.base, mo.endness, byte_width=mo._byte_width)
                     for v in solutions
