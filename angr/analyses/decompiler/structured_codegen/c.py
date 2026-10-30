@@ -2524,29 +2524,7 @@ class CUnaryOp(CExpression, UnaryOpNode):
         yield ")", paren
 
 
-_NON_ASSOCIATIVE_OPS = frozenset(
-    {
-        "Sub",
-        "Div",
-        "Shl",
-        "Shr",
-        "Sar",
-        "CmpEQ",
-        "CmpNE",
-        "CmpLE",
-        "CmpLT",
-        "CmpGT",
-        "CmpGE",
-        "SubF",
-        "DivF",
-        "CmpEQF",
-        "CmpNEF",
-        "CmpLEF",
-        "CmpLTF",
-        "CmpGTF",
-        "CmpGEF",
-    }
-)
+_ASSOCIATIVE_OPS = frozenset({"Add", "Mul", "And", "Or", "Xor", "LogicalAnd", "LogicalOr"})
 
 
 class CBinaryOp(CExpression, BinaryOpNode):
@@ -2657,10 +2635,23 @@ class CBinaryOp(CExpression, BinaryOpNode):
             ["Xor"],
             ["And"],
             ["CmpEQ", "CmpNE", "CmpEQF", "CmpNEF"],
-            ["CmpLE", "CmpLT", "CmpGT", "CmpGE", "CmpLEF", "CmpLTF", "CmpGTF", "CmpGEF"],
+            [
+                "CmpLE",
+                "CmpLT",
+                "CmpGT",
+                "CmpGE",
+                "CmpLEs",
+                "CmpLTs",
+                "CmpGTs",
+                "CmpGEs",
+                "CmpLEF",
+                "CmpLTF",
+                "CmpGTF",
+                "CmpGEF",
+            ],
             ["Shl", "Shr", "Sar"],
             ["Add", "Sub", "AddF", "SubF"],
-            ["Mul", "Div", "MulF", "DivF"],
+            ["Mul", "Mull", "Div", "Mod", "MulF", "DivF"],
             ["SBorrow", "SCarry", "Carry"],
             # highest precedence
         ]
@@ -2736,6 +2727,18 @@ class CBinaryOp(CExpression, BinaryOpNode):
     # Handlers
     #
 
+    def _rhs_needs_parens(self) -> bool:
+        rhs = self.rhs
+        if not isinstance(rhs, CBinaryOp):
+            return False
+        precedence, rhs_precedence = self.op_precedence, rhs.op_precedence
+        if precedence != rhs_precedence:
+            return precedence > rhs_precedence
+        # C groups left to right. Even multiplication needs parentheses in a * (b / c).
+        if rhs.op != self.op or self.op not in _ASSOCIATIVE_OPS:
+            return True
+        return self.op in ("Add", "Mul") and isinstance(unpack_typeref(self.type), SimTypeFloat)
+
     def _c_repr_chunks(self, op):
         # lhs
         if isinstance(self.lhs, CBinaryOp) and self.op_precedence > self.lhs.op_precedence:
@@ -2749,11 +2752,10 @@ class CBinaryOp(CExpression, BinaryOpNode):
         # operator
         yield op, self
 
-        # rhs
-        # a same-precedence rhs needs parentheses when the operator is not associative: a - (b - c), a < (b < c)
-        if isinstance(self.rhs, CBinaryOp) and self.op_precedence > self.rhs.op_precedence - (
-            1 if self.op in _NON_ASSOCIATIVE_OPS else 0
-        ):
+        yield from self._rhs_chunks()
+
+    def _rhs_chunks(self):
+        if self._rhs_needs_parens():
             paren = CClosingObject("(")
             yield "(", paren
             yield from self._try_c_repr_chunks(self.rhs)
@@ -2827,13 +2829,7 @@ class CBinaryOp(CExpression, BinaryOpNode):
             yield from self._try_c_repr_chunks(self.lhs)
             yield ")", paren
             yield " >> ", self
-            if isinstance(self.rhs, CBinaryOp) and self.op_precedence > self.rhs.op_precedence:
-                paren2 = CClosingObject("(")
-                yield "(", paren2
-                yield from self._try_c_repr_chunks(self.rhs)
-                yield ")", paren2
-            else:
-                yield from self._try_c_repr_chunks(self.rhs)
+            yield from self._rhs_chunks()
             return
         yield from self._c_repr_chunks(" >> ")
 
