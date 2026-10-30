@@ -486,9 +486,10 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
             and isinstance(expr.operand, Const)
             and isinstance(expr.operand.value, int)
         ):
+            # Neg is the two's complement negation -x, and BitwiseNeg is ~x
             const_a = expr.operand.value
             mask = (2**expr.bits) - 1
-            return Const(expr.idx, (~const_a) & mask, expr.bits, **expr.tags)
+            return Const(expr.idx, (-const_a) & mask, expr.bits, **expr.tags)
 
         return None
 
