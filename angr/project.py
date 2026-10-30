@@ -175,6 +175,8 @@ class Project:
         self.rdtsc_ins_addrs = set()
         self.unsolvable_expr_cache = {}
         self.split_same_ips_block_addrs = defaultdict(list)
+        # a map from the address of a VM select load to `{(slot address - stack part of the load address, size)}`
+        self.vm_select_load_deltas = defaultdict(set)
         self.symbolic_reads = {}
         self.loop_start_nodes = set()
         self.vpc_reg_at_merge_points = {}
