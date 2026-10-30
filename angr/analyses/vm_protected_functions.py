@@ -11,6 +11,9 @@ We find candidates and then confirm each candidate.
 * A candidate is a `jmp rel32` or a `call rel32` from one executable section into another.
 * We execute concretely from the candidate with a distinct tag in each register. The execution must store every
   tag and push the flags within a small instruction budget.
+
+With `find_exits=True`, we also emulate the VM with unicorn from the entry under a few input configurations.
+We record where control first lands in native code as the VM exits.
 """
 
 from __future__ import annotations
@@ -58,6 +61,27 @@ class PESection:
 
 
 @dataclass
+class VMExit:
+    """
+    A place where control leaves the VM.
+
+    With the kind `native`, control goes back into the native code of the protected function.
+    The address of such an exit is a `deobfuscation_end_addr`.
+    With the kind `return`, the VM returns from the protected function to the caller.
+    With the kind `call`, the VM calls a native function or an API. `reentry` is the VM re-entry stub that the VM
+    pushed as the return address.
+
+    `sp_delta` is the stack pointer relative to the value of the stack pointer at the stub.
+    """
+
+    addr: int | None
+    kind: str
+    reentry: int | None = None
+    hits: int = 1
+    sp_delta: int | None = None
+
+
+@dataclass
 class VMProtectedFunction:
     function_addr: int | None
     function_extent: tuple[int, int] | None
@@ -71,6 +95,11 @@ class VMProtectedFunction:
     whole_function: bool
     stub_addrs: list[int] = field(default_factory=list)
     evidence: list[str] = field(default_factory=list)
+    exits: list[VMExit] | None = None
+
+    @property
+    def native_exits(self) -> list[int]:
+        return sorted(e.addr for e in self.exits or () if e.kind == "native")
 
     def vmdeobfuscation_kwargs(self) -> dict:
         """
@@ -89,6 +118,8 @@ class VMProtectedFunction:
             kw["start_deobfuscation_immediately"] = True
         else:
             kw["deobfuscation_start_addr"] = self.vm_entry
+        if self.native_exits:
+            kw["deobfuscation_end_addr"] = self.native_exits
         return kw
 
     def __repr__(self):
@@ -103,17 +134,22 @@ class VMProtectedFunctionsAnalysis(Analysis):
     """
     Find functions and regions that VMProtect and Themida virtualized.
 
+    :param find_exits:      Also emulate each VM with unicorn to find where the VM hands control back to native code.
     :param max_save_insns:  The entry must save every register and the flags within this instruction budget.
+    :param exit_max_insns:  Instruction budget of each exit emulation run.
     """
 
     def __init__(
         self,
+        find_exits: bool = False,
         max_save_insns: int = 1000,
         back_search_bytes: int = 96,
+        exit_max_insns: int = 20_000_000,
         store_in_kb: bool = True,
     ):
         self._max_save_insns = max_save_insns
         self._back_search_bytes = back_search_bytes
+        self._exit_max_insns = exit_max_insns
         self._bits = self.project.arch.bits
         self._md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64 if self._bits == 64 else capstone.CS_MODE_32)
 
@@ -128,6 +164,9 @@ class VMProtectedFunctionsAnalysis(Analysis):
             l.warning("VMProtectedFunctions supports x86 and AMD64 only")
             return
         self._analyze()
+        if find_exits:
+            for f in self.functions:
+                f.exits = self.find_exits(f)
         if store_in_kb:
             self.kb.obfuscations.vm_protected_functions = {f.stub_start: f for f in self.functions}
 
@@ -617,5 +656,24 @@ class VMProtectedFunctionsAnalysis(Analysis):
             if ins is None or a + ins.size != b:
                 out.add(b)
         return out
+
+    #
+    # Exit discovery
+    #
+
+    def find_exits(self, func: VMProtectedFunction, configs=None) -> list[VMExit]:
+        """
+        Emulate the VM from the stub under a few input configurations and record where control lands outside VM code.
+        An input configuration is the value that calls from the VM return and the fill pattern of the stack frame.
+        The emulation is bounded, and we miss the paths that these inputs do not drive.
+        """
+        try:
+            from .vm_exit_emulator import VMExitEmulator  # pylint:disable=import-outside-toplevel
+        except ImportError:
+            l.warning("unicorn is not available; VM exits are not computed")
+            return []
+        emu = VMExitEmulator(self, func)
+        return emu.run(configs, max_insns=self._exit_max_insns)
+
 
 AnalysesHub.register_default("VMProtectedFunctions", VMProtectedFunctionsAnalysis)
