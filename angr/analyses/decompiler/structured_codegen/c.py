@@ -4777,8 +4777,9 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                 codegen=self,
             )
         if loop_node.sort == "for":
+            initializer = None if loop_node.initializer is None else self._handle(loop_node.initializer)
             return CForLoop(
-                None if loop_node.initializer is None else self._handle(loop_node.initializer),
+                None if self._is_self_assignment(initializer) else initializer,
                 None if loop_node.condition is None else self._handle(loop_node.condition),
                 None if loop_node.iterator is None else self._handle(loop_node.iterator),
                 None if loop_node.sequence_node is None else self._handle(loop_node.sequence_node, is_expr=False),
@@ -4889,9 +4890,22 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                     exc_info=True,
                 )
                 cstmt = CUnsupportedStatement(stmt, codegen=self)
+            if self._is_self_assignment(cstmt):
+                continue
             cstmts.append(cstmt)
 
         return CStatements(cstmts, codegen=self, addr=node.addr)
+
+    @staticmethod
+    def _is_self_assignment(cstmt) -> bool:
+        # this is an out-of-SSA copy between two vvars that are unified into one variable
+        return (
+            isinstance(cstmt, CAssignment)
+            and isinstance(cstmt.lhs, CVariable)
+            and isinstance(cstmt.rhs, CVariable)
+            and cstmt.lhs.unified_variable is not None
+            and cstmt.lhs.unified_variable is cstmt.rhs.unified_variable
+        )
 
     #
     # AIL statement handlers
