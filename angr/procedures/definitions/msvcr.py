@@ -34,6 +34,27 @@ def publish_procedure_prototypes() -> None:
     The VM deobfuscator calls this function. We do not do this at import time because library
     prototypes are global to the process.
     """
+    c_decls = _c_library_declarations()
     for name, procedure in libc.procedures.items():
         if procedure.prototype is not None:
-            libc.set_prototype(name, procedure.prototype)
+            libc.set_prototype(name, _variadic_declaration(name, procedure, c_decls) or procedure.prototype)
+
+
+def _c_library_declarations():
+    from . import SIM_LIBRARIES  # pylint:disable=import-outside-toplevel
+
+    libs = SIM_LIBRARIES.get("libc.so.6")
+    return libs[0] if libs else None
+
+
+def _variadic_declaration(name: str, procedure, c_decls):
+    """
+    Get the C declaration of a variadic procedure such as printf, sprintf and scanf.
+    The prototype that a SimProcedure derives from `run()` only has the fixed arguments.
+    """
+    if c_decls is None or not procedure.ARGS_MISMATCH or not c_decls.has_prototype(name):
+        return None
+    decl = c_decls.get_prototype(name)
+    if decl is None or not decl.variadic or len(decl.args) != len(procedure.prototype.args):
+        return None
+    return decl
