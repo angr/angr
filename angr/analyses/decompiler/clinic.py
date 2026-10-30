@@ -1521,6 +1521,9 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             self._stackarg_offset_manager.merge(_stackarg_offset_manager)
             self._removed_vvar_ids |= _removed_vvar_ids
 
+        # propagation has resolved more frame addresses since the first run, so we eliminate dead stack stores again
+        self._eliminate_dead_stack_stores()
+
     def _stage_make_function_callsites(self) -> None:
         # Make call-sites
         self._update_progress(50.0, text="Making callsites")
