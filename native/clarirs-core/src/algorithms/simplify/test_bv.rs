@@ -1450,3 +1450,27 @@ fn test_rotate_shift_mask_amounts_overflow() -> Result<(), ClarirsError> {
     assert_eq!(masked.simplify()?, masked);
     Ok(())
 }
+
+#[test]
+fn test_nested_ite_same_condition() -> Result<(), ClarirsError> {
+    let ctx = Context::new();
+    let c = ctx.bools("nested_ite_c")?;
+    let (a, b, d) = (ctx.bvs("nia", 64)?, ctx.bvs("nib", 64)?, ctx.bvs("nid", 64)?);
+
+    // the inner branch that `c` does not select is removed
+    let e = ctx.ite(&c, ctx.ite(&c, &a, &b)?, &d)?;
+    assert_eq!(e.simplify()?, ctx.ite(&c, &a, &d)?);
+    let e = ctx.ite(&c, &d, ctx.ite(&c, &a, &b)?)?;
+    assert_eq!(e.simplify()?, ctx.ite(&c, &d, &b)?);
+    // the inner condition `!c` is first canonicalized to `c` with swapped branches
+    let e = ctx.ite(&c, ctx.ite(ctx.not(&c)?, &a, &b)?, &d)?;
+    assert_eq!(e.simplify()?, ctx.ite(&c, &b, &d)?);
+    // both branches simplify to the same value
+    let e = ctx.ite(&c, ctx.ite(&c, &a, &b)?, ctx.ite(&c, &d, &a)?)?;
+    assert_eq!(e.simplify()?, a);
+    // an inner ITE with a different condition is not changed
+    let c2 = ctx.bools("nested_ite_c2")?;
+    let e = ctx.ite(&c, ctx.ite(&c2, &a, &b)?, &d)?;
+    assert_eq!(e.simplify()?, e);
+    Ok(())
+}
