@@ -141,7 +141,7 @@ class GraphVVarDefs(Mapping[int, Expression]):
     Use it to reason about the value of a vvar, not to copy its definition elsewhere.
     """
 
-    __slots__ = ("_defs", "_graph", "_portable", "_resolved", "known_bits_memo")
+    __slots__ = ("_defs", "_graph", "_portable", "_resolved", "bool_value_memo", "known_bits_memo")
 
     def __init__(self, graph: networkx.DiGraph, portable: bool = True):
         self._graph = graph
@@ -151,6 +151,8 @@ class GraphVVarDefs(Mapping[int, Expression]):
         self._resolved: dict[int, Expression | None] = {}
         # varid -> `(known zeros, known ones)`, which value-level analyses fill
         self.known_bits_memo: dict[int, tuple[int, int]] = {}
+        # varid -> the defined value as a function of one boolean for SingleBoolToITE, or a failure marker
+        self.bool_value_memo: dict[int, object] = {}
 
     def _build(self) -> dict[int, tuple[Expression, dict[int, Expression], int | None]]:
         if self._defs is None:
@@ -197,6 +199,11 @@ class GraphVVarDefs(Mapping[int, Expression]):
         """
         d = self._build().get(varid)
         return None if d is None else d[0]
+
+    def definition(self, varid: int) -> tuple[Expression, dict[int, Expression]] | None:
+        """Return the defining expression as written and the Tmp definitions of its block."""
+        d = self._build().get(varid)
+        return None if d is None else (d[0], d[1])
 
     def register_offset(self, varid: int) -> int | None:
         d = self._build().get(varid)
