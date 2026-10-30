@@ -19,7 +19,8 @@ class StackCopyCoalescer:
     Collapse chains of stack slot copies that devirtualization leaves behind.
 
     A VM moves one value through several frame slots, which the decompiler sees as `v2 = v1; v5 = v2; v7 = v5;`.
-    We rewrite each use of a copy destination into a use of the copy source.
+    We rewrite each use of a copy destination into a use of the copy source, unless the address of either slot is
+    taken.
 
     We then remove a copy unless one of the following holds:
 
@@ -193,7 +194,11 @@ class StackCopyCoalescer:
             return self._graph
 
         referenced = self._referenced_varids()
-        resolved = self._resolve(copies)
+        # a slot whose address is taken may be written through the address, so we do not substitute its copies
+        substitutable = {
+            varid: src for varid, src in copies.items() if varid not in referenced and src.varid not in referenced
+        }
+        resolved = self._resolve(substitutable)
         self.propagated = self._substitute(resolved)
 
         # we count the remaining uses after all substitutions
