@@ -632,6 +632,26 @@ class EmulatedCFGVisitor(GraphVisitor):
             sorted_nodes = [ n for n in sorted_nodes if n in set(nodes) ]
         return sorted_nodes
 
+class _PluginPages:
+    __slots__ = ("_pages", "page_size")
+
+    def __init__(self, plugin):
+        self._pages = dict(plugin._pages)
+        self.page_size = plugin.page_size
+
+
+class _InputPages:
+    """
+    The memory pages and the register pages of the input state of a node.
+    `compare_concrete_states` only reads these pages of the previous input state.
+    """
+
+    __slots__ = ("plugins",)
+
+    def __init__(self, state):
+        self.plugins = {name: _PluginPages(state.plugins[name]) for name in ("memory", "registers")}
+
+
 # The base state
 
 class PropagatorState:
@@ -1297,11 +1317,11 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
         else:
             changed = True
 
-        self._prev_input_states[node.block_id] = concrete_states
         l.debug("Changed: "+str(changed))
 
 
         if not changed:
+            self._prev_input_states[node.block_id] = [_InputPages(s) for s in concrete_states]
             return False, abstract_state
 
         # if abstract_state is not self._initial_state:
@@ -1973,7 +1993,9 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
         # else:
         #     changed = True
 
-        self._states[block_key] = abstract_state
+        # later visits only read the replacements of the previous output of this node
+        self._states[block_key] = PropagatorVEXState(arch=self.project.arch, replacements=abstract_state._replacements)
+        self._prev_input_states[node.block_id] = [_InputPages(s) for s in concrete_states]
 
         return True, abstract_state
 
