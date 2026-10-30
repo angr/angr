@@ -18,6 +18,7 @@ from angr.ailment.expression import (
     VirtualVariable,
 )
 from angr.ailment import AILBlockRewriter, AILBlockViewer
+from angr.analyses.stack_pointer_tracker import abi_entry_sp_alignment
 from angr.ailment.statement import (
     Assignment,
     ConditionalJump,
@@ -87,10 +88,10 @@ class StackDeadStoreEliminator:
     We assume that a call only reads the escaped slots. This pass is opt-in because of this
     assumption.
 
-    We assume that the incoming stack pointer is aligned to `sp_alignment`, which is 16 by default.
-    Under this assumption, `(sp + off) & ~0xf` is `sp + (off - (off & 0xf))`, which is a plain
-    offset.
-    We only resolve a mask that clears no more bits than the alignment of the incoming stack pointer.
+    `entry_sp_alignment` is what we know about the incoming stack pointer modulo a power of two.
+    By default, rsp + 8 is 16-aligned on AMD64, and the stack pointer is word-aligned elsewhere.
+    An alignment mask within that power of two is exact, so `(sp + off) & ~m` is a plain offset.
+    We do not resolve a wider mask, or a mask on a frame register whose alignment is unknown.
 
     A load through a pointer that is not frame-derived can only read an escaped slot, and we keep
     every escaped slot.
@@ -102,7 +103,7 @@ class StackDeadStoreEliminator:
         self,
         arch,
         ail_graph: networkx.DiGraph,
-        sp_alignment: int = 16,
+        entry_sp_alignment: tuple[int, int] | None = None,
         sp_shift: int = 0,
         ail_manager=None,
         single_valued_bp: bool = True,
@@ -115,9 +116,9 @@ class StackDeadStoreEliminator:
         # This is a deobfuscation heuristic and it is not sound. A store may then remove an earlier
         # store that some path still reads.
         self._single_valued_bp = single_valued_bp
-        # The alignment of the incoming stack pointer. We can resolve a mask that clears no more bits
-        # than this alignment. The value 1 disables the mask resolution.
-        self._sp_alignment = sp_alignment if sp_alignment and sp_alignment > 0 else 1
+        # The incoming sp equals `_sp_residue` modulo `_sp_modulus`. We can resolve a mask that clears
+        # no more bits than this modulus.
+        self._sp_modulus, self._sp_residue = entry_sp_alignment or abi_entry_sp_alignment(arch)
         # The offset of a StackBaseOffset is relative to the stack base. Our offsets are relative to
         # the incoming sp. `sp_shift` is the difference between the two.
         self._sp_shift = sp_shift
@@ -179,17 +180,18 @@ class StackDeadStoreEliminator:
         """
         Apply `& mask` to addresses.
 
-        We resolve an alignment mask exactly when its granularity divides the assumed alignment of the
-        incoming sp. An alignment mask is a mask that clears a run of low bits.
+        We resolve an alignment mask exactly when its granularity divides the modulus of the incoming sp.
+        An alignment mask is a mask that clears a run of low bits.
         """
         full = (1 << self.arch.bits) - 1
         low = (~mask) & full  # the bits that this mask clears
-        exact = low & (low + 1) == 0 and (low + 1) <= self._sp_alignment and self._sp_alignment % (low + 1) == 0
+        gran = low + 1
+        exact = low & gran == 0 and self._sp_modulus % gran == 0
 
         out: list[StackAddr] = []
         for addr in addrs:
             if exact and addr.base == "sp" and addr.offset is not None:
-                aligned = addr.offset - (addr.offset & low)
+                aligned = addr.offset - (self._sp_residue + addr.offset) % gran
                 out.append(StackAddr(addr.base, (*addr.chain, ("add", aligned - addr.offset)), aligned))
             else:
                 # we keep the mask in the chain when we cannot resolve the mask exactly
