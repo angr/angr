@@ -320,13 +320,9 @@ impl<'c, S: Solver<'c>> ModelCacheMixin<'c, S> {
                 stack.extend(node.child_iter());
             }
         }
-        let replaced = if extra.is_empty() {
-            expr.replace_by_hash(&self.implied)?
-        } else {
-            let mut map = self.implied.clone();
-            map.extend(extra);
-            expr.replace_by_hash(&map)?
-        };
+        // the slices hold in every model too, so we keep the slices in `implied`
+        self.implied.extend(extra);
+        let replaced = expr.replace_by_hash(&self.implied)?;
         if replaced.hash() == expr.hash() {
             return Ok(None);
         }
