@@ -5366,8 +5366,10 @@ class VMDeobfuscation(Analysis):
                         leaf_nodes_list.append(('node', (pred_node.addr, pred_node.block_id), OP_AFTER))
 
 
+        # only register and memory definitions are candidates below, so we do not track tmps by default
         rd = self.project.analyses.ReachingDefinitions(subject=Subject((dsa_new_model.graph, start_node)),
-                                                       track_tmps=True,
+                                                       track_tmps=not _project_bool_attr(
+                                                           self.project, "vm_deob_whole_dae_untracked_tmps", True),
                                                        track_consts=False,
                                                        max_iterations=3,
                                                        observation_points=leaf_nodes_list,
