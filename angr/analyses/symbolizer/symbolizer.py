@@ -55,7 +55,7 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
         self._eval_cache_hits = 0
         self._eval_cache_misses = 0
 
-    def _eval_one_cached(self, ast):
+    def _eval_one_cached(self, ast, state=None):
         """
         Evaluate an AST to its single value, and cache the result.
 
@@ -64,8 +64,9 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
 
         Set `project.symbolizer_cache_evals` to False to disable the cache.
         We never cache the result of a solver that has no query signature.
+        `state` defaults to the current state of the engine.
         """
-        solver = self.state.partial_symbolic_constraint_solver
+        solver = (self.state if state is None else state).partial_symbolic_constraint_solver
         if not getattr(self.project, "symbolizer_cache_evals", True):
             return solver.eval_one(ast)
 
@@ -1552,7 +1553,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                     poss_target = uncon_succ.regs.ip
 
                     try:
-                        poss_target = uncon_succ.partial_symbolic_constraint_solver.eval_one(uncon_succ.regs.ip)
+                        poss_target = self._engine._eval_one_cached(uncon_succ.regs.ip, state=uncon_succ)
                     except:
                         l.debug("more than one target?, possible going to split states now")
 
@@ -1582,7 +1583,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
 
                         uncon_succ.regs.ip = poss_target
 
-                        new_sim_successors.add_successor(uncon_succ, uncon_succ.partial_symbolic_constraint_solver.eval_one(uncon_succ.scratch.target),
+                        new_sim_successors.add_successor(uncon_succ, self._engine._eval_one_cached(uncon_succ.scratch.target, state=uncon_succ),
                                                          uncon_succ.scratch.guard,
                                                          uncon_succ.history.jumpkind, True,
                                                          uncon_succ.scratch.exit_stmt_idx,
