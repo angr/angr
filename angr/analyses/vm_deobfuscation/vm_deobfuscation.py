@@ -1,3 +1,4 @@
+import array
 import ipdb
 import hashlib
 import networkx
@@ -1542,8 +1543,8 @@ class VMDeobfuscation(Analysis):
         if self._node_dirty.get(node, -1) <= counter:
             self._node_seen[(pass_name, node)] = (epoch, counter)
 
-    # the passes that use the block memo by default
-    _BLOCK_MEMO_PASSES = frozenset({"dae", "arith"})
+    # The passes that use the block memo by default. The "dae" pass is opt-in.
+    _BLOCK_MEMO_PASSES = frozenset({"arith"})
 
     # The per-block analysis results use the block content as the key. We create them on first use, so that passes
     # also work on instances that are built without `__init__`.
@@ -5684,6 +5685,8 @@ class VMDeobfuscation(Analysis):
                                                         len(getattr(self.project, "vm_select_load_deltas", None) or ())),
                                             "dae")
             dead_stmts = self._dae_memo.get(memo_key) if memo_key is not None else None
+            if dead_stmts is not None:
+                dead_stmts = set(array.array("I", dead_stmts))
             self._block_memo_stats["dae_hit" if dead_stmts is not None else "dae_miss"] += 1
             if dead_stmts is None:
                 cur_block = angr.Block(node.irsb.addr, project=proj, vex=cur_irsb)
@@ -5841,7 +5844,7 @@ class VMDeobfuscation(Analysis):
                         break
                     dead_stmts = new_dead
                 if memo_key is not None:
-                    self._dae_memo[memo_key] = frozenset(dead_stmts)
+                    self._dae_memo[memo_key] = array.array("I", sorted(dead_stmts)).tobytes()
             block_stmts = cur_irsb.statements
 
             new_statements = []
