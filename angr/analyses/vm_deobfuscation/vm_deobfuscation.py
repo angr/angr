@@ -3218,6 +3218,7 @@ class VMDeobfuscation(Analysis):
                                                                                observation_points=[
                                                                                    ('node', node.addr, OP_AFTER)],
                                                                                track_liveness=False,
+                                                                               dep_graph=False,
                                                                                )
                                 all_defs = rd.all_definitions
                                 flag = 0
@@ -3844,6 +3845,7 @@ class VMDeobfuscation(Analysis):
                                                            track_consts=False,
                                                            observation_points=[('node', node.addr, OP_AFTER)],
                                                            track_liveness=False,
+                                                           dep_graph=False,
                                                            )
 
             # Find redundant loads
@@ -5176,6 +5178,7 @@ class VMDeobfuscation(Analysis):
                                                            track_consts=False,
                                                            observation_points=[('node', node.addr, OP_AFTER)],
                                                            track_liveness=False,
+                                                           dep_graph=False,
                                                            )
 
             # Find redundant loads
@@ -5314,6 +5317,7 @@ class VMDeobfuscation(Analysis):
                                                        max_iterations=3,
                                                        observation_points=leaf_nodes_list,
                                                        track_liveness=False,
+                                                       dep_graph=False,
                                                        )
         all_live_defs = list(rd.observed_results.values())
         if not all_live_defs:
@@ -5526,6 +5530,7 @@ class VMDeobfuscation(Analysis):
                                                            track_consts=False,
                                                            observation_points=[('node', node.addr, OP_AFTER)],
                                                            track_liveness=False,
+                                                           dep_graph=False,
                                                            )
 
             live_defs = rd.one_result
