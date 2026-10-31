@@ -2,13 +2,14 @@
 //!
 //! Every bit of a term is known to be 0, known to be 1, or unknown.
 //! We propagate known bits from the operands to the result of the bitwise, shift, extension, concat, select, add
-//! and sub operators.
+//! and sub operators, and we use the unsigned bounds of urem and udiv.
 //! We fold a node to a constant when all bits of the node are known.
 //! We do not rewrite a term whose bits are only partially known.
 //!
 //! The known bits are memoized by hash-consed node in each simplify call.
 
 use ahash::AHashMap;
+use num_bigint::BigUint;
 
 use crate::prelude::*;
 
@@ -267,6 +268,69 @@ impl KnownBits {
         let tz = (self.trailing_known_zeros() + other.trailing_known_zeros()).min(w);
         Self::new(low_mask(w, tz), BitVec::zeros(w))
     }
+
+    /// Smallest unsigned value consistent with the known bits.
+    pub(super) fn umin(&self) -> BigUint {
+        self.ones().to_biguint()
+    }
+
+    /// Largest unsigned value consistent with the known bits.
+    pub(super) fn umax(&self) -> BigUint {
+        (!self.zeros().expect("zeros")).expect("not").to_biguint()
+    }
+
+    /// The known bits of a value that is at most `bound`.
+    fn at_most(width: u32, bound: &BigUint) -> Result<Self, ClarirsError> {
+        let bits = (bound.bits() as u32).min(width);
+        Self::new(high_mask(width, width - bits), BitVec::zeros(width))
+    }
+
+    /// Take the bits that are known in either operand. Both operands must describe the same value.
+    fn merge(&self, other: &Self) -> Result<Self, ClarirsError> {
+        Self::new(
+            (self.known.clone() | other.known.clone())?,
+            (self.value.clone() | other.value.clone())?,
+        )
+    }
+
+    /// Compute `a % b`, where `a % 0 = a`. The result is at most `a`, and is below `b` when `b` is nonzero.
+    /// A constant `b = m * 2^k` keeps the low `k` bits of `a`.
+    pub(super) fn urem(&self, other: &Self) -> Result<Self, ClarirsError> {
+        let w = self.width();
+        let mut bound = self.umax();
+        if other.umin() != BigUint::ZERO {
+            bound = bound.min(other.umax() - 1u32);
+        }
+        let r = Self::at_most(w, &bound)?;
+        match other.all_known() {
+            Some(c) if !c.is_zero() => {
+                let tz = c.to_biguint().trailing_zeros().unwrap_or(0) as u32;
+                let low = low_mask(w, tz);
+                r.merge(&Self::new(
+                    (self.known.clone() & low.clone())?,
+                    (self.value.clone() & low)?,
+                )?)
+            }
+            _ => Ok(r),
+        }
+    }
+
+    /// Compute `a / b` when `b` is known to be nonzero. The result is at most `max(a) / min(b)`.
+    /// A constant divisor that is a power of two is a shift.
+    pub(super) fn udiv(&self, other: &Self) -> Result<Self, ClarirsError> {
+        let w = self.width();
+        let bmin = other.umin();
+        if bmin == BigUint::ZERO {
+            return Ok(Self::unknown(w));
+        }
+        if let Some(c) = other.all_known() {
+            let tz = c.to_biguint().trailing_zeros().unwrap_or(0) as u32;
+            if (c.clone() >> tz)?.is_one() {
+                return self.lshr(tz);
+            }
+        }
+        Self::at_most(w, &(self.umax() / bmin))
+    }
 }
 
 /// Check whether `node` has a pinned annotation, is a VSA set, or is a concrete subtree that the driver does
@@ -314,7 +378,7 @@ fn operands<'c>(node: &AstRef<'c>) -> Vec<AstRef<'c>> {
         | AstOp::Add(args)
         | AstOp::Mul(args)
         | AstOp::Concat(args) => args.clone(),
-        AstOp::Sub(a, b) => vec![a.clone(), b.clone()],
+        AstOp::Sub(a, b) | AstOp::URem(a, b) | AstOp::UDiv(a, b) => vec![a.clone(), b.clone()],
         AstOp::ShL(a, k)
         | AstOp::LShR(a, k)
         | AstOp::AShR(a, k)
@@ -357,6 +421,8 @@ fn transfer<'c>(node: &AstRef<'c>, memo: &KnownMemo) -> Result<KnownBits, Clarir
         AstOp::Mul(args) => fold_args(args, memo, |a, b| a.mul(b))?,
         AstOp::Sub(a, b) => get(a).sub(&get(b))?,
         AstOp::Neg(a) => get(a).neg()?,
+        AstOp::URem(a, b) => get(a).urem(&get(b))?,
+        AstOp::UDiv(a, b) => get(a).udiv(&get(b))?,
         AstOp::ShL(a, k) => match shift_amount(k, width) {
             Some(k) => get(a).shl(k)?,
             None => KnownBits::unknown(width),
