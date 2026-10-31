@@ -182,6 +182,13 @@ class ExplorationMemo:
         l.info("exploration memo: %r", self.stats)
         return self.stats
 
+    def irsb_clone_ids(self):
+        """
+        Return the ids of the IRSBs that records give to the nodes of the next pass.
+        Nothing else may own or edit these IRSBs.
+        """
+        return {id(r.irsb_clone) for r in self._records.values() if r.irsb_clone is not None}
+
     def pass_unchanged(self):
         """Check whether every job of the last pass replayed its recorded result."""
         return self.stats is not None and self.stats.misses == 0
