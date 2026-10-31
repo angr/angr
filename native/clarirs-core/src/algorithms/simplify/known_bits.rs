@@ -4,12 +4,13 @@
 //! We propagate known bits from the operands to the result of the bitwise, shift, extension, concat, select, add
 //! and sub operators, and we use the unsigned bounds of urem and udiv.
 //! We fold a node to a constant when all bits of the node are known.
+//! We fold a comparison to a Bool when the known bits decide the comparison.
 //! We do not rewrite a term whose bits are only partially known.
 //!
 //! The known bits are memoized by hash-consed node in each simplify call.
 
 use ahash::AHashMap;
-use num_bigint::BigUint;
+use num_bigint::{BigInt, BigUint};
 
 use crate::prelude::*;
 
@@ -279,6 +280,22 @@ impl KnownBits {
         (!self.zeros().expect("zeros")).expect("not").to_biguint()
     }
 
+    /// The signed bounds. An unknown sign bit is 1 for the minimum and 0 for the maximum.
+    pub(super) fn smin_smax(&self) -> (BigInt, BigInt) {
+        let w = self.width();
+        let sign = high_mask(w, 1);
+        let lo = match self.sign_known() {
+            Some(_) => self.ones(),
+            None => (self.ones() | sign.clone()).expect("or"),
+        };
+        let hi = (!self.zeros().expect("zeros")).expect("not");
+        let hi = match self.sign_known() {
+            Some(_) => hi,
+            None => (hi & (!sign).expect("not")).expect("and"),
+        };
+        (lo.to_bigint(), hi.to_bigint())
+    }
+
     /// The known bits of a value that is at most `bound`.
     fn at_most(width: u32, bound: &BigUint) -> Result<Self, ClarirsError> {
         let bits = (bound.bits() as u32).min(width);
@@ -507,4 +524,192 @@ pub(super) fn fold<'c>(
         return Ok(None);
     }
     Ok(known_bits(ast, memo)?.all_known().cloned())
+}
+
+/// Check whether `big = small + d` holds with no wrap-around, and return the range of `d`.
+/// `big` is an Add with `small` among the operands, or `small * k` for a constant `k >= 1`.
+/// The largest values of the operands must sum below `2^w`.
+fn offset<'c>(
+    big: &AstRef<'c>,
+    small: &AstRef<'c>,
+    memo: &mut KnownMemo,
+) -> Result<Option<(BigUint, BigUint)>, ClarirsError> {
+    let limit = BigUint::from(1u32) << big.size();
+    match big.op() {
+        AstOp::Add(args) => {
+            let Some(pos) = args.iter().position(|a| a == small) else {
+                return Ok(None);
+            };
+            let mut total_max = BigUint::ZERO;
+            let (mut dmin, mut dmax) = (BigUint::ZERO, BigUint::ZERO);
+            for (i, a) in args.iter().enumerate() {
+                let k = known_bits(a, memo)?;
+                total_max += k.umax();
+                if i != pos {
+                    dmin += k.umin();
+                    dmax += k.umax();
+                }
+            }
+            Ok((total_max < limit).then_some((dmin, dmax)))
+        }
+        AstOp::Mul(args) => match args.as_slice() {
+            [x, k] | [k, x] if x == small => {
+                let AstOp::BVV(k) = k.op() else {
+                    return Ok(None);
+                };
+                let k = k.to_biguint();
+                if k == BigUint::ZERO {
+                    return Ok(None);
+                }
+                let kx = known_bits(x, memo)?;
+                if kx.umax() * &k >= limit {
+                    return Ok(None);
+                }
+                let k1 = k - 1u32;
+                Ok(Some((kx.umin() * &k1, kx.umax() * k1)))
+            }
+            _ => Ok(None),
+        },
+        _ => Ok(None),
+    }
+}
+
+/// The value of a bitvector comparison when the known bits of the operands decide the comparison.
+/// The comparison is decided by disjoint unsigned or signed ranges, by conflicting known bits for Eq and
+/// Neq, or by one operand that equals the other operand plus an offset that does not wrap.
+/// We do not fold tautologies against an extreme constant.
+pub(super) fn decide<'c>(
+    ast: &AstRef<'c>,
+    memo: &mut KnownMemo,
+) -> Result<Option<bool>, ClarirsError> {
+    let (a, b) = match ast.op() {
+        AstOp::Eq(a, b)
+        | AstOp::Neq(a, b)
+        | AstOp::ULT(a, b)
+        | AstOp::ULE(a, b)
+        | AstOp::UGT(a, b)
+        | AstOp::UGE(a, b)
+        | AstOp::SLT(a, b)
+        | AstOp::SLE(a, b)
+        | AstOp::SGT(a, b)
+        | AstOp::SGE(a, b) => (a, b),
+        _ => return Ok(None),
+    };
+    if !matches!(a.ast_type(), AstType::BitVec(_))
+        || (matches!(a.op(), AstOp::BVV(_)) && matches!(b.op(), AstOp::BVV(_)))
+    {
+        return Ok(None);
+    }
+    let ka = known_bits(a, memo)?;
+    let kb = known_bits(b, memo)?;
+    let decided = match by_ranges(ast.op(), &ka, &kb)? {
+        // A tautology against an extreme constant, like `0 <= x`, `x <= max` or `x >=s min`, holds for any x.
+        // Callers inspect these bound constraints, so we do not fold the tautology.
+        Some(_) if extreme_tautology(ast.op(), a, b, &ka, &kb)? => return Ok(None),
+        Some(v) => Some(v),
+        None => relational(ast, a, b, memo)?,
+    };
+    // Eq and Neq share the Eq analysis.
+    Ok(match ast.op() {
+        AstOp::Neq(..) => decided.map(|v| !v),
+        _ => decided,
+    })
+}
+
+/// Check whether one operand is a constant that decides the comparison for any other operand.
+fn extreme_tautology<'c>(
+    op: &AstOp<'c>,
+    a: &AstRef<'c>,
+    b: &AstRef<'c>,
+    ka: &KnownBits,
+    kb: &KnownBits,
+) -> Result<bool, ClarirsError> {
+    let free = |k: &KnownBits| KnownBits::unknown(k.width());
+    Ok(match (a.op(), b.op()) {
+        (AstOp::BVV(_), _) => by_ranges(op, ka, &free(kb))?.is_some(),
+        (_, AstOp::BVV(_)) => by_ranges(op, &free(ka), kb)?.is_some(),
+        _ => false,
+    })
+}
+
+/// The value of the comparison from the ranges of the operands. Neq is treated as Eq.
+fn by_ranges(op: &AstOp<'_>, ka: &KnownBits, kb: &KnownBits) -> Result<Option<bool>, ClarirsError> {
+    let (amin, amax, bmin, bmax) = (ka.umin(), ka.umax(), kb.umin(), kb.umax());
+    Ok(match op {
+        AstOp::Eq(..) | AstOp::Neq(..) => {
+            let conflict = !((ka.known.clone() & kb.known.clone())?
+                & (ka.value.clone() ^ kb.value.clone())?)?
+            .is_zero();
+            (conflict || amax < bmin || bmax < amin).then_some(false)
+        }
+        AstOp::ULT(..) if amax < bmin => Some(true),
+        AstOp::ULT(..) if amin >= bmax => Some(false),
+        AstOp::ULE(..) if amax <= bmin => Some(true),
+        AstOp::ULE(..) if amin > bmax => Some(false),
+        AstOp::UGT(..) if amin > bmax => Some(true),
+        AstOp::UGT(..) if amax <= bmin => Some(false),
+        AstOp::UGE(..) if amin >= bmax => Some(true),
+        AstOp::UGE(..) if amax < bmin => Some(false),
+        AstOp::SLT(..) | AstOp::SLE(..) | AstOp::SGT(..) | AstOp::SGE(..) => {
+            let ((smin_a, smax_a), (smin_b, smax_b)) = (ka.smin_smax(), kb.smin_smax());
+            match op {
+                AstOp::SLT(..) if smax_a < smin_b => Some(true),
+                AstOp::SLT(..) if smin_a >= smax_b => Some(false),
+                AstOp::SLE(..) if smax_a <= smin_b => Some(true),
+                AstOp::SLE(..) if smin_a > smax_b => Some(false),
+                AstOp::SGT(..) if smin_a > smax_b => Some(true),
+                AstOp::SGT(..) if smax_a <= smin_b => Some(false),
+                AstOp::SGE(..) if smin_a >= smax_b => Some(true),
+                AstOp::SGE(..) if smax_a < smin_b => Some(false),
+                _ => None,
+            }
+        }
+        _ => None,
+    })
+}
+
+/// Decide unsigned comparisons, Eq and Neq of `x + d` against `x`, where `d` does not wrap.
+fn relational<'c>(
+    ast: &AstRef<'c>,
+    a: &AstRef<'c>,
+    b: &AstRef<'c>,
+    memo: &mut KnownMemo,
+) -> Result<Option<bool>, ClarirsError> {
+    if matches!(
+        ast.op(),
+        AstOp::SLT(..) | AstOp::SLE(..) | AstOp::SGT(..) | AstOp::SGE(..)
+    ) {
+        return Ok(None);
+    }
+    // The larger side minus the smaller side is in the range `[lo, hi]`.
+    // `a_big` is true when `a` is the larger side.
+    let (a_big, (lo, hi)) = if let Some(d) = offset(a, b, memo)? {
+        (true, d)
+    } else if let Some(d) = offset(b, a, memo)? {
+        (false, d)
+    } else {
+        return Ok(None);
+    };
+    // `equal` tells whether `d == 0`. `d` is always 0 when `hi == 0`, and `d` is never 0 when `lo > 0`.
+    let equal = if hi == BigUint::ZERO {
+        Some(true)
+    } else if lo > BigUint::ZERO {
+        Some(false)
+    } else {
+        None
+    };
+    // the values of `a < b` and `a <= b`, where `a = b + d` or `b = a + d`
+    let (lt, le) = if a_big {
+        (Some(false), equal)
+    } else {
+        (equal.map(|v| !v), Some(true))
+    };
+    Ok(match ast.op() {
+        AstOp::Eq(..) | AstOp::Neq(..) => equal,
+        AstOp::ULT(..) => lt,
+        AstOp::ULE(..) => le,
+        AstOp::UGT(..) => le.map(|v| !v),
+        AstOp::UGE(..) => lt.map(|v| !v),
+        _ => None,
+    })
 }
