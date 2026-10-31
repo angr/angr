@@ -1475,7 +1475,7 @@ class VMDeobfuscation(Analysis):
 
         self.draw_graph_flag = True
 
-        if _project_bool_attr(self.project, "vm_deob_draw_final_svg", True):
+        if _project_bool_attr(self.project, "vm_deob_draw_final_svg", False):
             self.draw_graph(new_cfg, self.artifacts.path("final_result.svg"), without_insts=False, super_graph_only=False)
 
         self.try_decompilation(new_cfg, decomp_start_end_node_str, decomp_function_addresses=decomp_function_addresses,
