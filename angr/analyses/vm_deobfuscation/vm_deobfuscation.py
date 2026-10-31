@@ -6715,11 +6715,12 @@ class VMDeobfuscation(Analysis):
         new_cfg_graph = new_model.graph
 
         # All four call sites drop the source graph afterwards, so the new nodes take over the IRSBs of the source
-        # graph by default.
+        # graph by default. `irsb_owned` keeps CFGENode from cloning the IRSBs again.
         copy_irsbs = _project_bool_attr(self.project, "vm_deob_copy_irsbs_on_model_rebuild", False)
         for node in old_graph.nodes():
             if "PathTerminator" not in str(node.name):
                 new_node = CFGENode(irsb=copy.deepcopy(node.irsb) if copy_irsbs else node.irsb,
+                                    irsb_owned=True,
                                     block_id=copy.deepcopy(node.block_id),
                                     size=node.size,
                                     vm_vpc=node.vm_vpc,
