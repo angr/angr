@@ -94,6 +94,10 @@ def format_string_arg_types(project, func_name: str, arg_values: list[int | None
 
     parser_cls = ScanfFormatParser if is_scanf else FormatParser
     parser = parser_cls(project=project)
+    if not is_scanf:
+        # this is the same argument list that CallSiteMaker determines
+        types = parser.printf_argument_types(fmt_str)
+        return [(ty, None) for ty in types] if types else None
     fmt_str_list = [bytes([b]) for b in fmt_str]
     components = parser.extract_components(fmt_str_list)
 
