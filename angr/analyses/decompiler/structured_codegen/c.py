@@ -822,6 +822,7 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
         "statements",
         "unified_local_vars",
         "variable_manager",
+        "variable_types",
         "variables_in_use",
     )
 
@@ -857,6 +858,7 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
 
     def refresh(self):
         self.unified_local_vars = self.get_unified_local_vars()
+        self.variable_types = self._variable_types()
 
     def get_unified_local_vars(self) -> dict[SimVariable, list[tuple[CVariable, SimType]]]:
         unified_to_var_and_types: dict[SimVariable, list[tuple[CVariable, SimType]]] = defaultdict(list)
@@ -899,24 +901,14 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
 
         return unified_to_var_and_types
 
-    def variable_list_repr_chunks(self, indent=0):
-        indent_str = self.indent_str(indent)
-
-        for variable in self.sort_local_vars(self.unified_local_vars):
-            cvar_and_vartypes = self.unified_local_vars[variable]
-
-            yield indent_str, None
-
-            # pick the first cvariable
-            # picking any cvariable is enough since highlighting works on the unified variable
-            try:
-                cvariable = next(iter(cvar_and_vartypes))[0]
-            except StopIteration:
-                # this should never happen, but pylint complains
-                continue
-
-            name = variable_display_name(variable)
-
+    def _variable_types(self) -> dict[SimVariable, list[SimType]]:
+        # A unified variable can have different types at different uses. C sees only its declaration.
+        result: dict[SimVariable, list[SimType]] = {
+            arg.unified_variable or arg.variable: [ty]
+            for arg, ty in zip(self.arg_list, self.functy.args or ())
+            if isinstance(arg, CVariable)
+        }
+        for variable, cvar_and_vartypes in self.unified_local_vars.items():
             # sort by the following:
             #   * if it's a a non-basic type
             #   * the number of occurrences
@@ -929,9 +921,20 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
                 key=lambda x, ct=count: (isinstance(x, (SimTypeChar, SimTypeInt, SimTypeFloat)), ct[x], repr(x)),
             )
 
+            result[variable] = vartypes
+        return result
+
+    def variable_list_repr_chunks(self, indent=0):
+        indent_str = self.indent_str(indent)
+
+        for variable in self.sort_local_vars(self.unified_local_vars):
+            # All occurrences highlight the same unified variable.
+            cvariable = self.unified_local_vars[variable][0][0]
+            yield indent_str, None
+            name = variable_display_name(variable)
             vla_dim = self.codegen._array_length_cexprs.get(variable)
 
-            for i, var_type in enumerate(vartypes):
+            for i, var_type in enumerate(self.variable_types[variable]):
                 if i == 0:
                     if vla_dim is not None and isinstance(var_type, SimTypeArray) and var_type.length is None:
                         # variable-length array: render ``elem_type name[dim]`` with the runtime dimension
@@ -1788,6 +1791,74 @@ class CIncompleteSwitchCase(CStatement):
         yield "\n", None
 
 
+def _declared_type(expr: CExpression) -> SimType | None:
+    if isinstance(expr, CVariable) and expr.codegen.cfunc is not None:
+        types = expr.codegen.cfunc.variable_types.get(expr.unified_variable or expr.variable)
+        if types:
+            return types[0]
+    if isinstance(expr, CUnaryOp) and expr.op == "Reference" and isinstance(expr.operand, CVariable):
+        ty = _declared_type(expr.operand)
+        if ty is not None:
+            return SimTypePointer(ty).with_arch(expr.codegen.project.arch)
+    return expr.type
+
+
+def _assignment_needs_cast(expr: CExpression, dst: SimType) -> bool:
+    """Express the conversion to the declared type after simplifying equal-width casts (C11 6.5.16.1)."""
+    src = unpack_typeref(_declared_type(expr))
+    if not isinstance(src, SimTypePointer) and not isinstance(dst, SimTypePointer):
+        return False
+    if not qualifies_for_simple_cast(src, dst):
+        return False
+
+    if isinstance(dst, SimTypePointer):
+        if isinstance(expr, CConstant) and expr.value == 0:
+            return False
+        target = unpack_typeref(dst.pts_to)
+        # A pointer to an array is printed as an array, which cannot be the target of a cast.
+        if isinstance(target, (SimTypeArray, SimCppClass)) or _is_anonymous_struct_or_union(target):
+            return False
+        if isinstance(src, SimTypePointer):
+            # CConstant prints a bare address as a hexadecimal integer.
+            if isinstance(expr, CConstant) and isinstance(expr.value, int) and not expr.reference_values:
+                return True
+            source = unpack_typeref(src.pts_to)
+            if isinstance(source, SimTypeArray):
+                source = unpack_typeref(source.elem_type)
+            if isinstance(source, SimTypeBottom) or isinstance(target, SimTypeBottom) or type_equals(source, target):
+                return False
+            if isinstance(source, (SimTypeChar, SimTypeInt)) and type(source) is type(target):
+                return False
+
+    return True
+
+
+def _pointer_cast_type(ty: SimTypePointer) -> SimTypePointer:
+    """Use C type names that do not depend on typedefs in the callee or labels from a type library."""
+    pointee = unpack_typeref(ty.pts_to)
+    if isinstance(pointee, SimTypePointer):
+        return ty.make(_pointer_cast_type(pointee))
+    if isinstance(pointee, SimStruct):
+        return ty.make(pointee)
+    if isinstance(pointee, SimTypeChar) and pointee.label:
+        return ty.make(SimTypeChar(pointee.signed, label="signed char" if pointee.signed else "unsigned char"))
+    if isinstance(pointee, SimTypeWideChar):
+        return ty.make(SimTypeWideChar(label="wchar_t"))
+    if isinstance(pointee, SimTypeBottom):
+        # Top-level parameter qualifiers such as restrict do not apply to the pointed-to void.
+        return ty.make(pointee)
+    return ty
+
+
+def _assignment_chunks(expr: CExpression, dst: SimType | None):
+    # The variable declarations may have changed since MakeTypecastsImplicit simplified the expression.
+    if dst is not None and expr.codegen.show_casts and _assignment_needs_cast(expr, unpack_typeref(dst)):
+        cast_type = _pointer_cast_type(dst) if isinstance(dst, SimTypePointer) else dst
+        yield from CTypeCast.cast_chunks(expr, cast_type, True)
+    else:
+        yield from CExpression._try_c_repr_chunks(expr)
+
+
 class CAssignment(CStatement):
     """
     a = b
@@ -1849,7 +1920,7 @@ class CAssignment(CStatement):
             yield from CExpression._try_c_repr_chunks(compound_expr_rhs)
         else:
             yield " = ", self
-            yield from CExpression._try_c_repr_chunks(self.rhs)
+            yield from _assignment_chunks(self.rhs, _declared_type(self.lhs))
         if not asexpr:
             yield ";\n", self
 
@@ -2023,9 +2094,18 @@ class CFunctionCall(CExpression, FunctionCallNode):
         for i, arg in enumerate(self.args):
             if i:
                 yield ", ", None
-            yield from CExpression._try_c_repr_chunks(arg)
+            yield from _assignment_chunks(arg, self._argument_type(i))
 
         yield ")", paren
+
+    def _argument_type(self, index: int) -> SimType | None:
+        # A guessed call signature or a synthetic intrinsic's operand types aren't parameter declarations.
+        if self.callee_func is None or not self.callee_func.is_prototype_groundtruth:
+            return None
+        prototype = self.callee_func.prototype
+        if prototype is None or index >= len(prototype.args):
+            return None
+        return prototype.args[index]
 
     def _c_repr_chunks_thiscall(self, func_name: str):
         # The first argument is the `this` pointer
@@ -2049,7 +2129,7 @@ class CFunctionCall(CExpression, FunctionCallNode):
                 continue
             if i > 1:
                 yield ", ", None
-            yield from CExpression._try_c_repr_chunks(arg)
+            yield from _assignment_chunks(arg, self._argument_type(i))
 
         yield ")", paren
 
@@ -2071,7 +2151,8 @@ class CReturn(CStatement):
         else:
             yield indent_str, None
             yield "return ", self
-            yield from self.retval.c_repr_chunks()
+            cfunc = self.codegen.cfunc
+            yield from _assignment_chunks(self.retval, cfunc.functy.returnty if cfunc is not None else None)
             yield ";\n", self
 
 
@@ -2188,15 +2269,25 @@ class CStructField(CExpression, StructFieldNode):
         self.offset = offset
         self.field = field
 
+    def _current_name(self) -> str:
+        # A GUI rename updates the selected node and the struct, but other cached uses keep the old name.
+        if self.field not in self.struct_type.fields:
+            names = [name for name, offset in self.struct_type.offsets.items() if offset == self.offset]
+            if len(names) == 1:
+                return names[0]
+        return self.field
+
     @property
     def type(self):
-        return self.struct_type.fields[self.field]
+        return self.struct_type.fields[self._current_name()]
 
     def c_repr_chunks(self, indent=0, asexpr=False):
         if self.collapsed:
             yield "...", self
             return
-        yield str(self.field), self
+        # Keep the old name available to rename callbacks until the GUI regenerates the position map.
+        self.field = self._current_name()
+        yield self.field, self
 
 
 class CFakeVariable(CExpression):
@@ -2954,18 +3045,22 @@ class CTypeCast(CExpression):
         if self.collapsed:
             yield "...", self
             return
+        yield from self.cast_chunks(self.expr, self.dst_type, self.codegen.show_casts)
+
+    @staticmethod
+    def cast_chunks(expr: CExpression, dst_type: SimType, show_casts: bool):
         paren = CClosingObject("(")
-        if self.codegen.show_casts:
+        if show_casts:
             yield "(", paren
-            yield f"{self.dst_type.c_repr(name=None)}", self.dst_type
+            yield f"{dst_type.c_repr(name=None)}", dst_type
             yield ")", paren
 
-        if isinstance(self.expr, CBinaryOp):
+        if isinstance(expr, CBinaryOp):
             wrapping_paren = True
             yield "(", paren
         else:
             wrapping_paren = False
-        yield from CExpression._try_c_repr_chunks(self.expr)
+        yield from CExpression._try_c_repr_chunks(expr)
         if wrapping_paren:
             yield ")", paren
 
@@ -6426,6 +6521,15 @@ class ExpressionTypeCollector(CStructuredCodeWalker):
         self.types.append(obj.dst_type)
         return super().handle_CTypeCast(obj)
 
+    def handle_CFunctionCall(self, obj: CFunctionCall):
+        # An argument conversion can be the caller's only reference to a parameter's struct type.
+        if obj.codegen.show_casts:
+            for i, arg in enumerate(obj.args):
+                ty = obj._argument_type(i)
+                if ty is not None and _assignment_needs_cast(arg, unpack_typeref(ty)):
+                    self.types.append(ty)
+        return super().handle_CFunctionCall(obj)
+
     def handle_CConstant(self, obj: CConstant):
         ty = obj.type
         if ty is not None:
@@ -6571,6 +6675,19 @@ class PointerArithmeticFixer(CStructuredCodeWalker):
     pointer arithmetics aware of the pointer type. In this case, the fixer class will convert the code to
     a_ptr = a_ptr + 1.
     """
+
+    def handle_CIndexedVariable(self, obj: CIndexedVariable):
+        obj = super().handle_CIndexedVariable(obj)
+        base = obj.variable
+        # (&local)[i] must use the access type's stride even when the unified declaration is wider.
+        if (
+            isinstance(base, CUnaryOp)
+            and base.op == "Reference"
+            and isinstance(base.type, SimTypePointer)
+            and _assignment_needs_cast(base, base.type)
+        ):
+            obj.variable = CTypeCast(_declared_type(base), _pointer_cast_type(base.type), base, codegen=obj.codegen)
+        return obj
 
     def handle_CAssignment(self, obj: CAssignment):
         if "type" in obj.tags and "dst" in obj.tags["type"] and "src" in obj.tags["type"]:
