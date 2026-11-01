@@ -354,7 +354,8 @@ class BlockSimplifier:
 
         :param limit_rejections: Records the location and the replaced expression of each replacement that is rejected
                                  by the depth limit or the statement size limit. None to disable the recording.
-        :param depth_exempt: Pairs of `(use location, varid)` whose replacement ignores `max_expr_depth`.
+        :param depth_exempt: Pairs of `(use location, varid)` whose replacement ignores `max_expr_depth`. The
+                             caller guarantees that these replacements cannot blow up.
         :return: A tuple of (True if any replacement is applied, the new block or the original block).
         """
         new_statements = block.statements[::]
