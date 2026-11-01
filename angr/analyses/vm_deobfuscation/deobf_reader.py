@@ -6,9 +6,12 @@ This module only imports pyvex, archinfo and a few public classes of angr, so we
 tree together with :mod:`deobf_schema`.
 """
 
+import ast
 import gzip
 import json
 import logging
+import os
+import types
 
 import archinfo
 import pyvex
@@ -47,9 +50,11 @@ class _Reader:
         align_first_imark="auto",
         faithful="auto",
         report=None,
+        script=None,
     ):
         self.project = project
         self.doc = doc
+        self.script = script
         # we replay the exact state of the producer when the dump carries it in the `x_` keys
         self.faithful = ("x_replay" in doc) if faithful == "auto" else bool(faithful)
         self.report = report if report is not None else {}
@@ -418,7 +423,7 @@ class _Reader:
             raise DeobfFormatError(f"dump is for {dumped_arch} but the project is {self.arch.name}")
 
         if self.faithful:
-            self.report["rehooked"] = restore_project_state(self.project, self.doc)
+            self.report["rehooked"] = restore_project_state(self.project, self.doc, script=self.script)
 
         cfg_model = self.project.kb.cfgs.new_model("deobf_graph")
         if VMCFGModel is not None:
@@ -845,11 +850,81 @@ def _hook_signature(proc):
     )
 
 
-def restore_project_state(project, doc):
+def _surrogate_class(path, surrogate):
+    """Build a stand-in for a hook class that the replay cannot import, from its angr base and recorded attributes."""
+    module, _, qualname = path.partition(":")
+    attrs = dict(surrogate.get("attrs") or {})
+    for name in surrogate.get("tuple_attrs") or ():
+        attrs[name] = tuple(attrs[name])
+    base = _import_qualified(surrogate["base"])
+    return type(qualname.rpartition(".")[2], (base,), {**attrs, "__module__": module, "__qualname__": qualname})
+
+
+_SCRIPT_NAMESPACES = {}
+
+
+def _script_namespace(script):
+    """
+    Run the top-level imports, classes and functions of the eval script of the producer in a fresh namespace named
+    `__main__`, and return the namespace. We skip statements that fail.
+    """
+    script = os.path.abspath(script)
+    key = (script, os.stat(script).st_mtime_ns)
+    ns = _SCRIPT_NAMESPACES.get(key)
+    if ns is None:
+        with open(script, encoding="utf-8") as fp:
+            tree = ast.parse(fp.read(), filename=script)
+        ns = types.ModuleType("__main__").__dict__
+        ns["__file__"] = script
+        keep = (ast.Import, ast.ImportFrom, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+        for stmt in tree.body:
+            if not isinstance(stmt, keep):
+                continue
+            try:
+                exec(compile(ast.Module([stmt], []), script, "exec"), ns)  # pylint:disable=exec-used
+            except Exception as ex:  # pylint:disable=broad-except
+                _l.warning("%s:%d: skipped while loading script classes: %r", script, stmt.lineno, ex)
+        _SCRIPT_NAMESPACES[key] = ns
+    return ns
+
+
+def _hook_class(enc, script=None, surrogates=None):
+    """
+    Get the class of a dumped hook.
+    When the replay cannot import the class, we take the class from the surrogate record of the dump, or from the
+    class definitions of `script`.
+    """
+    path = enc["cls"]
+    try:
+        return _import_qualified(path)
+    except (ImportError, AttributeError):
+        pass
+    if enc.get("cls_surrogate") is not None:
+        # hooks of the same script class share one surrogate class
+        surrogates = {} if surrogates is None else surrogates
+        if path not in surrogates:
+            surrogates[path] = _surrogate_class(path, enc["cls_surrogate"])
+        return surrogates[path]
+    if script is not None and path.startswith("__main__:"):
+        obj = _script_namespace(script)
+        try:
+            for part in path.partition(":")[2].split("."):
+                obj = obj[part] if isinstance(obj, dict) else getattr(obj, part)
+            return obj
+        except (KeyError, AttributeError):
+            raise DeobfFormatError(f"hook class {path} is not defined in {script}") from None
+    raise DeobfFormatError(
+        f"cannot import hook class {path}; pass the producer's eval script (script=...) to load its classes"
+    )
+
+
+def restore_project_state(project, doc, script=None):
     """
     Make `project` look like the project of the producer at dump time.
     We restore the default calling convention, the SimProcedure hooks with their prototypes and display names, and
     the VM-deobfuscation flag. We keep the hooks that the project already has unchanged.
+
+    :param script:  The eval script of the producer. Only older dumps of hooks whose class the script defines need it.
     """
     rep = doc.get("x_replay") or {}
     arch = project.arch
@@ -862,6 +937,7 @@ def restore_project_state(project, doc):
         project.vm_deobfuscation = True
 
     rehooked = []
+    surrogates = {}
     for enc in rep.get("hooks") or []:
         addr = dec_int(enc["addr"])
         proto = _type_from_json(enc.get("prototype"), arch)
@@ -870,7 +946,7 @@ def restore_project_state(project, doc):
         have = project.hooked_by(addr) if project.is_hooked(addr) else None
         if have is not None and _hook_signature(have) == want:
             continue
-        cls = _import_qualified(enc["cls"])
+        cls = _hook_class(enc, script=script, surrogates=surrogates)
         proc = cls(
             cc=cc,
             prototype=proto,
@@ -1072,6 +1148,7 @@ def load_decompilation_input(
     align_first_imark="auto",
     faithful="auto",
     report=None,
+    script=None,
 ):
     """
     Rebuild the deobfuscated function stored at `path`.
@@ -1085,6 +1162,7 @@ def load_decompilation_input(
     :param faithful:                Whether to replay the exact state of the producer. "auto" replays the
                                     exact state whenever the dump carries it.
     :param report:                  Optional dict that receives replay diagnostics.
+    :param script:                  The eval script of the producer. Older dumps need it to load hook classes.
     :param path:                    A dump path, or an already-parsed dump document.
     :return:                        `(function, decompiler_kwargs)`
     """
@@ -1097,4 +1175,5 @@ def load_decompilation_input(
         align_first_imark=align_first_imark,
         faithful=faithful,
         report=report,
+        script=script,
     ).load()
