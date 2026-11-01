@@ -105,8 +105,8 @@ class SPropagatorModel:
         self.replacements: Mapping[AILCodeLocation, Mapping[Expression, Expression]] = {}
         # store vvars that are definitely dead (but usually not removed by default because they are stack variables)
         self.dead_vvar_ids: set[int] = set()
-        # The `(use location, varid)` pairs of replacements that move a definition into its only use.
-        # The expression-depth guard does not apply to these replacements.
+        # The `(use location, varid)` pairs of replacements that ignore the expression-depth guard. They move a
+        # definition into its only use, or copy a shallow VM definition into the one statement that uses it.
         self.depth_exempt: set[tuple[AILCodeLocation, int]] = set()
 
 
@@ -635,6 +635,8 @@ class SPropagator:
                                 use_stmt = blocks[(useloc.block_addr, useloc.block_idx)].statements[useloc.stmt_idx]
                                 if not is_phi_assignment(use_stmt):
                                     if vvar.was_stack:
+                                        # MBA folds need the copies in conditions that are already past the depth
+                                        # guard, so we exempt this use.
                                         self.model.depth_exempt.add((useloc, vvar_id))
                                     for vvar_used, vvar_useloc in vvar_uselocs_set:
                                         self.replace(replacements, vvar_useloc, vvar_used, stmt.src)

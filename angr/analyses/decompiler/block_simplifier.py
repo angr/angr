@@ -349,7 +349,8 @@ class BlockSimplifier:
         depth_exempt: set[tuple[AILCodeLocation, int]] | None = None,
     ) -> tuple[bool, Block]:
         """
-        :param depth_exempt: Pairs of `(use location, varid)` whose replacement ignores `max_expr_depth`.
+        :param depth_exempt: Pairs of `(use location, varid)` whose replacement ignores `max_expr_depth`. The
+                             caller guarantees that these replacements cannot blow up.
         """
         new_statements = block.statements[::]
         replaced = False
