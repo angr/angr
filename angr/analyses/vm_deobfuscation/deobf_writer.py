@@ -527,6 +527,7 @@ class _Writer:
                     "prototype": self._type_json(getattr(proc, "prototype", None)),
                     "kwargs": enc_kwargs,
                     "kwargs_lossy": enc_kwargs != kwargs,
+                    **({} if _is_angr_class(cls) else {"cls_surrogate": _cls_surrogate(cls)}),
                 }
             )
         return out
@@ -924,6 +925,34 @@ def _jsonable(value):
     if type(value).__module__.startswith("archinfo") and isinstance(name, str):
         return name
     return repr(value)
+
+
+def _is_angr_class(cls):
+    return cls.__module__ == "angr" or cls.__module__.startswith("angr.")
+
+
+def _cls_surrogate(cls):
+    """
+    Return what a replay needs to stand in for a hook class that the replay may not be able to import.
+    This happens when the hook class is defined in the eval script or in a module next to the eval script.
+
+    The result has the nearest angr ancestor and the class-level data attributes, such as NO_RET and ARGS_MISMATCH.
+    """
+    mro = cls.__mro__
+    base = next(c for c in mro if _is_angr_class(c))
+    attrs = {}
+    for c in reversed(mro[: mro.index(base)]):
+        for name, value in vars(c).items():
+            if name.startswith("__") or callable(value) or isinstance(value, (property, classmethod, staticmethod)):
+                continue
+            enc = _jsonable(value)
+            if enc == (list(value) if isinstance(value, tuple) else value):
+                attrs[name] = (enc, isinstance(value, tuple))
+    return {
+        "base": f"{base.__module__}:{base.__qualname__}",
+        "attrs": {name: enc for name, (enc, _) in attrs.items()},
+        "tuple_attrs": [name for name, (_, is_tuple) in attrs.items() if is_tuple],
+    }
 
 
 def _version(module_name):
