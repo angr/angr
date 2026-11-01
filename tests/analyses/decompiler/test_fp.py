@@ -286,6 +286,11 @@ class TestFPDecompilation:
         text = _env(bin_name).get_text("negate_f64")
         sig = _sig(text)
         _check_sig(sig, "double", "double")
+        if bin_name in AMD64_BINS:
+            assert "return *(double *)&v0;" in text, text
+            if bin_name == "amd64_O1":
+                assert "*(double *)&v0 = a0;" in text, text
+                assert "-*(double *)&v0" in text, text
         assert "-" in text.split("{")[1]
 
     def test_abs_f64(self, bin_name):
@@ -331,6 +336,8 @@ class TestFPDecompilation:
         assert "+" in text
         assert "Insert" not in text
         assert "unsigned int *" not in text
+        # the addition reads the double identity_f64 returns; an integer cast of the call would convert its value
+        assert re.search(r"\((?:unsigned )?(?:int|long long)\)\s*identity_f64\(", text) is None, text
 
     def test_chained_f64_calls(self, bin_name):
         if bin_name.endswith("_O1") and "amd64" in bin_name:
@@ -451,6 +458,12 @@ class TestFPDecompilation:
             assert "uint128_t" not in text
             assert "float" in text
 
+    def test_sum_array_f32_adds_float_values(self, bin_name):
+        # the accumulator may sit in an integer-typed register variable; the float addition reads its bits, so an
+        # integer cast of it as an addend would convert its value
+        text = _env(bin_name).get_text("sum_array_f32")
+        assert re.search(r"\((?:unsigned )?(?:int|long long)\)v\d+ \+ \*", text) is None, text
+
     def test_int_to_f32(self, bin_name):
         text = _env(bin_name).get_text("int_to_f32")
         sig = _sig(text)
@@ -506,6 +519,8 @@ class TestFPDecompilation:
         assert "a0" in text and "a1" in text
         assert "+" in text
         assert "(long long)" not in text
+        # the addition reads the float square_f32 returns; an integer cast of the call would convert its value
+        assert re.search(r"\((?:unsigned )?(?:int|long long)\)\s*square_f32\(", text) is None, text
 
     def test_negate_f32(self, bin_name):
         text = _env(bin_name).get_text("negate_f32")
@@ -515,6 +530,12 @@ class TestFPDecompilation:
         params = sig.split("(")[1] if "(" in sig else ""
         if "float" not in params.split(",")[0] and bin_name == "amd64_default_O1":
             pytest.xfail("negate_f32: param type not float (V128 read loses size info)")
+        if bin_name == "amd64_default_O0":
+            assert "return -a0;" in text, text
+        elif bin_name == "amd64_O0":
+            assert "v0 = -a0;" in text and "*(unsigned int *)&v0" not in text, text
+        elif bin_name == "amd64_O1":
+            assert "*(float *)&v0 = a0;" in text and "v1 = -*(float *)&v0;" in text, text
         assert "-" in text.split("{")[1]
 
     def test_compare_eq_f32(self, bin_name):
@@ -1987,7 +2008,10 @@ class TestX87PushEcxFrame:
         assert re.search(r"double sub_40b8f4\(double a0, [\w ]+ a1\)", text), text
         assert "0x3fe" in text, text
         assert "32783" in text, text
-        assert re.search(r"return \w+;", text), text
+        # FLD reloads the updated bits as a double from the same slot.
+        updated = re.search(r"(\w+) = _INSERT\(", text)
+        assert updated is not None, text
+        assert f"return *(double *)&{updated.group(1)};" in text, text
 
     def test_frnd(self):
         # _frnd(double x): fld; frndint; fstp; fld
