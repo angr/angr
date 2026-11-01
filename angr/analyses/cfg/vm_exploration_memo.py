@@ -178,6 +178,22 @@ class ExplorationMemo:
     def default_floor(cls, mem_total):
         return min(cls.FLOOR_CAP, int(mem_total * cls.FLOOR_FRACTION)) if mem_total else 0
 
+    @staticmethod
+    def wanted(max_iterations, single_replay=False):
+        """
+        Check whether a symbolizer loop of at most `max_iterations` passes should have a memo.
+        A loop with a single pass never needs a memo.
+        A loop with two passes only gets a memo when `single_replay` is set.
+        """
+        if max_iterations is None:
+            return True
+        return max_iterations > 2 or (max_iterations == 2 and single_replay)
+
+    @staticmethod
+    def records_in_pass(pass_index, max_iterations):
+        """A pass only records when a later pass can replay the records."""
+        return max_iterations is None or pass_index + 1 < max_iterations
+
     # job identity
 
     def child_id(self, parent_id, index):
@@ -235,7 +251,8 @@ class ExplorationMemo:
         """
         self.stats.jobs += 1
         self._visited.add(job_id)
-        record = self._records.get(job_id)
+        # no pass replays a record after the last pass, so we release the record at lookup
+        record = self._records.get(job_id) if self.recording else self._records.pop(job_id, None)
         if record is None:
             self.stats.new += 1
             return None
