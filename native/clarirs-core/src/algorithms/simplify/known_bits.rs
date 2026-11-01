@@ -7,15 +7,16 @@
 //! We fold a comparison to a Bool when the known bits decide the comparison.
 //! We do not rewrite a term whose bits are only partially known.
 //!
-//! The known bits are memoized by hash-consed node in each simplify call.
+//! The known bits of a node are cached on the hash-consed node.
 
-use ahash::AHashMap;
+use std::borrow::Cow;
+use std::sync::atomic::{AtomicPtr, Ordering};
+
+use smallvec::SmallVec;
+
 use num_bigint::{BigInt, BigUint};
 
 use crate::prelude::*;
-
-/// The maximum number of new nodes that we analyse in each query.
-const MAX_NEW_NODES: usize = 512;
 
 /// `known` is the mask of the known bits, and `value` holds the values of the known bits.
 /// `value & known == value` always holds.
@@ -25,7 +26,66 @@ pub(super) struct KnownBits {
     value: BitVec,
 }
 
-pub(super) type KnownMemo = AHashMap<u64, KnownBits>;
+/// The address that represents "no bit is known" in a [`KnownSlot`].
+static UNKNOWN: u64 = 0;
+
+fn unknown_ptr() -> *mut KnownBits {
+    (&raw const UNKNOWN).cast::<KnownBits>().cast_mut()
+}
+
+/// The cached known bits of a node. Null means not computed, and [`UNKNOWN`] means that no bit is known.
+#[derive(Debug, Default)]
+pub(crate) struct KnownSlot(AtomicPtr<KnownBits>);
+
+impl KnownSlot {
+    fn get(&self, width: u32) -> Option<Cow<'_, KnownBits>> {
+        let p = self.0.load(Ordering::Acquire);
+        if p.is_null() {
+            None
+        } else if p == unknown_ptr() {
+            Some(Cow::Owned(KnownBits::unknown(width)))
+        } else {
+            // SAFETY: a non-sentinel pointer is a leaked Box, freed only when the slot drops.
+            Some(Cow::Borrowed(unsafe { &*p }))
+        }
+    }
+
+    fn is_set(&self) -> bool {
+        !self.0.load(Ordering::Acquire).is_null()
+    }
+
+    fn is_unknown(&self) -> bool {
+        self.0.load(Ordering::Acquire) == unknown_ptr()
+    }
+
+    fn set(&self, k: KnownBits) {
+        let p = if k.known.is_zero() {
+            unknown_ptr()
+        } else {
+            Box::into_raw(Box::new(k))
+        };
+        // another thread stored the same value first, so we keep the copy of that thread
+        if self
+            .0
+            .compare_exchange(std::ptr::null_mut(), p, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+            && p != unknown_ptr()
+        {
+            // SAFETY: `p` was never published.
+            drop(unsafe { Box::from_raw(p) });
+        }
+    }
+}
+
+impl Drop for KnownSlot {
+    fn drop(&mut self) {
+        let p = *self.0.get_mut();
+        if !p.is_null() && p != unknown_ptr() {
+            // SAFETY: the published Box has no other owner.
+            drop(unsafe { Box::from_raw(p) });
+        }
+    }
+}
 
 fn low_mask(width: u32, bits: u32) -> BitVec {
     if bits >= width {
@@ -381,61 +441,108 @@ fn rotate_amount(node: &AstRef<'_>, width: u32) -> Option<u32> {
 }
 
 /// The bitvector operands whose known bits `transfer` reads.
-fn operands<'c>(node: &AstRef<'c>) -> Vec<AstRef<'c>> {
+fn operands<'a, 'c>(node: &'a AstRef<'c>) -> SmallVec<[&'a AstRef<'c>; 4]> {
     match node.op() {
         AstOp::Not(a)
         | AstOp::Neg(a)
         | AstOp::ZeroExt(a, _)
         | AstOp::SignExt(a, _)
         | AstOp::Extract(a, _, _)
-        | AstOp::ByteReverse(a) => vec![a.clone()],
+        | AstOp::ByteReverse(a) => smallvec::smallvec![a],
         AstOp::And(args)
         | AstOp::Or(args)
         | AstOp::Xor(args)
         | AstOp::Add(args)
         | AstOp::Mul(args)
-        | AstOp::Concat(args) => args.clone(),
-        AstOp::Sub(a, b) | AstOp::URem(a, b) | AstOp::UDiv(a, b) => vec![a.clone(), b.clone()],
+        | AstOp::Concat(args) => args.iter().collect(),
+        AstOp::Sub(a, b) | AstOp::URem(a, b) | AstOp::UDiv(a, b) => smallvec::smallvec![a, b],
         AstOp::ShL(a, k)
         | AstOp::LShR(a, k)
         | AstOp::AShR(a, k)
         | AstOp::RotateLeft(a, k)
         | AstOp::RotateRight(a, k) => {
             if matches!(k.op(), AstOp::BVV(_)) {
-                vec![a.clone()]
+                smallvec::smallvec![a]
             } else {
-                vec![]
+                SmallVec::new()
             }
         }
-        AstOp::ITE(_, t, e) => vec![t.clone(), e.clone()],
-        _ => vec![],
+        AstOp::ITE(_, t, e) => smallvec::smallvec![t, e],
+        _ => SmallVec::new(),
     }
 }
 
-fn fold_args<'c>(
-    args: &[AstRef<'c>],
-    memo: &KnownMemo,
+/// Get the known bits of `node` when `node` is a plain constant or the known bits are cached.
+fn cached<'a>(node: &'a AstRef<'_>) -> Option<Cow<'a, KnownBits>> {
+    match node.op() {
+        AstOp::BVV(v) if node.annotations().is_empty() => {
+            Some(Cow::Owned(KnownBits::constant(v.clone())))
+        }
+        _ => node.known.get(node.size()),
+    }
+}
+
+fn is_cached(node: &AstRef<'_>) -> bool {
+    matches!(node.op(), AstOp::BVV(_)) && node.annotations().is_empty() || node.known.is_set()
+}
+
+fn analysed<'a>(node: &'a AstRef<'_>) -> Cow<'a, KnownBits> {
+    cached(node).expect("operand analysed")
+}
+
+fn fold_args(
+    args: &[AstRef<'_>],
     f: impl Fn(&KnownBits, &KnownBits) -> Result<KnownBits, ClarirsError>,
 ) -> Result<KnownBits, ClarirsError> {
-    let mut acc = memo[&args[0].hash()].clone();
+    let mut acc = analysed(&args[0]);
     for a in &args[1..] {
-        acc = f(&acc, &memo[&a.hash()])?;
+        acc = Cow::Owned(f(&acc, &analysed(a))?);
     }
-    Ok(acc)
+    Ok(acc.into_owned())
 }
 
-/// Compute the known bits of `node` from the memoized known bits of the operands of `node`.
-fn transfer<'c>(node: &AstRef<'c>, memo: &KnownMemo) -> Result<KnownBits, ClarirsError> {
+/// Check whether the operator of `node` yields no known bit when no bit of the operands is known.
+fn keeps_unknown(node: &AstRef<'_>) -> bool {
+    matches!(
+        node.op(),
+        AstOp::Not(_)
+            | AstOp::And(_)
+            | AstOp::Or(_)
+            | AstOp::Xor(_)
+            | AstOp::Add(_)
+            | AstOp::Mul(_)
+            | AstOp::Sub(..)
+            | AstOp::Neg(_)
+            | AstOp::SignExt(..)
+            | AstOp::Extract(..)
+            | AstOp::Concat(_)
+            | AstOp::ByteReverse(_)
+            | AstOp::ITE(..)
+    )
+}
+
+/// Cache the known bits of `node`. The known bits of all operands must be cached.
+fn analyse(node: &AstRef<'_>) -> Result<(), ClarirsError> {
+    if keeps_unknown(node) && operands(node).iter().all(|a| a.known.is_unknown()) {
+        node.known.set(KnownBits::unknown(node.size()));
+    } else {
+        node.known.set(transfer(node)?);
+    }
+    Ok(())
+}
+
+/// Compute the known bits of `node` from the cached known bits of the operands of `node`.
+pub(super) fn transfer(node: &AstRef<'_>) -> Result<KnownBits, ClarirsError> {
     let width = node.size();
-    let get = |a: &AstRef<'c>| memo[&a.hash()].clone();
+    let get = analysed;
     Ok(match node.op() {
         AstOp::BVV(v) => KnownBits::constant(v.clone()),
         AstOp::Not(a) => get(a).not()?,
-        AstOp::And(args) => fold_args(args, memo, |a, b| a.and(b))?,
-        AstOp::Or(args) => fold_args(args, memo, |a, b| a.or(b))?,
-        AstOp::Xor(args) => fold_args(args, memo, |a, b| a.xor(b))?,
-        AstOp::Add(args) => fold_args(args, memo, |a, b| a.add(b))?,
-        AstOp::Mul(args) => fold_args(args, memo, |a, b| a.mul(b))?,
+        AstOp::And(args) => fold_args(args, |a, b| a.and(b))?,
+        AstOp::Or(args) => fold_args(args, |a, b| a.or(b))?,
+        AstOp::Xor(args) => fold_args(args, |a, b| a.xor(b))?,
+        AstOp::Add(args) => fold_args(args, |a, b| a.add(b))?,
+        AstOp::Mul(args) => fold_args(args, |a, b| a.mul(b))?,
         AstOp::Sub(a, b) => get(a).sub(&get(b))?,
         AstOp::Neg(a) => get(a).neg()?,
         AstOp::URem(a, b) => get(a).urem(&get(b))?,
@@ -463,7 +570,7 @@ fn transfer<'c>(node: &AstRef<'c>, memo: &KnownMemo) -> Result<KnownBits, Clarir
         AstOp::ZeroExt(a, n) => get(a).zero_ext(*n)?,
         AstOp::SignExt(a, n) => get(a).sign_ext(*n)?,
         AstOp::Extract(a, high, low) => get(a).extract(*high, *low)?,
-        AstOp::Concat(args) => fold_args(args, memo, |a, b| a.concat(b))?,
+        AstOp::Concat(args) => fold_args(args, |a, b| a.concat(b))?,
         AstOp::ByteReverse(a) => match get(a).byte_reverse() {
             Ok(k) => k,
             Err(_) => KnownBits::unknown(width),
@@ -473,57 +580,48 @@ fn transfer<'c>(node: &AstRef<'c>, memo: &KnownMemo) -> Result<KnownBits, Clarir
     })
 }
 
-/// Compute the known bits of `root` with memoization. All bits are unknown when we analyse more than
-/// `MAX_NEW_NODES` new nodes.
-pub(super) fn known_bits<'c>(
-    root: &AstRef<'c>,
-    memo: &mut KnownMemo,
-) -> Result<KnownBits, ClarirsError> {
-    if let Some(k) = memo.get(&root.hash()) {
-        return Ok(k.clone());
+/// Compute the known bits of `root`, and cache the known bits on every node that we analyse.
+pub(super) fn known_bits<'a>(root: &'a AstRef<'_>) -> Result<Cow<'a, KnownBits>, ClarirsError> {
+    if let Some(k) = cached(root) {
+        return Ok(k);
     }
-    let mut budget = MAX_NEW_NODES;
-    // each entry is a node and whether we have pushed the operands of the node
-    let mut stack: Vec<(AstRef<'c>, bool)> = vec![(root.clone(), false)];
-    while let Some((node, expanded)) = stack.pop() {
-        let hash = node.hash();
-        if memo.contains_key(&hash) {
-            continue;
-        }
-        if expanded {
-            let k = transfer(&node, memo)?;
-            memo.insert(hash, k);
-            continue;
-        }
-        if opaque(&node) {
-            memo.insert(hash, KnownBits::unknown(node.size()));
-            continue;
-        }
-        if budget == 0 {
-            let k = KnownBits::unknown(root.size());
-            memo.insert(root.hash(), k.clone());
-            return Ok(k);
-        }
-        budget -= 1;
-        stack.push((node.clone(), true));
-        for a in operands(&node) {
-            if !memo.contains_key(&a.hash()) {
-                stack.push((a, false));
+    if opaque(root) {
+        root.known.set(KnownBits::unknown(root.size()));
+    } else if operands(root).iter().all(|a| is_cached(a)) {
+        analyse(root)?;
+    } else {
+        // each entry is a node and whether we have pushed the operands of the node
+        let mut stack = vec![(root.clone(), false)];
+        while let Some((node, expanded)) = stack.pop() {
+            if is_cached(&node) {
+                continue;
             }
+            if expanded {
+                analyse(&node)?;
+                continue;
+            }
+            if opaque(&node) {
+                node.known.set(KnownBits::unknown(node.size()));
+                continue;
+            }
+            let pending: SmallVec<[AstRef<'_>; 4]> = operands(&node)
+                .into_iter()
+                .filter(|a| !is_cached(a))
+                .cloned()
+                .collect();
+            stack.push((node, true));
+            stack.extend(pending.into_iter().map(|a| (a, false)));
         }
     }
-    Ok(memo[&root.hash()].clone())
+    Ok(analysed(root))
 }
 
 /// The constant that `ast` equals when all bits of `ast` are known.
-pub(super) fn fold<'c>(
-    ast: &AstRef<'c>,
-    memo: &mut KnownMemo,
-) -> Result<Option<BitVec>, ClarirsError> {
+pub(super) fn fold(ast: &AstRef<'_>) -> Result<Option<BitVec>, ClarirsError> {
     if !matches!(ast.ast_type(), AstType::BitVec(_)) || matches!(ast.op(), AstOp::BVV(_)) {
         return Ok(None);
     }
-    Ok(known_bits(ast, memo)?.all_known().cloned())
+    Ok(known_bits(ast)?.all_known().cloned())
 }
 
 /// Check whether `big = small + d` holds with no wrap-around, and return the range of `d`.
@@ -532,7 +630,6 @@ pub(super) fn fold<'c>(
 fn offset<'c>(
     big: &AstRef<'c>,
     small: &AstRef<'c>,
-    memo: &mut KnownMemo,
 ) -> Result<Option<(BigUint, BigUint)>, ClarirsError> {
     let limit = BigUint::from(1u32) << big.size();
     match big.op() {
@@ -543,7 +640,7 @@ fn offset<'c>(
             let mut total_max = BigUint::ZERO;
             let (mut dmin, mut dmax) = (BigUint::ZERO, BigUint::ZERO);
             for (i, a) in args.iter().enumerate() {
-                let k = known_bits(a, memo)?;
+                let k = known_bits(a)?;
                 total_max += k.umax();
                 if i != pos {
                     dmin += k.umin();
@@ -561,7 +658,7 @@ fn offset<'c>(
                 if k == BigUint::ZERO {
                     return Ok(None);
                 }
-                let kx = known_bits(x, memo)?;
+                let kx = known_bits(x)?;
                 if kx.umax() * &k >= limit {
                     return Ok(None);
                 }
@@ -580,7 +677,6 @@ fn offset<'c>(
 /// We do not fold tautologies against an extreme constant.
 pub(super) fn decide<'c>(
     ast: &AstRef<'c>,
-    memo: &mut KnownMemo,
 ) -> Result<Option<bool>, ClarirsError> {
     let (a, b) = match ast.op() {
         AstOp::Eq(a, b)
@@ -600,14 +696,14 @@ pub(super) fn decide<'c>(
     {
         return Ok(None);
     }
-    let ka = known_bits(a, memo)?;
-    let kb = known_bits(b, memo)?;
+    let ka = known_bits(a)?;
+    let kb = known_bits(b)?;
     let decided = match by_ranges(ast.op(), &ka, &kb)? {
         // A tautology against an extreme constant, like `0 <= x`, `x <= max` or `x >=s min`, holds for any x.
         // Callers inspect these bound constraints, so we do not fold the tautology.
         Some(_) if extreme_tautology(ast.op(), a, b, &ka, &kb)? => return Ok(None),
         Some(v) => Some(v),
-        None => relational(ast, a, b, memo)?,
+        None => relational(ast, a, b)?,
     };
     // Eq and Neq share the Eq analysis.
     Ok(match ast.op() {
@@ -673,7 +769,6 @@ fn relational<'c>(
     ast: &AstRef<'c>,
     a: &AstRef<'c>,
     b: &AstRef<'c>,
-    memo: &mut KnownMemo,
 ) -> Result<Option<bool>, ClarirsError> {
     if matches!(
         ast.op(),
@@ -683,9 +778,9 @@ fn relational<'c>(
     }
     // The larger side minus the smaller side is in the range `[lo, hi]`.
     // `a_big` is true when `a` is the larger side.
-    let (a_big, (lo, hi)) = if let Some(d) = offset(a, b, memo)? {
+    let (a_big, (lo, hi)) = if let Some(d) = offset(a, b)? {
         (true, d)
-    } else if let Some(d) = offset(b, a, memo)? {
+    } else if let Some(d) = offset(b, a)? {
         (false, d)
     } else {
         return Ok(None);
