@@ -69,6 +69,8 @@ class RewritingAnalysis:
         self._ail_manager = ail_manager
         self._func_args = func_args
         self._extern_defs = extern_defs
+        # For each extern stack vvar, share one placeholder varid per (phi offset, phi size).
+        self._stack_phi_placeholders: dict[int, dict[tuple[int, int], int]] = {}
         self._engine_ail = SimEngineSSARewriting(
             self.project,
             rewrite_tmps=self._rewrite_tmps,
@@ -224,20 +226,35 @@ class RewritingAnalysis:
 
         return False, None
 
-    def _stack_predicate(self, node_: Block, *, stack_offset: int) -> tuple[bool, VirtualVariable | None]:
+    def _stack_predicate(self, node_: Block, *, dst: VirtualVariable) -> tuple[bool, VirtualVariable | None]:
         states = self.head_controlled_loop_outstates if is_head_controlled_loop_block(node_) else self.out_states
         out_state: RewritingState | None = states.get((node_.addr, node_.idx))
         if out_state is None:
             # the node was never given an out-state (unreachable along this backward path): the stack slot is not
             # set here, so keep walking predecessors rather than raising
             return False, None
+        stack_offset = dst.stack_offset
         if stack_offset in out_state.stackvars:
             existing_var = out_state.stackvars[stack_offset]
             if existing_var is None:
                 # the vvar is not set. it should never be referenced
                 return True, None
-            vvar = existing_var.deep_copy(self._ail_manager)
-            return True, vvar
+            # Taking a slot's address can seed a one-byte extern. Unlike a partial write, it never gets
+            # expanded to the full variable, so supply the missing width here without resizing the entry state.
+            placeholders = self._stack_phi_placeholders.get(existing_var.varid)
+            if placeholders is not None and existing_var.stack_offset + existing_var.size < stack_offset + dst.size:
+                key = stack_offset, dst.size
+                if key not in placeholders:
+                    placeholders[key] = self._engine_ail.current_vvar_id
+                    self._engine_ail.current_vvar_id += 1
+                return True, VirtualVariable(
+                    self._ail_manager.next_atom(),
+                    placeholders[key],
+                    dst.bits,
+                    VirtualVariableCategory.STACK,
+                    stack_offset,
+                )
+            return True, existing_var.deep_copy(self._ail_manager)
         return False, None
 
     #
@@ -373,6 +390,8 @@ class RewritingAnalysis:
                     # def's bytes out of the initial state, so this slice gets its own extern vvar below.
             if vvar is None:
                 varid = self._engine_ail.current_vvar_id
+                if category == VirtualVariableCategory.STACK:
+                    self._stack_phi_placeholders[varid] = {}
                 self._engine_ail.current_vvar_id += 1
                 vvar = VirtualVariable(self._engine_ail.ail_manager.next_atom(), varid, size * 8, category, offset)
             more_args.append(vvar)
@@ -505,10 +524,7 @@ class RewritingAnalysis:
                             vvar = self._follow_one_path_backward(
                                 self._graph,
                                 pred,
-                                partial(
-                                    self._stack_predicate,
-                                    stack_offset=stmt.dst.stack_offset,
-                                ),
+                                partial(self._stack_predicate, dst=stmt.dst),
                             )
                             src_and_vvars.append(((pred.addr, pred.idx), vvar))
                         if any_pred and (original_node.addr, original_node.idx) == self._entry_key:

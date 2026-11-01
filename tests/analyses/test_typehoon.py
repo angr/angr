@@ -213,6 +213,19 @@ class TestTypehoon(unittest.TestCase):
 
         assert isinstance(typehoon.solution[v0], Int32)
 
+    def test_repeated_float_bounds(self):
+        from angr.analyses.typehoon.typeconsts import Float80, Float128, TopType
+
+        # A load and a store of the same element can both contribute the same floating-point bound.
+        func = TypeVariable(name="F")
+        for bits in (32, 64):
+            solver = SimpleSolver(bits, {func: set()}, {func: set()})
+            for fp in (Float32, Float64, Float80, Float128):
+                assert solver.join(fp(), fp()) == fp()
+                assert solver.meet(fp(), fp()) == fp()
+            assert isinstance(solver.join(Float32(), Float64()), BottomType)
+            assert isinstance(solver.meet(Float32(), Float64()), TopType)
+
     def test_equivalence_propagation_order(self):
         # Aliases are copied in one pass, including through a chain, without replacing existing solutions.
         func = TypeVariable(name="F")
