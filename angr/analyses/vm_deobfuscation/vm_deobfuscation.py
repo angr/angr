@@ -3715,9 +3715,9 @@ class VMDeobfuscation(Analysis):
         print("Join Basic blocks")
         #new_model = self.new_model_graph(cfg.graph, proj, 'join_basic_blocks')
         new_model = cfg
-        # This option is off by default. Joining a whole chain into its head joins blocks in a different order than
-        # joining one pair per round, so the tmp numbers and the vvar ids of the output differ.
-        whole_chains = _project_bool_attr(self.project, "vm_deob_join_whole_chains", False)
+        # Joining a whole chain into its head joins blocks in a different order than joining one pair per round, so
+        # the tmp numbers and the vvar ids of the output differ from `vm_deob_join_whole_chains=False`.
+        whole_chains = _project_bool_attr(self.project, "vm_deob_join_whole_chains", True)
 
         for node in list(new_model.graph.nodes()):
             if whole_chains:
