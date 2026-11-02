@@ -545,6 +545,11 @@ class ReachingDefinitionsAnalysis(
                 # possibly a call to exit() that has a self loop
                 return False, state.copy(discard_tmpdefs=True)
             if node.is_simprocedure or node.is_syscall:
+                if self.subject.type == SubjectType.Tuple:
+                    # VM-deobfuscation graphs route a hooked call as caller -> callee node -> return site, and
+                    # the effects of the call are already applied at the end of the caller block. We pass the
+                    # state on to the return site.
+                    return None, state.copy(discard_tmpdefs=True)
                 return False, state.copy(discard_tmpdefs=True)
             block = node.block
             engine = self._engine_vex
