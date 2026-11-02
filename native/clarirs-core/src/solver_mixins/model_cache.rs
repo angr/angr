@@ -1,5 +1,6 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use crate::algorithms::collect_vars::collect_vars;
 use crate::prelude::*;
@@ -12,6 +13,9 @@ const MAX_CACHED_MODELS: usize = 64;
 /// The maximum number of folded expressions that `implied_form` keeps as derived facts.
 /// We rebuild the implied map from the constraints when the number exceeds this bound.
 const MAX_DERIVED_FACTS: usize = 2048;
+
+/// The number of recent implied forms that we keep alive with their substituted inputs.
+const KEPT_FORMS: usize = 4096;
 
 /// A cached satisfying assignment: a map from each variable's hash to a
 /// concrete value, plus bookkeeping to keep reuse cheap. This mirrors
@@ -129,6 +133,8 @@ pub struct ModelCacheMixin<'c, S: Solver<'c>> {
     /// Expressions that `implied_form` folded to a constant. We also keep these expressions in `implied` as
     /// derived facts, so the substitution of a larger expression stops at a derived fact.
     derived: Vec<AstRef<'c>>,
+    /// The latest substituted expressions and their simplified forms. Clones share this list.
+    kept: Arc<Mutex<VecDeque<(AstRef<'c>, AstRef<'c>)>>>,
 }
 
 impl<'c, S: Solver<'c>> ModelCacheMixin<'c, S> {
@@ -143,6 +149,7 @@ impl<'c, S: Solver<'c>> ModelCacheMixin<'c, S> {
             implied_bits: HashMap::new(),
             implied_len: 0,
             derived: Vec::new(),
+            kept: Arc::default(),
         }
     }
 
@@ -327,6 +334,13 @@ impl<'c, S: Solver<'c>> ModelCacheMixin<'c, S> {
             return Ok(None);
         }
         let form = replaced.simplify()?;
+        {
+            let mut kept = self.kept.lock().unwrap();
+            if kept.len() >= KEPT_FORMS {
+                kept.pop_front();
+            }
+            kept.push_back((replaced, form.clone()));
+        }
         if matches!(form.op(), AstOp::BoolV(..) | AstOp::BVV(..)) {
             // a folded expression equals its constant in every model, so we keep the expression as a derived fact
             if self.derived.len() >= MAX_DERIVED_FACTS {
