@@ -12,7 +12,14 @@ or a constant as a decimal string.
 
 `tyenv.types` may contain the sentinel string `"tmp removed"` where a temporary was deleted.
 The sentinel string is not a valid `Ity_*`, and we must keep it verbatim.
+
+An `IRConst` is `{"ty", "value"}`. A constant of a non-integer class also carries `"tag"`, since `ty` alone
+cannot tell F32 from F32i or F64 from F64i. The non-integer classes are F32, F32i, F64, F64i, V128, V256 and V512.
+We store the raw `IRConst.value`, because PUSHAN builds V128 constants with full 128-bit values and not the
+16-bit byte mask of VEX. We store a float value as the hex bits of a double under `"fbits"` instead of `"value"`.
 """
+
+import struct
 
 FORMAT_VERSION = 1
 
@@ -93,6 +100,19 @@ def dec_int(value):
     if not isinstance(value, str):
         raise DeobfFormatError(f"expected a decimal string, got {type(value).__name__}: {value!r}")
     return int(value, 10)
+
+
+# the IRConst tags that we write with an explicit "tag", which are all tags except the Ico_U* integers
+NON_INT_CONST_TAGS = frozenset({"Ico_F32", "Ico_F32i", "Ico_F64", "Ico_F64i", "Ico_V128", "Ico_V256", "Ico_V512"})
+
+
+def enc_float(value):
+    """Encode a Python float as the hex of its double bits. The encoding is lossless and keeps NaN payloads."""
+    return struct.pack(">d", value).hex()
+
+
+def dec_float(value):
+    return struct.unpack(">d", bytes.fromhex(value))[0]
 
 
 def enc_bytes(value):
