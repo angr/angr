@@ -3587,6 +3587,11 @@ class VEXMixin(SimEngine):
                         l.debug("More than one VIP, gonna add both values and create a new one")
                         candidate_vips[(reg_off, size)] = (poss_addrs[0], poss_addrs[1])
 
+        native = self.state.globals.get('vm_entry_native_values', None)
+        if native:
+            # The VM is re-entered. A value that a register already held natively is data and not the VIP.
+            candidate_vips = {k: v for k, v in candidate_vips.items() if not native.intersection(v)}
+
         def switch_blocked(reg_tup):
             # a register can only become the VIP if the value that the register holds is used as a VIP
             if probe_stmt_idx is None or reg_tup == self.state.globals['cur_vm_reg'] or \
