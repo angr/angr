@@ -1205,7 +1205,6 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                 for n in self._graph.nodes():
                     by_addr.setdefault(n.addr, n)
             target = by_addr.get(succ.addr)
-            created = target is None
             if target is None:
                 # we lift the block to give the node the size, the IRSB and the instruction addresses
                 try:
