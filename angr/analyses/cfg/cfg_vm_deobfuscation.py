@@ -1474,6 +1474,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
         globals_['cur_vm_vpc'] = None
         globals_['prev_candidate_vips'] = {}
         globals_['last_change_time'] = 5
+        globals_['vip_popped_regs'] = frozenset()
 
     # the base of the stand-in VPCs of re-entered VM regions, which is far outside any image
     _VM_REGION_TAG_BASE = 0x7E00000000000000
