@@ -873,13 +873,16 @@ def _hooked_callee_prototype(hook, arch):
     - We replace a guessed prototype with the library declaration of the callee.
     - We set the disposition of each pointer argument to unknown.
     - We replace a None return type with void.
+    - We return None when a guessed prototype has no library declaration, so that Clinic recovers the
+      arguments from the call sites.
     """
     from angr.procedures.definitions import SIM_LIBRARIES  # pylint:disable=import-outside-toplevel
     from angr.sim_type import SimTypePointer, PointerDisposition  # pylint:disable=import-outside-toplevel
 
     proto = hook.prototype
-    if getattr(hook, "guessed_prototype", False) and getattr(hook, "library_name", None):
-        libs = SIM_LIBRARIES.get(hook.library_name) or ()
+    if getattr(hook, "guessed_prototype", False):
+        proto = None
+        libs = SIM_LIBRARIES.get(hook.library_name) or () if getattr(hook, "library_name", None) else ()
         for lib in libs if isinstance(libs, (list, tuple)) else (libs,):
             if lib.has_prototype(hook.display_name):
                 proto = lib.get_prototype(hook.display_name, deref=True)
