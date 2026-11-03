@@ -1188,7 +1188,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
         base = node.block_id
         return BlockID(succ.addr, base.callsite_tuples if base is not None else None, "normal", vm_vpc)
 
-    def _adopt_recomputed_successors(self, node, successors, routed=None):
+    def _adopt_recomputed_successors(self, node, successors):
         """Add graph edges for the successors that the symbolizer resolved and the graph does not have.
 
         We only add edges and never remove the stale edges.
@@ -1232,12 +1232,9 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
             # every edge in this graph must carry a jumpkind because `replace_jumpkinds` and other code read it
             jk = getattr(getattr(succ, "history", None), "jumpkind", None) or "Ijk_Boring"
             self._graph.add_edge(node, target, jumpkind=jk)
-            if created and succ.globals.get("cur_block_id", None) != target.block_id:
-                # states reach nodes by `cur_block_id`, so we route a copy to the new node
-                state = succ.copy()
-                state.globals["cur_block_id"] = target.block_id
-                if routed is not None:
-                    routed.append(state)
+            # States reach nodes by `cur_block_id`. A stale `cur_block_id` names a node at another address, so we
+            # set `cur_block_id` to the block ID of the target.
+            succ.globals["cur_block_id"] = target.block_id
             # The traversal keeps its own sorted order, and a node that the graph gained during the run is not
             # in the sorted order. We insert the node right after the current node so that the traversal visits
             # it next.
@@ -1965,7 +1962,6 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                     if succ.addr == graph_succ.addr:
                         break_flag = False
 
-            adopted_states = []
             if break_flag and len(list(self._graph.successors(node))) != 0:
                 # None of the recomputed successors matches a graph successor.
                 #
@@ -1974,17 +1970,17 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                 # into the protector section. The symbolizer later computes the real target, which is the
                 # continuation of the protected function. We trust the symbolizer here and add the edge that the
                 # symbolizer computed.
-                self._adopt_recomputed_successors(node, symbolic_sim_successors.all_successors, adopted_states)
+                self._adopt_recomputed_successors(node, symbolic_sim_successors.all_successors)
 
             # If we don't do this it won't free the memory..... prolly due to cyclic references
             conc_state.globals['abstract_state'] = None
-            for succ in symbolic_sim_successors.all_successors + adopted_states:
+            for succ in symbolic_sim_successors.all_successors:
                 succ.globals['abstract_state'] = None
             # node.input_state.globals['cur_block_id'] = block_key
 
             #self._merge_replacements(self.replacements, abstract_state._replacements)
 
-            for succ in symbolic_sim_successors.all_successors + adopted_states:
+            for succ in symbolic_sim_successors.all_successors:
                 # all_successors[succ.regs.ip].append(succ)
                 all_successors[succ.globals['cur_block_id']].append(succ)
 
