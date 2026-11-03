@@ -27,6 +27,7 @@ from .. import register_analysis
 from ..analysis import Analysis
 from ..cfg.cfg_vm_deobfuscation import StackTouchedAnnotation, DataRegionAnnotation, VMStackVariableAnnotation
 from ..forward_analysis.visitors.graph import GraphVisitor
+from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.knowledge_plugins.cfg.cfg_node import CFGENode
 from ..forward_analysis import ForwardAnalysis
 from .values import TOP
@@ -1172,7 +1173,22 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
         """
         return {v.block_id for _, v in back_edges}
 
-    def _adopt_recomputed_successors(self, node, successors):
+    @staticmethod
+    def _adopted_block_id(node, succ, vm_vpc):
+        """
+        Get the block ID for a node that we create for an adopted successor.
+
+        The `cur_block_id` of the successor state may still name the predecessor or a stale successor at another
+        address. We only reuse `cur_block_id` when its address is the address of the successor, and we create a new
+        block ID otherwise.
+        """
+        cur = succ.globals.get("cur_block_id", None)
+        if cur is not None and cur.addr == succ.addr:
+            return cur
+        base = node.block_id
+        return BlockID(succ.addr, base.callsite_tuples if base is not None else None, "normal", vm_vpc)
+
+    def _adopt_recomputed_successors(self, node, successors, routed=None):
         """Add graph edges for the successors that the symbolizer resolved and the graph does not have.
 
         We only add edges and never remove the stale edges.
@@ -1189,6 +1205,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                 for n in self._graph.nodes():
                     by_addr.setdefault(n.addr, n)
             target = by_addr.get(succ.addr)
+            created = target is None
             if target is None:
                 # we lift the block to give the node the size, the IRSB and the instruction addresses
                 try:
@@ -1201,12 +1218,13 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                     continue
                 # CFGENode needs a CFG model, so we use the CFG model of the node that we are extending
                 cfg_model = getattr(node, "_cfg_model", None) or getattr(self, "model", None)
+                vm_vpc = succ.globals.get("cur_vm_vpc", None)
                 target = CFGENode(
                     succ.addr,
                     size,
                     cfg_model,
-                    vm_vpc=succ.globals.get("cur_vm_vpc", None),
-                    block_id=succ.globals.get("cur_block_id", None),
+                    vm_vpc=vm_vpc,
+                    block_id=self._adopted_block_id(node, succ, vm_vpc),
                     function_address=succ.addr,
                     irsb=irsb,
                     instruction_addrs=ins_addrs,
@@ -1214,6 +1232,12 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
             # every edge in this graph must carry a jumpkind because `replace_jumpkinds` and other code read it
             jk = getattr(getattr(succ, "history", None), "jumpkind", None) or "Ijk_Boring"
             self._graph.add_edge(node, target, jumpkind=jk)
+            if created and succ.globals.get("cur_block_id", None) != target.block_id:
+                # states reach nodes by `cur_block_id`, so we route a copy to the new node
+                state = succ.copy()
+                state.globals["cur_block_id"] = target.block_id
+                if routed is not None:
+                    routed.append(state)
             # The traversal keeps its own sorted order, and a node that the graph gained during the run is not
             # in the sorted order. We insert the node right after the current node so that the traversal visits
             # it next.
@@ -1941,6 +1965,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                     if succ.addr == graph_succ.addr:
                         break_flag = False
 
+            adopted_states = []
             if break_flag and len(list(self._graph.successors(node))) != 0:
                 # None of the recomputed successors matches a graph successor.
                 #
@@ -1949,17 +1974,17 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                 # into the protector section. The symbolizer later computes the real target, which is the
                 # continuation of the protected function. We trust the symbolizer here and add the edge that the
                 # symbolizer computed.
-                self._adopt_recomputed_successors(node, symbolic_sim_successors.all_successors)
+                self._adopt_recomputed_successors(node, symbolic_sim_successors.all_successors, adopted_states)
 
             # If we don't do this it won't free the memory..... prolly due to cyclic references
             conc_state.globals['abstract_state'] = None
-            for succ in symbolic_sim_successors.all_successors:
+            for succ in symbolic_sim_successors.all_successors + adopted_states:
                 succ.globals['abstract_state'] = None
             # node.input_state.globals['cur_block_id'] = block_key
 
             #self._merge_replacements(self.replacements, abstract_state._replacements)
 
-            for succ in symbolic_sim_successors.all_successors:
+            for succ in symbolic_sim_successors.all_successors + adopted_states:
                 # all_successors[succ.regs.ip].append(succ)
                 all_successors[succ.globals['cur_block_id']].append(succ)
 
