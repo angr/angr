@@ -1164,7 +1164,8 @@ class VEXMixin(SimEngine):
         return totals
 
     def _vip_block_reg_writes(self, bbl):
-        """Get `(address, register popped off the native stack or None, registers written)` for each instruction."""
+        """Get `(address, register, registers written)` for each instruction of a block. The register is the one that
+        the instruction pops off the native stack or jumps through, or None."""
         code = getattr(bbl, "bytes", None)
         key = (bbl.addr, getattr(bbl, "thumb", False), code) if code is not None else None
         cache = getattr(self.project, "_vip_block_reg_writes_cache", None)
@@ -1188,7 +1189,8 @@ class VEXMixin(SimEngine):
                                 if self.project.arch.registers.get(n, (0, 8))[1] >= 4)
             popped = None
             ops = getattr(cap, "operands", [])
-            if cap.mnemonic == "pop" and len(ops) == 1 and getattr(ops[0], "type", None) == 1:
+            # the jump target of a dispatcher is a handler address, which is native data like a popped value
+            if cap.mnemonic in ("pop", "jmp") and len(ops) == 1 and getattr(ops[0], "type", None) == 1:
                 popped = self._vip_canonical_reg_name(cap.reg_name(ops[0].reg))
             out.append((cap.address, popped, written))
         out = tuple(out)
