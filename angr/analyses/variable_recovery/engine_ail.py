@@ -10,6 +10,7 @@ from angr.ailment.expression import Array, FunctionLikeMacro, Let, RustEnum, Str
 from angr.ailment.utils import is_lsb_extract, is_lsb_overwrite
 from angr.analyses.typehoon import typeconsts, typevars
 from angr.analyses.typehoon.translator import TypeTranslator
+from angr.code_location import ExternalCodeLocation
 from angr.engines.light.engine import SimEngineNostmtAIL, ail_binop_handler, ail_unop_handler
 from angr.errors import SimMemoryMissingError
 from angr.procedures.stubs.format_parser import FormatParser, FormatSpecifier, ScanfFormatParser
@@ -17,6 +18,7 @@ from angr.sim_type import SimTypeArray, SimTypeBottom, SimTypeFunction, SimTypeP
 from angr.sim_variable import SimStackVariable, SimVariable
 from angr.storage.memory_mixins.paged_memory.pages.multi_values import MultiValues
 from angr.utils.constants import MAX_ACCESS_SIZE
+from angr.utils.ssa import clobber_def_vvars
 from angr.utils.types import dereference_simtype_by_lib
 
 from .engine_base import RichR, SimEngineVRBase
@@ -93,6 +95,41 @@ class SimEngineVRAIL(
 
     def _process_block_end(self, block, stmt_data, whitelist):
         pass
+
+    def _stmt(self, stmt):
+        result = super()._stmt(stmt)
+        if "clobber_stack_defs" in stmt.tags:
+            # a call that may write escaped stack variables defines new versions of these variables
+            reads = stmt.tags.get("clobber_stack_reads") or ()
+            for cvvar in clobber_def_vvars(stmt):
+                if cvvar.was_stack:
+                    self._assign_clobbered_stack_vvar(cvvar, reads)
+        return result
+
+    def _assign_clobbered_stack_vvar(self, cvvar, reads) -> None:
+        # The call writes the variable that the ended version names, so the new version takes the value, the
+        # variable and the type of the ended version. A version without a variable stays so until its first use.
+        for read_id in reads:
+            mapped_read = self._mapped_vvarid(read_id)
+            value = self.vvar_region.get(mapped_read if mapped_read is not None else read_id)
+            if value is None:
+                continue
+            stack_vars = [
+                (off, var)
+                for off, var in self.state.extract_variables(value)
+                if isinstance(var, SimStackVariable)
+                and var.offset <= cvvar.stack_offset < var.offset + (var.size or 1)
+            ]
+            if stack_vars:
+                off, variable = stack_vars[0]
+                mapped = self._mapped_vvarid(cvvar.varid)
+                self.vvar_region[mapped if mapped is not None else cvvar.varid] = value
+                # we bind the version to the variable without recording an access at the call, because the call
+                # statement writes its return value and not this variable
+                self.state.variable_manager[self.func_addr].record_variable(
+                    ExternalCodeLocation(), variable, off or None, atom=cvvar
+                )
+                return
 
     # Statement handlers
 

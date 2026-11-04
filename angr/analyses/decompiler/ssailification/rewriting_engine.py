@@ -159,17 +159,29 @@ class SimEngineSSARewriting(
         if clobber_defs and result is None:
             result = stmt.copy()
         clobber_tag: list[int] = []
+        stack_clobber_tag: list[int] = []
+        # the versions of the stack variables that this call may write, which the callee may read first
+        stack_reads: set[int] = set()
+        for clobber_def in clobber_defs:
+            if isinstance(clobber_def, StackBaseOffset) and (udef := self.def_to_udef.get(clobber_def)) is not None:
+                _, off, size = udef
+                stack_reads.update(v.varid for _, _, v in self.state.stackvars.overlapping(off, off + size))
         # create the vvars that this call clobbers
         for clobber_def in clobber_defs:
             vvar = self._expr_to_vvar(clobber_def, True)
-            clobber_tag += [vvar.varid, vvar.reg_offset, vvar.bits]
+            if vvar.was_stack:
+                stack_clobber_tag += [vvar.varid, vvar.stack_offset, vvar.bits]
+            else:
+                clobber_tag += [vvar.varid, vvar.reg_offset, vvar.bits]
         if isinstance(result, tuple):
-            return tuple(self._tag_defs(rstmt, clobber_tag) for rstmt in result)
+            return tuple(self._tag_defs(rstmt, clobber_tag, stack_clobber_tag, stack_reads) for rstmt in result)
         if isinstance(result, Statement):
-            return self._tag_defs(result, clobber_tag)
+            return self._tag_defs(result, clobber_tag, stack_clobber_tag, stack_reads)
         return result
 
-    def _tag_defs(self, stmt: Statement, clobber_tag: list[int]) -> Statement:
+    def _tag_defs(
+        self, stmt: Statement, clobber_tag: list[int], stack_clobber_tag: list[int], stack_reads: set[int]
+    ) -> Statement:
         tags = dict(stmt.tags)
         if self._extra_defs:
             tags["extra_defs"] = self._extra_defs
@@ -177,6 +189,10 @@ class SimEngineSSARewriting(
             tags.pop("extra_defs", None)
         if clobber_tag:
             tags["clobber_defs"] = clobber_tag
+        if stack_clobber_tag:
+            tags["clobber_stack_defs"] = stack_clobber_tag
+            if stack_reads:
+                tags["clobber_stack_reads"] = sorted(stack_reads)
         return stmt.copy_with(tags=tags) if tags != stmt.tags else stmt
 
     def _handle_expr_VirtualVariable(self, expr):
