@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -131,6 +132,11 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         # the defs that each `(call, escaped offset)` ended, which keep the extents of the variable
         self._stack_clobbered_defs: dict[tuple[AILCodeLocation, int], set[Def]] = {}
         self._stack_clobber_keys: dict[Def, tuple[AILCodeLocation, int]] = {}
+        # the bytes `[lo, hi)` that each `(call, escaped offset)` may access
+        self._stack_clobber_reach: dict[tuple[AILCodeLocation, int], tuple[int, int]] = {}
+        # Sorted frame offsets whose addresses the function takes. A callee that is given a frame address reaches up to
+        # the next taken offset, which is the convention of `variadic_call_reads`.
+        self.taken_offsets: list[int] = []
         self.def_info: dict[Def, DefInfo] = {}
         # stack offset -> code location, StackBaseOffset expr, set of (offset, size) tuples, required, no_reaching_def
         self.pending_ptr_defines_nonlocal: dict[
@@ -509,6 +515,28 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         """The definitions that calls created for the escaped stack variables that the calls may write."""
         return set(self._stack_clobber_keys)
 
+    @property
+    def stack_clobber_reach(self) -> dict[Def, tuple[int, int]]:
+        """The bytes `[lo, hi)` that the call behind each stack clobber definition may access."""
+        return {
+            cdef: reach
+            for cdef, key in self._stack_clobber_keys.items()
+            if (reach := self._stack_clobber_reach.get(key)) is not None
+        }
+
+    def _callee_object(self, off: int) -> tuple[int | None, int | None]:
+        """
+        Return the bounds of the stack object that a callee reaches when the callee is given the frame address `off`.
+        The object starts at the closest taken address at or below `off` and ends at the next taken address above
+        `off`. A missing bound is None.
+        """
+        taken = self.taken_offsets
+        i = bisect_right(taken, off)
+        lo = taken[i - 1] if i > 0 else None
+        j = bisect_left(taken, off + 1)
+        hi = taken[j] if j < len(taken) else None
+        return lo, hi
+
     def stack_clobber_def_for(self, loc: AILCodeLocation, escaped_offset: int) -> StackBaseOffset | None:
         """
         Return the definition that the call at `loc` created for the escaped stack variable at `escaped_offset`.
@@ -611,23 +639,40 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
             if size <= 0:
                 lo, size = off, 1
             hi = lo + size
+            # the callee only reaches the object at the address that the callee is given, even when stack SSA made
+            # one variable out of several objects, as in a VM frame
+            obj_lo, obj_hi = self._callee_object(off)
+            if obj_lo is None:
+                obj_lo = -(1 << self.project.arch.bits)
+            if obj_hi is None:
+                obj_hi = 1 << self.project.arch.bits
+            lo, hi = max(lo, obj_lo), min(hi, obj_hi)
             reaching = set().union(*(d for _, _, d in self.state.stackvar_defs.overlapping(lo, hi)))
             # the bytes that an earlier call may have written hold a value that this call may replace
             written_before = list(self.state.stack_blackout.overlapping(lo, hi))
             if reaching <= own_refs and not written_before:
                 # no earlier definition reaches the call, so no stale value is left
                 continue
-            # the definition of the call covers the variable that the ended defs describe
+            # the definition of the call covers the variable that the ended defs describe, within the object
             for d in reaching:
                 definfo = self.def_info[d]
                 lo, hi = min(lo, definfo.variable_offset), max(hi, definfo.variable_endoffset)
             for blo, bhi, _ in written_before:
                 lo, hi = min(lo, blo), max(hi, bhi)
+            lo, hi = max(lo, obj_lo), min(hi, obj_hi)
+            prev = self._stack_clobber_reach.get((call_loc, off))
+            self._stack_clobber_reach[(call_loc, off)] = (
+                (lo, hi) if prev is None else (min(lo, prev[0]), max(hi, prev[1]))
+            )
             # The defs stay in `stackvar_defs`. They no longer reach a read, but they still decide the extent of the
-            # variable.
+            # variable. Only the variable that the address points into takes the definition of the call as a version.
+            # Another variable in the object keeps its own extent.
             ended = self._stack_clobbered_defs.setdefault((call_loc, off), set())
             for _, _, seg_defs in self.state.stackvar_defs.overlapping(lo, hi):
-                ended |= seg_defs
+                for d in seg_defs:
+                    definfo = self.def_info[d]
+                    if definfo.variable_offset <= off < definfo.variable_endoffset:
+                        ended.add(d)
             for _, _, keys in written_before:
                 # we take the definition of the earlier call if it exists, otherwise the defs that call ended
                 for key in keys:
