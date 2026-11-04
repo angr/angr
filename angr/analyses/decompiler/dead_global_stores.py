@@ -604,11 +604,16 @@ class _PrivateLoads(AILBlockViewer):
 _HARD = None
 
 
-def _find_soft_reads(func_graph, current, effects, private: frozenset[int], collector) -> None:
+def _find_soft_reads(
+    func_graph, current, effects, private: frozenset[int], collector, frame_read_vvars: frozenset[int] = frozenset()
+) -> None:
     """
     Mark the private-context loads whose values only flow into the data of removable stores to the private context.
     The values may flow through variable definitions without side effects.
     A marked load is needed only if one of the stores is needed.
+
+    A definition of a variable in `frame_read_vvars` is a hard consumer, because a frame address also reads the stack
+    slot of the variable.
     """
     walker = _PrivateLoads(private)
     # Each site is `(effect, private bytes read, consumer)`. The consumer is a store effect, a vvar id, or `_HARD`.
@@ -622,7 +627,11 @@ def _find_soft_reads(func_graph, current, effects, private: frozenset[int], coll
             walker.reset()
             if isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable):
                 walker.walk_expression(stmt.src)
-                consumer = _HARD if walker.side_effects else ("vvar", stmt.dst.varid)
+                consumer = (
+                    _HARD
+                    if walker.side_effects or stmt.dst.varid in frame_read_vvars
+                    else ("vvar", stmt.dst.varid)
+                )
             elif (
                 isinstance(stmt, Store)
                 and effect.candidate
@@ -689,6 +698,7 @@ def find_dead_global_stores(
     call_reads: CallGlobalReads | None = None,
     vm_context: VMContext | None = None,
     returns_read_globals: bool = False,
+    frame_read_vvars: frozenset[int] | set[int] = frozenset(),
 ) -> dict[tuple[int, int | None], set[int]]:
     """
     Find stores to constant addresses whose bytes are never read before they are overwritten or the function returns.
@@ -711,6 +721,8 @@ def find_dead_global_stores(
                         context address do not read a private VM context.
     :param returns_read_globals: A return reads every global but the private VM context. We set this for a
                         devirtualized function, where the return is the VM exit.
+    :param frame_read_vvars: Stack variables whose slots are also read through frame addresses. A load that feeds
+                        one of these variables is a real read.
     :return:            Statement indices of dead stores, keyed by `(block addr, block idx)`.
     """
     current = (lambda node: blocks.get(node, node)) if blocks else (lambda node: node)
@@ -784,7 +796,7 @@ def find_dead_global_stores(
         return dead_effects, live_effects
 
     if private:
-        _find_soft_reads(func_graph, current, effects, private, collector)
+        _find_soft_reads(func_graph, current, effects, private, collector, frozenset(frame_read_vvars))
 
     # Atomics that only read their own bytes would keep each other alive around a loop. Private-context stores whose
     # values are only read to compute other private-context stores do the same. We assume that every removable atomic
