@@ -941,8 +941,8 @@ def _hook_class(enc, script=None, surrogates=None):
 def restore_project_state(project, doc, script=None):
     """
     Make `project` look like the project of the producer at dump time.
-    We restore the default calling convention, the SimProcedure hooks with their prototypes and display names, and
-    the VM-deobfuscation flag. We keep the hooks that the project already has unchanged.
+    We restore the default calling convention, the SimProcedure hooks with their prototypes and display names, the
+    VM-deobfuscation flag and the byte code regions. We keep the hooks that the project already has unchanged.
 
     :param script:  The eval script of the producer. Only older dumps of hooks whose class the script defines need it.
     """
@@ -955,6 +955,11 @@ def restore_project_state(project, doc, script=None):
         project.factory._default_cc = getattr(calling_conventions, proj["factory_default_cc"])
     if proj.get("vm_deobfuscation") and hasattr(project, "vm_deobfuscation"):
         project.vm_deobfuscation = True
+    if proj.get("byte_code_regions"):
+        # the decompiler dereferences reads of byte code as constants
+        project.byte_code_regions = [(dec_int(lo), dec_int(hi)) for lo, hi in proj["byte_code_regions"]]
+    if proj.get("vm_written_image_pages") is not None:
+        project.vm_written_image_pages = [dec_int(page) for page in proj["vm_written_image_pages"]]
 
     rehooked = []
     surrogates = {}
