@@ -86,6 +86,7 @@ from .dead_global_stores import CallGlobalReads, find_dead_global_stores
 from .dirty_rewriters import DIRTY_REWRITERS
 from .expression_narrower import EffectiveSizeExtractor, ExpressionNarrower, ExprNarrowingInfo
 from .stackarg_offset_manager import StackArgOffsetManager
+from .frame_may_reads import frame_read_vvars
 from .variadic_call_reads import variadic_call_read_vvars
 from .vm_context_globals import VMContextLayout, analyze_vm_context
 
@@ -489,6 +490,10 @@ class AILSimplifier(Analysis):
     """
     Perform function-level simplifications.
     """
+
+    # the ids of stack variables that may be read through unresolved frame addresses
+    _frame_read_vvar_ids: frozenset[int] | set[int] = frozenset()
+    _frame_reads_cache: set[int] | None = None
 
     # the maximum number of expression nodes of an inserted value that `_propagate_insert_low_bits_reads`
     # copies into the reads of a vvar with other uses
@@ -2765,6 +2770,7 @@ class AILSimplifier(Analysis):
             # nothing that _remove_dead_assignments() reads has changed since it last reported nothing to remove
             return False
         anything_removed = False
+        self._frame_reads_cache = None
         while True:
             removing_calls = bool(self._calls_to_remove)
             r, changed_block_keys = self._remove_dead_assignments()
@@ -2788,6 +2794,7 @@ class AILSimplifier(Analysis):
             self._propagator = None
 
         self._should_eliminate_dead_assignments = False
+        self._frame_reads_cache = None
 
         # NoOp placeholders are left in the graph and the reaching-definitions cache is kept valid: subsequent
         # simplification steps reuse it instead of rebuilding from scratch. The placeholders are compacted away once,
@@ -2843,6 +2850,9 @@ class AILSimplifier(Analysis):
         live_use_counts: dict[int, int] = {}
         # when we do not remove dead memory definitions, only stores used as explicit call arguments are removable
         variadic_reads = self._unresolved_variadic_call_reads(blocks) if self._remove_dead_memdefs else set()
+        # stack variables that are read through frame pointers that stack SSA did not resolve
+        self._frame_read_vvar_ids = self._frame_reads(blocks) if self._remove_dead_memdefs else set()
+        variadic_reads |= self._frame_read_vvar_ids
         # The versions of stack variables that a call may read before the call writes them through an escaped
         # address. No vvar use records these reads.
         call_reads = {
@@ -2943,6 +2953,22 @@ class AILSimplifier(Analysis):
             for node in self.func_graph
         }
         return variadic_call_read_vvars(blocks, succs)
+
+    def _frame_reads(self, blocks: dict[Address, Block]) -> set[int]:
+        if self._frame_reads_cache is not None:
+            return self._frame_reads_cache
+        succs = {
+            (node.addr, node.idx): [(succ.addr, succ.idx) for succ in self.func_graph.successors(node)]
+            for node in self.func_graph
+        }
+        hidden = None
+        if self._vm_context_layout:
+            vm_context = analyze_vm_context(self.func_graph, self._vm_context_layout, self.blocks)
+            if vm_context.private:
+                # no callee holds an address inside a private VM context
+                hidden = self._vm_context_layout.in_region
+        self._frame_reads_cache = frame_read_vvars(blocks, succs, hidden)
+        return self._frame_reads_cache
 
     def _find_dead_statements(
         self, rd: SRDAModel, blocks: dict[Address, Block], retpoints: set[Address]
@@ -3413,7 +3439,7 @@ class AILSimplifier(Analysis):
                 ):
                     bail = True
                     break
-            if bail:
+            if bail or not self._frame_read_vvar_ids.isdisjoint(scc):
                 continue
 
             if all(
