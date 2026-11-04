@@ -188,6 +188,9 @@ class Project:
         self.existing_vpc_values = set()
         # VPC keys that are not bytecode addresses, such as sums of branch targets and loop unroll IDs
         self.composite_vpc_values = set()
+        # Maps between a pair of branch targets and its stand-in VPC. See `VEXMixin.composite_vpc`.
+        self.composite_vpc_by_pair = {}
+        self.composite_vpc_owners = {}
 
         self.enable_rep_movsb_shortcut = False
         self.rep_movsb_addr = set()
