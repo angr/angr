@@ -1061,6 +1061,27 @@ class VEXMixin(SimEngine):
         project.composite_vpc_values.add(label)
         return label
 
+    @staticmethod
+    def branch_arm_vpc(project, site, arm: bool, vpc) -> int:
+        """Get the stand-in VPC of a block that one target of a VM branch runs before the jump handler of the branch.
+
+        A VM branch that is split at its select runs both targets through the same handlers at the same VIP until
+        the jump handler loads the target. The blocks need distinct IDs for each split site, target and VIP.
+        The stand-in VPC lies a stride above the VIP.
+        """
+        key = ("arm", site, bool(arm), vpc)
+        by_pair = project.__dict__.setdefault("composite_vpc_by_pair", {})
+        label = by_pair.get(key)
+        if label is None:
+            owners = project.__dict__.setdefault("composite_vpc_owners", {})
+            label = (vpc or 0) + VEXMixin._COMPOSITE_VPC_STRIDE
+            while label in owners:
+                label += VEXMixin._COMPOSITE_VPC_STRIDE
+            owners[label] = key
+            by_pair[key] = label
+        project.composite_vpc_values.add(label)
+        return label
+
     def _vip_candidate_use_scores(self, candidate_vips):
         bbl = self.state.globals.get("cur_bbl", None)
         if bbl is None or not candidate_vips:
