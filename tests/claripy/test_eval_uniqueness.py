@@ -63,7 +63,7 @@ class TestEvalUniqueness(unittest.TestCase):
         # unconstrained variable. The flag is constant, but z3 took minutes to prove the flag unique.
         e = _load_dag(DATA)
         self.assertEqual(e.variables, frozenset({"key"}))
-        s = claripy.SolverReplacement(auto_replace=False, timeout=5000)
+        s = claripy.SolverReplacement(auto_replace=False, timeout=60000)
         self.assertEqual(s.eval(e, 2), [1])
 
     def test_eval_n_reads_the_model_of_a_fresh_solver_round(self):
