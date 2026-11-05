@@ -1196,6 +1196,98 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
         base = node.block_id
         return BlockID(succ.addr, base.callsite_tuples if base is not None else None, "normal", vm_vpc)
 
+    def _entry_vip(self, block_id, state):
+        """Get the value that `state` holds in the VIP register at the entry of `block_id`, and the VIP that the VM-CFG
+        entered `block_id` with. Return None if the VM-CFG did not record the entry."""
+        entry = self.project.vip_at_block_entry.get(block_id)
+        if entry is None:
+            return None
+        offset, size, traced = entry
+        return state.registers.load(offset, size), traced
+
+    def _graph_succ_for_state(self, node, state, addr):
+        """
+        Get the graph successor at `addr` that a state continues to.
+
+        Several graph successors share one address when the targets of a branch run the same handler first.
+        We tell these graph successors apart by the VIP that the VM-CFG entered them with.
+        """
+        matches = [s for s in self._graph.successors(node) if s.addr == addr]
+        if len(matches) <= 1:
+            return matches[0] if matches else None
+        picked = []
+        for succ in matches:
+            entry = self._entry_vip(succ.block_id, state)
+            if entry is None:
+                continue
+            vip, traced = entry
+            try:
+                values = state.partial_symbolic_constraint_solver.eval_upto(vip, 2)
+            except Exception:  # pylint:disable=broad-except
+                continue
+            if values == [traced]:
+                picked.append(succ)
+        if len(picked) == 1:
+            return picked[0]
+        # we fall back to the last match
+        return matches[-1]
+
+    def _name_successors_by_graph(self, node, successors):
+        """Give each successor the block ID of the graph successor that it continues to.
+        We do nothing for a node without graph successors."""
+        if next(iter(self._graph.successors(node)), None) is None:
+            return
+        for succ in successors:
+            target = self._graph_succ_for_state(node, succ, succ.addr)
+            if target is not None:
+                succ.globals['cur_block_id'] = target.block_id
+
+    def _pin_vip_to_label(self, state):
+        """
+        Constrain the split conditions that the VIP of a state depends on, so that the VIP takes the value that the
+        VM-CFG traced for the next node.
+
+        The CFG phase runs with concrete inputs, so a VM branch on an input that the CFG phase did not vary has one
+        traced side. The input is symbolic here and the branch splits the state, but the graph only has the traced side.
+        """
+        entry = self._entry_vip(state.globals.get('cur_block_id', None), state)
+        if entry is None:
+            return
+        vip, traced = entry
+        if not vip.symbolic:
+            return
+        conds = {
+            leaf.args[0]: leaf
+            for leaf in vip.leaf_asts()
+            if leaf.op == "BoolS" and leaf.args[0].startswith("mba_state_split_cond")
+        }
+        if not conds:
+            return
+        solver = state.partial_symbolic_constraint_solver
+        # we use the plain solver because `SimSolver.satisfiable` skips extra constraints in a fastpath state
+        def can_be_traced(expr):
+            return solver._solver.satisfiable(extra_constraints=(expr == traced,))
+
+        try:
+            if len(solver.eval_upto(vip, 2)) < 2 or not can_be_traced(vip):
+                return
+        except Exception:  # pylint:disable=broad-except
+            return
+        for name, cond in conds.items():
+            # we substitute each condition with true and false, and keep the value that the traced target needs
+            try:
+                can_true = can_be_traced(vip.replace(cond, claripy.true()))
+                can_false = can_be_traced(vip.replace(cond, claripy.false()))
+            except Exception:  # pylint:disable=broad-except
+                continue
+            if can_true != can_false:
+                solver.add(cond if can_true else claripy.Not(cond))
+                if name not in state.globals['existing_mba_split_constraints']:
+                    state.globals['existing_mba_split_constraints'].append(name)
+        last = state.globals.get('last_added_state_split_cond', None)
+        if last is not None and last.args[0] in conds:
+            state.globals['last_added_state_split_cond'] = None
+
     def _adopt_recomputed_successors(self, node, successors):
         """Add graph edges for the successors that the symbolizer resolved and the graph does not have.
 
@@ -1777,13 +1869,13 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
 
 
                                 # Fill the block id
-                                for node_succ in self.graph.successors(node):
-                                    try:
-                                        if new_state.solver.eval_one(new_state.regs.ip) == node_succ.addr:
-                                            new_state.globals['cur_block_id'] = node_succ.block_id
-                                    except:
-                                        l.debug("failed to set cur block id")
-                                        debug_trap("unexpected state (symbolizer.py:1605)")
+                                try:
+                                    target = self._graph_succ_for_state(node, new_state, new_state.solver.eval_one(new_state.regs.ip))
+                                    if target is not None:
+                                        new_state.globals['cur_block_id'] = target.block_id
+                                except:
+                                    l.debug("failed to set cur block id")
+                                    debug_trap("unexpected state (symbolizer.py:1605)")
 
                                 new_states.append(new_state)
                                 # import ipdb;ipdb.set_trace()
@@ -1925,10 +2017,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
 
                 # the exits of a same-ip branch already set the block IDs of its successors
                 if not split_same_ip_state and not same_ip_branch:
-                    for succ in sim_successors.all_successors:
-                        for graph_succ in self._graph.successors(node):
-                            if succ.addr == graph_succ.addr:
-                                succ.globals['cur_block_id'] = graph_succ.block_id
+                    self._name_successors_by_graph(node, sim_successors.all_successors)
 
                 symbolic_sim_successors = sim_successors
 
@@ -2032,6 +2121,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
 
             for succ in symbolic_sim_successors.all_successors:
                 # all_successors[succ.regs.ip].append(succ)
+                self._pin_vip_to_label(succ)
                 all_successors[succ.globals['cur_block_id']].append(succ)
 
 
