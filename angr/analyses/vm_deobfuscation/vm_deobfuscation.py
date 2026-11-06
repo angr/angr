@@ -1125,7 +1125,8 @@ class VMDeobfuscation(Analysis):
         prev_node_count = 0
         fixed_point = False
         if max_symbolizer_iterations is None:
-            max_symbolizer_iterations = 100
+            # with `symbolize_loop_heads`, we run no counted passes unless the caller asks for them
+            max_symbolizer_iterations = 0 if symbolize_loop_heads else 100
         # When we resume from the `initial_full_cfg` checkpoint, we skip the symbolizer loop below and the symbolizer
         # call that follows the loop.
         # We only resume when `PUSHAN_CHECKPOINT_SYMBOLIZER` is set, because reaching definitions fails on the resumed
@@ -1152,9 +1153,10 @@ class VMDeobfuscation(Analysis):
             return int(float(value) * 2**30) if value not in (None, "") else None
 
         self._exploration_memo = None
-        # with `symbolize_loop_heads`, symbolizer passes run until no VM loop has an untried head
+        # with `symbolize_loop_heads`, symbolizer passes run after the counted passes until no VM loop has an untried
+        # head
         loop_head_mode = symbolize_loop_heads and _resume_full_cfg is None
-        memo_on = not loop_head_mode and max_symbolizer_iterations > 1 and _project_bool_attr(self.project, "vm_deob_exploration_memo", True) \
+        memo_on = max_symbolizer_iterations > 1 and _project_bool_attr(self.project, "vm_deob_exploration_memo", True) \
             and os.environ.get("PUSHAN_EXPLORATION_MEMO", "1").lower() not in {"0", "false", "no", "off"}
         single_replay = _memo_option("PUSHAN_EXPLORATION_MEMO_SINGLE_REPLAY", "vm_deob_exploration_memo_single_replay",
                                      False)
@@ -1174,10 +1176,19 @@ class VMDeobfuscation(Analysis):
         #THe symbolizer should be run till all branches are explored.. Constant loops determine this
         tried_heads = set()  # all block ids that we have symbolized at so far
         tried_as_head = set()  # the tried block ids that we still track as loop heads
+        counted_passes = max_symbolizer_iterations
+        head_pass = False
         symb_iter = -1
         while True:
             symb_iter += 1
-            if loop_head_mode:
+            kind = self._symbolizer_pass_kind(symb_iter, counted_passes, loop_head_mode)
+            if kind is None:
+                break
+            if kind == "heads" and not head_pass:
+                # the block ids that the counted passes symbolized count as tried
+                head_pass = True
+                tried_heads |= set(self.project.to_symbolize)
+            if head_pass:
                 vm_loops, head_targets, no_longer_head = self._loop_head_targets(new_cfg.graph, tried_heads,
                                                                                 tried_as_head)
                 tried_as_head -= no_longer_head
@@ -1186,8 +1197,6 @@ class VMDeobfuscation(Analysis):
                        len(vm_loops), len(head_targets))
                 if not head_targets:
                     break
-            elif symb_iter >= max_symbolizer_iterations:
-                break
             proj.merger_top_dict_debug = {}
             if themida_split_branches:
                 to_split_nodes = self.split_redundant_branch_themida(new_cfg)
@@ -1221,7 +1230,7 @@ class VMDeobfuscation(Analysis):
 
             self.project.symbolizer_solve_times = []
 
-            if loop_head_mode:
+            if head_pass:
                 # we only symbolize at the loop heads of this pass and of every earlier pass
                 kept = self._head_symbolizations(self.project.to_symbolize, tried_heads, head_targets,
                                                  getattr(self.project, "vpc_reg_at_merge_points", None) or {})
@@ -1295,11 +1304,14 @@ class VMDeobfuscation(Analysis):
             self.draw_graph(new_cfg, self.artifacts.path(f"{symb_iter}symb_result.svg"))
             self.draw_graph_flag=False
 
-            if loop_head_mode:
+            if head_pass:
                 continue
             fixed_point = len(new_cfg.nodes()) == prev_node_count
             if fixed_point:
-                break
+                if not loop_head_mode:
+                    break
+                # the counted passes are done and the loop-head passes follow
+                counted_passes = symb_iter + 1
 
             prev_node_count = max(len(new_cfg.nodes()), prev_node_count)
 
@@ -1618,6 +1630,17 @@ class VMDeobfuscation(Analysis):
         # self.draw_original_graph(new_cfg, os.path.join(folder_name, "comparision_graph.svg"), proj)
         # self.compare_vex(initial_cfg, new_cfg, folder_name)
         # self.pattern_match_to_x86_instructions(new_cfg, initial_cfg, proj, folder_name)
+
+    @staticmethod
+    def _symbolizer_pass_kind(symb_iter, counted_passes, loop_head_mode):
+        """
+        Get the kind of the symbolizer pass `symb_iter`.
+        The kind is "counted" while counted passes remain, and a counted pass symbolizes all merge points.
+        Afterwards the kind is "heads" with symbolize_loop_heads, and None otherwise. None means stop.
+        """
+        if symb_iter < counted_passes:
+            return "counted"
+        return "heads" if loop_head_mode else None
 
     @staticmethod
     def _vm_loops(graph):
