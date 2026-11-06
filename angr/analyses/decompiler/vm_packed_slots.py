@@ -23,7 +23,6 @@ import networkx
 
 from angr.ailment.block_walker import AILBlockRewriter, AILBlockViewer
 from angr.ailment.expression import (
-    ITE,
     BinaryOp,
     Const,
     Convert,
@@ -44,8 +43,6 @@ l = logging.getLogger(name=__name__)
 _MAX_DEPTH = 40
 # reads wider than a register are struct copies, which this pass does not handle
 _MAX_READ_BITS = 64
-# we only copy a definition that a slice cannot take apart into a read if the definition has at most this many nodes
-_MAX_OPAQUE_NODES = 8
 
 
 def _mask(bits: int) -> int:
@@ -232,9 +229,9 @@ class _BitSlicer:
         src = self.defs.get(vvar.varid) if vvar.was_stack else None
         if src is not None and src.bits == vvar.bits:
             out, exact = self.part(src, shift, width, depth + 1)
-            if not exact and _larger_than(out, _MAX_OPAQUE_NODES):
-                # The definition cannot be taken apart, for example a select of two whole values.
-                # Copying the definition into every read duplicates the definition, so we read the slot.
+            if not exact and not _reads_a_variable(out):
+                # The definition cannot be taken apart, for example a select of two whole values or arithmetic.
+                # Copying the definition into every read duplicates the computation, so we read the slot.
                 return self._leaf(vvar, shift, width), True
             if not _unmovable(out):
                 self._forwards += 1
@@ -291,23 +288,19 @@ class _BitSlicer:
         return None
 
 
-def _larger_than(expr: Expression, limit: int) -> bool:
-    """Check whether `expr` has more than `limit` nodes."""
-    stack, seen = [expr], 0
-    while stack:
-        node = stack.pop()
-        seen += 1
-        if seen > limit:
-            return True
-        if isinstance(node, BinaryOp):
-            stack.extend(node.operands)
-        elif isinstance(node, (UnaryOp, Convert)):
-            stack.append(node.operand)
-        elif isinstance(node, (Insert, Extract)):
-            stack.extend((node.base, node.value) if isinstance(node, Insert) else (node.base,))
-        elif isinstance(node, ITE):
-            stack.extend((node.cond, node.iftrue, node.iffalse))
-    return False
+def _reads_a_variable(expr: Expression) -> bool:
+    """
+    Check whether `expr` only selects bits of a variable or a constant with Extracts, truncations and constant shifts.
+    """
+    while True:
+        if isinstance(expr, Extract):
+            expr = expr.base
+        elif isinstance(expr, Convert):
+            expr = expr.operand
+        elif isinstance(expr, BinaryOp) and expr.op == "Shr" and _const_int(expr.operands[1]) is not None:
+            expr = expr.operands[0]
+        else:
+            return isinstance(expr, (VirtualVariable, Const))
 
 
 def _fold_same_operands(expr: Expression) -> Expression | None:
