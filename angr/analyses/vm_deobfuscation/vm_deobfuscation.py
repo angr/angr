@@ -1178,9 +1178,12 @@ class VMDeobfuscation(Analysis):
         tried_as_head = set()  # the tried block ids that we still track as loop heads
         counted_passes = max_symbolizer_iterations
         head_pass = False
+        # once the loop-head passes settle, we run one final pass that symbolizes every merge point
+        final_done = False
         symb_iter = -1
         while True:
             symb_iter += 1
+            final_pass = False
             kind = self._symbolizer_pass_kind(symb_iter, counted_passes, loop_head_mode)
             if kind is None:
                 break
@@ -1195,8 +1198,10 @@ class VMDeobfuscation(Analysis):
                 tried_as_head |= {h for _, heads in vm_loops for h in heads} & head_targets
                 l.info("loop-head symbolizer: before pass %d: %d VM loops, %d untried heads", symb_iter,
                        len(vm_loops), len(head_targets))
-                if not head_targets:
+                action = self._head_phase_action(bool(head_targets), final_done)
+                if action is None:
                     break
+                final_pass = action == "final"
             proj.merger_top_dict_debug = {}
             if themida_split_branches:
                 to_split_nodes = self.split_redundant_branch_themida(new_cfg)
@@ -1230,15 +1235,27 @@ class VMDeobfuscation(Analysis):
 
             self.project.symbolizer_solve_times = []
 
-            if head_pass:
+            vpc_regs = getattr(self.project, "vpc_reg_at_merge_points", None) or {}
+            if head_pass and not final_pass:
                 # we only symbolize at the loop heads of this pass and of every earlier pass
-                kept = self._head_symbolizations(self.project.to_symbolize, tried_heads, head_targets,
-                                                 getattr(self.project, "vpc_reg_at_merge_points", None) or {})
+                kept = self._head_symbolizations(self.project.to_symbolize, tried_heads, head_targets, vpc_regs)
                 tried_heads |= head_targets
-                self.project.to_symbolize = kept
-                if not any(h in kept for h in head_targets):
-                    # no value differs at any untried head, so we stop
+                # the loop-head passes settle when no value differs at any untried head
+                action = self._head_phase_action(any(h in kept for h in head_targets), final_done)
+                if action is None:
                     break
+                if action == "heads":
+                    self.project.to_symbolize = kept
+                else:
+                    final_pass = True
+            if final_pass:
+                # we keep every merge point that this symbolizer pass flagged, except the ones where the VIP differs
+                kept = self._head_symbolizations(self.project.to_symbolize, tried_heads,
+                                                 set(self.project.to_symbolize), vpc_regs)
+                l.info("loop-head symbolizer: pass %d symbolizes all %d merge points", symb_iter, len(kept))
+                final_done = True
+                tried_heads |= set(kept)
+                self.project.to_symbolize = kept
 
             self.merge_symbolic_expr_locations(all_symbolic_expr_locations, symbolic_expr_locations)
 
@@ -1641,6 +1658,18 @@ class VMDeobfuscation(Analysis):
         if symb_iter < counted_passes:
             return "counted"
         return "heads" if loop_head_mode else None
+
+    @staticmethod
+    def _head_phase_action(untried, final_done):
+        """
+        Get the next pass of the loop-head phase.
+        The next pass is "heads" while an untried loop head has values to symbolize.
+        Otherwise the next pass is "final" if the final pass has not run. The final pass symbolizes all merge points.
+        We return None to stop when the final pass has run.
+        """
+        if untried:
+            return "heads"
+        return None if final_done else "final"
 
     @staticmethod
     def _vm_loops(graph):
