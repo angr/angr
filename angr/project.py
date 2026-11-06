@@ -190,6 +190,8 @@ class Project:
         self.composite_vpc_values = set()
         # a map from a block ID to `(register offset, size, value)` of the VIP when the VM CFG entered the block
         self.vip_at_block_entry = {}
+        # A map from a block ID to the VM bookkeeping values that every arrival agreed on, or None. See `entry_seeds`.
+        self.vm_entry_seeds = {}
         # Maps between a pair of branch targets and its stand-in VPC. See `VEXMixin.composite_vpc`.
         self.composite_vpc_by_pair = {}
         self.composite_vpc_owners = {}
