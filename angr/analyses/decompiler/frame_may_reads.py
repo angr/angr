@@ -26,8 +26,10 @@ A call reads from each frame address that the call may obtain up to the next fra
 takes, or up to the top of the frame.
 A backward liveness analysis over frame bytes finds the definitions that reach these reads.
 
+A load from a frame address plus indices that known bits or a value range bound reads every byte between the lowest
+and the highest address that the load may have.
 A read through a frame address at an unknown offset may read the whole frame.
-By default we only count reads at known offsets. `unknown_reads` also counts the reads of the whole frame.
+By default we only count reads at known or bounded offsets. `unknown_reads` also counts the reads of the whole frame.
 """
 
 from __future__ import annotations
@@ -52,6 +54,8 @@ from angr.ailment.expression import (
     VirtualVariable,
 )
 from angr.ailment.statement import CAS, Assignment, DirtyStatement, Store
+from angr.analyses.decompiler.peephole_optimizations.known_bits import block_defs_resolver, known_bits
+from angr.utils.ail import BlockDefs, GraphVVarDefs
 
 # a frame address with more frame offsets than this has an unknown offset
 MAX_OFFSETS = 16
@@ -351,6 +355,49 @@ class _Linear:
         return self._term(("X", self._opaque), expr, key, idx)
 
 
+class _Nodes:
+    """The graph of blocks that GraphVVarDefs reads."""
+
+    __slots__ = ("_blocks",)
+
+    def __init__(self, blocks: dict):
+        self._blocks = blocks
+
+    def nodes(self):
+        return self._blocks.values()
+
+
+class _TmpsBefore:
+    """The Tmp definitions of a block before a statement."""
+
+    __slots__ = ("idx", "key", "linear")
+
+    def __init__(self, linear: _Linear, key, idx: int):
+        self.linear = linear
+        self.key = key
+        self.idx = idx
+
+    def get(self, tmp_idx: int, default=None):
+        found = self.linear.tmp_defs.get((self.key, tmp_idx))
+        return found[0] if found is not None and found[1] < self.idx else default
+
+
+def _value_range(expr) -> tuple[int, int] | None:
+    """Return the unsigned bounds of an unsigned remainder or quotient by a constant."""
+    if isinstance(expr, Convert):
+        if expr.to_bits >= expr.from_bits and not expr.is_signed:
+            return _value_range(expr.operand)
+        return None
+    if isinstance(expr, BinaryOp) and expr.op in {"Mod", "Div"} and not expr.signed:
+        c = _const_int(expr.operands[1])
+        if c is None or c <= 0:
+            return None
+        if expr.op == "Mod":
+            return 0, c - 1
+        r = _value_range(expr.operands[0])
+        return 0, (_full(expr.operands[0].bits) if r is None else r[1]) // c
+    return None
+
 
 class _FrameValues:
     """
@@ -400,6 +447,8 @@ class _FrameValues:
         self.order = list(blocks)
         # the index of the statement that we are evaluating in its block
         self.idx = 0
+        # the resolver of known bits of vvars through their definitions
+        self._resolver = None
 
     # values
 
@@ -592,6 +641,66 @@ class _FrameValues:
         if frame_coeff == 1 and offsets is not None:
             return frozenset(_signed(o, bits) for o in offsets)
         return None
+
+    def bounded_reads(self, addr, key, size: int) -> list | None:
+        """
+        Return the `(offset, size)` frame reads of a load of `size` bytes from `addr`, or None.
+        `addr` is a frame address plus indices that known bits or a value range bound.
+        """
+        bits = addr.bits
+        terms, const = _lin_parts(self.linear.form(addr, key, self.idx), bits)
+        frame_coeff = 0
+        offsets = {_signed(const, bits)}
+        lo = hi = 0
+        for term, coeff in terms.items():
+            coeff = _signed(coeff, bits)
+            if term == _FRAME:
+                frame_coeff += coeff
+                continue
+            v = self._term_value(term)
+            if v is not None and v.pointer() is not None:
+                if v.offsets is None or v.offsets is UNKNOWN or not v.pure:
+                    return None
+                frame_coeff += coeff
+                offsets = {o + coeff * x for o in offsets for x in v.offsets}
+                if len(offsets) > MAX_OFFSETS:
+                    return None
+                continue
+            # the term is not a frame address, so we treat it as an index
+            r = self._term_range(term, bits)
+            if r is None:
+                return None
+            a, b = coeff * r[0], coeff * r[1]
+            lo, hi = lo + min(a, b), hi + max(a, b)
+        mask = _full(bits)
+        span = hi - lo
+        if frame_coeff & mask != 1 or span >> (bits - 1):
+            return None
+        reads = []
+        for o in offsets:
+            start = _signed((o + lo) & mask, bits)
+            if start + span + size > 1 << (bits - 1):
+                # the read wraps around
+                return None
+            reads.append((start, span + size))
+        return reads
+
+    def _term_range(self, term, bits: int) -> tuple[int, int] | None:
+        """Return the unsigned bounds of a frame-independent term from its known bits and value range."""
+        src = self.linear.src.get(term)
+        if src is None:
+            return None
+        expr, key, idx = src
+        if expr.bits != bits:
+            return None
+        if self._resolver is None:
+            self._resolver = block_defs_resolver(BlockDefs((), GraphVVarDefs(_Nodes(self.blocks))))
+        z, o = known_bits(expr, self._resolver, tmps=_TmpsBefore(self.linear, key, idx))
+        lo, hi = o, _full(bits) & ~z
+        r = _value_range(expr)
+        if r is not None:
+            lo, hi = max(lo, r[0]), min(hi, r[1])
+        return (lo, hi) if lo <= hi else None
 
     @staticmethod
     def _fit(v: Val | None, bits: int) -> Val | None:
@@ -1076,12 +1185,16 @@ class _Reads:
         self.reads: list[tuple[int, int | None]] = []
         self.all = False
 
-    def _read(self, v: Val | None, size: int | None) -> None:
+    def _read(self, v: Val | None, size: int | None, addr=None) -> None:
         offsets = None if v is None else v.pointer()
         if offsets is None:
             return
         if offsets is UNKNOWN:
-            self.all = True
+            bounded = None if addr is None else self.values.bounded_reads(addr, self.key, size)
+            if bounded is None:
+                self.all = True
+            else:
+                self.reads.extend(bounded)
         else:
             self.reads.extend((o, size) for o in offsets)
 
@@ -1095,7 +1208,7 @@ class _Reads:
                     v = join(v, values.value(operand, self.key))
                 self._read(v, None)
             else:
-                self._read(values.value(site, self.key), extra)
+                self._read(values.value(site, self.key), extra, site)
 
 
 def _shift(offsets, delta: int):
