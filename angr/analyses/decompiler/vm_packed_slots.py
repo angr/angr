@@ -100,6 +100,14 @@ class _BitSlicer:
 
     def __init__(self, defs: dict[int, Expression]):
         self.defs = defs
+        # the slices that are already built, with `(varid or expression, shift, width)` as the key
+        self._memo: dict[tuple, tuple[Expression, bool, bool]] = {}
+        # the number of slices so far that read through a definition
+        self._forwards = 0
+        # True while we resolve the partial reads inside a whole value, where a whole read of a slot stays a read
+        self._whole = False
+        # maps a read to the expression that `_ReadRewriter` rewrote the read to, or to None
+        self.forwarded: dict[Expression, Expression | None] = {}
 
     @staticmethod
     def _leaf(expr: Expression, shift: int, width: int) -> Expression:
@@ -122,9 +130,39 @@ class _BitSlicer:
         if c is not None:
             return Const(None, (c >> shift) & _mask(width), width), True
         if isinstance(expr, VirtualVariable):
+            if self._whole and shift == 0 and width == expr.bits:
+                return expr, True
             return self._part_vvar(expr, shift, width, depth)
+        return self._memoized(
+            (expr, shift, width, self._whole), lambda: self._part_expr(expr, shift, width, depth), expr, shift, width
+        )
+
+    def _memoized(self, key, compute, expr: Expression, shift: int, width: int) -> tuple[Expression, bool]:
+        cached = self._memo.get(key)
+        if cached is None:
+            before = self._forwards
+            outer, self._whole = self._whole, shift == 0 and width == expr.bits
+            try:
+                out, exact = compute()
+            finally:
+                self._whole = outer
+            forwarded = self._forwards != before
+            if shift == 0 and width == expr.bits:
+                if not forwarded:
+                    # no part of the whole value reads through a definition, so we keep the original expression
+                    out, exact = expr, True
+            cached = self._memo[key] = (out, exact, forwarded)
+        elif cached[2]:
+            self._forwards += 1
+        return cached[0], cached[1]
+
+    def _part_expr(self, expr: Expression, shift: int, width: int, depth: int) -> tuple[Expression, bool]:
         if shift == 0 and width == expr.bits:
-            return expr, True
+            if isinstance(expr, (UnaryOp, BinaryOp)):
+                return self._resolve_whole(expr, depth), True
+            if not isinstance(expr, (Extract, Convert)):
+                return expr, True
+            # an Extract or a truncation is a read of a part of a value, so we slice the value that is read
         if expr.bits <= 64:
             zeros, ones = known_bits(expr)
             hole = _mask(width) << shift
@@ -152,13 +190,47 @@ class _BitSlicer:
             r = self._part_binop(expr, shift, width, depth)
             if r is not None:
                 return r, True
+        if shift == 0 and width == expr.bits:
+            return expr, True
         return self._leaf(expr, shift, width), False
 
+    def _resolve_whole(self, expr: Expression, depth: int) -> Expression:
+        """Return `expr` with the partial slot reads below `expr` resolved. The node keeps its idx and tags."""
+        children = list(expr.operands) if isinstance(expr, BinaryOp) else [expr.operand]
+        out = expr
+        for child in children:
+            new_child = self.part(child, 0, child.bits, depth + 1)[0]
+            if new_child is not child and not new_child.likes(child):
+                _, out = out.replace(child, new_child)
+        if out is expr:
+            return expr
+        return _fold_same_operands(out) or out
+
     def _part_vvar(self, vvar: VirtualVariable, shift: int, width: int, depth: int) -> tuple[Expression, bool]:
+        # We only share the slices that read through the definition. A slice of the read itself must keep the atom
+        # of the read, otherwise later passes count two reads of the variable as one.
+        key = (vvar.varid, shift, width)
+        cached = self._memo.get(key)
+        if cached is not None and cached[2]:
+            self._forwards += 1
+            return cached[0], cached[1]
+        if cached is not None:
+            return self._leaf(vvar, shift, width), cached[1]
+        before = self._forwards
+        outer, self._whole = self._whole, False
+        try:
+            out, exact = self._slice_vvar(vvar, shift, width, depth)
+        finally:
+            self._whole = outer
+        self._memo[key] = (out, exact, self._forwards != before)
+        return out, exact
+
+    def _slice_vvar(self, vvar: VirtualVariable, shift: int, width: int, depth: int) -> tuple[Expression, bool]:
         src = self.defs.get(vvar.varid) if vvar.was_stack else None
         if src is not None and src.bits == vvar.bits:
             out, _ = self.part(src, shift, width, depth + 1)
             if not _unmovable(out):
+                self._forwards += 1
                 return out, True
             # the bits are a load or a call result, so we read this version of the slot
             return self._leaf(vvar, shift, width), True
@@ -191,7 +263,8 @@ class _BitSlicer:
             pa, ea = self.part(a, shift, width, depth + 1)
             pb, eb = self.part(b, shift, width, depth + 1)
             if ea or eb:
-                return BinaryOp(None, op, [pa, pb], False, bits=width)
+                out = BinaryOp(None, op, [pa, pb], False, bits=width)
+                return _fold_same_operands(out) or out
         elif op == "Concat":
             low = b.bits
             if shift + width <= low:
@@ -209,6 +282,16 @@ class _BitSlicer:
         elif op == "Shr" and amount is not None and a.bits == expr.bits and shift + amount + width <= expr.bits:
             return self.part(a, shift + amount, width, depth + 1)[0]
         return None
+
+
+def _fold_same_operands(expr: Expression) -> Expression | None:
+    """Fold `x & x` and `x | x` into `x`, and `x ^ x` into 0. A VM implements NOT as a NOR of a value with itself."""
+    if not isinstance(expr, BinaryOp) or expr.op not in {"And", "Or", "Xor"} or len(expr.operands) != 2:
+        return None
+    a, b = expr.operands
+    if a.bits != b.bits or not a.likes(b):
+        return None
+    return Const(None, 0, expr.bits) if expr.op == "Xor" else a
 
 
 def _read_of_part(expr: Expression) -> tuple[Expression, int, int] | None:
@@ -229,6 +312,16 @@ class _ReadRewriter(AILBlockRewriter):
         self.rewritten = 0
 
     def _forward(self, expr: Expression) -> Expression | None:
+        cache = self.slicer.forwarded
+        if expr in cache:
+            out = cache[expr]
+        else:
+            out = cache[expr] = self._forward_uncached(expr)
+        if out is not None:
+            self.rewritten += 1
+        return out
+
+    def _forward_uncached(self, expr: Expression) -> Expression | None:
         read = _read_of_part(expr)
         if read is None:
             return None
@@ -243,7 +336,6 @@ class _ReadRewriter(AILBlockRewriter):
         out, exact = self.slicer.part(base, shift, width)
         if not exact or out.likes(expr):
             return None
-        self.rewritten += 1
         return out
 
     def _handle_Extract(self, expr_idx, expr, stmt_idx, stmt, block):
