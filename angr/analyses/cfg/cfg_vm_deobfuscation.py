@@ -2087,6 +2087,20 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
             self.project.global_counter += 1
             l.debug("UPDATED Block Id!!: " + str(block_id))
 
+        relabel = self._entry_vip_mismatch(block_id, job.state)
+        if relabel is not None and len(sim_successors.all_successors) > 0:
+            new_vpc, vip_reg = relabel
+            l.warning("block %#x: entered at VIP %#x, not the VIP block id VPC %s was traced at; VPC %s",
+                      job.addr, job.state.solver.eval(job.state.registers.load(*vip_reg)), block_id.vm_vpc, new_vpc)
+            for succ in sim_successors.all_successors:
+                self._track_vip_reg(succ, vip_reg)
+            job._block_id = BlockID.new(job.addr, job.call_stack.stack_suffix(self._context_sensitivity_level), 'normal',
+                                        new_vpc)
+            job.vm_vpc = new_vpc
+            self.project.updated_block_id_map[block_id] = job.block_id
+            block_id = job.block_id
+            self._record_block_entry_vip(block_id, job.state, reg=vip_reg)
+
         self.project.existing_vpc_values.add(block_id.vm_vpc)
         self._record_block_entry_vip(block_id, job.state)
         # if 0x3331000 <= addr <= 0x334D000:
@@ -2922,27 +2936,62 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                 return var
         return None
 
-    def _record_block_entry_vip(self, block_id, state):
+    @staticmethod
+    def _single_value(state, reg):
+        """Return the single value that the register `reg`, given as `(offset, size)`, holds in `state`, or None."""
+        vip = state.registers.load(reg[0], reg[1])
+        if not vip.symbolic:
+            return vip.concrete_value
+        try:
+            values = state.partial_symbolic_constraint_solver.eval_upto(vip, 2)
+        except Exception:  # pylint:disable=broad-except
+            return None
+        return values[0] if len(values) == 1 else None
+
+    def _record_block_entry_vip(self, block_id, state, reg=None):
         """
-        Record the VIP register and its value when `block_id` is entered.
+        Record the VIP register and its value when `block_id` is first entered.
         A VM branch on an input that this phase holds concrete has one traced target. The symbolizer uses the recorded
         value to find that target.
         """
-        reg = state.globals.get('cur_vm_reg', None) if state is not None else None
-        if block_id is None or block_id.vm_vpc is None or reg is None:
+        if reg is None:
+            reg = state.globals.get('cur_vm_reg', None) if state is not None else None
+        if block_id is None or block_id.vm_vpc is None or reg is None or block_id in self.project.vip_at_block_entry:
             return
-        vip = state.registers.load(reg[0], reg[1])
-        if vip.symbolic:
-            try:
-                values = state.partial_symbolic_constraint_solver.eval_upto(vip, 2)
-            except Exception:  # pylint:disable=broad-except
-                return
-            if len(values) != 1:
-                return
-            value = values[0]
-        else:
-            value = vip.concrete_value
-        self.project.vip_at_block_entry[block_id] = (reg[0], reg[1], value)
+        value = self._single_value(state, reg)
+        if value is not None:
+            self.project.vip_at_block_entry[block_id] = (reg[0], reg[1], value)
+
+    def _entry_vip_mismatch(self, block_id, state):
+        """
+        Return `(VPC, VIP register)` when an arrival at `block_id` is another instance of the handler, or None.
+
+        A block id is one handler at one VIP. We record the VIP register and its value when the block is first entered.
+        An arrival that holds another value in that register is another instance of the handler. The VIP finder
+        mislabelled this arrival by switching to a register that holds a VIP-like value, such as a decoded jump target
+        in CNIC cmd_CP.
+        The returned VPC is the label moved by the difference of the two entry VIPs.
+        We return None if the arrival agrees or if either VIP is not a single value.
+        """
+        entry = self.project.vip_at_block_entry.get(block_id)
+        vpc = block_id.vm_vpc
+        if entry is None or state is None or vpc is None or vpc in self.project.composite_vpc_values or \
+                vpc >= self._VM_REGION_TAG_BASE:
+            return None
+        reg = (entry[0], entry[1])
+        value = self._single_value(state, reg)
+        if value is None or value == entry[2]:
+            return None
+        return vpc + value - entry[2], reg
+
+    def _track_vip_reg(self, state, reg):
+        """Point the VIP finder in `state` back at the VIP register `reg` and at the value that `reg` holds."""
+        value = self._single_value(state, reg)
+        if value is None:
+            return
+        state.globals['cur_vm_reg'] = reg
+        state.globals['cur_vm_vpc'] = value
+        state.globals['vpc'] = value
 
     def _record_same_ip_split_guard(self, block_id, pre_split_state, new_states):
         """
