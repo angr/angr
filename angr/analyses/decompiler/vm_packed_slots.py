@@ -328,6 +328,9 @@ class _ReadRewriter(AILBlockRewriter):
         base, shift, width = read
         if width > _MAX_READ_BITS:
             return None
+        if shift % 8 or width % 8:
+            # we do not forward a bit extraction, for example a flag of a flags word
+            return None
         if isinstance(base, VirtualVariable):
             if not base.was_stack or base.varid not in self.slicer.defs:
                 return None
