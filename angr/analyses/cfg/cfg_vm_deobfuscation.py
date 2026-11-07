@@ -1500,6 +1500,18 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
             return None
         return state.globals.get('vm_region_tag', None)
 
+    def _vm_region_tag_for(self, entry_block_id):
+        """
+        Return the stand-in VPC of the VM region that the block `entry_block_id` re-enters.
+        Each entry block has one stand-in VPC, so a retrace of the entry block under a widened join state uses the same
+        stand-in VPC.
+        """
+        tags = self.__dict__.setdefault("_vm_region_tags", {})
+        if entry_block_id not in tags:
+            self._vm_region_count += 1
+            tags[entry_block_id] = self._VM_REGION_TAG_BASE + self._vm_region_count
+        return tags[entry_block_id]
+
     @staticmethod
     def _on_vm_entry_frame(state) -> bool:
         """Check whether sp is back at the value that sp had at the VM entry.
@@ -2166,8 +2178,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
 
         if self._jumps_into_vm(job.state.globals, sim_successors, vm_exit_here):
             # native code jumps into the VM again, so we start a new region and reset the VIP finder
-            self._vm_region_count += 1
-            tag = self._VM_REGION_TAG_BASE + self._vm_region_count
+            tag = self._vm_region_tag_for(block_id)
             self.project.composite_vpc_values.add(tag)
             arch = self.project.arch
             native_regs = [r.name for r in arch.register_list if r.general_purpose and
