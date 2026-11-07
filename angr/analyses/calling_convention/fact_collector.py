@@ -443,6 +443,11 @@ class FactCollector(Analysis):
         cc = cc_cls(self.project.arch)
 
         retval_size, propagated_retval_size, overflow_retval_size = self._core.retval_sizes
+        overflow_retreg_offset = (
+            cc.OVERFLOW_RETURN_VAL.check_offset(self.project.arch)
+            if isinstance(cc.OVERFLOW_RETURN_VAL, SimRegArg)
+            else None
+        )
         if (
             retval_size is not None
             and not (self.project.is_rust_binary or self.project.is_go_binary)
@@ -457,11 +462,10 @@ class FactCollector(Analysis):
         if (
             retval_size is not None
             and not overflow_retval_size
-            and isinstance(cc.OVERFLOW_RETURN_VAL, SimRegArg)
+            and overflow_retreg_offset is not None
             and self.project.is_go_binary
             and self._is_compiled_go(self.function)
         ):
-            overflow_retreg_offset = cc.OVERFLOW_RETURN_VAL.check_offset(self.project.arch)
             if self._callers_read_reg_after_call(
                 overflow_retreg_offset,
                 other_results=frozenset(cc.ARG_REGS),
@@ -471,6 +475,27 @@ class FactCollector(Analysis):
                 # finds no second word, a compiled-Go caller that reads it immediately after the call shows it is a
                 # result. Cgo and Go assembly do not necessarily follow this convention.
                 overflow_retval_size = self.project.arch.bytes
+        elif (
+            retval_size is None
+            and propagated_retval_size is None
+            and overflow_retreg_offset is not None
+            and self.project.is_go_binary
+            and self.function.ret_sites
+            and self._is_compiled_go(self.function)
+        ):
+            # A Go result may be the unchanged first argument, or be written too far from the return for the endpoint
+            # scan. A compiled-Go caller that reads a result register immediately after the call proves the result:
+            # the second register means two words, while the first alone means one.
+            go_callers = {
+                "other_results": frozenset(cc.ARG_REGS),
+                "skip_caller": lambda caller: not self._is_compiled_go(caller),
+            }
+            if self._callers_read_reg_after_call(overflow_retreg_offset, **go_callers):
+                retval_size = self.project.arch.bytes
+                overflow_retval_size = self.project.arch.bytes
+            elif self._callers_read_reg_after_call(cc.RETURN_VAL.check_offset(self.project.arch), **go_callers):
+                retval_size = self.project.arch.bytes
+                overflow_retval_size = 0
 
         self.retval_incidental = self._core.retval_incidental
         retval_sizes = []
