@@ -4078,6 +4078,9 @@ class VMDeobfuscation(Analysis):
         Give a block that ends in one jump but has several transition successors a branch to each successor on
         `__ambiguous_successor`. The output then shows the ambiguity and keeps every successor.
         We return the marked blocks.
+
+        This method runs on the final graph, whose nodes are the joined blocks at synthetic addresses.
+        We do not touch a same-ip split, which carries its guard Exit.
         """
         marked = []
         for node in list(graph.nodes()):
@@ -4089,6 +4092,11 @@ class VMDeobfuscation(Analysis):
                 key=lambda s: s.addr,
             )
             if len(succs) < 2:
+                continue
+            if len({s.addr for s in succs}) < len(succs):
+                # an exit refers to its successor by address, so we cannot distinguish successors that share an address
+                l.warning("block %#x has %d successors at %d addresses; not marked: %s", node.addr, len(succs),
+                          len({s.addr for s in succs}), [hex(s.addr) for s in succs])
                 continue
             marker = self._ambiguous_successor_marker()
             stmts = list(irsb.statements)
