@@ -3127,7 +3127,13 @@ class TestDecompiler(unittest.TestCase):
 
             # it should make somewhat sense
             assert "calculate_columns(" in d.codegen.text
-            assert "putchar_unlocked(eolbyte)" in d.codegen.text
+            # the binary sign-extends eolbyte (movsx) before the call, so the argument must read as a signed char:
+            # either declared char and passed as it is, or declared unsigned char and cast to char
+            assert d.codegen is not None and d.codegen.text is not None
+            text = d.codegen.text
+            assert ("extern char eolbyte;" in text and "putchar_unlocked(eolbyte)" in text) or (
+                "extern unsigned char eolbyte;" in text and "putchar_unlocked((char)eolbyte)" in text
+            ), text
 
     def _setup_who_condensing_opt_reversion(self):
         bin_path = os.path.join(test_location, "x86_64", "decompiler", "who.o")
