@@ -498,6 +498,23 @@ class FactCollector(Analysis):
                 overflow_retval_size = 0
 
         self.retval_incidental = self._core.retval_incidental
+        if (
+            self.retval_incidental
+            and overflow_retreg_offset is not None
+            and self.project.is_go_binary
+            and self._is_compiled_go(self.function)
+        ):
+            # An incidental result, such as one left by `call f; ret`, is settled by call-site facts. A compiled-Go
+            # caller that reads either result register immediately after the call is consuming a result.
+            go_callers = {
+                "other_results": frozenset(cc.ARG_REGS),
+                "skip_caller": lambda caller: not self._is_compiled_go(caller),
+            }
+            retreg_offset = cc.RETURN_VAL.check_offset(self.project.arch)
+            if self._callers_read_reg_after_call(retreg_offset, **go_callers) or self._callers_read_reg_after_call(
+                overflow_retreg_offset, **go_callers
+            ):
+                self.retval_incidental = False
         retval_sizes = []
         if retval_size is not None:
             retval_sizes.append(retval_size + overflow_retval_size)
@@ -616,10 +633,23 @@ class FactCollector(Analysis):
             visited.add(node)
             block = self.project.factory.block(node.addr, size=node.size)
             # reads that do not consume a value: `sbb edx, edx` and friends, bit scans that VEX models as keeping the
-            # destination, and pushes used to pad the stack (unless pushing the high half of a register pair, as in
-            # `push edx; push eax`)
+            # destination, pushes used to pad the stack (unless pushing the high half of a register pair, as in
+            # `push edx; push eax`), and the al of Go's nil check `test byte ptr [reg], al`, which loads only to fault
+            # on nil (VEX reads all of rax for it, so it is skipped only when rax is not in the address)
             insns = block.capstone.insns
             ignored = set()
+            nil_checks = (
+                {
+                    insn.address
+                    for insn in insns
+                    if insn.mnemonic == "test"
+                    and insn.op_str.startswith("byte ptr [")
+                    and insn.op_str.endswith("], al")
+                    and "ax" not in insn.op_str.split("]", 1)[0]
+                }
+                if self.project.is_go_binary
+                else set()
+            )
             for i, insn in enumerate(insns):
                 for name in tracked.values():
                     if (insn.mnemonic in {"sbb", "sub", "xor"} and insn.op_str == f"{name}, {name}") or (
@@ -646,6 +676,8 @@ class FactCollector(Analysis):
                 if ins_addr not in ignored:
                     for expr in stmt.expressions:
                         if not isinstance(expr, pyvex.IRExpr.Get):
+                            continue
+                        if ins_addr in nil_checks and expr.offset == lo_offset:
                             continue
                         for off in tracked:
                             if (
