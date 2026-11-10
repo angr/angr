@@ -192,6 +192,9 @@ class Project:
         self.vip_at_block_entry = {}
         # A map from a block ID to the VM bookkeeping values that every arrival agreed on, or None. See `entry_seeds`.
         self.vm_entry_seeds = {}
+        # A map from a VM context base register offset to the `(first, end)` byte offsets of the context. See
+        # `entry_seeds.seed_locations`.
+        self.vm_seed_contexts = {}
         # Maps between a pair of branch targets and its stand-in VPC. See `VEXMixin.composite_vpc`.
         self.composite_vpc_by_pair = {}
         self.composite_vpc_owners = {}
