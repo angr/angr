@@ -1401,7 +1401,7 @@ class VariableManagerInternal(Serializable):
     def same_offset_stack_vvarids(self) -> set[int]:
         """
         Return the IDs of the vvars of stack variables that share their offset with another stack variable, and
-        the IDs of the vvars of the variables that a stack phi variable merges.
+        the IDs of the vvars of phi variables and of the variables that the phi variables merge.
         `unify_variables()` only uses the interference of these vvars.
         """
         vars_by_offset: dict[int, list[SimStackVariable]] = defaultdict(list)
@@ -1414,7 +1414,8 @@ class VariableManagerInternal(Serializable):
                 for v in vs:
                     vvar_ids |= self._variable_to_vvarids[v]
         for phi, subvs in self._phi_variables.items():
-            if isinstance(phi, SimStackVariable):
+            if isinstance(phi, (SimRegisterVariable, SimStackVariable)):
+                vvar_ids |= self._variable_to_vvarids.get(phi, set())
                 for subv in subvs:
                     vvar_ids |= self._variable_to_vvarids.get(subv, set())
         return vvar_ids
@@ -1501,11 +1502,10 @@ class VariableManagerInternal(Serializable):
                 if not isinstance(v, (SimRegisterVariable, SimStackVariable)):
                     continue
                 for subv in subvs:
-                    if isinstance(v, SimStackVariable) and not class_sets(congruence_classes[v])[1].isdisjoint(
-                        class_sets(congruence_classes[subv])[0]
-                    ):
-                        # A phi variable at a stack offset can merge the variables of two slots when a vvar was
-                        # coalesced into the class of another slot. We do not merge variables that are live together.
+                    if not class_sets(congruence_classes[v])[1].isdisjoint(class_sets(congruence_classes[subv])[0]):
+                        # A phi variable can name the variable of another slot or register, which is a forwarded copy
+                        # source or a source that is read before its definition. We do not merge variables that are
+                        # live together.
                         continue
                     unify(subv, v)
 
