@@ -1511,7 +1511,8 @@ class VariableManagerInternal(Serializable):
             for v, subvs in self._phi_variables.items():
                 if not isinstance(v, (SimRegisterVariable, SimStackVariable)):
                     continue
-                for subv in subvs:
+                # merging is greedy, so we use a fixed order to get a deterministic result
+                for subv in sorted(subvs, key=lambda s: (*VariableManagerInternal._unify_variables_varkey(s), s.ident)):
                     if not class_sets(congruence_classes[v])[1].isdisjoint(class_sets(congruence_classes[subv])[0]):
                         # A phi variable can name the variable of another slot or register, which is a forwarded copy
                         # source or a source that is read before its definition. We do not merge variables that are
