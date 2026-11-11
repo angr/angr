@@ -144,7 +144,7 @@ type RenderResult = tuple[str, PositionMapping, PositionMapping, InstructionMapp
 
 INDENT_DELTA = 4
 
-_SIGNED_INT_OPS = frozenset({"CmpLT", "CmpLE", "CmpGT", "CmpGE", "Div", "Mod"})
+_ORDER_CMP_OPS = frozenset({"CmpLT", "CmpLE", "CmpGT", "CmpGE"})
 _INT_TYPES = (SimTypeInt, SimTypeChar, SimTypeNum)
 _FP_TYPES_BY_BITS: dict[int, type[SimTypeFloat]] = {
     32: SimTypeFloat,
@@ -236,13 +236,22 @@ def int_operand_signedness(expr: CExpression) -> bool | None:
         if rhs is None:
             return lhs
         return lhs and rhs
-    ws = int_width_and_signedness(unpack_typeref(expr.type))
+    ws = compare_width_and_signedness(unpack_typeref(expr.type))
     return None if ws is None else ws[1]
+
+
+def compare_width_and_signedness(ty: SimType | None) -> tuple[int, bool] | None:
+    """Get the width and the signedness of an integer type. A pointer is an unsigned integer."""
+    if isinstance(ty, TypeRef):
+        ty = ty.type
+    if isinstance(ty, SimTypePointer):
+        return None if ty._arch is None else (ty.size, False)
+    return int_width_and_signedness(ty)
 
 
 def is_sign_fixing_cast(cast: CTypeCast) -> bool:
     """A same-width integer cast whose operand C reads with the other signedness, e.g. (long long)x for unsigned x."""
-    s = int_width_and_signedness(cast.src_type)
+    s = compare_width_and_signedness(cast.src_type)
     d = int_width_and_signedness(cast.dst_type)
     if s is None or d is None or s[0] != d[0]:
         return False
@@ -2601,7 +2610,7 @@ class CBinaryOp(CExpression, BinaryOpNode):
         self.op = op
         self.lhs = lhs
         self.rhs = rhs
-        # signedness of an integer ordering compare, division, or remainder; None when unknown
+        # signedness of an integer ordering compare; None when unknown
         self.signed = signed
         self._cstyle_null_cmp = self.codegen.cstyle_null_cmp
 
@@ -5889,28 +5898,43 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             lhs = self._fp_operand_bits(lhs, expr.operands[0].bits)
             rhs = self._fp_operand_bits(rhs, expr.operands[1].bits)
 
-        op_signed = None
-        if expr.op in _SIGNED_INT_OPS and not expr.floating_point:
-            op_signed = expr.signed
+        cmp_signed = None
+        if expr.op in _ORDER_CMP_OPS and not expr.floating_point:
+            cmp_signed = expr.signed
             bits = expr.operands[0].bits
-            lhs = self._signed_operand(lhs, bits, op_signed)
-            rhs = self._signed_operand(rhs, bits, op_signed)
+            lhs, rhs = self._compare_operands(lhs, rhs, bits, cmp_signed)
 
         return CBinaryOp(
             expr.op,
             lhs,
             rhs,
-            signed=op_signed,
+            signed=cmp_signed,
             tags=expr.tags,
             codegen=self,
             collapsed=expr.depth > self.binop_depth_cutoff,
         )
 
-    def _signed_operand(self, operand: CExpression, bits: int, signed: bool) -> CExpression:
+    def _compare_operands(
+        self, lhs: CExpression, rhs: CExpression, bits: int, signed: bool
+    ) -> tuple[CExpression, CExpression]:
+        lty, rty = unpack_typeref(lhs.type), unpack_typeref(rhs.type)
+        if (
+            isinstance(lty, SimTypePointer)
+            and lty == rty
+            and not isinstance(lhs, CConstant)
+            and not isinstance(rhs, CConstant)
+        ):
+            # two pointers of the same type are compared as addresses
+            return lhs, rhs
+        return self._compare_operand(lhs, bits, signed), self._compare_operand(rhs, bits, signed)
+
+    def _compare_operand(self, operand: CExpression, bits: int, signed: bool) -> CExpression:
         """
-        Retype constants and cast same-width variables to preserve an integer operation's signedness.
+        Make an operand of an integer ordering compare read with the compare's signedness: retype constants (so
+        0x80000058 prints as -2147483560 under a signed compare) and cast same-width variables of the other signedness.
+        A pointer is unsigned.
         """
-        ws = int_width_and_signedness(unpack_typeref(operand.type))
+        ws = compare_width_and_signedness(unpack_typeref(operand.type))
         if ws is None or ws[0] != bits:
             return operand
         if isinstance(operand, CConstant):
@@ -5921,7 +5945,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             ):
                 return operand
             uval = operand.value & ((1 << bits) - 1)
-            if uval < 1 << (bits - 1):
+            if uval < 1 << (bits - 1) and not isinstance(unpack_typeref(operand.type), SimTypePointer):
                 # prints the same either way
                 return operand
             ty = self.default_simtype_from_bits(bits, signed=signed)
@@ -6490,28 +6514,28 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         return super().handle_CReturn(obj)
 
     @staticmethod
-    def _is_operand_sign_cast(obj: CBinaryOp, operand: CExpression) -> bool:
-        # a cast that makes an operand read with the operation's signedness
+    def _is_compare_sign_cast(obj: CBinaryOp, operand: CExpression) -> bool:
+        # a cast that makes an ordering-compare operand read with the compare's signedness
         if obj.signed is None or not isinstance(operand, CTypeCast) or not is_sign_fixing_cast(operand):
             return False
         d = int_width_and_signedness(operand.dst_type)
         return d is not None and d[1] == obj.signed
 
-    def _handle_signed_operand(self, obj: CBinaryOp, operand: CExpression) -> CExpression:
-        if self._is_operand_sign_cast(obj, operand):
+    def _handle_compare_operand(self, obj: CBinaryOp, operand: CExpression) -> CExpression:
+        if self._is_compare_sign_cast(obj, operand):
             assert isinstance(operand, CTypeCast)
             operand.expr = self.collapse(operand.dst_type, self.handle(operand.expr))
             if operand.expr.type is not None:
                 operand.src_type = operand.expr.type
-            if self._is_operand_sign_cast(obj, operand):
+            if self._is_compare_sign_cast(obj, operand):
                 return operand
             return self._collapse_cast(operand, under_fp_cast=False)
         return self.handle(operand)
 
     def handle_CBinaryOp(self, obj: CBinaryOp):
         if obj.signed is not None:
-            obj.lhs = self._handle_signed_operand(obj, obj.lhs)
-            obj.rhs = self._handle_signed_operand(obj, obj.rhs)
+            obj.lhs = self._handle_compare_operand(obj, obj.lhs)
+            obj.rhs = self._handle_compare_operand(obj, obj.rhs)
         else:
             obj = super().handle_CBinaryOp(obj)
         while True:
@@ -6519,7 +6543,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             assert obj.rhs.type is not None and new_lhs.type is not None
             if (
                 new_lhs is not obj.lhs
-                and not self._is_operand_sign_cast(obj, obj.lhs)
+                and not self._is_compare_sign_cast(obj, obj.lhs)
                 and CBinaryOp.compute_common_type(obj.op, new_lhs.type, obj.rhs.type) == obj.common_type
             ):
                 obj.lhs = new_lhs
@@ -6528,7 +6552,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
                 assert new_rhs.type is not None and obj.lhs.type is not None
                 if (
                     new_rhs is not obj.rhs
-                    and not self._is_operand_sign_cast(obj, obj.rhs)
+                    and not self._is_compare_sign_cast(obj, obj.rhs)
                     and CBinaryOp.compute_common_type(obj.op, obj.lhs.type, new_rhs.type) == obj.common_type
                 ):
                     obj.rhs = new_rhs
