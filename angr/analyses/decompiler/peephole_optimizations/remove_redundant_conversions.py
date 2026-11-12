@@ -156,6 +156,10 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                     # sub-byte operands (booleans) have no C type of that width; keep the wider add
                     # a floating-point conversion stays outside: the rebuilt Convert and Add would be integer ones
                     op0, op1 = expr.operands
+                    # A carry into the sign bit would change the sign extension. A wide constant must
+                    # also stay outside the conversion or the narrow operation would discard its high bits.
+                    if op0.is_signed or not 0 <= op1.value < 1 << op0.from_bits:
+                        return None
                     con = Const(op1.idx, op1.value, op0.from_bits)
                     return Convert(
                         op0.idx,
@@ -319,6 +323,9 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                 if (
                     isinstance(op0, Convert)
                     and isinstance(op1, Convert)
+                    # Only the low bits of a full-width product agree with the narrow product.
+                    # A sign extension reads the top bit of that narrow result.
+                    and not (operand_expr.op == BinaryOpKind.Mul and expr.is_signed and expr.from_bits < expr.to_bits)
                     and op0.from_bits == op1.from_bits
                     and op0.to_bits == op1.to_bits
                     and expr.from_bits == op0.to_bits

@@ -55,6 +55,15 @@ class TestBoundedSwitches(unittest.TestCase):
         assert result[0] == index
         assert result[0].operands[0] == call
 
+    def test_relative_entry_widened_before_adding_the_table_address(self):
+        index = self._shift(32, 30)
+        entry = Convert(7, 32, 64, True, self._jump(index).target)
+        address = Const(8, 0x140000000, 64)
+        for pair in ((entry, address), (address, entry)):
+            target = BinaryOp(9, BinaryOpKind.Add, pair, False, bits=64)
+            result = switch_extract_bitwiseand_jumptable_info(Jump(10, target))
+            assert result == (index, 0, 3)
+
     def test_unsigned_widening(self):
         index = self._shift(32, 31)
         extended = Convert(3, 32, 64, False, index)
