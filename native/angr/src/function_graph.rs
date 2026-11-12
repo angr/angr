@@ -1209,6 +1209,21 @@ impl FunctionGraph {
 
     // --- normalization -------------------------------------------------------------------------
 
+    /// Whether `normalize` would split a block: two blocks of the graph end at the same address.
+    pub fn has_same_end_blocks(&self) -> bool {
+        let mut ends = FxHashSet::default();
+        for idx in self.graph_nodes() {
+            let n = &self.nodes[idx as usize];
+            if n.kind == NodeKind::Block
+                && n.size != 0
+                && !ends.insert(n.addr.wrapping_add(n.size as u64))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Port of `Function.normalize`: split overlapping blocks that share an end address.
     /// `branch_ins_addr(addr, size)` lifts a block and returns the address of its branch instruction.
     pub fn normalize(&mut self, is_arm: bool, branch_ins_addr: &Bound<'_, PyAny>) -> PyResult<()> {
