@@ -65,6 +65,22 @@ test_location = os.path.join(bin_location, "tests")
 
 
 class TestPeepholeOptimizations(unittest.TestCase):
+    def test_wide_constant_stays_outside_the_extension(self):
+        opt = RemoveRedundantConversions(None, None, Manager())
+        for signed, value in ((False, 1 << 32), (True, 1 << 32), (True, 1)):
+            extended = Convert(1, 32, 64, signed, Register(0, 8, 32))
+            for op in (BinaryOpKind.Add, BinaryOpKind.Sub):
+                expr = BinaryOp(3, op, [extended, Const(2, value, 64)], False, bits=64)
+                assert opt.optimize(expr) is None
+
+    def test_sign_extension_of_narrow_product(self):
+        opt = RemoveRedundantConversions(None, None, Manager())
+        # 0xffffffff * 1 sign-extends to -1, whereas a 64-bit multiply would give 4294967295.
+        lhs = Convert(1, 64, 32, False, Register(0, 8, 64))
+        rhs = Convert(3, 64, 32, False, Register(2, 16, 64))
+        mul = BinaryOp(4, BinaryOpKind.Mul, [lhs, rhs], False, bits=32)
+        assert opt.optimize(Convert(5, 32, 64, True, mul)) is None
+
     def test_narrow_division_preserves_signedness(self):
         manager = Manager()
         opt = RemoveRedundantConversions(None, None, manager)
