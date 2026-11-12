@@ -186,14 +186,20 @@ class SSEScalarLowering(PeepholeOptimizationExprBase):
             return None
 
         # Pattern: Extract(UnaryOp(Conv(N->128, x)), N@0) -> UnaryOp(x, fp=True)
-        if isinstance(base, UnaryOp) and base.floating_point and base.operand.bits > n_bits:
+        if (
+            isinstance(base, UnaryOp)
+            and (base.floating_point or base.op in {"BitwiseNeg", "Not"})
+            and base.operand.bits > n_bits
+        ):
             operand = _unwrap_conv_or_extract(base.operand, n_bits, self.manager)
             if operand is not base.operand:
+                # a bitwise complement is an integer operation, so narrowing does not make it a float operation
+                is_fp = base.floating_point if base.op in {"BitwiseNeg", "Not"} else True
                 return UnaryOp(
                     expr.idx,
                     base.op,
                     operand,
-                    floating_point=True,
+                    floating_point=is_fp,
                     bits=n_bits,
                     **expr.tags,
                 )
