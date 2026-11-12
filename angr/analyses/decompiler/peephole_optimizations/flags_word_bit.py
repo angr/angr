@@ -210,6 +210,8 @@ class FlagsWordBitThroughVVar(PeepholeOptimizationExprBase):
     The definitions can be flags words, masked copies of flags words such as `w & 0x8d5`, merges of two words such as
     `w1 & M | w2 & ~M`, and complements.
     This optimization only copies the boolean to the test.
+    We rewrite a test of several flags at once, such as `(v & 0x41) == 0`, to the disjunction of the booleans or its
+    negation.
     """
 
     __slots__ = ()
@@ -226,8 +228,54 @@ class FlagsWordBitThroughVVar(PeepholeOptimizationExprBase):
             bp_as_gpr = self.kb.functions.get_by_addr(self.func_addr).info.get("bp_as_gpr", False)
         return tuple(off for off in (arch.sp_offset, None if bp_as_gpr else arch.bp_offset) if off is not None)
 
+    def _mask_test(self, expr: BinaryOp, block_defs, use) -> Expression | None:
+        # Handle `(v & M) == 0` and `(v & M) != 0` where `M` has several bits.
+        # The test becomes the disjunction of the flags when every bit of `M` is a flag.
+        op0, op1 = expr.operands
+        if isinstance(op0, Const):
+            op0, op1 = op1, op0
+        if _int_const(op1) != 0 or not isinstance(op0, BinaryOp) or op0.op != "And" or op0.floating_point:
+            return None
+        word, mask_expr = op0.operands
+        if isinstance(word, Const):
+            word, mask_expr = mask_expr, word
+        mask = _int_const(mask_expr)
+        if mask is None or word.bits != op0.bits:
+            return None
+        mask &= (1 << op0.bits) - 1
+        if mask == 0 or _log2(mask) is not None:
+            return None
+
+        reader = _BitReader(self.manager, block_defs, expr.tags, self._frame_regs(), use)
+        any_flag: Expression | None = None
+        flags = 0
+        for k in range(op0.bits):
+            if not (mask >> k) & 1:
+                continue
+            b = reader.bit(word, k)
+            if b is None:
+                return None
+            finder = _FlagConsumerFinder()
+            finder.walk_expression(b)
+            if finder.found:
+                return None
+            flags += not isinstance(b, Const)
+            any_flag = b if any_flag is None else reader._join("LogicalOr", any_flag, b)
+        if any_flag is None or reader.hops == 0 or flags < 2:
+            # the single-bit case handles a single flag behind the mask
+            return None
+        r = any_flag if expr.op == "CmpNE" else reader._not(any_flag)
+        if expr.bits != 1:
+            r = Convert(self.manager.next_atom(), 1, expr.bits, False, r, **expr.tags)
+        return r
+
     def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
-        if expr.op != "And" or expr.floating_point or block_defs is None or block_defs.all_defs is None:
+        if expr.floating_point or block_defs is None or block_defs.all_defs is None:
+            return None
+        if expr.op in {"CmpEQ", "CmpNE"}:
+            use = None if block is None or stmt_idx is None else (block, stmt_idx)
+            return self._mask_test(expr, block_defs, use)
+        if expr.op != "And":
             return None
         op0, op1 = expr.operands
         if isinstance(op0, Const):
