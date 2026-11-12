@@ -506,13 +506,19 @@ def switch_extract_bitwiseand_jumptable_info(last_stmt: ailment.Stmt.Jump) -> tu
             target = target.operand
             continue
         if isinstance(target, ailment.Expr.BinaryOp) and target.op == BinaryOpKind.Add:
-            if isinstance(target.operands[0], ailment.Expr.Const) and isinstance(target.operands[1], ailment.Expr.Load):
-                jump_addr_offset = target.operands[0].value
-                jumptable_load_addr = target.operands[1].addr
-                break
-            if isinstance(target.operands[1], ailment.Expr.Const) and isinstance(target.operands[0], ailment.Expr.Load):
-                jump_addr_offset = target.operands[1].value
-                jumptable_load_addr = target.operands[0].addr
+            offset, entry = target.operands
+            if not isinstance(offset, ailment.Expr.Const):
+                offset, entry = entry, offset
+            # A relative table may extend the loaded displacement before adding the base.
+            if (
+                isinstance(entry, ailment.Expr.Convert)
+                and entry.from_type == entry.to_type == ailment.Expr.Convert.TYPE_INT
+                and (entry.from_bits, entry.to_bits) in {(32, 64), (16, 32)}
+            ):
+                entry = entry.operand
+            if isinstance(offset, ailment.Expr.Const) and isinstance(entry, ailment.Expr.Load):
+                jump_addr_offset = offset.value
+                jumptable_load_addr = entry.addr
                 break
             return None
         if isinstance(target, ailment.Expr.Const):
