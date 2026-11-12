@@ -1,6 +1,15 @@
 from __future__ import annotations
 
-from angr.ailment.expression import FLOAT_OPS, BinaryOp, BinaryOpKind, Const, Convert, Extract, UnaryOp
+from angr.ailment.expression import (
+    FLOAT_OPS,
+    BinaryOp,
+    BinaryOpKind,
+    Const,
+    Convert,
+    Extract,
+    UnaryOp,
+    UnaryOpKind,
+)
 from angr.ailment.utils import is_lsb_extract
 
 from .base import PeepholeOptimizationExprBase
@@ -185,8 +194,12 @@ class SSEScalarLowering(PeepholeOptimizationExprBase):
         if n_bits not in (32, 64):
             return None
 
-        # Pattern: Extract(UnaryOp(Conv(N->128, x)), N@0) -> the floating-point UnaryOp(x)
-        if isinstance(base, UnaryOp) and base.op in FLOAT_OPS and base.operand.bits > n_bits:
+        # Pattern: Extract(UnaryOp(Conv(N->128, x)), N@0) -> UnaryOp(x)
+        if (
+            isinstance(base, UnaryOp)
+            and (base.op in FLOAT_OPS or base.op in {UnaryOpKind.BitwiseNeg, UnaryOpKind.Not})
+            and base.operand.bits > n_bits
+        ):
             operand = _unwrap_conv_or_extract(base.operand, n_bits, self.manager)
             if operand is not base.operand:
                 return UnaryOp(
