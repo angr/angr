@@ -23,6 +23,7 @@ pub mod segmentlist;
 pub mod vexir;
 pub mod vexlift;
 pub mod winemu;
+pub mod x86_frame;
 
 use pyo3::prelude::*;
 
