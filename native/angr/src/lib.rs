@@ -24,6 +24,7 @@ pub mod variable_recovery_ssa;
 pub mod vexir;
 pub mod vexlift;
 pub mod winemu;
+pub mod x86_frame;
 pub mod x87;
 
 use pyo3::prelude::*;
