@@ -3440,11 +3440,15 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             # Normalize the control flow graph first before rediscovering all functions
             self.normalize()
 
+        nodes_before = self.graph.number_of_nodes()
         if self.project.arch.name in ("X86", "AMD64", "MIPS32"):
             self._remove_redundant_overlapping_blocks()
         elif is_arm_arch(self.project.arch):
             self._remove_conflicting_arm_thumb_blocks()
             self._remove_redundant_overlapping_blocks(function_alignment=4, is_arm=True)
+        if self._normalize and self.graph.number_of_nodes() != nodes_before:
+            # the removed blocks may have kept other overlapping blocks from being split
+            self.normalize()
 
         # The targets of merged jump tables may include blocks that we removed above
         self._prune_taken_jump_targets()
