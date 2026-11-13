@@ -115,6 +115,7 @@ from .vm_const_intrinsics import (
 )
 from .vm_bit_mask import BitToMask, InnerMaskUnderMask, OrOfMasks
 from .vm_bool_mba import XorAbsorb, XorFromAndOr
+from .vm_borrowless_sub import BorrowlessSub
 from .vm_bit_test_root import BitTestOfRootVariable
 from .vm_bit_test import BitMinusOneToITE, ScaledBitTest, SingleBitZeroTest
 from .sign_overflow_compare import ComplementCompare, OrderedOrEqual, SignOverflowCompare
@@ -261,6 +262,7 @@ VM_PEEPHOLE_OPTS: list[Any] = [
     BitTestOfRootVariable,
     XorFromAndOr,
     XorAbsorb,
+    BorrowlessSub,
     BitToMask,
     InnerMaskUnderMask,
     OrOfMasks,
