@@ -9,7 +9,7 @@ import random
 import unittest
 
 import angr
-from angr.ailment.expression import BinaryOp, Const, UnaryOp, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import BinaryOp, Const, Convert, UnaryOp, VirtualVariable, VirtualVariableCategory
 from angr.ailment.manager import Manager
 from angr.analyses.decompiler.peephole_optimizations import ComplementCompare, OrderedOrEqual, SignOverflowCompare
 
@@ -105,6 +105,22 @@ class TestSignOverflowCompare(unittest.TestCase):
         out = self.lt.optimize(expr)
         assert out.op == "CmpLT" and out.signed and out.operands[0].likes(v) and out.operands[1].value_int == 5
         assert equivalent(expr, out)
+
+    def test_zero_extended_sign_tests(self):
+        # The flags are kept as words, `zext((v - 19) <s 0) == zext(OF of (v + 1) - 20)`.
+        zext = lambda b, signed=False: Convert(self.m.next_atom(), 1, 32, signed, b)
+        v = self._v(1, 32)
+        a, b = self._bin("Add", v, self._c(1, 32)), self._c(20, 32)
+        d = self._bin("Sub", v, self._c(19, 32))
+        for op, want in (("CmpEQ", "CmpGE"), ("CmpNE", "CmpLT")):
+            expr = self._bin(op, zext(self._sign(d)), zext(self._sign(self._sub_ov(a, b, d))), 1)
+            out = self.lt.optimize(expr)
+            assert out is not None and out.op == want and out.signed, expr
+            assert out.operands[0].likes(a) and out.operands[1].value_int == 20
+            assert equivalent(expr, out)
+        # a sign extension is not peeled
+        expr = self._bin("CmpEQ", zext(self._sign(d), True), zext(self._sign(self._sub_ov(a, b, d)), True), 1)
+        assert self.lt.optimize(expr) is None
 
     def test_sf_ne_of_refusals(self):
         x, y, z = self._v(1, 32), self._v(2, 32), self._v(3, 32)
