@@ -3446,13 +3446,14 @@ class AILSimplifier(Analysis):
                     vvar_used_by[used_by_varid].add(var_id)  # probably unnecessary
             vvar_used_by[var_id] |= self._get_vvar_used_by(var_id, rd, blocks_dict).difference(dead_vvar_ids)
 
-        # a cycle may also pass through register assignments that are neither phis nor phi operands, e.g.
+        # A cycle may also pass through register or temporary assignments that are neither phis nor phi operands, e.g.
         # v1 = phi(v0, v3); v2 = f(v1); v3 = g(v2). follow them so that such cycles are closed. assignments with calls
         # are not followed: their statements are kept for the side effects.
         worklist = [u for used_by in vvar_used_by.values() for u in used_by if u is not None and u not in vvar_used_by]
         while worklist:
             varid = worklist.pop()
-            if varid in vvar_used_by or varid in dead_vvar_ids or not rd.varid_to_vvar[varid].was_reg:
+            vvar = rd.varid_to_vvar[varid]
+            if varid in vvar_used_by or varid in dead_vvar_ids or not (vvar.was_reg or vvar.was_tmp):
                 continue
             loc = rd.all_vvar_definitions[varid]
             if loc.is_extern:
@@ -3511,7 +3512,10 @@ class AILSimplifier(Analysis):
             if bail or not self._frame_read_vvar_ids.isdisjoint(scc):
                 continue
 
-            if all(varid in phi_and_dirty_vvar_ids or rd.varid_to_vvar[varid].was_reg for varid in scc):
+            if all(
+                varid in phi_and_dirty_vvar_ids or rd.varid_to_vvar[varid].was_reg or rd.varid_to_vvar[varid].was_tmp
+                for varid in scc
+            ):
                 cyclic_dependent_phi_varids |= set(scc)
 
         return cyclic_dependent_phi_varids
