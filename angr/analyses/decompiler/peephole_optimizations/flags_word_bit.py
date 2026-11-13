@@ -26,6 +26,70 @@ class _FlagConsumerFinder(AILBlockViewer):
         return super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
 
+def _pure_vvars(expr: Expression, out: list[VirtualVariable]) -> bool:
+    # collect the variables of an expression that only consists of variables, constants and operators
+    if isinstance(expr, Const):
+        return True
+    if isinstance(expr, VirtualVariable):
+        out.append(expr)
+        return True
+    if isinstance(expr, (UnaryOp, Convert)):
+        return _pure_vvars(expr.operand, out)
+    if isinstance(expr, BinaryOp):
+        return _pure_vvars(expr.operands[0], out) and _pure_vvars(expr.operands[1], out)
+    if isinstance(expr, ITE):
+        return all(_pure_vvars(e, out) for e in (expr.cond, expr.iftrue, expr.iffalse))
+    return False
+
+
+class VVarDefReader:
+    """
+    Read the definition of a variable when the definition has the same value at the read.
+    We only follow a stack variable when no call may write its slot between its definition and the read.
+    """
+
+    __slots__ = ("defs", "frame_regs", "local")
+
+    def __init__(self, block_defs, regs: tuple[int, ...] | None):
+        self.defs = None if block_defs is None else block_defs.all_defs
+        # the current definitions in the block that we are rewriting
+        self.local = {} if block_defs is None else block_defs.vvars
+        self.frame_regs = regs
+
+    def stable(self, vvar: VirtualVariable, use) -> bool:
+        """Check whether `vvar` still holds the value of its definition at `use`, a block and a statement index."""
+        if self.defs is not None and self.defs.redefined(vvar.varid):
+            return False
+        if not vvar.was_stack:
+            return True
+        if self.defs is None or self.frame_regs is None or use is None:
+            return False
+        return not self.defs.stack_read_clobbered(vvar, use[0], use[1], self.frame_regs)
+
+    def movable(self, expr: Expression, use) -> bool:
+        """Check whether `expr`, which is taken from a definition, has the same value when evaluated at `use`."""
+        vvars: list[VirtualVariable] = []
+        return _pure_vvars(expr, vvars) and all(self.stable(v, use) for v in vvars)
+
+    def read(self, vvar: VirtualVariable, use):
+        """Get the definition of `vvar` and its location from the whole-graph definitions, or None."""
+        if self.defs is None or not self.stable(vvar, use):
+            return None
+        src = self.defs.get(vvar.varid)
+        if src is None or src.bits != vvar.bits:
+            return None
+        return src, self.defs.def_location(vvar.varid)
+
+    def read_local(self, vvar: VirtualVariable, use) -> Expression | None:
+        """
+        Get the definition of `vvar` read at `use` when the definition is in the block that we are rewriting.
+        """
+        if not self.stable(vvar, use):
+            return None
+        src = self.local.get(vvar.varid)
+        return src if src is not None and src.bits == vvar.bits else None
+
+
 class _BitReader:
     """
     Read bit `k` of an expression as a 1-bit expression.
