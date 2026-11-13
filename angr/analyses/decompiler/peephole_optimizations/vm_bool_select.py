@@ -494,6 +494,20 @@ class ITEConstArms(PeepholeOptimizationExprBase):
             or same_bit_formula(a, b, self.manager, block_defs, reader, frame_regs(self), use)
         )
 
+    def _complement(self, cond: Expression) -> Expression | None:
+        if isinstance(cond, UnaryOp) and cond.op == "Not" and cond.operand.bits == 1:
+            return cond.operand
+        if isinstance(cond, BinaryOp) and cond.op in {"CmpEQ", "CmpNE"} and cond.bits == 1:
+            return BinaryOp(
+                self.manager.next_atom(),
+                "CmpNE" if cond.op == "CmpEQ" else "CmpEQ",
+                list(cond.operands),
+                cond.signed,
+                bits=cond.bits,
+                **cond.tags,
+            )
+        return None
+
     def _optimize_binop(self, expr: BinaryOp, reader: VVarDefReader, use, block_defs=None):
         if expr.floating_point:
             return None
@@ -503,7 +517,11 @@ class ITEConstArms(PeepholeOptimizationExprBase):
             if op0.bits != op1.bits:
                 return None
             if not self._same_cond(s0[0], s1[0], reader, use, block_defs):
-                return None
+                # `c ? a : b` with the complement of the other condition is `!c ? b : a`
+                neg = self._complement(s1[0])
+                if neg is None or not self._same_cond(s0[0], neg, reader, use, block_defs):
+                    return None
+                s1 = neg, s1[2], s1[1]
             cond, a, b = s0
             r_true = _eval_binop(expr.op, a, s1[1], op0.bits, expr.signed)
             r_false = _eval_binop(expr.op, b, s1[2], op0.bits, expr.signed)
