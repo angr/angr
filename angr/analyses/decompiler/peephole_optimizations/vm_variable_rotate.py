@@ -82,6 +82,7 @@ class VariableRotateFromShifts(PeepholeOptimizationExprBase):
     """
     `(x >> (a & (w-1))) | (x << (b & (w-1)))` => `x rol (b & (w-1))` when a = -b modulo w.
     `w` is the width of x.
+    `(x << c) | (x >> (w-c))` => `x rol c` for a constant c.
 
     This optimization is not a default peephole optimization.
     The VM pipeline applies this optimization after the simplifications that reason about shifts.
@@ -98,13 +99,16 @@ class VariableRotateFromShifts(PeepholeOptimizationExprBase):
         op0, op1 = expr.operands
         if not (isinstance(op0, BinaryOp) and isinstance(op1, BinaryOp)):
             return None
+        bits = expr.bits
+        const = self._const_rotate(op0, op1, bits)
+        if const is not None:
+            return BinaryOp(expr.idx, const[0], [const[1], const[2]], False, bits=bits, **expr.tags)
         if (op0.op, op1.op) == ("Shr", "Shl"):
             right, left = op0, op1
         elif (op0.op, op1.op) == ("Shl", "Shr"):
             left, right = op0, op1
         else:
             return None
-        bits = expr.bits
         k = bits.bit_length() - 1
         if bits != 1 << k or k == 0 or left.bits != bits or right.bits != bits:
             return None
@@ -121,6 +125,35 @@ class VariableRotateFromShifts(PeepholeOptimizationExprBase):
         if _is_negation(l_form, r_form):
             return BinaryOp(expr.idx, "Ror", [x, r_amount], False, bits=bits, **expr.tags)
         return None
+
+    @staticmethod
+    def _const_rotate(op0: BinaryOp, op1: BinaryOp, bits: int):
+        """
+        Match `(x << c) | (x >> (w-c))` inside an expression.
+        The result uses the same form as RolRorRewriter, so that two copies of one rotate compare equal.
+        """
+        left, right = (op0, op1) if op1.op == "Shr" else (op1, op0)
+        if right.op != "Shr" or left.op not in {"Shl", "Mul"} or left.floating_point:
+            return None
+        x = left.operands[0]
+        if x.bits != bits or left.bits != bits or right.bits != bits or not x.likes(right.operands[0]):
+            return None
+        l_amount, r_amount = left.operands[1], right.operands[1]
+        if not (isinstance(l_amount, Const) and isinstance(r_amount, Const)):
+            return None
+        if not (isinstance(l_amount.value, int) and isinstance(r_amount.value, int)):
+            return None
+        if left.op == "Mul":
+            if l_amount.value <= 0 or l_amount.value & (l_amount.value - 1):
+                return None
+            c = l_amount.value.bit_length() - 1
+        else:
+            c = l_amount.value
+        if not 0 < c < bits or c + r_amount.value != bits:
+            return None
+        if left is op0:
+            return "Rol", x, Const(None, c, 8, **l_amount.tags)
+        return "Ror", x, r_amount
 
 
 class VariableRotateRewriter(AILBlockRewriter):

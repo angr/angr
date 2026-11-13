@@ -118,6 +118,45 @@ class TestVariableRotateFromShifts(unittest.TestCase):
         neg32 = self._bin("And", self._conv(self._bin("Sub", self._c(32), self._wide_n(64)), 8), self._c(63, 8))
         assert self.opt.optimize(self._bin("Or", self._bin("Shr", x, neg32, bits=64), shl)) is None
 
+    def test_rotate_by_a_constant_inside_an_expression(self):
+        for bits in (8, 16, 32, 64):
+            x = self._bin("Add", self._v(1, bits), self._c(3, bits))
+            for c in (1, 7, bits - 1):
+                shr = self._bin("Shr", x, self._c(bits - c, 8), bits=bits)
+                for left in (self._bin("Shl", x, self._c(c, 8), bits=bits), self._bin("Mul", x, self._c(1 << c, bits))):
+                    for operands, rot in (((left, shr), "Rol"), ((shr, left), "Ror")):
+                        e = self._bin("Or", *operands)
+                        out = self.opt.optimize(e)
+                        assert isinstance(out, BinaryOp) and out.op == rot, (bits, c, left.op)
+                        assert isinstance(out.operands[1], Const)
+                        assert equivalent(e, out), (bits, c, left.op)
+        x, y = self._v(1), self._v(3)
+        shr = self._bin("Shr", x, self._c(7, 8), bits=64)
+        # we refuse amounts that do not add up to the width, a factor that is not a shift, and different values
+        assert self.opt.optimize(self._bin("Or", self._bin("Shl", x, self._c(56, 8), bits=64), shr)) is None
+        assert self.opt.optimize(self._bin("Or", self._bin("Mul", x, self._c(3 << 56)), shr)) is None
+        assert self.opt.optimize(self._bin("Or", self._bin("Shl", y, self._c(57, 8), bits=64), shr)) is None
+
+    def test_amounts_holding_two_spellings_of_a_constant_rotate(self):
+        # One amount has the rotate that RolRorRewriter made of a whole assignment. The other has the inlined shifts.
+        x, v, w = self._v(1), self._v(5), self._v(4)
+        spelled = self._bin("Rol", v, self._c(57, 8), bits=64)
+        shifts = self._bin("Or", self._bin("Mul", v, self._c(1 << 57)), self._bin("Shr", v, self._c(7, 8), bits=64))
+
+        def n(rot):
+            return self._bin("Or", self._c(1), self._bin("And", self._c(15), self._bin("Shr", self._bin("Add", rot, w), self._c(2, 8), bits=64)))
+
+        neg = self._bin("And", self._conv(self._bin("Sub", self._c(64), n(spelled)), 8), self._c(63, 8))
+        pos = self._bin("And", self._conv(n(shifts), 8), self._c(63, 8))
+        outer = self._bin("Or", self._bin("Shr", x, neg, bits=64), self._bin("Shl", x, pos, bits=64))
+        assert self.opt.optimize(outer) is None
+        blk = Block(0x10, 1, statements=[Assignment(self.m.next_atom(), self._v(9), outer)])
+        rewriter = VariableRotateRewriter(self.opt)
+        out = rewriter.walk(blk).statements[0].src
+        assert rewriter.rewritten == 2
+        assert out.op == "Rol" and out.operands[0].likes(x)
+        assert equivalent(outer, out)
+
     def test_nested_rotates_innermost_first(self):
         neg, pos = self._amounts(16, True)
         x = self._v(1, 16)
