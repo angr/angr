@@ -947,7 +947,10 @@ class ConditionProcessor:
         _mapping = {
             "Not": lambda cond_, tags: _unary_op_reduce("Not", cond_.args[0], tags),
             "__neg__": lambda cond_, tags: _unary_op_reduce("Neg", cond_.args[0], tags),
-            "__invert__": lambda cond_, tags: _unary_op_reduce("BitwiseNeg", cond_.args[0], tags),
+            # for one bit, `~b` is `!b`, because C promotes `~b` to an int that is never zero
+            "__invert__": lambda cond_, tags: _unary_op_reduce(
+                "Not" if cond_.size() == 1 else "BitwiseNeg", cond_.args[0], tags
+            ),
             "And": lambda cond_, tags: _binary_op_reduce("LogicalAnd", cond_.args, tags),
             "Or": lambda cond_, tags: _binary_op_reduce("LogicalOr", cond_.args, tags),
             "__le__": lambda cond_, tags: _binary_op_reduce("CmpLE", cond_.args, tags, signed=True),
@@ -964,8 +967,11 @@ class ConditionProcessor:
             "ULE": lambda cond_, tags: _binary_op_reduce("CmpLE", cond_.args, tags),
             "__eq__": lambda cond_, tags: _cmp_reduce("CmpEQ", cond_, tags),
             "__ne__": lambda cond_, tags: _cmp_reduce("CmpNE", cond_, tags),
-            "__add__": lambda cond_, tags: _binary_op_reduce("Add", cond_.args, tags, signed=False),
-            "__sub__": lambda cond_, tags: _binary_op_reduce("Sub", cond_.args, tags),
+            # for one bit, the sum and the difference are both the exclusive or
+            "__add__": lambda cond_, tags: _binary_op_reduce(
+                "Xor" if cond_.size() == 1 else "Add", cond_.args, tags, signed=False
+            ),
+            "__sub__": lambda cond_, tags: _binary_op_reduce("Xor" if cond_.size() == 1 else "Sub", cond_.args, tags),
             "__mul__": lambda cond_, tags: _binary_op_reduce("Mul", cond_.args, tags),
             "__xor__": lambda cond_, tags: _binary_op_reduce("Xor", cond_.args, tags),
             "__or__": lambda cond_, tags: _binary_op_reduce("Or", cond_.args, tags, signed=False),

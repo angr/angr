@@ -36,6 +36,33 @@ def _vvar(idx, bits, oident):
     return VirtualVariable(idx, idx, bits, VirtualVariableCategory.REGISTER, oident=oident)
 
 
+def _eval(e, env: dict[int, int]) -> int:
+    """Evaluate an integer AIL expression. `env` maps the varid of each variable to its value."""
+    mask = (1 << e.bits) - 1
+    if isinstance(e, Const):
+        return int(e.value) & mask
+    if isinstance(e, ailment.Expr.VirtualVariable):
+        return env[e.varid]
+    if isinstance(e, Convert):
+        assert not e.is_signed
+        return _eval(e.operand, env) & mask
+    if isinstance(e, ailment.Expr.UnaryOp):
+        v = _eval(e.operand, env)
+        return {"Not": int(v == 0), "BitwiseNeg": ~v & mask}[e.op]
+    assert isinstance(e, BinaryOp), e
+    a, b = (_eval(o, env) for o in e.operands)
+    return {
+        "Shr": lambda: a >> b,
+        "And": lambda: a & b,
+        "Or": lambda: a | b,
+        "Xor": lambda: a ^ b,
+        "LogicalAnd": lambda: int(bool(a) and bool(b)),
+        "LogicalOr": lambda: int(bool(a) or bool(b)),
+        "CmpEQ": lambda: int(a == b),
+        "CmpNE": lambda: int(a != b),
+    }[e.op]() & mask
+
+
 class TestConditionProcessor(TestCase):
     def test_extract_placeholders_include_semantic_properties(self):
         arch = archinfo.ArchAMD64()
@@ -148,6 +175,33 @@ class TestConditionProcessor(TestCase):
             out = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(cond))
             assert "BitwiseNeg" not in str(out), out
             assert isinstance(out, BinaryOp) and out.op == back, out
+
+    def test_one_bit_arithmetic_converts_to_logic(self):
+        # At one bit, `~b` is `!b` and `a + b = a - b = a ^ b`. In C, `~`, `+` and `-` are int arithmetic.
+        arch = archinfo.ArchAMD64()
+        cp = ConditionProcessor(arch, ailment.Manager())
+        x = cp.claripy_ast_from_ail_condition(_vvar(1, 32, 16), nobool=True)
+        y = cp.claripy_ast_from_ail_condition(_vvar(2, 32, 24), nobool=True)
+        assert x.size() == 32 and y.size() == 32
+        a, b, c = x[11:11], x[7:7], y[3:3]
+        one = claripy.BVV(1, 1)
+        for ast in (
+            (a + b) == one,
+            (a - b) != one,
+            (a + b + c) == one,
+            (~a | c) == one,
+            (~(a + b) & ~c) != one,
+        ):
+            out = cp.convert_claripy_bool_ast(ast)
+            text = str(out)
+            assert "Add" not in text and "Sub" not in text and "BitwiseNeg" not in text, out
+            for bits in range(8):
+                xv, yv = (bits & 1) << 11 | (bits >> 1 & 1) << 7, (bits >> 2) << 3
+                want = claripy.is_true(ast.replace(x, claripy.BVV(xv, 32)).replace(y, claripy.BVV(yv, 32)))
+                assert _eval(out, {1: xv, 2: yv}) == int(want), (ast, out, bits)
+        # wider operands keep their arithmetic
+        wide = cp.convert_claripy_bool_ast((~x[8:7] + y[4:3]) == claripy.BVV(1, 2))
+        assert "Add" in str(wide) and "BitwiseNeg" in str(wide), wide
 
     def test_signed_comparisons_map_to_signed_claripy_operations(self):
         arch = archinfo.ArchAMD64()
