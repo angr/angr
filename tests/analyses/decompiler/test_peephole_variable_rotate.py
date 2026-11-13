@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+# pylint:disable=missing-class-docstring,no-self-use
+from __future__ import annotations
+
+__package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
+
+import unittest
+
+import angr
+from angr.ailment.block import Block
+from angr.ailment.expression import (
+    BinaryOp,
+    Const,
+    Convert,
+    Extract,
+    UnaryOp,
+    VirtualVariable,
+    VirtualVariableCategory,
+)
+from angr.ailment.manager import Manager
+from angr.ailment.statement import Assignment
+from angr.analyses.decompiler.peephole_optimizations.vm_variable_rotate import (
+    VariableRotateFromShifts,
+    VariableRotateRewriter,
+)
+
+from .ail_equivalence import equivalent
+
+
+class TestVariableRotateFromShifts(unittest.TestCase):
+    def setUp(self):
+        self.proj = angr.load_shellcode(b"\x90", "AMD64")
+        self.m = Manager()
+        self.opt = VariableRotateFromShifts(self.proj, self.proj.kb, self.m)
+
+    def _c(self, v, bits=64):
+        return Const(self.m.next_atom(), v, bits)
+
+    def _bin(self, op, a, b, bits=None):
+        return BinaryOp(self.m.next_atom(), op, [a, b], False, bits=bits or a.bits)
+
+    def _v(self, varid, bits=64):
+        return VirtualVariable(self.m.next_atom(), varid, bits, VirtualVariableCategory.REGISTER, oident=16 + 8 * varid)
+
+    def _conv(self, a, to_bits):
+        return Convert(self.m.next_atom(), a.bits, to_bits, False, a)
+
+    def _wide_n(self, bits):
+        # `1 | (15 & (v >> 1))` at the width of the rotated value
+        return self._bin("Or", self._c(1, bits), self._bin("And", self._c(15, bits), self._bin("Shr", self._v(2, bits), self._c(1, 8), bits=bits)))
+
+    def _narrow_n(self, bits):
+        # the same amount computed at 8 bits
+        sh = self._bin("Shr", self._v(2, bits), self._c(1, 8), bits=bits)
+        return self._bin("Or", self._c(1, 8), self._bin("And", self._c(15, 8), self._conv(sh, 8)))
+
+    def _amounts(self, bits, widen):
+        # `(-n & (w-1), n & (w-1))` as VM code writes them
+        neg = self._bin("And", self._conv(self._bin("Sub", self._c(bits, bits), self._wide_n(bits)), 8), self._c(bits - 1, 8))
+        pos = self._bin("And", self._narrow_n(bits), self._c(bits - 1, 8))
+        if widen and bits > 8:
+            neg, pos = self._conv(neg, bits), self._conv(pos, bits)
+        return neg, pos
+
+    def test_rotate_by_a_variable_amount(self):
+        for bits in (8, 16, 64):
+            for widen in (False, True):
+                neg, pos = self._amounts(bits, widen)
+                x = self._bin("Add", self._v(1, bits), self._c(3, bits))
+                for shr_amount, shl_amount, rot in ((neg, pos, "Rol"), (pos, neg, "Ror")):
+                    shr = self._bin("Shr", x, shr_amount, bits=bits)
+                    shl = self._bin("Shl", x, shl_amount, bits=bits)
+                    for operands in ((shr, shl), (shl, shr)):
+                        e = self._bin("Or", *operands)
+                        out = self.opt.optimize(e)
+                        assert isinstance(out, BinaryOp) and out.op == rot, (bits, widen, rot)
+                        assert out.operands[0].likes(x)
+                        assert equivalent(e, out), (bits, widen, rot)
+
+    def test_negated_amount_spelled_with_neg(self):
+        n = self._bin("And", self._conv(self._v(2), 8), self._c(63, 8))
+        neg = self._bin("And", UnaryOp(self.m.next_atom(), "Neg", self._conv(self._v(2), 8), bits=8), self._c(63, 8))
+        x = self._v(1)
+        e = self._bin("Or", self._bin("Shl", x, n, bits=64), self._bin("Shr", x, neg, bits=64))
+        out = self.opt.optimize(e)
+        assert isinstance(out, BinaryOp) and out.op == "Rol"
+        assert equivalent(e, out)
+
+    def test_amount_narrowed_by_extract(self):
+        v, x = self._v(2), self._v(1)
+        low = Extract(self.m.next_atom(), 8, v, self._c(0, 64), "Iend_LE")
+        pos = self._bin("And", self._bin("Or", self._c(1, 8), self._bin("And", self._c(15, 8), low)), self._c(63, 8))
+        wide = self._bin("Or", self._c(1), self._bin("And", self._c(15), v))
+        neg = self._bin("And", self._conv(self._bin("Sub", self._c(64), wide), 8), self._c(63, 8))
+        e = self._bin("Or", self._bin("Shl", x, neg, bits=64), self._bin("Shr", x, pos, bits=64))
+        out = self.opt.optimize(e)
+        assert isinstance(out, BinaryOp) and out.op == "Ror"
+        assert equivalent(e, out)
+
+    def test_not_a_rotate(self):
+        neg, pos = self._amounts(64, False)
+        x, y = self._v(1), self._v(3)
+        shr, shl = self._bin("Shr", x, neg, bits=64), self._bin("Shl", x, pos, bits=64)
+        # the sum of the two halves is not a rotate when the amount is 0
+        assert self.opt.optimize(self._bin("Add", shr, shl)) is None
+        # the two halves shift different values
+        assert self.opt.optimize(self._bin("Or", shr, self._bin("Shl", y, pos, bits=64))) is None
+        # the amounts are unrelated, or the amounts are equal
+        other = self._bin("And", self._conv(self._v(4), 8), self._c(63, 8))
+        assert self.opt.optimize(self._bin("Or", shr, self._bin("Shl", x, other, bits=64))) is None
+        assert self.opt.optimize(self._bin("Or", self._bin("Shr", x, pos, bits=64), shl)) is None
+        # the amount may reach the width
+        unmasked = self._narrow_n(64)
+        wide_neg = self._conv(self._bin("Sub", self._c(64), self._wide_n(64)), 8)
+        e = self._bin("Or", self._bin("Shr", x, wide_neg, bits=64), self._bin("Shl", x, unmasked, bits=64))
+        assert self.opt.optimize(e) is None
+        # the negation is taken modulo a width that is not the rotated one
+        neg32 = self._bin("And", self._conv(self._bin("Sub", self._c(32), self._wide_n(64)), 8), self._c(63, 8))
+        assert self.opt.optimize(self._bin("Or", self._bin("Shr", x, neg32, bits=64), shl)) is None
+
+    def test_nested_rotates_innermost_first(self):
+        neg, pos = self._amounts(16, True)
+        x = self._v(1, 16)
+        inner = self._bin("Or", self._bin("Shr", x, neg, bits=16), self._bin("Shl", x, pos, bits=16))
+        n2 = self._bin("And", self._conv(self._v(5, 16), 8), self._c(15, 8))
+        neg2 = self._bin("And", self._conv(self._bin("Sub", self._c(16, 16), self._v(5, 16)), 8), self._c(15, 8))
+        outer = self._bin("Or", self._bin("Shl", inner, n2, bits=16), self._bin("Shr", inner, neg2, bits=16))
+        blk = Block(0x10, 1, statements=[Assignment(self.m.next_atom(), self._v(9, 16), outer)])
+        rewriter = VariableRotateRewriter(self.opt)
+        new_blk = rewriter.walk(blk)
+        # the inner pair occurs twice
+        assert rewriter.rewritten == 3
+        out = new_blk.statements[0].src
+        assert out.op == "Rol" and out.operands[0].op == "Rol" and out.operands[0].operands[0].likes(x)
+        assert equivalent(outer, out)
+
+
+if __name__ == "__main__":
+    unittest.main()

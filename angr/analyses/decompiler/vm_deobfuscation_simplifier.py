@@ -22,6 +22,7 @@ from .vm_canonical_forms import CanonicalFormResolver
 from .vm_packed_slots import forward_packed_slot_reads
 from .format_calls import FormatCallModel, find_defs_overwritten_by_calls
 from .peephole_optimizations.base import PeepholeOptimizationExprBase
+from .peephole_optimizations.vm_variable_rotate import VariableRotateFromShifts, VariableRotateRewriter
 from angr.utils.debug_trap import debug_trap
 from .optimization_passes.code_motion import EquivalentDefinitionSinker
 from .optimization_passes.duplicate_branch_merger import (
@@ -474,6 +475,24 @@ class VMDeobfuscationSimplifierMixin:
                 new_blocks[block] = new_block
         l.debug("Dropped %d definition(s) overwritten by a call", sum(len(v) for v in dead.values()))
         AILGraphWalker(ail_graph, lambda node: new_blocks.get(node, None), replace_nodes=True).walk()
+        return ail_graph
+
+    def _vm_recognize_variable_rotates(self, ail_graph):
+        """
+        Rewrite shift pairs that rotate a value by a variable amount as rotates.
+        We run this last, because the earlier simplifications match shifts.
+        """
+        rewriter = VariableRotateRewriter(
+            VariableRotateFromShifts(self.project, self.kb, self._ail_manager, self.function.addr)
+        )
+        new_blocks = {}
+        for block in ail_graph:
+            before = rewriter.rewritten
+            new_block = rewriter.walk(block)
+            if rewriter.rewritten != before:
+                new_blocks[block] = new_block
+        if new_blocks:
+            AILGraphWalker(ail_graph, new_blocks.get, replace_nodes=True).walk()
         return ail_graph
 
     def _dump_vm_transform(self, idx, name, ail_graph):
