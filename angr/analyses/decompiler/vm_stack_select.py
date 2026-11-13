@@ -128,7 +128,8 @@ class _Sum:
 
 
 class _GraphSelectFolder:
-    def __init__(self, graph: networkx.DiGraph, ail_manager):
+    def __init__(self, graph: networkx.DiGraph, ail_manager, frame_regs=None):
+        self.frame_regs = frame_regs
         self.graph = graph
         self.manager = ail_manager
         self.defs = GraphVVarDefs(graph)
@@ -323,7 +324,8 @@ class _GraphSelectFolder:
         ref, sel = addr.refs[0], addr.leaves[0]
         if not _movable(sel):
             return None
-        zeros, ones = known_bits(sel, block_defs_resolver(block_defs), tmps=block_defs.tmps)
+        resolver = block_defs_resolver(block_defs, (block, stmt_idx), self.frame_regs)
+        zeros, ones = known_bits(sel, resolver, tmps=block_defs.tmps)
         full = (1 << sel.bits) - 1
         const = addr.const - (1 << addr.bits) if addr.const >> (addr.bits - 1) else addr.const
         offset = ref.operand.stack_offset + const
@@ -354,9 +356,13 @@ class _GraphSelectFolder:
         return ITE(load.idx, cond, reads[0], reads[1], **load.tags)
 
 
-def fold_stack_select_loads(graph: networkx.DiGraph, ail_manager) -> int:
-    """Rewrite two-slot stack selections into ITEs in place. Return the number of rewritten loads."""
-    folder = _GraphSelectFolder(graph, ail_manager)
+def fold_stack_select_loads(graph: networkx.DiGraph, ail_manager, frame_regs=None) -> int:
+    """
+    Rewrite two-slot stack selections into ITEs in place. Return the number of rewritten loads.
+    `frame_regs` are the registers that hold frame addresses. Without `frame_regs`, we know nothing about a selector
+    that is read from a stack variable.
+    """
+    folder = _GraphSelectFolder(graph, ail_manager, frame_regs)
     count = 0
 
     for block in list(graph):

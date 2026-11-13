@@ -5,7 +5,7 @@ from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Expression, U
 
 from .base import PeepholeOptimizationExprBase
 from .bool_scaled_mask import _int_const, _log2
-from .known_bits import block_defs_resolver, known_bits
+from .known_bits import block_defs_resolver, frame_regs, known_bits
 
 
 class _FlagConsumerFinder(AILBlockViewer):
@@ -42,7 +42,7 @@ class _BitReader:
         self.frame_regs = frame_regs
         # The block and the statement index where the followed variable is read. It is None when unknown.
         self.use = use
-        self.resolver = block_defs_resolver(block_defs)
+        self.resolver = block_defs_resolver(block_defs, use, frame_regs)
         self.tags = tags
         self.hops = 0
         self.path: set[int] = set()
@@ -71,8 +71,13 @@ class _BitReader:
             return self._const(0) if op == "CmpNE" else a
         return BinaryOp(self.manager.next_atom(), op, [a, b], False, bits=1, **self.tags)
 
+    def _known_bits(self, expr: Expression) -> tuple[int, int]:
+        # we compute the known bits at the read that we are following
+        self.resolver.use = self.use
+        return known_bits(expr, self.resolver)
+
     def _known(self, expr: Expression, k: int) -> Expression | None:
-        z, o = known_bits(expr, self.resolver)
+        z, o = self._known_bits(expr)
         if (z >> k) & 1:
             return self._const(0)
         if (o >> k) & 1:
@@ -113,7 +118,7 @@ class _BitReader:
             if isinstance(op0, Const):
                 op0, op1 = op1, op0
             if _int_const(op1) == 0 and op0.bits > 1:
-                z, _ = known_bits(op0, self.resolver)
+                z, _ = self._known_bits(op0)
                 maybe = ~z & ((1 << op0.bits) - 1)
                 j = _log2(maybe)
                 if j is not None:
@@ -184,8 +189,8 @@ class _BitReader:
             return None
         if op == "Add":
             # a sum of words that share no possibly-set bit equals the OR of the words
-            z0, _ = known_bits(op0, self.resolver)
-            z1, _ = known_bits(op1, self.resolver)
+            z0, _ = self._known_bits(op0)
+            z1, _ = self._known_bits(op1)
             if (z0 | z1) != (1 << expr.bits) - 1:
                 return None
             op = "Or"
@@ -219,15 +224,6 @@ class FlagsWordBitThroughVVar(PeepholeOptimizationExprBase):
     NAME = "v & (1 << k) => the flag bit k of v's flags-word definition"
     expr_classes = (BinaryOp,)
 
-    def _frame_regs(self) -> tuple[int, ...] | None:
-        if self.project is None:
-            return None
-        arch = self.project.arch
-        bp_as_gpr = False
-        if self.kb is not None and self.func_addr is not None and self.kb.functions.contains_addr(self.func_addr):
-            bp_as_gpr = self.kb.functions.get_by_addr(self.func_addr).info.get("bp_as_gpr", False)
-        return tuple(off for off in (arch.sp_offset, None if bp_as_gpr else arch.bp_offset) if off is not None)
-
     def _mask_test(self, expr: BinaryOp, block_defs, use) -> Expression | None:
         # Handle `(v & M) == 0` and `(v & M) != 0` where `M` has several bits.
         # The test becomes the disjunction of the flags when every bit of `M` is a flag.
@@ -246,7 +242,7 @@ class FlagsWordBitThroughVVar(PeepholeOptimizationExprBase):
         if mask == 0 or _log2(mask) is not None:
             return None
 
-        reader = _BitReader(self.manager, block_defs, expr.tags, self._frame_regs(), use)
+        reader = _BitReader(self.manager, block_defs, expr.tags, frame_regs(self), use)
         any_flag: Expression | None = None
         flags = 0
         for k in range(op0.bits):
@@ -285,7 +281,7 @@ class FlagsWordBitThroughVVar(PeepholeOptimizationExprBase):
             return None
 
         use = None if block is None or stmt_idx is None else (block, stmt_idx)
-        reader = _BitReader(self.manager, block_defs, expr.tags, self._frame_regs(), use)
+        reader = _BitReader(self.manager, block_defs, expr.tags, frame_regs(self), use)
         b = reader.bit(op0, k)
         if b is None or reader.hops == 0:
             # we leave an inline word to the other flag peepholes

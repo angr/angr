@@ -31,6 +31,17 @@ def _mask(bits: int) -> int:
     return (1 << bits) - 1
 
 
+def frame_regs(opt: PeepholeOptimizationExprBase) -> tuple[int, ...] | None:
+    """Get the offsets of the frame registers of the function that `opt` runs on, or None when unknown."""
+    if opt.project is None:
+        return None
+    arch = opt.project.arch
+    bp_as_gpr = False
+    if opt.kb is not None and opt.func_addr is not None and opt.kb.functions.contains_addr(opt.func_addr):
+        bp_as_gpr = opt.kb.functions.get_by_addr(opt.func_addr).info.get("bp_as_gpr", False)
+    return tuple(off for off in (arch.sp_offset, None if bp_as_gpr else arch.bp_offset) if off is not None)
+
+
 def known_bits(
     expr: Expression, resolve: Resolver | None = None, depth: int = 0, tmps: Mapping[int, Expression] | None = None
 ) -> KnownBits:
@@ -170,21 +181,39 @@ class _DefResolver:
     Resolve the known bits of vvars through their definitions.
     Results are cached for each vvar unless the hop limit cut a result short.
     `lookup` returns the definition of a vvar and the Tmps of its block, or a precomputed result.
+
+    A stack variable only has the bits of its definition when no call may have rewritten its slot since.
+    `use` is the block and the statement index where the expression is evaluated. `regs` are the frame registers.
+    Without `use`, `regs` or the graph, nothing is known of a stack variable.
+    The memo holds the bits at the definition.
+
     Results that were cut short are kept for this resolver only, with the hop count at which they were computed.
     """
 
-    __slots__ = ("busy", "lookup", "memo", "partial", "truncated")
+    __slots__ = ("busy", "graph", "lookup", "memo", "partial", "regs", "truncated", "use")
 
-    def __init__(self, lookup, memo: dict[int, KnownBits]):
+    def __init__(self, lookup, memo: dict[int, KnownBits], graph: GraphVVarDefs | None = None, use=None, regs=None):
         self.lookup = lookup
         self.memo = memo
+        self.graph = graph
+        self.use = use
+        self.regs = regs
         # varid -> (cut-short result, hops in use when it was computed)
         self.partial: dict[int, tuple[KnownBits, int]] = {}
         self.busy: set[int] = set()
         self.truncated = False
 
+    def _rewritten(self, vvar: VirtualVariable) -> bool:
+        if not vvar.was_stack:
+            return False
+        if self.graph is None or self.regs is None or self.use is None or None in self.use:
+            return True
+        return self.graph.stack_read_clobbered(vvar, self.use[0], self.use[1], self.regs, phi=True)
+
     def __call__(self, vvar: VirtualVariable, depth: int) -> KnownBits:
         varid = vvar.varid
+        if self._rewritten(vvar):
+            return 0, 0
         if varid in self.memo:
             return self.memo[varid]
         found = self.lookup(vvar)
@@ -206,10 +235,13 @@ class _DefResolver:
             return part[0]
         outer, self.truncated = self.truncated, False
         self.busy.add(varid)
+        # we evaluate the definition at its own location
+        use, self.use = self.use, None if self.graph is None else self.graph.def_location(varid)
         try:
             r = known_bits(src, self, 0, tmps)
         finally:
             self.busy.discard(varid)
+            self.use = use
         if self.truncated:
             self.partial[varid] = r, hops
         else:
@@ -218,11 +250,12 @@ class _DefResolver:
         return r
 
 
-def phi_known_bits(graph: GraphVVarDefs) -> dict[int, KnownBits]:
+def phi_known_bits(graph: GraphVVarDefs, regs=None) -> dict[int, KnownBits]:
     """
     Compute the known bits of every vvar that is defined by a phi.
     This is a descending fixpoint where each phi is the meet of its sources. We start from the sources that do not
     depend on an unsolved phi.
+    We read a source at the end of the block that the source comes from.
     """
     if graph.phi_known_bits is not None:
         return graph.phi_known_bits
@@ -238,16 +271,17 @@ def phi_known_bits(graph: GraphVVarDefs) -> dict[int, KnownBits]:
         return graph.definition(vvar.varid)
 
     for _ in range(_MAX_PHI_ROUNDS):
-        resolve = _DefResolver(lookup, {})
+        resolve = _DefResolver(lookup, {}, graph, None, regs)
         changed = False
         for varid, (bits, srcs) in phis.items():
             acc = state[varid]
-            for src in srcs:
+            for src, end in zip(srcs, graph.phi_source_ends(varid)):
                 if src is None or src.bits != bits:
                     kb = (0, 0)
-                elif src.varid == varid:
+                elif src.varid == varid and not src.was_stack:
                     continue
                 else:
+                    resolve.use = end
                     try:
                         kb = resolve(src, 0)
                     except _PhiNotReady:
@@ -272,9 +306,11 @@ def phi_known_bits(graph: GraphVVarDefs) -> dict[int, KnownBits]:
     return graph.phi_known_bits
 
 
-def block_defs_resolver(block_defs: BlockDefs | None) -> Resolver | None:
+def block_defs_resolver(block_defs: BlockDefs | None, use=None, regs=None) -> _DefResolver | None:
     """
     Create a resolver of the known bits of a vvar. Block-local definitions come before the whole graph and its phis.
+    `use` is the block and the statement index of the expression. See `frame_regs` for `regs`.
+    Stack variables require both `use` and `regs`.
     """
     if block_defs is None:
         return None
@@ -289,9 +325,9 @@ def block_defs_resolver(block_defs: BlockDefs | None) -> Resolver | None:
         d = graph.definition(vvar.varid)
         if d is not None:
             return d
-        return phi_known_bits(graph).get(vvar.varid)
+        return phi_known_bits(graph, regs).get(vvar.varid)
 
-    return _DefResolver(lookup, graph.known_bits_memo if graph is not None else {})
+    return _DefResolver(lookup, graph.known_bits_memo if graph is not None else {}, graph, use, regs)
 
 
 class KnownBitsAndMask(PeepholeOptimizationExprBase):
@@ -307,7 +343,7 @@ class KnownBitsAndMask(PeepholeOptimizationExprBase):
     NAME = "x & C => constant for known bits"
     expr_classes = (BinaryOp,)
 
-    def optimize(self, expr: BinaryOp, *, block_defs: BlockDefs | None = None, **kwargs):
+    def optimize(self, expr: BinaryOp, *, block_defs: BlockDefs | None = None, block=None, stmt_idx=None, **kwargs):
         if expr.op != "And" or expr.floating_point or expr.vector_count:
             return None
         op0, op1 = expr.operands
@@ -316,7 +352,8 @@ class KnownBitsAndMask(PeepholeOptimizationExprBase):
         if not (isinstance(op1, Const) and isinstance(op1.value, int)) or op0.bits != expr.bits:
             return None
         mask = op1.value_int & _mask(expr.bits)
-        z, o = known_bits(op0, block_defs_resolver(block_defs), tmps=block_defs.tmps if block_defs is not None else None)
+        resolver = block_defs_resolver(block_defs, (block, stmt_idx), frame_regs(self))
+        z, o = known_bits(op0, resolver, tmps=block_defs.tmps if block_defs is not None else None)
         if (z | o) & mask != mask:
             return None
         return Const(expr.idx, o & mask, expr.bits, **expr.tags)
@@ -334,12 +371,11 @@ class KnownBitsITECondition(PeepholeOptimizationExprBase):
     NAME = "c ? a : b => a or b for a condition of known bits"
     expr_classes = (ITE,)
 
-    def optimize(self, expr: ITE, *, block_defs: BlockDefs | None = None, **kwargs):
+    def optimize(self, expr: ITE, *, block_defs: BlockDefs | None = None, block=None, stmt_idx=None, **kwargs):
         if expr.cond.bits != 1 or isinstance(expr.cond, Const):
             return None
-        z, o = known_bits(
-            expr.cond, block_defs_resolver(block_defs), tmps=block_defs.tmps if block_defs is not None else None
-        )
+        resolver = block_defs_resolver(block_defs, (block, stmt_idx), frame_regs(self))
+        z, o = known_bits(expr.cond, resolver, tmps=block_defs.tmps if block_defs is not None else None)
         if z & 1:
             return expr.iffalse
         if o & 1:

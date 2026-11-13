@@ -266,10 +266,38 @@ class TestFlagsWordBitThroughVVar(unittest.TestCase):
             bd = BlockDefs((), all_defs=GraphVVarDefs(graph))
             return [self.opt.optimize(read, block_defs=bd, block=blk, stmt_idx=i) for i in (1, 2)]
 
-        # the callee may write everything from the address that it received up to the frame base
-        before, after = read_after(-0x28)
-        assert before is not None and after is None
-        assert None not in read_after(-0x18)
+        # the callee may write any local once it receives the address of a local below or above the slot
+        for off in (-0x28, -0x18):
+            before, after = read_after(off)
+            assert before is not None and after is None
+        # an incoming argument is another object
+        assert None not in read_after(0x8)
+
+    def test_copy_of_an_escaped_stack_slot(self):
+        # `s = 1; f(&s); t = s | zext(c) << 1; t & 2`
+        # Nothing is known about s where t reads s.
+        c = VirtualVariable(self.m.next_atom(), 2, 1, VirtualVariableCategory.REGISTER, oident=24)
+
+        def run(escaped_off):
+            s = lambda: VirtualVariable(self.m.next_atom(), 20, 64, VirtualVariableCategory.STACK, oident=-0x20)
+            esc = VirtualVariable(self.m.next_atom(), 21, 64, VirtualVariableCategory.STACK, oident=escaped_off)
+            call = Call(self.m.next_atom(), "f", args=[UnaryOp(self.m.next_atom(), "Reference", esc, bits=64)], bits=64)
+            stmts = [
+                Assignment(self.m.next_atom(), s(), self._c(1)),
+                SideEffectStatement(self.m.next_atom(), call),
+                Assignment(self.m.next_atom(), self._v(22, 48), self._bin("Or", s(), self._flag(c, 2))),
+            ]
+            blk = Block(0x10, 1, statements=stmts)
+            graph = networkx.DiGraph()
+            graph.add_node(blk)
+            bd = BlockDefs((), all_defs=GraphVVarDefs(graph))
+            read = self._bin("And", self._v(22, 48), self._c(2))
+            return self.opt.optimize(read, block_defs=bd, block=blk, stmt_idx=3)
+
+        assert run(-0x28) is None
+        assert run(-0x18) is None
+        out = run(0x8)
+        assert out is not None and equivalent(self._flag(c, 2), out)
 
 
 if __name__ == "__main__":

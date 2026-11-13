@@ -1504,7 +1504,10 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         assert self.func_args is not None
         self._ail_graph = self._transform_to_ssa_level1(self._ail_graph, self.func_args)
         if self.vm_deobfuscation:
-            fold_stack_select_loads(self._ail_graph, self._ail_manager)
+            arch = self.project.arch
+            bp = None if self.function.info.get("bp_as_gpr", False) else arch.bp_offset
+            frame_regs = tuple(off for off in (arch.sp_offset, bp) if off is not None)
+            fold_stack_select_loads(self._ail_graph, self._ail_manager, frame_regs)
 
         # Run simplification passes
         self._update_progress(49.0, text="Running simplifications 1.5")

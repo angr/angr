@@ -7,7 +7,7 @@ import archinfo
 from angr.ailment.expression import BinaryOp, Const, Convert, Expression, Extract, Insert, UnaryOp
 
 from .base import PeepholeOptimizationExprBase
-from .known_bits import block_defs_resolver, known_bits
+from .known_bits import block_defs_resolver, frame_regs, known_bits
 from .masked_insert import _extract_shift, _insert_shift, _visibly_fp
 
 _MAX_SCALAR_BITS = 64
@@ -154,9 +154,9 @@ class VMInsertSimplifier(PeepholeOptimizationExprBase):
     NAME = "Fold self-referential partial-register Inserts"
     expr_classes = (Insert, Convert, BinaryOp)
 
-    def optimize(self, expr: Expression, *, block_defs=None, **kwargs):
+    def optimize(self, expr: Expression, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
         if isinstance(expr, Insert):
-            return self._optimize_insert(expr, block_defs)
+            return self._optimize_insert(expr, block_defs, (block, stmt_idx))
         if isinstance(expr, Convert):
             return self._optimize_convert(expr)
         if isinstance(expr, BinaryOp) and expr.op == "Concat":
@@ -243,7 +243,7 @@ class VMInsertSimplifier(PeepholeOptimizationExprBase):
             canon = None if e_shift is None else self.part(candidate.base, e_shift, candidate.bits)
         return canon is not None and canon.likes(low)
 
-    def _optimize_insert(self, expr: Insert, block_defs=None) -> Expression | None:
+    def _optimize_insert(self, expr: Insert, block_defs=None, use=None) -> Expression | None:
         if expr.bits > _MAX_SCALAR_BITS or _visibly_fp(expr.value) or _visibly_fp(expr.base):
             return None
         shift = _insert_shift(expr)
@@ -288,7 +288,7 @@ class VMInsertSimplifier(PeepholeOptimizationExprBase):
                 if kv is None or x.bits != expr.bits:
                     continue
                 inner = Insert(self.manager.next_atom(), x, expr.offset, value, expr.endness, **expr.tags)
-                simplified = self._optimize_insert(inner, block_defs)
+                simplified = self._optimize_insert(inner, block_defs, use)
                 if simplified is None:
                     break
                 kv = (kv | hole) & full if base.op == "And" else kv & full & ~hole
@@ -297,7 +297,7 @@ class VMInsertSimplifier(PeepholeOptimizationExprBase):
                 k = Const(self.manager.next_atom(), kv, expr.bits)
                 return BinaryOp(expr.idx, base.op, [simplified, k], False, bits=expr.bits, **expr.tags)
 
-        zeros, ones = known_bits(base, block_defs_resolver(block_defs))
+        zeros, ones = known_bits(base, block_defs_resolver(block_defs, use, frame_regs(self)))
         if (zeros | ones) & full & ~hole == full & ~hole:
             m = self.manager
             part = value

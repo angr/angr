@@ -4,7 +4,7 @@ from angr.ailment.expression import BinaryOp, Const
 
 from .base import PeepholeOptimizationExprBase
 from .bool_scaled_mask import _int_const
-from .known_bits import block_defs_resolver, known_bits
+from .known_bits import block_defs_resolver, frame_regs, known_bits
 
 _UNSIGNED_OK = {"CmpEQ", "CmpNE", "CmpLT", "CmpLE", "CmpGT", "CmpGE"}
 
@@ -22,7 +22,7 @@ class ShiftedCmpZero(PeepholeOptimizationExprBase):
     NAME = "(x >> k) cmp 0 => x cmp 0 for known-zero low bits"
     expr_classes = (BinaryOp,)
 
-    def optimize(self, expr: BinaryOp, *, block_defs=None, **kwargs):
+    def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
         if expr.op not in _UNSIGNED_OK or expr.floating_point:
             return None
         op0, op1 = expr.operands
@@ -47,9 +47,8 @@ class ShiftedCmpZero(PeepholeOptimizationExprBase):
             op = "CmpEQ" if op == "CmpLE" else "CmpNE"
         else:
             return None
-        zeros, _ = known_bits(
-            x, block_defs_resolver(block_defs), tmps=block_defs.tmps if block_defs is not None else None
-        )
+        resolver = block_defs_resolver(block_defs, (block, stmt_idx), frame_regs(self))
+        zeros, _ = known_bits(x, resolver, tmps=block_defs.tmps if block_defs is not None else None)
         low = (1 << k) - 1
         if zeros & low != low:
             return None

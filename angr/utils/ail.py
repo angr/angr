@@ -14,15 +14,17 @@ from angr.ailment.expression import (
     DirtyExpression,
     Expression,
     FunctionLikeMacro,
+    ITE,
     Load,
     MultiStatementExpression,
     Phi,
     Register,
+    StackBaseOffset,
     Tmp,
     VirtualVariable,
     VirtualVariableCategory,
 )
-from angr.ailment.statement import Assignment, ConditionalJump, Statement
+from angr.ailment.statement import CAS, Assignment, ConditionalJump, Statement, Store
 from angr.rustylib.ailment import Statement as _RustStatement  # pylint:disable=import-error,no-name-in-module
 
 if TYPE_CHECKING:
@@ -144,8 +146,10 @@ class GraphVVarDefs(Mapping[int, Expression]):
         "_defs",
         "_frame_info",
         "_graph",
+        "_philocs",
         "_phis",
         "_resolved",
+        "_stmt_pos",
         "bool_value_memo",
         "known_bits_memo",
         "phi_known_bits",
@@ -166,45 +170,108 @@ class GraphVVarDefs(Mapping[int, Expression]):
         self.bool_value_memo: dict[int, object] = {}
         # varid -> `(block, statement index)` of the definitions in `_defs`
         self._deflocs: dict[int, tuple[Block, int]] = {}
+        # varid -> `(block, statement index, source blocks)` of the phis in `_phis`
+        self._philocs: dict[int, tuple[Block, int, list[Block | None]]] = {}
         self._frame_info = None
+        # node -> id of each of its statements -> index
+        self._stmt_pos: dict[Block, dict[int, int]] = {}
 
     def def_location(self, varid: int) -> tuple[Block, int] | None:
         self._build()
         return self._deflocs.get(varid)
 
-    def stack_read_clobbered(self, vvar: VirtualVariable, use_block: Block, use_idx: int, frame_regs) -> bool:
+    def phi_source_ends(self, varid: int) -> list[tuple[Block, int] | None]:
+        """Return where each source of a phi in `phi_sources()` is read, which is the end of the source block."""
+        self._build()
+        return [None if b is None else (b, len(b.statements)) for b in self._philocs[varid][2]]
+
+    def stack_read_clobbered(
+        self, vvar: VirtualVariable, use_block: Block, use_idx: int, frame_regs, phi: bool = False
+    ) -> bool:
         """
         Check whether a statement on some path from the definition of the stack variable to its read at
-        `(use_block, use_idx)` may write the slot without an SSA definition. This statement is a call that an
-        escaped address of the object of the slot reaches. The propagator uses this check to move frame reads.
+        `(use_block, use_idx)` may write the slot.
+        A store to a frame address that overlaps the slot may write the slot, and so may the definition of a stack
+        variable that overlaps the slot. A call or a store through a pointer may write the slot when a frame address
+        on the same side of the frame base has escaped.
+        When `phi` is True, a variable defined by a phi counts as defined at the phi.
         """
         loc = self.def_location(vvar.varid)
+        if loc is None and phi and vvar.varid in self._philocs:
+            loc = self._philocs[vvar.varid][:2]
         if loc is None:
             return True
         if self._frame_info is None:
             # pylint:disable=import-outside-toplevel
             from angr.analyses.decompiler.block_walkers import PURE_INTRINSIC_CALLS
-            from angr.analyses.s_propagator import _FLAG_HELPER_CALLS, _addr_region, _FrameEscapeCollector
+            from angr.analyses.s_propagator import (
+                _FLAG_HELPER_CALLS,
+                _addr_region,
+                _frame_addr,
+                _FrameEscapeCollector,
+            )
 
             collector = _FrameEscapeCollector(frame_regs, PURE_INTRINSIC_CALLS | _FLAG_HELPER_CALLS)
             sites: dict[Block, list[tuple[int, tuple[float, float]]]] = {}
+            # statements that may write any slot whose address escaped
             writers: dict[Block, list[int]] = {}
+            # `(statement index, start, end)` of the frame bytes that a statement writes
+            frame_writes: dict[Block, list[tuple[int, float, float]]] = {}
             for block in self._graph.nodes():
                 for idx, stmt in enumerate(block.statements):
                     collector.reset()
                     collector.walk_statement(stmt, block, idx)
                     for addr in collector.escaped:
-                        sites.setdefault(block, []).append((idx, _addr_region(addr, None)))
-                    if collector.writes:
+                        # object bounds are unknown, so the address may reach its whole side of the frame base
+                        for off in set(addr) - {None} or {None}:
+                            sites.setdefault(block, []).append((idx, _addr_region((None, off), None)))
+                    wild = collector.writes
+                    if isinstance(stmt, (Store, CAS)):
+                        addr = _frame_addr(stmt.addr, frame_regs)
+                        if addr is not None:
+                            size = stmt.size if isinstance(stmt, Store) else None
+                            offsets = None if addr[0] is not None or size is None else self._frame_offsets(stmt.addr)
+                            if offsets is None:
+                                regions = [_addr_region(addr, size)]
+                            else:
+                                regions = [(off, off + size) for off in offsets]
+                            frame_writes.setdefault(block, []).extend((idx, *region) for region in regions)
+                        elif not isinstance(stmt.addr, Const):
+                            # the store goes through a pointer that may hold any escaped frame address
+                            wild = True
+                    elif (
+                        isinstance(stmt, Assignment)
+                        and isinstance(stmt.dst, VirtualVariable)
+                        and stmt.dst.was_stack
+                        and not isinstance(stmt.src, Phi)
+                    ):
+                        dst = stmt.dst
+                        frame_writes.setdefault(block, []).append((idx, dst.stack_offset, dst.stack_offset + dst.size))
+                    if wild:
                         writers.setdefault(block, []).append(idx)
-            self._frame_info = sites, writers, {(block.addr, block.idx): block for block in self._graph.nodes()}
-        sites, writers, nodes = self._frame_info
-        if not writers:
+            self._frame_info = (
+                sites,
+                writers,
+                frame_writes,
+                {(block.addr, block.idx): block for block in self._graph.nodes()},
+            )
+        sites, writers, frame_writes, nodes = self._frame_info
+        if not writers and not frame_writes:
             return False
         use_node = nodes.get((use_block.addr, use_block.idx))
         if use_node is None:
             return True
+        if use_node is not use_block:
+            # `use_block` is a rewritten copy of the node with statements removed or replaced. We place the read
+            # before the first statement at or after the read that the node still holds.
+            pos = self._stmt_pos.get(use_node)
+            if pos is None:
+                pos = self._stmt_pos[use_node] = {id(stmt): i for i, stmt in enumerate(use_node.statements)}
+            use_idx = next(
+                (pos[id(stmt)] for stmt in use_block.statements[use_idx:] if id(stmt) in pos), len(use_node.statements)
+            )
         def_block, def_idx = loc
+        lo, hi = vvar.stack_offset, vvar.stack_offset + vvar.size
         # writers between the definition and the read, plus writers after the read when a loop runs the read again
         between = []
         visited = set()
@@ -219,12 +286,14 @@ class GraphVVarDefs(Mapping[int, Expression]):
                 visited.add(block)
                 end = len(block.statements)
             start = def_idx + 1 if block is def_block else 0
+            for i, wlo, whi in frame_writes.get(block, ()):
+                if start <= i < end and wlo < hi and lo < whi:
+                    return True
             between += [(block, i) for i in writers.get(block, ()) if start <= i < end]
             if block is not def_block:
                 queue.extend((pred, False) for pred in self._graph.predecessors(block))
         if not between:
             return False
-        lo, hi = vvar.stack_offset, vvar.stack_offset + vvar.size
         first_escape = {}
         for block, block_sites in sites.items():
             idxs = [idx for idx, (rlo, rhi) in block_sites if rlo < hi and lo < rhi]
@@ -247,10 +316,52 @@ class GraphVVarDefs(Mapping[int, Expression]):
             queue.extend(self._graph.predecessors(block))
         return False
 
+    def _frame_offsets(self, addr: Expression) -> set[int] | None:
+        """
+        Return the frame offsets that an indexed frame address may take when its index is one of finitely many
+        constants. We accept sums of constants, selects of constants, and register variables defined as sums or
+        selects of constants. Return None when the offsets are unknown.
+        """
+        bits = addr.bits
+        mask = (1 << bits) - 1
+
+        def values(expr: Expression, seen: frozenset[int]) -> set[int] | None:
+            if isinstance(expr, Const):
+                return {expr.value_int & mask} if isinstance(expr.value, int) else None
+            if isinstance(expr, StackBaseOffset):
+                return {expr.offset & mask}
+            if isinstance(expr, UnaryOp) and expr.op == "Reference":
+                operand = expr.operand
+                if isinstance(operand, VirtualVariable) and operand.was_stack:
+                    return {operand.stack_offset & mask}
+                return None
+            if expr.bits != bits:
+                return None
+            if isinstance(expr, ITE):
+                t, f = values(expr.iftrue, seen), values(expr.iffalse, seen)
+                return None if t is None or f is None else t | f
+            if isinstance(expr, BinaryOp) and expr.op in {"Add", "Sub"}:
+                a, b = (values(op, seen) for op in expr.operands)
+                if a is None or b is None:
+                    return None
+                sign = 1 if expr.op == "Add" else -1
+                return {(x + sign * y) & mask for x in a for y in b}
+            if isinstance(expr, VirtualVariable) and not expr.was_stack and expr.varid not in seen:
+                src = self.get(expr.varid)
+                if src is not None:
+                    return values(src, seen | {expr.varid})
+            return None
+
+        found = values(addr, frozenset())
+        if found is None:
+            return None
+        return {v - (1 << bits) if v >> (bits - 1) else v for v in found}
+
     def _build(self) -> dict[int, tuple[Expression, dict[int, Expression], int | None]]:
         if self._defs is None:
             defs: dict[int, tuple[Expression, dict[int, Expression], int | None] | None] = {}
             phis: dict[int, tuple[int, list[VirtualVariable | None]] | None] = {}
+            nodes = {(block.addr, block.idx): block for block in self._graph.nodes()}
             for block in self._graph.nodes():
                 tmps = BlockDefs(block.statements).tmps
                 for idx, stmt in enumerate(block.statements):
@@ -260,6 +371,7 @@ class GraphVVarDefs(Mapping[int, Expression]):
                             phis[dst.varid] = None
                         elif isinstance(stmt.src, Phi):
                             phis[dst.varid] = (dst.bits, [v for _, v in stmt.src.src_and_vvars])
+                            self._philocs[dst.varid] = block, idx, [nodes.get(k) for k, _ in stmt.src.src_and_vvars]
                         # a second definition (even within one block) disqualifies the vvar
                         if dst.varid in defs or isinstance(stmt.src, Phi):
                             defs[dst.varid] = None
@@ -269,6 +381,9 @@ class GraphVVarDefs(Mapping[int, Expression]):
                             self._deflocs[dst.varid] = block, idx
             self._defs = {varid: d for varid, d in defs.items() if d is not None}
             self._phis = {varid: srcs for varid, srcs in phis.items() if srcs is not None}
+            # we only keep the locations of the unique definitions
+            self._deflocs = {varid: loc for varid, loc in self._deflocs.items() if varid in self._defs}
+            self._philocs = {varid: loc for varid, loc in self._philocs.items() if varid in self._phis}
         return self._defs
 
     def phi_sources(self) -> Mapping[int, tuple[int, list[VirtualVariable | None]]]:
