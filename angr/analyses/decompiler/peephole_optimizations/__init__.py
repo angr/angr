@@ -113,6 +113,7 @@ from .vm_const_intrinsics import (
     ExpCmpNEToCmpNE,
     XorAllOnes,
 )
+from .vm_bit_mask import BitToMask, InnerMaskUnderMask, OrOfMasks
 from .vm_bit_test import BitMinusOneToITE, ScaledBitTest, SingleBitZeroTest
 from .sign_overflow_compare import ComplementCompare, OrderedOrEqual, SignOverflowCompare
 from .vm_protect_sub_as_not import VMPSubAsNot
@@ -255,6 +256,9 @@ VM_PEEPHOLE_OPTS: list[Any] = [
     SingleBitZeroTest,
     ScaledBitTest,
     BitMinusOneToITE,
+    BitToMask,
+    InnerMaskUnderMask,
+    OrOfMasks,
     SignOverflowCompare,
     OrderedOrEqual,
     ComplementCompare,
