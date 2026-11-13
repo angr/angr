@@ -135,6 +135,13 @@ class _FormulaBitReader(_BitReader):
 
     def _bit(self, expr: Expression, k: int) -> Expression | None:
         r = super()._bit(expr, k)
+        if r is None and k == 0 and isinstance(expr, BinaryOp) and expr.op in {"Add", "Sub"}:
+            # no carry or borrow reaches bit 0
+            op0, op1 = expr.operands
+            if not (expr.floating_point or expr.vector_count) and op0.bits == op1.bits == expr.bits:
+                a, b = self.bit(op0, 0), self.bit(op1, 0)
+                if a is not None and b is not None:
+                    r = self._join("CmpNE", a, b)
         if r is not None and isinstance(expr, VirtualVariable) and not _pure_vvars(r, []):
             return None
         return r
