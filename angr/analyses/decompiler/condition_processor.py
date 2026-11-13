@@ -1037,7 +1037,10 @@ class ConditionProcessor:
                 self.ail_manager.next_atom(), cond_.args[0], cond_.size(), **tags
             ),
             "__neg__": lambda cond_, tags: _unary_op_reduce(UnaryOpKind.Neg, cond_.args[0], tags),
-            "__invert__": lambda cond_, tags: _unary_op_reduce(UnaryOpKind.BitwiseNeg, cond_.args[0], tags),
+            # for one bit, `~b` is `!b`, because C promotes `~b` to an int that is never zero
+            "__invert__": lambda cond_, tags: _unary_op_reduce(
+                UnaryOpKind.Not if cond_.size() == 1 else UnaryOpKind.BitwiseNeg, cond_.args[0], tags
+            ),
             "And": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.LogicalAnd, cond_.args, tags),
             "Or": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.LogicalOr, cond_.args, tags),
             "__le__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.CmpLE, cond_.args, tags, signed=True),
@@ -1054,8 +1057,13 @@ class ConditionProcessor:
             "ULE": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.CmpLE, cond_.args, tags),
             "__eq__": lambda cond_, tags: _cmp_reduce(BinaryOpKind.CmpEQ, cond_, tags),
             "__ne__": lambda cond_, tags: _cmp_reduce(BinaryOpKind.CmpNE, cond_, tags),
-            "__add__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.Add, cond_.args, tags, signed=False),
-            "__sub__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.Sub, cond_.args, tags),
+            # for one bit, the sum and the difference are both the exclusive or
+            "__add__": lambda cond_, tags: _binary_op_reduce(
+                BinaryOpKind.Xor if cond_.size() == 1 else BinaryOpKind.Add, cond_.args, tags, signed=False
+            ),
+            "__sub__": lambda cond_, tags: _binary_op_reduce(
+                BinaryOpKind.Xor if cond_.size() == 1 else BinaryOpKind.Sub, cond_.args, tags
+            ),
             "__mul__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.Mul, cond_.args, tags),
             "__xor__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.Xor, cond_.args, tags),
             "__or__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.Or, cond_.args, tags, signed=False),
