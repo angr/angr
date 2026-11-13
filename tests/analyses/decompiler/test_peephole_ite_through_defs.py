@@ -4,6 +4,8 @@ from __future__ import annotations
 
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
+import itertools
+import random
 import unittest
 
 import networkx
@@ -13,16 +15,19 @@ from angr.ailment import Block
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
+    Call,
     Const,
     Convert,
     Load,
+    StackBaseOffset,
     UnaryOp,
     VirtualVariable,
     VirtualVariableCategory,
 )
 from angr.ailment.manager import Manager
-from angr.ailment.statement import Assignment
+from angr.ailment.statement import Assignment, SideEffectStatement
 from angr.analyses.decompiler.peephole_optimizations import ITEConstArms
+from angr.analyses.decompiler.peephole_optimizations.vm_bool_select import _f_chain, _f_not, _f_same
 from angr.utils.ail import BlockDefs, GraphVVarDefs
 
 from .ail_equivalence import equivalent
@@ -58,6 +63,8 @@ class TestITEConstArmsThroughDefs(unittest.TestCase):
             return defs.get(e.varid, e)
         if isinstance(e, BinaryOp):
             return BinaryOp(e.idx, e.op, [self._inline(o, defs) for o in e.operands], e.signed, bits=e.bits)
+        if isinstance(e, UnaryOp):
+            return UnaryOp(e.idx, e.op, self._inline(e.operand, defs), bits=e.bits)
         if isinstance(e, ITE):
             return ITE(e.idx, self._inline(e.cond, defs), e.iftrue, e.iffalse)
         return e
@@ -85,6 +92,86 @@ class TestITEConstArmsThroughDefs(unittest.TestCase):
         assert self.opt.optimize(expr) is None
         expr = self._bin("Xor", self._ite(self._bit0(self._v(4)), 180, 131), self._ite(self._bit0(s2), 81, 209))
         assert self.opt.optimize(expr, block_defs=bd) is None
+
+    def test_conditions_testing_the_same_bit_formula(self):
+        # We compare bit 6 of ~w, where `w = ~((x | C) ^ (y | C))` and C is clear at bit 6, with bit 6 of `x ^ y`
+        # under a doubled mask.
+        bits = 8
+        x, y, f, w = (self._v(i, bits) for i in (1, 2, 3, 4))
+        c = lambda v: self._c(v, bits)
+        neg = lambda e: UnaryOp(self.m.next_atom(), "BitwiseNeg", e, bits=bits)
+        test = lambda e: self._bin("CmpNE", e, c(0), bits=1)
+        wdef = neg(self._bin("Xor", self._bin("Or", x, c(0x82)), self._bin("Or", y, c(0x82))))
+        _, defs = self._graph([(w, wdef)])
+        bd = BlockDefs((), all_defs=defs)
+        c1 = test(self._bin("And", self._bin("And", neg(f), self._bin("And", c(64), neg(w))), c(64)))
+        c2 = test(self._bin("And", self._bin("And", neg(f), self._bin("And", self._bin("Xor", y, x), c(64))), c(64)))
+        for op in ("Or", "And", "Add", "Xor"):
+            expr = self._bin(op, self._ite(c1, 0, 0x5F, bits), self._ite(c2, 0, 0x5F, bits))
+            out = self.opt.optimize(expr, block_defs=bd)
+            assert isinstance(out, ITE) and isinstance(out.iftrue, Const) and isinstance(out.iffalse, Const), op
+            assert equivalent(self._inline(expr, {4: wdef}), self._inline(out, {4: wdef})), op
+        # the exclusive or is written with And and Or, behind two more definitions
+        p, q = self._v(5, bits), self._v(6, bits)
+        pdef, qdef = self._bin("And", neg(x), c(0x7D)), self._bin("And", neg(y), c(0x7D))
+        _, defs2 = self._graph([(p, pdef), (q, qdef)])
+        bd2 = BlockDefs((), all_defs=defs2)
+        inner = self._bin("And", self._bin("Or", self._bin("Or", x, c(0x82)), y), self._bin("Or", q, p))
+        c3 = test(self._bin("And", self._bin("And", neg(f), self._bin("And", c(64), inner)), c(64)))
+        for a, b in ((c3, c2), (c2, c3)):
+            expr = self._bin("And", self._ite(a, 0, 0x5F, bits), self._ite(b, 0, 0x5F, bits))
+            out = self.opt.optimize(expr, block_defs=bd2)
+            assert isinstance(out, ITE) and isinstance(out.iftrue, Const)
+            sub = {5: pdef, 6: qdef}
+            assert equivalent(self._inline(expr, sub), self._inline(out, sub))
+        # `(x | y) & (~x | y)` is not `x ^ y`
+        _, defs3 = self._graph([(p, pdef), (q, self._bin("And", y, c(0x7D)))])
+        expr = self._bin("And", self._ite(c3, 0, 0x5F, bits), self._ite(c2, 0, 0x5F, bits))
+        assert self.opt.optimize(expr, block_defs=BlockDefs((), all_defs=defs3)) is None
+        # another bit of w, the complement of the formula, or a constant set at the tested bit is another condition
+        expr = self._bin("Or", self._ite(c1, 0, 0x5F, bits), self._ite(c2, 0, 0x5F, bits))
+        assert self.opt.optimize(expr) is None
+        for other in (
+            test(self._bin("And", self._bin("And", neg(f), self._bin("And", c(32), neg(w))), c(32))),
+            test(self._bin("And", self._bin("And", neg(f), self._bin("And", c(64), w)), c(64))),
+            test(self._bin("And", self._bin("And", neg(f), self._bin("And", c(2), neg(w))), c(2))),
+        ):
+            expr = self._bin("Or", self._ite(other, 0, 0x5F, bits), self._ite(c2, 0, 0x5F, bits))
+            assert self.opt.optimize(expr, block_defs=bd) is None
+
+    def test_formula_spelling_keeps_the_truth_table(self):
+        rng = random.Random(7)
+        leaves = [("leaf", self._v(i, 1)) for i in (1, 2, 3)]
+
+        def gen(d):
+            if d == 0 or rng.random() < 0.25:
+                return rng.choice(leaves)
+            k = rng.choice(["not", "and", "or", "xor"])
+            return ("not", gen(d - 1)) if k == "not" else (k, [gen(d - 1) for _ in range(rng.choice([2, 2, 3]))])
+
+        def ev(f, env):
+            if f[0] == "leaf":
+                return env[f[1].varid]
+            if f[0] == "not":
+                return not ev(f[1], env)
+            vs = [ev(t, env) for t in f[1]]
+            return all(vs) if f[0] == "and" else any(vs) if f[0] == "or" else sum(vs) % 2 == 1
+
+        def spell(f):
+            if f[0] == "leaf":
+                return f
+            return _f_not(spell(f[1])) if f[0] == "not" else _f_chain(f[0], [spell(t) for t in f[1]])
+
+        envs = [dict(zip((1, 2, 3), bits)) for bits in itertools.product((False, True), repeat=3)]
+        matched = 0
+        for _ in range(3000):
+            a, b = gen(4), gen(4)
+            sa, sb = spell(a), spell(b)
+            assert all(ev(a, e) == ev(sa, e) for e in envs)
+            if _f_same(sa, sb):
+                matched += 1
+                assert all(ev(a, e) == ev(b, e) for e in envs)
+        assert matched > 20
 
     def test_variable_defined_as_a_select(self):
         x, w = self._v(1), self._v(5, 8)
@@ -131,6 +218,31 @@ class TestITEConstArmsThroughDefs(unittest.TestCase):
         _, defs = self._graph([(x, self._v(4)), (v, s), (x, y)])
         expr = self._bin("Xor", self._ite(self._bit0(v), 180, 131), self._ite(self._bit0(s), 81, 209))
         assert self.opt.optimize(expr, block_defs=BlockDefs((), all_defs=defs)) is None
+
+    def test_bit_formula_over_an_escaped_stack_slot(self):
+        # `s = Conv(1->32, p); f(&s)`
+        # Bit 1 of `s | x` is bit 1 of x only while s still holds 0 or 1.
+        asg = lambda dst, src: Assignment(self.m.next_atom(), dst, src)
+        s, x, t = self._s(7, -0x10, 32), self._v(1, 32), self._v(2, 32)
+        bit1 = lambda e: self._bin("CmpNE", self._bin("And", e, self._c(2, 32)), self._c(0, 32), bits=1)
+        sdef = asg(s, Convert(self.m.next_atom(), 1, 32, False, self._v(3, 1)))
+        call = Call(self.m.next_atom(), "f", args=[StackBaseOffset(self.m.next_atom(), 64, -0x10)])
+        escape = SideEffectStatement(self.m.next_atom(), call)
+        merged = lambda: self._bin("Or", s, x)
+
+        def fold(stmts, word, idx):
+            blk = Block(0x10, 1, statements=stmts)
+            graph = networkx.DiGraph()
+            graph.add_node(blk)
+            bd = BlockDefs(blk.statements, all_defs=GraphVVarDefs(graph))
+            expr = self._bin("Xor", self._ite(bit1(word), 0x11, 0x22), self._ite(bit1(x), 0x11, 0x44))
+            return self.opt.optimize(expr, block_defs=bd, block=blk, stmt_idx=idx)
+
+        assert isinstance(fold([sdef, escape], merged(), 1), ITE)
+        assert fold([sdef, escape], merged(), 2) is None
+        # through a copy, what counts is where the copy reads the slot
+        assert isinstance(fold([sdef, asg(t, merged()), escape], t, 3), ITE)
+        assert fold([sdef, escape, asg(t, merged())], t, 3) is None
 
     def test_condition_that_reads_memory_stays_in_place(self):
         x, w = self._v(1), self._v(5, 8)
