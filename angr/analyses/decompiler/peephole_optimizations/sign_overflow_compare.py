@@ -131,6 +131,15 @@ class _Linear:
 
 def _sign_test(e: Expression) -> tuple[Expression, bool] | None:
     """Return `(w, False)` when `e` is `w <s 0` or `w <=s -1`, and `(w, True)` when `e` is `w >=s 0` or `w >s -1`."""
+    if (
+        isinstance(e, Convert)
+        and e.from_bits == 1
+        and not e.is_signed
+        and e.from_type == Convert.TYPE_INT
+        and e.to_type == Convert.TYPE_INT
+    ):
+        # zext(p) == zext(q) iff p == q
+        e = e.operand
     if not (isinstance(e, BinaryOp) and e.signed and not e.floating_point):
         return None
     w, c = e.operands
@@ -179,7 +188,7 @@ class SignOverflowCompare(PeepholeOptimizationExprBase):
 
     `==` or the complemented result gives the negation. A NOR-based VM subtracts with `~(~a + b)`.
     The sign difference of the operands may be written `~(x ^ y)`, the result may be in any linear form, a sign test
-    may be `>= 0`, and the inequality may be `(p || q) && (!p || !q)`.
+    may be `>= 0` or zero-extended as `Conv(1->32, w <s 0)`, and the inequality may be `(p || q) && (!p || !q)`.
     """
 
     __slots__ = ()
