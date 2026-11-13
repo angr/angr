@@ -3594,7 +3594,7 @@ class AILSimplifier(Analysis):
                     continue
                 assert loc.block_addr is not None and loc.stmt_idx is not None
                 stmt = blocks_dict[(loc.block_addr, loc.block_idx)].statements[loc.stmt_idx]
-                if self._statement_has_call_exprs(stmt) or (
+                if (self._statement_has_call_exprs(stmt) and not _is_flags_read_assignment(stmt)) or (
                     isinstance(stmt, Assignment)
                     and isinstance(stmt.src, DirtyExpression)
                     and dirty_has_side_effects(stmt.src)
