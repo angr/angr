@@ -146,6 +146,7 @@ class GraphVVarDefs(Mapping[int, Expression]):
         "_defs",
         "_frame_info",
         "_graph",
+        "_multi",
         "_philocs",
         "_phis",
         "_resolved",
@@ -172,6 +173,8 @@ class GraphVVarDefs(Mapping[int, Expression]):
         self._deflocs: dict[int, tuple[Block, int]] = {}
         # varid -> `(block, statement index, source blocks)` of the phis in `_phis`
         self._philocs: dict[int, tuple[Block, int, list[Block | None]]] = {}
+        # ids of the vvars defined more than once
+        self._multi: set[int] = set()
         self._frame_info = None
         # node -> id of each of its statements -> index
         self._stmt_pos: dict[Block, dict[int, int]] = {}
@@ -179,6 +182,11 @@ class GraphVVarDefs(Mapping[int, Expression]):
     def def_location(self, varid: int) -> tuple[Block, int] | None:
         self._build()
         return self._deflocs.get(varid)
+
+    def redefined(self, varid: int) -> bool:
+        """Check whether the vvar has more than one definition, so the graph is not in SSA form for the vvar."""
+        self._build()
+        return varid in self._multi
 
     def phi_source_ends(self, varid: int) -> list[tuple[Block, int] | None]:
         """Return where each source of a phi in `phi_sources()` is read, which is the end of the source block."""
@@ -369,6 +377,7 @@ class GraphVVarDefs(Mapping[int, Expression]):
                         dst = stmt.dst
                         if dst.varid in defs:
                             phis[dst.varid] = None
+                            self._multi.add(dst.varid)
                         elif isinstance(stmt.src, Phi):
                             phis[dst.varid] = (dst.bits, [v for _, v in stmt.src.src_and_vvars])
                             self._philocs[dst.varid] = block, idx, [nodes.get(k) for k, _ in stmt.src.src_and_vvars]

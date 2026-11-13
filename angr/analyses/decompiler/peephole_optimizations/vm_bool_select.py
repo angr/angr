@@ -1,10 +1,22 @@
 from __future__ import annotations
 
-from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Expression, Extract, Insert, Load, UnaryOp
+from angr.ailment.expression import (
+    ITE,
+    BinaryOp,
+    Const,
+    Convert,
+    Expression,
+    Extract,
+    Insert,
+    Load,
+    UnaryOp,
+    VirtualVariable,
+)
 
 from .and_mask_pruning import _bool_times_const, _pow2_operand, bit_support
 from .base import PeepholeOptimizationExprBase
 from .constant_derefs import ReadOnlyConstantDereferences
+from .flags_word_bit import VVarDefReader, frame_regs
 from .masked_insert import _extract_shift, _insert_shift, _visibly_fp
 
 
@@ -62,6 +74,54 @@ def same_value(a: Expression, b: Expression, depth: int = 0) -> bool:
     if _SWAPPED_CMP.get(a.op) == b.op:
         return same_value(a0, b1, depth + 1) and same_value(a1, b0, depth + 1)
     return False
+
+
+def same_value_through_defs(a: Expression, b: Expression, reader: VVarDefReader, use) -> bool:
+    """
+    Check `same_value`, where a variable also equals its definition.
+    `use` is the block and the statement index where both expressions are evaluated.
+    """
+    return _same_through_defs(a, b, reader, use, use)
+
+
+def _same_through_defs(a: Expression, b: Expression, reader: VVarDefReader, use_a, use_b) -> bool:
+    if use_a == use_b and same_value(a, b):
+        return True
+    if isinstance(a, VirtualVariable) and isinstance(b, VirtualVariable) and a.varid == b.varid:
+        # the same vvar is read at two places
+        return reader.stable(a, use_a) and reader.stable(b, use_b)
+    for x, y, use_x, use_y, flip in ((a, b, use_a, use_b, False), (b, a, use_b, use_a, True)):
+        if isinstance(x, VirtualVariable):
+            r = reader.read(x, use_x)
+            if r is not None:
+                if flip:
+                    return _same_through_defs(y, r[0], reader, use_y, r[1])
+                return _same_through_defs(r[0], y, reader, r[1], use_y)
+    if a.bits != b.bits:
+        return False
+    if isinstance(a, Const) and isinstance(b, Const):
+        return a.likes(b)
+    if isinstance(a, UnaryOp) and isinstance(b, UnaryOp):
+        return a.op == b.op and _same_through_defs(a.operand, b.operand, reader, use_a, use_b)
+    if isinstance(a, Convert) and isinstance(b, Convert):
+        return (
+            (a.from_bits, a.is_signed, a.from_type, a.to_type) == (b.from_bits, b.is_signed, b.from_type, b.to_type)
+            and a.rounding_mode == b.rounding_mode
+            and _same_through_defs(a.operand, b.operand, reader, use_a, use_b)
+        )
+    if not (isinstance(a, BinaryOp) and isinstance(b, BinaryOp)):
+        return False
+    if a.signed != b.signed or a.floating_point or b.floating_point or a.vector_count or b.vector_count:
+        return False
+    a0, a1 = a.operands
+    b0, b1 = b.operands
+
+    def both(x0, y0, x1, y1) -> bool:
+        return _same_through_defs(x0, y0, reader, use_a, use_b) and _same_through_defs(x1, y1, reader, use_a, use_b)
+
+    if a.op == b.op:
+        return both(a0, b0, a1, b1) or (a.op in _COMMUTATIVE and both(a0, b1, a1, b0))
+    return _SWAPPED_CMP.get(a.op) == b.op and both(a0, b1, a1, b0)
 
 
 def _eval_binop(op: str, a: int, b: int, bits: int, signed: bool) -> tuple[int, int] | None:
@@ -234,17 +294,19 @@ class ITEConstArms(PeepholeOptimizationExprBase):
     NAME = "fold constant computation through c ? a : b"
     expr_classes = (BinaryOp, UnaryOp, Convert, Extract, Insert, Load, ITE)
 
-    def optimize(self, expr: Expression, **kwargs):
+    def optimize(self, expr: Expression, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
         if isinstance(expr, ITE):
             return self._optimize_ite(expr)
+        use = None if block is None or stmt_idx is None else (block, stmt_idx)
+        reader = VVarDefReader(block_defs, frame_regs(self))
         if isinstance(expr, BinaryOp):
-            return self._optimize_binop(expr)
+            return self._optimize_binop(expr, reader, use)
         if isinstance(expr, UnaryOp):
-            return self._optimize_unop(expr)
+            return self._optimize_unop(expr, reader, use)
         if isinstance(expr, Convert):
-            return self._optimize_convert(expr)
+            return self._optimize_convert(expr, reader, use)
         if isinstance(expr, Extract):
-            return self._optimize_extract(expr)
+            return self._optimize_extract(expr, reader, use)
         if isinstance(expr, Load):
             return self._optimize_load(expr)
         if isinstance(expr, Insert):
@@ -272,13 +334,31 @@ class ITEConstArms(PeepholeOptimizationExprBase):
             return UnaryOp(expr.idx, "Not", cond, bits=1, **expr.tags)
         return None
 
-    def _optimize_binop(self, expr: BinaryOp):
+    def _select(self, expr: Expression, reader: VVarDefReader, use) -> tuple[Expression, int, int] | None:
+        # we accept a constant-arm ITE, or a variable that this block defines as a constant-arm ITE whose
+        # condition has the same value at the use
+        split = _const_ite(expr)
+        if split is not None or not isinstance(expr, VirtualVariable):
+            return split
+        src = reader.read_local(expr, use)
+        if src is None:
+            return None
+        split = _const_ite(src)
+        if split is None:
+            # the definition may fold to a select in this round
+            self.fixpoint_reached = False
+            return None
+        return split if reader.movable(split[0], use) else None
+
+    def _optimize_binop(self, expr: BinaryOp, reader: VVarDefReader, use):
         if expr.floating_point:
             return None
         op0, op1 = expr.operands
-        s0, s1 = _const_ite(op0), _const_ite(op1)
+        s0, s1 = self._select(op0, reader, use), self._select(op1, reader, use)
         if s0 is not None and s1 is not None:
-            if not same_value(s0[0], s1[0]) or op0.bits != op1.bits:
+            if op0.bits != op1.bits:
+                return None
+            if not same_value(s0[0], s1[0]) and not same_value_through_defs(s0[0], s1[0], reader, use):
                 return None
             cond, a, b = s0
             r_true = _eval_binop(expr.op, a, s1[1], op0.bits, expr.signed)
@@ -297,8 +377,8 @@ class ITEConstArms(PeepholeOptimizationExprBase):
             return None
         return self._ite(expr, cond, r_true[0], r_false[0], expr.bits)
 
-    def _optimize_unop(self, expr: UnaryOp):
-        split = _const_ite(expr.operand)
+    def _optimize_unop(self, expr: UnaryOp, reader: VVarDefReader, use):
+        split = self._select(expr.operand, reader, use)
         if split is None or expr.operand.bits != expr.bits:
             return None
         cond, a, b = split
@@ -310,8 +390,8 @@ class ITEConstArms(PeepholeOptimizationExprBase):
             return self._ite(expr, cond, int(not a), int(not b), 1)
         return None
 
-    def _optimize_convert(self, expr: Convert):
-        split = _const_ite(expr.operand)
+    def _optimize_convert(self, expr: Convert, reader: VVarDefReader, use):
+        split = self._select(expr.operand, reader, use)
         if split is None or expr.from_type != Convert.TYPE_INT or expr.to_type != Convert.TYPE_INT:
             return None
         cond, a, b = split
@@ -319,8 +399,8 @@ class ITEConstArms(PeepholeOptimizationExprBase):
             a, b = _signed(a, expr.from_bits), _signed(b, expr.from_bits)
         return self._ite(expr, cond, a, b, expr.to_bits)
 
-    def _optimize_extract(self, expr: Extract):
-        split = _const_ite(expr.base)
+    def _optimize_extract(self, expr: Extract, reader: VVarDefReader, use):
+        split = self._select(expr.base, reader, use)
         if split is None:
             return None
         # the offset is in bytes and its origin depends on the endianness
