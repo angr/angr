@@ -12,6 +12,7 @@ from angr.ailment.expression import (
     BinaryOp,
     Const,
     Convert,
+    UnaryOp,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -139,7 +140,24 @@ class TestBitToMask(unittest.TestCase):
         assert inner.operands[1].op == "And" and inner.operands[0].operands[1].likes(x)
         # the inner mask drops bits that the outer mask keeps
         assert opt.optimize(m(self._bin("Or", y, m(x, 0x240000)), 0x400)) is None
-        assert opt.optimize(m(self._bin("Xor", y, m(x, 0x240400)), 0x400)) is None
+        # And, xor and complement are bitwise too. This case tests bit 6 of a merged pair of flags words.
+        neg = lambda v: UnaryOp(self.m.next_atom(), "BitwiseNeg", v, bits=v.bits)  # noqa: E731
+        either = self._bin("Or", self._bin("Or", x, self._c(0x200202)), y)
+        not_both = self._bin("Or", m(neg(x), 0xFFDFFDFD), m(neg(y), 0xFFDFFDFD))
+        e = m(self._bin("And", either, not_both), 0x40)
+        out = opt.optimize(e)
+        assert out is not None and equivalent(e, out)
+        want = self._bin("And", self._bin("Or", x, y), self._bin("Or", neg(x), neg(y)))
+        assert out.operands[0].likes(want) and out.operands[1].value == 0x40
+        e = m(self._bin("Xor", self._bin("Xor", y, self._c(0x800)), m(x, 0x240400)), 0x400)
+        out = opt.optimize(e)
+        assert out.operands[0].likes(self._bin("Xor", y, x)) and equivalent(e, out)
+        # a constant that the mask can see stays
+        e = m(self._bin("Xor", y, self._bin("Or", x, self._c(0x402))), 0x600)
+        out = opt.optimize(e)
+        assert out is None
+        e = m(self._bin("And", self._bin("Or", y, self._c(0x200)), m(x, 0x440)), 0x600)
+        assert opt.optimize(e) is None
         assert self.merge.optimize(self._bin("Xor", m(x, 0x400), m(x, 0x200000))) is None
 
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Expression
+from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Expression, UnaryOp
 
 from .base import PeepholeOptimizationExprBase
 from .bool_scaled_mask import _int_const, _log2
@@ -189,31 +189,58 @@ class OrOfMasks(PeepholeOptimizationExprBase):
 
 class InnerMaskUnderMask(PeepholeOptimizationExprBase):
     """
-    Rewrite `((x & d) | y) & c` to `(x | y) & c` when `d` keeps every bit of `c`.
+    Rewrite `E & c` to `E' & c`, where `E'` is `E` without the constants that `c` cannot see.
+    `x & d` is `x` when `d` keeps every bit of `c`, and `x | k` and `x ^ k` are `x` when `k` has no bit of `c`.
+    We look through and, or, xor and complement.
     """
 
     __slots__ = ()
 
-    NAME = "((x & d) | y) & c => (x | y) & c"
+    NAME = "E & c => E without the constants c cannot see"
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         m = _masked(expr)
-        if m is None or not (isinstance(m[0], BinaryOp) and m[0].op == "Or"):
+        if m is None:
             return None
-        leaves = _or_leaves(m[0])
-        if leaves is None:
+        inner = self._under_mask(m[0], m[1])
+        if inner is None:
             return None
-        changed = False
-        for i, leaf in enumerate(leaves):
-            lm = _masked(leaf)
-            if lm is not None and not m[1] & ~lm[1]:
-                leaves[i] = lm[0]
-                changed = True
-        if not changed:
-            return None
-        out = leaves[0]
-        for leaf in leaves[1:]:
-            out = BinaryOp(self.manager.next_atom(), "Or", [out, leaf], False, bits=expr.bits, **m[0].tags)
         mask = Const(self.manager.next_atom(), m[1], expr.bits)
-        return BinaryOp(expr.idx, "And", [out, mask], False, bits=expr.bits, **expr.tags)
+        return BinaryOp(expr.idx, "And", [inner, mask], False, bits=expr.bits, **expr.tags)
+
+    def _under_mask(self, expr: Expression, c: int) -> Expression | None:
+        """Rebuild `expr` for a reader of the bits `c` only, or return None when `expr` is unchanged."""
+        if isinstance(expr, UnaryOp):
+            if expr.op != "BitwiseNeg" or expr.operand.bits != expr.bits:
+                return None
+            inner = self._under_mask(expr.operand, c)
+            if inner is None:
+                return None
+            return UnaryOp(self.manager.next_atom(), "BitwiseNeg", inner, bits=expr.bits, **expr.tags)
+        if not isinstance(expr, BinaryOp) or expr.op not in {"And", "Or", "Xor"}:
+            return None
+        if expr.floating_point or expr.vector_count:
+            return None
+        op0, op1 = expr.operands
+        if op0.bits != expr.bits or op1.bits != expr.bits:
+            return None
+        for k, x in ((op0, op1), (op1, op0)):
+            v = _int_const(k)
+            if v is None:
+                continue
+            v &= (1 << expr.bits) - 1
+            # the bits of `c` that the constant leaves to `x`
+            seen = c & v if expr.op == "And" else c & ~v if expr.op == "Or" else c
+            if seen == c and (expr.op == "And" or not c & v):
+                return self._under_mask(x, c) or x
+            inner = self._under_mask(x, seen)
+            if inner is None:
+                return None
+            return BinaryOp(self.manager.next_atom(), expr.op, [inner, k], False, bits=expr.bits, **expr.tags)
+        new0, new1 = self._under_mask(op0, c), self._under_mask(op1, c)
+        if new0 is None and new1 is None:
+            return None
+        return BinaryOp(
+            self.manager.next_atom(), expr.op, [new0 or op0, new1 or op1], False, bits=expr.bits, **expr.tags
+        )
