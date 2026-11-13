@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Convert, Expression, UnaryOp, VirtualVariable
+from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Expression, UnaryOp, VirtualVariable
 
 from .base import PeepholeOptimizationExprBase
 from .bool_scaled_mask import _int_const, _log2
 from .flags_word_bit import VVarDefReader, frame_regs
+from .known_bits import block_defs_resolver, known_bits
 from .vm_bool_select import same_value
 
 _MAX_DEPTH = 16
@@ -258,3 +259,53 @@ class ScaledBitTest(PeepholeOptimizationExprBase):
             bits=expr.bits,
             **expr.tags,
         )
+
+
+class BitMinusOneToITE(PeepholeOptimizationExprBase):
+    """
+    Rewrite `b + ~0` to `(b & 1) != 0 ? 0 : ~0` for a `b` whose bits are all known zero except the lowest bit,
+    such as `((flags & 0x800) >> 11) - 1`.
+    This is the all-ones-or-zero mask of the devirtualized select idiom `(m & K1) | (~m & K2)`.
+    """
+
+    __slots__ = ()
+
+    NAME = "bit - 1 => bit ? 0 : ~0"
+    expr_classes = (BinaryOp,)
+
+    def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
+        if expr.op != "Add" or expr.floating_point or expr.vector_count:
+            return None
+        full = (1 << expr.bits) - 1
+        for b, const in (expr.operands, expr.operands[::-1]):
+            if _int_const(const) != full or isinstance(b, Const) or b.bits != expr.bits or expr.bits == 1:
+                continue
+            zeros, _ = known_bits(b, block_defs_resolver(block_defs, (block, stmt_idx), frame_regs(self)))
+            if zeros | 1 != full:
+                continue
+            cond = BinaryOp(
+                self.manager.next_atom(),
+                "CmpNE",
+                [
+                    BinaryOp(
+                        self.manager.next_atom(),
+                        "And",
+                        [b, Const(self.manager.next_atom(), 1, b.bits)],
+                        False,
+                        bits=b.bits,
+                        **expr.tags,
+                    ),
+                    Const(self.manager.next_atom(), 0, b.bits),
+                ],
+                False,
+                bits=1,
+                **expr.tags,
+            )
+            return ITE(
+                expr.idx,
+                cond,
+                Const(self.manager.next_atom(), 0, expr.bits),
+                Const(self.manager.next_atom(), full, expr.bits),
+                **expr.tags,
+            )
+        return None
