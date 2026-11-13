@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Convert, Expression, UnaryOp
+from angr.ailment.expression import BinaryOp, Const, Convert, Expression, UnaryOp, VirtualVariable
 
 from .base import PeepholeOptimizationExprBase
+from .flags_word_bit import VVarDefReader, _pure_vvars, frame_regs
 
 _COMMUTATIVE = frozenset({"Add", "And", "Or", "Xor", "Mul", "CmpEQ", "CmpNE", "LogicalAnd", "LogicalOr"})
 _MIRROR = {"CmpLT": "CmpGT", "CmpGT": "CmpLT", "CmpLE": "CmpGE", "CmpGE": "CmpLE"}
@@ -263,6 +264,66 @@ class SignOverflowCompare(PeepholeOptimizationExprBase):
         if _const(a) is not None:
             op, a, b = _MIRROR[op], b, a
         return BinaryOp(expr.idx, op, [a, b], True, bits=1, **expr.tags)
+
+
+class SignOverflowCompareOfCopies(SignOverflowCompare):
+    """
+    SignOverflowCompare for the case where the sign test and the overflow test use two copies of one value.
+    For example, with `w = v`, the sign of `v + c` is compared with the overflow of `w + c`.
+    A devirtualized VM computes the flags word from a copy of the operand.
+    We read each copy as the variable that it is a copy of.
+    """
+
+    __slots__ = ()
+
+    NAME = "SF != OF over copies of one variable => signed comparison"
+
+    def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
+        if block_defs is None or block is None or stmt_idx is None or _sign_xor(expr) is None:
+            return None
+        if super().optimize(expr) is not None:
+            # only one variable is involved, so we keep its name
+            return None
+        vvars: list[VirtualVariable] = []
+        if not _pure_vvars(expr, vvars):
+            return None
+        reader = VVarDefReader(block_defs, frame_regs(self))
+        use = block, stmt_idx
+        roots: dict[int, VirtualVariable] = {}
+        for v in vvars:
+            if v.varid in roots:
+                continue
+            root, at = v, use
+            while True:
+                r = reader.read(root, at)
+                if r is None or not isinstance(r[0], VirtualVariable):
+                    break
+                root, at = r
+            if root is not v and reader.stable(root, use):
+                roots[v.varid] = root
+        return super().optimize(self._renamed(expr, roots)) if roots else None
+
+    def _renamed(self, e: Expression, roots: dict[int, VirtualVariable]) -> Expression:
+        if isinstance(e, VirtualVariable):
+            return roots.get(e.varid, e)
+        if isinstance(e, BinaryOp):
+            ops = [self._renamed(o, roots) for o in e.operands]
+            return BinaryOp(e.idx, e.op, ops, e.signed, bits=e.bits, floating_point=e.floating_point, **e.tags)
+        if isinstance(e, UnaryOp):
+            return UnaryOp(e.idx, e.op, self._renamed(e.operand, roots), bits=e.bits, **e.tags)
+        if isinstance(e, Convert):
+            return Convert(
+                e.idx,
+                e.from_bits,
+                e.to_bits,
+                e.is_signed,
+                self._renamed(e.operand, roots),
+                from_type=e.from_type,
+                to_type=e.to_type,
+                rounding_mode=e.rounding_mode,
+                **e.tags,
+            )
+        return e
 
 
 class OrderedOrEqual(PeepholeOptimizationExprBase):
