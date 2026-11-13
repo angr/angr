@@ -309,3 +309,43 @@ class BitMinusOneToITE(PeepholeOptimizationExprBase):
                 **expr.tags,
             )
         return None
+
+
+class OneLiveBitZeroTest(PeepholeOptimizationExprBase):
+    """
+    Rewrite `~v == 0` to `(~v & 2^k) == 0` for a variable `v` whose definition sets every bit but `k`.
+    A devirtualized VM keeps one flag in a word of otherwise set bits and branches on the complement of the whole
+    word.
+    """
+
+    __slots__ = ()
+
+    NAME = "~v == 0 => (~v & 2^k) == 0 when only bit k of v is not known"
+    expr_classes = (BinaryOp,)
+
+    def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
+        if expr.op not in {"CmpEQ", "CmpNE"} or block_defs is None or block is None or stmt_idx is None:
+            return None
+        op0, op1 = expr.operands
+        if isinstance(op0, Const):
+            op0, op1 = op1, op0
+        if _int_const(op1) != 0 or not (isinstance(op0, UnaryOp) and op0.op == "BitwiseNeg"):
+            return None
+        if not isinstance(op0.operand, VirtualVariable) or op0.operand.bits != op0.bits:
+            return None
+        zeros, _ = known_bits(op0, block_defs_resolver(block_defs, (block, stmt_idx), frame_regs(self)))
+        full = (1 << op0.bits) - 1
+        k = _log2(full & ~zeros)
+        if k is None:
+            return None
+        bit = BinaryOp(
+            self.manager.next_atom(),
+            "And",
+            [op0, Const(self.manager.next_atom(), 1 << k, op0.bits)],
+            False,
+            bits=op0.bits,
+            **expr.tags,
+        )
+        return BinaryOp(
+            expr.idx, expr.op, [bit, Const(self.manager.next_atom(), 0, op0.bits)], False, bits=expr.bits, **expr.tags
+        )
