@@ -110,6 +110,27 @@ class ConstBitwiseNeg(PeepholeOptimizationExprBase):
         return Const(expr.idx, ~expr.operand.value_int & ((1 << expr.bits) - 1), expr.bits, **expr.tags)
 
 
+class XorAllOnes(PeepholeOptimizationExprBase):
+    """
+    `x ^ allones` ==> `~x`.
+    """
+
+    __slots__ = ()
+
+    NAME = "x ^ allones => ~x"
+    expr_classes = (BinaryOp,)
+
+    def optimize(self, expr: BinaryOp, **kwargs):
+        if expr.op != "Xor" or expr.floating_point or expr.vector_count:
+            return None
+        for x, c in (expr.operands, expr.operands[::-1]):
+            if isinstance(c, Const) and c.value == (1 << expr.bits) - 1 and x.bits == expr.bits:
+                if isinstance(x, Const):
+                    return None
+                return UnaryOp(expr.idx, "BitwiseNeg", x, bits=expr.bits, **expr.tags)
+        return None
+
+
 class ConstFlagHelper(PeepholeOptimizationExprBase):
     """
     `__CFADD__(C1, C2)` / `__OFADD__(C1, C2)` / `__OFSUB__(C1, C2)` ==> the value of the flag.

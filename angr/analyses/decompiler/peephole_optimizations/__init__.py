@@ -113,6 +113,7 @@ from .vm_const_intrinsics import (
     ConstFlagHelper,
     ConstRotate,
     ExpCmpNEToCmpNE,
+    XorAllOnes,
 )
 from .vm_bit_test import BitMinusOneToITE, ScaledBitTest, SingleBitZeroTest
 from .sign_overflow_compare import ComplementCompare, OrderedOrEqual, SignOverflowCompare
@@ -255,6 +256,7 @@ VM_PEEPHOLE_OPTS: list[Any] = [
     ConstRotate,
     ExpCmpNEToCmpNE,
     ConstBitwiseNeg,
+    XorAllOnes,
     SingleBitZeroTest,
     ScaledBitTest,
     BitMinusOneToITE,
