@@ -48,17 +48,18 @@ class TestStackSelectFold(unittest.TestCase):
     def _assign(self, dst, src):
         return Assignment(self.m.next_atom(), dst, src)
 
-    def _select(self, sel_mask=0xFFFFFFFFFFFFFFF7, between=()):
+    def _select(self, sel_mask=0xFFFFFFFFFFFFFFF7, between=(), sel_var=None):
         """slot -72 = B; slot -80 = A; p = &slot-80; s = ~(mask | x); a = s + p; r = *a"""
+        sel_var = sel_var or (lambda: self._rvar(4))
         x = Register(self.m.next_atom(), 16, 64)
         sel = UnaryOp(self.m.next_atom(), "BitwiseNeg", self._bin("Or", self._c(sel_mask), x), bits=64)
         stmts = [
             self._assign(self._svar(1, -72), self._c(0xB)),
             self._assign(self._svar(2, -80), self._c(0xA)),
             self._assign(self._svar(3, -88), UnaryOp(self.m.next_atom(), "Reference", self._svar(2, -80), bits=64)),
-            self._assign(self._rvar(4), sel),
+            self._assign(sel_var(), sel),
             *between,
-            self._assign(self._svar(5, -88), self._bin("Add", self._rvar(4), self._svar(3, -88))),
+            self._assign(self._svar(5, -88), self._bin("Add", sel_var(), self._svar(3, -88))),
             self._assign(self._rvar(6), Load(self.m.next_atom(), self._svar(5, -88), 8, "Iend_LE")),
         ]
         block = Block(0x1000, 1, statements=stmts)
@@ -76,6 +77,13 @@ class TestStackSelectFold(unittest.TestCase):
         assert isinstance(src, ITE)
         assert src.cond.op == "CmpEQ" and src.cond.operands[0].likes(self._rvar(4))
         assert (src.iftrue.varid, src.iffalse.varid) == (2, 1)
+
+    def test_selector_kept_in_a_stack_slot(self):
+        # the bits of a stack variable are only known at one place, given the frame registers
+        graph, block, _ = self._select(sel_var=lambda: self._svar(4, -96))
+        assert fold_stack_select_loads(graph, self.m, (48,)) == 1
+        src = block.statements[-1].src
+        assert isinstance(src, ITE) and (src.iftrue.varid, src.iffalse.varid) == (2, 1)
 
     def test_offset_with_more_than_two_values_stays(self):
         graph, block, _ = self._select(sel_mask=0xFFFFFFFFFFFFFFE7)

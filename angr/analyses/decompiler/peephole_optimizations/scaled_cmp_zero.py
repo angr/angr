@@ -4,7 +4,7 @@ from angr.ailment.expression import BinaryOp, Const
 
 from .base import PeepholeOptimizationExprBase
 from .bool_scaled_mask import _int_const, _log2
-from .known_bits import block_defs_resolver, known_bits
+from .known_bits import block_defs_resolver, frame_regs, known_bits
 
 
 class ScaledCmpZero(PeepholeOptimizationExprBase):
@@ -19,7 +19,7 @@ class ScaledCmpZero(PeepholeOptimizationExprBase):
     NAME = "(b * 2**k) cmp 0 => b cmp 0"
     expr_classes = (BinaryOp,)
 
-    def optimize(self, expr: BinaryOp, *, block_defs=None, **kwargs):
+    def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
         if expr.op not in {"CmpEQ", "CmpNE"} or expr.floating_point:
             return None
         op0, op1 = expr.operands
@@ -40,9 +40,8 @@ class ScaledCmpZero(PeepholeOptimizationExprBase):
             b, k = op0.operands[0], _int_const(op0.operands[1])
         if b is None or k is None or not 0 < k < bits:
             return None
-        zeros, _ = known_bits(
-            b, block_defs_resolver(block_defs), tmps=block_defs.tmps if block_defs is not None else None
-        )
+        resolver = block_defs_resolver(block_defs, (block, stmt_idx), frame_regs(self))
+        zeros, _ = known_bits(b, resolver, tmps=block_defs.tmps if block_defs is not None else None)
         high = ((1 << k) - 1) << (bits - k)
         if zeros & high != high:
             return None

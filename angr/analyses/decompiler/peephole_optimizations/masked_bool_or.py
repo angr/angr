@@ -4,7 +4,7 @@ from angr.ailment.expression import BinaryOp, Const, Expression, UnaryOp
 
 from .base import PeepholeOptimizationExprBase
 from .bool_scaled_mask import _int_const, scaled_bool
-from .known_bits import block_defs_resolver, known_bits
+from .known_bits import block_defs_resolver, frame_regs, known_bits
 
 
 def _or_terms(expr: Expression) -> list[Expression]:
@@ -36,7 +36,7 @@ class MaskedBoolOrCmpZero(PeepholeOptimizationExprBase):
     NAME = "(OR of scaled booleans & M) cmp 0 => OR of the selected booleans"
     expr_classes = (BinaryOp,)
 
-    def optimize(self, expr: BinaryOp, *, block_defs=None, **kwargs):
+    def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
         if expr.op not in {"CmpEQ", "CmpNE"} or expr.floating_point:
             return None
         op0, op1 = expr.operands
@@ -72,7 +72,7 @@ class MaskedBoolOrCmpZero(PeepholeOptimizationExprBase):
                 selected.append((b, negated))
                 continue
             if resolver is None:
-                resolver = block_defs_resolver(block_defs)
+                resolver = block_defs_resolver(block_defs, (block, stmt_idx), frame_regs(self))
             zeros, _ = known_bits(term, resolver, tmps=block_defs.tmps if block_defs is not None else None)
             if zeros & mask != mask:
                 return None
