@@ -8,10 +8,20 @@ import itertools
 import random
 import unittest
 
+import networkx
+
 import angr
+from angr.ailment import Block
 from angr.ailment.expression import BinaryOp, Const, Convert, UnaryOp, VirtualVariable, VirtualVariableCategory
 from angr.ailment.manager import Manager
-from angr.analyses.decompiler.peephole_optimizations import ComplementCompare, OrderedOrEqual, SignOverflowCompare
+from angr.ailment.statement import Assignment
+from angr.analyses.decompiler.peephole_optimizations import (
+    ComplementCompare,
+    OrderedOrEqual,
+    SignOverflowCompare,
+    SignOverflowCompareOfCopies,
+)
+from angr.utils.ail import BlockDefs, GraphVVarDefs
 
 from .ail_equivalence import equivalent
 
@@ -137,6 +147,36 @@ class TestSignOverflowCompare(unittest.TestCase):
         assert self.lt.optimize(self._bin("LogicalAnd", either, self._bin("LogicalOr", self._sign(s, True), self._sign(ov), 1), 1)) is None
         assert self.lt.optimize(ne(self._bin("CmpLT", s, self._c(0, 32), 1), self._sign(ov))) is None
         assert self.lt.optimize(ne(self._bin("CmpLT", s, self._c(1, 32), 1, signed=True), self._sign(ov))) is None
+
+    def test_copies_of_one_variable(self):
+        # With `w = v; u = w`, we compare the sign of `16 + v` with the overflow of `16 + u`.
+        opt = SignOverflowCompareOfCopies(self.proj, self.proj.kb, self.m)
+        v, w, u, x = (self._v(i, 32) for i in (1, 2, 3, 4))
+        c = self._c(16, 32)
+        stmts = [Assignment(self.m.next_atom(), w, v), Assignment(self.m.next_atom(), u, w)]
+        stmts.append(Assignment(self.m.next_atom(), x, self._neg(v)))
+        blk = Block(0x10, 1, statements=stmts)
+        graph = networkx.DiGraph()
+        graph.add_node(blk)
+        bd = BlockDefs(blk.statements, all_defs=GraphVVarDefs(graph))
+
+        def spelled(a, b):
+            # every read is its own expression
+            a, b0, b1 = self._v(a.varid, 32), self._v(b.varid, 32), self._v(b.varid, 32)
+            return self._differ(self._bin("Add", c, a), self._add_ov(c, b0, self._bin("Add", c, b1), 1), 0)
+
+        expr = spelled(v, u)
+        assert self.lt.optimize(expr) is None
+        out = opt.optimize(expr, block_defs=bd, block=blk, stmt_idx=3)
+        assert out is not None and out.signed and out.operands[0].likes(v)
+        assert equivalent(spelled(v, v), out)
+        # nothing folds for two values, without definitions, or with nothing to read through
+        assert opt.optimize(spelled(v, x), block_defs=bd, block=blk, stmt_idx=3) is None
+        assert opt.optimize(expr) is None
+        assert opt.optimize(spelled(v, v), block_defs=bd, block=blk, stmt_idx=3) is None
+        # we leave one copy throughout to SignOverflowCompare, which keeps the name of the copy
+        assert opt.optimize(spelled(u, u), block_defs=bd, block=blk, stmt_idx=3) is None
+        assert self.lt.optimize(spelled(u, u)).operands[0].likes(u)
 
     def test_ordered_or_equal(self):
         for bits in (8, 32):
