@@ -236,7 +236,13 @@ class OneUseExpressionFolding(RegionSimplificationPass):
                 del variable_uses[var]
 
         # ensure there is no interference between the call site and the use site
-        checker = InterferenceChecker(variable_assignments, variable_uses, region, variable_map_of(ail_manager))
+        checker = InterferenceChecker(
+            variable_assignments,
+            variable_uses,
+            region,
+            variable_map_of(ail_manager),
+            unified_variable=_unified_variable_getter(simplifier),
+        )
         for varid in checker.interfered_assignments:
             if varid in variable_assignments:
                 del variable_assignments[varid]
@@ -350,6 +356,25 @@ class CascadingConditionTransformation(RegionSimplificationPass):
     def run(self, simplifier: RegionSimplifier, region: SequenceNode) -> SequenceNode:
         CascadingConditionTransformer(region, simplifier.ail_manager)
         return region
+
+
+def _unified_variable_getter(simplifier: RegionSimplifier):
+    manager = simplifier.variable_manager
+    if manager is None:
+        return None
+
+    variable_map = variable_map_of(simplifier.ail_manager)
+
+    def _get(vvar: ailment.Expr.VirtualVariable):
+        # get the variable that the code generator displays for this expression
+        var = variable_map.variable(vvar)
+        if var is None:
+            var = manager.variable_by_vvar_id(vvar.varid)
+        if var is None:
+            return None
+        return manager.unified_variable(var) or var
+
+    return _get
 
 
 def _has_arg_vvars(simplifier: RegionSimplifier) -> bool:
