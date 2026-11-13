@@ -72,6 +72,10 @@ def _equivalent(a, b) -> bool:
     return not s.satisfiable(extra_constraints=[_to_claripy(a) != _to_claripy(b)])
 
 
+def _const_arms(ite):
+    return ite.iftrue.value_int, ite.iffalse.value_int
+
+
 class TestVMBoolSelect(unittest.TestCase):
     def setUp(self):
         self.proj = angr.load_shellcode(b"\x90", "AMD64")
@@ -257,6 +261,20 @@ class TestVMBoolSelect(unittest.TestCase):
         # signedness matters
         c2 = BinaryOp(self.m.next_atom(), "CmpLT", [self._const(63), self._bin("And", self._reg(16), self._const(64))], True, bits=1)
         assert opt.optimize(self._bin("Add", self._ite(c0, 0, 1), self._ite(c2, 1, 0))) is None
+
+    def test_ite_arms_with_complementary_conditions(self):
+        opt = ITEConstArms(self.proj, self.proj.kb, self.m)
+        bit = lambda: self._bin("And", self._reg(16), self._const(4))  # noqa: E731
+        c0 = self._cmp("CmpNE", bit(), self._const(0))
+        c1 = self._cmp("CmpEQ", self._const(0), bit())
+        for c in (c1, UnaryOp(self.m.next_atom(), "Not", c0, bits=1)):
+            expr = self._bin("Xor", self._ite(c0, 67, 166), self._ite(c, 0x77, 174))
+            out = opt.optimize(expr)
+            assert isinstance(out, ITE) and _const_arms(out) == (67 ^ 174, 166 ^ 0x77)
+            assert equivalent(expr, out)
+        # another bit is another condition
+        c2 = self._cmp("CmpEQ", self._bin("And", self._reg(16), self._const(8)), self._const(0))
+        assert opt.optimize(self._bin("Xor", self._ite(c0, 67, 166), self._ite(c2, 0x77, 174))) is None
 
     def test_insert_of_const_arms(self):
         import archinfo
