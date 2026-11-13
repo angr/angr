@@ -117,6 +117,7 @@ from .vm_bit_mask import BitToMask, InnerMaskUnderMask, OrOfMasks
 from .vm_bool_mba import XorAbsorb, XorFromAndOr
 from .vm_borrowless_sub import BorrowlessSub
 from .vm_low_bit_sum import LowBitOfSum
+from .vm_remainder_fixup import SignedRemainderFixup
 from .vm_bit_test_root import BitTestOfRootVariable
 from .vm_bit_test import BitMinusOneToITE, OneLiveBitZeroTest, ScaledBitTest, SingleBitZeroTest
 from .sign_overflow_compare import (
@@ -272,6 +273,7 @@ VM_PEEPHOLE_OPTS: list[Any] = [
     XorAbsorb,
     BorrowlessSub,
     LowBitOfSum,
+    SignedRemainderFixup,
     BitToMask,
     InnerMaskUnderMask,
     OrOfMasks,
