@@ -139,6 +139,28 @@ class TestITEConstArmsThroughDefs(unittest.TestCase):
             expr = self._bin("Or", self._ite(other, 0, 0x5F, bits), self._ite(c2, 0, 0x5F, bits))
             assert self.opt.optimize(expr, block_defs=bd) is None
 
+    def test_low_bit_of_a_sum_held_in_a_variable(self):
+        # With `v = (w >> 7) + (w >> 3)`, we compare bit 0 of v with bit 0 of the exclusive or.
+        bits = 8
+        w, v, u = (self._v(i, bits) for i in (1, 2, 3))
+        c = lambda n: self._c(n, bits)
+        test = lambda e: self._bin("CmpNE", self._bin("And", e, c(1)), c(0), bits=1)
+        hi, lo = (lambda: self._bin("Shr", w, c(7))), (lambda: self._bin("Shr", w, c(3)))
+        for op in ("Add", "Sub"):
+            vdef = self._bin(op, hi(), lo())
+            _, defs = self._graph([(v, vdef), (u, self._bin("Add", hi(), self._bin("Shr", w, c(2))))])
+            bd = BlockDefs((), all_defs=defs)
+            expr = self._bin("Xor", self._ite(test(self._bin("Xor", lo(), hi())), 180, 131, bits), self._ite(test(v), 81, 209, bits))
+            out = self.opt.optimize(expr, block_defs=bd)
+            assert isinstance(out, ITE) and (out.iftrue.value_int, out.iffalse.value_int) == (180 ^ 81, 131 ^ 209)
+            assert equivalent(self._inline(expr, {2: vdef}), self._inline(out, {2: vdef}))
+            # nothing folds for another sum or for a higher bit of the same sum
+            other = self._bin("Xor", self._ite(test(self._bin("Xor", lo(), hi())), 180, 131, bits), self._ite(test(u), 81, 209, bits))
+            assert self.opt.optimize(other, block_defs=bd) is None
+            t2 = lambda e: self._bin("CmpNE", self._bin("And", e, c(2)), c(0), bits=1)
+            high = self._bin("Xor", self._ite(t2(self._bin("Xor", lo(), hi())), 180, 131, bits), self._ite(t2(v), 81, 209, bits))
+            assert self.opt.optimize(high, block_defs=bd) is None
+
     def test_formula_spelling_keeps_the_truth_table(self):
         rng = random.Random(7)
         leaves = [("leaf", self._v(i, 1)) for i in (1, 2, 3)]
