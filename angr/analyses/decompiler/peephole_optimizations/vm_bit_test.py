@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Convert, Expression, UnaryOp
+from angr.ailment.expression import BinaryOp, Const, Convert, Expression, UnaryOp, VirtualVariable
 
 from .base import PeepholeOptimizationExprBase
+from .bool_scaled_mask import _int_const, _log2
+from .flags_word_bit import VVarDefReader, frame_regs
 from .vm_bool_select import same_value
 
 _MAX_DEPTH = 16
@@ -126,5 +128,133 @@ class SingleBitZeroTest(PeepholeOptimizationExprBase):
             [v, Const(self.manager.next_atom(), 0, v.bits)],
             False,
             bits=1,
+            **expr.tags,
+        )
+
+
+def _peel_bit(expr: Expression, k: int, reader: VVarDefReader, use) -> tuple[Expression, int, bool] | None:
+    """
+    Get bit `k` of `expr` as `(base, m, negated)`, which is bit `m` of `base`, complemented if `negated`.
+    We look through complements, shifts and scales by a constant, integer conversions, masks with a constant, and the
+    definition of a variable when that definition is itself one of these.
+    We only leave a definition for another variable, and a computed base stays behind the variable that holds it.
+    Return None when the base cannot be evaluated where `expr` is.
+    """
+    negated = False
+    hopped = False
+    # the last variable whose definition we entered
+    anchor = None
+    while True:
+        if isinstance(expr, VirtualVariable):
+            r = reader.read(expr, use)
+            if r is None or _peel_step(r[0], k) is None:
+                break
+            anchor = expr, k, negated, hopped
+            expr = r[0]
+            hopped = True
+            continue
+        step = _peel_step(expr, k)
+        if step is None:
+            break
+        expr, k, flip = step
+        negated ^= flip
+    if anchor is not None and not isinstance(expr, VirtualVariable):
+        expr, k, negated, hopped = anchor
+    if hopped and not reader.movable(expr, use):
+        return None
+    return expr, k, negated
+
+
+def _peel_step(expr: Expression, k: int) -> tuple[Expression, int, bool] | None:
+    if isinstance(expr, UnaryOp):
+        if expr.op == "BitwiseNeg" and expr.operand.bits == expr.bits:
+            return expr.operand, k, True
+        return None
+    if isinstance(expr, Convert):
+        if expr.from_type == Convert.TYPE_INT and expr.to_type == Convert.TYPE_INT and k < expr.from_bits:
+            return expr.operand, k, False
+        return None
+    if not isinstance(expr, BinaryOp) or expr.floating_point or expr.vector_count:
+        return None
+    op0, op1 = expr.operands
+    if expr.op in {"Shl", "Shr", "Mul"}:
+        if expr.op == "Mul":
+            j = _log2(_int_const(op1))
+            if j is None:
+                op0, j = op1, _log2(_int_const(op0))
+        else:
+            j = _int_const(op1)
+        if j is None or j <= 0 or op0.bits != expr.bits:
+            return None
+        src = k + j if expr.op == "Shr" else k - j
+        if not 0 <= src < expr.bits:
+            return None
+        return op0, src, False
+    if expr.op in {"And", "Or", "Xor"} and op0.bits == expr.bits and op1.bits == expr.bits:
+        for c, other in ((op0, op1), (op1, op0)):
+            v = _int_const(c)
+            if v is None:
+                continue
+            cb = (v >> k) & 1
+            if expr.op == "Xor":
+                return other, k, bool(cb)
+            # the constant must let the bit through
+            if cb == (expr.op == "And"):
+                return other, k, False
+    return None
+
+
+class ScaledBitTest(PeepholeOptimizationExprBase):
+    """
+    Rewrite `(2^k & E) == 0` or `!= 0` to `(B & 2^m) != 0` or `== 0` when bit `k` of `E` is bit `m` of `B`.
+    We look through complements, constant shifts and scales, and the definition of a variable in `E`.
+    A devirtualized VM tests one flag directly and through a scaled, complemented copy. Both tests get the same
+    spelling.
+    """
+
+    __slots__ = ()
+
+    NAME = "(2^k & ~(s * 2^k)) == 0 => (s & 1) != 0"
+    expr_classes = (BinaryOp,)
+
+    def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
+        if expr.op not in {"CmpEQ", "CmpNE"}:
+            return None
+        op0, op1 = expr.operands
+        if isinstance(op0, Const):
+            op0, op1 = op1, op0
+        if _int_const(op1) != 0 or not isinstance(op0, BinaryOp) or op0.op != "And" or op0.floating_point:
+            return None
+        e, mask_expr = op0.operands
+        if isinstance(e, Const):
+            e, mask_expr = mask_expr, e
+        mask = _int_const(mask_expr)
+        if mask is None or e.bits != op0.bits:
+            return None
+        k = _log2(mask & ((1 << op0.bits) - 1))
+        if k is None:
+            return None
+        use = None if block is None or stmt_idx is None else (block, stmt_idx)
+        peeled = _peel_bit(e, k, VVarDefReader(block_defs, frame_regs(self)), use)
+        if peeled is None or peeled[0] is e:
+            return None
+        base, m, negated = peeled
+        nonzero = (expr.op == "CmpNE") != negated
+        return BinaryOp(
+            expr.idx,
+            "CmpNE" if nonzero else "CmpEQ",
+            [
+                BinaryOp(
+                    self.manager.next_atom(),
+                    "And",
+                    [base, Const(self.manager.next_atom(), 1 << m, base.bits)],
+                    False,
+                    bits=base.bits,
+                    **op0.tags,
+                ),
+                Const(self.manager.next_atom(), 0, base.bits),
+            ],
+            False,
+            bits=expr.bits,
             **expr.tags,
         )

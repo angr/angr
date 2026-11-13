@@ -112,7 +112,7 @@ from .vm_const_intrinsics import (
     ConstRotate,
     ExpCmpNEToCmpNE,
 )
-from .vm_bit_test import SingleBitZeroTest
+from .vm_bit_test import ScaledBitTest, SingleBitZeroTest
 from .sign_overflow_compare import ComplementCompare, OrderedOrEqual, SignOverflowCompare
 from .vm_protect_sub_as_not import VMPSubAsNot
 from .xor_simplifications import XorSimplifications
@@ -251,6 +251,7 @@ VM_PEEPHOLE_OPTS: list[Any] = [
     ExpCmpNEToCmpNE,
     ConstBitwiseNeg,
     SingleBitZeroTest,
+    ScaledBitTest,
     SignOverflowCompare,
     OrderedOrEqual,
     ComplementCompare,
