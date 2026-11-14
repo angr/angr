@@ -146,6 +146,28 @@ def jump_table_index_mask(irsb: pyvex.IRSB, load_stmt_idx: int) -> int | None:
     return None
 
 
+def has_masked_jump_target_index(irsb: pyvex.IRSB) -> bool:
+    """
+    Check if the block's jump target is loaded from a jump table at an index the block masks itself (see
+    ``jump_table_index_mask``).
+    """
+    defs = {s.tmp: (idx, s) for idx, s in enumerate(irsb.statements) if isinstance(s, pyvex.IRStmt.WrTmp)}
+    exprs = [irsb.next]
+    while exprs:
+        expr = exprs.pop()
+        if isinstance(expr, pyvex.IRExpr.RdTmp) and expr.tmp in defs:
+            stmt_idx, stmt = defs.pop(expr.tmp)
+            data = stmt.data
+            if isinstance(data, pyvex.IRExpr.Load):
+                if jump_table_index_mask(irsb, stmt_idx) is not None:
+                    return True
+            else:
+                exprs.append(data)
+        elif isinstance(expr, (pyvex.IRExpr.Binop, pyvex.IRExpr.Unop)):
+            exprs.extend(expr.args)
+    return False
+
+
 class NotAJumpTableNotification(AngrError):
     """
     Exception raised to indicate this is not (or does not appear to be) a jump table.

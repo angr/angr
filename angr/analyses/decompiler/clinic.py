@@ -37,7 +37,10 @@ from angr.ailment.expression import (
 from angr.analyses.analysis import Analysis, register_analysis
 from angr.analyses.calling_convention.fact_collector import FactCollector
 from angr.analyses.cfg.cfg_base import CFGBase
-from angr.analyses.cfg.indirect_jump_resolvers.jumptable import has_niche_decoded_index
+from angr.analyses.cfg.indirect_jump_resolvers.jumptable import (
+    has_masked_jump_target_index,
+    has_niche_decoded_index,
+)
 from angr.analyses.decompiler.block_simplifier import BlockSimplifier, PeepholeOptimizationBundle
 from angr.analyses.decompiler.callsite_maker import CallSiteMaker
 from angr.analyses.decompiler.optimization_pass_registry import name_to_pass, pass_to_name
@@ -4938,8 +4941,12 @@ class Clinic(Analysis, Serializable):
                         ^ isinstance(jump_stmt.false_target, ailment.expression.Const)
                     ):
                         continue
-                    # the dispatch block decodes a niche-encoded index itself; its predecessors are not bounds checks
-                    if has_niche_decoded_index(self.project.factory.block(block_addr).vex):
+                    # the dispatch block bounds its index itself, by decoding a niche-encoded discriminant or by a
+                    # mask; its predecessors are not bounds checks
+                    vex_block = self.project.factory.block(block_addr).vex
+                    if isinstance(vex_block, pyvex.IRSB) and (
+                        has_niche_decoded_index(vex_block) or has_masked_jump_target_index(vex_block)
+                    ):
                         continue
                     # found it
                     candidates.append(block_node)
