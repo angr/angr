@@ -1557,7 +1557,9 @@ class Function(FunctionCore, Serializable):
         else:
             for k, v in state.items():
                 setattr(self, k, v)
-        self._info._func = self
+        info = self._info
+        if isinstance(info, FunctionInfo):
+            info._func = self
 
     def _set_legacy_state(self, state: dict) -> None:
         """
