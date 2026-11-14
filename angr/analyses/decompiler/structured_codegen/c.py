@@ -4662,11 +4662,20 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
 
         o_constant, o_terms = extract_terms(expr)
 
+        # bail_out casts each byte pointer to char * and the sum to data_type *. SimTypeChar equality ignores
+        # signedness, so through a pointer to unsigned char MakeTypecastsImplicit drops both casts as identities and
+        # the printed dereference reads the pointer's own byte type; dereference as that type, so that the type a
+        # compare reads from this node is the one C reads from the text
+        bail_type = data_type
+        pointee = unpack_typeref(base_type)
+        if isinstance(data_type, SimTypeChar) and isinstance(pointee, SimTypeChar) and data_type.size == pointee.size:
+            bail_type = pointee
+
         def bail_out():
             if len(o_terms) == 0:
                 # probably a plain integer, return as *(int_type*)expr
                 return CUnaryOp(
-                    "Dereference", CTypeCast(expr.type, SimTypePointer(data_type), expr, codegen=self), codegen=self
+                    "Dereference", CTypeCast(expr.type, SimTypePointer(bail_type), expr, codegen=self), codegen=self
                 )
             result = None
             pointer_length_int_type = (
@@ -4707,7 +4716,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                     result = CBinaryOp("Add", result, CConstant(o_constant, SimTypeInt(), codegen=self), codegen=self)
 
             return CUnaryOp(
-                "Dereference", CTypeCast(result.type, SimTypePointer(data_type), result, codegen=self), codegen=self
+                "Dereference", CTypeCast(result.type, SimTypePointer(bail_type), result, codegen=self), codegen=self
             )
 
         # pain.

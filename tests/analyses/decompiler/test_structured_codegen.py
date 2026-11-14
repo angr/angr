@@ -187,6 +187,31 @@ class TestConvertRendering(unittest.TestCase):
         widened = CTypeCast(None, SimTypeInt(signed=False), sign_cast, codegen=codegen)
         assert MakeTypecastsImplicit().handle(widened).c_repr() == "b - 3"
 
+    def test_byte_read_through_byte_pointer_arithmetic_has_the_pointer_byte_type(self):
+        # *(char *)((char *)v - 1) for an unsigned char *v prints as *(v - 1), which C reads as unsigned char: the
+        # casts are dropped because SimTypeChar equality ignores signedness, so the node must not say char, or an
+        # equality compare would cast its other operand to char and compare a sign-extended byte with a zero-extended one
+        codegen = self.codegen
+        assert isinstance(codegen, CStructuredCodeGenerator)
+        arch = codegen.project.arch
+        for pointee, text, signed in (
+            (SimTypeChar(signed=False), "*(v - 1)", False),
+            (SimTypeChar(), "*(v - 1)", True),
+            (SimTypeInt(), "*((char *)v - 1)", True),
+        ):
+            with self.subTest(pointee=pointee):
+                v = CVariable(
+                    SimRegisterVariable(0, 8, name="v"),
+                    variable_type=SimTypePointer(pointee).with_arch(arch),
+                    codegen=codegen,
+                )
+                address = CBinaryOp("Sub", v, CConstant(1, SimTypeInt(), codegen=codegen), codegen=codegen)
+                byte = codegen._access(address, SimTypeChar().with_arch(arch), False)
+                assert int_operand_signedness(byte) is signed
+                printed = MakeTypecastsImplicit().handle(byte)
+                assert printed.c_repr() == text
+                assert int_operand_signedness(printed) is signed
+
 
 class TestTiedDeclaration(unittest.TestCase):
     @classmethod
