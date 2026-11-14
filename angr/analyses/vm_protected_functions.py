@@ -315,7 +315,8 @@ class VMProtectedFunctionsAnalysis(Analysis):
 
     def _plausible_target(self, tgt: int) -> bool:
         ins = self._insn(tgt)
-        return ins is not None and (ins.mnemonic.startswith("push") or ins.mnemonic in ("call", "jmp"))
+        # The target is a push or a transfer. Obfuscated entries may start with a junk conditional jump.
+        return ins is not None and (ins.mnemonic.startswith(("push", "j")) or ins.mnemonic == "call")
 
     def _lift(self, addr: int):
         blk = self.project.factory.block(addr)
@@ -486,7 +487,8 @@ class VMProtectedFunctionsAnalysis(Analysis):
     def _confirm(self, site: int, tgt: int, kind: str, func_start: int | None):
         r = self.register_save(site)
         if r["ok"]:
-            return site, r
+            # a call that returns before the registers are saved is an ordinary call
+            return (site, r) if kind != "call" or site + 5 not in r["trace"] else None
         # VMProtect 3.6+ builds `push <bytecode ref>; call <entry>` in place before the call, so we search for the
         # stub start. A start inside the stub restores garbage into the registers that the stub borrowed, so we take
         # the shortest complete save as the stub start.
@@ -495,7 +497,9 @@ class VMProtectedFunctionsAnalysis(Analysis):
         best = None
         for p in self._back_starts(site, func_start):
             rr = self.register_save(p, max_insns=min(600, self._max_save_insns))
-            if rr["ok"] and site in rr["trace"] and (best is None or rr["insns"] < best[1]["insns"]):
+            if not rr["ok"] or site not in rr["trace"] or site + 5 in rr["trace"]:
+                continue
+            if best is None or rr["insns"] < best[1]["insns"]:
                 best = (p, rr)
         return best
 
@@ -523,12 +527,23 @@ class VMProtectedFunctionsAnalysis(Analysis):
                 continue
             found.append((site, tgt, kind, r[0], r[1]))
 
-        # Code in another section than the section of the transfer must save the registers. This other section is a
-        # protector section, and transfers that originate in a protector section are VM internals.
+        # A section is native when an exception-directory function reaches a confirmed stub in it from its start.
+        native_ev = set()
+        for f in found:
+            entry = self._containing_table_entry(table, f[3])
+            if entry is not None and self._reachable(f[3], [entry[0]]):
+                native_ev.add(id(self._section_of(f[3])))
+
+        # VM code must save the registers. VM code is in another section than the section of the transfer, or is
+        # reached through the target section when VM code is interleaved with the section of the transfer. This
+        # section is a protector section unless it is native. Transfers from a protector section are VM internals.
         valid, prot = [], set()
         for f in found:
+            ssec = self._section_of(f[0])
             sec = self._save_section(f[4])
-            if sec is not None and sec is not self._section_of(f[0]):
+            if sec is ssec:
+                sec = self._section_of(f[1])
+            if sec is not None and sec is not ssec and id(sec) not in native_ev:
                 valid.append(f)
                 prot.add(id(sec))
         found = [f for f in valid if id(self._section_of(f[0])) not in prot]
