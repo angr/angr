@@ -5,6 +5,7 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import unittest
+from unittest import mock
 
 import networkx
 
@@ -372,6 +373,21 @@ class TestKnownBits(unittest.TestCase):
         join = Block(0x4000, 1, idx=0, statements=[nop()])
         assert ask([head, arm_a, arm_b, join], [(0, 1), (0, 2), (1, 3), (2, 3)], 3) is None
         assert ask([head, arm_a, arm_b, join], [(0, 1), (0, 2), (1, 3)], 3) is not None
+
+    def test_index_chain_is_walked_once(self):
+        # `t[v12] = 2` with `v1 = i & 3`, where each next index reads the previous index twice
+        from angr.analyses.decompiler.peephole_optimizations import known_bits as module
+
+        opt = KnownBitsAndMask(self.proj, self.proj.kb, self.m)
+        between = [Assignment(self.m.next_atom(), self._vvar(21), self._bin("And", self._vvar(6), self._c(3)))]
+        for i in range(21, 32):
+            between.append(Assignment(self.m.next_atom(), self._vvar(i + 1), self._bin("And", self._vvar(i), self._vvar(i))))
+        addr = self._bin("Add", StackBaseOffset(self.m.next_atom(), 32, -0x20), self._vvar(32))
+        between.append(Store(self.m.next_atom(), addr, self._c(2), 4, "Iend_LE"))
+        with mock.patch.object(module, "known_bits", wraps=module.known_bits) as counted:
+            _, after = self._read_after(opt, self._c(0x200), self._bin("And", self._svar(1), self._c(0x200)), between)
+        assert isinstance(after, Const) and after.value == 0x200
+        assert counted.call_count < 200
 
     def test_long_chain_past_the_hop_limit(self):
         # each definition reads the previous definition twice
