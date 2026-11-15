@@ -232,7 +232,7 @@ class GraphVVarDefs(Mapping[int, Expression]):
                     for addr in collector.escaped:
                         # object bounds are unknown, so the address may reach its whole side of the frame base
                         for off in set(addr) - {None} or {None}:
-                            sites.setdefault(block, []).append((idx, _addr_region((None, off), None)))
+                            sites.setdefault(block, []).append((idx, self._side(off, _addr_region)))
                     wild = collector.writes
                     if isinstance(stmt, (Store, CAS)):
                         addr = _frame_addr(stmt.addr, frame_regs)
@@ -241,7 +241,12 @@ class GraphVVarDefs(Mapping[int, Expression]):
                             offsets = None if addr[0] is not None or size is None else self._frame_offsets(stmt.addr)
                             if offsets is None:
                                 bound = None if size is None else self._indexed_region(stmt.addr, size)
-                                regions = [_addr_region(addr, size) if bound is None else bound]
+                                if bound is not None:
+                                    regions = [bound]
+                                elif addr[0] is None:
+                                    regions = [self._side(addr[1], _addr_region)]
+                                else:
+                                    regions = [_addr_region(addr, size)]
                             else:
                                 regions = [(off, off + size) for off in offsets]
                             frame_writes.setdefault(block, []).extend((idx, *region) for region in regions)
@@ -324,6 +329,15 @@ class GraphVVarDefs(Mapping[int, Expression]):
                 return True
             queue.extend(self._graph.predecessors(block))
         return False
+
+    @staticmethod
+    def _side(off: int | None, addr_region) -> tuple[float, float]:
+        """
+        Return the side of the frame base that an address at frame offset `off` may point into. `off` is None when
+        the offset is unknown. The frame base is one past the last local and also the first incoming argument, so
+        the frame base belongs to both sides.
+        """
+        return addr_region((None, off or None), None)
 
     def _indexed_region(self, addr: Expression, size: int) -> tuple[int, int] | None:
         """
