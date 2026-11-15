@@ -26,6 +26,18 @@ class _FlagConsumerFinder(AILBlockViewer):
         return super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
 
+class _StackVVarCollector(AILBlockViewer):
+    """Collect the stack variables that an expression reads."""
+
+    def __init__(self):
+        super().__init__()
+        self.vvars: list[VirtualVariable] = []
+
+    def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
+        if expr.was_stack:
+            self.vvars.append(expr)
+
+
 def _pure_vvars(expr: Expression, out: list[VirtualVariable]) -> bool:
     # collect the variables of an expression that only consists of variables, constants and operators
     if isinstance(expr, Const):
@@ -97,7 +109,7 @@ class _BitReader:
     variables. The reader returns None for anything else.
     """
 
-    __slots__ = ("defs", "frame_regs", "hops", "manager", "path", "resolver", "tags", "use")
+    __slots__ = ("defs", "frame_regs", "hops", "manager", "path", "resolver", "root_use", "tags", "use")
 
     def __init__(self, manager, block_defs, tags, frame_regs, use):
         self.manager = manager
@@ -106,6 +118,8 @@ class _BitReader:
         self.frame_regs = frame_regs
         # The block and the statement index where the followed variable is read. It is None when unknown.
         self.use = use
+        # the location where we evaluate the result
+        self.root_use = use
         self.resolver = block_defs_resolver(block_defs, use, frame_regs)
         self.tags = tags
         self.hops = 0
@@ -190,7 +204,24 @@ class _BitReader:
                     if r is None:
                         return None
                     return r if expr.op == "CmpNE" else self._not(r)
-        return expr
+        return expr if self._copyable(expr) else None
+
+    def _copyable(self, expr: Expression) -> bool:
+        # We evaluate a boolean taken from a definition at the root read.
+        # The stack variables of the boolean must hold the same values there as at the definition.
+        if not self.path:
+            return True
+        collector = _StackVVarCollector()
+        collector.walk_expression(expr)
+        if not collector.vvars:
+            return True
+        if self.frame_regs is None or self.root_use is None:
+            return False
+        return not any(
+            self.defs.redefined(v.varid)
+            or self.defs.stack_read_clobbered(v, self.root_use[0], self.root_use[1], self.frame_regs)
+            for v in collector.vvars
+        )
 
     def _bit(self, expr: Expression, k: int) -> Expression | None:
         if isinstance(expr, VirtualVariable):

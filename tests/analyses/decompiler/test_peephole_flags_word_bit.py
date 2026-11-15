@@ -17,12 +17,13 @@ from angr.ailment.expression import (
     ITE,
     Convert,
     Register,
+    StackBaseOffset,
     UnaryOp,
     VirtualVariable,
     VirtualVariableCategory,
 )
 from angr.ailment.manager import Manager
-from angr.ailment.statement import Assignment, SideEffectStatement
+from angr.ailment.statement import Assignment, SideEffectStatement, Store
 from angr.analyses.decompiler.peephole_optimizations import FlagsWordBitThroughVVar
 from angr.utils.ail import BlockDefs, GraphVVarDefs
 
@@ -298,6 +299,38 @@ class TestFlagsWordBitThroughVVar(unittest.TestCase):
         assert run(-0x18) is None
         out = run(0x8)
         assert out is not None and equivalent(self._flag(c, 2), out)
+
+    def test_flag_of_a_rewritten_stack_slot(self):
+        # `s = x; t = zext(s < 5); <writer>; t & 1`
+        # The flag reads s where t is defined, not at the test.
+        def run(writer):
+            s = lambda varid=20: VirtualVariable(self.m.next_atom(), varid, 64, VirtualVariableCategory.STACK, oident=-0x20)
+            addr = lambda: StackBaseOffset(self.m.next_atom(), 64, -0x20)
+            between = {
+                None: [],
+                "call": [SideEffectStatement(self.m.next_atom(), Call(self.m.next_atom(), "f", args=[addr()], bits=64))],
+                "store": [Store(self.m.next_atom(), self._bin("Add", addr(), self._v(4, 40)), self._c(9), 8, "Iend_LE")],
+                # With `s = 9`, the copied flag would read the first version of the slot next to the second version.
+                "next version": [Assignment(self.m.next_atom(), s(23), self._c(9))],
+            }[writer]
+            less = self._bin("CmpLT", s(), self._c(5), 1)
+            stmts = [
+                Assignment(self.m.next_atom(), s(), self._v(1, 16)),
+                Assignment(self.m.next_atom(), self._v(22, 48), self._flag(less, 1)),
+                *between,
+            ]
+            blk = Block(0x10, 1, statements=stmts)
+            graph = networkx.DiGraph()
+            graph.add_node(blk)
+            bd = BlockDefs((), all_defs=GraphVVarDefs(graph))
+            read = self._bin("And", self._v(22, 48), self._c(1))
+            return self.opt.optimize(read, block_defs=bd, block=blk, stmt_idx=len(stmts)), less
+
+        out, less = run(None)
+        assert out is not None and equivalent(self._flag(less, 1), out)
+        assert run("call")[0] is None
+        assert run("store")[0] is None
+        assert run("next version")[0] is None
 
 
 if __name__ == "__main__":
