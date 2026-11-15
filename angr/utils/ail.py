@@ -240,7 +240,8 @@ class GraphVVarDefs(Mapping[int, Expression]):
                             size = stmt.size if isinstance(stmt, Store) else None
                             offsets = None if addr[0] is not None or size is None else self._frame_offsets(stmt.addr)
                             if offsets is None:
-                                regions = [_addr_region(addr, size)]
+                                bound = None if size is None else self._indexed_region(stmt.addr, size)
+                                regions = [_addr_region(addr, size) if bound is None else bound]
                             else:
                                 regions = [(off, off + size) for off in offsets]
                             frame_writes.setdefault(block, []).extend((idx, *region) for region in regions)
@@ -323,6 +324,48 @@ class GraphVVarDefs(Mapping[int, Expression]):
                 return True
             queue.extend(self._graph.predecessors(block))
         return False
+
+    def _indexed_region(self, addr: Expression, size: int) -> tuple[int, int] | None:
+        """
+        Return the frame bytes that a store at a frame address plus an index may write, when the known bits of the
+        index give a bound. An index whose top bit is clear writes nothing below the address that the index is added
+        to. Return None when there is no bound.
+        """
+        from angr.analyses.decompiler.peephole_optimizations.known_bits import (  # pylint:disable=import-outside-toplevel
+            known_bits,
+        )
+
+        bits = addr.bits
+        mask = (1 << bits) - 1
+
+        def resolve(vvar: VirtualVariable, depth: int) -> tuple[int, int]:
+            src = None if vvar.was_stack else self.get(vvar.varid)
+            if src is None or src.bits != vvar.bits:
+                return 0, 0
+            return known_bits(src, resolve, depth)
+
+        def split(expr: Expression) -> tuple[int | None, int] | None:
+            # return `(frame offset including constant terms, largest sum of the other terms)`
+            if isinstance(expr, StackBaseOffset):
+                return expr.offset, 0
+            if isinstance(expr, UnaryOp):
+                if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable) and expr.operand.was_stack:
+                    return expr.operand.stack_offset, 0
+                return None
+            if expr.bits != bits:
+                return None
+            if isinstance(expr, BinaryOp) and expr.op == "Add":
+                a, b = (split(op) for op in expr.operands)
+                if a is None or b is None or (a[0] is not None and b[0] is not None):
+                    return None
+                return (b[0] if a[0] is None else a[0]), a[1] + b[1]
+            zeros, _ = known_bits(expr, resolve)
+            return None, ~zeros & mask
+
+        found = split(addr)
+        if found is None or found[0] is None or found[1] >> (bits - 1):
+            return None
+        return found[0], found[0] + found[1] + size
 
     def _frame_offsets(self, addr: Expression) -> set[int] | None:
         """

@@ -243,7 +243,21 @@ class TestKnownBits(unittest.TestCase):
             # a[0] = ..; a[i & 3] = 2
             "indexed frame store": ([store(self._bin("Add", sbo(-0x10), index()), 2)], True),
             "indexed store off the slot": ([store(self._bin("Add", UnaryOp(self.m.next_atom(), "Reference", self._svar(1), bits=32), index()), 2)], True),
-            "indexed store from a lower local": ([store(self._bin("Add", sbo(-0x20), index()), 2)], True),
+            "indexed store from a lower local": ([store(self._bin("Add", sbo(-0x20), self._bin("Mul", self._vvar(6), self._c(4))), 2)], True),
+            # These cases store to `t[i & 3]` with t four words below s, or to `s[i & 3]` with s two words above.
+            # The index is at most 12.
+            "bounded indexed store from a lower local": ([store(self._bin("Add", sbo(-0x20), index()), 2)], False),
+            "bounded indexed store from a higher local": ([store(self._bin("Add", sbo(-0x8), index()), 2)], False),
+            "bounded indexed store reaching the slot": ([store(self._bin("Add", sbo(-0x1c), index()), 2)], True),
+            "bounded index in a register": ([asg(ptr(), index()), store(self._bin("Add", sbo(-0x20), ptr()), 2)], False),
+            "bounded index and a negative offset": (
+                [store(self._bin("Add", self._bin("Add", sbo(-0x8), index()), self._c(0xFFFFFFF8)), 2)],
+                True,
+            ),
+            "sign-extended index": (
+                [store(self._bin("Add", sbo(-0x20), Convert(self.m.next_atom(), 8, 32, True, Convert(self.m.next_atom(), 32, 8, False, self._vvar(6)))), 2)],
+                True,
+            ),
             # p = c ? &s : &t; *p = 2
             "store through a pointer to the slot": (
                 [asg(ptr(), ITE(self.m.next_atom(), self._vvar(9), sbo(-0x10), sbo(-0x14), bits=32)), store(ptr(), 2)],
