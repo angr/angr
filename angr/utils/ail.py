@@ -225,6 +225,8 @@ class GraphVVarDefs(Mapping[int, Expression]):
             writers: dict[Block, list[int]] = {}
             # `(statement index, start, end)` of the frame bytes that a statement writes
             frame_writes: dict[Block, list[tuple[int, float, float]]] = {}
+            # `(varid, depth)` -> known bits of the register variables in store indices
+            index_bits: dict[tuple[int, int], tuple[int, int]] = {}
             for block in self._graph.nodes():
                 for idx, stmt in enumerate(block.statements):
                     collector.reset()
@@ -240,7 +242,7 @@ class GraphVVarDefs(Mapping[int, Expression]):
                             size = stmt.size if isinstance(stmt, Store) else None
                             offsets = None if addr[0] is not None or size is None else self._frame_offsets(stmt.addr)
                             if offsets is None:
-                                bound = None if size is None else self._indexed_region(stmt.addr, size)
+                                bound = None if size is None else self._indexed_region(stmt.addr, size, index_bits)
                                 if bound is not None:
                                     regions = [bound]
                                 elif addr[0] is None:
@@ -339,11 +341,14 @@ class GraphVVarDefs(Mapping[int, Expression]):
         """
         return addr_region((None, off or None), None)
 
-    def _indexed_region(self, addr: Expression, size: int) -> tuple[int, int] | None:
+    def _indexed_region(
+        self, addr: Expression, size: int, memo: dict[tuple[int, int], tuple[int, int]]
+    ) -> tuple[int, int] | None:
         """
         Return the frame bytes that a store at a frame address plus an index may write, when the known bits of the
         index give a bound. An index whose top bit is clear writes nothing below the address that the index is added
         to. Return None when there is no bound.
+        `memo` holds the bits of the register variables already walked, by the depth at which they were reached.
         """
         from angr.analyses.decompiler.peephole_optimizations.known_bits import (  # pylint:disable=import-outside-toplevel
             known_bits,
@@ -353,10 +358,12 @@ class GraphVVarDefs(Mapping[int, Expression]):
         mask = (1 << bits) - 1
 
         def resolve(vvar: VirtualVariable, depth: int) -> tuple[int, int]:
-            src = None if vvar.was_stack else self.get(vvar.varid)
-            if src is None or src.bits != vvar.bits:
-                return 0, 0
-            return known_bits(src, resolve, depth)
+            key = vvar.varid, depth
+            found = memo.get(key)
+            if found is None:
+                src = None if vvar.was_stack else self.get(vvar.varid)
+                found = memo[key] = (0, 0) if src is None or src.bits != vvar.bits else known_bits(src, resolve, depth)
+            return found
 
         def split(expr: Expression) -> tuple[int | None, int] | None:
             # return `(frame offset including constant terms, largest sum of the other terms)`
