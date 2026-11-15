@@ -286,6 +286,16 @@ class TestKnownBits(unittest.TestCase):
             "store below an escaped higher address": ([asg(ptr(), sbo(-0x8)), store(self._bin("Sub", ptr(), self._c(8)), 2)], True),
             # a[0] = ..; f(&a[2])
             "call with a higher address": ([SideEffectStatement(self.m.next_atom(), Call(self.m.next_atom(), "f", args=[sbo(-0x8)], bits=32))], True),
+            # The frame base is one past the last local.
+            # `q = base; *(q - 0x10) = 2; f(base); base[n]; base[-(i & 3) - 1]`
+            "store below the escaped frame base": ([asg(ptr(), sbo(0)), store(self._bin("Sub", ptr(), self._c(0x10)), 2)], True),
+            "call with the frame base": ([SideEffectStatement(self.m.next_atom(), Call(self.m.next_atom(), "f", args=[sbo(0)], bits=32))], True),
+            "indexed store from the frame base": (
+                [store(self._bin("Add", sbo(0), self._bin("Mul", Convert(self.m.next_atom(), 8, 32, True, Convert(self.m.next_atom(), 32, 8, False, self._vvar(6))), self._c(4))), 2)],
+                True,
+            ),
+            "indexed store below the frame base": ([store(self._bin("Sub", self._bin("Sub", sbo(0), index()), self._c(4)), 2)], True),
+            "bounded indexed store from the frame base": ([store(self._bin("Add", sbo(0), index()), 2)], False),
         }
 
     def _read_after(self, opt, definition, read, between):
