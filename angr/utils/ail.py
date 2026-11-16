@@ -183,6 +183,12 @@ class GraphVVarDefs(Mapping[int, Expression]):
         self._build()
         return self._deflocs.get(varid)
 
+    def phi_location(self, varid: int) -> tuple[Block, int] | None:
+        """Return `(block, statement index)` of the phi that is the only definition of the vvar."""
+        self._build()
+        loc = self._philocs.get(varid)
+        return None if loc is None else loc[:2]
+
     def redefined(self, varid: int) -> bool:
         """Check whether the vvar has more than one definition, so the graph is not in SSA form for the vvar."""
         self._build()

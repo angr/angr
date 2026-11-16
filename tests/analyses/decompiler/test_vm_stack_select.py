@@ -48,7 +48,7 @@ class TestStackSelectFold(unittest.TestCase):
     def _assign(self, dst, src):
         return Assignment(self.m.next_atom(), dst, src)
 
-    def _select(self, sel_mask=0xFFFFFFFFFFFFFFF7, between=(), sel_var=None):
+    def _select(self, sel_mask=0xFFFFFFFFFFFFFFF7, between=(), sel_var=None, after=()):
         """slot -72 = B; slot -80 = A; p = &slot-80; s = ~(mask | x); a = s + p; r = *a"""
         sel_var = sel_var or (lambda: self._rvar(4))
         x = Register(self.m.next_atom(), 16, 64)
@@ -60,6 +60,7 @@ class TestStackSelectFold(unittest.TestCase):
             self._assign(sel_var(), sel),
             *between,
             self._assign(self._svar(5, -88), self._bin("Add", sel_var(), self._svar(3, -88))),
+            *after,
             self._assign(self._rvar(6), Load(self.m.next_atom(), self._svar(5, -88), 8, "Iend_LE")),
         ]
         block = Block(0x1000, 1, statements=stmts)
@@ -72,7 +73,7 @@ class TestStackSelectFold(unittest.TestCase):
         # we check the precondition that the offset is 0 or 8 for any x
         s = to_claripy(sel)
         assert not claripy.Solver().satisfiable(extra_constraints=[s != 0, s != 8])
-        assert fold_stack_select_loads(graph, self.m) == 1
+        assert fold_stack_select_loads(graph, self.m, (48,)) == 1
         src = block.statements[-1].src
         assert isinstance(src, ITE)
         assert src.cond.op == "CmpEQ" and src.cond.operands[0].likes(self._rvar(4))
@@ -103,9 +104,22 @@ class TestStackSelectFold(unittest.TestCase):
     def test_later_full_redefinition_is_used(self):
         newer = self._assign(self._svar(9, -72), self._c(0xC))
         graph, block, _ = self._select(between=(newer,))
-        assert fold_stack_select_loads(graph, self.m) == 1
+        assert fold_stack_select_loads(graph, self.m, (48,)) == 1
         src = block.statements[-1].src
         assert (src.iftrue.varid, src.iffalse.varid) == (2, 9)
+
+    def test_address_in_a_stack_slot_needs_the_frame_registers(self):
+        graph, _, _ = self._select()
+        assert fold_stack_select_loads(graph, self.m) == 0
+
+    def test_address_slot_rewritten_before_the_load_stays(self):
+        # the slot that keeps the address has a next version, and the load reads through the value the slot holds now
+        graph, _, _ = self._select(after=(self._assign(self._svar(9, -88), self._c(0)),))
+        assert fold_stack_select_loads(graph, self.m, (48,)) == 0
+
+    def test_base_slot_rewritten_before_the_address_stays(self):
+        graph, _, _ = self._select(between=(self._assign(self._svar(9, -88, 8), self._c(0, 8)),))
+        assert fold_stack_select_loads(graph, self.m, (48,)) == 0
 
 
 def _single(block):
@@ -235,6 +249,36 @@ class TestStackSelectFoldAcrossBlocks(unittest.TestCase):
         assert fold_stack_select_loads(self._graph((a, b)), self.m) == 1
         src = b.statements[-1].src
         assert isinstance(src, VirtualVariable) and src.varid == 1
+
+    def _stack_addr(self, arm=(), tail=()):
+        """The address is in a stack variable and goes through a junk diamond and a stack phi."""
+        a = Block(0x10, 1, statements=[*self._slots(), self._assign(self._svar(5, -96), self._addr())])
+        b1 = Block(0x20, 1, statements=[*arm, self._jump(0x40)], idx=1)
+        b2 = Block(0x30, 1, statements=[self._jump(0x40)], idx=1)
+        phi = Phi(self.m.next_atom(), 64, [((0x20, 1), self._svar(5, -96)), ((0x30, 1), self._svar(5, -96))])
+        d = Block(0x40, 1, statements=[self._assign(self._svar(8, -96), phi), *tail, self._load(self._svar(8, -96))])
+        return self._graph((a, b1), (a, b2), (b1, d), (b2, d)), d
+
+    def test_address_through_stack_phi(self):
+        graph, d = self._stack_addr()
+        assert fold_stack_select_loads(graph, self.m, (48,)) == 1
+        self._check_folded(d)
+
+    def test_address_slot_rewritten_on_one_arm_stays(self):
+        graph, _ = self._stack_addr(arm=[self._assign(self._svar(9, -96, 32), self._c(0, 32))])
+        assert fold_stack_select_loads(graph, self.m, (48,)) == 0
+
+    def test_address_slot_rewritten_after_the_phi_stays(self):
+        graph, _ = self._stack_addr(tail=[self._assign(self._svar(9, -96, 32), self._c(0, 32))])
+        assert fold_stack_select_loads(graph, self.m, (48,)) == 0
+
+    def test_address_defined_on_one_path_only_stays(self):
+        # at a join without a stack phi, the load names the version of one arm
+        a = Block(0x10, 1, statements=[*self._slots()])
+        b1 = Block(0x20, 1, statements=[self._assign(self._svar(5, -96), self._addr()), self._jump(0x40)])
+        b2 = Block(0x30, 1, statements=[self._jump(0x40)])
+        d = Block(0x40, 1, statements=[self._load(self._svar(5, -96))])
+        assert fold_stack_select_loads(self._graph((a, b1), (a, b2), (b1, d), (b2, d)), self.m, (48,)) == 0
 
     def _diamond(self, arm1, arm2):
         a = Block(0x10, 1, statements=[*self._slots()])
