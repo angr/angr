@@ -1015,12 +1015,7 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
             #   * the number of occurrences
             #   * the repr of the type itself
             # TODO: The type selection should actually happen during variable unification
-            vartypes = [x[1] for x in cvar_and_vartypes]
-            count = Counter(vartypes)
-            vartypes = sorted(
-                count.copy(),
-                key=lambda x, ct=count: (isinstance(x, (SimTypeChar, SimTypeInt, SimTypeFloat)), ct[x], repr(x)),
-            )
+            vartypes = self.sorted_local_types(variable)
 
             declared = self.codegen._widest_scalar_type(variable)
             if declared is not None:
@@ -1060,6 +1055,17 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
 
         if self.unified_local_vars:
             yield "\n", None
+
+    def sorted_local_types(self, variable) -> list:
+        """
+        Get the types of a unified local variable. The variable is declared with the first type.
+        """
+        vartypes = [x[1] for x in self.unified_local_vars[variable]]
+        count = Counter(vartypes)
+        return sorted(
+            count.copy(),
+            key=lambda x, ct=count: (isinstance(x, (SimTypeChar, SimTypeInt, SimTypeFloat)), ct[x], repr(x)),
+        )
 
     def c_repr_chunks(self, indent=0, asexpr=False):
         if self.omit_header:
@@ -6739,6 +6745,40 @@ class ExpressionTypeCollector(CStructuredCodeWalker):
 
 
 class MakeTypecastsImplicit(CStructuredCodeWalker):
+    def __init__(self):
+        # reads by id whose value does not depend on their signedness, and the pointer casts that we added
+        self._sign_blind: dict[int, CExpression] = {}
+        self._sign_casts: dict[int, CExpression] = {}
+
+    def _mark_sign_blind(self, expr) -> None:
+        if isinstance(expr, CUnaryOp) and expr.op == "Dereference":
+            self._sign_blind[id(expr)] = expr
+
+    def handle_CWhileLoop(self, obj):
+        self._mark_sign_blind(obj.condition)
+        return super().handle_CWhileLoop(obj)
+
+    def handle_CDoWhileLoop(self, obj):
+        self._mark_sign_blind(obj.condition)
+        return super().handle_CDoWhileLoop(obj)
+
+    def handle_CForLoop(self, obj):
+        self._mark_sign_blind(obj.condition)
+        return super().handle_CForLoop(obj)
+
+    def handle_CIfElse(self, obj):
+        for cond, _ in obj.condition_and_nodes:
+            self._mark_sign_blind(cond)
+        return super().handle_CIfElse(obj)
+
+    def handle_CIfBreak(self, obj):
+        self._mark_sign_blind(obj.condition)
+        return super().handle_CIfBreak(obj)
+
+    def handle_CITE(self, obj):
+        self._mark_sign_blind(obj.cond)
+        return super().handle_CITE(obj)
+
     @classmethod
     def collapse(cls, dst_ty: SimType, child: CExpression) -> CExpression:
         result = child
@@ -6787,9 +6827,80 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         return self.handle(expr)
 
     def handle_CAssignment(self, obj):
+        # a store does not read the lhs
+        self._mark_sign_blind(obj.lhs)
         obj.lhs = self.handle(obj.lhs)
+        if (
+            isinstance(obj.rhs, CUnaryOp)
+            and obj.rhs.op == "Dereference"
+            and not self._is_integer_widening(obj.lhs.type, obj.rhs.type)
+        ):
+            # the value is stored as it is read
+            self._sign_blind[id(obj.rhs)] = obj.rhs
         obj.rhs = self._converted(obj.lhs.type, obj.rhs)
         return obj
+
+    def handle_CUnaryOp(self, obj: CUnaryOp):
+        if obj.op == "Not":
+            self._mark_sign_blind(obj.operand)
+        if obj.op == "Dereference":
+            # We drop the casts below a dereference as pointer no-ops, except a cast that changes the signedness
+            # of the read. For example, `*(char *)p` with an unsigned char *p reads a signed byte.
+            read_ty = obj.type
+            obj.operand = self.handle(obj.operand)
+            if read_ty is not None and id(obj) not in self._sign_blind:
+                read_ptr = SimTypePointer(read_ty).with_arch(obj.codegen.project.arch)
+                if self._pointee_signedness_differs(read_ptr, self._printed_type(obj.operand)):
+                    obj.operand = CTypeCast(obj.operand.type, read_ptr, obj.operand, codegen=obj.codegen)
+                    self._sign_casts[id(obj.operand)] = obj.operand
+            return obj
+        return super().handle_CUnaryOp(obj)
+
+    @classmethod
+    def _printed_type(cls, expr: CExpression) -> SimType | None:
+        """
+        Get the type that C gives an expression as printed, which may differ from the type the codegen holds.
+        A local variable has the type of its declaration. An element or a pointee follows the printed type of its base.
+        """
+        if isinstance(expr, CTypeCast):
+            return expr.dst_type
+        if isinstance(expr, CVariable):
+            cfunc = getattr(expr.codegen, "cfunc", None)
+            if (
+                expr.unified_variable is not None
+                and cfunc is not None
+                and expr.unified_variable in (cfunc.unified_local_vars or {})
+            ):
+                types = cfunc.sorted_local_types(expr.unified_variable)
+                if types:
+                    return types[0]
+            return expr.type
+        if isinstance(expr, CBinaryOp) and expr.op in {"Add", "Sub"}:
+            lhs_ptr = isinstance(unpack_typeref(expr.lhs.type), SimTypePointer)
+            rhs_ptr = expr.op == "Add" and isinstance(unpack_typeref(expr.rhs.type), SimTypePointer)
+            if lhs_ptr != rhs_ptr:
+                return cls._printed_type(expr.lhs if lhs_ptr else expr.rhs)
+            return expr.type
+        if isinstance(expr, CUnaryOp) and expr.op == "Reference":
+            inner = cls._printed_type(expr.operand)
+            return None if inner is None else SimTypePointer(inner).with_arch(expr.codegen.project.arch)
+        if isinstance(expr, CIndexedVariable) or (isinstance(expr, CUnaryOp) and expr.op == "Dereference"):
+            base = unpack_typeref(cls._printed_type(expr.variable if isinstance(expr, CIndexedVariable) else expr.operand))
+            if isinstance(base, SimTypePointer):
+                return base.pts_to
+            if isinstance(base, SimTypeArray):
+                return base.elem_type
+            return expr.type
+        return expr.type
+
+    @staticmethod
+    def _pointee_signedness_differs(dst_ty: SimType | None, src_ty: SimType | None) -> bool:
+        dst, src = unpack_typeref(dst_ty), unpack_typeref(src_ty)
+        if not isinstance(dst, SimTypePointer) or not isinstance(src, SimTypePointer):
+            return False
+        d = int_width_and_signedness(unpack_typeref(dst.pts_to))
+        s = int_width_and_signedness(unpack_typeref(src.pts_to))
+        return d is not None and s is not None and d[0] == s[0] and d[1] != s[1]
 
     def handle_CFunctionCall(self, obj: CFunctionCall):
         obj.callee_target = self.handle(obj.callee_target)
@@ -6828,6 +6939,20 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         return self.handle(operand)
 
     def handle_CBinaryOp(self, obj: CBinaryOp):
+        if obj.op in {"LogicalAnd", "LogicalOr"}:
+            self._mark_sign_blind(obj.lhs)
+            self._mark_sign_blind(obj.rhs)
+        elif obj.op in {"CmpEQ", "CmpNE"}:
+            # the read can hold this constant with either signedness
+            for o, other in ((obj.lhs, obj.rhs), (obj.rhs, obj.lhs)):
+                ws = int_width_and_signedness(unpack_typeref(o.type)) if o.type is not None else None
+                if (
+                    ws is not None
+                    and isinstance(other, CConstant)
+                    and isinstance(other.value, int)
+                    and 0 <= other.value < 1 << (ws[0] - 1)
+                ):
+                    self._mark_sign_blind(o)
         if obj.signed is not None:
             obj.lhs = self._handle_compare_operand(obj, obj.lhs)
             obj.rhs = self._handle_compare_operand(obj, obj.rhs)
@@ -6874,9 +6999,22 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             obj.expr = inner
         if under_extension and is_sign_fixing_cast(obj) and not self._is_truth_value(obj.expr):
             # the int->FP or widening conversion reads its operand with this signedness, so we keep the cast
-            return obj
+            return self._kept_cast(obj)
         if obj.src_type == obj.dst_type or qualifies_for_implicit_cast(obj.src_type, obj.dst_type):
             return obj.expr
+        return self._kept_cast(obj)
+
+    def _kept_cast(self, obj: CTypeCast) -> CTypeCast:
+        read = obj.expr
+        if (
+            isinstance(read, CUnaryOp)
+            and read.op == "Dereference"
+            and id(read.operand) in self._sign_casts
+            and int_width_and_signedness(unpack_typeref(obj.dst_type)) is not None
+            and not self._is_integer_widening(obj.dst_type, read.type)
+        ):
+            # a printed cast of the same width decides the signedness, so we drop the pointer cast
+            read.operand = read.operand.expr
         return obj
 
 

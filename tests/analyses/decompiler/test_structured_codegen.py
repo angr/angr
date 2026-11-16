@@ -23,6 +23,8 @@ from angr.analyses.decompiler.structured_codegen.c import (
     CConstant,
     CExpression,
     CGoto,
+    CIfBreak,
+    CIndexedVariable,
     CReturn,
     CStructField,
     CStructuredCodeGenerator,
@@ -143,6 +145,56 @@ class TestConvertRendering(unittest.TestCase):
         finally:
             self.codegen._func.prototype = saved
         assert isinstance(ret.retval, CTypeCast) and ret.retval.dst_type.signed and ret.retval.expr is x
+
+    def test_pointer_cast_that_changes_the_signedness_of_a_read_stays(self):
+        # `*(char *)p` with `unsigned char *p` reads a signed byte, and dropping the cast would read an unsigned byte
+        arch = self.codegen.project.arch
+        p = CVariable(SimRegisterVariable(16, 8), codegen=self.codegen,
+                      variable_type=SimTypePointer(SimTypeChar(signed=False)).with_arch(arch))
+        signed_p = SimTypePointer(SimTypeChar(signed=True)).with_arch(arch)
+        cast = CTypeCast(None, signed_p, p, codegen=self.codegen)
+        read = MakeTypecastsImplicit().handle(CUnaryOp("Dereference", cast, codegen=self.codegen))
+        assert isinstance(read.operand, CTypeCast) and read.operand.expr is p and read.operand.dst_type.pts_to.signed
+        # this also holds when the cast is below the offset, as in `*((char *)p - 1)`
+        one = CConstant(1, SimTypeInt().with_arch(arch), codegen=self.codegen)
+        off = CBinaryOp("Sub", CTypeCast(None, signed_p, p, codegen=self.codegen), one, codegen=self.codegen)
+        read = MakeTypecastsImplicit().handle(CUnaryOp("Dereference", off, codegen=self.codegen))
+        assert isinstance(read.operand, CTypeCast) and read.operand.dst_type.pts_to.signed
+        # the element read as a char can also belong to an unsigned char object, as in `*&(&g)[i]`
+        g = CVariable(SimRegisterVariable(32, 1), variable_type=SimTypeChar(signed=False).with_arch(arch),
+                      codegen=self.codegen)
+        elem = CIndexedVariable(CUnaryOp("Reference", g, codegen=self.codegen), one,
+                                variable_type=SimTypeChar(signed=True).with_arch(arch), codegen=self.codegen)
+        ll = SimTypeLongLong().with_arch(arch)
+        addr = CTypeCast(None, ll, CUnaryOp("Reference", elem, codegen=self.codegen), codegen=self.codegen)
+        read = CUnaryOp("Dereference", CTypeCast(None, signed_p, addr, codegen=self.codegen), codegen=self.codegen)
+        read = MakeTypecastsImplicit().handle(read)
+        assert isinstance(read.operand, CTypeCast) and read.operand.dst_type.pts_to.signed
+        # a truth test or a store of the same width does not depend on the signedness, so the cast is implicit
+        test = CUnaryOp("Not", CUnaryOp("Dereference", CTypeCast(None, signed_p, p, codegen=self.codegen),
+                                        codegen=self.codegen), codegen=self.codegen)
+        cond = CIfBreak(test, codegen=self.codegen)
+        assert MakeTypecastsImplicit().handle(cond).condition.operand.operand is p
+        zero = CConstant(48, SimTypeChar().with_arch(arch), codegen=self.codegen)
+        test = CBinaryOp("CmpNE", CUnaryOp("Dereference", CTypeCast(None, signed_p, p, codegen=self.codegen),
+                                           codegen=self.codegen), zero, codegen=self.codegen)
+        assert MakeTypecastsImplicit().handle(CIfBreak(test, codegen=self.codegen)).condition.lhs.operand is p
+        store = CAssignment(CUnaryOp("Dereference", p, codegen=self.codegen),
+                            CUnaryOp("Dereference", CTypeCast(None, signed_p, p, codegen=self.codegen),
+                                     codegen=self.codegen), codegen=self.codegen)
+        assert MakeTypecastsImplicit().handle(store).rhs.operand is p
+        store = CAssignment(CUnaryOp("Dereference", CTypeCast(None, signed_p, p, codegen=self.codegen),
+                                     codegen=self.codegen), zero, codegen=self.codegen)
+        assert MakeTypecastsImplicit().handle(store).lhs.operand is p
+        # a constant that only one signedness can hold keeps the cast
+        big = CConstant(200, SimTypeInt().with_arch(arch), codegen=self.codegen)
+        test = CBinaryOp("CmpEQ", CUnaryOp("Dereference", CTypeCast(None, signed_p, p, codegen=self.codegen),
+                                           codegen=self.codegen), big, codegen=self.codegen)
+        assert isinstance(MakeTypecastsImplicit().handle(test).lhs.operand, CTypeCast)
+        # the signedness is the same, so the cast is still implicit
+        same = CTypeCast(None, SimTypePointer(SimTypeChar(signed=False)).with_arch(arch), p, codegen=self.codegen)
+        read = MakeTypecastsImplicit().handle(CUnaryOp("Dereference", same, codegen=self.codegen))
+        assert read.operand is p
 
     def test_narrow_equality_reads_both_operands_alike(self):
         arch = self.codegen.project.arch
