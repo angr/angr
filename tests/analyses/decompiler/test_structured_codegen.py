@@ -121,6 +121,29 @@ class TestConvertRendering(unittest.TestCase):
         sign_cast = out.expr if isinstance(out, CTypeCast) and isinstance(out.expr, CTypeCast) else out
         assert isinstance(sign_cast, CTypeCast) and sign_cast.dst_type.signed and sign_cast.expr is x
 
+    def test_sign_fixing_cast_under_an_implicit_widening_stays(self):
+        # `x` is an unsigned char in `int v = (int)(char)x`, so we keep `(char)` when the assignment widens implicitly
+        arch = self.codegen.project.arch
+        x = CVariable(SimRegisterVariable(16, 1), variable_type=SimTypeChar(signed=False).with_arch(arch),
+                      codegen=self.codegen)
+        v = CVariable(SimRegisterVariable(24, 4), variable_type=SimTypeInt(signed=True).with_arch(arch),
+                      codegen=self.codegen)
+
+        def widened():
+            inner = CTypeCast(None, SimTypeChar(signed=True).with_arch(arch), x, codegen=self.codegen)
+            return CTypeCast(None, SimTypeInt(signed=True).with_arch(arch), inner, codegen=self.codegen)
+
+        assign = MakeTypecastsImplicit().handle(CAssignment(v, widened(), codegen=self.codegen))
+        assert isinstance(assign.rhs, CTypeCast) and assign.rhs.dst_type.signed and assign.rhs.expr is x
+        # a returned value is converted in the same way
+        saved = self.codegen._func.prototype
+        try:
+            self.codegen._func.prototype = SimTypeFunction([], SimTypeInt(signed=True)).with_arch(arch)
+            ret = MakeTypecastsImplicit().handle(CReturn(widened(), codegen=self.codegen))
+        finally:
+            self.codegen._func.prototype = saved
+        assert isinstance(ret.retval, CTypeCast) and ret.retval.dst_type.signed and ret.retval.expr is x
+
     def test_narrow_equality_reads_both_operands_alike(self):
         arch = self.codegen.project.arch
         signed = CVariable(SimRegisterVariable(16, 1), variable_type=SimTypeChar(signed=True).with_arch(arch),
