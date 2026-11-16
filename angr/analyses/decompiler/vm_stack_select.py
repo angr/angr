@@ -184,38 +184,11 @@ class _GraphSelectFolder:
 
     # reads of stack variables
 
-    def _on_every_path(self, loc: tuple[Block, int], block: Block, stmt_idx: int) -> bool:
-        """Check whether every path from the function entry to `(block, stmt_idx)` runs through `loc`."""
-        def_block, def_idx = loc
-        if block is def_block and def_idx < stmt_idx:
-            return True
-        seen = {block}
-        work = [block]
-        while work:
-            preds = list(self.graph.predecessors(work.pop()))
-            if not preds:
-                return False
-            for pred in preds:
-                if pred is not def_block and pred not in seen:
-                    seen.add(pred)
-                    work.append(pred)
-        return True
-
     def _reads_hold(self, vvars: list[VirtualVariable] | None, block: Block | None, stmt_idx: int) -> bool:
         """Check whether each stack variable read at `(block, stmt_idx)` still holds the value from its definition."""
         if vvars is None:
             return False
-        for v in vvars:
-            if self.frame_regs is None or block is None:
-                return False
-            loc = self.defs.def_location(v.varid) or self.defs.phi_location(v.varid)
-            if (
-                loc is None
-                or not self._on_every_path(loc, block, stmt_idx)
-                or self.defs.stack_read_clobbered(v, block, stmt_idx, self.frame_regs, phi=True)
-            ):
-                return False
-        return True
+        return all(block is not None and self.defs.stack_read_holds(v, block, stmt_idx, self.frame_regs) for v in vvars)
 
     # address flattening
 

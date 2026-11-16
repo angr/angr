@@ -189,6 +189,36 @@ class GraphVVarDefs(Mapping[int, Expression]):
         loc = self._philocs.get(varid)
         return None if loc is None else loc[:2]
 
+    def on_every_path(self, loc: tuple[Block, int], block: Block, stmt_idx: int) -> bool:
+        """Check whether every path from the function entry to `(block, stmt_idx)` runs through `loc`."""
+        def_block, def_idx = loc
+        if block is def_block and def_idx < stmt_idx:
+            return True
+        seen = {block}
+        work = [block]
+        while work:
+            preds = list(self._graph.predecessors(work.pop()))
+            if not preds:
+                return False
+            for pred in preds:
+                if pred is not def_block and pred not in seen:
+                    seen.add(pred)
+                    work.append(pred)
+        return True
+
+    def stack_read_holds(self, vvar: VirtualVariable, block: Block, stmt_idx: int, frame_regs) -> bool:
+        """
+        Check whether the stack variable read at `(block, stmt_idx)` still holds the value from its definition or phi.
+        The definition must be on every path to the read, and no statement in between may write the stack variable.
+        """
+        loc = self.def_location(vvar.varid) or self.phi_location(vvar.varid)
+        return (
+            frame_regs is not None
+            and loc is not None
+            and self.on_every_path(loc, block, stmt_idx)
+            and not self.stack_read_clobbered(vvar, block, stmt_idx, frame_regs, phi=True)
+        )
+
     def redefined(self, varid: int) -> bool:
         """Check whether the vvar has more than one definition, so the graph is not in SSA form for the vvar."""
         self._build()

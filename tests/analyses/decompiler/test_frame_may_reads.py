@@ -236,9 +236,55 @@ class TestFrameMayReads(unittest.TestCase):
     def test_index_in_a_stack_variable_reads_its_slot(self):
         for mask_at_load, read in ((False, {11}), (True, {10, 11, 12, 13, 14})):
             assert self._stack_indexed_read(mask_at_load=mask_at_load) == read
-        # known bits of a stack variable need the frame registers
-        assert self._stack_indexed_read(regs=None, mask_at_load=True) == set()
-        assert self._stack_indexed_read(regs=None, unknown_reads=True, mask_at_load=True) == {10, 11, 12, 13, 14, 21}
+            # we know nothing about a stack variable without the frame registers
+            assert self._stack_indexed_read(regs=None, mask_at_load=mask_at_load) == set()
+            assert self._stack_indexed_read(regs=None, unknown_reads=True, mask_at_load=mask_at_load) == {
+                10,
+                11,
+                12,
+                13,
+                14,
+                21,
+            }
+
+    def test_index_slot_rewritten_before_the_read_is_unbounded(self):
+        rewrites = (
+            # the next version of the slot of the index
+            lambda m, const: Assignment(
+                m.next_atom(),
+                VirtualVariable(m.next_atom(), 22, 64, VirtualVariableCategory.STACK, oident=-0x60),
+                const(0),
+            ),
+            # a call that takes the address of the index
+            lambda m, const: SideEffectStatement(
+                m.next_atom(),
+                Call(
+                    m.next_atom(),
+                    "f",
+                    args=[
+                        UnaryOp(
+                            m.next_atom(),
+                            "Reference",
+                            VirtualVariable(m.next_atom(), 21, 64, VirtualVariableCategory.STACK, oident=-0x60),
+                            bits=64,
+                        )
+                    ],
+                ),
+            ),
+        )
+        # The callee reads the slot of the index. The load is unknown and not bounded by the 8 of the definition.
+        for rewrite, index_slot, read in zip(rewrites, (22, 21), (set(), {21})):
+            for mask_at_load in (False, True):
+                assert self._stack_indexed_read((rewrite,), mask_at_load=mask_at_load) == read
+                assert self._stack_indexed_read((rewrite,), unknown_reads=True, mask_at_load=mask_at_load) == {
+                    10,
+                    11,
+                    12,
+                    13,
+                    14,
+                    index_slot,
+                }
+
 
 if __name__ == "__main__":
     unittest.main()
