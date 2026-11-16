@@ -57,6 +57,7 @@ class Ssailification(Analysis):  # pylint:disable=abstract-method
         rewrite_vvars: set[int] | None = None,
         vvar_id_start: int = 0,
         flavor: str = Flavors.DEFAULT_FLAVOR,
+        frame_store_reach: str | None = None,
     ):
         """
         :param func:                            The subject of the analysis: a function, or a single basic block
@@ -109,6 +110,7 @@ class Ssailification(Analysis):  # pylint:disable=abstract-method
             start_state_blocks=frontier_blocks,
             flavor=self._flavor,
             entry=self._entry,
+            frame_store_reach=frame_store_reach,
         )
 
         # calculate virtual variables and phi nodes

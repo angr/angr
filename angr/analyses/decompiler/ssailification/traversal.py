@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from angr import ailment
 from angr.analyses.decompiler.ailgraph_walker import traverse_in_order
 from angr.enums import Flavors
+from angr.utils.ail import GraphVVarDefs
 from angr.utils.ssa import get_reg_offset_base_and_size
 
 from .traversal_engine import SimEngineSSATraversal
@@ -69,6 +70,7 @@ class TraversalAnalysis:
         start_state_blocks: set[tuple[int, int]] | None = None,
         flavor: str = Flavors.DEFAULT_FLAVOR,
         entry: ailment.Block | None = None,
+        frame_store_reach: str | None = None,
     ):
         # the entry block is not always at the function address, e.g., when a leading alignment block is removed
         self._entry_key: tuple[int, int | None] = (func.addr, 0) if entry is None else (entry.addr, entry.idx)
@@ -101,6 +103,8 @@ class TraversalAnalysis:
             for block in ail_graph:
                 taken.walk(block)
             self._engine_ail.taken_offsets = sorted(taken.offsets)
+            self._engine_ail.frame_defs = GraphVVarDefs(ail_graph)
+            self._engine_ail.frame_store_reach = frame_store_reach
 
         self._analyze()
 
