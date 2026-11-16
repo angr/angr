@@ -3067,8 +3067,17 @@ class AILSimplifier(Analysis):
             succs,
             layout,
             lambda: self._current_vm_context().private,
+            self._frame_regs(),
         )
         return self._frame_reads_cache
+
+    def _frame_regs(self) -> tuple[int, ...] | None:
+        if self.project is None:
+            return None
+        arch = self.project.arch
+        bp_as_gpr = self.func is not None and self.func.info.get("bp_as_gpr", False)
+        bp = None if bp_as_gpr else arch.bp_offset
+        return tuple(off for off in (arch.sp_offset, bp) if off is not None)
 
     def _current_vm_context(self):
         """Return the VM-context analysis of the graph in the current round of `_remove_dead_assignments`."""
