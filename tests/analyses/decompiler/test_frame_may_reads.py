@@ -8,6 +8,8 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 import re
 import unittest
 
+import networkx
+
 import angr
 from angr import ailment
 from angr.ailment.block import Block
@@ -360,6 +362,67 @@ class TestFrameMayReads(unittest.TestCase):
         # The definition of p is not on every path to the read. The address of the definition still counts, and the
         # value of the other arm is unknown.
         assert self._pointer_slot_read(join=True) == {11}
+
+
+class TestFrameReadNotMovedPastSlotDefinition(unittest.TestCase):
+    @staticmethod
+    def _fold(overwritten_offset: int, bounded: bool = True, vm: bool = True) -> list:
+        # s-0x28 = 1; s-0x20 = 2; t = *(&s-0x28 + (idx & 8)) (or + idx); s<overwritten_offset> = 3; *0x600000 = t + 1
+        entry = 0x400000
+        proj = angr.load_shellcode(b"\x90" * 0x10 + b"\xc3", arch="amd64", load_address=entry)
+        proj.analyses.CFGFast(normalize=True, cross_references=False, function_starts=[entry])
+        proj.vm_deobfuscation = vm
+        m = ailment.Manager()
+
+        def svar(varid, off):
+            return VirtualVariable(m.next_atom(), varid, 64, VirtualVariableCategory.STACK, oident=off)
+
+        def const(value):
+            return Const(m.next_atom(), value, 64)
+
+        slot = svar(10, -0x28)
+        idx = VirtualVariable(m.next_atom(), 3, 64, VirtualVariableCategory.REGISTER, oident=72)
+        tmp = VirtualVariable(m.next_atom(), 12, 64, VirtualVariableCategory.REGISTER, oident=16)
+        sel = BinaryOp(m.next_atom(), "And", [idx, const(8)], False, bits=64) if bounded else idx
+        addr = BinaryOp(m.next_atom(), "Add", [UnaryOp(m.next_atom(), "Reference", slot, bits=64), sel], False, bits=64)
+        overwritten = svar(13, overwritten_offset)
+        data = BinaryOp(m.next_atom(), "Add", [tmp, const(1)], False, bits=64)
+        stmts = [
+            Assignment(m.next_atom(), slot, const(1), ins_addr=entry),
+            Assignment(m.next_atom(), svar(11, -0x20), const(2), ins_addr=entry + 1),
+            Assignment(m.next_atom(), tmp, Load(m.next_atom(), addr, 8, "Iend_LE"), ins_addr=entry + 2),
+            Assignment(m.next_atom(), overwritten, const(3), ins_addr=entry + 3),
+            Store(m.next_atom(), const(0x600000), data, 8, "Iend_LE", ins_addr=entry + 4),
+            Return(m.next_atom(), [overwritten], ins_addr=entry + 0x10),
+        ]
+        graph = networkx.DiGraph()
+        graph.add_node(Block(entry, 0x11, idx=0, statements=stmts))
+        simp = proj.analyses.AILSimplifier(
+            proj.kb.functions[entry], func_graph=graph, ail_manager=m, remove_dead_memdefs=True
+        )
+        return next(iter(simp.func_graph)).statements
+
+    def test_a_load_through_a_frame_address_stays_before_a_slot_it_may_read_is_rewritten(self):
+        stmts = self._fold(-0x28)
+        store = next(s for s in stmts if isinstance(s, Store))
+        assert "Load" not in str(store.data), stmts
+
+    def test_a_load_at_an_unknown_frame_offset_stays_before_any_slot_is_rewritten(self):
+        stmts = self._fold(-0x60, bounded=False)
+        store = next(s for s in stmts if isinstance(s, Store))
+        assert "Load" not in str(store.data), stmts
+
+    def test_a_load_through_a_frame_address_folds_past_a_slot_it_does_not_read(self):
+        stmts = self._fold(-0x60)
+        store = next(s for s in stmts if isinstance(s, Store))
+        assert "Load" in str(store.data), stmts
+
+    def test_outside_a_devirtualized_vm_the_load_still_folds(self):
+        # the check only applies to VM code, so the load still folds in C code
+        stmts = self._fold(-0x28, vm=False)
+        store = next(s for s in stmts if isinstance(s, Store))
+        assert "Load" in str(store.data), stmts
+
 
 if __name__ == "__main__":
     unittest.main()

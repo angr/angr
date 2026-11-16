@@ -1507,6 +1507,57 @@ def frame_read_vvars_for(blocks: dict, succs: dict, layout=None, context_private
     return result
 
 
+def _frame_reads(blocks: dict, succs: dict, hidden, unknown_reads: bool, regs, locs=None) -> dict:
+    """
+    Return the frame reads of each statement that are not uses of a stack variable. When `locs` is given, we only
+    return the reads of the statements in `locs`.
+    The result maps `(block key, statement index)` to `(reads all of the frame, [(offset, size or None)])`.
+    """
+    values = _FrameValues(blocks, hidden, succs, regs)
+    values.order = _reverse_post_order(blocks, succs)
+    values.solve()
+
+    reads_at: dict = {}
+    taken: set[int] = set()
+    for key, block in blocks.items():
+        for stmt_idx, stmt in enumerate(block.statements):
+            summary = _summary(stmt)
+            taken |= summary[3]
+            if not summary[2] or (locs is not None and (key, stmt_idx) not in locs):
+                continue
+            values.idx = stmt_idx
+            values.reset_memo()
+            reads = _Reads(values, key)
+            reads.read_sites(summary[2])
+            if not unknown_reads:
+                reads.all = False
+            if reads.all or reads.reads:
+                reads_at[(key, stmt_idx)] = (reads.all, reads.reads)
+
+    # a stack object that a callee gets ends below the next frame slot whose address the function takes
+    starts = sorted(taken)
+    for loc, (read_all, reads) in reads_at.items():
+        bounded = []
+        for off, size in reads:
+            if size is None:
+                end = starts[bisect_right(starts, off)] if bisect_right(starts, off) < len(starts) else None
+                if end is not None:
+                    size = end - off
+            bounded.append((off, size))
+        reads_at[loc] = (read_all, bounded)
+    return reads_at
+
+
+def frame_reads_at(blocks: dict, succs: dict, locs, hidden=None, regs: tuple[int, ...] | None = None) -> dict:
+    """
+    Return the frame reads of the statements at `locs`, which are `(block key, statement index)` pairs.
+    A read at an unknown frame offset reads all of the frame.
+    The result maps a location to `(reads all of the frame, [(offset, size or None)])`. A size of None means up to
+    the end of the frame.
+    """
+    return _frame_reads(blocks, succs, hidden, True, regs, locs=set(locs))
+
+
 def frame_read_vvars(
     blocks: dict, succs: dict, hidden=None, unknown_reads: bool = False, regs: tuple[int, ...] | None = None
 ) -> set[int]:
@@ -1523,40 +1574,9 @@ def frame_read_vvars(
     defs = [d for block in blocks.values() for d in map(_stack_def, block.statements) if d is not None]
     if not defs:
         return set()
-    values = _FrameValues(blocks, hidden, succs, regs)
-    values.order = _reverse_post_order(blocks, succs)
-    values.solve()
-
-    reads_at: dict = {}
-    taken: set[int] = set()
-    for key, block in blocks.items():
-        for stmt_idx, stmt in enumerate(block.statements):
-            summary = _summary(stmt)
-            taken |= summary[3]
-            if not summary[2]:
-                continue
-            values.idx = stmt_idx
-            values.reset_memo()
-            reads = _Reads(values, key)
-            reads.read_sites(summary[2])
-            if not unknown_reads:
-                reads.all = False
-            if reads.all or reads.reads:
-                reads_at[(key, stmt_idx)] = (reads.all, reads.reads)
+    reads_at = _frame_reads(blocks, succs, hidden, unknown_reads, regs)
     if not reads_at:
         return set()
-
-    # a stack object that a callee gets ends below the next frame slot whose address the function takes
-    starts = sorted(taken)
-    for loc, (read_all, reads) in reads_at.items():
-        bounded = []
-        for off, size in reads:
-            if size is None:
-                end = starts[bisect_right(starts, off)] if bisect_right(starts, off) < len(starts) else None
-                if end is not None:
-                    size = end - off
-            bounded.append((off, size))
-        reads_at[loc] = (read_all, bounded)
 
     # we track frame bytes in segments between the boundaries of every interval involved
     points = {p for d in defs for p in (d.stack_offset, d.stack_offset + d.size)}

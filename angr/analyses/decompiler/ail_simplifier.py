@@ -64,6 +64,7 @@ from angr.utils.ail import (
 )
 from angr.utils.graph import dominates, immediate_dominators
 from angr.utils.ssa import (
+    AILBlacklistExprTypeWalker,
     StackSlotVersions,
     check_in_between_stmts,
     has_call_in_between_stmts,
@@ -83,7 +84,7 @@ from .dead_global_stores import CallGlobalReads, find_dead_global_stores
 from .dirty_rewriters import DIRTY_REWRITERS
 from .expression_narrower import EffectiveSizeExtractor, ExpressionNarrower, ExprNarrowingInfo
 from .stackarg_offset_manager import StackArgOffsetManager
-from .frame_may_reads import frame_read_vvars_for
+from .frame_may_reads import frame_reads_at, frame_read_vvars_for
 from .variadic_call_reads import variadic_call_read_vvars
 from .vm_context_globals import VMContextLayout, analyze_vm_context
 
@@ -532,6 +533,16 @@ class _ExtraDefRefFinder(AILBlockViewer):
     def _handle_DirtyExpression(self, expr_idx: int, expr, stmt_idx: int, stmt, block):
         self.has_dirty = True
         return super()._handle_DirtyExpression(expr_idx, expr, stmt_idx, stmt, block)
+
+
+def _has_load(expr) -> bool:
+    walker = AILBlacklistExprTypeWalker((Load,))
+    walker.walk_expression(expr)
+    return walker.has_blacklisted_exprs
+
+
+def _is_stack_def(stmt) -> bool:
+    return isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable) and stmt.dst.was_stack
 
 
 class AILSimplifier(Analysis):
@@ -1434,7 +1445,7 @@ class AILSimplifier(Analysis):
 
         # propagator
         propagator = self._compute_propagation()
-        replacements = propagator.replacements
+        replacements = self._keep_frame_reads_before_stack_defs(propagator.replacements)
 
         # take replacements and rebuild the corresponding blocks
         replacements_by_block_addrs_and_idx = defaultdict(dict)
@@ -1448,6 +1459,59 @@ class AILSimplifier(Analysis):
         return self._replace_exprs_in_blocks(
             replacements_by_block_addrs_and_idx, depth_exempt=propagator.model.depth_exempt
         )
+
+    def _keep_frame_reads_before_stack_defs(self, replacements):
+        """
+        Drop the replacements that move a read through a frame address past a definition of a stack variable whose
+        slot the read may access.
+        Stack SSA does not assign a version to a read through a frame address.
+        We only do this for devirtualized VM code, which reads its frame through computed addresses.
+        """
+        if not getattr(self.project, "vm_deobfuscation", False):
+            return replacements
+        blocks = {(node.addr, node.idx): node for node in self.func_graph}
+        rd = None
+        moves = []
+        for useloc, reps in replacements.items():
+            for vvar, value in reps.items():
+                if not isinstance(vvar, VirtualVariable) or not _has_load(value):
+                    continue
+                if rd is None:
+                    rd = self._compute_reaching_definitions()
+                defloc = rd.all_vvar_definitions.get(vvar.varid)
+                if defloc is None or defloc.is_extern:
+                    continue
+                if check_in_between_stmts(self.func_graph, blocks, defloc, useloc, _is_stack_def):
+                    moves.append((useloc, vvar, defloc))
+        if not moves:
+            return replacements
+
+        succs = {
+            key: [(succ.addr, succ.idx) for succ in self.func_graph.successors(node)] for key, node in blocks.items()
+        }
+        locs = {((d.block_addr, d.block_idx), d.stmt_idx) for _, _, d in moves}
+        reads_at = frame_reads_at(blocks, succs, locs, regs=self._frame_regs())
+        if not reads_at:
+            return replacements
+
+        def writes_read(reads, stmt) -> bool:
+            if not _is_stack_def(stmt):
+                return False
+            dst = stmt.dst
+            read_all, regions = reads
+            return read_all or any(
+                off < dst.stack_offset + dst.size and (size is None or dst.stack_offset < off + size)
+                for off, size in regions
+            )
+
+        out = {useloc: dict(reps) for useloc, reps in replacements.items()}
+        for useloc, vvar, defloc in moves:
+            reads = reads_at.get(((defloc.block_addr, defloc.block_idx), defloc.stmt_idx))
+            if reads is not None and check_in_between_stmts(
+                self.func_graph, blocks, defloc, useloc, lambda st, r=reads: writes_read(r, st)
+            ):
+                del out[useloc][vvar]
+        return out
 
     def _replace_exprs_in_blocks(
         self,
