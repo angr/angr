@@ -247,44 +247,119 @@ class TestFrameMayReads(unittest.TestCase):
                 21,
             }
 
-    def test_index_slot_rewritten_before_the_read_is_unbounded(self):
-        rewrites = (
-            # the next version of the slot of the index
-            lambda m, const: Assignment(
-                m.next_atom(),
-                VirtualVariable(m.next_atom(), 22, 64, VirtualVariableCategory.STACK, oident=-0x60),
-                const(0),
-            ),
-            # a call that takes the address of the index
-            lambda m, const: SideEffectStatement(
-                m.next_atom(),
-                Call(
-                    m.next_atom(),
-                    "f",
-                    args=[
-                        UnaryOp(
-                            m.next_atom(),
-                            "Reference",
-                            VirtualVariable(m.next_atom(), 21, 64, VirtualVariableCategory.STACK, oident=-0x60),
-                            bits=64,
-                        )
-                    ],
-                ),
-            ),
-        )
-        # The callee reads the slot of the index. The load is unknown and not bounded by the 8 of the definition.
-        for rewrite, index_slot, read in zip(rewrites, (22, 21), (set(), {21})):
+    @staticmethod
+    def _svar(m, varid, off, bits=64):
+        return VirtualVariable(m.next_atom(), varid, bits, VirtualVariableCategory.STACK, oident=off)
+
+    def test_index_slot_rewritten_holds_one_of_its_values(self):
+        # after `i{s-0x60} = 8; i'{s-0x60} = 0`, the read still names i, so the slot holds 8 or 0
+        rewrite = lambda m, const: Assignment(m.next_atom(), self._svar(m, 22, -0x60), const(0))  # noqa: E731
+        assert self._stack_indexed_read((rewrite,)) == {10, 11}
+        assert self._stack_indexed_read((rewrite,), unknown_reads=True) == {10, 11}
+        assert self._stack_indexed_read((rewrite,), mask_at_load=True) == {10, 11, 12, 13, 14}
+
+    def test_index_slot_written_by_a_call_or_in_part_is_unknown(self):
+        def call(m, const):
+            ref = UnaryOp(m.next_atom(), "Reference", self._svar(m, 21, -0x60), bits=64)
+            return SideEffectStatement(m.next_atom(), Call(m.next_atom(), "f", args=[ref]))
+
+        def byte(m, const):
+            return Assignment(m.next_atom(), self._svar(m, 23, -0x5F, 8), const(1, 8))
+
+        # the callee reads the slot of the index
+        for rewrite, read, others in ((call, {21}, {21}), (byte, set(), {21, 23})):
             for mask_at_load in (False, True):
                 assert self._stack_indexed_read((rewrite,), mask_at_load=mask_at_load) == read
-                assert self._stack_indexed_read((rewrite,), unknown_reads=True, mask_at_load=mask_at_load) == {
-                    10,
-                    11,
-                    12,
-                    13,
-                    14,
-                    index_slot,
-                }
+                everything = self._stack_indexed_read((rewrite,), unknown_reads=True, mask_at_load=mask_at_load)
+                assert everything == {10, 11, 12, 13, 14} | others
 
+    def test_index_slot_after_its_address_escapes(self):
+        def escape(m, const):
+            ref = UnaryOp(m.next_atom(), "Reference", self._svar(m, 21, -0x60), bits=64)
+            return Store(m.next_atom(), const(0x5000), ref, 8, "Iend_LE")
+
+        def through(addr):
+            def store(m, const):
+                return Store(m.next_atom(), addr(m, const), const(0), 8, "Iend_LE")
+
+            return store
+
+        x = through(lambda m, const: VirtualVariable(m.next_atom(), 20, 64, VirtualVariableCategory.REGISTER, 16))
+        escaped = through(lambda m, const: Load(m.next_atom(), const(0x5000), 8, "Iend_LE"))
+        # A store through x, which holds no frame address, leaves the slot alone. A store through the escaped address
+        # may write anything to the slot.
+        assert self._stack_indexed_read((escape, x)) == {11}
+        assert self._stack_indexed_read((escape, escaped)) == set()
+
+        def frame_pointer(m, const):
+            # with `r = &s-0x30`, `*(r + 8) = 0` writes s-0x28 and not i
+            r = VirtualVariable(m.next_atom(), 24, 64, VirtualVariableCategory.REGISTER, 32)
+            return Assignment(m.next_atom(), r, UnaryOp(m.next_atom(), "Reference", self._svar(m, 13, -0x30), bits=64))
+
+        def through_r(m, const):
+            r = VirtualVariable(m.next_atom(), 24, 64, VirtualVariableCategory.REGISTER, 32)
+            return Store(m.next_atom(), BinaryOp(m.next_atom(), "Add", [r, const(8)], bits=64), const(0), 8, "Iend_LE")
+
+        assert self._stack_indexed_read((escape, frame_pointer, through_r)) == {11}
+
+    def _pointer_slot_read(self, between=(), join=False):
+        """
+        The slots at s-0x48 to s-0x28 are vvars 10 to 14 and each slot is assigned.
+        The function under test runs `p{s-0x70} = &s-0x48 + 8; <between>; return *p`.
+        With `join`, p is defined on one arm of a branch only, and the other arm defines nothing.
+        """
+        m = ailment.Manager()
+
+        def const(value, bits=64):
+            return Const(m.next_atom(), value, bits)
+
+        slots = [self._svar(m, 10 + i, -0x48 + 8 * i) for i in range(5)]
+        ref = UnaryOp(m.next_atom(), "Reference", slots[0], bits=64)
+        head = [Assignment(m.next_atom(), slot, const(i)) for i, slot in enumerate(slots)]
+        define = Assignment(
+            m.next_atom(), self._svar(m, 30, -0x70), BinaryOp(m.next_atom(), "Add", [ref, const(8)], bits=64)
+        )
+        tail = [stmt(m, const, slots) for stmt in between]
+        ret = Return(m.next_atom(), [Load(m.next_atom(), self._svar(m, 30, -0x70), 8, "Iend_LE")])
+        if not join:
+            block = Block(0x1000, 0x10, statements=[*head, define, *tail, ret], idx=0)
+            return frame_read_vvars({(0x1000, 0): block}, {(0x1000, 0): []}, regs=(48,))
+        blocks = {
+            (0x1000, 0): Block(0x1000, 0x10, statements=head, idx=0),
+            (0x1010, 0): Block(0x1010, 0x10, statements=[define], idx=0),
+            (0x1020, 0): Block(0x1020, 0x10, statements=[], idx=0),
+            (0x1030, 0): Block(0x1030, 0x10, statements=[*tail, ret], idx=0),
+        }
+        succs = {(0x1000, 0): [(0x1010, 0), (0x1020, 0)], (0x1010, 0): [(0x1030, 0)], (0x1020, 0): [(0x1030, 0)]}
+        succs[(0x1030, 0)] = []
+        return frame_read_vvars(blocks, succs, regs=(48,))
+
+    def test_pointer_slot_rewritten_with_another_frame_address(self):
+        assert self._pointer_slot_read() == {11}
+
+        def other(m, const, slots):
+            ref = UnaryOp(m.next_atom(), "Reference", slots[0], bits=64)
+            addr = BinaryOp(m.next_atom(), "Add", [ref, const(0x18)], bits=64)
+            return Assignment(m.next_atom(), self._svar(m, 31, -0x70), addr)
+
+        def integer(m, const, slots):
+            return Assignment(m.next_atom(), self._svar(m, 31, -0x70), const(0x6000))
+
+        # The slot holds &s-0x40 or &s-0x30. An integer written to the slot reads no frame slot.
+        assert self._pointer_slot_read((other,)) == {11, 13}
+        assert self._pointer_slot_read((integer,)) == {11}
+
+    def test_pointer_slot_after_a_call_or_a_join_is_unknown(self):
+        def call(m, const, slots):
+            ref = UnaryOp(m.next_atom(), "Reference", self._svar(m, 30, -0x70), bits=64)
+            return SideEffectStatement(m.next_atom(), Call(m.next_atom(), "f", args=[ref]))
+
+        # The callee reads p. Through p, we only know the address of the definition. The value that the call may have
+        # stored in p is an address at an unknown offset, which we ignore by default.
+        assert self._pointer_slot_read((call,)) == {11, 30}
+        # The definition of p is not on every path to the read. The address of the definition still counts, and the
+        # value of the other arm is unknown.
+        assert self._pointer_slot_read(join=True) == {11}
 
 if __name__ == "__main__":
     unittest.main()
