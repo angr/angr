@@ -28,7 +28,8 @@ A backward liveness analysis over frame bytes finds the definitions that reach t
 
 A load from a frame address plus indices that known bits or a value range bound reads every byte between the lowest
 and the highest address that the load may have.
-Known bits use the definition of a stack variable only where the slot of the stack variable still holds the definition.
+A stack variable stands for its definition only where the slot of the stack variable still holds the definition.
+Elsewhere the stack variable is an unbounded index.
 A read through a frame address at an unknown offset or with an unbounded index may read the whole frame.
 By default we only count reads at known or bounded offsets. `unknown_reads` also counts the reads of the whole frame.
 """
@@ -233,6 +234,8 @@ class _Linear:
 
     def __init__(self, blocks: dict):
         self.blocks = blocks
+        # a callback that tells if the slot of a stack vvar holds its definition at a statement
+        self.held = lambda vvar, key, idx: False
         self.defs: dict[int, tuple] = {}
         self.tmp_defs: dict[tuple, tuple] = {}
         for key, block in blocks.items():
@@ -308,6 +311,8 @@ class _Linear:
                 return _mk_xor(bits, terms, const ^ _full(bits))
         elif isinstance(expr, VirtualVariable):
             found = self.defs.get(expr.varid)
+            if found is not None and expr.was_stack and not self.held(expr, key, idx):
+                found = None
             if found is not None and depth < self.MAX_DEPTH and found[0].bits == bits:
                 cached = self.memo.get(expr.varid)
                 if cached is None:
@@ -440,6 +445,7 @@ class _FrameValues:
         self.has_calls = False
         self._changed = False
         self.linear = _Linear(blocks)
+        self.linear.held = self._held
         self._changed_vars: list = []
         # These fields record which statements and normal-form terms read a variable, a temporary or memory.
         # We evaluate a statement or a term again when a value that it read changes.
@@ -706,15 +712,21 @@ class _FrameValues:
         if expr.bits != bits:
             return None
         # a stack variable has the bits of its definition only where its slot still holds the definition
-        if self._defs is None:
-            self._defs = GraphVVarDefs(_Nodes(self.blocks, self.succs))
-        resolver = block_defs_resolver(BlockDefs((), self._defs), (self.blocks[key], idx), self.regs)
+        resolver = block_defs_resolver(BlockDefs((), self._graph_defs()), (self.blocks[key], idx), self.regs)
         z, o = known_bits(expr, resolver, tmps=_TmpsBefore(self.linear, key, idx))
         lo, hi = o, _full(bits) & ~z
         r = _value_range(expr)
         if r is not None:
             lo, hi = max(lo, r[0]), min(hi, r[1])
         return (lo, hi) if lo <= hi else None
+
+    def _graph_defs(self) -> GraphVVarDefs:
+        if self._defs is None:
+            self._defs = GraphVVarDefs(_Nodes(self.blocks, self.succs))
+        return self._defs
+
+    def _held(self, vvar: VirtualVariable, key, idx: int) -> bool:
+        return self.regs is not None and self._graph_defs().stack_read_holds(vvar, self.blocks[key], idx, self.regs)
 
     @staticmethod
     def _fit(v: Val | None, bits: int) -> Val | None:
