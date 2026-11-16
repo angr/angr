@@ -99,13 +99,13 @@ class TestConvertRendering(unittest.TestCase):
         assert self._render(32, 1) == "0x1234 & 1"
 
     def test_truncation_to_representable_width_is_a_cast(self):
-        assert self._render(32, 8) == "(char)4660"
+        assert self._render(32, 8) == "(unsigned char)4660"
         assert self._render(32, 16) == "(unsigned short)4660"
 
     def test_widening_is_always_a_cast(self):
         # Rounding up only loses information when truncating, so widening keeps casting even to a
         # width no C type has.
-        assert self._render(1, 5, value=1) == "(char)1"
+        assert self._render(1, 5, value=1) == "(unsigned char)1"
         assert self._render(8, 12, value=3) == "(unsigned short)3"
         assert self._render(32, 64, value=3) == "(unsigned long long)3"
 

@@ -705,6 +705,18 @@ class TestTypes(unittest.TestCase):
         # no match anywhere in the pointer chain: None, not a pointer whose pts_to is None
         assert replace_pointer_pts_to(SimTypePointer(SimTypePointer(SimTypeInt())), struct, new) is None
 
+    def test_unsigned_char_prints_unsigned(self):
+        # C reads a plain char as signed, so an unsigned 8-bit char must not print as char
+        arch = archinfo.ArchAMD64()
+        assert SimTypeChar().c_repr() == "char"
+        assert SimTypeChar(signed=False).c_repr() == "unsigned char"
+        assert SimTypeChar(signed=False).c_repr(name="c") == "unsigned char c"
+        assert SimTypePointer(SimTypeChar(signed=False)).with_arch(arch).c_repr() == "unsigned char *"
+        assert SimTypeChar(signed=False, label="UCHAR").c_repr(name="c") == "UCHAR c"
+        # the 16-bit types already spell their signedness
+        assert SimTypeNum(16, signed=False).c_repr() == "uint16_t"
+        assert SimTypeInt(signed=False).c_repr() == "unsigned int"
+
 
 if __name__ == "__main__":
     unittest.main()
