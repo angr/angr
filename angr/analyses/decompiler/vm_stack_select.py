@@ -9,6 +9,11 @@ When the known bits of S give a single value, we rewrite the load as a read of o
 
 The slot definitions, the address computation and the load may be in different blocks, so we look up definitions
 across the graph.
+
+We replace a stack variable with its definition only when the definition is on every path to the read and nothing
+in between may write the slot of the stack variable.
+We check this at every read that we follow the address through.
+We do not rely on stack SSA because a join may lack its phi. We assume that register variables are in SSA form.
 """
 
 from __future__ import annotations
@@ -91,6 +96,33 @@ def _vvars_in(expr: Expression, tmps: Mapping[int, Expression]) -> list[VirtualV
     return out
 
 
+def _stack_reads(expr: Expression, tmps: Mapping[int, Expression]) -> list[VirtualVariable] | None:
+    """Collect the stack variables that an expression reads, or return None if it reads anything else."""
+    out = []
+    work = [expr]
+    while work:
+        e = work.pop()
+        if isinstance(e, VirtualVariable):
+            if e.was_stack:
+                out.append(e)
+        elif isinstance(e, Tmp):
+            src = tmps.get(e.tmp_idx)
+            if src is None:
+                return None
+            work.append(src)
+        elif isinstance(e, BinaryOp):
+            work.extend(e.operands)
+        elif isinstance(e, UnaryOp):
+            # a reference is an address, not a read
+            if e.op != "Reference":
+                work.append(e.operand)
+        elif isinstance(e, Convert):
+            work.append(e.operand)
+        elif not isinstance(e, Const):
+            return None
+    return out
+
+
 def _is_affine_step(expr: Expression) -> bool:
     """Check whether a definition is a copy, a constant, a stack reference, an Add or a Sub."""
     if isinstance(expr, (VirtualVariable, Tmp, Const)):
@@ -136,6 +168,41 @@ class _GraphSelectFolder:
         self.phis = self.defs.phi_sources()
         # a map from each varid to the value of the variable as a sum
         self._sums: dict[int, _Sum] = {}
+
+    # reads of stack variables
+
+    def _on_every_path(self, loc: tuple[Block, int], block: Block, stmt_idx: int) -> bool:
+        """Check whether every path from the function entry to `(block, stmt_idx)` runs through `loc`."""
+        def_block, def_idx = loc
+        if block is def_block and def_idx < stmt_idx:
+            return True
+        seen = {block}
+        work = [block]
+        while work:
+            preds = list(self.graph.predecessors(work.pop()))
+            if not preds:
+                return False
+            for pred in preds:
+                if pred is not def_block and pred not in seen:
+                    seen.add(pred)
+                    work.append(pred)
+        return True
+
+    def _reads_hold(self, vvars: list[VirtualVariable] | None, block: Block | None, stmt_idx: int) -> bool:
+        """Check whether each stack variable read at `(block, stmt_idx)` still holds the value from its definition."""
+        if vvars is None:
+            return False
+        for v in vvars:
+            if self.frame_regs is None or block is None:
+                return False
+            loc = self.defs.def_location(v.varid) or self.defs.phi_location(v.varid)
+            if (
+                loc is None
+                or not self._on_every_path(loc, block, stmt_idx)
+                or self.defs.stack_read_clobbered(v, block, stmt_idx, self.frame_regs, phi=True)
+            ):
+                return False
+        return True
 
     # address flattening
 
@@ -228,15 +295,22 @@ class _GraphSelectFolder:
         if d is None or d[0].bits != vvar.bits or not _is_affine_step(d[0]):
             return leaf
         s = self._flatten(d[0], d[1])
-        # we keep the variable when its definition has a term that is not movable
-        return s if all(_movable(t) for t in s.leaves) else leaf
+        # we keep the variable when its definition has a term that is not movable, or reads a slot that may have
+        # been rewritten
+        loc = self.defs.def_location(vvar.varid)
+        if loc is None or not all(_movable(t) for t in s.leaves) or not self._reads_hold(_stack_reads(*d), *loc):
+            return leaf
+        return s
 
     def _flatten_phi(self, vvar: VirtualVariable) -> _Sum | None:
         """Return the sum shared by all sources of a phi, ignoring a source that is the phi itself plus 0."""
         bits, srcs = self.phis[vvar.varid]
         rep = None
-        for src in srcs:
+        for src, end in zip(srcs, self.defs.phi_source_ends(vvar.varid), strict=True):
             if src is None or src.bits != bits:
+                return None
+            # a source is read at the end of the block it comes from
+            if src.was_stack and (end is None or not self._reads_hold([src], *end)):
                 return None
             if src.varid == vvar.varid:
                 continue
@@ -316,6 +390,8 @@ class _GraphSelectFolder:
     def fold(self, load: Load, block: Block, stmt_idx: int, block_defs: BlockDefs) -> Expression | None:
         if load.guard is not None or load.endness != "Iend_LE":
             return None
+        if not self._reads_hold(_stack_reads(load.addr, block_defs.tmps), block, stmt_idx):
+            return None
         for v in _vvars_in(load.addr, block_defs.tmps):
             self._vvar_sum(v)
         addr = self._flatten(load.addr, block_defs.tmps)
@@ -359,8 +435,8 @@ class _GraphSelectFolder:
 def fold_stack_select_loads(graph: networkx.DiGraph, ail_manager, frame_regs=None) -> int:
     """
     Rewrite two-slot stack selections into ITEs in place. Return the number of rewritten loads.
-    `frame_regs` are the registers that hold frame addresses. Without `frame_regs`, we know nothing about a selector
-    that is read from a stack variable.
+    `frame_regs` are the registers that hold frame addresses. Without `frame_regs`, we know nothing about an address
+    or a selector that is read from a stack variable.
     """
     folder = _GraphSelectFolder(graph, ail_manager, frame_regs)
     count = 0
