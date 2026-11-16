@@ -161,6 +161,15 @@ class TestConvertRendering(unittest.TestCase):
         narrowed = self.codegen._narrow_constant(c255, 8, True)
         assert narrowed.c_repr() in ("-1", "-0x1")
 
+    def test_constant_against_promoted_arithmetic_is_not_narrowed(self):
+        # C computes `c & 246` as an int in `(c & 246) == 194`, and 194 must not become -62
+        arch = self.codegen.project.arch
+        char = SimTypeChar(signed=True).with_arch(arch)
+        c = CVariable(SimRegisterVariable(16, 1), variable_type=char, codegen=self.codegen)
+        masked = CBinaryOp("And", c, CConstant(246, char, codegen=self.codegen), codegen=self.codegen)
+        c194 = CConstant(194, SimTypeInt().with_arch(arch), codegen=self.codegen)
+        assert self.codegen._equality_signedness(masked, c194, 8) is None
+
 
 class TestStackVVarReference(unittest.TestCase):
     """
