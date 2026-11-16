@@ -48,10 +48,10 @@ class TestStackSelectFold(unittest.TestCase):
     def _assign(self, dst, src):
         return Assignment(self.m.next_atom(), dst, src)
 
-    def _select(self, sel_mask=0xFFFFFFFFFFFFFFF7, between=(), sel_var=None, after=()):
+    def _select(self, sel_mask=0xFFFFFFFFFFFFFFF7, between=(), sel_var=None, after=(), x=None):
         """slot -72 = B; slot -80 = A; p = &slot-80; s = ~(mask | x); a = s + p; r = *a"""
         sel_var = sel_var or (lambda: self._rvar(4))
-        x = Register(self.m.next_atom(), 16, 64)
+        x = x or Register(self.m.next_atom(), 16, 64)
         sel = UnaryOp(self.m.next_atom(), "BitwiseNeg", self._bin("Or", self._c(sel_mask), x), bits=64)
         stmts = [
             self._assign(self._svar(1, -72), self._c(0xB)),
@@ -79,12 +79,43 @@ class TestStackSelectFold(unittest.TestCase):
         assert src.cond.op == "CmpEQ" and src.cond.operands[0].likes(self._rvar(4))
         assert (src.iftrue.varid, src.iffalse.varid) == (2, 1)
 
-    def test_selector_kept_in_a_stack_slot(self):
-        # the bits of a stack variable are only known at one place, given the frame registers
-        graph, block, _ = self._select(sel_var=lambda: self._svar(4, -96))
-        assert fold_stack_select_loads(graph, self.m, (48,)) == 1
+    def _stack_sel(self):
+        return self._svar(4, -96)
+
+    def _check_stack_sel(self, block):
+        # the condition is the definition of the selector and contains no stack variable
         src = block.statements[-1].src
         assert isinstance(src, ITE) and (src.iftrue.varid, src.iffalse.varid) == (2, 1)
+        assert src.cond.op == "CmpEQ" and src.cond.operands[0].op == "BitwiseNeg"
+        assert src.cond.operands[0].operand.operands[1].likes(self._rvar(7))
+
+    def test_selector_kept_in_a_stack_slot(self):
+        graph, block, _ = self._select(sel_var=self._stack_sel, x=self._rvar(7))
+        assert fold_stack_select_loads(graph, self.m, (48,)) == 1
+        self._check_stack_sel(block)
+
+    def test_selector_slot_rewritten_after_the_address_is_computed(self):
+        # the next version of the selector slot comes after the address was computed from the selector slot
+        graph, block, _ = self._select(
+            sel_var=self._stack_sel, x=self._rvar(7), after=(self._assign(self._svar(9, -96), self._c(1)),)
+        )
+        assert fold_stack_select_loads(graph, self.m, (48,)) == 1
+        self._check_stack_sel(block)
+
+    def test_selector_slot_rewritten_before_the_address_is_computed_stays(self):
+        graph, _, _ = self._select(
+            sel_var=self._stack_sel, x=self._rvar(7), between=(self._assign(self._svar(9, -96), self._c(1)),)
+        )
+        assert fold_stack_select_loads(graph, self.m, (48,)) == 0
+
+    def test_stack_selector_with_a_definition_bound_to_its_place_stays(self):
+        # x is a raw register, so the definition cannot be restated at the load
+        graph, _, _ = self._select(sel_var=self._stack_sel)
+        assert fold_stack_select_loads(graph, self.m, (48,)) == 0
+
+    def test_stack_selector_defined_from_a_stack_variable_stays(self):
+        graph, _, _ = self._select(sel_var=self._stack_sel, x=self._svar(7, -104))
+        assert fold_stack_select_loads(graph, self.m, (48,)) == 0
 
     def test_offset_with_more_than_two_values_stays(self):
         graph, block, _ = self._select(sel_mask=0xFFFFFFFFFFFFFFE7)
