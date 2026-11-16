@@ -229,22 +229,8 @@ class GraphVVarDefs(Mapping[int, Expression]):
         self._build()
         return [None if b is None else (b, len(b.statements)) for b in self._philocs[varid][2]]
 
-    def stack_read_clobbered(
-        self, vvar: VirtualVariable, use_block: Block, use_idx: int, frame_regs, phi: bool = False
-    ) -> bool:
-        """
-        Check whether a statement on some path from the definition of the stack variable to its read at
-        `(use_block, use_idx)` may write the slot.
-        A store to a frame address that overlaps the slot may write the slot, and so may the definition of a stack
-        variable that overlaps the slot. A call or a store through a pointer may write the slot when a frame address
-        on the same side of the frame base has escaped.
-        When `phi` is True, a variable defined by a phi counts as defined at the phi.
-        """
-        loc = self.def_location(vvar.varid)
-        if loc is None and phi and vvar.varid in self._philocs:
-            loc = self._philocs[vvar.varid][:2]
-        if loc is None:
-            return True
+    def _frame_writes(self, frame_regs):
+        """Return `(escape sites, wild writers, frame writes, nodes by key)` of the graph for `stack_read_clobbered`."""
         if self._frame_info is None:
             # pylint:disable=import-outside-toplevel
             from angr.analyses.decompiler.block_walkers import PURE_INTRINSIC_CALLS
@@ -259,8 +245,9 @@ class GraphVVarDefs(Mapping[int, Expression]):
             sites: dict[Block, list[tuple[int, tuple[float, float]]]] = {}
             # statements that may write any slot whose address escaped
             writers: dict[Block, list[int]] = {}
-            # `(statement index, start, end)` of the frame bytes that a statement writes
-            frame_writes: dict[Block, list[tuple[int, float, float]]] = {}
+            # `(statement index, start, end, full)` of the frame bytes that a statement writes.
+            # `full` tells whether the statement writes all of `[start, end)` with its value.
+            frame_writes: dict[Block, list[tuple[int, float, float, bool]]] = {}
             # `(varid, depth)` -> known bits of the register variables in store indices
             index_bits: dict[tuple[int, int], tuple[int, int]] = {}
             for block in self._graph.nodes():
@@ -280,13 +267,13 @@ class GraphVVarDefs(Mapping[int, Expression]):
                             if offsets is None:
                                 bound = None if size is None else self._indexed_region(stmt.addr, size, index_bits)
                                 if bound is not None:
-                                    regions = [bound]
+                                    regions = [(*bound, False)]
                                 elif addr[0] is None:
-                                    regions = [self._side(addr[1], _addr_region)]
+                                    regions = [(*self._side(addr[1], _addr_region), False)]
                                 else:
-                                    regions = [_addr_region(addr, size)]
+                                    regions = [(*_addr_region(addr, size), False)]
                             else:
-                                regions = [(off, off + size) for off in offsets]
+                                regions = [(off, off + size, True) for off in offsets]
                             frame_writes.setdefault(block, []).extend((idx, *region) for region in regions)
                         elif not isinstance(stmt.addr, Const):
                             # the store goes through a pointer that may hold any escaped frame address
@@ -298,7 +285,9 @@ class GraphVVarDefs(Mapping[int, Expression]):
                         and not isinstance(stmt.src, Phi)
                     ):
                         dst = stmt.dst
-                        frame_writes.setdefault(block, []).append((idx, dst.stack_offset, dst.stack_offset + dst.size))
+                        frame_writes.setdefault(block, []).append(
+                            (idx, dst.stack_offset, dst.stack_offset + dst.size, True)
+                        )
                     if wild:
                         writers.setdefault(block, []).append(idx)
             self._frame_info = (
@@ -307,6 +296,25 @@ class GraphVVarDefs(Mapping[int, Expression]):
                 frame_writes,
                 {(block.addr, block.idx): block for block in self._graph.nodes()},
             )
+        return self._frame_info
+
+    def stack_read_clobbered(
+        self, vvar: VirtualVariable, use_block: Block, use_idx: int, frame_regs, phi: bool = False
+    ) -> bool:
+        """
+        Check whether a statement on some path from the definition of the stack variable to its read at
+        `(use_block, use_idx)` may write the slot.
+        A store to a frame address that overlaps the slot may write the slot, and so may the definition of a stack
+        variable that overlaps the slot. A call or a store through a pointer may write the slot when a frame address
+        on the same side of the frame base has escaped.
+        When `phi` is True, a variable defined by a phi counts as defined at the phi.
+        """
+        loc = self.def_location(vvar.varid)
+        if loc is None and phi and vvar.varid in self._philocs:
+            loc = self._philocs[vvar.varid][:2]
+        if loc is None:
+            return True
+        self._frame_writes(frame_regs)
         sites, writers, frame_writes, nodes = self._frame_info
         if not writers and not frame_writes:
             return False
@@ -338,7 +346,7 @@ class GraphVVarDefs(Mapping[int, Expression]):
                 visited.add(block)
                 end = len(block.statements)
             start = def_idx + 1 if block is def_block else 0
-            for i, wlo, whi in frame_writes.get(block, ()):
+            for i, wlo, whi, _ in frame_writes.get(block, ()):
                 if start <= i < end and wlo < hi and lo < whi:
                     return True
             between += [(block, i) for i in writers.get(block, ()) if start <= i < end]
@@ -356,6 +364,80 @@ class GraphVVarDefs(Mapping[int, Expression]):
         if any(first_escape.get(block, i + 1) <= i for block, i in between):
             return True
         # look for an escape in a block that can reach a writer
+        seen = set()
+        queue = [pred for block, _ in between for pred in self._graph.predecessors(block)]
+        while queue:
+            block = queue.pop()
+            if block in seen:
+                continue
+            seen.add(block)
+            if block in first_escape:
+                return True
+            queue.extend(self._graph.predecessors(block))
+        return False
+
+    def stack_slot_writers(
+        self, vvar: VirtualVariable, use_block: Block, use_idx: int, frame_regs, may_write_frame=None
+    ) -> list[tuple[Block, int]] | None:
+        """
+        Return the statements between the definition or phi of the stack variable and its read at
+        `(use_block, use_idx)` that may write the slot. Each returned statement writes the whole slot with its own
+        value, as a definition of the same slot or a store at exactly the offset and size of the slot.
+        Return None when the slot may hold anything else. This happens with a partial write, a store whose reach
+        covers the slot, a call or a store through a pointer after the address of the slot escaped, or a path to the
+        read that misses the definition.
+        `may_write_frame(block, idx, lo, hi)` tells whether a call or store may write the bytes `[lo, hi)` of the frame.
+        """
+        loc = self.def_location(vvar.varid) or self.phi_location(vvar.varid)
+        if frame_regs is None or loc is None or not self.on_every_path(loc, use_block, use_idx):
+            return None
+        sites, writers, frame_writes, nodes = self._frame_writes(frame_regs)
+        use_node = nodes.get((use_block.addr, use_block.idx))
+        if use_node is not use_block:
+            return None
+        def_block, def_idx = loc
+        lo, hi = vvar.stack_offset, vvar.stack_offset + vvar.size
+        found: list[tuple[Block, int]] = []
+        between = []
+        visited = set()
+        queue = [(use_node, True)]
+        while queue:
+            block, initial = queue.pop()
+            if initial:
+                end = use_idx
+            else:
+                if block in visited:
+                    continue
+                visited.add(block)
+                end = len(block.statements)
+            start = def_idx + 1 if block is def_block else 0
+            for i, wlo, whi, exact in frame_writes.get(block, ()):
+                if start <= i < end and wlo < hi and lo < whi:
+                    if not (exact and (wlo, whi) == (lo, hi)):
+                        return None
+                    found.append((block, i))
+            between += [
+                (block, i)
+                for i in writers.get(block, ())
+                if start <= i < end and (may_write_frame is None or may_write_frame(block, i, lo, hi))
+            ]
+            if block is not def_block:
+                queue.extend((pred, False) for pred in self._graph.predecessors(block))
+        if between and self._escape_reaches(between, lo, hi, sites):
+            return None
+        return found
+
+    def _escape_reaches(self, between, lo: int, hi: int, sites) -> bool:
+        """Check whether an address of a slot overlapping `[lo, hi)` escapes before one of the writers in `between`."""
+        first_escape = {}
+        for block, block_sites in sites.items():
+            idxs = [idx for idx, (rlo, rhi) in block_sites if rlo < hi and lo < rhi]
+            if idxs:
+                first_escape[block] = min(idxs)
+        if not first_escape:
+            return False
+        if any(first_escape.get(block, i + 1) <= i for block, i in between):
+            return True
         seen = set()
         queue = [pred for block, _ in between for pred in self._graph.predecessors(block)]
         while queue:

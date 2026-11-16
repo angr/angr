@@ -37,6 +37,7 @@ By default we only count reads at known or bounded offsets. `unknown_reads` also
 from __future__ import annotations
 
 from bisect import bisect_right
+from contextlib import contextmanager
 
 from angr.ailment.block_walker import AILBlockViewer
 from angr.ailment.expression import (
@@ -467,6 +468,9 @@ class _FrameValues:
         self.idx = 0
         # the definitions that we use for the known bits of indices
         self._defs: GraphVVarDefs | None = None
+        # `_keys` maps a block to its key. `_active` holds the member walks in progress.
+        self._keys: dict | None = None
+        self._active: set = set()
 
     # values
 
@@ -670,6 +674,8 @@ class _FrameValues:
         frame_coeff = 0
         offsets = {_signed(const, bits)}
         lo = hi = 0
+        # the reads through a stack variable that holds one of several frame addresses
+        member_reads = None
         for term, coeff in terms.items():
             coeff = _signed(coeff, bits)
             if term == _FRAME:
@@ -677,8 +683,15 @@ class _FrameValues:
                 continue
             v = self._term_value(term)
             if v is not None and v.pointer() is not None:
-                if v.offsets is None or v.offsets is UNKNOWN or not v.pure:
-                    return None
+                inexact = v.offsets is None or v.offsets is UNKNOWN or not v.pure
+                if inexact or self._term_members(term) is not None:
+                    if coeff != 1 or member_reads is not None:
+                        return None
+                    member_reads = self._member_reads(term, size)
+                    if member_reads is None:
+                        return None
+                    frame_coeff += coeff
+                    continue
                 frame_coeff += coeff
                 offsets = {o + coeff * x for o in offsets for x in v.offsets}
                 if len(offsets) > MAX_OFFSETS:
@@ -694,6 +707,16 @@ class _FrameValues:
         span = hi - lo
         if frame_coeff & mask != 1 or span >> (bits - 1):
             return None
+        if member_reads is not None:
+            if len(offsets) != 1:
+                return None
+            delta = next(iter(offsets)) + lo
+            reads = []
+            for start, length in member_reads:
+                if start + delta + length + span > 1 << (bits - 1):
+                    return None
+                reads.append((start + delta, length + span))
+            return reads
         reads = []
         for o in offsets:
             start = _signed((o + lo) & mask, bits)
@@ -708,17 +731,58 @@ class _FrameValues:
         src = self.linear.src.get(term)
         if src is None:
             return None
-        expr, key, idx = src
+        return self._range(*src, bits)
+
+    def _range(self, expr, key, idx: int, bits: int) -> tuple[int, int] | None:
+        """Return the unsigned bounds of `expr` evaluated at statement `idx` of block `key`."""
         if expr.bits != bits:
             return None
+        members = self._members(expr, key, idx)
+        if members is not None:
+            # we take the union of the bounds of every value that the slot may hold
+            out = None
+            with self._visiting(expr, key, idx) as fresh:
+                if fresh:
+                    for m in members:
+                        r = self._range(*m, bits)
+                        if r is None:
+                            return None
+                        out = r if out is None else (min(out[0], r[0]), max(out[1], r[1]))
+                    return out
         # a stack variable has the bits of its definition only where its slot still holds the definition
-        resolver = block_defs_resolver(BlockDefs((), self._graph_defs()), (self.blocks[key], idx), self.regs)
-        z, o = known_bits(expr, resolver, tmps=_TmpsBefore(self.linear, key, idx))
+        z, o = self._known_bits(expr, key, idx)
         lo, hi = o, _full(bits) & ~z
         r = _value_range(expr)
         if r is not None:
             lo, hi = max(lo, r[0]), min(hi, r[1])
         return (lo, hi) if lo <= hi else None
+
+    def _known_bits(self, expr, key, idx: int) -> tuple[int, int]:
+        """
+        Return the known bits of `expr` at statement `idx` of block `key`.
+        If the slot of a stack variable that `expr` reads may have been rewritten, the stack variable has the bits
+        common to every value that the slot may hold.
+        """
+        resolver = block_defs_resolver(BlockDefs((), self._graph_defs()), (self.blocks[key], idx), self.regs)
+
+        def resolve(vvar, depth: int):
+            if self._unknown_slot(vvar, key, idx):
+                return 0, 0
+            members = self._members(vvar, key, idx)
+            if members is not None:
+                with self._visiting(vvar, key, idx) as fresh:
+                    if fresh:
+                        z, o = -1, -1
+                        for m_expr, m_key, m_idx in members:
+                            if m_expr.bits != vvar.bits:
+                                return 0, 0
+                            mz, mo = self._known_bits(m_expr, m_key, m_idx)
+                            z, o = z & mz, o & mo
+                        mask = _full(vvar.bits)
+                        return z & mask, o & mask
+            return resolver(vvar, depth)
+
+        return known_bits(expr, resolve, tmps=_TmpsBefore(self.linear, key, idx))
 
     def _graph_defs(self) -> GraphVVarDefs:
         if self._defs is None:
@@ -727,6 +791,139 @@ class _FrameValues:
 
     def _held(self, vvar: VirtualVariable, key, idx: int) -> bool:
         return self.regs is not None and self._graph_defs().stack_read_holds(vvar, self.blocks[key], idx, self.regs)
+
+    def _members(self, expr, key, idx: int) -> list | None:
+        """
+        Return the `(expression, block key, statement index)` of each value that a stack variable read at statement
+        `idx` of block `key` may hold when its slot may have been rewritten.
+        The values come from the definition of the stack variable, from each source of its phi, and from each writer of
+        the whole slot in between.
+        Return None if the slot still holds the definition, if `expr` is not a stack variable, or if the values are
+        unknown.
+        """
+        if not (isinstance(expr, VirtualVariable) and expr.was_stack) or self.regs is None:
+            return None
+        defs = self._graph_defs()
+        block = self.blocks[key]
+        if self._keys is None:
+            self._keys = {id(b): k for k, b in self.blocks.items()}
+        if self._held(expr, key, idx):
+            return None
+        loc = defs.def_location(expr.varid)
+        if loc is not None:
+            stmt = loc[0].statements[loc[1]]
+            out = [(stmt.src, self._keys[id(loc[0])], loc[1])]
+        else:
+            phi = defs.phi_sources().get(expr.varid)
+            if phi is None:
+                return None
+            out = []
+            for src, end in zip(phi[1], defs.phi_source_ends(expr.varid)):
+                if src is None or end is None or id(end[0]) not in self._keys:
+                    return None
+                if src.varid != expr.varid:
+                    # a source that is the phi itself adds no value
+                    out.append((src, self._keys[id(end[0])], end[1]))
+        writers = defs.stack_slot_writers(expr, block, idx, self.regs, self._may_write_frame)
+        if writers is None:
+            return None
+        for b, i in writers:
+            stmt = b.statements[i]
+            out.append((stmt.src if isinstance(stmt, Assignment) else stmt.data, self._keys[id(b)], i))
+        return out
+
+    def _unknown_slot(self, expr, key, idx: int) -> bool:
+        """Check whether a stack variable read at statement `idx` of block `key` may hold an unknown value."""
+        return (
+            isinstance(expr, VirtualVariable)
+            and expr.was_stack
+            and self.regs is not None
+            and not self._held(expr, key, idx)
+            and self._members(expr, key, idx) is None
+        )
+
+    def has_unknown_terms(self, addr, key) -> bool:
+        """Check whether the normal form of `addr` reads a stack variable whose slot may hold an unknown value."""
+        terms, _ = _lin_parts(self.linear.form(addr, key, self.idx), addr.bits)
+        for term in terms:
+            src = None if term == _FRAME else self.linear.src.get(term)
+            if src is not None and self._unknown_slot(*src):
+                return True
+        return False
+
+    def _may_write_frame(self, block, idx: int, lo: int, hi: int) -> bool:
+        """
+        Check whether a call or a store through a pointer may write the frame bytes `[lo, hi)`.
+        A store writes the frame only through a frame address. A store at known offsets only writes these offsets.
+        """
+        stmt = block.statements[idx]
+        if not isinstance(stmt, Store) or _summary(stmt)[1]:
+            return True
+        saved = self.idx
+        self.idx = idx
+        try:
+            v = self.value(stmt.addr, self._keys[id(block)])
+        finally:
+            self.idx = saved
+        offsets = None if v is None else v.pointer()
+        if offsets is None:
+            return False
+        if offsets is UNKNOWN or not v.pure:
+            return True
+        return any(off < hi and lo < off + stmt.size for off in offsets)
+
+    @contextmanager
+    def _visiting(self, expr, key, idx: int):
+        """Guard the member walks against a slot whose writers read the slot. This yields True on the first visit."""
+        k = (expr.varid, key, idx)
+        if k in self._active:
+            yield False
+            return
+        self._active.add(k)
+        try:
+            yield True
+        finally:
+            self._active.discard(k)
+
+    def _term_members(self, term) -> list | None:
+        src = self.linear.src.get(term)
+        return None if src is None else self._members(*src)
+
+    def has_member_terms(self, addr, key) -> bool:
+        """Check whether the normal form of `addr` reads a stack variable whose slot may hold one of several values."""
+        terms, _ = _lin_parts(self.linear.form(addr, key, self.idx), addr.bits)
+        return any(term != _FRAME and self._term_members(term) is not None for term in terms)
+
+    def _member_reads(self, term, size: int) -> list | None:
+        """
+        Return the frame reads through a stack variable that may hold one of several values.
+        The result is the union of the reads through each value that is a frame address, or None if unknown.
+        """
+        src = self.linear.src.get(term)
+        if src is None:
+            return None
+        members = self._members(*src)
+        if members is None:
+            return None
+        reads = []
+        saved = self.idx
+        with self._visiting(*src) as fresh:
+            if not fresh:
+                return None
+            try:
+                for expr, key, idx in members:
+                    self.idx = idx
+                    v = self.value(expr, key)
+                    if v is None or v.pointer() is None:
+                        # this value is not a frame address, so no frame read goes through it
+                        continue
+                    r = self.bounded_reads(expr, key, size)
+                    if r is None:
+                        return None
+                    reads.extend(r)
+            finally:
+                self.idx = saved
+        return reads
 
     @staticmethod
     def _fit(v: Val | None, bits: int) -> Val | None:
@@ -1212,6 +1409,17 @@ class _Reads:
         self.all = False
 
     def _read(self, v: Val | None, size: int | None, addr=None) -> None:
+        if addr is not None and size is not None and self.values.has_unknown_terms(addr, self.key):
+            # the slot may hold an unknown address, so the read may read the whole frame
+            self.all = True
+        if addr is not None and size is not None and self.values.has_member_terms(addr, self.key):
+            # the stack variable may hold one of several values
+            bounded = self.values.bounded_reads(addr, self.key, size)
+            if bounded is None:
+                self.all = True
+            else:
+                self.reads.extend(bounded)
+            return
         offsets = None if v is None else v.pointer()
         if offsets is None:
             return
