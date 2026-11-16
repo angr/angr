@@ -6046,6 +6046,13 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             cmp_signed = expr.signed
             bits = expr.operands[0].bits
             lhs, rhs = self._compare_operands(lhs, rhs, bits, cmp_signed)
+        elif expr.op in {"CmpEQ", "CmpNE"} and not expr.floating_point:
+            bits = expr.operands[0].bits
+            cmp_signed = self._equality_signedness(lhs, rhs, bits)
+            if cmp_signed is not None:
+                lhs, rhs = self._compare_operands(lhs, rhs, bits, cmp_signed)
+                lhs, rhs = self._narrow_constant(lhs, bits, cmp_signed), self._narrow_constant(rhs, bits, cmp_signed)
+
         return CBinaryOp(
             expr.op,
             lhs,
@@ -6055,6 +6062,47 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             codegen=self,
             collapsed=expr.depth > self.binop_depth_cutoff,
         )
+
+    @staticmethod
+    def _equality_signedness(lhs: CExpression, rhs: CExpression, bits: int) -> bool | None:
+        """
+        Get the signedness with which both operands of a narrow equality compare must be read. This is needed when
+        the operands differ in signedness, or when a constant is out of the range of the other operand's type.
+        Return None when C compares the operands as the code does.
+        """
+        if bits >= 32:
+            return None
+        signs = []
+        for operand in (lhs, rhs):
+            if isinstance(operand, CConstant):
+                continue
+            ws = compare_width_and_signedness(unpack_typeref(operand.type))
+            if ws is None or ws[0] != bits:
+                return None
+            signs.append(ws[1])
+        if len(signs) == 2:
+            return None if signs[0] == signs[1] else False
+        if len(signs) == 1:
+            const = lhs if isinstance(lhs, CConstant) else rhs
+            if not isinstance(const.value, int) or isinstance(const.value, bool):
+                return None
+            lo, hi = (-(1 << (bits - 1)), 1 << (bits - 1)) if signs[0] else (0, 1 << bits)
+            return None if lo <= const.value < hi else signs[0]
+        return None
+
+    def _narrow_constant(self, operand: CExpression, bits: int, signed: bool) -> CExpression:
+        """
+        Retype a constant that is compared at a narrow width, so that it is printed as the value of that width and
+        signedness. For example, 255 against a char is -1.
+        """
+        if not isinstance(operand, CConstant) or not isinstance(operand.value, int) or isinstance(operand.value, bool):
+            return operand
+        uval = operand.value & ((1 << bits) - 1)
+        value = u2s(uval, bits) if signed else uval
+        if value == operand.value:
+            return operand
+        ty = self.default_simtype_from_bits(bits, signed=signed)
+        return CConstant(operand.value, ty, reference_values={ty: value}, tags=operand.tags, codegen=self)
 
     def _compare_operands(
         self, lhs: CExpression, rhs: CExpression, bits: int, signed: bool

@@ -121,6 +121,23 @@ class TestConvertRendering(unittest.TestCase):
         sign_cast = out.expr if isinstance(out, CTypeCast) and isinstance(out.expr, CTypeCast) else out
         assert isinstance(sign_cast, CTypeCast) and sign_cast.dst_type.signed and sign_cast.expr is x
 
+    def test_narrow_equality_reads_both_operands_alike(self):
+        arch = self.codegen.project.arch
+        signed = CVariable(SimRegisterVariable(16, 1), variable_type=SimTypeChar(signed=True).with_arch(arch),
+                           codegen=self.codegen)
+        unsigned = CVariable(SimRegisterVariable(24, 1), variable_type=SimTypeChar(signed=False).with_arch(arch),
+                             codegen=self.codegen)
+        # C promotes char and unsigned char differently, so we cast one of them
+        assert self.codegen._equality_signedness(signed, unsigned, 8) is False
+        assert self.codegen._equality_signedness(signed, signed, 8) is None
+        # 255 is out of the range of a char
+        c255 = CConstant(255, SimTypeInt().with_arch(arch), codegen=self.codegen)
+        assert self.codegen._equality_signedness(signed, c255, 8) is True
+        assert self.codegen._equality_signedness(unsigned, c255, 8) is None
+        # the constant is printed as the char that it is compared as
+        narrowed = self.codegen._narrow_constant(c255, 8, True)
+        assert narrowed.c_repr() in ("-1", "-0x1")
+
 
 class TestStackVVarReference(unittest.TestCase):
     """
