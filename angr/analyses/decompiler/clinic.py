@@ -3280,6 +3280,8 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             func_args=func_args,
             vvar_id_start=self.vvar_id_start,
             flavor=self.flavor,
+            # devirtualized VM code accesses its frame beyond the bounds of any C object
+            frame_store_reach="side" if self.vm_deobfuscation else None,
         )
         self.vvar_id_start = ssailification.max_vvar_id + 1
         self._resize_function_arguments(ssailification.resized_func_args)

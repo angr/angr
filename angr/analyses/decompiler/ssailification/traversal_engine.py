@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, cast
 
 from angr.ailment.expression import (
     ITE,
+    BinaryOp,
     ComboRegister,
     Const,
     Convert,
@@ -21,6 +22,7 @@ from angr.ailment.expression import (
     Register,
     StackBaseOffset,
     Tmp,
+    UnaryOp,
     VEXCCallExpression,
     VirtualVariable,
 )
@@ -53,6 +55,21 @@ def offset_sort_key(v: tuple[int | None, int]) -> tuple[int, int, int, int]:
     # - it produces a total ordering, i.e. f(a) == f(b) iff a == b
     # - it never returns None values, as these cannot be sorted
     return (v[1], 0 if v[0] is not None else 1, abs(v[0] or 0), 0 if v[0] is None or v[0] < 0 else 1)
+
+
+def _stack_base_offsets(expr) -> list[StackBaseOffset]:
+    """Return the frame addresses that an address expression is computed from, without the slots that it loads."""
+    out = []
+    work = [expr]
+    while work:
+        e = work.pop()
+        if isinstance(e, StackBaseOffset):
+            out.append(e)
+        elif isinstance(e, BinaryOp):
+            work.extend(e.operands)
+        elif isinstance(e, (UnaryOp, Convert)):
+            work.append(e.operand)
+    return out
 
 
 def _has_explicit_variadic_args(proto) -> bool:
@@ -137,6 +154,13 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         # Sorted frame offsets whose addresses the function takes. A callee that is given a frame address reaches up to
         # the next taken offset, which is the convention of `variadic_call_reads`.
         self.taken_offsets: list[int] = []
+        # the definitions of the graph, which give the known bits of the index of a frame store
+        self.frame_defs = None
+        # The reach of a frame store whose index has no bound. "side" means the whole side of the frame base, which we
+        # use for machine code such as a devirtualized VM. "object" means C object bounds, as for a callee.
+        # With None, the store ends no version.
+        self.frame_store_reach: str | None = None
+        self._index_bits: dict[tuple[int, int], tuple[int, int]] = {}
         self.def_info: dict[Def, DefInfo] = {}
         # stack offset -> code location, StackBaseOffset expr, set of (offset, size) tuples, required, no_reaching_def
         self.pending_ptr_defines_nonlocal: dict[
@@ -748,9 +772,41 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         addr = self._expr(stmt.addr)
 
         if self.stackvars:
+            resolved = False
             for stackoff, extra in addr:
                 if stackoff is not None:
+                    resolved = True
                     self.stackvar_set(stackoff, extra, stmt.data.size, src)
+            if not resolved and self._model_escapes and self.frame_store_reach is not None:
+                region = self._frame_store_region(stmt.addr, stmt.size)
+                if region is not None:
+                    # A frame store at an unresolved offset may write any variable in its reach. The versions of these
+                    # variables end here, like the versions of the escaped variables that a call may write.
+                    lo, hi = region
+                    passed = {max(s, lo) for s, _, _ in self.state.stackvar_defs.overlapping(lo, hi)}
+                    self._clobber_escaped_stackvars(self._acodeloc(), passed, set())
+
+    def _frame_store_region(self, addr, size: int) -> tuple[int, int] | None:
+        """
+        Return the frame bytes that a store may write when its address is a frame address plus an index.
+        The known bits of the index bound the region when possible. Otherwise the region is the object at the base, or
+        the whole side of the frame base when `frame_store_reach` is "side".
+        Return None when the address has no frame address.
+        """
+        bases = {e.offset for e in _stack_base_offsets(addr) if isinstance(e.offset, int)}
+        if len(bases) != 1:
+            return None
+        base = next(iter(bases))
+        if self.frame_defs is not None:
+            bound = self.frame_defs._indexed_region(addr, size, self._index_bits)
+            if bound is not None:
+                return bound
+        far = 1 << self.project.arch.bits
+        if self.frame_store_reach == "object":
+            lo, hi = self._callee_object(base)
+            return (base if lo is None else lo, (0 if base < 0 else far) if hi is None else hi)
+        # the frame base is one past the last local and is also the first argument, so we take both sides
+        return (-far if base <= 0 else 0, far if base >= 0 else 0)
 
     def _handle_stmt_ConditionalJump(self, stmt: ConditionalJump):
         self._expr(stmt.condition)

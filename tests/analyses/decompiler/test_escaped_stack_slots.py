@@ -14,11 +14,13 @@ from angr.utils.ssa import clobber_def_vvars
 from tests.common import bin_location
 
 
-def _decompile(code: bytes):
+def _decompile(code: bytes, vm_deobfuscation: bool = False):
     proj = angr.load_shellcode(code, "AMD64", load_address=0x400000, start_offset=0)
     cfg = proj.analyses.CFGFast(normalize=True, function_starts=[0x400000], fail_fast=True, show_progressbar=False)
     proj.analyses.CompleteCallingConventions(recover_variables=False)
-    dec = proj.analyses.Decompiler(cfg.functions[0x400000], cfg=cfg, fail_fast=True)
+    dec = proj.analyses.Decompiler(
+        cfg.functions[0x400000], cfg=cfg, fail_fast=True, vm_deobfuscation=vm_deobfuscation
+    )
     assert dec.codegen is not None and dec.codegen.text is not None
     return dec
 
@@ -188,6 +190,32 @@ class TestEscapedStackSlots(unittest.TestCase):
         )
         text = _decompile(code).codegen.text
         assert not re.search(r"sub_40003a\(\);\s+sub_400040\(v0\);", text), text
+
+    def test_store_at_an_unresolved_frame_offset_defines_what_it_may_write(self):
+        # f(p, i): long a[4]; a[1] = *p; a[i] = 7; return a[1];       (gcc -O0)
+        code = bytes.fromhex("554889e548897dd8488975d0488b45d8488b00488945e8488b45d048c744c5e007000000488b45e85dc3")
+        # this only applies to devirtualized VM code, because C code keeps the object rule of its arrays
+        dec = _decompile(code, vm_deobfuscation=True)
+        stmts = [stmt for block in dec.clinic.cc_graph for stmt in block.statements]
+        store = next(s for s in stmts if s.tags.get("ins_addr") == 0x40001B)
+        clobbered = {v.stack_offset: v.varid for v in clobber_def_vvars(store) if v.was_stack}
+        # a[1] at s-32 gets a version at the store. The return reads that version and not *p.
+        assert -32 in clobbered, store.tags
+        ret = stmts[-1]
+        assert {v.varid for v in _vvars(ret)} & {clobbered[-32]}, ret
+
+
+def _vvars(stmt):
+    from angr.ailment.block_walker import AILBlockViewer  # pylint:disable=import-outside-toplevel
+
+    found = []
+
+    class _V(AILBlockViewer):
+        def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
+            found.append(expr)
+
+    _V().walk_statement(stmt)
+    return found
 
 
 if __name__ == "__main__":
