@@ -521,6 +521,35 @@ class TestDeadCycleThroughTemporary(unittest.TestCase):
         assert {1, 2, 3} <= _assigned_varids(stmts)
 
 
+class TestStoreClobberKept(unittest.TestCase):
+    def test_a_store_whose_frame_versions_are_dead_stays(self):
+        # s16 = 1; *(&s48 + idx) = 7, which may write s16 (a version nothing reads); return
+        entry = 0x400000
+        proj = angr.load_shellcode(b"\x90" * 0x10 + b"\xc3", arch="amd64", load_address=entry)
+        proj.analyses.CFGFast(normalize=True, cross_references=False, function_starts=[entry])
+        func = proj.kb.functions[entry]
+        s16 = VirtualVariable(1, 1, 64, VirtualVariableCategory.STACK, oident=-16)
+        s48 = VirtualVariable(2, 2, 64, VirtualVariableCategory.STACK, oident=-48)
+        idx = VirtualVariable(3, 3, 64, VirtualVariableCategory.REGISTER, oident=72)
+        addr = BinaryOp(4, "Add", [UnaryOp(5, "Reference", s48, bits=64), idx], False, bits=64)
+        store = Store(6, addr, Const(7, 7, 64), 8, "Iend_LE", ins_addr=entry + 4, clobber_stack_defs=[9, -16, 64])
+        block = Block(
+            entry,
+            0x11,
+            idx=0,
+            statements=[
+                Assignment(8, s16, Const(None, 1, 64), ins_addr=entry),
+                store,
+                Return(10, [], ins_addr=entry + 0x10),
+            ],
+        )
+        graph = networkx.DiGraph()
+        graph.add_node(block)
+        simp = proj.analyses.AILSimplifier(func, func_graph=graph, ail_manager=Manager(), fold_expressions=False)
+        stmts = next(iter(simp.func_graph)).statements
+        assert any(isinstance(s, Store) for s in stmts), stmts
+
+
 class TestPackerFillerDecompilation(unittest.TestCase):
     def test_xchg_filler_decompiles_quickly(self):
         # issue #6968: 0x91 (xchg ecx, eax) filler decodes cleanly, so CFGFast happily builds one long chain of
