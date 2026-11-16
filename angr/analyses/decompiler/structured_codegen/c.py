@@ -250,6 +250,15 @@ def compare_width_and_signedness(ty: SimType | None) -> tuple[int, bool] | None:
     return int_width_and_signedness(ty)
 
 
+def is_promoted_arithmetic(expr: CExpression) -> bool:
+    """
+    Check whether an expression is an arithmetic or bitwise operation, which C computes as an int.
+    """
+    if isinstance(expr, CBinaryOp):
+        return expr.op not in _TRUTH_OPS
+    return isinstance(expr, CUnaryOp) and expr.op in {"Neg", "BitwiseNeg"}
+
+
 def is_sign_fixing_cast(cast: CTypeCast) -> bool:
     """A same-width integer cast whose operand C reads with the other signedness, e.g. (long long)x for unsigned x."""
     s = compare_width_and_signedness(cast.src_type)
@@ -6076,6 +6085,9 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         for operand in (lhs, rhs):
             if isinstance(operand, CConstant):
                 continue
+            if is_promoted_arithmetic(operand):
+                # C computes this operand as an int, so we cannot use its narrow type
+                return None
             ws = compare_width_and_signedness(unpack_typeref(operand.type))
             if ws is None or ws[0] != bits:
                 return None
