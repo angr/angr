@@ -109,6 +109,18 @@ class TestConvertRendering(unittest.TestCase):
         assert self._render(8, 12, value=3) == "(unsigned short)3"
         assert self._render(32, 64, value=3) == "(unsigned long long)3"
 
+    def test_sign_fixing_cast_under_a_widening_stays(self):
+        # `(long long)(char)x` sign-extends an unsigned char `x`, and dropping `(char)` would zero-extend `x`
+        arch = self.codegen.project.arch
+        x = CVariable(SimRegisterVariable(16, 1), variable_type=SimTypeChar(signed=False).with_arch(arch),
+                      codegen=self.codegen)
+        inner = CTypeCast(None, SimTypeChar(signed=True).with_arch(arch), x, codegen=self.codegen)
+        outer = CTypeCast(None, SimTypeLongLong(signed=True).with_arch(arch), inner, codegen=self.codegen)
+        out = MakeTypecastsImplicit().handle(outer)
+        # the widening cast may be implicit, but we keep the `(char)` cast that makes the widening sign-extend
+        sign_cast = out.expr if isinstance(out, CTypeCast) and isinstance(out.expr, CTypeCast) else out
+        assert isinstance(sign_cast, CTypeCast) and sign_cast.dst_type.signed and sign_cast.expr is x
+
 
 class TestStackVVarReference(unittest.TestCase):
     """

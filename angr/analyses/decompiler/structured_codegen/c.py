@@ -145,6 +145,7 @@ type RenderResult = tuple[str, PositionMapping, PositionMapping, InstructionMapp
 INDENT_DELTA = 4
 
 _ORDER_CMP_OPS = frozenset({"CmpLT", "CmpLE", "CmpGT", "CmpGE"})
+_TRUTH_OPS = _ORDER_CMP_OPS | {"CmpEQ", "CmpNE", "LogicalAnd", "LogicalOr"}
 _INT_TYPES = (SimTypeInt, SimTypeChar, SimTypeNum)
 _FP_TYPES_BY_BITS: dict[int, type[SimTypeFloat]] = {
     32: SimTypeFloat,
@@ -6045,7 +6046,6 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             cmp_signed = expr.signed
             bits = expr.operands[0].bits
             lhs, rhs = self._compare_operands(lhs, rhs, bits, cmp_signed)
-
         return CBinaryOp(
             expr.op,
             lhs,
@@ -6714,7 +6714,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
                 operand.src_type = operand.expr.type
             if self._is_compare_sign_cast(obj, operand):
                 return operand
-            return self._collapse_cast(operand, under_fp_cast=False)
+            return self._collapse_cast(operand, under_extension=False)
         return self.handle(operand)
 
     def handle_CBinaryOp(self, obj: CBinaryOp):
@@ -6747,11 +6747,14 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
 
     def handle_CTypeCast(self, obj: CTypeCast):
         # note that the expression that this method returns may no longer be a CTypeCast
-        return self._collapse_cast(obj, under_fp_cast=False)
+        return self._collapse_cast(obj, under_extension=False)
 
-    def _collapse_cast(self, obj: CTypeCast, under_fp_cast: bool) -> CExpression:
-        if isinstance(obj.dst_type, SimTypeFloat) and isinstance(obj.expr, CTypeCast):
-            obj.expr = self._collapse_cast(obj.expr, under_fp_cast=True)
+    def _collapse_cast(self, obj: CTypeCast, under_extension: bool) -> CExpression:
+        if isinstance(obj.expr, CTypeCast) and (
+            isinstance(obj.dst_type, SimTypeFloat) or self._is_integer_widening(obj.dst_type, obj.expr.dst_type)
+        ):
+            # the conversion extends the operand with its own signedness, so we keep a sign-fixing cast
+            obj.expr = self._collapse_cast(obj.expr, under_extension=True)
         else:
             obj.expr = self.handle(obj.expr)
         inner = self.collapse(obj.dst_type, obj.expr)
@@ -6759,12 +6762,26 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         if inner is not obj.expr:
             obj.src_type = inner.type
             obj.expr = inner
-        if under_fp_cast and is_sign_fixing_cast(obj):
-            # the int->FP conversion reads its operand with this signedness; the cast is not implicit
+        if under_extension and is_sign_fixing_cast(obj) and not self._is_truth_value(obj.expr):
+            # the int->FP or widening conversion reads its operand with this signedness, so we keep the cast
             return obj
         if obj.src_type == obj.dst_type or qualifies_for_implicit_cast(obj.src_type, obj.dst_type):
             return obj.expr
         return obj
+
+
+    @staticmethod
+    def _is_truth_value(expr: CExpression) -> bool:
+        # 0 and 1 extend the same with either signedness
+        return (isinstance(expr, CBinaryOp) and expr.op in _TRUTH_OPS) or (
+            isinstance(expr, CUnaryOp) and expr.op == "Not"
+        )
+
+    @staticmethod
+    def _is_integer_widening(dst_ty: SimType, src_ty: SimType) -> bool:
+        d = int_width_and_signedness(unpack_typeref(dst_ty))
+        s = int_width_and_signedness(unpack_typeref(src_ty))
+        return d is not None and s is not None and d[0] > s[0]
 
 
 class FieldReferenceCleanup(CStructuredCodeWalker):
