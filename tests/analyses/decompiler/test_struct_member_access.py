@@ -180,7 +180,7 @@ class TestStructMemberAccess(unittest.TestCase):
     def test_write_leading_member_of_stack_struct_narrow(self):
         # the function stores a 1-byte zero to the 8-byte leading member of a stack struct
         proj, dec = self._decompile_dec("zero_stack_struct_byte", "init_record")
-        assert re.search(r"^\s+\*\(char \*\)&v\d+\.field_0 = 0;", dec.codegen.text, re.MULTILINE) is not None
+        assert re.search(r"^\s+\*\(unsigned char \*\)&v\d+\.field_0 = 0;", dec.codegen.text, re.MULTILINE) is not None
         # one byte is written when the constant is typed as a struct of another size
         pair = SimStruct({"x": SimTypeInt(), "y": SimTypeInt()}, name="P")
         typed = self._store_of_typed_zero(proj, dec, pair)
@@ -260,7 +260,7 @@ class TestStructMemberAccess(unittest.TestCase):
         print_decompilation_result(dec)
         text = dec.codegen.text
         # a scalar that lives in rbp is typed char[8]
-        m = re.search(r"^\s+char (\w+)\[8\];  // rbp", text, re.MULTILINE)
+        m = re.search(r"^\s+unsigned char (\w+)\[8\];  // rbp", text, re.MULTILINE)
         assert m is not None, text
         var = m.group(1)
         assert re.search(rf"^\s+{var} = \w", text, re.MULTILINE) is not None, text
