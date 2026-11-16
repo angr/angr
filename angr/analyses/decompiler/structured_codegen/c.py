@@ -6938,6 +6938,20 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             return self._collapse_cast(operand, under_extension=False)
         return self.handle(operand)
 
+    def _read_as_typed(self, expr: CExpression) -> CExpression:
+        """
+        C reads a bare variable with the type of its declaration. We add a cast when this occurrence has the other
+        signedness.
+        """
+        if isinstance(expr, CVariable) and expr.type is not None:
+            printed = self._printed_type(expr)
+            if printed is not None:
+                p = int_width_and_signedness(unpack_typeref(printed))
+                t = int_width_and_signedness(unpack_typeref(expr.type))
+                if p is not None and t is not None and p[0] == t[0] and p[1] != t[1]:
+                    return CTypeCast(printed, expr.type, expr, codegen=expr.codegen)
+        return expr
+
     def handle_CBinaryOp(self, obj: CBinaryOp):
         if obj.op in {"LogicalAnd", "LogicalOr"}:
             self._mark_sign_blind(obj.lhs)
@@ -6978,6 +6992,9 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
                     obj.rhs = new_rhs
                 else:
                     break
+        if obj.signed is not None:
+            obj.lhs = self._read_as_typed(obj.lhs)
+            obj.rhs = self._read_as_typed(obj.rhs)
         return obj
 
     def handle_CTypeCast(self, obj: CTypeCast):

@@ -146,6 +146,28 @@ class TestConvertRendering(unittest.TestCase):
             self.codegen._func.prototype = saved
         assert isinstance(ret.retval, CTypeCast) and ret.retval.dst_type.signed and ret.retval.expr is x
 
+    def test_compared_variable_declared_with_the_other_signedness_is_cast(self):
+        # the declaration is char and this occurrence is unsigned, so an unsigned comparison must not read it as signed
+        arch = self.codegen.project.arch
+        var = SimRegisterVariable(48, 1)
+        cfunc = self.codegen.cfunc
+        decl = CVariable(var, unified_variable=var, variable_type=SimTypeChar(signed=True).with_arch(arch),
+                         codegen=self.codegen)
+        v = CVariable(var, unified_variable=var, variable_type=SimTypeChar(signed=False).with_arch(arch),
+                      codegen=self.codegen)
+        other = CVariable(SimRegisterVariable(56, 1), variable_type=SimTypeChar(signed=False).with_arch(arch),
+                          codegen=self.codegen)
+        cfunc.unified_local_vars[var] = [(decl, decl.type)]
+        try:
+            cmp = MakeTypecastsImplicit().handle(CBinaryOp("CmpEQ", v, other, signed=False, codegen=self.codegen))
+            assert isinstance(cmp.lhs, CTypeCast) and not cmp.lhs.dst_type.signed and cmp.lhs.expr is v
+            assert cmp.rhs is other
+            # the variable is declared as it is read, so we print the variable without a cast
+            cmp = MakeTypecastsImplicit().handle(CBinaryOp("CmpEQ", decl, other, signed=True, codegen=self.codegen))
+            assert cmp.lhs is decl
+        finally:
+            del cfunc.unified_local_vars[var]
+
     def test_pointer_cast_that_changes_the_signedness_of_a_read_stays(self):
         # `*(char *)p` with `unsigned char *p` reads a signed byte, and dropping the cast would read an unsigned byte
         arch = self.codegen.project.arch
