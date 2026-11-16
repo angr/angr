@@ -15,8 +15,9 @@ in between may write the slot of the stack variable.
 We check this at every read that we follow the address through.
 We do not rely on stack SSA because a join may lack its phi. We assume that register variables are in SSA form.
 
-The address chain may read the selector before the slot of the selector gets its next version, so we build the
-condition from the definition of the selector.
+The address chain may read the selector before the slot of the selector gets its next version.
+When the slot of the selector still holds the selector at the load, the condition uses the selector variable.
+Otherwise we build the condition from the definition of the selector.
 """
 
 from __future__ import annotations
@@ -412,15 +413,16 @@ class _GraphSelectFolder:
         ref, sel = addr.refs[0], addr.leaves[0]
         if not _movable(sel):
             return None
-        if isinstance(sel, VirtualVariable) and sel.was_stack:
-            # the slot may no longer hold the selector here, so we take the definition of the selector
-            sel = self.defs.get(sel.varid)
-            if sel is None or sel.bits != addr.bits:
+        if not (isinstance(sel, VirtualVariable) and sel.was_stack and self._reads_hold([sel], block, stmt_idx)):
+            if isinstance(sel, VirtualVariable) and sel.was_stack:
+                # the slot no longer holds the selector here, so we take the definition of the selector
+                sel = self.defs.get(sel.varid)
+                if sel is None or sel.bits != addr.bits:
+                    return None
+            viewer = _VVars()
+            viewer.walk_expression(sel)
+            if any(v.was_stack or self.defs.redefined(v.varid) for v in viewer.vvars):
                 return None
-        viewer = _VVars()
-        viewer.walk_expression(sel)
-        if any(v.was_stack or self.defs.redefined(v.varid) for v in viewer.vvars):
-            return None
         resolver = block_defs_resolver(block_defs, (block, stmt_idx), self.frame_regs)
         zeros, ones = known_bits(sel, resolver, tmps=block_defs.tmps)
         full = (1 << sel.bits) - 1
