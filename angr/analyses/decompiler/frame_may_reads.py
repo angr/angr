@@ -28,7 +28,8 @@ A backward liveness analysis over frame bytes finds the definitions that reach t
 
 A load from a frame address plus indices that known bits or a value range bound reads every byte between the lowest
 and the highest address that the load may have.
-A read through a frame address at an unknown offset may read the whole frame.
+Known bits use the definition of a stack variable only where the slot of the stack variable still holds the definition.
+A read through a frame address at an unknown offset or with an unbounded index may read the whole frame.
 By default we only count reads at known or bounded offsets. `unknown_reads` also counts the reads of the whole frame.
 """
 
@@ -358,13 +359,21 @@ class _Linear:
 class _Nodes:
     """The graph of blocks that GraphVVarDefs reads."""
 
-    __slots__ = ("_blocks",)
+    __slots__ = ("_blocks", "_preds")
 
-    def __init__(self, blocks: dict):
+    def __init__(self, blocks: dict, succs: dict | None = None):
         self._blocks = blocks
+        self._preds: dict = {id(block): [] for block in blocks.values()}
+        for key, dsts in (succs or {}).items():
+            for dst in dsts:
+                if key in blocks and dst in blocks:
+                    self._preds[id(blocks[dst])].append(blocks[key])
 
     def nodes(self):
         return self._blocks.values()
+
+    def predecessors(self, block):
+        return iter(self._preds.get(id(block), ()))
 
 
 class _TmpsBefore:
@@ -404,8 +413,11 @@ class _FrameValues:
     The flow-insensitive frame address values of SSA variables, block temporaries and memory.
     """
 
-    def __init__(self, blocks: dict, hidden=None):
+    def __init__(self, blocks: dict, hidden=None, succs: dict | None = None, regs=None):
         self.blocks = blocks
+        self.succs = succs
+        # The frame registers. With None, we know nothing of a stack variable that an index reads.
+        self.regs = regs
         # the constant addresses that no callee can reach
         self.hidden = hidden
         self.vvars: dict[int, Val] = {}
@@ -447,8 +459,8 @@ class _FrameValues:
         self.order = list(blocks)
         # the index of the statement that we are evaluating in its block
         self.idx = 0
-        # the resolver of known bits of vvars through their definitions
-        self._resolver = None
+        # the definitions that we use for the known bits of indices
+        self._defs: GraphVVarDefs | None = None
 
     # values
 
@@ -693,9 +705,11 @@ class _FrameValues:
         expr, key, idx = src
         if expr.bits != bits:
             return None
-        if self._resolver is None:
-            self._resolver = block_defs_resolver(BlockDefs((), GraphVVarDefs(_Nodes(self.blocks))))
-        z, o = known_bits(expr, self._resolver, tmps=_TmpsBefore(self.linear, key, idx))
+        # a stack variable has the bits of its definition only where its slot still holds the definition
+        if self._defs is None:
+            self._defs = GraphVVarDefs(_Nodes(self.blocks, self.succs))
+        resolver = block_defs_resolver(BlockDefs((), self._defs), (self.blocks[key], idx), self.regs)
+        z, o = known_bits(expr, resolver, tmps=_TmpsBefore(self.linear, key, idx))
         lo, hi = o, _full(bits) & ~z
         r = _value_range(expr)
         if r is not None:
@@ -1255,7 +1269,7 @@ def _snapshot(blocks: dict) -> list:
     return [(key, tuple(hash(stmt) for stmt in block.statements)) for key, block in blocks.items()]
 
 
-def frame_read_vvars_for(blocks: dict, succs: dict, layout=None, context_private=None) -> set[int]:
+def frame_read_vvars_for(blocks: dict, succs: dict, layout=None, context_private=None, regs=None) -> set[int]:
     """
     Run `frame_read_vvars` with the region of a VM context that callees cannot reach.
     The region is `layout.in_region` when `context_private()` says that the context is private.
@@ -1265,15 +1279,17 @@ def frame_read_vvars_for(blocks: dict, succs: dict, layout=None, context_private
     global _last_call  # pylint:disable=global-statement
     last = _last_call
     snapshot = _snapshot(blocks)
-    if last is not None and last[2] is layout and last[1] == succs and last[0] == snapshot:
+    if last is not None and last[2] is layout and last[1] == succs and last[0] == snapshot and last[4] == regs:
         return set(last[3])
     hidden = layout.in_region if layout and context_private is not None and context_private() else None
-    result = frame_read_vvars(blocks, succs, hidden)
-    _last_call = (snapshot, succs, layout, frozenset(result))
+    result = frame_read_vvars(blocks, succs, hidden, regs=regs)
+    _last_call = (snapshot, succs, layout, frozenset(result), regs)
     return result
 
 
-def frame_read_vvars(blocks: dict, succs: dict, hidden=None, unknown_reads: bool = False) -> set[int]:
+def frame_read_vvars(
+    blocks: dict, succs: dict, hidden=None, unknown_reads: bool = False, regs: tuple[int, ...] | None = None
+) -> set[int]:
     """
     Find the stack variables whose definition reaches a frame read that is not a use of a stack variable.
 
@@ -1281,12 +1297,13 @@ def frame_read_vvars(blocks: dict, succs: dict, hidden=None, unknown_reads: bool
     :param succs:   A dict from block keys to successor block keys.
     :param hidden:  A predicate that tells whether no callee can reach a constant address, or None.
     :param unknown_reads: Also count reads through pointers into the frame at unknown offsets.
+    :param regs:    The registers that hold frame addresses.
     :return:        The IDs of the stack variables to keep.
     """
     defs = [d for block in blocks.values() for d in map(_stack_def, block.statements) if d is not None]
     if not defs:
         return set()
-    values = _FrameValues(blocks, hidden)
+    values = _FrameValues(blocks, hidden, succs, regs)
     values.order = _reverse_post_order(blocks, succs)
     values.solve()
 

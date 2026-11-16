@@ -196,6 +196,49 @@ class TestFrameMayReads(unittest.TestCase):
             12,
         }
 
+    @staticmethod
+    def _stack_indexed_read(between=(), unknown_reads=False, regs=(48,), mask_at_load=False):
+        """
+        The slots at s-0x48 to s-0x28 are vvars 10 to 14 and each slot is assigned.
+        The index is `i{s-0x60} = ((x & 7) | 0x40) >> 3`, which is 8.
+        After `<between>`, the function under test returns `*(&s-0x48 + i)`.
+        With `mask_at_load`, the index is `i = (x & 7) | 0x40` and the load reads `*(&s-0x48 + (i & x))`, which is up
+        to 0x47 bytes above the base when i is known.
+        """
+        m = ailment.Manager()
+
+        def const(value, bits=64):
+            return Const(m.next_atom(), value, bits)
+
+        def binop(op, a, b):
+            return BinaryOp(m.next_atom(), op, [a, b], bits=64)
+
+        def index():
+            return VirtualVariable(m.next_atom(), 21, 64, VirtualVariableCategory.STACK, oident=-0x60)
+
+        slots = [
+            VirtualVariable(m.next_atom(), 10 + i, 64, VirtualVariableCategory.STACK, oident=-0x48 + 8 * i)
+            for i in range(5)
+        ]
+        x = VirtualVariable(m.next_atom(), 20, 64, VirtualVariableCategory.REGISTER, oident=16)
+        stmts = [Assignment(m.next_atom(), slot, const(i)) for i, slot in enumerate(slots)]
+        stmts.append(Assignment(m.next_atom(), x, Load(m.next_atom(), const(0x6000), 8, "Iend_LE")))
+        unshifted = binop("Or", binop("And", x, const(7)), const(0x40))
+        shifted = binop("Shr", unshifted, const(3))
+        stmts.append(Assignment(m.next_atom(), index(), unshifted if mask_at_load else shifted))
+        stmts += [stmt(m, const) for stmt in between]
+        base = UnaryOp(m.next_atom(), "Reference", slots[0], bits=64)
+        offset = binop("And", index(), x) if mask_at_load else index()
+        stmts.append(Return(m.next_atom(), [Load(m.next_atom(), binop("Add", base, offset), 8, "Iend_LE")]))
+        block = Block(0x1000, 0x10, statements=stmts, idx=0)
+        return frame_read_vvars({(0x1000, 0): block}, {(0x1000, 0): []}, unknown_reads=unknown_reads, regs=regs)
+
+    def test_index_in_a_stack_variable_reads_its_slot(self):
+        for mask_at_load, read in ((False, {11}), (True, {10, 11, 12, 13, 14})):
+            assert self._stack_indexed_read(mask_at_load=mask_at_load) == read
+        # known bits of a stack variable need the frame registers
+        assert self._stack_indexed_read(regs=None, mask_at_load=True) == set()
+        assert self._stack_indexed_read(regs=None, unknown_reads=True, mask_at_load=True) == {10, 11, 12, 13, 14, 21}
 
 if __name__ == "__main__":
     unittest.main()
