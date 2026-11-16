@@ -137,6 +137,15 @@ class TestVariableRotateFromShifts(unittest.TestCase):
         assert self.opt.optimize(self._bin("Or", self._bin("Mul", x, self._c(3 << 56)), shr)) is None
         assert self.opt.optimize(self._bin("Or", self._bin("Shl", y, self._c(57, 8), bits=64), shr)) is None
 
+    def test_rotate_amount_made_from_a_factor_is_a_new_atom(self):
+        # The codegen uses idx as the key of constants. An amount with no idx took the type of an unrelated variable.
+        x = self._v(1, 16)
+        e = self._bin("Or", self._bin("Mul", x, self._c(2, 16)), self._bin("Shr", x, self._c(15, 8), bits=16))
+        out = self.opt.optimize(e)
+        assert out.op == "Rol" and out.operands[1].value == 1
+        # The idx is an atom of this manager. It is not None, which reads back as 0, and it is not shared.
+        assert out.operands[1].idx and out.operands[1].idx not in {n.idx for n in (e, *e.operands)}
+
     def test_amounts_holding_two_spellings_of_a_constant_rotate(self):
         # One amount has the rotate that RolRorRewriter made of a whole assignment. The other has the inlined shifts.
         x, v, w = self._v(1), self._v(5), self._v(4)

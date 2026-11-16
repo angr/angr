@@ -126,8 +126,7 @@ class VariableRotateFromShifts(PeepholeOptimizationExprBase):
             return BinaryOp(expr.idx, "Ror", [x, r_amount], False, bits=bits, **expr.tags)
         return None
 
-    @staticmethod
-    def _const_rotate(op0: BinaryOp, op1: BinaryOp, bits: int):
+    def _const_rotate(self, op0: BinaryOp, op1: BinaryOp, bits: int):
         """
         Match `(x << c) | (x >> (w-c))` inside an expression.
         The result uses the same form as RolRorRewriter, so that two copies of one rotate compare equal.
@@ -152,7 +151,8 @@ class VariableRotateFromShifts(PeepholeOptimizationExprBase):
         if not 0 < c < bits or c + r_amount.value != bits:
             return None
         if left is op0:
-            return "Rol", x, Const(None, c, 8, **l_amount.tags)
+            # we use a new atom because the variable map may attach a variable to an idx of None
+            return "Rol", x, Const(self.manager.next_atom(), c, 8, **l_amount.tags)
         return "Ror", x, r_amount
 
 
