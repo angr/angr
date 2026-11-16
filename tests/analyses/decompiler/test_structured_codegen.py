@@ -161,6 +161,21 @@ class TestConvertRendering(unittest.TestCase):
         narrowed = self.codegen._narrow_constant(c255, 8, True)
         assert narrowed.c_repr() in ("-1", "-0x1")
 
+    def test_wrapping_arithmetic_in_a_narrow_equality_is_truncated(self):
+        # The 8-bit `~(v + 92) == 0` holds for `v = 0xa3`. As ints the comparison never holds for an unsigned char `v`.
+        v = Expr.Register(0, 16, 8)
+        add = Expr.BinaryOp(1, "Add", [v, Expr.Const(2, 92, 8)], False)
+        cmp = Expr.BinaryOp(4, "CmpEQ", [Expr.UnaryOp(3, "BitwiseNeg", add), Expr.Const(5, 0, 8)], False)
+        ccmp = self.codegen._handle(cmp)
+        assert isinstance(ccmp.lhs, CTypeCast) and ccmp.lhs.dst_type.size == 8 and not ccmp.lhs.dst_type.signed
+        kept = MakeTypecastsImplicit().handle(ccmp)
+        assert isinstance(kept.lhs, CTypeCast)
+        # an ordering comparison also takes the low bits, as in the 8-bit `v * 2 <= v`
+        mul = Expr.BinaryOp(6, "Mul", [v, Expr.Const(7, 2, 8)], False)
+        cle = self.codegen._handle(Expr.BinaryOp(8, "CmpLE", [mul, v], False))
+        assert isinstance(cle.lhs, CTypeCast) and cle.lhs.dst_type.size == 8
+        assert isinstance(MakeTypecastsImplicit().handle(cle).lhs, CTypeCast)
+
     def test_constant_against_promoted_arithmetic_is_not_narrowed(self):
         # C computes `c & 246` as an int in `(c & 246) == 194`, and 194 must not become -62
         arch = self.codegen.project.arch

@@ -107,7 +107,10 @@ class TestExpressionOverfolding(unittest.TestCase):
         t = dec.codegen.text
         lines = t.split("\n")
         for line in lines:
-            assert len(line.strip(" ")) < 200, f"Line is too long: {line}"
+            # The longest line has 217 characters. The line is an 8-bit add-with-carry,
+            # `*p = *p + (unsigned char)x + (carry test || carry test)`, where each carry test compares sums cut to
+            # 8 bits. C computes the sums as ints, so the casts are part of the value.
+            assert len(line.strip(" ")) < 220, f"Line is too long: {line}"
 
     def test_loop_body_folding_keeps_def_used_outside_body(self):
         # issue #7292: `lea` increments eax after `cmp` reads it, so the pre-increment copy is used by the loop condition

@@ -259,6 +259,15 @@ def is_promoted_arithmetic(expr: CExpression) -> bool:
     return isinstance(expr, CUnaryOp) and expr.op in {"Neg", "BitwiseNeg"}
 
 
+def is_wrapping_arithmetic(expr: CExpression) -> bool:
+    """
+    Check whether an expression is promoted arithmetic that carries or borrows past the narrow width.
+    """
+    if isinstance(expr, CBinaryOp):
+        return expr.op in {"Add", "Sub", "Mul", "Shl"}
+    return isinstance(expr, CUnaryOp) and expr.op in {"Neg", "BitwiseNeg"}
+
+
 def is_sign_fixing_cast(cast: CTypeCast) -> bool:
     """A same-width integer cast whose operand C reads with the other signedness, e.g. (long long)x for unsigned x."""
     s = compare_width_and_signedness(cast.src_type)
@@ -6055,9 +6064,27 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             cmp_signed = expr.signed
             bits = expr.operands[0].bits
             lhs, rhs = self._compare_operands(lhs, rhs, bits, cmp_signed)
+            if bits in {8, 16}:
+                # C computes narrow wrapping arithmetic as an int, so we cast the operand
+                ty = self.default_simtype_from_bits(bits, signed=cmp_signed)
+                lhs, rhs = (
+                    CTypeCast(None, ty, o, codegen=self) if is_wrapping_arithmetic(o) else o for o in (lhs, rhs)
+                )
         elif expr.op in {"CmpEQ", "CmpNE"} and not expr.floating_point:
             bits = expr.operands[0].bits
+            truncated = False
+            if bits in {8, 16}:
+                # C computes narrow wrapping arithmetic as an int, and the compare only needs the low bits
+                for operand in (lhs, rhs):
+                    truncated |= is_wrapping_arithmetic(operand)
+                if truncated:
+                    ty = self.default_simtype_from_bits(bits, signed=False)
+                    lhs, rhs = (
+                        CTypeCast(None, ty, o, codegen=self) if is_wrapping_arithmetic(o) else o for o in (lhs, rhs)
+                    )
             cmp_signed = self._equality_signedness(lhs, rhs, bits)
+            if cmp_signed is None and truncated:
+                cmp_signed = False
             if cmp_signed is not None:
                 lhs, rhs = self._compare_operands(lhs, rhs, bits, cmp_signed)
                 lhs, rhs = self._narrow_constant(lhs, bits, cmp_signed), self._narrow_constant(rhs, bits, cmp_signed)
@@ -6780,11 +6807,14 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
 
     @staticmethod
     def _is_compare_sign_cast(obj: CBinaryOp, operand: CExpression) -> bool:
-        # a cast that makes an ordering-compare operand read with the compare's signedness
-        if obj.signed is None or not isinstance(operand, CTypeCast) or not is_sign_fixing_cast(operand):
+        # a cast that makes a compare operand read with the compare's signedness, or cuts wrapping arithmetic to the
+        # width that is compared
+        if obj.signed is None or not isinstance(operand, CTypeCast):
             return False
         d = int_width_and_signedness(operand.dst_type)
-        return d is not None and d[1] == obj.signed
+        if d is None or d[1] != obj.signed:
+            return False
+        return is_sign_fixing_cast(operand) or (d[0] < 32 and is_wrapping_arithmetic(operand.expr))
 
     def _handle_compare_operand(self, obj: CBinaryOp, operand: CExpression) -> CExpression:
         if self._is_compare_sign_cast(obj, operand):
