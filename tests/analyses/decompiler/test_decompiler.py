@@ -3128,7 +3128,8 @@ class TestDecompiler(unittest.TestCase):
 
             # it should make somewhat sense
             assert "calculate_columns(" in d.codegen.text
-            assert "putchar_unlocked(eolbyte)" in d.codegen.text
+            # eolbyte is an unsigned char that the code sign-extends into the int argument
+            assert "putchar_unlocked((char)eolbyte)" in d.codegen.text
 
     def _setup_who_condensing_opt_reversion(self):
         bin_path = os.path.join(test_location, "x86_64", "decompiler", "who.o")

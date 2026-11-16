@@ -6731,20 +6731,40 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             return cls.collapse(dst_ty, result)
         return result
 
+    def _converted(self, dst_ty: SimType | None, expr: CExpression) -> CExpression:
+        """
+        Handle an expression that C converts to `dst_ty`, e.g. in an assignment, an argument or a return value.
+        When the conversion widens the collapsed expression, the expression is extended with its own signedness,
+        so we keep a sign-fixing cast on the expression.
+        """
+        if dst_ty is None:
+            return self.handle(expr)
+        expr = self.collapse(dst_ty, expr)
+        dst = unpack_typeref(dst_ty)
+        if isinstance(expr, CTypeCast) and (
+            isinstance(dst, SimTypeFloat) or self._is_integer_widening(dst, expr.dst_type)
+        ):
+            return self._collapse_cast(expr, under_extension=True)
+        return self.handle(expr)
+
     def handle_CAssignment(self, obj):
-        obj.rhs = self.collapse(obj.lhs.type, obj.rhs)
-        return super().handle_CAssignment(obj)
+        obj.lhs = self.handle(obj.lhs)
+        obj.rhs = self._converted(obj.lhs.type, obj.rhs)
+        return obj
 
     def handle_CFunctionCall(self, obj: CFunctionCall):
+        obj.callee_target = self.handle(obj.callee_target)
         prototype_args = [] if obj.prototype is None else obj.prototype.args
-        for i, (c_arg, arg_ty) in enumerate(zip(obj.args, prototype_args)):
-            obj.args[i] = self.collapse(arg_ty, c_arg)
-        return super().handle_CFunctionCall(obj)
+        obj.args = [
+            self._converted(prototype_args[i] if i < len(prototype_args) else None, arg)
+            for i, arg in enumerate(obj.args)
+        ]
+        return obj
 
     def handle_CReturn(self, obj: CReturn):
         assert obj.codegen._func.prototype is not None
-        obj.retval = self.collapse(obj.codegen._func.prototype.returnty, obj.retval)
-        return super().handle_CReturn(obj)
+        obj.retval = self._converted(obj.codegen._func.prototype.returnty, obj.retval)
+        return obj
 
     @staticmethod
     def _is_compare_sign_cast(obj: CBinaryOp, operand: CExpression) -> bool:
