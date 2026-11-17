@@ -318,3 +318,46 @@ class TestCfbScan(unittest.TestCase):
         # plain-list parts are filtered too
         mixed = CFBObjectBatch(cfb, [cfb.items()[:20]])
         assert mixed.intervals(classes=wanted) == [i for i in mixed.intervals() if i[2] in wanted]
+
+    def test_batch_overlaps(self):
+        def by_intervals(batch, start, end) -> bool:
+            return any(a < end and a + max(size or 1, 1) > start for a, size, _, _ in batch.intervals())
+
+        proj, _, cfb, events = self._run("x86_64/fauxware", True)
+        joined = CFBObjectBatch.concat(events)
+        keys = sorted({a for a, _, _, _ in joined.intervals()})
+        k = keys[len(keys) // 2]
+        probes = [(k - 1, k), (k, k + 1), (k + 1, k + 3), (k - 8, k - 4)]
+        probes += [(0, 1), (keys[-1] + 0x10000, keys[-1] + 0x20000), (keys[0], keys[-1])]
+        for start, end in probes:
+            assert joined.overlaps(start, end) == by_intervals(joined, start, end), (start, end)
+        # plain-list parts, with sizes 0 and None and an object without a size
+        addr = keys[0]
+        zero = Block(addr + 0x100, project=proj, size=0)
+        nosize = MemoryData(addr + 0x200, None, MemoryDataSort.Unknown)
+        mixed = CFBObjectBatch(cfb, [[(addr + 0x100, zero), (addr + 0x200, nosize), (addr + 0x300, "opaque")]])
+        for base in (0x100, 0x200, 0x300):
+            for start, end in (
+                (addr + base, addr + base + 1),
+                (addr + base + 1, addr + base + 2),
+                (addr + base - 1, addr + base),
+            ):
+                assert mixed.overlaps(start, end) == by_intervals(mixed, start, end), (base, start, end)
+        assert mixed.overlaps(addr + 0x100, addr + 0x101)
+        assert not mixed.overlaps(addr + 0x101, addr + 0x1FF)
+        # the same objects as events of the store (a CfbEvents part)
+        batches = []
+        fresh = proj.analyses[CFBlanket].prep(kb=KnowledgeBase(proj))(on_objects_added=batches.append)
+        batches.clear()
+        fresh.add_objs(list(mixed))
+        native = batches[-1]
+        assert not any(isinstance(part, list) for part in native._parts)
+        for base in (0x100, 0x200, 0x300):
+            for start, end in (
+                (addr + base, addr + base + 1),
+                (addr + base + 1, addr + base + 2),
+                (addr + base - 1, addr + base),
+            ):
+                assert native.overlaps(start, end) == by_intervals(native, start, end), (base, start, end)
+        # no object is created
+        assert not joined._chunks and not mixed._chunks and not native._chunks
