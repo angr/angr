@@ -295,6 +295,9 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                     and op0.to_bits == op1.to_bits
                     and expr.from_bits == op0.to_bits
                     and expr.to_bits == op1.from_bits
+                    # We only fold a narrowing of widened operands. `Conv(16->64, Conv(64->16, a) + Conv(64->16, b))`
+                    # is not the 64-bit `a + b`, which carries out of bit 15.
+                    and expr.to_bits < expr.from_bits
                     # an int->float operand beside a float->float one: the fold would be an integer operation
                     and op0.from_type == op1.from_type == expr.to_type
                     and op0.to_type == op1.to_type == expr.from_type
