@@ -719,6 +719,8 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         # variables that the VM context forwarder created to name stored values
         self._vm_named_vvars: set[int] = set()
         self.vvar_to_vvar: dict[int, int] | None = None
+        # vvars of VM code that the decompiled text keeps in their own locations
+        self._slot_bound_vvars: set[int] | None = None
         self._stackarg_offset_manager: StackArgOffsetManager = StackArgOffsetManager(self.project.arch.bits)
         self._removed_vvar_ids = None
         # during SSA conversion, we create secondary stack variables because they overlap and are larger than the
@@ -3304,6 +3306,13 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                         newvar.size = new.size
                         self.arg_vvars[k] = (new, newvar)
 
+    def _with_class_ids(self, vvar_ids: set[int] | None) -> set[int] | None:
+        # return the vvar IDs together with the IDs that out-of-SSA renames them to
+        if vvar_ids is None:
+            return None
+        mapping = self.vvar_to_vvar or {}
+        return vvar_ids | {mapping[v] for v in vvar_ids if v in mapping}
+
     def _slot_bound_versions(self, ail_graph: networkx.DiGraph) -> set[int]:
         """
         Find the vvars of a devirtualized VM body that the decompiled text must keep in their own locations.
@@ -3431,6 +3440,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         if final and self.vm_deobfuscation:
             self._materialize_store_defined_versions(ail_graph)
             slot_bound = self._slot_bound_versions(ail_graph)
+        self._slot_bound_vvars = slot_bound
         dephication = self.project.analyses.GraphDephicationVVarMapping(
             self.function,
             ail_graph,
@@ -4460,6 +4470,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         var_manager.unify_variables(
             interference=liveness.interference_graph(vvar_ids=var_manager.same_offset_stack_vvarids()),
             vvar_classes=self.vvar_to_vvar,
+            slot_vvars=self._with_class_ids(self._slot_bound_vvars),
         )
         var_manager.assign_unified_variable_names(
             labels=self.kb.labels,

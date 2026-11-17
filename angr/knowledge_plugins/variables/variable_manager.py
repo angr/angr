@@ -1454,10 +1454,17 @@ class VariableManagerInternal(Serializable):
         return "none", 0, ""
 
     def unify_variables(
-        self, interference: networkx.Graph[int] | None = None, vvar_classes: dict[int, int] | None = None
+        self,
+        interference: networkx.Graph[int] | None = None,
+        vvar_classes: dict[int, int] | None = None,
+        slot_vvars: set[int] | None = None,
     ) -> None:
         """
         Map SSA variables to a unified variable. Fill in self._unified_variables.
+
+        :param slot_vvars:   Vvars that are read as the memory of their own slot in devirtualized VM code. We do
+                             not merge a stack variable that holds such a vvar with a variable of another offset
+                             or of a register.
 
         :param vvar_classes: A map from a vvar ID to the vvar that dephication rewrites it to. Vvars of one class
                              are one variable already and do not interfere.
@@ -1513,6 +1520,16 @@ class VariableManagerInternal(Serializable):
                     continue
                 # merging is greedy, so we use a fixed order to get a deterministic result
                 for subv in sorted(subvs, key=lambda s: (*VariableManagerInternal._unify_variables_varkey(s), s.ident)):
+                    if (
+                        slot_vvars
+                        and (isinstance(v, SimStackVariable) or isinstance(subv, SimStackVariable))
+                        and (type(v) is not type(subv) or v.offset != subv.offset)  # type: ignore[union-attr]
+                        and not (
+                            class_sets(congruence_classes[v])[0].isdisjoint(slot_vvars)
+                            and class_sets(congruence_classes[subv])[0].isdisjoint(slot_vvars)
+                        )
+                    ):
+                        continue
                     if not class_sets(congruence_classes[v])[1].isdisjoint(class_sets(congruence_classes[subv])[0]):
                         # A phi variable can name the variable of another slot or register, which is a forwarded copy
                         # source or a source that is read before its definition. We do not merge variables that are
