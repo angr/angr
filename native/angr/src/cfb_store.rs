@@ -1292,6 +1292,13 @@ impl CfbEvents {
         descs_to_py(py, descs)
     }
 
+    /// Whether any event's span overlaps [start, end): `addr < end and addr + max(size or 1, 1) > start`.
+    fn any_overlapping(&self, start: i128, end: i128) -> bool {
+        self.evs
+            .iter()
+            .any(|ev| (ev.key as i128) < end && ev.key as i128 + ev.rec.span() as i128 > start)
+    }
+
     /// (addr, size, class, sort) of each event, as `CfbStore.intervals` gives them (`class_mask` likewise).
     #[pyo3(signature = (class_mask=None))]
     fn intervals<'py>(
