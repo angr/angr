@@ -160,6 +160,13 @@ class TestConvertRendering(unittest.TestCase):
         # an equality with a constant that both signednesses can hold does not depend on the signedness
         eq = CBinaryOp("CmpEQ", CTypeCast(g.type, schar, g, codegen=self.codegen), hundred, codegen=self.codegen)
         assert MakeTypecastsImplicit().handle(eq).lhs is g
+        # an index and a negation also promote their operands
+        arr = CVariable(SimRegisterVariable(16, 8), variable_type=SimTypePointer(SimTypeInt()).with_arch(arch),
+                        codegen=self.codegen)
+        elem = CIndexedVariable(arr, CTypeCast(g.type, schar, g, codegen=self.codegen), codegen=self.codegen)
+        assert isinstance(MakeTypecastsImplicit().handle(elem).index, CTypeCast)
+        neg = CUnaryOp("Neg", CTypeCast(g.type, schar, g, codegen=self.codegen), codegen=self.codegen)
+        assert isinstance(MakeTypecastsImplicit().handle(neg).operand, CTypeCast)
 
     def test_sign_fixing_cast_on_an_address_term_stays(self):
         # `g` is an unsigned char in `p - (char)g`, so the offset is sign-extended

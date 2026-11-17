@@ -6788,7 +6788,25 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
 
     def handle_CITE(self, obj):
         self._mark_sign_blind(obj.cond)
-        return super().handle_CITE(obj)
+        obj.cond = self.handle(obj.cond)
+        if id(obj) in self._sign_blind:
+            self._mark_sign_blind(obj.iftrue)
+            self._mark_sign_blind(obj.iffalse)
+        # the branches are converted to a common type
+        obj.iftrue = self._handle_promoted_operand(obj.iftrue)
+        obj.iffalse = self._handle_promoted_operand(obj.iffalse)
+        return obj
+
+    def handle_CIndexedVariable(self, obj):
+        obj.variable = self.handle(obj.variable)
+        obj.index = self._handle_promoted_operand(obj.index)
+        return obj
+
+    def handle_CSwitchCase(self, obj):
+        obj.switch = self._handle_promoted_operand(obj.switch)
+        obj.cases = [(case, self.handle(body)) for case, body in obj.cases]
+        obj.default = self.handle(obj.default)
+        return obj
 
     @classmethod
     def collapse(cls, dst_ty: SimType, child: CExpression) -> CExpression:
@@ -6828,7 +6846,8 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         so we keep a sign-fixing cast on the expression.
         """
         if dst_ty is None:
-            return self.handle(expr)
+            # the default promotions apply when there is no parameter type
+            return self._handle_promoted_operand(expr)
         expr = self.collapse(dst_ty, expr)
         dst = unpack_typeref(dst_ty)
         if isinstance(expr, CTypeCast) and (
@@ -6856,13 +6875,16 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             and not self._is_integer_widening(obj.lhs.type, obj.rhs.type)
         ):
             # the value is stored as it is read
-            self._sign_blind[id(obj.rhs)] = obj.rhs
+            self._mark_sign_blind(obj.rhs)
         obj.rhs = self._converted(obj.lhs.type, obj.rhs)
         return obj
 
     def handle_CUnaryOp(self, obj: CUnaryOp):
         if obj.op == "Not":
             self._mark_sign_blind(obj.operand)
+        if obj.op in {"Neg", "BitwiseNeg"}:
+            obj.operand = self._handle_promoted_operand(obj.operand)
+            return obj
         if obj.op == "Dereference":
             # We drop the casts below a dereference as pointer no-ops, except a cast that changes the signedness
             # of the read. For example, `*(char *)p` with an unsigned char *p reads a signed byte.
@@ -6985,6 +7007,8 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         # the codegen relies on the signedness of an occurrence that is printed bare
         bare = not isinstance(operand, CTypeCast) and id(operand) not in self._sign_blind
         operand = self.handle(operand)
+        if not isinstance(operand, CExpression):
+            return operand
         ws = None if operand.type is None else int_width_and_signedness(unpack_typeref(operand.type))
         if bare and ws is not None and ws[0] < 32:
             operand = self._read_as_typed(operand)
