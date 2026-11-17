@@ -1078,10 +1078,14 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
         """
         vartypes = [x[1] for x in self.unified_local_vars[variable]]
         count = Counter(vartypes)
-        return sorted(
-            count.copy(),
-            key=lambda x, ct=count: (isinstance(x, (SimTypeChar, SimTypeInt, SimTypeFloat)), ct[x], repr(x)),
-        )
+        basic = (SimTypeChar, SimTypeInt, SimTypeFloat)
+        # the declaration must hold every occurrence, so we put narrower integer types last
+        widest = max((x.size or 0 for x in count if isinstance(x, (SimTypeChar, SimTypeInt, SimTypeNum))), default=0)
+
+        def narrower(x) -> bool:
+            return isinstance(x, (SimTypeChar, SimTypeInt, SimTypeNum)) and (x.size or 0) < widest
+
+        return sorted(count.copy(), key=lambda x, ct=count: (isinstance(x, basic), narrower(x), ct[x], repr(x)))
 
     def c_repr_chunks(self, indent=0, asexpr=False):
         if self.omit_header:
@@ -6767,6 +6771,8 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         self._declared: dict[SimVariable, SimType | None] = {}
         # casts by id that widen an operand and are kept until the operation decides
         self._widenings: dict[int, CExpression] = {}
+        # casts by id that take the low part of a wider declaration, which we always keep
+        self._low_parts: dict[int, CExpression] = {}
         # how many low bits of an expression its consumer uses, by id
         self._low_bits: dict[int, tuple[CExpression, int]] = {}
 
@@ -6828,7 +6834,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         return obj
 
     def handle_CIndexedVariable(self, obj):
-        obj.variable = self.handle(obj.variable)
+        obj.variable = self._access_base(self.handle(obj.variable), obj.type)
         obj.index = self._handle_promoted_operand(obj.index)
         return obj
 
@@ -6901,7 +6907,10 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
     def handle_CAssignment(self, obj):
         # a store does not read the lhs
         self._mark_sign_blind(obj.lhs)
-        obj.lhs = self.handle(obj.lhs)
+        if isinstance(obj.lhs, CVariable):
+            obj.lhs = self._narrow_occurrence(obj.lhs, lvalue=True)
+        else:
+            obj.lhs = self.handle(obj.lhs)
         if (
             isinstance(obj.rhs, CUnaryOp)
             and obj.rhs.op == "Dereference"
@@ -6915,6 +6924,9 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
     def handle_CUnaryOp(self, obj: CUnaryOp):
         if obj.op == "Not":
             self._mark_sign_blind(obj.operand)
+        if obj.op == "Reference" and isinstance(obj.operand, CVariable):
+            # the address is the same for every part of the variable
+            return obj
         if obj.op in {"Neg", "BitwiseNeg"}:
             used = self._take_low_bits(obj)
             self._use_low_bits(obj.operand, used)
@@ -6929,13 +6941,77 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             # We drop the casts below a dereference as pointer no-ops, except a cast that changes the signedness
             # of the read. For example, `*(char *)p` with an unsigned char *p reads a signed byte.
             read_ty = obj.type
-            obj.operand = self.handle(obj.operand)
+            obj.operand = self._access_base(self.handle(obj.operand), read_ty)
             if read_ty is not None and id(obj) not in self._sign_blind:
                 read_ptr = SimTypePointer(read_ty).with_arch(obj.codegen.project.arch)
                 if self._pointee_signedness_differs(read_ptr, self._printed_type(obj.operand)):
                     obj.operand = CTypeCast(obj.operand.type, read_ptr, obj.operand, codegen=obj.codegen)
             return obj
         return super().handle_CUnaryOp(obj)
+
+    def handle_CVariable(self, obj: CVariable):
+        return self._narrow_occurrence(obj, lvalue=False)
+
+    def _narrow_occurrence(self, cvar: CVariable, lvalue: bool) -> CExpression:
+        """
+        Make an occurrence that is typed with a narrower integer than the declaration of its variable access the
+        low part only. Unified variables of different sizes share one declaration, and a bare occurrence would use
+        the whole declared variable.
+        """
+        occ_ty = self._narrower_occurrence_type(cvar)
+        if occ_ty is None:
+            return cvar
+        declared = self._declared_type(cvar)
+        codegen = cvar.codegen
+        arch = codegen.project.arch
+        if not lvalue and (isinstance(cvar.variable, SimRegisterVariable) or arch.memory_endness == "Iend_LE"):
+            low = CTypeCast(declared, occ_ty, cvar, codegen=codegen)
+            self._low_parts[id(low)] = low
+            return low
+        ref = CUnaryOp("Reference", cvar, codegen=codegen)
+        ptr = CTypeCast(ref.type, SimTypePointer(occ_ty).with_arch(arch), ref, codegen=codegen)
+        return CUnaryOp("Dereference", ptr, codegen=codegen)
+
+    def _narrower_occurrence_type(self, cvar: CVariable) -> SimType | None:
+        """
+        Get the integer type of an occurrence whose variable and type are narrower than its declaration. Return
+        None when the occurrence is as wide as the declaration. The width comes from the variable.
+        """
+        if cvar.type is None or not cvar.variable.size:
+            return None
+        declared = self._declared_type(cvar)
+        occ = int_width_and_signedness(unpack_typeref(cvar.type))
+        dec = None if declared is None else int_width_and_signedness(unpack_typeref(declared))
+        bits = cvar.variable.size * cvar.codegen.project.arch.byte_width
+        if occ is None or dec is None or bits >= dec[0] or occ[0] >= dec[0]:
+            return None
+        if occ[0] == bits:
+            return cvar.type
+        if bits not in {8, 16, 32, 64}:
+            return None
+        return cvar.codegen.default_simtype_from_bits(bits, signed=occ[1]).with_arch(cvar.codegen.project.arch)
+
+    def _access_base(self, expr: CExpression, accessed: SimType | None) -> CExpression:
+        """
+        Cast `&v` when it is the base of an access whose width differs from the declared width of `v`. An access is
+        an index, a dereference or address arithmetic.
+        """
+        if (
+            accessed is None
+            or not (isinstance(expr, CUnaryOp) and expr.op == "Reference" and isinstance(expr.operand, CVariable))
+        ):
+            return expr
+        declared = self._declared_type(expr.operand)
+        acc = int_width_and_signedness(unpack_typeref(accessed))
+        dec = None if declared is None else int_width_and_signedness(unpack_typeref(declared))
+        if acc is None or dec is None or acc[0] == dec[0]:
+            return expr
+        arch = expr.codegen.project.arch
+        base = CTypeCast(
+            SimTypePointer(declared).with_arch(arch), SimTypePointer(accessed).with_arch(arch), expr, codegen=expr.codegen
+        )
+        self._low_parts[id(base)] = base
+        return base
 
     def _declared_type(self, cvar: CVariable) -> SimType | None:
         """
@@ -7119,6 +7195,12 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         else:
             obj.lhs = self._handle_promoted_operand(obj.lhs, keep_widening=True)
             obj.rhs = self._handle_promoted_operand(obj.rhs, keep_widening=True)
+        if obj.op in {"Add", "Sub"}:
+            # address arithmetic on `&v` steps by the width of the occurrence
+            pointee = unpack_typeref(obj.type)
+            pointee = pointee.pts_to if isinstance(pointee, SimTypePointer) else None
+            obj.lhs = self._access_base(obj.lhs, pointee)
+            obj.rhs = self._access_base(obj.rhs, pointee)
         while True:
             new_lhs = self.collapse(obj.common_type, obj.lhs)
             widening = id(obj.lhs) in self._widenings
@@ -7127,6 +7209,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             assert obj.rhs.type is not None and new_lhs.type is not None
             if (
                 new_lhs is not obj.lhs
+                and id(obj.lhs) not in self._low_parts
                 and not self._is_compare_sign_cast(obj, obj.lhs)
                 and not self._is_promoted_sign_cast(obj.lhs)
                 and (
@@ -7144,6 +7227,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
                 assert new_rhs.type is not None and obj.lhs.type is not None
                 if (
                     new_rhs is not obj.rhs
+                    and id(obj.rhs) not in self._low_parts
                     and not self._is_compare_sign_cast(obj, obj.rhs)
                     and not self._is_promoted_sign_cast(obj.rhs)
                     and (
@@ -7166,7 +7250,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         # note that the expression that this method returns may no longer be a CTypeCast
         return self._collapse_cast(obj, under_extension=False)
 
-    def _c_type(self, expr: CExpression) -> tuple[int, bool] | None:
+    def _c_type(self, expr: CExpression, promote: bool = True) -> tuple[int, bool] | None:
         """
         Get the `(bits, signed)` that C computes with for an integer operand as printed. A literal has the type that
         C gives its spelling. Any other operand has its printed type. Both are promoted to int.
@@ -7190,7 +7274,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         ws = None if ty is None else int_width_and_signedness(unpack_typeref(ty))
         if ws is None:
             return None
-        return (32, True) if ws[0] < 32 else ws
+        return (32, True) if promote and ws[0] < 32 else ws
 
     def _c_operation_type(self, op: str, lhs: CExpression, rhs: CExpression) -> tuple[int, bool] | None:
         l, r = self._c_type(lhs), self._c_type(rhs)
@@ -7216,6 +7300,14 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         or when the lost bits are not used.
         """
         op = obj.op
+        for old, new in zip(before, after):
+            # a cast that truncates its operand is implicit only if the removed bits are not used
+            if old is not new and isinstance(old, CTypeCast):
+                cut = int_width_and_signedness(unpack_typeref(old.dst_type))
+                wide = self._c_type(new, promote=False)
+                if cut is not None and wide is not None and cut[0] < wide[0]:
+                    if not (op in _LOW_BITS_OPS and used is not None and used <= cut[0]):
+                        return False
         b, a = self._c_operation_type(op, *before), self._c_operation_type(op, *after)
         if b is None or a is None or a == b:
             return True
@@ -7248,6 +7340,9 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         return c is not None and c[1] == signed
 
     def _collapse_cast(self, obj: CTypeCast, under_extension: bool, keep_widening: bool = False) -> CExpression:
+        if id(obj) in self._low_parts:
+            # we reach this cast again through a shared expression
+            return obj
         outer = self._take_low_bits(obj)
         self._mark_cast_operand(obj)
         ws = int_width_and_signedness(unpack_typeref(obj.dst_type))

@@ -7181,7 +7181,8 @@ class TestDecompiler(unittest.TestCase):
         # conventional; how many there are depends on how the classes get split, so allow a little slack here
         for i in range(3):
             if (
-                lines[from_matches_line_no + i + 1] == f"if ({v} != 9223372036854775809)"
+                # The variable is declared as the 16-byte object that it is unified into. The tag is the low 8 bytes.
+                lines[from_matches_line_no + i + 1] == f"if ((unsigned long){v} != 9223372036854775809)"
                 and lines[from_matches_line_no + i + 2] == "{"
             ):
                 break
@@ -7193,7 +7194,7 @@ class TestDecompiler(unittest.TestCase):
             if lines[i] == "}":
                 break
             line = lines[i]
-            if re.match(r"\w+ = " + v + ";", line):
+            if re.match(r"\w+ = (?:\(unsigned long\))?" + v + ";", line):
                 assert v11_eq_v24_line_no is None
                 v11_eq_v24_line_no = i
             elif re.match(v + r"\.with_capacity\(", line):
