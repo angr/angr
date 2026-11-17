@@ -239,6 +239,19 @@ class TestEscapedStackSlots(unittest.TestCase):
         assert -40 in clobbered, store.tags
         assert {v.varid for v in _vvars(stmts[-1])} & {clobbered[-40]}, stmts[-1]
 
+    def test_store_through_an_unknown_pointer_ends_the_versions_a_frame_store_defined(self):
+        # sub rsp, 0x48; mov qword [rsp+0x20], 1; mov [rsp+rdi*8+0x30], rsi; mov [rdx], rcx; mov rax, [rsp+0x20];
+        # add rsp, 0x48; ret
+        code = bytes.fromhex("4883ec4848c744242001000000488974fc3048890a488b4424204883c448c3")
+        dec = _decompile(code, vm_deobfuscation=True)
+        stmts = [stmt for block in dec.clinic.cc_graph for stmt in block.statements]
+        # After the indexed store, the version of the slot stands for memory, which the store through rdx may also
+        # write. The return reads the version of the store through rdx and not the version of the indexed store.
+        store = next(s for s in stmts if s.tags.get("ins_addr") == 0x400012)
+        clobbered = {v.stack_offset: v.varid for v in clobber_def_vvars(store) if v.was_stack}
+        assert -40 in clobbered, store.tags
+        assert {v.varid for v in _vvars(stmts[-1])} & {clobbered[-40]}, stmts[-1]
+
 
 def _vvars(stmt):
     from angr.ailment.block_walker import AILBlockViewer  # pylint:disable=import-outside-toplevel

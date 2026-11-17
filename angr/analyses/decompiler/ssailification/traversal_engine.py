@@ -790,6 +790,8 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
                     self.stackvar_set(stackoff, extra, stmt.data.size, src)
             if not resolved and self._model_escapes and self.frame_store_reach is not None:
                 region = self._frame_store_region(stmt.addr, stmt.size)
+                if region is None and not isinstance(stmt.addr, Const):
+                    self._reclobber_store_defined()
                 if region is not None:
                     # A frame store at an unresolved offset may write any variable in its reach. The versions of these
                     # variables end here, like the versions of the escaped variables that a call may write.
@@ -804,6 +806,21 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
                             self.state.live_stackvars = self.state.live_stackvars.clean()
                             for k in held:
                                 self.state.live_stackvars[k] = self.state.live_stackvars[k] | src
+
+    def _reclobber_store_defined(self) -> None:
+        """
+        Handle a store through a pointer that we know nothing about.
+        A version that an earlier frame store or call defined stands for what its slot holds in memory, and this store
+        may have written that memory. These versions end here.
+        Variables with their own definitions are not changed.
+        """
+        far = 1 << self.project.arch.bits
+        passed = {lo for lo, _, _ in self.state.stack_blackout.overlapping(-far, far)}
+        for lo, _, defs in self.state.stackvar_defs.overlapping(-far, far):
+            if any(d in self._stack_clobber_keys for d in defs):
+                passed.add(lo)
+        if passed:
+            self._clobber_escaped_stackvars(self._acodeloc(), passed, set(), exact=True)
 
     def _held_frame_bases(self, addr) -> set[int]:
         """Return the frame addresses held by the terms of a sum, which are variables, temporaries and slot loads."""
