@@ -33,6 +33,7 @@ from angr.analyses.decompiler.structured_codegen.c import (
     CVariable,
     CVariableField,
     MakeTypecastsImplicit,
+    extract_terms,
     c_return_type,
     int_operand_signedness,
     qualifies_for_simple_cast,
@@ -159,6 +160,20 @@ class TestConvertRendering(unittest.TestCase):
         # an equality with a constant that both signednesses can hold does not depend on the signedness
         eq = CBinaryOp("CmpEQ", CTypeCast(g.type, schar, g, codegen=self.codegen), hundred, codegen=self.codegen)
         assert MakeTypecastsImplicit().handle(eq).lhs is g
+
+    def test_sign_fixing_cast_on_an_address_term_stays(self):
+        # `g` is an unsigned char in `p - (char)g`, so the offset is sign-extended
+        arch = self.codegen.project.arch
+        g = CVariable(SimRegisterVariable(40, 1), variable_type=SimTypeChar(signed=False).with_arch(arch),
+                      codegen=self.codegen)
+        p = CVariable(SimRegisterVariable(16, 8), variable_type=SimTypePointer(SimTypeChar()).with_arch(arch),
+                      codegen=self.codegen)
+        signed_g = CTypeCast(g.type, SimTypeChar(signed=True).with_arch(arch), g, codegen=self.codegen)
+        const, terms = extract_terms(CBinaryOp("Sub", p, signed_g, codegen=self.codegen))
+        assert const == 0 and terms == [(1, p), (-1, signed_g)]
+        # we drop a cast that does not change how the term is extended
+        same_g = CTypeCast(g.type, SimTypeChar(signed=False).with_arch(arch), g, codegen=self.codegen)
+        assert extract_terms(CBinaryOp("Sub", p, same_g, codegen=self.codegen))[1] == [(1, p), (-1, g)]
 
     def test_compared_variable_declared_with_the_other_signedness_is_cast(self):
         # the declaration is char and this occurrence is unsigned, so an unsigned comparison must not read it as signed

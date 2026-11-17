@@ -317,6 +317,10 @@ def c_return_type(returnty: SimType) -> SimType:
 def extract_terms(expr: CExpression) -> tuple[int, list[tuple[int, CExpression]]]:
     # handle unnecessary type casts
     if isinstance(expr, CTypeCast):
+        d = int_width_and_signedness(unpack_typeref(expr.dst_type))
+        if d is not None and d[0] < expr.codegen.project.arch.bits and is_sign_fixing_cast(expr):
+            # the address arithmetic extends the term with the cast's signedness
+            return 0, [(1, expr)]
         expr = MakeTypecastsImplicit.collapse(expr.dst_type, expr.expr)
     if (
         isinstance(expr, CTypeCast)
