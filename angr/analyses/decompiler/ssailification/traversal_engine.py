@@ -646,12 +646,16 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
                     work.extend((v, False) for v in held)
         return out
 
-    def _clobber_escaped_stackvars(self, call_loc: AILCodeLocation, passed: set[int], written: set[int]) -> None:
+    def _clobber_escaped_stackvars(
+        self, call_loc: AILCodeLocation, passed: set[int], written: set[int], exact: bool = False
+    ) -> None:
         """
         A call may write the stack variables whose addresses the call is given, so the reaching defs of these
         variables end here.
         A call that is not given the address may still write through a copy kept elsewhere. In that case the SSA
         versions of the variables do not change.
+        With `exact`, `passed` contains every variable that may be written. Each variable ends over its own extent and
+        is not joined with overlapping variables.
         """
         # the references in the arguments of this call that already define their variables here
         own_refs = {expr for lst in self.state.pending_ptr_defines.values() for loc, expr in lst if loc == call_loc}
@@ -677,13 +681,14 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
             if reaching <= own_refs and not written_before:
                 # no earlier definition reaches the call, so no stale value is left
                 continue
-            # the definition of the call covers the variable that the ended defs describe, within the object
-            for d in reaching:
-                definfo = self.def_info[d]
-                lo, hi = min(lo, definfo.variable_offset), max(hi, definfo.variable_endoffset)
-            for blo, bhi, _ in written_before:
-                lo, hi = min(lo, blo), max(hi, bhi)
-            lo, hi = max(lo, obj_lo), min(hi, obj_hi)
+            if not exact:
+                # the definition of the call covers the variable that the ended defs describe, within the object
+                for d in reaching:
+                    definfo = self.def_info[d]
+                    lo, hi = min(lo, definfo.variable_offset), max(hi, definfo.variable_endoffset)
+                for blo, bhi, _ in written_before:
+                    lo, hi = min(lo, blo), max(hi, bhi)
+                lo, hi = max(lo, obj_lo), min(hi, obj_hi)
             prev = self._stack_clobber_reach.get((call_loc, off))
             self._stack_clobber_reach[(call_loc, off)] = (
                 (lo, hi) if prev is None else (min(lo, prev[0]), max(hi, prev[1]))
@@ -700,6 +705,9 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
             for _, _, keys in written_before:
                 # we take the definition of the earlier call if it exists, otherwise the defs that call ended
                 for key in keys:
+                    if exact and key[1] != off:
+                        # this is the version of another variable
+                        continue
                     earlier = self._stack_clobber_defs.get(key)
                     if earlier is not None:
                         ended.add(earlier)
@@ -784,7 +792,7 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
                     # variables end here, like the versions of the escaped variables that a call may write.
                     lo, hi = region
                     passed = {max(s, lo) for s, _, _ in self.state.stackvar_defs.overlapping(lo, hi)}
-                    self._clobber_escaped_stackvars(self._acodeloc(), passed, set())
+                    self._clobber_escaped_stackvars(self._acodeloc(), passed, set(), exact=True)
 
     def _frame_store_region(self, addr, size: int) -> tuple[int, int] | None:
         """
