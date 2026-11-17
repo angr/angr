@@ -14,13 +14,14 @@ from angr.analyses.decompiler.peephole_optimizations import RemoveRedundantConve
 
 class TestWidenedNarrowSum(unittest.TestCase):
     """
-    `Conv(16->64, Conv(64->16, a) + Conv(64->16, b))` keeps the 16-bit sum.
-    The 64-bit `a + b` carries out of bit 15.
+    In VM code `Conv(16->64, Conv(64->16, a) + Conv(64->16, b))` keeps the 16-bit sum.
+    `a + b` carries out of bit 15.
     """
 
     def setUp(self):
-        proj = angr.load_shellcode(b"\xc3", "AMD64")
-        self.opt = RemoveRedundantConversions(proj, proj.kb, ailment.Manager(), 0)
+        self.proj = angr.load_shellcode(b"\xc3", "AMD64")
+        self.proj.vm_deobfuscation = True
+        self.opt = RemoveRedundantConversions(self.proj, self.proj.kb, ailment.Manager(), 0)
 
     @staticmethod
     def _reg(varid, bits):
@@ -40,6 +41,10 @@ class TestWidenedNarrowSum(unittest.TestCase):
     def test_widening_of_a_narrow_sum_is_kept(self):
         for op in ("Add", "Sub", "Mul", "Shl"):
             assert self.opt.optimize(self._sum(16, 64, op)) is None, op
+
+    def test_c_code_keeps_the_fold(self):
+        self.proj.vm_deobfuscation = False
+        assert isinstance(self.opt.optimize(self._sum(16, 64)), BinaryOp)
 
     def test_narrowing_of_a_wide_sum_still_folds(self):
         out = self.opt.optimize(self._sum(64, 16))
