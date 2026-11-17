@@ -719,6 +719,9 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
                 # the definition of the call
                 self._unify_clobber_extents(cdef)
             self.state.stack_blackout.assign(lo, hi, frozenset(((call_loc, off),)))
+            if exact:
+                # the slot holds its old value or the value that the store wrote
+                continue
             # the stack addresses that the variable held are no longer known, but the variable stays live
             stale = [k for k in self.state.live_stackvars if lo <= k < hi and self.state.live_stackvars.get(k)]
             if stale:
@@ -793,6 +796,37 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
                     lo, hi = region
                     passed = {max(s, lo) for s, _, _ in self.state.stackvar_defs.overlapping(lo, hi)}
                     self._clobber_escaped_stackvars(self._acodeloc(), passed, set(), exact=True)
+                    if src:
+                        # a slot in reach that held a frame address still holds it or holds the stored address
+                        live = self.state.live_stackvars
+                        held = [k for k in live if lo <= k < hi and live.get(k)]
+                        if held:
+                            self.state.live_stackvars = self.state.live_stackvars.clean()
+                            for k in held:
+                                self.state.live_stackvars[k] = self.state.live_stackvars[k] | src
+
+    def _held_frame_bases(self, addr) -> set[int]:
+        """Return the frame addresses held by the terms of a sum, which are variables, temporaries and slot loads."""
+        out: set[int] = set()
+        work = [addr]
+        while work:
+            e = work.pop()
+            value = None
+            if isinstance(e, BinaryOp):
+                if e.op in {"Add", "Sub"}:
+                    work.extend(e.operands)
+            elif isinstance(e, Convert):
+                work.append(e.operand)
+            elif isinstance(e, VirtualVariable):
+                value = self.state.live_vvars.get(e.varid)
+            elif isinstance(e, Tmp):
+                value = self.state.live_tmps.get(e.tmp_idx)
+            elif isinstance(e, Load) and isinstance(e.addr, StackBaseOffset) and isinstance(e.addr.offset, int):
+                value = self.state.live_stackvars.get(e.addr.offset)
+            for base, extra in value or ():
+                if base is not None:
+                    out.add(base + extra)
+        return out
 
     def _frame_store_region(self, addr, size: int) -> tuple[int, int] | None:
         """
@@ -802,6 +836,9 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         Return None when the address has no frame address.
         """
         bases = {e.offset for e in _stack_base_offsets(addr) if isinstance(e.offset, int)}
+        if not bases:
+            # The expression has no frame address. We look for a frame address held in a variable or a slot.
+            bases = self._held_frame_bases(addr)
         if len(bases) != 1:
             return None
         base = next(iter(bases))

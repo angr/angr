@@ -224,6 +224,21 @@ class TestEscapedStackSlots(unittest.TestCase):
         assert all(size < 10 for _, size in stack_vvars), sorted(stack_vvars)
         assert "long double" not in dec.codegen.text, dec.codegen.text
 
+    def test_store_through_a_held_frame_address_defines_what_it_may_write(self):
+        # sub rsp, 0x48; lea rax, [rsp+0x20]; mov [rsp+8], rax; mov qword [rsp+0x20], 1; mov [rsp+rdi*8+0x30], rsi;
+        # mov rax, [rsp+8]; mov [rax+rdx*8], rcx; mov rax, [rsp+0x20]; add rsp, 0x48; ret
+        code = bytes.fromhex(
+            "4883ec48488d442420488944240848c744242001000000488974fc30488b44240848890cd0488b4424204883c448c3"
+        )
+        dec = _decompile(code, vm_deobfuscation=True)
+        stmts = [stmt for block in dec.clinic.cc_graph for stmt in block.statements]
+        # The first indexed store may write the pointer slot, which then holds the frame address or the stored value.
+        # The store through the pointer is a frame store too and ends the version of the slot that it may write.
+        store = next(s for s in stmts if s.tags.get("ins_addr") == 0x400021)
+        clobbered = {v.stack_offset: v.varid for v in clobber_def_vvars(store) if v.was_stack}
+        assert -40 in clobbered, store.tags
+        assert {v.varid for v in _vvars(stmts[-1])} & {clobbered[-40]}, stmts[-1]
+
 
 def _vvars(stmt):
     from angr.ailment.block_walker import AILBlockViewer  # pylint:disable=import-outside-toplevel
