@@ -131,6 +131,10 @@ def _cmp_with_unified_size(op: Callable) -> Callable:
     return _cmp
 
 
+def _signed_or(signed_op, op, expr):
+    return signed_op if expr.signed and not expr.floating_point else op
+
+
 _ail2claripy_op_mapping = {
     "LogicalAnd": lambda expr, conv, _, ia, *args: claripy.And(
         conv(expr.operands[0], ins_addr=ia), conv(expr.operands[1], ins_addr=ia)
@@ -167,10 +171,11 @@ _ail2claripy_op_mapping = {
     "Mul": lambda expr, conv, _, ia, am: _op_with_unified_size(
         operator.mul, conv, expr.operands[0], expr.operands[1], ia, am
     ),
-    "Div": lambda expr, conv, _, ia, *args: (claripy.SDiv if expr.signed else operator.floordiv)(
+    # a signed integer division stays signed because `/` and `%` of claripy are unsigned
+    "Div": lambda expr, conv, _, ia, *args: _signed_or(claripy.SDiv, operator.truediv, expr)(
         conv(expr.operands[0], nobool=True, ins_addr=ia), conv(expr.operands[1], nobool=True, ins_addr=ia)
     ),
-    "Mod": lambda expr, conv, _, ia, *args: (claripy.SMod if expr.signed else operator.mod)(
+    "Mod": lambda expr, conv, _, ia, *args: _signed_or(claripy.SMod, operator.mod, expr)(
         conv(expr.operands[0], nobool=True, ins_addr=ia), conv(expr.operands[1], nobool=True, ins_addr=ia)
     ),
     "Not": lambda expr, conv, _, ia, *args: claripy.Not(conv(expr.operand, ins_addr=ia)),

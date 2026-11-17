@@ -211,6 +211,25 @@ class TestConditionProcessor(TestCase):
             assert cmp.verbose_op == ail_op + "s"
             assert cp.claripy_ast_from_ail_condition(cmp).op == claripy_op
 
+    def test_signed_division_in_a_condition_stays_signed(self):
+        # `if (x %s 90)` used to come back as an unsigned Mod, which is true for x = -90
+        arch = archinfo.ArchAMD64()
+        cp = ConditionProcessor(arch, ailment.Manager())
+        for op, claripy_op in (("Div", "SDiv"), ("Mod", "SMod")):
+            for signed in (True, False):
+                expr = BinaryOp(3, op, [_vvar(2, 32, 16), Const(4, 90, 32)], signed, bits=32)
+                cond = BinaryOp(5, "CmpNE", [expr, Const(6, 0, 32)], False, bits=1)
+                ast = cp.claripy_ast_from_ail_condition(cond)
+                assert (ast.args[0].op == claripy_op) == signed, ast
+                out = cp.convert_claripy_bool_ast(ast)
+                back = out.operands[0]
+                assert isinstance(back, BinaryOp) and back.op == op and bool(back.signed) == signed, out
+        # check by value that `-90 %s 90 == 0`, whereas `-90 %u 90 != 0`
+        ast = cp.claripy_ast_from_ail_condition(
+            BinaryOp(3, "Mod", [Const(2, -90 & 0xFFFFFFFF, 32), Const(4, 90, 32)], True, bits=32), nobool=True
+        )
+        assert claripy.simplify(ast).concrete_value == 0
+
     def test_stack_base_offset_operand_is_abstracted_instead_of_raising(self):
         # A comparison against a raw stack address -- (sp+0 == 0) in a 32-bit ARM ELF of a
         # corpus sweep -- reached the op-handler lookup, which reads .verbose_op. A
