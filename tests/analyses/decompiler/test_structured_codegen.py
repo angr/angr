@@ -96,6 +96,22 @@ class TestConvertRendering(unittest.TestCase):
         conv = Expr.Convert(0, from_bits, to_bits, False, Expr.Const(0, value, from_bits))
         return self.codegen._handle(conv).c_repr()
 
+    def test_division_reads_its_operands_with_its_own_signedness(self):
+        # A register reads as an int. An unsigned division of the register needs a cast, and a signed division of the
+        # register does not.
+        def render(div_signed: bool, op: str) -> str:
+            div = Expr.BinaryOp(2, op, [Expr.Register(1, 16, 32), Expr.Const(3, 10, 32)], div_signed, bits=32)
+            return MakeTypecastsImplicit().handle(self.codegen._handle(div)).c_repr()
+
+        for op, c_op in (("Div", "/"), ("Mod", "%")):
+            assert render(True, op) == f"eax {c_op} 10"
+            assert render(False, op) == f"(unsigned int)eax {c_op} 10"
+        # a negative divisor is printed as a negative value at every width
+        for bits, reg in ((8, "al"), (16, "ax"), (32, "eax")):
+            operands = [Expr.Register(1, 16, bits), Expr.Const(3, (1 << bits) - 3, bits)]
+            div = Expr.BinaryOp(2, "Div", operands, True, bits=bits)
+            assert MakeTypecastsImplicit().handle(self.codegen._handle(div)).c_repr().endswith(f"{reg} / -3")
+
     def test_truncation_to_unrepresentable_width_is_masked(self):
         # No C type is 5, 3 or 1 bits wide. A cast would round up to the next real type and keep
         # bits the conversion discards, so these have to be spelled as a mask instead.
