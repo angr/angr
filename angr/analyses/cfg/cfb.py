@@ -234,6 +234,19 @@ class CFBObjectBatch(Sequence):
             for chunk_idx in range((len(part) + self.CHUNK - 1) // self.CHUNK):
                 yield from self._chunk(part_idx, chunk_idx)
 
+    def overlaps(self, start: int, end: int) -> bool:
+        """
+        Whether any event's span overlaps [start, end), where an object without a positive size spans one byte:
+        ``addr < end and addr + max(size or 1, 1) > start``. Objects are not created.
+        """
+        for part in self._parts:
+            if isinstance(part, list):
+                if any(addr < end and addr + max(CFBlanket._obj_size(obj) or 1, 1) > start for addr, obj in part):
+                    return True
+            elif part.any_overlapping(start, end):
+                return True
+        return False
+
     def intervals(self, classes: Iterable[int] | None = None) -> list[tuple[int, int | None, int, str | None]]:
         """
         (addr, size, cls, sort) of each event, in order, optionally of the given CFBlanket.CLASS_* only; computed once
