@@ -268,6 +268,33 @@ class TestEscapedStackSlots(unittest.TestCase):
         text = _decompile(code, vm_deobfuscation=True).codegen.text
         assert "long double v" in text, text
 
+    def test_slot_read_through_an_index_keeps_its_own_variable(self):
+        # sub rsp, 0x48; mov qword [rsp+0x18], 5; mov qword [rsp+0x10], 7; test edi, edi; jz other;
+        # mov rax, [rsp+0x18]; mov [rsp+0x08], rax; mov dword [rcx], 1; jmp join;
+        # other: mov qword [rsp+0x08], 9; mov dword [rcx], 2;
+        # join: and esi, 3; mov rax, [rsp+rsi*8+0x10]; add rax, [rsp+0x08]; add rsp, 0x48; ret
+        code = bytes.fromhex(
+            "4883ec4848c74424180500000048c74424100700000085ff7412488b4424184889442408c70101000000eb0f48c7442408"
+            "09000000c7010200000083e603488b44f41048034424084883c448c3"
+        )
+        text = _decompile(code, vm_deobfuscation=True).codegen.text
+        # The indexed load reads the slot that holds 5 as memory. The phi of the copy of 5 and of the 9 written to
+        # another slot must not be printed as the variable of the slot that holds 5.
+        five = re.search(r"(\w+) = 5;", text)
+        assert five is not None, text
+        assert "%s = 9;" % five.group(1) not in text, text
+
+    def test_register_value_on_entry_is_not_printed_as_a_slot(self):
+        # push rbx; sub rsp, 0x40; mov [rsp+0x10], rbx; test edi, edi; jz join; mov qword [rsp+0x10], 9;
+        # mov dword [rsi], 1; join: mov rax, [rsp+0x10]; add rsp, 0x40; pop rbx; ret
+        code = bytes.fromhex("534883ec4048895c241085ff740f48c744241009000000c70601000000488b4424104883c4405bc3")
+        text = _decompile(code, vm_deobfuscation=True).codegen.text
+        # The returned variable is rbx on entry or 9. The variable is assigned on both paths and is not read as a
+        # stack variable that only the branch assigns.
+        ret = re.search(r"return (\w+);", text)
+        assert ret is not None, text
+        assert re.search(r"\n    %s = \w+;" % ret.group(1), text), text
+
 
 def _vvars(stmt):
     from angr.ailment.block_walker import AILBlockViewer  # pylint:disable=import-outside-toplevel

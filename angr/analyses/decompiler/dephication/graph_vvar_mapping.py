@@ -36,10 +36,13 @@ class GraphDephicationVVarMapping(Analysis):  # pylint:disable=abstract-method
         entry=None,
         vvar_id_start: int = 0,
         arg_vvars: list[VirtualVariable] | None = None,
+        slot_bound_vvars: set[int] | None = None,
     ):
         """
         :param func:                            The subject of the analysis: a function, or a single basic block
         :param ail_graph:                       The AIL graph to transform.
+        :param slot_bound_vvars:                Vvars that stay in their own location like address-taken vvars. We
+                                                insert a copy and do not coalesce them with another location.
         """
 
         if isinstance(func, str):
@@ -56,6 +59,7 @@ class GraphDephicationVVarMapping(Analysis):  # pylint:disable=abstract-method
         # the location of each phi-related vvar, and the vvars whose address is taken
         self._vvar_slot: dict[int, tuple] = {}
         self._referenced_vvars: set[int] = set()
+        self._slot_bound_vvars: set[int] = slot_bound_vvars or set()
         self.vvar_id_start = vvar_id_start
         self.ail_manager = ail_manager
         self._stmts_to_prepend = defaultdict(list)
@@ -149,7 +153,7 @@ class GraphDephicationVVarMapping(Analysis):  # pylint:disable=abstract-method
             interferes_with[_find(v0)].add(v1)
             interferes_with[_find(v1)].add(v0)
 
-        self._referenced_vvars = self._collect_referenced_vvars()
+        self._referenced_vvars = self._collect_referenced_vvars() | self._slot_bound_vvars
 
         def _slot_conflict(v0: int, v1: int) -> set[int]:
             # An address-taken vvar is accessed through its own stack slot, so we do not coalesce it with a vvar of

@@ -42,6 +42,7 @@ from angr.analyses.cfg.indirect_jump_resolvers.jumptable import has_niche_decode
 from angr.analyses.decompiler.block_simplifier import BlockSimplifier, PeepholeOptimizationBundle
 from angr.analyses.decompiler.callsite_maker import CallSiteMaker
 from angr.analyses.decompiler.optimization_pass_registry import name_to_pass, pass_to_name
+from angr.analyses.decompiler.frame_may_reads import frame_read_vvars
 from angr.analyses.decompiler.vm_deobfuscation_simplifier import VMDeobfuscationSimplifierMixin
 from angr.analyses.decompiler.vm_stack_select import fold_stack_select_loads
 from angr.analyses.decompiler.peephole_optimizations import vm_peephole_optimizations
@@ -1776,8 +1777,9 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         self._ail_graph = self._vm_repair_phis(self._ail_graph)
         self._ail_graph = self._vm_drop_defs_overwritten_by_calls(self._ail_graph)
         self._ail_graph = self._vm_recognize_variable_rotates(self._ail_graph)
+        # the graph has been simplified since we made the dephi mapping, so we collect the dephi mapping again
         self.vvar_to_vvar, self.copied_var_ids = self._collect_dephi_vvar_mapping_and_rewrite_blocks(
-            self._ail_graph, self.arg_vvars
+            self._ail_graph, self.arg_vvars, final=True
         )
 
     def _stage_collect_externs(self) -> None:
@@ -3302,10 +3304,57 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                         newvar.size = new.size
                         self.arg_vvars[k] = (new, newvar)
 
+    def _slot_bound_versions(self, ail_graph: networkx.DiGraph) -> set[int]:
+        """
+        Find the vvars of a devirtualized VM body that the decompiled text must keep in their own locations.
+
+        These vvars are the versions of every stack slot that a frame read may read when the frame read is not a
+        variable use, e.g., an indexed load or a callee that receives the address.
+        These vvars also include every vvar without a definition, which is the value that its stack slot or register
+        holds on entry.
+        """
+        blocks = {(block.addr, block.idx): block for block in ail_graph}
+        succs = {(b.addr, b.idx): [(s.addr, s.idx) for s in ail_graph.successors(b)] for b in ail_graph}
+        arch = self.project.arch
+        bp = None if self.function.info.get("bp_as_gpr", False) else arch.bp_offset
+        regs = tuple(off for off in (arch.sp_offset, bp) if off is not None)
+        read = frame_read_vvars(blocks, succs, regs=regs)
+
+        slots: dict[int, tuple[int, int]] = {}
+        used: set[int] = set()
+        defined: set[int] = set()
+
+        class _VVars(AILBlockViewer):
+            def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
+                used.add(expr.varid)
+                if expr.was_stack:
+                    slots[expr.varid] = (expr.stack_offset, expr.stack_offset + expr.size)
+
+        walker = _VVars()
+        for block in ail_graph:
+            walker.walk(block)
+            for stmt in block.statements:
+                for dst in (getattr(stmt, "dst", None), getattr(stmt, "ret_expr", None)):
+                    if isinstance(dst, ailment.Expr.VirtualVariable):
+                        defined.add(dst.varid)
+                        if dst.was_stack:
+                            slots[dst.varid] = (dst.stack_offset, dst.stack_offset + dst.size)
+                defined.update((stmt.tags.get("clobber_stack_defs") or ())[0::3])
+
+        extents = sorted({slots[v] for v in read if v in slots})
+        bound = {v for v, (lo, hi) in slots.items() if any(a < hi and lo < b for a, b in extents)}
+        bound |= used - defined
+        return bound
+
     @timethis
     def _collect_dephi_vvar_mapping_and_rewrite_blocks(
-        self, ail_graph: networkx.DiGraph, arg_vvars: dict[int, tuple[ailment.Expr.VirtualVariable, SimVariable]]
+        self,
+        ail_graph: networkx.DiGraph,
+        arg_vvars: dict[int, tuple[ailment.Expr.VirtualVariable, SimVariable]],
+        final: bool = False,
     ) -> tuple[dict[int, int], set[int]]:
+        # for VM code, we only do this on the graph that out-of-SSA sees, or the VM stage simplifies the copies away
+        slot_bound = self._slot_bound_versions(ail_graph) if final and self.vm_deobfuscation else None
         dephication = self.project.analyses.GraphDephicationVVarMapping(
             self.function,
             ail_graph,
@@ -3314,6 +3363,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             entry=self._entry_block(ail_graph),
             vvar_id_start=self.vvar_id_start,
             arg_vvars=[arg_vvar for arg_vvar, _ in arg_vvars.values()],
+            slot_bound_vvars=slot_bound,
         )
         self.vvar_id_start = dephication.vvar_id_start + 1
         return dephication.vvar_to_vvar_mapping, dephication.copied_vvar_ids
