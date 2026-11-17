@@ -6119,6 +6119,19 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                     factors.append(factor)
                 lhs, rhs = factors
 
+        div_signed = None
+        if expr.op in {"Div", "Mod"} and not expr.floating_point:
+            # a division reads its operands with its own signedness
+            div_signed = bool(expr.signed)
+            bits = expr.operands[0].bits
+            lhs, rhs = self._compare_operands(lhs, rhs, bits, div_signed)
+            if div_signed and isinstance(rhs, CConstant) and isinstance(rhs.value, int):
+                # we print a negative divisor as a negative value, not as 253 or 0xfffffffd
+                value = rhs.value & ((1 << bits) - 1)
+                if value >> (bits - 1):
+                    ty = self.default_simtype_from_bits(max(bits, 32), signed=True)
+                    rhs = CConstant(value - (1 << bits), ty, tags=rhs.tags, codegen=self)
+
         cmp_signed = None
         if expr.op in _ORDER_CMP_OPS and not expr.floating_point:
             cmp_signed = expr.signed
@@ -6153,7 +6166,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             expr.op,
             lhs,
             rhs,
-            signed=cmp_signed,
+            signed=div_signed if cmp_signed is None else cmp_signed,
             tags=expr.tags,
             codegen=self,
             collapsed=expr.depth > self.binop_depth_cutoff,
