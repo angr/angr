@@ -204,6 +204,26 @@ class TestEscapedStackSlots(unittest.TestCase):
         ret = stmts[-1]
         assert {v.varid for v in _vvars(ret)} & {clobbered[-32]}, ret
 
+    def test_store_at_an_unresolved_frame_offset_does_not_join_overlapping_variables(self):
+        # sub rsp, 0x48; four dword stores at rsp+0x12 / 0x18 / 0x14 / 0x10; a dword store at rsp+0x12 on one arm;
+        # mov [rsp+r8], r9d; dword stores at rsp+0x14 / 0x10; mov [rsp+r8*2], r9d; return [rsp+0x14] + [rsp+0x16]
+        code = bytes.fromhex(
+            "4883ec4889742412894c2418897c2414895424104585c974048954241246890c04895424148974241046890c44"
+            "31c003442414034424164883c448c3"
+        )
+        dec = _decompile(code, vm_deobfuscation=True)
+        stack_vvars = {
+            (v.stack_offset, v.size)
+            for block in dec.clinic.cc_graph
+            for stmt in block.statements
+            for v in _vvars(stmt)
+            if v.was_stack
+        }
+        # The versions that the indexed stores end stay the variables they were. We do not make the overlapping dword
+        # slots one 10-byte variable, which stack SSA takes for an x87 long double.
+        assert all(size < 10 for _, size in stack_vvars), sorted(stack_vvars)
+        assert "long double" not in dec.codegen.text, dec.codegen.text
+
 
 def _vvars(stmt):
     from angr.ailment.block_walker import AILBlockViewer  # pylint:disable=import-outside-toplevel
