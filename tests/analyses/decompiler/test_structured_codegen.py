@@ -409,6 +409,28 @@ class TestConvertRendering(unittest.TestCase):
         same_g = CTypeCast(g.type, SimTypeChar(signed=False).with_arch(arch), g, codegen=self.codegen)
         assert extract_terms(CBinaryOp("Sub", p, same_g, codegen=self.codegen))[1] == [(1, p), (-1, g)]
 
+    def test_divided_parameter_declared_with_the_other_signedness_is_cast(self):
+        # The header declares a parameter with the type in the prototype. A signed division of a parameter declared
+        # unsigned must not divide unsigned, regardless of the type of this occurrence.
+        arch = self.codegen.project.arch
+        cfunc = self.codegen.cfunc
+        param = cfunc.arg_list[0]
+        declared = cfunc.functy.args[0]
+        assert isinstance(declared, SimTypeInt) and declared.size == 32
+        other = SimTypeInt(signed=not declared.signed).with_arch(arch)
+        occurrence = CVariable(param.variable, unified_variable=param.unified_variable, variable_type=other,
+                               codegen=self.codegen)
+        ten = CConstant(10, other, codegen=self.codegen)
+        div = CBinaryOp("Div", occurrence, ten, signed=other.signed, codegen=self.codegen)
+        div = MakeTypecastsImplicit().handle(div)
+        assert isinstance(div.lhs, CTypeCast) and div.lhs.dst_type.signed == other.signed and div.lhs.expr is occurrence
+        # the parameter is declared as it is divided, so we print the parameter without a cast
+        same = CVariable(param.variable, unified_variable=param.unified_variable, variable_type=declared,
+                         codegen=self.codegen)
+        div = CBinaryOp("Div", same, CConstant(10, declared, codegen=self.codegen), signed=declared.signed,
+                        codegen=self.codegen)
+        assert MakeTypecastsImplicit().handle(div).lhs is same
+
     def test_compared_variable_declared_with_the_other_signedness_is_cast(self):
         # the declaration is char and this occurrence is unsigned, so an unsigned comparison must not read it as signed
         arch = self.codegen.project.arch
