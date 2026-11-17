@@ -146,6 +146,20 @@ class TestConvertRendering(unittest.TestCase):
             self.codegen._func.prototype = saved
         assert isinstance(ret.retval, CTypeCast) and ret.retval.dst_type.signed and ret.retval.expr is x
 
+    def test_sign_fixing_cast_on_a_promoted_operand_stays(self):
+        # `g` is an unsigned char in `(char)g + 100`, and the int addition extends `g` with the signedness of the cast
+        arch = self.codegen.project.arch
+        g = CVariable(SimRegisterVariable(40, 1), variable_type=SimTypeChar(signed=False).with_arch(arch),
+                      codegen=self.codegen)
+        schar = SimTypeChar(signed=True).with_arch(arch)
+        hundred = CConstant(100, SimTypeInt().with_arch(arch), codegen=self.codegen)
+        add = CBinaryOp("Add", CTypeCast(g.type, schar, g, codegen=self.codegen), hundred, codegen=self.codegen)
+        add = MakeTypecastsImplicit().handle(add)
+        assert isinstance(add.lhs, CTypeCast) and add.lhs.dst_type.signed and add.lhs.expr is g
+        # an equality with a constant that both signednesses can hold does not depend on the signedness
+        eq = CBinaryOp("CmpEQ", CTypeCast(g.type, schar, g, codegen=self.codegen), hundred, codegen=self.codegen)
+        assert MakeTypecastsImplicit().handle(eq).lhs is g
+
     def test_compared_variable_declared_with_the_other_signedness_is_cast(self):
         # the declaration is char and this occurrence is unsigned, so an unsigned comparison must not read it as signed
         arch = self.codegen.project.arch
