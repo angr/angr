@@ -63,6 +63,7 @@ from angr.sim_type import (
     parse_cpp_file,
 )
 from angr.sim_variable import SimRegisterVariable, SimStackVariable
+from tests.analyses.decompiler.c_eval import c_value
 from tests.common import WORKER, bin_location, load_project_with_scoped_cfg, print_decompilation_result
 
 test_location = os.path.join(bin_location, "tests")
@@ -167,7 +168,9 @@ class TestConvertRendering(unittest.TestCase):
         elem = CIndexedVariable(arr, CTypeCast(g.type, schar, g, codegen=self.codegen), codegen=self.codegen)
         assert isinstance(MakeTypecastsImplicit().handle(elem).index, CTypeCast)
         neg = CUnaryOp("Neg", CTypeCast(g.type, schar, g, codegen=self.codegen), codegen=self.codegen)
-        assert isinstance(MakeTypecastsImplicit().handle(neg).operand, CTypeCast)
+        neg = MakeTypecastsImplicit().handle(neg)
+        # we cast the 8-bit negation to 8 bits because nothing says that only its low bits are used
+        assert isinstance(neg, CTypeCast) and isinstance(neg.expr.operand, CTypeCast)
 
     def test_widening_cast_stays_where_c_would_compute_narrower(self):
         arch = self.codegen.project.arch
@@ -260,6 +263,59 @@ class TestConvertRendering(unittest.TestCase):
             assert MakeTypecastsImplicit().handle(CAssignment(x, wide, codegen=self.codegen)).rhs is wide
         finally:
             del cfunc.unified_local_vars[var]
+
+    def test_narrow_wrapping_arithmetic_is_cut_where_its_high_bits_are_read(self):
+        # C computes `~v` as an int, so the shift in the 8-bit `~v >> 1` would bring bit 8 in
+        arch = self.codegen.project.arch
+        uchar = SimTypeChar(signed=False).with_arch(arch)
+        v = CVariable(SimRegisterVariable(16, 1), variable_type=uchar, codegen=self.codegen)
+        w = CVariable(SimRegisterVariable(24, 1), variable_type=uchar, codegen=self.codegen)
+        one = CConstant(1, uchar, codegen=self.codegen)
+
+        def inv():
+            return CUnaryOp("BitwiseNeg", v, codegen=self.codegen)
+
+        shr = MakeTypecastsImplicit().handle(CBinaryOp("Shr", inv(), one, codegen=self.codegen))
+        assert isinstance(shr.lhs, CTypeCast) and shr.lhs.dst_type.size == 8 and shr.lhs.expr.op == "BitwiseNeg"
+        # A store into a char only uses the low 8 bits, so we add no cast. This also holds when the operand is
+        # under `+`, `-`, `*`, `<<` or `^`.
+        stmt = MakeTypecastsImplicit().handle(CAssignment(w, inv(), codegen=self.codegen))
+        assert isinstance(stmt.rhs, CUnaryOp)
+        add = CBinaryOp("Add", inv(), one, codegen=self.codegen)
+        stmt = MakeTypecastsImplicit().handle(CAssignment(w, add, codegen=self.codegen))
+        assert isinstance(stmt.rhs, CBinaryOp) and isinstance(stmt.rhs.lhs, CUnaryOp)
+        # when the sum is widened into an int, we cast the sum once and do not cast its operands
+        x = CVariable(SimRegisterVariable(32, 4), variable_type=SimTypeInt().with_arch(arch), codegen=self.codegen)
+        add = CBinaryOp("Add", inv(), one, codegen=self.codegen)
+        stmt = MakeTypecastsImplicit().handle(CAssignment(x, add, codegen=self.codegen))
+        assert isinstance(stmt.rhs, CTypeCast) and stmt.rhs.dst_type.size == 8
+        assert isinstance(stmt.rhs.expr.lhs, CUnaryOp)
+        # We check by value. The 8-bit sum wraps at 8 bits, and a sum of the terms of an address does not wrap.
+        for value in (0, 1, 0x7F, 0x80, 0xFE, 0xFF):
+            env = {v.c_repr(): value, x.c_repr(): 0}
+            assert c_value(stmt.rhs, env, 32) == ((~value & 0xFF) + 1) & 0xFF
+        ull = SimTypeLongLong(signed=False).with_arch(arch)
+        for value, other in ((200, 100), (0xFF, 0xFF), (3, 4)):
+            env = {v.c_repr(): value, w.c_repr(): other}
+            narrow = CBinaryOp("Add", v, w, codegen=self.codegen)
+            cut = MakeTypecastsImplicit().handle(CTypeCast(None, ull, narrow, codegen=self.codegen))
+            assert c_value(cut, env) == (value + other) & 0xFF
+            wide = self.codegen._address_binop("Add", v, w)
+            kept = MakeTypecastsImplicit().handle(CTypeCast(None, ull, wide, codegen=self.codegen))
+            assert c_value(kept, env) == value + other
+            scaled = self.codegen._address_binop("Mul", CConstant(4, uchar, codegen=self.codegen), v)
+            kept = MakeTypecastsImplicit().handle(CTypeCast(None, ull, scaled, codegen=self.codegen))
+            assert c_value(kept, env) == 4 * value
+        # converting an 8-bit product to 32 bits extends its low 8 bits, regardless of the type of the product
+        reg = Expr.Register(0, 16, 8)
+        mul = Expr.BinaryOp(1, "Mul", [reg, Expr.Const(2, 2, 8)], False)
+        conv = self.codegen._handle(Expr.Convert(3, 8, 32, False, mul))
+        stmt = CAssignment(x, CBinaryOp("Xor", x, conv, codegen=self.codegen), codegen=self.codegen)
+        xor = MakeTypecastsImplicit().handle(stmt).rhs
+        assert isinstance(xor.rhs, CTypeCast) and xor.rhs.dst_type.size == 8 and not xor.rhs.dst_type.signed
+        conv = self.codegen._handle(Expr.Convert(3, 8, 32, False, mul))
+        rhs = MakeTypecastsImplicit().handle(CAssignment(x, conv, codegen=self.codegen)).rhs
+        assert isinstance(rhs, CTypeCast) and rhs.dst_type.size == 8
 
     def test_sign_fixing_cast_on_an_address_term_stays(self):
         # `g` is an unsigned char in `p - (char)g`, so the offset is sign-extended

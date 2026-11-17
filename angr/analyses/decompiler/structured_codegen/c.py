@@ -276,6 +276,9 @@ def is_wrapping_arithmetic(expr: CExpression) -> bool:
     Check whether an expression is promoted arithmetic that carries or borrows past the narrow width.
     """
     if isinstance(expr, CBinaryOp):
+        if id(expr) in getattr(expr.codegen, "address_arithmetic", ()):
+            # address arithmetic is computed at the width of the address
+            return False
         return expr.op in {"Add", "Sub", "Mul", "Shl"}
     return isinstance(expr, CUnaryOp) and expr.op in {"Neg", "BitwiseNeg"}
 
@@ -3831,6 +3834,8 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         self._function_pointers: set[SimMemoryVariable] = set()
         # (AIL node, is_expr, lvalue) -> C node; a node read and written converts differently
         self.ailexpr2cnode: dict[tuple[Expr.Expression, bool, bool], CExpression] | None = None
+        # sums and products of address terms by id
+        self.address_arithmetic: dict[int, CExpression] = {}
         self.cnode2ailexpr: dict[CExpression, Expr.Expression] | None = None
         self._indent = indent
         self.show_casts = show_casts
@@ -3904,6 +3909,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
 
     def _analyze(self):
         self._variables_in_use = {}
+        self.address_arithmetic = {}
 
         # memo
         self.ailexpr2cnode = {}
@@ -4757,6 +4763,16 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             return
         field_access.stl_accessor = stl_accessor_name(base_type, field_name)
 
+    def _address_binop(self, op: str, lhs: CExpression, rhs: CExpression) -> CBinaryOp:
+        """
+        Create a product or a sum of the terms of an address, which is computed at the width of the address.
+        """
+        r = CBinaryOp(op, lhs, rhs, codegen=self)
+        marks = getattr(self, "address_arithmetic", None)
+        if marks is not None:
+            marks[id(r)] = r
+        return r
+
     def _access(
         self,
         expr: CExpression,
@@ -4800,7 +4816,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                     )
                 else:
                     assert t.type is not None
-                    piece = CBinaryOp(
+                    piece = self._address_binop(
                         "Mul",
                         CConstant(c, t.type, codegen=self),
                         (
@@ -4808,9 +4824,8 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                             if not isinstance(t.type, SimTypePointer)
                             else CTypeCast(t.type, pointer_length_int_type, t, codegen=self)
                         ),
-                        codegen=self,
                     )
-                result = piece if result is None else CBinaryOp(op, result, piece, codegen=self)
+                result = piece if result is None else self._address_binop(op, result, piece)
             if o_constant != 0:
                 if o_constant < 0:
                     result = CBinaryOp("Sub", result, CConstant(-o_constant, SimTypeInt(), codegen=self), codegen=self)
@@ -4887,8 +4902,8 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             if next_stride % kernel_stride == 0:
                 index_multiplier = next_stride // kernel_stride
                 if index_multiplier != 1:
-                    index = CBinaryOp(
-                        "Mul", CConstant(index_multiplier, SimTypeInt(), codegen=self), next_term, codegen=self
+                    index = self._address_binop(
+                        "Mul", CConstant(index_multiplier, SimTypeInt(), codegen=self), next_term
                     )
                 else:
                     index = next_term
@@ -4900,7 +4915,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                     old_index = kernel.operand.index
                     kernel = kernel.operand.variable
                     if not isinstance(old_index, CConstant) or old_index.value != 0:
-                        index = CBinaryOp("Add", old_index, index, codegen=self)
+                        index = self._address_binop("Add", old_index, index)
                 kernel = CUnaryOp("Reference", CIndexedVariable(kernel, index, codegen=self), codegen=self)
                 terms.pop()
                 continue
@@ -6271,6 +6286,8 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         dst_type: SimTypeInt | SimTypeChar = dst_type_cls()
 
         orig_child_signed = getattr(child.type, "signed", False)
+        # C computes 8/16-bit arithmetic as an int, but the conversion only extends the low bits
+        wraps = expr.from_bits in {8, 16} and expr.to_bits > expr.from_bits and is_wrapping_arithmetic(child)
 
         # signedness of converted type is hard (only relevant for integer destination types)
         if not is_fp and expr.from_type != Expr.ConvertType.TYPE_FP:
@@ -6297,6 +6314,13 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             child_bits = child.type.size if child.type.size is not None else expr.from_bits
             child_ty = self.default_simtype_from_bits(child_bits, expr.is_signed)
             child = CTypeCast(None, child_ty, child, codegen=self)
+        if (
+            wraps
+            and not is_fp
+            and expr.from_type != Expr.ConvertType.TYPE_FP
+            and not (isinstance(child, CTypeCast) and child.dst_type.size == expr.from_bits)
+        ):
+            child = CTypeCast(None, self.default_simtype_from_bits(expr.from_bits, expr.is_signed), child, codegen=self)
 
         return CTypeCast(None, dst_type.with_arch(self.project.arch), child, tags=expr.tags, codegen=self)
 
@@ -6776,6 +6800,28 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         # how many low bits of an expression its consumer uses, by id
         self._low_bits: dict[int, tuple[CExpression, int]] = {}
 
+    @staticmethod
+    def _wrapping_width(expr) -> int | None:
+        """
+        Get the width at which 8-bit or 16-bit wrapping arithmetic wraps in the code.
+        """
+        if not is_wrapping_arithmetic(expr) or expr.type is None:
+            return None
+        ws = int_width_and_signedness(unpack_typeref(expr.type))
+        return ws[0] if ws is not None and ws[0] < 32 else None
+
+    def _cut_to_width(self, expr: CExpression, used: int | None) -> CExpression:
+        """
+        Cast narrow wrapping arithmetic to its width when the consumer uses more bits than the width.
+        `used` is the number of bits that the consumer uses, and None means all bits.
+        """
+        width = self._wrapping_width(expr)
+        if width is None or (used is not None and used <= width):
+            return expr
+        cut = CTypeCast(expr.type, expr.type, expr, codegen=expr.codegen)
+        self._low_parts[id(cut)] = cut
+        return cut
+
     def _use_low_bits(self, expr, bits: int | None) -> None:
         if bits is not None and isinstance(expr, CExpression):
             known = self._low_bits.get(id(expr))
@@ -6864,7 +6910,12 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
                 if dst_ty.size <= start_ty.size and dst_ty.size <= intermediate_ty.size:
                     # this is a down- or neutral-cast with an intermediate step that doesn't matter
                     result = child.expr
-                elif dst_ty.size >= intermediate_ty.size >= start_ty.size and intermediate_ty.signed == start_ty.signed:
+                elif (
+                    dst_ty.size >= intermediate_ty.size >= start_ty.size
+                    and intermediate_ty.signed == start_ty.signed
+                    # 8/16-bit arithmetic is an int in C, so a cast to its own width truncates the int
+                    and not (intermediate_ty.size < 32 and is_wrapping_arithmetic(child.expr))
+                ):
                     # this is an up- or neutral-cast which is monotonically ascending
                     # we can leave out the dst_ty.signed check
                     result = child.expr
@@ -6928,7 +6979,8 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             # the address is the same for every part of the variable
             return obj
         if obj.op in {"Neg", "BitwiseNeg"}:
-            used = self._take_low_bits(obj)
+            outer = self._take_low_bits(obj)
+            used = self._fewer_bits(outer, self._wrapping_width(obj))
             self._use_low_bits(obj.operand, used)
             obj.operand = self._handle_promoted_operand(obj.operand, keep_widening=True)
             if id(obj.operand) in self._widenings:
@@ -6936,7 +6988,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
                 narrow = self._c_type(obj.operand.expr)
                 if used is not None and narrow is not None and used <= narrow[0]:
                     obj.operand = obj.operand.expr
-            return obj
+            return self._cut_to_width(obj, outer)
         if obj.op == "Dereference":
             # We drop the casts below a dereference as pointer no-ops, except a cast that changes the signedness
             # of the read. For example, `*(char *)p` with an unsigned char *p reads a signed byte.
@@ -7163,17 +7215,23 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         return expr
 
     def handle_CBinaryOp(self, obj: CBinaryOp):
-        bits = self._take_low_bits(obj)
+        outer = self._take_low_bits(obj)
+        bits = outer
         if obj.op == "And":
             # a non-negative mask only keeps its own bits
             for o in (obj.lhs, obj.rhs):
                 if isinstance(o, CConstant) and isinstance(o.value, int) and o.value >= 0:
                     bits = self._fewer_bits(bits, o.value.bit_length())
+        bits = self._fewer_bits(bits, self._wrapping_width(obj))
         if obj.op in _LOW_BITS_OPS:
             # the low bits of the result only depend on the low bits of the operands
             self._use_low_bits(obj.lhs, bits)
             if obj.op != "Shl":
                 self._use_low_bits(obj.rhs, bits)
+        if obj.op in {"Shr", "Sar"} and isinstance(obj.rhs, CConstant) and isinstance(obj.rhs.value, int):
+            # the low k bits of `x >> c` are bits c .. c+k of x
+            if bits is not None and obj.rhs.value >= 0:
+                self._use_low_bits(obj.lhs, bits + obj.rhs.value)
         if obj.op in {"LogicalAnd", "LogicalOr"}:
             self._mark_sign_blind(obj.lhs)
             self._mark_sign_blind(obj.rhs)
@@ -7244,7 +7302,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
                 obj.lhs = self._read_as_typed(obj.lhs)
             if bare[1]:
                 obj.rhs = self._read_as_typed(obj.rhs)
-        return obj
+        return self._cut_to_width(obj, outer)
 
     def handle_CTypeCast(self, obj: CTypeCast):
         # note that the expression that this method returns may no longer be a CTypeCast
@@ -7372,6 +7430,11 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             # the int->FP or widening conversion reads its operand with this signedness, so we keep the cast
             return self._kept_cast(obj)
         if obj.src_type == obj.dst_type:
+            width = self._wrapping_width(obj.expr)
+            if width is not None and (outer is None or outer > width):
+                # C computes the operand as an int, and the cast truncates the int to the width in the code
+                self._low_parts[id(obj)] = obj
+                return obj
             return obj.expr
         if qualifies_for_implicit_cast(obj.src_type, obj.dst_type):
             if not keep_widening:
