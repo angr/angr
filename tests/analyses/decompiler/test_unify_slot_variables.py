@@ -53,6 +53,22 @@ class TestUnifySlotVariables(unittest.TestCase):
         manager.unify_variables(interference=networkx.Graph(), vvar_classes={}, slot_vvars={1})
         assert not _same(manager, phi, reg)
 
+    def test_two_live_variables_at_one_offset(self):
+        # each case maps the memory vvars to which of the two variables keeps the frame offset
+        cases = ((None, (True, True)), ({1}, (True, False)), ({2}, (False, True)), ({1, 2}, (True, True)))
+        for memory_vvars, at_slot in cases:
+            manager = _manager()
+            first = _stack(manager, -0x20, 1)
+            second = _stack(manager, -0x20, 2)
+            manager.unify_variables(
+                interference=networkx.Graph([(1, 2)]), vvar_classes={}, memory_vvars=memory_vvars
+            )
+            assert not _same(manager, first, second)
+            got = tuple(isinstance(manager.unified_variable(v), SimStackVariable) for v in (first, second))
+            # The variable that is not read through the slot is declared without the frame offset. Neither variable
+            # moves when a callee or a frame read may read both variables.
+            assert got == at_slot, memory_vvars
+
 
 if __name__ == "__main__":
     unittest.main()
