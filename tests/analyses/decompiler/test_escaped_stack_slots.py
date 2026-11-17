@@ -252,6 +252,22 @@ class TestEscapedStackSlots(unittest.TestCase):
         assert -40 in clobbered, store.tags
         assert {v.varid for v in _vvars(stmts[-1])} & {clobbered[-40]}, stmts[-1]
 
+    def test_overlapping_integer_slots_spanning_ten_bytes_are_not_a_long_double(self):
+        # sub rsp, 0x48; mov [rsp+0x10], esi; mov [rsp+0x12], esi; mov [rsp+r8], r9d; mov [rsp+0x12], edx;
+        # mov [rsp+0x14], edi; mov [rsp+r8*2], r9d; return ([rsp+0x18] ^ [rsp+0x12]) + [rsp+0x16]
+        code = bytes.fromhex(
+            "4883ec48897424108974241246890c0489542412897c241446890c4431c03344241833442412034424164883c448c3"
+        )
+        text = _decompile(code, vm_deobfuscation=True).codegen.text
+        assert "long double" not in text and "__float_as_int" not in text, text
+
+    def test_x87_slot_stays_a_long_double_in_vm_code(self):
+        # sub rsp, 0x48; fld tword [rdi]; fstp tword [rsp+0x10]; mov [rsp+rsi*8+0x30], rdx; fld tword [rsp+0x10];
+        # fadd st0, st0; fstp tword [rdi]; add rsp, 0x48; ret
+        code = bytes.fromhex("4883ec48db2fdb7c2410488954f430db6c2410dcc0db3f4883c448c3")
+        text = _decompile(code, vm_deobfuscation=True).codegen.text
+        assert "long double v" in text, text
+
 
 def _vvars(stmt):
     from angr.ailment.block_walker import AILBlockViewer  # pylint:disable=import-outside-toplevel

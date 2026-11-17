@@ -239,6 +239,7 @@ class Ssailification(Analysis):  # pylint:disable=abstract-method
             fail_fast=self._fail_fast,
             clobber_defs_by_loc=traversal.clobber_defs_by_loc,
             stack_clobber_reach=traversal.stack_clobber_reach,
+            fp80_stack_offsets=traversal.fp80_stack_offsets,
         )
         self.out_graph = rewriter.out_graph
         if traversal.stack_clobber_defs:

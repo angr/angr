@@ -107,6 +107,9 @@ class TraversalAnalysis:
 
         self.def_info = self._engine_ail.def_info
         self.clobber_defs_by_loc = self._engine_ail.clobber_defs_by_loc
+        # When frame stores are modelled for devirtualized VM code, overlapping slots may create a 10-byte variable
+        # that no x87 access touched. We record the offsets that an x87 access touched.
+        self.fp80_stack_offsets = self._engine_ail.fp80_offsets if frame_store_reach is not None else None
         self.clobber_def_for = self._engine_ail.clobber_def_for
         self.stack_clobber_def_for = self._engine_ail.stack_clobber_def_for
         self.stack_clobber_defs = self._engine_ail.stack_clobber_defs

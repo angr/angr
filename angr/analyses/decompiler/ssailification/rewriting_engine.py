@@ -82,8 +82,11 @@ class SimEngineSSARewriting(
         fail_fast: bool = False,
         clobber_defs_by_loc: dict[tuple[int, int, int], list[Def]] | None = None,
         stack_clobber_reach: dict[Def, tuple[int, int]] | None = None,
+        fp80_stack_offsets: set[int] | None = None,
     ):
         super().__init__(project)
+        # Stack offsets with a 10-byte x87 access. With None, we treat every 10-byte stack variable as a long double.
+        self.fp80_stack_offsets = fp80_stack_offsets
         self.clobber_defs_by_loc = clobber_defs_by_loc if clobber_defs_by_loc is not None else {}
         self.stack_clobber_reach = stack_clobber_reach if stack_clobber_reach is not None else {}
         # (block addr, block idx) -> (position, count) of the phi statements the rewriting analysis inserted
@@ -831,6 +834,12 @@ class SimEngineSSARewriting(
     def _extern_def_covers(self, kind: str, offset: int) -> bool:
         return any(k == kind and off <= offset < off + size for k, off, size in self.extern_defs)
 
+    def int80_tags(self, stack_offset: int, size: int) -> dict:
+        # a 10-byte stack variable without an x87 access comes from overlapping integer slots and is not a long double
+        if size == 10 and self.fp80_stack_offsets is not None and stack_offset not in self.fp80_stack_offsets:
+            return {"int80": True}
+        return {}
+
     def _expr_to_vvar(self, expr: Def, def_is_implicit: bool, size_hint: int | None = None) -> VirtualVariable:
         # is this a use, not a def?
         if (udef := self.def_to_udef.get(expr, None)) is None:
@@ -882,7 +891,10 @@ class SimEngineSSARewriting(
             # limit the stack variable size
             size = MAX_STACK_VAR_SIZE
 
-        vvar = VirtualVariable(idx, varid, size * 8, category, oident, **(expr.tags | {"ins_addr": self.ins_addr}))
+        tags = expr.tags | {"ins_addr": self.ins_addr}
+        if kind == "stack":
+            tags |= self.int80_tags(offset, size)
+        vvar = VirtualVariable(idx, varid, size * 8, category, oident, **tags)
         if def_is_implicit:
             if kind == "stack":
                 self.state.stackvars.assign(offset, offset + size, vvar)
@@ -918,7 +930,7 @@ class SimEngineSSARewriting(
         # 80-bit variables only arise from x87 long double (fstpt/fldt), so
         # extracting 32 or 64 bits at offset 0 is always an FP narrowing
         # (e.g. fstpl truncating long double to double).
-        if vvar.bits == 80 and offset == 0 and size in (8, 4):
+        if vvar.bits == 80 and offset == 0 and size in (8, 4) and not vvar.tags.get("int80"):
             return Convert(
                 self.ail_manager.next_atom(),
                 vvar.bits,
@@ -1043,6 +1055,7 @@ class SimEngineSSARewriting(
             # is always an FP promotion (e.g. tmp = (long double)x).
             if (
                 vvar.bits == 80
+                and not vvar.tags.get("int80")
                 and offset == 0
                 and value.bits in (32, 64)
                 and (base is None or (isinstance(base, Const) and base.tags.get("uninitialized")))

@@ -161,6 +161,8 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         # With None, the store ends no version.
         self.frame_store_reach: str | None = None
         self._index_bits: dict[tuple[int, int], tuple[int, int]] = {}
+        # stack offsets that are accessed 10 bytes at a time, which are x87 long double slots
+        self.fp80_offsets: set[int] = set()
         self.def_info: dict[Def, DefInfo] = {}
         # stack offset -> code location, StackBaseOffset expr, set of (offset, size) tuples, required, no_reaching_def
         self.pending_ptr_defines_nonlocal: dict[
@@ -317,6 +319,8 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         if self._out_of_frame_base(base_offset, extra_offset):
             return self.stackvar_get(base_offset + extra_offset, 0, base_size)
         concrete_offset = base_offset + extra_offset
+        if base_size == 10:
+            self.fp80_offsets.add(concrete_offset)
         offset = min(concrete_offset, base_offset)
         end_offset = max(concrete_offset, base_offset) + base_size
         size = end_offset - offset
@@ -397,6 +401,8 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
             self.stackvar_set(base_offset + extra_offset, 0, base_size, value)
             return
         concrete_offset = base_offset + extra_offset
+        if base_size == 10:
+            self.fp80_offsets.add(concrete_offset)
         offset = min(concrete_offset, base_offset)
         end_offset = max(concrete_offset, base_offset) + base_size
         size = end_offset - offset

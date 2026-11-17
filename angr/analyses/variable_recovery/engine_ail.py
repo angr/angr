@@ -891,7 +891,7 @@ class SimEngineVRAIL(
         # An 80-bit VirtualVariable can only originate from x87 long double
         # (loadF80le produces 10-byte stack slots).  Add a Float80 lower
         # bound so Typehoon infers long double for the variable.
-        if expr.bits == 80 and result.typevar is not None:
+        if expr.bits == 80 and result.typevar is not None and not expr.tags.get("int80"):
             constraint = typevars.Subtype(typeconsts.Float80(), result.typevar)
             self.state.add_type_constraint(constraint)
             if result.type_constraints is None:
