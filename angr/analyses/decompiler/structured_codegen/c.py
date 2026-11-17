@@ -6751,7 +6751,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         self._sign_casts: dict[int, CExpression] = {}
 
     def _mark_sign_blind(self, expr) -> None:
-        if isinstance(expr, CUnaryOp) and expr.op == "Dereference":
+        if isinstance(expr, CTypeCast) or (isinstance(expr, CUnaryOp) and expr.op == "Dereference"):
             self._sign_blind[id(expr)] = expr
 
     def handle_CWhileLoop(self, obj):
@@ -6927,6 +6927,19 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             return False
         return is_sign_fixing_cast(operand) or (d[0] < 32 and is_wrapping_arithmetic(operand.expr))
 
+    def _is_promoted_sign_cast(self, operand: CExpression) -> bool:
+        # a sign-fixing cast to a type below int, which the operation promotes with that signedness
+        if not isinstance(operand, CTypeCast) or id(operand) in self._sign_blind:
+            return False
+        d = int_width_and_signedness(unpack_typeref(operand.dst_type))
+        return d is not None and d[0] < 32 and is_sign_fixing_cast(operand) and not self._is_truth_value(operand.expr)
+
+    def _handle_promoted_operand(self, operand: CExpression) -> CExpression:
+        if self._is_promoted_sign_cast(operand):
+            assert isinstance(operand, CTypeCast)
+            return self._collapse_cast(operand, under_extension=True)
+        return self.handle(operand)
+
     def _handle_compare_operand(self, obj: CBinaryOp, operand: CExpression) -> CExpression:
         if self._is_compare_sign_cast(obj, operand):
             assert isinstance(operand, CTypeCast)
@@ -6971,13 +6984,15 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             obj.lhs = self._handle_compare_operand(obj, obj.lhs)
             obj.rhs = self._handle_compare_operand(obj, obj.rhs)
         else:
-            obj = super().handle_CBinaryOp(obj)
+            obj.lhs = self._handle_promoted_operand(obj.lhs)
+            obj.rhs = self._handle_promoted_operand(obj.rhs)
         while True:
             new_lhs = self.collapse(obj.common_type, obj.lhs)
             assert obj.rhs.type is not None and new_lhs.type is not None
             if (
                 new_lhs is not obj.lhs
                 and not self._is_compare_sign_cast(obj, obj.lhs)
+                and not self._is_promoted_sign_cast(obj.lhs)
                 and CBinaryOp.compute_common_type(obj.op, new_lhs.type, obj.rhs.type) == obj.common_type
             ):
                 obj.lhs = new_lhs
@@ -6987,6 +7002,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
                 if (
                     new_rhs is not obj.rhs
                     and not self._is_compare_sign_cast(obj, obj.rhs)
+                    and not self._is_promoted_sign_cast(obj.rhs)
                     and CBinaryOp.compute_common_type(obj.op, obj.lhs.type, new_rhs.type) == obj.common_type
                 ):
                     obj.rhs = new_rhs
