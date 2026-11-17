@@ -447,6 +447,16 @@ class _FrameValues:
         self._changed = False
         self.linear = _Linear(blocks)
         self.linear.held = self._held
+        # maps a stack variable version to the `(offset, size)` of its slot
+        self._version_slots: dict[int, tuple[int, int]] = {}
+        for block in blocks.values():
+            for stmt in block.statements:
+                dst = _stack_def(stmt)
+                if dst is not None:
+                    self._version_slots[dst.varid] = (dst.stack_offset, dst.size)
+                clobbers = stmt.tags.get("clobber_stack_defs") or ()
+                for i in range(0, len(clobbers), 3):
+                    self._version_slots[clobbers[i]] = (clobbers[i + 1], clobbers[i + 2] // 8)
         self._changed_vars: list = []
         # These fields record which statements and normal-form terms read a variable, a temporary or memory.
         # We evaluate a statement or a term again when a value that it read changes.
@@ -1258,6 +1268,37 @@ class _FrameValues:
             self._set_has_calls()
         for operand in operands:
             self._add_to("escaped", self.value(operand, key))
+        clobbers = stmt.tags.get("clobber_stack_defs")
+        if clobbers:
+            self._clobber_versions(stmt, clobbers, key)
+
+    def _clobber_versions(self, stmt, clobbers, key) -> None:
+        """
+        Update the stack variable versions that a statement defines when the statement may write their slots.
+        The statement is a call that gets the address of a slot, or a store at an unresolved frame offset.
+        Each version holds what the versions that it ends held, or what the statement wrote.
+        """
+        if isinstance(stmt, Store):
+            written = self.value(stmt.data, key)
+        else:
+            # a callee may store any value that it can reach
+            self._read_memory = True
+            written = self.callee_visible()
+        ended = stmt.tags.get("clobber_stack_reads") or ()
+        for i in range(0, len(clobbers), 3):
+            varid, offset, bits = clobbers[i : i + 3]
+            held = None
+            for old in ended:
+                slot = self._version_slots.get(old)
+                if slot is not None and slot[0] < offset + bits // 8 and offset < slot[0] + slot[1]:
+                    self._read_names.add(old)
+                    held = join(held, self.vvars.get(old))
+            v = join(held, written)
+            if held is not None and written is not None and v.offsets is UNKNOWN and held.offsets is not UNKNOWN:
+                # The frame addresses that the slot held stay known.
+                # A read through the slot reads these frame addresses.
+                v = Val(held.offsets, v.dep, v.nz)
+            self._update(self.vvars, varid, v)
 
 
 _CONST_KIND = int(Const._kind)
