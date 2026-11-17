@@ -7129,10 +7129,12 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         cfunc = getattr(codegen, "cfunc", None)
         if cfunc is not None:
             arg = next(
-                (a for a in cfunc.arg_list if cvar.variable in (a.variable, a.unified_variable)), None
+                (i for i, a in enumerate(cfunc.arg_list) if cvar.variable in (a.variable, a.unified_variable)), None
             )
             if arg is not None:
-                ty = arg.type
+                # the prototype in the header declares a parameter, and may differ from the type of the variable
+                functy = cfunc.functy
+                ty = functy.args[arg] if functy is not None and arg < len(functy.args) else cfunc.arg_list[arg].type
             elif var in (cfunc.unified_local_vars or {}):
                 types = cfunc.sorted_local_types(var)
                 if types:
@@ -7250,16 +7252,16 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             return self._collapse_cast(operand, under_extension=False, keep_widening=True)
         return self.handle(operand)
 
-    def _read_as_typed(self, expr: CExpression) -> CExpression:
+    def _read_as_typed(self, expr: CExpression, any_width: bool = False) -> CExpression:
         """
         C reads a bare variable, element or pointee with the type of its declaration. We add a cast when this
         occurrence has the other signedness.
-        We only do this for chars, because SimTypeChar compares equal across signedness and one declaration
-        stands for both.
+        We do this for chars, because SimTypeChar compares equal across signedness and one declaration stands for
+        both. We also do this at any width for the operands of a division.
         """
         if isinstance(expr, (CVariable, CIndexedVariable, CUnaryOp)) and expr.type is not None:
             printed = self._printed_type(expr)
-            if isinstance(unpack_typeref(printed), SimTypeChar):
+            if any_width or isinstance(unpack_typeref(printed), SimTypeChar):
                 p = int_width_and_signedness(unpack_typeref(printed))
                 t = int_width_and_signedness(unpack_typeref(expr.type))
                 if p is not None and t is not None and p[0] == t[0] and p[1] != t[1]:
@@ -7350,10 +7352,11 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
                 else:
                     break
         if obj.signed is not None:
+            division = obj.op in {"Div", "Mod"}
             if bare[0]:
-                obj.lhs = self._read_as_typed(obj.lhs)
+                obj.lhs = self._read_as_typed(obj.lhs, any_width=division)
             if bare[1]:
-                obj.rhs = self._read_as_typed(obj.rhs)
+                obj.rhs = self._read_as_typed(obj.rhs, any_width=division)
         return self._cut_to_width(obj, outer)
 
     def handle_CTypeCast(self, obj: CTypeCast):
