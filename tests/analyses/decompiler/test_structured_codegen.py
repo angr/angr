@@ -168,6 +168,52 @@ class TestConvertRendering(unittest.TestCase):
         neg = CUnaryOp("Neg", CTypeCast(g.type, schar, g, codegen=self.codegen), codegen=self.codegen)
         assert isinstance(MakeTypecastsImplicit().handle(neg).operand, CTypeCast)
 
+    def test_widening_cast_stays_where_c_would_compute_narrower(self):
+        arch = self.codegen.project.arch
+        int_ty, ll_ty = SimTypeInt().with_arch(arch), SimTypeLongLong().with_arch(arch)
+
+        def var(reg, ty):
+            return CVariable(SimRegisterVariable(reg, ty.size // 8), variable_type=ty, codegen=self.codegen)
+
+        def wide(e):
+            return CTypeCast(e.type, ll_ty, e, codegen=self.codegen)
+
+        a, b, c64 = var(16, int_ty), var(24, int_ty), var(32, ll_ty)
+        eight = CConstant(8, ll_ty, codegen=self.codegen)
+        # `a * b` is an int multiplication, so one operand keeps the cast that makes the multiplication 64-bit
+        mul = MakeTypecastsImplicit().handle(CBinaryOp("Mul", wide(a), wide(b), codegen=self.codegen))
+        assert [isinstance(o, CTypeCast) for o in (mul.lhs, mul.rhs)].count(True) == 1
+        # the literal 8 is an int in C, regardless of the type that the code generator gives the literal
+        mul = MakeTypecastsImplicit().handle(CBinaryOp("Mul", wide(a), eight, codegen=self.codegen))
+        assert isinstance(mul.lhs, CTypeCast) and mul.lhs.expr is a
+        # a 64-bit operand makes the operation 64-bit, so the cast is implicit
+        add = MakeTypecastsImplicit().handle(CBinaryOp("Add", wide(a), c64, codegen=self.codegen))
+        assert add.lhs is a
+        # the result is truncated to 32 bits, and its low bits do not depend on the width of the multiplication
+        cut = CTypeCast(ll_ty, int_ty, CBinaryOp("Mul", wide(a), wide(b), codegen=self.codegen), codegen=self.codegen)
+        stmt = MakeTypecastsImplicit().handle(CAssignment(var(40, int_ty), cut, codegen=self.codegen))
+        assert stmt.rhs.lhs is a and stmt.rhs.rhs is b
+        # `-(long long)a` is not `-a`, unless the result is truncated to 32 bits
+        neg = CUnaryOp("Neg", wide(a), codegen=self.codegen)
+        stmt = MakeTypecastsImplicit().handle(CAssignment(c64, neg, codegen=self.codegen))
+        assert isinstance(stmt.rhs.operand, CTypeCast)
+        neg = CTypeCast(ll_ty, int_ty, CUnaryOp("Neg", wide(a), codegen=self.codegen), codegen=self.codegen)
+        stmt = MakeTypecastsImplicit().handle(CAssignment(var(40, int_ty), neg, codegen=self.codegen))
+        assert stmt.rhs.operand is a
+        # Two ints that are extended in the same way compare and divide the same at either width.
+        # An unsigned 64-bit division of a sign-extended int is not an int division.
+        cmp = MakeTypecastsImplicit().handle(CBinaryOp("CmpLT", wide(a), wide(b), codegen=self.codegen))
+        assert cmp.lhs is a and cmp.rhs is b
+        zero = CConstant(0, ll_ty, codegen=self.codegen)
+        assert MakeTypecastsImplicit().handle(CBinaryOp("CmpEQ", wide(a), zero, codegen=self.codegen)).lhs is a
+        three = CConstant(3, ll_ty, codegen=self.codegen)
+        div = MakeTypecastsImplicit().handle(CBinaryOp("Div", wide(a), three, codegen=self.codegen))
+        assert div.lhs is a
+        ull_ty = SimTypeLongLong(signed=False).with_arch(arch)
+        udiv = CBinaryOp("Div", CTypeCast(int_ty, ull_ty, a, codegen=self.codegen), three, codegen=self.codegen)
+        udiv = MakeTypecastsImplicit().handle(udiv)
+        assert isinstance(udiv.lhs, CTypeCast) and udiv.lhs.expr is a
+
     def test_sign_fixing_cast_on_an_address_term_stays(self):
         # `g` is an unsigned char in `p - (char)g`, so the offset is sign-extended
         arch = self.codegen.project.arch

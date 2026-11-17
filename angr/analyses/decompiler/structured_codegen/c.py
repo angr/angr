@@ -258,6 +258,10 @@ def compare_width_and_signedness(ty: SimType | None) -> tuple[int, bool] | None:
     return int_width_and_signedness(ty)
 
 
+# the low bits of the result only depend on the low bits of the operands, or of the lhs for Shl
+_LOW_BITS_OPS = {"Add", "Sub", "Mul", "And", "Or", "Xor", "Shl"}
+
+
 def is_promoted_arithmetic(expr: CExpression) -> bool:
     """
     Check whether an expression is an arithmetic or bitwise operation, which C computes as an int.
@@ -6761,6 +6765,29 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         # expressions by id whose value does not depend on their signedness in the current use
         self._sign_blind: dict[int, CExpression] = {}
         self._declared: dict[SimVariable, SimType | None] = {}
+        # casts by id that widen an operand and are kept until the operation decides
+        self._widenings: dict[int, CExpression] = {}
+        # how many low bits of an expression its consumer uses, by id
+        self._low_bits: dict[int, tuple[CExpression, int]] = {}
+
+    def _use_low_bits(self, expr, bits: int | None) -> None:
+        if bits is not None and isinstance(expr, CExpression):
+            known = self._low_bits.get(id(expr))
+            self._low_bits[id(expr)] = (expr, bits if known is None else min(bits, known[1]))
+
+    def _take_low_bits(self, expr) -> int | None:
+        """
+        Get and remove the number of low bits of an expression that its consumer uses. None means all bits.
+        An expression can be shared, and its next consumer may use more bits.
+        """
+        known = self._low_bits.pop(id(expr), None)
+        return None if known is None else known[1]
+
+    @staticmethod
+    def _fewer_bits(a: int | None, b: int | None) -> int | None:
+        if a is None or b is None:
+            return a if b is None else b
+        return min(a, b)
 
     def _mark_sign_blind(self, expr) -> None:
         self._sign_blind[id(expr)] = expr
@@ -6787,11 +6814,14 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         return super().handle_CIfBreak(obj)
 
     def handle_CITE(self, obj):
+        bits = self._take_low_bits(obj)
         self._mark_sign_blind(obj.cond)
         obj.cond = self.handle(obj.cond)
         if id(obj) in self._sign_blind:
             self._mark_sign_blind(obj.iftrue)
             self._mark_sign_blind(obj.iffalse)
+        self._use_low_bits(obj.iftrue, bits)
+        self._use_low_bits(obj.iffalse, bits)
         # the branches are converted to a common type
         obj.iftrue = self._handle_promoted_operand(obj.iftrue)
         obj.iffalse = self._handle_promoted_operand(obj.iffalse)
@@ -6850,6 +6880,9 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             return self._handle_promoted_operand(expr)
         expr = self.collapse(dst_ty, expr)
         dst = unpack_typeref(dst_ty)
+        dst_ws = int_width_and_signedness(dst)
+        if dst_ws is not None:
+            self._use_low_bits(expr, dst_ws[0])
         if isinstance(expr, CTypeCast) and (
             isinstance(dst, SimTypeFloat) or self._is_integer_widening(dst, expr.dst_type)
         ):
@@ -6883,7 +6916,14 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         if obj.op == "Not":
             self._mark_sign_blind(obj.operand)
         if obj.op in {"Neg", "BitwiseNeg"}:
-            obj.operand = self._handle_promoted_operand(obj.operand)
+            used = self._take_low_bits(obj)
+            self._use_low_bits(obj.operand, used)
+            obj.operand = self._handle_promoted_operand(obj.operand, keep_widening=True)
+            if id(obj.operand) in self._widenings:
+                # `-(long long)x` equals `-x` only in the bits that x has
+                narrow = self._c_type(obj.operand.expr)
+                if used is not None and narrow is not None and used <= narrow[0]:
+                    obj.operand = obj.operand.expr
             return obj
         if obj.op == "Dereference":
             # We drop the casts below a dereference as pointer no-ops, except a cast that changes the signedness
@@ -7000,10 +7040,12 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             and not self._is_truth_value(operand.expr)
         )
 
-    def _handle_promoted_operand(self, operand: CExpression) -> CExpression:
+    def _handle_promoted_operand(self, operand: CExpression, keep_widening: bool = False) -> CExpression:
         if self._is_promoted_sign_cast(operand):
             assert isinstance(operand, CTypeCast)
             return self._collapse_cast(operand, under_extension=True)
+        if keep_widening and isinstance(operand, CTypeCast):
+            return self._collapse_cast(operand, under_extension=False, keep_widening=True)
         # the codegen relies on the signedness of an occurrence that is printed bare
         bare = not isinstance(operand, CTypeCast) and id(operand) not in self._sign_blind
         operand = self.handle(operand)
@@ -7023,7 +7065,9 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
                 operand.src_type = operand.expr.type
             if self._is_compare_sign_cast(obj, operand):
                 return operand
-            return self._collapse_cast(operand, under_extension=False)
+            return self._collapse_cast(operand, under_extension=False, keep_widening=True)
+        if isinstance(operand, CTypeCast):
+            return self._collapse_cast(operand, under_extension=False, keep_widening=True)
         return self.handle(operand)
 
     def _read_as_typed(self, expr: CExpression) -> CExpression:
@@ -7043,6 +7087,17 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         return expr
 
     def handle_CBinaryOp(self, obj: CBinaryOp):
+        bits = self._take_low_bits(obj)
+        if obj.op == "And":
+            # a non-negative mask only keeps its own bits
+            for o in (obj.lhs, obj.rhs):
+                if isinstance(o, CConstant) and isinstance(o.value, int) and o.value >= 0:
+                    bits = self._fewer_bits(bits, o.value.bit_length())
+        if obj.op in _LOW_BITS_OPS:
+            # the low bits of the result only depend on the low bits of the operands
+            self._use_low_bits(obj.lhs, bits)
+            if obj.op != "Shl":
+                self._use_low_bits(obj.rhs, bits)
         if obj.op in {"LogicalAnd", "LogicalOr"}:
             self._mark_sign_blind(obj.lhs)
             self._mark_sign_blind(obj.rhs)
@@ -7062,26 +7117,40 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             obj.lhs = self._handle_compare_operand(obj, obj.lhs)
             obj.rhs = self._handle_compare_operand(obj, obj.rhs)
         else:
-            obj.lhs = self._handle_promoted_operand(obj.lhs)
-            obj.rhs = self._handle_promoted_operand(obj.rhs)
+            obj.lhs = self._handle_promoted_operand(obj.lhs, keep_widening=True)
+            obj.rhs = self._handle_promoted_operand(obj.rhs, keep_widening=True)
         while True:
             new_lhs = self.collapse(obj.common_type, obj.lhs)
+            widening = id(obj.lhs) in self._widenings
+            if widening and new_lhs is obj.lhs:
+                new_lhs = obj.lhs.expr
             assert obj.rhs.type is not None and new_lhs.type is not None
             if (
                 new_lhs is not obj.lhs
                 and not self._is_compare_sign_cast(obj, obj.lhs)
                 and not self._is_promoted_sign_cast(obj.lhs)
-                and CBinaryOp.compute_common_type(obj.op, new_lhs.type, obj.rhs.type) == obj.common_type
+                and (
+                    widening
+                    or CBinaryOp.compute_common_type(obj.op, new_lhs.type, obj.rhs.type) == obj.common_type
+                )
+                and self._computes_alike(obj, (obj.lhs, obj.rhs), (new_lhs, obj.rhs), bits)
             ):
                 obj.lhs = new_lhs
             else:
                 new_rhs = self.collapse(obj.common_type, obj.rhs)
+                widening = id(obj.rhs) in self._widenings
+                if widening and new_rhs is obj.rhs:
+                    new_rhs = obj.rhs.expr
                 assert new_rhs.type is not None and obj.lhs.type is not None
                 if (
                     new_rhs is not obj.rhs
                     and not self._is_compare_sign_cast(obj, obj.rhs)
                     and not self._is_promoted_sign_cast(obj.rhs)
-                    and CBinaryOp.compute_common_type(obj.op, obj.lhs.type, new_rhs.type) == obj.common_type
+                    and (
+                        widening
+                        or CBinaryOp.compute_common_type(obj.op, obj.lhs.type, new_rhs.type) == obj.common_type
+                    )
+                    and self._computes_alike(obj, (obj.lhs, obj.rhs), (obj.lhs, new_rhs), bits)
                 ):
                     obj.rhs = new_rhs
                 else:
@@ -7097,8 +7166,94 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         # note that the expression that this method returns may no longer be a CTypeCast
         return self._collapse_cast(obj, under_extension=False)
 
-    def _collapse_cast(self, obj: CTypeCast, under_extension: bool) -> CExpression:
+    def _c_type(self, expr: CExpression) -> tuple[int, bool] | None:
+        """
+        Get the `(bits, signed)` that C computes with for an integer operand as printed. A literal has the type that
+        C gives its spelling. Any other operand has its printed type. Both are promoted to int.
+        """
+        if isinstance(expr, CConstant):
+            if not isinstance(expr.value, int) or isinstance(unpack_typeref(expr.type), (SimTypeFloat, SimTypePointer)):
+                return None
+            text = "".join(chunk for chunk, _ in expr.c_repr_chunks()).lstrip("-").strip().lower()
+            is_hex = text.startswith("0x")
+            try:
+                value = int(text, 16 if is_hex else 10)
+            except ValueError:
+                # a character literal is an int
+                return 32, True
+            if value < 1 << 31:
+                return 32, True
+            if is_hex and value < 1 << 32:
+                return 32, False
+            return (64, True) if value < 1 << 63 else (64, False)
+        ty = self._printed_type(expr)
+        ws = None if ty is None else int_width_and_signedness(unpack_typeref(ty))
+        if ws is None:
+            return None
+        return (32, True) if ws[0] < 32 else ws
+
+    def _c_operation_type(self, op: str, lhs: CExpression, rhs: CExpression) -> tuple[int, bool] | None:
+        l, r = self._c_type(lhs), self._c_type(rhs)
+        if l is None or r is None:
+            return None
+        if op in {"Shl", "Shr", "Sar"}:
+            return l
+        if l[1] == r[1]:
+            return max(l, r)
+        unsigned_ty, signed_ty = (r, l) if l[1] else (l, r)
+        return unsigned_ty if unsigned_ty[0] >= signed_ty[0] else signed_ty
+
+    def _computes_alike(
+        self,
+        obj: CBinaryOp,
+        before: tuple[CExpression, CExpression],
+        after: tuple[CExpression, CExpression],
+        used: int | None,
+    ) -> bool:
+        """
+        Check whether C computes the operation on `after`, the operands with a cast dropped, to the same value as on
+        `before`. A cast that widens an operand is implicit only when the operation has that width without the cast,
+        or when the lost bits are not used.
+        """
+        op = obj.op
+        b, a = self._c_operation_type(op, *before), self._c_operation_type(op, *after)
+        if b is None or a is None or a == b:
+            return True
+        if op in _LOW_BITS_OPS and used is not None and used <= a[0]:
+            return True
+        if op.startswith("Cmp"):
+            # the compare is unchanged when C reads both operands with the same signedness
+            if not all(self._reads_as(o, a[1]) for o in after):
+                return False
+            return op in {"CmpEQ", "CmpNE"} or a[1] == b[1]
+        if op in {"Div", "Mod"}:
+            # the division is unchanged when it also keeps its signedness
+            return a[1] == b[1] and all(self._reads_as(o, a[1]) for o in after)
+        if op in {"Shr", "Sar"}:
+            amount = after[1]
+            return (
+                a[1] == b[1]
+                and self._reads_as(after[0], a[1])
+                and isinstance(amount, CConstant)
+                and isinstance(amount.value, int)
+                and 0 <= amount.value < a[0]
+            )
+        return False
+
+    def _reads_as(self, expr: CExpression, signed: bool) -> bool:
+        # a non-negative literal has the same value with either signedness
+        if isinstance(expr, CConstant) and isinstance(expr.value, int) and expr.value >= 0:
+            return True
+        c = self._c_type(expr)
+        return c is not None and c[1] == signed
+
+    def _collapse_cast(self, obj: CTypeCast, under_extension: bool, keep_widening: bool = False) -> CExpression:
+        outer = self._take_low_bits(obj)
         self._mark_cast_operand(obj)
+        ws = int_width_and_signedness(unpack_typeref(obj.dst_type))
+        if ws is not None:
+            self._use_low_bits(obj.expr, ws[0])
+        self._use_low_bits(obj.expr, outer)
         if isinstance(obj.expr, CTypeCast) and (
             isinstance(obj.dst_type, SimTypeFloat) or self._is_integer_widening(obj.dst_type, obj.expr.dst_type)
         ):
@@ -7121,8 +7276,18 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         if under_extension and self._is_sign_fixing_cast(obj) and not self._is_truth_value(obj.expr):
             # the int->FP or widening conversion reads its operand with this signedness, so we keep the cast
             return self._kept_cast(obj)
-        if obj.src_type == obj.dst_type or qualifies_for_implicit_cast(obj.src_type, obj.dst_type):
+        if obj.src_type == obj.dst_type:
             return obj.expr
+        if qualifies_for_implicit_cast(obj.src_type, obj.dst_type):
+            if not keep_widening:
+                return obj.expr
+            # in an operation, the cast is implicit only when C gives the operand this type anyway
+            ws = int_width_and_signedness(unpack_typeref(obj.dst_type))
+            c = self._c_type(obj.expr)
+            if ws is None or c is None or c[0] >= ws[0]:
+                return obj.expr
+            self._widenings[id(obj)] = obj
+            return obj
         return self._kept_cast(obj)
 
     def _mark_cast_operand(self, cast: CTypeCast) -> None:
