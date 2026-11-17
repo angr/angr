@@ -78,7 +78,9 @@ from angr.sim_type import (
     SimTypeInt,
     SimTypeNum,
     SimTypePointer,
+    SimTypeShort,
 )
+from angr.sim_variable import SimRegisterVariable
 from angr.utils.constants import MAX_POINTSTO_BITS, MAX_TYPE_NESTING
 from tests.common import bin_location, print_decompilation_result
 
@@ -1454,6 +1456,35 @@ class TestLocalVariableTypeFlattening(unittest.TestCase):
         ty = SimTypePointer(SimTypeChar()).with_arch(self.arch)
         flattened = Typehoon._flatten_pointer_to_array(ty, self.arch)
         assert flattened is ty
+
+
+class TestVariableSizedTypes(unittest.TestCase):
+    """
+    Test `Typehoon._at_least_variable_sized`.
+    A 4-byte variable gets a char as its solution when only its low byte takes part in a typed operation.
+    The variable is still read and written as 4 bytes, so it cannot be declared as a char.
+    """
+
+    arch = archinfo.arch_from_id("amd64")
+
+    def test_narrower_integer_is_widened_to_the_variable(self):
+        var = SimRegisterVariable(16, 4)
+        ty = Typehoon._at_least_variable_sized(var, SimTypeChar(signed=False).with_arch(self.arch), self.arch)
+        assert isinstance(ty, SimTypeInt) and ty.size == 32 and not ty.signed
+        short = SimTypeShort(signed=True).with_arch(self.arch)
+        ty = Typehoon._at_least_variable_sized(var, short, self.arch)
+        assert isinstance(ty, SimTypeInt) and ty.size == 32 and ty.signed
+        assert Typehoon._at_least_variable_sized(SimRegisterVariable(16, 2), short, self.arch) is short
+
+    def test_fitting_and_non_integer_types_are_kept(self):
+        var = SimRegisterVariable(16, 4)
+        for ty in (SimTypeInt().with_arch(self.arch), SimTypePointer(SimTypeChar()).with_arch(self.arch)):
+            assert Typehoon._at_least_variable_sized(var, ty, self.arch) is ty
+        # an int in a 64-bit register stays an int
+        int_ty = SimTypeInt().with_arch(self.arch)
+        assert Typehoon._at_least_variable_sized(SimRegisterVariable(16, 8), int_ty, self.arch) is int_ty
+        char = SimTypeChar().with_arch(self.arch)
+        assert Typehoon._at_least_variable_sized(SimRegisterVariable(16, 1), char, self.arch) is char
 
 
 class TestDFAConstraintSolver(unittest.TestCase):
