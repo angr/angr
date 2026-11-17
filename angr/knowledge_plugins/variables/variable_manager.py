@@ -1458,6 +1458,7 @@ class VariableManagerInternal(Serializable):
         interference: networkx.Graph[int] | None = None,
         vvar_classes: dict[int, int] | None = None,
         slot_vvars: set[int] | None = None,
+        memory_vvars: set[int] | None = None,
     ) -> None:
         """
         Map SSA variables to a unified variable. Fill in self._unified_variables.
@@ -1465,6 +1466,9 @@ class VariableManagerInternal(Serializable):
         :param slot_vvars:   Vvars that are read as the memory of their own slot in devirtualized VM code. We do
                              not merge a stack variable that holds such a vvar with a variable of another offset
                              or of a register.
+        :param memory_vvars: Vvars whose value is read through their stack slot in devirtualized VM code. When two
+                             variables at one offset are live together, we declare the variable that holds none
+                             of these vvars without the frame offset.
 
         :param vvar_classes: A map from a vvar ID to the vvar that dephication rewrites it to. Vvars of one class
                              are one variable already and do not interfere.
@@ -1513,6 +1517,9 @@ class VariableManagerInternal(Serializable):
                     canon_sets[0].update(old_sets[0])
                     canon_sets[1].update(old_sets[1])
 
+        # `id()` of the classes of stack variables that we declare without a frame offset
+        off_slot: set[int] = set()
+        self._off_slot_variables: list[SimRegisterVariable] = []
         if interference is not None:
             # unify variables based on phi nodes
             for v, subvs in self._phi_variables.items():
@@ -1570,6 +1577,13 @@ class VariableManagerInternal(Serializable):
                             continue
                         # we must not merge interfering variables
                         if not class_sets(class1)[1].isdisjoint(class_sets(class2)[0]):
+                            if memory_vvars is not None:
+                                # Both variables are live at once and the slot holds one value. The variable that is
+                                # read through the slot is the slot. The other variable is only used by name.
+                                in_memory1 = not class_sets(class1)[0].isdisjoint(memory_vvars)
+                                in_memory2 = not class_sets(class2)[0].isdisjoint(memory_vvars)
+                                if not (in_memory1 and in_memory2):
+                                    off_slot.add(id(class1) if in_memory2 else id(class2))
                             continue
                         unify(v1, v2)
 
@@ -1580,6 +1594,17 @@ class VariableManagerInternal(Serializable):
             classes_dedup.items(), key=lambda x: VariableManagerInternal._unify_variables_varkey(x[0])
         ):
             uv = exemplar.copy()
+            if id(class_) in off_slot and isinstance(exemplar, SimStackVariable):
+                # This is a variable of its own, like a temporary. No register of the architecture has this offset.
+                uv = SimRegisterVariable(
+                    0x100000 + 16 * len(self._off_slot_variables),
+                    exemplar.size,
+                    ident=exemplar.ident,
+                    name=exemplar.name,
+                    region=exemplar.region,
+                    category=exemplar.category,
+                )
+                self._off_slot_variables.append(uv)
             for v in sorted(class_, key=lambda v: v.ident or ""):
                 self.set_unified_variable(v, uv)
 
