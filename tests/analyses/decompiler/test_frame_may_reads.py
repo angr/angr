@@ -364,6 +364,58 @@ class TestFrameMayReads(unittest.TestCase):
         assert self._pointer_slot_read(join=True) == {11}
 
 
+class TestStoreDefinedPointerSlot(unittest.TestCase):
+    """A slot version defined by a store that may write the slot holds the old value of the slot or the stored value."""
+
+    @staticmethod
+    def _read_through(data_kind: str) -> set[int]:
+        # s-0x48 .. s-0x28 (10..14) assigned; p{s-0x70} (30) = &s-0x48 + 8; store at &s-0x100 + r of <data>, which
+        # defines p' (32) and ends p; return *p'
+        m = ailment.Manager()
+
+        def const(value):
+            return Const(m.next_atom(), value, 64)
+
+        def svar(varid, off, bits=64):
+            return VirtualVariable(m.next_atom(), varid, bits, VirtualVariableCategory.STACK, oident=off)
+
+        def reg(varid, off):
+            return VirtualVariable(m.next_atom(), varid, 64, VirtualVariableCategory.REGISTER, oident=off)
+
+        slots = [svar(10 + i, -0x48 + 8 * i) for i in range(5)]
+
+        def ref(delta):
+            base = UnaryOp(m.next_atom(), "Reference", slots[0], bits=64)
+            return BinaryOp(m.next_atom(), "Add", [base, delta], bits=64)
+
+        head = [Assignment(m.next_atom(), slot, const(i)) for i, slot in enumerate(slots)]
+        define = Assignment(m.next_atom(), svar(30, -0x70), ref(const(8)))
+        data = {
+            "integer": lambda: const(0x6000),
+            "register": lambda: reg(40, 72),
+            "frame address": lambda: ref(const(0x18)),
+            "unknown frame address": lambda: Load(m.next_atom(), ref(reg(42, 88)), 8, "Iend_LE"),
+        }[data_kind]()
+        base = UnaryOp(m.next_atom(), "Reference", svar(50, -0x100, 8), bits=64)
+        addr = BinaryOp(m.next_atom(), "Add", [base, reg(41, 80)], bits=64)
+        store = Store(
+            m.next_atom(), addr, data, 8, "Iend_LE", clobber_stack_defs=[32, -0x70, 64], clobber_stack_reads=[30]
+        )
+        ret = Return(m.next_atom(), [Load(m.next_atom(), svar(32, -0x70), 8, "Iend_LE")])
+        block = Block(0x1000, 0x10, statements=[*head, define, store, ret], idx=0)
+        return frame_read_vvars({(0x1000, 0): block}, {(0x1000, 0): []}, regs=(48,))
+
+    def test_the_slot_still_holds_its_frame_address(self):
+        assert self._read_through("integer") == {11}
+        assert self._read_through("register") == {11}
+
+    def test_or_the_frame_address_stored(self):
+        assert self._read_through("frame address") == {11, 13}
+
+    def test_an_unknown_stored_address_keeps_the_known_one(self):
+        assert self._read_through("unknown frame address") == {11}
+
+
 class TestFrameReadNotMovedPastSlotDefinition(unittest.TestCase):
     @staticmethod
     def _fold(overwritten_offset: int, bounded: bool = True, vm: bool = True) -> list:
