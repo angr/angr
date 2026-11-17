@@ -182,6 +182,34 @@ class TestConvertRendering(unittest.TestCase):
         finally:
             del cfunc.unified_local_vars[var]
 
+    def test_widened_variable_declared_with_the_other_signedness_is_cast(self):
+        # the variable is declared unsigned char and this occurrence is a signed char, so widening must sign-extend
+        arch = self.codegen.project.arch
+        var = SimRegisterVariable(64, 1)
+        cfunc = self.codegen.cfunc
+        decl = CVariable(var, unified_variable=var, variable_type=SimTypeChar(signed=False).with_arch(arch),
+                         codegen=self.codegen)
+        v = CVariable(var, unified_variable=var, variable_type=SimTypeChar(signed=True).with_arch(arch),
+                      codegen=self.codegen)
+        int_ty = SimTypeInt().with_arch(arch)
+        x = CVariable(SimRegisterVariable(72, 4), variable_type=int_ty, codegen=self.codegen)
+        hundred = CConstant(100, int_ty, codegen=self.codegen)
+        cfunc.unified_local_vars[var] = [(decl, decl.type)]
+        try:
+            # the cases are an explicit widening cast, an assignment, and an arithmetic promotion
+            add = CBinaryOp("Add", CTypeCast(v.type, int_ty, v, codegen=self.codegen), hundred, codegen=self.codegen)
+            add = MakeTypecastsImplicit().handle(add)
+            assert isinstance(add.lhs, CTypeCast) and add.lhs.dst_type.signed and add.lhs.expr is v
+            stmt = MakeTypecastsImplicit().handle(CAssignment(x, v, codegen=self.codegen))
+            assert isinstance(stmt.rhs, CTypeCast) and stmt.rhs.dst_type.signed and stmt.rhs.expr is v
+            add = MakeTypecastsImplicit().handle(CBinaryOp("Add", v, hundred, codegen=self.codegen))
+            assert isinstance(add.lhs, CTypeCast) and add.lhs.dst_type.signed and add.lhs.expr is v
+            # the variable is declared as it is read, so we print the variable without a cast
+            add = MakeTypecastsImplicit().handle(CBinaryOp("Add", decl, hundred, codegen=self.codegen))
+            assert add.lhs is decl
+        finally:
+            del cfunc.unified_local_vars[var]
+
     def test_pointer_cast_that_changes_the_signedness_of_a_read_stays(self):
         # `*(char *)p` with `unsigned char *p` reads a signed byte, and dropping the cast would read an unsigned byte
         arch = self.codegen.project.arch
@@ -227,6 +255,20 @@ class TestConvertRendering(unittest.TestCase):
         test = CBinaryOp("CmpEQ", CUnaryOp("Dereference", CTypeCast(None, signed_p, p, codegen=self.codegen),
                                            codegen=self.codegen), big, codegen=self.codegen)
         assert isinstance(MakeTypecastsImplicit().handle(test).lhs.operand, CTypeCast)
+        # a cast of the width of the read decides the signedness, and the read stays as declared
+        uchar = SimTypeChar(signed=False).with_arch(arch)
+        val = CTypeCast(None, uchar, CUnaryOp("Dereference", CTypeCast(None, signed_p, p, codegen=self.codegen),
+                                              codegen=self.codegen), codegen=self.codegen)
+        shr = MakeTypecastsImplicit().handle(CBinaryOp("Shr", val, one, codegen=self.codegen))
+        assert isinstance(shr.lhs, CUnaryOp) and shr.lhs.operand is p
+        q = CVariable(SimRegisterVariable(24, 8), variable_type=signed_p, codegen=self.codegen)
+        unsigned_p = SimTypePointer(uchar).with_arch(arch)
+        val = CTypeCast(None, SimTypeChar(signed=True).with_arch(arch),
+                        CUnaryOp("Dereference", CTypeCast(None, unsigned_p, q, codegen=self.codegen),
+                                 codegen=self.codegen), codegen=self.codegen)
+        big = CConstant(200, SimTypeInt().with_arch(arch), codegen=self.codegen)
+        cle = MakeTypecastsImplicit().handle(CBinaryOp("CmpLE", val, big, signed=True, codegen=self.codegen))
+        assert isinstance(cle.lhs, CUnaryOp) and cle.lhs.operand is q
         # the signedness is the same, so the cast is still implicit
         same = CTypeCast(None, SimTypePointer(SimTypeChar(signed=False)).with_arch(arch), p, codegen=self.codegen)
         read = MakeTypecastsImplicit().handle(CUnaryOp("Dereference", same, codegen=self.codegen))
