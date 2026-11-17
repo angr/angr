@@ -3341,10 +3341,83 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                             slots[dst.varid] = (dst.stack_offset, dst.stack_offset + dst.size)
                 defined.update((stmt.tags.get("clobber_stack_defs") or ())[0::3])
 
-        extents = sorted({slots[v] for v in read if v in slots})
+        extents = {slots[v] for v in read if v in slots}
+        # a stack slot is read as memory when its store-defined version is a load of the stack slot
+        extents |= {
+            (stmt.dst.stack_offset, stmt.dst.stack_offset + stmt.dst.size)
+            for block in ail_graph
+            for stmt in block.statements
+            if stmt.tags.get("store_defined_version")
+        }
         bound = {v for v, (lo, hi) in slots.items() if any(a < hi and lo < b for a, b in extents)}
         bound |= used - defined
         return bound
+
+    def _materialize_store_defined_versions(self, ail_graph: networkx.DiGraph) -> None:
+        """
+        Convert each used stack version that a store or a call defines into a statement right after the store or the
+        call. The store or the call defines the version with a `clobber_stack_defs` entry, and the new statement loads
+        the version from its stack slot.
+        Unused versions stay as tags.
+        """
+        used: set[int] = set()
+
+        class _Uses(AILBlockViewer):
+            def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
+                used.add(expr.varid)
+
+        walker = _Uses()
+        for block in ail_graph:
+            walker.walk(block)
+        bits = self.project.arch.bits
+        endness = self.project.arch.memory_endness
+        for block in ail_graph:
+            new_stmts = []
+            for stmt in block.statements:
+                new_stmts.append(stmt)
+                clobbers = stmt.tags.get("clobber_stack_defs")
+                if not clobbers:
+                    continue
+                kept: list[int] = []
+                loads = []
+                ins_addr = stmt.tags.get("ins_addr")
+                for i in range(0, len(clobbers), 3):
+                    varid, offset, vbits = clobbers[i : i + 3]
+                    if varid not in used:
+                        kept.extend((varid, offset, vbits))
+                        continue
+                    dst = ailment.Expr.VirtualVariable(
+                        self._ail_manager.next_atom(),
+                        varid,
+                        vbits,
+                        ailment.Expr.VirtualVariableCategory.STACK,
+                        oident=offset,
+                        ins_addr=ins_addr,
+                    )
+                    src = ailment.Expr.Load(
+                        self._ail_manager.next_atom(),
+                        ailment.Expr.StackBaseOffset(self._ail_manager.next_atom(), bits, offset, ins_addr=ins_addr),
+                        vbits // 8,
+                        endness,
+                        ins_addr=ins_addr,
+                    )
+                    loads.append(
+                        ailment.Stmt.Assignment(
+                            self._ail_manager.next_atom(), dst, src, ins_addr=ins_addr, store_defined_version=True
+                        )
+                    )
+                if loads:
+                    # other copies of the graph may share the statement, so we change the tags on a copy
+                    retagged = stmt.copy()
+                    if kept:
+                        retagged.tags["clobber_stack_defs"] = kept
+                    else:
+                        retagged.tags.pop("clobber_stack_defs", None)
+                    new_stmts[-1] = retagged
+                    new_stmts.extend(loads)
+            if len(new_stmts) != len(block.statements):
+                # copies of the graph share the statement lists, so we update the list in place
+                block.statements[:] = new_stmts
 
     @timethis
     def _collect_dephi_vvar_mapping_and_rewrite_blocks(
@@ -3354,7 +3427,10 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         final: bool = False,
     ) -> tuple[dict[int, int], set[int]]:
         # for VM code, we only do this on the graph that out-of-SSA sees, or the VM stage simplifies the copies away
-        slot_bound = self._slot_bound_versions(ail_graph) if final and self.vm_deobfuscation else None
+        slot_bound = None
+        if final and self.vm_deobfuscation:
+            self._materialize_store_defined_versions(ail_graph)
+            slot_bound = self._slot_bound_versions(ail_graph)
         dephication = self.project.analyses.GraphDephicationVVarMapping(
             self.function,
             ail_graph,

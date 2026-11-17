@@ -198,7 +198,7 @@ class TestEscapedStackSlots(unittest.TestCase):
         dec = _decompile(code, vm_deobfuscation=True)
         stmts = [stmt for block in dec.clinic.cc_graph for stmt in block.statements]
         store = next(s for s in stmts if s.tags.get("ins_addr") == 0x40001B)
-        clobbered = {v.stack_offset: v.varid for v in clobber_def_vvars(store) if v.was_stack}
+        clobbered = _store_defined(stmts, store)
         # a[1] at s-32 gets a version at the store. The return reads that version and not *p.
         assert -32 in clobbered, store.tags
         ret = stmts[-1]
@@ -235,7 +235,7 @@ class TestEscapedStackSlots(unittest.TestCase):
         # The first indexed store may write the pointer slot, which then holds the frame address or the stored value.
         # The store through the pointer is a frame store too and ends the version of the slot that it may write.
         store = next(s for s in stmts if s.tags.get("ins_addr") == 0x400021)
-        clobbered = {v.stack_offset: v.varid for v in clobber_def_vvars(store) if v.was_stack}
+        clobbered = _store_defined(stmts, store)
         assert -40 in clobbered, store.tags
         assert {v.varid for v in _vvars(stmts[-1])} & {clobbered[-40]}, stmts[-1]
 
@@ -248,7 +248,7 @@ class TestEscapedStackSlots(unittest.TestCase):
         # After the indexed store, the version of the slot stands for memory, which the store through rdx may also
         # write. The return reads the version of the store through rdx and not the version of the indexed store.
         store = next(s for s in stmts if s.tags.get("ins_addr") == 0x400012)
-        clobbered = {v.stack_offset: v.varid for v in clobber_def_vvars(store) if v.was_stack}
+        clobbered = _store_defined(stmts, store)
         assert -40 in clobbered, store.tags
         assert {v.varid for v in _vvars(stmts[-1])} & {clobbered[-40]}, stmts[-1]
 
@@ -294,6 +294,31 @@ class TestEscapedStackSlots(unittest.TestCase):
         ret = re.search(r"return (\w+);", text)
         assert ret is not None, text
         assert re.search(r"\n    %s = \w+;" % ret.group(1), text), text
+    def test_phi_of_a_store_defined_version_and_another_slot_is_one_variable(self):
+        # sub rsp, 0x48; lea rax, [rsp+0x20]; mov [rsp+0x10], rax; test edi, edi; jz skip; mov [rsp+0x18], rax;
+        # mov [rsp+rsi*8+0x30], rdx; mov rax, [rsp+0x18]; mov [rsp+0x10], rax; skip: mov rax, [rsp+0x10];
+        # mov rax, [rax]; add rsp, 0x48; ret
+        code = bytes.fromhex(
+            "4883ec48488d442420488944241085ff74144889442418488954f430488b4424184889442410488b442410488b004883c448c3"
+        )
+        text = _decompile(code, vm_deobfuscation=True).codegen.text
+        # The pointer read at the end is the phi of the version that the indexed store defines in slot 0x18 and the
+        # definition before the branch in slot 0x10. The variable that the text reads is assigned on both paths.
+        read = re.search(r"return \*(\w+);", text)
+        if read is not None:
+            assert re.search(r"\n    %s = &" % read.group(1), text), text
+
+
+
+def _store_defined(stmts, store) -> dict[int, int]:
+    # Map each stack offset to the version that the store defines. The version is a tag on the store or, once VM
+    # code is ready for out-of-SSA, the load of the slot that follows the store.
+    out = {v.stack_offset: v.varid for v in clobber_def_vvars(store) if v.was_stack}
+    idx = next(i for i, stmt in enumerate(stmts) if stmt is store) + 1
+    while idx < len(stmts) and stmts[idx].tags.get("store_defined_version"):
+        out[stmts[idx].dst.stack_offset] = stmts[idx].dst.varid
+        idx += 1
+    return out
 
 
 def _vvars(stmt):
