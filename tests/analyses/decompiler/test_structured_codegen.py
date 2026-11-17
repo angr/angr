@@ -57,6 +57,7 @@ from angr.sim_type import (
     SimTypeLongLong,
     SimTypeNum,
     SimTypePointer,
+    SimTypeShort,
     SimUnion,
     TypeRef,
     parse_cpp_file,
@@ -213,6 +214,52 @@ class TestConvertRendering(unittest.TestCase):
         udiv = CBinaryOp("Div", CTypeCast(int_ty, ull_ty, a, codegen=self.codegen), three, codegen=self.codegen)
         udiv = MakeTypecastsImplicit().handle(udiv)
         assert isinstance(udiv.lhs, CTypeCast) and udiv.lhs.expr is a
+
+    def test_declaration_covers_every_occurrence(self):
+        # A 1-byte variable and a 4-byte variable are unified at one stack slot. The declaration uses the 4-byte
+        # type, and the 1-byte occurrence uses the low part.
+        arch = self.codegen.project.arch
+        cfunc = self.codegen.cfunc
+        char_ty, uint_ty = SimTypeChar(signed=False).with_arch(arch), SimTypeInt(signed=False).with_arch(arch)
+        var = SimRegisterVariable(80, 4)
+        narrow = CVariable(SimRegisterVariable(80, 1), unified_variable=var, variable_type=char_ty,
+                           codegen=self.codegen)
+        wide = CVariable(var, unified_variable=var, variable_type=uint_ty, codegen=self.codegen)
+        x = CVariable(SimRegisterVariable(88, 4), variable_type=uint_ty, codegen=self.codegen)
+        cfunc.unified_local_vars[var] = [(narrow, char_ty), (wide, uint_ty)]
+        try:
+            assert cfunc.sorted_local_types(var)[0] is uint_ty
+            read = MakeTypecastsImplicit().handle(CAssignment(x, narrow, codegen=self.codegen)).rhs
+            assert isinstance(read, CTypeCast) and read.dst_type.size == 8 and read.expr is narrow
+            # several statements can share an occurrence, and the occurrence reads the low part every time
+            read = MakeTypecastsImplicit().handle(CAssignment(x, narrow, codegen=self.codegen)).rhs
+            assert isinstance(read, CTypeCast) and read.dst_type.size == 8 and read.expr is narrow
+            ten = CConstant(10, char_ty, codegen=self.codegen)
+            walker = MakeTypecastsImplicit()
+            cmp = walker.handle(CBinaryOp("CmpNE", narrow, ten, codegen=self.codegen))
+            assert isinstance(cmp.lhs, CTypeCast) and cmp.lhs.dst_type.size == 8
+            # several statements can share an expression, and the expression still reads the low part the second time
+            cmp = walker.handle(cmp)
+            assert isinstance(cmp.lhs, CTypeCast) and cmp.lhs.dst_type.size == 8
+            store = MakeTypecastsImplicit().handle(CAssignment(narrow, x, codegen=self.codegen)).lhs
+            assert isinstance(store, CUnaryOp) and store.op == "Dereference" and store.type.size == 8
+            # indexing from the address of the occurrence steps by the width of the accessed element
+            one = CConstant(1, SimTypeInt().with_arch(arch), codegen=self.codegen)
+            short_ty = SimTypeShort(signed=False).with_arch(arch)
+            elem = CIndexedVariable(CUnaryOp("Reference", narrow, codegen=self.codegen), one,
+                                    variable_type=short_ty, codegen=self.codegen)
+            base = MakeTypecastsImplicit().handle(elem).variable
+            assert isinstance(base, CTypeCast) and base.dst_type.pts_to.size == 16
+            elem = CIndexedVariable(CUnaryOp("Reference", wide, codegen=self.codegen), one,
+                                    variable_type=uint_ty, codegen=self.codegen)
+            assert isinstance(MakeTypecastsImplicit().handle(elem).variable, CUnaryOp)
+            # a 4-byte variable that type inference types as a char is not a low part
+            mistyped = CVariable(var, unified_variable=var, variable_type=char_ty, codegen=self.codegen)
+            assert MakeTypecastsImplicit().handle(CAssignment(x, mistyped, codegen=self.codegen)).rhs is mistyped
+            # the 4-byte occurrence is the declaration, so we print the occurrence without a cast
+            assert MakeTypecastsImplicit().handle(CAssignment(x, wide, codegen=self.codegen)).rhs is wide
+        finally:
+            del cfunc.unified_local_vars[var]
 
     def test_sign_fixing_cast_on_an_address_term_stays(self):
         # `g` is an unsigned char in `p - (char)g`, so the offset is sign-extended
