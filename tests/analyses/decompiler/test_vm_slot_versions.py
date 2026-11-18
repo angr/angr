@@ -138,6 +138,25 @@ class TestVMSlotVersions(unittest.TestCase):
         # a copy that keeps the versions of the slot apart from the other slot is not a version of the slot
         assert copies and all(v.was_tmp for v in copies), copies
 
+    def test_every_version_of_an_address_taken_slot_is_read_through_memory(self):
+        a = Block(
+            0x400000,
+            4,
+            statements=[
+                SideEffectStatement(1, Call(2, Const(3, 0x500000, 64), args=[_ref(_stack(1, -32))], bits=64)),
+                Assignment(4, _stack(2, -32), Const(5, 6, 64), ins_addr=0x400002),
+                Assignment(6, _stack(3, -48), Const(7, 6, 64), ins_addr=0x400003),
+                Return(8, [BinaryOp(9, "Add", [_stack(2, -32), _stack(3, -48)], bits=64)], ins_addr=0x400004),
+            ],
+        )
+        graph = networkx.DiGraph()
+        graph.add_node(a)
+        clinic = _clinic()
+        bound = clinic._slot_bound_versions(graph)
+        # a pointer to the slot may be read at any later time
+        assert 2 in bound and 2 in clinic._memory_vvars
+        assert 3 not in bound and 3 not in clinic._memory_vvars
+
 
 if __name__ == "__main__":
     unittest.main()

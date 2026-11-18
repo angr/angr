@@ -3335,11 +3335,23 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         used: set[int] = set()
         defined: set[int] = set()
 
+        taken: set[int] = set()
+        taken_offsets: set[int] = set()
+
         class _VVars(AILBlockViewer):
             def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
                 used.add(expr.varid)
                 if expr.was_stack:
                     slots[expr.varid] = (expr.stack_offset, expr.stack_offset + expr.size)
+
+            def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
+                if expr.op == "Reference" and isinstance(expr.operand, ailment.Expr.VirtualVariable):
+                    taken.add(expr.operand.varid)
+                return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
+
+            def _handle_StackBaseOffset(self, expr_idx, expr, stmt_idx, stmt, block):
+                if stmt is None or not stmt.tags.get("store_defined_version"):
+                    taken_offsets.add(expr.offset)
 
         walker = _VVars()
         for block in ail_graph:
@@ -3360,13 +3372,18 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             for stmt in block.statements
             if stmt.tags.get("store_defined_version")
         }
+        # a stack slot whose address is taken is read and written through the pointer
+        taken_extents = {slots[v] for v in taken if v in slots}
+        taken_extents |= {(lo, hi) for lo, hi in slots.values() if any(lo <= off < hi for off in taken_offsets)}
+        addressed = {v for v, (lo, hi) in slots.items() if any(a < hi and lo < b for a, b in taken_extents)}
         bound = {v for v, (lo, hi) in slots.items() if any(a < hi and lo < b for a, b in extents)}
+        bound |= addressed
         bound |= used - defined
-        # vvars that are read through their stack slots by a frame read, by a callee, or on entry, and vvars that a
-        # store defines and that are still tags
+        # vvars that are read through their stack slots by a frame read, through their addresses, or on entry, and
+        # vvars that a store defines and that are still tags
         self._memory_vvars = (
             set(read)
-            | self._callee_read_versions(ail_graph, slots)
+            | addressed
             | {v for v in slots if v not in defined}
             | {
                 v
@@ -3376,82 +3393,6 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             }
         )
         return bound
-
-    @staticmethod
-    def _callee_read_versions(ail_graph: networkx.DiGraph, slots: dict[int, tuple[int, int]]) -> set[int]:
-        """
-        Find the versions of address-taken stack slots that a callee may read.
-        The address must flow to a call argument, a store or a variable. An address that is only used inside a flag
-        helper does not count.
-        The version must be the current version of the stack slot at a call or at a statement that takes the address.
-        """
-
-        class _Sites(AILBlockViewer):
-            def __init__(self):
-                super().__init__()
-                self.taken: set[int] = set()
-                self.site = False
-
-            def _handle_VEXCCallExpression(self, expr_idx, expr, stmt_idx, stmt, block):
-                return None
-
-            def _handle_Call(self, expr_idx, expr, stmt_idx, stmt, block):
-                self.site = True
-                return super()._handle_Call(expr_idx, expr, stmt_idx, stmt, block)
-
-            def _handle_CallExpr(self, expr_idx, expr, stmt_idx, stmt, block):
-                self.site = True
-                return super()._handle_CallExpr(expr_idx, expr, stmt_idx, stmt, block)
-
-            def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-                if expr.op == "Reference" and isinstance(expr.operand, ailment.Expr.VirtualVariable):
-                    self.taken.add(expr.operand.varid)
-                    self.site = True
-                return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
-
-        sites: set[tuple] = set()
-        taken: set[int] = set()
-        for block in ail_graph:
-            for idx, stmt in enumerate(block.statements):
-                walker = _Sites()
-                walker.walk_statement(stmt, block, idx)
-                taken |= walker.taken
-                if walker.site:
-                    sites.add((block.addr, block.idx, idx))
-        extents = sorted({slots[v] for v in taken if v in slots})
-        if not extents:
-            return taken
-
-        def defs_of(stmt):
-            dst = getattr(stmt, "dst", None)
-            if isinstance(dst, ailment.Expr.VirtualVariable) and dst.was_stack:
-                yield dst.varid, dst.stack_offset, dst.stack_offset + dst.size
-            clobbers = stmt.tags.get("clobber_stack_defs") or ()
-            for i in range(0, len(clobbers), 3):
-                yield clobbers[i], clobbers[i + 1], clobbers[i + 1] + clobbers[i + 2] // 8
-
-        # a forward analysis of the versions of the address-taken stack slots that may be current at each statement
-        outs: dict[tuple, dict[int, tuple[int, int]]] = {}
-        out = set(taken)
-        work = list(ail_graph)
-        while work:
-            block = work.pop(0)
-            state: dict[int, tuple[int, int]] = {}
-            for pred in ail_graph.predecessors(block):
-                state.update(outs.get((pred.addr, pred.idx), {}))
-            for idx, stmt in enumerate(block.statements):
-                if (block.addr, block.idx, idx) in sites:
-                    out |= set(state)
-                for varid, lo, hi in defs_of(stmt):
-                    if any(a < hi and lo < b for a, b in extents):
-                        for covered in [v for v, (a, b) in state.items() if lo <= a and b <= hi]:
-                            del state[covered]
-                        state[varid] = (lo, hi)
-            key = (block.addr, block.idx)
-            if outs.get(key) != state:
-                outs[key] = state
-                work.extend(succ for succ in ail_graph.successors(block) if succ not in work)
-        return out
 
     def _materialize_store_defined_versions(self, ail_graph: networkx.DiGraph) -> None:
         """
