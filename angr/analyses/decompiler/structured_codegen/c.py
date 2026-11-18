@@ -4742,6 +4742,12 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         # step 1 is split expr into a sum of terms, each of which is a product of a constant stride and an index
         # also identify the "kernel", the root of the expression
         constant, terms = o_constant, list(o_terms)
+        # the address is computed modulo the pointer width, so a wrapped constant is a negative offset
+        bits = self.project.arch.bits
+        constant &= (1 << bits) - 1
+        if constant >= 1 << (bits - 1):
+            constant -= 1 << bits
+        o_constant = constant
         if constant < 0:
             return bail_out()
 
