@@ -20,8 +20,9 @@ from angr.ailment.expression import (
     VirtualVariableCategory,
 )
 from angr.ailment.manager import Manager
-from angr.ailment.statement import Assignment, ConditionalJump, Return
+from angr.ailment.statement import Assignment, ConditionalJump, Jump, Return, SideEffectStatement
 from angr.analyses.decompiler.clinic import Clinic
+from angr.analyses.decompiler.dephication.graph_vvar_mapping import GraphDephicationVVarMapping
 
 
 def _stack(varid: int, offset: int, bits: int = 64) -> VirtualVariable:
@@ -85,6 +86,57 @@ class TestVMSlotVersions(unittest.TestCase):
         # the call runs first, then the load of the slot, and then the jump on the result of the call
         assert isinstance(stmts[load - 1], Assignment) and isinstance(stmts[load - 1].src, Call), stmts
         assert stmts[load - 1].dst.varid in {v.varid for v in _vvars(stmts[-1])}, stmts
+
+    def test_a_copy_out_of_a_slot_bound_version_is_a_temporary(self):
+        # f(&x); while (x) { t = x / 10; x = t; }
+        # The phi of x joins the slot of x and the slot of t.
+        proj = angr.load_shellcode(b"\xc3", "AMD64", load_address=0x400000)
+        cfg = proj.analyses.CFGFast(normalize=True, function_starts=[0x400000], show_progressbar=False)
+        func = cfg.functions[0x400000]
+        a = Block(
+            0x400000,
+            4,
+            statements=[
+                SideEffectStatement(
+                    1, Call(2, Const(3, 0x500000, 64), args=[_ref(_stack(1, -32))], bits=64), ins_addr=0x400000
+                ),
+                Jump(4, Const(5, 0x400010, 64), ins_addr=0x400001),
+            ],
+        )
+        head = Block(
+            0x400010,
+            4,
+            statements=[
+                Assignment(
+                    6, _stack(3, -32), Phi(7, 64, [((0x400000, 0), _stack(1, -32)), ((0x400020, 0), _stack(2, -80))])
+                ),
+                ConditionalJump(8, _stack(3, -32), Const(9, 0x400020, 64), Const(10, 0x400030, 64), ins_addr=0x400010),
+            ],
+        )
+        body = Block(
+            0x400020,
+            4,
+            statements=[
+                Assignment(
+                    11, _stack(2, -80), BinaryOp(12, "Div", [_stack(3, -32), Const(13, 10, 64)], bits=64), ins_addr=0x400020
+                ),
+                Assignment(
+                    14, _stack(4, -32), BinaryOp(15, "Div", [_stack(3, -32), Const(16, 10, 64)], bits=64), ins_addr=0x400021
+                ),
+                Jump(17, Const(18, 0x400010, 64), ins_addr=0x400022),
+            ],
+        )
+        end = Block(0x400030, 4, statements=[Return(19, [_stack(3, -32)], ins_addr=0x400030)])
+        graph = networkx.DiGraph([(a, head), (head, body), (body, head), (head, end)])
+        dephi = proj.analyses[GraphDephicationVVarMapping].prep()(
+            func, graph, Manager(), entry=a, vvar_id_start=100, slot_bound_vvars={1, 3, 4}
+        )
+        assert dephi.copied_vvar_ids
+        copies = [
+            v for block in graph for stmt in block.statements for v in _vvars(stmt) if v.varid in dephi.copied_vvar_ids
+        ]
+        # a copy that keeps the versions of the slot apart from the other slot is not a version of the slot
+        assert copies and all(v.was_tmp for v in copies), copies
 
 
 if __name__ == "__main__":
