@@ -23,9 +23,10 @@ from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Return, SideEffectStatement
 from angr.analyses.decompiler.clinic import Clinic
 from angr.analyses.decompiler.dephication.graph_vvar_mapping import GraphDephicationVVarMapping
+from angr.analyses.decompiler.structured_codegen.c import CBinaryOp, CConstant, CUnaryOp, CVariable
 from angr.code_location import CodeLocation
-from angr.sim_type import SimTypeFixedSizeArray, SimTypeInt, SimTypeLongLong
-from angr.sim_variable import SimStackVariable
+from angr.sim_type import SimTypeChar, SimTypeFixedSizeArray, SimTypeInt, SimTypeLongLong
+from angr.sim_variable import SimRegisterVariable, SimStackVariable
 
 
 def _stack(varid: int, offset: int, bits: int = 64) -> VirtualVariable:
@@ -310,6 +311,30 @@ class TestVMSlotVersions(unittest.TestCase):
         load = c.statements[0]
         assert load.tags.get("store_defined_version") and load.dst.varid == other, c.statements
         assert isinstance(c.statements[-1], Jump)
+
+    def test_a_wrapped_constant_in_an_address_is_a_negative_offset(self):
+        for arch_name, wrapped, minus in (("X86", 0xFFFFFFFF, "- 1"), ("AMD64", 0x1FFFFFFFFFFFFFFD6, "- 42")):
+            proj = angr.load_shellcode(b"\xc3", arch_name, load_address=0x400000, start_offset=0)
+            cfg = proj.analyses.CFGFast(normalize=True, function_starts=[0x400000], show_progressbar=False)
+            codegen = proj.analyses.Decompiler(cfg.functions[0x400000], cfg=cfg).codegen
+            arch = proj.arch
+            char = SimTypeChar().with_arch(arch)
+            word = (SimTypeInt if arch.bits == 32 else SimTypeLongLong)(signed=False).with_arch(arch)
+            buf = CVariable(
+                SimStackVariable(-0x128, 256, base="bp", name="buf"),
+                variable_type=SimTypeFixedSizeArray(char, 256).with_arch(arch),
+                codegen=codegen,
+            )
+            n = CVariable(SimRegisterVariable(8, arch.bytes, name="n"), variable_type=word, codegen=codegen)
+            # in `wrapped + (&buf + n)`, the constant is not split by the stride of the array into an index
+            addr = CBinaryOp(
+                "Add",
+                CConstant(wrapped, word, codegen=codegen),
+                CBinaryOp("Add", CUnaryOp("Reference", buf, codegen=codegen), n, codegen=codegen),
+                codegen=codegen,
+            )
+            text = codegen._access(addr, char, True).c_repr()
+            assert "0x" not in text and minus in text, text
 
 
 if __name__ == "__main__":
