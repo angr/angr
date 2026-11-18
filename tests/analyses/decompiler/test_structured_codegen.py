@@ -125,6 +125,22 @@ class TestConvertRendering(unittest.TestCase):
         assert dec.codegen.cfunc.functy.args[0].size == 64, text
         assert "(uint128_t)a0 * 2635249153387078803 >> 64" in text, text
 
+    def test_division_on_the_right_of_a_multiplication_is_parenthesised(self):
+        # `100 * (x / 100)` is not `100 * x / 100`
+        x = Expr.Register(1, 16, 32)
+        for op, c_op in (("Div", "/"), ("Mod", "%")):
+            div = Expr.BinaryOp(3, op, [x, Expr.Const(2, 100, 32)], True, bits=32)
+            mul = Expr.BinaryOp(5, "Mul", [Expr.Const(4, 100, 32), div], False, bits=32)
+            assert self.codegen._handle(mul).c_repr() == f"100 * (eax {c_op} 100)"
+            mul = Expr.BinaryOp(5, "Mul", [div, Expr.Const(4, 100, 32)], False, bits=32)
+            assert self.codegen._handle(mul).c_repr() == f"eax {c_op} 100 * 100"
+        # a remainder has the same precedence as a division
+        mod = Expr.BinaryOp(3, "Mod", [x, Expr.Const(2, 7, 32)], True, bits=32)
+        assert self.codegen._handle(Expr.BinaryOp(5, "Div", [x, mod], True, bits=32)).c_repr() == "eax / (eax % 7)"
+        assert self.codegen._handle(Expr.BinaryOp(5, "Mod", [mod, x], True, bits=32)).c_repr() == "eax % 7 % eax"
+        add = Expr.BinaryOp(3, "Add", [x, Expr.Const(2, 7, 32)], False, bits=32)
+        assert self.codegen._handle(Expr.BinaryOp(5, "Mod", [add, x], True, bits=32)).c_repr() == "(eax + 7) % eax"
+
     def test_high_bits_of_a_product_are_computed_at_its_width(self):
         # C multiplies two ints at 32 bits, so we keep the widening cast of the multiplicand, and we widen one
         # operand of a widening multiplication.

@@ -2660,6 +2660,7 @@ _NON_ASSOCIATIVE_OPS = frozenset(
     {
         "Sub",
         "Div",
+        "Mod",
         "Shl",
         "Shr",
         "Sar",
@@ -2792,7 +2793,7 @@ class CBinaryOp(CExpression, BinaryOpNode):
             ["CmpLE", "CmpLT", "CmpGT", "CmpGE", "CmpLEF", "CmpLTF", "CmpGTF", "CmpGEF"],
             ["Shl", "Shr", "Sar"],
             ["Add", "Sub", "AddF", "SubF"],
-            ["Mul", "Div", "MulF", "DivF"],
+            ["Mul", "Mull", "Div", "Mod", "MulF", "DivF"],
             ["SBorrow", "SCarry", "Carry"],
             # highest precedence
         ]
@@ -2883,9 +2884,11 @@ class CBinaryOp(CExpression, BinaryOpNode):
 
         # rhs
         # a same-precedence rhs needs parentheses when the operator is not associative: a - (b - c), a < (b < c)
-        if isinstance(self.rhs, CBinaryOp) and self.op_precedence > self.rhs.op_precedence - (
-            1 if self.op in _NON_ASSOCIATIVE_OPS else 0
-        ):
+        # `a * (b / c)` is not `a * b / c` either
+        tight = self.op in _NON_ASSOCIATIVE_OPS or (
+            self.op in {"Mul", "Mull"} and isinstance(self.rhs, CBinaryOp) and self.rhs.op in {"Div", "Mod"}
+        )
+        if isinstance(self.rhs, CBinaryOp) and self.op_precedence > self.rhs.op_precedence - (1 if tight else 0):
             paren = CClosingObject("(")
             yield "(", paren
             yield from self._try_c_repr_chunks(self.rhs)
