@@ -7252,7 +7252,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             return self._collapse_cast(operand, under_extension=False, keep_widening=True)
         return self.handle(operand)
 
-    def _read_as_typed(self, expr: CExpression, any_width: bool = False) -> CExpression:
+    def _read_as_typed(self, expr: CExpression, any_width: bool = False, ordered: bool = False) -> CExpression:
         """
         C reads a bare variable, element or pointee with the type of its declaration. We add a cast when this
         occurrence has the other signedness.
@@ -7261,6 +7261,10 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         """
         if isinstance(expr, (CVariable, CIndexedVariable, CUnaryOp)) and expr.type is not None:
             printed = self._printed_type(expr)
+            if ordered and isinstance(unpack_typeref(printed), SimTypePointer):
+                # the variable is declared as a pointer, so C would order or divide addresses without a cast
+                if int_width_and_signedness(unpack_typeref(expr.type)) is not None:
+                    return CTypeCast(printed, expr.type, expr, codegen=expr.codegen)
             if any_width or isinstance(unpack_typeref(printed), SimTypeChar):
                 p = int_width_and_signedness(unpack_typeref(printed))
                 t = int_width_and_signedness(unpack_typeref(expr.type))
@@ -7354,9 +7358,9 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         if obj.signed is not None:
             division = obj.op in {"Div", "Mod"}
             if bare[0]:
-                obj.lhs = self._read_as_typed(obj.lhs, any_width=division)
+                obj.lhs = self._read_as_typed(obj.lhs, any_width=division, ordered=True)
             if bare[1]:
-                obj.rhs = self._read_as_typed(obj.rhs, any_width=division)
+                obj.rhs = self._read_as_typed(obj.rhs, any_width=division, ordered=True)
         return self._cut_to_width(obj, outer)
 
     def handle_CTypeCast(self, obj: CTypeCast):
