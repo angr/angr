@@ -361,6 +361,33 @@ class TestDivisionProof(unittest.TestCase):
         # 31 known-zero bits are not enough for this multiplier
         assert prove_division(shr, m, lambda e: 0xFFFFFFFE00000000 if e.likes(x) else 0) is None
 
+    def test_div_simplifier_pass_divides_only_by_proof(self):
+        import angr  # pylint:disable=import-outside-toplevel
+        from angr.analyses.decompiler.optimization_passes.div_simplifier import (  # pylint:disable=import-outside-toplevel
+            DivSimplifierAILEngine,
+        )
+
+        proj = angr.load_shellcode(b"\x90", "AMD64")
+        rng = random.Random(3)
+        edge = [0, 1, 2, 3, 5, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 1 << 32, (1 << 33) + 2, (1 << 63) - 1, 1 << 63]
+        edge += [(1 << 64) - 1, (1 << 64) - 3] + [rng.getrandbits(64) for _ in range(200)]
+        # on a 64-bit x, `(x * 0x55555556) >> 32` is `x / 3` only below 2**31, and `(x * 0xAAAAAAAB) >> 33` is `x / 3`
+        # only below 2**32
+        for mult, shift in ((0x55555556, 32), (0xAAAAAAAB, 33)):
+            m = Manager()
+            x = Register(m.next_atom(), 16, 64)
+            mul = BinaryOp(m.next_atom(), "Mul", [x, Const(m.next_atom(), mult, 64)], False, bits=64)
+            shr = BinaryOp(m.next_atom(), "Shr", [mul, Const(m.next_atom(), shift, 8)], False, bits=64)
+            out = DivSimplifierAILEngine(proj, m)._expr(shr)
+            f0, f1 = _fn(shr), _fn(out)
+            assert all(f0(v) == f1(v) for v in edge), out
+        # the output of the pass for each 32-bit shape has the value of the shape
+        edge32 = [v & 0xFFFFFFFF for v in edge]
+        for d in (3, 7, 10):
+            for name, b, e in itertools.chain(_unsigned_shapes(32, d), _signed_shapes(32, d)):
+                out = DivSimplifierAILEngine(proj, b.m)._expr(e)
+                f0, f1 = _fn(e), _fn(out)
+                assert all(f0(v) == f1(v) for v in edge32), f"{name}: {out}"
 
 if __name__ == "__main__":
     unittest.main()

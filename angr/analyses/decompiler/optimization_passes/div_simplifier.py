@@ -5,6 +5,7 @@ import logging
 import math
 
 from angr.ailment import Expr
+from angr.analyses.decompiler.peephole_optimizations.division_proof import prove_division
 from angr.engines.light import ail_binop_handler
 
 from .engine_base import SimplifierAILEngine, SimplifierAILState
@@ -30,6 +31,14 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
         divisor_2 = int(round(a / float(b), ndigits))
         return divisor_1 if divisor_1 == divisor_2 else None
 
+    def _division(self, original: Expr.Expression, x: Expr.Expression, divisor: int, signed: bool, idx, tags):
+        """
+        Return the division that `prove_division` proves the multiply-and-shift sequence to be, or None.
+        The dividend, the divisor and the signedness come from the proof. We do not use the ones that the rule guesses.
+        """
+        # pylint:disable=unused-argument
+        return prove_division(original, self.manager)
+
     # pylint: disable=too-many-boolean-expressions
     def _handle_expr_Convert(self, expr: Expr.Convert):
         if expr.from_bits == 128 and expr.to_bits == 64:
@@ -54,8 +63,12 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
                 divisor = self._check_divisor(pow(2, 64 + Y), C)
                 if divisor:
                     X = operand_expr.operands[0].operands[0]
-                    new_const = Expr.Const(expr.idx, divisor, 64)
-                    return Expr.BinaryOp(expr.idx, "Div", [X, new_const], expr.signed, **expr.tags)
+                    original = Expr.Convert(
+                        expr.idx, expr.from_bits, expr.to_bits, expr.is_signed, operand_expr, **expr.tags
+                    )
+                    r = self._division(original, X, divisor, bool(getattr(expr, "signed", False)), expr.idx, expr.tags)
+                    if r is not None:
+                        return r
 
         return expr
 
@@ -234,8 +247,10 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
                 divisor = self._check_divisor(pow(2, Y), C)
 
         if divisor and X:
-            new_const = Expr.Const(expr.idx, divisor, 64)
-            return Expr.BinaryOp(expr.idx, "Div", [X, new_const], expr.signed, **expr.tags)
+            original = Expr.BinaryOp(expr.idx, "Shr", [operand_0, operand_1], expr.signed, bits=expr.bits, **expr.tags)
+            r = self._division(original, X, divisor, bool(expr.signed), expr.idx, expr.tags)
+            if r is not None:
+                return r
 
         if isinstance(operand_1, Expr.Const):
             if isinstance(operand_0, Expr.VirtualVariable) and operand_0.was_reg:
@@ -274,8 +289,9 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
                 V = X.from_bits - X.to_bits
             ndigits = 5 if V == 32 else 6
             if (divisor := self._check_divisor(pow(2, V + Y), C, ndigits)) and X:
-                new_const = Expr.Const(expr.idx, divisor, 64)
-                return Expr.BinaryOp(expr.idx, "Div", [X, new_const], expr.signed, **expr.tags)
+                r = self._division(expr, X, divisor, bool(expr.signed), expr.idx, expr.tags)
+                if r is not None:
+                    return r
         if (
             isinstance(operand_1, Expr.Const)
             and isinstance(operand_0, Expr.Convert)
@@ -294,8 +310,9 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
             V = operand_0.from_bits - operand_0.to_bits
             ndigits = 5 if V == 32 else 6
             if (divisor := self._check_divisor(pow(2, V + Y), C, ndigits)) and X:
-                new_const = Expr.Const(expr.idx, divisor, 64)
-                return Expr.BinaryOp(expr.idx, "Div", [X, new_const], expr.signed, **expr.tags)
+                r = self._division(expr, X, divisor, bool(expr.signed), expr.idx, expr.tags)
+                if r is not None:
+                    return r
         return expr
 
     @ail_binop_handler
@@ -310,8 +327,10 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
             and isinstance(operand_0.operands[1], Expr.Const)
         ):
             new_const_value = operand_1.value * operand_0.operands[1].value
-            new_const = Expr.Const(operand_1.idx, new_const_value, operand_1.bits)
-            return Expr.BinaryOp(expr.idx, "Div", [operand_0.operands[0], new_const], expr.signed, **expr.tags)
+            original = Expr.BinaryOp(expr.idx, "Div", [operand_0, operand_1], expr.signed, bits=expr.bits, **expr.tags)
+            r = self._division(original, operand_0.operands[0], new_const_value, bool(expr.signed), expr.idx, expr.tags)
+            if r is not None:
+                return r
 
         if (operand_0, operand_1) != (expr.operands[0], expr.operands[1]):
             return Expr.BinaryOp(expr.idx, "Div", [operand_0, operand_1], expr.signed, **expr.tags)
@@ -322,12 +341,14 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
         op0 = self._expr(expr.operands[0])
         op1 = self._expr(expr.operands[1])
 
-        matched, new_expr = self._match_signed_division_add_operands(op0, op1)
-        if matched:
-            return new_expr
-        matched, new_expr = self._match_signed_division_add_operands(op1, op0)  # pylint:disable=arguments-out-of-order
-        if matched:
-            return new_expr
+        original = Expr.BinaryOp(expr.idx, "Add", [op0, op1], expr.signed, bits=expr.bits, **expr.tags)
+        for a, b in ((op0, op1), (op1, op0)):
+            matched, new_expr = self._match_signed_division_add_operands(a, b)
+            if matched:
+                x, divisor = new_expr.operands[0], new_expr.operands[1].value
+                r = self._division(original, x, divisor, bool(new_expr.signed), new_expr.idx, new_expr.tags)
+                if r is not None:
+                    return r
 
         return expr
 
