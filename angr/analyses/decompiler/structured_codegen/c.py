@@ -3836,6 +3836,8 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         self.ailexpr2cnode: dict[tuple[Expr.Expression, bool, bool], CExpression] | None = None
         # sums and products of address terms by id
         self.address_arithmetic: dict[int, CExpression] = {}
+        # casts by id that decide how an index is computed or an element is read
+        self.kept_casts: dict[int, CExpression] = {}
         # the width at which the code reads a variable occurrence, by id
         self.occurrence_bits: dict[int, tuple[CExpression, int]] = {}
         self.cnode2ailexpr: dict[CExpression, Expr.Expression] | None = None
@@ -3912,6 +3914,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
     def _analyze(self):
         self._variables_in_use = {}
         self.address_arithmetic = {}
+        self.kept_casts = {}
         self.occurrence_bits = {}
 
         # memo
@@ -4766,6 +4769,48 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             return
         field_access.stl_accessor = stl_accessor_name(base_type, field_name)
 
+    def _fold_negative_offset(self, constant: int, terms: list, data_type: SimType) -> tuple[list, SimType] | None:
+        """
+        Rewrite `p + s * i - k * s` to `p[i - k]`, where `s` is the size of the pointee.
+
+        We only rewrite when the type that is read is the pointee type or the same integer with the other
+        signedness, and when C computes `i - k` as the machine does at the width of the address.
+        A 32-bit index on a 64-bit target is widened first.
+        """
+        bits = self.project.arch.bits
+        ptr_types = (SimTypePointer, SimTypeArray)
+        pointers = [t for c, t in terms if isinstance(unpack_typeref(t.type), ptr_types) and c == 1]
+        if len(pointers) != 1:
+            return None
+        elem = unpack_typeref(unpack_pointer_and_array(pointers[0].type))
+        read = unpack_typeref(data_type)
+        if elem is None or not elem.size or not type_equals(elem, read):
+            # we only accept an integer of the same width, which is a value cast of the element
+            e, r = int_width_and_signedness(elem), int_width_and_signedness(read)
+            if e is None or r is None or e[0] != r[0]:
+                return None
+            if isinstance(elem, SimTypePointer) != isinstance(read, SimTypePointer):
+                return None
+        stride = elem.size // self.project.arch.byte_width
+        if stride == 0 or constant % stride:
+            return None
+        back = -constant // stride
+        for n, (c, t) in enumerate(terms):
+            ws = int_width_and_signedness(unpack_typeref(t.type)) if t.type is not None else None
+            if c != stride or ws is None or isinstance(unpack_typeref(t.type), (SimTypePointer, SimTypeArray)):
+                continue
+            if ws[0] < 32:
+                if back >= (1 << 31) - (1 << 16):
+                    continue
+            elif ws[0] != bits:
+                # we widen the index as the address arithmetic does
+                t = CTypeCast(None, self.default_simtype_from_bits(bits, signed=True), t, codegen=self)
+                if getattr(self, "kept_casts", None) is not None:
+                    self.kept_casts[id(t)] = t
+            index = self._address_binop("Sub", t, CConstant(back, SimTypeInt(), codegen=self))
+            return [*terms[:n], (c, index), *terms[n + 1 :]], elem
+        return None
+
     def _address_binop(self, op: str, lhs: CExpression, rhs: CExpression) -> CBinaryOp:
         """
         Create a product or a sum of the terms of an address, which is computed at the width of the address.
@@ -4777,6 +4822,22 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         return r
 
     def _access(
+        self,
+        expr: CExpression,
+        data_type: SimType,
+        lvalue: bool,
+        renegotiate_type: Callable[[SimType, SimType], SimType] = lambda old, proposed: old,
+    ) -> CExpression:
+        outer, self._folded_read = getattr(self, "_folded_read", None), None
+        result = self._access_terms(expr, data_type, lvalue, renegotiate_type)
+        read, self._folded_read = self._folded_read, outer
+        if read is not None and not lvalue and isinstance(result, CIndexedVariable):
+            # the code reads the element with the other signedness, so we add a cast
+            result = CTypeCast(result.type, read, result, codegen=self)
+            self.kept_casts[id(result)] = result
+        return result
+
+    def _access_terms(
         self,
         expr: CExpression,
         data_type: SimType,
@@ -4849,6 +4910,12 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         if constant >= 1 << (bits - 1):
             constant -= 1 << bits
         o_constant = constant
+        if constant < 0:
+            folded = self._fold_negative_offset(constant, terms, data_type)
+            if folded is not None:
+                terms, constant, elem = folded[0], 0, folded[1]
+                if int_width_and_signedness(elem) != int_width_and_signedness(data_type):
+                    self._folded_read, data_type = data_type, elem
         if constant < 0:
             return bail_out()
 
@@ -6877,6 +6944,9 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         return min(a, b)
 
     def handle(self, obj):
+        if not self._handling:
+            # the code generator created these casts on purpose, so we keep them
+            self._low_parts.update(getattr(getattr(obj, "codegen", None), "kept_casts", {}))
         self._handling.append(obj)
         try:
             return super().handle(obj)

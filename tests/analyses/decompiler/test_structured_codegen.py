@@ -365,6 +365,47 @@ class TestConvertRendering(unittest.TestCase):
             for value in (0, 1, 0x7F, -128, -2, -1) if signed else (0, 1, 0x7F, 0x80, 0xFE, 0xFF):
                 assert c_value(out, {name: value}, 16) == (value * mult) & 0xFFFF, out.c_repr()
 
+    def test_negative_offset_of_an_indexed_access_goes_into_the_index(self):
+        # movzx eax, byte i; sub eax, 1; cdqe; mov al, [p + rax]
+        # The access is `p[i - 1]`, also when `i` is 0.
+        cg = self.codegen
+        arch = cg.project.arch
+        char = SimTypeChar().with_arch(arch)
+        uchar = SimTypeChar(signed=False).with_arch(arch)
+        uint = SimTypeInt(signed=False).with_arch(arch)
+        p = CVariable(SimRegisterVariable(16, 8), variable_type=SimTypePointer(char).with_arch(arch), codegen=cg)
+        i = CVariable(SimRegisterVariable(24, 1), variable_type=uchar, codegen=cg)
+        diff = CBinaryOp("Sub", CTypeCast(None, uint, i, codegen=cg), CConstant(1, uint, codegen=cg), codegen=cg)
+        narrow = CTypeCast(None, SimTypeInt().with_arch(arch), diff, codegen=cg)
+        wide = CTypeCast(None, SimTypeLongLong().with_arch(arch), narrow, codegen=cg)
+        access = cg._access(CBinaryOp("Add", p, wide, codegen=cg), char, False)
+        access = MakeTypecastsImplicit().handle(access)
+        assert isinstance(access, CIndexedVariable), access.c_repr()
+        for value in (0, 1, 2, 0x80, 0xFF):
+            assert c_value(access.index, {i.c_repr(): value}, 64) == (value - 1) & 0xFFFFFFFFFFFFFFFF, access.c_repr()
+        # With a 32-bit unsigned index on a 64-bit target, `i - 1` would wrap at 32 bits when `i` is 0. The machine
+        # computes `zext(i) * 4 - 4` at 64 bits.
+        ints = CVariable(SimRegisterVariable(16, 8), variable_type=SimTypePointer(uint).with_arch(arch), codegen=cg)
+        j = CVariable(SimRegisterVariable(24, 4), variable_type=uint, codegen=cg)
+        four = CConstant(4, SimTypeLongLong().with_arch(arch), codegen=cg)
+        scaled = CBinaryOp("Mul", CTypeCast(None, SimTypeLongLong(signed=False).with_arch(arch), j, codegen=cg), four,
+                           codegen=cg)
+        addr = CBinaryOp("Sub", CBinaryOp("Add", ints, scaled, codegen=cg), four, codegen=cg)
+        access = MakeTypecastsImplicit().handle(cg._access(addr, uint, False))
+        assert isinstance(access, CIndexedVariable), access.c_repr()
+        for value in (0, 1, 2, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF):
+            assert c_value(access.index, {j.c_repr(): value}, 64) == (value - 1) & 0xFFFFFFFFFFFFFFFF, access.c_repr()
+        # the array holds unsigned ints but `movsxd` reads an int, so we cast the element by value
+        access = cg._access(addr, SimTypeInt().with_arch(arch), False)
+        assert isinstance(access, CTypeCast) and isinstance(access.expr, CIndexedVariable), access.c_repr()
+        access = MakeTypecastsImplicit().handle(access)
+        wide = CTypeCast(None, SimTypeLongLong().with_arch(arch), access, codegen=cg)
+        env = {j.c_repr(): 5, access.expr.c_repr() if isinstance(access, CTypeCast) else access.c_repr(): 0xFFFFFE74}
+        assert c_value(wide, env, 64) == (-396) & 0xFFFFFFFFFFFFFFFF, wide.c_repr()
+        # we do not fold an element of another width
+        access = cg._access(addr, SimTypeShort().with_arch(arch), False)
+        assert "(short *)" in access.c_repr(), access.c_repr()
+
     def test_sign_blind_mark_holds_for_one_use_only(self):
         # A truth test and a widening assignment share an occurrence. The signedness of the occurrence only matters
         # in the widening assignment, and the cast of the widening assignment must not be lost.
