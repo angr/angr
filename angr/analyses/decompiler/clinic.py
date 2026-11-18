@@ -3513,11 +3513,46 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                         retagged.tags["clobber_stack_defs"] = kept
                     else:
                         retagged.tags.pop("clobber_stack_defs", None)
-                    new_stmts[-1] = retagged
-                    new_stmts.extend(loads)
+                    if isinstance(stmt, (ailment.Stmt.ConditionalJump, ailment.Stmt.Jump, ailment.Stmt.Return)):
+                        # the definer is a call inside the last statement of the block, so we hoist the call
+                        calls, retagged = self._hoist_calls(retagged)
+                        new_stmts[-1:] = [*calls, *loads, retagged]
+                    else:
+                        new_stmts[-1] = retagged
+                        new_stmts.extend(loads)
             if len(new_stmts) != len(block.statements):
                 # copies of the graph share the statement lists, so we update the list in place
                 block.statements[:] = new_stmts
+
+    def _hoist_calls(self, stmt: ailment.Stmt.Statement) -> tuple[list[ailment.Stmt.Statement], ailment.Stmt.Statement]:
+        """
+        Move the calls inside a statement into assignments to new temporaries in evaluation order.
+        """
+        calls: list = []
+
+        class _Calls(AILBlockViewer):
+            def _handle_Call(self, expr_idx, expr, stmt_idx, stmt, block):
+                calls.append(expr)
+
+        _Calls().walk_statement(stmt, None, 0)
+        hoisted = []
+        for call in calls:
+            varid = self.vvar_id_start
+            self.vvar_id_start += 1
+            tmp = ailment.Expr.VirtualVariable(
+                self._ail_manager.next_atom(),
+                varid,
+                call.bits,
+                ailment.Expr.VirtualVariableCategory.TMP,
+                oident=varid,
+                ins_addr=stmt.tags.get("ins_addr"),
+            )
+            replaced, new_stmt = stmt.replace(call, tmp)
+            if not replaced:
+                continue
+            stmt = new_stmt
+            hoisted.append(ailment.Stmt.Assignment(self._ail_manager.next_atom(), tmp, call, **call.tags))
+        return hoisted, stmt
 
     @timethis
     def _collect_dephi_vvar_mapping_and_rewrite_blocks(
