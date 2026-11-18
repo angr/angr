@@ -23,6 +23,9 @@ from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Return, SideEffectStatement
 from angr.analyses.decompiler.clinic import Clinic
 from angr.analyses.decompiler.dephication.graph_vvar_mapping import GraphDephicationVVarMapping
+from angr.code_location import CodeLocation
+from angr.sim_type import SimTypeFixedSizeArray, SimTypeInt, SimTypeLongLong
+from angr.sim_variable import SimStackVariable
 
 
 def _stack(varid: int, offset: int, bits: int = 64) -> VirtualVariable:
@@ -263,6 +266,26 @@ class TestVMSlotVersions(unittest.TestCase):
         # the variable that the callee wrote is read as it is, and is not assigned from its own memory first
         assert "sub_400059(&i);" in text, text
         assert "&i;" not in text, text
+
+    def test_the_ssa_variables_of_one_stack_array_share_one_array_type(self):
+        proj = angr.load_shellcode(b"\xc3", "AMD64", load_address=0x400000)
+        manager = proj.kb.variables[0x400000]
+        variables = []
+        for varid in (1, 2, 3):
+            var = SimStackVariable(-0x2C8, 160, base="bp", ident=manager.next_variable_ident("stack"), region=0x400000)
+            manager.add_variable("stack", -0x2C8, var)
+            atom = VirtualVariable(varid, varid, 1280, VirtualVariableCategory.STACK, oident=-0x2C8)
+            manager.record_variable(CodeLocation(0x400000, varid), var, 0, atom=atom)
+            variables.append(var)
+        manager.unify_variables(interference=networkx.Graph(), vvar_classes={})
+        arch = proj.arch
+        longs = SimTypeFixedSizeArray(SimTypeLongLong().with_arch(arch), 20).with_arch(arch)
+        ints = SimTypeFixedSizeArray(SimTypeInt(signed=False).with_arch(arch), 40).with_arch(arch)
+        for var, ty in zip(variables, (longs, ints, longs)):
+            manager.variable_to_types[var] = ty
+        Clinic._one_array_type_per_variable(manager)
+        # the declaration and every access use one element size
+        assert {manager.get_variable_type(var) for var in variables} == {ints}
 
 
 if __name__ == "__main__":

@@ -4906,6 +4906,8 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             reset=self._reset_variable_names,
             func_blocks=list(ail_graph),
         )
+        if self.vm_deobfuscation and self._slot_bound_vvars is not None:
+            self._one_array_type_per_variable(var_manager)
         if user_edits:
             _, missing = restore_user_edits(self.kb, self.function.addr, user_edits)
             if missing:
@@ -4949,6 +4951,31 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             self._cache.max_tv_id = vr.tv_manager.max_tv_id
 
         return tmp_kb
+
+    @staticmethod
+    def _one_array_type_per_variable(variable_manager: VariableManagerInternal) -> None:
+        """
+        For VM code, the SSA variables of one stack variable are typed one by one, while the declaration shows only one
+        of the types.
+        When some of the SSA variables are arrays, the arrays and the SSA variables that are read as one wide integer
+        all take the array type with the smallest element.
+        """
+        groups: defaultdict[SimVariable, list[SimVariable]] = defaultdict(list)
+        for var in variable_manager.get_variables(sort="stack"):
+            unified = variable_manager.unified_variable(var)
+            if unified is not None:
+                groups[unified].append(var)
+        for unified, members in groups.items():
+            types = {var: variable_manager.get_variable_type(var) for var in {unified, *members}}
+            arrays = [ty for ty in types.values() if isinstance(ty, SimTypeArray) and ty.elem_type.size and ty.size]
+            if not arrays:
+                continue
+            chosen = min(arrays, key=lambda ty: (ty.elem_type.size, -(ty.length or 0), repr(ty)))
+            for var, ty in types.items():
+                # an integer that is wider than any register is the whole array read at once
+                wide = not isinstance(ty, (SimStruct, SimTypeArray)) and var.size > 16
+                if ty is not chosen and (isinstance(ty, SimTypeArray) or wide):
+                    variable_manager.variable_to_types[var] = chosen
 
     def _collect_stack_complex_types(self, variable_manager: VariableManagerInternal) -> None:
         """
