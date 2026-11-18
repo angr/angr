@@ -3464,6 +3464,111 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             if len(new_stmts) != len(block.statements):
                 # copies of the graph share the statement lists, so we update the list in place
                 block.statements[:] = new_stmts
+        self._reload_unreached_store_defined_versions(ail_graph)
+
+    def _reload_unreached_store_defined_versions(self, ail_graph: networkx.DiGraph) -> None:
+        """
+        A store-defined version is the value that its stack slot holds.
+        When a phi source reads a store-defined version from a predecessor that the store does not dominate, we load
+        the value from the stack slot there as a new version.
+        """
+        defs: dict[int, tuple[ailment.Block, int]] = {}
+        for block in ail_graph:
+            for idx, stmt in enumerate(block.statements):
+                if stmt.tags.get("store_defined_version"):
+                    defs[stmt.dst.varid] = block, idx
+        if not defs:
+            return
+        dominates = self._block_dominance(ail_graph)
+
+        def reload(vvar: ailment.Expr.VirtualVariable, ins_addr):
+            varid = self.vvar_id_start
+            self.vvar_id_start += 1
+            bits = self.project.arch.bits
+            dst = ailment.Expr.VirtualVariable(
+                self._ail_manager.next_atom(), varid, vvar.bits, vvar.category, oident=vvar.oident, ins_addr=ins_addr
+            )
+            src = ailment.Expr.Load(
+                self._ail_manager.next_atom(),
+                ailment.Expr.StackBaseOffset(self._ail_manager.next_atom(), bits, vvar.stack_offset, ins_addr=ins_addr),
+                vvar.size,
+                self.project.arch.memory_endness,
+                ins_addr=ins_addr,
+            )
+            return varid, ailment.Stmt.Assignment(
+                self._ail_manager.next_atom(), dst, src, ins_addr=ins_addr, store_defined_version=True
+            )
+
+        def renamed(vvar: ailment.Expr.VirtualVariable, varid: int) -> ailment.Expr.VirtualVariable:
+            return ailment.Expr.VirtualVariable(
+                self._ail_manager.next_atom(), varid, vvar.bits, vvar.category, oident=vvar.oident, **vvar.tags
+            )
+
+        class _Uses(AILBlockViewer):
+            def __init__(self):
+                super().__init__()
+                self.found: dict[int, ailment.Expr.VirtualVariable] = {}
+
+            def _handle_Assignment(self, stmt_idx, stmt, block):
+                self._handle_expr(1, stmt.src, stmt_idx, stmt, block)
+
+            def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
+                if expr.varid in defs:
+                    self.found[expr.varid] = expr
+
+        blocks = {(block.addr, block.idx): block for block in ail_graph}
+        at_end: dict[ailment.Block, dict[int, tuple[int, ailment.Stmt.Statement]]] = defaultdict(dict)
+        for block in list(ail_graph):
+            new_stmts = []
+            changed = False
+            for idx, stmt in enumerate(block.statements):
+                if isinstance(stmt, ailment.Stmt.Assignment) and isinstance(stmt.src, ailment.Expr.Phi):
+                    sources = []
+                    for src, vvar in stmt.src.src_and_vvars:
+                        pred = blocks.get(tuple(src)) if src is not None else None
+                        if vvar is not None and vvar.varid in defs and pred is not None:
+                            if not dominates(defs[vvar.varid][0], pred):
+                                if vvar.varid not in at_end[pred]:
+                                    at_end[pred][vvar.varid] = reload(vvar, pred.addr)
+                                vvar = renamed(vvar, at_end[pred][vvar.varid][0])
+                                changed = True
+                        sources.append((src, vvar))
+                    if changed:
+                        stmt = ailment.Stmt.Assignment(
+                            stmt.idx,
+                            stmt.dst,
+                            ailment.Expr.Phi(stmt.src.idx, stmt.src.bits, sources, **stmt.src.tags),
+                            **stmt.tags,
+                        )
+                elif not stmt.tags.get("store_defined_version"):
+                    viewer = _Uses()
+                    viewer.walk_statement(stmt, block, idx)
+                    for varid, vvar in viewer.found.items():
+                        def_block, def_idx = defs[varid]
+                        if (def_block is block and def_idx < idx) or (
+                            def_block is not block and dominates(def_block, block)
+                        ):
+                            continue
+                        new_id, load = reload(vvar, stmt.tags.get("ins_addr"))
+                        new_stmts.append(load)
+
+                        def _handle(expr_idx, expr, stmt_idx, stmt_, block_, old=varid, new=new_id):
+                            return renamed(expr, new) if expr.varid == old else expr
+
+                        rewriter = ailment.AILBlockRewriter()
+                        rewriter.expr_handlers[ailment.Expr.VirtualVariable] = _handle
+                        stmt = rewriter.walk_statement(stmt, block, idx) or stmt
+                        changed = True
+                new_stmts.append(stmt)
+            if changed:
+                block.statements[:] = new_stmts
+        for block, loads in at_end.items():
+            stmts = [load for _, load in loads.values()]
+            last = block.statements[-1] if block.statements else None
+            if isinstance(last, (ailment.Stmt.ConditionalJump, ailment.Stmt.Jump, ailment.Stmt.Return)):
+                block.statements[-1:] = [*stmts, last]
+            else:
+                block.statements.extend(stmts)
 
     def _split_stale_slot_reads(self, ail_graph: networkx.DiGraph, bound: set[int]) -> None:
         """
