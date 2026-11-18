@@ -317,6 +317,36 @@ class TestConvertRendering(unittest.TestCase):
         rhs = MakeTypecastsImplicit().handle(CAssignment(x, conv, codegen=self.codegen)).rhs
         assert isinstance(rhs, CTypeCast) and rhs.dst_type.size == 8
 
+    def test_sign_blind_mark_holds_for_one_use_only(self):
+        # A truth test and a widening assignment share an occurrence. The signedness of the occurrence only matters
+        # in the widening assignment, and the cast of the widening assignment must not be lost.
+        arch = self.codegen.project.arch
+        cfunc = self.codegen.cfunc
+        var = SimRegisterVariable(64, 1)
+        uchar = SimTypeChar(signed=False).with_arch(arch)
+        schar = SimTypeChar(signed=True).with_arch(arch)
+        int_ty = SimTypeInt().with_arch(arch)
+        decl = CVariable(var, unified_variable=var, variable_type=uchar, codegen=self.codegen)
+        x = CVariable(SimRegisterVariable(72, 4), variable_type=int_ty, codegen=self.codegen)
+        cfunc.unified_local_vars[var] = [(decl, decl.type)]
+        try:
+            for first in ("not", "eq", "none"):
+                v = CVariable(var, unified_variable=var, variable_type=schar, codegen=self.codegen)
+                walker = MakeTypecastsImplicit()
+                if first == "not":
+                    walker.handle(CUnaryOp("Not", v, codegen=self.codegen))
+                elif first == "eq":
+                    one = CConstant(1, int_ty, codegen=self.codegen)
+                    walker.handle(CBinaryOp("CmpEQ", v, one, codegen=self.codegen))
+                stmt = walker.handle(CAssignment(x, v, codegen=self.codegen))
+                declared = {v.c_repr(): uchar}
+                for byte in (0x7F, 0x80, 0xFF):
+                    # the AIL sign-extends the occurrence, and C reads the variable as it is declared
+                    want = (byte - 256 if byte >> 7 else byte) & 0xFFFFFFFF
+                    assert c_value(stmt.rhs, {v.c_repr(): byte}, 32, declared) == want, (first, stmt.c_repr())
+        finally:
+            del cfunc.unified_local_vars[var]
+
     def test_sign_fixing_cast_on_an_address_term_stays(self):
         # `g` is an unsigned char in `p - (char)g`, so the offset is sign-extended
         arch = self.codegen.project.arch

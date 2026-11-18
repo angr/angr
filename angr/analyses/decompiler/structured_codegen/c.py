@@ -6791,7 +6791,9 @@ class ExpressionTypeCollector(CStructuredCodeWalker):
 class MakeTypecastsImplicit(CStructuredCodeWalker):
     def __init__(self):
         # expressions by id whose value does not depend on their signedness in the current use
-        self._sign_blind: dict[int, CExpression] = {}
+        self._sign_blind: dict[int, tuple[CExpression, Any]] = {}
+        # the constructs that we are handling, outermost first
+        self._handling: list = []
         self._declared: dict[SimVariable, SimType | None] = {}
         # casts by id that widen an operand and are kept until the operation decides
         self._widenings: dict[int, CExpression] = {}
@@ -6841,8 +6843,21 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             return a if b is None else b
         return min(a, b)
 
+    def handle(self, obj):
+        self._handling.append(obj)
+        try:
+            return super().handle(obj)
+        finally:
+            self._handling.pop()
+
     def _mark_sign_blind(self, expr) -> None:
-        self._sign_blind[id(expr)] = expr
+        # The mark only holds while we handle the consumer that set the mark. An expression can be shared, and
+        # its next consumer may depend on its signedness.
+        self._sign_blind[id(expr)] = (expr, self._handling[-1] if self._handling else None)
+
+    def _is_sign_blind(self, expr) -> bool:
+        mark = self._sign_blind.get(id(expr))
+        return mark is not None and (mark[1] is None or any(mark[1] is o for o in self._handling))
 
     def handle_CWhileLoop(self, obj):
         self._mark_sign_blind(obj.condition)
@@ -6869,7 +6884,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         bits = self._take_low_bits(obj)
         self._mark_sign_blind(obj.cond)
         obj.cond = self.handle(obj.cond)
-        if id(obj) in self._sign_blind:
+        if self._is_sign_blind(obj):
             self._mark_sign_blind(obj.iftrue)
             self._mark_sign_blind(obj.iffalse)
         self._use_low_bits(obj.iftrue, bits)
@@ -6944,7 +6959,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             isinstance(dst, SimTypeFloat) or self._is_integer_widening(dst, expr.dst_type)
         ):
             return self._collapse_cast(expr, under_extension=True)
-        bare = not isinstance(expr, CTypeCast) and id(expr) not in self._sign_blind
+        bare = not isinstance(expr, CTypeCast) and not self._is_sign_blind(expr)
         expr = self.handle(expr)
         if (
             bare
@@ -6994,7 +7009,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             # of the read. For example, `*(char *)p` with an unsigned char *p reads a signed byte.
             read_ty = obj.type
             obj.operand = self._access_base(self.handle(obj.operand), read_ty)
-            if read_ty is not None and id(obj) not in self._sign_blind:
+            if read_ty is not None and not self._is_sign_blind(obj):
                 read_ptr = SimTypePointer(read_ty).with_arch(obj.codegen.project.arch)
                 if self._pointee_signedness_differs(read_ptr, self._printed_type(obj.operand)):
                     obj.operand = CTypeCast(obj.operand.type, read_ptr, obj.operand, codegen=obj.codegen)
@@ -7158,7 +7173,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
 
     def _is_promoted_sign_cast(self, operand: CExpression) -> bool:
         # a sign-fixing cast to a type below int, which the operation promotes with that signedness
-        if not isinstance(operand, CTypeCast) or id(operand) in self._sign_blind:
+        if not isinstance(operand, CTypeCast) or self._is_sign_blind(operand):
             return False
         d = int_width_and_signedness(unpack_typeref(operand.dst_type))
         return (
@@ -7175,7 +7190,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         if keep_widening and isinstance(operand, CTypeCast):
             return self._collapse_cast(operand, under_extension=False, keep_widening=True)
         # the codegen relies on the signedness of an occurrence that is printed bare
-        bare = not isinstance(operand, CTypeCast) and id(operand) not in self._sign_blind
+        bare = not isinstance(operand, CTypeCast) and not self._is_sign_blind(operand)
         operand = self.handle(operand)
         if not isinstance(operand, CExpression):
             return operand
@@ -7246,7 +7261,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
                     and 0 <= other.value < 1 << (ws[0] - 1)
                 ):
                     self._mark_sign_blind(o)
-        bare = [not isinstance(o, CTypeCast) and id(o) not in self._sign_blind for o in (obj.lhs, obj.rhs)]
+        bare = [not isinstance(o, CTypeCast) and not self._is_sign_blind(o) for o in (obj.lhs, obj.rhs)]
         if obj.signed is not None:
             obj.lhs = self._handle_compare_operand(obj, obj.lhs)
             obj.rhs = self._handle_compare_operand(obj, obj.rhs)
