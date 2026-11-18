@@ -3072,6 +3072,32 @@ class CTypeCast(CExpression):
             yield ")", paren
 
 
+class CKeptCast(CTypeCast):
+    """
+    A cast that decides how its operand is computed or read, e.g. the width of a product or the signedness of a shift.
+    MakeTypecastsImplicit keeps this cast.
+    """
+
+    __slots__ = ()
+
+
+def c_literal_bits(const: CExpression) -> int | None:
+    """
+    Get the width that C gives an integer literal as printed. The width is 32 if the literal fits in an int, or in an
+    unsigned int for a hexadecimal literal, and 64 otherwise.
+    """
+    if not isinstance(const, CConstant) or not isinstance(const.value, int):
+        return None
+    if isinstance(unpack_typeref(const.type), (SimTypeFloat, SimTypePointer)):
+        return None
+    text = "".join(chunk for chunk, _ in const.c_repr_chunks()).lstrip("-").strip().lower()
+    try:
+        value = int(text, 16 if text.startswith("0x") else 10)
+    except ValueError:
+        return 32
+    return 32 if value < 1 << (32 if text.startswith("0x") else 31) else 64
+
+
 def prefix_unary_operand_needs_parens(operand: CExpression, op: str) -> bool:
     """
     Whether the operand of the prefix unary operator op must be parenthesized.
@@ -6186,6 +6212,47 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                     factors.append(factor)
                 lhs, rhs = factors
 
+        if expr.op == "Mull":
+            # The operands of an n x n -> 2n bits multiplication are read with the signedness of the multiplication.
+            # We widen one operand so that C computes the product at its width.
+            bits = expr.operands[0].bits
+            lhs = self._read_as(lhs, bits, bool(expr.signed))
+            rhs = self._read_as(rhs, bits, bool(expr.signed))
+            wide = self.default_simtype_from_bits(expr.bits, signed=bool(expr.signed))
+            lhs = CKeptCast(None, wide, lhs, codegen=self)
+        elif (
+            expr.op in {"Shr", "Sar"}
+            and isinstance(expr.operands[0], BinaryOp)
+            and expr.operands[0].op in {"Mul", "Mull"}
+            and not expr.operands[0].floating_point
+            and isinstance(lhs, CBinaryOp)
+        ):
+            # the code takes the high bits of a product, so we compute the product at its width
+            bits = expr.operands[0].bits
+            for side, other in (("lhs", lhs.rhs), ("rhs", lhs.lhs)):
+                factor = getattr(lhs, side)
+                other_bits = c_literal_bits(other)
+                if (
+                    type(factor) is CTypeCast  # pylint:disable=unidiomatic-typecheck
+                    and other_bits is not None
+                    and max(other_bits, 32) < bits
+                    and int_width_and_signedness(unpack_typeref(factor.dst_type)) is not None
+                    and factor.dst_type.size == bits
+                ):
+                    # C multiplies two ints unless this factor is widened, so we keep the cast
+                    inner = factor.expr
+                    if type(inner) is CTypeCast and is_sign_fixing_cast(inner):  # pylint:disable=unidiomatic-typecheck
+                        # `(long long)(int)x` reads x with the signedness of the inner cast
+                        inner = CKeptCast(inner.src_type, inner.dst_type, inner.expr, codegen=self)
+                    setattr(lhs, side, CKeptCast(inner.type, factor.dst_type, inner, codegen=self))
+            # a literal factor takes the signedness of the other factor
+            factors = [lhs.lhs, lhs.rhs]
+            typed = [f for f in factors if not isinstance(f, CConstant)] or factors
+            signs = [int_width_and_signedness(unpack_typeref(f.type)) if f.type is not None else None for f in typed]
+            if signs and None not in signs and all(sg[1] for sg in signs) != (expr.op == "Sar"):
+                shifted = self.default_simtype_from_bits(bits, signed=expr.op == "Sar")
+                lhs = CKeptCast(None, shifted, lhs, codegen=self)
+
         div_signed = None
         if expr.op in {"Div", "Mod"} and not expr.floating_point:
             # a division reads its operands with its own signedness
@@ -6283,6 +6350,15 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         ty = self.default_simtype_from_bits(bits, signed=signed)
         return CConstant(operand.value, ty, reference_values={ty: value}, tags=operand.tags, codegen=self)
 
+    def _read_as(self, operand: CExpression, bits: int, signed: bool) -> CExpression:
+        # cast an operand of a widening multiplication to the signedness of the multiplication
+        if isinstance(operand, CConstant):
+            return self._compare_operand(operand, bits, signed)
+        ws = int_width_and_signedness(unpack_typeref(operand.type)) if operand.type is not None else None
+        if ws is None or ws[0] != bits or ws[1] == signed:
+            return operand
+        return CKeptCast(None, self.default_simtype_from_bits(bits, signed=signed), operand, codegen=self)
+
     def _compare_operands(
         self, lhs: CExpression, rhs: CExpression, bits: int, signed: bool
     ) -> tuple[CExpression, CExpression]:
@@ -6338,6 +6414,18 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             return CVectorConvert(expr, child, tags=expr.tags, codegen=self)
 
         child = self._handle(expr.operand)
+        if (
+            isinstance(expr.operand, BinaryOp)
+            and expr.operand.op == "Mull"
+            and expr.to_bits <= expr.operand.operands[0].bits
+            and isinstance(child, CBinaryOp)
+        ):
+            # only the low half of a widening product is used, so we drop the casts on the operands
+            for side in ("lhs", "rhs"):
+                factor = getattr(child, side)
+                while isinstance(factor, CKeptCast):
+                    factor = factor.expr
+                setattr(child, side, factor)
         if expr.from_type == Expr.ConvertType.TYPE_FP:
             child = self._fp_view_of_int_lvalue(child, expr.operand.bits)
         if expr.from_bits == 1 and expr.to_bits > 1 and isinstance(child, CBinaryOp) and child.op == "CmpNE":
@@ -6847,6 +6935,10 @@ class CStructuredCodeWalker:
         obj.expr = self.handle(obj.expr)
         return obj
 
+    def handle_CKeptCast(self, obj):
+        obj.expr = self.handle(obj.expr)
+        return obj
+
     def handle_CITE(self, obj):
         obj.cond = self.handle(obj.cond)
         obj.iftrue = self.handle(obj.iftrue)
@@ -7011,7 +7103,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
     @classmethod
     def collapse(cls, dst_ty: SimType, child: CExpression) -> CExpression:
         result = child
-        if isinstance(child, CTypeCast):
+        if isinstance(child, CTypeCast) and not isinstance(child, CKeptCast):
             intermediate_ty = child.dst_type
             start_ty = child.src_type
 

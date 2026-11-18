@@ -112,6 +112,39 @@ class TestConvertRendering(unittest.TestCase):
             div = Expr.BinaryOp(2, "Div", operands, True, bits=bits)
             assert MakeTypecastsImplicit().handle(self.codegen._handle(div)).c_repr().endswith(f"{reg} / -3")
 
+    def test_high_bits_of_a_product_are_computed_at_its_width(self):
+        # C multiplies two ints at 32 bits, so we keep the widening cast of the multiplicand, and we widen one
+        # operand of a widening multiplication.
+        def render(e) -> str:
+            return MakeTypecastsImplicit().handle(self.codegen._handle(e)).c_repr()
+
+        x = Expr.Register(1, 16, 32)
+        wide = Expr.Convert(2, 32, 64, True, x)
+        mul = Expr.BinaryOp(4, "Mul", [wide, Expr.Const(3, 1431655766, 64)], False, bits=64)
+        text = render(Expr.BinaryOp(6, "Sar", [mul, Expr.Const(5, 32, 8)], False, bits=64))
+        assert text == "(long long)eax * 1431655766 >> 32", text
+        # a 64-bit literal makes the multiplication 64 bits wide
+        wide = Expr.Convert(2, 32, 64, False, x)
+        mul = Expr.BinaryOp(4, "Mul", [wide, Expr.Const(3, 2863311531, 64)], False, bits=64)
+        text = render(Expr.BinaryOp(6, "Shr", [mul, Expr.Const(5, 33, 8)], False, bits=64))
+        assert text.endswith("eax * 2863311531 >> 33"), text
+        # `mul ecx` computes the unsigned 32 x 32 -> 64 product
+        mull = Expr.BinaryOp(4, "Mull", [x, Expr.Const(3, 613566757, 32)], False, bits=64)
+        text = render(Expr.BinaryOp(6, "Shr", [mull, Expr.Const(5, 32, 8)], False, bits=64))
+        assert text == "(unsigned long long)(unsigned int)eax * 613566757 >> 32", text
+        mull = Expr.BinaryOp(4, "Mull", [x, Expr.Const(3, 1431655766, 32)], True, bits=64)
+        text = render(Expr.BinaryOp(6, "Sar", [mull, Expr.Const(5, 32, 8)], True, bits=64))
+        assert text == "(long long)eax * 1431655766 >> 32", text
+        # the low half of a widening product needs no widening cast
+        mull = Expr.BinaryOp(4, "Mull", [x, Expr.Const(3, 24, 32)], True, bits=64)
+        text = render(Expr.Convert(5, 64, 32, False, mull))
+        assert "long long" not in text and "eax * 24" in text, text
+        # a logical shift of a signed product shifts the product as an unsigned value
+        wide = Expr.Convert(2, 32, 64, True, x)
+        mul = Expr.BinaryOp(4, "Mul", [wide, Expr.Const(3, 1431655766, 64)], False, bits=64)
+        text = render(Expr.BinaryOp(6, "Shr", [mul, Expr.Const(5, 63, 8)], False, bits=64))
+        assert text == "(unsigned long long)((long long)eax * 1431655766) >> 63", text
+
     def test_truncation_to_unrepresentable_width_is_masked(self):
         # No C type is 5, 3 or 1 bits wide. A cast would round up to the next real type and keep
         # bits the conversion discards, so these have to be spelled as a mask instead.
