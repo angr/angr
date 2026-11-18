@@ -345,16 +345,20 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                     # an int->float operand beside a float->float one: the fold would be an integer operation
                     and op0.from_type == op1.from_type == expr.to_type
                     and op0.to_type == op1.to_type == expr.from_type
-                    and (
-                        operand_expr.op not in {BinaryOpKind.Div, BinaryOpKind.DivMod, BinaryOpKind.Mod}
-                        or op0.is_signed == op1.is_signed == operand_expr.signed
-                    )
                 ):
+                    signed = operand_expr.signed
+                    if operand_expr.op in {BinaryOpKind.Div, BinaryOpKind.DivMod, BinaryOpKind.Mod}:
+                        # The narrow division equals the wide division only when both operands are extended the
+                        # same way. The narrow division is signed iff the operands are sign-extended, and then the
+                        # wide division must be signed.
+                        if bool(op0.is_signed) != bool(op1.is_signed) or (op0.is_signed and not operand_expr.signed):
+                            return None
+                        signed = bool(op0.is_signed)
                     return BinaryOp(
                         operand_expr.idx,
                         operand_expr.op,
                         [op0.operand, op1.operand],
-                        operand_expr.signed,
+                        signed,
                         **operand_expr.tags,
                     )
             elif operand_expr.op == BinaryOpKind.Or and expr.from_bits > expr.to_bits:
