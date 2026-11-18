@@ -47,6 +47,7 @@ from angr.analyses.decompiler.peephole_optimizations import (
     EvaluateConstConversions,
     MagicDivisionSimplifier,
     OptimizedDivisionSimplifier,
+    RemoveRedundantConversions,
     RemoveNoopConversions,
     RemoveRedundantConversions,
     RemoveRedundantShifts,
@@ -596,6 +597,36 @@ class TestPeepholeOptimizations(unittest.TestCase):
 
             bad = [v for v in range(256) if value(out, v) != value(expr, v)]
             assert not bad, f"{expr} => {out} differs at {bad[:4]}"
+
+    def test_narrowed_division_takes_its_signedness_from_the_extensions(self):
+        # `cdq; idiv` gives `Conv(64->32, sext(a) /s sext(b))`, which is `a /s b` whether or not the truncation is
+        # flagged as signed.
+        proj = angr.load_shellcode(b"\x90", "AMD64")
+        mgr = Manager()
+        opt = RemoveRedundantConversions(proj, proj.kb, mgr)
+        a = Register(mgr.next_atom(), 16, 32)
+        b = Register(mgr.next_atom(), 24, 32)
+
+        def narrowed(op, a_signed, b_signed, wide_signed):
+            wide = BinaryOp(
+                mgr.next_atom(),
+                op,
+                [Convert(mgr.next_atom(), 32, 64, a_signed, a), Convert(mgr.next_atom(), 32, 64, b_signed, b)],
+                wide_signed,
+                bits=64,
+            )
+            return opt.optimize(Convert(mgr.next_atom(), 64, 32, False, wide))
+
+        for op in ("Div", "Mod"):
+            r = narrowed(op, True, True, True)
+            assert isinstance(r, BinaryOp) and r.op == op and r.bits == 32 and r.signed
+            r = narrowed(op, False, False, False)
+            assert isinstance(r, BinaryOp) and r.op == op and r.bits == 32 and not r.signed
+            # differently extended operands or an unsigned division of sign-extended operands is not a 32-bit division
+            assert narrowed(op, True, False, True) is None
+            assert narrowed(op, True, True, False) is None
+        r = narrowed("Add", True, False, False)
+        assert isinstance(r, BinaryOp) and r.op == "Add" and r.bits == 32
 
     def test_remove_redundant_shifts_preserves_sign_extension(self):
         # (x << N) Sar N is a sign-extension of the low (bits - N) bits and must NOT be turned into a

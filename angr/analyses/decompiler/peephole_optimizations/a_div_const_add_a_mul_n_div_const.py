@@ -46,6 +46,6 @@ class ADivConstAddAMulNDivConst(PeepholeOptimizationExprBase):
                             False,
                             **op0.tags,
                         )
-                        return BinaryOp(expr.idx, "Div", [mul, N0], False, **expr.tags)
+                        return BinaryOp(expr.idx, "Div", [mul, N0], op0.signed, **expr.tags)
 
         return None

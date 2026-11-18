@@ -328,14 +328,16 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
                 isinstance(expr0, BinaryOp)
                 and expr0.op == "Div"
                 and not expr0.floating_point
+                and expr.op == "Shr"
+                and not expr0.signed
                 and isinstance(expr0.operands[1], Const)
                 and isinstance(expr0.operands[1].value, int)
             ):
-                # (a / M0) >> M1  ==>  a / (M0 * 2 ** M1)
+                # (a /u M0) >> M1  ==>  a /u (M0 * 2 ** M1)
                 const_m0 = expr0.operands[1]
                 const_m1 = expr1
                 const = Const(const_m0.idx, const_m0.value * 2**const_m1.value, const_m0.bits, **const_m0.tags)
-                return BinaryOp(expr.idx, "Div", (expr0.operands[0], const), expr.signed, bits=expr.bits, **expr.tags)
+                return BinaryOp(expr.idx, "Div", (expr0.operands[0], const), False, bits=expr.bits, **expr.tags)
 
             if isinstance(expr0, Const) and isinstance(expr0.value, int):
                 const_a = expr0.value
