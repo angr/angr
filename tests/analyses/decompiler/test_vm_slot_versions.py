@@ -250,6 +250,41 @@ class TestVMSlotVersions(unittest.TestCase):
         copy = a.statements[1]
         assert isinstance(copy, Assignment) and copy.dst.varid == temp.varid and copy.src.varid == 1, a.statements
 
+    def test_a_phi_source_wider_than_the_phi_is_copied_as_the_part_that_is_the_phi_s_slot(self):
+        # `x (8 bytes at -32) = phi(a, wide)`, where wide is a 16-byte version at -40 that contains the slot of x
+        proj = angr.load_shellcode(b"\xc3", "AMD64", load_address=0x400000)
+        cfg = proj.analyses.CFGFast(normalize=True, function_starts=[0x400000], show_progressbar=False)
+        func = cfg.functions[0x400000]
+        wide = lambda: _stack(2, -40, 128)
+        a = Block(
+            0x400000,
+            4,
+            statements=[
+                Assignment(1, _stack(1, -32), Const(2, 5, 64), ins_addr=0x400000),
+                Assignment(3, wide(), Const(4, 7, 128), ins_addr=0x400001),
+                ConditionalJump(5, _stack(9, -80), Const(6, 0x400010, 64), Const(7, 0x400020, 64), ins_addr=0x400002),
+            ],
+        )
+        b = Block(0x400010, 4, statements=[Jump(8, Const(9, 0x400020, 64), ins_addr=0x400010)])
+        c = Block(
+            0x400020,
+            4,
+            statements=[
+                Assignment(10, _stack(3, -32), Phi(11, 64, [((0x400000, 0), _stack(1, -32)), ((0x400010, 0), wide())])),
+                Return(12, [_stack(3, -32)], ins_addr=0x400021),
+            ],
+        )
+        graph = networkx.DiGraph([(a, b), (a, c), (b, c)])
+        dephi = proj.analyses[GraphDephicationVVarMapping].prep()(
+            func, graph, Manager(), entry=a, vvar_id_start=100, sized_copies=True
+        )
+        # no 16-byte variable is at the offset of x, so the edge from b copies the 8 bytes of x from the wide version
+        copy = b.statements[0]
+        assert isinstance(copy, Assignment) and copy.dst.varid in dephi.copied_vvar_ids, b.statements
+        assert copy.dst.bits == 64 and copy.dst.was_stack and copy.dst.stack_offset == -32, copy
+        assert isinstance(copy.src, Extract) and copy.src.base.varid == 2 and copy.src.offset.value == 8, copy
+        assert all(v.bits == 64 for st in c.statements for v in _vvars(st)), c.statements
+
     def test_the_load_of_a_store_defined_version_at_its_own_slot_is_not_printed(self):
         # sub rsp, 0x58; mov qword [rsp+0x30], 0; lea rdi, [rsp+0x38]; call rd; top: mov rax, [rsp+0x38]; test rax, rax;
         # jz done; mov rcx, [rsp+0x30]; imul rcx, rcx, 33; mov [rsp+0x30], rcx; xor edx, edx; mov ecx, 10; div rcx;

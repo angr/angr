@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from angr.ailment import Address, AILBlockRewriter, AILBlockViewer
 from angr.ailment.block import Block
-from angr.ailment.expression import Phi, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import Const, Extract, Phi, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label
 from angr.analyses.analysis import Analysis, register_analysis
 from angr.analyses.s_reaching_definitions import SRDAModel, SReachingDefinitions
@@ -37,6 +37,7 @@ class GraphDephicationVVarMapping(Analysis):  # pylint:disable=abstract-method
         vvar_id_start: int = 0,
         arg_vvars: list[VirtualVariable] | None = None,
         slot_bound_vvars: set[int] | None = None,
+        sized_copies: bool = False,
     ):
         """
         :param func:                            The subject of the analysis: a function, or a single basic block
@@ -62,6 +63,8 @@ class GraphDephicationVVarMapping(Analysis):  # pylint:disable=abstract-method
         self._slot_bound_vvars: set[int] = slot_bound_vvars or set()
         # when slot-bound vvars are given, a copy that takes a value out of a bound slot is a temporary
         self._off_slot_copies = slot_bound_vvars is not None
+        # for VM code, we copy only the slot of the phi out of a phi source that is a wider stack version
+        self._sized_copies = sized_copies
         self.vvar_id_start = vvar_id_start
         self.ail_manager = ail_manager
         self._stmts_to_prepend = defaultdict(list)
@@ -242,6 +245,14 @@ class GraphDephicationVVarMapping(Analysis):  # pylint:disable=abstract-method
                         if not unresolved_neighbor_map[neighbor]:
                             del unresolved_neighbor_map[neighbor]
 
+            if self._sized_copies:
+                # a wider stack version that contains the slot of the phi always gets a copy, because we cannot rename
+                # the wider version to the variable of the phi
+                phi_vvar = self._rd.varid_to_vvar[phi_id]
+                for _, src_varid in src_and_varids:
+                    if src_varid != phi_id and self._contains_slot(self._rd.varid_to_vvar[src_varid], phi_vvar):
+                        candidate_vvar_set.add(src_varid)
+
             # insert copies of variables as needed
             for varid in sorted(candidate_vvar_set):
                 off_slot = self._off_slot_copies and varid in slot_candidates
@@ -349,18 +360,28 @@ class GraphDephicationVVarMapping(Analysis):  # pylint:disable=abstract-method
                         new_oident = phi_stmt.dst.oident
                         if off_slot:
                             new_category, new_oident = VirtualVariableCategory.TMP, new_vvar_id
+                        copy_bits = vvar.bits
+                        copy_src = vvar
+                        sized = self._sized_copies and self._contains_slot(vvar, phi_stmt.dst)
+                        if sized:
+                            # we copy the part of the wider version that is the slot of the phi
+                            copy_src, copy_bits = self._phi_part(vvar, phi_stmt.dst, ins_addr), phi_stmt.dst.bits
                         new_vvar = VirtualVariable(
                             self.ail_manager.next_atom(),
                             new_vvar_id,
-                            vvar.bits,
+                            copy_bits,
                             new_category,
                             oident=new_oident,
                             ins_addr=ins_addr,
                         )
                         assignment = Assignment(
-                            self.ail_manager.next_atom(), new_vvar, vvar, ins_addr=ins_addr, dephi=True
+                            self.ail_manager.next_atom(), new_vvar, copy_src, ins_addr=ins_addr, dephi=True
                         )
-                        self._append_stmt(the_block, assignment, old_vvarid=varid, new_vvarid=new_vvar_id)
+                        if sized:
+                            # the source keeps its own uses in the block's last statement
+                            self._append_stmt(the_block, assignment)
+                        else:
+                            self._append_stmt(the_block, assignment, old_vvarid=varid, new_vvarid=new_vvar_id)
 
                         stmt_appended_locs[src] = new_vvar
                         assignment_created = True
@@ -421,6 +442,27 @@ class GraphDephicationVVarMapping(Analysis):  # pylint:disable=abstract-method
             new_vvar_info.add(((phidef_block_addr, phidef_block_idx), phi_varid, new_vvar_id))
 
         return 1, new_vvar_info
+
+    @staticmethod
+    def _contains_slot(src: VirtualVariable, dst: VirtualVariable) -> bool:
+        # `src` is a stack version wider than the phi, and its bytes include the slot of the phi
+        if not (src.was_stack and dst.was_stack) or src.bits <= dst.bits:
+            return False
+        offset = dst.stack_offset - src.stack_offset
+        return 0 <= offset and offset + dst.size <= src.size
+
+    def _phi_part(self, src: VirtualVariable, dst: VirtualVariable, ins_addr):
+        """
+        Extract the bytes of the stack slot of the phi from a source that is a wider stack version.
+        """
+        return Extract(
+            self.ail_manager.next_atom(),
+            dst.bits,
+            src,
+            Const(self.ail_manager.next_atom(), dst.stack_offset - src.stack_offset, self.project.arch.bits),
+            self.project.arch.memory_endness,
+            ins_addr=ins_addr,
+        )
 
     def _append_stmt(self, block, stmt, old_vvarid: int | None = None, new_vvarid: int | None = None):
         def _handle_VirtualVariable(  # pylint:disable=unused-argument

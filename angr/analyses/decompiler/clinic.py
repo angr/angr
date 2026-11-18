@@ -3982,6 +3982,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             vvar_id_start=self.vvar_id_start,
             arg_vvars=[arg_vvar for arg_vvar, _ in arg_vvars.values()],
             slot_bound_vvars=slot_bound,
+            sized_copies=self.vm_deobfuscation,
         )
         self.vvar_id_start = dephication.vvar_id_start + 1
         return dephication.vvar_to_vvar_mapping, dephication.copied_vvar_ids
