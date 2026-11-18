@@ -317,6 +317,27 @@ class TestConvertRendering(unittest.TestCase):
         rhs = MakeTypecastsImplicit().handle(CAssignment(x, conv, codegen=self.codegen)).rhs
         assert isinstance(rhs, CTypeCast) and rhs.dst_type.size == 8
 
+    def test_full_width_read_of_a_narrow_occurrence_takes_no_low_part(self):
+        # The variable is declared long long, and this occurrence was recovered as a 1-byte variable typed char.
+        # We cast the low part where the code reads only the byte, and add no cast where the code reads all 8 bytes.
+        arch = self.codegen.project.arch
+        cfunc = self.codegen.cfunc
+        wide_var = SimStackVariable(-0x28, 8, ident="t_wide")
+        ll = SimTypeLongLong(signed=True).with_arch(arch)
+        decl = CVariable(wide_var, unified_variable=wide_var, variable_type=ll, codegen=self.codegen)
+        cfunc.unified_local_vars[wide_var] = [(decl, decl.type)]
+        schar = SimTypeChar(signed=True).with_arch(arch)
+        value = 0x1122334455667788
+        try:
+            for read_bits, want in ((64, value), (8, 0xFFFFFFFFFFFFFF88)):
+                narrow = SimStackVariable(-0x28, 1, ident="t_narrow")
+                occ = CVariable(narrow, unified_variable=wide_var, variable_type=schar, codegen=self.codegen)
+                self.codegen.occurrence_bits[id(occ)] = (occ, read_bits)
+                out = MakeTypecastsImplicit().handle(occ)
+                assert c_value(out, {occ.c_repr(): value}, 64, {occ.c_repr(): ll}) == want, out.c_repr()
+        finally:
+            del cfunc.unified_local_vars[wide_var]
+
     def test_sign_blind_mark_holds_for_one_use_only(self):
         # A truth test and a widening assignment share an occurrence. The signedness of the occurrence only matters
         # in the widening assignment, and the cast of the widening assignment must not be lost.

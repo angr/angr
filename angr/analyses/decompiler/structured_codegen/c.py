@@ -3836,6 +3836,8 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         self.ailexpr2cnode: dict[tuple[Expr.Expression, bool, bool], CExpression] | None = None
         # sums and products of address terms by id
         self.address_arithmetic: dict[int, CExpression] = {}
+        # the width at which the code reads a variable occurrence, by id
+        self.occurrence_bits: dict[int, tuple[CExpression, int]] = {}
         self.cnode2ailexpr: dict[CExpression, Expr.Expression] | None = None
         self._indent = indent
         self.show_casts = show_casts
@@ -3910,6 +3912,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
     def _analyze(self):
         self._variables_in_use = {}
         self.address_arithmetic = {}
+        self.occurrence_bits = {}
 
         # memo
         self.ailexpr2cnode = {}
@@ -6546,6 +6549,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             )
         if expr_var is not None:
             cvar = self._variable(expr_var, None, vvar_id=expr.varid)
+            self.occurrence_bits[id(cvar)] = (cvar, expr.bits)
 
             declared = self._widest_scalar_type(cvar.unified_variable) if expr.was_stack and not ref else None
             if (
@@ -7051,6 +7055,10 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         dec = None if declared is None else int_width_and_signedness(unpack_typeref(declared))
         bits = cvar.variable.size * cvar.codegen.project.arch.byte_width
         if occ is None or dec is None or bits >= dec[0] or occ[0] >= dec[0]:
+            return None
+        read = getattr(cvar.codegen, "occurrence_bits", {}).get(id(cvar))
+        if read is not None and read[1] >= dec[0]:
+            # the code reads the variable at its declared width here, e.g. an argument that is passed whole
             return None
         if occ[0] == bits:
             return cvar.type
