@@ -3465,6 +3465,363 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                 # copies of the graph share the statement lists, so we update the list in place
                 block.statements[:] = new_stmts
 
+    def _split_stale_slot_reads(self, ail_graph: networkx.DiGraph, bound: set[int]) -> None:
+        """
+        The versions of a stack slot that the decompiled text keeps at the offset of the stack slot are one C variable.
+        A by-value read of a version is stale when bytes of the stack slot received the value of another version before
+        the read. We give each stale read a temporary that is assigned where the version is defined.
+        """
+        vvars: dict[int, ailment.Expr.VirtualVariable] = {}
+
+        class _Stack(AILBlockViewer):
+            def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
+                if expr.was_stack and expr.varid in bound:
+                    vvars.setdefault(expr.varid, expr)
+
+        collector = _Stack()
+        for block in ail_graph:
+            collector.walk(block)
+        if not vvars:
+            return
+        extent = {v: (e.stack_offset, e.stack_offset + e.size) for v, e in vvars.items()}
+        by_extent: defaultdict[tuple[int, int], list[int]] = defaultdict(list)
+        for v, ext in extent.items():
+            by_extent[ext].append(v)
+        Ranges = tuple[tuple[int, int], ...]
+
+        def merged(ranges) -> Ranges:
+            out: list[tuple[int, int]] = []
+            for lo, hi in sorted(r for r in ranges if r[0] < r[1]):
+                if out and lo <= out[-1][1]:
+                    out[-1] = (out[-1][0], max(out[-1][1], hi))
+                else:
+                    out.append((lo, hi))
+            return tuple(out)
+
+        def clipped(ranges, ext) -> Ranges:
+            return merged((max(lo, ext[0]), min(hi, ext[1])) for lo, hi in ranges)
+
+        def covered(ranges, covers) -> bool:
+            covers = merged(covers)
+            return all(any(a <= lo and hi <= b for a, b in covers) for lo, hi in ranges)
+
+        def is_phi(stmt) -> bool:
+            return isinstance(stmt, ailment.Stmt.Assignment) and isinstance(stmt.src, ailment.Expr.Phi)
+
+        def insert_chain(expr, ext):
+            # get the base and the written frame ranges of an Insert chain, where the ranges are None if one is unknown
+            ranges = []
+            while isinstance(expr, ailment.Expr.Insert):
+                if ranges is not None and isinstance(expr.offset, ailment.Expr.Const) and expr.endness == "Iend_LE":
+                    lo = ext[0] + expr.offset.value
+                    ranges.append(((lo, lo + expr.value.size), expr.value))
+                else:
+                    ranges = None
+                expr = expr.base
+            return expr, ranges
+
+        def transfer(stmt, dirty: dict[int, Ranges]) -> None:
+            # `dirty` maps a version to the bytes of its stack slot that no longer hold the value of the version
+            changes: list[tuple[Ranges, int | None, set[int]]] = []
+            dst = getattr(stmt, "dst", None)
+            if isinstance(dst, ailment.Expr.VirtualVariable) and dst.varid in extent and not is_phi(stmt):
+                ext = extent[dst.varid]
+                changed: Ranges = (ext,)
+                same: set[int] = set()
+                base, inserts = insert_chain(stmt.src, ext)
+                if isinstance(base, ailment.Expr.VirtualVariable) and extent.get(base.varid) == ext:
+                    if inserts is not None:
+                        # the stack slot keeps the bytes of the base outside the inserted ranges
+                        changed = merged([*dirty.get(base.varid, ()), *(r for r, _ in inserts)])
+                        for r, value in inserts:
+                            if (
+                                isinstance(value, ailment.Expr.VirtualVariable)
+                                and extent.get(value.varid) == r
+                                and not dirty.get(value.varid)
+                                and all(o is value or o[0][1] <= r[0] or r[1] <= o[0][0] for o in inserts if o[1] is not value)
+                            ):
+                                same.add(value.varid)
+                changes.append((changed, dst.varid, same))
+            elif isinstance(dst, ailment.Expr.VirtualVariable) and dst.varid in extent:
+                # a phi names the value that the stack slot holds and writes nothing
+                dirty.pop(dst.varid, None)
+            ret = getattr(stmt, "ret_expr", None)
+            if isinstance(ret, ailment.Expr.VirtualVariable) and ret.varid in extent:
+                changes.append(((extent[ret.varid],), ret.varid, set()))
+            clobbers = stmt.tags.get("clobber_stack_defs") or ()
+            for i in range(0, len(clobbers), 3):
+                changes.append((((clobbers[i + 1], clobbers[i + 1] + clobbers[i + 2] // 8),), None, set()))
+            for changed, defined, same in changes:
+                for ext, versions in by_extent.items():
+                    add = clipped(changed, ext)
+                    if not add:
+                        continue
+                    for u in versions:
+                        if u != defined and u not in same:
+                            dirty[u] = merged([*dirty.get(u, ()), *add])
+                if defined is not None:
+                    dirty.pop(defined, None)
+
+        class _Uses(AILBlockViewer):
+            # By-value reads of tracked versions. Each use has the atom idx, the version, the frame ranges that the
+            # statement overwrites anyway, and the frame range that is read if the read is a part of the version.
+            def __init__(self):
+                super().__init__()
+                self.uses: list[tuple[int, int, Ranges, tuple[int, int] | None]] = []
+
+            def _handle_Assignment(self, stmt_idx, stmt, block):
+                self._handle_expr(1, stmt.src, stmt_idx, stmt, block)
+
+            def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
+                if expr.op == "Reference" and isinstance(expr.operand, ailment.Expr.VirtualVariable):
+                    return None
+                return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
+
+            def _handle_Phi(self, expr_idx, expr, stmt_idx, stmt, block):
+                return None
+
+            def _handle_Insert(self, expr_idx, expr, stmt_idx, stmt, block):
+                node = expr
+                while isinstance(node, ailment.Expr.Insert):
+                    self._handle_expr(1, node.offset, stmt_idx, stmt, block)
+                    self._handle_expr(2, node.value, stmt_idx, stmt, block)
+                    node = node.base
+                if isinstance(node, ailment.Expr.VirtualVariable) and node.varid in extent:
+                    _, inserts = insert_chain(expr, extent[node.varid])
+                    self.uses.append((node.idx, node.varid, tuple(r for r, _ in inserts or ()), None))
+                else:
+                    self._handle_expr(0, node, stmt_idx, stmt, block)
+
+            def _handle_Extract(self, expr_idx, expr, stmt_idx, stmt, block):
+                base = expr.base
+                if (
+                    isinstance(base, ailment.Expr.VirtualVariable)
+                    and base.varid in extent
+                    and isinstance(expr.offset, ailment.Expr.Const)
+                    and expr.endness == "Iend_LE"
+                ):
+                    lo = extent[base.varid][0] + expr.offset.value
+                    self.uses.append((expr.idx, base.varid, (), (lo, lo + expr.size)))
+                    return None
+                return super()._handle_Extract(expr_idx, expr, stmt_idx, stmt, block)
+
+            def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
+                if expr.varid in extent:
+                    self.uses.append((expr.idx, expr.varid, (), None))
+
+        # a forward analysis that finds the bytes of the stack slot of each version that may hold another value
+        def join(states) -> dict[int, Ranges]:
+            out: dict[int, Ranges] = {}
+            for state in states:
+                for v, ranges in state.items():
+                    out[v] = merged([*out.get(v, ()), *ranges])
+            return out
+
+        outs: dict[tuple, dict[int, Ranges]] = {}
+        work = list(ail_graph)
+        queued = set(work)
+        while work:
+            block = work.pop(0)
+            queued.discard(block)
+            dirty = join(outs.get((pred.addr, pred.idx), {}) for pred in ail_graph.predecessors(block))
+            for stmt in block.statements:
+                transfer(stmt, dirty)
+            key = (block.addr, block.idx)
+            if outs.get(key) != dirty:
+                outs[key] = dirty
+                for succ in ail_graph.successors(block):
+                    if succ not in queued:
+                        queued.add(succ)
+                        work.append(succ)
+
+        # A version without a definition is never stale because it is the value that the stack slot holds at the read.
+        # We also do not treat a version as stale when its definition does not dominate the read.
+        defined: dict[int, tuple[ailment.Block, int]] = {}
+        for b in ail_graph:
+            for i, st in enumerate(b.statements):
+                for d in (getattr(st, "dst", None), getattr(st, "ret_expr", None)):
+                    if isinstance(d, ailment.Expr.VirtualVariable):
+                        defined[d.varid] = b, i
+        dominates = self._block_dominance(ail_graph)
+        blocks = {(b.addr, b.idx): b for b in ail_graph}
+
+        def reaches(v: int, block, idx: int | None) -> bool:
+            # an `idx` of None means the end of the block
+            def_block, def_idx = defined[v]
+            if def_block is block:
+                return idx is None or def_idx < idx
+            return dominates(def_block, block)
+
+        # The stale reads. Phi sources are read at the end of the predecessor.
+        # (block, statement index) -> expression idx -> (version, the part read or None for all of it)
+        Key = tuple[int, tuple[int, int] | None]
+        stale: defaultdict[tuple, dict[int, Key]] = defaultdict(dict)
+        stale_phi: defaultdict[tuple, set[tuple]] = defaultdict(set)
+        wanted: set[Key] = set()
+        for block in ail_graph:
+            dirty = join(outs.get((pred.addr, pred.idx), {}) for pred in ail_graph.predecessors(block))
+            for idx, stmt in enumerate(block.statements):
+                key = (block.addr, block.idx, idx)
+                if is_phi(stmt):
+                    for src, vvar in stmt.src.src_and_vvars:
+                        if (
+                            vvar is not None
+                            and src is not None
+                            and vvar.varid in defined
+                            and outs.get(tuple(src), {}).get(vvar.varid)
+                            and tuple(src) in blocks
+                            and reaches(vvar.varid, blocks[tuple(src)], None)
+                        ):
+                            stale_phi[key].add((tuple(src), vvar.varid))
+                            wanted.add((vvar.varid, None))
+                else:
+                    viewer = _Uses()
+                    viewer.walk_statement(stmt, block, idx)
+                    for atom, v, covers, part in viewer.uses:
+                        gone = dirty.get(v, ())
+                        if part is not None:
+                            gone = clipped(gone, part)
+                        if v in defined and gone and not covered(gone, covers) and reaches(v, block, idx):
+                            stale[key][atom] = (v, part)
+                            wanted.add((v, part))
+                transfer(stmt, dirty)
+        if not wanted:
+            return
+
+        # we create one temporary per version, or per part of a version that is read
+        temps: dict[Key, ailment.Expr.VirtualVariable] = {}
+        for v, part in sorted(wanted, key=lambda k: (k[0], k[1] or (0, 0), k[1] is not None)):
+            varid = self.vvar_id_start
+            self.vvar_id_start += 1
+            temps[(v, part)] = ailment.Expr.VirtualVariable(
+                self._ail_manager.next_atom(),
+                varid,
+                vvars[v].bits if part is None else (part[1] - part[0]) * self.project.arch.byte_width,
+                ailment.Expr.VirtualVariableCategory.TMP,
+                oident=varid,
+                ins_addr=vvars[v].tags.get("ins_addr"),
+            )
+        parts_of: defaultdict[int, list[Key]] = defaultdict(list)
+        for k in temps:
+            parts_of[k[0]].append(k)
+
+        def temp_of(k: Key) -> ailment.Expr.VirtualVariable:
+            t = temps[k]
+            return ailment.Expr.VirtualVariable(
+                self._ail_manager.next_atom(), t.varid, t.bits, t.category, oident=t.oident, **t.tags
+            )
+
+        def copies_of(v: int, ins_addr) -> list[ailment.Stmt.Assignment]:
+            out = []
+            e = vvars[v]
+            for k in parts_of[v]:
+                src = ailment.Expr.VirtualVariable(
+                    self._ail_manager.next_atom(), e.varid, e.bits, e.category, oident=e.oident, ins_addr=ins_addr
+                )
+                if k[1] is not None:
+                    offset = ailment.Expr.Const(self._ail_manager.next_atom(), k[1][0] - extent[v][0], self.project.arch.bits)
+                    src = ailment.Expr.Extract(
+                        self._ail_manager.next_atom(), temps[k].bits, src, offset, "Iend_LE", ins_addr=ins_addr
+                    )
+                out.append(ailment.Stmt.Assignment(self._ail_manager.next_atom(), temp_of(k), src, ins_addr=ins_addr))
+            return out
+
+        class _Rewriter(ailment.AILBlockRewriter):
+            targets: dict[int, Key] = {}
+
+            def _handle_Assignment(self, stmt_idx, stmt, block):
+                src = self._handle_expr(1, stmt.src, stmt_idx, stmt, block)
+                if src is not stmt.src and src != stmt.src:
+                    return ailment.Stmt.Assignment(stmt.idx, stmt.dst, src, **stmt.tags)
+                return stmt
+
+            def _handle_SideEffectStatement(self, stmt_idx, stmt, block):
+                expr = self._handle_expr(0, stmt.expr, stmt_idx, stmt, block)
+                if expr is not stmt.expr and expr != stmt.expr:
+                    return ailment.Stmt.SideEffectStatement(
+                        stmt.idx, expr, ret_expr=stmt.ret_expr, fp_ret_expr=stmt.fp_ret_expr, **stmt.tags
+                    )
+                return stmt
+
+            def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
+                if expr.op == "Reference" and isinstance(expr.operand, ailment.Expr.VirtualVariable):
+                    return expr
+                return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
+
+            def _handle_Extract(self, expr_idx, expr, stmt_idx, stmt, block):
+                k = self.targets.get(expr.idx)
+                if k is not None and k[1] is not None:
+                    return temp_of(k)
+                return super()._handle_Extract(expr_idx, expr, stmt_idx, stmt, block)
+
+            def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
+                k = self.targets.get(expr.idx)
+                return temp_of(k) if k is not None and k == (expr.varid, None) else expr
+
+        for block in ail_graph:
+            new_stmts = []
+            changed = False
+            pending: list[int] = []
+            phis_done = False
+            for idx, stmt in enumerate(block.statements):
+                if not phis_done and not is_phi(stmt) and not isinstance(stmt, ailment.Stmt.Label):
+                    phis_done = True
+                    for v in pending:
+                        new_stmts.extend(copies_of(v, stmt.tags.get("ins_addr")))
+                        changed = True
+                    pending = []
+                key = (block.addr, block.idx, idx)
+                if key in stale:
+                    rewriter = _Rewriter()
+                    rewriter.targets = stale[key]
+                    new_stmt = rewriter.walk_statement(stmt, block, idx)
+                    if new_stmt is not None and new_stmt is not stmt:
+                        stmt = new_stmt
+                        changed = True
+                elif key in stale_phi:
+                    hits = stale_phi[key]
+                    stmt = ailment.Stmt.Assignment(
+                        stmt.idx,
+                        stmt.dst,
+                        ailment.Expr.Phi(
+                            stmt.src.idx,
+                            stmt.src.bits,
+                            [
+                                (src, temp_of((vv.varid, None)) if vv is not None and (tuple(src), vv.varid) in hits else vv)
+                                for src, vv in stmt.src.src_and_vvars
+                            ],
+                            **stmt.src.tags,
+                        ),
+                        **stmt.tags,
+                    )
+                    changed = True
+                new_stmts.append(stmt)
+                for dst in (getattr(stmt, "dst", None), getattr(stmt, "ret_expr", None)):
+                    if isinstance(dst, ailment.Expr.VirtualVariable) and dst.varid in parts_of:
+                        if is_phi(stmt):
+                            pending.append(dst.varid)
+                        else:
+                            new_stmts.extend(copies_of(dst.varid, stmt.tags.get("ins_addr")))
+                        changed = True
+            for v in pending:
+                new_stmts.extend(copies_of(v, block.addr))
+                changed = True
+            if changed:
+                block.statements[:] = new_stmts
+
+    def _block_dominance(self, ail_graph: networkx.DiGraph):
+        idom = networkx.immediate_dominators(ail_graph, self._entry_block(ail_graph))
+
+        def dominates(a, b) -> bool:
+            while b is not a:
+                parent = idom.get(b)
+                if parent is None or parent is b:
+                    return False
+                b = parent
+            return True
+
+        return dominates
+
     def _hoist_calls(self, stmt: ailment.Stmt.Statement) -> tuple[list[ailment.Stmt.Statement], ailment.Stmt.Statement]:
         """
         Move the calls inside a statement into assignments to new temporaries in evaluation order.
@@ -3507,6 +3864,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         if final and self.vm_deobfuscation:
             self._materialize_store_defined_versions(ail_graph)
             slot_bound = self._slot_bound_versions(ail_graph)
+            self._split_stale_slot_reads(ail_graph, slot_bound)
         else:
             self._memory_vvars = None
         self._slot_bound_vvars = slot_bound

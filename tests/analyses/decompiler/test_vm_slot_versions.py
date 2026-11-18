@@ -157,6 +157,95 @@ class TestVMSlotVersions(unittest.TestCase):
         assert 2 in bound and 2 in clinic._memory_vvars
         assert 3 not in bound and 3 not in clinic._memory_vvars
 
+    def test_a_replaced_version_read_past_its_definition_s_reach_is_left_alone(self):
+        # if (c) { x1 = 5; f(&x1); x2 = 6; }  return x1;
+        # The definition of x1 does not dominate the read.
+        cond = ConditionalJump(1, _stack(9, -64), Const(2, 0x400010, 64), Const(3, 0x400020, 64), ins_addr=0x400000)
+        a = Block(0x400000, 4, statements=[cond])
+        b = Block(
+            0x400010,
+            4,
+            statements=[
+                Assignment(4, _stack(1, -32), Const(5, 5, 64), ins_addr=0x400010),
+                SideEffectStatement(6, Call(7, Const(8, 0x500000, 64), args=[_ref(_stack(1, -32))], bits=64)),
+                Assignment(9, _stack(2, -32), Const(10, 6, 64), ins_addr=0x400012),
+                Jump(11, Const(12, 0x400020, 64), ins_addr=0x400013),
+            ],
+        )
+        c = Block(0x400020, 4, statements=[Return(13, [_stack(1, -32)], ins_addr=0x400020)])
+        graph = networkx.DiGraph([(a, b), (a, c), (b, c)])
+        clinic = _clinic()
+        clinic._split_stale_slot_reads(graph, clinic._slot_bound_versions(graph))
+        # a temporary set at the definition would not be set on the other path, so the read stays a read of the slot
+        assert [v.varid for v in _vvars(c.statements[0])] == [1], c.statements
+        assert len(b.statements) == 4
+
+    def test_a_partial_read_of_a_replaced_version_is_judged_by_the_bytes_it_reads(self):
+        # x1 (16 bytes) = a; f(&x1); y (bytes 8..16 of the slot) = b; return x1[0:4] + x1[8:12]
+        x1 = lambda: _stack(1, -32, 128)
+        a = Block(
+            0x400000,
+            4,
+            statements=[
+                Assignment(1, x1(), Const(2, 5, 128), ins_addr=0x400000),
+                SideEffectStatement(3, Call(4, Const(5, 0x500000, 64), args=[_ref(x1())], bits=64)),
+                Assignment(6, _stack(2, -24), Const(7, 6, 64), ins_addr=0x400002),
+                Return(
+                    8,
+                    [
+                        BinaryOp(
+                            9,
+                            "Add",
+                            [
+                                Extract(10, 32, x1(), Const(11, 0, 64), "Iend_LE"),
+                                Extract(12, 32, x1(), Const(13, 8, 64), "Iend_LE"),
+                            ],
+                            bits=32,
+                        )
+                    ],
+                    ins_addr=0x400003,
+                ),
+            ],
+        )
+        graph = networkx.DiGraph()
+        graph.add_node(a)
+        clinic = _clinic()
+        clinic._split_stale_slot_reads(graph, clinic._slot_bound_versions(graph))
+
+        # the bytes at 0 still hold x1, and the bytes at 8 come from a temporary of their size set where x1 is defined
+        low, high = a.statements[-1].ret_exprs[0].operands
+        assert isinstance(low, Extract) and low.base.varid == 1, a.statements
+        assert isinstance(high, VirtualVariable) and high.was_tmp and high.bits == 32, a.statements
+        copy = a.statements[1]
+        assert copy.dst.varid == high.varid and isinstance(copy.src, Extract) and copy.src.offset.value == 8
+
+    def test_a_read_of_a_replaced_version_reads_a_temporary(self):
+        # `x1 = a; x2 = b; return x1 + x2`, where x1 and x2 are versions of one slot that the text keeps at its offset
+        a = Block(
+            0x400000,
+            4,
+            statements=[
+                Assignment(1, _stack(1, -32), Const(2, 5, 64), ins_addr=0x400000),
+                SideEffectStatement(3, Call(4, Const(5, 0x500000, 64), args=[_ref(_stack(1, -32))], bits=64)),
+                Assignment(6, _stack(2, -32), Const(7, 6, 64), ins_addr=0x400002),
+                Return(8, [BinaryOp(9, "Add", [_stack(1, -32), _stack(2, -32)], bits=64)], ins_addr=0x400003),
+            ],
+        )
+        graph = networkx.DiGraph()
+        graph.add_node(a)
+        clinic = _clinic()
+        bound = clinic._slot_bound_versions(graph)
+        assert {1, 2} <= bound
+        clinic._split_stale_slot_reads(graph, bound)
+
+        read = {v.varid: v for v in _vvars(a.statements[-1])}
+        assert 2 in read and 1 not in read, a.statements
+        (temp,) = [v for v in read.values() if v.varid != 2]
+        assert temp.was_tmp
+        # the temporary is assigned where the version is defined
+        copy = a.statements[1]
+        assert isinstance(copy, Assignment) and copy.dst.varid == temp.varid and copy.src.varid == 1, a.statements
+
 
 if __name__ == "__main__":
     unittest.main()
