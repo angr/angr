@@ -44,7 +44,34 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
             return None
         return Const(self.manager.next_atom(), struct.unpack("<I", packed)[0], from_bits, **const.tags)
 
+    def _narrow_sum(self, expr, bits: int) -> BinaryOp | None:
+        """
+        Get the low `bits` bits of `Add/Sub(Conv(bits->N, x), A)`, which is the sum of `x` and `A` at that width.
+        """
+        if not (isinstance(expr, BinaryOp) and expr.op in {"Add", "Sub"} and not expr.floating_point):
+            return None
+        op0, op1 = expr.operands
+        if not (
+            isinstance(op0, Convert)
+            and isinstance(op1, Const)
+            and isinstance(op1.value, int)
+            and op0.from_bits == bits
+            and op0.to_bits > bits >= 8
+            and Convert.TYPE_FP not in (op0.from_type, op0.to_type)
+        ):
+            return None
+        con = Const(op1.idx, op1.value & ((1 << bits) - 1), bits)
+        return BinaryOp(expr.idx, expr.op, [op0.operand, con], expr.signed, bits=bits, **expr.tags)
+
     def _optimize_BinaryOp(self, expr: BinaryOp):
+        if expr.op == "And" and isinstance(expr.operands[1], Const) and isinstance(expr.operands[1].value, int):
+            # (Conv(n->N, x) + A) & (2**n - 1)  ==>  Conv(n->N, x + A)
+            mask = expr.operands[1].value
+            bits = mask.bit_length()
+            if mask == (1 << bits) - 1:
+                narrow = self._narrow_sum(expr.operands[0], bits)
+                if narrow is not None:
+                    return Convert(self.manager.next_atom(), bits, expr.bits, False, narrow, **expr.tags)
         # TODO make this lhs/rhs agnostic
         if isinstance(expr.operands[0], Convert):  # noqa: SIM102
             # check: is the lhs convert an up-cast and is rhs a const?
@@ -112,32 +139,8 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                             **expr.tags,
                         )
 
-                elif (
-                    expr.op in {"Add", "Sub"}
-                    and from_bits >= 8
-                    and Convert.TYPE_FP not in (expr.operands[0].from_type, expr.operands[0].to_type)
-                    # The constant must survive narrowing, as itself or as a sign-extended negative.
-                    # For example, `0x6025a0 + zext(x)` is not `zext(x + 0xa0)`.
-                    and (
-                        expr.operands[1].value < (1 << from_bits)
-                        or expr.operands[1].value >= (1 << expr.operands[1].bits) - (1 << (from_bits - 1))
-                    )
-                ):
-                    # Add(Conv(32->64, expr), A) ==> Conv(32->64, Add(expr, A))
-                    # sub-byte operands (booleans) have no C type of that width; keep the wider add
-                    # a floating-point conversion stays outside: the rebuilt Convert and Add would be integer ones
-                    op0, op1 = expr.operands
-                    con = Const(op1.idx, op1.value, op0.from_bits)
-                    return Convert(
-                        op0.idx,
-                        op0.from_bits,
-                        op0.to_bits,
-                        op0.is_signed,
-                        BinaryOp(
-                            expr.idx, expr.op, [op0.operand, con], expr.signed, bits=op0.operand.bits, **expr.tags
-                        ),
-                        **op0.tags,
-                    )
+                # `Add(Conv(n->N, x), A)` is not `Conv(n->N, Add(x, A))` because the narrow sum drops the carry out of
+                # n bits. We keep the sum at the width where it is computed.
 
         # a more complex case
         # (Conv(expr) >> A) & B == C  ==>  (expr >> A) & B == C
@@ -274,6 +277,11 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                     floating_point=operand_expr.floating_point,
                     ins_addr=operand_expr.tags.get("ins_addr"),
                 )
+        if expr.to_bits < expr.from_bits and expr.from_type == expr.to_type == Convert.TYPE_INT:
+            # Conv(N->n, Conv(n->N, x) + A)  ==>  x + A at n bits
+            narrow = self._narrow_sum(operand_expr, expr.to_bits)
+            if narrow is not None:
+                return narrow
         if isinstance(operand_expr, BinaryOp) and not (
             operand_expr.floating_point and expr.from_type == Convert.TYPE_INT
         ):

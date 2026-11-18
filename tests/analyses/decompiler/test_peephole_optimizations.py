@@ -570,6 +570,33 @@ class TestPeepholeOptimizations(unittest.TestCase):
         assert r.operands[0] == x
         assert isinstance(r.operands[1], Const) and r.operands[1].value == 12
 
+    def test_sum_under_an_extension_keeps_its_width(self):
+        # `movsx eax, byte; add eax, 241`
+        # `sext(x) + 241` at 32 bits is not `sext(x + 241)` at 8 bits.
+        proj = angr.load_shellcode(b"\x90", "AMD64")
+        for signed, op, const in ((True, "Add", 241), (False, "Add", 128), (True, "Sub", 48), (False, "Sub", 1)):
+            mgr = Manager()
+            x = Register(mgr.next_atom(), 16, 8)
+            wide = Convert(mgr.next_atom(), 8, 32, signed, x)
+            expr = BinaryOp(mgr.next_atom(), op, [wide, Const(mgr.next_atom(), const, 32)], False, bits=32)
+            out = peephole_optimize_expr(expr, [cls(proj, proj.kb, mgr) for cls in EXPR_OPTS])
+
+            def value(e, v):
+                if isinstance(e, Register):
+                    return v & 0xFF
+                if isinstance(e, Const):
+                    return e.value & ((1 << e.bits) - 1)
+                if isinstance(e, Convert):
+                    r = value(e.operand, v)
+                    if e.to_bits > e.from_bits and e.is_signed and r >> (e.from_bits - 1):
+                        r -= 1 << e.from_bits
+                    return r & ((1 << e.to_bits) - 1)
+                a, b = (value(o, v) for o in e.operands)
+                return (a + b if e.op == "Add" else a - b) & ((1 << e.bits) - 1)
+
+            bad = [v for v in range(256) if value(out, v) != value(expr, v)]
+            assert not bad, f"{expr} => {out} differs at {bad[:4]}"
+
     def test_remove_redundant_shifts_preserves_sign_extension(self):
         # (x << N) Sar N is a sign-extension of the low (bits - N) bits and must NOT be turned into a
         # zero-extending bitmask. Regression test for the simplifier dropping the sign bit, decompiling
