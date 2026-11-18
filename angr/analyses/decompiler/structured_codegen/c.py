@@ -6103,6 +6103,22 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             lhs = self._fp_operand_bits(lhs, expr.operands[0].bits)
             rhs = self._fp_operand_bits(rhs, expr.operands[1].bits)
 
+        if expr.op == "Mull" and not expr.floating_point:
+            # A widening multiplication reads its operands with its own signedness, e.g. `imul dil`.
+            # A constant operand takes its value at that signedness, so 0x93 is -109.
+            bits = expr.operands[0].bits
+            lhs, rhs = self._compare_operands(lhs, rhs, bits, bool(expr.signed))
+            if expr.signed:
+                factors = []
+                for factor in (lhs, rhs):
+                    if isinstance(factor, CConstant) and isinstance(factor.value, int):
+                        value = factor.value & ((1 << bits) - 1)
+                        if value >> (bits - 1):
+                            ty = self.default_simtype_from_bits(max(bits, 32), signed=True)
+                            factor = CConstant(value - (1 << bits), ty, tags=factor.tags, codegen=self)
+                    factors.append(factor)
+                lhs, rhs = factors
+
         cmp_signed = None
         if expr.op in _ORDER_CMP_OPS and not expr.floating_point:
             cmp_signed = expr.signed
