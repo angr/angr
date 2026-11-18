@@ -338,6 +338,17 @@ class TestConvertRendering(unittest.TestCase):
         finally:
             del cfunc.unified_local_vars[wide_var]
 
+    def test_signed_widening_multiplier_prints_as_its_value(self):
+        # `imul dil` with the multiplier 0x93 computes the 8 x 8 -> 16 signed product, which multiplies by -109 and
+        # not by 147. The register reads as an int that holds the sign-extended byte.
+        reg = Expr.Register(1, 16, 8)
+        name = self.codegen._handle(reg).c_repr()
+        for signed, mult in ((True, -109), (False, 0x93)):
+            mull = Expr.BinaryOp(3, "Mull", [reg, Expr.Const(2, 0x93, 8)], signed, bits=16)
+            out = MakeTypecastsImplicit().handle(self.codegen._handle(mull))
+            for value in (0, 1, 0x7F, -128, -2, -1) if signed else (0, 1, 0x7F, 0x80, 0xFE, 0xFF):
+                assert c_value(out, {name: value}, 16) == (value * mult) & 0xFFFF, out.c_repr()
+
     def test_sign_blind_mark_holds_for_one_use_only(self):
         # A truth test and a widening assignment share an occurrence. The signedness of the occurrence only matters
         # in the widening assignment, and the cast of the widening assignment must not be lost.

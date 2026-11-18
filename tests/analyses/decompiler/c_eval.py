@@ -69,7 +69,7 @@ def c_eval(e, env: dict[str, int], declared: dict | None = None) -> tuple[int, i
             q = abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1)
             r = q if e.op == "Div" else a - q * b
         else:
-            r = {"Add": a + b, "Sub": a - b, "Mul": a * b, "And": a & b, "Or": a | b, "Xor": a ^ b}[e.op]
+            r = {"Add": a + b, "Sub": a - b, "Mul": a * b, "Mull": a * b, "And": a & b, "Or": a | b, "Xor": a ^ b}[e.op]
         return _wrap(r, bits, signed), bits, signed
     bits, signed = _ty((declared or {}).get(e.c_repr(), e.type))
     return _wrap(env[e.c_repr()], bits, signed), bits, signed
