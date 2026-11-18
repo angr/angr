@@ -1374,11 +1374,9 @@ class SimEngineVRAIL(
                     r1.data = claripy.ZeroExt(result_size - r1.data.size(), r1.data)
             return RichR(r0.data * r1.data, typevar=int_type_func(result_size), type_constraints=None)
 
+        # the double-width product is a value of its own, so we do not give it the type of an operand
         r = self.state.top(expr.bits)
-        return RichR(
-            r,
-            typevar=r0.typevar,  # FIXME: the size is probably changed
-        )
+        return RichR(r, typevar=int_type_func(result_size))
 
     @ail_binop_handler
     def _handle_binop_Div(self, expr):

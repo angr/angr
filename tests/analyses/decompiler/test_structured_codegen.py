@@ -112,6 +112,19 @@ class TestConvertRendering(unittest.TestCase):
             div = Expr.BinaryOp(2, "Div", operands, True, bits=bits)
             assert MakeTypecastsImplicit().handle(self.codegen._handle(div)).c_repr().endswith(f"{reg} / -3")
 
+    def test_widening_multiplication_does_not_widen_its_operand(self):
+        # mov rax, rdi; movabs rdx, 0x2492492492492493; mul rdx; mov rax, rdx; ret
+        # This code takes the high half of a 64 x 64 product, so the argument stays 64 bits wide.
+        code = bytes.fromhex("4889f8" "48ba9324499224499224" "48f7e2" "4889d0" "c3")
+        proj = angr.load_shellcode(code, arch="AMD64", load_address=0x400000)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        proj.analyses.CompleteCallingConventions()
+        dec = proj.analyses.Decompiler(proj.kb.functions[0x400000], cfg=cfg.model)
+        text = dec.codegen.text
+        assert "uint128_t a0" not in text and "__int128 a0" not in text, text
+        assert dec.codegen.cfunc.functy.args[0].size == 64, text
+        assert "(uint128_t)a0 * 2635249153387078803 >> 64" in text, text
+
     def test_high_bits_of_a_product_are_computed_at_its_width(self):
         # C multiplies two ints at 32 bits, so we keep the widening cast of the multiplicand, and we widen one
         # operand of a widening multiplication.
