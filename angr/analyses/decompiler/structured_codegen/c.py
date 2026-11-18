@@ -4914,11 +4914,19 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                 codegen=self,
             )
         if loop_node.sort == "for":
-            initializer = None if loop_node.initializer is None else self._handle(loop_node.initializer)
+            initializer = (
+                None
+                if loop_node.initializer is None or self._is_slot_reload(loop_node.initializer)
+                else self._handle(loop_node.initializer)
+            )
             return CForLoop(
                 None if self._is_self_assignment(initializer) else initializer,
                 None if loop_node.condition is None else self._handle(loop_node.condition),
-                None if loop_node.iterator is None else self._handle(loop_node.iterator),
+                (
+                    None
+                    if loop_node.iterator is None or self._is_slot_reload(loop_node.iterator)
+                    else self._handle(loop_node.iterator)
+                ),
                 None if loop_node.sequence_node is None else self._handle(loop_node.sequence_node, is_expr=False),
                 tags=tags,
                 codegen=self,
@@ -5018,6 +5026,8 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         # return CStatements([ CAILBlock(node) ])
         cstmts = []
         for stmt in node.statements:
+            if self._is_slot_reload(stmt):
+                continue
             try:
                 cstmt = self._handle(stmt, is_expr=False)
             except UnsupportedNodeTypeError:
@@ -5032,6 +5042,23 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             cstmts.append(cstmt)
 
         return CStatements(cstmts, codegen=self, addr=node.addr)
+
+    def _is_slot_reload(self, stmt) -> bool:
+        # in VM code, the load of a slot into a store-defined stack version of the same slot is a self-assignment
+        if not isinstance(stmt, Stmt.Assignment) or not stmt.tags.get("store_defined_version"):
+            return False
+        var = self._variable_map.variable(stmt.dst)
+        slot_var = self._variable_map.variable(stmt.src)
+        if var is None or slot_var is None:
+            return False
+        vmi = self.kb.dec_variables[self._func.addr]
+        unified = vmi.unified_variable(var) or var
+        # both sides must be the same variable at the same offset
+        return (
+            isinstance(unified, SimStackVariable)
+            and unified is (vmi.unified_variable(slot_var) or slot_var)
+            and (self._variable_map.variable_offset(stmt.dst) or 0) == (self._variable_map.variable_offset(stmt.src) or 0)
+        )
 
     @staticmethod
     def _is_self_assignment(cstmt) -> bool:
@@ -6302,7 +6329,9 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         return CReinterpret(src_type, dst_type, operand, tags=expr.tags, codegen=self)
 
     def _handle_MultiStatementExpression(self, expr: Expr.MultiStatementExpression, **kwargs):
-        cstmts = CStatements([self._handle(stmt, is_expr=False) for stmt in expr.stmts], codegen=self)
+        cstmts = CStatements(
+            [self._handle(stmt, is_expr=False) for stmt in expr.stmts if not self._is_slot_reload(stmt)], codegen=self
+        )
         cexpr = self._handle(expr.expr)
         return CMultiStatementExpression(cstmts, cexpr, tags=expr.tags, codegen=self)
 

@@ -246,6 +246,24 @@ class TestVMSlotVersions(unittest.TestCase):
         copy = a.statements[1]
         assert isinstance(copy, Assignment) and copy.dst.varid == temp.varid and copy.src.varid == 1, a.statements
 
+    def test_the_load_of_a_store_defined_version_at_its_own_slot_is_not_printed(self):
+        # sub rsp, 0x58; mov qword [rsp+0x30], 0; lea rdi, [rsp+0x38]; call rd; top: mov rax, [rsp+0x38]; test rax, rax;
+        # jz done; mov rcx, [rsp+0x30]; imul rcx, rcx, 33; mov [rsp+0x30], rcx; xor edx, edx; mov ecx, 10; div rcx;
+        # mov [rsp+8], rax; mov [rsp+0x38], rax; mov rax, [rsp+8]; mov [rsp+0x38], rax; jmp top;
+        # done: mov rax, [rsp+0x30]; add rsp, 0x58; ret       rd: mov qword [rdi], 1234; ret
+        code = bytes.fromhex(
+            "4883ec5848c744243000000000488d7c2438e842000000488b4424384885c0742e488b4c2430486bc92148894c243031d2b90a0000"
+            "0048f7f148894424084889442438488b4424084889442438ebc8488b4424304883c458c348c707d2040000c3"
+        )
+        proj = angr.load_shellcode(code, "AMD64", load_address=0x400000, start_offset=0)
+        cfg = proj.analyses.CFGFast(normalize=True, function_starts=[0x400000], fail_fast=True, show_progressbar=False)
+        proj.analyses.CompleteCallingConventions(recover_variables=False)
+        dec = proj.analyses.Decompiler(cfg.functions[0x400000], cfg=cfg, fail_fast=True, vm_deobfuscation=True)
+        text = dec.codegen.text
+        # the variable that the callee wrote is read as it is, and is not assigned from its own memory first
+        assert "sub_400059(&i);" in text, text
+        assert "&i;" not in text, text
+
 
 if __name__ == "__main__":
     unittest.main()
