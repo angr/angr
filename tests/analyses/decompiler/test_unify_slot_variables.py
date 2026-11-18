@@ -69,6 +69,17 @@ class TestUnifySlotVariables(unittest.TestCase):
             # moves when a callee or a frame read may read both variables.
             assert got == at_slot, memory_vvars
 
+    def test_versions_of_a_slot_read_as_memory_are_one_variable(self):
+        # each case maps the slot vvars to whether two versions that liveness reports as interfering are one variable
+        for slot_vvars, one in ((None, False), ({1}, False), ({1, 2}, True)):
+            manager = _manager()
+            first = _stack(manager, -0x20, 1)
+            second = _stack(manager, -0x20, 2)
+            manager.unify_variables(interference=networkx.Graph([(1, 2)]), vvar_classes={}, slot_vvars=slot_vvars)
+            # Both versions are what the slot holds. Clinic leaves no by-value read of one version after the other
+            # version is assigned.
+            assert _same(manager, first, second) is one, slot_vvars
+
 
 if __name__ == "__main__":
     unittest.main()

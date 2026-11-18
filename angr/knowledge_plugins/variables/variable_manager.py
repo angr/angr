@@ -1575,6 +1575,15 @@ class VariableManagerInternal(Serializable):
                             continue
                         if self._stack_vars_are_slot_reuse(v1, v2):
                             continue
+                        if (
+                            slot_vvars
+                            and v1.size == v2.size
+                            and not class_sets(class1)[0].isdisjoint(slot_vvars)
+                            and not class_sets(class2)[0].isdisjoint(slot_vvars)
+                        ):
+                            # both variables are the slot as memory reads the slot, so we unify them
+                            unify(v1, v2)
+                            continue
                         # we must not merge interfering variables
                         if not class_sets(class1)[1].isdisjoint(class_sets(class2)[0]):
                             if memory_vvars is not None:
