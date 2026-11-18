@@ -431,6 +431,21 @@ class TestConvertRendering(unittest.TestCase):
                         codegen=self.codegen)
         assert MakeTypecastsImplicit().handle(div).lhs is same
 
+    def test_ordered_variable_declared_as_a_pointer_is_cast(self):
+        # a 32-bit integer occurrence of a variable declared as a pointer, where `l > v` must not compare addresses
+        arch = self.codegen.project.arch
+        param = self.codegen.cfunc.arg_list[0]
+        int_ty = SimTypeInt(signed=True).with_arch(arch)
+        occurrence = CVariable(param.variable, unified_variable=param.unified_variable, variable_type=int_ty,
+                               codegen=self.codegen)
+        cmp = CBinaryOp("CmpGT", CConstant(7, int_ty, codegen=self.codegen), occurrence, signed=True,
+                        codegen=self.codegen)
+        walker = MakeTypecastsImplicit()
+        var = param.unified_variable if param.unified_variable is not None else param.variable
+        walker._declared[var] = SimTypePointer(SimTypeChar()).with_arch(arch)
+        cmp = walker.handle(cmp)
+        assert isinstance(cmp.rhs, CTypeCast) and cmp.rhs.dst_type == int_ty and cmp.rhs.expr is occurrence
+
     def test_compared_variable_declared_with_the_other_signedness_is_cast(self):
         # the declaration is char and this occurrence is unsigned, so an unsigned comparison must not read it as signed
         arch = self.codegen.project.arch
