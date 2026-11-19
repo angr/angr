@@ -619,6 +619,13 @@ class TestConvertRendering(unittest.TestCase):
         signed_g = CTypeCast(g.type, SimTypeChar(signed=True).with_arch(arch), g, codegen=self.codegen)
         const, terms = extract_terms(CBinaryOp("Sub", p, signed_g, codegen=self.codegen))
         assert const == 0 and terms == [(1, p), (-1, signed_g)]
+        # `u` is unsigned in `(long long)(int)u` from `movzbl; movzbl; sub; movslq`. The term is the sign-fixing cast.
+        u = CVariable(SimRegisterVariable(48, 4), variable_type=SimTypeInt(signed=False).with_arch(arch),
+                      codegen=self.codegen)
+        fixed = CTypeCast(u.type, SimTypeInt(signed=True).with_arch(arch), u, codegen=self.codegen)
+        wide = CTypeCast(fixed.type, SimTypeLongLong(signed=True).with_arch(arch), fixed, codegen=self.codegen)
+        const, terms = extract_terms(CBinaryOp("Add", p, wide, codegen=self.codegen))
+        assert const == 0 and terms == [(1, p), (1, fixed)]
         # we drop a cast that does not change how the term is extended
         same_g = CTypeCast(g.type, SimTypeChar(signed=False).with_arch(arch), g, codegen=self.codegen)
         assert extract_terms(CBinaryOp("Sub", p, same_g, codegen=self.codegen))[1] == [(1, p), (-1, g)]

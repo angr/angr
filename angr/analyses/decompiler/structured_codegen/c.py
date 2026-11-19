@@ -328,6 +328,12 @@ def extract_terms(expr: CExpression) -> tuple[int, list[tuple[int, CExpression]]
         if d is not None and d[0] < expr.codegen.project.arch.bits and is_sign_fixing_cast(expr):
             # the address arithmetic extends the term with the cast's signedness
             return 0, [(1, expr)]
+        inner = expr.expr
+        if d is not None and isinstance(inner, CTypeCast) and expr.type is not None:
+            i = int_width_and_signedness(unpack_typeref(inner.dst_type))
+            if i is not None and i[0] < d[0] and i[0] < expr.codegen.project.arch.bits and is_sign_fixing_cast(inner):
+                # `(long long)(int)x` with an unsigned x widens x as the inner cast says
+                return 0, [(1, inner)]
         expr = MakeTypecastsImplicit.collapse(expr.dst_type, expr.expr)
     if (
         isinstance(expr, CTypeCast)
