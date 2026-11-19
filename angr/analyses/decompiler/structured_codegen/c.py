@@ -7673,6 +7673,13 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         if id(obj) in self._low_parts:
             # we reach this cast again through a shared expression
             return obj
+        if isinstance(obj, CKeptCast):
+            # we handle the operand like the operand of any cast and keep the cast
+            self._collapse_plain_cast(obj, under_extension, keep_widening)
+            return obj
+        return self._collapse_plain_cast(obj, under_extension, keep_widening)
+
+    def _collapse_plain_cast(self, obj: CTypeCast, under_extension: bool, keep_widening: bool) -> CExpression:
         outer = self._take_low_bits(obj)
         self._mark_cast_operand(obj)
         ws = int_width_and_signedness(unpack_typeref(obj.dst_type))
