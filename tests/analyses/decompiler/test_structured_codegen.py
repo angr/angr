@@ -569,6 +569,41 @@ class TestConvertRendering(unittest.TestCase):
                     q = abs(value) // abs(d) * (1 if (value < 0) == (d < 0) else -1)
                     assert c_value(div, {v.c_repr(): d}, 64) == q & 0xFFFFFFFFFFFFFFFF, div.c_repr()
 
+    def test_narrow_shifts_and_rotations_read_their_operand_at_its_width(self):
+        # The 8-bit VM arithmetic is `rol8(ror8(205 ^ x) - 1)`, `(~x) >> 4`, `((x | y) + 1) >> 4` and `sar8(x - 3, 2)`.
+        # C computes the operands as ints. The rotation macros rotate at the width of the type of their operand.
+        x = Expr.Register(1, 16, 8)
+        y = Expr.Register(2, 24, 8)
+
+        ids = iter(range(9000, 9999))  # the code generator caches by expression, so each expression is new
+
+        def c(v, bits=8):
+            return Expr.Const(next(ids), v, bits)
+
+        def op(name, a, b, signed=False):
+            return Expr.BinaryOp(next(ids), name, [a, b], signed, bits=a.bits)
+
+        def rol(v, k):
+            return ((v << k) | (v >> (8 - k))) & 0xFF
+
+        cases = [
+            (op("Rol", op("Sub", op("Ror", op("Xor", c(205), x), c(1)), c(1)), c(1)),
+             lambda a, b: rol((rol(205 ^ a, 7) - 1) & 0xFF, 1)),
+            (op("Shr", Expr.UnaryOp(next(ids), "BitwiseNeg", x, bits=8), c(4)), lambda a, b: (~a & 0xFF) >> 4),
+            (op("Shr", op("Add", op("Or", x, y), c(1)), c(4)), lambda a, b: (((a | b) + 1) & 0xFF) >> 4),
+            (op("Sar", op("Sub", x, c(3)), c(2)),
+             lambda a, b: (((a - 3) & 0xFF) - (256 if (a - 3) & 0x80 else 0)) >> 2 & 0xFF),
+            (op("Ror", op("Add", x, y), c(3)), lambda a, b: rol((a + b) & 0xFF, 5)),
+        ]
+        uchar = SimTypeChar(signed=False).with_arch(self.codegen.project.arch)
+        nx, ny = self.codegen._handle(x).c_repr(), self.codegen._handle(y).c_repr()
+        for expr, want in cases:
+            out = MakeTypecastsImplicit().handle(self.codegen._handle(expr))
+            for a in (0, 1, 2, 3, 4, 0x7F, 0x80, 0x84, 0xCC, 0xCD, 0xFE, 0xFF):
+                for b in (0, 1, 0x80, 0xFF):
+                    got = c_value(out, {nx: a, ny: b}, 8, {nx: uchar, ny: uchar})
+                    assert got == want(a, b), (out.c_repr(), a, b, got, want(a, b))
+
     def test_sign_blind_mark_holds_for_one_use_only(self):
         # A truth test and a widening assignment share an occurrence. The signedness of the occurrence only matters
         # in the widening assignment, and the cast of the widening assignment must not be lost.

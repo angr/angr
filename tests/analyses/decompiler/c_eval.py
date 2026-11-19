@@ -65,6 +65,13 @@ def c_eval(e, env: dict[str, int], declared: dict | None = None) -> tuple[int, i
     if isinstance(e, CBinaryOp):
         a, ab, asg = _promote(*c_eval(e.lhs, env, declared))
         b, bb, bsg = _promote(*c_eval(e.rhs, env, declared))
+        if e.op in {"Rol", "Ror"}:
+            # the rotation macros rotate at the width of the unpromoted type of their first operand
+            v, w, sg = c_eval(e.lhs, env, declared)
+            v &= (1 << w) - 1
+            k = b % w if e.op == "Rol" else (w - b % w) % w
+            r = ((v << k) | (v >> (w - k))) & ((1 << w) - 1) if k else v
+            return _wrap(r, w, sg), w, sg
         if e.op in {"Shl", "Shr", "Sar"}:
             r = a << b if e.op == "Shl" else _wrap(a, ab, asg) >> b
             return _wrap(r, ab, asg), ab, asg

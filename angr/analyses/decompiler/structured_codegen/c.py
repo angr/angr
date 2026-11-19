@@ -6293,6 +6293,9 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                 shifted = self.default_simtype_from_bits(bits, signed=expr.op == "Sar")
                 lhs = CKeptCast(None, shifted, lhs, codegen=self)
 
+        if expr.op in {"Rol", "Ror", "Shr", "Sar"} and not expr.floating_point and expr.operands[0].bits in {8, 16}:
+            lhs = self._narrow_shift_operand(expr.op, lhs, expr.operands[0].bits)
+
         div_signed = None
         if expr.op in {"Div", "Mod"} and not expr.floating_point:
             # a division reads its operands with its own signedness
@@ -6412,6 +6415,47 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             # two pointers of the same type are compared as addresses
             return lhs, rhs
         return self._compare_operand(lhs, bits, signed), self._compare_operand(rhs, bits, signed)
+
+    def _narrow_shift_operand(self, op: str, operand: CExpression, bits: int) -> CExpression:
+        """
+        Get the operand of an 8-bit or 16-bit shift or rotation as C must read it.
+
+        C computes narrow arithmetic as an int. A rotation macro rotates at the width of the type of its operand, and
+        a right shift brings down the bits of the int above the narrow width.
+        We cast the operand to the narrow width with the signedness of the shift, unless the operand is already
+        printed with that type or, for a shift, the int value is the narrow value extended.
+        """
+        signed = op == "Sar"
+        if op in {"Rol", "Ror"}:
+            ws = int_width_and_signedness(unpack_typeref(operand.type)) if operand.type is not None else None
+            if ws is not None and ws[0] == bits and not is_promoted_arithmetic(operand) and not isinstance(
+                operand, CConstant
+            ):
+                return operand
+        elif self._int_value_is_narrow(operand, bits, signed):
+            return operand
+        return CKeptCast(None, self.default_simtype_from_bits(bits, signed=signed), operand, codegen=self)
+
+    def _int_value_is_narrow(self, expr: CExpression, bits: int, signed: bool) -> bool:
+        """Check if the int C computes for `expr` is its low `bits` bits extended with the given signedness."""
+        if isinstance(expr, CConstant):
+            return isinstance(expr.value, int) and 0 <= expr.value < 1 << (bits - 1)
+        if isinstance(expr, CBinaryOp):
+            if expr.op in _TRUTH_OPS:
+                return True
+            if expr.op in {"And", "Or", "Xor"}:
+                fits = [self._int_value_is_narrow(o, bits, signed) for o in (expr.lhs, expr.rhs)]
+                if all(fits):
+                    return True
+                # a mask without high bits clears the high bits of the other operand
+                return expr.op == "And" and not signed and any(
+                    f and self._int_value_is_narrow(o, bits, False) for f, o in zip(fits, (expr.lhs, expr.rhs))
+                )
+            return False
+        if is_promoted_arithmetic(expr):
+            return False
+        ws = int_width_and_signedness(unpack_typeref(expr.type)) if expr.type is not None else None
+        return ws is not None and ws[0] == bits and ws[1] == signed
 
     def _compare_operand(self, operand: CExpression, bits: int, signed: bool) -> CExpression:
         """
