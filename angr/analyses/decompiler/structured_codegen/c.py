@@ -2675,8 +2675,18 @@ class CBinaryOp(CExpression, BinaryOpNode):
         elif self.op == "Scale":
             # ldexp(x, n): the integer exponent does not take part in the result type
             self._type = self.lhs.type
+        elif self.op == "Concat" and self._concat_type() is not None:
+            self._type = self._concat_type()
         else:
             self._type = self.common_type
+
+    def _concat_type(self) -> SimType | None:
+        # `hi:lo` is as wide as both halves together
+        hi = int_width_and_signedness(unpack_typeref(self.lhs.type)) if self.lhs.type is not None else None
+        lo = int_width_and_signedness(unpack_typeref(self.rhs.type)) if self.rhs.type is not None else None
+        if hi is None or lo is None or hi[0] + lo[0] not in {16, 32, 64}:
+            return None
+        return self.codegen.default_simtype_from_bits(hi[0] + lo[0], signed=False).with_arch(self.codegen.project.arch)
 
     @staticmethod
     def compute_common_type(op: str, lhs_ty: SimType, rhs_ty: SimType) -> SimType:
@@ -6500,7 +6510,10 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         ):
             # this is a problem. sign-extension only happens when the SOURCE of the cast is signed
             # a child whose type has no size (e.g., a function or a bottom type) is as wide as the conversion says
-            child_bits = child.type.size if child.type.size is not None else expr.from_bits
+            # The conversion reads `from_bits` bits, so we prefer `from_bits` to the width of the child type.
+            child_bits = expr.from_bits if expr.from_bits in _CAST_TYPES_BY_BITS else child.type.size
+            if child_bits is None:
+                child_bits = expr.from_bits
             child_ty = self.default_simtype_from_bits(child_bits, expr.is_signed)
             child = CTypeCast(None, child_ty, child, codegen=self)
         if (

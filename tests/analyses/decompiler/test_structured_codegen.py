@@ -468,6 +468,21 @@ class TestConvertRendering(unittest.TestCase):
         access = cg._access(addr, SimTypeShort().with_arch(arch), False)
         assert "(short *)" in access.c_repr(), access.c_repr()
 
+    def test_sign_extension_reads_the_width_the_conversion_says(self):
+        # `idiv cx` computes `sext64(dx:ax)`, where `dx:ax` is a 32-bit concatenation that the code generator types
+        # as a short. The sign-fixing cast under the widening must not truncate `dx:ax = 0x00010000` to 16 bits.
+        hi, lo = Expr.Register(1, 16, 16), Expr.Register(2, 24, 16)
+        concat = Expr.BinaryOp(3, "Concat", [hi, lo], False, bits=32)
+        out = MakeTypecastsImplicit().handle(self.codegen._handle(Expr.Convert(4, 32, 64, True, concat)))
+        leaf = out
+        while isinstance(leaf, CTypeCast):
+            assert leaf.dst_type.size >= 32, out.c_repr()
+            leaf = leaf.expr
+        int32 = SimTypeInt(signed=False).with_arch(self.codegen.project.arch)
+        for value in (0x00010000, 0x7FFFFFFF, 0x80000000, 0xFFFF0001):
+            want = (value - (1 << 32) if value >> 31 else value) & 0xFFFFFFFFFFFFFFFF
+            assert c_value(out, {leaf.c_repr(): value}, 64, {leaf.c_repr(): int32}) == want, out.c_repr()
+
     def test_sign_blind_mark_holds_for_one_use_only(self):
         # A truth test and a widening assignment share an occurrence. The signedness of the occurrence only matters
         # in the widening assignment, and the cast of the widening assignment must not be lost.

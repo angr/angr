@@ -33,6 +33,10 @@ def c_eval(e, env: dict[str, int], declared: dict | None = None) -> tuple[int, i
     Return the value, the number of bits and the signedness of the expression in C.
     `declared` maps the `c_repr` of a variable to the declared type of the variable.
     """
+    if not isinstance(e, CConstant) and e.c_repr() in env:
+        # an opaque operand that has a value in `env`, like a variable
+        bits, signed = _ty((declared or {}).get(e.c_repr(), e.type))
+        return _wrap(env[e.c_repr()], bits, signed), bits, signed
     if isinstance(e, CConstant):
         text = e.c_repr().lstrip("-").lower()
         value = int(text, 16 if text.startswith("0x") else 10)
