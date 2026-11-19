@@ -1818,12 +1818,14 @@ class CSwitchCase(CStatement):
     Represents a switch-case statement in C.
     """
 
-    __slots__ = ("cases", "default", "switch")
+    __slots__ = ("cases", "default", "switch", "switch_bits")
 
-    def __init__(self, switch: CExpression, cases, default, **kwargs):
+    def __init__(self, switch: CExpression, cases, default, switch_bits: int | None = None, **kwargs):
         super().__init__(**kwargs)
 
         self.switch = switch
+        # the width the labels were recovered at
+        self.switch_bits = switch_bits
         self.cases: list[tuple[int | tuple[int], CStatements]] = cases
         self.default = default
 
@@ -5215,7 +5217,8 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         cases = [(idx, self._handle(case, is_expr=False)) for idx, case in node.cases.items()]
         default = self._handle(node.default_node, is_expr=False) if node.default_node is not None else None
         tags = {"ins_addr": node.addr}
-        return CSwitchCase(switch_expr, cases, default=default, tags=tags, codegen=self)
+        bits = getattr(node.switch_expr, "bits", None)
+        return CSwitchCase(switch_expr, cases, default=default, switch_bits=bits, tags=tags, codegen=self)
 
     def _handle_IncompleteSwitchCase(self, node: IncompleteSwitchCaseNode, **kwargs):
         head = self._handle(node.head, is_expr=False)
@@ -7115,9 +7118,29 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
 
     def handle_CSwitchCase(self, obj):
         obj.switch = self._handle_promoted_operand(obj.switch)
-        obj.cases = [(case, self.handle(body)) for case, body in obj.cases]
+        obj.cases = [(self._case_labels(obj, case), self.handle(body)) for case, body in obj.cases]
         obj.default = self.handle(obj.default)
         return obj
+
+    def _case_labels(self, obj: CSwitchCase, labels):
+        """
+        Convert case labels to the values that C reads from the printed switch expression.
+        Labels recovered from a compare narrower than int are bit patterns of that width. An unsigned expression
+        of that width is 248 and never -8, and a signed expression is never 248.
+        Labels of int width and above are returned unchanged, because C converts them to the type of the expression.
+        """
+        ty = self._printed_type(obj.switch)
+        ws = None if ty is None else int_width_and_signedness(unpack_typeref(ty))
+        if ws is None or ws[0] >= 32 or ws[0] != obj.switch_bits:
+            return labels
+
+        def as_read(label):
+            if not isinstance(label, int) or isinstance(label, bool):
+                return label
+            value = label & ((1 << ws[0]) - 1)
+            return value - (1 << ws[0]) if ws[1] and value >> (ws[0] - 1) else value
+
+        return as_read(labels) if isinstance(labels, int) else tuple(as_read(label) for label in labels)
 
     @classmethod
     def collapse(cls, dst_ty: SimType, child: CExpression) -> CExpression:
