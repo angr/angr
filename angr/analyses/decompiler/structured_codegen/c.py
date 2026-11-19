@@ -7068,13 +7068,22 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             self._handling.pop()
 
     def _mark_sign_blind(self, expr) -> None:
-        # The mark only holds while we handle the consumer that set the mark. An expression can be shared, and
-        # its next consumer may depend on its signedness.
+        # The mark only holds for the operands of the consumer that set the mark. An expression can be shared,
+        # and its next consumer may depend on its signedness, even when the next consumer is nested in the
+        # first one.
         self._sign_blind[id(expr)] = (expr, self._handling[-1] if self._handling else None)
 
     def _is_sign_blind(self, expr) -> bool:
         mark = self._sign_blind.get(id(expr))
-        return mark is not None and (mark[1] is None or any(mark[1] is o for o in self._handling))
+        if mark is None:
+            return False
+        if mark[1] is None:
+            return True
+        stack = self._handling
+        if stack and stack[-1] is expr:
+            # the expression is being handled, so its consumer is the construct below
+            return len(stack) > 1 and stack[-2] is mark[1]
+        return bool(stack) and stack[-1] is mark[1]
 
     def handle_CWhileLoop(self, obj):
         self._mark_sign_blind(obj.condition)

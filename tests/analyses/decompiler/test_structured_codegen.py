@@ -25,6 +25,7 @@ from angr.analyses.decompiler.structured_codegen.c import (
     CGoto,
     CIfBreak,
     CIndexedVariable,
+    CIfElse,
     CReturn,
     CStatements,
     CSwitchCase,
@@ -535,9 +536,19 @@ class TestConvertRendering(unittest.TestCase):
         x = CVariable(SimRegisterVariable(72, 4), variable_type=int_ty, codegen=self.codegen)
         cfunc.unified_local_vars[var] = [(decl, decl.type)]
         try:
-            for first in ("not", "eq", "none"):
+            for first in ("not", "eq", "none", "if"):
                 v = CVariable(var, unified_variable=var, variable_type=schar, codegen=self.codegen)
                 walker = MakeTypecastsImplicit()
+                if first == "if":
+                    # `if (v) x = v;` where the second use is inside the construct whose condition is the first use
+                    stmt = CAssignment(x, v, codegen=self.codegen)
+                    body = CStatements([stmt], codegen=self.codegen)
+                    walker.handle(CIfElse([(v, body)], codegen=self.codegen))
+                    for byte in (0x7F, 0x80, 0xFF):
+                        want = (byte - 256 if byte >> 7 else byte) & 0xFFFFFFFF
+                        got = c_value(body.statements[0].rhs, {v.c_repr(): byte}, 32, {v.c_repr(): uchar})
+                        assert got == want, body.statements[0].c_repr()
+                    continue
                 if first == "not":
                     walker.handle(CUnaryOp("Not", v, codegen=self.codegen))
                 elif first == "eq":
