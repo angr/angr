@@ -7,7 +7,8 @@ import unittest
 import networkx
 
 import angr
-from angr.ailment.expression import VirtualVariable, VirtualVariableCategory
+from angr.ailment import Assignment, Block
+from angr.ailment.expression import Const, VirtualVariable, VirtualVariableCategory
 from angr.analyses.decompiler.clinic import Clinic
 from angr.code_location import CodeLocation
 from angr.sim_type import SimTypeInt, SimTypeLongLong
@@ -83,6 +84,37 @@ class TestVMDeclaredWidth(unittest.TestCase):
         assert codegen._handle_VirtualVariable(atom(1, 32, narrow)).c_repr() == "(unsigned int)v0"
         assert codegen._handle_VirtualVariable(atom(1, 32, narrow), lvalue=True).c_repr() == "*(unsigned int *)&v0"
         assert codegen._widest_scalar_type(manager.unified_variable(wide)).size == 64
+
+    def test_a_temporary_shared_by_vvars_of_different_sizes_has_the_widest_size(self):
+        proj = _project()
+        cfg = proj.analyses.CFGFast(normalize=True, function_starts=[0x400000], show_progressbar=False)
+        func = cfg.functions[0x400000]
+
+        def tmp(idx, varid, bits):
+            return VirtualVariable(idx, varid, bits, VirtualVariableCategory.TMP, oident=varid, ins_addr=0x400000)
+
+        # out-of-SSA maps the 4-byte vvar 1 and the 8-byte vvar 2 to one variable
+        narrow = Assignment(0, tmp(1, 1, 32), Const(2, 7, 32), ins_addr=0x400000)
+        wide = Assignment(3, tmp(4, 2, 64), Const(5, 9, 64), ins_addr=0x400000)
+        graph = networkx.DiGraph()
+        graph.add_node(Block(0x400000, 1, statements=[narrow, wide]))
+
+        clinic = object.__new__(Clinic)
+        clinic.vm_deobfuscation = True
+        clinic._slot_bound_vvars = set()
+        assert clinic._mixed_vvar_sizes(graph, {1: 2}) == {2: 8}
+        clinic._slot_bound_vvars = None
+        assert clinic._mixed_vvar_sizes(graph, {1: 2}) is None
+
+        for vvar_sizes, size in ((None, 4), ({2: 8}, 8)):
+            kb = angr.KnowledgeBase(proj)
+            kb.functions = cfg.kb.functions
+            proj.analyses.VariableRecoveryFast(
+                func, func_graph=graph, kb=kb, track_sp=False, vvar_to_vvar={1: 2}, vvar_sizes=vvar_sizes
+            )
+            manager = kb.variables[0x400000]
+            (variable,) = [var for var, varids in manager._variable_to_vvarids.items() if varids == {1, 2}]
+            assert variable.size == size, vvar_sizes
 
 
 if __name__ == "__main__":

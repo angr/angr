@@ -307,6 +307,7 @@ class VariableRecoveryFast(ForwardAnalysis, VariableRecoveryBase):  # pylint:dis
         variable_map=None,
         flavor: str | None = None,
         multi_value_returns: bool = False,
+        vvar_sizes: dict[int, int] | None = None,
     ):
         self._variable_map = variable_map
         # Rust types are a decompilation-flavor decision, not a property of the binary
@@ -387,6 +388,7 @@ class VariableRecoveryFast(ForwardAnalysis, VariableRecoveryBase):  # pylint:dis
             variable_map=self._variable_map,
             flavor=flavor,
             multi_value_returns=multi_value_returns,
+            vvar_sizes=vvar_sizes,
         )
         self._vex_engine: SimEngineVRVEX = SimEngineVRVEX(self.project, self.kb, call_info=call_info)
 

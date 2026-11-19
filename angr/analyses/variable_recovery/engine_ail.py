@@ -59,6 +59,7 @@ class SimEngineVRAIL(
         flavor: str | None = None,
         stack_region_vars=None,
         multi_value_returns: bool = False,
+        vvar_sizes: dict[int, int] | None = None,
         **kwargs,
     ):
         super().__init__(
@@ -72,6 +73,8 @@ class SimEngineVRAIL(
         self._reference_spoffset: bool = False
         self.call_info = call_info or {}
         self.vvar_to_vvar = vvar_to_vvar
+        # mapped vvar ID to the size of a register or temporary variable whose vvars differ in size
+        self.vvar_sizes = vvar_sizes
         self.type_lifter = type_lifter
         self.func_ret_var = func_ret_var
         # the words of a return are separate values (Go), not one value split across registers

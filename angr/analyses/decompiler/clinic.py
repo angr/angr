@@ -4333,6 +4333,30 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
 
         return ail_graph
 
+    def _mixed_vvar_sizes(self, ail_graph: networkx.DiGraph, vvar2vvar: dict[int, int]) -> dict[int, int] | None:
+        """
+        For VM code, out-of-SSA may give one variable to register vvars and temporary vvars of different sizes, e.g.,
+        a phi over a narrower version of a stack slot.
+        Return the widest size of each of these variables, keyed by the mapped vvar ID.
+        """
+        if not (self.vm_deobfuscation and self._slot_bound_vvars is not None):
+            return None
+        sizes: defaultdict[int, set[int]] = defaultdict(set)
+
+        class _Sizes(AILBlockViewer):
+            def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
+                if expr.was_reg or expr.was_tmp:
+                    sizes[vvar2vvar.get(expr.varid, expr.varid)].add(expr.size)
+
+        viewer = _Sizes()
+        for block in ail_graph:
+            viewer.walk(block)
+            for stmt in block.statements:
+                for dst in (getattr(stmt, "dst", None), getattr(stmt, "ret_expr", None)):
+                    if isinstance(dst, ailment.Expr.VirtualVariable):
+                        viewer._handle_VirtualVariable(0, dst, 0, stmt, block)
+        return {varid: max(s) for varid, s in sizes.items() if len(s) > 1}
+
     def _seed_stack_regions(
         self,
         vvar2vvar: dict[int, int],
@@ -4840,6 +4864,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             flavor=self.flavor,
             stack_region_vars=stack_region_vars,
             multi_value_returns=self.flavor == Flavors.GO_FLAVOR,
+            vvar_sizes=self._mixed_vvar_sizes(ail_graph, vvar2vvar),
         )
         # get ground-truth types
         var_manager = tmp_kb.variables[self.function.addr]
