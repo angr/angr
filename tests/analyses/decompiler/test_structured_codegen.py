@@ -604,6 +604,26 @@ class TestConvertRendering(unittest.TestCase):
                     got = c_value(out, {nx: a, ny: b}, 8, {nx: uchar, ny: uchar})
                     assert got == want(a, b), (out.c_repr(), a, b, got, want(a, b))
 
+    def test_read_of_a_constant_address_keeps_its_type(self):
+        # `movzx eax, byte [0x6f856d6b]; cmp` compares the bytes as unsigned. The constant is guessed to be an unsigned
+        # char pointer, but the guessed type is not printed, and `*0x6f856d6b` would show neither width nor signedness.
+        cg = self.codegen
+        arch = cg.project.arch
+        schar, uchar = SimTypeChar(signed=True).with_arch(arch), SimTypeChar(signed=False).with_arch(arch)
+        uint = SimTypeInt(signed=False).with_arch(arch)
+
+        def read(pointer):
+            ptr = CTypeCast(pointer.type, SimTypePointer(schar).with_arch(arch), pointer, codegen=cg)
+            deref = CUnaryOp("Dereference", ptr, codegen=cg)
+            return CTypeCast(uchar, uint, CTypeCast(schar, uchar, deref, codegen=cg), codegen=cg)
+
+        const = CConstant(0x6F856D6B, SimTypePointer(uchar).with_arch(arch), codegen=cg)
+        var = CVariable(SimRegisterVariable(16, 8), variable_type=SimTypePointer(schar).with_arch(arch), codegen=cg)
+        cmp = CBinaryOp("CmpLT", read(var), read(const), signed=False, codegen=cg)
+        out = MakeTypecastsImplicit().handle(cmp)
+        assert out.rhs.c_repr() == "(unsigned char)*(char *)0x6f856d6b", out.c_repr()
+        assert out.lhs.c_repr().startswith("(unsigned char)*"), out.c_repr()
+
     def test_sign_blind_mark_holds_for_one_use_only(self):
         # A truth test and a widening assignment share an occurrence. The signedness of the occurrence only matters
         # in the widening assignment, and the cast of the widening assignment must not be lost.
