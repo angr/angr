@@ -661,6 +661,25 @@ class TestConvertRendering(unittest.TestCase):
         wide = CTypeCast(fixed.type, SimTypeLongLong(signed=True).with_arch(arch), fixed, codegen=self.codegen)
         const, terms = extract_terms(CBinaryOp("Add", p, wide, codegen=self.codegen))
         assert const == 0 and terms == [(1, p), (1, fixed)]
+        # `p + zext((b | 1) + 49)` has an 8-bit sum that is a VM handler index. The sum wraps at 8 bits and is one term.
+        uchar = SimTypeChar(signed=False).with_arch(arch)
+        b8 = CVariable(SimRegisterVariable(56, 1), variable_type=uchar, codegen=self.codegen)
+        for opname, const, want in (
+            ("Add", 49, lambda v: ((v | 1) + 49) & 0xFF),
+            ("Sub", 94, lambda v: ((v | 1) - 94) & 0xFF),
+            ("Mul", 2, lambda v: ((v | 1) * 2) & 0xFF),
+        ):
+            inner = CBinaryOp(
+                opname,
+                CBinaryOp("Or", b8, CConstant(1, uchar, codegen=self.codegen), codegen=self.codegen),
+                CConstant(const, uchar, codegen=self.codegen),
+                codegen=self.codegen,
+            )
+            wide = CTypeCast(inner.type, SimTypeLongLong(signed=False).with_arch(arch), inner, codegen=self.codegen)
+            const_part, terms = extract_terms(CBinaryOp("Add", p, wide, codegen=self.codegen))
+            assert const_part == 0 and len(terms) == 2 and terms[0] == (1, p) and terms[1][0] == 1, (opname, terms)
+            for v in (0, 1, 0x7F, 0xCE, 0xCF, 0xFE, 0xFF):
+                assert c_value(terms[1][1], {b8.c_repr(): v}, 64) == want(v), (opname, terms[1][1].c_repr(), v)
         # we drop a cast that does not change how the term is extended
         same_g = CTypeCast(g.type, SimTypeChar(signed=False).with_arch(arch), g, codegen=self.codegen)
         assert extract_terms(CBinaryOp("Sub", p, same_g, codegen=self.codegen))[1] == [(1, p), (-1, g)]

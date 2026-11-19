@@ -334,6 +334,12 @@ def extract_terms(expr: CExpression) -> tuple[int, list[tuple[int, CExpression]]
             if i is not None and i[0] < d[0] and i[0] < expr.codegen.project.arch.bits and is_sign_fixing_cast(inner):
                 # `(long long)(int)x` with an unsigned x widens x as the inner cast says
                 return 0, [(1, inner)]
+        if d is not None and is_wrapping_arithmetic(inner) and inner.type is not None:
+            i = int_width_and_signedness(unpack_typeref(inner.type))
+            if i is not None and i[0] < min(d[0], 32):
+                # The machine wraps a widened 8-bit or 16-bit sum, difference or product at its width, but C computes
+                # the operation as an int. We keep the operation as one term and cast the term to its width.
+                return 0, [(1, CKeptCast(None, inner.type, inner, codegen=expr.codegen))]
         expr = MakeTypecastsImplicit.collapse(expr.dst_type, expr.expr)
     if (
         isinstance(expr, CTypeCast)
