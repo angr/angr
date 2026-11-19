@@ -621,6 +621,50 @@ class TestPeepholeOptimizations(unittest.TestCase):
         run(lambda m, x: op(m, "Sar", op(m, "Shr", x, c(m, 1, 8)), c(m, 2, 8)), edge)
         run(lambda m, x: op(m, "Shr", op(m, "Shr", x, c(m, 20, 8)), c(m, 20, 8)), edge)
 
+    def test_widened_narrow_operation_is_the_wide_one_only_without_a_carry(self):
+        # `add edi, eax; movslq` gives `sext64(trunc32(a) + trunc32(b))`, which is not the 64-bit `a + b`
+        proj = angr.load_shellcode(b"\x90", "AMD64")
+        opt = RemoveRedundantConversions(proj, proj.kb, Manager())
+        for op in ("Add", "Sub", "Mul"):
+            mgr = Manager()
+            a = Register(mgr.next_atom(), 16, 64)
+            b = Convert(mgr.next_atom(), 32, 64, False, Register(mgr.next_atom(), 24, 32))
+            narrow = BinaryOp(
+                mgr.next_atom(),
+                op,
+                [Convert(mgr.next_atom(), 64, 32, False, a), Convert(mgr.next_atom(), 64, 32, False, b)],
+                False,
+                bits=32,
+            )
+            expr = Convert(mgr.next_atom(), 32, 64, True, narrow)
+            assert opt.optimize(expr) is None, op
+            # the 32-bit sum, difference and product of sign-extended bytes equal the 64-bit ones
+            a8 = Convert(mgr.next_atom(), 8, 64, True, Register(mgr.next_atom(), 16, 8))
+            narrow = BinaryOp(
+                mgr.next_atom(),
+                op,
+                [Convert(mgr.next_atom(), 64, 32, False, a8), Convert(mgr.next_atom(), 64, 32, False, a8)],
+                False,
+                bits=32,
+            )
+            out = opt.optimize(Convert(mgr.next_atom(), 32, 64, True, narrow))
+            assert isinstance(out, BinaryOp) and out.op == op and out.bits == 64, (op, out)
+        # the 32-bit sum and product of zero-extended 16-bit values cannot carry
+        mgr = Manager()
+        a = Convert(mgr.next_atom(), 16, 64, False, Register(mgr.next_atom(), 16, 16))
+        for op in ("Add", "Mul"):
+            narrow = BinaryOp(
+                mgr.next_atom(),
+                op,
+                [Convert(mgr.next_atom(), 64, 32, False, a), Convert(mgr.next_atom(), 64, 32, False, a)],
+                False,
+                bits=32,
+            )
+            out = opt.optimize(Convert(mgr.next_atom(), 32, 64, False, narrow))
+            assert isinstance(out, BinaryOp) and out.op == op and out.bits == 64, (op, out)
+            f0, f1 = _fn(Convert(mgr.next_atom(), 32, 64, False, narrow)), _fn(out)
+            assert all(f0(v) == f1(v) for v in (0, 1, 0x7FFF, 0x8000, 0xFFFF))
+
     def test_sum_under_an_extension_keeps_its_width(self):
         # `movsx eax, byte; add eax, 241`
         # `sext(x) + 241` at 32 bits is not `sext(x + 241)` at 8 bits.

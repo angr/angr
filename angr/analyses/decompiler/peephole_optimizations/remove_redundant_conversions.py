@@ -10,17 +10,20 @@ from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.sim_type import SimTypeFloat
 
 from .base import PeepholeOptimizationExprBase
+from .known_bits import block_defs_resolver, known_bits
 
 _FP_WIDTHS = frozenset((32, 64, 80))
 
 
 class RemoveRedundantConversions(PeepholeOptimizationExprBase):
-    __slots__ = ()
+    __slots__ = ("_resolver", "_tmps")
 
     NAME = "Remove or rewrite redundant conversions around binary operators"
     expr_classes = (BinaryOp, Convert)
 
-    def optimize(self, expr: BinaryOp | Convert, **kwargs):
+    def optimize(self, expr: BinaryOp | Convert, block_defs=None, **kwargs):
+        self._resolver = block_defs_resolver(block_defs)
+        self._tmps = None if block_defs is None else block_defs.tmps
         if isinstance(expr, BinaryOp):
             return self._optimize_BinaryOp(expr)
         if isinstance(expr, Convert):
@@ -215,6 +218,36 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
 
         return None
 
+    def _wide_op_fits(self, op: str, op0: Convert, op1: Convert, expr: Convert) -> bool:
+        """
+        Check whether `ext(trunc_n(a) op trunc_n(b))` equals `a op b` at the wide width.
+        This holds when `a` and `b` are n-bit values extended the way the result is, and the result fits n bits.
+        The ranges come from the shape of `a` and `b` and from the known-zero bits of their definitions.
+        """
+        n = expr.from_bits
+        if op0.to_type != Convert.TYPE_INT or op0.from_type != Convert.TYPE_INT:
+            return False
+        limit = 1 << (n - 1) if expr.is_signed else 1 << n
+        bounds = []
+        for conv in (op0, op1):
+            x = conv.operand
+            if expr.is_signed and isinstance(x, Convert) and x.is_signed and x.from_bits < n and x.to_bits == x.bits:
+                # `x` is a sign-extended narrow value
+                bounds.append(1 << (x.from_bits - 1))
+                continue
+            zeros = known_bits(x, getattr(self, "_resolver", None), tmps=getattr(self, "_tmps", None))[0]
+            if isinstance(x, Convert) and x.to_bits > x.from_bits and not x.is_signed:
+                zeros |= ((1 << x.bits) - 1) & ~((1 << x.from_bits) - 1)
+            bound = ((1 << x.bits) - 1) & ~zeros
+            if bound >= limit:
+                return False
+            bounds.append(bound)
+        if op == "Add" or (op == "Sub" and expr.is_signed):
+            return bounds[0] + bounds[1] < limit
+        if op == "Mul":
+            return bounds[0] * bounds[1] < limit
+        return False
+
     def _optimize_Convert(self, expr: Convert):
         operand_expr = expr.operand
         # Conv(big->small, Conv(small->big, x)) => x  (round-trip widening then narrowing)
@@ -304,10 +337,15 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                     and expr.from_bits == op0.to_bits
                     and expr.to_bits == op1.from_bits
                     # We fold a narrowing of widened operands. `Conv(16->64, Conv(64->16, a) + Conv(64->16, b))` is not
-                    # the 64-bit `a + b`, which carries out of bit 15. C code keeps that fold because idiom recognition
-                    # downstream depends on the wide form. Devirtualized VM code does not keep that fold because
-                    # handlers add 16-bit halves of unrelated values.
-                    and (expr.to_bits < expr.from_bits or not getattr(self.project, "vm_deobfuscation", False))
+                    # the 64-bit `a + b`, which carries out of bit 15, unless the operands are known to be small.
+                    # C code keeps the fold of a zero-extension anyway because idiom recognition downstream depends
+                    # on the wide form. Devirtualized VM code does not keep it because handlers add 16-bit halves of
+                    # unrelated values. We never fold a sign-extension unless the operands are known to be small.
+                    and (
+                        expr.to_bits < expr.from_bits
+                        or self._wide_op_fits(operand_expr.op, op0, op1, expr)
+                        or not (expr.is_signed or getattr(self.project, "vm_deobfuscation", False))
+                    )
                     # an int->float operand beside a float->float one: the fold would be an integer operation
                     and op0.from_type == op1.from_type == expr.to_type
                     and op0.to_type == op1.to_type == expr.from_type
