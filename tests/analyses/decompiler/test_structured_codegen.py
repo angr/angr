@@ -523,6 +523,22 @@ class TestConvertRendering(unittest.TestCase):
                 read = c_eval(v, {v.c_repr(): machine})[0]
                 assert read in labels and labels.index(read) == (0xF8, 0xFF, 0, 5).index(machine)
 
+    def test_logical_shift_of_a_signed_product_stays_logical(self):
+        # `movslq; imul; shr 33; add` shifts the high bits of a signed product logically as an operand of a sum
+        x = Expr.Register(1, 16, 32)
+        prod = Expr.BinaryOp(
+            2, "Mul", [Expr.Convert(3, 32, 64, True, x), Expr.Const(4, 0x66666667, 64)], True, bits=64
+        )
+        shr = Expr.BinaryOp(5, "Shr", [prod, Expr.Const(6, 33, 8)], False, bits=64)
+        total = Expr.BinaryOp(7, "Add", [shr, Expr.Const(8, 1, 64)], False, bits=64)
+        out = MakeTypecastsImplicit().handle(self.codegen._handle(total))
+        int32 = SimTypeInt(signed=True).with_arch(self.codegen.project.arch)
+        name = self.codegen._handle(x).c_repr()
+        for value in (0x80000000, 0xFFFFFFFF, 0x7FFFFFFF, 5, 0xFFFFFFFB):
+            signed = value - (1 << 32) if value >> 31 else value
+            want = ((((signed * 0x66666667) & 0xFFFFFFFFFFFFFFFF) >> 33) + 1) & 0xFFFFFFFFFFFFFFFF
+            assert c_value(out, {name: value}, 64, {name: int32}) == want, out.c_repr()
+
     def test_sign_blind_mark_holds_for_one_use_only(self):
         # A truth test and a widening assignment share an occurrence. The signedness of the occurrence only matters
         # in the widening assignment, and the cast of the widening assignment must not be lost.
