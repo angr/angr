@@ -26,6 +26,8 @@ from angr.analyses.decompiler.structured_codegen.c import (
     CIfBreak,
     CIndexedVariable,
     CReturn,
+    CStatements,
+    CSwitchCase,
     CStructField,
     CStructuredCodeGenerator,
     CTypeCast,
@@ -497,6 +499,28 @@ class TestConvertRendering(unittest.TestCase):
             # the unsigned comparison of the same bits reads 222
             const = cg._compare_operand(CConstant(222, const_ty, codegen=cg), 8, False)
             assert c_eval(const, {})[0] == 222, const.c_repr()
+
+    def test_case_labels_are_values_of_the_printed_switch_expression(self):
+        # `add edi, 8; cmp dil, 13; ja` is a switch on an 8-bit value with the labels -8..5. The expression is
+        # declared unsigned char and is never -8, so the label is 248.
+        cg = self.codegen
+        arch = cg.project.arch
+        for signed, want in ((False, (248, 255, 0, 5)), (True, (-8, -1, 0, 5))):
+            ty = SimTypeChar(signed=signed).with_arch(arch)
+            v = CVariable(SimRegisterVariable(16, 1), variable_type=ty, codegen=cg)
+            body = CStatements([], codegen=cg)
+            cases = [(-8, body), (255, body), (0, body), ((5, 248), body)]
+            # labels recovered at 32 bits by `movzbl; add 3; cmp 11` stay, because -3 is not a value of the byte
+            sw = CSwitchCase(v, [(-3, body), (0, body)], None, switch_bits=32, codegen=cg)
+            assert [c for c, _ in MakeTypecastsImplicit().handle(sw).cases] == [-3, 0]
+            sw = CSwitchCase(v, cases, None, switch_bits=8, codegen=cg)
+            sw = MakeTypecastsImplicit().handle(sw)
+            labels = [c if isinstance(c, int) else c[0] for c, _ in sw.cases]
+            assert tuple(labels) == want, labels
+            for machine in (0xF8, 0xFF, 0, 5):
+                # the value that C reads from the variable selects the same label as the machine value
+                read = c_eval(v, {v.c_repr(): machine})[0]
+                assert read in labels and labels.index(read) == (0xF8, 0xFF, 0, 5).index(machine)
 
     def test_sign_blind_mark_holds_for_one_use_only(self):
         # A truth test and a widening assignment share an occurrence. The signedness of the occurrence only matters
