@@ -3530,6 +3530,16 @@ class CConstant(CExpression, ConstantNode):
         if self._use_hex(bitwise):
             return hex(value)
 
+        bits = self._type.size if self._type is not None else None
+        if (
+            bits is not None
+            and bits <= 32
+            and 1 << 31 <= value < 1 << 32
+            and self.fmt.get("hex", None) is None
+            and int_width_and_signedness(unpack_typeref(self._type)) is not None
+        ):
+            # C makes the decimal literal a 64-bit literal, so we print the value in hexadecimal
+            return hex(value)
         return str(value)
 
 

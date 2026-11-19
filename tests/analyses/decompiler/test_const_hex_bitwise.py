@@ -59,9 +59,10 @@ class TestConstHexBitwise(unittest.TestCase):
         for op in ("Add", "Sub", "Mul", "CmpEQ"):
             text = self._c(self._binop(op, x, const(12345)))
             assert "12345" in text and "0x3039" not in text, text
-        # only a direct operand is displayed in hexadecimal
-        text = self._c(self._binop("Xor", self._binop("Mul", x, const(3266489917)), y))
-        assert "3266489917" in text, text
+        # Only a direct operand is displayed in hexadecimal.
+        # A 32-bit constant at or above 2**31 is always hexadecimal, because in decimal it is a 64-bit literal in C.
+        text = self._c(self._binop("Xor", self._binop("Mul", x, const(1266489917)), y))
+        assert "1266489917" in text, text
         text = self._c(self._binop("And", self._binop("Add", x, const(12345)), const(1301)))
         assert "12345" in text and "0x515" in text, text
         # an And with a negated condition selects a number, so the number stays in decimal
