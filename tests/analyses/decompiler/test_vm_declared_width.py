@@ -11,7 +11,7 @@ from angr.ailment.expression import VirtualVariable, VirtualVariableCategory
 from angr.analyses.decompiler.clinic import Clinic
 from angr.code_location import CodeLocation
 from angr.sim_type import SimTypeInt, SimTypeLongLong
-from angr.sim_variable import SimStackVariable
+from angr.sim_variable import SimRegisterVariable, SimStackVariable
 
 
 def _project():
@@ -46,11 +46,19 @@ class TestVMDeclaredWidth(unittest.TestCase):
         other = _stack(manager, -0x30, 4, 2)
         manager.variable_to_types[var] = SimTypeInt(signed=False).with_arch(proj.arch)
         manager.variable_to_types[other] = SimTypeInt(signed=False).with_arch(proj.arch)
+        # a temporary and an architecture register
+        temp = SimRegisterVariable(4096 + 7, 8, ident=manager.next_variable_ident("register"), region=0x400000)
+        rax = SimRegisterVariable(16, 8, ident=manager.next_variable_ident("register"), region=0x400000)
+        for reg in (temp, rax):
+            manager.add_variable("register", reg.reg, reg)
+            manager.variable_to_types[reg] = SimTypeInt(signed=False).with_arch(proj.arch)
         clinic = object.__new__(Clinic)
         clinic.project = proj
         clinic._widen_narrow_stack_types(manager)
         assert manager.get_variable_type(var).size == 64
         assert manager.get_variable_type(other).size == 32
+        assert manager.get_variable_type(temp).size == 64
+        assert manager.get_variable_type(rax).size == 32
 
     def test_a_narrower_version_is_printed_as_the_leading_bytes_of_the_declared_variable(self):
         proj = _project()
