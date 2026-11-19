@@ -1003,6 +1003,12 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
                 key=lambda x, ct=count: (isinstance(x, (SimTypeChar, SimTypeInt, SimTypeFloat)), ct[x], repr(x)),
             )
 
+            declared = self.codegen._widest_scalar_type(variable)
+            if declared is not None:
+                # for devirtualized VM code, we declare the variable with a type of the widest SSA variables
+                widest = next((ty for ty in vartypes if ty.size == declared.size), declared)
+                vartypes = [widest] + [ty for ty in vartypes if ty is not widest]
+
             vla_dim = self.codegen._array_length_cexprs.get(variable)
 
             for i, var_type in enumerate(vartypes):
@@ -3811,6 +3817,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         self._array_length_cexprs: dict[SimVariable, CExpression] = {}
         self._sse_typing: SSEVectorTyping | None = None
         self._register_carried_variables: set[SimVariable] | None = None
+        self._widest_scalar_types: dict[SimVariable, SimType] | None = None
         self.display_notes = display_notes
         self.max_str_len = max_str_len
         self.prettify_thiscall = prettify_thiscall
@@ -3861,6 +3868,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         self.reset_ident_counters()
         self._sse_typing = self._collect_sse_vector_kinds()
         self._register_carried_variables = None
+        self._widest_scalar_types = None
         obj = self._handle(self._sequence)
 
         # render the runtime dimension of every variable-length array (e.g. ``blk[e->bs]``) through the
@@ -4418,6 +4426,36 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         if mark_used:
             self._variables_in_use[variable] = cvar
         return cvar
+
+    def _widest_scalar_type(self, unified: SimVariable | None) -> SimType | None:
+        """
+        In devirtualized VM code, get the declared type of a unified stack variable whose SSA variables are scalars of
+        different sizes. The declared type is the type of the widest SSA variable.
+        """
+        varman = self.kb.dec_variables[self._func.addr]
+        if not getattr(varman, "widest_declared", False) or not isinstance(unified, SimStackVariable):
+            return None
+        if self._widest_scalar_types is None:
+            members: defaultdict[SimVariable, list[SimVariable]] = defaultdict(list)
+            for var in varman.get_variables(sort="stack"):
+                uv = varman.unified_variable(var)
+                if uv is not None:
+                    members[uv].append(var)
+            self._widest_scalar_types = {}
+            for uv, variables in members.items():
+                types = [varman.get_variable_type(var) for var in variables]
+                declared = varman.get_variable_type(uv)
+                if (
+                    declared is None
+                    or not declared.size
+                    or any(ty is None or isinstance(unpack_typeref(ty), (SimStruct, SimTypeArray)) for ty in types)
+                    or all(ty.size == declared.size for ty in types)
+                    or any(ty.size is None or ty.size > declared.size for ty in types)
+                    or any(var.offset != uv.offset for var in variables)
+                ):
+                    continue
+                self._widest_scalar_types[uv] = declared
+        return self._widest_scalar_types.get(unified)
 
     def _is_register_carried(self, variable: SimVariable) -> bool:
         """
@@ -6371,6 +6409,39 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             )
         if expr_var is not None:
             cvar = self._variable(expr_var, None, vvar_id=expr.varid)
+
+            declared = self._widest_scalar_type(cvar.unified_variable) if expr.was_stack and not ref else None
+            if (
+                declared is not None
+                and declared.size > expr.bits
+                and isinstance(expr_var, SimStackVariable)
+                and expr_var.offset == cvar.unified_variable.offset
+                and not self._variable_map.variable_offset(expr)
+            ):
+                # this version only covers the leading bytes of the wider declared variable
+                part = cvar.type
+                if part is None or part.size != expr.bits or isinstance(unpack_typeref(part), (SimStruct, SimTypeArray)):
+                    part = SimTypeNum(expr.bits, signed=False).with_arch(self.project.arch)
+                whole = CVariable(
+                    expr_var,
+                    unified_variable=cvar.unified_variable,
+                    variable_type=declared,
+                    codegen=self,
+                    vvar_id=expr.varid,
+                )
+                if not lvalue:
+                    return CTypeCast(declared, part, whole, tags=expr.tags, codegen=self)
+                return CUnaryOp(
+                    "Dereference",
+                    CTypeCast(
+                        SimTypePointer(declared).with_arch(self.project.arch),
+                        SimTypePointer(part).with_arch(self.project.arch),
+                        CUnaryOp("Reference", whole, codegen=self),
+                        codegen=self,
+                    ),
+                    tags=expr.tags,
+                    codegen=self,
+                )
 
             if not lvalue and self._is_leading_bytes_of_composite(expr, expr_var, cvar.type):
                 # The vvar only covers the leading bytes of a struct or an array, so we read the leading member.

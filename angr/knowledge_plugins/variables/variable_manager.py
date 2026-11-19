@@ -1520,6 +1520,8 @@ class VariableManagerInternal(Serializable):
         # `id()` of the classes of stack variables that we declare without a frame offset
         off_slot: set[int] = set()
         self._off_slot_variables: list[SimRegisterVariable] = []
+        # True when a unified stack variable takes the size of its widest SSA variable
+        self.widest_declared = False
         if interference is not None:
             # unify variables based on phi nodes
             for v, subvs in self._phi_variables.items():
@@ -1602,6 +1604,22 @@ class VariableManagerInternal(Serializable):
         for exemplar, class_ in sorted(
             classes_dedup.items(), key=lambda x: VariableManagerInternal._unify_variables_varkey(x[0])
         ):
+            if slot_vvars is not None and isinstance(exemplar, SimStackVariable):
+                # In devirtualized VM code, the variable is declared once and its SSA variables are printed by
+                # name. The variable takes the size and the type of the widest SSA variable at its offset.
+                widest = max(
+                    (v.size or 0) for v in class_ if isinstance(v, SimStackVariable) and v.offset == exemplar.offset
+                )
+                if (exemplar.size or 0) < widest:
+                    exemplar = min(
+                        (
+                            v
+                            for v in class_
+                            if isinstance(v, SimStackVariable) and v.offset == exemplar.offset and v.size == widest
+                        ),
+                        key=VariableManagerInternal._unify_variables_varkey,
+                    )
+                self.widest_declared = True
             uv = exemplar.copy()
             if id(class_) in off_slot and isinstance(exemplar, SimStackVariable):
                 # This is a variable of its own, like a temporary. No register of the architecture has this offset.
