@@ -552,6 +552,23 @@ class TestConvertRendering(unittest.TestCase):
                 want = ((value * const) & 0xFFFFFFFF) >> 20
                 assert c_value(out, {v.c_repr(): value}, 32) == want, out.c_repr()
 
+    def test_negative_constant_is_read_by_c_as_its_value(self):
+        # mov rax, 0x8000000000000000; cqto; idiv
+        # Both -0x8000000000000000 and -0x80000000 are unsigned values in C.
+        cg = self.codegen
+        arch = cg.project.arch
+        llong = SimTypeLongLong(signed=True).with_arch(arch)
+        v = CVariable(SimRegisterVariable(16, 8), variable_type=llong, codegen=cg)
+        for value in (-(1 << 63), -(1 << 31), -0x90000000, -0xFFFFFFFF, -(1 << 32), -5):
+            for fmt_hex in (True, False):
+                const = CConstant(value, llong, codegen=cg)
+                const.fmt_hex = fmt_hex
+                assert c_eval(const, {}) == (value, 64, True) or c_eval(const, {})[0] == value, const.c_repr()
+                div = CBinaryOp("Div", const, v, signed=True, codegen=cg)
+                for d in (3, -3, 1 << 40):
+                    q = abs(value) // abs(d) * (1 if (value < 0) == (d < 0) else -1)
+                    assert c_value(div, {v.c_repr(): d}, 64) == q & 0xFFFFFFFFFFFFFFFF, div.c_repr()
+
     def test_sign_blind_mark_holds_for_one_use_only(self):
         # A truth test and a widening assignment share an occurrence. The signedness of the occurrence only matters
         # in the widening assignment, and the cast of the widening assignment must not be lost.

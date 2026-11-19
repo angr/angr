@@ -37,16 +37,21 @@ def c_eval(e, env: dict[str, int], declared: dict | None = None) -> tuple[int, i
         # an opaque operand that has a value in `env`, like a variable
         bits, signed = _ty((declared or {}).get(e.c_repr(), e.type))
         return _wrap(env[e.c_repr()], bits, signed), bits, signed
+    if isinstance(e, CConstant) and e.c_repr() == "(-0x7fffffffffffffff - 1)":
+        return -(1 << 63), 64, True
     if isinstance(e, CConstant):
         text = e.c_repr().lstrip("-").lower()
         value = int(text, 16 if text.startswith("0x") else 10)
+        # The magnitude of the literal decides its type. A minus sign negates the literal in that type.
+        if value < 1 << 31:
+            bits, signed = 32, True
+        elif text.startswith("0x") and value < 1 << 32:
+            bits, signed = 32, False
+        else:
+            bits, signed = (64, True) if value < 1 << 63 else (64, False)
         if e.c_repr().startswith("-"):
-            value = -value
-        if abs(value) < 1 << 31:
-            return value, 32, True
-        if text.startswith("0x") and value < 1 << 32:
-            return value, 32, False
-        return (value, 64, True) if abs(value) < 1 << 63 else (value, 64, False)
+            value = _wrap(-value, bits, signed)
+        return value, bits, signed
     if isinstance(e, CTypeCast):
         v, _, _ = c_eval(e.expr, env, declared)
         bits, signed = _ty(e.dst_type)
