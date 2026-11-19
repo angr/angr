@@ -539,6 +539,19 @@ class TestConvertRendering(unittest.TestCase):
             want = ((((signed * 0x66666667) & 0xFFFFFFFFFFFFFFFF) >> 33) + 1) & 0xFFFFFFFFFFFFFFFF
             assert c_value(out, {name: value}, 64, {name: int32}) == want, out.c_repr()
 
+    def test_32_bit_constant_is_a_32_bit_literal(self):
+        # The code is `imul edi, 0x9e3779b1; shr 20` on an unsigned int. If the constant is printed in decimal, the
+        # constant is a long in C and the product has 64 bits.
+        cg = self.codegen
+        uint = SimTypeInt(signed=False).with_arch(cg.project.arch)
+        v = CVariable(SimRegisterVariable(16, 4), variable_type=uint, codegen=cg)
+        for const in (2654435761, 3067833783, 0x80000000, 0xFFFFFFFF):
+            mul = CBinaryOp("Mul", v, CConstant(const, uint, codegen=cg), codegen=cg)
+            out = CBinaryOp("Shr", mul, CConstant(20, uint, codegen=cg), codegen=cg)
+            for value in (1, 2, 0x12345678, 0xFFFFFFFF):
+                want = ((value * const) & 0xFFFFFFFF) >> 20
+                assert c_value(out, {v.c_repr(): value}, 32) == want, out.c_repr()
+
     def test_sign_blind_mark_holds_for_one_use_only(self):
         # A truth test and a widening assignment share an occurrence. The signedness of the occurrence only matters
         # in the widening assignment, and the cast of the widening assignment must not be lost.
