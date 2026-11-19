@@ -894,7 +894,7 @@ fn test_masked_cmp_matches_concrete_evaluation() -> Result<(), ClarirsError> {
 }
 
 #[test]
-fn test_nested_ite_same_condition() -> Result<()> {
+fn test_nested_ite_same_condition() -> Result<(), ClarirsError> {
     let ctx = Context::new();
     let c = ctx.bools("nested_bool_ite_c")?;
     let (a, b, d) = (ctx.bools("nba")?, ctx.bools("nbb")?, ctx.bools("nbd")?);

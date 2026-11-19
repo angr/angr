@@ -1,6 +1,6 @@
 use super::known_bits::{KnownBits, decide, known_bits, transfer};
 use crate::prelude::*;
-use anyhow::Result;
+type Result<T, E = ClarirsError> = std::result::Result<T, E>;
 use std::time::Instant;
 
 fn bvv<'c>(ctx: &'c Context<'c>, v: u64, n: u32) -> AstRef<'c> {

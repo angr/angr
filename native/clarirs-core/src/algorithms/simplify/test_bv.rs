@@ -1447,7 +1447,8 @@ fn test_rotate_shift_mask_amounts_overflow() -> Result<(), ClarirsError> {
         &ctx.or2(&shl, &lshr)?,
         &ctx.bvv(BitVec::from((0xffu64, 64)))?,
     )?;
-    assert_eq!(masked.simplify()?, masked);
+    // both shifts are out of range, so known bits fold the whole expression to zero
+    assert_eq!(masked.simplify()?, ctx.bvv(BitVec::from((0u64, 64)))?);
     Ok(())
 }
 
@@ -1476,7 +1477,7 @@ fn test_nested_ite_same_condition() -> Result<(), ClarirsError> {
 }
 
 #[test]
-fn test_error_on_dbz_independent_of_cached_forms() -> Result<()> {
+fn test_error_on_dbz_independent_of_cached_forms() -> Result<(), ClarirsError> {
     let ctx = Context::new();
     let y = ctx.bvs("y", 32)?;
     let zero = ctx.bvv(BitVec::from((0u64, 32)))?;
