@@ -97,6 +97,7 @@ from angr.sim_type import (
     SimTypeFloat,
     SimTypeFunction,
     SimTypeInt,
+    SimTypeLong,
     SimTypeLongDouble,
     SimTypeLongLong,
     SimTypeNum,
@@ -5013,6 +5014,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             func_blocks=list(ail_graph),
         )
         if self.vm_deobfuscation and self._slot_bound_vvars is not None:
+            self._widen_narrow_stack_types(var_manager)
             self._one_array_type_per_variable(var_manager)
         if user_edits:
             _, missing = restore_user_edits(self.kb, self.function.addr, user_edits)
@@ -5057,6 +5059,31 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             self._cache.max_tv_id = vr.tv_manager.max_tv_id
 
         return tmp_kb
+
+    def _widen_narrow_stack_types(self, variable_manager: VariableManagerInternal) -> None:
+        """
+        For VM code, a stack variable is printed by name for every access of its full size.
+        A scalar type that is narrower than the variable would declare fewer bytes than these accesses use, so we
+        change the type to an unsigned integer of the size of the variable.
+        """
+        arch = self.project.arch
+        by_size = {
+            1: SimTypeChar,
+            2: SimTypeShort,
+            4: SimTypeInt,
+            8: SimTypeLong if arch.sizeof["long"] == 64 else SimTypeLongLong,
+        }
+        for var in variable_manager.get_variables(sort="stack"):
+            ty = variable_manager.get_variable_type(var)
+            if ty is None or not var.size or isinstance(ty, (SimStruct, SimTypeArray, SimCppClass, SimTypeBottom)):
+                continue
+            if ty.size is None or ty.size >= var.size * arch.byte_width:
+                continue
+            if var.size in by_size:
+                wide = by_size[var.size](signed=False).with_arch(arch)
+            else:
+                wide = SimTypeNum(var.size * arch.byte_width, signed=False).with_arch(arch)
+            variable_manager.variable_to_types[var] = wide
 
     @staticmethod
     def _one_array_type_per_variable(variable_manager: VariableManagerInternal) -> None:
