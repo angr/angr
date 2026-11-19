@@ -63,7 +63,7 @@ from angr.sim_type import (
     parse_cpp_file,
 )
 from angr.sim_variable import SimRegisterVariable, SimStackVariable
-from tests.analyses.decompiler.c_eval import c_value
+from tests.analyses.decompiler.c_eval import c_eval, c_value
 from tests.common import WORKER, bin_location, load_project_with_scoped_cfg, print_decompilation_result
 
 test_location = os.path.join(bin_location, "tests")
@@ -482,6 +482,21 @@ class TestConvertRendering(unittest.TestCase):
         for value in (0x00010000, 0x7FFFFFFF, 0x80000000, 0xFFFF0001):
             want = (value - (1 << 32) if value >> 31 else value) & 0xFFFFFFFFFFFFFFFF
             assert c_value(out, {leaf.c_repr(): value}, 64, {leaf.c_repr(): int32}) == want, out.c_repr()
+
+    def test_compare_constant_prints_as_the_value_the_compare_reads(self):
+        # `cmp dil, -34; jge` is a signed 8-bit comparison with the constant 0xde, also when the constant is a char
+        cg = self.codegen
+        arch = cg.project.arch
+        schar = SimTypeChar(signed=True).with_arch(arch)
+        v = CVariable(SimRegisterVariable(16, 1), variable_type=schar, codegen=cg)
+        for const_ty in (schar, SimTypeChar(signed=False).with_arch(arch)):
+            const = cg._compare_operand(CConstant(222, const_ty, codegen=cg), 8, True)
+            cmp = CBinaryOp("CmpGE", v, const, signed=True, codegen=cg)
+            for value in (-128, -35, -34, -33, 0, 127):
+                assert c_value(cmp, {v.c_repr(): value}, 32) == int(value >= -34), cmp.c_repr()
+            # the unsigned comparison of the same bits reads 222
+            const = cg._compare_operand(CConstant(222, const_ty, codegen=cg), 8, False)
+            assert c_eval(const, {})[0] == 222, const.c_repr()
 
     def test_sign_blind_mark_holds_for_one_use_only(self):
         # A truth test and a widening assignment share an occurrence. The signedness of the occurrence only matters

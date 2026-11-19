@@ -6395,7 +6395,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         if ws is None or ws[0] != bits:
             return operand
         if isinstance(operand, CConstant):
-            if not isinstance(operand.value, int) or isinstance(operand.value, bool) or ws[1] == signed:
+            if not isinstance(operand.value, int) or isinstance(operand.value, bool):
                 return operand
             if operand.reference_values is not None and any(
                 not isinstance(v, int) for v in operand.reference_values.values()
@@ -6405,8 +6405,12 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             if uval < 1 << (bits - 1) and not isinstance(unpack_typeref(operand.type), SimTypePointer):
                 # prints the same either way
                 return operand
-            ty = self.default_simtype_from_bits(bits, signed=signed)
+            # The constant takes the value that the compare reads.
+            # 222 typed as char is -34 under a signed 8-bit compare.
             value = u2s(uval, bits) if signed else uval
+            if ws[1] == signed and operand.value == value and operand.reference_values is None:
+                return operand
+            ty = self.default_simtype_from_bits(bits, signed=signed)
             return CConstant(operand.value, ty, reference_values={ty: value}, tags=operand.tags, codegen=self)
         if int_operand_signedness(operand) in (None, signed):
             return operand
