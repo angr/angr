@@ -388,8 +388,11 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
                 return BinaryOp(expr.idx, "Div", (expr0.operands[0], const), False, bits=expr.bits, **expr.tags)
 
             if isinstance(expr0, Const) and isinstance(expr0.value, int):
-                const_a = expr0.value
                 mask = (2**expr0.bits) - 1
+                const_a = expr0.value & mask
+                if expr.op == "Sar" and const_a >> (expr0.bits - 1):
+                    # an arithmetic shift fills with the sign bit
+                    const_a -= 1 << expr0.bits
                 return Const(expr0.idx, (const_a >> expr1.value) & mask, expr0.bits, **expr0.tags)
 
             if expr.op == "Shr" and op0.bits <= op1.value:

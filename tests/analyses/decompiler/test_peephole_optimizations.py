@@ -617,6 +617,44 @@ class TestPeepholeOptimizations(unittest.TestCase):
         assert isinstance(out, Const) and out.value == 0, out
         out = run(lambda m, x: op(m, "Shr", op(m, "Div", x, c(m, 7, 64)), c(m, 3, 8)), edge64, 64)
         assert out.op == "Div" and out.operands[1].value == 56
+        # an arithmetic shift of a constant fills with its sign bit, as in `mov rax, 0x8000000000000000; cqto`
+        mgr = Manager()
+        opt = EagerEvaluation(proj, proj.kb, mgr)
+        for value, amount, want in (
+            (0x8000000000000000, 63, 0xFFFFFFFFFFFFFFFF),
+            (0xF000000000000000, 4, 0xFF00000000000000),
+            (0x7000000000000000, 4, 0x0700000000000000),
+        ):
+            out = opt.optimize(op(mgr, "Sar", c(mgr, value, 64), c(mgr, amount, 8)))
+            assert isinstance(out, Const) and out.value == want, out
+        out = opt.optimize(op(mgr, "Shr", c(mgr, 0x8000000000000000, 64), c(mgr, 63, 8)))
+        assert isinstance(out, Const) and out.value == 1, out
+        # `-1:c` is the sign extension of c. A division of `-1:c` by a sign-extended divisor is the narrow division.
+        wide = op(mgr, "Concat", c(mgr, 0xFFFFFFFFFFFFFFFF, 64), c(mgr, 0x8000000000000000, 64))
+        wide.bits = 128
+        out = ConcatSimplifier(proj, proj.kb, mgr).optimize(wide)
+        assert isinstance(out, Convert) and out.is_signed and out.operand.value == 0x8000000000000000, out
+        divisor = Register(mgr.next_atom(), 16, 64)
+        div = BinaryOp(
+            mgr.next_atom(),
+            "Div",
+            [Const(mgr.next_atom(), (1 << 128) - (1 << 63), 128), Convert(mgr.next_atom(), 64, 128, True, divisor)],
+            True,
+            bits=128,
+        )
+        rrc = RemoveRedundantConversions(proj, proj.kb, mgr)
+        out = rrc.optimize(Convert(mgr.next_atom(), 128, 64, False, div))
+        assert isinstance(out, BinaryOp) and out.op == "Div" and out.signed and out.bits == 64, out
+        assert out.operands[0].value == 0x8000000000000000 and out.operands[1].likes(divisor)
+        # a dividend that is not the extension of a 64-bit value stays wide
+        div = BinaryOp(
+            mgr.next_atom(),
+            "Div",
+            [Const(mgr.next_atom(), 1 << 63, 128), Convert(mgr.next_atom(), 64, 128, True, divisor)],
+            True,
+            bits=128,
+        )
+        assert rrc.optimize(Convert(mgr.next_atom(), 128, 64, False, div)) is None
         # `(x >> 1) >>a 2` is `x >> 3`
         run(lambda m, x: op(m, "Sar", op(m, "Shr", x, c(m, 1, 8)), c(m, 2, 8)), edge)
         run(lambda m, x: op(m, "Shr", op(m, "Shr", x, c(m, 20, 8)), c(m, 20, 8)), edge)

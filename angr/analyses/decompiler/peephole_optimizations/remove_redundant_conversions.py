@@ -368,6 +368,30 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                         signed,
                         **operand_expr.tags,
                     )
+                if (
+                    operand_expr.op in {"Div", "Mod"}
+                    and not operand_expr.floating_point
+                    and expr.to_bits < expr.from_bits
+                    and isinstance(op0, Const)
+                    and isinstance(op0.value, int)
+                    and isinstance(op1, Convert)
+                    and op1.to_bits == expr.from_bits
+                    and op1.from_bits == expr.to_bits
+                    and op1.from_type == op1.to_type == Convert.TYPE_INT
+                    and bool(op1.is_signed) == bool(operand_expr.signed)
+                ):
+                    # a constant dividend extended the way the divisor is, such as cqto of a constant before idiv
+                    n = expr.to_bits
+                    low = op0.value & ((1 << n) - 1)
+                    ext = low - (1 << n) if op1.is_signed and low >> (n - 1) else low
+                    if ext & ((1 << expr.from_bits) - 1) == op0.value & ((1 << expr.from_bits) - 1):
+                        return BinaryOp(
+                            operand_expr.idx,
+                            operand_expr.op,
+                            [Const(op0.idx, low, n, **op0.tags), op1.operand],
+                            bool(op1.is_signed),
+                            **operand_expr.tags,
+                        )
             elif operand_expr.op == "Or" and expr.from_bits > expr.to_bits:
                 # Conv(64->32,((vvar_183{reg 128} & 0xffffffff00000000<64>)
                 #   | Conv(32->64, Load(addr=0x200002dc<32>, size=4, endness=Iend_LE))))
