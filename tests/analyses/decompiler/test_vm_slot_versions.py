@@ -142,6 +142,36 @@ class TestVMSlotVersions(unittest.TestCase):
         # a copy that keeps the versions of the slot apart from the other slot is not a version of the slot
         assert copies and all(v.was_tmp for v in copies), copies
 
+    def test_stale_parts_of_different_widths_get_temporaries_of_their_own_width(self):
+        # two reads of a replaced version at one offset, 8 and 32 bits wide, whose expressions share an idx
+        x1 = lambda: _stack(1, -32, 128)
+        a = Block(
+            0x400000,
+            4,
+            statements=[
+                Assignment(1, x1(), Const(2, 5, 128), ins_addr=0x400000),
+                SideEffectStatement(3, Call(4, Const(5, 0x500000, 64), args=[_ref(x1())], bits=64)),
+                Assignment(6, _stack(2, -24), Const(7, 6, 64), ins_addr=0x400002),
+                Return(
+                    8,
+                    [
+                        Extract(10, 8, x1(), Const(11, 8, 64), "Iend_LE"),
+                        Extract(10, 32, x1(), Const(11, 8, 64), "Iend_LE"),
+                    ],
+                    ins_addr=0x400003,
+                ),
+            ],
+        )
+        graph = networkx.DiGraph()
+        graph.add_node(a)
+        clinic = _clinic()
+        clinic._split_stale_slot_reads(graph, clinic._slot_bound_versions(graph))
+
+        byte, word = a.statements[-1].ret_exprs
+        assert isinstance(byte, VirtualVariable) and byte.was_tmp and byte.bits == 8, a.statements
+        assert isinstance(word, VirtualVariable) and word.was_tmp and word.bits == 32, a.statements
+        assert byte.varid != word.varid
+
     def test_every_version_of_an_address_taken_slot_is_read_through_memory(self):
         a = Block(
             0x400000,

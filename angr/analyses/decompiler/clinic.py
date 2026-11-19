@@ -3759,9 +3759,9 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             return dominates(def_block, block)
 
         # The stale reads. Phi sources are read at the end of the predecessor.
-        # (block, statement index) -> expression idx -> (version, the part read or None for all of it)
+        # (block, statement index) -> (version, the part read or None for all of it)
         Key = tuple[int, tuple[int, int] | None]
-        stale: defaultdict[tuple, dict[int, Key]] = defaultdict(dict)
+        stale: defaultdict[tuple, set[Key]] = defaultdict(set)
         stale_phi: defaultdict[tuple, set[tuple]] = defaultdict(set)
         wanted: set[Key] = set()
         for block in ail_graph:
@@ -3788,7 +3788,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                         if part is not None:
                             gone = clipped(gone, part)
                         if v in defined and gone and not covered(gone, covers) and reaches(v, block, idx):
-                            stale[key][atom] = (v, part)
+                            stale[key].add((v, part))
                             wanted.add((v, part))
                 transfer(stmt, dirty)
         if not wanted:
@@ -3833,7 +3833,8 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             return out
 
         class _Rewriter(ailment.AILBlockRewriter):
-            targets: dict[int, Key] = {}
+            # we use versions and parts as targets because expressions of different widths can share an idx
+            targets: set[Key] = set()
 
             def _handle_Assignment(self, stmt_idx, stmt, block):
                 src = self._handle_expr(1, stmt.src, stmt_idx, stmt, block)
@@ -3855,14 +3856,24 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                 return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
             def _handle_Extract(self, expr_idx, expr, stmt_idx, stmt, block):
-                k = self.targets.get(expr.idx)
-                if k is not None and k[1] is not None:
-                    return temp_of(k)
+                base = expr.base
+                if (
+                    isinstance(base, ailment.Expr.VirtualVariable)
+                    and base.varid in extent
+                    and isinstance(expr.offset, ailment.Expr.Const)
+                    and expr.endness == "Iend_LE"
+                ):
+                    lo = extent[base.varid][0] + expr.offset.value
+                    k = (base.varid, (lo, lo + expr.size))
+                    if k in self.targets:
+                        return temp_of(k)
+                    # this is another part of the version, which the temporary of the whole version does not represent
+                    return expr
                 return super()._handle_Extract(expr_idx, expr, stmt_idx, stmt, block)
 
             def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
-                k = self.targets.get(expr.idx)
-                return temp_of(k) if k is not None and k == (expr.varid, None) else expr
+                k = (expr.varid, None)
+                return temp_of(k) if k in self.targets else expr
 
         for block in ail_graph:
             new_stmts = []
