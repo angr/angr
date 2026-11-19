@@ -5073,7 +5073,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
 
     def _widen_narrow_stack_types(self, variable_manager: VariableManagerInternal) -> None:
         """
-        For VM code, a stack variable is printed by name for every access of its full size.
+        For VM code, a stack variable or a temporary is printed by name for every access of its full size.
         A scalar type that is narrower than the variable would declare fewer bytes than these accesses use, so we
         change the type to an unsigned integer of the size of the variable.
         """
@@ -5084,7 +5084,13 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             4: SimTypeInt,
             8: SimTypeLong if arch.sizeof["long"] == 64 else SimTypeLongLong,
         }
-        for var in variable_manager.get_variables(sort="stack"):
+        # temporaries are register variables whose offsets are above the registers of the architecture
+        temporaries = [
+            var
+            for var in variable_manager.get_variables(sort="reg")
+            if isinstance(var, SimRegisterVariable) and var.reg >= 4096
+        ]
+        for var in [*variable_manager.get_variables(sort="stack"), *temporaries]:
             ty = variable_manager.get_variable_type(var)
             if ty is None or not var.size or isinstance(ty, (SimStruct, SimTypeArray, SimCppClass, SimTypeBottom)):
                 continue
