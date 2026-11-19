@@ -56,6 +56,7 @@ from angr.analyses.decompiler.peephole_optimizations import (
 )
 from angr.analyses.decompiler.utils import peephole_optimize_expr
 from angr.utils.ail import BlockDefs, GraphVVarDefs
+from tests.analyses.decompiler.test_division_proof import _fn
 from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")
@@ -198,7 +199,9 @@ class TestPeepholeOptimizations(unittest.TestCase):
         proj = angr.load_shellcode(b"\x90", "AMD64")
         manager = Manager()
         opt = EagerEvaluation(proj, proj.kb, manager)
-        x = Register(manager.next_atom(), 0, 32)
+        # x is a zero-extended 16-bit value, so the product by 6 cannot wrap at 32 bits. For a full 32-bit x the
+        # product can wrap, and then `(x * 6) / 8` is not `(x * 3) / 4`.
+        x = Convert(manager.next_atom(), 16, 32, False, Register(manager.next_atom(), 0, 16))
 
         def mul_div(multiplier, divisor, *, mul_floating_point=False, div_floating_point=False):
             mul = BinaryOp(
@@ -578,6 +581,45 @@ class TestPeepholeOptimizations(unittest.TestCase):
         assert isinstance(r, BinaryOp) and r.op == "Div" and r.signed
         assert r.operands[0] == x
         assert isinstance(r.operands[1], Const) and r.operands[1].value == 12
+
+    def test_division_rewrites_keep_the_value(self):
+        proj = angr.load_shellcode(b"\x90", "AMD64")
+
+        def run(build, values, bits=32):
+            mgr = Manager()
+            x = Register(mgr.next_atom(), 16, bits)
+            expr = build(mgr, x)
+            out = peephole_optimize_expr(expr, [cls(proj, proj.kb, mgr) for cls in EXPR_OPTS])
+            f0, f1 = _fn(expr), _fn(out)
+            bad = [v for v in values if f0(v) != f1(v)]
+            assert not bad, f"{expr} => {out} differs at {[hex(v) for v in bad[:3]]}"
+            return out
+
+        def c(m, v, bits=32):
+            return Const(m.next_atom(), v, bits)
+
+        def op(m, name, a, b, signed=False):
+            return BinaryOp(m.next_atom(), name, [a, b], signed, bits=a.bits)
+
+        edge = [0, 1, 6, 7, 62, 63, 620535794, 625349402, 50000000, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF]
+        # In `(x * 7) / 7` and `(x * 7) / 63` at 32 bits the product wraps, so we cannot cancel the gcd.
+        for c1, c0 in ((7, 7), (7, 63), (100, 1000)):
+            run(lambda m, x, c1=c1, c0=c0: op(m, "Div", op(m, "Mul", x, c(m, c1)), c(m, c0)), edge)
+            run(lambda m, x, c1=c1, c0=c0: op(m, "Div", op(m, "Mul", x, c(m, c1)), c(m, c0), True), edge)
+        # we can cancel the gcd when the multiplicand is known to be small enough
+        out = run(
+            lambda m, x: op(m, "Div", op(m, "Mul", op(m, "And", x, c(m, 0xFFFF)), c(m, 100)), c(m, 1000)), edge
+        )
+        assert out.op == "Div" and out.operands[1].value == 10, out
+        # `(x /u 7) >> 62` at 64 bits is 0, not a division by a constant that does not fit
+        edge64 = [0, 7, (1 << 62) * 7, (1 << 64) - 1, 0x8000000000000000]
+        out = run(lambda m, x: op(m, "Shr", op(m, "Div", x, c(m, 7, 64)), c(m, 62, 8)), edge64, 64)
+        assert isinstance(out, Const) and out.value == 0, out
+        out = run(lambda m, x: op(m, "Shr", op(m, "Div", x, c(m, 7, 64)), c(m, 3, 8)), edge64, 64)
+        assert out.op == "Div" and out.operands[1].value == 56
+        # `(x >> 1) >>a 2` is `x >> 3`
+        run(lambda m, x: op(m, "Sar", op(m, "Shr", x, c(m, 1, 8)), c(m, 2, 8)), edge)
+        run(lambda m, x: op(m, "Shr", op(m, "Shr", x, c(m, 20, 8)), c(m, 20, 8)), edge)
 
     def test_sum_under_an_extension_keeps_its_width(self):
         # `movsx eax, byte; add eax, 241`
