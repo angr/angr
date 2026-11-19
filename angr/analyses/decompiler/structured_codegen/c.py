@@ -7334,6 +7334,10 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
                 read_ptr = SimTypePointer(read_ty).with_arch(obj.codegen.project.arch)
                 if self._pointee_signedness_differs(read_ptr, self._printed_type(obj.operand)):
                     obj.operand = CTypeCast(obj.operand.type, read_ptr, obj.operand, codegen=obj.codegen)
+            if read_ty is not None and isinstance(obj.operand, CConstant):
+                # `*0x6f856d6b` gives neither the number of bytes that are read nor the signedness, so we add a cast
+                read_ptr = SimTypePointer(read_ty).with_arch(obj.codegen.project.arch)
+                obj.operand = CTypeCast(obj.operand.type, read_ptr, obj.operand, codegen=obj.codegen)
             return obj
         return super().handle_CUnaryOp(obj)
 
