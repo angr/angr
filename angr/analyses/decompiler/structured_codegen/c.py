@@ -3105,6 +3105,9 @@ def c_literal_bits(const: CExpression) -> int | None:
     if isinstance(unpack_typeref(const.type), (SimTypeFloat, SimTypePointer)):
         return None
     text = "".join(chunk for chunk, _ in const.c_repr_chunks()).lstrip("-").strip().lower()
+    if text.startswith("("):
+        # this is the minimum value of long long
+        return 64
     try:
         value = int(text, 16 if text.startswith("0x") else 10)
     except ValueError:
@@ -3527,7 +3530,13 @@ class CConstant(CExpression, ConstantNode):
                 assert self._type.size is not None
                 value += 2**self._type.size
 
+        if value == -(1 << 63):
+            # C has no literal for this value. 0x8000000000000000 is unsigned.
+            return "(-0x7fffffffffffffff - 1)"
         if self._use_hex(bitwise):
+            if value < 0 and 1 << 31 <= -value < 1 << 32:
+                # the hexadecimal magnitude is an unsigned int in C, so we print the value in decimal
+                return str(value)
             return hex(value)
 
         bits = self._type.size if self._type is not None else None
