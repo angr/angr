@@ -465,10 +465,12 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
 
         var_offset = 0
         if not existing_vars:
+            # we use the widest size of the vvars that share this variable
+            size = max(vvar.size, (getattr(self, "vvar_sizes", None) or {}).get(vvar_id, 0))
             if vvar.was_reg:
                 variable = SimRegisterVariable(
                     vvar.reg_offset,
-                    vvar.size,
+                    size,
                     ident=self.state.variable_manager[self.func_addr].next_variable_ident("register"),
                     region=self.func_addr,
                 )
@@ -508,7 +510,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
                 assert vvar.tmp_idx is not None
                 variable = SimRegisterVariable(
                     4096 + vvar.tmp_idx,
-                    vvar.size,
+                    size,
                     ident=self.state.variable_manager[self.func_addr].next_variable_ident("register"),
                     region=self.func_addr,
                 )
