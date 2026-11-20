@@ -967,6 +967,35 @@ class ConditionProcessor:
                     )
             return r
 
+        def _balanced_boolean_op_reduce(op, args, tags):
+            level = []
+            atom_ids = []
+            for arg in args:
+                # Keep nested operand conversions on the same atom ids as the ordinary left-to-right reducer.
+                if level:
+                    atom_ids.append(self.ail_manager.next_atom())
+                level.append(self.convert_claripy_bool_ast(arg))
+
+            atom_ids_iter = iter(atom_ids)
+            # AIL visitors recurse through expressions, so associative Boolean trees must stay logarithmic in depth.
+            while len(level) > 1:
+                next_level = []
+                for index in range(0, len(level), 2):
+                    if index + 1 == len(level):
+                        next_level.append(level[index])
+                    else:
+                        next_level.append(
+                            ailment.Expr.BinaryOp(
+                                next(atom_ids_iter),
+                                op,
+                                (level[index], level[index + 1]),
+                                False,
+                                **tags,
+                            )
+                        )
+                level = next_level
+            return level[0] if level else None
+
         def _unary_op_reduce(op, arg, tags):
             r = self.convert_claripy_bool_ast(arg)
             # TODO: Keep track of tags
@@ -1023,8 +1052,8 @@ class ConditionProcessor:
             ),
             "__neg__": lambda cond_, tags: _unary_op_reduce("Neg", cond_.args[0], tags),
             "__invert__": lambda cond_, tags: _unary_op_reduce("BitwiseNeg", cond_.args[0], tags),
-            "And": lambda cond_, tags: _binary_op_reduce("LogicalAnd", cond_.args, tags),
-            "Or": lambda cond_, tags: _binary_op_reduce("LogicalOr", cond_.args, tags),
+            "And": lambda cond_, tags: _balanced_boolean_op_reduce("LogicalAnd", cond_.args, tags),
+            "Or": lambda cond_, tags: _balanced_boolean_op_reduce("LogicalOr", cond_.args, tags),
             "__le__": lambda cond_, tags: _binary_op_reduce("CmpLE", cond_.args, tags, signed=True),
             "SLE": lambda cond_, tags: _binary_op_reduce("CmpLE", cond_.args, tags, signed=True),
             "__lt__": lambda cond_, tags: _binary_op_reduce("CmpLT", cond_.args, tags, signed=True),
