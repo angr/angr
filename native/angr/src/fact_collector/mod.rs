@@ -142,6 +142,7 @@ struct Callee {
     ret_kind: RetKind,
     proto_guessed: bool,
     is_security_check_cookie: bool,
+    clobbers: Option<Vec<(i64, u32)>>,
 }
 
 impl Callee {
@@ -422,15 +423,16 @@ impl FactCollectorCore {
         let callee = if r.is_none() {
             None
         } else {
-            let (has_cc, proto_trusted, is_syscall, never_returns, ret_kind, proto_guessed, cookie): (
-                bool,
-                bool,
-                bool,
-                bool,
-                u8,
-                bool,
-                bool,
-            ) = r.extract()?;
+            let (
+                has_cc,
+                proto_trusted,
+                is_syscall,
+                never_returns,
+                ret_kind,
+                proto_guessed,
+                cookie,
+                clobbers,
+            ): (bool, bool, bool, bool, u8, bool, bool, Option<Vec<(i64, u32)>>) = r.extract()?;
             Some(Arc::new(Callee {
                 has_cc,
                 proto_trusted,
@@ -445,6 +447,7 @@ impl FactCollectorCore {
                 },
                 proto_guessed,
                 is_security_check_cookie: cookie,
+                clobbers,
             }))
         };
         self.callees.insert(addr, callee.clone());
@@ -643,7 +646,10 @@ impl FactCollectorCore {
                 }
                 if !known
                     && !func.is_syscall
-                    && let Some(clobbers) = &config.default_cc_clobbers
+                    && let Some(clobbers) = func
+                        .clobbers
+                        .as_deref()
+                        .or(config.default_cc_clobbers.as_deref())
                 {
                     Self::clobber(&mut state, clobbers);
                 }
