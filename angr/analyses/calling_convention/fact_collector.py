@@ -10,7 +10,14 @@ import pyvex
 from archinfo.types import RegisterOffset
 
 from angr.analyses.analysis import AnalysesHub, Analysis
-from angr.calling_conventions import SimCC, SimRegArg, SimStackArg, default_cc_for_project, is_x87_stack_arg
+from angr.calling_conventions import (
+    SimCC,
+    SimRegArg,
+    SimStackArg,
+    call_clobbered_regs,
+    default_cc_for_project,
+    is_x87_stack_arg,
+)
 from angr.codenode import BlockNode
 from angr.engines.vex.lifter import VEXLifter
 from angr.knowledge_plugins.functions import Function, FunctionManager
@@ -73,6 +80,16 @@ def _clobbered_reg_spans(arch: archinfo.Arch, cc: SimCC) -> list[tuple[int, int]
         fp_regs.append(cc.FP_RETURN_VAL.reg_name)
     spans += [arch.registers[r] for r in fp_regs if r in arch.registers]
     return spans
+
+
+def _clobbered_reg_spans_for_function(arch: archinfo.Arch, cc: SimCC, func: Function) -> list[tuple[int, int]]:
+    """
+    The register spans that a call to a specific function clobbers.
+    """
+    caller_saved_regs = call_clobbered_regs(cc, func, arch)
+    if caller_saved_regs == list(cc.CALLER_SAVED_REGS):
+        return _clobbered_reg_spans(arch, cc)
+    return [arch.registers[reg_name] for reg_name in caller_saved_regs if reg_name in arch.registers]
 
 
 def _caller_saved_offsets(arch: archinfo.Arch, cc: SimCC) -> set[int]:
@@ -164,6 +181,8 @@ class FactCollectorCallbacks:
         self._project = project
         self._functions = functions
         self._flavor = flavor
+        default_cc_cls = default_cc_for_project(project)
+        self._default_cc = default_cc_cls(project.arch) if default_cc_cls is not None else None
 
     def get_backer(self, addr: int) -> tuple[int, bytes | bytearray] | None:
         loader = self._project.loader
@@ -209,6 +228,11 @@ class FactCollectorCallbacks:
                 ret_kind,
                 func.is_prototype_guessed_for(self._flavor),
                 func.name == "_security_check_cookie",
+                (
+                    _clobbered_reg_spans_for_function(self._project.arch, self._default_cc, func)
+                    if self._default_cc is not None
+                    else None
+                ),
             )
         if query == _QUERY_ARGS:
             return self._callee_arg_locs(func)
@@ -249,7 +273,7 @@ class FactCollectorCallbacks:
                 elif isinstance(loc, SimStackArg):
                     footprint.append((1, loc.stack_offset, 0, loc.size))
             footprints.append(footprint)
-        return footprints, _clobbered_reg_spans(self._project.arch, cc)
+        return footprints, _clobbered_reg_spans_for_function(self._project.arch, cc, func)
 
 
 class FactCollector(Analysis):
