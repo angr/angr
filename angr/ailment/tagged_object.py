@@ -20,6 +20,7 @@ class TagDict(TypedDict, total=False):
     deref_src_addr: int
     extra_def: bool
     extra_defs: list[int]
+    frame_escapes: list[int]
     ins_addr: int
     is_prototype_guessed: bool
     keep_in_slice: bool
