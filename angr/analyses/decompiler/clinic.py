@@ -2052,6 +2052,8 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                     func_graph=func_graph,
                     fail_fast=self._fail_fast,  # type: ignore
                     flavor=self.flavor,
+                    # only callees without a body need this, because a body shows what the callee reads
+                    callsite_passthrough_args=target_func.is_simprocedure or target_func.is_plt,
                 )
 
                 if cc.cc is not None and cc.prototype is not None:

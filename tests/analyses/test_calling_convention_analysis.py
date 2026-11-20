@@ -1056,6 +1056,89 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         assert cc.prototype is not None
         assert len(cc.prototype.args) == 1
 
+    def test_callsite_passthrough_register_arguments(self):
+        # caller(a, b): callee(a, b, &x, &y); callee(?, ?, &x);
+        #   sub rsp, 0x18; lea rdx, [rsp+8]; lea rcx, [rsp+0x10]; call callee
+        #   lea rdx, [rsp+8]; call callee; add rsp, 0x18; ret
+        # callee: ret
+        # caller2: mov edx, 5; add eax, edx; call callee; ret
+        # caller3: mov rdx, [rdi+0x18]; call rdx; ret
+        code = bytes.fromhex(
+            "4883ec18488d542408488d4c2410e80f000000488d542408e8050000004883c418c3c3ba0500000001d0e8f3ffffffc3"
+            "488b5718ffd2c3"
+        )
+        proj = angr.load_shellcode(code, "AMD64", load_address=0x400000, start_offset=0)
+        cfg = proj.analyses.CFGFast(
+            normalize=True, function_starts=[0x400000, 0x400023, 0x400030], show_progressbar=False
+        )
+
+        def _callsite_args(func_addr: int, block_addr: int, insn_addr: int) -> list[str]:
+            cca = proj.analyses.CallingConvention(
+                None,
+                cfg=cfg.model,
+                analyze_callsites=True,
+                caller_func_addr=func_addr,
+                callsite_block_addr=block_addr,
+                callsite_insn_addr=insn_addr,
+            )
+            assert cca.cc is not None and cca.prototype is not None
+            return _reg_names(cca.cc.arg_locs(cca.prototype))
+
+        # rdi and rsi still hold the caller's own arguments at the first call
+        assert _callsite_args(0x400000, 0x400000, 0x40000E) == ["rdi", "rsi", "rdx", "rcx"]
+        # the first call clobbered rdi and rsi before the second call
+        assert _callsite_args(0x400000, 0x400013, 0x400018) == []
+        # rdx is a working value there and not an argument that is being set up
+        assert _callsite_args(0x400023, 0x400023, 0x40002A) == []
+        # rdx is the call target
+        assert _callsite_args(0x400030, 0x400030, 0x400034) == []
+
+    def test_callsite_leftovers_are_not_passthrough_evidence(self):
+        # park:       mov rdx, rsi; mov rcx, rdi; call callee; mov rsi, rdx; ret      (kept across the call)
+        # divrem:     mov rax, rdi; xor edx, edx; div rsi; mov [glob], rax; call callee; ret      (rdx: remainder)
+        # scrub:      xor ecx, ecx; call callee; ret
+        # zero_below: xor esi, esi; mov rdx, [glob]; call callee; ret      (callee(a, 0, glob))
+        # callee: ret
+        code = bytes.fromhex(
+            "4889f24889f9e8300000004889d6c34889f831d248f7f64889051e000000e818000000c331c9e810000000c3"
+            "31f6488b1507000000e801000000c3c30000000000000000"
+        )
+        proj = angr.load_shellcode(code, "AMD64", load_address=0x400000, start_offset=0)
+        starts = [0x400000, 0x40000F, 0x400024, 0x40002C]
+        cfg = proj.analyses.CFGFast(normalize=True, function_starts=starts, show_progressbar=False)
+
+        def _callsite_args(func_addr: int, insn_addr: int) -> list[str]:
+            cca = proj.analyses.CallingConvention(
+                None,
+                cfg=cfg.model,
+                analyze_callsites=True,
+                caller_func_addr=func_addr,
+                callsite_block_addr=func_addr,
+                callsite_insn_addr=insn_addr,
+            )
+            assert cca.cc is not None and cca.prototype is not None
+            return _reg_names(cca.cc.arg_locs(cca.prototype))
+
+        # rdx is read back after the call, so rdx was parked, and rcx above a parked register shows nothing
+        assert _callsite_args(0x400000, 0x400006) == []
+        # the division ran for its quotient
+        assert _callsite_args(0x40000F, 0x40001E) == []
+        # a cleared register alone
+        assert _callsite_args(0x400024, 0x400026) == []
+        # a cleared register below one that is set up
+        assert _callsite_args(0x40002C, 0x400035) == ["rdi", "rsi", "rdx"]
+
+    def test_callsite_passthrough_does_not_override_a_callee_body(self):
+        # caller(a, b): keeps a and b in rcx and rdx across callee();      callee(): return 1
+        #   mov rdx, rsi; mov rcx, rdi; call callee; mov rsi, rdx; ret      callee: mov eax, 1; ret
+        code = bytes.fromhex("4889f24889f9e8040000004889d6c3b801000000c3")
+        proj = angr.load_shellcode(code, "AMD64", load_address=0x400000, start_offset=0)
+        cfg = proj.analyses.CFGFast(normalize=True, function_starts=[0x400000], show_progressbar=False)
+        proj.analyses.CompleteCallingConventions(cfg=cfg.model, analyze_callsites=True)
+        callee = cfg.functions[0x40000F]
+        assert callee.prototype is not None
+        assert list(callee.prototype.args) == []
+
 
 if __name__ == "__main__":
     # logging.getLogger("angr.analyses.variable_recovery.variable_recovery_fast").setLevel(logging.DEBUG)

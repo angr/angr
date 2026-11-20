@@ -11,6 +11,10 @@ from angr.utils.ssa import get_reg_offset_base_and_size
 
 l = logging.getLogger(__name__)
 
+# The label of the types of passed-through arguments and the arguments after them in a call-site guess.
+# The call site gives no evidence for these types.
+CALLSITE_PASSTHROUGH_LABEL = "callsite_passthrough"
+
 
 def is_sane_register_variable(
     arch: archinfo.Arch, reg_offset: int, reg_size: int, def_cc: SimCC | type[SimCC] | None = None

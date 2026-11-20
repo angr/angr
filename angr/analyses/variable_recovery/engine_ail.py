@@ -8,6 +8,7 @@ from angr import ailment, claripy
 from angr.ailment.constant import UNDETERMINED_SIZE
 from angr.ailment.expression import Array, FunctionLikeMacro, Let, RustEnum, StringLiteral, Struct
 from angr.ailment.utils import is_lsb_extract, is_lsb_overwrite
+from angr.analyses.calling_convention.utils import CALLSITE_PASSTHROUGH_LABEL
 from angr.analyses.typehoon import typeconsts, typevars
 from angr.analyses.typehoon.translator import TypeTranslator
 from angr.code_location import ExternalCodeLocation
@@ -514,6 +515,9 @@ class SimEngineVRAIL(
             if arg.typevar is None:
                 continue
             if self._member_address_argument(_arg_atom):
+                continue
+            if arg_type.label == CALLSITE_PASSTHROUGH_LABEL:
+                # the call site did not set this register, so we ignore the type of the register
                 continue
             arg_type = dereference_simtype_by_lib(arg_type, prototype_libname) if prototype_libname else arg_type
             # record pointer arguments for cross-function type inference. We only record callees whose prototypes are
