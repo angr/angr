@@ -262,6 +262,8 @@ class _FrameEscapeCollector(AILBlockViewer):
     def _handle_Call(self, expr_idx, expr, stmt_idx, stmt, block):
         if not (isinstance(expr.target, str) and expr.target in self.pure_calls):
             self.writes = True
+        # frame addresses in argument locations outside the prototype, from `Clinic._record_callsite_frame_escapes`
+        self.escaped.extend((off, off) for off in expr.tags.get("frame_escapes", None) or ())
         in_addr, self._in_addr = self._in_addr, 0
         super()._handle_Call(expr_idx, expr, stmt_idx, stmt, block)
         self._in_addr = in_addr

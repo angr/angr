@@ -125,7 +125,13 @@ from angr.utils.ail_serialization import (
 )
 from angr.utils.constants import DEFAULT_STATEMENT
 from angr.utils.graph import GraphUtils
-from angr.utils.ssa import VVarUsesCollector, clobber_def_ids, get_vvar_deflocs, is_phi_assignment
+from angr.utils.ssa import (
+    AILBlacklistExprTypeWalker,
+    VVarUsesCollector,
+    clobber_def_ids,
+    get_vvar_deflocs,
+    is_phi_assignment,
+)
 from angr.utils.vvar_set import VVarSet
 from angr.utils.types import dereference_simtype_by_lib, unpack_typeref
 from angr.utils.vex import block_branch_ins_addr
@@ -1537,6 +1543,8 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             preserve_vvar_ids=self._preserve_vvar_ids,
             type_hints=self._type_hints,
         )
+        # we must record the frame escapes before the dead assignments of argument registers are removed
+        self._record_callsite_frame_escapes()
         self._rewrite_alloca(self._ail_graph)
         # recognize & excise GCC's variable-length-array probe idiom while it is still in its clean form
         self._excise_vla(self._ail_graph)
@@ -1595,6 +1603,214 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
 
         # propagation has resolved more frame addresses since the first run, so we eliminate dead stack stores again
         self._eliminate_dead_stack_stores()
+
+    def _record_callsite_frame_escapes(self) -> None:
+        """
+        Tag every call to a callee without a declared prototype with `frame_escapes`, which are the frame addresses in
+        the ABI argument registers and the outgoing stack argument slots of the call.
+        The callee may take more arguments than the recovered ones.
+        """
+        assert self._ail_graph is not None
+        calls = []
+        for block in self._ail_graph:
+            if not block.statements:
+                continue
+            stmt = block.statements[-1]
+            if isinstance(stmt, ailment.Stmt.SideEffectStatement):
+                call = stmt.expr
+            elif isinstance(stmt, Assignment):
+                call = stmt.src
+            else:
+                continue
+            if not isinstance(call, ailment.Expr.Call) or isinstance(call.target, str):
+                continue
+            cc = self._undeclared_callee_cc(block, call)
+            if cc is not None:
+                calls.append((block, stmt, call, cc))
+        if not calls:
+            return
+
+        from angr.analyses.s_propagator import _frame_addr  # pylint:disable=import-outside-toplevel
+
+        arch = self.project.arch
+        mask = (1 << arch.bits) - 1
+        vvar_values: dict[int, ailment.Expr.Expression] = {}
+        for block in self._ail_graph:
+            for stmt in block.statements:
+                if isinstance(stmt, Assignment) and isinstance(stmt.dst, ailment.Expr.VirtualVariable):
+                    vvar_values[stmt.dst.varid] = stmt.src
+
+        def _signed(v: int, bits: int) -> int:
+            return v - (1 << bits) if v >= 1 << (bits - 1) else v
+
+        def _offsets(expr, seen: set[int]) -> set[int]:
+            addr = _frame_addr(expr, ())
+            if addr is not None:
+                off = addr[0] if addr[0] is not None else addr[1]
+                return set() if off is None else {_signed(off & mask, arch.bits)}
+            if isinstance(expr, ailment.Expr.VirtualVariable):
+                if expr.varid in seen or expr.varid not in vvar_values:
+                    return set()
+                seen.add(expr.varid)
+                return _offsets(vvar_values[expr.varid], seen)
+            if isinstance(expr, ailment.Expr.Phi):
+                return set().union(*(_offsets(vvar, seen) for _, vvar in expr.src_and_vvars if vvar is not None))
+            if isinstance(expr, ailment.Expr.Convert):
+                return _offsets(expr.operand, seen) if expr.to_bits >= expr.from_bits else set()
+            if isinstance(expr, ailment.Expr.BinaryOp) and expr.op in ("Add", "Sub"):
+                op0, op1 = expr.operands
+                if expr.op == "Add" and isinstance(op0, ailment.Expr.Const):
+                    op0, op1 = op1, op0
+                if isinstance(op1, ailment.Expr.Const) and isinstance(op1.value, int):
+                    delta = _signed(op1.value, op1.bits)
+                    return {o + delta if expr.op == "Add" else o - delta for o in _offsets(op0, seen)}
+            return set()
+
+        arg_ty = (SimTypeInt if arch.bits == 32 else SimTypeLongLong)().with_arch(arch)
+        for block, stmt, call, cc in calls:
+            last = len(block.statements) - 1
+            ins_addr = call.tags.get("ins_addr", None)
+            sp_base = None
+            if self._spt is not None and ins_addr is not None:
+                sp_base = self._spt.offset_before(ins_addr, arch.sp_offset)
+                if sp_base is TOP:
+                    sp_base = None
+            if ins_addr in self.calls_as_rets:
+                sp_diff = arch.bytes
+            else:
+                sp_diff = -arch.bytes if arch.call_pushes_ret else 0
+            offsets: set[int] = set()
+            session = cc.arg_session(arg_ty)
+            while True:
+                try:
+                    loc = cc.next_arg(session, arg_ty)
+                except (TypeError, ValueError, NotImplementedError):
+                    break
+                if isinstance(loc, SimRegArg):
+                    for value, node, idx in self._reg_values_before_call(block, loc.check_offset(arch), loc.size):
+                        if (
+                            isinstance(value, ailment.Expr.Load)
+                            and isinstance(value.addr, ailment.Expr.StackBaseOffset)
+                            and value.size == arch.bytes
+                        ):
+                            # the value is loaded from a stack slot, so we use the data that the block stored there
+                            value = self._stack_store_data_before(node, idx, value.addr.offset & mask)
+                        if value is not None:
+                            offsets |= _offsets(value, set())
+                elif isinstance(loc, SimStackArg) and sp_base is not None:
+                    # outgoing stack argument slots that the block writes
+                    data = self._stack_store_data_before(block, last, (sp_base + loc.stack_offset + sp_diff) & mask)
+                    if data is None:
+                        break
+                    offsets |= _offsets(data, set())
+                else:
+                    break
+            # the arguments of the call already carry their frame offsets
+            offsets.difference_update(*(_offsets(arg, set()) for arg in call.args or ()))
+            if not offsets:
+                continue
+            call = ailment.Expr.Call(
+                call.idx,
+                call.target,
+                args=call.args,
+                bits=call.bits,
+                arg_vvars=call.arg_vvars,
+                **{**call.tags, "frame_escapes": sorted(offsets)},
+            )
+            if isinstance(stmt, Assignment):
+                block.statements[last] = Assignment(stmt.idx, stmt.dst, call, **stmt.tags)
+            else:
+                block.statements[last] = ailment.Stmt.SideEffectStatement(
+                    stmt.idx, call, ret_expr=stmt.ret_expr, fp_ret_expr=stmt.fp_ret_expr, **stmt.tags
+                )
+
+    def _reg_values_before_call(
+        self, block: Block, reg_offset: int, size: int
+    ) -> list[tuple[ailment.Expr.Expression, Block, int]]:
+        """
+        Find the values that the reaching definitions of a register assign before the call that ends `block`, together
+        with the block and the statement index of each definition.
+        A path with another call on it gives no value because argument registers do not survive a call.
+        """
+        assert self._ail_graph is not None
+        values = []
+        seen = {block}
+        queue = [(block, len(block.statements) - 1)]
+        while queue:
+            node, end = queue.pop()
+            for idx in range(end - 1, -1, -1):
+                stmt = node.statements[idx]
+                if isinstance(stmt, Assignment):
+                    dst = stmt.dst
+                    if (
+                        isinstance(dst, ailment.Expr.VirtualVariable)
+                        and dst.was_reg
+                        and dst.reg_offset < reg_offset + size
+                        and reg_offset < dst.reg_offset + dst.size
+                    ):
+                        if dst.reg_offset == reg_offset and dst.size == size and not self._has_real_call(stmt):
+                            values.append((stmt.src, node, idx))
+                        break
+                if self._has_real_call(stmt):
+                    break
+            else:
+                for pred in self._ail_graph.predecessors(node):
+                    if pred not in seen:
+                        seen.add(pred)
+                        queue.append((pred, len(pred.statements)))
+        return values
+
+    @staticmethod
+    def _has_real_call(stmt: Statement) -> bool:
+        if isinstance(stmt, ailment.Stmt.SideEffectStatement):
+            return not (isinstance(stmt.expr, ailment.Expr.Call) and isinstance(stmt.expr.target, str))
+        if isinstance(stmt, (Assignment, ailment.Stmt.Store, ailment.Stmt.Return, ailment.Stmt.ConditionalJump)):
+            walker = AILBlacklistExprTypeWalker((ailment.Expr.Call,))
+            walker.walk_statement(stmt)
+            return walker.has_blacklisted_exprs
+        return False
+
+    def _undeclared_callee_cc(self, block: Block, call: ailment.Expr.Call) -> SimCC | None:
+        """
+        Get the calling convention to assume for `call`. Return None when the prototype of the callee is declared by
+        the user, a SimProcedure, a signature or a library, or is recovered from the body of the callee.
+        """
+        callsite_protos = self.kb.callsite_prototypes
+        if callsite_protos.is_prototype_manual(block.addr, flavor=self.flavor):
+            return None
+        cc = None
+        if isinstance(call.target, ailment.Expr.Const) and self.kb.functions.contains_addr(call.target.value):
+            func = self.kb.functions.get_by_addr(call.target.value)
+            if func.get_prototype(self.flavor) is not None and (
+                func.is_prototype_groundtruth_for(self.flavor)
+                or func.prototype_libname is not None
+                or not (func.is_simprocedure or func.is_plt)
+            ):
+                return None
+            cc = func.calling_convention
+        if cc is None:
+            cc = callsite_protos.get_cc(block.addr, flavor=self.flavor)
+        if cc is None:
+            cc_cls = default_cc_for_project(self.project)
+            cc = cc_cls(self.project.arch) if cc_cls is not None else None
+        return cc
+
+    def _stack_store_data_before(self, block: Block, idx: int, offset: int) -> ailment.Expr.Expression | None:
+        """
+        Get the data of the last pointer-sized store to the stack slot at `offset` among the statements of `block`
+        before `idx`. Return None if a call is in between.
+        """
+        mask = (1 << self.project.arch.bits) - 1
+        for stmt in reversed(block.statements[:idx]):
+            if (
+                isinstance(stmt, ailment.Stmt.Store)
+                and isinstance(stmt.addr, ailment.Expr.StackBaseOffset)
+                and stmt.addr.offset & mask == offset
+            ):
+                return stmt.data if stmt.size == self.project.arch.bytes else None
+            if self._has_real_call(stmt):
+                return None
+        return None
 
     def _stage_make_function_callsites(self) -> None:
         # Make call-sites

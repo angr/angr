@@ -1034,6 +1034,10 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
                 self.state.register_defs.pop(suboff, None)
 
         if self._model_escapes:
+            # frame addresses in argument locations outside the prototype, from `Clinic._record_callsite_frame_escapes`
+            hidden = expr.tags.get("frame_escapes", None)
+            if hidden:
+                arg_values.append({(off, 0) for off in hidden})
             passed = self._escaped_offsets(arg_values) | self._escaped_offsets(read_only_values, through_only=True)
             self._clobber_escaped_stackvars(call_loc, passed, out_written)
 
