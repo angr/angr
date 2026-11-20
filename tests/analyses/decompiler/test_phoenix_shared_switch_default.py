@@ -4,6 +4,7 @@ from __future__ import annotations
 
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
+import os.path
 import unittest
 
 import networkx
@@ -18,6 +19,7 @@ from angr.analyses.decompiler.structurer_nodes import SwitchCaseNode
 from angr.analyses.decompiler.structuring.phoenix import PhoenixStructurer
 from angr.analyses.decompiler.utils import sequence_to_blocks
 from angr.knowledge_plugins.cfg import IndirectJump, IndirectJumpType
+from tests.common import bin_location
 
 
 class TestPhoenixSharedSwitchDefault(unittest.TestCase):
@@ -26,7 +28,7 @@ class TestPhoenixSharedSwitchDefault(unittest.TestCase):
         # case 1: g(); break; } return 30; } T: h(); return 0;
         # both switches use T, the merge point of the if-else, as their default target. absorbing T into the switch
         # that is structured first dropped the other switch's default edge, which lost T (or the whole region).
-        project = angr.load_shellcode(b"\xc3", arch="x86", load_address=0x400000)
+        project = angr.Project(os.path.join(bin_location, "tests", "x86_64", "fauxware"), auto_load_libs=False)
         manager = Manager()
 
         def constant(value):
@@ -131,13 +133,16 @@ class TestPhoenixSharedSwitchDefault(unittest.TestCase):
         assert not missing, missing
         # the tail is emitted once; the other switch reaches it through a goto in its default case
         assert blocks.count(tail) == 1
-        gotos_to_tail = [
-            s
+        goto_blocks = [
+            block
             for block in blocks
-            for s in block.statements
-            if isinstance(s, Jump) and isinstance(s.target, Const) and s.target.value == tail.addr
+            if any(
+                isinstance(stmt, Jump) and isinstance(stmt.target, Const) and stmt.target.value == tail.addr
+                for stmt in block.statements
+            )
         ]
-        assert len(gotos_to_tail) == 1
+        assert len(goto_blocks) == 1
+        assert goto_blocks[0].idx != tail.idx
 
         switches: list[SwitchCaseNode] = []
 

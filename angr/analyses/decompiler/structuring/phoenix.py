@@ -2876,12 +2876,22 @@ class PhoenixStructurer(StructurerBase):
         """
         Replace the jumps from the switch head (and the dispatch node) to a shared default node with a goto stub that
         becomes the default case. The default node stays in the graph for its other predecessors. The stub carries the
-        default node's address so that re-matching the same switch head finds it as the default node.
+        default node's address so that re-matching the same switch head finds it as the default node. Its block index is
+        unique at that address so later statement rewrites cannot make it equal to the original node.
         """
         target_idx = node_default.idx if isinstance(node_default, (Block, MultiNode)) else 0
+        used_indices = {
+            node.idx
+            for node in self._region.manager.graph
+            if isinstance(node, Block) and node.addr == node_default.addr
+        }
+        stub_idx = 0
+        while stub_idx in used_indices:
+            stub_idx += 1
         stub = Block(
             node_default.addr,
             0,
+            idx=stub_idx,
             statements=[
                 Jump(
                     self.ail_manager.next_atom(),
