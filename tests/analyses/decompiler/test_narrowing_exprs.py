@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# pylint: disable=missing-class-docstring,no-self-use,no-member
+# pylint: disable=missing-class-docstring,no-self-use,no-member,protected-access
 from __future__ import annotations
 
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
@@ -8,10 +8,14 @@ import logging
 import os
 import unittest
 
+import networkx
+
 import angr
+from angr.ailment import Manager
 from angr.ailment.expression import (
     BinaryOp,
     BinaryOpKind,
+    Call,
     Const,
     Convert,
     Extract,
@@ -20,7 +24,9 @@ from angr.ailment.expression import (
     VirtualVariableCategory,
 )
 from angr.ailment.statement import Assignment
+from angr.analyses.decompiler.ail_simplifier import AILSimplifier
 from angr.analyses.decompiler.expression_narrower import EffectiveSizeExtractor
+from angr.knowledge_plugins.functions import Function
 from tests.common import WORKER, bin_location, print_decompilation_result
 
 test_location = os.path.join(bin_location, "tests")
@@ -29,6 +35,35 @@ l = logging.getLogger(__name__)
 
 
 class TestNarrowingExpressions(unittest.TestCase):
+    def test_effective_bit_size_rounds_up_to_bytes(self):
+        bin_path = os.path.join(test_location, "x86_64", "true")
+        project = angr.Project(bin_path, auto_load_libs=False)
+        function = Function(project.kb.functions, project.entry)
+        simplifier = project.analyses[AILSimplifier].prep()(
+            function,
+            networkx.DiGraph(),
+            Manager(),
+            remove_dead_assignments=False,
+            fold_expressions=False,
+            only_consts=True,
+        )
+
+        for bits, expected_bytes in ((1, 1), (8, 1), (9, 2)):
+            with self.subTest(bits=bits):
+                source = VirtualVariable(1, 44, 64, VirtualVariableCategory.REGISTER, oident=16)
+                destination = VirtualVariable(2, 48, bits, VirtualVariableCategory.REGISTER, oident=24)
+                narrowing = Convert(3, 64, bits, False, source)
+                assignment = Assignment(4, destination, narrowing)
+
+                assert simplifier._extract_expression_effective_size(assignment, source) == (expected_bytes, "expr")
+
+                call = Call(5, Const(6, project.entry, 64), args=[narrowing], bits=64)
+                call_assignment = Assignment(7, destination, call)
+                assert simplifier._extract_expression_effective_size(call_assignment, source) == (
+                    expected_bytes,
+                    "call-arg",
+                )
+
     def test_insert_base_is_a_full_width_use(self):
         # the base of an Insert is consumed at full width: every byte outside the inserted range is
         # preserved into the result. EffectiveSizeExtractor used to skip the base entirely, so a vvar
