@@ -33,8 +33,10 @@ from angr.analyses.typehoon.translator import TypeTranslator
 from angr.analyses.typehoon.typeconsts import (
     Array,
     BottomType,
+    Float,
     Float32,
     Float64,
+    Int,
     Int1,
     Int8,
     Int32,
@@ -625,6 +627,17 @@ class TestTypehoon(unittest.TestCase):
         assert sol.basetype.fields[0].basetype == sol.basetype
         assert isinstance(sol.basetype.fields[8], Pointer64)
         assert sol.basetype.fields[8].basetype == sol.basetype
+
+    def test_unsized_scalar_is_not_an_array_element(self):
+        func = TypeVariable(name="F")
+        solver = SimpleSolver(32, {func: set()}, {func: set()})
+
+        for fields in ({0: Int(), 4: Int32()}, {0: Int32(), 4: Int()}, {0: Float(), 4: Float32()}):
+            with self.subTest(fields=fields):
+                assert solver._uniform_element_type(fields, {4}) is None
+
+        elem = solver._uniform_element_type({0: IntVar(4), 4: IntVar(4)}, {4})
+        assert isinstance(elem, IntVar) and elem.size == 4
 
     def test_wrapped_negative_field_offset_does_not_become_a_giant_struct(self):
         # an offset that wrapped around into the unsigned range is a negative offset in disguise; taking it at face
