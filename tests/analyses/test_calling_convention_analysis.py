@@ -296,6 +296,31 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         assert len(prototype.args) == 1
         assert cc.arg_locs(prototype)[0] == SimStackArg(4, 4)
 
+    def test_x86_ecx_reloaded_after_a_call_is_an_argument(self):
+        # sub_10062440 spills ecx to [ebp-4], calls sub_100627d0, reloads ecx from [ebp-4] and passes it to the
+        # fastcall function sub_1005f370, so ecx is an argument of sub_10062440
+        binary_path = os.path.join(
+            test_location, "i386", "windows", "53575875777863a69a573be858e75ceea834ea54c844bb528128a4ad16879d45"
+        )
+        proj, _ = load_project_with_scoped_cfg(binary_path, 0x10062440, window=0x20)
+
+        func = proj.kb.functions[0x10062440]
+        assert func.calling_convention is not None and func.prototype is not None
+        assert SimRegArg("ecx", 4) in func.calling_convention.arg_locs(func.prototype)
+
+    def test_x86_pop_from_slot_under_a_wider_store_is_not_ecx(self):
+        # sub_723ba0 reserves a double's stack argument with `push ecx; push ecx`, overwrites both slots with
+        # `movsd qword ptr [esp], xmm0`, and cleans up after the call with `pop ecx; pop ecx`, which does not read back
+        # ecx's entry value
+        binary_path = os.path.join(
+            test_location, "i386", "windows", "a71a3c3b922705cb5e2d8aa9c74f5c73c47fb27f10b1327eb2bb054d99a14397"
+        )
+        proj, _ = load_project_with_scoped_cfg(binary_path, 0x723BA0)
+
+        func = proj.kb.functions[0x723BA0]
+        assert func.calling_convention is not None and func.prototype is not None
+        assert SimRegArg("ecx", 4) not in func.calling_convention.arg_locs(func.prototype)
+
     def test_callsite_inference_amd64(self):
         # Calling convention analysis should be able to determine calling convention of a library function by
         # analyzing its callsites.
