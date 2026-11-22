@@ -209,6 +209,7 @@ class FactCollectorCallbacks:
                 ret_kind,
                 func.is_prototype_guessed_for(self._flavor),
                 func.name == "_security_check_cookie",
+                func.name == "runtime.deferreturn",
             )
         if query == _QUERY_ARGS:
             return self._callee_arg_locs(func)
