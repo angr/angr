@@ -1232,6 +1232,26 @@ class TestCfgfast(unittest.TestCase):
         assert len(cfg.kb.functions) == 0
         assert cfg.graph.number_of_nodes() == 0
 
+    def test_spin_wait_hint_falls_through(self):
+        # Go's runtime.procyield spins on x86 `pause` and ARM `yield`, each of which ends a VEX block with Ijk_Yield.
+        # The loop after the hint must stay in procyield instead of becoming a function of its own.
+        for arch, binary in (("x86_64", "langdetect_go"), ("aarch64", os.path.join("go", "go1.22.5", "basics"))):
+            with self.subTest(arch=arch):
+                proj = angr.Project(os.path.join(test_location, arch, binary), auto_load_libs=False)
+                symbol = proj.loader.find_symbol("runtime.procyield.abi0")
+                assert symbol is not None
+                start = symbol.rebased_addr
+                hint_block = proj.factory.block(start)
+                assert hint_block.vex.jumpkind == "Ijk_Yield"
+                after_hint = hint_block.addr + hint_block.size
+
+                cfg = proj.analyses.CFGFast(regions=[(start, start + symbol.size)], normalize=True)
+
+                assert not cfg.kb.functions.contains_addr(after_hint)
+                func = cfg.kb.functions[start]
+                assert after_hint in func.block_addrs_set
+                assert func.ret_sites
+
 
 if __name__ == "__main__":
     unittest.main()
