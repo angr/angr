@@ -6129,6 +6129,25 @@ class TestDecompiler(unittest.TestCase):
             assert f"case {i}:" in d.codegen.text
         assert "default:" in d.codegen.text
 
+    def test_decompiling_two_jump_tables_behind_one_bound_check(self, decompiler_options=None):
+        # the block in front of each jump table ends in `kind == 3`; the bound check on index is one block further up
+        bin_path = os.path.join(test_location, "i386", "decompiler", "switch_two_tables_one_bound.o")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, data_references=True)
+        f = proj.kb.functions["field_address"]
+        d = proj.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, options=decompiler_options)
+        assert d.codegen is not None and d.codegen.text is not None
+        print_decompilation_result(d)
+        text = d.codegen.text
+
+        assert text.count("switch (") == 2
+        for i in range(6):
+            assert text.count(f"case {i}:") == 2
+        for offset in (2, 6, 10, 14, 18, 30, 34, 42, 50):
+            assert re.search(rf"return \w+ \+ (?:{offset}|{offset:#x});", text) is not None
+        for label in re.findall(r"goto (\w+);", text):
+            assert f"{label}:" in text
+
     def test_decompiling_ite_function_arguments_missing_assignments(self, decompiler_options=None):
         # https://github.com/angr/angr/issues/5077
         bin_path = os.path.join(test_location, "x86_64", "test_cmovneq")

@@ -2329,7 +2329,17 @@ class PhoenixStructurer(StructurerBase):
             return False
         pred = preds[0]
         if full_graph.out_degree[pred] != 1:
-            return False
+            # a branching predecessor is left to that matcher only if it can read switch bounds from the branch, which
+            # it cannot from `if (x == 2)` choosing between two jump tables bounded further up. a region head keeps
+            # the old rule: its in-region predecessor is a loop latch, not a branch between two jump tables.
+            if node is self._region.head:
+                return False
+            try:
+                pred_last_stmt = self.cond_proc.get_last_statement(pred)
+            except EmptyBlockNotice:
+                return False
+            if not isinstance(pred_last_stmt, ConditionalJump) or switch_extract_cmp_bounds(pred_last_stmt) is not None:
+                return False
         jump_table: IndirectJump = self.jump_tables[node.addr]
         if jump_table.type != IndirectJumpType.Jumptable_AddressLoadedFromMemory:
             return False
