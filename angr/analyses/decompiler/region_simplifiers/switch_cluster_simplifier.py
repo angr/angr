@@ -550,6 +550,7 @@ def simplify_lowered_switches_core(
 
     caseno_to_node = {}
     default_node_candidates: list[tuple[BaseNode, BaseNode]] = []  # parent to default node candidate
+    falls_through = False
     stack: list[tuple[BaseNode, int, int]] = [(outermost_node, 0, 0xFFFF_FFFF_FFFF_FFFF)]
     while stack:
         node, min_, max_ = stack.pop(0)
@@ -558,6 +559,9 @@ def simplify_lowered_switches_core(
         if not isinstance(node, ConditionNode):
             # not fully structured
             return False
+        if node.true_node is None or node.false_node is None:
+            # values that take the missing branch run nothing and continue after the comparisons
+            falls_through = True
         condnode = node_to_condnode[node]
         if condnode.op == CmpOp.EQ:
             if node.true_node is not None:
@@ -605,6 +609,9 @@ def simplify_lowered_switches_core(
     # node duplicates different from each other
     # TODO: Implement a stricter check
     if len({candidate.addr for _, candidate in default_node_candidates}) > 1:
+        return False
+    if falls_through and default_node_candidates:
+        # the switch would send the values that fall through to the default node instead
         return False
     default_node = None
     if default_node_candidates:
