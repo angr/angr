@@ -548,6 +548,30 @@ class TestTypehoon(unittest.TestCase):
         sol = typehoon.solution[buf]
         assert isinstance(sol, Array) and isinstance(sol.element, Int8) and sol.count == 68, sol
 
+    def test_slot_array_with_an_element_of_no_width_reaches_its_members(self):
+        # a 16-byte stack object seen as uint8[4] and as uint32[4] joins to an array whose element has no width. Its
+        # members still get a solution: a 4-byte register keeps the array, and a member with no variable of its own
+        # (the return value) gets no array
+        func, local, reg, ret = (TypeVariable(name=n) for n in ("F", "tv_local", "tv_reg", "tv_ret"))
+        constraints = {
+            Subtype(Array(UInt8(), 4), local),
+            Subtype(Array(UInt32(), 4), local),
+            Subtype(reg, local),
+            Subtype(ret, local),
+        }
+        solver = SimpleSolver(
+            64,
+            {func: constraints},
+            {func: {local, reg, ret}},
+            stackvar_max_sizes={local: 16},
+            variable_sizes={local: {16}, reg: {4}},
+        )
+
+        sol = solver.solution
+        assert isinstance(sol[local], Array) and sol[local].count == 4, sol.get(local)
+        assert sol[reg] == sol[local], sol.get(reg)
+        assert not isinstance(sol.get(ret), Array), sol.get(ret)
+
     def test_unrolled_byte_cursor_is_a_byte_pointer(self):
         # p[0..7] read directly, then p = p + 8 (an unrolled copy loop): consecutive same-sized fields stepped over by
         # the pointer are an array, not a struct of eight chars
