@@ -90,14 +90,13 @@ def _dummy_bools(condition, condition_mapping, name_suffix=""):
 
 
 _BITWISE_OPS = frozenset({"And", "Or", "Xor"})
-_FP_ARITHMETIC_OPS = frozenset({"Add", "Sub", "Mul", "Div"})
-_FP_FLAGGED_OPS = frozenset({"CmpEQ", "CmpNE", "CmpLT", "CmpLE", "CmpGT", "CmpGE", "Add", "Sub", "Mul", "Div"})
+_FP_FLAGGED_OPS = frozenset({"CmpEQ", "CmpNE", "CmpLT", "CmpLE", "CmpGT", "CmpGE"})
 _CLARIPY_CMP_OPS = frozenset(
     {"__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__", "SLT", "SLE", "SGT", "SGE", "ULT", "ULE", "UGT", "UGE"}
 )
 
 
-def _cmp_with_unified_size(op: Callable) -> Callable:
+def _cmp_with_unified_size(op: Callable, floating_point: bool = False) -> Callable:
     """
     Build a comparison lambda whose operands are brought to the same width first. An AIL comparison can end up with
     operands that convert to bit-vectors of different widths (an ill-formed expression from an earlier pass); claripy
@@ -105,15 +104,15 @@ def _cmp_with_unified_size(op: Callable) -> Callable:
     """
 
     def _cmp(expr, conv: Callable, m, ins_addr: int, *args):  # pylint:disable=unused-argument
-        if expr.floating_point and expr.operands[0].likes(expr.operands[1]):
+        if floating_point and expr.operands[0].likes(expr.operands[1]):
             # x != x is the NaN test; claripy would fold it to a constant
             return _dummy_bools(expr, m)
-        if expr.floating_point and expr.operands[0].bits != expr.operands[1].bits:
+        if floating_point and expr.operands[0].bits != expr.operands[1].bits:
             # an x87 long double compared with a double: these are different float formats, not integers to resize
             return _dummy_bools(expr, m)
         operands = []
         for operand in expr.operands:
-            if expr.floating_point and isinstance(operand, ailment.Expr.BinaryOp) and operand.op in _BITWISE_OPS:
+            if floating_point and isinstance(operand, ailment.Expr.BinaryOp) and operand.op in _BITWISE_OPS:
                 # bit operations on an FP compare operand (fabs as x & 0x7fff...) must stay opaque: claripy would
                 # simplify them into integer extracts and the compare would lose its FP meaning
                 operands.append(_dummy_bvs(operand, m))
@@ -148,6 +147,12 @@ _ail2claripy_op_mapping = {
     "CmpGEs": _cmp_with_unified_size(claripy.SGE),
     "CmpGT": _cmp_with_unified_size(operator.gt),
     "CmpGTs": _cmp_with_unified_size(claripy.SGT),
+    "CmpEQF": _cmp_with_unified_size(operator.eq, floating_point=True),
+    "CmpNEF": _cmp_with_unified_size(operator.ne, floating_point=True),
+    "CmpLEF": _cmp_with_unified_size(operator.le, floating_point=True),
+    "CmpLTF": _cmp_with_unified_size(operator.lt, floating_point=True),
+    "CmpGEF": _cmp_with_unified_size(operator.ge, floating_point=True),
+    "CmpGTF": _cmp_with_unified_size(operator.gt, floating_point=True),
     "CasCmpEQ": _cmp_with_unified_size(operator.eq),
     "CasCmpNE": _cmp_with_unified_size(operator.ne),
     "CasCmpLE": _cmp_with_unified_size(operator.le),
@@ -175,6 +180,7 @@ _ail2claripy_op_mapping = {
     ),
     "Not": lambda expr, conv, _, ia, *args: claripy.Not(conv(expr.operand, ins_addr=ia)),
     "Neg": lambda expr, conv, _, ia, *args: -conv(expr.operand, ins_addr=ia),
+    "NegF": lambda expr, conv, _, ia, *args: -conv(expr.operand, ins_addr=ia),
     "BitwiseNeg": lambda expr, conv, _, ia, *args: ~conv(expr.operand, ins_addr=ia),
     "Xor": lambda expr, conv, _, ia, am: _op_with_unified_size(
         operator.xor, conv, expr.operands[0], expr.operands[1], ia, am
@@ -199,6 +205,10 @@ _ail2claripy_op_mapping = {
     ),
     # There are no corresponding claripy operations for the following operations
     "CmpF": lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    "AddF": lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    "SubF": lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    "MulF": lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    "DivF": lambda expr, _, m, *args: _dummy_bvs(expr, m),
     "Mull": lambda expr, _, m, *args: _dummy_bvs(expr, m),
     "Mulls": lambda expr, _, m, *args: _dummy_bvs(expr, m),
     "Reinterpret": lambda expr, _, m, *args: _dummy_bvs(expr, m),
@@ -998,15 +1008,13 @@ class ConditionProcessor:
                 if negated_tags is not None and negated_tags.get("floating_point") is True:
                     cond_tags = {**cond_tags, "floating_point": True}
             if cond_tags.get("floating_point") is True:
-                # claripy has no FP flavor of these operators; restore the flag on the rebuilt expression
+                # these are integer operators in claripy; restore the float operation on the rebuilt expression
                 cond_tags = {k: v for k, v in cond_tags.items() if k != "floating_point"}
                 r = _mapping[cond.op](cond, cond_tags)
-                if isinstance(r, ailment.Expr.BinaryOp) and r.op in _FP_FLAGGED_OPS and not r.floating_point:
-                    r = ailment.Expr.BinaryOp(
-                        r.idx, r.op, r.operands, r.signed, bits=r.bits, floating_point=True, **r.tags
-                    )
-                elif isinstance(r, ailment.Expr.UnaryOp) and r.op == "Neg" and not r.floating_point:
-                    r = ailment.Expr.UnaryOp(r.idx, r.op, r.operand, bits=r.bits, floating_point=True, **r.tags)
+                if isinstance(r, ailment.Expr.BinaryOp) and r.op in _FP_FLAGGED_OPS:
+                    r = ailment.Expr.BinaryOp(r.idx, r.op + "F", r.operands, r.signed, bits=r.bits, **r.tags)
+                elif isinstance(r, ailment.Expr.UnaryOp) and r.op == "Neg":
+                    r = ailment.Expr.UnaryOp(r.idx, "NegF", r.operand, bits=r.bits, **r.tags)
                 return r
             return _mapping[cond.op](cond, cond_tags)
         raise NotImplementedError(
@@ -1145,12 +1153,6 @@ class ConditionProcessor:
             self._condition_mapping[var.args[0]] = condition
             return var
         lambda_expr = _ail2claripy_op_mapping.get(condition.verbose_op)
-        if (
-            isinstance(condition, ailment.Expr.BinaryOp)
-            and condition.floating_point
-            and condition.op in _FP_ARITHMETIC_OPS
-        ):
-            lambda_expr = _ail2claripy_op_mapping["_DUMMY_"]
         if lambda_expr is None:
             # fall back to op
             lambda_expr = _ail2claripy_op_mapping.get(condition.op)
@@ -1187,7 +1189,10 @@ class ConditionProcessor:
         fp_source = condition
         if isinstance(condition, ailment.Expr.UnaryOp) and condition.op == "Not":
             fp_source = condition.operand
-        if isinstance(fp_source, (ailment.Expr.BinaryOp, ailment.Expr.UnaryOp)) and fp_source.floating_point:
+        if (
+            isinstance(fp_source, (ailment.Expr.BinaryOp, ailment.Expr.UnaryOp))
+            and fp_source.op in ailment.Expr.FLOAT_OPS
+        ):
             tags = {**tags, "floating_point": True}
         self._ast2annotations[r] = tags
 

@@ -75,8 +75,8 @@ class TestConditionProcessor(TestCase):
         # a float-valued Const must go through the bit-pattern conversion instead of being handed to claripy as-is
         arch = archinfo.ArchAMD64()
         cp = ConditionProcessor(arch, ailment.Manager())
-        for op in ("Add", "Mul"):
-            expr = BinaryOp(0, op, [_vvar(1, 64, 16), Const(2, 1.0, 64)], False, bits=64, floating_point=True)
+        for op in ("AddF", "MulF"):
+            expr = BinaryOp(0, op, [_vvar(1, 64, 16), Const(2, 1.0, 64)], False, bits=64)
             ast = cp.claripy_ast_from_ail_condition(expr)
             assert isinstance(ast, claripy.ast.BV) and ast.size() == 64
 
@@ -86,7 +86,7 @@ class TestConditionProcessor(TestCase):
         arch = archinfo.ArchAMD64()
         cp = ConditionProcessor(arch, ailment.Manager())
         x = _vvar(1, 80, 16)
-        cmp = BinaryOp(2, "CmpLE", [Const(3, 0.0, 64), x], False, bits=1, floating_point=True)
+        cmp = BinaryOp(2, "CmpLEF", [Const(3, 0.0, 64), x], False, bits=1)
         back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(cmp))
         assert back.likes(cmp), back
         # the integer comparison is still brought to one width
@@ -111,24 +111,24 @@ class TestConditionProcessor(TestCase):
         arch = archinfo.ArchAMD64()
         cp = ConditionProcessor(arch, ailment.Manager())
         x, y = _vvar(1, 64, 16), _vvar(2, 64, 24)
-        neg = UnaryOp(3, "Neg", x, bits=64, floating_point=True)
-        cmp = BinaryOp(4, "CmpLT", [y, neg], False, bits=1, floating_point=True)
+        neg = UnaryOp(3, "NegF", x, bits=64)
+        cmp = BinaryOp(4, "CmpLTF", [y, neg], False, bits=1)
         back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(cmp))
-        assert isinstance(back, BinaryOp) and back.op == "CmpLT" and back.floating_point, back
-        assert back.operands[1].likes(neg) and back.operands[1].floating_point, back
+        assert isinstance(back, BinaryOp) and back.op == "CmpLTF", back
+        assert back.operands[1].likes(neg), back
         # an integer negation stays an integer one
         int_neg = UnaryOp(5, "Neg", y, bits=64)
         back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(int_neg))
-        assert isinstance(back, UnaryOp) and back.op == "Neg" and not back.floating_point, back
+        assert isinstance(back, UnaryOp) and back.op == "Neg", back
 
     def test_float_arithmetic_is_not_integer_arithmetic(self):
         # x < 3.0f * 0.5f: multiplying the bit patterns of the two constants as integers gives 0
         arch = archinfo.ArchAMD64()
         cp = ConditionProcessor(arch, ailment.Manager())
         x = _vvar(1, 32, 16)
-        for op in ("Add", "Sub", "Mul", "Div"):
-            arith = BinaryOp(4, op, [Const(2, 3.0, 32), Const(3, 0.5, 32)], False, bits=32, floating_point=True)
-            cmp = BinaryOp(5, "CmpLT", [x, arith], False, bits=1, floating_point=True)
+        for op in ("AddF", "SubF", "MulF", "DivF"):
+            arith = BinaryOp(4, op, [Const(2, 3.0, 32), Const(3, 0.5, 32)], False, bits=32)
+            cmp = BinaryOp(5, "CmpLTF", [x, arith], False, bits=1)
             back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(cmp))
             assert back.likes(cmp), back
         # integer arithmetic is still evaluated

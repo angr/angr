@@ -1057,7 +1057,6 @@ def _parse_cbinop(pb, ctx):
     obj.rhs = ctx.resolve(pb.cbinop.rhs_id)
     obj.common_type = ctx.resolve_type(pb.cbinop.common_type_ref)
     obj._cstyle_null_cmp = False  # rebuilt from codegen flags after set_codegen; safe default
-    obj.floating_point = False
     return obj
 
 
