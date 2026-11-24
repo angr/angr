@@ -51,13 +51,13 @@ class RustTypeTranslator(TypeTranslator):
     def _translate_Int16(self, tc):  # type: ignore[override]
         return RustSimTypeInt(size=16, signed=False).with_arch(self.arch)
 
-    def _translate_Int24(self, tc):
+    def _translate_Int24(self, tc):  # type: ignore[override]
         return RustSimTypeInt(size=24, signed=False).with_arch(self.arch)
 
-    def _translate_SInt24(self, tc):
+    def _translate_SInt24(self, tc):  # type: ignore[override]
         return RustSimTypeInt(size=24, signed=True).with_arch(self.arch)
 
-    def _translate_UInt24(self, tc):
+    def _translate_UInt24(self, tc):  # type: ignore[override]
         return RustSimTypeInt(size=24, signed=False).with_arch(self.arch)
 
     def _translate_Int32(self, tc):
