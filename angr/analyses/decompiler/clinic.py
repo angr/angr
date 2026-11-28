@@ -3755,9 +3755,8 @@ class Clinic(Analysis, Serializable):
                         for tv in vr.var_to_typevars[variable]:
                             groundtruth[tv] = arg_type
 
-        # a union struct that callers pushed into this function is not this function's own earlier guess: pin it on
-        # every argument the prototype did not pin, provided it still covers the layout this function's own accesses
-        # established, so that the fields other functions saw reach every value derived from the argument
+        # we use the union struct that callers pushed into an argument as the type of the argument, unless the prototype
+        # already provides the type
         for arg_i, (_, variable) in arg_vvars.items():
             if any(tv in groundtruth for tv in vr.var_to_typevars[variable]):
                 continue
@@ -3837,11 +3836,8 @@ class Clinic(Analysis, Serializable):
                     flavor=self.flavor,
                 )
                 self.typehoon = tp
-                # remember the layouts this function's own accesses give its arguments before any union or pin can
-                # rewrite them; they are the only evidence later unions may build on
+                # we must record the own layouts of arguments before we merge layouts across functions
                 cfti.record_own_argument_layouts(arg_vvars, var_manager, vr)
-                # progressively unify partial struct layouts recovered for the same value across multiple callees, pin
-                # the combined type onto the caller-side value, and back-propagate it to the involved callees.
                 cfti.unify_callee_argument_structs(vr, var_manager, arg_vvars, cfti.value_sources(ail_graph))
                 cfti.register_referenced_union_structs(
                     var_manager, vr, tp.simtypes_solution.values() if tp.simtypes_solution else ()

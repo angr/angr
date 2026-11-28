@@ -30,13 +30,11 @@ _l = logging.getLogger(name=__name__)
 
 class SecondPassOrder(Enum):
     """
-    The order of the second decompilation pass of :class:`BinaryDecompiler`.
+    The order of the second decompilation pass of BinaryDecompiler.
 
-    ROOT_TO_LEAF: walk the call tree from its roots down to its leaves, so that what a caller learned about the
-                  arguments it passes and the globals it touches reaches every callee before the callee is decompiled
-                  again.
-    LEAF_TO_ROOT: repeat the first pass's order (callees before callers).
-    NONE:         decompile every function only once.
+    - `ROOT_TO_LEAF`: We decompile each caller before its callees.
+    - `LEAF_TO_ROOT`: We decompile each callee before its callers, which is the order of the first pass.
+    - `NONE`: We do not run the second pass.
     """
 
     ROOT_TO_LEAF = "root_to_leaf"
@@ -45,21 +43,23 @@ class SecondPassOrder(Enum):
 
 
 class DecompilationStatus(Enum):
-    """
-    The outcome of decompiling one function in one pass.
-    """
+    """The decompilation status of a function in one pass."""
 
     OK = "ok"  # the decompiler produced code
-    NO_CODE = "no_code"  # the decompiler returned without code (it recorded the reason in its errors)
-    FAILED = "failed"  # the decompiler raised
-    TIMEOUT = "timeout"  # the decompiler ran past the per-function time budget
+    NO_CODE = "no_code"  # the decompiler did not produce code
+    FAILED = "failed"  # the decompiler raised an exception
+    TIMEOUT = "timeout"  # the decompiler exceeded the timeout
     NOT_RUN = "not_run"  # the function was not decompiled in this pass
 
 
 @dataclass
 class FunctionDecompilationRecord:
     """
-    What :class:`BinaryDecompiler` did for one function, across both passes.
+    The decompilation record of a function in both passes.
+
+    :ivar text:         The text of the final decompilation. It is the text of the second pass if the second pass
+                        produced code.
+    :ivar first_digest: The digest of the text of the first pass.
     """
 
     addr: int
@@ -69,24 +69,20 @@ class FunctionDecompilationRecord:
     first_time: float = 0.0
     second_time: float = 0.0
     errors: list[str] = field(default_factory=list)
-    # the text of the final decompilation (the second pass's if it produced code, the first pass's otherwise)
     text: str | None = None
-    # the digest of the first pass's text, kept to tell whether the second pass changed the output
     first_digest: str | None = None
     changed_in_second_pass: bool = False
 
     @property
     def has_code(self) -> bool:
-        """
-        Whether any pass produced code for this function.
-        """
         return DecompilationStatus.OK in (self.first_status, self.second_status)
 
 
 class _DecompilationTimeout(BaseException):
     """
-    Raised inside a decompilation that ran past its time budget. It derives from BaseException so that the broad
-    exception handlers inside the decompiler do not swallow it.
+    The exception that we raise when a decompilation exceeds the timeout.
+
+    This exception derives from BaseException so that the `except Exception` handlers in the decompiler do not catch it.
     """
 
 
@@ -96,26 +92,27 @@ def _digest(text: str | None) -> str | None:
 
 class BinaryDecompiler(Analysis):
     """
-    Decompile every function of the binary so that type information flows across the whole call tree.
+    Decompile all functions in a binary in an order that propagates type information across functions.
 
-    The decompiler infers types per function, but what one function knows is often only part of the story: a callee
-    sees the fields of a struct that it touches, its caller sees the fields that it touches, and every function that
-    accesses a global sees one slice of that global. The decompiler records what each function learned in the
-    knowledge base and uses it when it decompiles the next function. This analysis orders the decompilation so that
-    this happens everywhere:
+    The decompiler infers types for each function separately. A function only sees the struct fields that it accesses,
+    and it only sees a part of each global variable. The decompiler records what each function learned in the knowledge
+    base and uses the recorded information when it decompiles the next function. BinaryDecompiler works in the following
+    steps.
 
-    1. Collapse every recursion cycle of the call graph into one node and sort the resulting DAG topologically. The
-       functions that nothing calls are the roots of the call tree, and the functions that call nothing are its
-       leaves.
-    2. First pass, leaves to root: every callee is decompiled before its callers, so when a caller is decompiled the
-       layouts each callee recovered for its arguments are available, and the caller unions them into one type for
-       the value it passes and pushes that union back into the callees' prototypes.
-    3. Second pass, root to leaves: every caller is decompiled again before its callees, so the unions assembled at
-       the callers (and the layouts of globals assembled across all functions) reach every callee before it is
-       decompiled again and rendered.
+    1. We build the call tree. We collapse each recursion cycle in the call graph into one node and sort the resulting
+       graph topologically. The roots of the call tree are the functions that no function calls. The leaves of the call
+       tree are the functions that do not call any function.
+    2. In the first pass, we decompile each callee before its callers. Each caller merges the struct layouts that its
+       callees recovered for their arguments, and updates the prototypes of its callees with the merged types.
+    3. In the second pass, we decompile each caller before its callees. The merged types of arguments and global
+       variables reach each callee before we decompile the callee again.
 
-    The final decompilation of each function is in ``kb.decompilations`` as usual; :attr:`records` keeps a summary
-    per function (status and time of each pass, errors, final text, and whether the second pass changed the output).
+    The final decompilation of each function is in `kb.decompilations`.
+
+    :ivar records:           The decompilation record of each function.
+    :ivar call_tree:         The call graph of the functions that we decompile.
+    :ivar first_pass_order:  The addresses of functions in the order of the first pass.
+    :ivar second_pass_order: The addresses of functions in the order of the second pass.
     """
 
     def __init__(
@@ -132,24 +129,20 @@ class BinaryDecompiler(Analysis):
         decompiler_kwargs: dict[str, Any] | None = None,
     ):
         """
-        :param cfg:             The CFG to decompile with. Defaults to the most accurate CFG in the knowledge base, and
-                                CFGFast is run if the knowledge base has none.
-        :param functions:       Only decompile these functions (addresses, names, or Function objects). The call tree
-                                is then the call graph restricted to them. Defaults to every function of the main
-                                object that has code (no PLT stubs, SimProcedures, syscalls, or alignment padding).
-        :param second_pass:     The order of the second pass. See :class:`SecondPassOrder`.
-        :param flavor:          The decompilation flavor.
-        :param preset:          The decompilation preset, passed to every Decompiler run.
-        :param timeout:         A time budget in seconds for each Decompiler run, or None for no budget. It is only
-                                enforced on the main thread of platforms that have SIGALRM, and a run that is cut off
-                                may leave partial state in the knowledge base for that function.
-        :param complete_calling_conventions:    Run CompleteCallingConventions first, so that every function has a
-                                                prototype before the first pass (it skips functions that already
-                                                have one).
-        :param keep_text:       Keep each function's final decompiled text in its record.
-        :param function_callback:   Called after every Decompiler run with the function's address, its record, and
-                                    the Decompiler (None if the run raised).
-        :param decompiler_kwargs:   Additional keyword arguments for every Decompiler run.
+        :param cfg:               The CFG to use. By default we use the most accurate CFG in the knowledge base, and we
+                                  run CFGFast if the knowledge base has no CFG.
+        :param functions:         The functions to decompile, as addresses, names, or Function objects. By default we
+                                  decompile every function in the main object that has code.
+        :param second_pass:       The order of the second pass.
+        :param flavor:            The decompilation flavor.
+        :param preset:            The decompilation preset.
+        :param timeout:           The timeout of each Decompiler run in seconds. The timeout only works on the main
+                                  thread and on platforms that have SIGALRM.
+        :param complete_calling_conventions: Run CompleteCallingConventions before the first pass.
+        :param keep_text:         Keep the final decompilation text of each function in its record.
+        :param function_callback: A callback that we call after each Decompiler run with the function address, the
+                                  record, and the Decompiler. The Decompiler is None if the run raised an exception.
+        :param decompiler_kwargs: Additional keyword arguments for each Decompiler run.
         """
         self._flavor = flavor
         self._preset = preset
@@ -183,38 +176,33 @@ class BinaryDecompiler(Analysis):
     @property
     def roots(self) -> list[int]:
         """
-        The functions at the roots of the call tree: those that no other decompiled function calls (a recursion
-        cycle nothing else calls counts as one root, represented by every function in it).
+        The addresses of the root functions of the call tree.
+
+        Every function in a recursion cycle that no other function calls is a root function.
         """
         return sorted(n for n in self.call_tree if not any(p not in self._scc_of(n) for p in self.call_tree.pred[n]))
 
     @property
     def leaves(self) -> list[int]:
         """
-        The functions at the leaves of the call tree: those that call no other decompiled function outside their own
-        recursion cycle.
+        The addresses of the leaf functions of the call tree.
+
+        A function that only calls functions in its own recursion cycle is a leaf function.
         """
         return sorted(n for n in self.call_tree if not any(s not in self._scc_of(n) for s in self.call_tree.succ[n]))
 
     @property
     def changed_in_second_pass(self) -> list[int]:
-        """
-        The functions whose output the second pass changed.
-        """
+        """The addresses of the functions whose decompilation text changed in the second pass."""
         return sorted(addr for addr, rec in self.records.items() if rec.changed_in_second_pass)
 
     @property
     def failed(self) -> list[int]:
-        """
-        The functions that have no decompilation at the end (the decompiler raised, timed out, or produced no code
-        in every pass it ran).
-        """
+        """The addresses of the functions for which no pass produced code."""
         return sorted(addr for addr, rec in self.records.items() if not rec.has_code)
 
     def decompilation(self, func: int | str | Function) -> DecompilationCache | None:
-        """
-        The final decompilation of a function, as cached in the knowledge base.
-        """
+        """Return the final decompilation of a function from the knowledge base."""
         addr = self._resolve_function(func).addr
         return self.kb.decompilations.get((addr, self._flavor), None)
 
@@ -276,8 +264,8 @@ class BinaryDecompiler(Analysis):
                 tree.add_edge(src, dst)
         self.call_tree = tree
 
-        # collapse recursion cycles and sort callees before callers, breaking ties by the lowest address in a cycle
-        # so that the order does not depend on how the call graph happened to be built
+        # we collapse recursion cycles and sort callees before callers. We break ties by the lowest address in each
+        # recursion cycle to make the order deterministic.
         condensed = networkx.condensation(tree)
         members = {n: self._cycle_order(tree, condensed.nodes[n]["members"]) for n in condensed}
         self._scc = {addr: frozenset(ms) for n, ms in members.items() for addr in ms}
@@ -285,8 +273,8 @@ class BinaryDecompiler(Analysis):
             condensed.reverse(copy=False), key=lambda n: min(members[n])
         )
 
-        # inside a cycle, members are listed callers-first from where the rest of the program enters it; pass 1 walks
-        # them backwards, so the second (root-to-leaf) pass reaches the entry before the members it calls
+        # `members` lists the functions of each recursion cycle with callers first, so the first pass visits them in the
+        # reversed order
         self.first_pass_order = [addr for n in callees_first for addr in reversed(members[n])]
         if self.second_pass is SecondPassOrder.ROOT_TO_LEAF:
             self.second_pass_order = list(reversed(self.first_pass_order))
@@ -298,8 +286,10 @@ class BinaryDecompiler(Analysis):
     @staticmethod
     def _cycle_order(tree: networkx.DiGraph, cycle: set[int]) -> list[int]:
         """
-        The members of a recursion cycle, callers first: a depth-first walk inside the cycle that starts at the members
-        called from outside it (lowest address first), so that each member comes after the member that first calls it.
+        Order the functions in a recursion cycle with callers first.
+
+        We walk the recursion cycle depth-first, and we start from the functions that are called from outside the
+        recursion cycle.
         """
         if len(cycle) == 1:
             return list(cycle)
@@ -351,7 +341,7 @@ class BinaryDecompiler(Analysis):
                     cfg=self._cfg,
                     flavor=self._flavor,
                     preset=self._preset,
-                    # the second pass must rebuild everything from what the knowledge base learned since the first
+                    # the second pass must not reuse the cached Clinic of the first pass
                     regen_clinic=pass_idx > 1,
                     **self._decompiler_kwargs,
                 )
@@ -410,7 +400,8 @@ class BinaryDecompiler(Analysis):
             nonlocal old_deadline
             now = time.perf_counter()
             if old_deadline is not None and old_deadline <= deadline and now >= old_deadline:
-                # Advance before invoking the previous handler: it may raise and unwind this context.
+                # we must update `old_deadline` before we call the previous handler, because the previous handler may
+                # raise an exception
                 if old_interval:
                     old_deadline += (int((now - old_deadline) / old_interval) + 1) * old_interval
                 else:

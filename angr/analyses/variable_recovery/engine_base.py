@@ -795,8 +795,8 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
         else:
             # it's just a variable
             # however, since it's a global address, we still treat it as writing to a location
-            # if the access lands inside a wider global object (e.g. a struct member), record the field offset so that
-            # type inference can recover the aggregate layout instead of splitting it into separate globals.
+            # the access may fall inside a global object, for example at a struct member. We record the offset of the
+            # access so that type inference can recover the layout of the global object.
             field_offset = addr - variable.addr if variable.addr is not None else 0
             if self._is_member_access(offset, elem_size):
                 field_offset = offset.concrete_value
@@ -991,9 +991,8 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
             v = self._load_from_global(addr.concrete_value, size, expr=expr)
             typevar = v.typevar
             if isinstance(typevar, typevars.DerivedTypeVariable):
-                # a load from a member inside a wider global object already carries the member's access type
-                # variable (with its offset); the constant address below carries the object's base type variable,
-                # and typing the load through it as an access at offset 0 would fold every member onto the first one
+                # the load is from a member of a global object, and its type variable already describes the access to
+                # the member
                 return v
 
         elif self._addr_has_concrete_base(addr) and (parsed := self._parse_offsetted_addr(addr)) is not None:
@@ -1094,8 +1093,8 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
             variable_manager.read_from(variable, concrete or None, codeloc, atom=expr)
 
         variable, _ = next(iter(existing_vars))
-        # if the access lands inside a wider global object (e.g. a struct member), compute the field offset so that type
-        # inference can recover the aggregate layout instead of splitting it into separate globals.
+        # the access may fall inside a global object, for example at a struct member. We compute the offset of the
+        # access for type inference.
         member = self._is_member_access(offset, elem_size)
         if member:
             field_offset = offset.concrete_value
@@ -1103,8 +1102,8 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
             field_offset = addr - variable.addr if (offset is None and variable.addr is not None) else 0
         # create type constraints
         if reference:
-            # the caller only wants a type variable representing the global object itself (e.g. when materializing the
-            # constant address of the global); do not synthesize a field access for it.
+            # the caller takes the address of the global object, so we return the type variable of the global object
+            # without creating an access
             if not self.state.typevars.has_type_variable_for(variable):
                 typevar = self.tv_manager.new_tv()
                 self.state.typevars.add_type_variable(variable, typevar)
@@ -1130,9 +1129,8 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
                     load_typevar = self._create_access_typevar(typevar, False, size, concrete_offset)
                     self.state.add_type_constraint(typevars.Subtype(load_typevar, typeconsts.TopType()))
         elif variable.size is not None and size is not None and size < variable.size:
-            # a load from a member of a wider global object (e.g. a struct field); return the field's type variable so
-            # that downstream uses constrain the field rather than the whole aggregate. A load that spans the entire
-            # object is left to constrain the base type variable directly, which keeps scalar globals scalar.
+            # the load is narrower than the global object, so it is a load from a member. We return the type variable of
+            # the member.
             load_typevar = self._create_access_typevar(typevar, False, size, field_offset)
             self.state.add_type_constraint(typevars.Subtype(load_typevar, typeconsts.TopType()))
             return RichR(self.state.top(size * self.project.arch.byte_width), typevar=load_typevar)
@@ -1142,11 +1140,10 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
     @staticmethod
     def _is_member_access(offset, elem_size) -> bool:
         """
-        Whether an (offset, elem_size) pair describes a constant access inside a multi-word global rather than an
-        array element: _global_variables_at synthesizes a concrete byte offset with elem_size 1 for such accesses,
-        while genuine array accesses arrive from _parse_offsetted_addr with a symbolic index. A constant interior
-        access is a struct member (or a constant-index element, which type inference still reads back as a member);
-        typing it as an array element forces every multi-word global into an array.
+        Check if an offset and an element size describe an access at a constant offset inside a global object.
+
+        Such an access has a concrete offset and an element size of 1. We treat it as a member access and not as an
+        array access.
         """
         return offset is not None and elem_size == 1 and offset.concrete
 

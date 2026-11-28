@@ -1,4 +1,4 @@
-# Utilities for unioning partial struct layouts recovered for the same value across multiple functions.
+# Utilities for merging the partial struct layouts that different functions recovered for the same value.
 from __future__ import annotations
 
 from angr.sim_type import (
@@ -13,7 +13,7 @@ from angr.sim_type import (
 
 
 def _resolve(ty: SimType | None) -> SimType | None:
-    """Resolve a TypeRef to the type it points to."""
+    """Resolve a TypeRef to the type that it refers to."""
     seen = set()
     while isinstance(ty, TypeRef):
         if id(ty) in seen:
@@ -35,9 +35,12 @@ def _byte_size(ty: SimType, arch) -> int | None:
 
 def _pointee_fields(ptr_ty: SimType, arch) -> dict[int, SimType] | None:
     """
-    Given a pointer type, return a mapping of byte offset -> field type for the pointed-to object. A pointer to a scalar
-    is treated as a single field at offset 0. A pointer to ``void`` (or a sizeless/bottom type) contributes no fields.
-    Returns ``None`` if the type is not a pointer.
+    Return the fields of the object that a pointer type points to, as a mapping from byte offsets to field types.
+
+    We treat a pointer to a scalar as a single field at offset 0. A pointer to `void` or to a type without a size has no
+    fields.
+
+    :return: The mapping, or None if the type is not a pointer.
     """
     if not isinstance(ptr_ty, SimTypePointer):
         return None
@@ -72,17 +75,20 @@ def _field_rank(ty: SimType) -> int:
 
 
 def _best_field(candidates: list[SimType], arch) -> SimType:
-    """Pick the most informative candidate for a field: prefer larger size, then struct/pointer over scalar."""
+    """
+    Pick the best candidate type for a field.
+
+    We prefer a larger type, then a struct over a pointer, and a pointer over a scalar.
+    """
     return max(candidates, key=lambda t: (_byte_size(t, arch) or 0, _field_rank(t)))
 
 
 def _resolve_overlaps(fields: dict[int, SimType], arch) -> dict[int, SimType]:
-    """Drop fields that are fully covered by a larger field starting at a lower-or-equal offset."""
+    """Drop each field that starts inside an earlier field."""
     chosen: dict[int, SimType] = {}
     covered_end = None
     for offset in sorted(fields):
         if covered_end is not None and offset < covered_end:
-            # overlapped by an earlier, larger field; skip it
             continue
         field_ty = fields[offset]
         chosen[offset] = field_ty
@@ -93,10 +99,14 @@ def _resolve_overlaps(fields: dict[int, SimType], arch) -> dict[int, SimType]:
 
 def _array_element(fields: dict[int, SimType], arch) -> SimType | None:
     """
-    Recognize a layout that is really a run of array elements rather than a struct: every field has the same scalar type
-    and the fields sit back to back from offset 0. A run of ``char`` (``s[0]``, ``s[1]``) is a string as soon as it has
-    two elements; wider scalars need three back-to-back elements before a struct of equally typed members (``{int x;
-    int y;}``) is given up for an array. Returns the element type, or ``None`` if the layout is not array-like.
+    Check if a layout is an array instead of a struct.
+
+    A layout is an array when every field has the same scalar type and the fields are contiguous from offset 0.
+    Two contiguous `char` fields are enough for an array, because they are usually a string. Wider scalar types need at
+    least three contiguous fields, because a struct with two fields of the same type, such as `{int x; int y;}`, is
+    common.
+
+    :return: The element type, or None if the layout is not an array.
     """
     if len(fields) < 2:
         return None
@@ -129,8 +139,12 @@ def _array_element(fields: dict[int, SimType], arch) -> SimType | None:
 
 
 def _build_struct(fields: dict[int, SimType], arch, name: str | None) -> SimStruct:
-    """Build a SimStruct with explicit offsets, inserting char-array padding for gaps (mirrors TypeTranslator)."""
-    # Padding encodes the recovered byte offsets; natural alignment would move unaligned fields.
+    """
+    Build a SimStruct from a mapping from byte offsets to field types.
+
+    We fill the gaps between fields with padding fields, which are char arrays.
+    """
+    # we pack the struct and add explicit padding so that unaligned fields keep their offsets
     s = SimStruct({}, name=name, pack=True).with_arch(arch)
     next_offset = 0
     for offset in sorted(fields):
@@ -145,19 +159,22 @@ def _build_struct(fields: dict[int, SimType], arch, name: str | None) -> SimStru
 
 
 def pointer_to_layout(fields: dict[int, SimType], arch) -> SimTypePointer:
-    """Build a pointer to a struct with the given byte offset -> field type layout (padding filled in)."""
+    """Build a pointer to a struct from a mapping from byte offsets to field types."""
     return SimTypePointer(_build_struct(fields, arch, None)).with_arch(arch)
 
 
 def union_pointer_struct_types(types: list[SimType], arch, name: str | None = None) -> SimTypePointer | None:
     """
-    Union partial struct layouts recovered for the same pointer value across multiple callees.
+    Merge the partial struct layouts that different functions recovered for the same pointer value.
 
-    Each input is expected to be a pointer type (pointer-to-struct or pointer-to-scalar). The pointed-to layouts are
-    merged field-by-field by offset: at each offset the most informative (largest / most-specific) field wins, and
-    fields fully covered by a larger field are dropped. Returns a ``SimTypePointer`` to the combined struct, a pointer
-    to the element type when the combined layout is a run of array elements, or ``None`` if no fields could be
-    recovered (e.g. all inputs were ``void*``).
+    Each input type should be a pointer to a struct or a pointer to a scalar. We merge the layouts by offset. At each
+    offset we keep the best candidate type, and we drop each field that starts inside an earlier field.
+
+    :param types: The pointer types to merge.
+    :param arch:  The architecture.
+    :param name:  The name of the merged struct.
+    :return:      A pointer to the merged struct, a pointer to the element type if the merged layout is an array, or
+                  None if the input types have no fields.
     """
     collected: dict[int, list[SimType]] = {}
     for ty in types:
@@ -175,7 +192,7 @@ def union_pointer_struct_types(types: list[SimType], arch, name: str | None = No
     if not resolved:
         return None
 
-    # back-to-back equally typed scalars are array elements, not struct members: return a pointer to the element type
+    # the merged layout is an array, so we return a pointer to the element type
     element = _array_element(resolved, arch)
     if element is not None:
         return SimTypePointer(element).with_arch(arch)

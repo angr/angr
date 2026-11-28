@@ -966,8 +966,8 @@ class Decompiler(Analysis):
         global_variables = self.kb.variables["global"]
         for symbol in self.project.loader.main_object.symbols:
             if symbol.type == SymbolType.TYPE_OBJECT:
-                # do not recreate a global variable that already exists; otherwise we would discard types inferred for
-                # it during earlier decompilations (global type inference accumulates across functions).
+                # we do not recreate a global variable that already exists, because we would lose the types that earlier
+                # decompilations inferred for the global variable
                 if global_variables.get_global_variables(symbol.rebased_addr):
                     continue
                 ident = global_variables.next_variable_ident("global")

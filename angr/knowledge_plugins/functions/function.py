@@ -671,9 +671,12 @@ class Function(Serializable):
 
     def is_prototype_refinable_for(self, flavor: str | None) -> bool:
         """
-        Whether the decompiler may refine this function's prototype of the given flavor from evidence gathered at its
-        call sites. Only real code in the main binary qualifies: PLT stubs, SimProcedures, syscalls, and functions whose
-        prototype comes from a library definition, a signature match, or the user are never rewritten.
+        Check if the decompiler may refine the prototype of this function with the type evidence from its call sites.
+
+        Only functions in the main binary are refinable. PLT stubs, SimProcedures, and syscalls are not refinable. A
+        prototype that comes from a library definition, a signature match, or the user is not refinable either.
+
+        :param flavor: The decompilation flavor of the prototype.
         """
         if self.is_plt or self.is_simprocedure or self.is_syscall:
             return False

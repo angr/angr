@@ -65,7 +65,8 @@ class TestHeadControlledLoops(unittest.TestCase):
         print_decompilation_result(dec)
         t = dec.codegen.text
         # the load-acquire at 0x29738 reads a global; its alignment-check exit must leave no trace. The global is a
-        # member of the runtime.gcController object, so it renders either as its own scalar or as that member.
+        # member of the runtime.gcController object, so the decompilation text shows the global either as a scalar
+        # global variable or as a member of runtime.gcController.
         assert "g_18ca48" in t or "runtime.gcController.field_e8" in t, t
         assert "LABEL_0x29738" not in t
 

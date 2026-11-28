@@ -1,4 +1,4 @@
-# Tests for progressive cross-function argument struct type inference in the decompiler.
+# Tests for cross-function type inference of struct pointer arguments in the decompiler.
 # pylint: disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ class TestCrossFunctionArgTypes(unittest.TestCase):
     def test_caller_unions_partial_callee_structs(self):
         proj, cfg = self._project()
 
-        # decompile the three callees first so their partial argument layouts are recovered and stored
+        # we decompile the three callees first to recover the partial struct layouts of their arguments
         for fn in ("func_a", "func_b", "func_c"):
             proj.analyses.Decompiler(cfg.functions[fn], cfg=cfg.model)
 
@@ -47,7 +47,7 @@ class TestCrossFunctionArgTypes(unittest.TestCase):
         assert dec.codegen is not None and dec.codegen.text is not None
         print_decompilation_result(dec)
 
-        # the shared pointer in the caller must be typed as a pointer to the unioned struct
+        # the pointer that the caller passes to the three callees must be a pointer to the union struct
         varman = proj.kb.dec_variables["caller"]
         struct_ptrs = [
             _pointee_struct(varman.get_variable_type(v))
@@ -56,7 +56,7 @@ class TestCrossFunctionArgTypes(unittest.TestCase):
         ]
         assert struct_ptrs, "no struct pointer recovered in the caller"
         union = max(struct_ptrs, key=lambda s: len(s.offsets))
-        # struct A { int x@0; int y@4; long z@8; int w@16; } -> the union must contain all four fields
+        # the union struct must have all four fields of struct A { int x@0; int y@4; long z@8; int w@16; }
         offsets = sorted(union.offsets.values())
         assert offsets == [0, 4, 8, 16], (offsets, union.fields)
 
@@ -67,7 +67,7 @@ class TestCrossFunctionArgTypes(unittest.TestCase):
             proj.analyses.Decompiler(cfg.functions[fn], cfg=cfg.model)
         proj.analyses.Decompiler(cfg.functions["caller"], cfg=cfg.model)
 
-        # after the caller is decompiled, every callee's first argument should be upgraded to the unioned struct
+        # after we decompile the caller, the first argument of every callee must be a pointer to the union struct
         for fn in ("func_a", "func_b", "func_c"):
             proto = cfg.functions[fn].prototype
             assert proto is not None and proto.args
@@ -75,11 +75,11 @@ class TestCrossFunctionArgTypes(unittest.TestCase):
             assert struct is not None, (fn, proto.args[0])
             assert sorted(struct.offsets.values()) == [0, 4, 8, 16], (fn, struct.fields)
 
-        # re-decompiling a callee now renders the complete struct
+        # when we decompile a callee again, its decompilation text uses the union struct
         dec = proj.analyses.Decompiler(cfg.functions["func_c"], cfg=cfg.model, regen_clinic=True)
         assert dec.codegen is not None and dec.codegen.text is not None
         print_decompilation_result(dec)
-        # func_c reads z (offset 8) and w (offset 16) as fields of the unioned struct
+        # func_c reads z at offset 8 and w at offset 16
         assert "->field_8" in dec.codegen.text and "->field_10" in dec.codegen.text, dec.codegen.text
 
     def _decompile_struct2(self):
@@ -89,7 +89,7 @@ class TestCrossFunctionArgTypes(unittest.TestCase):
             proj.analyses.Decompiler(cfg.functions[fn], cfg=cfg.model)
         for fn in ("wide_head", "walk", "main"):
             proj.analyses.Decompiler(cfg.functions[fn], cfg=cfg.model)
-        # a second round, as a user re-opening the callees would trigger, must keep every guarantee below
+        # we decompile the functions for a second time, as a user who opens the functions again would do
         decs = {}
         for fn in (*callees, "wide_head", "walk"):
             decs[fn] = proj.analyses.Decompiler(cfg.functions[fn], cfg=cfg.model, regen_clinic=True)
@@ -99,22 +99,24 @@ class TestCrossFunctionArgTypes(unittest.TestCase):
     def test_library_prototypes_and_strings_stay_scalar(self):
         _, cfg, decs = self._decompile_struct2()
 
-        # strcmp is a library function: its prototype must never be rewritten from call-site evidence
+        # strcmp is a library function, so we must never update its prototype
         strcmp = cfg.functions["strcmp"]
         assert strcmp.prototype is not None
         assert _pointee_struct(strcmp.prototype.args[0]) is None, strcmp.prototype
         assert _pointee_struct(strcmp.prototype.args[1]) is None, strcmp.prototype
 
-        # the string compared against a node name through strcmp stays a string in the callee ...
+        # the second argument of name_matches is a string that is passed to strcmp, and it must not become a struct
+        # pointer
         proto = cfg.functions["name_matches"].prototype
         assert proto is not None and len(proto.args) >= 2
         assert _pointee_struct(proto.args[1]) is None, proto
-        # ... while the node pointer next to it has picked up the fields the other callees see
+        # the first argument of name_matches is a node pointer, and it must have the fields that the other callees
+        # access
         node = _pointee_struct(proto.args[0])
         assert node is not None, proto
         assert {16, 24, 32} <= _real_offsets(node), node.fields
 
-        # a callee that reads s[0] and s[1] is reading a string, not a struct {char; char;}
+        # starts_with_dashes reads s[0] and s[1], which is a string and not a struct of two chars
         proto = cfg.functions["starts_with_dashes"].prototype
         assert proto is not None and proto.args
         assert _pointee_struct(proto.args[0]) is None, proto
@@ -122,7 +124,7 @@ class TestCrossFunctionArgTypes(unittest.TestCase):
         text = decs["starts_with_dashes"].codegen.text
         assert "ustruct" not in text and "field_1" not in text, text
 
-        # the strings the caller passes down stay strings in the caller too
+        # the strings that walk passes to its callees must not become struct pointers in walk
         walk_proto = cfg.functions["walk"].prototype
         assert walk_proto is not None and len(walk_proto.args) >= 3
         assert _pointee_struct(walk_proto.args[1]) is None, walk_proto
@@ -131,8 +133,9 @@ class TestCrossFunctionArgTypes(unittest.TestCase):
     def test_union_never_takes_fields_away_from_a_callee(self):
         _, cfg, decs = self._decompile_struct2()
 
-        # wide_sum establishes all four fields on its own; wide_head only touches the first one. After wide_head is
-        # decompiled, wide_sum's argument must still carry every field, and its output must still name them.
+        # wide_sum accesses all four fields, and wide_head only accesses the first field. After we decompile wide_head,
+        # the argument of wide_sum must still have every field, and the decompilation text of wide_sum must still use
+        # every field.
         proto = cfg.functions["wide_sum"].prototype
         assert proto is not None and proto.args
         wide = _pointee_struct(proto.args[0])
@@ -143,7 +146,7 @@ class TestCrossFunctionArgTypes(unittest.TestCase):
         for field in ("field_8", "field_c", "field_10"):
             assert f"->{field}" in text, (field, text)
 
-        # every union struct the output names is declared in that output
+        # the decompilation text must declare every union struct that it uses
         for fn, dec in decs.items():
             text = dec.codegen.text
             for name in {*_union_struct_names(text)}:

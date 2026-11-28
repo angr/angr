@@ -438,10 +438,11 @@ class SimEngineVRAIL(
 
     def _member_address_argument(self, arg_atom) -> bool:
         """
-        Whether a call argument is the constant address of a member inside a wider global object (``&g.name`` handed to
-        strncpy). Its value maps to the object's type variable, so constraining it with the callee's parameter type
-        would type the whole object as the member's pointer. Instead, record that a member starts at that offset (its
-        size is unknown, so as a one-byte access) and let the caller skip the parameter constraint.
+        Check if a call argument is the constant address of a member of a global object, such as `&g.name`.
+
+        The constant address maps to the type variable of the global object. The parameter type of the callee describes
+        the member, so we must not use the parameter type to constrain the global object. We record a one-byte access at
+        the offset of the member instead, because the size of the member is unknown.
         """
         if not isinstance(arg_atom, ailment.Expr.Const) or not isinstance(arg_atom.value, int):
             return False
@@ -473,20 +474,17 @@ class SimEngineVRAIL(
             if arg.typevar is None:
                 continue
             if self._member_address_argument(_arg_atom):
-                # &g.member handed to a callee: the callee's parameter type is about the member, not the object
                 continue
             arg_type = dereference_simtype_by_lib(arg_type, prototype_libname) if prototype_libname else arg_type
-            # record pointer arguments so the decompiler can later union partial struct layouts recovered for the same
-            # caller value across multiple callees. Only callees whose prototypes the decompiler owns are recorded: a
-            # library function's ``char *`` view carries no layout evidence and must never be rewritten.
+            # record pointer arguments for cross-function type inference. We only record callees whose prototypes are
+            # refinable.
             if (
                 callee_addr is not None
                 and isinstance(arg.typevar, typevars.TypeVariable)
                 and isinstance(arg_type, SimTypePointer)
             ):
-                # the SSA id of the argument value, taken before vvar_to_vvar collapses phi-related values into one
-                # variable: a register that carries different objects at different call sites must not have their
-                # layouts unioned just because variable recovery gave both the same variable
+                # we record the SSA ID of the argument value, because variable recovery may map SSA values that hold
+                # different objects to the same variable
                 value_id = _arg_atom.varid if isinstance(_arg_atom, ailment.Expr.VirtualVariable) else None
                 self.state._analysis.arg_struct_observations[arg.typevar].append(
                     (callee_addr, arg_idx, arg_type, value_id)
@@ -497,8 +495,7 @@ class SimEngineVRAIL(
                 and isinstance(arg_type, SimTypePointer)
                 and not isinstance(arg_type.pts_to, SimTypeBottom)
             ):
-                # a fixed prototype's typed pointer (strcmp's char *) uses the value as that type, e.g. as the member at
-                # offset 0 of a struct; a void * (memcpy) takes any object
+                # the callee has a fixed prototype and the parameter is a typed pointer, such as the `char *` of strcmp
                 self.state._analysis.arg_typed_sink_typevars.add(arg.typevar)
             arg_ty = self.type_lifter.lift(arg_type)
             if arg.typevar is not None and isinstance(

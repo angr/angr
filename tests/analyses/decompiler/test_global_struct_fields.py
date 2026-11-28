@@ -1,5 +1,6 @@
-# Tests for cross-function recovery of global data structure types in the decompiler: every function touches a
-# different member of the same global object, and the decompiler must combine what it learns across functions.
+# Tests for recovering the types of global structs across functions in the decompiler.
+# Each function accesses a different member of the same global object, and the decompiler must merge what each function
+# learns.
 # pylint: disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
@@ -56,8 +57,8 @@ class TestGlobalStructFields(unittest.TestCase):
             "main",
         )
         decs = {}
-        # two rounds, callees first: the second round is what a user re-opening a function sees once every
-        # function has contributed what it knows about the globals
+        # we decompile all functions twice with callees first. In the second round, every function has already
+        # contributed what it knows about the global variables.
         for regen in (False, True):
             for fn in order:
                 decs[fn] = proj.analyses.Decompiler(cfg.functions[fn], cfg=cfg.model, regen_clinic=regen)
@@ -73,13 +74,13 @@ class TestGlobalStructFields(unittest.TestCase):
     def test_global_struct_by_value_is_one_object_with_every_member(self):
         proj, _, decs = self._decompile_all()
 
-        # g_settings is one 32-byte object (the symbol says so); four functions each touch one member
+        # g_settings is one 32-byte object according to its symbol, and each of the four functions accesses one member
         gm, var = self._global_var(proj, G_SETTINGS)
         struct = _struct(gm.get_variable_type(var))
         assert struct is not None, (var, gm.get_variable_type(var))
         assert _real_offsets(struct) >= SETTINGS_OFFSETS, struct.fields
 
-        # no accessor may see its member as a separate scalar global at an interior address
+        # no function may access its member as a separate global variable at an address inside g_settings
         for fn in ("set_verbose", "get_name", "bump_limit", "has_flag"):
             text = decs[fn].codegen.text
             print_decompilation_result(decs[fn])
@@ -90,8 +91,8 @@ class TestGlobalStructFields(unittest.TestCase):
     def test_global_struct_pointer_unions_across_callees(self):
         proj, cfg, decs = self._decompile_all()
 
-        # g_current is passed to three callees that each read a different member: its pointee must carry all three,
-        # and main adds the fourth (name @8)
+        # g_current is passed to three callees, and each callee reads a different member. main accesses the fourth
+        # member, which is `name` at offset 8. The struct that g_current points to must have all four members.
         gm, var = self._global_var(proj, G_CURRENT)
         ty = gm.get_variable_type(var)
         assert isinstance(_resolve(ty), SimTypePointer), (var, ty)
@@ -99,7 +100,7 @@ class TestGlobalStructFields(unittest.TestCase):
         assert struct is not None, (var, ty)
         assert _real_offsets(struct) >= SETTINGS_OFFSETS, struct.fields
 
-        # and the union reaches every callee's prototype
+        # the prototype of every callee must use the union struct
         for fn in ("cur_verbose", "cur_limit", "cur_flags"):
             proto = cfg.functions[fn].prototype
             assert proto is not None and proto.args, fn
@@ -107,7 +108,7 @@ class TestGlobalStructFields(unittest.TestCase):
             assert callee_struct is not None, (fn, proto)
             assert {0, 16, 24} <= _real_offsets(callee_struct), (fn, callee_struct.fields)
 
-        # every function that touches g_current declares it with the same struct pointer type
+        # every function that accesses g_current must declare g_current with the same struct pointer type
         names = set()
         for fn in ("use_current", "main"):
             text = decs[fn].codegen.text

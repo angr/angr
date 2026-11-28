@@ -1,5 +1,4 @@
-# Tests for BinaryDecompiler: whole-binary decompilation that walks the call tree from the leaves to the root and then
-# back from the root to the leaves, so that the types each function learns reach every other function.
+# Tests for BinaryDecompiler, which decompiles all functions in a binary in two passes.
 # pylint: disable=missing-class-docstring,no-self-use,protected-access
 from __future__ import annotations
 
@@ -30,8 +29,9 @@ from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")
 
-# Ground truth from tests_src/decompiler/binary_struct_propagation.c. Only the members the program accesses can be
-# recovered, so these are the offsets of the accessed members (nested struct point and the tag array flattened).
+# The ground truth is from tests_src/decompiler/binary_struct_propagation.c. We can only recover the members that the
+# program accesses, so CONN_OFFSETS and STATS_OFFSETS are the offsets of the accessed members. The members of the nested
+# struct point and the accessed elements of the tag array are listed individually.
 #
 # struct conn { int fd@0; int state@4; char *host@8; struct point pos@16 {x@16, y@20}; long bytes_in@24;
 #               long bytes_out@32; unsigned short port@40; char tag[6]@42 (tag[0]@42, tag[5]@47); struct conn *next@48 }
@@ -42,7 +42,8 @@ CONN_OFFSETS = {0, 4, 8, 16, 20, 24, 32, 40, 42, 47, 48}
 STATS_SIZE = 56
 STATS_OFFSETS = {0, 8, 16, 20, 24, 32, 36, 40}
 
-# the functions whose first argument is the struct conn pointer, and the members each one touches itself
+# the functions that take a pointer to struct conn as the first argument, and the offsets of the members that each
+# function accesses
 CONN_FUNCTIONS = {
     "read_side": {0, 24},
     "write_side": {4, 32},
@@ -97,8 +98,8 @@ def _real_fields(struct: SimStruct) -> dict[int, object]:
 
 
 def _flat_offsets(struct: SimStruct, base: int = 0) -> set[int]:
-    # the start offsets of every scalar member, with nested structs flattened (a recovered layout may keep pos as a
-    # struct point or flatten it into two ints; both are right)
+    # return the offsets of all scalar members, including the members of nested structs. A recovered layout may have
+    # `pos` as a nested struct or as two ints, and both are correct.
     offsets = set()
     for off, fty in _real_fields(struct).items():
         if isinstance(fty, SimStruct):
@@ -121,9 +122,7 @@ def _union_struct_names(text: str) -> set[str]:
 
 
 class _Run:
-    """
-    One BinaryDecompiler run on a binary, with the prototype of every function snapshotted after each pass.
-    """
+    """A BinaryDecompiler run on a binary. We save the prototype of each function after each pass."""
 
     def __init__(self, binary: str, second_pass=SecondPassOrder.ROOT_TO_LEAF):
         self.proj = angr.Project(os.path.join(test_location, "x86_64", "decompiler", binary), auto_load_libs=False)
@@ -181,27 +180,30 @@ class TestBinaryDecompiler(unittest.TestCase):
                 bd = run.bd
                 first = {addr: i for i, addr in enumerate(bd.first_pass_order)}
 
-                # every function is decompiled exactly once per pass, and the second pass walks the first backwards
+                # each pass decompiles every function exactly once, and the order of the second pass is the reversed
+                # order of the first pass
                 assert sorted(bd.first_pass_order) == sorted(bd.records)
                 assert len(first) == len(bd.first_pass_order)
                 assert bd.second_pass_order == list(reversed(bd.first_pass_order))
                 assert [addr for p, addr in run.order if p == 1] == bd.first_pass_order
                 assert [addr for p, addr in run.order if p == 2] == bd.second_pass_order
 
-                # pass 1 decompiles every callee before its callers, except inside the drain_a <-> drain_b cycle
+                # the first pass decompiles each callee before its callers, except inside the recursion cycle of drain_a
+                # and drain_b
                 for caller, callee in CALL_EDGES:
                     if {caller, callee} == {"drain_a", "drain_b"}:
                         continue
                     assert first[run.addr(callee)] < first[run.addr(caller)], (binary, caller, callee)
 
-                # the cycle is decompiled as one unit after everything it calls and before main
+                # the functions in the recursion cycle are adjacent in the order and come before main
                 a, b = first[run.addr("drain_a")], first[run.addr("drain_b")]
                 assert abs(a - b) == 1, (binary, a, b)
-                # main enters the cycle at drain_a, so the root-to-leaf pass reaches drain_a before drain_b
+                # main calls drain_a, so the second pass must decompile drain_a before drain_b
                 assert b < a, (binary, a, b)
                 assert max(a, b) < first[run.addr("main")]
 
-                # main is a root, the bottom of every chain is a leaf, and the middle of the tree is neither
+                # main is a root function, and the functions in the middle of the call tree are neither root functions
+                # nor leaf functions
                 assert run.addr("main") in bd.roots
                 for leaf in ("read_side", "write_side", "log_host", "log_pos", "tag_chars", "clamp", "count_conns"):
                     assert run.addr(leaf) in bd.leaves, (binary, leaf)
@@ -233,8 +235,9 @@ class TestBinaryDecompiler(unittest.TestCase):
     #
 
     def test_second_pass_reaches_sibling_leaves(self):
-        # read_side and write_side see disjoint members of the same struct conn. After the first pass each one only
-        # knows its own members; the union handle_io builds reaches both of them only through the second pass.
+        # read_side and write_side access different members of the same struct conn. After the first pass, each function
+        # only knows the members that it accesses. The union struct that handle_io builds only reaches both functions in
+        # the second pass.
         for binary in BINARIES:
             with self.subTest(binary=binary):
                 run = _run(binary)
@@ -249,13 +252,14 @@ class TestBinaryDecompiler(unittest.TestCase):
                     assert _flat_offsets(second) >= own | theirs, (binary, leaf, second.fields)
                     assert run.bd.records[run.addr(leaf)].changed_in_second_pass, (binary, leaf)
 
-                    # the rendered leaf now accesses the sibling's members through the one shared typedef
+                    # the decompilation text of each leaf function now uses the shared union struct
                     text = run.text(leaf)
                     assert _union_struct_names(text), (binary, leaf, text)
                     assert f"{run.arg_struct(sibling, 2).name} *a0" in text, (binary, leaf, text)
 
     def test_pointer_global_struct(self):
-        # g_head is walked by count_conns and find_fd (next@48, fd@0) and written by main
+        # count_conns and find_fd walk g_head through `next` at offset 48, find_fd reads `fd` at offset 0, and main
+        # writes g_head
         for binary in BINARIES:
             with self.subTest(binary=binary):
                 run = _run(binary)
@@ -264,7 +268,7 @@ class TestBinaryDecompiler(unittest.TestCase):
                 struct = _struct(ty)
                 assert struct is not None, (binary, ty)
                 assert _flat_offsets(struct) >= {0, 48}, (binary, struct.fields)
-                # the list link is typed as a pointer
+                # `next` must be a pointer
                 assert isinstance(_real_fields(struct)[48], SimTypePointer), (binary, struct.fields)
 
     #
@@ -283,7 +287,7 @@ class TestBinaryDecompiler(unittest.TestCase):
                     assert proto is not None
                     assert not any(_struct(a) is not None for a in proto.args), (binary, name, proto)
 
-                # strncpy is handed a member of g_stats; its library prototype must not be refined into a struct
+                # set_name passes a member of g_stats to strncpy. We must not refine the prototype of strncpy.
                 for name in ("strncpy", "printf", "calloc"):
                     if name not in run.funcs:
                         continue
@@ -349,7 +353,7 @@ class TestBinaryDecompiler(unittest.TestCase):
                 assert other.second_status is DecompilationStatus.OK, (name, other.errors)
                 assert other.text is not None
 
-            # with fail_fast, the crash propagates
+            # with fail_fast, BinaryDecompiler raises the exception
             with self.assertRaisesRegex(RuntimeError, "boom"):
                 proj.analyses.BinaryDecompiler(cfg=cfg, fail_fast=True, functions=names)
 
@@ -362,13 +366,12 @@ class TestBinaryDecompiler(unittest.TestCase):
         assert bd.failed == [rec.addr]
 
     #
-    # Full recovery. These assert the ground truth and do not hold yet; each names the gap it is waiting on.
+    # Full recovery
     #
 
     def test_every_function_sees_the_whole_conn_struct(self):
-        # every function on the chain sees every member of struct conn after the second pass: the leaves' members
-        # reach the callers through each level of the tree, adjacent same-size members (pos.x/pos.y, tag[0]/tag[5])
-        # are kept as members rather than array elements, and the union comes back down to every leaf
+        # after the second pass, every function on the call chain sees every member of struct conn. Adjacent members of
+        # the same size, such as pos.x and pos.y, must stay struct members and must not become array elements.
         for binary in BINARIES:
             run = _run(binary)
             for name in CONN_FUNCTIONS:
@@ -380,10 +383,10 @@ class TestBinaryDecompiler(unittest.TestCase):
             assert len(names) == 1, (binary, names)
 
     def test_by_value_global_struct_has_every_member(self):
-        # g_stats is touched by value at every depth of the tree, each function seeing other members: two adjacent ints
-        # (max_conns/cur_conns in serve, origin.x/origin.y in log_pos and main) that read like an int array, a lone
-        # long at offset 0 (read_side), and a member whose address alone is handed to strncpy (name in set_name). It is
-        # one struct with every member, and every function renders member accesses on it.
+        # functions at every depth of the call tree access different members of g_stats by value. serve accesses two
+        # adjacent ints that look like an int array. read_side accesses a single long at offset 0. set_name only passes
+        # the address of `name` to strncpy. g_stats must be one struct with every member, and every function must access
+        # g_stats through its members.
         for binary in BINARIES:
             run = _run(binary)
             ty = _resolve(run.global_type("g_stats"))
@@ -395,8 +398,8 @@ class TestBinaryDecompiler(unittest.TestCase):
                 assert re.search(r"\bg_stats\.\w+", text), (binary, name, text)
 
     def test_pushed_union_never_hides_a_callee_access(self):
-        # the union pushed into a callee covers every member the callee accesses itself, so the second pass never
-        # renders one of its accesses as a dereference of padding
+        # the union struct that is pushed into a callee must cover every member that the callee accesses, so that no
+        # access becomes a dereference of padding
         for binary in BINARIES:
             run = _run(binary)
             for name in CONN_FUNCTIONS:
@@ -417,9 +420,10 @@ class TestUnionCoversAccesses(unittest.TestCase):
         ).pts_to
         covers = CrossFunctionTypeInference._union_covers_accesses
         assert covers(union, {0: 32, 8: 64})
-        # inside a wider member: tag[5] lies within the char[6] at 42, the low half of the long at 8
+        # an access may fall inside a wider member, such as tag[5] in the char[6] at offset 42 and the low half of the
+        # long at offset 8
         assert covers(union, {47: 8, 8: 32})
-        # an access in padding, or one wider than the member it starts in, is hidden by the union
+        # the union struct does not cover an access in padding or an access that is wider than its member
         assert not covers(union, {16: 32})
         assert not covers(union, {0: 64})
         assert not covers(union, {46: 32})

@@ -400,15 +400,15 @@ class VariableRecoveryFast(ForwardAnalysis, VariableRecoveryBase):  # pylint:dis
         self.delayed_type_constraints = None
         self.ret_val_size = None
         self.stack_offset_typevars: dict[int, TypeVariable] = {}
-        # records pointer/struct argument types observed at call sites, keyed by the type variable of the caller-side
-        # argument expression. Each entry is (callee_addr, arg_index, callee_arg_simtype, value_id) where value_id is
-        # the SSA id of the argument value (None when the argument is not a virtual variable). Used by the decompiler
-        # to union partial struct layouts recovered for the same value across multiple callees.
+        # The pointer arguments that are observed at call sites. The key is the type variable of the argument expression
+        # in the caller. Each entry has the address of the callee, the argument index, the argument type in the
+        # prototype of the callee, and the SSA ID of the argument value. The SSA ID is None when the argument is not a
+        # virtual variable. Cross-function type inference uses these observations.
         self.arg_struct_observations: defaultdict[TypeVariable, list[tuple[int, int, Any, int | None]]] = defaultdict(
             list
         )
-        # type variables of values passed to a typed pointer parameter (char *, not void *) of a callee whose prototype
-        # the decompiler does not own
+        # The type variables of values that are passed to a typed pointer parameter of a callee with a fixed prototype.
+        # A `void *` parameter is not a typed pointer parameter.
         self.arg_typed_sink_typevars: set[TypeVariable] = set()
 
         self._analyze()

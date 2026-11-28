@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Tests for argument-struct unions that must stay off raw pointer parameters (cross-function argument type inference).
+# Tests that cross-function type inference does not push union structs into raw pointer parameters.
 # pylint: disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")
 
-# leaves first, then the functions passing pointers to them, as BinaryDecompiler's first pass does
+# callees come before their callers, which is the order of the first pass of BinaryDecompiler
 CALLEES_FIRST = ("conn_head", "conn_tail", "save_bytes", "hash_bytes", "conn_both", "hash_obj", "serve")
 
 
@@ -46,13 +46,14 @@ class TestUnionRawPointerParams(unittest.TestCase):
     def test_forwarders_without_dereference_get_no_union(self):
         _, cfg, _ = self._decompile()
 
-        # save_bytes only hands src to memcpy, hash_obj only hands p to hash_bytes, which indexes it as bytes
+        # save_bytes only passes src to memcpy. hash_obj only passes p to hash_bytes, which accesses p as a byte array.
         for name, arg_idx in (("save_bytes", 1), ("hash_obj", 0)):
             proto = cfg.functions[name].prototype
             assert proto is not None and len(proto.args) > arg_idx, name
             assert _pointee_struct(proto.args[arg_idx]) is None, (name, proto)
 
-        # conn_both only passes c on as well, but its callees dereference it: it keeps the whole struct
+        # conn_both also only passes c to its callees, but its callees dereference c, so conn_both must have the whole
+        # struct
         proto = cfg.functions["conn_both"].prototype
         assert proto is not None and proto.args
         struct = _pointee_struct(proto.args[0])

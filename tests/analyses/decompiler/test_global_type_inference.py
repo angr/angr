@@ -31,7 +31,7 @@ class TestGlobalTypeInference(unittest.TestCase):
         cfg = proj.analyses.CFGFast(show_progressbar=not WORKER, normalize=True, data_references=True)
         proj.analyses.CompleteCallingConventions()
 
-        # Decompile every user function so that inferred global types accumulate in the project KB.
+        # we decompile every user function so that the knowledge base has the inferred types of all global variables
         for func in cfg.functions.values():
             if func.is_simprocedure or func.is_plt or func.is_syscall or func.is_alignment:
                 continue
@@ -71,7 +71,7 @@ class TestGlobalTypeInference(unittest.TestCase):
 
         t_pt = self._global_type(proj, "g_pt")
         assert isinstance(t_pt, SimStruct), t_pt
-        # struct point { int x; int y; long z; } -> fields at offsets 0, 4, 8
+        # struct point { int x; int y; long z; } has fields at offsets 0, 4, and 8
         offsets = sorted(t_pt.offsets.values())
         assert offsets == [0, 4, 8], (offsets, t_pt.fields)
         sizes = [t_pt.fields[name].size for name in t_pt.fields]
@@ -89,9 +89,9 @@ class TestGlobalTypeInference(unittest.TestCase):
         print_decompilation_result(dec)
         text = dec.codegen.text
 
-        # The struct must not be split into separate synthetic globals.
+        # the struct must not be split into separate global variables
         assert "g_404064" not in text and "g_404068" not in text, text
-        # Each struct member must be assigned through a distinct field of the single struct global.
+        # each struct member must be assigned through its own field of g_pt
         for field in ("field_0", "field_4", "field_8"):
             assert f"g_pt.{field} =" in text, (field, text)
 

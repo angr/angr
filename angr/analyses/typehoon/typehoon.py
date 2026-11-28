@@ -147,9 +147,8 @@ class Typehoon(Analysis):
 
             name = the_type.name if isinstance(the_type, SimStruct) else None
             if func_addr == "global" and isinstance(the_type, SimStruct):
-                # per-function struct names collide in the shared global store: a later function's richer layout
-                # would silently resolve to an earlier function's struct. Name the struct after the global object and
-                # refresh the definition, so the store always carries this function's view.
+                # struct names are per-function and may collide in the global variable manager. We name the struct after
+                # the global variable and update the existing definition.
                 name = f"struct_{var.name}" if getattr(var, "name", None) else f"struct_{var.addr:x}"
                 if name in manager.types:
                     manager.types[name].type = the_type

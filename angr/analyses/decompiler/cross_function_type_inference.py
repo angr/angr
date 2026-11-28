@@ -35,11 +35,37 @@ if TYPE_CHECKING:
 
 @dataclass
 class CrossFunctionInferenceState:
-    """Evidence for one flavor, shared across functions and discarded on KB copy or serialization.
+    """
+    The evidence that cross-function type inference collects for one decompilation flavor.
 
-    Own and downward layouts exclude evidence pushed by callers. Local evidence is keyed by
-    function and SSA id; global evidence is keyed by ("global", address). Weak layouts retain
-    raw access offsets and are kept alive in the cache so their identity remains stable.
+    The evidence is shared by all functions in a knowledge base. We do not copy or serialize the evidence with the
+    knowledge base.
+
+    A union struct is a struct that we create by merging the struct layouts that several functions recovered for the
+    same object. Union structs are named `ustruct_N`.
+    The own layout of a function argument is the type that the function's own accesses give to the argument.
+    A weak layout is a struct layout that we build from the constant offsets that a function accesses when Typehoon did
+    not infer a struct. A weak layout can add members to a union struct, but we never create a union struct from weak
+    layouts alone.
+
+    The keys of most tables are tuples of a function address and an argument index.
+
+    :ivar own_arg_layouts:           The own layout of each function argument.
+    :ivar own_local_layouts:         The layouts recorded for each local value and each global variable. The key is a
+                                     function address and an SSA value ID, or "global" and the address of a global
+                                     variable.
+    :ivar pushed_arg_unions:         The pointer to a union struct that callers pushed into each function argument.
+    :ivar arg_downward_evidence:     The layouts that a function and its callees learned about each function argument.
+    :ivar global_union_contributors: The callee arguments that received each global variable.
+    :ivar union_struct_evidence:     The layouts that each union struct was built from.
+    :ivar arg_accessed_fields:       The constant offsets that a function accesses through each function argument, and
+                                     the size of the widest access in bits at each offset.
+    :ivar arg_forward_targets:       The callee arguments that a function passes each function argument on to.
+    :ivar arg_typed_sink_uses:       The function arguments that are passed to a typed pointer parameter of a function
+                                     with a fixed prototype.
+    :ivar weak_layouts:              The `id()` of each weak layout.
+    :ivar weak_layout_cache:         The weak layout of each set of accessed fields.
+    :ivar union_struct_layouts:      The name of the union struct of each layout signature.
     """
 
     own_arg_layouts: dict[tuple[int, int], SimType] = field(default_factory=dict)
@@ -57,10 +83,14 @@ class CrossFunctionInferenceState:
 
 
 class CrossFunctionTypeInference:
-    """Merge direct layout evidence and propagate compatible argument types between functions.
+    """
+    Cross-function type inference for struct pointers and global variables.
 
-    A short-lived instance supplies the current function context; all accumulated evidence
-    lives in a typed state owned by the KB's type store and isolated by flavor.
+    Each function only accesses some members of a struct. We merge the struct layouts that a function and its callees
+    recovered for the same value into one union struct, and we update the prototypes of the callees with the union
+    struct.
+
+    An instance works on one function. The evidence is in `CrossFunctionInferenceState`, which is stored in `kb.types`.
     """
 
     def __init__(self, project: Project, kb: KnowledgeBase, function: Function, flavor: str):
@@ -75,7 +105,7 @@ class CrossFunctionTypeInference:
 
     @staticmethod
     def _pointee_struct(ty) -> SimStruct | None:
-        """Return the struct a pointer points to (resolving TypeRefs), or None if it is not a pointer-to-struct."""
+        """Return the struct that a pointer type points to, or None if the type is not a pointer to a struct."""
         if not isinstance(ty, SimTypePointer):
             return None
         pts_to = ty.pts_to
@@ -87,7 +117,7 @@ class CrossFunctionTypeInference:
 
     @staticmethod
     def _struct_of(ty) -> SimStruct | None:
-        """Return the struct a (possibly TypeRef-wrapped) type denotes by value, or None."""
+        """Return the struct behind a type or a TypeRef, or None if the type is not a struct."""
         seen = set()
         while isinstance(ty, TypeRef) and id(ty) not in seen:
             seen.add(id(ty))
@@ -96,9 +126,11 @@ class CrossFunctionTypeInference:
 
     def _global_object_view(self, variable, current) -> bool:
         """
-        Whether ``current`` is this function's view of a global *object* (accessed by value): a struct, or a scalar
-        narrower than the object, which is then the member at offset 0 (a function that only touches the first
-        member sees the whole object as that scalar).
+        Check if `current` is the type that this function gives to a global object that it accesses by value.
+
+        `current` is either a struct or a scalar that is narrower than the global object. A function that only accesses
+        the first member of a global struct sees the global object as a scalar, so we treat the scalar as the member at
+        offset 0.
         """
         if current is None or isinstance(current, SimTypePointer):
             return False
@@ -113,13 +145,12 @@ class CrossFunctionTypeInference:
 
     @staticmethod
     def _real_field_count(struct: SimStruct) -> int:
-        """Number of fields that are not padding. ``SimStruct.offsets`` counts padding entries too, which must not be
-        mistaken for evidence of a struct."""
+        """Return the number of fields that are not padding."""
         return sum(1 for name in struct.fields if not name.startswith("padding_"))
 
     @staticmethod
     def _struct_layout_signature(struct: SimStruct) -> tuple | None:
-        """A name-independent signature of a struct's field layout, used to deduplicate identical layouts."""
+        """Return a signature of the field layout of a struct. The signature does not include the name of the struct."""
         try:
             offsets = struct.offsets
             sig = tuple(
@@ -134,7 +165,11 @@ class CrossFunctionTypeInference:
         return sig or None
 
     def pushed_union_for_argument(self, arg_idx: int) -> SimTypePointer | None:
-        """The union callers pushed into this function's argument, if it still covers the function's own layout."""
+        """
+        Return the pointer to a union struct that callers pushed into an argument of this function.
+
+        We return None if the union struct does not cover what this function accesses through the argument.
+        """
         pushed = self._state.pushed_arg_unions.get((self.function.addr, arg_idx))
         if pushed is None:
             return None
@@ -157,9 +192,10 @@ class CrossFunctionTypeInference:
 
     def _global_content_observations(self, observations) -> dict:
         """
-        Observations keyed by the *content* of a global rather than by the global itself: an argument that is a load
-        from a global pointer carries the type variable ``base.load.<ptr bits>@0``, while variable recovery maps the
-        global variable to ``base``. Return a map from the base type variable to those observations.
+        Collect the call-site observations of arguments that are loaded from global pointers.
+
+        An argument that is loaded from a global pointer has the type variable `base.load.<pointer bits>@0`, where
+        `base` is the type variable of the global variable. We return a mapping from `base` to the observations.
         """
         out: dict = {}
         bits = self.project.arch.bits
@@ -181,7 +217,7 @@ class CrossFunctionTypeInference:
         return set(registry.values())
 
     def _expand_union_evidence(self, ty) -> list[SimType]:
-        """The direct layouts behind a minted union struct type (empty when the struct has no recorded provenance)."""
+        """Return the layouts that a union struct was built from."""
         struct = self._pointee_struct(ty)
         if struct is None:
             inner = ty.ty if isinstance(ty, TypeRef) else ty
@@ -191,7 +227,7 @@ class CrossFunctionTypeInference:
         return list(self._state.union_struct_evidence.get(struct._name, ()))  # pylint:disable=protected-access
 
     def _is_minted_union_type(self, ty) -> bool:
-        """Whether a (pointer-to-)struct type is one of the union structs minted by this decompiler session."""
+        """Check if a type is a union struct or a pointer to a union struct."""
         struct = self._pointee_struct(ty)
         if struct is None:
             inner = ty.ty if isinstance(ty, TypeRef) else ty
@@ -200,14 +236,14 @@ class CrossFunctionTypeInference:
 
     def record_own_argument_layouts(self, arg_vvars, var_manager, vr=None) -> None:
         """
-        Record, for each argument, the type this function's own accesses gave it. An argument whose type was pinned to
-        a struct pointer through the prototype (a back-propagated union or a call-site constraint) carries no evidence
-        of its own, so an earlier record for it is kept and nothing new is written.
+        Record the own layout of each argument of this function.
 
-        When the argument was solved as a pointer to a scalar (or an array of scalars) although the function accessed
-        it at constant offsets other than 0 (``a->x * a->y`` reads the same as ``a[4] * a[5]``), the solved type has
-        lost those offsets and would join a union as a member at offset 0. The record is then a layout of the accessed
-        offsets instead, marked weak (see :attr:`CrossFunctionInferenceState.weak_layouts`).
+        We do not record a type that comes from the prototype or from a union struct that callers pushed, because such a
+        type is not evidence from this function.
+
+        Typehoon may infer a pointer to a scalar or to an array for an argument that this function accesses at constant
+        offsets other than 0. For example, `a->x * a->y` and `a[4] * a[5]` are the same accesses. In this case we record
+        a weak layout of the accessed offsets instead.
         """
         if not arg_vvars:
             return
@@ -215,7 +251,6 @@ class CrossFunctionTypeInference:
         pinned = proto is not None and self.function.is_prototype_groundtruth_for(self.flavor)
         for arg_idx, (_, variable) in arg_vvars.items():
             if vr is not None:
-                # the offsets the function's own code touches, whatever type the argument was pinned to
                 accessed = self._accessed_fields(vr, variable)
                 if accessed is None:
                     self._state.arg_accessed_fields.pop((self.function.addr, arg_idx), None)
@@ -241,8 +276,10 @@ class CrossFunctionTypeInference:
     @staticmethod
     def _accessed_fields(vr, variable) -> dict[int, int] | None:
         """
-        The constant offsets (and the widest access in bits at each) at which this function loads from or stores to
-        the pointer or object held in ``variable``, or None when it is indexed with a variable anywhere (an array).
+        Collect the constant offsets at which this function loads from or stores to `variable`.
+
+        :return: A mapping from each offset to the size of the widest access in bits, or None if this function accesses
+                 `variable` as an array.
         """
         tvs = set(vr.var_to_typevars.get(variable, ()))
         fields: dict[int, int] = {}
@@ -254,7 +291,7 @@ class CrossFunctionTypeInference:
                     if not isinstance(side, typevars.DerivedTypeVariable) or side.type_var not in tvs:
                         continue
                     if any(isinstance(label, typevars.IsArray) for label in side.labels):
-                        # indexed with a variable somewhere: this is an array, not a struct read as one
+                        # this function accesses the variable as an array
                         return None
                     if len(side.labels) != 2:
                         continue
@@ -270,8 +307,9 @@ class CrossFunctionTypeInference:
 
     def _accessed_member_layout(self, vr, variable) -> SimTypePointer | None:
         """
-        A weak layout of the constant offsets at which this function loads from or stores to the pointer held in
-        ``variable``, or None when it touches nothing but offset 0 (a plain ``*p``) or indexes it as an array.
+        Build a weak layout from the constant offsets at which this function accesses `variable`.
+
+        :return: The weak layout, or None if this function only accesses offset 0 or accesses `variable` as an array.
         """
         fields = self._accessed_fields(vr, variable)
         if not fields or not any(offset != 0 for offset in fields):
@@ -279,8 +317,8 @@ class CrossFunctionTypeInference:
         return self._weak_layout(fields)
 
     def _weak_layout(self, fields: dict[int, int]) -> SimTypePointer:
-        """A weak layout (see :attr:`CrossFunctionInferenceState.weak_layouts`) of the given offset -> access width in bits."""
-        # one object per distinct layout, so that repeated decompilations do not pile up copies in the records
+        """Return the weak layout for a mapping from offsets to access sizes in bits."""
+        # we reuse one object for each distinct weak layout, because layouts are compared by identity
         key = tuple(sorted(fields.items()))
         cache = self._state.weak_layout_cache
         ptr = cache.get(key)
@@ -299,10 +337,11 @@ class CrossFunctionTypeInference:
 
     def _covers_own_layout(self, union_struct: SimStruct, func_addr: int, arg_idx: int) -> bool:
         """
-        Whether a union keeps everything a function's own layout for an argument established. A layout Typehoon solved
-        as a struct needs each of its members at the same offset with at least its size. A weak layout is only the
-        offsets the function touched, so it only needs each of them to land inside a member: the union may well have
-        merged two of them into one wider member.
+        Check if a union struct covers the own layout of a function argument.
+
+        If the own layout is a struct that Typehoon inferred, the union struct must have every member of the own layout
+        at the same offset with at least the same size.
+        If the own layout is a weak layout, every accessed offset must fall inside a member of the union struct.
         """
         own = self._state.own_arg_layouts.get((func_addr, arg_idx))
         own_struct = self._pointee_struct(own)
@@ -320,9 +359,14 @@ class CrossFunctionTypeInference:
 
     def _has_struct_evidence(self, func_addr: int, arg_idx: int, seen: set[tuple[int, int]] | None = None) -> bool:
         """
-        Whether a function dereferences the argument at a constant offset or hands it to a typed pointer parameter of a
-        fixed prototype (strcmp's char *), itself or through the callees it passes the argument on to. One that only
-        hands it to memcpy's void *, or was not decompiled yet, may be receiving any object.
+        Check if a function uses an argument as a pointer to a typed object.
+
+        A function uses an argument as a pointer to a typed object when the function accesses the argument at a constant
+        offset, or passes the argument to a typed pointer parameter of a function with a fixed prototype, such as the
+        `char *` of strcmp. We also check the callees that the function passes the argument on to.
+
+        A function that only passes the argument to a `void *` parameter, such as the `void *` of memcpy, may receive
+        any object.
         """
         key = (func_addr, arg_idx)
         if self._state.arg_accessed_fields.get(key) or key in self._state.arg_typed_sink_uses:
@@ -336,7 +380,7 @@ class CrossFunctionTypeInference:
 
     @staticmethod
     def _union_covers_accesses(union_struct: SimStruct, accessed: dict[int, int]) -> bool:
-        """Whether every accessed (offset, bits) lies inside one non-padding member of ``union_struct``."""
+        """Check if every access in `accessed` falls inside one member of `union_struct` that is not padding."""
         spans = []
         offsets = union_struct.offsets
         for name, fld_ty in union_struct.fields.items():
@@ -351,14 +395,17 @@ class CrossFunctionTypeInference:
 
     def _contributor_evidence(self, callee_addr: int, arg_idx: int, observed: SimType) -> list[SimType]:
         """
-        The layouts a callee argument contributes to a union: what the callee and, transitively, its own callees
-        learned about that argument when the callee was decompiled (see :attr:`CrossFunctionInferenceState.arg_downward_evidence`); without such
-        a record, the callee's own recorded layout, and otherwise the type observed at the call site, expanded into
-        its provenance when it is itself a union struct.
+        Collect the layouts that a callee argument contributes to a union struct.
 
-        Only evidence gathered below the callee is used. The callee's prototype may carry a union pushed into it by
-        some other caller, which is about that caller's object; reading it here would carry one caller's struct into
-        another's.
+        We use the first item that exists in the following list.
+
+        - The layouts that the callee and its callees learned about the argument, which are in `arg_downward_evidence`.
+        - The own layout of the callee argument.
+        - The type that is observed at the call site. If the type is a union struct, we use the layouts that the union
+          struct was built from.
+
+        We do not use the prototype of the callee. The prototype may have a union struct that another caller pushed, and
+        that union struct describes the object of the other caller.
         """
         down = self._state.arg_downward_evidence.get((callee_addr, arg_idx))
         if down:
@@ -371,8 +418,7 @@ class CrossFunctionTypeInference:
                 evidence = self._expand_union_evidence(observed)
             else:
                 evidence = [observed]
-        # the offsets the callee's own code touches, recorded whatever its argument was pinned to: a union built
-        # without them could not be pushed back into the callee without hiding one of its accesses
+        # we also add the offsets that the callee accesses, so that the union struct covers them
         accessed = self._state.arg_accessed_fields.get((callee_addr, arg_idx))
         if accessed:
             weak = self._weak_layout(accessed)
@@ -382,13 +428,16 @@ class CrossFunctionTypeInference:
 
     def _caller_evidence(self, variable, current, arg_vvars, contaminated: set[int]) -> list[SimType]:
         """
-        The layouts the caller's own accesses give a value. For the caller's own arguments this is the recorded own
-        layout, plus the provenance of a union struct the function's callers pushed into its prototype for that
-        argument (the callers saw the same object, so what they assembled is evidence about it and has to reach the
-        callees this function passes the argument on to). For a local already typed as a union struct it is that
-        struct's provenance. For any other local it is the inferred type minus any field that a union struct among the
-        callee prototypes already carried, because Typehoon copies callee prototype layouts into the locals passed to
-        them.
+        Collect the layouts that the caller's own accesses give to a value.
+
+        - If the value is an argument of the caller, we return its own layout and the layouts behind the union struct
+          that the callers of this function pushed into the argument. The callers saw the same object, so their evidence
+          must reach the callees that this function passes the argument on to.
+        - If the value is a local variable whose type is a union struct, we return the layouts that the union struct was
+          built from.
+        - For any other local variable, we return its inferred type without the fields in `contaminated`. Typehoon
+          copies the layouts of callee prototypes into the local variables that are passed to the callees, so these
+          fields are not evidence from the caller.
         """
         if arg_vvars:
             for arg_idx, (_, arg_var) in arg_vvars.items():
@@ -397,8 +446,8 @@ class CrossFunctionTypeInference:
                     own = self._state.own_arg_layouts.get((self.function.addr, arg_idx))
                     if own is not None:
                         evidence.append(own)
-                    # the union pushed from above is pinned on the argument (its solved type) and recorded in the
-                    # pushed-union table; the prototype itself is recomputed when the decompilation starts
+                    # the union struct that callers pushed is either the current type of the argument or in
+                    # `pushed_arg_unions`
                     known = {id(x) for x in evidence}
                     for pushed in (current, self.pushed_union_for_argument(arg_idx)):
                         if pushed is None or not self._is_minted_union_type(pushed):
@@ -430,10 +479,10 @@ class CrossFunctionTypeInference:
 
     def _sanitize_union_struct_fields(self, union_struct: SimStruct) -> None:
         """
-        Replace pointer-to-struct fields with ``void *`` unless they point to a struct minted by union
-        canonicalization. Field types are copied from callee prototype structs, whose nested struct references carry
-        per-function type names (struct_0, struct_1, ...); importing those into another function's output collides
-        with that function's own per-function names.
+        Replace each field that points to a struct with `void *`, unless the struct is a union struct.
+
+        The field types come from the structs in callee prototypes. These structs have per-function names such as
+        `struct_0`, which would collide with the struct names of another function.
         """
         registry: dict[tuple, str] = self._state.union_struct_layouts
         minted_names = set(registry.values())
@@ -444,13 +493,13 @@ class CrossFunctionTypeInference:
 
     def _canonicalize_union_struct(self, union_struct: SimStruct) -> TypeRef:
         """
-        Return a project-wide canonical TypeRef for the given struct layout: reuse a previously-unioned struct with an
-        identical layout if one exists, otherwise register the given struct under a fresh unique name. This keeps
-        repeated unions of the same layout (across values, functions, and re-decompilations) from proliferating
-        duplicate typedefs. Only structs minted by this canonicalization are candidates for reuse — reusing
-        translator- or user-named structs by structural equality risks name collisions with per-function type names.
+        Return the canonical TypeRef for a struct layout.
+
+        We reuse an existing union struct if it has the same layout. Otherwise we register the given struct in
+        `kb.types` under a new `ustruct_N` name.
+        We only reuse union structs. A struct that the type translator or the user named may collide with per-function
+        type names.
         """
-        # session-lifetime registry of layouts we minted, kept on the types store (deliberately not serialized)
         registry: dict[tuple, str] = self._state.union_struct_layouts
 
         signature = self._struct_layout_signature(union_struct)
@@ -461,8 +510,7 @@ class CrossFunctionTypeInference:
                 if isinstance(existing.ty, SimStruct):
                     return existing
 
-        # deterministic naming: kb.types.unique_type_name() falls back to random names once the fruit pool is
-        # exhausted, which would make decompilation output non-deterministic on binaries with many unioned structs
+        # we do not use `kb.types.unique_type_name()` because it may return random names
         ctr = len(registry)
         while f"ustruct_{ctr}" in self.kb.types:
             ctr += 1
@@ -476,10 +524,10 @@ class CrossFunctionTypeInference:
 
     def register_referenced_union_structs(self, var_manager, vr=None, solved_types=()) -> None:
         """
-        Ensure canonical union structs referenced by this function's variable types or prototype are present in the
-        per-function type store, which the code generator emits typedefs from. Union structs are registered in the
-        project-wide ``kb.types`` when minted; without this, a function whose variables reference one (e.g. through a
-        back-propagated callee prototype) would use the type name without ever declaring it.
+        Add the union structs that this function references to the type store of this function.
+
+        The code generator declares the types in the type store of each function. Union structs are registered in
+        `kb.types`, so we must also add them to the type store of this function.
         """
         registry: dict[tuple, str] = self._state.union_struct_layouts
         minted_names = set(registry.values())
@@ -493,10 +541,9 @@ class CrossFunctionTypeInference:
         if own_proto is not None:
             worklist += list(own_proto.args or ())
             worklist.append(own_proto.returnty)
-        # expression types come straight from the Typehoon solution (e.g. the type of a value stored into a field), so
-        # every solved type is a candidate as well
+        # the types of expressions come from the Typehoon solution
         worklist += list(solved_types)
-        # casts at call sites carry the callees' argument types, which may name union structs too
+        # type casts at call sites use the argument types of callees
         callgraph = self.kb.functions.callgraph
         if self.function.addr in callgraph:
             for callee_addr in callgraph.successors(self.function.addr):
@@ -504,8 +551,8 @@ class CrossFunctionTypeInference:
                     callee_proto = self.kb.functions.get_by_addr(callee_addr).get_prototype(self.flavor)
                     if callee_proto is not None:
                         worklist += list(callee_proto.args or ())
-        # walk field types transitively: a union struct referenced only as the type of another struct's field still
-        # shows up in the output (e.g. as a cast on a field store) and needs its typedef
+        # we also visit the types of struct fields, because a union struct may only be referenced by a field of another
+        # struct
         seen: set[int] = set()
         while worklist:
             ty = worklist.pop()
@@ -526,8 +573,10 @@ class CrossFunctionTypeInference:
     @staticmethod
     def _layouts_consistent(structs: list[SimStruct]) -> bool:
         """
-        Whether several layouts describe the same object: at every offset that more than one layout populates the
-        fields must have the same size, and no field may start inside another layout's field.
+        Check if several layouts can describe the same object.
+
+        The fields that different layouts have at the same offset must have the same size, and no field may start inside
+        a field of another layout.
         """
         spans: dict[int, int] = {}
         for struct in structs:
@@ -553,8 +602,12 @@ class CrossFunctionTypeInference:
         return True
 
     def _union_of_evidence(self, candidates: list[SimType]) -> tuple[TypeRef, SimStruct] | None:
-        """Union candidate layouts into a canonical union struct, or None when the evidence does not make a struct."""
-        # layouts recorded from raw access offsets (weak) may complete a struct, but never make one on their own
+        """
+        Merge the candidate layouts into a union struct.
+
+        :return: The TypeRef and the struct of the union struct, or None if the candidate layouts do not make a struct.
+        """
+        # we never create a union struct from weak layouts alone
         weak = self._state.weak_layouts
         if not any(id(c) not in weak and self._pointee_struct(c) is not None for c in candidates):
             return None
@@ -562,17 +615,12 @@ class CrossFunctionTypeInference:
         union_struct = self._pointee_struct(union)
         if union_struct is None:
             return None
-        # only synthesize a struct when there is genuine multi-field evidence; a single field at one offset is just
-        # a scalar pointer (e.g. a char*), and turning it into a struct would clobber better scalar-pointer types.
+        # a struct with only one field is a pointer to a scalar, so we do not create a union struct for it
         if self._real_field_count(union_struct) < 2:
             return None
-        # drop nested references to per-function-named structs: carrying e.g. a callee-local "struct_1 *" field
-        # into the caller collides with the caller's own per-function type names
         self._sanitize_union_struct_fields(union_struct)
-        # reuse a project-wide canonical struct for this layout (or register a fresh one) so identical unions
-        # across values, functions, and re-decompilations share a single typedef
         canonical_ref = self._canonicalize_union_struct(union_struct)
-        # remember what the struct was built from; a later union that meets it expands it into these layouts
+        # record the layouts that the union struct was built from
         provenance = self._state.union_struct_evidence.setdefault(canonical_ref.name, [])
         known = {id(x) for x in provenance}
         for layout in candidates:
@@ -584,8 +632,9 @@ class CrossFunctionTypeInference:
     @staticmethod
     def value_sources(ail_graph) -> dict[int, set[int]]:
         """
-        For every SSA value defined by a phi or a plain copy of another value, the values it is made of. A value
-        reaches an argument when the argument is among its sources, transitively (see :meth:`_reaching_values`).
+        Collect the source values of every SSA value that is defined by a phi or by a copy of another SSA value.
+
+        :return: A mapping from the ID of each SSA value to the IDs of its source values.
         """
         sources: dict[int, set[int]] = defaultdict(set)
         if ail_graph is None:
@@ -605,7 +654,7 @@ class CrossFunctionTypeInference:
 
     @staticmethod
     def _reaching_values(value_id: int, sources: dict[int, set[int]]) -> set[int]:
-        """Every value ``value_id`` may be: itself and, transitively, the sources of the phis and copies it comes from."""
+        """Return `value_id` and all SSA values that `value_id` may come from through phis and copies."""
         seen = {value_id}
         stack = [value_id]
         while stack:
@@ -617,8 +666,11 @@ class CrossFunctionTypeInference:
 
     def _argument_derived_observations(self, observations, arg_vvars, value_sources) -> dict[int, list]:
         """
-        Call-site observations whose value may be one of this function's arguments without being the argument's own
-        SSA value, keyed by id() of the argument's variable.
+        Collect the call-site observations of values that come from an argument of this function.
+
+        A value comes from an argument through phis and copies.
+
+        :return: A mapping from the `id()` of each argument variable to the observations.
         """
         derived: dict[int, list] = defaultdict(list)
         if not value_sources or not arg_vvars:
@@ -637,20 +689,21 @@ class CrossFunctionTypeInference:
 
     def unify_callee_argument_structs(self, vr, var_manager, arg_vvars=None, value_sources=None) -> None:
         """
-        Progressively unify partial struct layouts recovered for the same caller value across multiple callees.
+        Merge the partial struct layouts that this function and its callees recovered for the same value.
 
-        For each caller value that is passed as a pointer argument to one or more callees, union the layouts the
-        callees' own accesses imply (plus the layout the caller's own accesses imply) into a single struct, pin it onto
-        the caller value, and back-propagate the combined struct to the involved callees so subsequent decompilations
-        stay consistent and become progressively more complete. Only direct evidence is unioned: a struct minted by an
-        earlier union is never an input to the next one, so contamination cannot compound across functions.
+        For each value that this function passes to callees as a pointer argument, we merge the layouts from the
+        callees' own accesses and the layout from this function's own accesses into one union struct. We set the union
+        struct as the type of the variable in this function, and we update the prototypes of the callees with the union
+        struct.
+        We never use a union struct as the input of another union struct. We use the layouts that the union struct was
+        built from instead.
 
-        Observations are grouped by the SSA value that reached the call site. Each value gets its own union and its
-        own back-propagation; the caller variable, which variable recovery may have shared between several values, is
-        only pinned when those per-value unions agree with each other.
+        We group the observations by the SSA value that reaches the call site, and each SSA value gets its own union
+        struct. Variable recovery may map several SSA values to the same variable. We only set the type of the variable
+        when the union structs of these SSA values are consistent.
         """
-        # even a function that passes no pointer to any callee may touch a global whose layout other functions have
-        # already assembled, so there is no early exit on an empty observation set
+        # we continue without observations, because this function may access a global variable that already has recorded
+        # layouts
         observations = getattr(vr, "arg_struct_observations", None) or {}
         arch = self.project.arch
         global_content = self._global_content_observations(observations)
@@ -661,20 +714,21 @@ class CrossFunctionTypeInference:
             groups: dict = {}
             per_tv = [(tv, list(observations.get(tv, ()))) for tv in tvs]
             if id(variable) in derived:
-                # values that may be this argument (a loop pointer that starts at it, a copy of it) are passed to
-                # callees under another variable; what those callees learned is about this argument too
+                # values that come from this argument are passed to callees under other variables, so we add their
+                # observations to this argument
                 per_tv.append((None, derived[id(variable)]))
             for tv, observed_here in per_tv:
                 if is_global:
-                    # the value passed to callees is the global's content; every call site loads the same object
+                    # the callees receive the value that is loaded from the global variable, so all call sites share one
+                    # group
                     observed_here += [(a, i, t, ("global", variable.addr)) for a, i, t, _ in global_content.get(tv, ())]
                 for callee_addr, arg_idx, simtype, value_id in observed_here:
                     key = value_id if value_id is not None else ("tv", tv)
                     group = groups.setdefault(key, {"observed": [], "contributors": [], "contaminated": set()})
                     group["contributors"].append((callee_addr, arg_idx))
                     if self._is_minted_union_type(simtype):
-                        # fields a previous union pushed into this callee are not evidence, and Typehoon has copied
-                        # them into the caller's local as well; remember them so the caller's own type can be cleaned
+                        # the fields of a union struct that was pushed into this callee are not evidence. Typehoon also
+                        # copies these fields into the local variable of the caller, so we record their offsets.
                         pushed = self._pointee_struct(simtype)
                         group["contaminated"].update(
                             off for name, off in pushed.offsets.items() if not name.startswith("padding_")
@@ -682,8 +736,8 @@ class CrossFunctionTypeInference:
                     group["observed"].extend(self._contributor_evidence(callee_addr, arg_idx, simtype))
             type_manager = self._global_manager() if is_global else var_manager
             current = type_manager.get_variable_type(variable)
-            # a global struct accessed by value: every function sees the members it touches; union the views the
-            # same way as for a pointer, with the object itself as the layout
+            # for a global struct that is accessed by value, we merge the layouts in the same way and use the global
+            # object as the pointee
             by_value = False
             if (
                 is_global
@@ -691,10 +745,9 @@ class CrossFunctionTypeInference:
                 and self._struct_of(current) is None
                 and self._pointee_struct(current) is None
             ):
-                # a scalar or array view (Typehoon may also solve it as a pointer to an array) of an object this
-                # function touched at constant offsets (g.x and g.y read like g[0] and g[1]): its members are the
-                # offsets it accessed (weak evidence). A pointer global only ever loads its value at offset 0 and
-                # gets no such layout.
+                # Typehoon inferred a scalar or an array for a global object that this function accesses at constant
+                # offsets. For example, `g.x` and `g.y` are the same accesses as `g[0]` and `g[1]`. We use a weak layout
+                # of the accessed offsets instead.
                 accessed = self._accessed_member_layout(vr, variable)
                 if accessed is not None:
                     by_value = True
@@ -708,22 +761,21 @@ class CrossFunctionTypeInference:
                 by_value = True
                 current = SimTypePointer(self._struct_of(current) or current).with_arch(arch)
             if is_global and (("global", variable.addr) in self._state.own_local_layouts or by_value):
-                # a global that took part in a union before: this function's view joins the recorded ones even when
-                # it passes the global to no callee, and the result goes back to every callee that ever received it
+                # this global variable has recorded layouts or is accessed by value. We merge the layout of this
+                # function into the recorded layouts, and we update every callee that received the global variable.
                 group = groups.setdefault(
                     ("global", variable.addr), {"observed": [], "contributors": [], "contaminated": set()}
                 )
                 group["contributors"] += sorted(self._state.global_union_contributors.get(variable.addr, ()))
             if id(variable) in arg_index:
-                # the callee arguments this argument is passed on to, for _has_struct_evidence
                 self._state.arg_forward_targets[(self.function.addr, arg_index[id(variable)])] = {
                     contributor for group in groups.values() for contributor in group["contributors"]
                 }
             if not groups:
                 continue
             if id(variable) in arg_index:
-                # what this function and its callees learned about the argument, for the callers above it: its own
-                # layout and every callee's contribution, never what a caller pushed in
+                # record the layouts that this function and its callees learned about the argument. We exclude what
+                # callers pushed.
                 arg_idx = arg_index[id(variable)]
                 own = self._state.own_arg_layouts.get((self.function.addr, arg_idx))
                 down = [own] if own is not None else []
@@ -737,13 +789,12 @@ class CrossFunctionTypeInference:
             unions: list[tuple[TypeRef, SimStruct, list[tuple[int, int]]]] = []
             for key, group in groups.items():
                 candidates = list(group["observed"])
-                # include the layout the caller's own accesses imply so caller-side fields are preserved in the union
+                # we also add the layouts from the caller's own accesses
                 caller_evidence = self._caller_evidence(variable, current, arg_vvars, group["contaminated"])
                 if isinstance(key, int) or is_global:
-                    # keep the layouts seen for this value on earlier decompilations: once the local is typed by the
-                    # unions its callees carry, the caller's own fields can no longer be told apart from them. For a
-                    # global the record also keeps the callee-side views, since every function that touches the
-                    # global recomputes its union from this record alone.
+                    # we keep the layouts that earlier decompilations recorded for this value, because we cannot tell
+                    # the caller's own fields apart after the variable gets a union struct type. For a global variable,
+                    # we also record the layouts from callees.
                     record_key = ("global", variable.addr) if is_global else (self.function.addr, key)
                     recorded = self._state.own_local_layouts.setdefault(record_key, [])
                     known = {id(x) for x in recorded}
@@ -765,13 +816,13 @@ class CrossFunctionTypeInference:
             if not unions:
                 continue
 
-            # each value's union goes back to the callees that saw that value
+            # update the callees that received each value with the union struct of the value
             for canonical_ref, _, contributors in unions:
                 if is_global:
                     self._state.global_union_contributors.setdefault(variable.addr, set()).update(contributors)
                 self._propagate_arg_struct_to_callees(contributors, SimTypePointer(canonical_ref).with_arch(arch))
 
-            # pin the caller variable only when every value it carried agrees on the layout
+            # we only set the type of the variable when the union structs of all its values are consistent
             if len(unions) == 1:
                 canonical_ref, union_struct, _ = unions[0]
             else:
@@ -783,9 +834,8 @@ class CrossFunctionTypeInference:
                 canonical_ref, union_struct = result
             union_ptr = SimTypePointer(canonical_ref).with_arch(arch)
 
-            # skip when what we have is already at least as detailed: strictly more fields, or a layout that already
-            # holds every member of the union. A union that adds nothing must not rename the value's own struct (it
-            # would also lose nested struct pointers to the field sanitizer); it has already been recorded and pushed.
+            # we keep the current type if it has more fields than the union struct, or if it already has every member of
+            # the union struct
             current_struct = self._pointee_struct(current)
             if current_struct is not None and (
                 self._real_field_count(current_struct) > self._real_field_count(union_struct)
@@ -797,7 +847,7 @@ class CrossFunctionTypeInference:
 
     @staticmethod
     def _layout_covers(big: SimStruct, small: SimStruct) -> bool:
-        """Whether every non-padding field of ``small`` exists in ``big`` at the same offset with at least its size."""
+        """Check if `big` has every non-padding field of `small` at the same offset with at least the same size."""
 
         def sizes(struct: SimStruct) -> dict[int, int]:
             offsets = struct.offsets
@@ -816,10 +866,10 @@ class CrossFunctionTypeInference:
 
     def _propagate_arg_struct_to_callees(self, contributors: list[tuple[int, int]], union_ptr: SimTypePointer) -> None:
         """
-        Upgrade callee prototype argument types to the unioned struct. A callee's argument is only rewritten when the
-        union covers the layout the callee's own accesses imply: a union that lost one of the callee's fields (an
-        overlapping caller-side field, a different value) would otherwise be pinned onto the callee as ground truth
-        and take that field away from it.
+        Update the argument types in the prototypes of callees with the union struct.
+
+        We only update a callee argument when the union struct covers the own layout of the callee argument. Otherwise
+        the callee would lose the fields that are missing from the union struct.
         """
         union_struct = self._pointee_struct(union_ptr)
         if union_struct is None:
@@ -831,24 +881,18 @@ class CrossFunctionTypeInference:
             proto = callee.get_prototype(self.flavor)
             if proto is None or arg_idx >= len(proto.args):
                 continue
-            # never rewrite library, PLT, SimProcedure, signature-matched, or user-specified prototypes: a rewritten
-            # library prototype (e.g. strcmp) becomes ground truth for every later caller and spreads the struct to
-            # every string passed to it
             if not callee.is_prototype_refinable_for(self.flavor):
                 continue
-            # a callee that never dereferences the argument may be receiving any object; the union is only the caller's
+            # a callee that does not use the argument as a pointer to a typed object may receive any object
             if not self._has_struct_evidence(callee_addr, arg_idx):
                 continue
-            # never take a field away from the callee: the union must cover what its own accesses established
             if not self._covers_own_layout(union_struct, callee_addr, arg_idx):
                 continue
-            # nor hide an access: whatever type the callee's argument was solved as, every offset its own code touches
-            # must land inside a member of the union, or the callee would render it as a dereference of padding
+            # every offset that the callee accesses must fall inside a member of the union struct
             accessed = self._state.arg_accessed_fields.get((callee_addr, arg_idx))
             if accessed and not self._union_covers_accesses(union_struct, accessed):
                 continue
-            # skip when the callee already has strictly more detail, or the exact same canonical struct; an
-            # equal-count layout under a different name is still rewritten so all contributors share one typedef
+            # we skip the callee if its argument already has more fields or is already the same union struct
             existing_struct = self._pointee_struct(proto.args[arg_idx])
             if existing_struct is not None and (
                 self._real_field_count(existing_struct) > self._real_field_count(union_struct)
