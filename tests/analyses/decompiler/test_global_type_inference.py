@@ -5,6 +5,7 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import os
+import re
 import unittest
 
 import angr
@@ -116,6 +117,34 @@ class TestGlobalTypeInference(unittest.TestCase):
         # netbuffer and doomcom are loaded as pointers and then dereferenced
         assert "netbuffer->field_7" in text, text
         assert "doomcom->field_10" in text, text
+
+    def test_indexed_global_loads(self):
+        bin_path = os.path.join(test_location, "x86_64", "d_net.o")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(show_progressbar=not WORKER, normalize=True)
+
+        dec = proj.analyses.Decompiler(cfg.functions["NetUpdate"], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        text = dec.codegen.text
+        # the array lengths come from the symbol sizes
+        assert "extern unsigned long long localcmds[12];" in text, text
+        for name in ("nettics", "nodeingame", "remoteresend", "resendto"):
+            assert f"extern unsigned int {name}[8];" in text, (name, text)
+        # the loaded element is not cast to a pointer
+        assert re.search(r"\bv\d+ = resendto\[iter\];", text), text
+
+        dec = proj.analyses.Decompiler(cfg.functions["TryRunTics"], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        text = dec.codegen.text
+        assert "extern unsigned int nettics[8];" in text, text
+        assert "nettics[nodeforplayer[iter]]" in text, text
+        # a load at a constant offset is an element of the array
+        assert "nettics[0]" in text, text
+        assert "frameskip[0] && frameskip[1] && frameskip[2] && frameskip[3]" in text, text
+        # an imported array has no symbol size, so its length is unknown
+        assert "extern unsigned int playeringame[];" in text, text
 
 
 if __name__ == "__main__":
