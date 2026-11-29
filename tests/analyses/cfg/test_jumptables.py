@@ -3417,6 +3417,36 @@ class TestJumpTableResolver(unittest.TestCase):
         assert node is not None
         assert {succ.addr for succ in cfg.model.get_successors(node)} == {0x444125, 0x444140}
 
+    def test_block_local_index_ignores_values_from_outside_the_block(self):
+        code = bytes.fromhex(
+            "5331c085ff740383c00185f6740383c00285d2740383c004bb0000000083f8647427eb00ff24dde000400083c00abb020000"
+            "00ebef83c014bb03000000ebe583c01ebb01000000ebdb5bc30f1f440000be00000000b810000000eb0031c939c60f92c1ff"
+            "24cd00014000b80a000000c383c608ebe766662e0f1f840000000000be00000000b81000000031c939c60f92c1ff24cd1001"
+            "4000b80a000000c3b814000000c366662e0f1f84000000000090b80b000000b9010000000fa281e100ff000031c081f90001"
+            "00000f94c0ff24c520014000b80a000000c3b814000000c32b0040000000000035004000000000003f004000000000004900"
+            "4000000000006a00400000000000700040000000000098004000000000009e00400000000000d400400000000000da004000"
+            "00000000"
+        )
+        proj = angr.load_shellcode(code, "AMD64", load_address=0x400000)
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            function_starts=[0x400000, 0x400050, 0x400080, 0x4000B0],
+            symbols=False,
+            function_prologues=False,
+            start_at_entry=False,
+            force_smart_scan=False,
+            force_complete_scan=False,
+        )
+        # mov ebx, 0; jmp L; L: jmp [rbx*8+0x4000e0]. Every target sets ebx to another state and jumps back to L
+        assert set(cfg.indirect_jumps[0x400024].resolved_targets) != {0x40002B}
+        # mov esi, 0; mov eax, 0x10; jmp L; L: xor ecx, ecx; cmp esi, eax; setb cl; jmp [rcx*8+0x400100]
+        # The second target adds 8 to esi and jumps back to L
+        assert set(cfg.indirect_jumps[0x40005C].resolved_targets) == {0x40006A, 0x400070}
+        # mov esi, 0; mov eax, 0x10; xor ecx, ecx; cmp esi, eax; setb cl; jmp [rcx*8+0x400110]. The index is always 1
+        assert set(cfg.indirect_jumps[0x400080].resolved_targets) == {0x40009E}
+        # mov eax, 0xb; mov ecx, 1; cpuid; and ecx, 0xff00; xor eax, eax; cmp ecx, 0x100; sete al; jmp [rax*8+0x400120]
+        assert set(cfg.indirect_jumps[0x4000B0].resolved_targets) != {0x4000D4}
+
 
 class TestJumpTableResolverCallTables(unittest.TestCase):
     """

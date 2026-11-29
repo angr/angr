@@ -117,6 +117,36 @@ def has_niche_decoded_index(irsb: pyvex.IRSB) -> bool:
     return False
 
 
+class ExternalLoadHook:
+    """
+    Hook for memory loads. This hook makes a loaded value unconstrained unless the value is loaded from a constant
+    address that the binary does not map as writable.
+    """
+
+    def __init__(self, project):
+        self.project = project
+
+    def hook(self, state):
+        addr = state.inspect.attrs.mem_read_address
+        if not isinstance(addr, int):
+            if addr.symbolic or addr.cardinality != 1:
+                addr = None
+            else:
+                addr = state.solver.eval(addr)
+        if addr is not None:
+            section = self.project.loader.find_section_containing(addr)
+            if section is not None:
+                writable = section.is_writable
+            else:
+                segment = self.project.loader.find_segment_containing(addr)
+                writable = segment is not None and segment.is_writable
+            if not writable:
+                return
+        state.inspect.attrs.mem_read_expr = state.solver.Unconstrained(
+            "unconstrained", len(state.inspect.attrs.mem_read_expr)
+        )
+
+
 class NotAJumpTableNotification(AngrError):
     """
     Exception raised to indicate this is not (or does not appear to be) a jump table.
@@ -1306,6 +1336,7 @@ class JumpTableResolver(IndirectJumpResolver):
                         potential_call_table,
                         unbounded_jumptable,
                         block_local_slice=b.max_level == 1 and self._block_bounds_index,
+                        func_addr=func_addr,
                     )
                     if ret is None:
                         # Try the next state
@@ -2076,6 +2107,56 @@ class JumpTableResolver(IndirectJumpResolver):
 
         return reconstruct
 
+    def _table_slots_bounded_by_block(
+        self, block_addr: int, cfg, func_addr: int, annotatedcfg, load_stmt
+    ) -> list[int] | None:
+        """
+        Execute the slice of the indirect jump block while every value that the block does not define is
+        unconstrained, and get the addresses where the jump target may be loaded from.
+
+        :return:    At most three addresses of jump table entries in ascending order, or None if they cannot be
+                    determined.
+        """
+
+        irsb = self.project.factory.block(block_addr, cross_insn_opt=True, backup_state=self.base_state).vex
+        if any(isinstance(stmt, pyvex.IRStmt.Dirty) for stmt in irsb.statements):
+            # a dirty helper such as CPUID writes registers with the state of the machine, and the slice does not
+            # track these writes
+            return None
+
+        state = self._initial_state(block_addr, cfg, func_addr)
+        if self.project.arch.name != "S390X":
+            state.regs.bp = state.solver.Unconstrained("unconstrained", state.arch.bits)
+        init_registers_on_demand_bp = BP(when=BP_BEFORE, enabled=True, action=self._init_registers_on_demand)
+        state.inspect.add_breakpoint("mem_read", init_registers_on_demand_bp)
+        external_load_bp = BP(when=BP_AFTER, enabled=True, action=ExternalLoadHook(self.project).hook)
+        state.inspect.add_breakpoint("mem_read", external_load_bp)
+        state.memory.read_strategies = [SimConcretizationStrategyAny()]
+        state.memory.write_strategies = [SimConcretizationStrategyAny()]
+
+        try:
+            succ = self.project.factory.successors(
+                state,
+                whitelist=annotatedcfg.get_whitelisted_statements(block_addr),
+                last_stmt=annotatedcfg.get_last_statement_index(block_addr),
+            )
+        except (AngrError, SimError):
+            return None
+        finally:
+            self._cached_memread_addrs.clear()
+
+        all_states = succ.flat_successors + succ.unconstrained_successors
+        if not all_states:
+            return None
+        table_addr = self._parse_load_statement(load_stmt, all_states[0])
+        if table_addr is None:
+            return None
+        # we do not use VSA here because an under-approximated value set would drop jump targets
+        try:
+            return sorted(claripy.Solver().eval(table_addr, 3))
+        except claripy.ClaripyError:
+            return None
+
     def _scan_jumptable_bound(self, cfg, table_base: int, stride: int, load_size: int, reconstruct, cap: int) -> int:
         """
         Determine how many entries a jump table has by reading it until an entry no longer transforms into a legal
@@ -2111,11 +2192,13 @@ class JumpTableResolver(IndirectJumpResolver):
         potential_call_table: bool = False,
         unbounded_jumptable: bool = False,
         block_local_slice: bool = False,
+        func_addr: int = 0,
     ):
         """
         Try loading all jump targets from a jump table or a vtable.
 
         :param block_local_slice:   True if the slice does not go beyond the block of the indirect jump.
+        :param func_addr:           Address of the function that the indirect jump belongs to.
         """
 
         # shorthand
@@ -2197,6 +2280,21 @@ class JumpTableResolver(IndirectJumpResolver):
 
         all_targets = []
         jump_table = []
+
+        if block_local_slice and jumptable_addr.cardinality == 1:
+            # The address may have a single value only because of values from outside the block. These values are
+            # constants propagated from the predecessors known so far, initial values of writable memory, and the
+            # initial frame pointer. They do not hold on paths that are not discovered yet, so we only trust what the
+            # block bounds on its own.
+            slots = self._table_slots_bounded_by_block(r.addr, cfg, func_addr, annotatedcfg, load_stmt)
+            if slots is not None and len(slots) == 1:
+                jumptable_addr = claripy.BVV(slots[0], jumptable_addr.size())
+            elif slots is not None and len(slots) == 2 and slots[1] - slots[0] == load_size:
+                jumptable_addr = claripy.SI(
+                    bits=jumptable_addr.size(), stride=load_size, lower_bound=slots[0], upper_bound=slots[1]
+                )
+            else:
+                block_local_slice = False
 
         if jumptable_addr.op == "BVV":
             stride = 0
