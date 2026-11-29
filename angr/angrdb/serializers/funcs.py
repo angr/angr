@@ -12,6 +12,7 @@ from angr.knowledge_plugins.functions.function_index import function_flags
 from angr.knowledge_plugins.functions.function_manager import SpillingFunctionDict
 from angr.knowledge_plugins.functions.function_parser import FunctionParser
 from angr.protos import function_pb2
+from angr.rustylib.function_graph import FunctionGraph
 
 if TYPE_CHECKING:
     import networkx
@@ -126,6 +127,7 @@ class FunctionManagerSerializer:
         """
 
         items: list[tuple[int, bytes]] = []
+        size_info: dict[int, tuple[int, int]] = {}
 
         for db_func in db_funcs:
             addr = db_func.addr
@@ -152,6 +154,8 @@ class FunctionManagerSerializer:
 
             funcs.set_function_flags(addr, function_flags(cmsg.is_syscall, cmsg.is_simprocedure, cmsg.alignment))
             funcs.set_func_tags(addr, tuple(cmsg.tags))
+            if cmsg.graph_blob:
+                size_info[addr] = FunctionGraph.size_info_from_bytes(cmsg.graph_blob)
 
             funcs.function_name_changed(addr, None, cmsg.name)
             for old_name in cmsg.previous_names:
@@ -166,7 +170,7 @@ class FunctionManagerSerializer:
             if cfg_model is not None:
                 FunctionManagerSerializer._set_cfg_node_function_addresses(cfg_model, addr, block_addrs)
 
-        function_map.bulk_import_serialized(items)
+        function_map.bulk_import_serialized(items, size_info)
 
     @staticmethod
     def _set_cfg_node_function_addresses(cfg_model, func_addr: int, block_addrs) -> None:

@@ -713,6 +713,12 @@ class RecoveryFunctionManager(FunctionManager[int]):
             return store.is_syscall(addr)
         return store.is_simprocedure(addr)
 
+    def _func_size_info(self, addr: int) -> tuple[int, int] | None:
+        if not self._store.contains(addr):
+            return None
+        func = self._get_or_create(addr)
+        return func.size, func.cyclomatic_complexity
+
     def _function_added(self, func: Function):
         self._index.set_from_signature(func.addr, func.from_signature)
         self.index_key_func_addrs(func)

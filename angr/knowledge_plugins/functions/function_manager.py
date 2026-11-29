@@ -640,6 +640,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
                 # stale LRU entry: the function is not in memory
                 continue
             func.evicted = True
+            self._index.set_size_info(lru_addr, func.size, func.cyclomatic_complexity)
             if func.dirty:
                 funcs_to_evict.append(func)
             evicting.append(lru_addr)
@@ -765,7 +766,9 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
             if self._eviction_enabled and self._cache_limit is not None and self.cached_count > self._cache_limit:
                 self._evict_lru()
 
-    def bulk_import_serialized(self, items: list[tuple[K, bytes]]) -> None:
+    def bulk_import_serialized(
+        self, items: list[tuple[K, bytes]], size_info: collections.abc.Mapping[K, tuple[int, int]] | None = None
+    ) -> None:
         """
         Bulk-import already-serialized functions directly into the LMDB backing store and register them as spilled,
         without deserializing them. The serialized bytes must be serialized function_pb2.Function messages, i.e., the
@@ -773,7 +776,8 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
 
         Imported functions are deserialized lazily upon first access, through the regular _load_from_lmdb() path.
 
-        :param items:   A list of (address, serialized function bytes) tuples.
+        :param items:       A list of (address, serialized function bytes) tuples.
+        :param size_info:   The (size, cyclomatic complexity) of the imported functions, if known.
         """
 
         if not items:
@@ -798,6 +802,11 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
                 if addr not in self:
                     self._index.add(addr)
                 self._spilled_keys.add(addr)
+                info = None if size_info is None else size_info.get(addr)
+                if info is None:
+                    self._index.discard_size_info(addr)
+                else:
+                    self._index.set_size_info(addr, *info)
                 if self.is_cached(addr):
                     # drop the stale in-memory copy; LMDB now holds the authoritative data
                     self._lru_order.pop(addr, None)
@@ -1077,6 +1086,40 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
             self._func_tags[addr] = tags
         else:
             self._func_tags.pop(addr, None)
+
+    def _func_size_info(self, addr: K) -> tuple[int, int] | None:
+        function_map = self._function_map
+        func = function_map.data.get(addr)
+        if func is not None:
+            return func.size, func.cyclomatic_complexity
+        info = self._index.size_info(addr)
+        if info is None:
+            func = function_map.get(addr, None, meta_only=True)
+            if func is None:
+                return None
+            info = func.size, func.cyclomatic_complexity
+            self._index.set_size_info(addr, *info)
+        return info
+
+    def get_func_size(self, addr: K) -> int | None:
+        """
+        Get the size of a function without loading the (possibly spilled) Function object.
+
+        :param addr:    Address of the function.
+        :return:        The size of the function, or None if the function is unknown.
+        """
+        info = self._func_size_info(addr)
+        return None if info is None else info[0]
+
+    def get_func_cyclomatic_complexity(self, addr: K) -> int | None:
+        """
+        Get the cyclomatic complexity of a function without loading the (possibly spilled) Function object.
+
+        :param addr:    Address of the function.
+        :return:        The cyclomatic complexity of the function, or None if the function is unknown.
+        """
+        info = self._func_size_info(addr)
+        return None if info is None else info[1]
 
     def set_function_flag(self, addr: K, flag: int, v: bool) -> None:
         """
