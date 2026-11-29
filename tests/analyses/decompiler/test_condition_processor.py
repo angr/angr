@@ -230,6 +230,60 @@ class TestConditionProcessor(TestCase):
         )
         assert claripy.simplify(ast).concrete_value == 0
 
+    def test_folded_comparison_terms_convert_back_to_themselves(self):
+        # claripy folds `(x & ~x) <s 0` to False. The folded terms of an 8-bit x and a 32-bit x used to share one
+        # variable, so we converted the 8-bit condition back with the 32-bit term.
+        cp = ConditionProcessor(archinfo.ArchAMD64(), ailment.Manager())
+
+        def _flags_cond(idx, x, signed):
+            contradiction = BinaryOp(idx + 1, "And", [x, ailment.Expr.UnaryOp(idx + 2, "BitwiseNeg", x)], False)
+            sf = BinaryOp(idx + 3, "CmpLT", [x, Const(idx + 4, 0, x.bits)], True, bits=1)
+            tw = BinaryOp(idx + 5, "CmpLT", [contradiction, Const(idx + 6, 0, x.bits)], signed, bits=1)
+            zf = BinaryOp(idx + 7, "CmpEQ", [x, Const(idx + 8, 0, x.bits)], False, bits=1)
+            return BinaryOp(idx + 9, "LogicalOr", [BinaryOp(idx + 10, "CmpNE", [sf, tw], False, bits=1), zf], False)
+
+        # the last two conditions only differ in the signedness of the folded comparison
+        conds = [
+            _flags_cond(100, _vvar(1, 8, 16), True),
+            _flags_cond(200, _vvar(2, 32, 24), True),
+            _flags_cond(300, _vvar(2, 32, 24), False),
+        ]
+        asts = [cp.claripy_ast_from_ail_condition(c, must_bool=True) for c in conds]
+        for cond, ast in zip(conds, asts):
+            assert cp.convert_claripy_bool_ast(ast).likes(cond), cond
+        # structurally equal terms share one variable
+        again = cp.claripy_ast_from_ail_condition(_flags_cond(400, _vvar(1, 8, 16), True), must_bool=True)
+        assert again is asts[0]
+
+    def test_opaque_placeholders_tell_signed_from_unsigned_operands(self):
+        # `x <s y ? x : y` and `x <u y ? x : y` have the same repr, and they used to share one variable
+        cp = ConditionProcessor(archinfo.ArchAMD64(), ailment.Manager())
+        x = _vvar(1, 32, 16)
+        y = _vvar(2, 32, 24)
+        conds = []
+        for idx, signed in ((10, True), (20, False), (30, True)):
+            ite = ailment.Expr.ITE(idx, BinaryOp(idx + 1, "CmpLT", [x, y], signed, bits=1), x, y, bits=32)
+            conds.append(BinaryOp(idx + 2, "CmpEQ", [ite, Const(idx + 3, 0, 32)], False, bits=1))
+        asts = [cp.claripy_ast_from_ail_condition(c) for c in conds]
+        assert asts[0] is not asts[1] and asts[0] is asts[2]
+        for cond, ast in zip(conds, asts):
+            assert cp.convert_claripy_bool_ast(ast).likes(cond), cond
+
+    def test_convert_placeholders_include_signedness_and_types(self):
+        # `(int)(char)x == (unsigned int)(unsigned char)x` used to fold to true
+        cp = ConditionProcessor(archinfo.ArchAMD64(), ailment.Manager())
+        x = _vvar(1, 8, 16)
+        y = _vvar(2, 32, 24)
+        sext = Convert(3, 8, 32, True, x)
+        zext = Convert(4, 8, 32, False, x)
+        to_fp = Convert(5, 8, 32, True, x, from_type=Convert.TYPE_INT, to_type=Convert.TYPE_FP)
+        assert not claripy.is_true(cp.claripy_ast_from_ail_condition(BinaryOp(6, "CmpEQ", [sext, zext], False, bits=1)))
+        asts = [cp.claripy_ast_from_ail_condition(BinaryOp(7, "CmpEQ", [e, y], False, bits=1)) for e in (sext, zext)]
+        assert cp.convert_claripy_bool_ast(asts[0]).operands[0].likes(sext)
+        assert cp.convert_claripy_bool_ast(asts[1]).operands[0].likes(zext)
+        names = {cp.claripy_ast_from_ail_condition(e).args[0] for e in (sext, zext, to_fp)}
+        assert len(names) == 3
+
     def test_stack_base_offset_operand_is_abstracted_instead_of_raising(self):
         # A comparison against a raw stack address -- (sp+0 == 0) in a 32-bit ARM ELF of a
         # corpus sweep -- reached the op-handler lookup, which reads .verbose_op. A

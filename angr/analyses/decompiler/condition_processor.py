@@ -74,17 +74,43 @@ def _op_with_unified_size(op, conv: Callable, operand0, operand1, ins_addr: int,
     return op(conv(operand0, nobool=True, ins_addr=ins_addr), conv(operand1, nobool=True, ins_addr=ins_addr))
 
 
+def _unshared_name(name: str, condition, condition_mapping) -> str:
+    """
+    Find a variable name that the condition mapping does not use for a structurally different expression.
+    The repr of an AIL expression does not show the signedness of its operations.
+    """
+    candidate, n = name, 0
+    while True:
+        existing = condition_mapping.get(candidate)
+        if existing is None or existing.likes(condition):
+            return candidate
+        n += 1
+        candidate = f"{name}#{n}"
+
+
 def _dummy_bvs(condition, condition_mapping, name_suffix="", must_bool=False):
+    name = _unshared_name(f"ailexpr_{condition!r}{name_suffix}", condition, condition_mapping)
     if must_bool:
-        var = claripy.BoolS(f"ailexpr_{condition!r}{name_suffix}", explicit_name=True)
+        var = claripy.BoolS(name, explicit_name=True)
     else:
-        var = claripy.BVS(f"ailexpr_{condition!r}{name_suffix}", condition.bits, explicit_name=True)
+        var = claripy.BVS(name, condition.bits, explicit_name=True)
     condition_mapping[var.args[0]] = condition
     return var
 
 
+def _convert_kind(condition) -> str:
+    """
+    Describe the signedness and the types of a conversion.
+    """
+    kind = "s" if condition.is_signed else ""
+    if condition.from_type != ailment.Expr.Convert.TYPE_INT or condition.to_type != ailment.Expr.Convert.TYPE_INT:
+        kind += f"t{int(condition.from_type)}>{int(condition.to_type)}r{condition.rounding_mode}"
+    return kind
+
+
 def _dummy_bools(condition, condition_mapping, name_suffix=""):
-    var = claripy.BoolS(f"ailexpr_{condition!r}{name_suffix}", explicit_name=True)
+    name = _unshared_name(f"ailexpr_{condition!r}{name_suffix}", condition, condition_mapping)
+    var = claripy.BoolS(name, explicit_name=True)
     condition_mapping[var.args[0]] = condition
     return var
 
@@ -1108,11 +1134,13 @@ class ConditionProcessor:
             # convert is special. if it generates a 1-bit variable, it should be treated as a BoolS
             if condition.to_bits == 1 and not nobool:
                 var_ = self.claripy_ast_from_ail_condition(condition.operands[0], ins_addr=ins_addr)
-                name = f"ailcond_Conv({condition.from_bits}->{condition.to_bits}, {var_.hash()})"
+                kind = _convert_kind(condition)
+                name = f"ailcond_Conv({condition.from_bits}->{kind}{condition.to_bits}, {var_.hash()})"
                 var = claripy.BoolS(name, explicit_name=True)
             else:
                 var_ = self.claripy_ast_from_ail_condition(condition.operands[0], ins_addr=ins_addr)
-                name = f"ailexpr_Conv({condition.from_bits}->{condition.to_bits}, {var_.hash()})"
+                kind = _convert_kind(condition)
+                name = f"ailexpr_Conv({condition.from_bits}->{kind}{condition.to_bits}, {var_.hash()})"
                 var = claripy.BVS(name, condition.to_bits, explicit_name=True)
             self._condition_mapping[var.args[0]] = condition
             return var
@@ -1190,14 +1218,20 @@ class ConditionProcessor:
             r = NotImplemented
 
         if isinstance(r, claripy.ast.Bool) and nobool:
-            r = claripy.BVS(f"ailexpr_from_bool_{r!r}", 1, explicit_name=True)
+            name = f"ailexpr_from_bool_{r!r}"
+            if r.op == "BoolV":
+                # the folded constant does not name the operands of the expression, so we name the variable after
+                # the AIL expression
+                name = _unshared_name(f"{name}_{condition!r}", condition, self._condition_mapping)
+            r = claripy.BVS(name, 1, explicit_name=True)
             self._condition_mapping[r.args[0]] = condition
 
         if r is NotImplemented:
+            name = _unshared_name(f"ailexpr_{condition!r}", condition, self._condition_mapping)
             if condition.bits == 1 and not nobool:
-                r = claripy.BoolS(f"ailexpr_{condition!r}", explicit_name=True)
+                r = claripy.BoolS(name, explicit_name=True)
             else:
-                r = claripy.BVS(f"ailexpr_{condition!r}", condition.bits, explicit_name=True)
+                r = claripy.BVS(name, condition.bits, explicit_name=True)
             self._condition_mapping[r.args[0]] = condition
         # don't lose tags, nor the floating-point flag of an FP comparison (claripy folds !(a == b) into a != b,
         # so the negation of an FP comparison annotates that comparison)
