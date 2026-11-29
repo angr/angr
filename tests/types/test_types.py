@@ -717,6 +717,26 @@ class TestTypes(unittest.TestCase):
         assert SimTypeNum(16, signed=False).c_repr() == "uint16_t"
         assert SimTypeInt(signed=False).c_repr() == "unsigned int"
 
+    def test_glibc_stat_layout_depends_on_arch(self):
+        # size and offsets of st_dev, st_mode, st_size, st_blocks for struct stat and struct stat64 in glibc on Linux
+        expected = {
+            archinfo.ArchAMD64(): ((144, 0, 24, 48, 64), (144, 0, 24, 48, 64)),
+            archinfo.ArchX86(): ((88, 0, 16, 44, 52), (96, 0, 16, 44, 56)),
+            archinfo.ArchAArch64(): ((128, 0, 16, 48, 64), (128, 0, 16, 48, 64)),
+            archinfo.ArchARMHF(): ((88, 0, 16, 44, 52), (104, 0, 16, 48, 64)),
+        }
+        libc = angr.SIM_LIBRARIES["libc.so"][0]
+        for arch, layouts in expected.items():
+            for func, layout in zip(("stat", "stat64"), layouts):
+                proto = libc.get_prototype(func, arch=arch)
+                assert proto is not None
+                st = cast(SimTypePointer, proto.args[1]).pts_to
+                assert isinstance(st, SimStruct) and st.name == func
+                assert st == angr.types.ALL_TYPES[f"struct {func}"].with_arch(arch)
+                offsets = st.offsets
+                found = (st.size // 8, *(offsets[f] for f in ("st_dev", "st_mode", "st_size", "st_blocks")))
+                assert found == layout, (arch.name, func, found)
+
 
 if __name__ == "__main__":
     unittest.main()

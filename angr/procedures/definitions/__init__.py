@@ -21,9 +21,13 @@ from angr.misc.ux import once
 from angr.procedures.stubs.ReturnUnconstrained import ReturnUnconstrained
 from angr.procedures.stubs.syscall_stub import syscall as stub_syscall
 from angr.sim_type import (
+    ALL_TYPES,
+    SimStruct,
     SimType,
+    SimTypeArray,
     SimTypeBottom,
     SimTypeFunction,
+    SimTypePointer,
     mangled_long_double_as_double,
     parse_cpp_file,
     parse_file,
@@ -138,6 +142,34 @@ class SimTypeCollection:
 _ARCH_NAME_CACHE: dict[str, str] = {}
 
 
+def _relink_structs(t: SimType, structs: dict[str, SimStruct], seen: set[int] | None = None) -> SimType:
+    """
+    Replace every struct inside `t` whose name is in `structs` with a copy of the struct from `structs`. `t` is
+    updated in place.
+    """
+    seen = set() if seen is None else seen
+    if id(t) in seen:
+        return t
+    seen.add(id(t))
+
+    if isinstance(t, SimStruct):
+        if not t.anonymous and t.name in structs:
+            new = structs[t.name].copy()
+            new.qualifier = t.qualifier
+            return new
+        for name, ty in t.fields.items():
+            t.fields[name] = _relink_structs(ty, structs, seen)
+    elif isinstance(t, SimTypePointer):
+        t.pts_to = _relink_structs(t.pts_to, structs, seen)
+    elif isinstance(t, SimTypeArray):
+        t.elem_type = _relink_structs(t.elem_type, structs, seen)
+    elif isinstance(t, SimTypeFunction):
+        t.args = tuple(_relink_structs(arg, structs, seen) for arg in t.args)
+        if t.returnty is not None:
+            t.returnty = _relink_structs(t.returnty, structs, seen)
+    return t
+
+
 class SimLibrary:
     """
     A SimLibrary is the mechanism for describing a dynamic library's API, its functions and metadata.
@@ -157,6 +189,8 @@ class SimLibrary:
         self.non_returning = set()
         self.prototypes: dict[str, SimTypeFunction] = {}
         self.prototypes_json: dict[str, Any] = {}
+        # structs that replace the structs of the same name in prototypes that are loaded from JSON
+        self.struct_overrides: dict[str, SimStruct] = {}
         self.default_ccs: dict[str, type[SimCC]] = {}
         self.names = []
         self.fallback_cc = dict(DEFAULT_CC)
@@ -196,6 +230,7 @@ class SimLibrary:
         o.non_returning = set(self.non_returning)
         o.prototypes = dict(self.prototypes)
         o.prototypes_json = self.prototypes_json
+        o.struct_overrides = dict(self.struct_overrides)
         o.default_ccs = dict(self.default_ccs)
         o.names = list(self.names)
         return o
@@ -398,6 +433,8 @@ class SimLibrary:
                     proto = None
             if proto is not None:
                 assert isinstance(proto, SimTypeFunction)
+                if self.struct_overrides:
+                    _relink_structs(proto, self.struct_overrides)
                 self.prototypes[name] = proto
         else:
             proto = self.prototypes.get(name, None)
@@ -1029,6 +1066,9 @@ def _update_glibc(libc: SimLibrary):
     # gotta do this since there's no distinguishing different libcs without analysis. there should be no naming
     # conflicts in the functions.
     libc.add_all_from_dict(P["uclibc"])
+
+    # glibc.json stores one layout for each struct, so we replace the structs whose layout depends on the architecture
+    libc.struct_overrides = {name: ALL_TYPES[f"struct {name}"] for name in ("stat", "stat64")}
 
     # aliases for SimProcedures
     libc.add_alias("abort", "__assert_fail", "__stack_chk_fail")
