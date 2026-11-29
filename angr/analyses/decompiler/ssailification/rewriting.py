@@ -57,6 +57,7 @@ class RewritingAnalysis:
         entry: Block | None = None,
         stack_clobber_reach: dict[Def, tuple[int, int]] | None = None,
         fp80_stack_offsets: set[int] | None = None,
+        pre_start_bases: dict[int, int] | None = None,
     ):
         self.project = project
         self._fail_fast = fail_fast
@@ -84,6 +85,7 @@ class RewritingAnalysis:
             clobber_defs_by_loc=clobber_defs_by_loc,
             stack_clobber_reach=stack_clobber_reach,
             fp80_stack_offsets=fp80_stack_offsets,
+            pre_start_bases=pre_start_bases,
         )
 
         self._pending_states: dict[ailment.Block, RewritingState] = {}
