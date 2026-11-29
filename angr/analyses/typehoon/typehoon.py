@@ -156,7 +156,7 @@ class Typehoon(Analysis):
 
     def _global_object_sizes(self) -> dict[TypeVariable, int]:
         """
-        The sizes of global variables that have symbols, keyed by the type variables of the global variables.
+        For global variables with symbols, returns a dict of global variable typevars -> the sizes of the gloval variables.
         """
         sizes: dict[TypeVariable, int] = {}
         if self._var_mapping is None:

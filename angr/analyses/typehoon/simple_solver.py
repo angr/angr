@@ -932,7 +932,7 @@ class SimpleSolver:
         global_object_sizes: dict[TypeVariable, int] | None = None,
     ):
         """
-        :param global_object_sizes: Sizes in bytes of the global objects that type variables point to.
+        :param global_object_sizes: Bytes of the global objects to which the type variables are related.
         """
         if bits not in (32, 64):
             raise ValueError(f"Pointer size {bits} is not supported. Expect 32 or 64.")
@@ -2603,8 +2603,8 @@ class SimpleSolver:
 
     def _convert_arrays(self, constraints):
         """
-        Solve the pointee of each type variable that is marked as an array as an array of its first element. The count
-        comes from the size of the global object and is unknown when the size is.
+        Solve the pointee of each array-marked type variable as an array of its first element. The count
+        is derived the size of the global object.
         """
         for constraint in constraints:
             if not isinstance(constraint, Existence):

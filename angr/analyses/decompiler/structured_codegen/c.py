@@ -4392,7 +4392,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         base_expr = expr.operand if isinstance(expr, CUnaryOp) and expr.op == "Reference" else None
 
         if isinstance(base_type, SimTypeArray) and base_type.length is None and base_type.elem_type.size:
-            # an array of unknown length has no size of its own, so we index it by its element size
+            # An unknown-length array does not have a size, so we index it using its element size
             elem_bytes = base_type.elem_type.size // self.project.arch.byte_width or 1
             index, remainder = divmod(offset, elem_bytes)
             result = CUnaryOp(
