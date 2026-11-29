@@ -374,6 +374,19 @@ class TestDivisionRendering(unittest.TestCase):
                 assert f"return a0 {op} (int)((*a1 & 127) - 350606);" in result.codegen.text
                 assert not result.structuring_failures
 
+    def test_signed_division_in_loop_condition(self):
+        project = angr.Project(
+            os.path.join(test_location, "x86_64", "decompiler", "division_signedness_sites"), auto_load_libs=False
+        )
+        cfg = project.analyses.CFGFast(normalize=True)
+        result = project.analyses[angr.analyses.Decompiler].prep(fail_fast=True)(
+            cfg.functions["sdiv_in_condition"], cfg=cfg.model
+        )
+        assert result.codegen is not None and result.codegen.text is not None
+        assert "sdiv_in_condition(int a0, int a1)" in result.codegen.text
+        assert "i < a0 / a1;" in result.codegen.text
+        assert not result.structuring_failures
+
 
 class TestStoreWidth(unittest.TestCase):
     """A store's emitted C must write as many bytes as the AIL store writes."""
