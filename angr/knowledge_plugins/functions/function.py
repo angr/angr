@@ -306,7 +306,6 @@ class Function(FunctionCore, Serializable):
         "_block_addrs_cache",
         "_block_ranges",
         "_calling_convention",
-        "_cyclomatic_complexity",
         "_function_manager",
         "_info",
         "_local_transition_graph",
@@ -558,9 +557,6 @@ class Function(FunctionCore, Serializable):
 
         self._info = None  # storing special information, like $gp values for MIPS32
         self._tags = ()
-
-        # Initialize _cyclomatic_complexity to None
-        self._cyclomatic_complexity = None
 
         # TODO: Can we remove the following two members?
         # Register offsets of those arguments passed in registers
@@ -1325,15 +1321,10 @@ class Function(FunctionCore, Serializable):
         N = the number of nodes in the graph,
         P = the number of connected components.
 
-        The cyclomatic complexity value is lazily computed and cached for future use.
-        Initially this value is None until it is computed for the first time
-
         :return: The cyclomatic complexity of the function.
         :rtype: int
         """
-        if self._cyclomatic_complexity is None:
-            self._cyclomatic_complexity = self._graph.number_of_edges() - self._graph.number_of_nodes() + 2
-        return self._cyclomatic_complexity
+        return self._graph.cyclomatic_complexity()
 
     @property
     def xrefs(self) -> Iterator[XRef]:
@@ -1653,6 +1644,8 @@ class Function(FunctionCore, Serializable):
             # older pickles may carry None for flags (e.g., _is_alignment)
             if k in state and state[k] is None:
                 state[k] = False
+        # pickled when the cyclomatic complexity was cached
+        state.pop("_cyclomatic_complexity", None)
         if "tags" in state:
             # pickled before tags became a property
             state["_tags"] = tuple(state.pop("tags"))
