@@ -281,9 +281,9 @@ class Function(FunctionCore, Serializable):
         "_prototype_sources",
         "_prototypes",
         "_prototypes_resolved",
+        "_tags",
         "_transition_graph",
         "sp_delta",
-        "tags",
     )
 
     # None until first written: _prototypes/_prototype_sources (both None means only the default flavor with no
@@ -521,7 +521,7 @@ class Function(FunctionCore, Serializable):
         self._prototype_ref_warned = None
 
         self._info = None  # storing special information, like $gp values for MIPS32
-        self.tags = ()  # store function tags. can be set manually by performing CodeTagging analysis.
+        self._tags = ()
 
         # Initialize _cyclomatic_complexity to None
         self._cyclomatic_complexity = None
@@ -589,6 +589,23 @@ class Function(FunctionCore, Serializable):
             self._function_manager.set_function_flag(self.addr, FLAG_ALIGNMENT, v)
 
     is_alignment = property(FunctionCore.is_alignment.__get__, _set_is_alignment)
+
+    @property
+    def tags(self) -> tuple[str, ...]:
+        """
+        Tags of the function. The CodeTagging analysis creates tags.
+        """
+        return self._tags
+
+    @tags.setter
+    def tags(self, v: Iterable[str]) -> None:
+        v = tuple(v)
+        if self._tags == v:
+            return
+        self._tags = v
+        self._dirty = True
+        if self._function_manager is not None:
+            self._function_manager.set_func_tags(self.addr, v)
 
     @property
     def project(self) -> Project | None:
@@ -1530,6 +1547,9 @@ class Function(FunctionCore, Serializable):
             # older pickles may carry None for flags (e.g., _is_alignment)
             if k in state and state[k] is None:
                 state[k] = False
+        if "tags" in state:
+            # pickled before tags became a property
+            state["_tags"] = tuple(state.pop("tags"))
         if "_graph" not in state:
             self._set_legacy_state(state)
         else:
@@ -2863,7 +2883,7 @@ class Function(FunctionCore, Serializable):
         func._returning = self._returning
         func._is_alignment = self.is_alignment
         func._info = None if self._info is None else self._info.copy(func)
-        func.tags = self.tags
+        func._tags = self._tags
         func._dirty = self._dirty
 
         return func

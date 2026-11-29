@@ -151,6 +151,7 @@ class FunctionManagerSerializer:
             funcs.set_func_block_count(addr, len(block_addrs))
 
             funcs.set_function_flags(addr, function_flags(cmsg.is_syscall, cmsg.is_simprocedure, cmsg.alignment))
+            funcs.set_func_tags(addr, tuple(cmsg.tags))
 
             funcs.function_name_changed(addr, None, cmsg.name)
             for old_name in cmsg.previous_names:
