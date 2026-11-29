@@ -6,6 +6,7 @@ __package__ = __package__ or "tests.analyses.unpacker"  # pylint:disable=redefin
 
 import functools
 import os
+import struct
 import unittest
 
 import pefile
@@ -105,6 +106,34 @@ class TestPERebuilder(unittest.TestCase):
             (b"kernel32.dll", b"ExitProcess", None, 0x2804),
             (b"user32.dll", None, 42, 0x280C),
         }
+
+    def test_new_import_slots(self):
+        # the image is 0x3000 bytes, and the two slots that the image did not have follow it
+        image = bytearray(0x3000)
+        image[:0x400] = sample("not_packed_0x2000.exe")[:0x400]
+        new_slots = struct.pack("<III", 0x75A30011, 0, 0x75A40021)
+        imports = [
+            RecoveredImport(0x2800, "kernel32.dll", "VirtualAlloc"),
+            RecoveredImport(0x3000, "kernel32.dll", "ExitProcess"),
+            RecoveredImport(0x3008, "user32.dll", "MessageBeep"),
+        ]
+        rebuilt = rebuild_pe(bytes(image) + new_slots, imports=imports)
+        pe = pefile.PE(data=rebuilt)
+        section = pe.sections[-1]
+        assert (section.Name, section.VirtualAddress) == (b".angr_i\0", 0x3000)
+        assert rebuilt[0x3000:0x300C] == new_slots
+        recovered = {
+            (entry.dll, imp.name, imp.address - IMAGE_BASE)
+            for entry in pe.DIRECTORY_ENTRY_IMPORT
+            for imp in entry.imports
+        }
+        assert recovered == {
+            (b"kernel32.dll", b"VirtualAlloc", 0x2800),
+            (b"kernel32.dll", b"ExitProcess", 0x3000),
+            (b"user32.dll", b"MessageBeep", 0x3008),
+        }
+        # without imports, the file ends where the last section ends
+        assert len(rebuild_pe(bytes(image) + new_slots)) == 0x3000
 
 
 if __name__ == "__main__":

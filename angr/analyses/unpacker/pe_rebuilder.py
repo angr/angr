@@ -72,6 +72,38 @@ def _build_import_section(imports: list[RecoveredImport], section_rva: int, is_6
     return bytes(descriptors + lookups + strings), descriptors_size
 
 
+def _section_layout(image: bytes | bytearray, pe: pefile.PE) -> tuple[list[tuple[int, int, int]], int]:
+    """
+    This function returns the RVA, the virtual size and the aligned size of every section, and the RVA at which the
+    last section ends.
+    """
+    section_alignment = max(pe.OPTIONAL_HEADER.SectionAlignment, 0x200)
+    table = pe.OPTIONAL_HEADER.get_file_offset() + pe.FILE_HEADER.SizeOfOptionalHeader
+    # the bytes of the image after SizeOfImage do not belong to a section
+    limit = min(len(image), pe.OPTIONAL_HEADER.SizeOfImage or len(image))
+    sections = []
+    end = 0
+    for idx in range(pe.FILE_HEADER.NumberOfSections):
+        vsize, rva, raw_size = struct.unpack_from("<III", image, table + idx * _SECTION_HEADER_SIZE + 8)
+        size = _align(max(vsize, raw_size if vsize == 0 else 0), section_alignment)
+        size = min(size, max(limit - rva, 0))
+        sections.append((rva, vsize or size, size))
+        end = max(end, rva + size)
+    return sections, _align(end, section_alignment)
+
+
+def import_section_rva(image: bytes | bytearray) -> int | None:
+    """
+    This function returns the RVA at which `rebuild_pe` puts the import section, or None if the PE header has no
+    room for another section.
+    """
+    pe = pefile.PE(data=bytes(image[:0x1000]), fast_load=True)
+    table = pe.OPTIONAL_HEADER.get_file_offset() + pe.FILE_HEADER.SizeOfOptionalHeader
+    if table + (pe.FILE_HEADER.NumberOfSections + 1) * _SECTION_HEADER_SIZE > pe.OPTIONAL_HEADER.SizeOfHeaders:
+        return None
+    return _section_layout(image, pe)[1]
+
+
 def rebuild_pe(
     image: bytes,
     entry_rva: int | None = None,
@@ -85,6 +117,9 @@ def rebuild_pe(
     We move the raw data of every section to the virtual address of the section.
     When the caller gives imports, we append a new section with new import descriptors and point the import directory
     at the new section.
+
+    An import may have a slot at or after `import_section_rva(image)`, which is a slot that the image did not have.
+    The caller appends the values of these slots to the image, and the new section starts with these slots.
     """
     out = bytearray(image)
     pe = pefile.PE(data=bytes(image[:0x1000]), fast_load=True)
@@ -96,23 +131,23 @@ def rebuild_pe(
     dirs = opt + (112 if is_64bit else 96)
     num_dirs = pe.OPTIONAL_HEADER.NumberOfRvaAndSizes
 
-    end = 0
-    for idx in range(count):
+    sections, end = _section_layout(image, pe)
+    for idx, (rva, vsize, size) in enumerate(sections):
         off = table + idx * _SECTION_HEADER_SIZE
-        vsize, rva, raw_size = struct.unpack_from("<III", out, off + 8)
-        size = _align(max(vsize, raw_size if vsize == 0 else 0), section_alignment)
-        size = min(size, max(len(out) - rva, 0))
-        struct.pack_into("<I", out, off + 8, vsize or size)
+        struct.pack_into("<I", out, off + 8, vsize)
         struct.pack_into("<II", out, off + 16, size, rva)
-        end = max(end, rva + size)
-    end = _align(end, section_alignment)
+    new_slots = bytes(out[end:])
     del out[end:]
     out += bytes(end - len(out))
 
     if imports:
         if table + (count + 1) * _SECTION_HEADER_SIZE > pe.OPTIONAL_HEADER.SizeOfHeaders:
             raise ValueError("No room in the PE header for an import section")
-        content, descriptors_size = _build_import_section(imports, end, is_64bit)
+        new_slots_size = max(max(imp.iat_rva for imp in imports) + (8 if is_64bit else 4) - end, 0)
+        new_slots = new_slots[:new_slots_size].ljust(_align(new_slots_size, 16), b"\0")
+        descriptors_rva = end + len(new_slots)
+        content, descriptors_size = _build_import_section(imports, descriptors_rva, is_64bit)
+        content = new_slots + content
         size = _align(len(content), section_alignment)
         struct.pack_into(
             "<8sIIIIIIHHI", out, table + count * _SECTION_HEADER_SIZE,
@@ -121,7 +156,7 @@ def rebuild_pe(
         struct.pack_into("<H", out, pe.FILE_HEADER.get_file_offset() + 2, count + 1)
         out += content.ljust(size, b"\0")
         if num_dirs > _DIR_IMPORT:
-            struct.pack_into("<II", out, dirs + 8 * _DIR_IMPORT, end, descriptors_size)
+            struct.pack_into("<II", out, dirs + 8 * _DIR_IMPORT, descriptors_rva, descriptors_size)
         if num_dirs > _DIR_IAT:
             struct.pack_into("<II", out, dirs + 8 * _DIR_IAT, 0, 0)
         end += size
