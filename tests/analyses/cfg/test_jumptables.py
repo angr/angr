@@ -3501,6 +3501,29 @@ class TestJumpTableResolverCallTables(unittest.TestCase):
     def test_calltable_resolver_with_check_tailcall(self):
         self._run_common_test_matrix("resolver_with_check_tailcall")
 
+    def test_calltable_in_loop_not_resolved_to_first_entry(self):
+        # __libc_csu_init: xor ebx, ebx; L: ...; call [r12+rbx*8]; add rbx, 1; cmp rbp, rbx; jne L
+        # rbx is 0 only in the first iteration, and .init_array has two entries
+        proj = angr.Project(os.path.join(test_location, "x86_64", "cpp_classes"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        csu_init = cfg.kb.functions["__libc_csu_init"]
+        init_array = proj.loader.main_object.sections_map[".init_array"]
+        entries = {proj.loader.memory.unpack_word(init_array.vaddr + i) for i in range(0, init_array.memsize, 8)}
+        assert len(entries) == 2
+        callees = set(cfg.kb.functions.callgraph.successors(csu_init.addr))
+        assert not entries & callees or entries <= callees
+
+    def test_single_entry_init_array_does_not_give_frame_dummy_arguments(self):
+        # resolving the call in __libc_csu_init to the first .init_array entry made frame_dummy take argc, argv, envp
+        proj = angr.Project(
+            os.path.join(test_location, "x86_64", "decompiler", "babyheap_level1.1"), auto_load_libs=False
+        )
+        cfg = proj.analyses.CFGFast(normalize=True)
+        frame_dummy = cfg.kb.functions["frame_dummy"]
+        proj.analyses.Decompiler(frame_dummy, cfg=cfg.model)
+        assert frame_dummy.prototype is not None
+        assert len(frame_dummy.prototype.args) == 0
+
 
 class TestJumpTableResolverUnmappedTargets(unittest.TestCase):
     """

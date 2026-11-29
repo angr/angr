@@ -949,6 +949,9 @@ class JumpTableResolver(IndirectJumpResolver):
         # set when a table was rejected because none of its targets is executable; reported once per jump
         self._rejected_unmapped_table = False
 
+        # False if the block of the indirect jump alone cannot bound the jump table index
+        self._block_bounds_index = True
+
         self._find_writable_regions()
 
     def filter(self, cfg, addr, func_addr, block, jumpkind):
@@ -992,6 +995,10 @@ class JumpTableResolver(IndirectJumpResolver):
             cv_manager = ConstantValueManager(self.project, cfg.kb, func, addr)
         else:
             cv_manager = None
+
+        # The code after an indirect call is not in the CFG yet, so a loop back edge into this block is unknown and a
+        # value that the block assigns to the index may only hold for the first iteration.
+        self._block_bounds_index = jumpkind != "Ijk_Call"
 
         # blocks lifted for one slice are reused by the deeper slices and by the precheck
         block_cache: dict[int, Block] = {}
@@ -1298,7 +1305,7 @@ class JumpTableResolver(IndirectJumpResolver):
                         transformations,
                         potential_call_table,
                         unbounded_jumptable,
-                        block_local_slice=b.max_level == 1,
+                        block_local_slice=b.max_level == 1 and self._block_bounds_index,
                     )
                     if ret is None:
                         # Try the next state
