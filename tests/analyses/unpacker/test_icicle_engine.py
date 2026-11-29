@@ -377,5 +377,12 @@ class TestIcicleImportWrappers(test_emulation.TestImportWrappers):
     """
 
 
+@mock.patch.object(test_emulation, "ENGINE", "icicle")
+class TestIcicleImportRecovery(test_emulation.TestImportRecovery):
+    """
+    These tests run the import recovery tests on Icicle.
+    """
+
+
 if __name__ == "__main__":
     unittest.main()

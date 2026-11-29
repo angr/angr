@@ -1471,6 +1471,37 @@ class TestImportRecovery(unittest.TestCase):
         layer = core._snapshot(None, IMAGE_BASE + CODE_RVA)  # pylint:disable=protected-access
         assert [imp.iat_rva for imp in layer.imports] == [0x2100]
 
+    def test_wrappers_in_protector_section(self):
+        # the sample has an empty writable .text at 0x1000 and the section .stub at 0x3000, which we do not watch
+        core = GenericUnpackerCore(sample_path("import_recovery_wrapped.exe"), engine=ENGINE)
+        emu = core.emu
+        emu.start()
+        kernel32 = emu.load_module("kernel32.dll")
+        sleep, close, strlen = (emu.resolve_export(kernel32, name) for name in ("Sleep", "CloseHandle", "lstrlenA"))
+        assert sleep is not None and close is not None and strlen is not None
+        text = IMAGE_BASE + CODE_RVA
+        stub = IMAGE_BASE + 0x3000
+        jmp = lambda src, dst: b"\xe9" + struct.pack("<i", dst - (src + 5))
+        call = lambda src, dst: b"\xe8" + struct.pack("<i", dst - (src + 5))
+        # a wrapper that jumps to CloseHandle
+        emu.write(stub + 0x20, jmp(stub + 0x20, close))
+        # a wrapper that calls Sleep(0) before it jumps to lstrlenA: push 0; call Sleep; jmp lstrlenA
+        emu.write(stub + 0x30, b"\x6a\x00" + call(stub + 0x32, sleep) + jmp(stub + 0x37, strlen))
+        # a function that calls CloseHandle and returns: push 0; call CloseHandle; ret
+        emu.write(stub + 0x40, b"\x6a\x00" + call(stub + 0x42, close) + b"\xc3")
+        iat = text + 0x800
+        emu.write(iat, struct.pack("<IIII", sleep, stub + 0x20, stub + 0x30, stub + 0x40))
+        # the same pointers in a section that we do not watch, and a wrapper pointer that has no neighbor
+        emu.write(stub + 0x100, struct.pack("<II", stub + 0x20, stub + 0x30))
+        emu.write(text + 0xA00, struct.pack("<I", stub + 0x20))
+
+        layer = core._snapshot(None, text)  # pylint:disable=protected-access
+        assert [(imp.iat_rva, imp.dll, imp.name) for imp in layer.imports] == [
+            (CODE_RVA + 0x800, "kernel32.dll", "Sleep"),
+            (CODE_RVA + 0x804, "kernel32.dll", "CloseHandle"),
+            (CODE_RVA + 0x808, "kernel32.dll", "lstrlenA"),
+        ]
+
 
 class TestExecutionWatch(unittest.TestCase):
     def test_trap_at_the_watched_entry_point(self):

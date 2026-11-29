@@ -111,6 +111,8 @@ class GenericUnpackerCore:
         self._sections: dict[int, pefile.SectionStructure] = {}
         self._wrappers: dict[int, int] = {}
         self._cell_of_target: dict[int, int] = {}
+        # the RVA ranges of the sections that we do not watch, which hold the code of the protector
+        self._unwatched: list[tuple[int, int]] = []
         self._started = 0.0
         # The watched section that holds the entry point. We only watch this section at the request of the caller.
         self._entry_section: int | None = None
@@ -125,11 +127,14 @@ class GenericUnpackerCore:
         emu = self.emu
         ep_rva = emu.pe.OPTIONAL_HEADER.AddressOfEntryPoint
         for idx, section in enumerate(emu.pe.sections):
-            if watch_sections is not None and idx not in watch_sections:
-                continue
             size = max(section.Misc_VirtualSize, section.SizeOfRawData)
             name = section_name(section).strip().lower()
-            if size == 0 or (watch_sections is None and (section.contains_rva(ep_rva) or name in _SKIPPED_SECTIONS)):
+            if (
+                size == 0
+                or (watch_sections is not None and idx not in watch_sections)
+                or (watch_sections is None and (section.contains_rva(ep_rva) or name in _SKIPPED_SECTIONS))
+            ):
+                self._unwatched.append((section.VirtualAddress, section.VirtualAddress + size))
                 continue
             start = emu.image_base + section.VirtualAddress
             if section.contains_rva(ep_rva):
@@ -322,7 +327,9 @@ class GenericUnpackerCore:
     def _recover_imports(self, image: bytearray) -> list[RecoveredImport]:
         """
         This method finds the slots of the import address table. A slot is a pointer-aligned value in the image that
-        is an API trap address, or that points at a wrapper outside the image that ends up in an API.
+        is an API trap address, or that points at a wrapper that ends up in an API.
+        A wrapper is outside the image or in a section of the protector. We only look for slots with a wrapper of the
+        second kind in the sections that we watch.
         """
         emu = self.emu
         size = emu.ptr_size
@@ -330,6 +337,13 @@ class GenericUnpackerCore:
         hi = max(m.base + m.size for m in emu.module_order)
         allocations = sorted(emu.allocations.items())
         starts = [start for start, _ in allocations]
+        base = emu.image_base
+        image_end = base + len(image)
+        watched = sorted(
+            (section.VirtualAddress // size, (section.VirtualAddress + len(self._initial[start])) // size)
+            for start, section in self._sections.items()
+        )
+        watched_starts = [first for first, _ in watched]
         view = memoryview(image).cast("Q" if size == 8 else "I")
         direct: dict[int, int] = {}
         wrapped: dict[int, int] = {}
@@ -337,11 +351,15 @@ class GenericUnpackerCore:
             if lo <= value < hi:
                 if value in emu.api_slots:
                     direct[idx] = value
+            elif base <= value < image_end:
+                pos = bisect.bisect_right(watched_starts, idx) - 1
+                if pos >= 0 and idx < watched[pos][1] and self._in_protector(value - base):
+                    wrapped[idx] = value
             elif starts and value >= starts[0]:
                 pos = bisect.bisect_right(starts, value) - 1
                 if value < starts[pos] + allocations[pos][1]:
                     wrapped[idx] = value
-        # A wrapper sits in the table next to other imports. Any other value that points into an allocation is data.
+        # A wrapper sits in the table next to other imports. Any other value that points at code is data.
         cells = dict(direct)
         resolved: dict[int, int | None] = {}
         deadline = time.monotonic() + _WRAPPER_BUDGET
@@ -376,6 +394,9 @@ class GenericUnpackerCore:
         for imp in found:
             self._cell_of_target.setdefault(view[imp.iat_rva // size], imp.iat_rva)
         return found
+
+    def _in_protector(self, rva: int) -> bool:
+        return any(start <= rva < end for start, end in self._unwatched)
 
     def _packed_import_table(self) -> set[int]:
         """
