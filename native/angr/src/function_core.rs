@@ -535,6 +535,8 @@ pub struct FunctionIndex {
     from_signature: SeqMap<Option<String>>,
     /// The FLAG_* bits of each function.
     flags: FxHashMap<u64, u8>,
+    /// (size, cyclomatic complexity) of each function that is not in memory.
+    size_info: FxHashMap<u64, (u64, i64)>,
     key_funcs: IndexMap<String, IndexSet<u64>>,
     /// min_addr -> (max_addr, binary basename) of objects whose binary name was looked up.
     binnames: BTreeMap<u64, (u64, Option<String>)>,
@@ -932,6 +934,21 @@ impl FunctionIndex {
         }
     }
 
+    // --- sizes ----------------------------------------------------------------------------------
+
+    /// The recorded (size, cyclomatic complexity) of a function, or None.
+    pub fn size_info(&self, addr: u64) -> Option<(u64, i64)> {
+        self.size_info.get(&addr).copied()
+    }
+
+    pub fn set_size_info(&mut self, addr: u64, size: u64, complexity: i64) {
+        self.size_info.insert(addr, (size, complexity));
+    }
+
+    pub fn discard_size_info(&mut self, addr: u64) {
+        self.size_info.remove(&addr);
+    }
+
     // --- function addition and removal ----------------------------------------------------------
 
     /// `FunctionManager._function_added` for the cached parts: returning status, block count, signature source
@@ -968,6 +985,7 @@ impl FunctionIndex {
         }
         self.from_signature.remove(addr);
         self.flags.remove(&addr);
+        self.size_info.remove(&addr);
         for old in previous_names {
             if let Some(s) = self.old_name_to_addrs.get_mut(&old) {
                 s.shift_remove(&addr);
