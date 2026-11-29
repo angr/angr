@@ -1139,6 +1139,7 @@ class JumpTableResolver(IndirectJumpResolver):
         # `setb al; jmp [eax*4+table]`). We check it with a block-local slice and only accept indirect
         # jumps with two targets.
         needs_block_local_bound = False
+        needs_two_targets = False
         if func_graph_complete and not is_arm and not potential_call_table and pred_endaddrs and not niche_index:
             # on ARM you can do a single-block jump table...
             if len(pred_endaddrs) == 1:
@@ -1208,8 +1209,13 @@ class JumpTableResolver(IndirectJumpResolver):
                 # no bounds check exists to find; keep going and size the table from data
                 l.debug("Indirect jump at %#x has no bounds check; trying data-driven table sizing.", addr)
             elif not potential_call_table and not is_arm and not needs_block_local_bound:
-                l.debug("Indirect jump at %#x does not look like a jump table. Skip.", addr)
-                return False, None
+                if not func_graph_complete or b.max_level != 1:
+                    l.debug("Indirect jump at %#x does not look like a jump table. Skip.", addr)
+                    return False, None
+                # the predecessors do not check the index, so the block of the indirect jump must select between two
+                # targets
+                needs_block_local_bound = True
+                needs_two_targets = True
             if (
                 potential_call_table
                 and transformations
@@ -1332,6 +1338,9 @@ class JumpTableResolver(IndirectJumpResolver):
 
                 if needs_block_local_bound and len(set(all_targets)) > 2:
                     l.debug("Jump table at %#x is not bounded to two targets by its own block. Skip.", addr)
+                    continue
+                if needs_two_targets and len(set(all_targets)) != 2:
+                    l.debug("Jump table at %#x does not select between two targets in its own block. Skip.", addr)
                     continue
 
                 # finally, we filter jump targets according to the alignment of the architecture
