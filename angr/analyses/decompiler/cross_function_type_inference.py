@@ -9,6 +9,7 @@ from cle import SymbolType
 from angr import ailment
 from angr.ailment import Assignment
 from angr.analyses.typehoon import typevars
+from angr.errors import AngrTypeError
 from angr.sim_type import (
     SimStruct,
     SimType,
@@ -139,7 +140,7 @@ class CrossFunctionTypeInference:
         size = getattr(variable, "size", None)
         try:
             width = current.size // self.project.arch.byte_width if current.size else None
-        except Exception:  # pylint:disable=broad-except
+        except (ValueError, AngrTypeError):
             return False
         return width is not None and size is not None and size > width
 
@@ -160,7 +161,7 @@ class CrossFunctionTypeInference:
                     if not fld_name.startswith("padding_") and (offset := offsets.get(fld_name)) is not None
                 )
             )
-        except Exception:  # pylint:disable=broad-except
+        except (ValueError, AngrTypeError):
             return None
         return sig or None
 
@@ -386,10 +387,7 @@ class CrossFunctionTypeInference:
         for name, fld_ty in union_struct.fields.items():
             if name.startswith("padding_") or name not in offsets:
                 continue
-            try:
-                size = fld_ty.size // 8 if fld_ty.size else 1
-            except Exception:  # pylint:disable=broad-except
-                size = 1
+            size = fld_ty.size // 8 if fld_ty.size else 1
             spans.append((offsets[name], offsets[name] + size))
         return all(any(lo <= off and off + bits // 8 <= hi for lo, hi in spans) for off, bits in accessed.items())
 
@@ -587,10 +585,7 @@ class CrossFunctionTypeInference:
                 offset = offsets.get(name)
                 if offset is None:
                     continue
-                try:
-                    size = fld_ty.size // 8 if fld_ty.size else 1
-                except Exception:  # pylint:disable=broad-except
-                    size = 1
+                size = fld_ty.size // 8 if fld_ty.size else 1
                 if offset in spans:
                     if spans[offset] != size:
                         return False
@@ -855,10 +850,7 @@ class CrossFunctionTypeInference:
             for name, fld_ty in struct.fields.items():
                 if name.startswith("padding_") or offsets.get(name) is None:
                     continue
-                try:
-                    out[offsets[name]] = fld_ty.size // 8 if fld_ty.size else 1
-                except Exception:  # pylint:disable=broad-except
-                    out[offsets[name]] = 1
+                out[offsets[name]] = fld_ty.size // 8 if fld_ty.size else 1
             return out
 
         big_sizes = sizes(big)

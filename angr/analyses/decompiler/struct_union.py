@@ -1,6 +1,7 @@
 # Utilities for merging the partial struct layouts that different functions recovered for the same value.
 from __future__ import annotations
 
+from angr.errors import AngrTypeError
 from angr.sim_type import (
     SimStruct,
     SimType,
@@ -26,7 +27,7 @@ def _resolve(ty: SimType | None) -> SimType | None:
 def _byte_size(ty: SimType, arch) -> int | None:
     try:
         size = ty.size
-    except Exception:  # pylint:disable=broad-except
+    except (ValueError, AngrTypeError):
         return None
     if size is None:
         return None
@@ -119,19 +120,12 @@ def _array_element(fields: dict[int, SimType], arch) -> SimType | None:
     size = _byte_size(first, arch)
     if not size:
         return None
-    try:
-        first_repr = first.c_repr()
-    except Exception:  # pylint:disable=broad-except
-        return None
+    first_repr = first.c_repr()
     for idx, offset in enumerate(offsets):
         if offset != idx * size:
             return None
         ty = _resolve(fields[offset])
-        try:
-            same = ty is not None and ty.c_repr() == first_repr and _byte_size(ty, arch) == size
-        except Exception:  # pylint:disable=broad-except
-            return None
-        if not same:
+        if ty is None or ty.c_repr() != first_repr or _byte_size(ty, arch) != size:
             return None
     if size > 1 and len(offsets) < 3:
         return None
