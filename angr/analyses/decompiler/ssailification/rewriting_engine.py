@@ -83,10 +83,13 @@ class SimEngineSSARewriting(
         clobber_defs_by_loc: dict[tuple[int, int, int], list[Def]] | None = None,
         stack_clobber_reach: dict[Def, tuple[int, int]] | None = None,
         fp80_stack_offsets: set[int] | None = None,
+        pre_start_bases: dict[int, int] | None = None,
     ):
         super().__init__(project)
         # Stack offsets with a 10-byte x87 access. With None, we treat every 10-byte stack variable as a long double.
         self.fp80_stack_offsets = fp80_stack_offsets
+        # frame offset -> start of the next stack object, for offsets that are only used to access that object
+        self.pre_start_bases = pre_start_bases if pre_start_bases is not None else {}
         self.clobber_defs_by_loc = clobber_defs_by_loc if clobber_defs_by_loc is not None else {}
         self.stack_clobber_reach = stack_clobber_reach if stack_clobber_reach is not None else {}
         # (block addr, block idx) -> (position, count) of the phi statements the rewriting analysis inserted
@@ -671,6 +674,20 @@ class SimEngineSSARewriting(
         # so if we don't completely redefine the value we should not create a new vvar
         if expr in self.incomplete_defs and expr.offset in self.state.stackvars:
             self.def_to_udef.pop(expr, None)
+
+        if (
+            expr not in self.def_to_udef
+            and (start := self.pre_start_bases.get(expr.offset)) is not None
+            and (next_vvar := self.state.stackvars.get(start)) is not None
+            and next_vvar.stack_offset == start
+        ):
+            # we express this address relative to the stack object that it is used to access
+            refers = UnaryOp(expr.idx, "Reference", next_vvar, bits=expr.bits, **expr.tags)
+            return BinaryOp(
+                expr.idx,
+                "Sub",
+                [refers, Const(self.ail_manager.next_atom(), start - expr.offset, refers.bits)],
+            )
 
         vvar = self._expr_to_vvar(expr, True)
         refers = UnaryOp(expr.idx, "Reference", vvar, bits=expr.bits, **expr.tags)

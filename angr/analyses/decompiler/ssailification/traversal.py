@@ -49,6 +49,18 @@ class _AddressTaken(ailment.AILBlockViewer):
             self.offsets.add(expr.offset)
 
 
+class _CallCollector(ailment.AILBlockViewer):
+    """Invoke a callback on every call expression."""
+
+    def __init__(self, callback):
+        super().__init__()
+        self._callback = callback
+
+    def _handle_Call(self, expr_idx, expr, stmt_idx, stmt, block):
+        self._callback(expr)
+        return super()._handle_Call(expr_idx, expr, stmt_idx, stmt, block)
+
+
 class TraversalAnalysis:
     """
     TraversalAnalysis traverses the AIL graph and collects definitions.
@@ -97,8 +109,10 @@ class TraversalAnalysis:
 
         if self._engine_ail._model_escapes:
             taken = _AddressTaken()
+            calls = _CallCollector(self._engine_ail.collect_typed_objects)
             for block in ail_graph:
                 taken.walk(block)
+                calls.walk(block)
             self._engine_ail.taken_offsets = sorted(taken.offsets)
             self._engine_ail.frame_defs = GraphVVarDefs(ail_graph)
             self._engine_ail.frame_store_reach = frame_store_reach
@@ -110,6 +124,12 @@ class TraversalAnalysis:
         # When frame stores are modelled for devirtualized VM code, overlapping slots may create a 10-byte variable
         # that no x87 access touched. We record the offsets that an x87 access touched.
         self.fp80_stack_offsets = self._engine_ail.fp80_offsets if frame_store_reach is not None else None
+        # frame offset -> start of the next stack object, for offsets that are only used to access that object
+        self.pre_start_bases = {
+            base: start
+            for base, start in self._engine_ail.next_object_bases.items()
+            if base not in self._engine_ail.direct_bases
+        }
         self.clobber_def_for = self._engine_ail.clobber_def_for
         self.stack_clobber_def_for = self._engine_ail.stack_clobber_def_for
         self.stack_clobber_defs = self._engine_ail.stack_clobber_defs

@@ -154,6 +154,13 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         # Sorted frame offsets whose addresses the function takes. A callee that is given a frame address reaches up to
         # the next taken offset, which is the convention of `variadic_call_reads`.
         self.taken_offsets: list[int] = []
+        # frame offset -> size of the stack object that a callee prototype declares at this offset
+        self.typed_objects: dict[int, int] = {}
+        self._object_ends: dict[int, int] | None = None
+        # frame offset -> start of the next stack object that was accessed through this offset
+        self.next_object_bases: dict[int, int] = {}
+        # frame offsets that are accessed, passed to a call, stored, or returned
+        self.direct_bases: set[int] = set()
         # the definitions of the graph, which give the known bits of the index of a frame store
         self.frame_defs = None
         # The reach of a frame store whose index has no bound. "side" means the whole side of the frame base, which we
@@ -308,9 +315,38 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
             and base_offset < self.frame_low <= base_offset + extra_offset
         )
 
+    def _next_object_base(self, base_offset: int, extra_offset: int) -> int | None:
+        """
+        Find the stack object that an access through `base_offset` belongs to when the access leaves the stack object
+        that `base_offset` lies in.
+
+        A compiler may form `buf - 1` for `buf[n - 1]`, and `buf - 1` is the last byte of the preceding stack object.
+        We only return the end of a stack object whose size comes from a callee prototype and whose end is an
+        address-taken frame offset.
+        """
+        if extra_offset <= 0 or not self.typed_objects:
+            return None
+        if self._object_ends is None:
+            taken = set(self.taken_offsets)
+            self._object_ends = {lo: lo + size for lo, size in self.typed_objects.items() if lo + size in taken}
+        concrete_offset = base_offset + extra_offset
+        ends = [hi for lo, hi in self._object_ends.items() if lo < base_offset < hi <= concrete_offset]
+        if not ends:
+            return None
+        self.next_object_bases[base_offset] = max(ends)
+        return max(ends)
+
+    def _note_address_uses(self, value: Value) -> None:
+        for stackref, extra in value:
+            if stackref is not None and self._next_object_base(stackref, extra) is None:
+                self.direct_bases.add(stackref)
+
     def stackvar_get(self, base_offset: int, extra_offset: int, base_size: int) -> Value:
         if extra_offset > 1 << (self.project.arch.bits - 1):
             extra_offset -= 1 << self.project.arch.bits
+        if (next_base := self._next_object_base(base_offset, extra_offset)) is not None:
+            return self.stackvar_get(next_base, base_offset + extra_offset - next_base, base_size)
+        self.direct_bases.add(base_offset)
         if extra_offset < 0 and base_offset == -self.project.arch.bytes:
             # a negative offset from the saved-frame-pointer slot (rbp = sp-8 after the prologue) addresses a local,
             # not an object that starts at the base; treat it as a plain access at the concrete address. pointers
@@ -393,6 +429,10 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
     def stackvar_set(self, base_offset: int, extra_offset: int, base_size: int, value: Value):
         if extra_offset > 1 << (self.project.arch.bits - 1):
             extra_offset -= 1 << self.project.arch.bits
+        if (next_base := self._next_object_base(base_offset, extra_offset)) is not None:
+            self.stackvar_set(next_base, base_offset + extra_offset - next_base, base_size, value)
+            return
+        self.direct_bases.add(base_offset)
         if extra_offset < 0 and base_offset == -self.project.arch.bytes:
             # see stackvar_get
             self.stackvar_set(base_offset + extra_offset, 0, base_size, value)
@@ -783,6 +823,7 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
 
     def _handle_stmt_Store(self, stmt: Store):
         src = self._expr(stmt.data)
+        self._note_address_uses(src)
         if stmt.guard is not None:
             self._expr(stmt.guard)
 
@@ -904,6 +945,36 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         if stmt.fp_ret_expr is not None and isinstance(stmt.fp_ret_expr, Register):
             self.register_set(stmt.fp_ret_expr.reg_offset, stmt.fp_ret_expr.size, result, stmt.fp_ret_expr)
 
+    def _call_target_and_prototype(self, expr):
+        target = expr.target
+        if isinstance(target, Const) and isinstance(target.value, int):
+            target = target.value
+        target = self.functions(target) if self.functions is not None and isinstance(target, (str, int)) else None
+        expr_prototype = self.variable_map.prototype(expr) if self.variable_map is not None else None
+        if expr_prototype is not None:
+            proto = expr_prototype
+        elif target is not None and (target_proto := target.get_prototype(self.flavor)) is not None:
+            proto = target_proto
+        else:
+            proto = None
+        return target, proto
+
+    def collect_typed_objects(self, expr) -> None:
+        """Record the stack objects that a call takes through a pointer parameter with a sized pointee."""
+        _, proto = self._call_target_and_prototype(expr)
+        if proto is None:
+            return
+        for ty, argexpr in zip(proto.args, expr.args or []):
+            if (
+                isinstance(argexpr, StackBaseOffset)
+                and isinstance(argexpr.offset, int)
+                and isinstance(ty, SimTypePointer)
+                and ty.disposition not in (PointerDisposition.NONE, PointerDisposition.UNKNOWN)
+                and ty.pts_to is not None
+                and (size := (ty.pts_to.size or 0) // 8) > 1
+            ):
+                self.typed_objects[argexpr.offset] = max(size, self.typed_objects.get(argexpr.offset, 0))
+
     def _handle_expr_Call(self, expr):
         target = expr.target
         if isinstance(target, Expression):
@@ -919,16 +990,7 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
                 def_size = max(def_size_values)[1]
                 def_size_arg = expr.args[2]
 
-        if isinstance(target, Const) and isinstance(target.value, int):
-            target = target.value
-        target = self.functions(target) if self.functions is not None and isinstance(target, (str, int)) else None
-        expr_prototype = self.variable_map.prototype(expr) if self.variable_map is not None else None
-        if expr_prototype is not None:
-            proto = expr_prototype
-        elif target is not None and (target_proto := target.get_prototype(self.flavor)) is not None:
-            proto = target_proto
-        else:
-            proto = None
+        target, proto = self._call_target_and_prototype(expr)
 
         # the values passed to the callee, and the stack offsets that the call defines through out-pointers
         arg_values: list[Value] = []
@@ -989,6 +1051,9 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         else:
             for argexpr in expr.args or []:
                 arg_values.append(self._expr(argexpr))
+
+        for value in chain(arg_values, read_only_values):
+            self._note_address_uses(value)
 
         # kill caller-saved registers
 
@@ -1076,7 +1141,7 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
 
     def _handle_stmt_Return(self, stmt):
         for expr in stmt.ret_exprs:
-            self._expr(expr)
+            self._note_address_uses(self._expr(expr))
 
     def _handle_expr_VirtualVariable(self, expr):
         return (
@@ -1119,7 +1184,10 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
             # we'll require no more reads-before-writes in the rest of the function
             # to call this a new def
             if expr.offset not in self.state.stackvar_bases:
+                direct = expr.offset in self.direct_bases
                 self.stackvar_get(expr.offset, 0, 1)
+                if not direct:
+                    self.direct_bases.discard(expr.offset)
                 self.state.pending_ptr_defines[expr.offset] = [(self._acodeloc(), expr)]
         else:
             self.state.pending_ptr_defines[expr.offset].append((self._acodeloc(), expr))
