@@ -417,6 +417,7 @@ Each layer has these attributes.
 
 ``image``
    The memory of the program when the unpacker saved the layer.
+   When the unpacker had to add entries to the import table, the new entries follow the memory of the program.
 
 ``imports``
    The Windows functions that the unpacker recovered for the import table.

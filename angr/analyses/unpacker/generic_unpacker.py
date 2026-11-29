@@ -16,7 +16,7 @@ from angr.project import Project
 
 from .emulation import EmulationStop, SimWindowsEmulated, StopReason, UnlistedExport, WindowsEmulator
 from .packer_identifier import call_target_score, entropy, section_name
-from .pe_rebuilder import RecoveredImport, rebuild_pe
+from .pe_rebuilder import RecoveredImport, import_section_rva, rebuild_pe
 
 _l = logging.getLogger(__name__)
 
@@ -26,6 +26,14 @@ PAGE = 0x1000
 _MIN_CODE_CALLS = 20
 _MAX_WRAPPERS = 4096
 _WRAPPER_BUDGET = 120.0
+_STUB_BUDGET = 120.0
+_CALL_SLOT = b"\xff\x15"
+_JMP_SLOT = b"\xff\x25"
+# ret and retf
+_ONE_BYTE_RETURNS = frozenset((0xC3, 0xCB))
+# The registers that a Windows x64 function neither takes an argument in nor keeps. A 32-bit function may take an
+# argument in any register.
+_SCRATCH_REGISTERS_64 = frozenset(("rax", "r10", "r11"))
 _DIRECT_BRANCH_RE = re.compile(rb"[\xe8\xe9]", re.DOTALL)
 # call, jmp, push, mov and cmp with an absolute or RIP-relative memory operand
 _SLOT_READ_RE = re.compile(
@@ -43,6 +51,9 @@ class UnpackedLayer:
 
     We normally take a snapshot when the program first jumps into memory that the program wrote at run time.
     `oep` is None for a snapshot that we take at the end of a run in which the program never made this jump.
+
+    `image` is longer than the image of the program when we added import slots. The added import slots follow the
+    last section, where `rebuild_pe` puts the import section.
     """
 
     oep: int | None
@@ -111,6 +122,7 @@ class GenericUnpackerCore:
         self._sections: dict[int, pefile.SectionStructure] = {}
         self._wrappers: dict[int, int] = {}
         self._cell_of_target: dict[int, int] = {}
+        self._cell_of_api: dict[int, int] = {}
         # the RVA ranges of the sections that we do not watch, which hold the code of the protector
         self._unwatched: list[tuple[int, int]] = []
         self._started = 0.0
@@ -309,7 +321,7 @@ class GenericUnpackerCore:
         image[:header_size] = emu.image_file[:header_size]
         body = bytes(image[section.VirtualAddress : section.VirtualAddress + section.Misc_VirtualSize])
         imports = self._recover_imports(image)
-        restored = self._restore_calls(image)
+        restored = self._restore_calls(image, imports)
         layer = UnpackedLayer(
             oep=addr,
             section=section_name(section),
@@ -375,14 +387,7 @@ class GenericUnpackerCore:
             if api is not None:
                 cells[idx] = api
         self._wrappers = {target: api for target, api in resolved.items() if api is not None}
-        found = []
-        for idx, api in sorted(cells.items()):
-            module, name = emu.api_slots[api]
-            ordinal = module.unnamed_ordinal(api)
-            if ordinal is None:
-                found.append(RecoveredImport(idx * size, module.name, name))
-            else:
-                found.append(RecoveredImport(idx * size, module.name, None, ordinal))
+        found = [self._import_of(idx * size, api) for idx, api in sorted(cells.items())]
         # A real import address table is a run of slots, so we drop a slot that has no neighbor unless an instruction
         # reads the slot or the slot is in the import table of the packed file. A DLL with one import has a slot with
         # no neighbor.
@@ -393,12 +398,21 @@ class GenericUnpackerCore:
         found = [imp for imp in found if imp.iat_rva not in lone]
         found = self._drop_copies_in_packed_table(image, found)
         self._cell_of_target = {}
+        self._cell_of_api = {}
         for imp in found:
             self._cell_of_target.setdefault(view[imp.iat_rva // size], imp.iat_rva)
+            self._cell_of_api.setdefault(cells[imp.iat_rva // size], imp.iat_rva)
         return found
 
     def _in_protector(self, rva: int) -> bool:
         return any(start <= rva < end for start, end in self._unwatched)
+
+    def _import_of(self, rva: int, api: int) -> RecoveredImport:
+        module, name = self.emu.api_slots[api]
+        ordinal = module.unnamed_ordinal(api)
+        if ordinal is None:
+            return RecoveredImport(rva, module.name, name)
+        return RecoveredImport(rva, module.name, None, ordinal)
 
     def _packed_import_table(self) -> set[int]:
         """
@@ -457,15 +471,18 @@ class GenericUnpackerCore:
                         read.add(slot)
         return read
 
-    def _restore_calls(self, image: bytearray) -> int:
+    def _restore_calls(self, image: bytearray, imports: list[RecoveredImport]) -> int:
         """
         Protectors rewrite `call/jmp [import slot]` into a direct call or jump to the target of the slot, padded with
         a nop. This method undoes the rewriting and returns the number of restored sites.
+
+        This method also restores the sites that call or jump to a stub of the protector, and appends the import
+        slots that these sites need to `imports`.
         """
         emu = self.emu
-        if not self._cell_of_target:
-            return 0
         restored = 0
+        stub_sites: list[int] = []
+        patched: set[int] = set()
         for start, section in self._sections.items():
             rva = section.VirtualAddress
             end = min(rva + max(section.Misc_VirtualSize, section.SizeOfRawData), len(image))
@@ -473,22 +490,128 @@ class GenericUnpackerCore:
                 site = rva + match.start()
                 if site + 6 > end:
                     break
-                target = (start - rva + site + 5 + struct.unpack_from("<i", image, site + 1)[0]) & (
-                    (1 << (8 * emu.ptr_size)) - 1
-                )
+                target_rva = site + 5 + struct.unpack_from("<i", image, site + 1)[0]
+                target = (start - rva + target_rva) & ((1 << (8 * emu.ptr_size)) - 1)
                 cell = self._cell_of_target.get(target)
                 if cell is None:
+                    if self._in_protector(target_rva):
+                        stub_sites.append(site)
                     continue
                 # The nop follows or precedes the branch. When both nops are there, we start at the branch.
                 if image[site + 5] != 0x90:
                     if site == rva or image[site - 1] != 0x90:
                         continue
                     site -= 1
-                operand = cell - (site + 6) if emu.is_64bit else emu.image_base + cell
-                opcode = b"\xff\x15" if match.group() == b"\xe8" else b"\xff\x25"
-                image[site : site + 6] = opcode + struct.pack("<I", operand & 0xFFFFFFFF)
+                opcode = _CALL_SLOT if match.group() == b"\xe8" else _JMP_SLOT
+                self._write_branch(image, site, opcode, cell)
+                patched.update(range(site, site + 6))
+                restored += 1
+        return restored + self._restore_stub_calls(image, imports, stub_sites, patched)
+
+    def _write_branch(self, image: bytearray, site: int, opcode: bytes, cell: int) -> None:
+        emu = self.emu
+        operand = cell - (site + 6) if emu.is_64bit else emu.image_base + cell
+        image[site : site + 6] = opcode + struct.pack("<I", operand & 0xFFFFFFFF)
+
+    def _restore_stub_calls(
+        self, image: bytearray, imports: list[RecoveredImport], sites: list[int], patched: set[int]
+    ) -> int:
+        """
+        Protectors also rewrite `call/jmp [import slot]` into a call or jump to a stub in a section of the protector.
+        The rewritten site has one junk byte before or after the branch, and the stub ends up in the API.
+
+        This method restores each site whose 6 bytes do the same as `call [import slot]` or `jmp [import slot]` when
+        we run the 6 bytes on a throw-away copy of the process.
+        A restored site uses a slot that we recovered for the API. We add a slot after the last section when the
+        image has no slot for the API.
+
+        :param sites:   The RVAs of the branches into the sections of the protector.
+        :param patched: The RVAs of the bytes that we already rewrote.
+        :return: The number of restored sites.
+        """
+        deadline = time.monotonic() + _STUB_BUDGET
+        found: list[tuple[int, bytes, int]] = []
+        for site in sorted(sites):
+            if time.monotonic() > deadline:
+                _l.warning("Ran out of time for the calls into the protector at %#x", site)
+                break
+            branch = self._stub_branch(image, site, patched)
+            if branch is not None and patched.isdisjoint(range(branch[0], branch[0] + 6)):
+                found.append(branch)
+                patched.update(range(branch[0], branch[0] + 6))
+        imports += self._add_slots(image, {api for _, _, api in found if api not in self._cell_of_api})
+        restored = 0
+        for site, opcode, api in found:
+            cell = self._cell_of_api.get(api)
+            if cell is not None:
+                self._write_branch(image, site, opcode, cell)
                 restored += 1
         return restored
+
+    def _stub_branch(self, image: bytearray, site: int, patched: set[int]) -> tuple[int, bytes, int] | None:
+        """
+        This method finds the 6 bytes around the branch at `site` that do the same as a call or a jump through an
+        import slot.
+
+        :return: The RVA of the 6 bytes, the opcode of the equivalent branch and the API, or None.
+        """
+        base = self.emu.image_base
+        found = self._equivalent_branch(base + site)
+        if found is not None:
+            opcode, api = found
+            # A jump never runs the byte after the jump, so the junk byte can be on either side of a jump. We
+            # follow the protectors that pad with a nop, as `_restore_calls` does.
+            nop_before = image[site - 1] == 0x90 and site - 1 not in patched
+            if opcode == _JMP_SLOT and nop_before and image[site + 5] != 0x90:
+                return site - 1, opcode, api
+            if image[site + 5] in _ONE_BYTE_RETURNS:
+                # VMProtect 3 puts a `ret` after the call into a stub, and its own code jumps to this `ret`. We
+                # leave the site alone, because the restored instruction would overwrite the `ret`.
+                return None
+            return site, opcode, api
+        # the junk byte is before the branch, and it is often a push that the stub undoes
+        found = self._equivalent_branch(base + site - 1)
+        return None if found is None else (site - 1, *found)
+
+    def _equivalent_branch(self, addr: int) -> tuple[bytes, int] | None:
+        """
+        This method runs the 6 bytes at `addr` on a throw-away copy of the process.
+
+        The 6 bytes are equivalent to `call [slot]` or `jmp [slot]` when they enter an API in the state in which the
+        instruction enters the API. The 6 bytes may only change the registers that a caller of the API cannot use.
+
+        :return: The opcode of the equivalent instruction and the API, or None.
+        """
+        emu = self.emu
+        entry = emu.trace_api_entry(addr, resume=addr + 6, fill_registers=True)
+        if entry is None or not entry.changed_registers <= (_SCRATCH_REGISTERS_64 if emu.is_64bit else frozenset()):
+            return None
+        if entry.stack_delta == -emu.ptr_size and entry.return_address == addr + 6:
+            return _CALL_SLOT, entry.api
+        if entry.stack_delta == 0 and entry.return_address == 0:
+            return _JMP_SLOT, entry.api
+        return None
+
+    def _add_slots(self, image: bytearray, apis: set[int]) -> list[RecoveredImport]:
+        """
+        This method appends an import slot for each API to the image, where `rebuild_pe` puts the import section.
+        The slots of a DLL are next to each other, and an empty slot separates two DLLs.
+        """
+        rva = import_section_rva(image)
+        if not apis or rva is None:
+            return []
+        emu = self.emu
+        del image[rva:]
+        image += bytes(rva - len(image))
+        added: list[RecoveredImport] = []
+        named = {api: self._import_of(0, api) for api in apis}
+        for api, imp in sorted(named.items(), key=lambda item: (item[1].dll, item[1].name or "", item[1].ordinal)):
+            if added and added[-1].dll != imp.dll:
+                image += bytes(emu.ptr_size)
+            added.append(RecoveredImport(len(image), imp.dll, imp.name, imp.ordinal))
+            self._cell_of_api[api] = len(image)
+            image += struct.pack("<Q" if emu.is_64bit else "<I", api)
+        return added
 
     @property
     def final_layer(self) -> UnpackedLayer | None:

@@ -1521,6 +1521,124 @@ class TestImportRecovery(unittest.TestCase):
             (CODE_RVA + 0x808, "kernel32.dll", "lstrlenA"),
         ]
 
+    def test_calls_into_protector_stubs(self):
+        core = GenericUnpackerCore(sample_path("import_recovery_wrapped.exe"), engine=ENGINE)
+        emu = core.emu
+        emu.start()
+        kernel32, user32 = emu.load_module("kernel32.dll"), emu.load_module("user32.dll")
+        sleep, close, strlen = (emu.resolve_export(kernel32, name) for name in ("Sleep", "CloseHandle", "lstrlenA"))
+        beep = emu.resolve_export(user32, "MessageBeep")
+        assert sleep is not None and close is not None and strlen is not None and beep is not None
+        text = IMAGE_BASE + CODE_RVA
+        stub = IMAGE_BASE + 0x3000
+        jmp = lambda src, dst: b"\xe9" + struct.pack("<i", dst - (src + 5))
+        call = lambda src, dst: b"\xe8" + struct.pack("<i", dst - (src + 5))
+        # the table of the program has Sleep and CloseHandle
+        iat = text + 0x800
+        emu.write(iat, struct.pack("<II", sleep, close))
+        stubs = {
+            # inc dword [esp]; jmp Sleep                 `call stub; junk` is `call [Sleep]`
+            0x20: b"\xff\x04\x24" + jmp(stub + 0x23, sleep),
+            # pop dword [esp]; jmp lstrlenA              `push ecx; call stub` is `call [lstrlenA]`
+            0x30: b"\x8f\x04\x24" + jmp(stub + 0x33, strlen),
+            # add esp, 4; jmp MessageBeep                `call stub; junk` is `jmp [MessageBeep]`
+            0x40: b"\x83\xc4\x04" + jmp(stub + 0x43, beep),
+            # add esp, 8; jmp CloseHandle                `push edx; call stub` is `jmp [CloseHandle]`
+            0x50: b"\x83\xc4\x08" + jmp(stub + 0x53, close),
+            # jmp lstrlenA                               `nop; call stub` is `call [lstrlenA]`
+            0x60: jmp(stub + 0x60, strlen),
+            # inc dword [esp]; xor eax, eax; jmp Sleep   the stub changes a register that may hold an argument
+            0x70: b"\xff\x04\x24\x31\xc0" + jmp(stub + 0x75, sleep),
+            # push 0; call Sleep; ret                    a function that calls an API
+            0x80: b"\x6a\x00" + call(stub + 0x82, sleep) + b"\xc3",
+            # ret
+            0x90: b"\xc3",
+        }
+        for offset, code in stubs.items():
+            emu.write(stub + offset, code)
+        sites = {
+            0x00: call(text, stub + 0x20) + b"\xcc",
+            0x10: b"\x51" + call(text + 0x11, stub + 0x30),
+            0x20: call(text + 0x20, stub + 0x40) + b"\xcc",
+            0x30: b"\x52" + call(text + 0x31, stub + 0x50),
+            0x40: b"\x90" + call(text + 0x41, stub + 0x60),
+            0x50: jmp(text + 0x50, stub + 0x60) + b"\xcc",
+            # a jump has the nop before it when the byte after it is not a nop
+            0x60: b"\x90" + jmp(text + 0x61, stub + 0x60) + b"\x55",
+            0x70: call(text + 0x70, stub + 0x70) + b"\xcc",
+            0x80: call(text + 0x80, stub + 0x80) + b"\xcc",
+            0x90: call(text + 0x90, stub + 0x90) + b"\xcc",
+            # the protector can jump to a `ret` after the call, so we keep the `ret`
+            0xA0: call(text + 0xA0, stub + 0x20) + b"\xc3",
+        }
+        for offset, code in sites.items():
+            emu.write(text + offset, code)
+
+        layer = core._snapshot(None, text)  # pylint:disable=protected-access
+        # the image has no slot for lstrlenA and MessageBeep, so their slots follow the last section
+        end = 0x4000
+        assert emu.image_size == end
+        assert [(imp.iat_rva, imp.dll, imp.name) for imp in layer.imports] == [
+            (CODE_RVA + 0x800, "kernel32.dll", "Sleep"),
+            (CODE_RVA + 0x804, "kernel32.dll", "CloseHandle"),
+            (end, "kernel32.dll", "lstrlenA"),
+            (end + 8, "user32.dll", "MessageBeep"),
+        ]
+        assert layer.image[end:] == struct.pack("<III", strlen, 0, beep)
+        assert layer.restored_calls == 7
+        base = IMAGE_BASE
+        expected = {
+            0x00: b"\xff\x15" + struct.pack("<I", iat),
+            0x10: b"\xff\x15" + struct.pack("<I", base + end),
+            0x20: b"\xff\x25" + struct.pack("<I", base + end + 8),
+            0x30: b"\xff\x25" + struct.pack("<I", iat + 4),
+            0x40: b"\xff\x15" + struct.pack("<I", base + end),
+            0x50: b"\xff\x25" + struct.pack("<I", base + end),
+            0x60: b"\xff\x25" + struct.pack("<I", base + end) + b"\x55",
+        }
+        for offset, code in sites.items():
+            found = layer.image[CODE_RVA + offset : CODE_RVA + offset + len(code)]
+            assert found == expected.get(offset, code), hex(offset)
+        # we still watch the section of the sites
+        assert emu.perms(text) & 4 == 0
+
+        pe = pefile.PE(data=layer.rebuild(base))
+        section = pe.sections[-1]
+        assert (section.Name, section.VirtualAddress) == (b".angr_i\0", end)
+        rebuilt = {
+            (imp.address - base, entry.dll, imp.name) for entry in pe.DIRECTORY_ENTRY_IMPORT for imp in entry.imports
+        }
+        assert rebuilt == {(imp.iat_rva, imp.dll.encode(), (imp.name or "").encode()) for imp in layer.imports}
+
+    def test_calls_into_protector_stubs_64bit(self):
+        core = GenericUnpackerCore(sample_path("import_recovery_wrapped.exe", is_64bit=True), engine=ENGINE)
+        emu = core.emu
+        emu.start()
+        kernel32 = emu.load_module("kernel32.dll")
+        sleep, close = emu.resolve_export(kernel32, "Sleep"), emu.resolve_export(kernel32, "CloseHandle")
+        assert sleep is not None and close is not None
+        text = IMAGE_BASE_64 + CODE_RVA
+        stub = IMAGE_BASE_64 + 0x3000
+        call = lambda src, dst: b"\xe8" + struct.pack("<i", dst - (src + 5))
+        # mov rax, Sleep; inc qword [rsp]; jmp rax
+        emu.write(stub + 0x20, b"\x48\xb8" + struct.pack("<Q", sleep) + b"\x48\xff\x04\x24\xff\xe0")
+        # mov rcx, CloseHandle; inc qword [rsp]; jmp rcx, which changes the register of the first argument
+        emu.write(stub + 0x40, b"\x48\xb9" + struct.pack("<Q", close) + b"\x48\xff\x04\x24\xff\xe1")
+        emu.write(text, call(text, stub + 0x20) + b"\xcc")
+        emu.write(text + 0x10, call(text + 0x10, stub + 0x40) + b"\xcc")
+
+        layer = core._snapshot(None, text)  # pylint:disable=protected-access
+        end = 0x4000
+        assert [(imp.iat_rva, imp.dll, imp.name) for imp in layer.imports] == [(end, "kernel32.dll", "Sleep")]
+        assert layer.image[end:] == struct.pack("<Q", sleep)
+        assert layer.restored_calls == 1
+        # call [rip + operand]
+        assert layer.image[CODE_RVA : CODE_RVA + 6] == b"\xff\x15" + struct.pack("<i", end - (CODE_RVA + 6))
+        assert layer.image[CODE_RVA + 0x10] == 0xE8
+        pe = pefile.PE(data=layer.rebuild(IMAGE_BASE_64))
+        (entry,) = pe.DIRECTORY_ENTRY_IMPORT
+        assert [(imp.address - IMAGE_BASE_64, imp.name) for imp in entry.imports] == [(end, b"Sleep")]
+
 
 class TestExecutionWatch(unittest.TestCase):
     def test_trap_at_the_watched_entry_point(self):
