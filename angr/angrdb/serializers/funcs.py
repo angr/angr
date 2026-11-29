@@ -8,6 +8,7 @@ from sqlalchemy import insert
 
 from angr.angrdb.models import DbFunction
 from angr.knowledge_plugins import Function, FunctionManager
+from angr.knowledge_plugins.functions.function_index import function_flags
 from angr.knowledge_plugins.functions.function_manager import SpillingFunctionDict
 from angr.knowledge_plugins.functions.function_parser import FunctionParser
 from angr.protos import function_pb2
@@ -148,6 +149,8 @@ class FunctionManagerSerializer:
 
             block_addrs = FunctionParser.local_block_addrs_from_cmsg(cmsg)
             funcs.set_func_block_count(addr, len(block_addrs))
+
+            funcs.set_function_flags(addr, function_flags(cmsg.is_syscall, cmsg.is_simprocedure, cmsg.alignment))
 
             funcs.function_name_changed(addr, None, cmsg.name)
             for old_name in cmsg.previous_names:

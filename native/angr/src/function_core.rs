@@ -533,6 +533,8 @@ pub struct FunctionIndex {
     name_to_addrs: FxHashMap<String, IndexSet<u64>>,
     old_name_to_addrs: FxHashMap<String, IndexSet<u64>>,
     from_signature: SeqMap<Option<String>>,
+    /// The FLAG_* bits of each function.
+    flags: FxHashMap<u64, u8>,
     key_funcs: IndexMap<String, IndexSet<u64>>,
     /// min_addr -> (max_addr, binary basename) of objects whose binary name was looked up.
     binnames: BTreeMap<u64, (u64, Option<String>)>,
@@ -908,11 +910,33 @@ impl FunctionIndex {
         Ok(())
     }
 
+    // --- flags ----------------------------------------------------------------------------------
+
+    /// The FLAG_* bits of a function, or None if the function's flags were never recorded.
+    pub fn flags(&self, addr: u64) -> Option<u8> {
+        self.flags.get(&addr).copied()
+    }
+
+    pub fn set_flags(&mut self, addr: u64, flags: u8) {
+        self.flags.insert(addr, flags);
+    }
+
+    /// Sets or clears one flag of a function whose flags are recorded.
+    pub fn set_flag(&mut self, addr: u64, flag: u8, v: bool) {
+        if let Some(f) = self.flags.get_mut(&addr) {
+            if v {
+                *f |= flag;
+            } else {
+                *f &= !flag;
+            }
+        }
+    }
+
     // --- function addition and removal ----------------------------------------------------------
 
     /// `FunctionManager._function_added` for the cached parts: returning status, block count, signature source
-    /// and name. Key functions are indexed separately (index_info).
-    #[pyo3(signature = (addr, returning, block_count, from_signature, name))]
+    /// name and flags. Key functions are indexed separately (index_info).
+    #[pyo3(signature = (addr, returning, block_count, from_signature, name, flags))]
     pub fn function_added(
         &mut self,
         addr: u64,
@@ -920,7 +944,9 @@ impl FunctionIndex {
         block_count: usize,
         from_signature: Option<String>,
         name: &str,
+        flags: u8,
     ) {
+        self.flags.insert(addr, flags);
         self.set_returning(addr, returning);
         self.block_counts.insert(addr, block_count);
         self.from_signature.insert(addr, from_signature);
@@ -941,6 +967,7 @@ impl FunctionIndex {
             }
         }
         self.from_signature.remove(addr);
+        self.flags.remove(&addr);
         for old in previous_names {
             if let Some(s) = self.old_name_to_addrs.get_mut(&old) {
                 s.shift_remove(&addr);

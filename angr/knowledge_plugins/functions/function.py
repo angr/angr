@@ -50,6 +50,7 @@ from angr.utils.library import get_cpp_function_name_and_metadata
 from angr.utils.types import dereference_simtype, find_type_refs, type_collections_for_lib
 from angr.utils.vex import block_branch_ins_addr
 
+from .function_index import FLAG_ALIGNMENT, FLAG_SIMPROCEDURE, FLAG_SYSCALL
 from .function_parser import FunctionParser
 from .transition_graph import TransitionGraph
 
@@ -559,6 +560,36 @@ class Function(FunctionCore, Serializable):
 
     from_signature = property(FunctionCore.from_signature.__get__, _set_from_signature)
 
+    def _set_is_syscall(self, v: bool) -> None:
+        if self._is_syscall == v:
+            return
+        self._is_syscall = v
+        self._dirty = True
+        if self._function_manager is not None:
+            self._function_manager.set_function_flag(self.addr, FLAG_SYSCALL, v)
+
+    is_syscall = property(FunctionCore.is_syscall.__get__, _set_is_syscall)
+
+    def _set_is_simprocedure(self, v: bool) -> None:
+        if self._is_simprocedure == v:
+            return
+        self._is_simprocedure = v
+        self._dirty = True
+        if self._function_manager is not None:
+            self._function_manager.set_function_flag(self.addr, FLAG_SIMPROCEDURE, v)
+
+    is_simprocedure = property(FunctionCore.is_simprocedure.__get__, _set_is_simprocedure)
+
+    def _set_is_alignment(self, v: bool) -> None:
+        if self._is_alignment == v:
+            return
+        self._is_alignment = v
+        self._dirty = True
+        if self._function_manager is not None:
+            self._function_manager.set_function_flag(self.addr, FLAG_ALIGNMENT, v)
+
+    is_alignment = property(FunctionCore.is_alignment.__get__, _set_is_alignment)
+
     @property
     def project(self) -> Project | None:
         if self._project is None and self._function_manager is not None:
@@ -858,8 +889,7 @@ class Function(FunctionCore, Serializable):
         if self._function_manager is not None:
             self._function_manager.index_key_func_addrs(self)
 
-    # is_plt, is_simprocedure, is_syscall and is_alignment are FunctionCore properties; setting one to a new value
-    # marks the function dirty.
+    # is_plt is a FunctionCore property. Setting it to a new value marks the function dirty.
 
     #
     # Graph store access
