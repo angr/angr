@@ -355,6 +355,8 @@ class WindowsEmulator:
         self.registry_names: dict[tuple[int, str], str] = {}
         self.threads: list[Thread] = []
         self.current_thread = 0
+        #: The stack pointer at the first instruction of the entry point, or None before we call the entry point.
+        self.entry_sp: int | None = None
         self._api_frame = (0, 0)
         self._api_return = 0
         # the Sleep call that the program repeats, as (thread id, return address, milliseconds), and the repeat count
@@ -1333,6 +1335,7 @@ class WindowsEmulator:
             entry = self.project.entry
             if is_dll:
                 self.call_guest(entry, (self.image_base, 1, 0), finished)
+                self.entry_sp = self.sp
                 return
             # kernel32!BaseThreadInitThunk calls the entry point. Protectors find kernel32 by scanning down from the
             # return address for an MZ header, so the entry point returns into BaseThreadInitThunk.
@@ -1350,6 +1353,7 @@ class WindowsEmulator:
                 self._set_sp(frame)
                 self.set_reg("ebp", frame)
             self.call_guest(entry, (self.peb,), finished, return_address=thunk + SLOT_SIZE - 4)
+            self.entry_sp = self.sp
             if self.is_64bit:
                 self.set_reg("rdx", entry)
                 self.set_reg("r8", self.peb)
@@ -1509,6 +1513,13 @@ class WindowsEmulator:
         instruction does not end in a watched page.
         """
         return (addr | (PAGE - 1)) + 1 if self._instructions_before_watched_page(addr) == 0 else None
+
+    def at_entry_stack_level(self) -> bool:
+        """
+        This method returns whether the main thread is running and the stack pointer is not below `entry_sp`.
+        """
+        thread = self.thread
+        return self.entry_sp is not None and thread is self.threads[0] and self.entry_sp <= self.sp < thread.stack_base
 
     def api_nargs(self, module: FakeModule, name: str) -> int | None:
         key = (module.name, name)

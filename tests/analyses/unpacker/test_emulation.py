@@ -1397,6 +1397,7 @@ class TestExecutionWatch(unittest.TestCase):
         emu.start()
         stop = emu.run(max_blocks=64)
         assert (stop.reason, stop.addr) == (StopReason.EXEC_TRAP, entry)
+        assert emu.at_entry_stack_level()
         assert emu.unwatch_exec(entry) == (entry, entry + 0x1000)
         assert emu.unwatch_exec(entry) is None
         assert emu.run(max_blocks=64).reason is StopReason.RETURNED
