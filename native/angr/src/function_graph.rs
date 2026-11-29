@@ -590,6 +590,11 @@ impl FunctionGraph {
         self.edges.len()
     }
 
+    /// E - N + 2.
+    pub fn cyclomatic_complexity(&self) -> i64 {
+        self.number_of_edges() as i64 - self.number_of_nodes() as i64 + 2
+    }
+
     /// Insert a node into the graph (networkx `add_node`). Returns `(id, created)`.
     #[pyo3(signature = (kind, addr, size, thumb, delta=0))]
     pub fn add_node(
@@ -1300,6 +1305,13 @@ impl FunctionGraph {
     #[staticmethod]
     pub fn local_block_addrs_from_bytes(data: &[u8]) -> PyResult<Vec<u64>> {
         Ok(Self::decode(data)?.local_addrs())
+    }
+
+    /// (local size, cyclomatic complexity) of a serialized graph, without keeping the graph.
+    #[staticmethod]
+    pub fn size_info_from_bytes(data: &[u8]) -> PyResult<(u64, i64)> {
+        let g = Self::decode(data)?;
+        Ok((g.local_size(), g.cyclomatic_complexity()))
     }
 
     fn __reduce__<'py>(

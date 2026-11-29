@@ -185,17 +185,10 @@ class SootFunction(Function):
         N = the number of nodes in the graph,
         P = the number of connected components.
 
-        The cyclomatic complexity value is lazily computed and cached for future use.
-        Initially this value is None until it is computed for the first time
-
         :return: The cyclomatic complexity of the function.
         :rtype: int
         """
-        if self._cyclomatic_complexity is None:
-            self._cyclomatic_complexity = (
-                self.transition_graph.number_of_edges() - self.transition_graph.number_of_nodes() + 2
-            )
-        return self._cyclomatic_complexity
+        return self.transition_graph.number_of_edges() - self.transition_graph.number_of_nodes() + 2
 
     @property
     def block_addrs(self):

@@ -72,6 +72,7 @@ class PyFunctionIndex:
         self._old_name_to_addrs: defaultdict[str, dict] = defaultdict(dict)
         self._from_signature: dict = {}
         self._flags: dict = {}
+        self._size_info: dict = {}
         self._key_funcs: defaultdict[str, dict] = defaultdict(dict)
         self._binnames: list[tuple[int, int, str | None]] = []
         self._plt_ranges: list[tuple[int, int]] = []
@@ -94,6 +95,7 @@ class PyFunctionIndex:
         o._old_name_to_addrs = defaultdict(dict, {k: dict(v) for k, v in self._old_name_to_addrs.items()})
         o._from_signature = dict(self._from_signature)
         o._flags = dict(self._flags)
+        o._size_info = dict(self._size_info)
         o._key_funcs = defaultdict(dict, {k: dict(v) for k, v in self._key_funcs.items()})
         o._binnames = list(self._binnames)
         o._plt_ranges = list(self._plt_ranges)
@@ -277,6 +279,17 @@ class PyFunctionIndex:
         if flags is not None:
             self._flags[addr] = flags | flag if v else flags & ~flag
 
+    # sizes
+
+    def size_info(self, addr) -> tuple[int, int] | None:
+        return self._size_info.get(addr)
+
+    def set_size_info(self, addr, size: int, complexity: int) -> None:
+        self._size_info[addr] = (size, complexity)
+
+    def discard_size_info(self, addr) -> None:
+        self._size_info.pop(addr, None)
+
     # function addition and removal
 
     def function_added(
@@ -301,6 +314,7 @@ class PyFunctionIndex:
                     del self._name_to_addrs[name]
         self._from_signature.pop(addr, None)
         self._flags.pop(addr, None)
+        self._size_info.pop(addr, None)
         for old_name in previous_names:
             self._old_name_to_addrs.get(old_name, {}).pop(addr, None)
         for addrs in self._key_funcs.values():
