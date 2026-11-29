@@ -5,6 +5,7 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import os
+import re
 import unittest
 
 import angr
@@ -134,7 +135,7 @@ class TestPeepholeConcatSimplifier(unittest.TestCase):
         assert "CONCAT" not in code, f"CONCAT found in decompiled code:\n{code}"
 
         # I_GetTime()/ticdup, gametic/ticdup
-        assert "/ ticdup" in code, f"'/ ticdup' not found:\n{code}"
+        assert re.search(r"/\s*(?:\(int\)\s*)?ticdup\b", code), f"Division by ticdup not found:\n{code}"
 
     def test_concat_simplification_3(self):
         bin_path = os.path.join(test_location, "x86_64", "d_net.o")

@@ -354,7 +354,7 @@ class TestDivisionRendering(unittest.TestCase):
                     func.prototype = prototype
                     func.prototype_source = PrototypeSource.USER
                     func.calling_convention = project.factory.cc()
-                    result = project.analyses.Decompiler(func, cfg=cfg.model, fail_fast=True)
+                    result = project.analyses[angr.analyses.Decompiler].prep(fail_fast=True)(func, cfg=cfg.model)
                     assert result.codegen is not None and result.codegen.text is not None
                     cast = type_class(signed=signed).c_repr()
                     assert f"return ({cast})a0 {op} ({cast})a1;" in result.codegen.text
@@ -368,7 +368,7 @@ class TestDivisionRendering(unittest.TestCase):
                 code = bytes.fromhex("8b0e89f89983e17f81e98e590500f7f9" + tail)
                 project = angr.load_shellcode(code, arch="amd64")
                 cfg = project.analyses.CFGFast(normalize=True)
-                result = project.analyses.Decompiler(0, cfg=cfg.model, fail_fast=True)
+                result = project.analyses[angr.analyses.Decompiler].prep(fail_fast=True)(0, cfg=cfg.model)
                 assert result.codegen is not None and result.codegen.text is not None
                 assert "_start(int a0, unsigned int *a1)" in result.codegen.text
                 assert f"return a0 {op} (int)((*a1 & 127) - 350606);" in result.codegen.text
