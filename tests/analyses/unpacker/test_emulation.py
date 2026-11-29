@@ -1684,6 +1684,35 @@ class TestExecutionWatch(unittest.TestCase):
                 emu.run(max_blocks=64)
                 assert results == [8]
 
+    def test_branch_that_ends_in_a_watched_page(self):
+        # The last byte of a branch is the first byte of the second page, which we watch. `nops` is the number of
+        # instructions in front of the branch. We stop in front of the branch with the registers of the program.
+        for is_64bit in (False, True):
+            names = ("rbx", "rsi", "rdi", "rax") if is_64bit else ("ebx", "esi", "edi", "eax")
+            values = [0x11111111, 0x22222222, 0x33333333, 5]
+            for branch in ("0f 82 00 01 00 00", "e9 00 01 00 00"):  # jb +0x100; jmp +0x100
+                for nops in (0, 4):
+                    emu = emulator(is_64bit=is_64bit)
+                    buf = emu.alloc(0x2000, perms=7)
+                    code = b"\x90" * nops + bytes.fromhex(branch)
+                    start = buf + 0x1001 - len(code)
+                    emu.write(start, code + bytes.fromhex("ff c0 c3"))  # inc eax; ret
+                    emu.write(buf + 0x1101, bytes.fromhex("ff c0 c3"))
+                    emu.watch_exec(buf + 0x1000, 0x1000)
+                    results: list[int] = []
+                    emu.call_guest(start, (), results.append)
+                    for name, value in zip(names, values):
+                        emu.set_reg(name, value)
+                    sp = emu.sp
+                    stop = emu.run(max_blocks=64)
+                    assert (stop.reason, stop.addr) == (StopReason.EXEC_TRAP, buf + 0x1000)
+                    assert emu.pc == start + nops
+                    assert [emu.reg(name) for name in names] == values
+                    assert emu.sp == sp
+                    emu.unwatch_exec_range(buf + 0x1000, 0x1000)
+                    emu.run(max_blocks=64)
+                    assert results == [6]
+
     def test_instructions_in_front_of_a_watched_page(self):
         emu = emulator(is_64bit=True)
         buf = emu.alloc(0x2000, perms=7)

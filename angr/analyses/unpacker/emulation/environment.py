@@ -1854,9 +1854,16 @@ class WindowsEmulator:
                 deadline is not None and time.monotonic() > deadline
             ):
                 return EmulationStop(StopReason.BUDGET, addr)
+            # The Unicorn engine loses the registers when its first block has bytes in a watched page, so we only run
+            # the instructions in front of the watched page.
+            ahead = self._instructions_before_watched_page(addr) if self._watched else None
+            if ahead == 0:
+                return EmulationStop(StopReason.EXEC_TRAP, (addr | (PAGE - 1)) + 1)
             self._sync_shared_time()
             try:
-                successors = self.project.factory.successors(self.state, extra_stop_points=self._stop_points)
+                successors = self.project.factory.successors(
+                    self.state, extra_stop_points=self._stop_points, num_inst=ahead
+                )
             except SimSegfaultException as ex:
                 self._on_fault(ex)
                 continue
