@@ -20,7 +20,7 @@ from angr.analyses.unpacker.emulation.syscalls import WIN7_X64_SYSCALLS, WIN7_X8
 from angr.analyses.unpacker.generic_unpacker import Engine, GenericUnpackerCore
 from angr.errors import SimSegfaultException
 
-from .samples import IMAGE_BASE, IMAGE_BASE_64, sample_path
+from .samples import IMAGE_BASE, IMAGE_BASE_64, bin_location, sample_path
 
 CODE_RVA = 0x1000
 HANDLE = 0x1234
@@ -39,6 +39,14 @@ def emulator(name: str = "host.exe", is_64bit: bool = False, exports_dir: str | 
     return GenericUnpackerCore(
         sample_path(name, is_64bit), watch_sections=set(), engine=ENGINE, exports_dir=exports_dir
     ).emu
+
+
+class TestProcessSetup(unittest.TestCase):
+    def test_security_cookie_is_left_alone(self):
+        path = os.path.join(bin_location, "tests", "i386", "windows", "known_patterns_stl_msvc_17_x86.exe")
+        emu = GenericUnpackerCore(path, watch_sections=set(), engine=ENGINE).emu
+        # the address of `__security_cookie`, and the value that the linker stores there
+        assert emu.read_u32(0x404000) == 0xBB40E64E
 
 
 class TestApiHandlers(unittest.TestCase):

@@ -29,6 +29,7 @@ from angr.errors import (
     SimZeroDivisionException,
 )
 from angr.procedures.definitions import SIM_LIBRARIES, load_win32api_definitions
+from angr.simos.windows import SecurityCookieInit
 from angr.state_plugins.unicorn_engine import STOP
 
 from .apis import (
@@ -640,6 +641,8 @@ class WindowsEmulator:
                 o.STRICT_PAGE_ACCESS,
             },
             remove_options={o.UNICORN_TRACK_BBL_ADDRS, o.UNICORN_TRACK_STACK_POINTERS, o.LAZY_SOLVES},
+            # the program must see the security cookie of the file, because the start-up code of the program sets it
+            security_cookie_init=SecurityCookieInit.NONE,
         )
         state.unicorn.max_steps = 1_000_000
         state.unicorn.cooldown_nonunicorn_blocks = 0
