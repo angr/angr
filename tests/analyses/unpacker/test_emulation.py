@@ -10,6 +10,7 @@ import os
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 import pefile
 
@@ -1344,6 +1345,34 @@ class TestImportRecovery(unittest.TestCase):
             (0x2000, "kernel32.dll", "Sleep"),
             (0x2004, "kernel32.dll", "CloseHandle"),
         ]
+
+    def test_copies_in_packed_table_are_dropped(self):
+        core = GenericUnpackerCore(sample_path("import_recovery_constants.exe"), engine=ENGINE)
+        emu = core.emu
+        emu.start()
+        kernel32 = emu.load_module("kernel32.dll")
+        sleep, close = emu.resolve_export(kernel32, "Sleep"), emu.resolve_export(kernel32, "CloseHandle")
+        assert sleep is not None and close is not None
+        # the table that the loader filled is at 0x2000, and the table that the protector filled is at 0x2100
+        data = IMAGE_BASE + 0x2000
+        emu.write(data, struct.pack("<II", sleep, close))
+        emu.write(data + 0x100, struct.pack("<II", sleep, close))
+        # call [0x2100]; mov eax, [0x2004]
+        emu.write(
+            IMAGE_BASE + CODE_RVA, b"\xff\x15" + struct.pack("<I", data + 0x100) + b"\xa1" + struct.pack("<I", data + 4)
+        )
+
+        def slots() -> list[int]:
+            layer = core._snapshot(None, IMAGE_BASE + CODE_RVA)  # pylint:disable=protected-access
+            return [imp.iat_rva for imp in layer.imports]
+
+        assert slots() == [0x2000, 0x2004, 0x2100, 0x2104]
+        with mock.patch.object(core, "_packed_import_table", return_value={0x2000, 0x2004}):
+            # the slot at 0x2004 stays because an instruction reads it
+            assert slots() == [0x2004, 0x2100, 0x2104]
+            # a slot of the packed table stays when it is the only slot of its import
+            emu.write(data + 0x100, struct.pack("<II", close, close))
+            assert slots() == [0x2000, 0x2004, 0x2100, 0x2104]
 
 
 class TestImageLayout(unittest.TestCase):

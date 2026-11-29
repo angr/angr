@@ -27,6 +27,12 @@ _MIN_CODE_CALLS = 20
 _MAX_WRAPPERS = 4096
 _WRAPPER_BUDGET = 120.0
 _DIRECT_BRANCH_RE = re.compile(rb"[\xe8\xe9]", re.DOTALL)
+# call, jmp, push, mov and cmp with an absolute or RIP-relative memory operand
+_SLOT_READ_RE = re.compile(
+    rb"(?=(?:\xff[\x15\x25\x35]|[\x39\x3b\x8b][\x05\x0d\x15\x1d\x25\x2d\x35\x3d])(....))", re.DOTALL
+)
+# mov eax, [address]
+_SLOT_READ_EAX_RE = re.compile(rb"(?=\xa1(....))", re.DOTALL)
 _SKIPPED_SECTIONS = {".rsrc", ".reloc", ".tls", ".idata", ".edata", ".pdata", ".taggant"}
 
 
@@ -259,10 +265,68 @@ class GenericUnpackerCore:
         # A real import address table is a run of slots, so we drop every slot that has no neighbor.
         rvas = {imp.iat_rva for imp in found}
         found = [imp for imp in found if imp.iat_rva - size in rvas or imp.iat_rva + size in rvas]
+        found = self._drop_copies_in_packed_table(image, found)
         self._cell_of_target = {}
         for imp in found:
             self._cell_of_target.setdefault(view[imp.iat_rva // size], imp.iat_rva)
         return found
+
+    def _packed_import_table(self) -> set[int]:
+        """
+        This method returns the RVAs of the slots of the import table of the packed file.
+        """
+        pe = self.emu.pe
+        base = pe.OPTIONAL_HEADER.ImageBase
+        return {imp.address - base for entry in getattr(pe, "DIRECTORY_ENTRY_IMPORT", []) for imp in entry.imports}
+
+    def _drop_copies_in_packed_table(self, image: bytearray, found: list[RecoveredImport]) -> list[RecoveredImport]:
+        """
+        A protector can keep the imports of the program in the import table of the packed file and also fill the
+        import address table of the program at run time. The loader fills the first table and the program only uses
+        the second table, so every import has two slots.
+
+        We drop a slot of the import table of the packed file when no instruction reads the slot and the same import
+        has a slot outside the import table of the packed file.
+        """
+        packed_table = self._packed_import_table()
+        elsewhere = {(imp.dll, imp.name, imp.ordinal) for imp in found if imp.iat_rva not in packed_table}
+        copies = {
+            imp.iat_rva
+            for imp in found
+            if imp.iat_rva in packed_table and (imp.dll, imp.name, imp.ordinal) in elsewhere
+        }
+        if not copies:
+            return found
+        copies -= self._slots_read_by_code(image, copies)
+        return [imp for imp in found if imp.iat_rva not in copies]
+
+    def _slots_read_by_code(self, image: bytearray, slots: set[int]) -> set[int]:
+        """
+        This method returns the slots that an instruction in an executable section reads with an absolute or
+        RIP-relative operand.
+        We match byte patterns instead of disassembling, so data that looks like such an instruction also counts.
+        """
+        emu = self.emu
+        read: set[int] = set()
+        for section in emu.pe.sections:
+            if not section.Characteristics & pefile.SECTION_CHARACTERISTICS["IMAGE_SCN_MEM_EXECUTE"]:
+                continue
+            rva = section.VirtualAddress
+            code = bytes(image[rva : rva + max(section.Misc_VirtualSize, section.SizeOfRawData)])
+            for match in _SLOT_READ_RE.finditer(code):
+                if emu.is_64bit:
+                    # the operand is relative to the end of the 6-byte instruction
+                    slot = rva + match.start() + 6 + struct.unpack("<i", match.group(1))[0]
+                else:
+                    slot = struct.unpack("<I", match.group(1))[0] - emu.image_base
+                if slot in slots:
+                    read.add(slot)
+            if not emu.is_64bit:
+                for match in _SLOT_READ_EAX_RE.finditer(code):
+                    slot = struct.unpack("<I", match.group(1))[0] - emu.image_base
+                    if slot in slots:
+                        read.add(slot)
+        return read
 
     def _restore_calls(self, image: bytearray) -> int:
         """
