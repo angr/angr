@@ -295,6 +295,23 @@ class TestIcicleExceptions(test_emulation.TestExceptions):
             assert emu.trace_to_api(region + offset) is None
         assert len(emu.vm.lifted_instructions()) - before < 200
 
+    def test_panic_of_icicle_stops_the_run(self):
+        # fbld [ebp - 0x56]; ret
+        # Icicle panics on fbld with the SLEIGH files of some pypcode versions.
+        emu = emulator("blank_0x40.exe")
+        emu.start()
+        code = IMAGE_BASE + CODE_RVA
+        emu.write(code, b"\xdf\x65\xaa\xc3")
+        emu.write(code + 0x800, b"\x99" * 10)
+        emu.set_reg("ebp", code + 0x856)
+        pc = emu.pc
+        assert emu.trace_to_api(code) is None
+        assert emu.pc == pc
+        stop = emu.run(max_blocks=1000)
+        assert stop.reason in (StopReason.ERROR, StopReason.RETURNED), stop
+        if stop.reason is StopReason.ERROR:
+            assert stop.detail == f"Icicle cannot run the instruction at {code:#x}"
+
     def test_returns(self):
         # mov eax, 7; ret
         emu = emulator("mov_eax_7.exe")

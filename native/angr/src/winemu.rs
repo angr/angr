@@ -4,7 +4,13 @@
 //! The run loop returns to Python at breakpoints, faults, traps and the end of the budget.
 //! When the guest writes into lifted code, we drop that lifted code and finish the write.
 
-use std::{cell::Cell, collections::HashMap, path::PathBuf, rc::Rc};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::PathBuf,
+    rc::Rc,
+};
 
 use icicle_vm::cpu::{
     Cpu, Exception, ExceptionCode, Regs, ValueSource,
@@ -35,6 +41,7 @@ pub const EXIT_EXCEPTION: u8 = 3;
 pub const EXIT_PRIVILEGED: u8 = 4;
 pub const EXIT_HALT: u8 = 5;
 pub const EXIT_OTHER: u8 = 6;
+pub const EXIT_PANIC: u8 = 7;
 
 /// Fault categories in the `code` of an `EXIT_EXCEPTION`.
 pub const FAULT_READ: u32 = 1;
@@ -953,6 +960,107 @@ impl WinVm {
         }
         exit
     }
+
+    /// Icicle panics on an instruction whose SLEIGH specification Icicle cannot run. We report
+    /// the panic as `EXIT_PANIC`.
+    fn exit_or_panic(&mut self, exit: std::thread::Result<(u8, u32, u64)>) -> (u8, u32, u64) {
+        exit.unwrap_or_else(|_| {
+            self.vm.icount_limit = u64::MAX;
+            (EXIT_PANIC, 0, 0)
+        })
+    }
+
+    fn run_guest(&mut self, budget: u64) -> (u8, u32, u64) {
+        let limit = self.vm.cpu.icount.saturating_add(budget);
+        if self.vm.code.breakpoints.contains(&self.vm.cpu.read_pc()) {
+            self.step_over_breakpoint();
+        }
+        let mut pending = None;
+        loop {
+            let exit = match pending.take() {
+                Some(exit) => exit,
+                None => {
+                    self.vm.icount_limit = limit;
+                    self.runs += 1;
+                    let exit = self.vm.run();
+                    self.vm.icount_limit = u64::MAX;
+                    exit
+                }
+            };
+            match exit {
+                icicle_vm::VmExit::InstructionLimit => return (EXIT_LIMIT, 0, 0),
+                icicle_vm::VmExit::Breakpoint => return (EXIT_BREAKPOINT, 0, 0),
+                icicle_vm::VmExit::Halt => return (EXIT_HALT, 0, 0),
+                icicle_vm::VmExit::UnhandledException((code, value)) => match code {
+                    // Icicle reports a store into lifted code as either of these exceptions,
+                    // depending on the TLB state
+                    ExceptionCode::SelfModifyingCode => {
+                        pending = self.on_smc(value, limit);
+                        self.vm.icount_limit = u64::MAX;
+                        continue;
+                    }
+                    ExceptionCode::WritePerm if self.is_code_store(value) => {
+                        pending = self.on_smc(value, limit);
+                        self.vm.icount_limit = u64::MAX;
+                        continue;
+                    }
+                    ExceptionCode::Environment if value == ENV_TRAP_FLAG => {
+                        // the CPU runs the instruction after the instruction that set the flag,
+                        // and then the trap fires
+                        self.vm.cpu.exception.clear();
+                        // we stopped inside the instruction that set the flag, so the first step
+                        // only finishes that instruction
+                        let setter = self.vm.cpu.read_pc();
+                        let mut exit = self.vm.step(1);
+                        if matches!(exit, icicle_vm::VmExit::InstructionLimit)
+                            && self.vm.cpu.read_pc() != setter
+                            && self.vm.cpu.block_offset != 0
+                        {
+                            exit = self.vm.step(1);
+                        }
+                        return match exit {
+                            icicle_vm::VmExit::InstructionLimit | icicle_vm::VmExit::Breakpoint => {
+                                (EXIT_TRAP_FLAG, 0, 0)
+                            }
+                            icicle_vm::VmExit::UnhandledException((code, value)) => {
+                                fault(code, value)
+                            }
+                            other => (EXIT_OTHER, other_code(other), 0),
+                        };
+                    }
+                    ExceptionCode::Environment if value == ENV_PRIVILEGED => {
+                        return (EXIT_PRIVILEGED, 0, 0);
+                    }
+                    ExceptionCode::Environment if value == ENV_INVALID => {
+                        return (EXIT_EXCEPTION, FAULT_INVALID, self.vm.cpu.read_pc());
+                    }
+                    ExceptionCode::InvalidInstruction if self.lift_redundant_prefixes(value) => {
+                        self.vm.cpu.write_pc(value);
+                        continue;
+                    }
+                    code => return fault(code, value),
+                },
+                other => return (EXIT_OTHER, other_code(other), 0),
+            }
+        }
+    }
+
+    fn step_guest(&mut self) -> (u8, u32, u64) {
+        match self.step_over_breakpoint() {
+            icicle_vm::VmExit::InstructionLimit | icicle_vm::VmExit::Breakpoint => {
+                (EXIT_LIMIT, 0, 0)
+            }
+            icicle_vm::VmExit::UnhandledException((code, value)) => match code {
+                ExceptionCode::Environment if value == ENV_PRIVILEGED => (EXIT_PRIVILEGED, 0, 0),
+                ExceptionCode::Environment if value == ENV_INVALID => {
+                    (EXIT_EXCEPTION, FAULT_INVALID, self.vm.cpu.read_pc())
+                }
+                ExceptionCode::Environment if value == ENV_TRAP_FLAG => (EXIT_LIMIT, 0, 0),
+                code => fault(code, value),
+            },
+            other => (EXIT_OTHER, other_code(other), 0),
+        }
+    }
 }
 
 #[pymethods]
@@ -1408,96 +1516,14 @@ impl WinVm {
     /// category and `value` is the address of the fault.
     pub fn run(&mut self, py: Python<'_>, budget: u64) -> (u8, u32, u64) {
         let _ = py;
-        let limit = self.vm.cpu.icount.saturating_add(budget);
-        if self.vm.code.breakpoints.contains(&self.vm.cpu.read_pc()) {
-            self.step_over_breakpoint();
-        }
-        let mut pending = None;
-        loop {
-            let exit = match pending.take() {
-                Some(exit) => exit,
-                None => {
-                    self.vm.icount_limit = limit;
-                    self.runs += 1;
-                    let exit = self.vm.run();
-                    self.vm.icount_limit = u64::MAX;
-                    exit
-                }
-            };
-            match exit {
-                icicle_vm::VmExit::InstructionLimit => return (EXIT_LIMIT, 0, 0),
-                icicle_vm::VmExit::Breakpoint => return (EXIT_BREAKPOINT, 0, 0),
-                icicle_vm::VmExit::Halt => return (EXIT_HALT, 0, 0),
-                icicle_vm::VmExit::UnhandledException((code, value)) => match code {
-                    // Icicle reports a store into lifted code as either of these exceptions,
-                    // depending on the TLB state
-                    ExceptionCode::SelfModifyingCode => {
-                        pending = self.on_smc(value, limit);
-                        self.vm.icount_limit = u64::MAX;
-                        continue;
-                    }
-                    ExceptionCode::WritePerm if self.is_code_store(value) => {
-                        pending = self.on_smc(value, limit);
-                        self.vm.icount_limit = u64::MAX;
-                        continue;
-                    }
-                    ExceptionCode::Environment if value == ENV_TRAP_FLAG => {
-                        // the CPU runs the instruction after the instruction that set the flag,
-                        // and then the trap fires
-                        self.vm.cpu.exception.clear();
-                        // we stopped inside the instruction that set the flag, so the first step
-                        // only finishes that instruction
-                        let setter = self.vm.cpu.read_pc();
-                        let mut exit = self.vm.step(1);
-                        if matches!(exit, icicle_vm::VmExit::InstructionLimit)
-                            && self.vm.cpu.read_pc() != setter
-                            && self.vm.cpu.block_offset != 0
-                        {
-                            exit = self.vm.step(1);
-                        }
-                        return match exit {
-                            icicle_vm::VmExit::InstructionLimit | icicle_vm::VmExit::Breakpoint => {
-                                (EXIT_TRAP_FLAG, 0, 0)
-                            }
-                            icicle_vm::VmExit::UnhandledException((code, value)) => {
-                                fault(code, value)
-                            }
-                            other => (EXIT_OTHER, other_code(other), 0),
-                        };
-                    }
-                    ExceptionCode::Environment if value == ENV_PRIVILEGED => {
-                        return (EXIT_PRIVILEGED, 0, 0);
-                    }
-                    ExceptionCode::Environment if value == ENV_INVALID => {
-                        return (EXIT_EXCEPTION, FAULT_INVALID, self.vm.cpu.read_pc());
-                    }
-                    ExceptionCode::InvalidInstruction if self.lift_redundant_prefixes(value) => {
-                        self.vm.cpu.write_pc(value);
-                        continue;
-                    }
-                    code => return fault(code, value),
-                },
-                other => return (EXIT_OTHER, other_code(other), 0),
-            }
-        }
+        let exit = catch_unwind(AssertUnwindSafe(|| self.run_guest(budget)));
+        self.exit_or_panic(exit)
     }
 
     /// This method executes one instruction and returns the same tuple as `run`.
     pub fn step(&mut self) -> (u8, u32, u64) {
-        match self.step_over_breakpoint() {
-            icicle_vm::VmExit::InstructionLimit | icicle_vm::VmExit::Breakpoint => {
-                (EXIT_LIMIT, 0, 0)
-            }
-            icicle_vm::VmExit::UnhandledException((code, value)) => match code {
-                ExceptionCode::Environment if value == ENV_PRIVILEGED => (EXIT_PRIVILEGED, 0, 0),
-                ExceptionCode::Environment if value == ENV_INVALID => {
-                    (EXIT_EXCEPTION, FAULT_INVALID, self.vm.cpu.read_pc())
-                }
-                ExceptionCode::Environment if value == ENV_TRAP_FLAG => (EXIT_LIMIT, 0, 0),
-                code => fault(code, value),
-            },
-            other => (EXIT_OTHER, other_code(other), 0),
-        }
+        let exit = catch_unwind(AssertUnwindSafe(|| self.step_guest()));
+        self.exit_or_panic(exit)
     }
 
     /// This method saves a snapshot of memory and registers for a run that we later discard.
@@ -1620,6 +1646,7 @@ pub fn winemu(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("EXIT_PRIVILEGED", EXIT_PRIVILEGED)?;
     m.add("EXIT_HALT", EXIT_HALT)?;
     m.add("EXIT_OTHER", EXIT_OTHER)?;
+    m.add("EXIT_PANIC", EXIT_PANIC)?;
     m.add("FAULT_READ", FAULT_READ)?;
     m.add("FAULT_WRITE", FAULT_WRITE)?;
     m.add("FAULT_EXEC", FAULT_EXEC)?;

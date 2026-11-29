@@ -352,6 +352,8 @@ class IcicleWindowsEmulator(WindowsEmulator):
                 stop = self._on_vm_fault(code, value)
                 if stop is not None:
                     return stop
+            elif kind == winemu.EXIT_PANIC:
+                return EmulationStop(StopReason.ERROR, vm.pc, f"Icicle cannot run the instruction at {vm.pc:#x}")
             else:
                 return EmulationStop(StopReason.ERROR, vm.pc, f"Icicle exit {kind}/{code}")
 
