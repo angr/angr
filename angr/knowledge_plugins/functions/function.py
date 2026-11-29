@@ -114,6 +114,42 @@ def _node_delta(node: CodeNode) -> int:
     return node.delta if isinstance(node, BlockNode) else 0
 
 
+def is_rust_function_name(name: str) -> bool:
+    """
+    Determines if a function name follows Rust mangling conventions.
+    """
+    # 1. Check for Rust v0 mangling (Newer standard, e.g., _RNvCs...)
+    # Starts with _R followed by alphanumeric/underscores
+    if name.startswith("_R"):
+        return True
+
+    # 2. Check for Legacy/Itanium mangling (Standard, e.g., _ZN3std2io...)
+    # Rust legacy symbols almost always start with _ZN
+    if name.startswith("_ZN"):
+        # To distinguish from C++, look for the specific Rust hash pattern at the end.
+        # Rust legacy symbols typically end with 'h' followed by 16 hex characters.
+        # Example: _ZN3std2io5stdio6_print17h560ab85309735912E
+        rust_hash_pattern = re.compile(r"h[0-9a-fA-F]{16}E?$")
+        if rust_hash_pattern.search(name):
+            return True
+
+        # Fallback: If no hash is found, it *might* still be Rust (unhashed symbols),
+        # but _ZN is shared with C++.
+        # You might optionally check for common Rust crates in the name here.
+
+    return False
+
+
+def demangle_function_name(name: str) -> str:
+    """
+    Demangle a function name. The name is returned unchanged if it is not a mangled name.
+    """
+    if is_rust_function_name(name):
+        return demangle(name)
+    ast = pydemumble.demangle(name).strip()
+    return ast or name
+
+
 def dirty_func(func):
     @wraps(func)
     def wrapper(self, *args, **kwargs):
@@ -2657,28 +2693,7 @@ class Function(FunctionCore, Serializable):
         """
         Determines if the function name follows Rust mangling conventions.
         """
-        name = self.name
-
-        # 1. Check for Rust v0 mangling (Newer standard, e.g., _RNvCs...)
-        # Starts with _R followed by alphanumeric/underscores
-        if name.startswith("_R"):
-            return True
-
-        # 2. Check for Legacy/Itanium mangling (Standard, e.g., _ZN3std2io...)
-        # Rust legacy symbols almost always start with _ZN
-        if name.startswith("_ZN"):
-            # To distinguish from C++, look for the specific Rust hash pattern at the end.
-            # Rust legacy symbols typically end with 'h' followed by 16 hex characters.
-            # Example: _ZN3std2io5stdio6_print17h560ab85309735912E
-            rust_hash_pattern = re.compile(r"h[0-9a-fA-F]{16}E?$")
-            if rust_hash_pattern.search(name):
-                return True
-
-            # Fallback: If no hash is found, it *might* still be Rust (unhashed symbols),
-            # but _ZN is shared with C++.
-            # You might optionally check for common Rust crates in the name here.
-
-        return False
+        return is_rust_function_name(self.name)
 
     @staticmethod
     def _rust_fmt_node(node):
@@ -2725,10 +2740,7 @@ class Function(FunctionCore, Serializable):
 
     @property
     def demangled_name(self):
-        if self.is_rust_function():
-            return demangle(self.name)
-        ast = pydemumble.demangle(self.name).strip()
-        return ast or self.name
+        return demangle_function_name(self.name)
 
     @property
     def short_name(self):
