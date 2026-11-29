@@ -26,9 +26,13 @@ from angr.utils.smart_cache import SmartLRUCache
 
 from .function import Function, FunctionRecord
 from .function_index import (
+    FLAG_ALIGNMENT,
+    FLAG_SIMPROCEDURE,
+    FLAG_SYSCALL,
     AnyFunctionIndex,
     ChangeCursor,
     FunctionAddrsView,
+    function_flags,
     make_function_index,
     make_function_index_for_keys,
 )
@@ -951,7 +955,14 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         for func in self._function_map.values():
             func._function_manager = self
             addr = func.addr
-            index.function_added(addr, func.returning, func.local_block_count(), func.from_signature, func.name)
+            index.function_added(
+                addr,
+                func.returning,
+                func.local_block_count(),
+                func.from_signature,
+                func.name,
+                function_flags(func.is_syscall, func.is_simprocedure, func.is_alignment),
+            )
             for old_name in func.previous_names:
                 index.add_old_name_addr(old_name, addr)
             info = func._info_data()
@@ -1039,6 +1050,48 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         stubs = list(obj.reverse_plt) if isinstance(obj, (cle.MetaELF, cle.MachO)) else None
         self._index.cache_plt_range(obj.min_addr, obj.max_addr, stubs)
         return self._index.is_plt_addr(addr)
+
+    def set_function_flag(self, addr: K, flag: int, v: bool) -> None:
+        """
+        Update one cached flag of a function. Called by the setters of Function.is_syscall, Function.is_simprocedure
+        and Function.is_alignment.
+
+        :param addr:    Address of the function.
+        :param flag:    FLAG_SYSCALL, FLAG_SIMPROCEDURE or FLAG_ALIGNMENT.
+        :param v:       The new value of the flag.
+        """
+        self._index.set_flag(addr, flag, v)
+
+    def set_function_flags(self, addr: K, flags: int) -> None:
+        self._index.set_flags(addr, flags)
+
+    def _flag_cached(self, addr: K, flag: int) -> bool:
+        flags = self._index.flags(addr)
+        if flags is None:
+            func = self._function_map.get(addr, None, meta_only=True)
+            if func is None:
+                return False
+            flags = function_flags(func.is_syscall, func.is_simprocedure, func.is_alignment)
+            self._index.set_flags(addr, flags)
+        return bool(flags & flag)
+
+    def is_syscall_cached(self, addr: K) -> bool:
+        """
+        Whether a function is a syscall, without loading the Function object.
+        """
+        return self._flag_cached(addr, FLAG_SYSCALL)
+
+    def is_simprocedure_cached(self, addr: K) -> bool:
+        """
+        Whether a function is a SimProcedure, without loading the Function object.
+        """
+        return self._flag_cached(addr, FLAG_SIMPROCEDURE)
+
+    def is_alignment_cached(self, addr: K) -> bool:
+        """
+        Whether a function is an alignment function, without loading the Function object.
+        """
+        return self._flag_cached(addr, FLAG_ALIGNMENT)
 
     def get_binary_name_cached(self, addr: int) -> str | None:
         found, name = self._index.binary_name_cached(addr)
@@ -1366,6 +1419,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
             func.local_block_count(),
             func.from_signature,
             func.name,
+            function_flags(func.is_syscall, func.is_simprocedure, func.is_alignment),
         )
 
         # update key function address cache

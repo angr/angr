@@ -38,7 +38,7 @@ from angr.rustylib.recovery_functions import (
 )
 
 from .function import Function, FunctionInfo, PrototypeSource, _node_key
-from .function_index import ChangeCursor
+from .function_index import FLAG_ALIGNMENT, FLAG_SYSCALL, ChangeCursor
 from .function_manager import FunctionManager, _missing
 
 if TYPE_CHECKING:
@@ -702,6 +702,16 @@ class RecoveryFunctionManager(FunctionManager[int]):
         func = self._create(addr)
         if syscall:
             func.is_syscall = True
+
+    def _flag_cached(self, addr: int, flag: int) -> bool:
+        store = self._store
+        if not store.contains(addr):
+            return False
+        if flag == FLAG_ALIGNMENT:
+            return store.is_alignment(addr)
+        if flag == FLAG_SYSCALL:
+            return store.is_syscall(addr)
+        return store.is_simprocedure(addr)
 
     def _function_added(self, func: Function):
         self._index.set_from_signature(func.addr, func.from_signature)
