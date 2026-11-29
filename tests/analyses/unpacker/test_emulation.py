@@ -2087,6 +2087,22 @@ class TestExceptions(unittest.TestCase):
         # the CPU takes the trap after the instruction that follows popfd
         assert emu.read_u32(cell + 4) == IMAGE_BASE + CODE_RVA + 17 + stepped_size
 
+    def test_write_to_read_only_page(self):
+        # mov dword [eax], 0x11223344; ret
+        emu = emulator()
+        code = emu.alloc(0x1000, perms=7)
+        data = emu.alloc(0x1000)
+        emu.write(code, bytes.fromhex("c7 00 44 33 22 11 c3"))
+        emu.write(data, b"read-only")
+        emu.protect(data, 0x1000, 1)
+        emu.call_guest(code, (), lambda _: None)
+        emu.set_reg("eax", data)
+        stop = emu.run(max_blocks=64)
+        assert stop.reason is StopReason.ERROR
+        assert stop.detail == f"unhandled exception 0xc0000005 at {code:#x}", stop
+        # the write did not happen, and the engine did not change the bytes when the engine undid the block
+        assert emu.read(data, 9) == b"read-only"
+
     def test_hlt_faults_at_the_instruction(self):
         # nop; hlt; ret
         emu = emulator("hlt.exe")
