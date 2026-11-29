@@ -1471,6 +1471,25 @@ class TestImportRecovery(unittest.TestCase):
         layer = core._snapshot(None, IMAGE_BASE + CODE_RVA)  # pylint:disable=protected-access
         assert [imp.iat_rva for imp in layer.imports] == [0x2100]
 
+    def test_lone_slot_of_packed_table_is_an_import(self):
+        core = GenericUnpackerCore(sample_path("import_recovery_constants.exe"), engine=ENGINE)
+        emu = core.emu
+        emu.start()
+        kernel32 = emu.load_module("kernel32.dll")
+        sleep, close = emu.resolve_export(kernel32, "Sleep"), emu.resolve_export(kernel32, "CloseHandle")
+        assert sleep is not None and close is not None
+        data = IMAGE_BASE + 0x2000
+        emu.write(data, struct.pack("<I", sleep))
+        emu.write(data + 0x100, struct.pack("<I", close))
+
+        def slots() -> list[int]:
+            layer = core._snapshot(None, IMAGE_BASE + CODE_RVA)  # pylint:disable=protected-access
+            return [imp.iat_rva for imp in layer.imports]
+
+        assert not slots()
+        with mock.patch.object(core, "_packed_import_table", return_value={0x2000}):
+            assert slots() == [0x2000]
+
     def test_wrappers_in_protector_section(self):
         # the sample has an empty writable .text at 0x1000 and the section .stub at 0x3000, which we do not watch
         core = GenericUnpackerCore(sample_path("import_recovery_wrapped.exe"), engine=ENGINE)

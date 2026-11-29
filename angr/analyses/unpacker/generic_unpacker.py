@@ -384,9 +384,11 @@ class GenericUnpackerCore:
             else:
                 found.append(RecoveredImport(idx * size, module.name, None, ordinal))
         # A real import address table is a run of slots, so we drop a slot that has no neighbor unless an instruction
-        # reads the slot. A DLL with one import has a slot with no neighbor.
+        # reads the slot or the slot is in the import table of the packed file. A DLL with one import has a slot with
+        # no neighbor.
         rvas = {imp.iat_rva for imp in found}
         lone = {rva for rva in rvas if rva - size not in rvas and rva + size not in rvas}
+        lone -= self._packed_import_table()
         lone -= self._slots_read_by_code(image, lone)
         found = [imp for imp in found if imp.iat_rva not in lone]
         found = self._drop_copies_in_packed_table(image, found)
