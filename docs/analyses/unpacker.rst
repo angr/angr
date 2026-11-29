@@ -135,6 +135,7 @@ Results
      - The entry function of the program returned.
    * - ``StopReason.BUDGET``
      - The time limit ran out.
+       The time limits are ``timeout``, ``settle_timeout`` and ``return_timeout``.
    * - ``StopReason.ERROR``
      - The program crashed, or the program did something that the emulator cannot handle.
        ``stop.detail`` says what happened.
@@ -171,6 +172,11 @@ All of the unpackers that run the program accept these options.
    The emulator that runs the program.
    The value is ``"unicorn"``, which is the default, or ``"icicle"``.
    See `Choosing the Emulator`_.
+
+``return_timeout``
+   How long in seconds the program keeps running after the start-up code calls a function of the real code.
+   The default is 20 seconds.
+   See `Finding the Original Entry Point`_.
 
 ``exports_dir``
    A directory with your own lists of Windows functions.
@@ -284,6 +290,7 @@ GenericUnpacker
 ``GenericUnpacker`` makes no assumption about the tool that packed the file.
 ``GenericUnpacker`` runs the program and watches every section that the start-up code might restore.
 When the program jumps into a section whose contents changed since the program started, ``GenericUnpacker`` saves the memory of the program and reports the target of the jump as the original entry point.
+`Finding the Original Entry Point`_ describes the case in which the program makes such a jump more than once.
 
 The extra option ``settle_timeout`` is how long the program keeps running after this jump, in case the program was packed more than once.
 The default is 20 seconds.
@@ -345,6 +352,32 @@ The code is readable, but the entry point of the file still points at the start-
    >>> len(static.unpacked)
    24576
 
+Finding the Original Entry Point
+--------------------------------
+
+The start-up code of a packer usually ends with a jump to the original entry point.
+Before this jump, the start-up code removes everything that the start-up code put on the stack.
+The real program then starts with the same stack that Windows gave to the packed program.
+
+Some protection tools run restored code before this jump.
+For example, VMProtect can rewrite the first instructions of the real program into the private instruction set of VMProtect.
+The interpreter of VMProtect then calls an ordinary function of the real program before the rest of the real program starts.
+As another example, the start-up code of a packer can have a second part that the packer stores in the same section as the real program.
+
+For this reason, the unpacker looks at the stack when the program first jumps into restored code.
+If the stack is the same as at the start of the program, the unpacker reports the target of the jump as the original entry point.
+If the program has more on the stack, the unpacker saves the memory of the program and lets the program continue.
+When the program later jumps into the same section with the same stack as at the start of the program, the unpacker saves the memory again and reports the target of this jump as the original entry point.
+If the program never makes such a jump, the unpacker reports the target of the first jump.
+
+After the first jump, the program continues for ``settle_timeout`` seconds.
+If the value on top of the stack is a return address in the start-up code, the start-up code called the restored code, and the program continues for ``return_timeout`` seconds instead when ``return_timeout`` is longer.
+During this extra time, the unpacker only saves the memory again when the program jumps into restored code with the same stack as at the start of the program.
+``VMProtectUnpacker`` and ``ThemidaUnpacker`` use a ``settle_timeout`` of 0, so these two unpackers only let the program continue after such a call.
+
+When a protection tool rewrote the first instructions of the real program, the original entry point no longer exists as ordinary code.
+The unpacker then reports the first ordinary code that runs with the same stack as at the start of the program.
+
 Programs Packed More Than Once
 ------------------------------
 
@@ -353,6 +386,7 @@ For example, a program is compressed first and then protected with another tool.
 Running a program that is packed several times restores the code in several steps.
 Each time the program jumps into newly restored code, the unpacker saves the memory of the program.
 Each saved copy of the memory is called a *layer*.
+The copies of the memory that `Finding the Original Entry Point`_ describes are layers too.
 ``layers`` lists the layers in the order in which the unpacker saved the layers.
 
 ``unpacked`` and ``oep`` come from the layer that is most likely the real program.
@@ -422,6 +456,9 @@ Limitations
   angr answers the checks that angr knows about, but a program may still notice the emulator and quit early.
   In this case, ``stop.reason`` is ``StopReason.EXITED`` and ``oep`` is ``None``.
 * Functions that a protection tool rewrote into a private instruction set stay rewritten in the unpacked file.
+* The unpacker recognizes the original entry point by the stack, as `Finding the Original Entry Point`_ describes.
+  A program can jump to the original entry point with more on the stack than at the start of the program.
+  The unpacker then reports the first restored code that the program ran, which can be a part of the start-up code.
 * The rebuilt import table can be incomplete.
   Protection tools hide the calls to Windows functions in several ways, and angr cannot trace every hidden call back to a Windows function.
 * angr only supports Windows executables for x86 and x86-64 processors.
