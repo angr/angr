@@ -92,6 +92,20 @@ class TestFunctionFlags(unittest.TestCase):
         assert _flags(fm, PLAIN) == (False, False, False)
         assert _flags(fm, 0x12345) == (False, False, False)
 
+    def test_demangled_name_without_loading(self):
+        proj = self._project()
+        fm = proj.kb.functions
+        mangled = "_ZN3foo3barEv"
+        fm[PLAIN].name = mangled
+        assert fm[PLAIN].demangled_name == "foo::bar()"
+        fm[ALIGNMENT].name = "plain_name"
+        fm.cache_limit = 1
+        assert fm.spilled_function_count > 0
+        self._assert_no_loads(fm)
+        assert fm.get_func_demangled_name(PLAIN) == "foo::bar()"
+        assert fm.get_func_demangled_name(ALIGNMENT) == "plain_name"
+        assert fm.get_func_demangled_name(0x12345) is None
+
     def test_copied_function(self):
         fm = self._project().kb.functions
         copied = fm[ALIGNMENT].copy()
