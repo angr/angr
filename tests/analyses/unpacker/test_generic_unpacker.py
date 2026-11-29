@@ -5,6 +5,7 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses.unpacker"  # pylint:disable=redefined-builtin
 
 import os
+import time
 import unittest
 
 import pefile
@@ -84,6 +85,100 @@ class TestGenericUnpacker(unittest.TestCase):
             pe = pefile.PE(data=unpacker.unpacked)
             assert pe.OPTIONAL_HEADER.AddressOfEntryPoint == STUB_RVA
             assert pe.sections[0].get_data()[: len(code)] == code
+
+
+class TestLayerBelowEntryStackLevel(unittest.TestCase):
+    """
+    The samples whose packed .text is first entered with more on the stack than at the process entry.
+    """
+
+    HELPER = IMAGE_BASE + TEXT_RVA + 0x900
+    OEP = IMAGE_BASE + OEP_RVA
+
+    def _run(self, name: str, engine: Engine, **timeouts: float) -> GenericUnpackerCore:
+        core = GenericUnpackerCore(sample_path(name), engine=engine)
+        core.run(timeout=30, **timeouts)
+        return core
+
+    def test_helper_call_then_jump_to_oep(self):
+        # The entry stub decrypts .text, calls a helper function of .text and then jumps to the OEP.
+        name = "xor_packed_helper_then_entry.exe"
+        code = xor_packed_code(name)
+        for engine in ENGINES:
+            # we find the OEP without any time to settle because the entry stub called the first layer
+            core = self._run(name, engine, settle_timeout=0)
+            assert [layer.oep for layer in core.layers] == [self.HELPER, self.OEP]
+            assert core.stop is not None
+            assert core.stop.reason is StopReason.EXEC_TRAP
+            final = core.final_layer
+            assert final is not None
+            assert final.oep == self.OEP
+            pe = pefile.PE(data=final.rebuild(IMAGE_BASE))
+            assert pe.OPTIONAL_HEADER.AddressOfEntryPoint == OEP_RVA
+            assert pe.sections[0].get_data()[: len(code)] == code
+
+    def test_helper_calls_only(self):
+        # The entry stub calls two helper functions of .text and returns. The second call starts with less on the
+        # stack than the first call, and nothing jumps to the OEP.
+        for engine in ENGINES:
+            core = self._run("xor_packed_helper_then_return.exe", engine, settle_timeout=5)
+            assert [layer.oep for layer in core.layers] == [self.HELPER]
+            assert core.stop is not None
+            assert core.stop.reason is StopReason.RETURNED
+
+    def test_helper_calls_another_packed_section(self):
+        # The entry stub calls a helper function of the second packed section and returns. The helper function calls
+        # a function of .text.
+        name = "xor_packed_helper_calls_other_section.exe"
+        helper = IMAGE_BASE + 0x2900
+        for engine in ENGINES:
+            # after the time to settle, a layer must start at the stack level of the entry point
+            core = self._run(name, engine, settle_timeout=0)
+            assert [layer.oep for layer in core.layers] == [helper]
+            assert core.stop is not None
+            assert core.stop.reason is StopReason.RETURNED
+            # within the time to settle, the first jump into each packed section is a layer
+            core = self._run(name, engine, settle_timeout=5)
+            assert [layer.oep for layer in core.layers] == [helper, self.HELPER]
+
+    def test_return_timeout(self):
+        # The entry stub calls a helper function of .text and then loops forever.
+        for engine in ENGINES:
+            core = GenericUnpackerCore(sample_path("xor_packed_helper_then_spin.exe"), engine=engine)
+            started = time.monotonic()
+            core.run(timeout=30, settle_timeout=0, return_timeout=0.5)
+            seconds = time.monotonic() - started
+            assert [layer.oep for layer in core.layers] == [self.HELPER]
+            assert core.stop is not None
+            assert core.stop.reason is StopReason.BUDGET
+            assert core.layers[0].seconds + 0.5 <= seconds < core.layers[0].seconds + 10
+
+    def test_no_wait_for_a_layer_that_nothing_called(self):
+        # The entry stub pushes the registers and jumps to the second stage. The top of the stack is not a return
+        # address in the entry stub, so we stop at the second stage when there is no time to settle.
+        for engine in ENGINES:
+            core = self._run("xor_packed_two_stages.exe", engine, settle_timeout=0)
+            assert [layer.oep for layer in core.layers] == [IMAGE_BASE + TEXT_RVA + 0x1FFC]
+            assert core.stop is not None
+            assert core.stop.reason is StopReason.EXEC_TRAP
+
+    def test_second_stage_in_the_packed_section(self):
+        # The second stage is in the second page of .text and its first instruction ends in the third page. The
+        # second stage pops the registers and jumps to the OEP in the first page. The OEP calls a function.
+        proj = angr.Project(sample_path("xor_packed_two_stages.exe"), auto_load_libs=False)
+        for engine in ENGINES:
+            unpacker = proj.analyses.GenericUnpacker(timeout=30, settle_timeout=5, engine=engine)
+            assert [layer.oep for layer in unpacker.layers] == [IMAGE_BASE + TEXT_RVA + 0x1FFC, self.OEP]
+            assert unpacker.oep == self.OEP
+            assert unpacker.stop is not None
+            assert unpacker.stop.reason is StopReason.RETURNED
+
+    def test_watches_end_with_the_run(self):
+        # After the run we watch neither the entry stub nor the section of the layer.
+        for engine in ENGINES:
+            core = self._run("xor_packed_helper_then_spin.exe", engine, settle_timeout=0, return_timeout=0.2)
+            stop = core.emu.run(max_blocks=64)
+            assert stop.reason is StopReason.BUDGET
 
 
 class TestUnpackerFacade(unittest.TestCase):

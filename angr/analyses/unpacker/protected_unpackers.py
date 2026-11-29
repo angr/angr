@@ -77,6 +77,7 @@ class VMProtectUnpacker(EmulatingUnpacker):
         icicle_jit_threshold: int = 32,
         icicle_thread_slice: int = 4_000_000,
         exports_dir: str | None = None,
+        return_timeout: float = 20.0,
     ):
         self.method: str | None = None
         self.static_result: VMProtectStaticResult | None = None
@@ -89,6 +90,7 @@ class VMProtectUnpacker(EmulatingUnpacker):
             icicle_jit_threshold=icicle_jit_threshold,
             icicle_thread_slice=icicle_thread_slice,
             exports_dir=exports_dir,
+            return_timeout=return_timeout,
         )
 
     def _sections_to_watch(self) -> set[int] | None:
@@ -126,6 +128,7 @@ class ThemidaUnpacker(EmulatingUnpacker):
         icicle_jit_threshold: int = 32,
         icicle_thread_slice: int = 4_000_000,
         exports_dir: str | None = None,
+        return_timeout: float = 20.0,
     ):
         super().__init__(
             timeout=timeout,
@@ -135,6 +138,7 @@ class ThemidaUnpacker(EmulatingUnpacker):
             icicle_jit_threshold=icicle_jit_threshold,
             icicle_thread_slice=icicle_thread_slice,
             exports_dir=exports_dir,
+            return_timeout=return_timeout,
         )
 
     def _sections_to_watch(self) -> set[int] | None:
@@ -157,6 +161,7 @@ class Unpacker(EmulatingUnpacker):
         icicle_jit_threshold: int = 32,
         icicle_thread_slice: int = 4_000_000,
         exports_dir: str | None = None,
+        return_timeout: float = 20.0,
     ):
         self.info: PackerInfo | None = None
         self.unpacker: EmulatingUnpacker | None = None
@@ -167,6 +172,7 @@ class Unpacker(EmulatingUnpacker):
             icicle_jit_threshold=icicle_jit_threshold,
             icicle_thread_slice=icicle_thread_slice,
             exports_dir=exports_dir,
+            return_timeout=return_timeout,
         )
 
     def _emulate(self, watch_sections: set[int] | None, timeout: float, settle_timeout: float) -> None:
@@ -179,6 +185,7 @@ class Unpacker(EmulatingUnpacker):
             "icicle_jit_threshold": self.icicle_jit_threshold,
             "icicle_thread_slice": self.icicle_thread_slice,
             "exports_dir": self.exports_dir,
+            "return_timeout": self.return_timeout,
         }
         if self._timeout is not None:
             kwargs["timeout"] = self._timeout

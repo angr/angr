@@ -71,6 +71,13 @@ class GenericUnpackerCore:
     This class runs a packed PE in WindowsEmulator. We take a snapshot of the image each time the program first jumps
     into a section whose bytes the program wrote at run time.
     We report the target of the last jump as the original entry point.
+
+    The stack level of the entry point is the value of the stack pointer when the process entry starts.
+    A protector that is done has removed everything that the protector pushed, so the original entry point starts at
+    the stack level of the entry point.
+    A layer that starts with more on the stack can be a function that the protector calls or a later stage of the
+    loader. We keep such a layer, and we take another snapshot if the program later enters the same section at the
+    stack level of the entry point.
     """
 
     def __init__(
@@ -107,6 +114,14 @@ class GenericUnpackerCore:
         self._started = 0.0
         # The watched section that holds the entry point. We only watch this section at the request of the caller.
         self._entry_section: int | None = None
+        # The sections whose layer did not start at the stack level of the entry point, with the pages of each
+        # section that we stopped watching.
+        self._open_pages: dict[int, set[int]] = {}
+        # The executable ranges of the image outside the watched sections.
+        self._protector_code: list[tuple[int, int]] | None = None
+        self._protector_watched = False
+        # the time in seconds that we keep running after the last layer
+        self._settle = 0.0
         emu = self.emu
         ep_rva = emu.pe.OPTIONAL_HEADER.AddressOfEntryPoint
         for idx, section in enumerate(emu.pe.sections):
@@ -123,10 +138,14 @@ class GenericUnpackerCore:
             self._initial[start] = emu.read(start, size)
             emu.watch_exec(start, size)
 
-    def run(self, timeout: float = 300.0, settle_timeout: float = 20.0, max_layers: int = 8) -> None:
+    def run(
+        self, timeout: float = 300.0, settle_timeout: float = 20.0, max_layers: int = 8, return_timeout: float = 20.0
+    ) -> None:
         """
         :param timeout:         The total time budget in seconds.
         :param settle_timeout:  The time in seconds that we keep running after we find a layer.
+        :param return_timeout:  The time in seconds that we keep running after we find a layer that the protector
+                                called.
         """
         emu = self.emu
         self._started = time.monotonic()
@@ -136,32 +155,110 @@ class GenericUnpackerCore:
             now = time.monotonic()
             budget = deadline - now
             if self.layers:
-                budget = min(budget, self._started + self.layers[-1].seconds + settle_timeout - now)
+                budget = min(budget, self._started + self.layers[-1].seconds + self._settle - now)
             if budget <= 0:
                 if not self.layers or self.stop is None:
                     self.stop = EmulationStop(StopReason.BUDGET, emu.pc)
                 break
             stop = emu.run(timeout=budget)
-            self.stop = stop
             if stop.reason is not StopReason.EXEC_TRAP:
+                self.stop = stop
                 break
-            region = emu.unwatch_exec(stop.addr)
-            if region is None:
-                continue
+            # an execution trap is only the reason of the stop when we take a layer and stop there
+            self.stop = None
+            page = stop.addr & ~(PAGE - 1)
             start = self._section_start(stop.addr)
-            if self._was_written(stop.addr, start):
-                self.layers.append(self._snapshot(stop.addr, start))
+            if start is None:
+                if self._protector_watched:
+                    self._watch_sections_again()
+                else:
+                    emu.unwatch_exec_range(page, PAGE)
+                continue
+            size = len(self._initial[start])
+            open_pages = self._open_pages.get(start)
+            at_entry_level = emu.at_entry_stack_level()
+            if open_pages is None and not at_entry_level and self.layers:
+                # After the time to settle, we only keep running because the protector called the last layer. We
+                # then only take a layer at the stack level of the entry point.
+                settled = self._started + self.layers[-1].seconds + settle_timeout
+                if time.monotonic() > settled:
+                    open_pages = self._open_pages[start] = set()
+            if self._was_written(stop.addr, start) and (open_pages is None or at_entry_level):
+                self.layers.append(self._snapshot(emu.pc, start))
+                self.stop = stop
+                self._settle = settle_timeout
+                if at_entry_level:
+                    self._open_pages.pop(start, None)
+                    emu.unwatch_exec_range(start, size)
+                    if not self._open_pages:
+                        self._unwatch_protector_code()
+                    continue
+                if self._in_protector_code(emu.read_ptr(emu.sp)):
+                    # The protector called the layer, so the protector runs again when the layer returns.
+                    self._settle = max(settle_timeout, return_timeout)
+                open_pages = self._open_pages[start] = set()
+            if open_pages is not None:
+                # We only stop watching the page that the program entered. We watch the code of the protector, so
+                # that we can watch the page again after the program leaves the section.
+                open_pages.add(page)
+                emu.unwatch_exec_range(page, PAGE)
+                self._watch_protector_code()
             elif start == self._entry_section:
                 # The program runs the entry stub of the protector in the entry section. We keep watching the rest
                 # of the section, and we watch this page again after the program leaves the page.
-                page = stop.addr & ~(PAGE - 1)
-                if page > region[0]:
-                    emu.watch_exec(region[0], page - region[0])
-                if page + PAGE < region[1]:
-                    emu.watch_exec(page + PAGE, region[1] - page - PAGE)
+                emu.unwatch_exec_range(page, PAGE)
                 emu.watch_page_after_leaving(page)
+            else:
+                emu.unwatch_exec_range(start, size)
+        self._unwatch_protector_code()
+        for start in self._open_pages:
+            emu.unwatch_exec_range(start, len(self._initial[start]))
+        self._open_pages = {}
         if not self.layers:
             self._snapshot_unpacked_code()
+
+    def _watch_protector_code(self) -> None:
+        emu = self.emu
+        if self._protector_watched:
+            return
+        if self._protector_code is None:
+            self._protector_code = []
+            sections = sorted((start, start + len(initial)) for start, initial in self._initial.items())
+            image_end = emu.image_base + emu.image_size
+            cursor = emu.image_base
+            for begin, end in [*sections, (image_end, image_end)]:
+                for page in range(cursor, begin & ~(PAGE - 1), PAGE):
+                    if not (emu.is_mapped(page) and emu.perms(page) & 4):
+                        continue
+                    if self._protector_code and self._protector_code[-1][1] == page:
+                        self._protector_code[-1] = (self._protector_code[-1][0], page + PAGE)
+                    else:
+                        self._protector_code.append((page, page + PAGE))
+                cursor = max(cursor, (end + PAGE - 1) & ~(PAGE - 1))
+        for begin, end in self._protector_code:
+            emu.watch_exec(begin, end - begin)
+        self._protector_watched = True
+
+    def _unwatch_protector_code(self) -> None:
+        if not self._protector_watched or self._protector_code is None:
+            return
+        for begin, end in self._protector_code:
+            self.emu.unwatch_exec_range(begin, end - begin)
+        self._protector_watched = False
+
+    def _watch_sections_again(self) -> None:
+        """
+        This method handles the return of the program to the code of the protector. We watch every page of the
+        sections in `_open_pages` again.
+        """
+        self._unwatch_protector_code()
+        for start, pages in self._open_pages.items():
+            self.emu.watch_exec(start, len(self._initial[start]))
+            pages.clear()
+
+    def _in_protector_code(self, addr: int) -> bool:
+        emu = self.emu
+        return emu.image_base <= addr < emu.image_base + emu.image_size and self._section_start(addr) is None
 
     def _snapshot_unpacked_code(self) -> None:
         """
@@ -180,9 +277,15 @@ class GenericUnpackerCore:
         if best is not None:
             self.layers.append(best)
 
-    def _section_start(self, addr: int) -> int:
+    def _section_start(self, addr: int) -> int | None:
+        """
+        This method returns the start of the watched section that holds `addr`.
+        """
         starts = sorted(self._sections)
-        return starts[bisect.bisect_right(starts, addr) - 1]
+        idx = bisect.bisect_right(starts, addr) - 1
+        if idx < 0 or addr >= ((starts[idx] + len(self._initial[starts[idx]]) + PAGE - 1) & ~(PAGE - 1)):
+            return None
+        return starts[idx]
 
     def _was_written(self, addr: int, start: int) -> bool:
         initial = self._initial[start]
@@ -395,6 +498,8 @@ class EmulatingUnpacker(Analysis):
     `oep` is the entry point of the reported layer.
     `layers` lists every layer that we saw.
 
+    :param return_timeout:       The time in seconds that we keep running after we find a layer that the protector
+                                 called.
     :param engine:               The emulator that runs the program, which is "icicle" or "unicorn".
     :param icicle_jit:           Whether Icicle compiles hot blocks to native code.
     :param icicle_jit_threshold: The number of times Icicle runs a block before Icicle compiles the block.
@@ -412,6 +517,7 @@ class EmulatingUnpacker(Analysis):
         icicle_jit_threshold: int = 32,
         icicle_thread_slice: int = 4_000_000,
         exports_dir: str | None = None,
+        return_timeout: float = 20.0,
     ):
         binary = self.project.loader.main_object.binary
         if binary is None:
@@ -422,6 +528,7 @@ class EmulatingUnpacker(Analysis):
         self.icicle_jit_threshold = icicle_jit_threshold
         self.icicle_thread_slice = icicle_thread_slice
         self.exports_dir = exports_dir
+        self.return_timeout = return_timeout
         with open(binary, "rb") as f:
             self.data: bytes = f.read()
         self.layers: list[UnpackedLayer] = []
@@ -450,7 +557,7 @@ class EmulatingUnpacker(Analysis):
             icicle_thread_slice=self.icicle_thread_slice,
             exports_dir=self.exports_dir,
         )
-        core.run(timeout=timeout, settle_timeout=settle_timeout)
+        core.run(timeout=timeout, settle_timeout=settle_timeout, return_timeout=self.return_timeout)
         self.core = core
         self.layers = core.layers
         self.stop = core.stop
