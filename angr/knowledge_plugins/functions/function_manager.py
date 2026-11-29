@@ -917,6 +917,8 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         types; per object: the binary name and the PLT stubs.
         """
         self._index: AnyFunctionIndex = make_function_index(self.function_address_types)
+        # tags of the functions that have tags
+        self._func_tags: dict[K, tuple[str, ...]] = {}
 
     @property
     def function_addrs_set(self) -> FunctionAddrsView:
@@ -950,6 +952,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         index = self._function_map._index
         index.clear_caches()
         self._index = index
+        self._func_tags = {}
 
         self._function_map._backref = weakref.proxy(self)
         for func in self._function_map.values():
@@ -963,6 +966,8 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
                 func.name,
                 function_flags(func.is_syscall, func.is_simprocedure, func.is_alignment),
             )
+            if func.tags:
+                self._func_tags[addr] = func.tags
             for old_name in func.previous_names:
                 index.add_old_name_addr(old_name, addr)
             info = func._info_data()
@@ -1001,6 +1006,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         index = self._index.copy()
         fm._index = index
         fm._function_map._index = index
+        fm._func_tags = dict(self._func_tags)
 
         return fm
 
@@ -1050,6 +1056,27 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         stubs = list(obj.reverse_plt) if isinstance(obj, (cle.MetaELF, cle.MachO)) else None
         self._index.cache_plt_range(obj.min_addr, obj.max_addr, stubs)
         return self._index.is_plt_addr(addr)
+
+    def get_func_tags(self, addr: K) -> tuple[str, ...]:
+        """
+        Get the tags of a function without loading the Function object.
+
+        :param addr:    Address of the function.
+        :return:        The tags of the function.
+        """
+        return self._func_tags.get(addr, ())
+
+    def set_func_tags(self, addr: K, tags: tuple[str, ...]) -> None:
+        """
+        Update the cached tags of a function. Called by the setter of Function.tags.
+
+        :param addr:    Address of the function.
+        :param tags:    The new tags of the function.
+        """
+        if tags:
+            self._func_tags[addr] = tags
+        else:
+            self._func_tags.pop(addr, None)
 
     def set_function_flag(self, addr: K, flag: int, v: bool) -> None:
         """
@@ -1352,6 +1379,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
             if k in self.callgraph:
                 self.callgraph.remove_node(k)
             self._index.function_removed(k, func_meta.previous_names if func_meta is not None else [])
+            self._func_tags.pop(k, None)
         else:
             raise TypeError(
                 f"FunctionManager.__delitem__ only accepts the following address types: {self.function_address_types}"
@@ -1421,6 +1449,8 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
             func.name,
             function_flags(func.is_syscall, func.is_simprocedure, func.is_alignment),
         )
+
+        self.set_func_tags(addr, func.tags)
 
         # update key function address cache
         self.index_key_func_addrs(func)
