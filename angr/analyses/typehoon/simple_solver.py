@@ -2604,7 +2604,7 @@ class SimpleSolver:
     def _convert_arrays(self, constraints):
         """
         Solve the pointee of each array-marked type variable as an array of its first element. The count
-        is derived the size of the global object.
+        is derived from the size of the global object.
         """
         for constraint in constraints:
             if not isinstance(constraint, Existence):
