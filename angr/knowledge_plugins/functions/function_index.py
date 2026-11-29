@@ -26,6 +26,19 @@ if TYPE_CHECKING:
 # (epoch, position) in an address change log
 ChangeCursor = tuple[int, int]
 
+# function flags that a function index records
+FLAG_SYSCALL = 1
+FLAG_SIMPROCEDURE = 2
+FLAG_ALIGNMENT = 4
+
+
+def function_flags(is_syscall: bool, is_simprocedure: bool, is_alignment: bool) -> int:
+    return (
+        (FLAG_SYSCALL if is_syscall else 0)
+        | (FLAG_SIMPROCEDURE if is_simprocedure else 0)
+        | (FLAG_ALIGNMENT if is_alignment else 0)
+    )
+
 
 def _net_changes(entries: list[tuple[Any, bool]]) -> tuple[list, list]:
     """
@@ -58,6 +71,7 @@ class PyFunctionIndex:
         self._name_to_addrs: defaultdict[str, dict] = defaultdict(dict)
         self._old_name_to_addrs: defaultdict[str, dict] = defaultdict(dict)
         self._from_signature: dict = {}
+        self._flags: dict = {}
         self._key_funcs: defaultdict[str, dict] = defaultdict(dict)
         self._binnames: list[tuple[int, int, str | None]] = []
         self._plt_ranges: list[tuple[int, int]] = []
@@ -79,6 +93,7 @@ class PyFunctionIndex:
         o._name_to_addrs = defaultdict(dict, {k: dict(v) for k, v in self._name_to_addrs.items()})
         o._old_name_to_addrs = defaultdict(dict, {k: dict(v) for k, v in self._old_name_to_addrs.items()})
         o._from_signature = dict(self._from_signature)
+        o._flags = dict(self._flags)
         o._key_funcs = defaultdict(dict, {k: dict(v) for k, v in self._key_funcs.items()})
         o._binnames = list(self._binnames)
         o._plt_ranges = list(self._plt_ranges)
@@ -249,9 +264,25 @@ class PyFunctionIndex:
             if key.startswith("is_") and value is True:
                 self.add_key_func(key[3:], addr)
 
+    # flags
+
+    def flags(self, addr) -> int | None:
+        return self._flags.get(addr)
+
+    def set_flags(self, addr, flags: int) -> None:
+        self._flags[addr] = flags
+
+    def set_flag(self, addr, flag: int, v: bool) -> None:
+        flags = self._flags.get(addr)
+        if flags is not None:
+            self._flags[addr] = flags | flag if v else flags & ~flag
+
     # function addition and removal
 
-    def function_added(self, addr, returning, block_count: int, from_signature: str | None, name: str) -> None:
+    def function_added(
+        self, addr, returning, block_count: int, from_signature: str | None, name: str, flags: int
+    ) -> None:
+        self._flags[addr] = flags
         self.set_returning(addr, returning)
         self._block_counts[addr] = block_count
         self._from_signature[addr] = from_signature
@@ -269,6 +300,7 @@ class PyFunctionIndex:
                 if not addrs:
                     del self._name_to_addrs[name]
         self._from_signature.pop(addr, None)
+        self._flags.pop(addr, None)
         for old_name in previous_names:
             self._old_name_to_addrs.get(old_name, {}).pop(addr, None)
         for addrs in self._key_funcs.values():
