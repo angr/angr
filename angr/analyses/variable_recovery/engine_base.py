@@ -992,8 +992,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
             v = self._load_from_global(addr.concrete_value, size, expr=expr)
             typevar = v.typevar
             if isinstance(typevar, typevars.DerivedTypeVariable):
-                # the load is from a member of a global object, and its type variable already describes the access to
-                # the member
+                # the type variable already describes the load from the global object
                 return v
 
         elif self._addr_has_concrete_base(addr) and (parsed := self._parse_offsetted_addr(addr)) is not None:
@@ -1130,9 +1129,8 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
                     concrete_offset = size * i
                     load_typevar = self._create_access_typevar(typevar, False, size, concrete_offset)
                     self.state.add_type_constraint(typevars.Subtype(load_typevar, typeconsts.TopType()))
-        elif variable.size is not None and size is not None and size < variable.size:
-            # the load is narrower than the global object, so it is a load from a member. We return the type variable of
-            # the member.
+        else:
+            # the type variable of a global object describes its address, so we return the type variable of the load
             load_typevar = self._create_access_typevar(typevar, False, size, field_offset)
             self.state.add_type_constraint(typevars.Subtype(load_typevar, typeconsts.TopType()))
             return RichR(self.state.top(size * self.project.arch.byte_width), typevar=load_typevar)

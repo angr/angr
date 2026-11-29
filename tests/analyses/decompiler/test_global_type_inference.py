@@ -95,6 +95,28 @@ class TestGlobalTypeInference(unittest.TestCase):
         for field in ("field_0", "field_4", "field_8"):
             assert f"g_pt.{field} =" in text, (field, text)
 
+    def test_global_loads_in_relocatable_object(self):
+        # a relocatable object has no segments, so the address of a global variable is typed as a plain integer
+        bin_path = os.path.join(test_location, "x86_64", "d_net.o")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(show_progressbar=not WORKER, normalize=True)
+
+        dec = proj.analyses.Decompiler(cfg.functions["NetUpdate"], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        text = dec.codegen.text
+
+        # skiptics is compared as a signed integer
+        assert "extern int skiptics;" in text, text
+        assert "(int)skiptics" not in text, text
+        # 4-byte loads from globals are not reinterpreting casts
+        assert "gametic / ticdup" in text, text
+        for name in ("gametic", "consoleplayer", "singletics"):
+            assert f"*(int *)&{name}" not in text, (name, text)
+        # netbuffer and doomcom are loaded as pointers and then dereferenced
+        assert "netbuffer->field_7" in text, text
+        assert "doomcom->field_10" in text, text
+
 
 if __name__ == "__main__":
     unittest.main()

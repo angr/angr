@@ -4934,7 +4934,7 @@ class TestDecompiler(unittest.TestCase):
             assert second_good_if.start() == all_if_stmts[1].start()
 
             # ensure the memory read exists
-            mem_read = re.search(r"\*\(int \*\)&\w+ == 1", text)
+            mem_read = re.search(r"\bg_[0-9a-f]+ == 1", text)
             assert mem_read is not None
 
     def _setup_ifelseflatten_certtool_common(self):
