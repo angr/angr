@@ -1374,6 +1374,20 @@ class TestImportRecovery(unittest.TestCase):
             emu.write(data + 0x100, struct.pack("<II", close, close))
             assert slots() == [0x2000, 0x2004, 0x2100, 0x2104]
 
+    def test_lone_slot_that_code_reads_is_an_import(self):
+        core = GenericUnpackerCore(sample_path("import_recovery_constants.exe"), engine=ENGINE)
+        emu = core.emu
+        emu.start()
+        sleep = emu.resolve_export(emu.load_module("kernel32.dll"), "Sleep")
+        assert sleep is not None
+        data = IMAGE_BASE + 0x2000
+        emu.write(data, struct.pack("<I", sleep))
+        emu.write(data + 0x100, struct.pack("<I", sleep))
+        # jmp [0x2100]
+        emu.write(IMAGE_BASE + CODE_RVA, b"\xff\x25" + struct.pack("<I", data + 0x100))
+        layer = core._snapshot(None, IMAGE_BASE + CODE_RVA)  # pylint:disable=protected-access
+        assert [imp.iat_rva for imp in layer.imports] == [0x2100]
+
 
 class TestImageLayout(unittest.TestCase):
     def test_raw_data_past_virtual_size(self):
