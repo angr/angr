@@ -51,15 +51,24 @@ class ApiHandler:
     func: ApiFunc
     nargs: int
     cdecl: bool = False
+    #: The implementation that we run on a throw-away copy of the process. It is None when the API changes more than
+    #: the registers and the memory of the process.
+    on_copy: ApiFunc | None = None
 
 
 API_HANDLERS: dict[str, ApiHandler] = {}
 
 
-def api(*names: str, nargs: int, cdecl: bool = False) -> Callable[[ApiFunc], ApiFunc]:
+def api(
+    *names: str, nargs: int, cdecl: bool = False, read_only: bool = False, on_copy: ApiFunc | None = None
+) -> Callable[[ApiFunc], ApiFunc]:
+    """
+    :param read_only: Whether the handler only reads the process, so the handler also runs on a throw-away copy.
+    """
+
     def register(func: ApiFunc) -> ApiFunc:
         for name in names:
-            API_HANDLERS[name] = ApiHandler(func, nargs, cdecl)
+            API_HANDLERS[name] = ApiHandler(func, nargs, cdecl, func if read_only else on_copy)
         return func
 
     return register
@@ -936,17 +945,17 @@ def rtl_get_current_peb(emu: WindowsEmulator, args: list[int]) -> int:  # pylint
     return emu.peb
 
 
-@api("GetCurrentProcessId", nargs=0)
+@api("GetCurrentProcessId", nargs=0, read_only=True)
 def get_current_process_id(emu: WindowsEmulator, args: list[int]) -> int:  # pylint:disable=unused-argument
     return emu.PID
 
 
-@api("GetCurrentThreadId", nargs=0)
+@api("GetCurrentThreadId", nargs=0, read_only=True)
 def get_current_thread_id(emu: WindowsEmulator, args: list[int]) -> int:  # pylint:disable=unused-argument
     return emu.thread.tid
 
 
-@api("GetLastError", "RtlGetLastWin32Error", "WSAGetLastError", nargs=0)
+@api("GetLastError", "RtlGetLastWin32Error", "WSAGetLastError", nargs=0, read_only=True)
 def get_last_error(emu: WindowsEmulator, args: list[int]) -> int:  # pylint:disable=unused-argument
     return emu.read_u32(emu.teb + (0x68 if emu.is_64bit else 0x34))
 
@@ -1205,7 +1214,12 @@ def _sleep(emu: WindowsEmulator, milliseconds: int) -> None:
         emu.tick = thread.wake_tick
 
 
-@api("Sleep", nargs=1)
+def _sleep_on_copy(emu: WindowsEmulator, args: list[int]) -> int:  # pylint:disable=unused-argument
+    # a throw-away copy of the process has no other thread to run
+    return 0
+
+
+@api("Sleep", nargs=1, on_copy=_sleep_on_copy)
 def sleep(emu: WindowsEmulator, args: list[int]) -> None:
     _sleep(emu, args[0])
 
@@ -2276,12 +2290,12 @@ _const(("NtUnmapViewOfSection", "ZwUnmapViewOfSection"), 2, STATUS_SUCCESS)
 #
 
 
-@api("lstrlenA", nargs=1)
+@api("lstrlenA", nargs=1, read_only=True)
 def lstrlen_a(emu: WindowsEmulator, args: list[int]) -> int:
     return len(emu.read_cstr(args[0], limit=1 << 16))
 
 
-@api("lstrlenW", nargs=1)
+@api("lstrlenW", nargs=1, read_only=True)
 def lstrlen_w(emu: WindowsEmulator, args: list[int]) -> int:
     return len(emu.read_wstr(args[0], limit=1 << 16))
 

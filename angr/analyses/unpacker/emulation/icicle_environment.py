@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import time
+from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
 import pypcode
@@ -250,38 +252,26 @@ class IcicleWindowsEmulator(WindowsEmulator):
     def _forget_native_failures(self) -> None:
         pass
 
-    def trace_to_api(self, addr: int, max_blocks: int = 20000) -> int | None:
-        if self.read(addr, 16) == bytes(16):
-            return None
+    @contextlib.contextmanager
+    def _throwaway_copy(self, code: int) -> Iterator[None]:
         vm = self.vm
+        pages = self._watched_pages(code)
         vm.save_snapshot()
         jit = vm.jit
         vm.jit = False
+        for page in pages:
+            vm.mem_protect(page, PAGE, self.perms(page) | 4)
         try:
-            sp = self.sp - 0x400
-            self.vm.mem_write(sp, bytes(self.ptr_size))
-            self._set_sp(sp)
-            vm.pc = addr
-            for _ in range(16):
-                pc = vm.pc
-                slot = self.api_slots.get(pc)
-                if slot is not None:
-                    if slot[1] != "KiFastSystemCall":
-                        return pc if self.sp == sp else None
-                    if self.sp != sp - self.ptr_size:
-                        return None
-                    number = self.reg("eax") & 0xFFFF
-                    name = self._syscall_names.get(number)
-                    return slot[0].resolve(name, create=False) if name is not None else None
-                if self.space.find(pc) is None:
-                    return None
-                kind = self._trace_run(max_blocks * 8)
-                if kind != winemu.EXIT_BREAKPOINT:
-                    return None
-            return None
+            yield
         finally:
             vm.jit = jit
             vm.restore_snapshot()
+            # the snapshot does not hold the permissions of the pages
+            for page in pages:
+                vm.mem_protect(page, PAGE, self.perms(page) & ~4)
+
+    def _trace_step(self, max_blocks: int) -> bool:
+        return self._trace_run(max_blocks * 8) == winemu.EXIT_BREAKPOINT
 
     def _trace_run(self, budget: int) -> int:
         # Zeroed data decodes as `add [eax], al`, so a value that points at zeroed data runs until the budget ends.

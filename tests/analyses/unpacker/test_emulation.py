@@ -1269,6 +1269,89 @@ class TestImportWrappers(unittest.TestCase):
         assert emu.trace_to_api(wrapper + 0x300) is None
         assert emu.pc == pc
 
+    def test_trace_api_entry(self):
+        emu = emulator()
+        emu.start()
+        kernel32 = emu.load_module("kernel32.dll")
+        sleep, close = emu.resolve_export(kernel32, "Sleep"), emu.resolve_export(kernel32, "CloseHandle")
+        assert sleep is not None and close is not None
+        stub = emu.alloc(0x1000)
+        jmp = lambda src, dst: b"\xe9" + struct.pack("<i", dst - (src + 5))
+        # inc dword [esp]; mov ecx, 1; jmp Sleep
+        emu.write(stub, b"\xff\x04\x24\xb9\x01\x00\x00\x00" + jmp(stub + 8, sleep))
+        # call stub
+        emu.write(stub + 0x100, b"\xe8" + struct.pack("<i", -0x105))
+        pc, ecx = emu.pc, emu.reg("ecx")
+        entry = emu.trace_api_entry(stub + 0x100, resume=stub + 0x106, fill_registers=True)
+        assert entry == (sleep, -4, stub + 0x106, frozenset({"ecx"}))
+        assert (emu.pc, emu.reg("ecx")) == (pc, ecx)
+        # add esp, 4; jmp CloseHandle
+        emu.write(stub + 0x200, b"\x83\xc4\x04" + jmp(stub + 0x203, close))
+        entry = emu.trace_api_entry(stub + 0x200)
+        assert entry is not None and (entry.api, entry.stack_delta, entry.changed_registers) == (close, 4, frozenset())
+
+    def test_trace_without_a_stack(self):
+        emu = emulator()
+        emu.start()
+        sleep = emu.resolve_export(emu.load_module("kernel32.dll"), "Sleep")
+        assert sleep is not None
+        wrapper = emu.alloc(0x1000)
+        emu.write(wrapper, b"\xe9" + struct.pack("<i", sleep - (wrapper + 5)))
+        assert emu.trace_to_api(wrapper) == sleep
+        # the program can leave the stack pointer at an address that is not mapped
+        emu._set_sp(0x30340)  # pylint:disable=protected-access
+        assert emu.trace_to_api(wrapper) is None
+
+    def test_trace_runs_calls_that_only_read(self):
+        emu = emulator()
+        emu.start()
+        kernel32 = emu.load_module("kernel32.dll")
+        names = ("Sleep", "lstrlenA", "GetLastError", "CloseHandle", "SetLastError")
+        sleep, strlen, last_error, close, set_error = (emu.resolve_export(kernel32, name) for name in names)
+        assert None not in (sleep, strlen, last_error, close, set_error)
+        wrapper = emu.alloc(0x1000)
+        emu.write(wrapper + 0x800, b"four\0")
+
+        def write_wrapper(offset: int, first: int, target: int) -> None:
+            # pushad; push 0; call Sleep; push text; call first; cmp eax, 4; popad; je +1; ret; jmp target
+            code = bytearray(b"\x60\x6a\x00\xe8....\x68" + struct.pack("<I", wrapper + 0x800))
+            code += b"\xe8....\x83\xf8\x04\x61\x74\x01\xc3\xe9...."
+            base = wrapper + offset
+            for pos, api in ((3, sleep), (13, first), (25, target)):
+                struct.pack_into("<i", code, pos + 1, api - (base + pos + 5))
+            emu.write(base, bytes(code))
+
+        # the wrapper only reaches CloseHandle when lstrlenA returns the length of the text
+        write_wrapper(0, strlen, close)
+        assert emu.trace_to_api(wrapper) == close
+        entry = emu.trace_api_entry(wrapper)
+        assert entry is not None and not entry.changed_registers
+        # GetLastError takes no argument, so the wrapper leaves the stack unbalanced and never reaches the jump
+        write_wrapper(0x100, last_error, close)
+        assert emu.trace_to_api(wrapper + 0x100) is None
+        # we cannot run SetLastError on a throw-away copy, so the trace stops at the call
+        write_wrapper(0x200, set_error, close)
+        entry = emu.trace_api_entry(wrapper + 0x200)
+        assert entry is not None and entry.api == set_error and entry.stack_delta < 0
+        assert emu.trace_to_api(wrapper + 0x200) is None
+        # an API that returns to `resume` is where the trace ends, even when we could run the API
+        emu.write(wrapper + 0x300, b"\xe8" + struct.pack("<i", strlen - (wrapper + 0x305)))
+        entry = emu.trace_api_entry(wrapper + 0x300, resume=wrapper + 0x305)
+        assert entry == (strlen, -4, wrapper + 0x305, frozenset())
+        assert emu.trace_api_entry(wrapper + 0x300) is None
+
+    def test_trace_api_entry_64bit(self):
+        emu = emulator(is_64bit=True)
+        emu.start()
+        sleep = emu.resolve_export(emu.load_module("kernel32.dll"), "Sleep")
+        assert sleep is not None
+        stub = emu.alloc(0x1000)
+        # mov rax, Sleep; mov r10, rax; jmp rax
+        emu.write(stub, b"\x48\xb8" + struct.pack("<Q", sleep) + b"\x49\x89\xc2\xff\xe0")
+        for fill_registers in (False, True):
+            entry = emu.trace_api_entry(stub, fill_registers=fill_registers)
+            assert entry == (sleep, 0, 0, frozenset({"rax", "r10"}))
+
 
 class TestImportRecovery(unittest.TestCase):
     def test_wrapped_imports_and_rewritten_calls(self):

@@ -370,5 +370,12 @@ class TestIcicleExecutionWatch(test_emulation.TestExecutionWatch):
     """
 
 
+@mock.patch.object(test_emulation, "ENGINE", "icicle")
+class TestIcicleImportWrappers(test_emulation.TestImportWrappers):
+    """
+    These tests run the import wrapper tests on Icicle.
+    """
+
+
 if __name__ == "__main__":
     unittest.main()

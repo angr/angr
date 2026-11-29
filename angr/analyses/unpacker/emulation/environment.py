@@ -10,7 +10,7 @@ import os
 import re
 import struct
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -115,6 +115,14 @@ SYSTEM_TIME_BASE = 0x01DB3A0000000000
 _X86_DLL_BASE = 0x75A30000
 _X86_DLL_WINDOW = 0x00800000
 _X86_ALLOC_BASE = 0x13A70000
+_TRACED_REGISTERS_32 = ("eax", "ecx", "edx", "ebx", "ebp", "esi", "edi")
+_TRACED_REGISTERS_64 = ("rax", "rcx", "rdx", "rbx", "rbp", "rsi", "rdi", *(f"r{n}" for n in range(8, 16)))
+# a value that is not an address of the process, which a trace puts into registers
+_REGISTER_FILL = 0xA5A5A5A5A5A50000
+# the number of stop points that a trace runs through before we give up
+_TRACE_STOPS = 16
+# the number of bytes at the start of a trace that run even when we watch them
+_TRACED_CODE_SIZE = 16
 _HEAP_GRANULARITY = 16
 _HEAP_SEGMENT = 0x100000
 # the NT heap allocates blocks of this size or more with VirtualAlloc
@@ -133,6 +141,21 @@ class UnlistedExport(NamedTuple):
     name: str
     #: Whether the import directory of the image asks for the export. Otherwise the program looked it up at run time.
     static: bool
+
+
+class ApiEntry(NamedTuple):
+    """
+    The state of traced code when the traced code enters an API.
+    """
+
+    #: The trap address of the API.
+    api: int
+    #: The stack pointer at the API minus the stack pointer at the start of the trace.
+    stack_delta: int
+    #: The value on top of the stack at the API.
+    return_address: int
+    #: The general-purpose registers whose values differ from the values at the start of the trace.
+    changed_registers: frozenset[str]
 
 
 class AddressSpaceExhausted(MemoryError):
@@ -1366,7 +1389,7 @@ class WindowsEmulator:
 
         next_step(0)
 
-    def trace_to_api(self, addr: int, max_blocks: int = 20000) -> int | None:
+    def trace_to_api(self, addr: int, max_blocks: int = 100_000) -> int | None:
         """
         Run the code at `addr` on a throw-away copy of the process until the code reaches an API.
         We use this method to see through import wrappers. This method does not change the process.
@@ -1377,47 +1400,120 @@ class WindowsEmulator:
 
         :return: The trap address of the API, or None if the code gets anywhere else.
         """
+        entry = self.trace_api_entry(addr, max_blocks=max_blocks)
+        return entry.api if entry is not None and entry.stack_delta == 0 else None
+
+    def trace_api_entry(
+        self, addr: int, resume: int | None = None, fill_registers: bool = False, max_blocks: int = 100_000
+    ) -> ApiEntry | None:
+        """
+        Run the code at `addr` on a throw-away copy of the process until the code enters an API. This method does not
+        change the process.
+
+        The return address of the caller of the code is null on the copy. The code runs even when we watch the code.
+        The code may call other APIs first. We run such a call when the API has an implementation for a throw-away
+        copy, and we stop at any other call.
+
+        :param resume:         The address after the code. An API that returns to `resume` is not a call that the
+                               code makes on the way.
+        :param fill_registers: Whether each general-purpose register starts with a value of its own, so that we see
+                               every register that the code changes.
+        :return: The state at the API, or None if the code does not enter an API.
+        """
         if self.read(addr, 16) == bytes(16):
             # the address holds zeroed data and not code
             return None
-        state = self.state.copy()
-        state.unicorn.max_steps = max_blocks
-        sp = self.sp - 0x400
-        state.memory.store(sp, bytes(self.ptr_size), priv=True)
-        state.registers.store(self.project.arch.sp_offset, sp, size=self.ptr_size)
-        state.registers.store(self.project.arch.ip_offset, addr, size=self.ptr_size)
-        for _ in range(16):
-            pc = state.addr
-            slot = self.api_slots.get(pc)
-            if slot is not None:
-                reached_sp = state.solver.eval(state.registers.load(self.project.arch.sp_offset, self.ptr_size))
-                if slot[1] != "KiFastSystemCall":
-                    return pc if reached_sp == sp else None
-                if reached_sp != sp - self.ptr_size:
-                    return None
-                # the code entered through a copied system-call stub, so the system-call number names the API
-                number = state.solver.eval(state.registers.load(self.project.arch.registers["eax"][0], 4)) & 0xFFFF
-                name = self._syscall_names.get(number)
-                return slot[0].resolve(name, create=False) if name is not None else None
-            if self.space.find(pc) is None:
-                return None
+        names = _TRACED_REGISTERS_64 if self.is_64bit else _TRACED_REGISTERS_32
+        with self._throwaway_copy(addr):
+            start_sp = self.sp - 0x400
             try:
-                successors = self.project.factory.successors(state, extra_stop_points=self._stop_points)
-            except (SimError, AngrError, KeyError):
+                self._store(start_sp, bytes(self.ptr_size))
+            except SimSegfaultException:
+                # the stack pointer of the process does not point at a stack
                 return None
-            finally:
-                self._forget_native_failures()
-            if not successors.flat_successors:
-                return None
-            if successors.sort == "Unicorn" and successors.flat_successors[0].unicorn.steps >= max_blocks:
-                return None
-            state = successors.flat_successors[0]
-            if state.history.jumpkind != "Ijk_Boring" and not state.history.jumpkind.startswith(
-                ("Ijk_Call", "Ijk_Ret")
-            ):
-                return None
-            state.history.trim()
+            self._set_sp(start_sp)
+            self._set_pc(addr)
+            if fill_registers:
+                for idx, name in enumerate(names):
+                    self.set_reg(name, _REGISTER_FILL + (idx << 8))
+            before = [self.reg(name) for name in names]
+            for _ in range(_TRACE_STOPS):
+                pc = self.pc
+                slot = self.api_slots.get(pc)
+                if slot is None:
+                    if self.space.find(pc) is None or not self._trace_step(max_blocks):
+                        return None
+                    continue
+                sp = self.sp
+                module, name = slot
+                changed = frozenset(reg for reg, value in zip(names, before) if self.reg(reg) != value)
+                if name == "KiFastSystemCall":
+                    # the code entered through a copied system-call stub, so the system-call number names the API
+                    syscall = self._syscall_names.get(self.reg("eax") & 0xFFFF)
+                    api = module.resolve(syscall, create=False) if syscall is not None else None
+                    if api is None:
+                        return None
+                    sp += self.ptr_size
+                    return ApiEntry(api, sp - start_sp, self.read_ptr(sp), changed)
+                return_address = self.read_ptr(sp)
+                handler = API_HANDLERS.get(name)
+                if sp >= start_sp or return_address == resume or handler is None or handler.on_copy is None:
+                    return ApiEntry(pc, sp - start_sp, return_address, changed)
+                result = handler.on_copy(self, self._api_arguments(sp, handler.nargs))
+                self.set_reg("rax" if self.is_64bit else "eax", result or 0)
+                self._return_from_api(sp, handler.nargs, handler.cdecl)
         return None
+
+    def _watched_pages(self, code: int) -> list[int]:
+        """
+        This method returns the pages of the instructions at `code` that we watch.
+        """
+        pages = {code & ~(PAGE - 1), (code + _TRACED_CODE_SIZE) & ~(PAGE - 1)}
+        return sorted(page for page in pages if self._is_watched(page))
+
+    @contextlib.contextmanager
+    def _throwaway_copy(self, code: int) -> Iterator[None]:
+        """
+        Inside this context, the emulator works on a copy of the registers and the memory of the process.
+        The first instructions at `code` are executable on the copy.
+        """
+        state = self.state
+        pages = self._watched_pages(code)
+        self.state = state.copy()
+        for page in pages:
+            self.state.memory.permissions(page, self.perms(page) | 4, priv=True)
+            self.state.unicorn.uncache_region(page, PAGE)
+        try:
+            yield
+        finally:
+            self.state = state
+            for page in pages:
+                state.unicorn.uncache_region(page, PAGE)
+
+    def _trace_step(self, max_blocks: int) -> bool:
+        """
+        Run the throw-away copy until the next stop point.
+
+        :return: False if the run ends anywhere else.
+        """
+        state = self.state
+        state.unicorn.max_steps = max_blocks
+        try:
+            successors = self.project.factory.successors(state, extra_stop_points=self._stop_points)
+        except (SimError, AngrError, KeyError):
+            return False
+        finally:
+            self._forget_native_failures()
+        if not successors.flat_successors:
+            return False
+        state = successors.flat_successors[0]
+        if successors.sort == "Unicorn" and state.unicorn.steps >= max_blocks:
+            return False
+        if state.history.jumpkind != "Ijk_Boring" and not state.history.jumpkind.startswith(("Ijk_Call", "Ijk_Ret")):
+            return False
+        state.history.trim()
+        self.state = state
+        return True
 
     def watch_exec(self, start: int, size: int) -> None:
         """
@@ -1533,6 +1629,22 @@ class WindowsEmulator:
             self._nargs_cache[key] = nargs
         return self._nargs_cache[key]
 
+    def _api_arguments(self, sp: int, count: int) -> list[int]:
+        if self.is_64bit:
+            args = [self.reg(r) for r in ("rcx", "rdx", "r8", "r9")][:count]
+            return args + [self.read_ptr(sp + 0x28 + 8 * i) for i in range(count - 4)]
+        return [self.read_ptr(sp + 4 + 4 * i) for i in range(count)]
+
+    def _return_from_api(self, sp: int, nargs: int, cdecl: bool) -> None:
+        """
+        Return from an API whose return address is at `sp`.
+        """
+        new_sp = sp + self.ptr_size
+        if not self.is_64bit and not cdecl:
+            new_sp += 4 * nargs
+        self._set_pc(self.read_ptr(sp))
+        self._set_sp(new_sp)
+
     def _dispatch_api(self, addr: int) -> None:
         com_slot = self.com.slots.get(addr)
         handler: ApiHandler | None
@@ -1561,21 +1673,12 @@ class WindowsEmulator:
             for page in pending:
                 if not page <= ret_addr < page + PAGE:
                     self.watch_exec(page, PAGE)
-        count = nargs if nargs is not None else 4
-        if self.is_64bit:
-            args = [self.reg(r) for r in ("rcx", "rdx", "r8", "r9")][:count]
-            args += [self.read_ptr(sp + 0x28 + 8 * i) for i in range(count - 4)]
-        else:
-            args = [self.read_ptr(sp + 4 + 4 * i) for i in range(count)]
+        args = self._api_arguments(sp, nargs if nargs is not None else 4)
         self.api_counts[name] += 1
         self.api_trace.append((name, ret_addr, tuple(args)))
         self._api_frame = (addr, sp)
         self._api_return = ret_addr
-        new_sp = sp + self.ptr_size
-        if not self.is_64bit and not cdecl:
-            new_sp += 4 * (nargs or 0)
-        self._set_sp(new_sp)
-        self._set_pc(ret_addr)
+        self._return_from_api(sp, nargs or 0, cdecl)
         if handler is None:
             self.unhandled_apis[f"{module_name}!{name}"] += 1
             if nargs is None and not self.is_64bit and not cdecl:
