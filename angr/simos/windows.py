@@ -190,6 +190,7 @@ class SimWindows(SimOS):
             add_options = kwargs.get("add_options", set())
             add_options.add(o.ENABLE_NX)
             kwargs["add_options"] = add_options
+        sc_init = kwargs.pop("security_cookie_init", SecurityCookieInit.STATIC)
         state = super().state_blank(thread_idx=thread_idx, **kwargs)
 
         if not self.is_dump:
@@ -323,7 +324,7 @@ class SimWindows(SimOS):
 
             for loaded_object in self.project.loader.all_objects:
                 if isinstance(loaded_object, cle.backends.pe.PE):
-                    self._init_object_pe_security_cookie(loaded_object, state, kwargs)
+                    self._init_object_pe_security_cookie(loaded_object, state, sc_init)
 
         return state
 
@@ -538,8 +539,7 @@ class SimWindows(SimOS):
                     return register.vex_offset
         return None
 
-    def _init_object_pe_security_cookie(self, pe_object, state, state_kwargs):
-        sc_init = state_kwargs.pop("security_cookie_init", SecurityCookieInit.STATIC)
+    def _init_object_pe_security_cookie(self, pe_object, state, sc_init):
         if sc_init is SecurityCookieInit.NONE or sc_init is None:
             return
         cookie = pe_object.load_config.get("SecurityCookie", None)
