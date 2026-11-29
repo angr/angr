@@ -40,6 +40,7 @@ from angr.analyses.decompiler.optimization_passes import (
     DuplicationReverter,
     InlinedStringTransformationSimplifier,
     ITERegionConverter,
+    LoopConditionMSERewriter,
     LoweredSwitchSimplifier,
     ReturnDuplicatorHigh,
     ReturnDuplicatorLow,
@@ -4627,8 +4628,10 @@ class TestDecompiler(unittest.TestCase):
         f = cfg.functions["read_char"]
 
         # disable eager returns simplifier
+        # we also disable LoopConditionMSERewriter because this test checks the loop condition that the structurer
+        # creates
         all_optimization_passes = DECOMPILATION_PRESETS["full"].get_optimization_passes(
-            "AMD64", "linux", disable_opts=DUPLICATING_OPTS
+            "AMD64", "linux", disable_opts=[*DUPLICATING_OPTS, LoopConditionMSERewriter]
         )
         return p, cfg, f, all_optimization_passes
 
@@ -7352,10 +7355,12 @@ class TestDecompiler(unittest.TestCase):
         # mrs/msr basepri are lifted by pyvex's ARM gym lifter, not libVEX
         bin_path = os.path.join(test_location, "armel", "nuttx_cortexm_stripped")
 
-        def _decompile():
+        def _decompile(disable_opts=None):
             proj = angr.Project(bin_path, auto_load_libs=False)
             cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x8003134, 0x80031B0)], function_starts=[0x8003135])
-            dec = proj.analyses.Decompiler(proj.kb.functions[0x8003135], cfg=cfg.model, options=decompiler_options)
+            dec = proj.analyses.Decompiler(
+                proj.kb.functions[0x8003135], cfg=cfg.model, options=decompiler_options, disable_opts=disable_opts
+            )
             assert dec.codegen is not None and dec.codegen.text is not None
             print_decompilation_result(dec)
             return dec.codegen.text
@@ -7367,14 +7372,14 @@ class TestDecompiler(unittest.TestCase):
         assert "field_20c" in text
 
         # with the raw libVEX lift, a dirty statement lands in a loop-condition comma expression; it must render
-        # without a statement terminator
+        # without a statement terminator. we disable LoopConditionMSERewriter to keep the comma expression
         orig_convert_vex = Clinic._convert_vex  # pylint: disable=protected-access
 
         def _raw_convert_vex(self, block):
             return self._convert_vex_fast(block) or orig_convert_vex(self, block)
 
         with mock.patch.object(Clinic, "_convert_vex", _raw_convert_vex):
-            text = _decompile()
+            text = _decompile(disable_opts=[LoopConditionMSERewriter])
         assert "__unsupported_jumpkind_Ijk_NoDecode(), " in text
         assert "__unsupported_jumpkind_Ijk_NoDecode();\n," not in text
 
