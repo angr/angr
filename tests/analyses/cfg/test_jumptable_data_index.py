@@ -24,7 +24,7 @@ class TestJumpTableDataIndex(unittest.TestCase):
             os.path.join(test_location, "i386", "windows", "jumptable_data_index.exe"), auto_load_libs=False
         )
         cfg = p.analyses.CFGFast(
-            function_starts=[0x4015B0, 0x4016C0],
+            function_starts=[0x4015B0, 0x401660, 0x401780],
             start_at_entry=False,
             normalize=True,
             data_references=True,
@@ -52,31 +52,50 @@ class TestJumpTableDataIndex(unittest.TestCase):
         assert node is not None
         assert {succ.addr for succ in cfg.model.get_successors(node)} == set(jt.jumptable_entries)
 
+        # dispatch_difference() subtracts g_base from g_level and uses the difference as the index
+        assert 0x401697 in cfg.model.jump_tables
+        jt = cfg.model.jump_tables[0x401697]
+        assert jt.jumptable_addr == 0x404064
+        assert jt.jumptable_entries == [
+            0x4016C8,
+            0x4016E0,
+            0x4016F0,
+            0x401700,
+            0x4016C0,
+            0x401710,
+            0x4016C0,
+            0x4016B0,
+        ]
+        assert set(cfg.indirect_jumps[0x401697].resolved_targets) == set(jt.jumptable_entries)
+        node = cfg.model.get_any_node(0x401697)
+        assert node is not None
+        assert {succ.addr for succ in cfg.model.get_successors(node)} == set(jt.jumptable_entries)
+
         # msvc_two_level() loads the index from a field of g_rec and uses an index table before the jump table
-        assert 0x4016F1 in cfg.model.jump_tables
-        jt = cfg.model.jump_tables[0x4016F1]
-        assert jt.jumptable_addr == 0x401730
+        assert 0x4017B1 in cfg.model.jump_tables
+        jt = cfg.model.jump_tables[0x4017B1]
+        assert jt.jumptable_addr == 0x4017F0
         assert (
             jt.jumptable_entries
             == [
-                0x401700,
-                0x401715,
-                0x401715,
-                0x401707,
-                0x401715,
-                0x401715,
-                0x40170E,
-                0x401715,
-                0x401715,
-                0x401715,
-                0x401707,
+                0x4017C0,
+                0x4017D5,
+                0x4017D5,
+                0x4017C7,
+                0x4017D5,
+                0x4017D5,
+                0x4017CE,
+                0x4017D5,
+                0x4017D5,
+                0x4017D5,
+                0x4017C7,
             ]
-            + [0x401715] * 147
+            + [0x4017D5] * 147
         )
-        assert set(cfg.indirect_jumps[0x4016F1].resolved_targets) == {0x401700, 0x401707, 0x40170E, 0x401715}
-        node = cfg.model.get_any_node(0x4016F1)
+        assert set(cfg.indirect_jumps[0x4017B1].resolved_targets) == {0x4017C0, 0x4017C7, 0x4017CE, 0x4017D5}
+        node = cfg.model.get_any_node(0x4017B1)
         assert node is not None
-        assert {succ.addr for succ in cfg.model.get_successors(node)} == {0x401700, 0x401707, 0x40170E, 0x401715}
+        assert {succ.addr for succ in cfg.model.get_successors(node)} == {0x4017C0, 0x4017C7, 0x4017CE, 0x4017D5}
 
 
 if __name__ == "__main__":
