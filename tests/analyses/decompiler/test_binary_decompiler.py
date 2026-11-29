@@ -12,11 +12,12 @@ from unittest import mock
 from archinfo import ArchAMD64
 
 import angr
-from angr.analyses.decompiler import DecompilationStatus, Decompiler, SecondPassOrder
+from angr.analyses.decompiler import BinaryDecompiler, DecompilationStatus, Decompiler, SecondPassOrder
 from angr.analyses.decompiler.cross_function_type_inference import CrossFunctionTypeInference
 from angr.analyses.decompiler.struct_union import pointer_to_layout
 from angr.sim_type import (
     SimStruct,
+    SimType,
     SimTypeArray,
     SimTypeChar,
     SimTypeFixedSizeArray,
@@ -91,7 +92,7 @@ def _struct(ty) -> SimStruct | None:
     return ty if isinstance(ty, SimStruct) else None
 
 
-def _real_fields(struct: SimStruct) -> dict[int, object]:
+def _real_fields(struct: SimStruct) -> dict[int, SimType]:
     return {
         struct.offsets[name]: _resolve(fty) for name, fty in struct.fields.items() if not name.startswith("padding_")
     }
@@ -133,8 +134,8 @@ class _Run:
             self.order.append((2 if rec.second_status is not DecompilationStatus.NOT_RUN else 1, addr))
             self.protos.setdefault(addr, []).append(self.proj.kb.functions[addr].prototype)
 
-        self.bd = self.proj.analyses.BinaryDecompiler(
-            fail_fast=True, second_pass=second_pass, function_callback=_snapshot
+        self.bd = self.proj.analyses[BinaryDecompiler].prep(fail_fast=True)(
+            second_pass=second_pass, function_callback=_snapshot
         )
         self.funcs = self.proj.kb.functions
 
@@ -215,7 +216,7 @@ class TestBinaryDecompiler(unittest.TestCase):
         assert run.bd.second_pass_order == run.bd.first_pass_order
 
         proj = angr.Project(os.path.join(test_location, "x86_64", "decompiler", BINARIES[0]), auto_load_libs=False)
-        bd = proj.analyses.BinaryDecompiler(fail_fast=True, second_pass="none", functions=["clamp", "main"])
+        bd = proj.analyses[BinaryDecompiler].prep(fail_fast=True)(second_pass="none", functions=["clamp", "main"])
         assert bd.second_pass_order == []
         assert all(rec.second_status is DecompilationStatus.NOT_RUN for rec in bd.records.values())
         assert all(rec.first_status is DecompilationStatus.OK for rec in bd.records.values())
@@ -223,7 +224,7 @@ class TestBinaryDecompiler(unittest.TestCase):
     def test_function_subset(self):
         proj = angr.Project(os.path.join(test_location, "x86_64", "decompiler", BINARIES[0]), auto_load_libs=False)
         names = ["serve", "handle_io", "read_side", "write_side"]
-        bd = proj.analyses.BinaryDecompiler(fail_fast=True, functions=names)
+        bd = proj.analyses[BinaryDecompiler].prep(fail_fast=True)(functions=names)
         funcs = proj.kb.functions
         assert [funcs[a].name for a in bd.first_pass_order[:2]] == ["read_side", "write_side"]
         assert [funcs[a].name for a in bd.first_pass_order[2:]] == ["handle_io", "serve"]
@@ -255,7 +256,9 @@ class TestBinaryDecompiler(unittest.TestCase):
                     # the decompilation text of each leaf function now uses the shared union struct
                     text = run.text(leaf)
                     assert _union_struct_names(text), (binary, leaf, text)
-                    assert f"{run.arg_struct(sibling, 2).name} *a0" in text, (binary, leaf, text)
+                    sibling_struct = run.arg_struct(sibling, 2)
+                    assert sibling_struct is not None, (binary, sibling)
+                    assert f"{sibling_struct.name} *a0" in text, (binary, leaf, text)
 
     def test_pointer_global_struct(self):
         # count_conns and find_fd walk g_head through `next` at offset 48, find_fd reads `fd` at offset 0, and main
@@ -312,7 +315,7 @@ class TestBinaryDecompiler(unittest.TestCase):
                 if isinstance(stats, SimStruct):
                     assert _end(stats) <= STATS_SIZE, (binary, stats.fields)
                 elif isinstance(stats, SimTypeArray):
-                    assert stats.size // 8 <= STATS_SIZE, (binary, stats)
+                    assert stats.size is not None and stats.size // 8 <= STATS_SIZE, (binary, stats)
 
     def test_every_union_struct_is_declared(self):
         for binary in BINARIES:
@@ -341,7 +344,7 @@ class TestBinaryDecompiler(unittest.TestCase):
 
         names = ["clamp", "find_fd", "main"]
         with mock.patch.object(Decompiler, "__init__", _init):
-            bd = proj.analyses.BinaryDecompiler(cfg=cfg, fail_fast=False, functions=names)
+            bd = proj.analyses[BinaryDecompiler].prep(fail_fast=False)(cfg=cfg, functions=names)
             assert bd.failed == [clamp]
             rec = bd.records[clamp]
             assert rec.first_status is DecompilationStatus.FAILED
@@ -355,11 +358,11 @@ class TestBinaryDecompiler(unittest.TestCase):
 
             # with fail_fast, BinaryDecompiler raises the exception
             with self.assertRaisesRegex(RuntimeError, "boom"):
-                proj.analyses.BinaryDecompiler(cfg=cfg, fail_fast=True, functions=names)
+                proj.analyses[BinaryDecompiler].prep(fail_fast=True)(cfg=cfg, functions=names)
 
     def test_timeout(self):
         proj = angr.Project(os.path.join(test_location, "x86_64", "decompiler", BINARIES[0]), auto_load_libs=False)
-        bd = proj.analyses.BinaryDecompiler(fail_fast=False, functions=["main"], timeout=1e-6)
+        bd = proj.analyses[BinaryDecompiler].prep(fail_fast=False)(functions=["main"], timeout=1e-6)
         rec = bd.records[proj.kb.functions["main"].addr]
         assert rec.first_status is DecompilationStatus.TIMEOUT, rec
         assert rec.second_status is DecompilationStatus.TIMEOUT, rec
@@ -374,12 +377,13 @@ class TestBinaryDecompiler(unittest.TestCase):
         # the same size, such as pos.x and pos.y, must stay struct members and must not become array elements.
         for binary in BINARIES:
             run = _run(binary)
+            names = set()
             for name in CONN_FUNCTIONS:
                 struct = run.arg_struct(name, 2)
                 assert struct is not None, (binary, name)
                 assert _flat_offsets(struct) >= CONN_OFFSETS, (binary, name, sorted(_flat_offsets(struct)))
                 assert _end(struct) <= CONN_SIZE, (binary, name, struct.fields)
-            names = {run.arg_struct(name, 2).name for name in CONN_FUNCTIONS}
+                names.add(struct.name)
             assert len(names) == 1, (binary, names)
 
     def test_by_value_global_struct_has_every_member(self):
@@ -418,6 +422,7 @@ class TestUnionCoversAccesses(unittest.TestCase):
             },
             arch,
         ).pts_to
+        assert isinstance(union, SimStruct)
         covers = CrossFunctionTypeInference._union_covers_accesses
         assert covers(union, {0: 32, 8: 64})
         # an access may fall inside a wider member, such as tag[5] in the char[6] at offset 42 and the low half of the

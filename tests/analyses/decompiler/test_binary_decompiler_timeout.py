@@ -3,6 +3,7 @@ from __future__ import annotations
 import signal
 import unittest
 from types import SimpleNamespace
+from typing import cast
 from unittest import mock
 
 from angr.analyses.decompiler.binary_decompiler import BinaryDecompiler, _DecompilationTimeout
@@ -11,7 +12,8 @@ from angr.analyses.decompiler.binary_decompiler import BinaryDecompiler, _Decomp
 @unittest.skipUnless(hasattr(signal, "SIGALRM"), "requires SIGALRM")
 class TestBinaryDecompilerTimeout(unittest.TestCase):
     def budget(self, timeout):
-        return BinaryDecompiler._time_budget(SimpleNamespace(_timeout=timeout, _warned_timeout=False))
+        analysis = cast(BinaryDecompiler, SimpleNamespace(_timeout=timeout, _warned_timeout=False))
+        return BinaryDecompiler._time_budget(analysis)
 
     def test_restores_remaining_timer_and_interval_after_exception(self):
         old_handler = mock.Mock()

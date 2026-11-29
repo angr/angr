@@ -223,7 +223,7 @@ class CrossFunctionTypeInference:
         if struct is None:
             inner = ty.ty if isinstance(ty, TypeRef) else ty
             struct = inner if isinstance(inner, SimStruct) else None
-        if struct is None:
+        if struct is None or struct._name is None:  # pylint:disable=protected-access
             return []
         return list(self._state.union_struct_evidence.get(struct._name, ()))  # pylint:disable=protected-access
 
@@ -261,7 +261,12 @@ class CrossFunctionTypeInference:
                     self._state.arg_typed_sink_uses.add((self.function.addr, arg_idx))
                 else:
                     self._state.arg_typed_sink_uses.discard((self.function.addr, arg_idx))
-            if pinned and arg_idx < len(proto.args) and self._pointee_struct(proto.args[arg_idx]) is not None:
+            if (
+                pinned
+                and proto is not None
+                and arg_idx < len(proto.args)
+                and self._pointee_struct(proto.args[arg_idx]) is not None
+            ):
                 continue
             if self.pushed_union_for_argument(arg_idx) is not None:
                 continue
@@ -325,7 +330,7 @@ class CrossFunctionTypeInference:
         ptr = cache.get(key)
         if ptr is None:
             sized = {8: SimTypeChar, 16: SimTypeShort, 32: SimTypeInt, 64: SimTypeLongLong}
-            layout = {
+            layout: dict[int, SimType] = {
                 offset: (sized[bits](signed=False) if bits in sized else SimTypeNum(bits, signed=False)).with_arch(
                     self.project.arch
                 )
@@ -725,9 +730,10 @@ class CrossFunctionTypeInference:
                         # the fields of a union struct that was pushed into this callee are not evidence. Typehoon also
                         # copies these fields into the local variable of the caller, so we record their offsets.
                         pushed = self._pointee_struct(simtype)
-                        group["contaminated"].update(
-                            off for name, off in pushed.offsets.items() if not name.startswith("padding_")
-                        )
+                        if pushed is not None:
+                            group["contaminated"].update(
+                                off for name, off in pushed.offsets.items() if not name.startswith("padding_")
+                            )
                     group["observed"].extend(self._contributor_evidence(callee_addr, arg_idx, simtype))
             type_manager = self._global_manager() if is_global else var_manager
             current = type_manager.get_variable_type(variable)
@@ -750,6 +756,7 @@ class CrossFunctionTypeInference:
             if (
                 is_global
                 and not by_value
+                and current is not None
                 and not isinstance(current, SimTypePointer)
                 and self._global_object_view(variable, current)
             ):

@@ -9,6 +9,7 @@ import os
 import unittest
 
 import angr
+from angr.analyses.decompiler import Decompiler
 from angr.sim_type import SimStruct, SimTypePointer, TypeRef
 from tests.common import bin_location
 
@@ -39,7 +40,7 @@ class TestUnionRawPointerParams(unittest.TestCase):
         proj.analyses.CompleteCallingConventions()
         decs = {}
         for name in names:
-            decs[name] = proj.analyses.Decompiler(cfg.functions[name], cfg=cfg.model, fail_fast=True)
+            decs[name] = proj.analyses[Decompiler].prep(fail_fast=True)(cfg.functions[name], cfg=cfg.model)
             assert decs[name].codegen is not None and decs[name].codegen.text is not None, name
         return proj, cfg, decs
 

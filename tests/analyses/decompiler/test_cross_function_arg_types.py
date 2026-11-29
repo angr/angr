@@ -50,9 +50,7 @@ class TestCrossFunctionArgTypes(unittest.TestCase):
         # the pointer that the caller passes to the three callees must be a pointer to the union struct
         varman = proj.kb.dec_variables["caller"]
         struct_ptrs = [
-            _pointee_struct(varman.get_variable_type(v))
-            for v in varman._variables
-            if _pointee_struct(varman.get_variable_type(v)) is not None
+            struct for v in varman._variables if (struct := _pointee_struct(varman.get_variable_type(v))) is not None
         ]
         assert struct_ptrs, "no struct pointer recovered in the caller"
         union = max(struct_ptrs, key=lambda s: len(s.offsets))

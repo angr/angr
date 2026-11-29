@@ -1,6 +1,8 @@
 # Utilities for merging the partial struct layouts that different functions recovered for the same value.
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from angr.errors import AngrTypeError
 from angr.sim_type import (
     SimStruct,
@@ -157,7 +159,7 @@ def pointer_to_layout(fields: dict[int, SimType], arch) -> SimTypePointer:
     return SimTypePointer(_build_struct(fields, arch, None)).with_arch(arch)
 
 
-def union_pointer_struct_types(types: list[SimType], arch, name: str | None = None) -> SimTypePointer | None:
+def union_pointer_struct_types(types: Sequence[SimType], arch, name: str | None = None) -> SimTypePointer | None:
     """
     Merge the partial struct layouts that different functions recovered for the same pointer value.
 

@@ -797,9 +797,10 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
             # however, since it's a global address, we still treat it as writing to a location
             # the access may fall inside a global object, for example at a struct member. We record the offset of the
             # access so that type inference can recover the layout of the global object.
-            field_offset = addr - variable.addr if variable.addr is not None else 0
-            if self._is_member_access(offset, elem_size):
-                field_offset = offset.concrete_value
+            variable_addr = cast(SimMemoryVariable, variable).addr
+            field_offset = addr - variable_addr if variable_addr is not None else 0
+            if offset is not None and self._is_member_access(offset, elem_size):
+                field_offset = cast(int, offset.concrete_value)
             store_typevar = self._create_access_typevar(typevar, True, size, field_offset)
             self.state.add_type_constraint(typevars.Subtype(store_typevar, typeconsts.TopType()))
             if data.typevar is not None:
@@ -1096,10 +1097,11 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
         # the access may fall inside a global object, for example at a struct member. We compute the offset of the
         # access for type inference.
         member = self._is_member_access(offset, elem_size)
-        if member:
-            field_offset = offset.concrete_value
+        variable_addr = cast(SimMemoryVariable, variable).addr
+        if offset is not None and member:
+            field_offset = cast(int, offset.concrete_value)
         else:
-            field_offset = addr - variable.addr if (offset is None and variable.addr is not None) else 0
+            field_offset = addr - variable_addr if (offset is None and variable_addr is not None) else 0
         # create type constraints
         if reference:
             # the caller takes the address of the global object, so we return the type variable of the global object

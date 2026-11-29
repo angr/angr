@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextlib
 import logging
 from collections import defaultdict
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import networkx
 import pyvex
@@ -400,16 +400,6 @@ class VariableRecoveryFast(ForwardAnalysis, VariableRecoveryBase):  # pylint:dis
         self.delayed_type_constraints = None
         self.ret_val_size = None
         self.stack_offset_typevars: dict[int, TypeVariable] = {}
-        # The pointer arguments that are observed at call sites. The key is the type variable of the argument expression
-        # in the caller. Each entry has the address of the callee, the argument index, the argument type in the
-        # prototype of the callee, and the SSA ID of the argument value. The SSA ID is None when the argument is not a
-        # virtual variable. Cross-function type inference uses these observations.
-        self.arg_struct_observations: defaultdict[TypeVariable, list[tuple[int, int, Any, int | None]]] = defaultdict(
-            list
-        )
-        # The type variables of values that are passed to a typed pointer parameter of a callee with a fixed prototype.
-        # A `void *` parameter is not a typed pointer parameter.
-        self.arg_typed_sink_typevars: set[TypeVariable] = set()
 
         self._analyze()
 

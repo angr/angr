@@ -15,6 +15,7 @@ import networkx
 
 from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.analyses.cfg import CFGFast
+from angr.analyses.complete_calling_conventions import CompleteCallingConventionsAnalysis
 from angr.enums import Flavors
 from angr.knowledge_plugins.cfg import CFGModel
 from angr.knowledge_plugins.functions.function import Function
@@ -157,7 +158,7 @@ class BinaryDecompiler(Analysis):
 
         self._cfg: CFGModel = self._get_cfg(cfg)
         if complete_calling_conventions:
-            self.project.analyses.CompleteCallingConventions.prep(kb=self.kb, fail_fast=self._fail_fast)(
+            self.project.analyses[CompleteCallingConventionsAnalysis].prep(kb=self.kb, fail_fast=self._fail_fast)(
                 cfg=self._cfg, flavor=flavor
             )
 
@@ -219,9 +220,11 @@ class BinaryDecompiler(Analysis):
         if model is not None:
             return model
         _l.info("No CFG in the knowledge base; running CFGFast.")
-        return self.project.analyses.CFGFast.prep(kb=self.kb, fail_fast=self._fail_fast)(
-            normalize=True, data_references=True
-        ).model
+        return (
+            self.project.analyses[CFGFast]
+            .prep(kb=self.kb, fail_fast=self._fail_fast)(normalize=True, data_references=True)
+            .model
+        )
 
     def _resolve_function(self, func: int | str | Function) -> Function:
         if isinstance(func, Function):
