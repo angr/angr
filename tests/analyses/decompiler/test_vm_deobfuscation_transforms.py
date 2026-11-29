@@ -6,14 +6,15 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 
 import itertools
 import unittest
+from types import SimpleNamespace
 
 import networkx
 
 import angr
 from angr.ailment import Manager
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, Load, VEXCCallExpression
-from angr.ailment.statement import ConditionalJump, Jump, Label, Return, Store
+from angr.ailment.expression import BinaryOp, Call, Const, Load, Register, VEXCCallExpression
+from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label, Return, SideEffectStatement, Store
 from angr.analyses.decompiler.peephole_optimizations import (
     ConstantDereferences,
     ReadOnlyConstantDereferences,
@@ -164,6 +165,95 @@ class TestRemoveRedundantConditionalCheck(unittest.TestCase):
         host = _Host()
         for name in dict.fromkeys(name for name, _ in _Host.VM_DEOBF_TRANSFORMS):
             getattr(host, name)(_themida_flag_graph())
+
+
+def _store_then_load_graph(g1: int, g2: int, self_loop: bool = False) -> networkx.DiGraph:
+    """
+    node: *g1 = *g2 - 0x10; goto succ
+    succ: rax = *g1 + 0x30; goto tail
+    """
+    head = Block(0x400000, 1, statements=[_label(0x400000), Jump(next(_ids), _c(0x400010), ins_addr=0x400000)])
+    data = BinaryOp(next(_ids), "Sub", [Load(next(_ids), _c(g2), 8, "Iend_LE"), _c(0x10)], False)
+    node = Block(
+        0x400010,
+        4,
+        statements=[
+            _label(0x400010),
+            Store(next(_ids), _c(g1), data, 8, "Iend_LE", ins_addr=0x400010),
+            Jump(next(_ids), _c(0x400020), ins_addr=0x400011),
+        ],
+    )
+    src = BinaryOp(next(_ids), "Add", [Load(next(_ids), _c(g1), 8, "Iend_LE"), _c(0x30)], False)
+    succ = Block(
+        0x400020,
+        4,
+        statements=[
+            _label(0x400020),
+            Assignment(next(_ids), Register(next(_ids), 16, 64), src, ins_addr=0x400020),
+            Jump(next(_ids), _c(0x400030), ins_addr=0x400021),
+        ],
+    )
+    tail = Block(0x400030, 1, statements=[Return(next(_ids), [], ins_addr=0x400030)])
+    graph = networkx.DiGraph([(head, node), (node, succ), (succ, tail)])
+    if self_loop:
+        graph.add_edge(succ, succ)
+    return graph
+
+
+class TestStaleAILUses(unittest.TestCase):
+    def test_seeded_register_becomes_entry_assignment(self):
+        host = _Host()
+        host.entry_node_addr = (0x400000, 0)
+        host.ail_propagator_init_values = {"reg": [(16, SimpleNamespace(one_expr=_c(0x1234)))]}
+        entry = Block(0x400000, 1, statements=[_label(0x400000), Return(next(_ids), [], ins_addr=0x400000)])
+        graph = networkx.DiGraph()
+        graph.add_node(entry)
+        host._vm_seed_initial_values(graph)
+        seeded = entry.statements[1]
+        assert isinstance(seeded, Assignment) and isinstance(seeded.dst, Register)
+        assert (seeded.dst.reg_offset, seeded.dst.bits, seeded.src.value) == (16, 64, 0x1234)
+
+    def test_store_then_load_across_blocks_is_forwarded(self):
+        graph = _Host().consecutive_store_load_across_blocks(_store_then_load_graph(G, FLAGS))
+        src = next(node for node in graph if node.addr == 0x400020).statements[1].src
+        assert (src.op, src.operands[0].addr.value, src.operands[1].value) == ("Add", FLAGS, 0x20)
+
+    def test_store_then_load_is_kept_when_the_slots_may_differ(self):
+        # The store overlaps the slot that it read, or the load runs again without the store.
+        for graph in (_store_then_load_graph(G, G + 4), _store_then_load_graph(G, FLAGS, self_loop=True)):
+            graph = _Host().consecutive_store_load_across_blocks(graph)
+            src = next(node for node in graph if node.addr == 0x400020).statements[1].src
+            assert (src.operands[0].addr.value, src.operands[1].value) == (G, 0x30)
+
+    def test_cyclic_def_use_keeps_calls(self):
+        # The loop runs rax = strlen(*g) and then *g = rax. Nothing else reads g, but we must keep the call.
+        host = _Host()
+        host.project.hook(0x400080, angr.SIM_PROCEDURES["libc"]["strlen"]())
+        callee = host.kb.functions.function(addr=0x400080, create=True)
+        callee.calling_convention = host.project.factory.cc()
+        callee.prototype = angr.SIM_LIBRARIES["libc.so.6"][0].get_prototype("strlen").with_arch(host.project.arch)
+        for as_assignment in (False, True):
+            call = Call(next(_ids), _c(0x400080), args=[Load(next(_ids), _c(G), 8, "Iend_LE")], bits=64)
+            rax = Register(next(_ids), 16, 64)
+            if as_assignment:
+                call_stmt = Assignment(next(_ids), rax, call, ins_addr=0x400010)
+            else:
+                call_stmt = SideEffectStatement(next(_ids), call, rax, ins_addr=0x400010)
+            cond = BinaryOp(next(_ids), "CmpEQ", [Register(next(_ids), 72, 64), _c(0)], False)
+            head = Block(0x400000, 1, statements=[Jump(next(_ids), _c(0x400010), ins_addr=0x400000)])
+            loop = Block(
+                0x400010,
+                4,
+                statements=[
+                    call_stmt,
+                    Store(next(_ids), _c(G), Register(next(_ids), 16, 64), 8, "Iend_LE", ins_addr=0x400011),
+                    ConditionalJump(next(_ids), cond, _c(0x400010), _c(0x400020), ins_addr=0x400012),
+                ],
+            )
+            tail = Block(0x400020, 1, statements=[Return(next(_ids), [], ins_addr=0x400020)])
+            graph = host._remove_cyclic_def_use(networkx.DiGraph([(head, loop), (loop, loop), (loop, tail)]))
+            kept = next(node for node in graph if node.addr == 0x400010).statements
+            assert any(stmt.likes(call_stmt) for stmt in kept)
 
 
 class TestVMDecompilerPasses(unittest.TestCase):
