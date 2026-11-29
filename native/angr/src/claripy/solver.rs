@@ -167,7 +167,7 @@ impl PySolver {
         expr: Bound<'py, Base>,
         n: u32,
         unique: bool,
-        extra_constraints: Option<Vec<CoerceBool>>,
+        extra_constraints: Option<Vec<Bool>>,
         exact: Option<Bound<'py, PyAny>>,
     ) -> Result<Vec<Bound<'py, Base>>, ClaripyError> {
         let exact = Self::extract_exact(exact);
@@ -191,7 +191,7 @@ impl PySolver {
         expr: Bound<'py, Base>,
         n: u32,
         unique: bool,
-        extra_constraints: Option<Vec<CoerceBool>>,
+        extra_constraints: Option<Vec<Bool>>,
         exact: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Vec<Bound<'py, PyAny>>> {
         match self.eval_ast_impl(py, expr, n, unique, extra_constraints, exact) {
@@ -575,7 +575,7 @@ impl PySolver {
         &mut self,
         py: Python<'py>,
         expr: Bound<'py, Base>,
-        extra_constraints: Option<Vec<CoerceBool>>,
+        extra_constraints: Option<Vec<Bool>>,
         exact: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Vec<Bound<'py, PyAny>>> {
         self.eval_values_impl(py, expr, 2, true, extra_constraints, exact)
@@ -821,8 +821,8 @@ impl PySolver {
                 Err(_) => return Ok(()),
             }
         } else if old.cast::<Bool>().is_ok() {
-            match new.extract::<CoerceBool>() {
-                Ok(v) => v.0,
+            match new.extract::<BigInt>() {
+                Ok(i) => GLOBAL_CONTEXT.boolv(i != BigInt::ZERO)?,
                 Err(_) => return Ok(()),
             }
         } else {

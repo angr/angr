@@ -580,7 +580,7 @@ class SPropagator:
         )
 
     def _propagate_const_stack_slot(
-        self, vvar, defloc, blocks, vvar_deflocs, vvar_uselocs, replacements, vvarid_to_vvar, const_vvars
+        self, vvar, defloc, blocks, vvar_deflocs, uses_defs, replacements, vvarid_to_vvar, const_vvars
     ) -> None:
         """
         In a devirtualized VM body, copy an integer constant held in a stack slot into every non-phi use.
@@ -596,7 +596,7 @@ class SPropagator:
             and stmt.dst.varid == vvar.varid
         ):
             return
-        uses = vvar_uselocs.get(vvar.varid)
+        uses = uses_defs.vvar_uses(vvar.varid)
         if not uses:
             return
         uselocs = {loc for _, loc in uses}
@@ -1153,7 +1153,7 @@ class SPropagator:
                     and not defloc.is_extern
                 ):
                     self._propagate_const_stack_slot(
-                        vvar, defloc, blocks, vvar_deflocs, vvar_uselocs, replacements, vvarid_to_vvar, const_vvars
+                        vvar, defloc, blocks, vvar_deflocs, uses_defs, replacements, vvarid_to_vvar, const_vvars
                     )
                 continue
 

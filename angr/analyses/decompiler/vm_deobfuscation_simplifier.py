@@ -1787,6 +1787,6 @@ class VMDeobfuscationSimplifierMixin:
                                                            cur_node.statements[-1].condition.op,
                                                            (saved_stmt, ailment.expression.Const(None, None, jump_cond_to_use, self.project.arch.bits)),
                                                            cur_node.statements[-1].condition.signed)
-                    cur_node.statements[-1].condition = new_stmt
+                    cur_node.statements[-1] = cur_node.statements[-1].copy_with(condition=new_stmt)
 
         return ail_graph

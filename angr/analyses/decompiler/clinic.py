@@ -3667,12 +3667,12 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                         )
                     )
                 if loads:
-                    # other copies of the graph may share the statement, so we change the tags on a copy
-                    retagged = stmt.copy()
+                    tags = dict(stmt.tags)
                     if kept:
-                        retagged.tags["clobber_stack_defs"] = kept
+                        tags["clobber_stack_defs"] = kept
                     else:
-                        retagged.tags.pop("clobber_stack_defs", None)
+                        tags.pop("clobber_stack_defs", None)
+                    retagged = stmt.copy_with(tags=tags)
                     if isinstance(stmt, (ailment.Stmt.ConditionalJump, ailment.Stmt.Jump, ailment.Stmt.Return)):
                         # the definer is a call inside the last statement of the block, so we hoist the call
                         calls, retagged = self._hoist_calls(retagged)

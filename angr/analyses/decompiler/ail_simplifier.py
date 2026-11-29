@@ -2796,12 +2796,12 @@ class AILSimplifier(Analysis):
                     assert new_block is not None
                     if stack_clobbers:
                         new_stmt = new_block.statements[u.stmt_idx]
-                        new_stmt.tags["clobber_stack_defs"] = list(new_stmt.tags.get("clobber_stack_defs") or ()) + (
-                            stack_clobbers
-                        )
+                        tags = dict(new_stmt.tags)
+                        tags["clobber_stack_defs"] = list(tags.get("clobber_stack_defs") or ()) + stack_clobbers
                         for tag, ids in (("clobber_stack_reads", stack_reads), ("clobber_stack_kept", stack_kept)):
                             if ids:
-                                new_stmt.tags[tag] = sorted(set(new_stmt.tags.get(tag) or ()) | set(ids))
+                                tags[tag] = sorted(set(tags.get(tag) or ()) | set(ids))
+                        new_block.statements[u.stmt_idx] = new_stmt.copy_with(tags=tags)
                     self.blocks[old_block] = new_block
                     # this call has been folded to the use site. we can remove this call.
                     self._calls_to_remove.add(eq.codeloc)

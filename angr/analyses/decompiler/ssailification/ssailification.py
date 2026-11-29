@@ -326,7 +326,8 @@ class Ssailification(Analysis):  # pylint:disable=abstract-method
                 if reads and any(r in rep for r in reads):
                     # a call that may read a dropped phi may read any version entering the phi, so we keep the
                     # stores of these versions
-                    stmt.tags["clobber_stack_kept"] = sorted({e for r in reads if r in rep for e in entering_ids[r]})
+                    kept = sorted({e for r in reads if r in rep for e in entering_ids[r]})
+                    stmt = stmt.copy_with(tags={**stmt.tags, "clobber_stack_kept": kept})
                     changed = True
                 new_stmts.append(stmt)
             if changed:
