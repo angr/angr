@@ -24,7 +24,7 @@ from angr.protos import function_pb2
 from angr.rustylib.function_graph import FunctionGraph, NodeKind
 from angr.utils.smart_cache import SmartLRUCache
 
-from .function import Function, FunctionRecord
+from .function import Function, FunctionRecord, demangle_function_name
 from .function_index import (
     FLAG_ALIGNMENT,
     FLAG_SIMPROCEDURE,
@@ -1744,6 +1744,16 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         :return:        The function's name, or None if unknown.
         """
         return self._index.name(addr)
+
+    def get_func_demangled_name(self, addr: K) -> str | None:
+        """
+        Get the demangled name of a function without loading the (possibly spilled) Function object.
+
+        :param addr:    Address of the function.
+        :return:        The function's demangled name, or None if the function is unknown.
+        """
+        name = self._index.name(addr)
+        return None if name is None else demangle_function_name(name)
 
     def get_from_signature(self, addr: K) -> str | None:
         """
