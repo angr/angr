@@ -776,7 +776,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
         else:
             typevar = self.state.typevars.get_type_variable(variable)
 
-        if offset is not None and elem_size is not None:
+        if offset is not None and elem_size is not None and not self._is_member_access(offset, elem_size):
             # it's an array!
             if offset.concrete:
                 concrete_offset = offset.concrete_value * elem_size
@@ -795,9 +795,15 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
         else:
             # it's just a variable
             # however, since it's a global address, we still treat it as writing to a location
+            # the access may fall inside a global object, for example at a struct member. We record the offset of the
+            # access so that type inference can recover the layout of the global object.
+            variable_addr = cast(SimMemoryVariable, variable).addr
+            field_offset = addr - variable_addr if variable_addr is not None else 0
+            if offset is not None and self._is_member_access(offset, elem_size):
+                field_offset = cast(int, offset.concrete_value)
+            store_typevar = self._create_access_typevar(typevar, True, size, field_offset)
+            self.state.add_type_constraint(typevars.Subtype(store_typevar, typeconsts.TopType()))
             if data.typevar is not None:
-                store_typevar = self._create_access_typevar(typevar, True, size, 0)
-                self.state.add_type_constraint(typevars.Subtype(store_typevar, typeconsts.TopType()))
                 self.state.add_type_constraint(typevars.Subtype(data.typevar, store_typevar))
 
     def _store_to_variable(self, richr_addr: RichR[claripy.ast.BV], data: RichR, size: int):
@@ -985,12 +991,18 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
             # Loading data from memory
             v = self._load_from_global(addr.concrete_value, size, expr=expr)
             typevar = v.typevar
+            if isinstance(typevar, typevars.DerivedTypeVariable):
+                # the load is from a member of a global object, and its type variable already describes the access to
+                # the member
+                return v
 
         elif self._addr_has_concrete_base(addr) and (parsed := self._parse_offsetted_addr(addr)) is not None:
             # Loading data from a memory address with an offset
             base_addr, offset, elem_size = parsed
             v = self._load_from_global(base_addr.concrete_value, size, expr=expr, offset=offset, elem_size=elem_size)
             typevar = v.typevar
+            if isinstance(typevar, typevars.DerivedTypeVariable):
+                return v
 
         if v is None and expr is not None:
             # failed to map the address to a known variable
@@ -1031,6 +1043,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
         expr=None,
         offset: claripy.ast.BV | None = None,
         elem_size: int | None = None,
+        reference: bool = False,
     ) -> RichR[claripy.ast.BV]:
         variable_manager = self.state.global_variable_manager
         if expr is None:
@@ -1081,14 +1094,31 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
             variable_manager.read_from(variable, concrete or None, codeloc, atom=expr)
 
         variable, _ = next(iter(existing_vars))
+        # the access may fall inside a global object, for example at a struct member. We compute the offset of the
+        # access for type inference.
+        member = self._is_member_access(offset, elem_size)
+        variable_addr = cast(SimMemoryVariable, variable).addr
+        if offset is not None and member:
+            field_offset = cast(int, offset.concrete_value)
+        else:
+            field_offset = addr - variable_addr if (offset is None and variable_addr is not None) else 0
         # create type constraints
+        if reference:
+            # the caller takes the address of the global object, so we return the type variable of the global object
+            # without creating an access
+            if not self.state.typevars.has_type_variable_for(variable):
+                typevar = self.tv_manager.new_tv()
+                self.state.typevars.add_type_variable(variable, typevar)
+            else:
+                typevar = self.state.typevars.get_type_variable(variable)
+            return RichR(self.state.top(size * self.project.arch.byte_width), typevar=typevar)
         if not self.state.typevars.has_type_variable_for(variable):
             typevar = self.tv_manager.new_tv()
             self.state.typevars.add_type_variable(variable, typevar)
         else:
             typevar = self.state.typevars.get_type_variable(variable)
 
-        if offset is not None and elem_size is not None:
+        if offset is not None and elem_size is not None and not member:
             # it's an array!
             if offset.concrete:
                 concrete_offset = offset.concrete_value * elem_size
@@ -1100,8 +1130,24 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
                     concrete_offset = size * i
                     load_typevar = self._create_access_typevar(typevar, False, size, concrete_offset)
                     self.state.add_type_constraint(typevars.Subtype(load_typevar, typeconsts.TopType()))
+        elif variable.size is not None and size is not None and size < variable.size:
+            # the load is narrower than the global object, so it is a load from a member. We return the type variable of
+            # the member.
+            load_typevar = self._create_access_typevar(typevar, False, size, field_offset)
+            self.state.add_type_constraint(typevars.Subtype(load_typevar, typeconsts.TopType()))
+            return RichR(self.state.top(size * self.project.arch.byte_width), typevar=load_typevar)
 
         return RichR(self.state.top(size * self.project.arch.byte_width), typevar=typevar)
+
+    @staticmethod
+    def _is_member_access(offset, elem_size) -> bool:
+        """
+        Check if an offset and an element size describe an access at a constant offset inside a global object.
+
+        Such an access has a concrete offset and an element size of 1. We treat it as a member access and not as an
+        array access.
+        """
+        return offset is not None and elem_size == 1 and offset.concrete
 
     def _global_variables_at(self, variable_manager, addr: int, offset, elem_size):
         """
@@ -1381,7 +1427,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
             ty = typeconsts.float_type(bits)
         else:
             if not non_pointer and self.project.loader.find_segment_containing(value) is not None:
-                r = self._load_from_global(value, 1, expr=expr)
+                r = self._load_from_global(value, 1, expr=expr, reference=True)
                 ty = r.typevar
             else:
                 # this allows us to type integer constants if necessary

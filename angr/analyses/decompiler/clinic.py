@@ -125,6 +125,7 @@ from angr.utils.vex import block_branch_ins_addr
 
 from .ail_simplifier import AILSimplifier
 from .ailgraph_walker import AILGraphWalker, RemoveNodeNotice
+from .cross_function_type_inference import CrossFunctionTypeInference
 from .decompilation_options import DEFAULT_MAX_AIL_STATEMENTS
 from .edits.cache import restore_user_edits, snapshot_user_edits
 from .ireg_resolver import IRegisterResolver
@@ -3678,6 +3679,8 @@ class Clinic(Analysis, Serializable):
         tmp_kb.functions = self.kb.functions
         tmp_kb.register_plugin("variables", self.kb.dec_variables)
         stack_region_vars = self._seed_stack_regions(vvar2vvar, ail_graph, arg_vvars)
+        cfti = CrossFunctionTypeInference(self.project, self.kb, self.function, self.flavor)
+        cfti.populate_global_variables(tmp_kb.variables.get_global_manager(self.flavor))
         vr = self.project.analyses.VariableRecoveryFast(
             self.function,  # pylint:disable=unused-variable
             fail_fast=self._fail_fast,  # type: ignore
@@ -3752,6 +3755,16 @@ class Clinic(Analysis, Serializable):
                         for tv in vr.var_to_typevars[variable]:
                             groundtruth[tv] = arg_type
 
+        # we use the union struct that callers pushed into an argument as the type of the argument, unless the prototype
+        # already provides the type
+        for arg_i, (_, variable) in arg_vvars.items():
+            if any(tv in groundtruth for tv in vr.var_to_typevars[variable]):
+                continue
+            pushed = cfti.pushed_union_for_argument(arg_i)
+            if pushed is not None:
+                for tv in vr.var_to_typevars[variable]:
+                    groundtruth[tv] = pushed
+
         # types an optimization pass proved for virtual variables (vvar id -> SimType); ids may have been unified
         vvar_ground_truth: dict[int, SimType] = self.optimization_scratch.pop("vvar_ground_truth", None) or {}
         for varid, vartype in vvar_ground_truth.items():
@@ -3823,6 +3836,12 @@ class Clinic(Analysis, Serializable):
                     flavor=self.flavor,
                 )
                 self.typehoon = tp
+                # we must record the own layouts of arguments before we merge layouts across functions
+                cfti.record_own_argument_layouts(arg_vvars, var_manager, vr)
+                cfti.unify_callee_argument_structs(vr, var_manager, arg_vvars, cfti.value_sources(ail_graph))
+                cfti.register_referenced_union_structs(
+                    var_manager, vr, tp.simtypes_solution.values() if tp.simtypes_solution else ()
+                )
             except Exception:  # pylint:disable=broad-except
                 if self._fail_fast:
                     raise

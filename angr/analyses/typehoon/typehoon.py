@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.errors import AngrRuntimeError
 from angr.sim_type import SimStruct, SimTypeArray, SimTypePointer
-from angr.sim_variable import SimRegisterVariable, SimStackVariable, SimVariable
+from angr.sim_variable import SimMemoryVariable, SimRegisterVariable, SimStackVariable, SimVariable
 
 from .simple_solver import SimpleSolver
 from .translator import TypeTranslator
@@ -145,7 +145,14 @@ class Typehoon(Analysis):
             if func_addr != "global":
                 the_type = self._flatten_pointer_to_array(the_type, self.project.arch)
 
-            manager.set_variable_type(var, the_type, name=the_type.name if isinstance(the_type, SimStruct) else None)
+            name = the_type.name if isinstance(the_type, SimStruct) else None
+            if func_addr == "global" and isinstance(the_type, SimStruct) and isinstance(var, SimMemoryVariable):
+                # struct names are per-function and may collide in the global variable manager. We name the struct after
+                # the global variable and update the existing definition.
+                name = f"struct_{var.name}" if getattr(var, "name", None) else f"struct_{var.addr:x}"
+                if name in manager.types:
+                    manager.types.get_own(name).type = the_type
+            manager.set_variable_type(var, the_type, name=name)
 
     def _variable_manager_for(self, func_addr: int | str, flavor: str | None) -> VariableManagerInternal:
         if func_addr == "global":

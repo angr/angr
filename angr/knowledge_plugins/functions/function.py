@@ -669,6 +669,26 @@ class Function(Serializable):
             and self.get_prototype_source(flavor) > PrototypeSource.CCA_DECOMPILER
         )
 
+    def is_prototype_refinable_for(self, flavor: str | None) -> bool:
+        """
+        Check if the decompiler may refine the prototype of this function with the type evidence from its call sites.
+
+        Only functions in the main binary are refinable. PLT stubs, SimProcedures, and syscalls are not refinable. A
+        prototype that comes from a library definition, a signature match, or the user is not refinable either.
+
+        :param flavor: The decompilation flavor of the prototype.
+        """
+        if self.is_plt or self.is_simprocedure or self.is_syscall:
+            return False
+        if self.get_prototype_source(flavor) >= PrototypeSource.SIMPROC:
+            return False
+        project = self.project
+        if project is not None:
+            main_object = project.loader.main_object
+            if main_object is not None and not main_object.contains_addr(self.addr):
+                return False
+        return True
+
     @property
     def prototype_source(self) -> PrototypeSource:
         return self._prototype_sources[Flavors.DEFAULT_FLAVOR]
