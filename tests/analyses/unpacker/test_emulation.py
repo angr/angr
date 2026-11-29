@@ -54,6 +54,18 @@ class TestApiHandlers(unittest.TestCase):
         assert length == len(expected)
         assert emu.read_cstr(buf + 0x400) == expected
 
+    def test_locale_info(self):
+        emu = emulator()
+        buf = emu.alloc(0x100)
+        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        # LOCALE_SABBREVLANGNAME, and the count that the API returns includes the terminator
+        assert call("GetLocaleInfoA", 0x409, 3, buf, 0x10) == 4
+        assert emu.read_cstr(buf) == "ENU"
+        assert call("GetLocaleInfoW", 0x409, 3, 0, 0) == 4
+        assert call("GetLocaleInfoW", 0x409, 3, buf, 3) == 0
+        assert call("GetLocaleInfoW", 0x409, 0x5A, buf, 0x10) == 3
+        assert emu.read_wstr(buf) == "US"
+
     def test_current_directory(self):
         emu = emulator()
         buf = emu.alloc(0x1000)

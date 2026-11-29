@@ -2910,6 +2910,57 @@ _const(("InitializeSListHead", "FreeEnvironmentStringsW", "FreeEnvironmentString
 _const(("GetThreadLocale", "GetUserDefaultLCID", "GetSystemDefaultLCID"), 0, 0x409)
 _const(("GetUserDefaultUILanguage", "GetSystemDefaultUILanguage", "GetUserDefaultLangID", "GetSystemDefaultLangID"),
        0, 0x409)  # fmt: skip
+# LCTYPE values of GetLocaleInfo and the text of each value in the en-US locale
+_LOCALE_INFO = {
+    0x01: "0409",
+    0x02: "English (United States)",
+    0x03: "ENU",
+    0x05: "1",
+    0x06: "United States",
+    0x0B: "437",
+    0x0C: ",",
+    0x0E: ".",
+    0x0F: ",",
+    0x14: "$",
+    0x1D: "/",
+    0x1E: ":",
+    0x1F: "M/d/yyyy",
+    0x20: "dddd, MMMM d, yyyy",
+    0x28: "AM",
+    0x29: "PM",
+    0x59: "en",
+    0x5A: "US",
+    0x1001: "English",
+    0x1002: "United States",
+    0x1003: "h:mm:ss tt",
+    0x1004: "1252",
+}
+_LOCALE_RETURN_NUMBER = 0x20000000
+
+
+def _get_locale_info(emu: WindowsEmulator, args: list[int], wide: bool) -> int:
+    text = None if args[1] & _LOCALE_RETURN_NUMBER else _LOCALE_INFO.get(args[1] & 0xFFFF)
+    if text is None:
+        _set_last_error(emu, 87)  # ERROR_INVALID_PARAMETER
+        return 0
+    if args[3] == 0:
+        return len(text) + 1
+    if args[3] <= len(text):
+        _set_last_error(emu, 122)  # ERROR_INSUFFICIENT_BUFFER
+        return 0
+    return _write_text(emu, args[2], args[3], text, wide) + 1
+
+
+@api("GetLocaleInfoA", nargs=4)
+def get_locale_info_a(emu: WindowsEmulator, args: list[int]) -> int:
+    return _get_locale_info(emu, args, False)
+
+
+@api("GetLocaleInfoW", nargs=4)
+def get_locale_info_w(emu: WindowsEmulator, args: list[int]) -> int:
+    return _get_locale_info(emu, args, True)
+
+
 # the emulator has no network adapters, so we return ERROR_NO_DATA
 _const(("GetAdaptersInfo",), 2, 232)
 _const(("GetAdaptersAddresses",), 5, 232)
