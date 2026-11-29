@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
 import angr_data
+import capstone
 import cle
 import pefile
 
@@ -65,6 +66,14 @@ if TYPE_CHECKING:
 _l = logging.getLogger(__name__)
 
 PAGE = 0x1000
+MAX_INSTRUCTION_SIZE = 15
+_BRANCH_GROUPS = (
+    capstone.CS_GRP_JUMP,
+    capstone.CS_GRP_CALL,
+    capstone.CS_GRP_RET,
+    capstone.CS_GRP_INT,
+    capstone.CS_GRP_IRET,
+)
 _LAZY_THRESHOLD = 0x100000
 _LAZY_CHUNK = 0x10000
 _UNMAPPED_RE = re.compile(r"(0x[0-9a-fA-F]+) is not mapped")
@@ -1412,22 +1421,58 @@ class WindowsEmulator:
         """
         begin = start & ~(PAGE - 1)
         end = (start + size + PAGE - 1) & ~(PAGE - 1)
-        self._watched.append((begin, end))
-        for page in range(begin, end, PAGE):
-            perms = self.perms(page)
-            self.state.memory.permissions(page, perms & ~4, priv=True)
-        self.state.unicorn.uncache_region(begin, end - begin)
+        # The watched ranges are sorted and do not touch each other, so we merge the new range with the watched
+        # ranges that the new range touches.
+        kept: list[tuple[int, int]] = []
+        merged = (begin, end)
+        cursor = begin
+        for low, high in self._watched:
+            if high < begin or end < low:
+                kept.append((low, high))
+                continue
+            if cursor < low:
+                self._set_executable(cursor, low, False)
+            cursor = max(cursor, high)
+            merged = (min(merged[0], low), max(merged[1], high))
+        if cursor < end:
+            self._set_executable(cursor, end, False)
+        bisect.insort(kept, merged)
+        self._watched = kept
 
     def unwatch_exec(self, addr: int) -> tuple[int, int] | None:
-        for idx, (begin, end) in enumerate(self._watched):
-            if begin <= addr < end:
-                del self._watched[idx]
-                for page in range(begin, end, PAGE):
-                    perms = self.perms(page)
-                    self.state.memory.permissions(page, perms | 4, priv=True)
-                self.state.unicorn.uncache_region(begin, end - begin)
-                return begin, end
-        return None
+        """
+        This method stops watching the watched range that holds `addr` and returns the range.
+        """
+        idx = bisect.bisect_right(self._watched, addr, key=lambda watched: watched[0]) - 1
+        if idx < 0 or self._watched[idx][1] <= addr:
+            return None
+        begin, end = self._watched.pop(idx)
+        self._set_executable(begin, end, True)
+        return begin, end
+
+    def unwatch_exec_range(self, start: int, size: int) -> None:
+        """
+        This method stops watching the pages of a range. We keep watching the other pages of the watched ranges.
+        """
+        begin = start & ~(PAGE - 1)
+        end = (start + size + PAGE - 1) & ~(PAGE - 1)
+        kept: list[tuple[int, int]] = []
+        for low, high in self._watched:
+            if high <= begin or end <= low:
+                kept.append((low, high))
+                continue
+            if low < begin:
+                kept.append((low, begin))
+            if end < high:
+                kept.append((end, high))
+            self._set_executable(max(low, begin), min(high, end), True)
+        self._watched = kept
+
+    def _set_executable(self, begin: int, end: int, executable: bool) -> None:
+        for page in range(begin, end, PAGE):
+            perms = self.perms(page)
+            self.state.memory.permissions(page, perms | 4 if executable else perms & ~4, priv=True)
+        self.state.unicorn.uncache_region(begin, end - begin)
 
     def watch_page_after_leaving(self, page: int) -> None:
         """
@@ -1436,7 +1481,34 @@ class WindowsEmulator:
         self._rewatch.append(page)
 
     def _is_watched(self, addr: int) -> bool:
-        return any(begin <= addr < end for begin, end in self._watched)
+        idx = bisect.bisect_right(self._watched, addr, key=lambda watched: watched[0]) - 1
+        return idx >= 0 and addr < self._watched[idx][1]
+
+    def _instructions_before_watched_page(self, addr: int) -> int | None:
+        """
+        This method returns the number of instructions between `addr` and the first instruction that has bytes in the
+        watched page after `addr`. The result is None if the code at `addr` branches before the code reaches a watched
+        page.
+        """
+        page = (addr | (PAGE - 1)) + 1
+        if not self._is_watched(page):
+            return None
+        md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64 if self.is_64bit else capstone.CS_MODE_32)
+        md.detail = True
+        code = self.read(addr, page - addr + MAX_INSTRUCTION_SIZE - 1)
+        for count, insn in enumerate(md.disasm(code, addr)):
+            if insn.address + insn.size > page:
+                return count
+            if any(insn.group(group) for group in _BRANCH_GROUPS):
+                break
+        return None
+
+    def _watched_page_of_instruction(self, addr: int) -> int | None:
+        """
+        This method returns the watched page that holds the last bytes of the instruction at `addr`, or None if the
+        instruction does not end in a watched page.
+        """
+        return (addr | (PAGE - 1)) + 1 if self._instructions_before_watched_page(addr) == 0 else None
 
     def api_nargs(self, module: FakeModule, name: str) -> int | None:
         key = (module.name, name)
@@ -1531,9 +1603,34 @@ class WindowsEmulator:
             perms = self.perms(ex.addr)
             self.protect(ex.addr, PAGE, perms | 4)
             return
-        self._raise_at_instruction(
-            ex.executed_instruction_count, EXCEPTION_ACCESS_VIOLATION, (int(ex.reason == "non-writable"), ex.addr)
-        )
+        with contextlib.suppress(SimError, AngrError, IndexError):
+            self._wind(ex.executed_instruction_count)
+        if self._watched and self._stop_before_watched_page():
+            return
+        self.exceptions.dispatch(EXCEPTION_ACCESS_VIOLATION, self.pc, (int(ex.reason == "non-writable"), ex.addr))
+
+    def _stop_before_watched_page(self) -> bool:
+        """
+        The engine reports a block that runs on into a watched page as a fault on unmapped memory. The fault can come
+        before the engine runs any instruction of the block.
+
+        This method runs the instructions in front of the watched page and makes `run()` stop with EXEC_TRAP. The
+        result is False if the code at the program counter does not run on into a watched page.
+        """
+        ahead = self._instructions_before_watched_page(self.pc)
+        if ahead is None and not self._is_watched(self.pc):
+            return False
+        if ahead:
+            with contextlib.suppress(SimError, AngrError, IndexError):
+                self._wind(ahead)
+        pc = self.pc
+        if self._is_watched(pc):
+            return True
+        page = self._watched_page_of_instruction(pc)
+        if page is None:
+            return False
+        self._stop = EmulationStop(StopReason.EXEC_TRAP, page)
+        return True
 
     def _on_signal(self, jumpkind: str, block_addr: int) -> None:
         state = self.state

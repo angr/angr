@@ -1389,6 +1389,66 @@ class TestImportRecovery(unittest.TestCase):
         assert [imp.iat_rva for imp in layer.imports] == [0x2100]
 
 
+class TestExecutionWatch(unittest.TestCase):
+    def test_trap_at_the_watched_entry_point(self):
+        emu = emulator()
+        entry = IMAGE_BASE + CODE_RVA
+        emu.watch_exec(entry, 0x1000)
+        emu.start()
+        stop = emu.run(max_blocks=64)
+        assert (stop.reason, stop.addr) == (StopReason.EXEC_TRAP, entry)
+        assert emu.unwatch_exec(entry) == (entry, entry + 0x1000)
+        assert emu.unwatch_exec(entry) is None
+        assert emu.run(max_blocks=64).reason is StopReason.RETURNED
+
+    def test_stop_watching_one_page(self):
+        emu = emulator()
+        buf = emu.alloc(0x5000, perms=7)
+        emu.watch_exec(buf, 0x2000)
+        # the second range touches the first range, so the two ranges become one range
+        emu.watch_exec(buf + 0x2000, 0x3000)
+        emu.unwatch_exec_range(buf + 0x1000, 0x1000)
+        assert [emu.perms(buf + offset) for offset in range(0, 0x5000, 0x1000)] == [3, 7, 3, 3, 3]
+        assert emu.unwatch_exec(buf + 0x1000) is None
+        assert emu.unwatch_exec(buf + 0x4FFF) == (buf + 0x2000, buf + 0x5000)
+        assert emu.unwatch_exec(buf) == (buf, buf + 0x1000)
+        assert [emu.perms(buf + offset) for offset in range(0, 0x5000, 0x1000)] == [7] * 5
+
+    def test_trap_when_code_runs_on_into_a_watched_page(self):
+        # The last instruction of the first page ends in the second page, which we watch. `nops` is the number of
+        # instructions in front of this instruction.
+        for is_64bit, last in ((False, "b8 07 00 00 00"), (True, "48 b8 07 00 00 00 00 00 00 00")):  # mov eax/rax, 7
+            for nops in (0, 3):
+                emu = emulator(is_64bit=is_64bit)
+                buf = emu.alloc(0x2000, perms=7)
+                code = b"\x90" * nops + bytes.fromhex(last + "ff c0 c3")  # inc eax; ret
+                emu.write(buf + 0xFFC - nops, code)
+                emu.watch_exec(buf + 0x1000, 0x1000)
+                results: list[int] = []
+                emu.call_guest(buf + 0xFFC - nops, (), results.append)
+                stop = emu.run(max_blocks=64)
+                assert (stop.reason, stop.addr & ~0xFFF) == (StopReason.EXEC_TRAP, buf + 0x1000)
+                emu.unwatch_exec_range(buf + 0x1000, 0x1000)
+                emu.run(max_blocks=64)
+                assert results == [8]
+
+    def test_instructions_in_front_of_a_watched_page(self):
+        emu = emulator(is_64bit=True)
+        buf = emu.alloc(0x2000, perms=7)
+        emu.watch_exec(buf + 0x1000, 0x1000)
+        count = emu._instructions_before_watched_page  # pylint:disable=protected-access
+        # mov eax, [rbp+0x20]; shl rax, 0x20; lea rcx, [rbp+0x10]; mov rcx, 0xffffffffffff
+        code = bytes.fromhex("8b4520 48c1e020 488d4d10 48b9ffffffffffff0000")
+        emu.write(buf + 0x1004 - len(code), code)
+        assert count(buf + 0x1004 - len(code)) == 3
+        assert count(buf + 0xFFA) == 0
+        # a block that ends with a jump does not run on into the watched page
+        emu.write(buf + 0xFF6, bytes.fromhex("eb 00 90 90"))
+        assert count(buf + 0x1004 - len(code)) is None
+        emu.unwatch_exec_range(buf + 0x1000, 0x1000)
+        assert count(buf + 0xFFA) is None
+
+
 class TestImageLayout(unittest.TestCase):
     def test_raw_data_past_virtual_size(self):
         # with VirtualSize 0x45 and SizeOfRawData 0x200, the loader keeps the raw bytes up to the end of the page

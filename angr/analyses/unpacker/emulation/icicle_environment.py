@@ -195,21 +195,8 @@ class IcicleWindowsEmulator(WindowsEmulator):
             if data.strip(b"\0"):
                 self.vm.mem_write(page, data)
 
-    def watch_exec(self, start: int, size: int) -> None:
-        begin = start & ~(PAGE - 1)
-        end = (start + size + PAGE - 1) & ~(PAGE - 1)
-        self._watched.append((begin, end))
-        for page in range(begin, end, PAGE):
-            self.vm.mem_protect(page, PAGE, self.perms(page) & ~4)
-
-    def unwatch_exec(self, addr: int) -> tuple[int, int] | None:
-        for idx, (begin, end) in enumerate(self._watched):
-            if begin <= addr < end:
-                del self._watched[idx]
-                for page in range(begin, end, PAGE):
-                    self.vm.mem_protect(page, PAGE, self.perms(page) | 4)
-                return begin, end
-        return None
+    def _set_executable(self, begin: int, end: int, executable: bool) -> None:
+        self.vm.mem_set_executable(begin, end - begin, executable)
 
     #
     # Registers and threads
@@ -383,6 +370,10 @@ class IcicleWindowsEmulator(WindowsEmulator):
             if self._watched and self._is_watched(value):
                 self.vm.pc = value
                 return EmulationStop(StopReason.EXEC_TRAP, value)
+            page = self._watched_page_of_instruction(value)
+            if page is not None and self.is_mapped(value) and self.perms(value) & 4:
+                self.vm.pc = value
+                return EmulationStop(StopReason.EXEC_TRAP, page)
             if self.space.find(value) is not None and self.is_mapped(value):
                 # A process without DEP may execute data, so we make the page executable.
                 self.protect(value, PAGE, self.perms(value) | 4)
@@ -392,6 +383,12 @@ class IcicleWindowsEmulator(WindowsEmulator):
         elif code == winemu.FAULT_DIVIDE:
             self.exceptions.dispatch(EXCEPTION_INT_DIVIDE_BY_ZERO, pc)
         elif code == winemu.FAULT_INVALID:
+            # Icicle cannot decode an instruction that has bytes in a watched page.
+            if self._watched and self._is_watched(pc):
+                return EmulationStop(StopReason.EXEC_TRAP, pc)
+            page = self._watched_page_of_instruction(pc)
+            if page is not None:
+                return EmulationStop(StopReason.EXEC_TRAP, page)
             opcode = self.read(pc, 1)[0]
             self.exceptions.dispatch(
                 EXCEPTION_PRIV_INSTRUCTION if opcode in _PRIVILEGED_OPCODES else EXCEPTION_ILLEGAL_INSTRUCTION, pc

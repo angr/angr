@@ -227,6 +227,19 @@ class TestWinVm(unittest.TestCase):
         assert struct.pack("<III", vm.reg_read("ebx"), vm.reg_read("edx"), vm.reg_read("ecx")) == b"GenuineIntel"
         assert _run(vm, bytes.fromhex("f4"))[0] == winemu.EXIT_PRIVILEGED
 
+    def test_set_executable(self):
+        vm = _vm()
+        assert _run(vm, b"\x90")[1] == winemu.FAULT_SYSCALL
+        # the page loses the code that the VM lifted, and the other permissions of the page stay
+        vm.mem_set_executable(CODE, 0x1000, False)
+        assert (vm.mem_perm(CODE), vm.mem_perm(CODE + 0x1000)) == (3, 7)
+        vm.pc = CODE
+        assert vm.run(1000) == (winemu.EXIT_EXCEPTION, winemu.FAULT_EXEC, CODE)
+        vm.mem_set_executable(CODE, 0x1000, True)
+        assert vm.mem_perm(CODE) == 7
+        vm.pc = CODE
+        assert vm.run(1000)[1] == winemu.FAULT_SYSCALL
+
 
 class TestUntouchedPages(unittest.TestCase):
     def test_protect_and_query(self):
@@ -330,6 +343,13 @@ class TestIcicleBrokenImages(test_emulation.TestBrokenImages):
 class TestIcicleTimers(test_emulation.TestTimers):
     """
     These tests run the timer tests on Icicle.
+    """
+
+
+@mock.patch.object(test_emulation, "ENGINE", "icicle")
+class TestIcicleExecutionWatch(test_emulation.TestExecutionWatch):
+    """
+    These tests run the execution watch tests on Icicle.
     """
 
 

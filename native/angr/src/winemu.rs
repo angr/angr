@@ -1297,6 +1297,33 @@ impl WinVm {
         Ok(())
     }
 
+    /// This method sets or clears the execute permission of every mapped page in a range and
+    /// drops the code lifted from these pages. The other permissions of each page stay.
+    pub fn mem_set_executable(&mut self, addr: u64, size: u64, executable: bool) -> PyResult<()> {
+        let end = addr.saturating_add(size).saturating_add(PAGE - 1) & !(PAGE - 1);
+        let mut page = addr & !(PAGE - 1);
+        while page < end {
+            if let Some(&old) = self.page_perms.get(&page) {
+                let perms = if executable { old | 4 } else { old & !4 };
+                if self.page_executed(page) {
+                    self.invalidate_code(page, PAGE, false);
+                }
+                self.vm
+                    .cpu
+                    .mem
+                    .update_perm(page, PAGE, perms_to_icicle(perms))
+                    .map_err(|e| {
+                        PyRuntimeError::new_err(format!("Failed to protect {page:#x}: {e}"))
+                    })?;
+                self.page_perms.insert(page, perms);
+            }
+            page += PAGE;
+        }
+        let pc = self.vm.cpu.read_pc();
+        self.vm.cpu.write_pc(pc);
+        Ok(())
+    }
+
     /// This method returns the permission bits of the page at `addr`, or `None` if the page is not
     /// mapped. 1 is read, 2 is write and 4 is execute.
     pub fn mem_perm(&self, addr: u64) -> Option<u8> {
