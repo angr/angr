@@ -366,7 +366,7 @@ class VMDeobfuscationSimplifierMixin:
             if value is None or reg_offset in (arch.sp_offset, arch.bp_offset):
                 # the stack pointer tracker already seeds sp and bp with the frame base
                 continue
-            dst = Expr.Register(self._ail_manager.next_atom(), None, reg_offset, value.bits)
+            dst = Expr.Register(self._ail_manager.next_atom(), reg_offset, value.bits)
             seeded.append(Stmt.Assignment(self._ail_manager.next_atom(), dst, _fresh(value), ins_addr=ins_addr))
 
         if not seeded:
@@ -1304,7 +1304,8 @@ class VMDeobfuscationSimplifierMixin:
                 succs_of_succ = list(succ for succ in ail_graph.successors(cur_succ) if succ is not cur_succ)
                 preds_of_succs = list(succ for succ in ail_graph.predecessors(cur_succ) if succ is not cur_succ)
 
-                if len(succs_of_succ) == 1 and len(preds_of_succs) == 1:
+                # we skip a cur_succ with a self loop because its load may run again without the store
+                if len(succs_of_succ) == 1 and len(preds_of_succs) == 1 and not ail_graph.has_edge(cur_succ, cur_succ):
 
                     if isinstance(node.statements[-1], Stmt.Jump):
                         first_last_stmt = node.statements[-2]
@@ -1324,7 +1325,7 @@ class VMDeobfuscationSimplifierMixin:
                             isinstance(first_last_stmt.data.operands[0], Expr.Load) and \
                             isinstance(first_last_stmt.data.operands[0].addr, Expr.Const) and \
                             isinstance(first_last_stmt.data.operands[1], Expr.Const) and \
-                            first_last_stmt.addr.value != first_last_stmt.data.operands[0].addr.value:
+                            abs(first_last_stmt.addr.value - first_last_stmt.data.operands[0].addr.value) >= first_last_stmt.size:
                         # pattern match this
                         #STORE(addr=0x7ff6b5bfeba0<64>, data=(Load(addr=0x7ff6b5bfebe4<64>, size=8, endness=Iend_LE) - 0x330af03c<64>), size=8, endness=Iend_LE, guard=None)
                         first_store_size = first_last_stmt.data.size
@@ -1351,7 +1352,6 @@ class VMDeobfuscationSimplifierMixin:
                                     new_expr = Expr.BinaryOp(None,
                                                              "Add",
                                                              [to_replace_with_load_expr, Expr.Const(None,
-                                                                                                    None,
                                                                                                     simplified_offset,
                                                                                                     second_first_stmt.src.operands[1].bits)],
                                                              False)
@@ -1611,11 +1611,8 @@ class VMDeobfuscationSimplifierMixin:
 
                 skip = False
 
-                if (
-                        isinstance(stmt, ailment.statement.Store) and isinstance(stmt.data, ailment.expression.Call)
-                ) or (
-                        isinstance(stmt, ailment.expression.Call)
-                ):
+                # we keep statements with calls because a call may have side effects
+                if has_call(stmt):
                     skip = True
 
                 if not skip and codeloc in all_stmts_to_remove:
