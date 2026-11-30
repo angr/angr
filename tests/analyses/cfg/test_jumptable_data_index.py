@@ -37,6 +37,7 @@ class TestJumpTableDataIndex(unittest.TestCase):
         assert 0x4015E4 in cfg.model.jump_tables
         jt = cfg.model.jump_tables[0x4015E4]
         assert jt.jumptable_addr == 0x404044
+        assert jt.jumptable_entries is not None  # to make pyright happy
         assert jt.jumptable_entries == [
             0x401610,
             0x401620,
@@ -56,6 +57,7 @@ class TestJumpTableDataIndex(unittest.TestCase):
         assert 0x401697 in cfg.model.jump_tables
         jt = cfg.model.jump_tables[0x401697]
         assert jt.jumptable_addr == 0x404064
+        assert jt.jumptable_entries is not None  # to make pyright happy
         assert jt.jumptable_entries == [
             0x4016C8,
             0x4016E0,
