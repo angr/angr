@@ -20,6 +20,7 @@ from angr.ailment.expression import (
     Extract,
     Load,
     StackBaseOffset,
+    UnaryOp,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -105,6 +106,20 @@ class TestConditionProcessor(TestCase):
             ast = cp.claripy_ast_from_ail_condition(cond)
             assert "If" not in repr(ast), ast
             assert cp.convert_claripy_bool_ast(ast) is not None
+
+    def test_float_negation_stays_a_float_negation(self):
+        arch = archinfo.ArchAMD64()
+        cp = ConditionProcessor(arch, ailment.Manager())
+        x, y = _vvar(1, 64, 16), _vvar(2, 64, 24)
+        neg = UnaryOp(3, "Neg", x, bits=64, floating_point=True)
+        cmp = BinaryOp(4, "CmpLT", [y, neg], False, bits=1, floating_point=True)
+        back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(cmp))
+        assert isinstance(back, BinaryOp) and back.op == "CmpLT" and back.floating_point, back
+        assert back.operands[1].likes(neg) and back.operands[1].floating_point, back
+        # an integer negation stays an integer one
+        int_neg = UnaryOp(5, "Neg", y, bits=64)
+        back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(int_neg))
+        assert isinstance(back, UnaryOp) and back.op == "Neg" and not back.floating_point, back
 
     def test_signed_comparisons_map_to_signed_claripy_operations(self):
         arch = archinfo.ArchAMD64()
