@@ -154,6 +154,24 @@ class Typehoon(Analysis):
                     manager.types.get_own(name).type = the_type
             manager.set_variable_type(var, the_type, name=name)
 
+    def _global_object_sizes(self) -> dict[TypeVariable, int]:
+        """
+        For global variables with symbols, returns a dict of global variable typevars -> the sizes of the gloval variables.
+        """
+        sizes: dict[TypeVariable, int] = {}
+        if self._var_mapping is None:
+            return sizes
+        for var, tvs in self._var_mapping.items():
+            if not isinstance(var, SimMemoryVariable) or isinstance(var, SimStackVariable):
+                continue
+            if not isinstance(var.addr, int):
+                continue
+            symbol = self.project.loader.find_symbol(var.addr)
+            if symbol is not None and symbol.size:
+                for tv in tvs:
+                    sizes[tv] = symbol.size
+        return sizes
+
     def _variable_manager_for(self, func_addr: int | str, flavor: str | None) -> VariableManagerInternal:
         if func_addr == "global":
             return self.kb.variables.get_global_manager(flavor)
@@ -270,6 +288,7 @@ class Typehoon(Analysis):
             stackvar_max_sizes=self._stackvar_max_sizes,
             constraint_set_degradation_threshold=self._constraint_set_degradation_threshold,
             tv_manager=self.tv_manager,
+            global_object_sizes=self._global_object_sizes(),
         )
         self.solution = solver.solution
         self.processed_constraints_count = solver.processed_constraints_count

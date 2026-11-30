@@ -4391,6 +4391,22 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
 
         base_expr = expr.operand if isinstance(expr, CUnaryOp) and expr.op == "Reference" else None
 
+        if isinstance(base_type, SimTypeArray) and base_type.length is None and base_type.elem_type.size:
+            # An unknown-length array does not have a size, so we index it using its element size
+            elem_bytes = base_type.elem_type.size // self.project.arch.byte_width or 1
+            index, remainder = divmod(offset, elem_bytes)
+            result = CUnaryOp(
+                "Reference",
+                CIndexedVariable(
+                    base_expr or expr,
+                    CConstant(index, SimTypeInt(), codegen=self),
+                    variable_type=base_type.elem_type,
+                    codegen=self,
+                ),
+                codegen=self,
+            )
+            return self._access_constant_offset(result, remainder, data_type, lvalue, renegotiate_type)
+
         if offset == 0:
             data_type = renegotiate_type(data_type, base_type)
             if type_equals(base_type, data_type) or (
@@ -5487,9 +5503,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                 offset = self._variable_map.variable_offset(expr) or 0
 
             assert type(offset) is int  # I refuse to deal with the alternative
-            result = self._access_constant_offset(
-                CUnaryOp("Reference", cvar, codegen=self), offset, ty, False, negotiate
-            )
+            result = self._access_constant_offset(self._get_variable_reference(cvar), offset, ty, False, negotiate)
         else:
             addr_expr = self._handle(expr.addr)
             result = self._access(addr_expr, ty, False, negotiate)

@@ -929,7 +929,11 @@ class SimpleSolver:
         constraint_set_degradation_threshold: int = 150,
         stackvar_max_sizes: dict[TypeVariable, int] | None = None,
         tv_manager: TypeVariableManager | None = None,
+        global_object_sizes: dict[TypeVariable, int] | None = None,
     ):
+        """
+        :param global_object_sizes: Bytes of the global objects to which the type variables are related.
+        """
         if bits not in (32, 64):
             raise ValueError(f"Pointer size {bits} is not supported. Expect 32 or 64.")
 
@@ -938,6 +942,7 @@ class SimpleSolver:
         self._typevars: dict[TypeVariable, set[TypeVariable]] = typevars
         self.tv_manager = tv_manager if tv_manager is not None else TypeVariableManager(0x1337)
         self.stackvar_max_sizes = stackvar_max_sizes if stackvar_max_sizes is not None else {}
+        self.global_object_sizes = global_object_sizes if global_object_sizes is not None else {}
         self._constraint_set_degradation_threshold = constraint_set_degradation_threshold
         self._base_lattice = BASE_LATTICES[bits]
         self._base_lattice_inverted = BASE_LATTICES_INVERTED[bits]
@@ -2597,24 +2602,39 @@ class SimpleSolver:
         return constraints.difference(to_drop)
 
     def _convert_arrays(self, constraints):
+        """
+        Solve the pointee of each array-marked type variable as an array of its first element. The count
+        is derived from the size of the global object.
+        """
         for constraint in constraints:
             if not isinstance(constraint, Existence):
                 continue
             inner = constraint.type_
-            if (
+            if not (
                 isinstance(inner, DerivedTypeVariable)
                 and isinstance(inner.one_label(), IsArray)
                 and inner.type_var in self.solution
             ):
-                curr_type = self.solution[inner.type_var]
-                if (
-                    isinstance(curr_type, Pointer)
-                    and isinstance(curr_type.basetype, Struct)
-                    and 0 in curr_type.basetype.fields
-                ):
-                    # replace all fields with the first field (a new dict, so the cached hash is dropped)
-                    first_field = curr_type.basetype.fields[0]
-                    curr_type.basetype.fields = dict.fromkeys(curr_type.basetype.fields, first_field)
+                continue
+            curr_type = self.solution[inner.type_var]
+            if not isinstance(curr_type, Pointer):
+                continue
+            elem = curr_type.basetype
+            if isinstance(elem, Struct):
+                if 0 not in elem.fields:
+                    continue
+                elem = elem.fields[0]
+            if elem is None or isinstance(elem, (TopType, BottomType, Array)):
+                continue
+            try:
+                elem_size = elem.size
+            except NotImplementedError:
+                continue
+            if elem_size <= 0:
+                continue
+            object_size = self.global_object_sizes.get(inner.type_var)
+            count = object_size // elem_size if object_size and object_size % elem_size == 0 else None
+            self.solution[inner.type_var] = curr_type.new(Array(elem, count=count))
 
     #
     # Constraint graph

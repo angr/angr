@@ -785,9 +785,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
             else:
                 store_typevar = self._create_access_typevar(typevar, True, size, 0)
                 self.state.add_type_constraint(typevars.Subtype(store_typevar, typeconsts.TopType()))
-            # FIXME: This is a hack so that we can interpret the target as an array
-            is_array = self.tv_manager.new_dtv(typevar, label=typevars.IsArray())
-            self.state.add_type_constraint(typevars.Existence(is_array))
+            self._mark_global_array(typevar)
 
             if data.typevar is not None:
                 self.state.add_type_constraint(typevars.Subtype(data.typevar, store_typevar))
@@ -992,8 +990,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
             v = self._load_from_global(addr.concrete_value, size, expr=expr)
             typevar = v.typevar
             if isinstance(typevar, typevars.DerivedTypeVariable):
-                # the load is from a member of a global object, and its type variable already describes the access to
-                # the member
+                # the type variable already describes the load from the global object
                 return v
 
         elif self._addr_has_concrete_base(addr) and (parsed := self._parse_offsetted_addr(addr)) is not None:
@@ -1119,25 +1116,19 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
             typevar = self.state.typevars.get_type_variable(variable)
 
         if offset is not None and elem_size is not None and not member:
-            # it's an array!
-            if offset.concrete:
-                concrete_offset = offset.concrete_value * elem_size
-                load_typevar = self._create_access_typevar(typevar, False, size, concrete_offset)
-                self.state.add_type_constraint(typevars.Subtype(load_typevar, typeconsts.TopType()))
-            else:
-                # FIXME: This is a hack
-                for i in range(4):
-                    concrete_offset = size * i
-                    load_typevar = self._create_access_typevar(typevar, False, size, concrete_offset)
-                    self.state.add_type_constraint(typevars.Subtype(load_typevar, typeconsts.TopType()))
-        elif variable.size is not None and size is not None and size < variable.size:
-            # the load is narrower than the global object, so it is a load from a member. We return the type variable of
-            # the member.
+            # an indexed load: the loaded value is an element of the array
+            concrete_offset = offset.concrete_value * elem_size if offset.concrete else 0
+            load_typevar = self._create_access_typevar(typevar, False, size, concrete_offset)
+            self._mark_global_array(typevar)
+        else:
+            # the type variable of a global object describes its address, so we return the type variable of the load
             load_typevar = self._create_access_typevar(typevar, False, size, field_offset)
-            self.state.add_type_constraint(typevars.Subtype(load_typevar, typeconsts.TopType()))
-            return RichR(self.state.top(size * self.project.arch.byte_width), typevar=load_typevar)
+        self.state.add_type_constraint(typevars.Subtype(load_typevar, typeconsts.TopType()))
+        return RichR(self.state.top(size * self.project.arch.byte_width), typevar=load_typevar)
 
-        return RichR(self.state.top(size * self.project.arch.byte_width), typevar=typevar)
+    def _mark_global_array(self, typevar: typevars.TypeVariable) -> None:
+        is_array = self.tv_manager.new_dtv(typevar, label=typevars.IsArray())
+        self.state.add_type_constraint(typevars.Existence(is_array))
 
     @staticmethod
     def _is_member_access(offset, elem_size) -> bool:
