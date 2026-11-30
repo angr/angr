@@ -127,6 +127,8 @@ uc_err State::start(address_t pc, uint64_t step) {
 		return UC_ERR_MAP;
 	}
 
+	// a stop in front of the first block rolls back to these registers
+	uc_context_save(uc, saved_regs);
 	uc_err out = uc_emu_start(uc, unicorn_next_instr_addr, 0, 0, 0);
 	if (stop_details.stop_reason != STOP_NOSTART) {
         rollback();
