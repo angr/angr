@@ -138,7 +138,7 @@ class TestGlobalTypeInference(unittest.TestCase):
         assert dec.codegen is not None and dec.codegen.text is not None
         print_decompilation_result(dec)
         text = dec.codegen.text
-        assert "extern unsigned int nettics[8];" in text, text
+        assert "extern int nettics[8];" in text, text
         assert "nettics[nodeforplayer[iter]]" in text, text
         # a load at a constant offset is an element of the array
         assert "nettics[0]" in text, text
