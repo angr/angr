@@ -9,10 +9,12 @@ import os
 import pickle
 import re
 import unittest
+from unittest import mock
 
 import angr
 from angr import claripy
 from angr import options as so
+from angr.state_plugins import unicorn_engine
 from angr.state_plugins.unicorn_engine import _UC_NATIVE, _check_vex_archinfo_layout
 from tests.common import bin_location, minimal_project
 
@@ -700,6 +702,31 @@ class TestUnicorn(unittest.TestCase):
         (successor,) = successors.successors
         assert successor.solver.eval_one(successor.regs.rax) == 0x1122334455667788
         assert successor.solver.eval_one(successor.regs.rbx) == 0x99AABBCCDDEEFF00
+
+    def test_mxcsr_survives_a_new_unicorn_instance(self):
+        # ldmxcsr [0x800000]; jmp next; next: cvtsd2si eax, xmm0; jmp last; last: nop; nop
+        code = bytes.fromhex("0fae142500008000 eb00 f20f2dc0 eb00 90 90")
+        p = angr.load_shellcode(code, "amd64", load_address=0x400000)
+        state = p.factory.blank_state(
+            addr=0x400000,
+            add_options={so.UNICORN, so.ZERO_FILL_UNCONSTRAINED_MEMORY, so.ZERO_FILL_UNCONSTRAINED_REGISTERS},
+        )
+        state.memory.map_region(0x800000, 0x1000, 3)
+        state.memory.store(0x800000, bytes(0x1000))
+        # all exceptions masked, round toward zero
+        state.mem[0x800000].uint32_t = 0x7F80
+        state.regs.xmm0 = claripy.FPV(2.75, claripy.FSORT_DOUBLE).to_bv().zero_extend(64)
+        # OSFXSR and OSXMMEXCPT
+        state.regs.cr4 = 0x600
+        state.unicorn.max_steps = 1
+        with mock.patch.object(unicorn_engine, "_MAX_REGIONS_TO_UNMAP", 0):
+            first = state.step()
+            assert first.description.startswith("Unicorn")
+            (state,) = first.successors
+            second = state.step()
+        assert second.description.startswith("Unicorn")
+        (successor,) = second.successors
+        assert successor.solver.eval_one(successor.regs.eax) == 2
 
     def test_vex_archinfo_ctypes_mirror_matches_native(self):
         """

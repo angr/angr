@@ -298,6 +298,9 @@ class AggressiveConcretizationAnnotation(claripy.SimplificationAvoidanceAnnotati
 
 _unicounter = itertools.count()
 
+# `Uniwrapper.reset` replaces the Unicorn instance when the instance has more mapped regions than this number
+_MAX_REGIONS_TO_UNMAP = 64
+
 
 class Uniwrapper:
     """Wrapper around unicorn.Uc that tracks mapped memory and hooks."""
@@ -310,8 +313,8 @@ class Uniwrapper:
         self.wrapped_mapped = set()
         self.wrapped_hooks = set()
         self.id = next(_unicounter)
-        uc_mode = arch.uc_mode_thumb if thumb else arch.uc_mode
-        self._uc = unicorn.Uc(arch.uc_arch, uc_mode)
+        self._uc_mode = arch.uc_mode_thumb if thumb else arch.uc_mode
+        self._uc = unicorn.Uc(arch.uc_arch, self._uc_mode)
 
     def __getattr__(self, name):
         # Delegate attribute access to the underlying Uc instance
@@ -361,7 +364,14 @@ class Uniwrapper:
         self.wrapped_hooks.clear()
 
     def reset(self):
-        self.mem_reset()
+        if len(self.wrapped_mapped) <= _MAX_REGIONS_TO_UNMAP or self.wrapped_hooks:
+            self.mem_reset()
+            return
+        # angr does not keep every register in the state, so the new instance takes the CPU context of the old one
+        context = self._uc.context_save()
+        self._uc = unicorn.Uc(self.arch.uc_arch, self._uc_mode)
+        self._uc.context_restore(context)
+        self.wrapped_mapped.clear()
 
 
 _unicorn_tls = threading.local()
