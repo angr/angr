@@ -30,6 +30,7 @@ _AIL_RM_TO_CLARIPY = {
     RoundingMode.RM_TowardsNegativeInf: claripy.fp.RM.RM_TowardsNegativeInf,
     RoundingMode.RM_TowardsPositiveInf: claripy.fp.RM.RM_TowardsPositiveInf,
     RoundingMode.RM_TowardsZero: claripy.fp.RM.RM_TowardsZero,
+    RoundingMode.RM_NearestTiesAwayFromZero: claripy.fp.RM.RM_NearestTiesAwayFromZero,
 }
 
 

@@ -148,6 +148,7 @@ class RoundingMode:
     RM_TowardsNegativeInf: ClassVar[RoundingMode]
     RM_TowardsPositiveInf: ClassVar[RoundingMode]
     RM_TowardsZero: ClassVar[RoundingMode]
+    RM_NearestTiesAwayFromZero: ClassVar[RoundingMode]
     @property
     def value(self) -> int: ...
     @property
