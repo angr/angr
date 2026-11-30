@@ -1026,6 +1026,36 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         assert _reg_names(func.calling_convention.arg_locs(func.prototype)) == ["rcx", "rdx"]
         assert isinstance(func.prototype.returnty, SimTypePointer)
 
+    def test_callsite_register_used_in_arithmetic_is_not_an_argument(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "d_net.o"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        # TryRunTics divides by edi and then calls NetUpdate(void)
+        cc = proj.analyses.CallingConvention(
+            None,
+            cfg=cfg.model,
+            analyze_callsites=True,
+            caller_func_addr=cfg.functions["TryRunTics"].addr,
+            callsite_block_addr=0x401481,
+            callsite_insn_addr=0x4014A4,
+        )
+        assert cc.prototype is not None
+        assert len(cc.prototype.args) == 0
+
+    def test_callsite_register_used_as_address_is_an_argument(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fmt_0"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        # get_line reads and writes memory through rdi and then calls check_punctuation(rdi)
+        cc = proj.analyses.CallingConvention(
+            None,
+            cfg=cfg.model,
+            analyze_callsites=True,
+            caller_func_addr=cfg.functions["get_line"].addr,
+            callsite_block_addr=0x4029D7,
+            callsite_insn_addr=0x4029F5,
+        )
+        assert cc.prototype is not None
+        assert len(cc.prototype.args) == 1
+
 
 if __name__ == "__main__":
     # logging.getLogger("angr.analyses.variable_recovery.variable_recovery_fast").setLevel(logging.DEBUG)
