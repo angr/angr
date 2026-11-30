@@ -38,7 +38,7 @@ The following table summarizes all Unpacking analyses that angr provides.
        Start with this analysis.
    * - ``PackerIdentifier``
      - Static
-     - Identify which protection tool was used and whether the real code is packed.
+     - Identify which packer was used and whether the real code is packed.
    * - ``GenericUnpacker``
      - Dynamic
      - A generic unpacking approach that unpacks a file via emulation and process dumping once reaching OEP.
@@ -320,7 +320,7 @@ The start-up code of a packer usually ends with a jump to the original entry poi
 Before this jump, the start-up code removes everything that the start-up code put on the stack.
 The real program then starts with the same stack that Windows gave to the packed program.
 
-Some protection tools run restored code before this jump.
+Some packers run restored code before this jump.
 For example, VMProtect can rewrite the first instructions of the real program into the private instruction set of VMProtect.
 The interpreter of VMProtect then calls an ordinary function of the real program before the rest of the real program starts.
 As another example, the start-up code of a packer can have a second part that the packer stores in the same section as the real program.
@@ -336,7 +336,7 @@ If the value on top of the stack is a return address in the start-up code, the s
 During this extra time, the unpacker only saves the memory again when the program jumps into restored code with the same stack as at the start of the program.
 ``VMProtectUnpacker`` and ``ThemidaUnpacker`` use a ``settle_timeout`` of 0, so these two unpackers only let the program continue after such a call.
 
-When a protection tool rewrote the first instructions of the real program, the original entry point no longer exists as ordinary code.
+When a packer rewrote the first instructions of the real program, the original entry point no longer exists as ordinary code.
 The unpacker then reports the first ordinary code that runs with the same stack as at the start of the program.
 
 Programs Packed More Than Once
