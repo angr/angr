@@ -15,6 +15,7 @@ import archinfo
 
 import angr
 from angr.ailment import Expr, Stmt
+from angr.analyses.decompiler.optimization_passes import LoopConditionMSERewriter
 from angr.analyses.decompiler.structured_codegen.c import (
     CITE,
     CAssignment,
@@ -233,7 +234,7 @@ class TestDereferenceRendering(unittest.TestCase):
         assert dec.codegen is not None and dec.codegen.text is not None
         print_decompilation_result(dec)
         t = dec.codegen.text
-        assert re.search(r"\(v\d+ -= 1, v\d+ = v\d+ \+ 1, \*v\d+\)\);", t) is not None
+        assert re.search(r"v\d+ -= 1;\s*v\d+ = v\d+ \+ 1;\s*\} while \(\*v\d+\);", t) is not None
         assert "*(char *)g_407728" in t
         assert "*(int *)" in t
         assert "*((" not in t
@@ -841,9 +842,12 @@ class TestPointerStepInCommaExpression(unittest.TestCase):
         # arm_mat_trans_f32: the same `p = p + 4` (bytes) on an `unsigned int *` printed as `p + 1` as a statement
         # but as `p + 4` once it was folded into a loop condition's comma expression, because the C AST walkers
         # (PointerArithmeticFixer) never descended into CMultiStatementExpression.
+        # We disable LoopConditionMSERewriter to keep the comma expression in the loop condition.
         bin_path = os.path.join(test_location, "armel", "decompiler", "cf2.elf")
         proj, cfg = load_project_with_scoped_cfg(bin_path, 0x803AC99, window=0x400)
-        dec = proj.analyses[angr.analyses.Decompiler].prep(fail_fast=True)(cfg.functions[0x803AC99], cfg=cfg.model)
+        dec = proj.analyses[angr.analyses.Decompiler].prep(fail_fast=True)(
+            cfg.functions[0x803AC99], cfg=cfg.model, disable_opts=[LoopConditionMSERewriter]
+        )
         assert dec.codegen is not None and dec.codegen.text is not None
         print_decompilation_result(dec)
         text = dec.codegen.text
