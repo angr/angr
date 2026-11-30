@@ -112,7 +112,7 @@ Results
 
 ``layers``
    Every copy of the memory of the program that the unpacker saved during the run.
-   See `Programs Packed More Than Once`_.
+   See `Binaries Packed More Than Once`_.
 
 ``unlisted_exports``
    The functions that the program asked Windows for and that the lists of Windows functions do not contain.
@@ -216,7 +216,7 @@ It is a static analysis, so it finishes quickly.
 
 .. code-block:: python
 
-   >>> p = angr.Project("../binaries/tests/x86_64/windows/Project1.vmp.exe", auto_load_libs=False)
+   >>> p = angr.Project("../binaries/tests/x86_64/windows/Project1.vmp.exe")
    >>> identifier = p.analyses.PackerIdentifier()
    >>> identifier.protector
    'VMProtect'
@@ -339,23 +339,22 @@ During this extra time, the unpacker only saves the memory again when the progra
 When a packer rewrote the first instructions of the real program, the original entry point no longer exists as ordinary code.
 The unpacker then reports the first ordinary code that runs with the same stack as at the start of the program.
 
-Programs Packed More Than Once
+Binaries Packed More Than Once
 ------------------------------
 
-A program can be packed several times.
-For example, a program is compressed first and then protected with another tool.
-Running a program that is packed several times restores the code in several steps.
-Each time the program jumps into newly restored code, the unpacker saves the memory of the program.
-Each saved copy of the memory is called a *layer*.
-The copies of the memory that `Finding the Original Entry Point`_ describes are layers too.
+A binary can be packed several times.
+For example, a binary is compressed first and then packed with another packer.
+Running a binary packed several times restores the code in several steps.
+Each time the binary jumps into newly restored code, the unpacker saves the memory of the program.
+We call each saved copy of the memory a *layer*.
+The copies of the memory that `Finding the OEP`_ describes are layers too.
 ``layers`` lists the layers in the order in which the unpacker saved the layers.
 
-``unpacked`` and ``oep`` come from the layer that is most likely the real program.
-You can look at the other layers yourself.
+``unpacked`` and ``oep`` come from the layer that is most likely the original binary.
 
 .. code-block:: python
 
-   >>> p = angr.Project("../binaries/tests/i386/windows/unpacker/xor_packed.exe", auto_load_libs=False)
+   >>> p = angr.Project("../binaries/tests/i386/windows/unpacker/xor_packed.exe")
    >>> unpacker = p.analyses.GenericUnpacker()
    >>> for layer in unpacker.layers:
    ...     print(hex(layer.oep), layer.section, layer.seconds < 60)
