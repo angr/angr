@@ -79,6 +79,19 @@ class TestConditionProcessor(TestCase):
             ast = cp.claripy_ast_from_ail_condition(expr)
             assert isinstance(ast, claripy.ast.BV) and ast.size() == 64
 
+    def test_float_comparison_of_mismatched_widths_stays_as_written(self):
+        # 0.0 <= x with a 64-bit constant and an 80-bit long double: bringing the operands to one width would
+        # truncate the long double's bit pattern to 64 bits
+        arch = archinfo.ArchAMD64()
+        cp = ConditionProcessor(arch, ailment.Manager())
+        x = _vvar(1, 80, 16)
+        cmp = BinaryOp(2, "CmpLE", [Const(3, 0.0, 64), x], False, bits=1, floating_point=True)
+        back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(cmp))
+        assert back.likes(cmp), back
+        # the integer comparison is still brought to one width
+        int_cmp = BinaryOp(4, "CmpLE", [Const(5, 0, 64), x], False, bits=1)
+        assert cp.claripy_ast_from_ail_condition(int_cmp).op != "BoolS"
+
     def test_bitwise_op_on_one_bit_operands_round_trips(self):
         # a 1-bit operand of a bitwise op must stay a bit-vector; as a Bool, claripy coerces it into If(b, 1, 0),
         # which has no AIL conversion
