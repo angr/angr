@@ -150,9 +150,9 @@ class TestPeepholeConcatSimplifier(unittest.TestCase):
 
         assert "CONCAT" not in code, f"CONCAT found in decompiled code:\n{code}"
         # gametic/ticdup division
-        assert "/ ticdup" in code, f"'/ ticdup' not found:\n{code}"
+        assert re.search(r"/\s*(?:\(int\)\s*)?ticdup\b", code), f"Division by ticdup not found:\n{code}"
         # while (lowtic < gametic/ticdup + counts))
-        assert " + gametic / ticdup" in code, f"while loop not simplified:\n{code}"
+        assert re.search(r" \+ (?:\(int\))?gametic / (?:\(int\))?ticdup", code), f"while loop not simplified:\n{code}"
 
 
 if __name__ == "__main__":

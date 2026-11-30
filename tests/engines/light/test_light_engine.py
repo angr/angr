@@ -158,6 +158,7 @@ class TestLightEngine(TestCase):
     def test_variable_recovery_convert_replaces_an_existing_conversion(self):
         base_typevar = TypeVariable(name="conv_base")
         engine: Any = object.__new__(SimEngineVRAIL)
+        engine.arch = archinfo.ArchAMD64()
         engine.tv_manager = TypeVariableManager(0x400000)
         converted = engine.tv_manager.new_dtv_with_merged_labels(base_typevar, label=ConvertTo(32))
         engine._expr = lambda expr: RichR(claripy.BVV(0, 32), typevar=converted)

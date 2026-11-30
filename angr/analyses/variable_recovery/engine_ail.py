@@ -893,6 +893,16 @@ class SimEngineVRAIL(
     def _handle_expr_Const(self, expr: ailment.Expr.Const):
         return self._get_const(expr.value, expr.bits, expr=expr)
 
+    def _is_register_width_zero_extension(self, expr: ailment.Expr.Convert) -> bool:
+        """
+        Check if a conversion zero-extends a 32-bit integer to the width of a general-purpose register that is longer
+        than 32 bits.
+
+        A 32-bit integer argument is passed in a full register, so this zero-extension does not tell us whether the
+        32-bit integer is signed.
+        """
+        return not expr.is_signed and expr.from_bits == 32 and expr.to_bits == self.arch.bits
+
     def _handle_expr_Convert(self, expr: ailment.Expr.Convert):
         r = self._expr(expr.operand)
         if expr.vector_count is not None:
@@ -938,6 +948,7 @@ class SimEngineVRAIL(
             and expr.from_bits != expr.to_bits
             and r.typevar is not None
             and not isinstance(r.typevar, typeconsts.TypeConstant)
+            and not self._is_register_width_zero_extension(expr)
         ):
             int_type_cls = typeconsts.signed_int_type if expr.is_signed else typeconsts.unsigned_int_type
             tc = int_type_cls(expr.from_bits)

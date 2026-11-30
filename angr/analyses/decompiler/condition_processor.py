@@ -163,11 +163,11 @@ _ail2claripy_op_mapping = {
     "Mul": lambda expr, conv, _, ia, am: _op_with_unified_size(
         operator.mul, conv, expr.operands[0], expr.operands[1], ia, am
     ),
-    "Div": lambda expr, conv, _, ia, *args: (
-        conv(expr.operands[0], nobool=True, ins_addr=ia) / conv(expr.operands[1], nobool=True, ins_addr=ia)
+    "Div": lambda expr, conv, _, ia, *args: (claripy.SDiv if expr.signed else operator.floordiv)(
+        conv(expr.operands[0], nobool=True, ins_addr=ia), conv(expr.operands[1], nobool=True, ins_addr=ia)
     ),
-    "Mod": lambda expr, conv, _, ia, *args: (
-        conv(expr.operands[0], nobool=True, ins_addr=ia) % conv(expr.operands[1], nobool=True, ins_addr=ia)
+    "Mod": lambda expr, conv, _, ia, *args: (claripy.SMod if expr.signed else operator.mod)(
+        conv(expr.operands[0], nobool=True, ins_addr=ia), conv(expr.operands[1], nobool=True, ins_addr=ia)
     ),
     "Not": lambda expr, conv, _, ia, *args: claripy.Not(conv(expr.operand, ins_addr=ia)),
     "Neg": lambda expr, conv, _, ia, *args: -conv(expr.operand, ins_addr=ia),
@@ -963,6 +963,8 @@ class ConditionProcessor:
             "__rshift__": lambda cond_, tags: _binary_op_reduce("Sar", cond_.args, tags),
             "__floordiv__": lambda cond_, tags: _binary_op_reduce("Div", cond_.args, tags),
             "__mod__": lambda cond_, tags: _binary_op_reduce("Mod", cond_.args, tags),
+            "SDiv": lambda cond_, tags: _binary_op_reduce("Div", cond_.args, tags, signed=True),
+            "SMod": lambda cond_, tags: _binary_op_reduce("Mod", cond_.args, tags, signed=True),
             "LShR": lambda cond_, tags: _binary_op_reduce("Shr", cond_.args, tags),
             "BVV": lambda cond_, tags: ailment.Expr.Const(
                 self.ail_manager.next_atom(), cond_.args[0], cond_.size(), **tags

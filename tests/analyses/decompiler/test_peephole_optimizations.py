@@ -416,6 +416,30 @@ class TestPeepholeOptimizations(unittest.TestCase):
                 divisor_operand = r.operand.operands[1]
                 assert isinstance(divisor_operand, Const) and divisor_operand.value == divisor
 
+    def test_optimized_division_simplifier_sign_corrected_quotient_is_signed(self):
+        # gcc's `x / 12` for a signed x: ((int64)x * 0x2aaaaaab >> 33) - (x >> 31)
+        mgr = Manager()
+        x = Register(mgr.next_atom(), 16, 32)
+        mul = BinaryOp(
+            mgr.next_atom(),
+            "Mul",
+            [Convert(mgr.next_atom(), 32, 64, True, x), Const(mgr.next_atom(), 0x2AAAAAAB, 64)],
+            False,
+        )
+        quotient = Convert(
+            mgr.next_atom(),
+            64,
+            32,
+            False,
+            BinaryOp(mgr.next_atom(), "Sar", [mul, Const(mgr.next_atom(), 33, 8)], False),
+        )
+        sign = BinaryOp(mgr.next_atom(), "Sar", [x, Const(mgr.next_atom(), 31, 8)], False)
+        expr = BinaryOp(mgr.next_atom(), "Sub", [quotient, sign], False)
+        r = OptimizedDivisionSimplifier(None, None, mgr).optimize(expr)
+        assert isinstance(r, BinaryOp) and r.op == "Div" and r.signed
+        assert r.operands[0] == x
+        assert isinstance(r.operands[1], Const) and r.operands[1].value == 12
+
     def test_remove_redundant_shifts_preserves_sign_extension(self):
         # (x << N) Sar N is a sign-extension of the low (bits - N) bits and must NOT be turned into a
         # zero-extending bitmask. Regression test for the simplifier dropping the sign bit, decompiling
