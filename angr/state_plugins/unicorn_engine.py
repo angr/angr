@@ -1101,18 +1101,14 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         start = address & ~0xFFF
         needed_pages = 2 if address - start + size > 0x1000 else 1
 
-        attempt_pages = 10
-        for pageno in range(attempt_pages):
+        for pageno in range(needed_pages):
             page_addr = (start + pageno * 0x1000) & ((1 << self.state.arch.bits) - 1)
-            if page_addr == 0:
-                if pageno >= needed_pages:
-                    break
-                if options.UNICORN_ZEROPAGE_GUARD in self.state.options:
-                    self.error = f"accessing zero page ({access:#x})"
-                    l.warning(self.error)
+            if page_addr == 0 and options.UNICORN_ZEROPAGE_GUARD in self.state.options:
+                self.error = f"accessing zero page ({access:#x})"
+                l.warning(self.error)
 
-                    _UC_NATIVE.stop(self._uc_state, STOP.STOP_ZEROPAGE)
-                    return False
+                _UC_NATIVE.stop(self._uc_state, STOP.STOP_ZEROPAGE)
+                return False
 
             l.info("mmap [%#x, %#x] because %d", page_addr, page_addr + 0xFFF, access)
             try:
@@ -1129,13 +1125,10 @@ class Unicorn(SimStatePlugin, SupportsMerge):
                     self.error = str(e)
                     _UC_NATIVE.stop(self._uc_state, STOP.STOP_ERROR)
                     return False
+                # The second page of an access that crosses a page boundary may still be unmapped
                 l.info("...already mapped :)")
-                break
+                continue
             except SimMemoryError as e:
-                if pageno >= needed_pages:
-                    l.info("...never mind")
-                    break
-
                 self.error = str(e)
                 _UC_NATIVE.stop(self._uc_state, STOP.STOP_ERROR)
                 return False

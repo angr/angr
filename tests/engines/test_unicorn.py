@@ -663,6 +663,23 @@ class TestUnicorn(unittest.TestCase):
         assert successor.solver.eval_one(successor.regs.eax) == 0x14
         assert successor.solver.eval_one(successor.regs.ebx) == 7
 
+    def test_access_across_pages_with_first_page_mapped(self):
+        # mov al, [0x800000]; mov ebx, [0x800ffe]; jmp next; next: nop; nop
+        code = bytes.fromhex("a000008000 8b1dfe0f8000 eb00 90 90")
+        p = angr.load_shellcode(code, "x86", load_address=0x400000)
+        state = p.factory.blank_state(
+            addr=0x400000,
+            add_options={so.UNICORN, so.ZERO_FILL_UNCONSTRAINED_MEMORY, so.ZERO_FILL_UNCONSTRAINED_REGISTERS},
+        )
+        state.memory.map_region(0x800000, 0x2000, 3)
+        state.memory.store(0x800000, bytes(0x2000))
+        state.memory.store(0x800FFE, bytes.fromhex("11223344"))
+        state.unicorn.max_steps = 1
+        successors = state.step()
+        assert successors.description.startswith("Unicorn")
+        (successor,) = successors.successors
+        assert successor.solver.eval_one(successor.regs.ebx) == 0x44332211
+
     def test_vex_archinfo_ctypes_mirror_matches_native(self):
         """
         The ctypes mirror of VexArchInfo is passed by value into unicornlib, which lifts with it. If it
