@@ -2404,17 +2404,19 @@ fn const_value_negated(v: &ConstValue, bits: u32) -> ConstValue {
 }
 
 /// The rounding-mode operand of a float op: a Const int operand maps to the
-/// typed `RoundingMode(value & 0b11)` enum; any other expression (e.g. a tmp
-/// -- VEX sometimes carries the rounding mode in a tmp that only becomes a
-/// constant later in the decompilation pipeline) is passed through as-is.
+/// typed `RoundingMode` enum -- `4` is `Irrm_NEAREST_TIE_AWAY_0`, anything
+/// else is `value & 0b11`; any other expression (e.g. a tmp -- VEX sometimes
+/// carries the rounding mode in a tmp that only becomes a constant later in
+/// the decompilation pipeline) is passed through as-is.
 fn vex_rm_value(rm: &AilExpression) -> RoundingModeOrExpr {
     if let ExprInner::Const { value } = &rm.inner {
-        let low2 = match value {
+        let mode = match value {
+            ConstValue::Int(4) => Some(4),
             ConstValue::Int(v) => Some((v & 3) as i64),
             ConstValue::BigInt(b) => i64::try_from(b & num_bigint::BigInt::from(3)).ok(),
             ConstValue::Float(_) => None,
         };
-        if let Some(m) = low2.and_then(RoundingMode::from_int) {
+        if let Some(m) = mode.and_then(RoundingMode::from_int) {
             return RoundingModeOrExpr::Mode(m);
         }
     }

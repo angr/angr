@@ -71,10 +71,16 @@ class TestAILExec(unittest.TestCase):
                 return self.value
 
         engine = object.__new__(_Engine)
-        engine.value = claripy.FPV(1.5, claripy.FSORT_DOUBLE)
         operand = ailment.Expr.Const(None, 0, 64)
         # No rounding mode means a C cast, which truncates
-        for rm, expected in ((RoundingMode.RM_TowardsZero, 1), (RoundingMode.RM_NearestTiesEven, 2), (None, 1)):
+        for value, rm, expected in (
+            (1.5, RoundingMode.RM_TowardsZero, 1),
+            (1.5, RoundingMode.RM_NearestTiesEven, 2),
+            (1.5, None, 1),
+            (2.5, RoundingMode.RM_NearestTiesEven, 2),
+            (2.5, RoundingMode.RM_NearestTiesAwayFromZero, 3),
+        ):
+            engine.value = claripy.FPV(value, claripy.FSORT_DOUBLE)
             conv = ailment.Expr.Convert(
                 None,
                 64,

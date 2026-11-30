@@ -468,14 +468,15 @@ impl StatementKind {
     }
 }
 
-/// Mirrors VEX's 2-bit IRRoundingMode and ``claripy.fp.RM`` ordering:
-/// ``0 = NearestTiesEven``, ``1 = TowardsNegativeInf``,
-/// ``2 = TowardsPositiveInf``, ``3 = TowardsZero``.
+/// Mirrors VEX's IRRoundingMode numbering and covers every ``claripy.fp.RM``
+/// member: ``0 = NearestTiesEven``, ``1 = TowardsNegativeInf``,
+/// ``2 = TowardsPositiveInf``, ``3 = TowardsZero``,
+/// ``4 = NearestTiesAwayFromZero``.
 ///
 /// Stored on ``ExprInner::Convert`` and ``ExprInner::BinaryOp`` as the
 /// typed replacement for what used to be an opaque ``Py<PyAny>`` (a
 /// ``Const`` AIL expression holding the integer). When the original
-/// VEX operand wasn't a concrete ``Const`` in 0..=3 (rare symbolic
+/// VEX operand wasn't a concrete ``Const`` in 0..=4 (rare symbolic
 /// case), the converter logs a warning and stores ``None`` -- engine
 /// consumers already fall back to ``claripy.fp.RM.default()`` when
 /// the rounding mode is missing.
@@ -496,6 +497,8 @@ pub enum RoundingMode {
     RmTowardsPositiveInf = 2,
     #[pyo3(name = "RM_TowardsZero")]
     RmTowardsZero = 3,
+    #[pyo3(name = "RM_NearestTiesAwayFromZero")]
+    RmNearestTiesAwayFromZero = 4,
 }
 
 #[pymethods]
@@ -512,6 +515,7 @@ impl RoundingMode {
             Self::RmTowardsNegativeInf => "RM_TowardsNegativeInf",
             Self::RmTowardsPositiveInf => "RM_TowardsPositiveInf",
             Self::RmTowardsZero => "RM_TowardsZero",
+            Self::RmNearestTiesAwayFromZero => "RM_NearestTiesAwayFromZero",
         }
     }
 
@@ -557,6 +561,7 @@ impl RoundingMode {
             1 => Self::RmTowardsNegativeInf,
             2 => Self::RmTowardsPositiveInf,
             3 => Self::RmTowardsZero,
+            4 => Self::RmNearestTiesAwayFromZero,
             _ => return None,
         })
     }
