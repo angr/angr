@@ -871,10 +871,8 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         // Add + negative Const -> Sub
         if op_name.as_deref() == Some("Add") {
             let negated = match &operands[1].inner {
-                ExprInner::Const { value }
-                    if const_value_sign_bit(value, operands[1].header.bits) =>
-                {
-                    Some(const_value_negated(value, operands[1].header.bits))
+                ExprInner::Const { value } if value.sign_bit(operands[1].header.bits) => {
+                    Some(value.negated(operands[1].header.bits))
                 }
                 _ => None,
             };
@@ -2369,39 +2367,8 @@ fn op_label(op: u32) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Const-value helpers for the Add->Sub rewrite and the rounding-mode
-// extraction. These mirror the Python-side `Const.sign_bit` semantics.
+// Rounding-mode extraction.
 // ---------------------------------------------------------------------------
-
-/// Bit `bits - 1` of the value's raw pattern (the Python `Const.sign_bit`);
-/// `false` for float constants and zero-width values.
-fn const_value_sign_bit(v: &ConstValue, bits: u32) -> bool {
-    if bits == 0 {
-        return false;
-    }
-    let top = (bits - 1) as u64;
-    match v {
-        ConstValue::Int(v) if bits <= 128 => (*v >> top) & 1 != 0,
-        ConstValue::Int(v) => num_bigint::BigInt::from(*v).bit(top),
-        ConstValue::BigInt(b) => b.bit(top),
-        ConstValue::Float(_) => false,
-    }
-}
-
-/// The Python converter's `(1 << bits) - value`. Only called on int consts
-/// (`const_value_sign_bit` returned true).
-fn const_value_negated(v: &ConstValue, bits: u32) -> ConstValue {
-    let big = match v {
-        ConstValue::Int(v) if bits < 127 => return ConstValue::Int((1i128 << bits) - v),
-        ConstValue::Int(v) => (num_bigint::BigInt::from(1) << bits) - num_bigint::BigInt::from(*v),
-        ConstValue::BigInt(b) => (num_bigint::BigInt::from(1) << bits) - b,
-        ConstValue::Float(_) => unreachable!("negating a float const"),
-    };
-    match i128::try_from(&big) {
-        Ok(v) => ConstValue::Int(v),
-        Err(_) => ConstValue::BigInt(big),
-    }
-}
 
 /// The rounding-mode operand of a float op: a Const int operand maps to the
 /// typed `RoundingMode` enum -- `4` is `Irrm_NEAREST_TIE_AWAY_0`, anything
@@ -2470,32 +2437,16 @@ unsafe fn const_value(c: *const vex_ffi::IRConst) -> ConstVal {
             ICO_U16 => (ConstValue::Int(ico.u16_ as i128), 16),
             ICO_U32 => (ConstValue::Int(ico.u32_ as i128), 32),
             ICO_U64 => (ConstValue::Int(ico.u64_ as i128), 64),
-            ICO_U128 => (expand_vector(ico.u128 as u64, 16), 128),
+            ICO_U128 => (ConstValue::from_vex_vector_mask(ico.u128 as u64, 16), 128),
             ICO_F32 | ICO_F32I => (ConstValue::Float(ico.f32_ as f64), 32),
             ICO_F64 | ICO_F64I => (ConstValue::Float(ico.f64_), 64),
-            ICO_V128 => (expand_vector(ico.v128 as u64, 16), 128),
-            ICO_V256 => (expand_vector(ico.v256 as u64, 32), 256),
-            ICO_V512 => (expand_vector(ico.v512, 64), 512),
+            ICO_V128 => (ConstValue::from_vex_vector_mask(ico.v128 as u64, 16), 128),
+            ICO_V256 => (ConstValue::from_vex_vector_mask(ico.v256 as u64, 32), 256),
+            ICO_V512 => (ConstValue::from_vex_vector_mask(ico.v512, 64), 512),
             _ => (ConstValue::Int(0), 0),
         }
     };
     ConstVal { value, bits }
-}
-
-/// Mirror of pyvex V128/V256 `_from_c`: each set bit `i` in `base` becomes a
-/// 0xFF byte at position `i`, read back as a little-endian unsigned int.
-fn expand_vector(base: u64, nbytes: usize) -> ConstValue {
-    let mut bytes = vec![0u8; nbytes];
-    for (i, b) in bytes.iter_mut().enumerate() {
-        if (base >> i) & 1 == 1 {
-            *b = 0xFF;
-        }
-    }
-    let big = num_bigint::BigInt::from_bytes_le(num_bigint::Sign::Plus, &bytes);
-    match i128::try_from(&big) {
-        Ok(v) => ConstValue::Int(v),
-        Err(_) => ConstValue::BigInt(big),
-    }
 }
 
 fn jk_name(jk: u32) -> String {

@@ -87,9 +87,59 @@ impl<'py> IntoPyObject<'py> for ConstValue {
     }
 }
 
+/// An integer value, stored inline when it fits in `i128`.
+impl From<BigInt> for ConstValue {
+    fn from(big: BigInt) -> Self {
+        match i128::try_from(&big) {
+            Ok(v) => Self::Int(v),
+            Err(_) => Self::BigInt(big),
+        }
+    }
+}
+
 impl ConstValue {
+    /// Mirror of pyvex V128/V256 `_from_c`: each set bit `i` in `mask` becomes a
+    /// 0xFF byte at position `i`, read back as a little-endian unsigned int.
+    pub fn from_vex_vector_mask(mask: u64, nbytes: usize) -> Self {
+        let mut bytes = vec![0u8; nbytes];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            if (mask >> i) & 1 == 1 {
+                *b = 0xFF;
+            }
+        }
+        BigInt::from_bytes_le(num_bigint::Sign::Plus, &bytes).into()
+    }
+
     pub fn is_int(&self) -> bool {
         !matches!(self, Self::Float(_))
+    }
+
+    /// Bit `bits - 1` of the value's raw pattern (the Python `Const.sign_bit`);
+    /// `false` for float constants and zero-width values.
+    pub fn sign_bit(&self, bits: u32) -> bool {
+        if bits == 0 {
+            return false;
+        }
+        let top = (bits - 1) as u64;
+        match self {
+            Self::Int(v) if bits <= 128 => (*v >> top) & 1 != 0,
+            Self::Int(v) => BigInt::from(*v).bit(top),
+            Self::BigInt(b) => b.bit(top),
+            Self::Float(_) => false,
+        }
+    }
+
+    /// The two's-complement negation `(1 << bits) - value` of an integer value.
+    ///
+    /// # Panics
+    /// On a float value.
+    pub fn negated(&self, bits: u32) -> Self {
+        match self {
+            Self::Int(v) if bits < 127 => Self::Int((1i128 << bits) - v),
+            Self::Int(v) => ((BigInt::from(1) << bits) - BigInt::from(*v)).into(),
+            Self::BigInt(b) => ((BigInt::from(1) << bits) - b).into(),
+            Self::Float(_) => unreachable!("negating a float const"),
+        }
     }
 
     pub fn fmt_value(&self) -> String {
