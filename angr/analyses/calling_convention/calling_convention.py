@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import logging
+import re
 from collections import defaultdict
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
@@ -13,7 +14,7 @@ import capstone
 import networkx
 from pyvex.expr import Binop, Get, IRExpr, Load, Qop, RdTmp, Triop, Unop
 from pyvex.expr import Const as VexConst
-from pyvex.stmt import IMark, Put, PutI, WrTmp
+from pyvex.stmt import IMark, Put, PutI, Store, WrTmp
 
 from angr import ailment
 from angr.analyses.analysis import Analysis, register_analysis
@@ -31,6 +32,7 @@ from angr.calling_conventions import (
     project_language,
 )
 from angr.code_location import ExternalCodeLocation
+from angr.codenode import BlockNode
 from angr.errors import SimTranslationError
 from angr.knowledge_plugins.functions import Function
 from angr.knowledge_plugins.key_definitions.atoms import MemoryLocation, Register, SpOffset
@@ -76,6 +78,10 @@ if TYPE_CHECKING:
     from angr.knowledge_plugins.key_definitions.uses import Uses
 
 l = logging.getLogger(name=__name__)
+
+ARITHMETIC_VEX_OPS = re.compile(
+    r"Iop_(Add|Sub|Mul|MullS|MullU|DivS|DivU|DivModS|DivModU|And|Or|Xor|Shl|Shr|Sar)\d+(to\d+)?"
+)
 
 
 class CallSiteFact:
@@ -994,6 +1000,24 @@ class CallingConventionAnalysis(Analysis):
             fact.args = temp_args[:first_none_idx]
         else:
             fact.args = temp_args
+
+        if len(fact.args) == 1 and isinstance(fact.args[0], SimRegArg) and isinstance(caller_block, BlockNode):
+            # A sole register argument whose value is used in an arithmetic operation before the call is likely a
+            # leftover value, so we do not treat it as an argument
+            reg_offset, reg_size = self.project.arch.registers[fact.args[0].reg_name]
+            defs = defs_by_reg_offset[reg_offset]
+            if all(d.codeloc.block_addr == caller_block.addr and d.codeloc.stmt_idx is not None for d in defs):
+                try:
+                    vex_block = self.project.factory.block(
+                        caller_block.addr, caller_block.size, opt_level=1, cross_insn_opt=False
+                    ).vex
+                except SimTranslationError:
+                    vex_block = None
+                if vex_block is not None and all(
+                    self._is_register_used_in_arithmetic(vex_block, reg_offset, reg_size, d.codeloc.stmt_idx)
+                    for d in defs
+                ):
+                    fact.args = []
 
     def _adjust_prototype(
         self,
@@ -2387,6 +2411,43 @@ class CallingConventionAnalysis(Analysis):
                                 has_f64_roundtrip = True
 
         return has_loadF80le and not has_f64_roundtrip
+
+    def _is_register_used_in_arithmetic(self, vex_block, reg_offset: int, reg_size: int, def_stmt_idx: int) -> bool:
+        """
+        Check if the value of a register is an operand of an arithmetic operation after the register is defined, and
+        the result of the arithmetic operation is kept in a register or in memory.
+
+        We do not count comparisons and memory accesses that use the register as the address.
+        """
+        flag_offsets = {off for name, (off, _) in self.project.arch.registers.items() if name.startswith("cc_")}
+        value_tmps: set[int] = set()
+        result_tmps: set[int] = set()
+        for stmt in vex_block.statements[def_stmt_idx + 1 :]:
+            if isinstance(stmt, WrTmp):
+                data = stmt.data
+                if isinstance(data, Get):
+                    if reg_offset <= data.offset < reg_offset + reg_size:
+                        value_tmps.add(stmt.tmp)
+                elif isinstance(data, RdTmp):
+                    if data.tmp in value_tmps:
+                        value_tmps.add(stmt.tmp)
+                    elif data.tmp in result_tmps:
+                        result_tmps.add(stmt.tmp)
+                elif isinstance(data, (Unop, Binop)):
+                    arg_tmps = {arg.tmp for arg in data.args if isinstance(arg, RdTmp)}
+                    if arg_tmps & result_tmps:
+                        result_tmps.add(stmt.tmp)
+                    elif arg_tmps & value_tmps:
+                        if isinstance(data, Unop):
+                            value_tmps.add(stmt.tmp)
+                        elif ARITHMETIC_VEX_OPS.fullmatch(data.op):
+                            result_tmps.add(stmt.tmp)
+            elif isinstance(stmt, Put):
+                if isinstance(stmt.data, RdTmp) and stmt.data.tmp in result_tmps and stmt.offset not in flag_offsets:
+                    return True
+            elif isinstance(stmt, Store) and isinstance(stmt.data, RdTmp) and stmt.data.tmp in result_tmps:
+                return True
+        return False
 
     @staticmethod
     def _likely_saving_temp_reg(ail_block: ailment.Block, d: Definition, all_reg_defs: set[Definition]) -> bool:
