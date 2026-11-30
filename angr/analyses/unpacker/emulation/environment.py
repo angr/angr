@@ -646,6 +646,8 @@ class WindowsEmulator:
         state.unicorn.cooldown_symbolic_stop = 0
         state.unicorn.cooldown_unsupported_stop = 0
         state.unicorn.cooldown_stop_point = 0
+        # protectors refuse to run when `cpuid` reports a hypervisor, and Unicorn reports one
+        state.unicorn.hide_hypervisor = True
         return state
 
     def _setup_process(self) -> None:
