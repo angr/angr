@@ -302,6 +302,37 @@ _unicounter = itertools.count()
 _MAX_REGIONS_TO_UNMAP = 64
 
 
+# bit 31 of ecx in CPUID leaf 1
+_CPUID_HYPERVISOR_PRESENT = 1 << 31
+_cpuid_cache: dict[tuple[int, int, int, int, int], tuple[int, int, int, int]] = {}
+
+
+def _unicorn_cpuid(uc_arch: int, uc_mode: int, cr4: int, leaf: int, subleaf: int) -> tuple[int, int, int, int]:
+    """
+    Return the values of eax, ebx, ecx and edx that Unicorn gives for a CPUID leaf.
+
+    An instruction hook cannot ask Unicorn to execute the hooked instruction, so we execute `cpuid` in another
+    Unicorn instance. Some CPUID bits mirror bits of cr4, so the other instance gets the same cr4.
+    """
+    key = (uc_arch, uc_mode, cr4, leaf, subleaf)
+    if key not in _cpuid_cache:
+        const = unicorn.x86_const
+        uc = unicorn.Uc(uc_arch, uc_mode)
+        uc.mem_map(0x1000, 0x1000)
+        uc.mem_write(0x1000, b"\x0f\xa2")
+        uc.reg_write(const.UC_X86_REG_CR4, cr4)
+        uc.reg_write(const.UC_X86_REG_EAX, leaf)
+        uc.reg_write(const.UC_X86_REG_ECX, subleaf)
+        uc.emu_start(0x1000, 0x1002)
+        _cpuid_cache[key] = (
+            uc.reg_read(const.UC_X86_REG_EAX),
+            uc.reg_read(const.UC_X86_REG_EBX),
+            uc.reg_read(const.UC_X86_REG_ECX),
+            uc.reg_read(const.UC_X86_REG_EDX),
+        )
+    return _cpuid_cache[key]
+
+
 class Uniwrapper:
     """Wrapper around unicorn.Uc that tracks mapped memory and hooks."""
 
@@ -666,10 +697,13 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         cooldown_nonunicorn_blocks=100,
         cooldown_stop_point=1,
         max_steps=1000000,
+        hide_hypervisor=False,
     ):
         """
         Initializes the Unicorn plugin for angr. This plugin handles communication with
         UnicornEngine.
+
+        :param hide_hypervisor: Whether the x86 `cpuid` instruction reports that no hypervisor is present.
         """
 
         SimStatePlugin.__init__(self)
@@ -698,6 +732,8 @@ class Unicorn(SimStatePlugin, SupportsMerge):
 
         # the default step limit
         self.max_steps = max_steps
+
+        self.hide_hypervisor = hide_hypervisor
 
         self.steps = 0
         self._mapped = 0
@@ -779,6 +815,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             cooldown_symbolic_stop=self.cooldown_symbolic_stop,
             cooldown_unsupported_stop=self.cooldown_unsupported_stop,
             max_steps=self.max_steps,
+            hide_hypervisor=self.hide_hypervisor,
         )
         u.countdown_nonunicorn_blocks = self.countdown_nonunicorn_blocks
         u.countdown_symbolic_stop = self.countdown_symbolic_stop
@@ -939,6 +976,8 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         self.uc.hook_add(unicorn.UC_HOOK_MEM_UNMAPPED, self._hook_mem_unmapped, None, 1)
 
         arch = self.state.arch.qemu_name
+        if self.hide_hypervisor and arch in ("x86_64", "i386"):
+            self.uc.hook_add(unicorn.UC_HOOK_INSN, self._hook_cpuid_x86, None, aux1=self._uc_const.UC_X86_INS_CPUID)
         if arch == "x86_64":
             self.uc.hook_add(unicorn.UC_HOOK_INTR, self._hook_intr_x86, None, 1, 0)
             self.uc.hook_add(
@@ -1017,6 +1056,25 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         self._syscall_pc = pc + 2  # skip the sysenter instruction
         self.jumpkind = "Ijk_Sys_sysenter"
         _UC_NATIVE.stop(self._uc_state, STOP.STOP_SYSCALL)
+
+    def _hook_cpuid_x86(self, uc, user_data) -> int:  # pylint:disable=unused-argument
+        """
+        Execute a `cpuid` instruction with the values of Unicorn, but report that no hypervisor is present.
+
+        :return: 1, which tells Unicorn to skip its own implementation of the instruction.
+        """
+        const = self._uc_const
+        leaf = uc.reg_read(const.UC_X86_REG_EAX)
+        subleaf = uc.reg_read(const.UC_X86_REG_ECX)
+        cr4 = uc.reg_read(const.UC_X86_REG_CR4)
+        eax, ebx, ecx, edx = _unicorn_cpuid(self.state.arch.uc_arch, self.state.arch.uc_mode, cr4, leaf, subleaf)
+        if leaf == 1:
+            ecx &= ~_CPUID_HYPERVISOR_PRESENT
+        uc.reg_write(const.UC_X86_REG_EAX, eax)
+        uc.reg_write(const.UC_X86_REG_EBX, ebx)
+        uc.reg_write(const.UC_X86_REG_ECX, ecx)
+        uc.reg_write(const.UC_X86_REG_EDX, edx)
+        return 1
 
     def _quick_syscall(self, sysno):
         if sysno in self.syscall_hooks:
