@@ -1782,34 +1782,11 @@ class Unicorn(SimStatePlugin, SupportsMerge):
 
         self.gdt = gdt
 
-    # do NOT call either of these functions in a callback, lmao
     def read_msr(self, msr=0xC0000100):
-        setup_code = b"\x0f\x32"
-        BASE = 0x100B000000
-
-        uc = self.uc
-        uc.mem_map(BASE, 0x1000)
-        uc.mem_write(BASE, setup_code)
-        uc.reg_write(self._uc_const.UC_X86_REG_RCX, msr)
-        uc.emu_start(BASE, BASE + len(setup_code))
-        uc.mem_unmap(BASE, 0x1000)
-
-        a = uc.reg_read(self._uc_const.UC_X86_REG_RAX)
-        d = uc.reg_read(self._uc_const.UC_X86_REG_RDX)
-        return (d << 32) + a
+        return self.uc.msr_read(msr)
 
     def write_msr(self, val, msr=0xC0000100):
-        setup_code = b"\x0f\x30"
-        BASE = 0x100B000000
-
-        uc = self.uc
-        uc.mem_map(BASE, 0x1000)
-        uc.mem_write(BASE, setup_code)
-        uc.reg_write(self._uc_const.UC_X86_REG_RCX, msr)
-        uc.reg_write(self._uc_const.UC_X86_REG_RAX, val & 0xFFFFFFFF)
-        uc.reg_write(self._uc_const.UC_X86_REG_RDX, val >> 32)
-        uc.emu_start(BASE, BASE + len(setup_code))
-        uc.mem_unmap(BASE, 0x1000)
+        self.uc.msr_write(msr, val)
 
     def get_regs(self, succ_state):
         """

@@ -680,6 +680,27 @@ class TestUnicorn(unittest.TestCase):
         (successor,) = successors.successors
         assert successor.solver.eval_one(successor.regs.ebx) == 0x44332211
 
+    def test_fs_and_gs_base_x86_64(self):
+        # mov rax, fs:[0]; mov rbx, gs:[8]; jmp next; next: nop; nop
+        code = bytes.fromhex("64488b042500000000 65488b1c2508000000 eb00 90 90")
+        p = angr.load_shellcode(code, "amd64", load_address=0x400000)
+        state = p.factory.blank_state(
+            addr=0x400000,
+            add_options={so.UNICORN, so.ZERO_FILL_UNCONSTRAINED_MEMORY, so.ZERO_FILL_UNCONSTRAINED_REGISTERS},
+        )
+        state.memory.map_region(0x800000, 0x2000, 3)
+        state.memory.store(0x800000, bytes(0x2000))
+        state.mem[0x800000].uint64_t = 0x1122334455667788
+        state.mem[0x801008].uint64_t = 0x99AABBCCDDEEFF00
+        state.regs.fs = 0x800000
+        state.regs.gs = 0x801000
+        state.unicorn.max_steps = 1
+        successors = state.step()
+        assert successors.description.startswith("Unicorn")
+        (successor,) = successors.successors
+        assert successor.solver.eval_one(successor.regs.rax) == 0x1122334455667788
+        assert successor.solver.eval_one(successor.regs.rbx) == 0x99AABBCCDDEEFF00
+
     def test_vex_archinfo_ctypes_mirror_matches_native(self):
         """
         The ctypes mirror of VexArchInfo is passed by value into unicornlib, which lifts with it. If it
