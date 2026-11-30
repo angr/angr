@@ -1,93 +1,88 @@
-Unpacking Windows Executables
+Unpacking Binaries
 =============================
 
-Many Windows programs and most Windows malware are *packed*.
-A packed program stores the real code compressed or encrypted inside the file.
-A small piece of start-up code restores the real code in memory each time the program starts.
-A disassembler or a decompiler only shows the start-up code and a block of unreadable data when we open a packed file.
+Many binaries, especially malware samples, are packed.
+On a high-level, a packed binary stores the real code compressed and often encrypted inside the binary file, and at runtime, a small piece of start-up code restores the real code in memory.
+Unpacking a binary means getting the real, uncompressed, and unencrypted code back.
 
-*Unpacking* means getting the real code back.
-angr unpacks a program in three steps.
-First, angr runs the program inside an emulator.
-Second, angr waits until the start-up code has restored the real code and jumps to the real code.
-Third, angr saves the memory of the program as a new executable file that other analyses can load.
+Note that binary packing is different from emulation-based binary code obfuscation.
+Modern commercial binary obfuscators, such as VMProtect and Themida, may employ both obfuscation and packing when protecting a binary.
+This page only covers unpacking.
 
-angr never runs the program on your processor or your operating system.
-The program only runs inside the emulator of angr, in a simulated Windows 7 process that angr builds for the program.
-The program cannot touch your files, your network or your machine.
+angr provides a generic unpacker analysis for unpacking packed binaries, which contains three main steps:
 
-The analyses on this page work on 32-bit and 64-bit Windows executables, which are also called PE files.
-The executable must be loaded from a file on disk.
+#. angr emulates the packed program; for performnace concerns, angr will use either the Unicorn engine or the Icicle engine (instead of pure Python-based engine) for emulation.
+
+#. angr waits until observing the execution reaching OEP (original entry point), which is when the start-up code has restored the real code and jumps to the real code.
+
+#. angr dumps the memory of the now unpacked process as a new executable file.
+   This dumped process image does not run natively.
+   Optionally, angr can rebuild a runnable PE file from the dumped process image.
+
+Note that angr only emulates the packed binary and never natively runs the packed program, which means the packed binary cannot touch your files, change your local configurations, or access your network (unless it exploits a vulnerability inside angr).
+
+angr also provides static unpacking analyses, such as ``VMProtectUnpacker``, for situations where static unpacking is possible.
+
+The following table summarizes all Unpacking analyses that angr provides.
 
 .. list-table::
    :header-rows: 1
-   :widths: 30 70
+   :widths: 30 15 55
 
    * - Analysis
-     - What the analysis does
+     - Type
+     - Purpose
    * - ``Unpacker``
-     - This analysis finds out how the file is protected and runs the matching unpacker.
+     - Dynamic
+     - Identify how the file is protected and run the matching unpacking analysis.
        Start with this analysis.
    * - ``PackerIdentifier``
-     - This analysis reports which protection tool was used and whether the real code is packed.
-       This analysis does not run the program.
+     - Static
+     - Identify which protection tool was used and whether the real code is packed.
    * - ``GenericUnpacker``
-     - This analysis unpacks a file without knowing which tool packed the file.
+     - Dynamic
+     - A generic unpacking approach that unpacks a file via emulation and process dumping once reaching OEP.
    * - ``VMProtectUnpacker``
-     - This analysis unpacks files that are protected with VMProtect.
+     - Dynamic
+     - Unpack binaries that are protected with VMProtect.
    * - ``ThemidaUnpacker``
-     - This analysis unpacks files that are protected with Themida or WinLicense.
+     - Dynamic
+     - Unpack binaries that are protected with Themida or WinLicense.
+       Only support certain versions and configurations.
    * - ``VMProtectStaticUnpacker``
-     - This analysis decompresses a VMProtect-packed file without running the program.
-
-A Few Terms
------------
-
-Original entry point
-   The original entry point is the address where the real program starts.
-   The start-up code jumps to the original entry point after the start-up code has restored the real code.
-   This page and the code also call the original entry point the OEP.
-
-Section
-   A section is a named region of an executable file.
-   For example, ``.text`` holds code and ``.data`` holds data.
-
-Import table
-   The import table is the list of Windows functions that a program uses.
-   Windows writes the addresses of these functions into the import table when the program starts.
-   Packers usually remove the import table and look the functions up themselves, so an unpacker has to rebuild the import table.
+     - Static
+     - This analysis decompresses a VMProtect-packed file without emulation.
+       Only support certain versions and configurations of VMProtect-packed binaries.
 
 Unpacking a File
 ----------------
 
-Use ``Unpacker`` when you do not know how a file is protected.
-The analysis runs when you create the analysis.
+``Unpacker`` is the starting analysis if you want to unpack a binary.
+The analysis runs when the analysis is created.
 
 .. code-block:: python
 
    >>> import angr
-   >>> p = angr.Project("../binaries/tests/i386/windows/unpacker/xor_packed.exe", auto_load_libs=False)
+   >>> p = angr.Project("../binaries/tests/i386/windows/unpacker/xor_packed.exe")
    >>> unpacker = p.analyses.Unpacker()
 
    # the address where the real program starts
    >>> hex(unpacker.oep)
    '0x401800'
 
-   # the bytes of the unpacked executable file
+   # dump the unpacked executable
    >>> with open("xor_packed.unpacked.exe", "wb") as f:
    ...     f.write(unpacker.unpacked)
    16384
 
-   # we can load the unpacked file like any other program
-   >>> unpacked = angr.Project("xor_packed.unpacked.exe", auto_load_libs=False)
+   # load the unpacked file in angr again
+   >>> unpacked = angr.Project("xor_packed.unpacked.exe")
    >>> hex(unpacked.entry)
    '0x401800'
 
-The saved file is meant for analysis.
-The code of the saved file is readable.
-The entry point of the saved file is the original entry point.
-The import table is rebuilt where angr could recover the imported functions.
-The saved file is not guaranteed to run on a real Windows machine.
+You can use the saved file for further analysis.
+Unpacker updates the entry point of the saved file to the OEP and rebuilt the import table if possible.
+The saved file does not run in a real Windows environment.
 
 Results
 ^^^^^^^
@@ -141,22 +136,6 @@ Results
        ``stop.detail`` says what happened.
    * - ``StopReason.EXEC_TRAP``
      - The unpacker stopped the program right after the program jumped into restored code.
-
-When a File Is Not Packed
-^^^^^^^^^^^^^^^^^^^^^^^^^
-
-If ``Unpacker`` can tell from the file alone that the real code is already readable, ``Unpacker`` does not run the program.
-
-.. code-block:: python
-
-   >>> p = angr.Project("../binaries/tests/i386/windows/unpacker/not_packed.exe", auto_load_libs=False)
-   >>> unpacker = p.analyses.Unpacker()
-   >>> unpacker.info.packed
-   False
-   >>> unpacker.info.reason
-   'original code is readable on disk (30 repeated call targets)'
-   >>> unpacker.unpacked is None
-   True
 
 Options
 -------
@@ -232,8 +211,8 @@ The following three options only have an effect with ``engine="icicle"``.
 Identifying the Protection
 --------------------------
 
-``PackerIdentifier`` reads the file and reports how the file is protected.
-``PackerIdentifier`` does not run the program, so the analysis finishes in a fraction of a second.
+``PackerIdentifier`` identifies how a binary is packed.
+It is a static analysis, so it finishes quickly.
 
 .. code-block:: python
 
@@ -248,51 +227,40 @@ Identifying the Protection
 
 ``protector``
    ``"VMProtect"``, ``"Themida"`` or ``"Themida+VMProtect"``.
-   ``protector`` is ``None`` if ``PackerIdentifier`` recognized neither tool.
+   ``protector`` is ``None`` if ``PackerIdentifier`` cannot recognize what packer the binary is protected with.
 
 ``packed``
-   ``True`` if the real code is packed, and ``False`` if the real code is readable in the file.
-   ``packed`` is ``None`` if the file does not give a clear answer.
+   ``True`` if the binary is packed, ``False`` if the binary is not packed, and ``None`` if we cannot determine.
 
 ``info``
    A ``PackerInfo`` object with the details.
-   ``PackerInfo`` has ``protector``, ``packed`` and the four attributes below.
 
 ``info.outer_packer``
-   The name of a common compression tool if the file was compressed with one.
-   The file may be compressed on top of VMProtect or Themida.
-   The tools that ``PackerIdentifier`` recognizes are UPX, MPRESS, ASPack, PECompact, Petite, NsPack, Enigma and MEW.
+   The name of a common compression-packing tool.
+   ``PackerIdentifier`` currently recognizes UPX, MPRESS, ASPack, PECompact, Petite, NsPack, Enigma, and MEW.
 
 ``info.reason``
-   One sentence that explains the value of ``packed``.
+   Explanation of the value of ``packed``.
 
 ``info.evidence``
-   The signs that led to the value of ``protector``.
+   The signs that lead to the identification of ``protector``.
 
 ``info.sections``
-   Measurements of each section of the file, such as the size of the section and how random the bytes of the section look.
+   Measurements of each section of the file, such as the size of the section and how random the bytes of the section are.
 
-The example above shows that a protected file is not always a packed file.
-VMProtect and Themida can also rewrite chosen functions into a private instruction set that only the interpreter of the protection tool understands.
-The rest of the program stays readable.
-Unpacking does not undo this rewriting.
-For a file that is protected in this way, ``packed`` is ``False`` and ``Unpacker`` returns nothing.
-
-The Individual Unpackers
+Using The Individual Unpackers
 ------------------------
 
-You can also create an unpacker directly instead of letting ``Unpacker`` choose.
-All three unpackers have the results that `Results`_ describes, except ``info`` and ``unpacker``.
+``Unpacker`` automatically identifies the likely packer and dispatches the unpacking effort to one of the underlying dynamic unpacking analyses.
+In case any step of this process goes wrong, you can also create an unpacking analysis directly.
 
 GenericUnpacker
 ^^^^^^^^^^^^^^^
 
-``GenericUnpacker`` makes no assumption about the tool that packed the file.
-``GenericUnpacker`` runs the program and watches every section that the start-up code might restore.
-When the program jumps into a section whose contents changed since the program started, ``GenericUnpacker`` saves the memory of the program and reports the target of the jump as the original entry point.
-`Finding the Original Entry Point`_ describes the case in which the program makes such a jump more than once.
+``GenericUnpacker`` runs the program and watches every section that the binary's unpacking logic might restore during runtime.
+When the binary jumps into a section whose contents have changed, ``GenericUnpacker`` dumps the memory of the unpacked binary and uses the target of the jump as the original entry point.
 
-The extra option ``settle_timeout`` is how long the program keeps running after this jump, in case the program was packed more than once.
+``GenericUnpacker`` takes an option, ``settle_timeout``, which allows you to specify how long angr keeps emulating the binary after seeing the first jump. This is to support binaries that were packed more than once.
 The default is 20 seconds.
 
 .. code-block:: python
@@ -302,21 +270,19 @@ The default is 20 seconds.
 VMProtectUnpacker
 ^^^^^^^^^^^^^^^^^
 
-``VMProtectUnpacker`` knows which sections of a VMProtect-protected file belong to the real program and only watches these sections.
-If running the program does not reach the original entry point, ``VMProtectUnpacker`` decompresses the file without running the program, as ``VMProtectStaticUnpacker`` does.
+``VMProtectUnpacker`` knows which sections of a VMProtect-protected file belong to the real binary and only watches changes in these sections.
+If running the binary does not reach the original entry point, ``VMProtectUnpacker`` will invoke ``VMProtectStaticUnpacker``, which attempts to decompress the binary.
 
 ``method``
-   ``"emulation"`` if running the program worked, and ``"static"`` if ``VMProtectUnpacker`` decompressed the file without running the program.
+   ``"emulation"`` if emulating the binary leads to a successful unpacking, and ``"static"`` if ``VMProtectUnpacker`` decompressed the file without running the program.
    ``method`` is ``None`` if both failed.
 
 ``static_only``
-   Pass ``static_only=True`` to skip running the program.
+   Pass ``static_only=True`` to skip emulating the binary.
 
 .. code-block:: python
 
-   >>> p = angr.Project(
-   ...     "../binaries/tests/i386/windows/unpacker/vmprotect_like_plain_table.exe", auto_load_libs=False
-   ... )
+   >>> p = angr.Project("../binaries/tests/i386/windows/unpacker/vmprotect_like_plain_table.exe")
    >>> unpacker = p.analyses.VMProtectUnpacker(timeout=30)
    >>> unpacker.method
    'static'
@@ -325,22 +291,17 @@ ThemidaUnpacker
 ^^^^^^^^^^^^^^^
 
 ``ThemidaUnpacker`` unpacks files that are protected with Themida or WinLicense.
-The start-up code of Themida is long.
-The start-up code checks for debuggers, starts helper threads and decrypts in several rounds.
-``ThemidaUnpacker`` only watches the sections of the real program, so the unpacker does not mistake the start-up code of Themida for the real program.
+It only watches the sections of the real binary.
 The start-up code can take minutes even on the faster emulator, so the default time limit is 30 minutes.
 
 VMProtectStaticUnpacker
 ^^^^^^^^^^^^^^^^^^^^^^^
 
-``VMProtectStaticUnpacker`` does not run the program.
-VMProtect keeps a table in the file that says where each compressed section is stored.
+``VMProtectStaticUnpacker`` does not emulate the binary; instead, it attempts to statically unpack the binary, and may work when the VMProtect-protected binary is one of the supported VMProtect versions and configurations.
+Some versions of VMProtect keep a table in the packed binary indicating where each compressed section is stored.
 ``VMProtectStaticUnpacker`` finds this table and decompresses the sections.
-
-``VMProtectStaticUnpacker`` is fast, and the tricks that VMProtect uses against emulators cannot stop ``VMProtectStaticUnpacker``.
-The result is less complete.
-The code is readable, but the entry point of the file still points at the start-up code of VMProtect and the import table is not rebuilt.
-``VMProtectStaticUnpacker`` raises ``VMProtectStaticError`` if the analysis cannot find the table.
+This analysis does not fix the OEP or rebuild the import table.
+It raises ``VMProtectStaticError`` if the analysis cannot find the table.
 
 .. code-block:: python
 
@@ -352,7 +313,7 @@ The code is readable, but the entry point of the file still points at the start-
    >>> len(static.unpacked)
    24576
 
-Finding the Original Entry Point
+Finding the OEP
 --------------------------------
 
 The start-up code of a packer usually ends with a jump to the original entry point.
@@ -449,17 +410,13 @@ Some programs ask for functions that do not exist to find out whether the progra
 Limitations
 -----------
 
-* The emulator imitates Windows, but the emulator is not Windows.
-  The emulator implements the Windows functions that packed programs commonly call.
-  A program can call a function that is missing or that behaves slightly differently.
-  When this happens, ``stop.reason`` is usually ``StopReason.ERROR`` and ``stop.detail`` names the problem.
-* Protection tools try to detect emulators and debuggers.
-  angr answers the checks that angr knows about, but a program may still notice the emulator and quit early.
-  In this case, ``stop.reason`` is ``StopReason.EXITED`` and ``oep`` is ``None``.
-* Functions that a protection tool rewrote into a private instruction set stay rewritten in the unpacked file.
-* The unpacker recognizes the original entry point by the stack, as `Finding the Original Entry Point`_ describes.
-  A program can jump to the original entry point with more on the stack than at the start of the program.
-  The unpacker then reports the first restored code that the program ran, which can be a part of the start-up code.
+* Only packed x86 and x86-64 PE binaries are supported for now.
+* The unpacking emulator implements the Windows functions that packed binaries commonly call, but this list is incomplete.
+  A program can call a function that is missing or behaves slightly differently.
+  When this happens, ``stop.reason`` is usually ``StopReason.ERROR``, and ``stop.detail`` indicates the problem.
+  Please consider submitting a PR that fixes such issues!
+* Some packers try to detect emulators and debuggers.
+  angr does not bypass all such attempts.
 * The rebuilt import table can be incomplete.
-  Protection tools hide the calls to Windows functions in several ways, and angr cannot trace every hidden call back to a Windows function.
-* angr only supports Windows executables for x86 and x86-64 processors.
+  Packers may hide the calls to Windows APIs in several ways, and angr may not be able to trace every hidden call back to a Windows function.
+  Again, PR welcome :)
