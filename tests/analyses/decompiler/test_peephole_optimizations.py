@@ -235,6 +235,30 @@ class TestPeepholeOptimizations(unittest.TestCase):
                 )
                 assert opt.optimize(expr) is None
 
+    def test_eager_eval_keeps_shift_of_floating_point_division(self):
+        # (a / M0) >> M1 => a / (M0 * 2 ** M1) is an integer identity. A shift that takes the high half of a
+        # floating-point quotient's bit pattern (a 128-bit long double on s390x) must stay as it is.
+        proj = angr.load_shellcode(b"\x90", "AMD64")
+        manager = Manager()
+        opt = EagerEvaluation(proj, proj.kb, manager)
+        x = Register(manager.next_atom(), 0, 128)
+
+        def div_shr(floating_point):
+            div = BinaryOp(
+                manager.next_atom(),
+                "Div",
+                [x, Const(manager.next_atom(), 4, 128)],
+                False,
+                bits=128,
+                floating_point=floating_point,
+            )
+            return BinaryOp(manager.next_atom(), "Shr", [div, Const(manager.next_atom(), 64, 8)], False, bits=128)
+
+        folded = opt.optimize(div_shr(False))
+        assert isinstance(folded, BinaryOp) and folded.op == "Div"
+        assert folded.operands[1].value == 4 << 64
+        assert opt.optimize(div_shr(True)) is None
+
     def test_eager_eval_doubling_constant_has_its_own_idx(self):
         # x + x => x * 2: the Mul replaces the Add, but the new constant must not share its idx, because the
         # variable map would hand the constant's variable to the Mul
