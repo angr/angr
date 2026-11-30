@@ -700,7 +700,8 @@ void State::handle_write(address_t address, int size, bool is_interrupt = false,
 	uc_err err = uc_mem_read(uc, address, record.value.data(), size);
 	if (err == UC_ERR_READ_UNMAPPED) {
 		if (py_mem_callback(uc, UC_MEM_WRITE_UNMAPPED, address, size, 0, (void*)0)) {
-			err = UC_ERR_OK;
+			// the callback mapped the page, so we can now read the bytes that a rollback restores
+			err = uc_mem_read(uc, address, record.value.data(), size);
 		}
 	}
 	if (err) {

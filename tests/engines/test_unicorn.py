@@ -770,6 +770,27 @@ class TestUnicorn(unittest.TestCase):
         assert successor.solver.eval_one(successor.regs.ebx) == 0x12345678
         assert successor.solver.eval_one(successor.regs.esi) == 0xCAFE0001
 
+    def test_failed_write_keeps_read_only_page(self):
+        # mov dword ptr [eax], 0x11223344; ret
+        code = bytes.fromhex("c70044332211 c3")
+        p = angr.load_shellcode(code, "x86", load_address=0x400000)
+        state = p.factory.blank_state(
+            addr=0x400000,
+            add_options={
+                so.UNICORN,
+                so.STRICT_PAGE_ACCESS,
+                so.ZERO_FILL_UNCONSTRAINED_MEMORY,
+                so.ZERO_FILL_UNCONSTRAINED_REGISTERS,
+            },
+        )
+        state.memory.map_region(0x800000, 0x1000, 3)
+        state.memory.store(0x800000, b"read-only")
+        state.memory.permissions(0x800000, 1)
+        state.regs.eax = 0x800000
+        with self.assertRaises(angr.errors.SimSegfaultException):
+            state.step()
+        assert state.solver.eval_one(state.memory.load(0x800000, 9), cast_to=bytes) == b"read-only"
+
     def test_vex_archinfo_ctypes_mirror_matches_native(self):
         """
         The ctypes mirror of VexArchInfo is passed by value into unicornlib, which lifts with it. If it
