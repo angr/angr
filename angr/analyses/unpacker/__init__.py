@@ -6,7 +6,7 @@ from .packer_identifier import PackerIdentifier, PackerInfo, identify_packer
 from .packing_detector import PackingDetector
 from .pe_rebuilder import RecoveredImport, rebuild_pe
 from .protected_unpackers import ThemidaUnpacker, Unpacker, VMProtectUnpacker
-from .vmprotect_static import VMProtectStaticError, VMProtectStaticUnpacker, unpack_vmprotect_static
+from .vmprotect_static import VMProtectStaticError, VMProtectStaticUnpacker
 
 __all__ = (
     "EmulatingUnpacker",
@@ -25,5 +25,4 @@ __all__ = (
     "VMProtectUnpacker",
     "identify_packer",
     "rebuild_pe",
-    "unpack_vmprotect_static",
 )

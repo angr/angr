@@ -11,7 +11,7 @@ import pefile
 
 from angr.analyses.analysis import AnalysesHub, Analysis
 
-from .vmprotect_static import has_packer_info
+from .vmprotect_static import VMProtectStaticUnpacker
 
 IMAGE_SCN_CNT_CODE = 0x20
 IMAGE_SCN_CNT_INITIALIZED_DATA = 0x40
@@ -226,7 +226,7 @@ def identify_packer(data: bytes) -> PackerInfo:
         info.evidence.append("vmp-lone-section")
     if ep_appended and ep_exec and ("pushfd" in head or "pushfq" in head) and b"\x50\xf0\x1f\xfd\xfd" in data:
         info.evidence.append("vmp-mutated-entry")
-    if not info.evidence and ep_appended and has_packer_info(data):
+    if not info.evidence and ep_appended and VMProtectStaticUnpacker.has_packer_info(data):
         info.evidence.append("vmp-packer-info")
     is_vmp = bool(info.evidence)
 

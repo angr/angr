@@ -14,7 +14,7 @@ import pefile
 import angr
 from angr.analyses.unpacker.packer_identifier import identify_packer
 from angr.analyses.unpacker.pe_rebuilder import RecoveredImport, rebuild_pe
-from angr.analyses.unpacker.vmprotect_static import VMProtectStaticError, unpack_vmprotect_static
+from angr.analyses.unpacker.vmprotect_static import VMProtectStaticError, VMProtectStaticUnpacker
 from tests.common import bin_location
 
 from .samples import IMAGE_BASE, sample
@@ -40,7 +40,7 @@ class TestVMProtectStatic(unittest.TestCase):
         assert info.protector == "VMProtect"
         assert info.packed is True
 
-        result = unpack_vmprotect_static(packed)
+        result = VMProtectStaticUnpacker.unpack(packed)
         assert result.table_kind == kind
         assert result.blocks == {".text": len(code), ".rdata": len(RDATA), ".vmp0": len(VMP0)}
         assert result.image[TEXT_RVA : TEXT_RVA + len(code)] == code
@@ -61,7 +61,7 @@ class TestVMProtectStatic(unittest.TestCase):
         plain = sample("not_packed.exe")
         assert identify_packer(plain).protector is None
         with self.assertRaises(VMProtectStaticError):
-            unpack_vmprotect_static(plain)
+            VMProtectStaticUnpacker.unpack(plain)
 
     def test_packed_driver(self):
         path = os.path.join(

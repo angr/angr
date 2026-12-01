@@ -11,7 +11,7 @@ from .emulation import EmulationStop, UnlistedExport
 from .generic_unpacker import EmulatingUnpacker, Engine, GenericUnpackerCore, UnpackedLayer
 from .packer_identifier import PackerInfo, identify_packer
 from .pe_rebuilder import rebuild_pe
-from .vmprotect_static import VMProtectStaticError, VMProtectStaticResult, unpack_vmprotect_static
+from .vmprotect_static import VMProtectStaticError, VMProtectStaticResult, VMProtectStaticUnpacker
 
 _l = logging.getLogger(__name__)
 
@@ -105,7 +105,7 @@ class VMProtectUnpacker(EmulatingUnpacker):
                 self.method = "emulation"
                 return
         try:
-            self.static_result = unpack_vmprotect_static(self.data)
+            self.static_result = VMProtectStaticUnpacker.unpack(self.data)
         except VMProtectStaticError as ex:
             _l.info("Static VMProtect unpacking failed: %s", ex)
             return
