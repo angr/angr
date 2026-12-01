@@ -278,6 +278,7 @@ void State::commit() {
 	for (auto &stmts_to_erase_entry: symbolic_stmts_to_erase) {
 		auto block_it = blocks_with_symbolic_stmts.begin() + stmts_to_erase_entry.first;
 		auto first_stmt_it = block_it->symbolic_stmts.begin();
+		std::unordered_set<address_t> erased_write_addrs;
 		for (auto &stmt_offset: stmts_to_erase_entry.second) {
 			auto stmt_to_erase = first_stmt_it + stmt_offset;
 			for (auto &sym_mem_dep: stmt_to_erase->symbolic_mem_deps) {
@@ -293,15 +294,31 @@ void State::commit() {
 				auto write_start_addr = stmt_to_erase->mem_write_addr;
 				auto write_end_addr = stmt_to_erase->mem_write_addr + stmt_to_erase->mem_write_size;
 				for (auto byte_addr = write_start_addr; byte_addr < write_end_addr; byte_addr++) {
-					auto elem = symbolic_mem_writes.find(byte_addr);
-					elem->second--;
-					if (elem->second == 0) {
-						// No more statements to be re-executed write symbolic to this address.
-						symbolic_mem_writes.erase(elem);
-					}
+					erased_write_addrs.emplace(byte_addr);
 				}
 			}
 			block_it->symbolic_stmts.erase(stmt_to_erase);
+		}
+		// symbolic_mem_writes counts the blocks that write to an address, so we only update the count of an address
+		// that no remaining statement of this block writes to
+		for (auto &symbolic_stmt: block_it->symbolic_stmts) {
+			if (symbolic_stmt.has_memory_write && (symbolic_stmt.mem_write_addr != -1)) {
+				auto write_end_addr = symbolic_stmt.mem_write_addr + symbolic_stmt.mem_write_size;
+				for (auto byte_addr = symbolic_stmt.mem_write_addr; byte_addr < write_end_addr; byte_addr++) {
+					erased_write_addrs.erase(byte_addr);
+				}
+			}
+		}
+		for (auto &byte_addr: erased_write_addrs) {
+			auto elem = symbolic_mem_writes.find(byte_addr);
+			if (elem == symbolic_mem_writes.end()) {
+				continue;
+			}
+			elem->second--;
+			if (elem->second == 0) {
+				// No more statements to be re-executed write symbolic to this address.
+				symbolic_mem_writes.erase(elem);
+			}
 		}
 	}
 	// Save details of symbolic instructions in current block

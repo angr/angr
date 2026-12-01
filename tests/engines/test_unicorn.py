@@ -808,6 +808,36 @@ class TestUnicorn(unittest.TestCase):
         assert not successor.solver.satisfiable(extra_constraints=[x == 0, zf == 0])
         assert not successor.solver.satisfiable(extra_constraints=[x == 1, zf == 1])
 
+    @staticmethod
+    def _overwrite_symbolic_writes(code: bytes):
+        """
+        Run three blocks in Unicorn with a symbolic rdx and rbx = 0x800000, and return rdx and the last state.
+        """
+        p = angr.load_shellcode(code, "amd64", load_address=0x400000)
+        options = so.unicorn | {so.ZERO_FILL_UNCONSTRAINED_MEMORY, so.ZERO_FILL_UNCONSTRAINED_REGISTERS}
+        state = p.factory.blank_state(addr=0x400000, add_options=options)
+        state.memory.map_region(0x800000, 0x1000, 3)
+        state.memory.store(0x800000, bytes(0x1000))
+        x = claripy.BVS("x", 64)
+        state.regs.rdx = x
+        state.regs.rbx = 0x800000
+        state.unicorn.max_steps = 3
+        successors = state.step()
+        assert successors.description.startswith("Unicorn")
+        (successor,) = successors.successors
+        return x, successor
+
+    def test_concrete_write_over_two_symbolic_writes_to_one_byte(self):
+        # mov [rbx], dl; mov [rbx], dh; mov [rbx+1], dl; mov rsi, rdx; mov [rbx+16], rdx; jmp b
+        # b: mov word ptr [rbx], 0; jmp c
+        # c: mov rcx, [rbx+16]; jmp d
+        # d: nop; nop
+        code = bytes.fromhex("8813 8833 885301 4889d6 48895310 eb00 66c7030000 eb00 488b4b10 eb00 9090")
+        x, state = self._overwrite_symbolic_writes(code)
+        assert state.solver.eval_one(state.memory.load(0x800000, 2)) == 0
+        assert state.regs.rcx is x
+        assert state.regs.rsi is x
+
     def test_vex_archinfo_ctypes_mirror_matches_native(self):
         """
         The ctypes mirror of VexArchInfo is passed by value into unicornlib, which lifts with it. If it
