@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Literal, cast
 
 import pyvex
 from archinfo.arch_arm import is_arm_arch
+from cle.backends.region import Section
 
 from angr import claripy
 from angr import sim_options as o
@@ -43,6 +44,7 @@ except ImportError:
 if TYPE_CHECKING:
     from angr.block import Block
     from angr.knowledge_plugins import Function
+    from angr.project import Project
     from angr.sim_state import SimState
 
 l = logging.getLogger(name=__name__)
@@ -812,20 +814,34 @@ class RegisterInitializerHook:
         state.registers.store(self.reg_offset, claripy.BVV(self.value, self.reg_bits))
 
 
-class BSSHook:
+class WritableMemoryHook:
     """
-    Hook for BSS read/write.
+    Hook for reads from and writes to writable memory regions.
+
+    A read from a writable memory region returns an unconstrained value unless the slice has written to the address.
+    A pointer-sized read from initialized data keeps its initial value when the initial value is an address inside a
+    loaded object.
     """
 
-    def __init__(self, project, bss_regions):
+    def __init__(self, project: Project, regions: list[tuple[int, int, bool]]):
         self.project = project
-        self._bss_regions = bss_regions
-        self._written_addrs = set()
+        self._regions = regions
+        self._written_addrs: set[int] = set()
 
-    def bss_memory_read_hook(self, state):
-        if not self._bss_regions:
-            return
+    def _in_regions(self, addr: int) -> bool:
+        return any(start <= addr < start + size for start, size, _ in self._regions)
 
+    def _holds_pointer(self, addr: int) -> bool:
+        if not any(start <= addr < start + size and initialized for start, size, initialized in self._regions):
+            return False
+        try:
+            value = self.project.loader.memory.unpack_word(addr)
+        except KeyError:
+            return False
+        # a MIPS GOT entry may hold a page address that is not mapped, so we do not check the membership
+        return self.project.loader.find_object_containing(value, membership_check=False) is not None
+
+    def memory_read_hook(self, state):
         read_addr = state.inspect.attrs.mem_read_address
         read_length = state.inspect.attrs.mem_read_length
 
@@ -836,28 +852,19 @@ class BSSHook:
         concrete_read_addr = state.solver.eval(read_addr)
         concrete_read_length = state.solver.eval(read_length)
 
-        for start, size in self._bss_regions:
-            if start <= concrete_read_addr < start + size:
-                # this is a read from the .bss section
-                break
-        else:
+        if not self._in_regions(concrete_read_addr) or concrete_read_addr in self._written_addrs:
+            return
+        if concrete_read_length == self.project.arch.bytes and self._holds_pointer(concrete_read_addr):
             return
 
-        if concrete_read_addr not in self._written_addrs:
-            # it was never written to before. we overwrite it with unconstrained bytes
-            for i in range(0, concrete_read_length, self.project.arch.bytes):
-                state.memory.store(
-                    concrete_read_addr + i,
-                    state.solver.Unconstrained("unconstrained", self.project.arch.bits),
-                    endness=self.project.arch.memory_endness,
-                )
+        for i in range(0, concrete_read_length, self.project.arch.bytes):
+            state.memory.store(
+                concrete_read_addr + i,
+                state.solver.Unconstrained("unconstrained", self.project.arch.bits),
+                endness=self.project.arch.memory_endness,
+            )
 
-                # job done :-)
-
-    def bss_memory_write_hook(self, state):
-        if not self._bss_regions:
-            return
-
+    def memory_write_hook(self, state):
         write_addr = state.inspect.attrs.mem_write_address
 
         if not isinstance(write_addr, int) and write_addr.symbolic:
@@ -870,19 +877,14 @@ class BSSHook:
             else len(state.inspect.attrs.mem_write_expr) // state.arch.byte_width
         )
 
-        for start, size in self._bss_regions:
-            if start <= concrete_write_addr < start + size:
-                # hit a BSS section
-                break
-        else:
+        if not self._in_regions(concrete_write_addr):
             return
 
         if concrete_write_length > 1024:
-            l.warning("Writing more 1024 bytes to the BSS region, only considering the first 1024 bytes.")
+            l.warning("Writing more 1024 bytes to a writable region, only considering the first 1024 bytes.")
             concrete_write_length = 1024
 
-        for i in range(concrete_write_addr, concrete_write_length):
-            self._written_addrs.add(i)
+        self._written_addrs.update(range(concrete_write_addr, concrete_write_addr + concrete_write_length))
 
 
 class MIPSGPHook:
@@ -929,7 +931,7 @@ class JumpTableResolver(IndirectJumpResolver):
 
         self.resolve_calls = resolve_calls
 
-        self._bss_regions = None
+        self._writable_regions: list[tuple[int, int, bool]] = []
         # the maximum number of resolved targets. Will be initialized from CFG.
         self._max_targets = 0
 
@@ -947,7 +949,7 @@ class JumpTableResolver(IndirectJumpResolver):
         # set when a table was rejected because none of its targets is executable; reported once per jump
         self._rejected_unmapped_table = False
 
-        self._find_bss_region()
+        self._find_writable_regions()
 
     def filter(self, cfg, addr, func_addr, block, jumpkind):
         if pcode is not None and isinstance(block.vex, pcode.lifter.IRSB):  # type: ignore
@@ -1137,6 +1139,7 @@ class JumpTableResolver(IndirectJumpResolver):
         # `setb al; jmp [eax*4+table]`). We check it with a block-local slice and only accept indirect
         # jumps with two targets.
         needs_block_local_bound = False
+        needs_two_targets = False
         if func_graph_complete and not is_arm and not potential_call_table and pred_endaddrs and not niche_index:
             # on ARM you can do a single-block jump table...
             if len(pred_endaddrs) == 1:
@@ -1206,8 +1209,13 @@ class JumpTableResolver(IndirectJumpResolver):
                 # no bounds check exists to find; keep going and size the table from data
                 l.debug("Indirect jump at %#x has no bounds check; trying data-driven table sizing.", addr)
             elif not potential_call_table and not is_arm and not needs_block_local_bound:
-                l.debug("Indirect jump at %#x does not look like a jump table. Skip.", addr)
-                return False, None
+                if not func_graph_complete or b.max_level != 1:
+                    l.debug("Indirect jump at %#x does not look like a jump table. Skip.", addr)
+                    return False, None
+                # the predecessors do not check the index, so the block of the indirect jump must select between two
+                # targets
+                needs_block_local_bound = True
+                needs_two_targets = True
             if (
                 potential_call_table
                 and transformations
@@ -1330,6 +1338,9 @@ class JumpTableResolver(IndirectJumpResolver):
 
                 if needs_block_local_bound and len(set(all_targets)) > 2:
                     l.debug("Jump table at %#x is not bounded to two targets by its own block. Skip.", addr)
+                    continue
+                if needs_two_targets and len(set(all_targets)) != 2:
+                    l.debug("Jump table at %#x does not select between two targets in its own block. Skip.", addr)
                     continue
 
                 # finally, we filter jump targets according to the alignment of the architecture
@@ -2579,15 +2590,15 @@ class JumpTableResolver(IndirectJumpResolver):
             state.inspect.add_breakpoint("statement", bp)
             reg_val += 16
 
-    def _find_bss_region(self):
-        self._bss_regions = []
-
-        # TODO: support other sections other than '.bss'.
-        # TODO: this is very hackish. fix it after the chaos.
-        for section in self.project.loader.main_object.sections:
-            if section.name == ".bss":
-                self._bss_regions.append((section.vaddr, section.memsize))
-                break
+    def _find_writable_regions(self):
+        # we use segments when the main object has no sections
+        obj = self.project.loader.main_object
+        regions = obj.sections or obj.segments
+        self._writable_regions = []
+        for r in regions:
+            if r.memsize > 0 and r.is_writable and not r.is_executable:
+                uninitialized = isinstance(r, Section) and (r.only_contains_uninitialized_data or r.name == ".bss")
+                self._writable_regions.append((r.vaddr, r.memsize, not uninitialized))
 
     def _init_registers_on_demand(self, state):
         # for uninitialized read using a register as the source address, we replace them in memory on demand
@@ -2696,13 +2707,12 @@ class JumpTableResolver(IndirectJumpResolver):
         state.scratch.ins_addr = block_addr
         state.scratch.bbl_addr = block_addr
 
-        # any read from an uninitialized segment should be unconstrained
-        if self._bss_regions:
-            bss_hook = BSSHook(self.project, self._bss_regions)
-            bss_memory_write_bp = BP(when=BP_AFTER, enabled=True, action=bss_hook.bss_memory_write_hook)
-            state.inspect.add_breakpoint("mem_write", bss_memory_write_bp)
-            bss_memory_read_bp = BP(when=BP_BEFORE, enabled=True, action=bss_hook.bss_memory_read_hook)
-            state.inspect.add_breakpoint("mem_read", bss_memory_read_bp)
+        if self._writable_regions:
+            writable_hook = WritableMemoryHook(self.project, self._writable_regions)
+            memory_write_bp = BP(when=BP_AFTER, enabled=True, action=writable_hook.memory_write_hook)
+            state.inspect.add_breakpoint("mem_write", memory_write_bp)
+            memory_read_bp = BP(when=BP_BEFORE, enabled=True, action=writable_hook.memory_read_hook)
+            state.inspect.add_breakpoint("mem_read", memory_read_bp)
 
         if self.project.arch.name == "MIPS32":
             try:
