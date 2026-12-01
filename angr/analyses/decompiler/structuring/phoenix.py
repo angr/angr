@@ -2321,6 +2321,9 @@ class PhoenixStructurer(StructurerBase):
         full_graph = full_graph_raw.filtered()
 
         successors = list(graph.successors(node))
+        if self._region.head in successors:
+            # the region head must not become a case node, or the region loses its head
+            return False
 
         jump_table = self.jump_tables[node.addr]
         assert jump_table.jumptable_entries is not None
