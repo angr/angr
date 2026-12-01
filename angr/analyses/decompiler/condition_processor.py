@@ -1004,6 +1004,8 @@ class ConditionProcessor:
                     r = ailment.Expr.BinaryOp(
                         r.idx, r.op, r.operands, r.signed, bits=r.bits, floating_point=True, **r.tags
                     )
+                elif isinstance(r, ailment.Expr.UnaryOp) and r.op == "Neg" and not r.floating_point:
+                    r = ailment.Expr.UnaryOp(r.idx, r.op, r.operand, bits=r.bits, floating_point=True, **r.tags)
                 return r
             return _mapping[cond.op](cond, cond_tags)
         raise NotImplementedError(
