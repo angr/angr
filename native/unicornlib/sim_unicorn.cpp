@@ -127,6 +127,8 @@ uc_err State::start(address_t pc, uint64_t step) {
 		return UC_ERR_MAP;
 	}
 
+	// a stop in front of the first block rolls back to these registers
+	uc_context_save(uc, saved_regs);
 	uc_err out = uc_emu_start(uc, unicorn_next_instr_addr, 0, 0, 0);
 	if (stop_details.stop_reason != STOP_NOSTART) {
         rollback();
@@ -698,7 +700,8 @@ void State::handle_write(address_t address, int size, bool is_interrupt = false,
 	uc_err err = uc_mem_read(uc, address, record.value.data(), size);
 	if (err == UC_ERR_READ_UNMAPPED) {
 		if (py_mem_callback(uc, UC_MEM_WRITE_UNMAPPED, address, size, 0, (void*)0)) {
-			err = UC_ERR_OK;
+			// the callback mapped the page, so we can now read the bytes that a rollback restores
+			err = uc_mem_read(uc, address, record.value.data(), size);
 		}
 	}
 	if (err) {

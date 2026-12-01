@@ -747,6 +747,50 @@ class TestUnicorn(unittest.TestCase):
             assert ecx[False] >> 31 == 1
             assert ecx[True] == ecx[False] & 0x7FFFFFFF
 
+    def test_registers_survive_an_untranslatable_first_block(self):
+        # mov eax, 0x11223344; mov ecx, 0x88776655; ret
+        # The second instruction starts in an executable page and ends in a page that is not executable.
+        code = bytes.fromhex("b844332211 b955667788 c3")
+        p = angr.load_shellcode(b"\x90", "x86", load_address=0x100000)
+        state = p.factory.blank_state(
+            addr=0x400FFB,
+            add_options={so.UNICORN, so.ENABLE_NX, so.STRICT_PAGE_ACCESS, so.ZERO_FILL_UNCONSTRAINED_REGISTERS},
+        )
+        state.memory.map_region(0x400000, 0x2000, 7)
+        state.memory.store(0x400FFB, code)
+        state.memory.permissions(0x400000, 5)
+        state.memory.permissions(0x401000, 3)
+        state.memory.map_region(0x7FFD0000, 0x20000, 3)
+        state.regs.esp = 0x7FFE0000
+        state.mem[0x7FFE0000].uint32_t = 0x400000
+        state.regs.ebx = 0x12345678
+        state.regs.esi = 0xCAFE0001
+        (successor,) = state.step().successors
+        assert successor.solver.eval_one(successor.regs.eax) == 0x11223344
+        assert successor.solver.eval_one(successor.regs.ebx) == 0x12345678
+        assert successor.solver.eval_one(successor.regs.esi) == 0xCAFE0001
+
+    def test_failed_write_keeps_read_only_page(self):
+        # mov dword ptr [eax], 0x11223344; ret
+        code = bytes.fromhex("c70044332211 c3")
+        p = angr.load_shellcode(code, "x86", load_address=0x400000)
+        state = p.factory.blank_state(
+            addr=0x400000,
+            add_options={
+                so.UNICORN,
+                so.STRICT_PAGE_ACCESS,
+                so.ZERO_FILL_UNCONSTRAINED_MEMORY,
+                so.ZERO_FILL_UNCONSTRAINED_REGISTERS,
+            },
+        )
+        state.memory.map_region(0x800000, 0x1000, 3)
+        state.memory.store(0x800000, b"read-only")
+        state.memory.permissions(0x800000, 1)
+        state.regs.eax = 0x800000
+        with self.assertRaises(angr.errors.SimSegfaultException):
+            state.step()
+        assert state.solver.eval_one(state.memory.load(0x800000, 9), cast_to=bytes) == b"read-only"
+
     def test_vex_archinfo_ctypes_mirror_matches_native(self):
         """
         The ctypes mirror of VexArchInfo is passed by value into unicornlib, which lifts with it. If it
