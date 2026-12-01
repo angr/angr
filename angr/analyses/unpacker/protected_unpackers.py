@@ -10,8 +10,7 @@ from angr.analyses.analysis import AnalysesHub, Analysis
 from .emulation import EmulationStop, UnlistedExport
 from .generic_unpacker import EmulatingUnpacker, Engine, GenericUnpackerCore, UnpackedLayer
 from .packer_identifier import PackerInfo, identify_packer
-from .pe_rebuilder import rebuild_pe
-from .vmprotect_static import VMProtectStaticError, VMProtectStaticResult, VMProtectStaticUnpacker
+from .vmprotect_static import VMProtectStaticError, VMProtectStaticUnpacker
 
 _l = logging.getLogger(__name__)
 
@@ -64,16 +63,11 @@ class VMProtectUnpacker(EmulatingUnpacker):
 
     We emulate the loader until the program first reaches one of the original sections, which gives the OEP and a
     rebuilt import table.
-    If the emulation does not reach an original section, we use the static PACKER_INFO unpacker instead. The output
-    of the static unpacker has the original sections, but keeps the entry point and the import handling of VMProtect.
-
-    `method` is "emulation", "static", or None when both failed.
     """
 
     def __init__(
         self,
         timeout: float = 600.0,
-        static_only: bool = False,
         engine: Engine = "unicorn",
         icicle_jit: bool = True,
         icicle_jit_threshold: int = 32,
@@ -81,9 +75,6 @@ class VMProtectUnpacker(EmulatingUnpacker):
         exports_dir: str | None = None,
         return_timeout: float = 20.0,
     ):
-        self.method: str | None = None
-        self.static_result: VMProtectStaticResult | None = None
-        self._static_only = static_only
         super().__init__(
             timeout=timeout,
             settle_timeout=0.0,
@@ -97,20 +88,6 @@ class VMProtectUnpacker(EmulatingUnpacker):
 
     def _sections_to_watch(self) -> set[int] | None:
         return vmprotect_original_sections(self.data)
-
-    def _emulate(self, watch_sections: set[int] | None, timeout: float, settle_timeout: float) -> None:
-        if not self._static_only:
-            super()._emulate(watch_sections, timeout, settle_timeout)
-            if self.unpacked is not None:
-                self.method = "emulation"
-                return
-        try:
-            self.static_result = VMProtectStaticUnpacker.unpack(self.data)
-        except VMProtectStaticError as ex:
-            _l.info("Static VMProtect unpacking failed: %s", ex)
-            return
-        self.unpacked = rebuild_pe(self.static_result.image)
-        self.method = "static"
 
 
 class ThemidaUnpacker(EmulatingUnpacker):
@@ -162,7 +139,12 @@ class Unpacker(Analysis):
     This analysis identifies the packer of the main PE object and runs the matching unpacker.
 
     `info` holds the identification.
-    `unpacker` is the analysis that did the work, or None if the file is not packed.
+    `unpacker` is the analysis that emulated the program, or None if the file is not packed.
+
+    When the emulation of a VMProtect-packed PE does not find unpacked code, we run `VMProtectStaticUnpacker`.
+    `static_unpacker` is that analysis, or None if we did not run the static unpacker or the static unpacking failed.
+    `unpacked` is then the output of the static unpacker, which keeps the entry point and the import handling of
+    VMProtect.
 
     :param timeout: The time limit in seconds of the emulation. Each unpacker has its own time limit by default.
     """
@@ -183,6 +165,8 @@ class Unpacker(Analysis):
         with open(binary, "rb") as f:
             self.info: PackerInfo = identify_packer(f.read())
         self.unpacker: EmulatingUnpacker | None = None
+        self.static_unpacker: VMProtectStaticUnpacker | None = None
+        self.unpacked: bytes | None = None
         if self.info.packed is False:
             return
         options: _UnpackerOptions = {
@@ -197,10 +181,18 @@ class Unpacker(Analysis):
             options["timeout"] = timeout
         if self.info.protector == "VMProtect" and self.info.outer_packer is None:
             self.unpacker = self.project.analyses.VMProtectUnpacker(**options)
+            if self.unpacker.unpacked is None:
+                try:
+                    self.static_unpacker = self.project.analyses.VMProtectStaticUnpacker()
+                except VMProtectStaticError as ex:
+                    _l.info("Static VMProtect unpacking failed: %s", ex)
         elif self.info.protector in ("Themida", "Themida+VMProtect"):
             self.unpacker = self.project.analyses.ThemidaUnpacker(**options)
         else:
             self.unpacker = self.project.analyses.GenericUnpacker(**options)
+        self.unpacked = self.unpacker.unpacked
+        if self.unpacked is None and self.static_unpacker is not None:
+            self.unpacked = self.static_unpacker.unpacked
 
     @property
     def layers(self) -> list[UnpackedLayer]:
@@ -213,10 +205,6 @@ class Unpacker(Analysis):
     @property
     def oep(self) -> int | None:
         return self.unpacker.oep if self.unpacker is not None else None
-
-    @property
-    def unpacked(self) -> bytes | None:
-        return self.unpacker.unpacked if self.unpacker is not None else None
 
     @property
     def core(self) -> GenericUnpackerCore | None:

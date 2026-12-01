@@ -84,6 +84,22 @@ You can use the saved file for further analysis.
 Unpacker updates the entry point of the saved file to the OEP and rebuilt the import table if possible.
 The saved file does not run in a real Windows environment.
 
+VMProtect-Protected Binaries
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For a VMProtect-protected binary, ``Unpacker`` first runs ``VMProtectUnpacker``.
+If emulating the binary does not reach the original entry point, ``Unpacker`` runs ``VMProtectStaticUnpacker``, and ``unpacked`` is the output of ``VMProtectStaticUnpacker``.
+In that case ``oep`` is ``None``, and the unpacked file keeps the entry point and the import handling of VMProtect.
+
+.. code-block:: python
+
+   >>> p = angr.Project("../binaries/tests/i386/windows/unpacker/vmprotect_like_plain_table.exe")
+   >>> unpacker = p.analyses.Unpacker(timeout=30)
+   >>> unpacker.oep is None
+   True
+   >>> unpacker.unpacked is unpacker.static_unpacker.unpacked
+   True
+
 Results
 ^^^^^^^
 
@@ -100,9 +116,15 @@ Results
    See `Identifying the Protection`_.
 
 ``unpacker``
-   The analysis that did the work, which is a ``GenericUnpacker``, a ``VMProtectUnpacker`` or a ``ThemidaUnpacker``.
+   The analysis that emulated the binary, which is a ``GenericUnpacker``, a ``VMProtectUnpacker`` or a ``ThemidaUnpacker``.
    ``unpacker`` is ``None`` if the file is not packed.
    Only ``Unpacker`` has this attribute.
+
+``static_unpacker``
+   The ``VMProtectStaticUnpacker`` that ``Unpacker`` ran after emulating a VMProtect-protected binary did not reach the original entry point.
+   ``static_unpacker`` is ``None`` in every other case, and when the static unpacking failed.
+   Only ``Unpacker`` has this attribute.
+   See `VMProtect-Protected Binaries`_.
 
 ``stop``
    Why the emulated program stopped running.
@@ -165,8 +187,8 @@ All of the unpackers that run the program accept these options.
    The settings of the Icicle emulator.
    See `Choosing the Emulator`_.
 
-``GenericUnpacker`` also accepts ``settle_timeout``, and ``VMProtectUnpacker`` also accepts ``static_only``.
-The sections about these two unpackers describe the two options.
+``GenericUnpacker`` also accepts ``settle_timeout``.
+The section about ``GenericUnpacker`` describes this option.
 
 .. code-block:: python
 
@@ -271,21 +293,9 @@ VMProtectUnpacker
 ^^^^^^^^^^^^^^^^^
 
 ``VMProtectUnpacker`` knows which sections of a VMProtect-protected file belong to the real binary and only watches changes in these sections.
-If running the binary does not reach the original entry point, ``VMProtectUnpacker`` will invoke ``VMProtectStaticUnpacker``, which attempts to decompress the binary.
-
-``method``
-   ``"emulation"`` if emulating the binary leads to a successful unpacking, and ``"static"`` if ``VMProtectUnpacker`` decompressed the file without running the program.
-   ``method`` is ``None`` if both failed.
-
-``static_only``
-   Pass ``static_only=True`` to skip emulating the binary.
-
-.. code-block:: python
-
-   >>> p = angr.Project("../binaries/tests/i386/windows/unpacker/vmprotect_like_plain_table.exe")
-   >>> unpacker = p.analyses.VMProtectUnpacker(timeout=30)
-   >>> unpacker.method
-   'static'
+``VMProtectUnpacker`` only emulates the binary.
+``unpacked`` is ``None`` if running the binary does not reach the original entry point.
+Use ``VMProtectStaticUnpacker`` to decompress the binary without running it, or use ``Unpacker``, which runs ``VMProtectStaticUnpacker`` when emulating the binary fails.
 
 ThemidaUnpacker
 ^^^^^^^^^^^^^^^
@@ -305,6 +315,7 @@ It raises ``VMProtectStaticError`` if the analysis cannot find the table.
 
 .. code-block:: python
 
+   >>> p = angr.Project("../binaries/tests/i386/windows/unpacker/vmprotect_like_plain_table.exe")
    >>> static = p.analyses.VMProtectStaticUnpacker()
 
    # the number of bytes decompressed into each section

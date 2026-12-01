@@ -199,6 +199,7 @@ class TestUnpackerFacade(unittest.TestCase):
         assert unpacker.stop is inner.stop
         assert unpacker.core is inner.core
         assert unpacker.unpacked is inner.unpacked
+        assert unpacker.static_unpacker is None
         assert unpacker.unlisted_exports is inner.unlisted_exports
 
     def test_icicle_options(self):
@@ -225,8 +226,9 @@ class TestUnpackerFacade(unittest.TestCase):
         assert unpacker.info is not None
         assert unpacker.info.protector == "VMProtect"
         assert isinstance(unpacker.unpacker, VMProtectUnpacker)
-        assert unpacker.unpacker.method == "static"
-        assert unpacker.unpacked is not None
+        assert unpacker.unpacker.unpacked is None
+        assert unpacker.static_unpacker is not None
+        assert unpacker.unpacked is unpacker.static_unpacker.unpacked
         code = not_packed_code()
         assert pefile.PE(data=unpacker.unpacked).sections[0].get_data()[: len(code)] == code
 

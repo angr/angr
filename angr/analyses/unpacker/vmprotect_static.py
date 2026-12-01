@@ -69,6 +69,8 @@ class VMProtectStaticUnpacker(Analysis):
 
         The algorithm follows VMPStatic, which is MIT-licensed and available at https://github.com/notsnakesilent/VMPStatic.
         """
+        # TODO: Unpack the resources that VMProtect packed. The loader of VMProtect unpacks them at run time, and
+        #  PACKER_INFO does not list them.
         packed = cls._Packed(data)
         pe = packed.pe
         if not packed.dests:
