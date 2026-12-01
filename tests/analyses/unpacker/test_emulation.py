@@ -4,6 +4,7 @@ from __future__ import annotations
 
 __package__ = __package__ or "tests.analyses.unpacker"  # pylint:disable=redefined-builtin
 
+import functools
 import json
 import ntpath
 import os
@@ -16,6 +17,7 @@ import pefile
 
 from angr.analyses.unpacker.emulation import StopReason
 from angr.analyses.unpacker.emulation.apis import API_HANDLERS, GdiObject
+from angr.analyses.unpacker.emulation.environment import WindowsEmulator
 from angr.analyses.unpacker.emulation.modules import FakeModule
 from angr.analyses.unpacker.emulation.syscalls import WIN7_X64_SYSCALLS, WIN7_X86_SYSCALLS
 from angr.analyses.unpacker.generic_unpacker import Engine, GenericUnpackerCore
@@ -30,6 +32,15 @@ IMPORTED_API_SET = "api-ms-win-core-synch-l1-2-0.dll"
 
 # test_icicle_engine reruns some of the tests in this module with Icicle as the engine
 ENGINE: Engine = "unicorn"
+
+
+def call_api(emu: WindowsEmulator, name: str, *args: int) -> int:
+    """
+    This function calls the handler of an API that returns a value.
+    """
+    result = API_HANDLERS[name].func(emu, list(args))
+    assert result is not None
+    return result
 
 
 def emulator(name: str = "host.exe", is_64bit: bool = False, exports_dir: str | None = None):
@@ -66,7 +77,7 @@ class TestApiHandlers(unittest.TestCase):
     def test_locale_info(self):
         emu = emulator()
         buf = emu.alloc(0x100)
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         # LOCALE_SABBREVLANGNAME, and the count that the API returns includes the terminator
         assert call("GetLocaleInfoA", 0x409, 3, buf, 0x10) == 4
         assert emu.read_cstr(buf) == "ENU"
@@ -78,7 +89,7 @@ class TestApiHandlers(unittest.TestCase):
     def test_current_directory(self):
         emu = emulator()
         buf = emu.alloc(0x1000)
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         desktop = "C:\\Users\\admin\\Desktop"
         assert call("GetCurrentDirectoryA", 0x100, buf) == len(desktop)
         assert emu.read_cstr(buf) == desktop
@@ -104,7 +115,7 @@ class TestApiHandlers(unittest.TestCase):
     def test_created_files_read_back(self):
         emu = emulator()
         buf = emu.alloc(0x1000)
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         invalid = -1
         create_new, create_always, open_existing = 1, 2, 3
         path = emu.alloc_cstr("C:\\Users\\admin\\AppData\\Local\\Temp\\drop\\Payload.bin")
@@ -149,7 +160,7 @@ class TestApiHandlers(unittest.TestCase):
     def test_native_created_files(self):
         emu = emulator()
         buf = emu.alloc(0x1000)
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         name = "\\??\\C:\\Windows\\Temp\\a.tmp".encode("utf-16-le")
         emu.write(buf + 0x100, name)
         emu.write(buf + 0x40, struct.pack("<HHI", len(name), len(name), buf + 0x100))  # UNICODE_STRING
@@ -170,7 +181,7 @@ class TestApiHandlers(unittest.TestCase):
     def test_find_files(self):
         emu = emulator()
         buf = emu.alloc(0x1000)
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         # FindFirstFileA returns INVALID_HANDLE_VALUE instead of NULL when no file matches
         assert call("FindFirstFileA", emu.alloc_cstr("C:\\Windows\\System32\\drivers\\vm*.sys"), buf) == -1
         assert call("GetLastError") == 2
@@ -212,6 +223,7 @@ class TestApiHandlers(unittest.TestCase):
                 with open(os.path.join(lists, name), "w", encoding="utf-8") as f:
                     f.write('{"1": "A"}' if "ordinals" in name else '{"A": 0}')
             emu = emulator(exports_dir=lists)
+            call = functools.partial(call_api, emu)
             buf = emu.alloc(0x1000)
             find = call("FindFirstFileW", emu.alloc_cstr("C:\\Windows\\system32\\*.DLL", wide=True), buf)
             assert find != -1 and emu.read_wstr(buf + 44) == "kernel32.dll" and emu.read_u32(buf) == 0x20
@@ -221,7 +233,7 @@ class TestApiHandlers(unittest.TestCase):
     def test_values_that_are_not_zero(self):
         emu = emulator()
         buf = emu.alloc(0x1000)
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         assert call("GetUserDefaultUILanguage") == 0x409
         assert call("RtlGetCurrentPeb") == emu.peb
         assert call("GetAdaptersInfo", buf, buf + 0x800) == 232  # ERROR_NO_DATA
@@ -245,7 +257,7 @@ class TestApiHandlers(unittest.TestCase):
     def test_environment_variables(self):
         emu = emulator()
         buf = emu.alloc(0x1000)
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         name, value = emu.alloc_cstr("WLNumDLLsProt"), emu.alloc_cstr("3")
         assert call("GetEnvironmentVariableA", name, buf, 0x100) == 0
         assert call("GetLastError") == 203  # ERROR_ENVVAR_NOT_FOUND
@@ -267,7 +279,7 @@ class TestApiHandlers(unittest.TestCase):
     def test_legacy_file_calls_and_sockets(self):
         emu = emulator()
         buf = emu.alloc(0x1000)
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         hfile_error = -1
         missing, own = emu.alloc_cstr("C:\\Temp\\old.dat"), emu.alloc_cstr(emu.image_path)
         assert call("_lopen", missing, 0) == hfile_error
@@ -292,13 +304,13 @@ class TestApiHandlers(unittest.TestCase):
     def test_global_memory_handles(self):
         # GlobalAlloc and LocalAlloc return the address of the block as its handle, and GlobalLock returns this address
         emu = emulator()
-        handle = API_HANDLERS["GlobalAlloc"].func(emu, [0x2002, 0x100])
+        handle = call_api(emu, "GlobalAlloc", 0x2002, 0x100)
         assert handle
-        assert API_HANDLERS["GlobalLock"].func(emu, [handle]) == handle
-        assert API_HANDLERS["GlobalHandle"].func(emu, [handle]) == handle
-        assert API_HANDLERS["GlobalSize"].func(emu, [handle]) >= 0x100
+        assert call_api(emu, "GlobalLock", handle) == handle
+        assert call_api(emu, "GlobalHandle", handle) == handle
+        assert call_api(emu, "GlobalSize", handle) >= 0x100
         emu.write(handle, b"data")
-        bigger = API_HANDLERS["GlobalReAlloc"].func(emu, [handle, 0x3000, 2])
+        bigger = call_api(emu, "GlobalReAlloc", handle, 0x3000, 2)
         assert emu.read(bigger, 4) == b"data"
 
     def test_raise_hard_error_message(self):
@@ -346,7 +358,7 @@ class TestApiHandlers(unittest.TestCase):
         # UNICODE_STRING, then OBJECT_ATTRIBUTES pointing at it
         emu.write(buf + 0x40, struct.pack("<HHI", len(path), len(path), buf + 0x100))
         emu.write(buf + 0x60, struct.pack("<III", 24, 0, buf + 0x40))
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         assert call("NtOpenFile", buf, 0x80100080, buf + 0x60, buf + 0x10, 3, 0x60) == 0
         file_handle = emu.read_u32(buf)
         assert call("NtCreateSection", buf + 4, 4, 0, 0, 2, 0x8000000, file_handle) == 0
@@ -411,7 +423,7 @@ class TestApiHandlers(unittest.TestCase):
     def test_toolhelp_threads_and_affinity(self):
         emu = emulator()
         buf = emu.alloc(0x1000)
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         snapshot = call("CreateToolhelp32Snapshot", 4, 0)  # TH32CS_SNAPTHREAD
         assert snapshot not in (0, 0xFFFFFFFF)
         emu.write_u32(buf, 0x1C)
@@ -435,7 +447,7 @@ class TestApiHandlers(unittest.TestCase):
 
     def test_heap(self):
         emu = emulator()
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         # Small blocks share a segment. We zero a freed block and reuse it. HeapSize reports the requested size.
         blocks = [call("HeapAlloc", emu.process_heap, 0, 0x20) for _ in range(1000)]
         assert max(blocks) - min(blocks) < 0x10000
@@ -449,14 +461,16 @@ class TestApiHandlers(unittest.TestCase):
         # an allocation larger than the address space fails instead of stopping the emulation
         emu.start()
         emu.write(emu.sp + 4, struct.pack("<III", emu.process_heap, 0, 0x7FFF0000))
-        emu._dispatch_api(emu.resolve_export(emu.load_module("kernel32.dll"), "HeapAlloc"))  # pylint:disable=protected-access
+        heap_alloc = emu.resolve_export(emu.load_module("kernel32.dll"), "HeapAlloc")
+        assert heap_alloc is not None
+        emu._dispatch_api(heap_alloc)  # pylint:disable=protected-access
         assert emu.reg("eax") == 0
 
     def test_pagefile_mapping(self):
         emu = emulator()
         buf = emu.alloc(0x1000)
         emu.write(buf, b"Local\\demo\0")
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         first = call("CreateFileMappingA", 0xFFFFFFFF, 0, 4, 0, 0x2000, buf)
         assert first
         view = call("MapViewOfFile", first, 6, 0, 0, 0)
@@ -469,7 +483,7 @@ class TestApiHandlers(unittest.TestCase):
     def test_system_files(self):
         emu = emulator()
         buf = emu.alloc(0x1000)
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         assert call("GetWindowsDirectoryA", buf, 0x100) == 10
         assert emu.read_cstr(buf) == "C:\\Windows"
         # Protectors read the first bytes of explorer.exe, so the file exists. Files of virtual machines stay missing.
@@ -494,7 +508,7 @@ class TestApiHandlers(unittest.TestCase):
         emu = emulator(is_64bit=is_64bit)
         entry = emu.alloc(0x1000)
         first, following = API_HANDLERS["Process32FirstW"].func, API_HANDLERS["Process32NextW"].func
-        snapshot = API_HANDLERS["CreateToolhelp32Snapshot"].func(emu, [2, 0])
+        snapshot = call_api(emu, "CreateToolhelp32Snapshot", 2, 0)
         emu.write_u32(entry, size - 1)
         assert first(emu, [snapshot, entry]) == 0
         emu.write_u32(entry, size)
@@ -516,7 +530,7 @@ class TestApiHandlers(unittest.TestCase):
     def test_registry_keeps_what_the_sample_writes(self):
         emu = emulator()
         buf = emu.alloc(0x1000)
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         emu.write(buf, "Software\\Trial".encode("utf-16-le") + b"\0\0")
         emu.write(buf + 0x40, "Stamp".encode("utf-16-le") + b"\0\0")
         hkcu = 0x80000001
@@ -542,7 +556,7 @@ class TestApiHandlers(unittest.TestCase):
     def test_registry_enumeration_and_deletion(self):
         emu = emulator()
         buf = emu.alloc(0x1000)
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         hkcu = 0x80000001
         # the registry is empty, so there is nothing to enumerate or delete
         emu.write(buf, b"Software\\Demo\0")
@@ -598,7 +612,7 @@ class TestApiHandlers(unittest.TestCase):
     def test_splash_picture(self):
         # we load a 600x400 BMP with CreateStreamOnHGlobal and OleLoadPicture and call get_Width through the vtable
         emu = emulator()
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         image = call("GlobalAlloc", 2, 0x40)
         assert call("GlobalLock", image) == image
         emu.write(image, b"BM" + bytes(16) + struct.pack("<ii", 600, -400))
@@ -627,7 +641,7 @@ class TestApiHandlers(unittest.TestCase):
         # the splash screen of Themida creates a window, a DC and a DIB section and fills the bits of the DIB section
         emu = emulator()
         buf = emu.alloc(0x1000)
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         emu.write(buf + 0x100, b"Splash\0")
         # the class has no window procedure, so CreateWindowExA does not call into the guest
         emu.write(buf, struct.pack("<12I", 48, 0, 0, 0, 0, IMAGE_BASE, 0, 0, 0, 0, buf + 0x100, 0))
@@ -648,12 +662,12 @@ class TestApiHandlers(unittest.TestCase):
 
     def test_check_sum_mapped_file(self):
         emu = emulator()
-        data = bytearray(emu.image_file)
-        pe = pefile.PE(data=bytes(data))
+        pe = pefile.PE(data=emu.image_file)
         pe.OPTIONAL_HEADER.CheckSum = 0x12345678
         data = pe.write()
+        assert data is not None
         view = emu.alloc(len(data) + 0x1000)
-        emu.write(view, data)
+        emu.write(view, bytes(data))
         out = emu.alloc(0x1000)
         nt = API_HANDLERS["CheckSumMappedFile"].func(emu, [view, len(data), out, out + 4])
         assert nt == view + pe.DOS_HEADER.e_lfanew
@@ -710,7 +724,7 @@ class TestApiHandlers(unittest.TestCase):
             emu.start()
             buf = emu.alloc(0x1000)
             ptr = emu.ptr_size
-            call = lambda name, *args, emu=emu: API_HANDLERS[name].func(emu, list(args))
+            call = functools.partial(call_api, emu)
             current = 0xFFFFFFFE if not is_64bit else 0xFFFFFFFFFFFFFFFE
             other = call("CreateThread", 0, 0, IMAGE_BASE + CODE_RVA, 0, 4, 0)
             event = call("CreateEventA", 0, 0, 0, 0)
@@ -776,7 +790,7 @@ class TestApiHandlers(unittest.TestCase):
             emu = emulator(is_64bit=is_64bit)
             buf = emu.alloc(0x4000)
             ptr = emu.ptr_size
-            call = lambda name, *args, emu=emu: API_HANDLERS[name].func(emu, list(args))
+            call = functools.partial(call_api, emu)
 
             def types(emu=emu, buf=buf, ptr=ptr, call=call):
                 emu.write(buf, b"\xcc" * 0x100)
@@ -824,7 +838,7 @@ class TestApiHandlers(unittest.TestCase):
         for is_64bit in (False, True):
             emu = emulator(is_64bit=is_64bit)
             buf = emu.alloc(0x1000)
-            call = lambda name, *args, emu=emu: API_HANDLERS[name].func(emu, list(args))
+            call = functools.partial(call_api, emu)
             assert call("NtCreateDebugObject", buf, 0x1F000F, 0, 0) == 0
             handle = emu.read_ptr(buf)
             assert call("NtQueryObject", handle, 2, 0, 0, buf + 0x10) == 0xC0000004
@@ -941,7 +955,7 @@ class TestThreads(unittest.TestCase):
             assert low <= emu.read_u32(cell + 4) - start < high
         # with no other thread, the wait returns at once and the clock advances by the timeout
         emu = emulator()
-        event = API_HANDLERS["CreateEventA"].func(emu, [0, 0, 0, 0])
+        event = call_api(emu, "CreateEventA", 0, 0, 0, 0)
         start = emu.tick
         assert API_HANDLERS["WaitForSingleObject"].func(emu, [event, 3000]) == 0x102
         assert 3000 <= emu.tick - start < 3010
@@ -1024,7 +1038,7 @@ class TestComObjects(unittest.TestCase):
 
     def test_task_allocator_uses_the_heap(self):
         emu = emulator()
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         blocks = [call("CoTaskMemAlloc", 0x20) for _ in range(64)]
         # the blocks are neighbours on the heap instead of 64 KB regions
         assert max(blocks) - min(blocks) < 0x10000 and len(set(blocks)) == 64
@@ -1081,7 +1095,7 @@ class TestComObjects(unittest.TestCase):
 
     def test_picture_from_stream(self):
         emu = emulator()
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         buf = emu.alloc(0x1000)
         image = call("GlobalAlloc", 0, 0x100)
         emu.write(image, b"BM" + bytes(16) + struct.pack("<ii", 96, -48))
@@ -1107,7 +1121,7 @@ class TestComObjects(unittest.TestCase):
         # OleLoadPicture fails and sets the out pointer to NULL when there is no picture, so callers skip the picture
         emu = emulator()
         buf = emu.alloc(0x1000)
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         emu.write(buf, b"\xff" * 16)
         assert call("OleLoadPicture", 0, 0, 0, 0, buf + 4) & 0x80000000
         assert emu.read_u32(buf + 4) == 0
@@ -1128,7 +1142,9 @@ class TestWindowMessages(unittest.TestCase):
         text = IMAGE_BASE + CODE_RVA
         apis = (*(("user32.dll", api) for api in self.APIS), *more_apis)
         for idx, (dll, api) in enumerate(apis):
-            emu.write_u32(text + 0x800 + 4 * idx, emu.resolve_export(emu.load_module(dll), api))
+            export = emu.resolve_export(emu.load_module(dll), api)
+            assert export is not None
+            emu.write_u32(text + 0x800 + 4 * idx, export)
         # WNDCLASSEXA: cbSize, style, lpfnWndProc, ..., lpszClassName
         emu.write(text + 0x900, struct.pack("<12I", 48, 0, text + 0x200, 0, 0, IMAGE_BASE, 0, 0, 0, 0, text + 0xA00, 0))
         emu.write(text + 0xA00, b"Splash\0")
@@ -1187,7 +1203,7 @@ class TestWindowMessages(unittest.TestCase):
 
     def test_window_rectangles(self):
         emu = emulator()
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         buf = emu.alloc(0x1000)
         emu.write(buf + 0x100, b"Plain\0")
         emu.write(buf, struct.pack("<12I", 48, 0, 0, 0, 0, IMAGE_BASE, 0, 0, 0, 0, buf + 0x100, 0))
@@ -1226,7 +1242,7 @@ class TestTimers(unittest.TestCase):
 
     def test_time_get_time_and_tick_count_are_one_clock(self):
         emu = emulator()
-        call = lambda name: API_HANDLERS[name].func(emu, [])
+        call = functools.partial(call_api, emu)
         # GetTickCount alone advances by 16 ms per call
         first = call("GetTickCount")
         assert call("GetTickCount") == first + 16
@@ -1307,8 +1323,9 @@ class TestImportWrappers(unittest.TestCase):
         emu.start()
         kernel32 = emu.load_module("kernel32.dll")
         names = ("Sleep", "lstrlenA", "GetLastError", "CloseHandle", "SetLastError")
-        sleep, strlen, last_error, close, set_error = (emu.resolve_export(kernel32, name) for name in names)
-        assert None not in (sleep, strlen, last_error, close, set_error)
+        exports = [emu.resolve_export(kernel32, name) for name in names]
+        assert None not in exports
+        sleep, strlen, last_error, close, set_error = (export for export in exports if export is not None)
         wrapper = emu.alloc(0x1000)
         emu.write(wrapper + 0x800, b"four\0")
 
@@ -1872,7 +1889,7 @@ class TestFakeModule(unittest.TestCase):
     def test_lookups_in_unknown_modules_and_of_empty_names(self):
         for lists in ({"kernel32": {"Sleep": 1}, "ntdll": {"NtClose": 1}}, {}):
             emu = self._importing_emulator(lists)
-            call = lambda name, *args, emu=emu: API_HANDLERS[name].func(emu, list(args))
+            call = functools.partial(call_api, emu)
             kernel32, third = emu.load_module("kernel32.dll"), emu.load_module("thirdparty.dll")
             buf = emu.alloc(0x1000)
             sleep = emu.alloc_cstr("Sleep")
@@ -1901,7 +1918,7 @@ class TestFakeModule(unittest.TestCase):
         assert emu.load_module("API-MS-Win-Core-Com-L1-1-0") is combase
         # the comm API set covers serial ports, so its host is kernel32
         assert emu.load_module("api-ms-win-core-comm-l1-1-0.dll") is kernel32
-        call = lambda name, *args: API_HANDLERS[name].func(emu, list(args))
+        call = functools.partial(call_api, emu)
         handle = call("LoadLibraryA", emu.alloc_cstr("api-ms-win-core-winrt-string-l1-1-0.dll"))
         assert call("GetProcAddress", handle, emu.alloc_cstr("RoInitialize")) == combase.exports["RoInitialize"]
 
@@ -1999,7 +2016,7 @@ class TestFakeModule(unittest.TestCase):
         lists = {"kernel32": {"Sleep": 1, "GetProcAddress": 2}, "ntdll": {"NtClose": 1}}
         for is_listed in (True, False):
             emu = self._importing_emulator(lists if is_listed else {})
-            call = lambda name, *args, emu=emu: API_HANDLERS[name].func(emu, list(args))
+            call = functools.partial(call_api, emu)
             kernel32, third = emu.load_module("kernel32.dll"), emu.load_module("thirdparty.dll")
             buf = emu.alloc(0x1000)
             name = emu.alloc_cstr("wine_get_version")

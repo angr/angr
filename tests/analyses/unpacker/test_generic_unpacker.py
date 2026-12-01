@@ -95,9 +95,11 @@ class TestLayerBelowEntryStackLevel(unittest.TestCase):
     HELPER = IMAGE_BASE + TEXT_RVA + 0x900
     OEP = IMAGE_BASE + OEP_RVA
 
-    def _run(self, name: str, engine: Engine, **timeouts: float) -> GenericUnpackerCore:
+    def _run(
+        self, name: str, engine: Engine, settle_timeout: float, return_timeout: float = 20.0
+    ) -> GenericUnpackerCore:
         core = GenericUnpackerCore(sample_path(name), engine=engine)
-        core.run(timeout=30, **timeouts)
+        core.run(timeout=30, settle_timeout=settle_timeout, return_timeout=return_timeout)
         return core
 
     def test_helper_call_then_jump_to_oep(self):

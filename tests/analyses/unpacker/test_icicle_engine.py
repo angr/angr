@@ -188,13 +188,13 @@ class TestWinVm(unittest.TestCase):
             _run(vm, bytes.fromhex("0f01f9"))
             third = vm.reg_read("edx") << 32 | vm.reg_read("eax")
             runs.append((first, second, third))
+            assert vm.reg_read("ecx") == 0
         # Every run must read the same values. Two adjacent reads are a few cycles apart, and the reads around the
         # sleep are 250 ms apart at 3.6 GHz.
         assert runs[0] == runs[1]
         first, second, third = runs[0]
         assert first // 3_600_000 == 1000 and 0 < second - first < 100
         assert 0 <= third - second - 250 * 3_600_000 < 100
-        assert vm.reg_read("ecx") == 0
 
     @needs_sleigh_fixes
     def test_user_mode_interrupt_flag(self):
@@ -287,6 +287,7 @@ class TestIcicleExceptions(test_emulation.TestExceptions):
         # The unpacker traces thousands of pointers into zeroed memory as import wrappers. A trace must not leave
         # many translated instructions behind.
         emu = emulator()
+        assert isinstance(emu, IcicleWindowsEmulator)
         emu.start()
         region = emu.alloc(0x100000)
         emu.write(region + 0x8000, b"\x90\x90\x40")
