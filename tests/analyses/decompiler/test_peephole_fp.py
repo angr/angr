@@ -275,7 +275,7 @@ class TestSSEScalarLowering(unittest.TestCase):
         """Extract(Neg(Conv(64->128, x)), 64@0) -> Neg(x, fp=True)."""
         x = Const(1, 42, 64)
         conv = Convert(2, 64, 128, False, x, from_type=Convert.TYPE_INT, to_type=Convert.TYPE_INT)
-        neg = UnaryOp(3, "Neg", conv, bits=128)
+        neg = UnaryOp(3, "Neg", conv, bits=128, floating_point=True)
         zero = Const(4, 0, 64)
         extract = Extract(5, 64, neg, zero, "Iend_LE")
         result = self._opt(extract)
@@ -285,6 +285,16 @@ class TestSSEScalarLowering(unittest.TestCase):
         assert result.operand == x
         assert result.bits == 64
         assert result.floating_point is True
+
+    def test_extract_fp_unary_op_conv(self):
+        """Every float unary op is lowered: sqrtsd is Sqrt, rsqrtss is RSqrtEst, sqrtpd is SqrtV."""
+        x = Const(1, 42, 64)
+        conv = Convert(2, 64, 128, False, x, from_type=Convert.TYPE_INT, to_type=Convert.TYPE_INT)
+        for op in ("Sqrt", "RSqrtEst", "SqrtV", "Abs", "Neg"):
+            unop = UnaryOp(3, op, conv, bits=128, floating_point=True)
+            result = self._opt(Extract(5, 64, unop, Const(4, 0, 64), "Iend_LE"))
+            assert isinstance(result, UnaryOp) and result.op == op and result.floating_point, op
+            assert result.operand == x and result.bits == 64
 
     def test_extract_lane_wise_convert(self):
         """Extract(ConvV(I32StoF32x4, Conv(32->128, x)), 32@0) -> Convert(I32->F32, x)."""
