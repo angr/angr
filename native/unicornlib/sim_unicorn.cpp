@@ -863,7 +863,7 @@ void State::handle_write(address_t address, int size, bool is_interrupt = false,
 						// Instruction does not write a symbolic write to memory. No need to check this.
 						continue;
 					}
-					int64_t symbolic_write_end_addr = sym_stmt_it->mem_write_addr + sym_stmt_it->mem_write_size;
+					int64_t symbolic_write_end_addr = sym_stmt_it->mem_write_addr + sym_stmt_it->mem_write_size - 1;
 					if ((curr_write_start_addr <= symbolic_write_start_addr) && (symbolic_write_end_addr <= curr_write_end_addr)) {
 						// Current write fully overwrites the previous written symbolic value and so the symbolic write
 						// instruction need not be re-executed
