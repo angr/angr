@@ -838,6 +838,17 @@ class TestUnicorn(unittest.TestCase):
         assert state.regs.rcx is x
         assert state.regs.rsi is x
 
+    def test_concrete_write_over_many_symbolic_writes(self):
+        # mov [rbx], dl (15 times); mov [rbx+1], dl; mov rsi, rdx; mov [rbx+16], rdx; jmp b
+        # b: mov word ptr [rbx], 0; jmp c
+        # c: mov rcx, [rbx+16]; jmp d
+        # d: nop; nop
+        code = bytes.fromhex("8813" * 15 + "885301 4889d6 48895310 eb00 66c7030000 eb00 488b4b10 eb00 9090")
+        x, state = self._overwrite_symbolic_writes(code)
+        assert state.solver.eval_one(state.memory.load(0x800000, 2)) == 0
+        assert state.regs.rcx is x
+        assert state.regs.rsi is x
+
     def test_vex_archinfo_ctypes_mirror_matches_native(self):
         """
         The ctypes mirror of VexArchInfo is passed by value into unicornlib, which lifts with it. If it

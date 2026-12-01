@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <queue>
 #include <memory>
 #include <map>
@@ -277,10 +278,12 @@ void State::commit() {
 	// Remove instructions whose effects are overwritten by subsequent instructions from the re-execute list
 	for (auto &stmts_to_erase_entry: symbolic_stmts_to_erase) {
 		auto block_it = blocks_with_symbolic_stmts.begin() + stmts_to_erase_entry.first;
-		auto first_stmt_it = block_it->symbolic_stmts.begin();
 		std::unordered_set<address_t> erased_write_addrs;
-		for (auto &stmt_offset: stmts_to_erase_entry.second) {
-			auto stmt_to_erase = first_stmt_it + stmt_offset;
+		// Erase from the last position to the first so that the remaining positions stay valid
+		std::vector<uint32_t> stmt_offsets(stmts_to_erase_entry.second.begin(), stmts_to_erase_entry.second.end());
+		std::sort(stmt_offsets.begin(), stmt_offsets.end(), std::greater<uint32_t>());
+		for (auto &stmt_offset: stmt_offsets) {
+			auto stmt_to_erase = block_it->symbolic_stmts.begin() + stmt_offset;
 			for (auto &sym_mem_dep: stmt_to_erase->symbolic_mem_deps) {
 				auto elem = symbolic_mem_deps.find(sym_mem_dep);
 				elem->second--;
@@ -869,7 +872,7 @@ void State::handle_write(address_t address, int size, bool is_interrupt = false,
 					}
 				}
 				if (stmts_to_erase.size() > 0) {
-					symbolic_stmts_to_erase.emplace(block_it - first_block_it, stmts_to_erase);
+					symbolic_stmts_to_erase[block_it - first_block_it].insert(stmts_to_erase.begin(), stmts_to_erase.end());
 				}
 			}
 		}
