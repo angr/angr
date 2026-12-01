@@ -867,6 +867,27 @@ class TestUnicorn(unittest.TestCase):
             (successor,) = successors.successors
             assert successor.solver.eval_one(successor.regs.dl, extra_constraints=[x == 1]) == 0x13
 
+    def test_symbolic_statement_reads_the_ac_and_id_flags(self):
+        # pushfq; or dword ptr [rsp], 0x240000; popfq; jmp b
+        # b: test edx, edx; pushfq; pop rax; jmp c
+        # c: nop; nop
+        code = bytes.fromhex("9c 810c2400002400 9d eb00 85d2 9c 58 eb00 9090")
+        p = angr.load_shellcode(code, "amd64", load_address=0x400000)
+        options = so.unicorn | {so.ZERO_FILL_UNCONSTRAINED_MEMORY, so.ZERO_FILL_UNCONSTRAINED_REGISTERS}
+        state = p.factory.blank_state(addr=0x400000, add_options=options)
+        state.memory.map_region(0x800000, 0x1000, 3)
+        state.memory.store(0x800000, bytes(0x1000))
+        x = claripy.BVS("x", 32)
+        state.regs.rdx = x.zero_extend(32)
+        state.regs.rsp = 0x800800
+        state.unicorn.max_steps = 3
+        successors = state.step()
+        assert successors.description.startswith("Unicorn")
+        (successor,) = successors.successors
+        # AC is bit 18 and ID is bit 21
+        rflags = successor.solver.eval_one(successor.regs.rax, extra_constraints=[x == 0])
+        assert rflags & 0x240000 == 0x240000
+
     def test_vex_archinfo_ctypes_mirror_matches_native(self):
         """
         The ctypes mirror of VexArchInfo is passed by value into unicornlib, which lifts with it. If it

@@ -1286,15 +1286,15 @@ void State::get_register_value(uint64_t vex_reg_offset, uint8_t *out_reg_value, 
 		else {
 			uc_reg_read(uc, cpu_flags_entry->second.first, &reg_value);
 		}
-		reg_value &= cpu_flags_entry->second.second;
-		if (reg_value != 0) {
-			// The flag is not 0 so we shift right until first non-zero bit is in LSB so that value of flag register
-			// will be set correctly when re-executing
-			for (int i = 1; i < MAX_REGISTER_BYTE_SIZE && ((reg_value & 1) == 0); i++) {
-				reg_value >>= i;
-			}
-			memcpy(out_reg_value, (uint8_t *)&reg_value, sizeof(reg_value));
+		uint64_t bitmask = cpu_flags_entry->second.second;
+		reg_value &= bitmask;
+		// Move the lowest bit of the flag to bit 0, so that the flag register gets the value of the flag when
+		// re-executing
+		while ((bitmask != 0) && ((bitmask & 1) == 0)) {
+			bitmask >>= 1;
+			reg_value >>= 1;
 		}
+		memcpy(out_reg_value, (uint8_t *)&reg_value, sizeof(reg_value));
 	}
 	else {
 		// Find the register that contains the offset. The offset of a sub-register can be in the middle of the
