@@ -307,7 +307,7 @@ class WindowsEmulator:
                 pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_TLS"],
             ]
         )
-        self._export_db_dir = exports_dir or angr_data.get_path("unpacker", "win_exports")
+        self._export_db_dir = exports_dir or angr_data.get_path("win", "exports")
         self._export_list_dlls: list[str] | None = None
         self._export_db: dict[str, dict[str, int | None]] = {}
         self._api_sets = self._load_api_sets()

@@ -1855,7 +1855,7 @@ class TestFakeModule(unittest.TestCase):
         """
         path = sample_path({"thirdparty.dll": "imports_thirdparty.exe", IMPORTED_API_SET: "imports_api_set.exe"}[dll])
         with tempfile.TemporaryDirectory() as tmpdir:
-            exports_dir = os.path.join(tmpdir, "win_exports")
+            exports_dir = os.path.join(tmpdir, "exports")
             os.mkdir(exports_dir)
             for stem, names in lists.items():
                 with open(os.path.join(exports_dir, stem + ".json"), "w", encoding="ascii") as f:
