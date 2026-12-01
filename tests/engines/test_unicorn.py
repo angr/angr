@@ -791,6 +791,103 @@ class TestUnicorn(unittest.TestCase):
             state.step()
         assert state.solver.eval_one(state.memory.load(0x800000, 9), cast_to=bytes) == b"read-only"
 
+    def test_symbolic_flags_after_a_symbolic_register_write(self):
+        # mov ecx, edx; test edx, edx; jmp next; next: nop; nop
+        code = bytes.fromhex("89d1 85d2 eb00 9090")
+        p = angr.load_shellcode(code, "amd64", load_address=0x400000)
+        options = so.unicorn | {so.ZERO_FILL_UNCONSTRAINED_MEMORY, so.ZERO_FILL_UNCONSTRAINED_REGISTERS}
+        state = p.factory.blank_state(addr=0x400000, add_options=options)
+        x = claripy.BVS("x", 32)
+        state.regs.rdx = x.zero_extend(32)
+        state.unicorn.max_steps = 1
+        successors = state.step()
+        assert successors.description.startswith("Unicorn")
+        (successor,) = successors.successors
+        zf = successor.regs.eflags[6]
+        assert successor.solver.satisfiable(extra_constraints=[x == 0, zf == 1])
+        assert not successor.solver.satisfiable(extra_constraints=[x == 0, zf == 0])
+        assert not successor.solver.satisfiable(extra_constraints=[x == 1, zf == 1])
+
+    @staticmethod
+    def _overwrite_symbolic_writes(code: bytes):
+        """
+        Run three blocks in Unicorn with a symbolic rdx and rbx = 0x800000, and return rdx and the last state.
+        """
+        p = angr.load_shellcode(code, "amd64", load_address=0x400000)
+        options = so.unicorn | {so.ZERO_FILL_UNCONSTRAINED_MEMORY, so.ZERO_FILL_UNCONSTRAINED_REGISTERS}
+        state = p.factory.blank_state(addr=0x400000, add_options=options)
+        state.memory.map_region(0x800000, 0x1000, 3)
+        state.memory.store(0x800000, bytes(0x1000))
+        x = claripy.BVS("x", 64)
+        state.regs.rdx = x
+        state.regs.rbx = 0x800000
+        state.unicorn.max_steps = 3
+        successors = state.step()
+        assert successors.description.startswith("Unicorn")
+        (successor,) = successors.successors
+        return x, successor
+
+    def test_concrete_write_over_two_symbolic_writes_to_one_byte(self):
+        # mov [rbx], dl; mov [rbx], dh; mov [rbx+1], dl; mov rsi, rdx; mov [rbx+16], rdx; jmp b
+        # b: mov word ptr [rbx], 0; jmp c
+        # c: mov rcx, [rbx+16]; jmp d
+        # d: nop; nop
+        code = bytes.fromhex("8813 8833 885301 4889d6 48895310 eb00 66c7030000 eb00 488b4b10 eb00 9090")
+        x, state = self._overwrite_symbolic_writes(code)
+        assert state.solver.eval_one(state.memory.load(0x800000, 2)) == 0
+        assert state.regs.rcx is x
+        assert state.regs.rsi is x
+
+    def test_concrete_write_over_many_symbolic_writes(self):
+        # mov [rbx], dl (15 times); mov [rbx+1], dl; mov rsi, rdx; mov [rbx+16], rdx; jmp b
+        # b: mov word ptr [rbx], 0; jmp c
+        # c: mov rcx, [rbx+16]; jmp d
+        # d: nop; nop
+        code = bytes.fromhex("8813" * 15 + "885301 4889d6 48895310 eb00 66c7030000 eb00 488b4b10 eb00 9090")
+        x, state = self._overwrite_symbolic_writes(code)
+        assert state.solver.eval_one(state.memory.load(0x800000, 2)) == 0
+        assert state.regs.rcx is x
+        assert state.regs.rsi is x
+
+    def test_symbolic_statement_reads_a_concrete_high_byte_register(self):
+        # add dl, ah; jmp next; next: nop; nop
+        code = bytes.fromhex("00e2 eb00 9090")
+        for arch in ("x86", "amd64"):
+            p = angr.load_shellcode(code, arch, load_address=0x400000)
+            options = so.unicorn | {so.ZERO_FILL_UNCONSTRAINED_MEMORY, so.ZERO_FILL_UNCONSTRAINED_REGISTERS}
+            state = p.factory.blank_state(addr=0x400000, add_options=options)
+            x = claripy.BVS("x", 8)
+            state.regs.eax = 0x1200
+            # ecx follows eax in the register file
+            state.regs.ecx = 0xFF00
+            state.regs.edx = x.zero_extend(24)
+            state.unicorn.max_steps = 1
+            successors = state.step()
+            assert successors.description.startswith("Unicorn")
+            (successor,) = successors.successors
+            assert successor.solver.eval_one(successor.regs.dl, extra_constraints=[x == 1]) == 0x13
+
+    def test_symbolic_statement_reads_the_ac_and_id_flags(self):
+        # pushfq; or dword ptr [rsp], 0x240000; popfq; jmp b
+        # b: test edx, edx; pushfq; pop rax; jmp c
+        # c: nop; nop
+        code = bytes.fromhex("9c 810c2400002400 9d eb00 85d2 9c 58 eb00 9090")
+        p = angr.load_shellcode(code, "amd64", load_address=0x400000)
+        options = so.unicorn | {so.ZERO_FILL_UNCONSTRAINED_MEMORY, so.ZERO_FILL_UNCONSTRAINED_REGISTERS}
+        state = p.factory.blank_state(addr=0x400000, add_options=options)
+        state.memory.map_region(0x800000, 0x1000, 3)
+        state.memory.store(0x800000, bytes(0x1000))
+        x = claripy.BVS("x", 32)
+        state.regs.rdx = x.zero_extend(32)
+        state.regs.rsp = 0x800800
+        state.unicorn.max_steps = 3
+        successors = state.step()
+        assert successors.description.startswith("Unicorn")
+        (successor,) = successors.successors
+        # AC is bit 18 and ID is bit 21
+        rflags = successor.solver.eval_one(successor.regs.rax, extra_constraints=[x == 0])
+        assert rflags & 0x240000 == 0x240000
+
     def test_vex_archinfo_ctypes_mirror_matches_native(self):
         """
         The ctypes mirror of VexArchInfo is passed by value into unicornlib, which lifts with it. If it
