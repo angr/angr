@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import logging
+from typing import NotRequired, TypedDict
 
 import pefile
 
-from angr.analyses.analysis import AnalysesHub
+from angr.analyses.analysis import AnalysesHub, Analysis
 
-from .generic_unpacker import EmulatingUnpacker, Engine
+from .emulation import EmulationStop, UnlistedExport
+from .generic_unpacker import EmulatingUnpacker, Engine, GenericUnpackerCore, UnpackedLayer
 from .packer_identifier import PackerInfo, identify_packer
 from .pe_rebuilder import rebuild_pe
 from .vmprotect_static import VMProtectStaticError, VMProtectStaticResult, unpack_vmprotect_static
@@ -145,12 +147,24 @@ class ThemidaUnpacker(EmulatingUnpacker):
         return themida_original_sections(self.data)
 
 
-class Unpacker(EmulatingUnpacker):
+class _UnpackerOptions(TypedDict):
+    engine: Engine
+    icicle_jit: bool
+    icicle_jit_threshold: int
+    icicle_thread_slice: int
+    exports_dir: str | None
+    return_timeout: float
+    timeout: NotRequired[float]
+
+
+class Unpacker(Analysis):
     """
     This analysis identifies the packer of the main PE object and runs the matching unpacker.
 
     `info` holds the identification.
     `unpacker` is the analysis that did the work, or None if the file is not packed.
+
+    :param timeout: The time limit in seconds of the emulation. Each unpacker has its own time limit by default.
     """
 
     def __init__(
@@ -163,43 +177,57 @@ class Unpacker(EmulatingUnpacker):
         exports_dir: str | None = None,
         return_timeout: float = 20.0,
     ):
-        self.info: PackerInfo | None = None
+        binary = self.project.loader.main_object.binary
+        if binary is None:
+            raise ValueError("Unpacking requires a file-backed main object")
+        with open(binary, "rb") as f:
+            self.info: PackerInfo = identify_packer(f.read())
         self.unpacker: EmulatingUnpacker | None = None
-        self._timeout = timeout
-        super().__init__(
-            engine=engine,
-            icicle_jit=icicle_jit,
-            icicle_jit_threshold=icicle_jit_threshold,
-            icicle_thread_slice=icicle_thread_slice,
-            exports_dir=exports_dir,
-            return_timeout=return_timeout,
-        )
-
-    def _emulate(self, watch_sections: set[int] | None, timeout: float, settle_timeout: float) -> None:
-        self.info = identify_packer(self.data)
         if self.info.packed is False:
             return
-        kwargs: dict[str, float | Engine | str | None] = {
-            "engine": self.engine,
-            "icicle_jit": self.icicle_jit,
-            "icicle_jit_threshold": self.icicle_jit_threshold,
-            "icicle_thread_slice": self.icicle_thread_slice,
-            "exports_dir": self.exports_dir,
-            "return_timeout": self.return_timeout,
+        options: _UnpackerOptions = {
+            "engine": engine,
+            "icicle_jit": icicle_jit,
+            "icicle_jit_threshold": icicle_jit_threshold,
+            "icicle_thread_slice": icicle_thread_slice,
+            "exports_dir": exports_dir,
+            "return_timeout": return_timeout,
         }
-        if self._timeout is not None:
-            kwargs["timeout"] = self._timeout
+        if timeout is not None:
+            options["timeout"] = timeout
         if self.info.protector == "VMProtect" and self.info.outer_packer is None:
-            self.unpacker = self.project.analyses.VMProtectUnpacker(**kwargs)
+            self.unpacker = self.project.analyses.VMProtectUnpacker(**options)
         elif self.info.protector in ("Themida", "Themida+VMProtect"):
-            self.unpacker = self.project.analyses.ThemidaUnpacker(**kwargs)
+            self.unpacker = self.project.analyses.ThemidaUnpacker(**options)
         else:
-            self.unpacker = self.project.analyses.GenericUnpacker(**kwargs)
-        self.layers = self.unpacker.layers
-        self.stop = self.unpacker.stop
-        self.oep = self.unpacker.oep
-        self.unpacked = self.unpacker.unpacked
-        self.core = self.unpacker.core
+            self.unpacker = self.project.analyses.GenericUnpacker(**options)
+
+    @property
+    def layers(self) -> list[UnpackedLayer]:
+        return self.unpacker.layers if self.unpacker is not None else []
+
+    @property
+    def stop(self) -> EmulationStop | None:
+        return self.unpacker.stop if self.unpacker is not None else None
+
+    @property
+    def oep(self) -> int | None:
+        return self.unpacker.oep if self.unpacker is not None else None
+
+    @property
+    def unpacked(self) -> bytes | None:
+        return self.unpacker.unpacked if self.unpacker is not None else None
+
+    @property
+    def core(self) -> GenericUnpackerCore | None:
+        return self.unpacker.core if self.unpacker is not None else None
+
+    @property
+    def unlisted_exports(self) -> list[UnlistedExport]:
+        """
+        The exports that the program asked for and that the export lists of the DLLs do not have.
+        """
+        return self.unpacker.unlisted_exports if self.unpacker is not None else []
 
 
 AnalysesHub.register_default("VMProtectUnpacker", VMProtectUnpacker)

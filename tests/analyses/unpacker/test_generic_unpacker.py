@@ -11,7 +11,7 @@ import unittest
 import pefile
 
 import angr
-from angr.analyses.unpacker import VMProtectUnpacker
+from angr.analyses.unpacker import GenericUnpacker, VMProtectUnpacker
 from angr.analyses.unpacker.emulation import StopReason
 from angr.analyses.unpacker.emulation.icicle_environment import IcicleWindowsEmulator
 from angr.analyses.unpacker.generic_unpacker import Engine, GenericUnpackerCore
@@ -191,6 +191,16 @@ class TestUnpackerFacade(unittest.TestCase):
         assert unpacker.info.protector is None
         assert unpacker.oep == IMAGE_BASE + OEP_RVA
 
+    def test_results_come_from_the_unpacker_that_ran(self):
+        unpacker = self._project("xor_packed.exe").analyses.Unpacker(timeout=30)
+        inner = unpacker.unpacker
+        assert isinstance(inner, GenericUnpacker)
+        assert unpacker.layers is inner.layers
+        assert unpacker.stop is inner.stop
+        assert unpacker.core is inner.core
+        assert unpacker.unpacked is inner.unpacked
+        assert unpacker.unlisted_exports is inner.unlisted_exports
+
     def test_icicle_options(self):
         project = self._project("xor_packed.exe")
         for jit, threshold, thread_slice in ((True, 32, 4_000_000), (False, 32, 1000), (True, 1, 4_000_000)):
@@ -224,6 +234,9 @@ class TestUnpackerFacade(unittest.TestCase):
         unpacker = self._project("not_packed.exe").analyses.Unpacker()
         assert unpacker.unpacker is None
         assert unpacker.unpacked is None
+        assert unpacker.oep is None
+        assert unpacker.layers == []
+        assert unpacker.unlisted_exports == []
 
 
 class TestVirtualizedProgram(unittest.TestCase):
