@@ -30,7 +30,7 @@ requires-python = ">=3.12"
 dependencies = [
     "cxxheaderparser~=2.0",
     "GitPython",
-    "angr-data~=0.2.0",
+    "angr-data~=0.3.0",
     "archinfo==10.0.8.dev0",
     "cachetools>=7.0,<9.0",
     "capstone==5.0.9",
