@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cle.backends.pe import PE
+
 from angr.simos.windows import SimWindows
 
 
@@ -17,6 +19,8 @@ class SimWindowsEmulated(SimWindows):
             # cle could not read the TLS template that the TLS directory of the image names. The emulator builds TLS
             # by itself, so we give cle an empty template.
             main = self.project.loader.main_object
+            if not isinstance(main, PE):
+                raise
             main.tls_data_size = main.tls_block_size = 0
             self.project.loader.tls.new_thread()
 

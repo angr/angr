@@ -6,7 +6,7 @@ import re
 import struct
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 from angr.errors import SimSegfaultException
 
@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from .environment import WindowsEmulator
 
 ApiFunc = Callable[["WindowsEmulator", list[int]], "int | None"]
+_ApiFuncT = TypeVar("_ApiFuncT", bound=ApiFunc)
 
 INVALID_HANDLE = -1
 STATUS_SUCCESS = 0
@@ -61,12 +62,12 @@ API_HANDLERS: dict[str, ApiHandler] = {}
 
 def api(
     *names: str, nargs: int, cdecl: bool = False, read_only: bool = False, on_copy: ApiFunc | None = None
-) -> Callable[[ApiFunc], ApiFunc]:
+) -> Callable[[_ApiFuncT], _ApiFuncT]:
     """
     :param read_only: Whether the handler only reads the process, so the handler also runs on a throw-away copy.
     """
 
-    def register(func: ApiFunc) -> ApiFunc:
+    def register(func: _ApiFuncT) -> _ApiFuncT:
         for name in names:
             API_HANDLERS[name] = ApiHandler(func, nargs, cdecl, func if read_only else on_copy)
         return func
@@ -2261,7 +2262,7 @@ def nt_create_section(emu: WindowsEmulator, args: list[int]) -> int:
     if not isinstance(obj, FileObject):
         return STATUS_INVALID_HANDLE
     # with SEC_IMAGE, the view is the file laid out as a loaded image
-    data = emu.pe.get_memory_mapped_image() if args[5] & 0x1000000 else bytes(obj.data)
+    data = bytes(emu.pe.get_memory_mapped_image()) if args[5] & 0x1000000 else bytes(obj.data)
     emu.write_ptr(args[0], emu.new_handle(MappingObject(data)))
     return STATUS_SUCCESS
 
@@ -3272,12 +3273,12 @@ def _create_window(emu: WindowsEmulator, args: list[int], wide: bool) -> int | N
 
 
 @api("CreateWindowExA", nargs=12)
-def create_window_ex_a(emu: WindowsEmulator, args: list[int]) -> int:
+def create_window_ex_a(emu: WindowsEmulator, args: list[int]) -> int | None:
     return _create_window(emu, args, False)
 
 
 @api("CreateWindowExW", nargs=12)
-def create_window_ex_w(emu: WindowsEmulator, args: list[int]) -> int:
+def create_window_ex_w(emu: WindowsEmulator, args: list[int]) -> int | None:
     return _create_window(emu, args, True)
 
 

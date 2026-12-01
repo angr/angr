@@ -179,18 +179,20 @@ class Unpacker(Analysis):
         }
         if timeout is not None:
             options["timeout"] = timeout
+        unpacker: EmulatingUnpacker
         if self.info.protector == "VMProtect" and self.info.outer_packer is None:
-            self.unpacker = self.project.analyses.VMProtectUnpacker(**options)
-            if self.unpacker.unpacked is None:
+            unpacker = self.project.analyses.VMProtectUnpacker(**options)
+            if unpacker.unpacked is None:
                 try:
                     self.static_unpacker = self.project.analyses.VMProtectStaticUnpacker()
                 except VMProtectStaticError as ex:
                     _l.info("Static VMProtect unpacking failed: %s", ex)
         elif self.info.protector in ("Themida", "Themida+VMProtect"):
-            self.unpacker = self.project.analyses.ThemidaUnpacker(**options)
+            unpacker = self.project.analyses.ThemidaUnpacker(**options)
         else:
-            self.unpacker = self.project.analyses.GenericUnpacker(**options)
-        self.unpacked = self.unpacker.unpacked
+            unpacker = self.project.analyses.GenericUnpacker(**options)
+        self.unpacker = unpacker
+        self.unpacked = unpacker.unpacked
         if self.unpacked is None and self.static_unpacker is not None:
             self.unpacked = self.static_unpacker.unpacked
 

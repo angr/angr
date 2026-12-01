@@ -52,10 +52,10 @@ class _StopPoints(set[int]):
             for addr in other:
                 self.add(addr)
 
-    def discard(self, addr: int) -> None:
-        if addr in self:
-            super().discard(addr)
-            self._vm.remove_breakpoint(addr)
+    def discard(self, element: object, /) -> None:
+        if isinstance(element, int) and element in self:
+            super().discard(element)
+            self._vm.remove_breakpoint(element)
 
 
 DEFAULT_JIT_THRESHOLD = 32
