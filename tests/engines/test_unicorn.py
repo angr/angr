@@ -662,6 +662,7 @@ class TestUnicorn(unittest.TestCase):
         assert successor.history.jumpkind == "Ijk_Sys_sysenter"
         # stopped behind the instruction, with nothing after it executed
         assert successor.addr == 0x40000C
+
         assert successor.solver.eval_one(successor.regs.eax) == 0x14
         assert successor.solver.eval_one(successor.regs.ebx) == 7
 
@@ -727,6 +728,24 @@ class TestUnicorn(unittest.TestCase):
         assert second.description.startswith("Unicorn")
         (successor,) = second.successors
         assert successor.solver.eval_one(successor.regs.eax) == 2
+
+    def test_hide_hypervisor(self):
+        # mov eax, 1; cpuid; jmp next; next: nop; nop
+        code = bytes.fromhex("b801000000 0fa2 eb00 9090")
+        for arch in ("x86", "amd64"):
+            p = angr.load_shellcode(code, arch, load_address=0x400000)
+            ecx = {}
+            for hide in (False, True):
+                # Unicorn only executes `cpuid` itself when it does not track symbolic registers
+                options = {so.UNICORN, so.ZERO_FILL_UNCONSTRAINED_MEMORY, so.ZERO_FILL_UNCONSTRAINED_REGISTERS}
+                state = p.factory.blank_state(addr=0x400000, add_options=options)
+                state.unicorn.hide_hypervisor = hide
+                state.unicorn.max_steps = 1
+                successors = state.step()
+                assert successors.description.startswith("Unicorn")
+                ecx[hide] = successors.successors[0].solver.eval(successors.successors[0].regs.ecx)
+            assert ecx[False] >> 31 == 1
+            assert ecx[True] == ecx[False] & 0x7FFFFFFF
 
     def test_vex_archinfo_ctypes_mirror_matches_native(self):
         """
