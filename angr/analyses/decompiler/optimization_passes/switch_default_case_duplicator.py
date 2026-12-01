@@ -11,7 +11,7 @@ import networkx
 from angr.ailment.block import Block
 from angr.ailment.expression import Const
 from angr.ailment.statement import Jump
-from angr.analyses.decompiler.utils import update_jump_target_idx
+from angr.analyses.decompiler.utils import switch_jump_tables, update_jump_target_idx
 from angr.knowledge_plugins.cfg import IndirectJumpType
 
 from .optimization_pass import OptimizationPass, OptimizationPassStage
@@ -46,7 +46,7 @@ class SwitchDefaultCaseDuplicator(OptimizationPass):
     def _check(self):
         cfg = self.kb.cfgs.get_most_accurate()
         assert cfg is not None, "Must have built a CFG already"
-        jumptables = cfg.jump_tables
+        jumptables = switch_jump_tables(cfg.jump_tables, self._graph)
         switch_jump_block_addrs = {
             jumptable.addr
             for jumptable in jumptables.values()
