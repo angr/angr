@@ -312,6 +312,7 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
             if (
                 isinstance(expr0, BinaryOp)
                 and expr0.op == "Div"
+                and not expr0.floating_point
                 and isinstance(expr0.operands[1], Const)
                 and isinstance(expr0.operands[1].value, int)
             ):
