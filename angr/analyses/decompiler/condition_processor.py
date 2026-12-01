@@ -107,6 +107,9 @@ def _cmp_with_unified_size(op: Callable) -> Callable:
         if expr.floating_point and expr.operands[0].likes(expr.operands[1]):
             # x != x is the NaN test; claripy would fold it to a constant
             return _dummy_bools(expr, m)
+        if expr.floating_point and expr.operands[0].bits != expr.operands[1].bits:
+            # an x87 long double compared with a double: these are different float formats, not integers to resize
+            return _dummy_bools(expr, m)
         operands = []
         for operand in expr.operands:
             if expr.floating_point and isinstance(operand, ailment.Expr.BinaryOp) and operand.op in _BITWISE_OPS:
