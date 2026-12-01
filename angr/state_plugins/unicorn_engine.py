@@ -298,6 +298,9 @@ class AggressiveConcretizationAnnotation(claripy.SimplificationAvoidanceAnnotati
 
 _unicounter = itertools.count()
 
+# `Uniwrapper.reset` replaces the Unicorn instance when the instance has more mapped regions than this number
+_MAX_REGIONS_TO_UNMAP = 64
+
 
 class Uniwrapper:
     """Wrapper around unicorn.Uc that tracks mapped memory and hooks."""
@@ -310,8 +313,8 @@ class Uniwrapper:
         self.wrapped_mapped = set()
         self.wrapped_hooks = set()
         self.id = next(_unicounter)
-        uc_mode = arch.uc_mode_thumb if thumb else arch.uc_mode
-        self._uc = unicorn.Uc(arch.uc_arch, uc_mode)
+        self._uc_mode = arch.uc_mode_thumb if thumb else arch.uc_mode
+        self._uc = unicorn.Uc(arch.uc_arch, self._uc_mode)
 
     def __getattr__(self, name):
         # Delegate attribute access to the underlying Uc instance
@@ -361,7 +364,14 @@ class Uniwrapper:
         self.wrapped_hooks.clear()
 
     def reset(self):
-        self.mem_reset()
+        if len(self.wrapped_mapped) <= _MAX_REGIONS_TO_UNMAP or self.wrapped_hooks:
+            self.mem_reset()
+            return
+        # angr does not keep every register in the state, so the new instance takes the CPU context of the old one
+        context = self._uc.context_save()
+        self._uc = unicorn.Uc(self.arch.uc_arch, self._uc_mode)
+        self._uc.context_restore(context)
+        self.wrapped_mapped.clear()
 
 
 _unicorn_tls = threading.local()
@@ -1101,18 +1111,14 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         start = address & ~0xFFF
         needed_pages = 2 if address - start + size > 0x1000 else 1
 
-        attempt_pages = 10
-        for pageno in range(attempt_pages):
+        for pageno in range(needed_pages):
             page_addr = (start + pageno * 0x1000) & ((1 << self.state.arch.bits) - 1)
-            if page_addr == 0:
-                if pageno >= needed_pages:
-                    break
-                if options.UNICORN_ZEROPAGE_GUARD in self.state.options:
-                    self.error = f"accessing zero page ({access:#x})"
-                    l.warning(self.error)
+            if page_addr == 0 and options.UNICORN_ZEROPAGE_GUARD in self.state.options:
+                self.error = f"accessing zero page ({access:#x})"
+                l.warning(self.error)
 
-                    _UC_NATIVE.stop(self._uc_state, STOP.STOP_ZEROPAGE)
-                    return False
+                _UC_NATIVE.stop(self._uc_state, STOP.STOP_ZEROPAGE)
+                return False
 
             l.info("mmap [%#x, %#x] because %d", page_addr, page_addr + 0xFFF, access)
             try:
@@ -1129,13 +1135,10 @@ class Unicorn(SimStatePlugin, SupportsMerge):
                     self.error = str(e)
                     _UC_NATIVE.stop(self._uc_state, STOP.STOP_ERROR)
                     return False
+                # The second page of an access that crosses a page boundary may still be unmapped
                 l.info("...already mapped :)")
-                break
+                continue
             except SimMemoryError as e:
-                if pageno >= needed_pages:
-                    l.info("...never mind")
-                    break
-
                 self.error = str(e)
                 _UC_NATIVE.stop(self._uc_state, STOP.STOP_ERROR)
                 return False
@@ -1789,34 +1792,11 @@ class Unicorn(SimStatePlugin, SupportsMerge):
 
         self.gdt = gdt
 
-    # do NOT call either of these functions in a callback, lmao
     def read_msr(self, msr=0xC0000100):
-        setup_code = b"\x0f\x32"
-        BASE = 0x100B000000
-
-        uc = self.uc
-        uc.mem_map(BASE, 0x1000)
-        uc.mem_write(BASE, setup_code)
-        uc.reg_write(self._uc_const.UC_X86_REG_RCX, msr)
-        uc.emu_start(BASE, BASE + len(setup_code))
-        uc.mem_unmap(BASE, 0x1000)
-
-        a = uc.reg_read(self._uc_const.UC_X86_REG_RAX)
-        d = uc.reg_read(self._uc_const.UC_X86_REG_RDX)
-        return (d << 32) + a
+        return self.uc.msr_read(msr)
 
     def write_msr(self, val, msr=0xC0000100):
-        setup_code = b"\x0f\x30"
-        BASE = 0x100B000000
-
-        uc = self.uc
-        uc.mem_map(BASE, 0x1000)
-        uc.mem_write(BASE, setup_code)
-        uc.reg_write(self._uc_const.UC_X86_REG_RCX, msr)
-        uc.reg_write(self._uc_const.UC_X86_REG_RAX, val & 0xFFFFFFFF)
-        uc.reg_write(self._uc_const.UC_X86_REG_RDX, val >> 32)
-        uc.emu_start(BASE, BASE + len(setup_code))
-        uc.mem_unmap(BASE, 0x1000)
+        self.uc.msr_write(msr, val)
 
     def get_regs(self, succ_state):
         """
