@@ -186,7 +186,7 @@ class SSEScalarLowering(PeepholeOptimizationExprBase):
             return None
 
         # Pattern: Extract(UnaryOp(Conv(N->128, x)), N@0) -> UnaryOp(x, fp=True)
-        if isinstance(base, UnaryOp) and base.operand.bits > n_bits:
+        if isinstance(base, UnaryOp) and base.floating_point and base.operand.bits > n_bits:
             operand = _unwrap_conv_or_extract(base.operand, n_bits, self.manager)
             if operand is not base.operand:
                 return UnaryOp(
