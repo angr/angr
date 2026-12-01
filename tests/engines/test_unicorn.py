@@ -791,6 +791,23 @@ class TestUnicorn(unittest.TestCase):
             state.step()
         assert state.solver.eval_one(state.memory.load(0x800000, 9), cast_to=bytes) == b"read-only"
 
+    def test_symbolic_flags_after_a_symbolic_register_write(self):
+        # mov ecx, edx; test edx, edx; jmp next; next: nop; nop
+        code = bytes.fromhex("89d1 85d2 eb00 9090")
+        p = angr.load_shellcode(code, "amd64", load_address=0x400000)
+        options = so.unicorn | {so.ZERO_FILL_UNCONSTRAINED_MEMORY, so.ZERO_FILL_UNCONSTRAINED_REGISTERS}
+        state = p.factory.blank_state(addr=0x400000, add_options=options)
+        x = claripy.BVS("x", 32)
+        state.regs.rdx = x.zero_extend(32)
+        state.unicorn.max_steps = 1
+        successors = state.step()
+        assert successors.description.startswith("Unicorn")
+        (successor,) = successors.successors
+        zf = successor.regs.eflags[6]
+        assert successor.solver.satisfiable(extra_constraints=[x == 0, zf == 1])
+        assert not successor.solver.satisfiable(extra_constraints=[x == 0, zf == 0])
+        assert not successor.solver.satisfiable(extra_constraints=[x == 1, zf == 1])
+
     def test_vex_archinfo_ctypes_mirror_matches_native(self):
         """
         The ctypes mirror of VexArchInfo is passed by value into unicornlib, which lifts with it. If it

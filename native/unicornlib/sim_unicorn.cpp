@@ -2267,14 +2267,15 @@ void State::propagate_taint_of_one_stmt(const vex_stmt_taint_entry_t &vex_stmt_t
 			}
 			else {
 				for (auto &stmt_detail: curr_block_details.vex_cc_reg_setter_details) {
+					// Insert in front of the first later statement, or at the end when there is none
 					auto sym_stmt_it = curr_block_details.symbolic_stmts.begin();
 					auto sym_stmt_it_end = curr_block_details.symbolic_stmts.end();
 					for (; sym_stmt_it != sym_stmt_it_end; sym_stmt_it++) {
 						if (stmt_detail.stmt_idx < sym_stmt_it->stmt_idx) {
-							curr_block_details.symbolic_stmts.insert(sym_stmt_it - 1, stmt_detail);
 							break;
 						}
 					}
+					curr_block_details.symbolic_stmts.insert(sym_stmt_it, stmt_detail);
 				}
 			}
 			curr_block_details.symbolic_stmts.emplace_back(vex_stmt_details);
