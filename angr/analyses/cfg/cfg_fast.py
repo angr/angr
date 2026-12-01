@@ -2952,13 +2952,18 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         retaken = {
             addr
             for addr in candidates
-            if self._eh_frame_chunks.get(addr) == self._TABLE_EXPLAINED_CHUNK_REASONS
-            and self._entered_like_a_function(addr, entered)
+            if self._eh_frame_chunk_explained_by_table(addr) and self._entered_like_a_function(addr, entered)
         }
         return trusted | retaken
 
     # the only reason for absorbing an FDE start that a jump through a table explains
     _TABLE_EXPLAINED_CHUNK_REASONS = frozenset({"conditional_only"})
+
+    def _eh_frame_chunk_explained_by_table(self, addr: int) -> bool:
+        return (
+            self._trusts_eh_frame_boundaries()
+            and self._eh_frame_chunks.get(addr) == self._TABLE_EXPLAINED_CHUNK_REASONS
+        )
 
     def _eh_frame_denies_function_start(self, addr: int) -> bool:
         if not self._trusts_eh_frame_boundaries():

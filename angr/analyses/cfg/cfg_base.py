@@ -2313,7 +2313,9 @@ class CFGBase(Analysis):
         are then kept as function starts, or created when tracing folded them into the dispatcher:
 
         - .eh_frame: once one target of a table is such a function, every target that .eh_frame records as a function
-          start is one too. Targets without an FDE are left alone: they are blocks, such as the cases of a switch.
+          start is one too. Targets without an FDE are left alone: they are blocks, such as the cases of a switch. A
+          target that was absorbed as a cold part is such a function when a jump through the table explains why it was
+          absorbed, as it does when only one function dispatches through the table.
         - The table itself, without unwind data: a compiler writes a switch table as offsets, or as pointers that are
           not relocated; an array of function pointers written by the program is a table of pointers that the loader
           relocates. Its targets must also start where functions start: aligned, entered the way a function is (see
@@ -2348,9 +2350,14 @@ class CFGBase(Analysis):
                 entries = set(jt.jumptable_entries) & fde_starts
                 for entry in entries:
                     if entry not in is_tail_dispatched:
-                        is_tail_dispatched[entry] = functions.contains_addr(
-                            entry
-                        ) and self._is_tail_dispatched_function(functions, entry, jumptable_owners[entry])
+                        if functions.contains_addr(entry):
+                            is_tail_dispatched[entry] = self._is_tail_dispatched_function(
+                                functions, entry, jumptable_owners[entry]
+                            )
+                        else:
+                            # when only one function jumps through the table, every target was absorbed as a cold part
+                            # of it; the reasons recorded then say whether it returns and stays out of its owner
+                            is_tail_dispatched[entry] = self._eh_frame_chunk_explained_by_table(entry)
                     if is_tail_dispatched[entry]:
                         dispatched_entries |= entries
                         break
@@ -2448,8 +2455,10 @@ class CFGBase(Analysis):
         return address. Before writing all of it, it uses no other general-purpose register and no condition flags,
         except to spill a register into its own frame or the register home area of the calling convention (saving a
         callee-saved register, or pushing a scratch register to align the stack). It reads nothing from its caller's
-        stack that it did not write itself. A switch case or the label of a computed goto continues its function, so it
-        typically uses values that its function left in registers, in the flags or on the stack.
+        stack, or from below the stack pointer it was entered with, that it did not write itself, and it uses the
+        return address only to return. A switch case or the label of a computed goto continues its function, so it
+        typically uses values that its function left in registers, in the flags or on the stack (including the red
+        zone below the stack pointer, and the slot at the stack pointer where a function finds its return address).
 
         Stack arguments are part of the caller's stack, so a function that loads one in its first block is rejected
         too, as is one that reads a register the calling convention does not list as an argument (the vector count in
@@ -2524,14 +2533,18 @@ class CFGBase(Analysis):
         sp_offset: int | None = 0  # the current stack pointer's offset from its value at entry, if known
         clean_stack: set[int] = set()  # stack bytes this block stored values independent of the state at entry to
         spilled_stack: dict[int, tuple[int, int, int] | None] = {}  # stack byte -> (register, size, base) spilled there
+        return_addresses: set[int] = set()  # tmps loaded from the return address slot before this block wrote it
 
         def uses(expr) -> list[int]:
             return [e.tmp for e in expr.child_expressions if isinstance(e, pyvex.expr.RdTmp)] + (
                 [expr.tmp] if isinstance(expr, pyvex.expr.RdTmp) else []
             )
 
-        def uses_entry_value(expr) -> bool:
-            return any(tmp in entry_values or tmp in flag_values for tmp in uses(expr))
+        def uses_entry_value(expr, allow_return_address: bool = False) -> bool:
+            return any(
+                tmp in entry_values or tmp in flag_values or (tmp in return_addresses and not allow_return_address)
+                for tmp in uses(expr)
+            )
 
         def byte_range(offset: int, ty_bits: int) -> range:
             return range(offset, offset + ty_bits // 8)
@@ -2559,11 +2572,14 @@ class CFGBase(Analysis):
                     offset = stack_offset(data.addr)
                     if offset is not None:
                         read = byte_range(offset, pyvex.get_type_size(data.ty))
-                        if any(
-                            pos >= caller_stack and pos not in clean_stack and pos not in spilled_stack for pos in read
-                        ):
-                            # the caller's stack: its locals, or the stack arguments it passed
+                        unwritten = [pos for pos in read if pos not in clean_stack and pos not in spilled_stack]
+                        if any(pos < 0 or pos >= caller_stack for pos in unwritten):
+                            # at or above the stack arguments: the caller's stack; below the stack pointer at entry:
+                            # the frame or red zone of the code that jumped here
                             return False
+                        if unwritten:
+                            # the return address, which may only be returned to
+                            return_addresses.add(stmt.tmp)
                         spills = {spilled_stack[pos] for pos in read if pos in spilled_stack}
                         if spills:
                             # loading a spilled register back gives its value at entry again
@@ -2578,9 +2594,11 @@ class CFGBase(Analysis):
                     and stack_offset(data.args[0]) is not None
                     and isinstance(data.args[1], pyvex.expr.Const)
                 ):
-                    delta = data.args[1].con.value
+                    # VEX writes a negative displacement as an unsigned constant: rsp - 8 is Add64(rsp, 0xff..f8)
+                    con = data.args[1].con
+                    delta = con.value - (1 << con.size) if con.value >> (con.size - 1) else con.value
                     sp_offsets[stmt.tmp] = stack_offset(data.args[0]) + (delta if "Add" in data.op else -delta)
-                if any(tmp in entry_values for tmp in uses(data)):
+                if any(tmp in entry_values or tmp in return_addresses for tmp in uses(data)):
                     return False
                 if any(tmp in flag_values for tmp in uses(data)):
                     flag_values.add(stmt.tmp)
@@ -2620,7 +2638,7 @@ class CFGBase(Analysis):
                         spilled_stack.pop(pos, None)
             elif isinstance(stmt, pyvex.stmt.Exit) and uses_entry_value(stmt.guard):
                 return False
-        return not uses_entry_value(irsb.next)
+        return not uses_entry_value(irsb.next, allow_return_address=True)
 
     def _eh_frame_function_starts(self, candidates: set[int], entered: dict[int, bool]) -> set[int]:
         """
@@ -2633,6 +2651,18 @@ class CFGBase(Analysis):
         """
 
         return set()
+
+    def _eh_frame_chunk_explained_by_table(self, addr: int) -> bool:
+        """
+        Checks if `addr` is an FDE start that was absorbed as a cold part only for a reason that a jump through a table
+        explains: it returns, and it does not jump back into the function it was absorbed into. Never by default;
+        CFGFast trusts ELF FDEs when eh_frame and eh_frame_boundaries are enabled.
+
+        :param addr:    The address to check.
+        :return:        True if `addr` is such an absorbed FDE start.
+        """
+
+        return False
 
     def _eh_frame_denies_function_start(self, addr: int) -> bool:
         """

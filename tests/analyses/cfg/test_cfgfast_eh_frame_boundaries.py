@@ -12,6 +12,8 @@ jumps. Without a boundary at each target, CFGFast absorbs all of them into ``key
 
 ``tailcall_table_dispatch`` is a stripped PIE build of tests_src/tailcall_table_dispatch.c: eight handlers are reached
 only through a table of function pointers, and ``decode`` and every handler end in an indirect jump through that table.
+``tailcall_single_dispatch`` is a stripped non-PIE build of tests_src/tailcall_single_dispatch.c: only ``dispatch``
+jumps through the table, so every handler is absorbed as a cold part of it, and the table is not relocated.
 ``computed_goto_label_table`` and ``computed_goto_stateless_labels`` are computed gotos whose label tables are encoded
 like tables of function pointers.
 """
@@ -36,6 +38,9 @@ NOCET_KEY_VERIFY = 0x401530
 # op_done, op_seg, op_bad, op_vex, op_lock, op_rep, op_size, op_rex
 TABLE_HANDLERS = {0x401170, 0x401180, 0x4011D0, 0x4011E0, 0x401210, 0x401250, 0x401290, 0x4012D0}
 TABLE_DECODE = 0x401320
+# op_done, op_lock, op_rep, op_seg, op_size, op_rex, op_bad, op_vex
+SINGLE_DISPATCH_HANDLERS = {0x401150, 0x401160, 0x401170, 0x401180, 0x4011A0, 0x4011B0, 0x4011D0, 0x4011E0}
+SINGLE_DISPATCH = 0x401210
 # op_halt, op_inc, op_dec, op_dbl, op_neg: labels of run(), aligned to 16 bytes like function entries
 COMPUTED_GOTO_LABELS = {0x401160, 0x401190, 0x4011A0, 0x4011B0, 0x4011C0}
 # op1, op0: labels of dispatch() that only set the return value and return
@@ -111,6 +116,18 @@ class TestCfgFastEhFrameBoundaries(unittest.TestCase):
             cfg = self._cfg("tailcall_table_dispatch", **kwargs)
             assert set(cfg.kb.functions).issuperset(TABLE_HANDLERS)
             assert not cfg.kb.functions[TABLE_DECODE].block_addrs_set & TABLE_HANDLERS
+
+    def test_functions_dispatched_from_one_function_are_kept(self):
+        # every jump to a handler comes from dispatch(), so each one is absorbed as a cold part of it; only .eh_frame
+        # tells that they are functions, since the table of a non-PIE binary is not relocated
+        cfg = self._cfg("tailcall_single_dispatch")
+        assert all(cfg._eh_frame_chunks[addr] == {"conditional_only"} for addr in SINGLE_DISPATCH_HANDLERS)
+        assert set(cfg.kb.functions).issuperset(SINGLE_DISPATCH_HANDLERS)
+        assert all(cfg.kb.functions[addr].returning for addr in SINGLE_DISPATCH_HANDLERS)
+        assert not cfg.kb.functions[SINGLE_DISPATCH].block_addrs_set & SINGLE_DISPATCH_HANDLERS
+        # without trusted FDEs nothing tells them apart from the cases of a switch
+        cfg = self._cfg("tailcall_single_dispatch", eh_frame_boundaries=False)
+        assert not set(cfg.kb.functions) & SINGLE_DISPATCH_HANDLERS
 
     def test_computed_goto_labels_are_not_functions(self):
         # the label table of a computed goto is an array of relocated pointers too, but a label continues its
@@ -195,6 +212,20 @@ class TestEnteredLikeAFunction(unittest.TestCase):
         assert not self._entered(bytes.fromhex("c644240801488b442408c3"))  # mov byte [rsp+8], 1; mov rax, [rsp+8]; ret
         # reading back what it stored is fine
         assert self._entered(bytes.fromhex("48894c2408488b442408c3"))  # mov [rsp+8], rcx; mov rax, [rsp+8]; ret
+        # VEX writes rsp - 8 + 0x18 as Add64(Add64(rsp, 0xff..f8), 0x18), which is rsp + 0x10
+        assert not self._entered(bytes.fromhex("488d4424f8488b4018c3"))  # lea rax, [rsp-8]; mov rax, [rax+0x18]; ret
+
+    def test_loads_below_the_stack_pointer(self):
+        # the red zone of the code that jumped here
+        assert not self._entered(bytes.fromhex("488b4424f0c3"))  # mov rax, [rsp-0x10]; ret
+        # a leaf function may save a register in its own red zone and restore it
+        # mov [rsp-8], rbx; mov rbx, rdi; mov rax, rbx; mov rbx, [rsp-8]; ret
+        assert self._entered(bytes.fromhex("48895c24f84889fb4889d8488b5c24f8c3"))
+
+    def test_uses_the_return_address_only_to_return(self):
+        # a local at the stack pointer of the code that jumped here
+        assert not self._entered(bytes.fromhex("488b0424c3"))  # mov rax, [rsp]; ret
+        assert not self._entered(bytes.fromhex("8b442404c3"))  # mov eax, [rsp+4]; ret
 
 
 if __name__ == "__main__":
