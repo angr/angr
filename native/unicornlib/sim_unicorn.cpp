@@ -1275,10 +1275,11 @@ std::set<vex_stmt_details_t> State::get_list_of_dep_stmts(const vex_stmt_details
 }
 
 void State::get_register_value(uint64_t vex_reg_offset, uint8_t *out_reg_value, bool from_saved_context) const {
+	memset(out_reg_value, 0, MAX_REGISTER_BYTE_SIZE);
 	// Check if VEX register is actually a CPU flag
 	auto cpu_flags_entry = cpu_flags.find(vex_reg_offset);
 	if (cpu_flags_entry != cpu_flags.end()) {
-		uint64_t reg_value;
+		uint64_t reg_value = 0;
 		if (from_saved_context) {
 			uc_context_reg_read(saved_regs, cpu_flags_entry->second.first, &reg_value);
 		}
@@ -1286,35 +1287,36 @@ void State::get_register_value(uint64_t vex_reg_offset, uint8_t *out_reg_value, 
 			uc_reg_read(uc, cpu_flags_entry->second.first, &reg_value);
 		}
 		reg_value &= cpu_flags_entry->second.second;
-		if (reg_value == 0) {
-			memset(out_reg_value, 0, MAX_REGISTER_BYTE_SIZE);
-		}
-		else {
+		if (reg_value != 0) {
 			// The flag is not 0 so we shift right until first non-zero bit is in LSB so that value of flag register
 			// will be set correctly when re-executing
 			for (int i = 1; i < MAX_REGISTER_BYTE_SIZE && ((reg_value & 1) == 0); i++) {
 				reg_value >>= i;
 			}
-			memcpy(out_reg_value, (uint8_t *)&reg_value, MAX_REGISTER_BYTE_SIZE);
+			memcpy(out_reg_value, (uint8_t *)&reg_value, sizeof(reg_value));
 		}
 	}
 	else {
-		uint8_t reg_val[MAX_REGISTER_BYTE_SIZE];
-		uint32_t val_offset = 0;
-		auto closest_reg_offset = vex_to_unicorn_map.lower_bound(vex_reg_offset);
+		// Find the register that contains the offset. The offset of a sub-register can be in the middle of the
+		// register.
+		auto reg_entry = vex_to_unicorn_map.upper_bound(vex_reg_offset);
+		if (reg_entry == vex_to_unicorn_map.begin()) {
+			return;
+		}
+		reg_entry--;
+		uint64_t val_offset = vex_reg_offset - reg_entry->first;
+		uint64_t reg_size = reg_entry->second.second;
+		if ((val_offset >= reg_size) || (reg_size > MAX_REGISTER_BYTE_SIZE)) {
+			return;
+		}
+		uint8_t reg_val[MAX_REGISTER_BYTE_SIZE] = {0};
 		if (from_saved_context) {
-			uc_context_reg_read(saved_regs, vex_to_unicorn_map.at(closest_reg_offset->first).first, reg_val);
+			uc_context_reg_read(saved_regs, reg_entry->second.first, reg_val);
 		}
 		else {
-			uc_reg_read(uc, vex_to_unicorn_map.at(closest_reg_offset->first).first, reg_val);
+			uc_reg_read(uc, reg_entry->second.first, reg_val);
 		}
-		if (closest_reg_offset->first != vex_reg_offset) {
-			// Dependency is a sub-register that starts in middle of larger register. Adjust offset to start copying
-			// from
-			closest_reg_offset--;
-			val_offset = vex_reg_offset - closest_reg_offset->first;
-		}
-		memcpy(out_reg_value, reg_val + val_offset, MAX_REGISTER_BYTE_SIZE - val_offset);
+		memcpy(out_reg_value, reg_val + val_offset, reg_size - val_offset);
 	}
 	return;
 }
