@@ -328,6 +328,9 @@ impl Uses<'_> {
                 if let Some(g) = &d.guard {
                     self.expr(g, stmt_idx, in_block);
                 }
+                if let Some(a) = &d.maddr {
+                    self.expr(a, stmt_idx, in_block);
+                }
             }
             ExprInner::VEXCCallExpression { operands, .. } => {
                 for o in operands {
@@ -545,6 +548,9 @@ impl ExtraDefs<'_> {
                 }
                 if let Some(g) = &d.guard {
                     self.expr(g, stmt_idx, in_block);
+                }
+                if let Some(a) = &d.maddr {
+                    self.expr(a, stmt_idx, in_block);
                 }
             }
             ExprInner::VEXCCallExpression { operands, .. } => {
