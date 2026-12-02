@@ -392,6 +392,17 @@ class TestSSEBitwiseSelect(unittest.TestCase):
         assert result.iftrue == b
         assert result.iffalse == a
 
+    def test_integer_lane_compare_mask_is_not_a_scalar_condition(self):
+        """(A & mask) | (B & ~mask) with an integer lane compare as the mask (pcmpeqb) selects byte by byte."""
+        x = VirtualVariable(1, 10, 128, category=VirtualVariableCategory.REGISTER, oident=224)
+        a = VirtualVariable(2, 11, 128, category=VirtualVariableCategory.REGISTER, oident=256)
+        zero = Const(3, 0, 128)
+        mask = BinaryOp(4, "CmpEQV", [zero, x], False, bits=128, vector_count=16, vector_size=8)
+        not_mask = UnaryOp(5, "BitwiseNeg", mask, bits=128)
+        arm_a = BinaryOp(6, "And", [a, mask], False, bits=128)
+        arm_x = BinaryOp(7, "And", [x, not_mask], False, bits=128)
+        assert self._opt(BinaryOp(8, "Or", [arm_a, arm_x], False, bits=128)) is None
+
     def test_extract_ite_narrowing_keeps_branch_order(self):
         """Extract(ITE(c, a, b), 8@0) -> ITE(c, Extract(a), Extract(b))."""
         a = Const(1, 10, 32)
