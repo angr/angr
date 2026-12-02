@@ -214,7 +214,7 @@ class HeavyVEXMixin(SuccessorsEngine, ClaripyDataMixin, SimStateStorageMixin, VE
                     strict_block_end=strict_block_end,
                 )
                 # the statement loop of VM deobfuscation needs the disassembly of this block
-                self.state.globals["cur_bbl"] = self.state.block(addr)
+                self.state.globals["cur_bbl"] = self._block_for_disassembly(addr, irsb)
 
                 irsb = self._relift_around_nodecode(irsb, addr, insn_bytes, thumb, size, num_inst,
                                                     extra_stop_points, opt_level, strict_block_end)
@@ -440,6 +440,19 @@ class HeavyVEXMixin(SuccessorsEngine, ClaripyDataMixin, SimStateStorageMixin, VE
 
         return super()._instrument_vex_expr(result)
 
+    def _block_for_disassembly(self, addr, irsb):
+        """
+        Get the Block of an IRSB that was lifted from the state. A Block reads its bytes from the loader memory, so we
+        pass the bytes from the state when the loader memory does not have the code.
+        """
+        _, size, _ = self._load_bytes(addr, 1, clemory=self.project.loader.memory)
+        if size:
+            return self.state.block(addr)
+        if not irsb.size:
+            return None
+        data = bytes(self.state.memory.concrete_load(addr, irsb.size))
+        return self.state.block(addr, byte_string=data) if data else None
+
     def _relift_around_nodecode(
         self, irsb, addr, insn_bytes, thumb, size, num_inst, extra_stop_points, opt_level, strict_block_end
     ):
@@ -464,7 +477,7 @@ class HeavyVEXMixin(SuccessorsEngine, ClaripyDataMixin, SimStateStorageMixin, VE
                 opt_level=opt_level,
                 strict_block_end=strict_block_end,
             )
-            self.state.globals["cur_bbl"] = self.state.block(addr)
+            self.state.globals["cur_bbl"] = self._block_for_disassembly(addr, new_irsb)
             return new_irsb
 
         try:
