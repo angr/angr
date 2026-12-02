@@ -61,6 +61,25 @@ class TestFunctionBlockIdDisc(unittest.TestCase):
         assert func._graph.to_bytes()[0] == 2
         assert func.size == 12
 
+    def test_context_nodes_without_edges_are_graph_nodes(self):
+        func = _func()
+        a = BlockNode(0x1000, 2, block_id=BlockID(0x1000, (0x2000, 0x1000), "normal"))
+        b = BlockNode(0x1000, 2, block_id=BlockID(0x1000, (0x3000, 0x1000), "normal"))
+        # an indirect jump with an unknown target in two calling contexts
+        func.transit_to(a, None, outside=True, ins_addr=0x1000)
+        func.transit_to(b, None, outside=True, ins_addr=0x1000)
+
+        assert func.jumpout_sites == [a, b]
+        assert all(site.successors() == [] for site in func.jumpout_sites)
+        assert set(func.transition_graph.nodes()) == {a, b}
+        assert func.block_addrs_set == {0x1000}
+
+        # a node without a block ID that shares its address with a registered node stays out of the graph
+        func2 = _func()
+        func2.register(True, BlockNode(0x1000, 2))
+        func2.register(True, BlockNode(0x1000, 4))
+        assert func2.transition_graph.number_of_nodes() == 1
+
     def test_cfgenode_is_canonical(self):
         func = _func()
         bid = BlockID(0x1000, None, "normal", vm_vpc=7)
