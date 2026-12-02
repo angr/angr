@@ -531,10 +531,12 @@ class StructurerBase(Analysis):
         def _dummy(node, parent=None, index=None, label=None, **kwargs):
             return
 
+        # a break inside a switch-case construct leaves the switch-case construct instead of the loop
         handlers = {
             ailment.Block: _rewrite_conditional_jump_to_break,
             LoopNode: _dummy,
             SwitchCaseNode: _dummy,
+            IncompleteSwitchCaseNode: _dummy,
         }
 
         walker = SequenceWalker(handlers=handlers)
