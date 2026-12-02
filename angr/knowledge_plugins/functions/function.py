@@ -1847,9 +1847,11 @@ class Function(Serializable):
         """
         kind, addr, size, thumb = _node_key(node)
         prev_startpoint = self._graph.startpoint
-        idx, created, new_local, changed = self._graph.register_node(
-            is_local, kind, addr, size, thumb, _node_delta(node), self._node_disc(node)
-        )
+        delta, disc = _node_delta(node), self._node_disc(node)
+        idx, created, new_local, changed = self._graph.register_node(is_local, kind, addr, size, thumb, delta, disc)
+        if created and disc:
+            # In VM deobfuscation each context of a block is a node of the graph
+            self._graph.add_node(kind, addr, size, thumb, delta, disc)
         if prev_startpoint is not None and self._graph.startpoint != prev_startpoint:
             # in VM deobfuscation the entry block may be a hook, so we keep the chosen startpoint
             self._graph.startpoint = prev_startpoint
