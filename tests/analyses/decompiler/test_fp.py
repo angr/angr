@@ -1530,6 +1530,13 @@ class TestFloat128Arg(unittest.TestCase):
         assert "return a0 * 3.0;" in text, text
 
 
+def test_float_constant_that_looks_like_an_address_is_not_a_symbol_reference():
+    # FLT_MIN + 1.0f: the bit pattern of FLT_MIN is 0x800000, where the loader maps a symbol
+    text = _decompile_scoped(os.path.join(bin_location, "tests", "x86_64", "libm.so.6"), 0x475150)
+    assert "1.1754943508222875e-38f + 1.0f" in text, text
+    assert "_rtld_global_ro" not in text, text
+
+
 if __name__ == "__main__":
     unittest.main()
 
