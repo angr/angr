@@ -3166,6 +3166,34 @@ class VMDeobfuscation(Analysis):
             and getattr(node.block_id, "vm_vpc", None) is None
         )
 
+    def _retarget_early_exits(self, irsb, last_exit_idx, successors):
+        """
+        Point each exit statement before the last exit statement at the synthetic address of the successor that it
+        reaches. An example is the retry exit of a lock-prefixed instruction.
+
+        :return: The new statements, and the successors that the last exit statement and the jump target reach.
+        """
+        last_exit = irsb.statements[last_exit_idx]
+        # the last exit statement and the jump target keep their successors
+        kept = {(last_exit.dst.value, getattr(last_exit.dst, "block_id", None))}
+        if isinstance(irsb.next, pyvex.expr.Const):
+            kept.add((irsb.next.con.value, getattr(irsb.next.con, "block_id", None)))
+        addr_const = U64 if self.project.arch.bits == 64 else U32
+        statements = list(irsb.statements)
+        remaining = list(successors)
+        for idx, stmt in enumerate(statements[:last_exit_idx]):
+            if not isinstance(stmt, pyvex.stmt.Exit) or stmt.jumpkind != "Ijk_Boring":
+                continue
+            target = stmt.dst.value, getattr(stmt.dst, "block_id", None)
+            reached = [succ for succ in remaining if (succ.addr, succ.block_id) == target]
+            if target in kept or len(reached) != 1:
+                continue
+            statements[idx] = pyvex.stmt.Exit(
+                stmt.guard, addr_const(self.convert_addr_to_int(*target)), stmt.jk, stmt.offsIP
+            )
+            remaining.remove(reached[0])
+        return statements, remaining
+
     def create_new_node_with_block_id_addr(self, old_node, new_model, old_graph, new_block_id_embed_dict, end_node_block_ids,
                                            decomp_function_addresses=[],
                                            calls_as_rets={}):
@@ -3199,11 +3227,18 @@ class VMDeobfuscation(Analysis):
             elif old_node.irsb.jumpkind == "Ijk_Ret" and not successors[0].is_simprocedure and successors[0].addr not in decomp_function_addresses:
                 new_jumpkind = "Ijk_Boring"
 
+            orig_exit_stmt, orig_exit_stmt_idx = self.find_exit_stmt(old_node.irsb)
+            # the successors that the last exit statement and the jump target reach
+            branch_successors = successors
+            if orig_exit_stmt and len(successors) > 2:
+                new_statements, branch_successors = self._retarget_early_exits(
+                    old_node.irsb, orig_exit_stmt_idx, successors
+                )
+
             same_ip = False
-            if len(successors) == 2 and successors[0].addr == successors[1].addr:
+            if len(branch_successors) == 2 and branch_successors[0].addr == branch_successors[1].addr:
                 same_ip = True
 
-            orig_exit_stmt, orig_exit_stmt_idx = self.find_exit_stmt(old_node.irsb)
             # replace indirect jumps that are acutally a branch, by adding exit statement
             if len(successors) == 2 and not orig_exit_stmt and not same_ip:
                 new_jumpkind = "Ijk_Boring"
@@ -3249,21 +3284,45 @@ class VMDeobfuscation(Analysis):
 
                 old_node.irsb.tyenv.types.append('Ity_I1')
 
-            elif len(successors) == 2 and orig_exit_stmt and (not same_ip or is_same_ip_branch(old_node.irsb)):
+            elif len(branch_successors) == 2 and orig_exit_stmt and (not same_ip or is_same_ip_branch(old_node.irsb)):
                 # For existing branches we need to replace the addrs with the new hashed addresses
                 true_addr_block_id = None
                 false_addr_block_id = None
-                for succ in successors:
-                    if succ.addr == orig_exit_stmt.dst.value and succ.block_id == orig_exit_stmt.dst.block_id:
-                        true_addr_block_id = succ.block_id
-                    elif succ.addr == old_node.irsb.next.con.value and succ.block_id == old_node.irsb.next.con.block_id:
-                        false_addr_block_id = succ.block_id
-                    else:
-                        debug_trap("unexpected state (vm_deobfuscation.py:2535)")
+                if isinstance(old_node.irsb.next, pyvex.expr.Const):
+                    false_addr = old_node.irsb.next.con.value
+                    for succ in branch_successors:
+                        if succ.addr == orig_exit_stmt.dst.value and succ.block_id == orig_exit_stmt.dst.block_id:
+                            true_addr_block_id = succ.block_id
+                        elif succ.addr == false_addr and succ.block_id == old_node.irsb.next.con.block_id:
+                            false_addr_block_id = succ.block_id
+                        else:
+                            debug_trap("unexpected state (vm_deobfuscation.py:2535)")
+                else:
+                    # The block ends with an indirect jump or a ret. The successor that the exit statement does not
+                    # reach is the only target of the jump, so we jump to it directly.
+                    exit_succs = [
+                        succ
+                        for succ in branch_successors
+                        if succ.addr == orig_exit_stmt.dst.value and succ.block_id == orig_exit_stmt.dst.block_id
+                    ]
+                    next_succs = [succ for succ in branch_successors if succ not in exit_succs]
+                    next_block_id = getattr(old_node.irsb.next, "block_id", None)
+                    if (
+                        len(exit_succs) != 1
+                        or len(next_succs) != 1
+                        or next_block_id not in (None, next_succs[0].block_id)
+                    ):
+                        raise AngrAnalysisError(
+                            f"{old_node!r} has the exit {orig_exit_stmt} and jumps to {old_node.irsb.next}, and we "
+                            f"cannot tell which of its successors each of them reaches: {successors!r}"
+                        )
+                    true_addr_block_id = exit_succs[0].block_id
+                    false_addr = next_succs[0].addr
+                    false_addr_block_id = next_succs[0].block_id
 
                 true_addr_int = self.convert_addr_to_int(orig_exit_stmt.dst.value, true_addr_block_id)
 
-                false_addr_int = self.convert_addr_to_int(old_node.irsb.next.con.value, false_addr_block_id)
+                false_addr_int = self.convert_addr_to_int(false_addr, false_addr_block_id)
 
                 # a synthetic address is as wide as the architecture, so we pick the constant type by `arch.bits`
                 addr_const = U64 if self.project.arch.bits == 64 else U32
