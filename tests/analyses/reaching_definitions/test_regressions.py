@@ -246,7 +246,6 @@ class TestRDARegressions(TestCase):
         read_insns = {u.ins_addr for u in rda.all_uses.get_uses(dl_defs[0])}
         assert 0x7 in read_insns, f"PUT(dl) is not used by the `test dl, dl` at 0x7; uses at {read_insns}"
 
-
     def test_dirty_call_operands_are_uses(self):
         # out 0x96, eax ; ret. The dirty call does not have a handler.
         project = angr.load_shellcode(bytes.fromhex("e796c3"), arch="AMD64")
