@@ -202,7 +202,7 @@ class SSEBitwiseSelect(PeepholeOptimizationExprBase):
             "CmpNEV": "CmpNE",
         }
         cmp_ops = set(vector_to_scalar.keys())
-        if isinstance(expr, BinaryOp) and expr.op in cmp_ops:
+        if isinstance(expr, BinaryOp) and expr.op in cmp_ops and expr.floating_point:
             op = expr.op
             if negated:
                 negate_map = {
