@@ -20,6 +20,8 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::OnceLock;
 
+use pyo3::Borrowed;
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 // ---------------------------------------------------------------------------
@@ -167,6 +169,18 @@ pub enum JumpKind {
     SysInt210 = 0x1A1C,
     #[strum(serialize = "Ijk_Sys_sysenter")]
     SysSysenter = 0x1A1D,
+}
+
+/// Extracts a jump kind from its libVEX / pyvex name (a Python `str` such as `"Ijk_Boring"`).
+/// A name this enum does not list is a `ValueError`.
+impl<'py> FromPyObject<'_, 'py> for JumpKind {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'_, 'py, PyAny>) -> Result<Self, Self::Error> {
+        let name: String = obj.extract()?;
+        name.parse()
+            .map_err(|_| PyValueError::new_err(format!("unknown jump kind {name}")))
+    }
 }
 
 impl JumpKind {

@@ -3093,7 +3093,10 @@ impl<'py> IrReader for PyReader<'py> {
     }
 
     fn jumpkind(&self) -> JumpKind {
-        self.jumpkind_name().parse().unwrap_or_default()
+        self.irsb
+            .getattr("jumpkind")
+            .and_then(|j| j.extract())
+            .unwrap_or_default()
     }
 
     fn jumpkind_name(&self) -> String {
@@ -3157,11 +3160,7 @@ impl<'py> IrReader for PyReader<'py> {
             "Exit" => StmtKind::Exit {
                 guard: stmt.getattr("guard")?.unbind(),
                 dst: stmt.getattr("dst")?.unbind(),
-                jk: stmt
-                    .getattr("jumpkind")?
-                    .extract::<String>()?
-                    .parse()
-                    .unwrap_or_default(),
+                jk: stmt.getattr("jumpkind")?.extract().unwrap_or_default(),
             },
             "LoadG" => {
                 let dst: u32 = stmt.getattr("dst")?.extract()?;
