@@ -134,14 +134,12 @@ def _array_element(fields: dict[int, SimType], arch) -> SimType | None:
     return first
 
 
-def _build_struct(fields: dict[int, SimType], arch, name: str | None) -> SimStruct:
+def fill_struct(s: SimStruct, fields: dict[int, SimType], arch) -> None:
     """
-    Build a SimStruct from a mapping from byte offsets to field types.
+    Add fields to an empty packed SimStruct from a mapping from byte offsets to field types.
 
     We fill the gaps between fields with padding fields, which are char arrays.
     """
-    # we pack the struct and add explicit padding so that unaligned fields keep their offsets
-    s = SimStruct({}, name=name, pack=True).with_arch(arch)
     next_offset = 0
     for offset in sorted(fields):
         if offset > next_offset:
@@ -151,12 +149,37 @@ def _build_struct(fields: dict[int, SimType], arch, name: str | None) -> SimStru
         field_ty = fields[offset]
         s.fields[f"field_{offset:x}"] = field_ty
         next_offset = offset + (_byte_size(field_ty, arch) or 1)
+
+
+def _build_struct(fields: dict[int, SimType], arch, name: str | None) -> SimStruct:
+    """Build a SimStruct from a mapping from byte offsets to field types."""
+    # we pack the struct and add explicit padding so that unaligned fields keep their offsets
+    s = SimStruct({}, name=name, pack=True).with_arch(arch)
+    fill_struct(s, fields, arch)
     return s
 
 
 def pointer_to_layout(fields: dict[int, SimType], arch) -> SimTypePointer:
     """Build a pointer to a struct from a mapping from byte offsets to field types."""
     return SimTypePointer(_build_struct(fields, arch, None)).with_arch(arch)
+
+
+def pointee_field_candidates(types: Sequence[SimType], arch) -> dict[int, list[SimType]]:
+    """For the pointees of several pointer types, returns a dict of byte offsets -> the field types at the offsets."""
+    collected: dict[int, list[SimType]] = {}
+    for ty in types:
+        fields = _pointee_fields(ty, arch)
+        if not fields:
+            continue
+        for offset, field_ty in fields.items():
+            collected.setdefault(offset, []).append(field_ty)
+    return collected
+
+
+def layout_of_candidates(collected: dict[int, list[SimType]], arch) -> dict[int, SimType]:
+    """Pick the best candidate type at each offset, and drop each field that starts inside an earlier field."""
+    best = {offset: _best_field(cands, arch) for offset, cands in collected.items()}
+    return _resolve_overlaps(best, arch)
 
 
 def union_pointer_struct_types(types: Sequence[SimType], arch, name: str | None = None) -> SimTypePointer | None:
@@ -172,19 +195,11 @@ def union_pointer_struct_types(types: Sequence[SimType], arch, name: str | None 
     :return:      A pointer to the merged struct, a pointer to the element type if the merged layout is an array, or
                   None if the input types have no fields.
     """
-    collected: dict[int, list[SimType]] = {}
-    for ty in types:
-        fields = _pointee_fields(ty, arch)
-        if not fields:
-            continue
-        for offset, field_ty in fields.items():
-            collected.setdefault(offset, []).append(field_ty)
-
+    collected = pointee_field_candidates(types, arch)
     if not collected:
         return None
 
-    best = {offset: _best_field(cands, arch) for offset, cands in collected.items()}
-    resolved = _resolve_overlaps(best, arch)
+    resolved = layout_of_candidates(collected, arch)
     if not resolved:
         return None
 
