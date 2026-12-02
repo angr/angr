@@ -2664,6 +2664,17 @@ class CFGBase(Analysis):
 
         return False
 
+    def _eh_frame_start_containing(self, addr: int) -> int | None:
+        """
+        The start of the trusted FDE that contains `addr` after its start, if any. None by default; CFGFast trusts ELF
+        FDEs when eh_frame and eh_frame_boundaries are enabled.
+
+        :param addr:    The address to look up.
+        :return:        The FDE start, or None.
+        """
+
+        return None
+
     def _eh_frame_denies_function_start(self, addr: int) -> bool:
         """
         Checks if trusted .eh_frame says that `addr` is not a function start: it lies inside an FDE after its start, or
@@ -2685,7 +2696,8 @@ class CFGBase(Analysis):
         :param functions:   The function manager being rebuilt.
         :param func_addr:   Address of the jump-table-targeted function.
         :param owners:      Addresses of the functions that own the jump tables reaching it.
-        :return:            True if the function returns and none of its blocks jumps into the body of an owner.
+        :return:            True if the function returns, none of its blocks jumps into the body of an owner, and none
+                            of its blocks lies inside the FDE of another function.
         """
 
         if functions.is_func_nonreturning(func_addr):
@@ -2693,6 +2705,11 @@ class CFGBase(Analysis):
         func = functions.get_by_addr(func_addr)
         owners = owners - {func_addr}
         for block_addr in func.block_addrs_set:
+            # a cold part may continue a function other than the owner of the table (identical cold parts of two
+            # functions merged into one), and tracing gives it the blocks of that function it jumps to
+            fde_start = self._eh_frame_start_containing(block_addr)
+            if fde_start is not None and fde_start != func_addr and functions.contains_addr(fde_start):
+                return False
             for node in self.model.nodes_by_addr(block_addr):
                 for succ, jumpkind in self.model.get_successors_and_jumpkinds(node):
                     # jumping to another function's entry is a tail call, not a jump back into its body

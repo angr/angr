@@ -2971,6 +2971,11 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         reasons = self._eh_frame_chunks.get(addr)
         if reasons is not None and reasons != self._TABLE_EXPLAINED_CHUNK_REASONS:
             return True
+        return self._eh_frame_start_containing(addr) is not None
+
+    def _eh_frame_start_containing(self, addr: int) -> int | None:
+        if not self._trusts_eh_frame_boundaries():
+            return None
         if self._eh_frame_ranges is None:
             self._eh_frame_ranges = sorted(
                 (hint.addr, hint.addr + hint.size)
@@ -2979,7 +2984,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             )
         idx = bisect.bisect_right(self._eh_frame_ranges, (addr, float("inf"))) - 1
         # every FDE whose start is not after addr; FDEs do not nest, so only the closest can contain it
-        return idx >= 0 and self._eh_frame_ranges[idx][0] < addr < self._eh_frame_ranges[idx][1]
+        if idx >= 0 and self._eh_frame_ranges[idx][0] < addr < self._eh_frame_ranges[idx][1]:
+            return self._eh_frame_ranges[idx][0]
+        return None
 
     def _absorb_eh_frame_chunks(self) -> None:
         """
@@ -3039,6 +3046,14 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 if found
             )
             if reasons:
+                # Recorded, not a reason to absorb: a chunk whose blocks lie inside the FDE of another function
+                # continues that function (identical cold parts of two functions merged into one), so it is not a
+                # function that a table dispatches to, whichever function owns the table.
+                if any(
+                    self._eh_frame_start_containing(block_addr) not in (None, addr)
+                    for block_addr in func.block_addrs_set
+                ):
+                    reasons |= {"inside_another_fde"}
                 l.debug("FDE start %#x is a chunk of function %#x; absorbing it.", addr, owner)
                 del self.kb.functions[addr]
                 self._eh_frame_boundary_addrs.discard(addr)

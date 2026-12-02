@@ -145,6 +145,8 @@ class TestCfgFastEhFrameBoundaries(unittest.TestCase):
         cfg = self._cfg("tailcall_dispatch_nocet")
         # inside the FDE of key_verify.cold, after its start
         assert cfg._eh_frame_denies_function_start(KEY_VERIFY_COLD + 1)
+        assert cfg._eh_frame_start_containing(KEY_VERIFY_COLD + 1) == KEY_VERIFY_COLD
+        assert cfg._eh_frame_start_containing(KEY_VERIFY_COLD) is None
         # key_verify.cold was absorbed only because every jump to it is conditional, which a jump through a table
         # would explain too
         assert cfg._eh_frame_chunks[KEY_VERIFY_COLD] == {"conditional_only"}
@@ -156,6 +158,7 @@ class TestCfgFastEhFrameBoundaries(unittest.TestCase):
         # untrusted FDEs deny nothing
         cfg = self._cfg("tailcall_dispatch_nocet", eh_frame_boundaries=False)
         assert not cfg._eh_frame_denies_function_start(KEY_VERIFY_COLD + 1)
+        assert cfg._eh_frame_start_containing(KEY_VERIFY_COLD + 1) is None
 
 
 class TestEnteredLikeAFunction(unittest.TestCase):
