@@ -116,6 +116,13 @@ def build_image(pdata: bool = True) -> bytes:
         put(VMP + 0x780, b"\xeb\xfe")
         functions.append((n, n + 0x180))
         callees.append(n)
+    else:
+        # u is virtualized as a whole and has no direct caller. u follows the end and the padding of another function.
+        u = TEXT + 0x700
+        put(u - 8, b"\xc3" + b"\x90" * 7)
+        put(u, b"\xe9" + rel32(BASE + u, 5, BASE + THEMIDA))
+        # this jump into the VM is inside a virtualized body and does not follow the end of a function
+        put(u + 0x20, b"\x8b\x00\xe9" + rel32(BASE + u + 0x22, 5, BASE + THEMIDA))
     caller = TEXT + 0x380
     code = b"".join(b"\xe8" + rel32(BASE + caller + 5 * i, 5, BASE + c) for i, c in enumerate(callees)) + b"\xc3"
     put(caller, code)
@@ -210,15 +217,29 @@ class TestVMProtectedFunctions(unittest.TestCase):
         for off in (0x10, 0x22, 0x40, 0x45):
             proj.kb.functions.function(BASE + TEXT + off, create=True)
         a = proj.analyses.VMProtectedFunctions()
-        stubs = [TEXT + 4, TEXT + 0x204, TEXT + 0x300, TEXT + 0x400]
+        stubs = [TEXT + 4, TEXT + 0x204, TEXT + 0x300, TEXT + 0x400, TEXT + 0x700]
         assert [f.stub_start - BASE for f in a.functions] == stubs, a.functions
-        assert a.unreachable_stubs == [BASE + TEXT + 0x10]
+        assert a.unreachable_stubs == [BASE + TEXT + 0x10, BASE + TEXT + 0x722]
         f = a.functions[0]
         assert f.function_extent == (BASE + TEXT, BASE + TEXT + 0x45)
         f.exits = a.find_exits(f)
         assert f.native_exits == [BASE + TEXT + 0x40]
         kw = f.vmdeobfuscation_kwargs()
         assert kw["vm_entry_sites"] == [BASE + TEXT + 4, BASE + TEXT + 0x10, BASE + TEXT + 0x15]
+
+    def test_whole_function_entry_without_callers(self):
+        proj = self._project(pdata=False)
+        a = proj.analyses.VMProtectedFunctions()
+        u = next(f for f in a.functions if f.stub_start == BASE + TEXT + 0x700)
+        assert u.function_addr == BASE + TEXT + 0x700 and u.whole_function
+        assert u.later_entry_sites == [BASE + TEXT + 0x722]
+        assert a._follows_function_end(BASE + TEXT + 0x700)
+        assert not a._follows_function_end(BASE + TEXT + 0x722)
+        # a function end without padding counts at an aligned address only
+        cases = ((0x7FC, b"\x90\x90\x90\xc3", True), (0x7F4, b"\xc3", False), (0x7F0, b"\x8d\x76\x00", False))
+        for off, code, expected in cases:
+            proj.loader.memory.store(BASE + TEXT + off, code)
+            assert a._follows_function_end(BASE + TEXT + off + len(code)) is expected, hex(off)
 
     def test_exits(self):
         try:
