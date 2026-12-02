@@ -347,7 +347,7 @@ class Project:
         # Step 1: get the set of libraries we are allowed to use to resolve unresolved symbols
         missing_libs = []
         missing_wincore_dlls = False
-        for requested_lib_name in self.loader.missing_dependencies:
+        for requested_lib_name in sorted(self.loader.missing_dependencies):
             lib_name = _SIM_LIBRARY_COMPATIBILITY_ALIASES.get(requested_lib_name, requested_lib_name)
             try:
                 missing_libs.extend(SIM_LIBRARIES[lib_name])
