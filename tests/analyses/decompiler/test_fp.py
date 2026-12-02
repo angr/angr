@@ -2435,3 +2435,11 @@ def test_double_above_flt_max_narrowed_to_float():
     dec = proj.analyses[Decompiler].prep(fail_fast=True)(cfg.functions[0], cfg=cfg.model)
     assert dec.codegen is not None and dec.codegen.text is not None
     assert "return (float)1e+300;" in dec.codegen.text, dec.codegen.text
+
+
+def test_negated_float_constant_is_not_a_signed_integer():
+    # fldz; fchs under a branch: the negation of a constant was typed as a signed integer, which made the x87
+    # register a long long holding __double_as_longlong(-(0.0))
+    text = _decompile_scoped(os.path.join(bin_location, "tests", "i386", "test_arrays.exe"), 0x40A8EB)
+    assert "double v1;" in text and "long long" not in text, text
+    assert "v1 = -(0.0);" in text and "__double_as_longlong" not in text, text

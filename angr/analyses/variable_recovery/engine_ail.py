@@ -1805,7 +1805,7 @@ class SimEngineVRAIL(
 
         result_size = arg.bits
 
-        if r_inner.data.concrete:
+        if r_inner.data.concrete and not unop.floating_point:
             return RichR(
                 -r_inner.data,
                 typevar=typeconsts.signed_int_type(result_size),
