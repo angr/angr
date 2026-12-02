@@ -90,6 +90,7 @@ def _dummy_bools(condition, condition_mapping, name_suffix=""):
 
 
 _BITWISE_OPS = frozenset({"And", "Or", "Xor"})
+_FP_ARITHMETIC_OPS = frozenset({"Add", "Sub", "Mul", "Div"})
 _FP_FLAGGED_OPS = frozenset({"CmpEQ", "CmpNE", "CmpLT", "CmpLE", "CmpGT", "CmpGE", "Add", "Sub", "Mul", "Div"})
 _CLARIPY_CMP_OPS = frozenset(
     {"__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__", "SLT", "SLE", "SGT", "SGE", "ULT", "ULE", "UGT", "UGE"}
@@ -1144,6 +1145,12 @@ class ConditionProcessor:
             self._condition_mapping[var.args[0]] = condition
             return var
         lambda_expr = _ail2claripy_op_mapping.get(condition.verbose_op)
+        if (
+            isinstance(condition, ailment.Expr.BinaryOp)
+            and condition.floating_point
+            and condition.op in _FP_ARITHMETIC_OPS
+        ):
+            lambda_expr = _ail2claripy_op_mapping["_DUMMY_"]
         if lambda_expr is None:
             # fall back to op
             lambda_expr = _ail2claripy_op_mapping.get(condition.op)

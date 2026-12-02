@@ -121,6 +121,21 @@ class TestConditionProcessor(TestCase):
         back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(int_neg))
         assert isinstance(back, UnaryOp) and back.op == "Neg" and not back.floating_point, back
 
+    def test_float_arithmetic_is_not_integer_arithmetic(self):
+        # x < 3.0f * 0.5f: multiplying the bit patterns of the two constants as integers gives 0
+        arch = archinfo.ArchAMD64()
+        cp = ConditionProcessor(arch, ailment.Manager())
+        x = _vvar(1, 32, 16)
+        for op in ("Add", "Sub", "Mul", "Div"):
+            arith = BinaryOp(4, op, [Const(2, 3.0, 32), Const(3, 0.5, 32)], False, bits=32, floating_point=True)
+            cmp = BinaryOp(5, "CmpLT", [x, arith], False, bits=1, floating_point=True)
+            back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(cmp))
+            assert back.likes(cmp), back
+        # integer arithmetic is still evaluated
+        int_sum = BinaryOp(8, "Add", [Const(6, 3, 32), Const(7, 5, 32)], False, bits=32)
+        back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(int_sum))
+        assert isinstance(back, Const) and back.value == 8, back
+
     def test_signed_comparisons_map_to_signed_claripy_operations(self):
         arch = archinfo.ArchAMD64()
         cp = ConditionProcessor(arch, ailment.Manager())
