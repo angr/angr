@@ -13,7 +13,7 @@ import angr
 from angr.procedures.definitions import msvcr as msvcr_defs
 from angr.utils.graph import as_networkx
 from angr.utils.debug_trap import debug_trap
-from angr.errors import AngrRuntimeError
+from angr.errors import AngrAnalysisError, AngrRuntimeError
 from angr.analyses.cfg.vm_cfg_model import VMCFGModel
 from angr.analyses.cfg.vm_exploration_memo import ExplorationMemo
 from angr.analyses.vm_deobfuscation.data_references import collect_data_references
@@ -3208,6 +3208,12 @@ class VMDeobfuscation(Analysis):
             if len(successors) == 2 and not orig_exit_stmt and not same_ip:
                 new_jumpkind = "Ijk_Boring"
 
+                if not isinstance(old_node.irsb.next, pyvex.expr.RdTmp):
+                    # We can only turn a jump into a branch when the jump target is a tmp
+                    raise AngrAnalysisError(
+                        f"{old_node!r} jumps to the constant {old_node.irsb.next} but has two successors: "
+                        f"{successors!r}"
+                    )
 
                 cmp_tmp_no = len(old_node.irsb.tyenv.types)
                 true_addr_enc = self.convert_addr_to_int(successors[0].addr, successors[0].block_id)
