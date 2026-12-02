@@ -4183,9 +4183,11 @@ def _accepts_scope_stack():
         self.clex._filename = filename
         self.clex._lineno = 1
         self._scope_stack = [{}] if scope_stack is None else scope_stack
+        # Changing the scope invalidates the cached typedef classification.
+        self._typedef_checked_token = None
 
         self.clex.input(text, filename)
-        self._tokens = pycparser.c_parser._TokenStream(self.clex)
+        self._tokens = pycparser.c_parser._TokenStream(self.clex.token)
 
         ast = self._parse_translation_unit_or_empty()
         tok = self._peek()
@@ -4197,9 +4199,11 @@ def _accepts_scope_stack():
         self.clex._filename = filename
         self.clex._lineno = 1
         self._scope_stack = [{}] if scope_stack is None else scope_stack
+        # Changing the scope invalidates the cached typedef classification.
+        self._typedef_checked_token = None
 
         self.clex.input(text, filename)
-        self._tokens = pycparser.c_parser._TokenStream(self.clex)
+        self._tokens = pycparser.c_parser._TokenStream(self.clex.token)
 
         return self._parse_type_name()  # ignore all tokens that follow the type name
 
