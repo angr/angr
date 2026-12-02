@@ -2279,7 +2279,7 @@ class Function(Serializable):
                                     self.prototype or self.calling_convention will be kept untouched.
         """
 
-        libraries: set[SimLibrary]
+        libraries: dict[SimLibrary, None]
 
         if not ignore_binary_name:
             # determine the library name
@@ -2306,13 +2306,13 @@ class Function(Serializable):
                 return False
 
             lib = SIM_LIBRARIES.get(binary_name, None)
-            libraries = set()
+            libraries = {}
             if lib is not None:
-                libraries.update(lib)
+                libraries.update(dict.fromkeys(lib))
 
         else:
             # try all libraries or all libraries that match the given library name hint
-            libraries = set()
+            libraries = {}
             for lib_name, libs in SIM_LIBRARIES.items():
                 # TODO: Add support for syscall libraries. Note that syscall libraries have different function
                 #  prototypes for .has_prototype() and .get_prototype()...
@@ -2320,9 +2320,9 @@ class Function(Serializable):
                     if not isinstance(lib, SimSyscallLibrary):
                         if binary_name_hint:
                             if binary_name_hint.lower() in lib_name.lower():
-                                libraries.add(lib)
+                                libraries[lib] = None
                         else:
-                            libraries.add(lib)
+                            libraries[lib] = None
 
         if not libraries:
             return False
