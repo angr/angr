@@ -1513,4 +1513,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
         if seg is not None:
             return True
         sec = self.project.loader.find_section_containing(offset)
-        return sec is not None
+        if sec is not None:
+            return True
+        # the loader also maps bytes outside of segments and sections, like the headers of a PE image
+        return offset in self.project.loader.memory
