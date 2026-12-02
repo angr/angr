@@ -5485,11 +5485,15 @@ class VMDeobfuscation(Analysis):
                             continue
 
 
-                if not isinstance(stmt, pyvex.stmt.IMark):
-                    for tmp in tmp_replace_dict:
-                        for expr in stmt.expressions:
-                            if expr == tmp:
-                                stmt.replace_expression({expr: tmp_replace_dict[tmp]})
+                if tmp_replace_dict and not isinstance(stmt, pyvex.stmt.IMark):
+                    # we look up the tmps of the statement instead of scanning every recorded copy
+                    replacements = {
+                        expr: tmp_replace_dict[expr]
+                        for expr in stmt.expressions
+                        if isinstance(expr, pyvex.expr.RdTmp) and expr in tmp_replace_dict
+                    }
+                    if replacements:
+                        stmt.replace_expression(replacements)
                 new_statements.append(stmt)
 
             #also make sure the replacements happen for next
