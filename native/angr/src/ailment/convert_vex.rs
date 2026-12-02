@@ -246,12 +246,6 @@ trait IrReader {
     fn block_addr(&self) -> i64;
     fn block_size(&self) -> Option<i64>;
     fn jumpkind(&self) -> JumpKind;
-    /// The block jump kind as the reader names it, for labelling a kind the converter does not
-    /// handle. Differs from `jumpkind()`'s name only when the reader has a name [`JumpKind`]
-    /// does not list (pyvex's Python lifters can produce those).
-    fn jumpkind_name(&self) -> String {
-        self.jumpkind().to_string()
-    }
     fn next_expr(&self) -> Self::E;
 
     fn num_stmts(&self) -> usize;
@@ -2060,7 +2054,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 let didx = self.next_atom();
                 new_dirty_expr(
                     didx,
-                    format!("__unsupported_jumpkind_{}", self.reader.jumpkind_name()),
+                    format!("__unsupported_jumpkind_{jk}"),
                     0,
                     Tags::default(),
                 )
@@ -3093,13 +3087,6 @@ impl<'py> IrReader for PyReader<'py> {
     }
 
     fn jumpkind(&self) -> JumpKind {
-        self.irsb
-            .getattr("jumpkind")
-            .and_then(|j| j.extract())
-            .unwrap_or_default()
-    }
-
-    fn jumpkind_name(&self) -> String {
         self.irsb
             .getattr("jumpkind")
             .and_then(|j| j.extract())
