@@ -27,7 +27,7 @@ use crate::ailment::const_value::ConstValue;
 use crate::ailment::enums::{ConvertType, RoundingMode};
 use crate::ailment::manager::Manager;
 use crate::ailment::tags::{TagExtra, TagKey, Tags};
-use crate::ailment::vex_ffi::{self, IRExpr, IRSB};
+use crate::ailment::vex_ffi::{self, IRExpr, IRSB, JumpKind, LoadGCvt};
 use crate::ailment::vexop::{self, SimOpInfo};
 
 const DEFAULT_STATEMENT: i64 = -2;
@@ -190,12 +190,12 @@ enum StmtKind<E> {
     Exit {
         guard: E,
         dst: E,
-        jk: String,
+        jk: JumpKind,
     },
     LoadG {
         dst: u32,
         dst_bits: u32,
-        cvt: String,
+        cvt: LoadGCvt,
         addr: E,
         alt: E,
         guard: E,
@@ -245,7 +245,7 @@ trait IrReader {
 
     fn block_addr(&self) -> i64;
     fn block_size(&self) -> Option<i64>;
-    fn jumpkind(&self) -> String;
+    fn jumpkind(&self) -> JumpKind;
     fn next_expr(&self) -> Self::E;
 
     fn num_stmts(&self) -> usize;
@@ -1695,7 +1695,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 Ok(false)
             }
             StmtKind::Exit { guard, dst, jk } => {
-                if EXIT_SKIP_JK.contains(&jk.as_str()) {
+                if jk.is_skipped_exit() {
                     return Ok(false); // SkipConversionNotice
                 }
                 // Python arg eval order: ConditionalJump(next_atom(), convert(guard), convert(dst), None).
@@ -1724,7 +1724,9 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 guard,
                 end,
             } => {
-                let (load_bits, convert_bits, signed) = loadg_sizes(&cvt)?;
+                let (load_bits, convert_bits, signed) = cvt
+                    .sizes()
+                    .ok_or_else(|| PyValueError::new_err(format!("unknown LoadG cvt {cvt}")))?;
                 let dst_var = self.make_tmp(dst as i64, dst_bits)?;
                 // Python arg eval order: Load(next_atom(), convert(addr), ...,
                 // guard=convert(guard), alt=convert(alt)).
@@ -1972,9 +1974,9 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
 
         self.vex_stmt_idx = DEFAULT_STATEMENT;
         let jk = self.reader.jumpkind();
-        if jk == "Ijk_Call" || jk.starts_with("Ijk_Sys") {
-            self.emit_call_tail(&jk, &mut statements)?;
-        } else if jk == "Ijk_Boring" {
+        if jk == JumpKind::Call || jk.is_syscall() {
+            self.emit_call_tail(jk, &mut statements)?;
+        } else if jk == JumpKind::Boring {
             if let Some(&pos) = cond_jump_positions.last() {
                 let next = self.reader.next_expr();
                 let false_target = self.convert_expr(&next)?;
@@ -1999,7 +2001,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     },
                 ));
             }
-        } else if jk == "Ijk_Ret" {
+        } else if jk == JumpKind::Ret {
             let ridx = self.next_atom();
             statements.push(new_stmt(
                 ridx,
@@ -2008,7 +2010,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     ret_exprs: Vec::new(),
                 },
             ));
-        } else if jk == "Ijk_SigTRAP" {
+        } else if jk == JumpKind::SigTRAP {
             // int3 -> MSVC __debugbreak() intrinsic: a side-effecting call to
             // an opaque (dirty) intrinsic, mirroring the syscall path.
             let target = {
@@ -2080,7 +2082,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         })
     }
 
-    fn emit_call_tail(&mut self, jk: &str, statements: &mut Vec<AilStatement>) -> PyResult<()> {
+    fn emit_call_tail(&mut self, jk: JumpKind, statements: &mut Vec<AilStatement>) -> PyResult<()> {
         let ret_offset: i64 = self.arch.arch.getattr("ret_offset")?.extract()?;
         let bits = self.arch.bits;
         let ret_name = self.arch.reg_name(ret_offset, bits)?;
@@ -2120,7 +2122,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
             None
         };
 
-        let target = if jk == "Ijk_Call" {
+        let target = if jk == JumpKind::Call {
             let next = self.reader.next_expr();
             self.convert_expr(&next)?
         } else {
@@ -2334,34 +2336,6 @@ fn f64r32_op_name(label: &str) -> Option<&'static str> {
     })
 }
 
-const EXIT_SKIP_JK: &[&str] = &[
-    "Ijk_EmWarn",
-    "Ijk_NoDecode",
-    "Ijk_MapFail",
-    "Ijk_NoRedir",
-    "Ijk_SigTRAP",
-    "Ijk_SigSEGV",
-    // alignment-check exits (AArch64 ldar/stlr, PPC lwarx); amd64 emits the same checks as Ijk_SigSEGV
-    "Ijk_SigBUS",
-    "Ijk_ClientReq",
-    "Ijk_SigFPE_IntDiv",
-];
-
-fn loadg_sizes(cvt: &str) -> PyResult<(u32, u32, bool)> {
-    Ok(match cvt {
-        "ILGop_Ident32" => (32, 32, false),
-        "ILGop_Ident64" => (64, 64, false),
-        "ILGop_IdentV128" => (128, 128, false),
-        "ILGop_Ident16" => (16, 16, false),
-        "ILGop_Ident8" => (8, 8, false),
-        "ILGop_8Uto32" => (8, 32, false),
-        "ILGop_8Sto32" => (8, 32, true),
-        "ILGop_16Uto32" => (16, 32, false),
-        "ILGop_16Sto32" => (16, 32, true),
-        other => return Err(PyValueError::new_err(format!("unknown LoadG cvt {other}"))),
-    })
-}
-
 fn op_label(op: u32) -> String {
     vexop::op_name(op).unwrap_or("Iop_INVALID").to_string()
 }
@@ -2449,64 +2423,12 @@ unsafe fn const_value(c: *const vex_ffi::IRConst) -> ConstVal {
     ConstVal { value, bits }
 }
 
-fn jk_name(jk: u32) -> String {
-    let s = match jk {
-        0x1A01 => "Ijk_Boring",
-        0x1A02 => "Ijk_Call",
-        0x1A03 => "Ijk_Ret",
-        0x1A04 => "Ijk_ClientReq",
-        0x1A05 => "Ijk_Yield",
-        0x1A06 => "Ijk_EmWarn",
-        0x1A07 => "Ijk_EmFail",
-        0x1A08 => "Ijk_NoDecode",
-        0x1A09 => "Ijk_MapFail",
-        0x1A0A => "Ijk_InvalICache",
-        0x1A0B => "Ijk_FlushDCache",
-        0x1A0C => "Ijk_NoRedir",
-        0x1A0D => "Ijk_SigILL",
-        0x1A0E => "Ijk_SigTRAP",
-        0x1A0F => "Ijk_SigSEGV",
-        0x1A10 => "Ijk_SigBUS",
-        0x1A11 => "Ijk_SigFPE",
-        0x1A12 => "Ijk_SigFPE_IntDiv",
-        0x1A13 => "Ijk_SigFPE_IntOvf",
-        0x1A14 => "Ijk_Privileged",
-        0x1A15 => "Ijk_Sys_syscall",
-        0x1A16 => "Ijk_Sys_int",
-        0x1A17 => "Ijk_Sys_int32",
-        0x1A18 => "Ijk_Sys_int128",
-        0x1A19 => "Ijk_Sys_int129",
-        0x1A1A => "Ijk_Sys_int130",
-        0x1A1B => "Ijk_Sys_int145",
-        0x1A1C => "Ijk_Sys_int210",
-        0x1A1D => "Ijk_Sys_sysenter",
-        _ => "Ijk_INVALID",
-    };
-    s.to_string()
-}
-
 fn effect_name(fx: u32) -> String {
     match fx {
         0x1B01 => "Ifx_Read",
         0x1B02 => "Ifx_Write",
         0x1B03 => "Ifx_Modify",
         _ => "Ifx_None",
-    }
-    .to_string()
-}
-
-fn loadg_cvt_name(cvt: u32) -> String {
-    match cvt {
-        0x1D01 => "ILGop_IdentV128",
-        0x1D02 => "ILGop_Ident64",
-        0x1D03 => "ILGop_Ident32",
-        0x1D04 => "ILGop_Ident16",
-        0x1D05 => "ILGop_Ident8",
-        0x1D06 => "ILGop_16Uto32",
-        0x1D07 => "ILGop_16Sto32",
-        0x1D08 => "ILGop_8Uto32",
-        0x1D09 => "ILGop_8Sto32",
-        _ => "ILGop_INVALID",
     }
     .to_string()
 }
@@ -2524,8 +2446,8 @@ impl IrReader for CReader {
         Some(self.size)
     }
 
-    fn jumpkind(&self) -> String {
-        jk_name(unsafe { (*self.irsb).jumpkind })
+    fn jumpkind(&self) -> JumpKind {
+        JumpKind::from_repr(unsafe { (*self.irsb).jumpkind }).unwrap_or_default()
     }
 
     fn next_expr(&self) -> Self::E {
@@ -2573,7 +2495,7 @@ impl IrReader for CReader {
                 IST_EXIT => StmtKind::Exit {
                     guard: ist.exit.guard,
                     dst: self.const_to_expr(ist.exit.dst),
-                    jk: jk_name(ist.exit.jk),
+                    jk: JumpKind::from_repr(ist.exit.jk).unwrap_or_default(),
                 },
                 IST_STOREG => {
                     let d = &*ist.storeg.details;
@@ -2590,7 +2512,7 @@ impl IrReader for CReader {
                     StmtKind::LoadG {
                         dst: d.dst,
                         dst_bits: type_size_bits(self.tyenv_lookup(d.dst)),
-                        cvt: loadg_cvt_name(d.cvt),
+                        cvt: LoadGCvt::from_repr(d.cvt).unwrap_or_default(),
                         addr: d.addr,
                         alt: d.alt,
                         guard: d.guard,
@@ -3164,7 +3086,7 @@ impl<'py> IrReader for PyReader<'py> {
             .and_then(|s| s.extract().ok())
     }
 
-    fn jumpkind(&self) -> String {
+    fn jumpkind(&self) -> JumpKind {
         self.irsb
             .getattr("jumpkind")
             .and_then(|j| j.extract())
@@ -3230,10 +3152,14 @@ impl<'py> IrReader for PyReader<'py> {
             "LoadG" => {
                 let dst: u32 = stmt.getattr("dst")?.extract()?;
                 let dst_bits = self.tyenv.call_method1("sizeof", (dst,))?.extract()?;
+                let cvt_name: String = stmt.getattr("cvt")?.extract()?;
+                let cvt = cvt_name
+                    .parse::<LoadGCvt>()
+                    .map_err(|_| PyValueError::new_err(format!("unknown LoadG cvt {cvt_name}")))?;
                 StmtKind::LoadG {
                     dst,
                     dst_bits,
-                    cvt: stmt.getattr("cvt")?.extract()?,
+                    cvt,
                     addr: stmt.getattr("addr")?.unbind(),
                     alt: stmt.getattr("alt")?.unbind(),
                     guard: stmt.getattr("guard")?.unbind(),

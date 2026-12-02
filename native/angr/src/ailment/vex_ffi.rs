@@ -20,6 +20,8 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::OnceLock;
 
+use pyo3::Borrowed;
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 // ---------------------------------------------------------------------------
@@ -95,6 +97,179 @@ pub const ITY_V512: u32 = 0x1110;
 // IREndness
 pub const IEND_LE: u32 = 0x1200;
 pub const IEND_BE: u32 = 0x1201;
+
+/// `IRJumpKind`: how control leaves a block or an `Exit` statement.
+///
+/// The discriminants are the libVEX C enum values and the `strum` names are the libVEX /
+/// pyvex names, so `from_repr`, `parse` and `Display` convert to and from both. A value or
+/// name this enum does not list reads as `Invalid` via `unwrap_or_default()`.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, strum::FromRepr, strum::EnumString, strum::Display,
+)]
+#[repr(u32)]
+pub enum JumpKind {
+    #[default]
+    #[strum(serialize = "Ijk_INVALID")]
+    Invalid = 0x1A00,
+    #[strum(serialize = "Ijk_Boring")]
+    Boring = 0x1A01,
+    #[strum(serialize = "Ijk_Call")]
+    Call = 0x1A02,
+    #[strum(serialize = "Ijk_Ret")]
+    Ret = 0x1A03,
+    #[strum(serialize = "Ijk_ClientReq")]
+    ClientReq = 0x1A04,
+    #[strum(serialize = "Ijk_Yield")]
+    Yield = 0x1A05,
+    #[strum(serialize = "Ijk_EmWarn")]
+    EmWarn = 0x1A06,
+    #[strum(serialize = "Ijk_EmFail")]
+    EmFail = 0x1A07,
+    #[strum(serialize = "Ijk_NoDecode")]
+    NoDecode = 0x1A08,
+    #[strum(serialize = "Ijk_MapFail")]
+    MapFail = 0x1A09,
+    #[strum(serialize = "Ijk_InvalICache")]
+    InvalICache = 0x1A0A,
+    #[strum(serialize = "Ijk_FlushDCache")]
+    FlushDCache = 0x1A0B,
+    #[strum(serialize = "Ijk_NoRedir")]
+    NoRedir = 0x1A0C,
+    #[strum(serialize = "Ijk_SigILL")]
+    SigILL = 0x1A0D,
+    #[strum(serialize = "Ijk_SigTRAP")]
+    SigTRAP = 0x1A0E,
+    #[strum(serialize = "Ijk_SigSEGV")]
+    SigSEGV = 0x1A0F,
+    #[strum(serialize = "Ijk_SigBUS")]
+    SigBUS = 0x1A10,
+    #[strum(serialize = "Ijk_SigFPE")]
+    SigFPE = 0x1A11,
+    #[strum(serialize = "Ijk_SigFPE_IntDiv")]
+    SigFPEIntDiv = 0x1A12,
+    #[strum(serialize = "Ijk_SigFPE_IntOvf")]
+    SigFPEIntOvf = 0x1A13,
+    #[strum(serialize = "Ijk_Privileged")]
+    Privileged = 0x1A14,
+    #[strum(serialize = "Ijk_Sys_syscall")]
+    SysSyscall = 0x1A15,
+    #[strum(serialize = "Ijk_Sys_int")]
+    SysInt = 0x1A16,
+    #[strum(serialize = "Ijk_Sys_int32")]
+    SysInt32 = 0x1A17,
+    #[strum(serialize = "Ijk_Sys_int128")]
+    SysInt128 = 0x1A18,
+    #[strum(serialize = "Ijk_Sys_int129")]
+    SysInt129 = 0x1A19,
+    #[strum(serialize = "Ijk_Sys_int130")]
+    SysInt130 = 0x1A1A,
+    #[strum(serialize = "Ijk_Sys_int145")]
+    SysInt145 = 0x1A1B,
+    #[strum(serialize = "Ijk_Sys_int210")]
+    SysInt210 = 0x1A1C,
+    #[strum(serialize = "Ijk_Sys_sysenter")]
+    SysSysenter = 0x1A1D,
+}
+
+/// Extracts a jump kind from its libVEX / pyvex name (a Python `str` such as `"Ijk_Boring"`).
+/// A name this enum does not list is a `ValueError`.
+impl<'py> FromPyObject<'_, 'py> for JumpKind {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'_, 'py, PyAny>) -> Result<Self, Self::Error> {
+        let name: String = obj.extract()?;
+        name.parse()
+            .map_err(|_| PyValueError::new_err(format!("unknown jump kind {name}")))
+    }
+}
+
+impl JumpKind {
+    /// Any `Ijk_Sys*` kind.
+    pub fn is_syscall(self) -> bool {
+        matches!(
+            self,
+            Self::SysSyscall
+                | Self::SysInt
+                | Self::SysInt32
+                | Self::SysInt128
+                | Self::SysInt129
+                | Self::SysInt130
+                | Self::SysInt145
+                | Self::SysInt210
+                | Self::SysSysenter
+        )
+    }
+
+    /// `Exit` statements of these kinds are side exits to the emulator / signal machinery, not
+    /// control flow of the lifted program; the converter drops them.
+    pub fn is_skipped_exit(self) -> bool {
+        matches!(
+            self,
+            Self::EmWarn
+                | Self::NoDecode
+                | Self::MapFail
+                | Self::NoRedir
+                | Self::SigTRAP
+                | Self::SigSEGV
+                // alignment-check exits (AArch64 ldar/stlr, PPC lwarx); amd64 emits the same
+                // checks as SigSEGV
+                | Self::SigBUS
+                | Self::ClientReq
+                | Self::SigFPEIntDiv
+        )
+    }
+}
+
+/// `IRLoadGOp`: the load width and widening of a guarded load.
+///
+/// The discriminants are the libVEX C enum values and the `strum` names are the libVEX /
+/// pyvex names, so `from_repr`, `parse` and `Display` convert to and from both. A value or
+/// name this enum does not list reads as `Invalid` via `unwrap_or_default()`.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, strum::FromRepr, strum::EnumString, strum::Display,
+)]
+#[repr(u32)]
+pub enum LoadGCvt {
+    #[default]
+    #[strum(serialize = "ILGop_INVALID")]
+    Invalid = 0x1D00,
+    #[strum(serialize = "ILGop_IdentV128")]
+    IdentV128 = 0x1D01,
+    #[strum(serialize = "ILGop_Ident64")]
+    Ident64 = 0x1D02,
+    #[strum(serialize = "ILGop_Ident32")]
+    Ident32 = 0x1D03,
+    #[strum(serialize = "ILGop_Ident16")]
+    Ident16 = 0x1D04,
+    #[strum(serialize = "ILGop_Ident8")]
+    Ident8 = 0x1D05,
+    #[strum(serialize = "ILGop_16Uto32")]
+    Widen16Uto32 = 0x1D06,
+    #[strum(serialize = "ILGop_16Sto32")]
+    Widen16Sto32 = 0x1D07,
+    #[strum(serialize = "ILGop_8Uto32")]
+    Widen8Uto32 = 0x1D08,
+    #[strum(serialize = "ILGop_8Sto32")]
+    Widen8Sto32 = 0x1D09,
+}
+
+impl LoadGCvt {
+    /// `(loaded bits, converted bits, sign-extending)`; `None` for an unknown conversion.
+    pub fn sizes(self) -> Option<(u32, u32, bool)> {
+        Some(match self {
+            Self::Ident32 => (32, 32, false),
+            Self::Ident64 => (64, 64, false),
+            Self::IdentV128 => (128, 128, false),
+            Self::Ident16 => (16, 16, false),
+            Self::Ident8 => (8, 8, false),
+            Self::Widen8Uto32 => (8, 32, false),
+            Self::Widen8Sto32 => (8, 32, true),
+            Self::Widen16Uto32 => (16, 32, false),
+            Self::Widen16Sto32 => (16, 32, true),
+            Self::Invalid => return None,
+        })
+    }
+}
 
 /// Bits for an `IRType`, mirroring `pyvex.const.get_type_size`.
 /// Returns 0 for `Ity_INVALID` (which has no defined size).
