@@ -381,6 +381,10 @@ class TypeTranslator:
         return typeconsts.UInt32(name=st.label)
 
     def _translate_SimTypeLong(self, st: sim_type.SimTypeLong) -> typeconsts.TypeConstant:
+        # long is 64 bits on LP64 targets
+        bits = st.size if st._arch is not None else self.arch.sizeof["long"]
+        if bits == 64:
+            return typeconsts.SInt64(name=st.label) if st.signed else typeconsts.UInt64(name=st.label)
         if st.signed:
             return typeconsts.SInt32(name=st.label)
         return typeconsts.UInt32(name=st.label)
