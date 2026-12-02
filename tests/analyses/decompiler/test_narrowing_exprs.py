@@ -56,6 +56,20 @@ class TestNarrowingExpressions(unittest.TestCase):
         walker.walk_statement(stmt)
         assert walker.vvar_effective_bits[44] == {v.idx: (0, 32)}
 
+    def test_floating_point_arithmetic_uses_its_operands_at_full_width(self):
+        # the low half of an integer product depends only on the low halves of the operands; the low half of a
+        # floating-point product depends on every bit of them
+        for floating_point, expected in ((False, (0, 32)), (True, (0, 64))):
+            v = VirtualVariable(1, 44, 64, VirtualVariableCategory.REGISTER, oident=16)
+            w = VirtualVariable(2, 45, 64, VirtualVariableCategory.REGISTER, oident=24)
+            product = BinaryOp(3, "Mul", [v, w], False, bits=64, floating_point=floating_point)
+            dst = VirtualVariable(5, 48, 32, VirtualVariableCategory.REGISTER, oident=32)
+            stmt = Assignment(7, dst, Extract(4, 32, product, Const(6, 0, 64), "Iend_LE"))
+
+            walker = EffectiveSizeExtractor()
+            walker.walk_statement(stmt)
+            assert walker.vvar_effective_bits[44] == {v.idx: expected}, floating_point
+
     def test_narrowing_expressions_after_making_callsite_only(self):
         # narrowing expressions before making callsites may incorrectly remove some definitions that the calls use
         # in this test case, the definition of ecx at block 0x4066E5 will be replaced by cl, but ecx is actually used

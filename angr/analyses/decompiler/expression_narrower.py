@@ -208,7 +208,7 @@ class EffectiveSizeExtractor(AILBlockWalker[None, None, None]):
                     lo_bits, hi_bits = effective_bits
             op0_bits = lo_bits, hi_bits
 
-        elif expr.op in {"Add", "Sub", "Mul", "Xor", "Or", "And"}:
+        elif expr.op in {"Add", "Sub", "Mul", "Xor", "Or", "And"} and not expr.floating_point:
             # Mod is excluded: truncating the operands does not preserve the result
             op0_bits = op1_bits = effective_bits
         elif expr.op == "Shl":
