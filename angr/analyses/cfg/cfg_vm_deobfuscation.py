@@ -3710,7 +3710,9 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                 return [ ]
 
         if self._is_codeless_target(new_state, target_addr, suc_jumpkind):
-            if suc_jumpkind not in ("Ijk_Call", "Ijk_Ret") or not self._returns_to_code(new_state):
+            if suc_jumpkind not in ("Ijk_Call", "Ijk_Ret") or not (
+                self._returns_to_code(new_state) or (suc_jumpkind == "Ijk_Ret" and self._returns_to_caller(new_state))
+            ):
                 l.warning("Dropping %s from %#x to %#x: no code there", suc_jumpkind, addr, target_addr)
                 job.successor_status[state] = "Skipped - no code at target"
                 return [ ]
@@ -5443,7 +5445,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
             popped = state.partial_symbolic_constraint_solver.eval_one(state.regs.sp) - self.project.arch.bytes
         except Exception:  # pylint:disable=broad-except
             return None
-        if popped >= entry_sp or not self._returns_to_code(state):
+        if popped >= entry_sp or not (self._returns_to_code(state) or self._returns_to_caller(state)):
             return None
         callees = self.project.__dict__.setdefault("_vm_call_by_ret_callees", {})
         callee = callees.get(addr)
@@ -5473,6 +5475,20 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
         except Exception:  # pylint:disable=broad-except
             return False
         return self.project.is_hooked(ret_addr) or self._is_address_executable(ret_addr)
+
+    def _returns_to_caller(self, state):
+        """
+        Check whether the stack pointer of `state` is the stack pointer at the entry of the function.
+        A ret that leaves the stack pointer there is a tail jump. The slot holds the return address of the function,
+        which is not the address of code when the caller is unknown.
+        """
+        entry_sp = self._entry_sp()
+        if entry_sp is None:
+            return False
+        try:
+            return state.partial_symbolic_constraint_solver.eval_one(state.regs.sp) == entry_sp
+        except Exception:  # pylint:disable=broad-except
+            return False
 
     def _is_codeless_target(self, state, target_addr, jumpkind):
         """

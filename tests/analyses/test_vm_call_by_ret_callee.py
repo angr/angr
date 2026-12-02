@@ -27,16 +27,17 @@ def _setup():
         _executable_address_ranges=[(0x1000, 0x1002)],
         artifacts=types.SimpleNamespace(open=lambda *a, **kw: contextlib.nullcontext(io.StringIO())),
     )
-    for name in ("_entry_sp", "_call_by_ret_callee", "_returns_to_code", "_is_address_executable"):
+    for name in ("_entry_sp", "_call_by_ret_callee", "_returns_to_code", "_returns_to_caller", "_is_address_executable"):
         setattr(fake, name, types.MethodType(getattr(CFGVMDeobfuscation, name), fake))
     return fake
 
 
-def _ret_state(fake, sp_after, jumpkind="Ijk_Ret", ret_addr=0x1000):
+def _ret_state(fake, sp_after, jumpkind="Ijk_Ret", ret_addr=0x1001):
     state = fake.project.factory.blank_state(addr=0x1000)
     state.register_plugin("partial_symbolic_constraint_solver", AndingSimSolver(claripy.SolverReplacement()))
     state.regs.sp = sp_after
-    state.memory.store(sp_after, ret_addr, size=8, endness="Iend_LE")
+    if ret_addr is not None:
+        state.memory.store(sp_after, claripy.BVV(ret_addr, 64), endness=state.arch.memory_endness)
     state.regs.ip = claripy.BVS("arg0_40", 64, explicit_name=True)
     state.history.jumpkind = jumpkind
     return state
@@ -58,11 +59,15 @@ class TestCallByRetCallee(unittest.TestCase):
         # the ret of the function pops the return address at the entry sp
         assert fake._call_by_ret_callee(_ret_state(fake, ENTRY_SP + 8), 0x2538F) is None
         assert fake._call_by_ret_callee(_ret_state(fake, ENTRY_SP - 0x10, "Ijk_Boring"), 0x2538F) is None
+        # the slot after the popped target holds no return address
+        assert fake._call_by_ret_callee(_ret_state(fake, ENTRY_SP - 0x10, ret_addr=None), 0x2538F) is None
+        assert fake._call_by_ret_callee(_ret_state(fake, ENTRY_SP - 0x10, ret_addr=0x5000), 0x2538F) is None
 
-    def test_needs_a_return_address(self):
+    def test_stubs_a_tail_jump(self):
         fake = _setup()
-        # the slot behind the popped target does not hold the address of code
-        assert fake._call_by_ret_callee(_ret_state(fake, ENTRY_SP - 0x10, ret_addr=0xDEADC0DE), 0x2538F) is None
+        # the VM restores the frame of the caller and returns to a pointer pushed below the return address
+        callee = fake._call_by_ret_callee(_ret_state(fake, ENTRY_SP, ret_addr=None), 0x414D49)
+        assert callee is not None and fake.project.is_hooked(callee)
 
 
 if __name__ == "__main__":
