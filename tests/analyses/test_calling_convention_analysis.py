@@ -702,19 +702,19 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         )
         project = angr.Project(binary, auto_load_libs=False)
         project.analyses.CFGFast(normalize=True, force_smart_scan=False)
-        func = project.kb.functions["sub_25659"]
+        func = project.kb.functions[0x25622]
 
         # the lifter may model the reads as ch/cx or as narrowed rcx reads; either way, one argument per register
         arch = project.arch
         facts = project.analyses.FunctionFactCollector(func)
         base_regs = [get_reg_offset_base(arch.registers[arg.reg_name][0], arch) for arg in facts.input_args]
-        assert base_regs == [arch.registers["rcx"][0], arch.registers["rdx"][0], arch.registers["rsi"][0]]
+        assert base_regs == [arch.registers[reg][0] for reg in ("rcx", "rdx", "rsi", "rdi")]
 
         dec = project.analyses.Decompiler(func)
         assert func.prototype is not None
         assert len(func.prototype.args) == 2
         assert dec.codegen is not None
-        assert re.search(r"sub_25659\([^,()]+, [^,()]+\)", dec.codegen.text) is not None
+        assert re.search(r"sub_25622\([^,()]+, [^,()]+\)", dec.codegen.text) is not None
 
     def test_amd64_va_start_xmm_save_area_is_not_fp_args(self):
         """version_etc(FILE*, cmd, pkg, ver, ...) spills xmm0-xmm7 into the va_start register save area; those reads
