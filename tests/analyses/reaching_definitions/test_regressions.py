@@ -5,6 +5,7 @@ import os
 import struct
 from unittest import TestCase, main
 
+import pyvex
 from archinfo import ArchAArch64
 
 import angr
@@ -244,6 +245,27 @@ class TestRDARegressions(TestCase):
         assert len(dl_defs) == 1
         read_insns = {u.ins_addr for u in rda.all_uses.get_uses(dl_defs[0])}
         assert 0x7 in read_insns, f"PUT(dl) is not used by the `test dl, dl` at 0x7; uses at {read_insns}"
+
+    def test_dirty_call_operands_are_uses(self):
+        # out 0x96, eax ; ret. The dirty call does not have a handler.
+        project = angr.load_shellcode(bytes.fromhex("e796c3"), arch="AMD64")
+        block = project.factory.block(0)
+        idx, dirty = next((i, s) for i, s in enumerate(block.vex.statements) if isinstance(s, pyvex.stmt.Dirty))
+        operands = {a.tmp for a in dirty.args if isinstance(a, pyvex.expr.RdTmp)}
+        assert operands
+        rda = project.analyses.ReachingDefinitions(block, track_tmps=True, observation_points=[("node", 0, OP_AFTER)])
+        tmp_uses = rda.one_result.tmp_uses
+        for tmp in operands:
+            assert idx in {u.stmt_idx for u in tmp_uses.get(tmp, ())}, f"t{tmp} is not used by the dirty call"
+
+    def test_dirty_call_with_guest_state_pointer(self):
+        # cpuid ; ret
+        project = angr.load_shellcode(bytes.fromhex("0fa2c3"), arch="AMD64")
+        block = project.factory.block(0)
+        dirty = next(s for s in block.vex.statements if isinstance(s, pyvex.stmt.Dirty))
+        assert any(isinstance(a, pyvex.expr.GSPTR) for a in dirty.args)
+        rda = project.analyses.ReachingDefinitions(block, track_tmps=True, observation_points=[("node", 0, OP_AFTER)])
+        assert rda.one_result is not None
 
 
 if __name__ == "__main__":

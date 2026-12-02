@@ -308,6 +308,15 @@ class SimEngineRDVEX(
             data = load_expr_v.merge(alt_v)
             self.state.kill_and_add_definition(Tmp(stmt.dst, self.tyenv.sizeof(stmt.dst)), data)
 
+    def _handle_stmt_Dirty(self, stmt):
+        # A dirty call without a handler still reads its guard and its arguments
+        self._expr(stmt.guard)
+        for arg in stmt.args:
+            # the guest state pointer and the vector return pointer do not have types
+            if not isinstance(arg, (pyvex.expr.GSPTR, pyvex.expr.VECRET)):
+                self._expr(arg)
+        return super()._handle_stmt_Dirty(stmt)
+
     def _handle_stmt_Exit(self, stmt):
         _ = self._expr(stmt.guard)
         target = stmt.dst.value
