@@ -3519,7 +3519,10 @@ class VMDeobfuscation(Analysis):
                 initial_input_state.registers.store('ss', 0)
 
             # preconstrain the stack pointer
-            actual_stack_end = initial_input_state.solver.eval(initial_input_state.regs.sp)
+            # we use the sp that the CFG was traced with, so that both agree on the alignment of the stack
+            actual_stack_end = getattr(proj, "vm_sp_start_value", None)
+            if actual_stack_end is None:
+                actual_stack_end = initial_input_state.solver.eval(initial_input_state.regs.sp)
             initial_input_state.regs.sp = initial_input_state.solver.BVS("precon_sp", self.project.arch.bits)
             initial_input_state.preconstrainer.preconstrain(actual_stack_end, initial_input_state.regs.sp)
 
