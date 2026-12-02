@@ -451,7 +451,12 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
 
     @staticmethod
     def _optimize_unaryop(expr: UnaryOp):
-        if expr.op == "Neg" and isinstance(expr.operand, Const) and isinstance(expr.operand.value, int):
+        if (
+            expr.op == "Neg"
+            and not expr.floating_point
+            and isinstance(expr.operand, Const)
+            and isinstance(expr.operand.value, int)
+        ):
             const_a = expr.operand.value
             mask = (2**expr.bits) - 1
             return Const(expr.idx, (~const_a) & mask, expr.bits, **expr.tags)

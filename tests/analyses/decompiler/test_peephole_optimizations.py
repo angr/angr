@@ -235,6 +235,15 @@ class TestPeepholeOptimizations(unittest.TestCase):
                 )
                 assert opt.optimize(expr) is None
 
+    def test_eager_eval_keeps_floating_point_negation_of_a_bit_pattern(self):
+        # a long double constant is held as its 80-bit pattern, an integer: negating it is not an integer operation
+        proj = angr.load_shellcode(b"\x90", "AMD64")
+        manager = Manager()
+        opt = EagerEvaluation(proj, proj.kb, manager)
+        pi_4 = Const(manager.next_atom(), 0x3FFEC90FDAA22168C235, 80)
+        assert opt.optimize(UnaryOp(manager.next_atom(), "Neg", pi_4, bits=80, floating_point=True)) is None
+        assert isinstance(opt.optimize(UnaryOp(manager.next_atom(), "Neg", pi_4, bits=80)), Const)
+
     def test_eager_eval_keeps_shift_of_floating_point_division(self):
         # (a / M0) >> M1 => a / (M0 * 2 ** M1) is an integer identity. A shift that takes the high half of a
         # floating-point quotient's bit pattern (a 128-bit long double on s390x) must stay as it is.
