@@ -1117,9 +1117,9 @@ class VMDeobfuscation(Analysis):
 
         cfg = self.remove_vmp_semantic_same_branches(cfg)
 
-        self.draw_graph_flag =True
-        self.draw_graph(cfg, self.artifacts.path("input.svg"))
-        self.draw_graph_flag = False
+        # self.draw_graph_flag =True
+        # self.draw_graph(cfg, self.artifacts.path("input.svg"))
+        # self.draw_graph_flag = False
         new_cfg=cfg
         cfg = None
         all_symbolic_expr_locations = {}
