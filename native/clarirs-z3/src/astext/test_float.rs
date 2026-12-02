@@ -1125,7 +1125,7 @@ mod rounding_folds {
         let ctx = Context::new();
         for (a, b) in operand_pairs() {
             let (x, y) = (ctx.fpv(a).unwrap(), ctx.fpv(b).unwrap());
-            for c in [a, b, -(a * b)] {
+            for c in [a, b, -a.mul_rm(&b, FPRM::NearestTiesToEven).unwrap()] {
                 let z = ctx.fpv(c).unwrap();
                 for rm in MODES {
                     assert_folds_like_z3(&ctx, ctx.fp_fma(&x, &y, &z, rm).unwrap());
