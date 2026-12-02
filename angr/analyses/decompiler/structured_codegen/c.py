@@ -1276,7 +1276,18 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
                 if v.type is None:
                     yield "<unknown-type>", None
                 else:
-                    yield from type_to_c_repr_chunks(v.type, name=varname, name_type=v, full=False)
+                    decl_type = v.type
+                    inner = unpack_typeref(decl_type)
+                    if (
+                        isinstance(decl_type, TypeRef)
+                        and isinstance(inner, SimStruct)
+                        and inner.name
+                        and decl_type.name != inner.name
+                    ):
+                        # The type of a global struct is registered under an alias, but the struct is defined under
+                        # its own name, so we declare the variable with the name that is defined.
+                        decl_type = TypeRef(inner.name, inner)
+                    yield from type_to_c_repr_chunks(decl_type, name=varname, name_type=v, full=False)
                 yield ";\n", None
             yield "\n", None
 
