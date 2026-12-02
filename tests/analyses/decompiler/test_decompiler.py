@@ -6136,6 +6136,28 @@ class TestDecompiler(unittest.TestCase):
             assert f"case {i}:" in d.codegen.text
         assert "default:" in d.codegen.text
 
+    def test_decompiling_abnormal_switch_cases_sharing_heads(self, decompiler_options=None):
+        # Two heads both end with `cmp eax, 3` and branch to the same two dispatch blocks, so fixing the heads of one
+        # switch rewrites the predecessors of the other. The third switch has its own two heads.
+        bin_path = os.path.join(test_location, "i386", "switch_cases_sharing_heads")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses[CFGFast].prep()(normalize=True)
+        f = proj.kb.functions["switch_cases_sharing_heads"]
+        multi_head_dispatches = [
+            node for node in f.graph.nodes if node.addr in cfg.model.jump_tables and f.graph.in_degree[node] == 2
+        ]
+        assert len(multi_head_dispatches) == 3
+
+        d = proj.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, options=decompiler_options)
+        print_decompilation_result(d)
+        assert d.codegen is not None and d.codegen.text is not None
+        assert not d.structuring_failures
+        text = d.codegen.text
+        assert text.count("switch (") == 3
+        assert "switch (a1 & 3)" in text
+        for value in (10, 11, 12, 13, 20, 21, 22, 23, 30, 31, 32, 33, 99):
+            assert f"return {value};" in text
+
     def test_decompiling_ite_function_arguments_missing_assignments(self, decompiler_options=None):
         # https://github.com/angr/angr/issues/5077
         bin_path = os.path.join(test_location, "x86_64", "test_cmovneq")

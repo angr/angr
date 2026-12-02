@@ -5648,9 +5648,17 @@ class Clinic(Analysis, Serializable):
         if not candidates:
             return
 
-        sorted_nodes = GraphUtils.quasi_topological_sort_nodes(ail_graph)
-        node_to_rank = {node: rank for rank, node in enumerate(sorted_nodes)}
+        node_to_rank: dict[ailment.Block, int] | None = None
         for candidate in candidates:
+            # An earlier fix may have re-lifted the candidate or redirected its predecessors. The candidate no longer
+            # has multiple heads then
+            if candidate not in ail_graph or ail_graph.in_degree[candidate] <= 1:
+                continue
+
+            if node_to_rank is None:
+                sorted_nodes = GraphUtils.quasi_topological_sort_nodes(ail_graph)
+                node_to_rank = {node: rank for rank, node in enumerate(sorted_nodes)}
+
             # determine the "intended" switch-case head using topological order
             preds = list(ail_graph.predecessors(candidate))
             preds = sorted(preds, key=lambda n_: node_to_rank[n_])
@@ -5696,6 +5704,7 @@ class Clinic(Analysis, Serializable):
             if overlaps and (overlap := min(overlaps)) > 0:
                 # Case 1
                 self._fix_abnormal_switch_case_heads_case1(ail_graph, candidate, intended_head, other_heads, overlap)
+                node_to_rank = None
             elif ail_graph.out_degree[intended_head] == 2:
                 # Case 2
                 l.warning("Switch-case at %#x has multiple head nodes but cannot be fixed soundly.", candidate.addr)
@@ -5729,6 +5738,7 @@ class Clinic(Analysis, Serializable):
                     intended_head_split_insns=cmp_rpos,
                     other_head_split_insns=0,
                 )
+                node_to_rank = None
             else:
                 # Case 3
                 self._fix_abnormal_switch_case_heads_case3(
