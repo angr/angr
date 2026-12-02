@@ -82,7 +82,10 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                     "CmpLTs",
                     "CmpLEs",
                 }:
-                    if expr.operands[0].from_type == Convert.TYPE_FP or expr.operands[0].to_type == Convert.TYPE_FP:
+                    conv_is_fp = Convert.TYPE_FP in (expr.operands[0].from_type, expr.operands[0].to_type)
+                    if conv_is_fp != expr.floating_point:
+                        return None
+                    if conv_is_fp:
                         # Conv(32F->64F, x) == c compares as a float iff c is a float
                         con = self._narrowed_fp_const(expr.operands[1], from_bits, to_bits)
                         if con is None:
@@ -108,7 +111,6 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                             (expr.operands[0].operand, con),
                             expr.signed,
                             bits=1,
-                            floating_point=expr.floating_point,
                             **expr.tags,
                         )
 
