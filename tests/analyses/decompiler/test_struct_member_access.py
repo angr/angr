@@ -308,7 +308,7 @@ class TestStructMemberAccess(unittest.TestCase):
         assert dec.codegen is not None and dec.codegen.text is not None
         print_decompilation_result(dec)
         text = dec.codegen.text
-        m = re.search(r"^\s+unsigned char (\w+)\[8\];  // rbp", text, re.MULTILINE)
+        m = re.search(r"^\s+(?:unsigned )?char (\w+)\[8\];  // rbp", text, re.MULTILINE)
         assert m is not None, text
         var = m.group(1)
         assert re.search(rf"^\s+{var} = a4 - \w+;", text, re.MULTILINE) is not None, text

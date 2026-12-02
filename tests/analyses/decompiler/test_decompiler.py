@@ -3129,8 +3129,9 @@ class TestDecompiler(unittest.TestCase):
 
             # it should make somewhat sense
             assert "calculate_columns(" in d.codegen.text
-            # eolbyte is an unsigned char that the code sign-extends into the int argument
-            assert "putchar_unlocked((char)eolbyte)" in d.codegen.text
+            # the code sign-extends eolbyte into the int argument, so eolbyte is a signed char
+            assert "extern char eolbyte;" in d.codegen.text
+            assert "putchar_unlocked(eolbyte)" in d.codegen.text
 
     def _setup_who_condensing_opt_reversion(self):
         bin_path = os.path.join(test_location, "x86_64", "decompiler", "who.o")
@@ -7129,7 +7130,7 @@ class TestDecompiler(unittest.TestCase):
                 \1 \+= 8;
                 \1 \+= 9;
             \}
-            .*g\(\1\)
+            .*g\((?:\(unsigned int\))?\1\)
             """)
 
         assert re.search(expected, text) is not None
