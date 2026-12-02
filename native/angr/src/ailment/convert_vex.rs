@@ -3147,7 +3147,7 @@ impl<'py> IrReader for PyReader<'py> {
             "Exit" => StmtKind::Exit {
                 guard: stmt.getattr("guard")?.unbind(),
                 dst: stmt.getattr("dst")?.unbind(),
-                jk: stmt.getattr("jumpkind")?.extract().unwrap_or_default(),
+                jk: stmt.getattr("jumpkind")?.extract()?,
             },
             "LoadG" => {
                 let dst: u32 = stmt.getattr("dst")?.extract()?;
