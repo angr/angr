@@ -19,8 +19,9 @@ from angr.analyses.decompiler.block_simplifier import BlockSimplifier
 from angr.analyses.decompiler.block_walkers import HasCallExprWalker, HasCallNotification
 from angr.analyses.decompiler.region_simplifiers.expr_folding import ExpressionCounter
 from angr.analyses.decompiler.structurer_nodes import SequenceNode
+from angr.knowledge_plugins.key_definitions import atoms
 from angr.knowledge_plugins.key_definitions.atoms import ConstantSrc, MemoryLocation
-from angr.utils.ssa import VVarAndTmpUsesCollector
+from angr.utils.ssa import get_tmp_uselocs
 from tests.common import bin_location, load_project_with_scoped_cfg
 
 
@@ -227,10 +228,7 @@ def test_llsc_address_metadata_is_collected_as_a_use():
         ],
     )
 
-    collector = VVarAndTmpUsesCollector()
-    collector.walk(block)
-
-    uses = collector.tmp_and_uselocs[(0, 64)]
+    uses = get_tmp_uselocs([block])[(block.addr, block.idx)][atoms.Tmp(0, 64)]
     assert {(expr.idx, stmt_idx) for expr, stmt_idx in uses} == {(1, 0), (2, 0)}
 
 
