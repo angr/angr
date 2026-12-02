@@ -95,7 +95,7 @@ pub(crate) fn simplify_float<'c>(
                 state.get_child_simplified(1)?,
             );
             match (arc.op(), arc1.op()) {
-                (AstOp::FPV(float1), AstOp::FPV(float2)) => Ok(ctx.fpv(float1.min(float2))?),
+                (AstOp::FPV(float1), AstOp::FPV(float2)) => Ok(ctx.fpv(float1.min(float2)?)?),
                 _ => Ok(ctx.fp_min(arc, arc1)?),
             }
         }
@@ -105,7 +105,7 @@ pub(crate) fn simplify_float<'c>(
                 state.get_child_simplified(1)?,
             );
             match (arc.op(), arc1.op()) {
-                (AstOp::FPV(float1), AstOp::FPV(float2)) => Ok(ctx.fpv(float1.max(float2))?),
+                (AstOp::FPV(float1), AstOp::FPV(float2)) => Ok(ctx.fpv(float1.max(float2)?)?),
                 _ => Ok(ctx.fp_max(arc, arc1)?),
             }
         }

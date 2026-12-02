@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::ops::{Add, Div, Mul, Neg, Sub};
+use std::ops::Neg;
 
 use super::{BitVec, BitVecError};
 use num_bigint::{BigInt, BigUint};
@@ -194,7 +194,11 @@ impl Float {
     pub fn add_rm(&self, other: &Self, rm: FPRM) -> Result<Self, BitVecError> {
         self.check_sort(other)?;
         let (Some(x), Some(y)) = (exact(self), exact(other)) else {
-            return Ok(*self + *other);
+            return Ok(match (self, other) {
+                (Float::F32(a), Float::F32(b)) => Float::F32(a + b),
+                (Float::F64(a), Float::F64(b)) => Float::F64(a + b),
+                _ => unreachable!(),
+            });
         };
         Ok(round_sum(x, y, self.fsort(), rm))
     }
@@ -208,7 +212,11 @@ impl Float {
     pub fn mul_rm(&self, other: &Self, rm: FPRM) -> Result<Self, BitVecError> {
         self.check_sort(other)?;
         let (Some((xn, xm, xe)), Some((yn, ym, ye))) = (exact(self), exact(other)) else {
-            return Ok(*self * *other);
+            return Ok(match (self, other) {
+                (Float::F32(a), Float::F32(b)) => Float::F32(a * b),
+                (Float::F64(a), Float::F64(b)) => Float::F64(a * b),
+                _ => unreachable!(),
+            });
         };
         Ok(round_exact(
             xn != yn,
@@ -225,7 +233,11 @@ impl Float {
         self.check_sort(other)?;
         let divisor = exact(other).filter(|(_, m, _)| !m.is_zero());
         let (Some((xn, xm, xe)), Some((yn, ym, ye))) = (exact(self), divisor) else {
-            return Ok(*self / *other);
+            return Ok(match (self, other) {
+                (Float::F32(a), Float::F32(b)) => Float::F32(a / b),
+                (Float::F64(a), Float::F64(b)) => Float::F64(a / b),
+                _ => unreachable!(),
+            });
         };
         // Enough quotient bits for the significand plus a rounding bit
         let k = i64::from(self.fsort().mantissa) + 3 + ym.bits() as i64 - xm.bits() as i64;
@@ -275,87 +287,50 @@ impl Float {
     }
 
     /// SMT-LIB `=` on floats, as Z3 decides it: every NaN is the one NaN
-    /// value, and +0 and -0 are distinct values. Floats of different sorts
-    /// are never equal.
-    pub fn eq_smtlib(&self, other: &Self) -> bool {
+    /// value, and +0 and -0 are distinct values. Operands of different sorts
+    /// are an error.
+    pub fn eq_smtlib(&self, other: &Self) -> Result<bool, BitVecError> {
+        self.check_sort(other)?;
+        Ok((self.is_nan() && other.is_nan()) || self == other)
+    }
+
+    /// The IEEE 754 ordering of two floats of one sort; `None` if either is
+    /// a NaN. Operands of different sorts are an error.
+    fn partial_cmp_ieee_754(
+        &self,
+        other: &Self,
+    ) -> Result<Option<std::cmp::Ordering>, BitVecError> {
         match (self, other) {
-            (Float::F32(a), Float::F32(b)) => {
-                (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
-            }
-            (Float::F64(a), Float::F64(b)) => {
-                (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
-            }
-            _ => false,
+            (Float::F32(a), Float::F32(b)) => Ok(a.partial_cmp(b)),
+            (Float::F64(a), Float::F64(b)) => Ok(a.partial_cmp(b)),
+            _ => Err(self.check_sort(other).unwrap_err()),
         }
     }
 
     /// IEEE 754 equality, as SMT-LIB `fp.eq`: NaN equals nothing, and +0
-    /// equals -0.
-    pub fn eq_ieee_754(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Float::F32(a), Float::F32(b)) => a == b,
-            (Float::F64(a), Float::F64(b)) => a == b,
-            (Float::F32(a), Float::F64(b)) => f64::from(*a) == *b,
-            (Float::F64(a), Float::F32(b)) => *a == f64::from(*b),
-        }
+    /// equals -0. Operands of different sorts are an error.
+    pub fn eq_ieee_754(&self, other: &Self) -> Result<bool, BitVecError> {
+        Ok(self.partial_cmp_ieee_754(other)?.is_some_and(|o| o.is_eq()))
     }
 
-    pub fn lt(&self, other: &Self) -> bool {
-        // Convert both to f64 for comparison
-        let self_f64 = self.to_f64().unwrap_or(0.0);
-        let other_f64 = other.to_f64().unwrap_or(0.0);
-
-        // Handle NaN and zero cases
-        if self.is_nan() || other.is_nan() {
-            return false;
-        }
-        if self.is_zero() && other.is_zero() {
-            return false;
-        }
-
-        self_f64 < other_f64
+    /// `fp.lt`. Operands of different sorts are an error.
+    pub fn lt(&self, other: &Self) -> Result<bool, BitVecError> {
+        Ok(self.partial_cmp_ieee_754(other)?.is_some_and(|o| o.is_lt()))
     }
 
-    pub fn leq(&self, other: &Self) -> bool {
-        let self_f64 = self.to_f64().unwrap_or(0.0);
-        let other_f64 = other.to_f64().unwrap_or(0.0);
-
-        if self.is_nan() || other.is_nan() {
-            return false;
-        }
-        if self.is_zero() && other.is_zero() {
-            return true;
-        }
-
-        self_f64 <= other_f64
+    /// `fp.leq`. Operands of different sorts are an error.
+    pub fn leq(&self, other: &Self) -> Result<bool, BitVecError> {
+        Ok(self.partial_cmp_ieee_754(other)?.is_some_and(|o| o.is_le()))
     }
 
-    pub fn gt(&self, other: &Self) -> bool {
-        let self_f64 = self.to_f64().unwrap_or(0.0);
-        let other_f64 = other.to_f64().unwrap_or(0.0);
-
-        if self.is_nan() || other.is_nan() {
-            return false;
-        }
-        if self.is_zero() && other.is_zero() {
-            return false;
-        }
-
-        self_f64 > other_f64
+    /// `fp.gt`. Operands of different sorts are an error.
+    pub fn gt(&self, other: &Self) -> Result<bool, BitVecError> {
+        Ok(self.partial_cmp_ieee_754(other)?.is_some_and(|o| o.is_gt()))
     }
 
-    pub fn geq(&self, other: &Self) -> bool {
-        let self_f64 = self.to_f64().unwrap_or(0.0);
-        let other_f64 = other.to_f64().unwrap_or(0.0);
-
-        if self.is_nan() || other.is_nan() {
-            return false;
-        }
-        if self.is_zero() && other.is_zero() {
-            return true;
-        }
-
-        self_f64 >= other_f64
+    /// `fp.geq`. Operands of different sorts are an error.
+    pub fn geq(&self, other: &Self) -> Result<bool, BitVecError> {
+        Ok(self.partial_cmp_ieee_754(other)?.is_some_and(|o| o.is_ge()))
     }
 
     pub fn is_nan(&self) -> bool {
@@ -552,29 +527,30 @@ impl Float {
 
     /// `fp.min`: a NaN operand yields the other one. SMT-LIB leaves a
     /// `+0`/`-0` pair unspecified; this orders `-0` below `+0`, as IEEE
-    /// 754-2019 `minimum` does.
-    pub fn min(&self, other: &Self) -> Self {
+    /// 754-2019 `minimum` does. Operands of different sorts are an error.
+    pub fn min(&self, other: &Self) -> Result<Self, BitVecError> {
         self.min_max(other, false)
     }
 
     /// `fp.max`, with the same NaN and signed-zero rules as [`Float::min`].
-    pub fn max(&self, other: &Self) -> Self {
+    pub fn max(&self, other: &Self) -> Result<Self, BitVecError> {
         self.min_max(other, true)
     }
 
-    fn min_max(&self, other: &Self, max: bool) -> Self {
+    fn min_max(&self, other: &Self, max: bool) -> Result<Self, BitVecError> {
+        self.check_sort(other)?;
         if self.is_nan() {
-            return *other;
+            return Ok(*other);
         }
         if other.is_nan() {
-            return *self;
+            return Ok(*self);
         }
         let less = if self.is_zero() && other.is_zero() {
             self.sign() && !other.sign()
         } else {
-            self.lt(other)
+            self.lt(other)?
         };
-        if less != max { *self } else { *other }
+        Ok(if less != max { *self } else { *other })
     }
 }
 
@@ -585,58 +561,6 @@ impl Neg for Float {
         match self {
             Float::F32(f) => Float::F32(-f),
             Float::F64(f) => Float::F64(-f),
-        }
-    }
-}
-
-impl Add for Float {
-    type Output = Float;
-
-    fn add(self, other: Float) -> Self::Output {
-        match (self, other) {
-            (Float::F32(a), Float::F32(b)) => Float::F32(a + b),
-            (Float::F64(a), Float::F64(b)) => Float::F64(a + b),
-            (Float::F32(a), Float::F64(b)) => Float::F64(a as f64 + b),
-            (Float::F64(a), Float::F32(b)) => Float::F64(a + b as f64),
-        }
-    }
-}
-
-impl Sub for Float {
-    type Output = Float;
-
-    fn sub(self, rhs: Self) -> Self::Output {
-        match (self, rhs) {
-            (Float::F32(a), Float::F32(b)) => Float::F32(a - b),
-            (Float::F64(a), Float::F64(b)) => Float::F64(a - b),
-            (Float::F32(a), Float::F64(b)) => Float::F64(a as f64 - b),
-            (Float::F64(a), Float::F32(b)) => Float::F64(a - b as f64),
-        }
-    }
-}
-
-impl Mul for Float {
-    type Output = Float;
-
-    fn mul(self, rhs: Self) -> Self::Output {
-        match (self, rhs) {
-            (Float::F32(a), Float::F32(b)) => Float::F32(a * b),
-            (Float::F64(a), Float::F64(b)) => Float::F64(a * b),
-            (Float::F32(a), Float::F64(b)) => Float::F64(a as f64 * b),
-            (Float::F64(a), Float::F32(b)) => Float::F64(a * b as f64),
-        }
-    }
-}
-
-impl Div for Float {
-    type Output = Float;
-
-    fn div(self, rhs: Self) -> Self::Output {
-        match (self, rhs) {
-            (Float::F32(a), Float::F32(b)) => Float::F32(a / b),
-            (Float::F64(a), Float::F64(b)) => Float::F64(a / b),
-            (Float::F32(a), Float::F64(b)) => Float::F64(a as f64 / b),
-            (Float::F64(a), Float::F32(b)) => Float::F64(a / b as f64),
         }
     }
 }
@@ -944,6 +868,21 @@ mod tests {
             assert_eq!(a.div_rm(&b, rm), err, "{b:?}");
             assert_eq!(a.mul_add(&b, &a, rm), err, "{b:?}");
             assert_eq!(a.mul_add(&a, &b, rm), err, "{b:?}");
+            assert_eq!(a.min(&b), err, "{b:?}");
+            assert_eq!(a.max(&b), err, "{b:?}");
+            let err = Err(BitVecError::MismatchedLengths {
+                left: 32,
+                right: 64,
+            });
+            assert_eq!(a.eq_smtlib(&b), err, "{b:?}");
+            assert_eq!(a.eq_ieee_754(&b), err, "{b:?}");
+            assert_eq!(a.lt(&b), err, "{b:?}");
+            assert_eq!(a.leq(&b), err, "{b:?}");
+            assert_eq!(a.gt(&b), err, "{b:?}");
+            assert_eq!(a.geq(&b), err, "{b:?}");
+            // The reversed operand order reports the lengths reversed
+            assert!(b.lt(&a).is_err(), "{b:?}");
+            assert!(b.min(&a).is_err(), "{b:?}");
         }
     }
 
@@ -951,16 +890,16 @@ mod tests {
     fn min_max_follow_fp_min_max() {
         let (one, two) = (Float::F64(1.0), Float::F64(2.0));
         let nan = Float::F64(f64::NAN);
-        assert_eq!(one.min(&two), one);
-        assert_eq!(one.max(&two), two);
-        assert_eq!(nan.min(&two), two);
-        assert_eq!(two.max(&nan), two);
+        assert_eq!(one.min(&two), Ok(one));
+        assert_eq!(one.max(&two), Ok(two));
+        assert_eq!(nan.min(&two), Ok(two));
+        assert_eq!(two.max(&nan), Ok(two));
         let (pz, nz) = (Float::F64(0.0), Float::F64(-0.0));
         for (a, b) in [(pz, nz), (nz, pz)] {
-            assert!(a.min(&b).sign(), "min of {a:?}, {b:?}");
-            assert!(!a.max(&b).sign(), "max of {a:?}, {b:?}");
+            assert!(a.min(&b).unwrap().sign(), "min of {a:?}, {b:?}");
+            assert!(!a.max(&b).unwrap().sign(), "max of {a:?}, {b:?}");
         }
-        assert!(nz.max(&nz).sign());
+        assert!(nz.max(&nz).unwrap().sign());
     }
 
     use super::*;
@@ -1100,11 +1039,17 @@ mod tests {
     #[test]
     fn test_zero_comparison() {
         let (pos_zero, neg_zero) = (Float::F32(0.0), Float::F32(-0.0));
-        assert!(pos_zero.eq_ieee_754(&neg_zero));
-        assert!(neg_zero.eq_ieee_754(&pos_zero));
-        assert!(pos_zero.eq_ieee_754(&Float::F64(-0.0)));
+        assert_eq!(pos_zero.eq_ieee_754(&neg_zero), Ok(true));
+        assert_eq!(neg_zero.eq_ieee_754(&pos_zero), Ok(true));
+        assert_eq!(pos_zero.eq_smtlib(&neg_zero), Ok(false));
+        assert_eq!(pos_zero.lt(&neg_zero), Ok(false));
+        assert_eq!(pos_zero.leq(&neg_zero), Ok(true));
+        assert_eq!(pos_zero.geq(&neg_zero), Ok(true));
         let nan = Float::F64(f64::NAN);
-        assert!(!nan.eq_ieee_754(&nan));
+        assert_eq!(nan.eq_ieee_754(&nan), Ok(false));
+        assert_eq!(nan.eq_smtlib(&nan), Ok(true));
+        assert_eq!(nan.leq(&nan), Ok(false));
+        assert_eq!(nan.geq(&Float::F64(1.0)), Ok(false));
     }
 
     #[test]

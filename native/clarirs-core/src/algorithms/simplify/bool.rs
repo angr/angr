@@ -300,7 +300,7 @@ pub(crate) fn simplify_bool<'c>(
                 let early_rhs = state.get_child_available(1);
 
                 match (early_lhs.op(), early_rhs.op()) {
-                    (AstOp::FPV(lhs), AstOp::FPV(rhs)) => Ok(ctx.boolv(lhs.eq_smtlib(rhs))?),
+                    (AstOp::FPV(lhs), AstOp::FPV(rhs)) => Ok(ctx.boolv(lhs.eq_smtlib(rhs)?)?),
                     _ if early_lhs == early_rhs => Ok(ctx.true_()?),
                     _ => Ok(ctx.eq_(
                         state.get_child_simplified(0)?,
@@ -482,7 +482,7 @@ pub(crate) fn simplify_bool<'c>(
                 let early_rhs = state.get_child_available(1);
 
                 match (early_lhs.op(), early_rhs.op()) {
-                    (AstOp::FPV(lhs), AstOp::FPV(rhs)) => Ok(ctx.boolv(!lhs.eq_smtlib(rhs))?),
+                    (AstOp::FPV(lhs), AstOp::FPV(rhs)) => Ok(ctx.boolv(!lhs.eq_smtlib(rhs)?)?),
                     _ if early_lhs == early_rhs => Ok(ctx.false_()?),
                     _ => Ok(ctx.neq(
                         state.get_child_simplified(0)?,
@@ -681,7 +681,7 @@ pub(crate) fn simplify_bool<'c>(
             let lhs = state.get_child_simplified(0)?;
             let rhs = state.get_child_simplified(1)?;
             match (lhs.op(), rhs.op()) {
-                (AstOp::FPV(lhs), AstOp::FPV(rhs)) => Ok(ctx.boolv(lhs.eq_ieee_754(rhs))?),
+                (AstOp::FPV(lhs), AstOp::FPV(rhs)) => Ok(ctx.boolv(lhs.eq_ieee_754(rhs)?)?),
                 _ => Ok(ctx.fp_eq(lhs, rhs)?),
             }
         }
@@ -689,7 +689,7 @@ pub(crate) fn simplify_bool<'c>(
             let lhs = state.get_child_simplified(0)?;
             let rhs = state.get_child_simplified(1)?;
             match (lhs.op(), rhs.op()) {
-                (AstOp::FPV(lhs), AstOp::FPV(rhs)) => Ok(ctx.boolv(lhs.lt(rhs))?),
+                (AstOp::FPV(lhs), AstOp::FPV(rhs)) => Ok(ctx.boolv(lhs.lt(rhs)?)?),
                 _ => Ok(ctx.fp_lt(lhs, rhs)?),
             }
         }
@@ -697,7 +697,7 @@ pub(crate) fn simplify_bool<'c>(
             let lhs = state.get_child_simplified(0)?;
             let rhs = state.get_child_simplified(1)?;
             match (lhs.op(), rhs.op()) {
-                (AstOp::FPV(lhs), AstOp::FPV(rhs)) => Ok(ctx.boolv(lhs.leq(rhs))?),
+                (AstOp::FPV(lhs), AstOp::FPV(rhs)) => Ok(ctx.boolv(lhs.leq(rhs)?)?),
                 _ => Ok(ctx.fp_leq(lhs, rhs)?),
             }
         }
@@ -705,7 +705,7 @@ pub(crate) fn simplify_bool<'c>(
             let lhs = state.get_child_simplified(0)?;
             let rhs = state.get_child_simplified(1)?;
             match (lhs.op(), rhs.op()) {
-                (AstOp::FPV(lhs), AstOp::FPV(rhs)) => Ok(ctx.boolv(lhs.gt(rhs))?),
+                (AstOp::FPV(lhs), AstOp::FPV(rhs)) => Ok(ctx.boolv(lhs.gt(rhs)?)?),
                 _ => Ok(ctx.fp_gt(lhs, rhs)?),
             }
         }
@@ -713,7 +713,7 @@ pub(crate) fn simplify_bool<'c>(
             let lhs = state.get_child_simplified(0)?;
             let rhs = state.get_child_simplified(1)?;
             match (lhs.op(), rhs.op()) {
-                (AstOp::FPV(lhs), AstOp::FPV(rhs)) => Ok(ctx.boolv(lhs.geq(rhs))?),
+                (AstOp::FPV(lhs), AstOp::FPV(rhs)) => Ok(ctx.boolv(lhs.geq(rhs)?)?),
                 _ => Ok(ctx.fp_geq(lhs, rhs)?),
             }
         }
