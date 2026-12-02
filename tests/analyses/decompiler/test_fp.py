@@ -2443,3 +2443,15 @@ def test_negated_float_constant_is_not_a_signed_integer():
     text = _decompile_scoped(os.path.join(bin_location, "tests", "i386", "test_arrays.exe"), 0x40A8EB)
     assert "double v1;" in text and "long long" not in text, text
     assert "v1 = -(0.0);" in text and "__double_as_longlong" not in text, text
+
+
+def test_float_accumulator_is_not_named_as_a_pointer_iterator():
+    # node += (double)x in a loop is a sum, not a pointer walking a list
+    path = os.path.join(bin_location, "tests", "x86_64", "decompiler", "decbench_gnutls_cli_O2_noinline")
+    proj = angr.Project(path, auto_load_libs=False)
+    cfg = proj.analyses[CFGFast].prep()(normalize=True)
+    dec = proj.analyses[Decompiler].prep(fail_fast=True)(cfg.functions[0x4130B0], cfg=cfg.model)
+    assert dec.codegen is not None and dec.codegen.text is not None
+    text = dec.codegen.text
+    assert "+= (double)" in text, text
+    assert "double node;" not in text and "double iter;" not in text, text

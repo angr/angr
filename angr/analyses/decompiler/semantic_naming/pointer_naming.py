@@ -205,7 +205,7 @@ class PointerNaming(ClinicNamingBase):
                 src = stmt.src
 
                 # Pattern: ptr = ptr + offset (pointer increment)
-                if isinstance(src, BinaryOp) and src.op in ("Add", "Sub"):
+                if isinstance(src, BinaryOp) and src.op in ("Add", "Sub") and not src.floating_point:
                     op0, _ = src.operands
                     src_var = self._get_linked_variable(op0)
 
