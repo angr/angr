@@ -231,6 +231,24 @@ class TestTypes(unittest.TestCase):
         assert isinstance(func_ptr.pts_to.args[0], SimTypeInt)
         assert isinstance(func_ptr.pts_to.args[1], SimTypeFloat)
 
+    def test_parse_file_with_predefined_types(self):
+        declarations, types = angr.sim_type.parse_file(
+            "typedef long custom_time_t; struct custom_timespec { custom_time_t tv_sec; custom_t value; };",
+            predefined_types={"custom_t": SimTypeInt()},
+        )
+        assert not declarations
+        assert isinstance(types["custom_time_t"], SimTypeLong)
+        assert isinstance(types["struct custom_timespec"].fields["tv_sec"], SimTypeLong)
+        assert isinstance(types["struct custom_timespec"].fields["value"], SimTypeInt)
+
+    def test_parse_type_with_changing_predefined_types(self):
+        # parse_type_with_name reuses a parser, so each call must reset its scope and token state.
+        for name, ty in (("custom_t", SimTypeInt()), ("other_t", SimTypeChar()), ("custom_t", SimTypeLong())):
+            with self.subTest(name=name, ty=type(ty)):
+                parsed = angr.sim_type.parse_type(f"{name} *", predefined_types={name: ty})
+                assert isinstance(parsed, SimTypePointer)
+                assert isinstance(parsed.pts_to, type(ty))
+
     def test_parse_type_no_basic_types(self):
         time_t = angr.types.parse_type("time_t")
         assert isinstance(time_t, SimTypeLong)
