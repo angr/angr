@@ -355,10 +355,8 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                         if not op0.is_signed == op1.is_signed == operand_expr.signed:
                             return None
                     elif operand_expr.op in {"Div", "DivMod", "Mod"}:
-                        # The narrow division equals the wide division only when both operands are extended the
-                        # same way. The narrow division is signed iff the operands are sign-extended, and then the
-                        # wide division must be signed.
-                        if bool(op0.is_signed) != bool(op1.is_signed) or (op0.is_signed and not operand_expr.signed):
+                        # we fold only when both operands are extended with the signedness of the wide division
+                        if not bool(op0.is_signed) == bool(op1.is_signed) == bool(operand_expr.signed):
                             return None
                         signed = bool(op0.is_signed)
                     return BinaryOp(
