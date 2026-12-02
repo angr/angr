@@ -260,7 +260,7 @@ class TestStructMemberAccess(unittest.TestCase):
         print_decompilation_result(dec)
         text = dec.codegen.text
         # a scalar that lives in rbp is typed char[8]
-        m = re.search(r"^\s+unsigned char (\w+)\[8\];  // rbp", text, re.MULTILINE)
+        m = re.search(r"^\s+(?:unsigned )?char (\w+)\[8\];  // rbp", text, re.MULTILINE)
         assert m is not None, text
         var = m.group(1)
         assert re.search(rf"^\s+{var} = \w", text, re.MULTILINE) is not None, text

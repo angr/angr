@@ -1228,7 +1228,10 @@ class TestDivisionRendering(unittest.TestCase):
         )
         assert result.codegen is not None and result.codegen.text is not None
         assert "extern int divisor;" in result.codegen.text
-        assert "return a0 / divisor;" in result.codegen.text
+        # the divisor is read before the call to sink, so it is kept in a variable
+        m = re.search(r"^    (\w+) = divisor;\n    sink\(.*\);\n    return a0 / \1;$", result.codegen.text, re.MULTILINE)
+        assert m is not None, result.codegen.text
+        assert re.search(rf"^    int {m.group(1)};", result.codegen.text, re.MULTILINE) is not None
         assert not result.structuring_failures
 
 

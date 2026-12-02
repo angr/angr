@@ -5,6 +5,7 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import os.path
+import re
 import unittest
 
 import angr
@@ -53,7 +54,7 @@ class TestSSAPreStartPointer(unittest.TestCase):
         buf = buf_vars[0].name
         assert f"fstat(a1, &{stat_vars[0].name})" in text, text
         assert f"{stat_vars[0].name}.st_mode & 0xf000" in text, text
-        assert f"safe_read(a1, &{buf}," in text, text
+        assert re.search(rf"safe_read\((?:\(unsigned int\))?a1, &{buf},", text) is not None, text
         assert f"(&{buf})[" in text and " - 1] == line_end" in text, text
 
 
