@@ -4159,12 +4159,11 @@ class Clinic(Analysis, Serializable):
                 var, offset = _pick_var_and_offset(variables)
                 self._set_expr_variable(expr, var, offset)
             else:
-                self._link_variables_on_expr(
-                    variable_manager, global_variables, block, stmt_idx, stmt, expr.operands[0]
-                )
-                self._link_variables_on_expr(
-                    variable_manager, global_variables, block, stmt_idx, stmt, expr.operands[1]
-                )
+                for operand in expr.operands:
+                    if expr.floating_point and isinstance(operand, ailment.Expr.Const):
+                        # floating point constants aren't addresses
+                        continue
+                    self._link_variables_on_expr(variable_manager, global_variables, block, stmt_idx, stmt, operand)
 
         elif isinstance(expr, ailment.Expr.UnaryOp):
             variables = variable_manager.find_variables_by_atom(block.addr, stmt_idx, expr, block_idx=block.idx)
