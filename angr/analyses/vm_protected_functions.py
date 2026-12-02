@@ -37,6 +37,14 @@ _THEMIDA_SECTIONS = (".themida", ".winlice", ".winlicen", ".boot")
 _VMP_SECTIONS = (".vmp0", ".vmp1", ".vmp2")
 _VMP_NAME = re.compile(r"^\.[A-Za-z0-9]{3}[01]$")  # VMProtect's randomized section names
 _OREANS_SECTIONS = (".v-lizer",)
+# a ret or a direct jmp, followed by the padding between functions
+_FUNCTION_END = re.compile(
+    rb"(?:\xc3|\xc2..|\xe9....|\xeb.)"
+    rb"((?:\x90|\xcc|\x66\x90|\x8d\x76\x00|\x8d\x49\x00|\x8d\x74\x26\x00|\x8d[\xb6\x9b]\x00{4}"
+    rb"|\x8d[\xb4\xbc\xa4][\x26\x27\x24]\x00{4}"
+    rb"|(?:\x66)*(?:\x2e)?\x0f\x1f(?:\x00|\x40\x00|\x44\x00\x00|\x80\x00{4}|\x84\x00\x00{4}))*)\Z",
+    re.DOTALL,
+)
 _GPRS = {
     64: ("rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"),
     32: ("eax", "ebx", "ecx", "edx", "esi", "edi", "ebp"),
@@ -306,6 +314,14 @@ class VMProtectedFunctionsAnalysis(Analysis):
         prev = self._mem(addr - 3, 3)
         return prev[2] in (0xC3, 0xCC) or prev[0] == 0xC2
 
+    def _follows_function_end(self, addr: int) -> bool:
+        """
+        Check whether `addr` follows the end of a function and the padding after this function. When there is no
+        padding, `addr` must be 16-byte aligned.
+        """
+        m = _FUNCTION_END.search(self._mem(addr - 32, 32))
+        return m is not None and (bool(m.group(1)) or addr % 16 == 0)
+
     #
     # Entry discovery
     #
@@ -572,6 +588,20 @@ class VMProtectedFunctionsAnalysis(Analysis):
             firm = self._known_function_starts(native, cfg=False)
             vm_targets = {t for s, t, k in cands if k == "jmp" and id(self._section_of(s)) in prot}
             starts = {a for a in starts if self._is_function_boundary(a, firm, vm_targets)}
+            # A whole-function entry replaces the prologue with the jump into the VM. A whole-function entry without
+            # direct callers follows the end of another function, and neither native code nor the VM reaches it.
+            vm_refs = {t for s, t, _ in cands if id(self._section_of(s)) in prot}
+            known = sorted(starts)
+            for site, _, kind, stub, _ in found:
+                if (
+                    kind == "jmp"
+                    and stub == site
+                    and stub not in starts
+                    and stub not in vm_refs
+                    and self._follows_function_end(stub)
+                    and not self._reachable(stub, known)
+                ):
+                    starts.add(stub)
         starts = sorted(starts)
 
         # Stubs that only the VM reaches are not function entries, for example the re-entry stubs that VMProtect
