@@ -86,7 +86,10 @@ class VariableRecoverySSANativeSupport:
             return False
         if self._loader.find_segment_containing(addr) is not None:
             return True
-        return self._loader.find_section_containing(addr) is not None
+        if self._loader.find_section_containing(addr) is not None:
+            return True
+        # the loader also maps bytes outside of segments and sections, like the headers of a PE image
+        return addr in self._loader.memory
 
     def is_artificial_register(self, offset: int, size: int) -> bool:
         return self._arch.is_artificial_register(offset, size)
