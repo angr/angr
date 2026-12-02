@@ -39,6 +39,15 @@ from angr.utils.debug_trap import debug_trap
 debug=False
 l = logging.getLogger(name=__name__)
 
+def drop_emulation_warning_exits(sim_successors):
+    """
+    Remove the Ijk_EmWarn exits from the successors of a block. CFGVMDeobfuscation does not follow these exits.
+    """
+    for name in ("all_successors", "successors", "flat_successors", "unsat_successors", "unconstrained_successors"):
+        states = getattr(sim_successors, name)
+        states[:] = [state for state in states if state.history.jumpkind != "Ijk_EmWarn"]
+
+
 def cur_time():
     return time.perf_counter_ns() / 1000000
 
@@ -1581,6 +1590,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                     conc_state.globals["skip_same_ip_constant_prop"] = True
 
             sim_successors = engine.process(conc_state, opt_level=self._iropt_level, irsb=node.irsb)
+            drop_emulation_warning_exits(sim_successors)
 
             for succ in sim_successors.all_successors:
                 for block_id, (same_ip, split_block_id) in self.project.split_same_ips_block_addrs.items():
