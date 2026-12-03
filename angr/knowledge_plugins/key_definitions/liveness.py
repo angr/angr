@@ -92,15 +92,18 @@ class Liveness:
         self.curr_stmt_idx = 0
 
     def find_defs_at(self, code_loc: CodeLocation, op: int = OP_BEFORE) -> set[Definition]:
-        return self.find_defs_at_raw(code_loc.block_addr, code_loc.block_idx, code_loc.block_id, code_loc.stmt_idx, op=op)
+        return self.find_defs_at_raw(
+            code_loc.block_addr, code_loc.block_idx, code_loc.stmt_idx, op=op, block_id=code_loc.block_id
+        )
 
     def find_defs_at_raw(
         self,
         block_addr: int,
         block_idx: int | None,
-        block_id=None,
-        stmt_idx: int | None = None,
+        stmt_idx: int | None,
         op: int = OP_BEFORE,
+        *,
+        block_id=None,
     ) -> set[Definition]:
         block: BlockAddrType = block_addr, block_idx, block_id
         defs = set() if block not in self.blockstart_to_defs else self.blockstart_to_defs[block].copy()
