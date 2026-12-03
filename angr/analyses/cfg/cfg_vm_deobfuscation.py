@@ -497,7 +497,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
         # create a new solver which holds partial constriants, this is essentially used as simplification solver
         if not hasattr(initial_state, 'partial_symbolic_constraint_solver'):
             from ..vm_deobfuscation.vm_deobfuscation import AndingSimSolver
-            initial_state.register_plugin('partial_symbolic_constraint_solver', AndingSimSolver(claripy.SolverReplacement(auto_replace=False)))
+            initial_state.register_plugin('partial_symbolic_constraint_solver', AndingSimSolver(claripy.SolverReplacement(auto_replace=False, ignore_annotations=True)))
         initial_state.globals['existing_mba_split_constraints'] = []
         actual_stack_end = initial_state.solver.eval(initial_state.regs.sp)
         initial_state.globals['sp_start_value'] = actual_stack_end

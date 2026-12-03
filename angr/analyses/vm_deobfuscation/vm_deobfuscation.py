@@ -83,6 +83,20 @@ l = logging.getLogger(name=__name__)
 
 TIMING = True
 
+def ignore_annotations_in_replacement_solvers(state):
+    """
+    Make the replacement solvers of a state ignore annotations. This function covers the replacement solvers that the
+    state already has, and the replacement solvers that the state creates later.
+    """
+    state.options.add(angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS)
+    solvers = [plugin._stored_solver for plugin in state.plugins.values() if isinstance(plugin, SimSolver)]
+    if state.has_plugin("globals"):
+        solvers.extend(state.globals.values())
+    for solver in solvers:
+        if isinstance(solver, claripy.SolverReplacement):
+            solver.ignore_annotations = True
+
+
 class AndingSimSolver(SimSolver):
     # The states that carry this plugin run in fastpath mode, but this plugin is the symbolic solver of these states.
     # We override `satisfiable` and `unique` so that they always query the solver.
@@ -104,7 +118,7 @@ class AndingSimSolver(SimSolver):
     def merge(self, others, merge_conditions, common_ancestor=None):  # pylint: disable=W0613
         # Start from our current constraints
 
-        repl = claripy.SolverReplacement(auto_replace=False, timeout=1200000)
+        repl = claripy.SolverReplacement(auto_replace=False, timeout=1200000, ignore_annotations=True)
         merged_frontend = repl
 
         # A split condition stays pinned on the merged path only when every side pins the split condition. We AND the
@@ -936,6 +950,10 @@ class VMDeobfuscation(Analysis):
             or _project_bool_attr(self.project, "enable_pre_decompilation_vex_simplifications", False)
         )
 
+
+        for state in (start_state, symbolizer_start_state, verification_state):
+            if state is not None:
+                ignore_annotations_in_replacement_solvers(state)
 
         DUMP = "dump"
         LOAD = "load"
@@ -2909,7 +2927,7 @@ class VMDeobfuscation(Analysis):
 
         return cfg
     def emulated_stack_pointer_tracker(self, cfg, proj, start_state=None, start_addr=None):
-        start_state = proj.factory.blank_state(addr=start_addr, add_options={angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.DO_CCALLS})
+        start_state = proj.factory.blank_state(addr=start_addr, add_options={angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS, angr.sim_options.DO_CCALLS})
         actual_stack_end = start_state.solver.eval(start_state.regs.sp)
         start_state.regs.sp = start_state.solver.BVS("precon_sp", proj.arch.bits)
         start_state.preconstrainer.preconstrain(actual_stack_end, start_state.regs.sp)
@@ -3300,17 +3318,17 @@ class VMDeobfuscation(Analysis):
         else:
             l.debug("Using blank state!")
             initial_input_state = proj.factory.blank_state(addr=start_addr, mode="fastpath",
-                                                           add_options={'REPLACEMENT_SOLVER', 'DO_CCALLS',
+                                                           add_options={'REPLACEMENT_SOLVER', 'REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS', 'DO_CCALLS',
                                                                         'SYMBOL_FILL_UNCONSTRAINED_REGISTERS',
                                                                         'SYMBOL_FILL_UNCONSTRAINED_MEMORY',
                                                                         'TOP_LIST_REGISTERS_SYMBOLIZER',
                                                                         'TOP_LIST_MEMORY_SYMBOLIZER'})  # 'REPLACEMENT_SOLVER' removed to test the spped without replacements
 
-            repl = claripy.SolverReplacement(auto_replace=False, timeout=1200000)
+            repl = claripy.SolverReplacement(auto_replace=False, timeout=1200000, ignore_annotations=True)
 
             initial_input_state.register_plugin('solver', angr.state_plugins.solver.SimSolver(repl))
 
-            repl = claripy.SolverReplacement(auto_replace=False, timeout=1200000)
+            repl = claripy.SolverReplacement(auto_replace=False, timeout=1200000, ignore_annotations=True)
 
             initial_input_state.register_plugin(
                 'partial_symbolic_constraint_solver',
@@ -3340,7 +3358,7 @@ class VMDeobfuscation(Analysis):
             initial_input_state.globals['constant_prop_level'] = constant_prop_level
             initial_input_state.globals['same_sp_merged'] = False
             initial_input_state.globals['no_one_soln_cache'] = {}
-            initial_input_state.globals['no_constraints_solver'] = claripy.SolverReplacement(auto_replace=False, timeout=500000)
+            initial_input_state.globals['no_constraints_solver'] = claripy.SolverReplacement(auto_replace=False, timeout=500000, ignore_annotations=True)
 
             def preconstrain_return_value(state):
                 if state.inspect.simprocedure_name == "malloc" and state.inspect.simprocedure_result is not None and not state.solver.symbolic(
@@ -3445,7 +3463,7 @@ class VMDeobfuscation(Analysis):
                                                max_iterations=1,
                                                resolve_indirect_jumps=False,
                                                keep_state=False,
-                                               state_add_options={angr.sim_options.DO_CCALLS, angr.sim_options.REPLACEMENT_SOLVER},
+                                               state_add_options={angr.sim_options.DO_CCALLS, angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS},
                                                iropt_level=1,
                                                cfg_fast_graph=cfg_fast_graph,
                                                avoid_runs=avoid_runs,
@@ -3571,7 +3589,7 @@ class VMDeobfuscation(Analysis):
         new_model = self.new_model_graph(data_sens_cfg.graph, proj, 'remove_non_local_variable_dep_branches')
 
         # Method 1: using the longest living variable as the local variable
-        input_state = proj.factory.blank_state(addr=start_addr, add_options={angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.DO_CCALLS},
+        input_state = proj.factory.blank_state(addr=start_addr, add_options={angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS, angr.sim_options.DO_CCALLS},
                                         concrete_fs=True, stdin=user_input)
         if proj.arch.bits == 32:
             input_state.registers.store(input_state.arch.registers['ss'][0], 0)
@@ -3768,7 +3786,7 @@ class VMDeobfuscation(Analysis):
             initial_input_state = proj.factory.blank_state(addr=self.start_addr,
                                                            mode='fastpath',
                                                            add_options=angr.sim_options.refs | {
-                                                               angr.sim_options.REPLACEMENT_SOLVER,
+                                                               angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS,
                                                                angr.sim_options.DO_CCALLS})
         l.debug("Done")
         return new_model
@@ -7000,7 +7018,7 @@ class VMDeobfuscation(Analysis):
                 start_addr = main.rebased_addr
 
             start_state = proj.factory.blank_state(addr=start_addr,
-                                                   add_options={angr.sim_options.REPLACEMENT_SOLVER,
+                                                   add_options={angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS,
                                                                   angr.sim_options.DO_CCALLS})
             if proj.arch.bits == 32:
                 start_state.registers.store(start_state.arch.registers['ss'][0], 0)
@@ -7014,7 +7032,7 @@ class VMDeobfuscation(Analysis):
                                         max_iterations=1,
                                         resolve_indirect_jumps=False,
                                         keep_state=False,
-                                        state_add_options={angr.sim_options.DO_CCALLS, angr.sim_options.REPLACEMENT_SOLVER},
+                                        state_add_options={angr.sim_options.DO_CCALLS, angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS},
                                         iropt_level=1,
                                         cfg_fast_graph=cfg_fast_graph,
                                         avoid_runs=avoid_runs,
@@ -7048,9 +7066,9 @@ class VMDeobfuscation(Analysis):
             initial_input_state = start_state
         else:
             l.debug("Using blank state!")
-            initial_input_state = proj.factory.blank_state(addr=start_addr, mode="fastpath", add_options={'REPLACEMENT_SOLVER','DO_CCALLS', 'SYMBOL_FILL_UNCONSTRAINED_REGISTERS', 'SYMBOL_FILL_UNCONSTRAINED_MEMORY', 'TOP_LIST_REGISTERS_CONSTANT_PROP', 'TOP_LIST_MEMORY_CONSTANT_PROP'})#'REPLACEMENT_SOLVER' removed to test the spped without replacements
+            initial_input_state = proj.factory.blank_state(addr=start_addr, mode="fastpath", add_options={'REPLACEMENT_SOLVER', 'REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS','DO_CCALLS', 'SYMBOL_FILL_UNCONSTRAINED_REGISTERS', 'SYMBOL_FILL_UNCONSTRAINED_MEMORY', 'TOP_LIST_REGISTERS_CONSTANT_PROP', 'TOP_LIST_MEMORY_CONSTANT_PROP'})#'REPLACEMENT_SOLVER' removed to test the spped without replacements
 
-            initial_input_state.register_plugin('partial_symbolic_constraint_solver',angr.state_plugins.solver.SimSolver(claripy.SolverReplacement(auto_replace=False))) #auto replace needs to be Fals otherwiseit will wrongly replace constraints that start with NOT to False
+            initial_input_state.register_plugin('partial_symbolic_constraint_solver',angr.state_plugins.solver.SimSolver(claripy.SolverReplacement(auto_replace=False, ignore_annotations=True))) #auto replace needs to be Fals otherwiseit will wrongly replace constraints that start with NOT to False
 
             if proj.arch.bits == 32:
                 initial_input_state.registers.store('ss', 0)
@@ -7180,7 +7198,7 @@ class VMDeobfuscation(Analysis):
             initial_input_state = proj.factory.blank_state(addr=start_addr,
                                                            mode='fastpath',
                                                            add_options=angr.sim_options.refs | {
-                                                           angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.DO_CCALLS})
+                                                           angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS, angr.sim_options.DO_CCALLS})
             if proj.arch.bits == 32:
                 initial_input_state.registers.store(initial_input_state.arch.registers['ss'][0], 0)
         dce_new_model._nodes_by_addr[start_addr][0].input_state = initial_input_state
@@ -7311,7 +7329,7 @@ class VMDeobfuscation(Analysis):
             initial_input_state = proj.factory.blank_state(addr=start_addr,
                                                            mode='fastpath',
                                                            add_options=angr.sim_options.refs | {
-                                                           angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.DO_CCALLS})
+                                                           angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS, angr.sim_options.DO_CCALLS})
             if proj.arch.bits == 32:
                 initial_input_state.registers.store(initial_input_state.arch.registers['ss'][0], 0)
         dce_new_model._nodes_by_addr[start_addr][0].input_state = initial_input_state
