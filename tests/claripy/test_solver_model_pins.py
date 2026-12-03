@@ -9,6 +9,10 @@ deliberate.
 The values also depend on the queries that the process solved before.
 Each test therefore runs the scenarios of one solver kind in a new Python process.
 
+`PINS` holds the values of solvers that evaluate single values on a fresh z3 solver, which VM deobfuscation selects
+with the `FRESH_SOLVER_FOR_SINGLE_EVAL` state option. `DEFAULT_PINS` holds the values that differ on a default
+solver, which reads single values from the model of its persistent z3 solver.
+
 The pinned values were recorded with the z3 version in `PINNED_Z3_VERSION`.
 With another z3 version, the tests only check that every returned value is a solution and that the values are
 distinct.
@@ -528,17 +532,83 @@ PINS = {
     ],
 }
 
+# The results that differ from `PINS` on a solver without `fresh_solver_for_single_eval`, by the index of the query
+# in its scenario. 10 of the queries ask for a single value. The other 12 queries enumerate values after a
+# single-value query ran on the other z3 solver.
+DEFAULT_PINS = {
+    "ranges": {
+        3: [70],
+        4: [33],
+        7: [257, 0x8101, 0xC101, 0xC141, 0x8141],
+    },
+    "two_variables": {
+        1: [0x127C],
+        4: [0x1210],
+    },
+    "ite_instruction_pointer": {
+        2: [0x401000, 0x400000, 0x401080, 0x401100, 0x401040, 0x4010C0, 0x401140],
+    },
+    "ite_flags": {
+        1: [0x1000, 0x2000, 0x2001, 0x1001],
+        2: [[0x1000, 1], [0x2000, 0], [0x2001, 0], [0x1001, 1]],
+        4: [0, 3, 2],
+    },
+    "incremental_adds": {
+        3: [899],
+        4: [899, 143, 703],
+        5: [899],
+        6: [0],
+    },
+    "branches": {
+        7: [[49, 0], [51, 1], [55, 3], [87, 67], [87, 71]],
+    },
+    "warmed": {
+        0: [0x100001],
+        1: [0x100000],
+        4: [0x100001],
+        6: [2, 8, 9],
+    },
+    "batches": {
+        1: [
+            [0x500000, 0],
+            [0x500010, 2],
+            [0x500030, 6],
+            [0x500038, 7],
+            [0x500020, 4],
+            [0x500040, 8],
+            [0x500050, 10],
+            [0x500018, 3],
+        ],
+        2: [
+            [0, 0, 0],
+            [1, 0, 1],
+            [1, 0x2000, 0x2001],
+            [1, 0x2080, 0x2081],
+            [1, 0x2880, 0x2881],
+            [1, 0xA880, 0xA881],
+            [1, 0xAA80, 0xAA81],
+            [1, 0xAA00, 0xAA01],
+        ],
+        3: [[0, 0], [0, 1], [0, 257], [0, 289], [0, 0x8121]],
+        5: [[False, 0], [True, 1], [True, 3], [True, 259], [True, 0x8103]],
+    },
+}
+
 _project = None
 
 
-def _recorder(kind: str, log: list) -> _Recorder:
+def _recorder(kind: str, log: list, fresh: bool) -> _Recorder:
     global _project  # pylint:disable=global-statement
     if kind == "solver":
-        return _ClaripyRecorder(claripy.Solver(), log)
+        return _ClaripyRecorder(claripy.Solver(fresh_solver_for_single_eval=fresh), log)
     if kind == "replacement":
-        return _ClaripyRecorder(claripy.SolverReplacement(auto_replace=False), log)
+        return _ClaripyRecorder(claripy.SolverReplacement(auto_replace=False, fresh_solver_for_single_eval=fresh), log)
     if kind == "replacement_ignore_annotations":
-        return _ClaripyRecorder(claripy.SolverReplacement(auto_replace=False, ignore_annotations=True), log)
+        solver = claripy.SolverReplacement(
+            auto_replace=False, ignore_annotations=True, fresh_solver_for_single_eval=fresh
+        )
+        return _ClaripyRecorder(solver, log)
+    assert fresh
     # the state that VM deobfuscation creates
     if _project is None:
         _project = angr.load_shellcode(b"\xc3", arch="amd64")
@@ -547,12 +617,20 @@ def _recorder(kind: str, log: list) -> _Recorder:
     return _StateRecorder(state, log)
 
 
-def run_scenario(name: str, kind: str) -> list:
+def run_scenario(name: str, kind: str, mode: str = "fresh") -> list:
     """
     Run a scenario on a new solver. Returns the recorded queries.
+
+    :param mode: "fresh" for a solver with `fresh_solver_for_single_eval`, "default" for a solver without this flag,
+                 and "scoped" for a solver without this flag that runs under `claripy.fresh_solver_for_single_eval`.
     """
     log: list = []
-    SCENARIOS[name](_recorder(kind, log))
+    recorder = _recorder(kind, log, mode == "fresh")
+    if mode == "scoped":
+        with claripy.fresh_solver_for_single_eval():
+            SCENARIOS[name](recorder)
+    else:
+        SCENARIOS[name](recorder)
     return log
 
 
@@ -573,12 +651,12 @@ def _invalid_rows(constraints, exprs, limit, rows) -> list[str]:
     return problems
 
 
-def record(kind: str) -> dict:
+def record(kind: str, mode: str = "fresh") -> dict:
     """
     Run every scenario on the given solver kind. We check the values after the last scenario, because the checks are
     solver queries too.
     """
-    logs = {name: run_scenario(name, kind) for name in SCENARIOS}
+    logs = {name: run_scenario(name, kind, mode) for name in SCENARIOS}
     results = {
         name: [[row[0] for row in rows] if len(exprs) == 1 else rows for _, exprs, _, rows in log]
         for name, log in logs.items()
@@ -588,9 +666,9 @@ def record(kind: str) -> dict:
 
 
 class TestSolverModelPins(unittest.TestCase):
-    def _check_kind(self, kind):
+    def _check_kind(self, kind, mode="fresh"):
         proc = subprocess.run(
-            [sys.executable, __file__, "--record", kind], capture_output=True, text=True, check=True, timeout=120
+            [sys.executable, __file__, "--record", kind, mode], capture_output=True, text=True, check=True, timeout=120
         )
         recorded = json.loads(proc.stdout.splitlines()[-1])
         self.assertEqual(recorded["invalid"], [])
@@ -601,6 +679,9 @@ class TestSolverModelPins(unittest.TestCase):
             self.assertEqual(len(results), len(PINS[name]), name)
             for i, (result, pin) in enumerate(zip(results, PINS[name], strict=True)):
                 expected = pin[kind] if isinstance(pin, dict) else pin
+                if mode == "default" and i in DEFAULT_PINS.get(name, {}):
+                    self.assertNotEqual(DEFAULT_PINS[name][i], expected, f"query {i} of {name}")
+                    expected = DEFAULT_PINS[name][i]
                 self.assertEqual(result, json.loads(json.dumps(expected)), f"query {i} of {name}")
 
     def test_solver(self):
@@ -615,9 +696,34 @@ class TestSolverModelPins(unittest.TestCase):
     def test_state(self):
         self._check_kind("state")
 
+    def test_solver_default(self):
+        self._check_kind("solver", "default")
+
+    def test_replacement_default(self):
+        self._check_kind("replacement", "default")
+
+    def test_replacement_ignore_annotations_default(self):
+        self._check_kind("replacement_ignore_annotations", "default")
+
+    def test_solver_scoped(self):
+        self._check_kind("solver", "scoped")
+
+    def test_default_pins_of_single_values(self):
+        single = {
+            name: [
+                i
+                for i, (_, exprs, limit, _) in enumerate(run_scenario(name, "solver"))
+                if (len(exprs), limit) == (1, 1)
+            ]
+            for name in DEFAULT_PINS
+        }
+        differing = sum(len(set(DEFAULT_PINS[name]) & set(indices)) for name, indices in single.items())
+        self.assertEqual(differing, 10)
+        self.assertEqual(sum(len(pins) for pins in DEFAULT_PINS.values()), 22)
+
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--record":
-        print(json.dumps(record(sys.argv[2])))
+    if len(sys.argv) in (3, 4) and sys.argv[1] == "--record":
+        print(json.dumps(record(*sys.argv[2:])))
     else:
         unittest.main()

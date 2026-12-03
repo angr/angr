@@ -61,6 +61,39 @@ class TestVMDeobfuscationProjectState(_FauxwareTestCase):
         assert vm_context(proj).active is False
         assert proj.kb.cfgs.cfgs["CFGFast"] is user_model
 
+    def test_fresh_solver_for_single_eval_during_the_analysis(self):
+        proj = self._project()
+        seen = {}
+        foreign = claripy.Solver()
+        assert claripy.get_fresh_solver_for_single_eval() is False
+
+        def stop(analysis, *args, **kwargs):
+            seen["enabled"] = claripy.get_fresh_solver_for_single_eval()
+            seen["created"] = claripy.Solver()
+            seen["state"] = proj.factory.blank_state()
+            seen["state"].solver.add(claripy.BVS("x", 8) > 1)
+            raise _Stop
+
+        state = proj.factory.blank_state(addr=proj.entry)
+        state.solver.add(claripy.BVS("y", 8) > 1)
+        assert not state.solver._solver.fresh_solver_for_single_eval
+        with (
+            self.assertRaises(_Stop),
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(VMDeobfuscation, "data_sensitive_graph", stop),
+        ):
+            proj.analyses.VMDeobfuscation(None, start_addr=proj.entry, start_state=state, artifacts_dir=d)
+
+        assert seen["enabled"] is True
+        assert claripy.get_fresh_solver_for_single_eval() is False
+        # the solvers of the analysis keep the flag, and the solvers of other code do not get the flag
+        assert state.solver._solver.fresh_solver_for_single_eval
+        assert o.FRESH_SOLVER_FOR_SINGLE_EVAL in state.options
+        assert seen["created"].fresh_solver_for_single_eval
+        assert seen["state"].solver._solver.fresh_solver_for_single_eval
+        assert not foreign.fresh_solver_for_single_eval
+        assert not claripy.Solver().fresh_solver_for_single_eval
+
     def test_linear_simplification_is_only_on_during_the_analysis(self):
         proj = self._project()
         seen = {}
@@ -94,6 +127,7 @@ class TestVMDeobfuscationProjectState(_FauxwareTestCase):
 
         def stop(cfg, *args, **kwargs):
             seen["enabled"] = claripy.get_linear_simplification()
+            seen["fresh_solver"] = claripy.get_fresh_solver_for_single_eval()
             raise _Stop
 
         with mock.patch.object(cfg_vm_deobfuscation.CFGBase, "__init__", stop), self.assertRaises(_Stop):
@@ -101,6 +135,8 @@ class TestVMDeobfuscationProjectState(_FauxwareTestCase):
 
         assert seen["enabled"] is True
         assert claripy.get_linear_simplification() is False
+        assert seen["fresh_solver"] is True
+        assert claripy.get_fresh_solver_for_single_eval() is False
 
     def test_caller_states_only_keep_the_run_options_during_the_analysis(self):
         proj = self._project()

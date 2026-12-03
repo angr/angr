@@ -224,6 +224,53 @@ impl DynSolver {
             )),
         }
     }
+
+    /// Whether single values are evaluated on a fresh z3 solver. See
+    /// [`Z3Solver::set_fresh_solver_for_single_eval`]. Solvers without a z3 backend report `false`.
+    pub(crate) fn fresh_solver_for_single_eval(&self) -> bool {
+        // SimplificationMixin -> ConcreteEarlyResolutionMixin -> ModelCacheMixin -> Z3Solver
+        let of = |solver: &WrappedZ3Solver<'static>| {
+            solver
+                .inner()
+                .inner()
+                .inner()
+                .fresh_solver_for_single_eval()
+        };
+        match self {
+            DynSolver::Z3(solver) => of(solver),
+            DynSolver::Z3Cacheless(solver) => solver.inner().inner().fresh_solver_for_single_eval(),
+            DynSolver::Hybrid(solver) => of(solver.inner().inner().exact()),
+            DynSolver::Replacement(solver) => of(solver.inner()),
+            DynSolver::Composite(solver) => of(solver.template()),
+            DynSolver::Concrete(..) | DynSolver::Vsa(..) => false,
+        }
+    }
+
+    /// Set the flag on every z3 solver of this solver, including the children of a Composite solver and the
+    /// template of its later children. Solvers without a z3 backend ignore the flag.
+    pub(crate) fn set_fresh_solver_for_single_eval(&mut self, enabled: bool) {
+        let set = |solver: &mut WrappedZ3Solver<'static>| {
+            solver
+                .inner_mut()
+                .inner_mut()
+                .inner_mut()
+                .set_fresh_solver_for_single_eval(enabled)
+        };
+        match self {
+            DynSolver::Z3(solver) => set(solver),
+            DynSolver::Z3Cacheless(solver) => solver
+                .inner_mut()
+                .inner_mut()
+                .set_fresh_solver_for_single_eval(enabled),
+            DynSolver::Hybrid(solver) => set(solver.inner_mut().inner_mut().exact_mut()),
+            DynSolver::Replacement(solver) => set(solver.inner_mut()),
+            DynSolver::Composite(solver) => {
+                set(solver.template_mut());
+                solver.children_mut().for_each(set);
+            }
+            DynSolver::Concrete(..) | DynSolver::Vsa(..) => {}
+        }
+    }
 }
 
 macro_rules! dispatch {

@@ -162,6 +162,59 @@ impl LinearSimplification {
     }
 }
 
+/// Whether single values are evaluated on a fresh z3 solver in the whole process.
+#[pyfunction]
+fn get_fresh_solver_for_single_eval() -> bool {
+    clarirs_z3::fresh_solver_for_single_eval()
+}
+
+/// Turn the evaluation of single values on a fresh z3 solver on or off for the whole process, and return the
+/// previous setting. The setting is off by default.
+///
+/// While the setting is on, `eval(expr, 1)` of every solver solves on a fresh z3 solver, whatever the
+/// `fresh_solver_for_single_eval` flag of the solver is. Every solver that is created or unpickled during this
+/// time gets the flag, so the solver keeps this behavior after the setting is turned off.
+#[pyfunction]
+fn set_fresh_solver_for_single_eval(enabled: bool) -> bool {
+    clarirs_z3::set_fresh_solver_for_single_eval(enabled)
+}
+
+/// A context manager that sets the process-wide evaluation of single values on a fresh z3 solver to `enabled`,
+/// and restores the previous setting on exit. See `set_fresh_solver_for_single_eval`.
+#[pyclass(
+    name = "fresh_solver_for_single_eval",
+    module = "angr.rustylib.claripy"
+)]
+struct FreshSolverForSingleEval {
+    enabled: bool,
+    previous: Vec<bool>,
+}
+
+#[pymethods]
+impl FreshSolverForSingleEval {
+    #[new]
+    #[pyo3(signature = (enabled = true))]
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            previous: Vec::new(),
+        }
+    }
+
+    fn __enter__(&mut self) {
+        self.previous
+            .push(clarirs_z3::set_fresh_solver_for_single_eval(self.enabled));
+    }
+
+    #[pyo3(signature = (*_args))]
+    fn __exit__(&mut self, _args: &Bound<'_, pyo3::types::PyTuple>) -> bool {
+        if let Some(previous) = self.previous.pop() {
+            clarirs_z3::set_fresh_solver_for_single_eval(previous);
+        }
+        false
+    }
+}
+
 /// Populate the `claripy` module. Its canonical home is
 /// `angr.rustylib.claripy` (pickled objects reference these paths);
 /// `angr/__init__.py` additionally aliases it as `angr.claripy`. There is
@@ -333,6 +386,9 @@ pub fn claripy(py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(get_linear_simplification, m)?)?;
     m.add_function(wrap_pyfunction!(set_linear_simplification, m)?)?;
     m.add_class::<LinearSimplification>()?;
+    m.add_function(wrap_pyfunction!(get_fresh_solver_for_single_eval, m)?)?;
+    m.add_function(wrap_pyfunction!(set_fresh_solver_for_single_eval, m)?)?;
+    m.add_class::<FreshSolverForSingleEval>()?;
     m.add_function(wrap_pyfunction!(ast::bool::ite_cases, m)?)?;
     m.add_function(wrap_pyfunction!(ast::bool::reverse_ite_cases, m)?)?;
     m.add_function(wrap_pyfunction!(ast::bool::ite_dict, m)?)?;

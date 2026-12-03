@@ -231,6 +231,11 @@ REPLACEMENT_SOLVER = "REPLACEMENT_SOLVER"
 # in annotations, and the expressions that the replacement solver rebuilds lose their annotations.
 REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS = "REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS"
 
+# The solver of the state evaluates a single value on a fresh z3 solver. By default, a single value comes from the
+# model of the persistent z3 solver of the state. The two solvers can select different values for an expression with
+# several solutions.
+FRESH_SOLVER_FOR_SINGLE_EVAL = "FRESH_SOLVER_FOR_SINGLE_EVAL"
+
 # When states are merged, the merged replacement solver gets the replacements of every merged state. The replacement
 # of a later state overwrites the replacement of an earlier state for the same expression, so the caller must make
 # sure that the replacements are valid on every merged path.

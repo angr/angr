@@ -44,6 +44,15 @@ impl<'c, S: Solver<'c>> CompositeSolver<'c, S> {
         }
     }
 
+    /// The solver that every new child is a clone of.
+    pub fn template(&self) -> &S {
+        &self.template
+    }
+
+    pub fn template_mut(&mut self) -> &mut S {
+        &mut self.template
+    }
+
     /// Iterate over the child solvers (one per independent constraint set).
     pub fn children_mut(&mut self) -> impl Iterator<Item = &mut S> {
         self.children.values_mut()

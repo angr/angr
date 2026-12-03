@@ -401,8 +401,8 @@ class PendingJob:
 
 def _runs_on_vm_engine(init):
     """
-    Run the constructor of an analysis on a default engine that includes the VM deobfuscation mixins, and with the
-    linear simplification of claripy.
+    Run the constructor of an analysis on a default engine that includes the VM deobfuscation mixins, with the
+    linear simplification of claripy, and with single values evaluated on a fresh z3 solver.
     """
 
     @wraps(init)
@@ -411,7 +411,11 @@ def _runs_on_vm_engine(init):
             vm_default_engine,
         )
 
-        with claripy.linear_simplification(True), vm_default_engine(self.project):
+        with (
+            claripy.linear_simplification(True),
+            claripy.fresh_solver_for_single_eval(True),
+            vm_default_engine(self.project),
+        ):
             return init(self, *args, **kwargs)
 
     return wrapper

@@ -304,6 +304,7 @@ class SimSolver(SimStatePlugin, SupportsMerge):
 
         track = o.CONSTRAINT_TRACKING_IN_SOLVER in self.state.options
         approximate_first = o.APPROXIMATE_FIRST in self.state.options
+        fresh = o.FRESH_SOLVER_FOR_SINGLE_EVAL in self.state.options
 
         if o.ABSTRACT_SOLVER in self.state.options:
             self._stored_solver = claripy.SolverVSA()
@@ -314,17 +315,20 @@ class SimSolver(SimStatePlugin, SupportsMerge):
             self._stored_solver = claripy.SolverReplacement(
                 auto_replace=False,
                 ignore_annotations=o.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS in self.state.options,
+                fresh_solver_for_single_eval=fresh,
             )
         elif o.SYMBOLIC in self.state.options and o.CACHELESS_SOLVER in self.state.options:
-            self._stored_solver = claripy.SolverCacheless(track=track)
+            self._stored_solver = claripy.SolverCacheless(track=track, fresh_solver_for_single_eval=fresh)
         elif o.SYMBOLIC in self.state.options and o.COMPOSITE_SOLVER in self.state.options:
-            self._stored_solver = claripy.SolverComposite(track=track)
+            self._stored_solver = claripy.SolverComposite(track=track, fresh_solver_for_single_eval=fresh)
         elif (
             o.SYMBOLIC in self.state.options and any(opt in self.state.options for opt in o.approximation)
         ) or o.HYBRID_SOLVER in self.state.options:
-            self._stored_solver = claripy.SolverHybrid(track=track, approximate_first=approximate_first)
+            self._stored_solver = claripy.SolverHybrid(
+                track=track, approximate_first=approximate_first, fresh_solver_for_single_eval=fresh
+            )
         elif o.SYMBOLIC in self.state.options:
-            self._stored_solver = claripy.Solver(track=track)
+            self._stored_solver = claripy.Solver(track=track, fresh_solver_for_single_eval=fresh)
         else:
             self._stored_solver = claripy.SolverConcrete()
 

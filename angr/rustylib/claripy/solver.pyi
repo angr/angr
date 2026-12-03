@@ -9,7 +9,9 @@ from angr.rustylib.claripy.ast.bv import BV
 
 class Solver:
     timeout: int | None
-    def __init__(self, timeout: int | None = None, track: bool = False) -> None: ...
+    def __init__(
+        self, timeout: int | None = None, track: bool = False, fresh_solver_for_single_eval: bool = False
+    ) -> None: ...
     def blank_copy(self) -> Solver: ...
     @property
     def constraints(self) -> list[Bool]: ...
@@ -118,6 +120,17 @@ class Solver:
     def ignore_annotations(self) -> bool: ...
     @ignore_annotations.setter
     def ignore_annotations(self, value: bool) -> None: ...
+    @property
+    def fresh_solver_for_single_eval(self) -> bool:
+        """
+        Whether `eval(expr, 1)` solves on a fresh z3 solver. By default, the value comes from the model of the
+        persistent z3 solver, which also answers `satisfiable` and `batch_eval(exprs, 1)`. The two solvers can
+        select different values for an expression with several solutions. Branches, blank copies, splits, merges
+        and pickles of the solver keep the flag. Solvers without a z3 backend ignore the flag.
+        """
+
+    @fresh_solver_for_single_eval.setter
+    def fresh_solver_for_single_eval(self, value: bool) -> None: ...
     def __getstate__(self) -> tuple[Any, ...]: ...
     def __setstate__(self, state: tuple[Any, ...]) -> None: ...
 
@@ -128,21 +141,35 @@ class SolverZ3(Solver):
     def __init__(self) -> None: ...
 
 class SolverCacheless(Solver):
-    def __init__(self, timeout: int | None = None, track: bool = False) -> None: ...
+    def __init__(
+        self, timeout: int | None = None, track: bool = False, fresh_solver_for_single_eval: bool = False
+    ) -> None: ...
 
 class SolverVSA(Solver):
     def __init__(self) -> None: ...
 
 class SolverHybrid(Solver):
-    def __init__(self, timeout: int | None = None, track: bool = False, approximate_first: bool = False) -> None: ...
+    def __init__(
+        self,
+        timeout: int | None = None,
+        track: bool = False,
+        approximate_first: bool = False,
+        fresh_solver_for_single_eval: bool = False,
+    ) -> None: ...
 
 class SolverReplacement(Solver):
     def __init__(
-        self, auto_replace: bool = True, timeout: int | None = None, ignore_annotations: bool = False
+        self,
+        auto_replace: bool = True,
+        timeout: int | None = None,
+        ignore_annotations: bool = False,
+        fresh_solver_for_single_eval: bool = False,
     ) -> None: ...
 
 class SolverComposite(Solver):
-    def __init__(self, timeout: int | None = None, track: bool = False) -> None: ...
+    def __init__(
+        self, timeout: int | None = None, track: bool = False, fresh_solver_for_single_eval: bool = False
+    ) -> None: ...
 
 __all__ = [
     "Solver",

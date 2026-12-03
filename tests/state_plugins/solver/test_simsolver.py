@@ -163,6 +163,75 @@ class TestSolverMergeReplacements(unittest.TestCase):
         assert [s.solver._solver.replacement_count for s in states] == [2, 2, 1]
 
 
+class TestFreshSolverForSingleEval(unittest.TestCase):
+    # the solver options of a symbolic state, and the claripy solver that each option selects
+    SOLVERS = (
+        ((), claripy.Solver),
+        ((angr.options.REPLACEMENT_SOLVER,), claripy.SolverReplacement),
+        ((angr.options.CACHELESS_SOLVER,), claripy.SolverCacheless),
+        ((angr.options.COMPOSITE_SOLVER,), claripy.SolverComposite),
+        ((angr.options.HYBRID_SOLVER,), claripy.SolverHybrid),
+    )
+
+    @staticmethod
+    def _state(proj, *options):
+        # symbolic states have COMPOSITE_SOLVER by default
+        state = proj.factory.blank_state(add_options=set(options))
+        if angr.options.COMPOSITE_SOLVER not in options:
+            state.options.discard(angr.options.COMPOSITE_SOLVER)
+        return state
+
+    def test_default_reads_the_persistent_solver(self):
+        proj = minimal_project()
+        for options, cls in self.SOLVERS:
+            state = self._state(proj, *options)
+            assert type(state.solver._solver) is cls
+            assert not state.solver._solver.fresh_solver_for_single_eval
+            assert not state.copy().solver._solver.fresh_solver_for_single_eval
+
+    def test_option_reaches_every_solver_of_the_state(self):
+        proj = minimal_project()
+        assert angr.options.FRESH_SOLVER_FOR_SINGLE_EVAL not in proj.factory.blank_state().options
+        for options, cls in self.SOLVERS:
+            state = self._state(proj, angr.options.FRESH_SOLVER_FOR_SINGLE_EVAL, *options)
+            assert type(state.solver._solver) is cls
+            assert state.solver._solver.fresh_solver_for_single_eval
+            assert state.copy().solver._solver.fresh_solver_for_single_eval
+            merged, _, _ = state.copy().merge(state.copy(), plugin_whitelist=["solver"])
+            assert merged.solver._solver.fresh_solver_for_single_eval
+            state.solver.reload_solver()
+            assert state.solver._solver.fresh_solver_for_single_eval
+            state.solver._reload_frontend_preserve_replacements()
+            assert state.solver._solver.fresh_solver_for_single_eval
+
+    def test_vm_deobfuscation_adopts_existing_solvers(self):
+        from angr.analyses.vm_deobfuscation.vm_deobfuscation import (  # pylint:disable=import-outside-toplevel
+            prepare_state_for_vm_deobfuscation,
+        )
+
+        proj = minimal_project()
+        for options, _ in self.SOLVERS:
+            state = self._state(proj, *options)
+            x = claripy.BVS("x", 8)
+            state.solver.add(x > 3)
+            state.register_plugin(
+                "partial_symbolic_constraint_solver",
+                angr.state_plugins.solver.SimSolver(claripy.SolverReplacement(auto_replace=False)),
+            )
+            state.globals["no_constraints_solver"] = claripy.SolverReplacement(auto_replace=False)
+            state.globals["not_a_solver"] = 5
+
+            prepare_state_for_vm_deobfuscation(state)
+            assert angr.options.FRESH_SOLVER_FOR_SINGLE_EVAL in state.options
+            child = state.copy()
+            for s in (state, child):
+                assert s.solver._solver.fresh_solver_for_single_eval
+                assert s.partial_symbolic_constraint_solver._solver.fresh_solver_for_single_eval
+                assert s.globals["no_constraints_solver"].fresh_solver_for_single_eval
+            state.solver.reload_solver()
+            assert state.solver._solver.fresh_solver_for_single_eval
+
+
 class TestReplacementSolverIgnoreAnnotations(unittest.TestCase):
     @staticmethod
     def _state(*options):

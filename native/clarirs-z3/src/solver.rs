@@ -4,7 +4,7 @@ use clarirs_core::prelude::*;
 use clarirs_core::solver::batch_eval_n_packed;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use z3_sys::{Z3_L_FALSE, Z3_L_TRUE, Z3_L_UNDEF, Z3_lbool};
 
 /// A persistent z3 solver, incrementally extended as constraints are added.
@@ -41,6 +41,21 @@ fn next_solver_id() -> u64 {
 /// The budget is below one second. We use a resource limit because a time limit depends on the machine load.
 const INCREMENTAL_RLIMIT: u32 = 5_000_000;
 
+static FRESH_SOLVER_FOR_SINGLE_EVAL: AtomicBool = AtomicBool::new(false);
+
+/// Whether the process-wide setting for single-value evaluation on a fresh z3 solver is on.
+pub fn fresh_solver_for_single_eval() -> bool {
+    FRESH_SOLVER_FOR_SINGLE_EVAL.load(Ordering::Relaxed)
+}
+
+/// Turn the process-wide setting on or off, and return the previous setting.
+///
+/// While the setting is on, `eval_n(expr, 1)` of every [`Z3Solver`] solves on a fresh z3 solver, and every
+/// `Z3Solver` that is created gets the flag of [`Z3Solver::set_fresh_solver_for_single_eval`].
+pub fn set_fresh_solver_for_single_eval(enabled: bool) -> bool {
+    FRESH_SOLVER_FOR_SINGLE_EVAL.swap(enabled, Ordering::Relaxed)
+}
+
 #[derive(Debug)]
 pub struct Z3Solver<'c> {
     ctx: &'c Context<'c>,
@@ -51,6 +66,8 @@ pub struct Z3Solver<'c> {
     tracking_vars: HashMap<usize, AstRef<'c>>,
     /// Identifies this solver's incremental z3 solver in [`SOLVER_CACHE`].
     cache_id: u64,
+    /// See [`Z3Solver::set_fresh_solver_for_single_eval`].
+    fresh_solver_for_single_eval: bool,
 }
 
 impl<'c> Clone for Z3Solver<'c> {
@@ -62,6 +79,7 @@ impl<'c> Clone for Z3Solver<'c> {
             unsat_core: self.unsat_core,
             tracking_vars: self.tracking_vars.clone(),
             cache_id: next_solver_id(),
+            fresh_solver_for_single_eval: self.fresh_solver_for_single_eval,
         }
     }
 }
@@ -85,6 +103,7 @@ impl<'c> Z3Solver<'c> {
             unsat_core: false,
             tracking_vars: HashMap::new(),
             cache_id: next_solver_id(),
+            fresh_solver_for_single_eval: fresh_solver_for_single_eval(),
         }
     }
 
@@ -96,6 +115,7 @@ impl<'c> Z3Solver<'c> {
             unsat_core: false,
             tracking_vars: HashMap::new(),
             cache_id: next_solver_id(),
+            fresh_solver_for_single_eval: fresh_solver_for_single_eval(),
         }
     }
 
@@ -107,7 +127,23 @@ impl<'c> Z3Solver<'c> {
             unsat_core,
             tracking_vars: HashMap::new(),
             cache_id: next_solver_id(),
+            fresh_solver_for_single_eval: fresh_solver_for_single_eval(),
         }
+    }
+
+    /// Whether `eval_n(expr, 1)` solves on a fresh z3 solver.
+    pub fn fresh_solver_for_single_eval(&self) -> bool {
+        self.fresh_solver_for_single_eval
+    }
+
+    /// Select the z3 solver that `eval_n(expr, 1)` reads the value from.
+    ///
+    /// Without the flag, the value comes from the model of the persistent incremental solver, like a row of
+    /// `batch_eval_n`. With the flag, `eval_n` asserts the constraints into a fresh z3 solver and reads the
+    /// model of this solver. The two models can give different values to an expression with several
+    /// solutions. Clones keep the flag.
+    pub fn set_fresh_solver_for_single_eval(&mut self, enabled: bool) {
+        self.fresh_solver_for_single_eval = enabled;
     }
 
     /// Get the unsat core from the last unsatisfiable check.
@@ -575,7 +611,15 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
     }
 
     fn eval_n(&mut self, expr: &AstRef<'c>, n: u32) -> Result<Vec<AstRef<'c>>, ClarirsError> {
-        self.eval_n_impl(expr, n, false)
+        if n != 1 || self.fresh_solver_for_single_eval || fresh_solver_for_single_eval() {
+            return self.eval_n_impl(expr, n, false);
+        }
+        Ok(self
+            .batch_eval_n(std::slice::from_ref(expr), 1)?
+            .pop()
+            .and_then(|mut row| row.pop())
+            .into_iter()
+            .collect())
     }
 
     fn eval_unique(&mut self, expr: &AstRef<'c>) -> Result<Vec<AstRef<'c>>, ClarirsError> {
@@ -773,6 +817,30 @@ mod tests {
         solver.add(&ctx.eq_(&y, &k(6, 8)?)?)?;
         assert!(solver.eval_unique(&unique)?.is_empty());
         assert!(solver.eval_unique(&below(5)?)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn test_fresh_solver_for_single_eval_flag() -> Result<(), ClarirsError> {
+        let ctx = Context::new();
+        let mut solver = Z3Solver::new(&ctx);
+        let x = ctx.bvs("fx", 8)?;
+        let k = |v: u64| ctx.bvv(BitVec::from((v, 8)));
+        solver.add(&ctx.ugt(&x, &k(250)?)?)?;
+        assert!(!solver.fresh_solver_for_single_eval());
+        assert!(!solver.clone().fresh_solver_for_single_eval());
+
+        for fresh in [false, true] {
+            solver.set_fresh_solver_for_single_eval(fresh);
+            let mut clone = solver.clone();
+            assert_eq!(clone.fresh_solver_for_single_eval(), fresh);
+            let values = clone.eval_n(&x, 1)?;
+            assert_eq!(values.len(), 1);
+            assert!(clone.satisfiable_with_extra(&[ctx.eq_(&x, &values[0])?])?);
+            clone.add(&ctx.ult(&x, &k(5)?)?)?;
+            assert!(clone.eval_n(&x, 1)?.is_empty());
+            assert!(matches!(clone.eval(&x), Err(ClarirsError::Unsat)));
+        }
         Ok(())
     }
 

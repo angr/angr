@@ -91,7 +91,8 @@ TIMING = True
 def prepare_state_for_vm_deobfuscation(state):
     """
     Add the state options of VM deobfuscation to a state that the caller of the analysis created.
-    The replacement solvers that the state already has also ignore annotations after this call.
+    The replacement solvers that the state already has also ignore annotations after this call, and the solvers that
+    the state already has evaluate single values on a fresh z3 solver.
 
     :return: The added state options that `_restores_project_state` removes after the analysis.
     """
@@ -103,6 +104,8 @@ def prepare_state_for_vm_deobfuscation(state):
     for solver in solvers:
         if isinstance(solver, claripy.SolverReplacement):
             solver.ignore_annotations = True
+        if isinstance(solver, claripy.Solver):
+            solver.fresh_solver_for_single_eval = True
     return added
 
 
@@ -997,7 +1000,7 @@ def _hooked_callee_prototype(hook, arch):
 def _restores_project_state(init):
     """
     Restore the flags, the default engine and the CFG models that the project had before the analysis, the state
-    options of the states of the caller, and the linear simplification setting of claripy.
+    options of the states of the caller, and the linear simplification and single-value evaluation settings of claripy.
 
     The analysis clears the CFG manager several times while it runs, so the models of the user are only back in the
     CFG manager after the analysis ends.
@@ -1014,7 +1017,11 @@ def _restores_project_state(init):
         active = ctx.active
         ctx.adopt_project_attributes()
         try:
-            with claripy.linear_simplification(True), vm_default_engine(project):
+            with (
+                claripy.linear_simplification(True),
+                claripy.fresh_solver_for_single_eval(True),
+                vm_default_engine(project),
+            ):
                 return init(self, *args, **kwargs)
         finally:
             for state, options in self._caller_state_options:
