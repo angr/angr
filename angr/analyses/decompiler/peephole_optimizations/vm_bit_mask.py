@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Expression, UnaryOp
 
-from .base import PeepholeOptimizationExprBase
+from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .bool_scaled_mask import _int_const, _log2
 from .vm_bool_select import same_value
 
@@ -126,6 +126,7 @@ class OrOfMasks(PeepholeOptimizationExprBase):
     NAME = "(x & c1) | (x & c2) => x & (c1 | c2)"
     expr_classes = (BinaryOp,)
 
+    @skip_side_effects
     def optimize(self, expr: BinaryOp, **kwargs):
         if expr.op != "Or" or expr.floating_point:
             return None

@@ -1,4 +1,5 @@
 from angr.ailment.expression import BinaryOp, Const, UnaryOp, Convert
+from angr.utils.ail import is_side_effect_free
 
 from .base import PeepholeOptimizationExprBase
 
@@ -11,7 +12,7 @@ class XorSimplifications(PeepholeOptimizationExprBase):
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if expr.op == "Xor" and isinstance(expr.operands[0], BinaryOp) and expr.operands[0].op == "Xor":
-            if expr.operands[1].likes(expr.operands[0].operands[1]):
+            if expr.operands[1].likes(expr.operands[0].operands[1]) and is_side_effect_free(expr.operands[1]):
                 return expr.operands[0].operands[0]
         # (a | b) & (~a | ~b) ==> a ^ b
         # (a & ~b) | (~a & b) ==> a ^ b
@@ -26,7 +27,7 @@ class XorSimplifications(PeepholeOptimizationExprBase):
                 and op0.bits == op1.bits == expr.bits
             ):
                 pair = self._xor_operands(op0, op1) if expr.op == "And" else self._xor_operands_disjunctive(op0, op1)
-                if pair is not None:
+                if pair is not None and is_side_effect_free(pair[0]) and is_side_effect_free(pair[1]):
                     return BinaryOp(expr.idx, "Xor", list(pair), expr.signed, bits=expr.bits, **expr.tags)
         return None
 

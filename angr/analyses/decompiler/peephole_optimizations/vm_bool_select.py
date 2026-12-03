@@ -12,6 +12,7 @@ from angr.ailment.expression import (
     UnaryOp,
     VirtualVariable,
 )
+from angr.utils.ail import is_side_effect_free
 
 from .and_mask_pruning import _bool_times_const, _pow2_operand, bit_support
 from .base import PeepholeOptimizationExprBase
@@ -522,6 +523,9 @@ class ITEConstArms(PeepholeOptimizationExprBase):
                 if neg is None or not self._same_cond(s0[0], neg, reader, use, block_defs):
                     return None
                 s1 = neg, s1[2], s1[1]
+            # the result only evaluates the first condition
+            if not is_side_effect_free(s1[0]):
+                return None
             cond, a, b = s0
             r_true = _eval_binop(expr.op, a, s1[1], op0.bits, expr.signed)
             r_false = _eval_binop(expr.op, b, s1[2], op0.bits, expr.signed)
@@ -587,6 +591,8 @@ class ITEConstArms(PeepholeOptimizationExprBase):
                 return None
         conds = [p[0] for p in parts if p[0] is not None]
         if not conds or (len(conds) == 2 and not same_value(conds[0], conds[1])):
+            return None
+        if len(conds) == 2 and not is_side_effect_free(conds[1]):
             return None
         hole = ((1 << expr.value.bits) - 1) << shift
 

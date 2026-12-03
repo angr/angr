@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Expression, UnaryOp, VirtualVariable
 
-from .base import PeepholeOptimizationExprBase
+from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .bool_scaled_mask import _int_const, _log2
 from .flags_word_bit import VVarDefReader, frame_regs
 from .known_bits import block_defs_resolver, known_bits
@@ -102,6 +102,7 @@ class SingleBitZeroTest(PeepholeOptimizationExprBase):
     NAME = "(2^j & E) == 0 => v == 0"
     expr_classes = (BinaryOp,)
 
+    @skip_side_effects
     def optimize(self, expr: BinaryOp, **kwargs):
         if expr.op not in {"CmpEQ", "CmpNE"}:
             return None
@@ -218,6 +219,7 @@ class ScaledBitTest(PeepholeOptimizationExprBase):
     NAME = "(2^k & ~(s * 2^k)) == 0 => (s & 1) != 0"
     expr_classes = (BinaryOp,)
 
+    @skip_side_effects
     def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
         if expr.op not in {"CmpEQ", "CmpNE"}:
             return None

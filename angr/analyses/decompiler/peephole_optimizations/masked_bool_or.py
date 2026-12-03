@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from angr.ailment.expression import BinaryOp, Const, Expression, UnaryOp
 
-from .base import PeepholeOptimizationExprBase
+from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .bool_scaled_mask import _int_const, scaled_bool
 from .known_bits import block_defs_resolver, frame_regs, known_bits
 
@@ -36,6 +36,7 @@ class MaskedBoolOrCmpZero(PeepholeOptimizationExprBase):
     NAME = "(OR of scaled booleans & M) cmp 0 => OR of the selected booleans"
     expr_classes = (BinaryOp,)
 
+    @skip_side_effects
     def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
         if expr.op not in {"CmpEQ", "CmpNE"} or expr.floating_point:
             return None

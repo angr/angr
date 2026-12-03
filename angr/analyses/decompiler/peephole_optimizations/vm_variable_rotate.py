@@ -5,7 +5,7 @@ from archinfo import Endness
 from angr.ailment.block_walker import AILBlockRewriter
 from angr.ailment.expression import BinaryOp, Const, Convert, Expression, Extract, UnaryOp
 
-from .base import PeepholeOptimizationExprBase
+from .base import PeepholeOptimizationExprBase, skip_side_effects
 
 _COMMUTATIVE = {"Add", "Mul", "And", "Or", "Xor"}
 # the low k bits of these operations depend only on the low k bits of their operands
@@ -93,6 +93,7 @@ class VariableRotateFromShifts(PeepholeOptimizationExprBase):
     NAME = "(x >> (-n & (w-1))) | (x << (n & (w-1))) => rol(x, n & (w-1))"
     expr_classes = (BinaryOp,)
 
+    @skip_side_effects
     def optimize(self, expr: BinaryOp, **kwargs):
         if expr.op != "Or" or expr.floating_point:
             return None

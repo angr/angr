@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Expression, UnaryOp, VirtualVariable
 
-from .base import PeepholeOptimizationExprBase
+from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .bool_scaled_mask import _int_const, _log2
 from .flags_word_bit import _BitReader, frame_regs
 
@@ -63,6 +63,7 @@ class BitTestOfRootVariable(PeepholeOptimizationExprBase):
     NAME = "(e & 2^k) ==/!= 0 => the test of the bit of the variable e copies it from"
     expr_classes = (BinaryOp,)
 
+    @skip_side_effects
     def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
         if expr.op not in {"CmpEQ", "CmpNE"} or block_defs is None or block_defs.all_defs is None:
             return None

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from angr.ailment.expression import BinaryOp, Const, Expression, UnaryOp
 
-from .base import PeepholeOptimizationExprBase
+from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .bool_scaled_mask import _int_const
 
 # A literal is `(expression, complemented)` or `(None, constant value)`.
@@ -83,6 +83,7 @@ class XorFromAndOr(_Base):
     NAME = "(a | b) & (~a | ~b) => a ^ b"
     expr_classes = (BinaryOp,)
 
+    @skip_side_effects
     def optimize(self, expr: BinaryOp, **kwargs):
         if not (_bitwise(expr, "And") or _bitwise(expr, "Or")):
             return None
@@ -123,6 +124,7 @@ class XorAbsorb(_Base):
     NAME = "(a ^ b) & b => ~a & b"
     expr_classes = (BinaryOp,)
 
+    @skip_side_effects
     def optimize(self, expr: BinaryOp, **kwargs):
         if not (_bitwise(expr, "And") or _bitwise(expr, "Or")):
             return None
