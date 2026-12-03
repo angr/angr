@@ -123,9 +123,6 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
 
     def _perform_vex_expr_Load(self, addr, ty, endness, **kwargs):
 
-        if self.state.globals["cur_block_id"].vm_vpc == 5368833174 and self.state.scratch.ins_addr == 0x140042D7D:
-            l.warning("Unexpected state")
-
         simplified_addr = addr[0]
         if self.state.solver.symbolic(addr[0]):
             try:

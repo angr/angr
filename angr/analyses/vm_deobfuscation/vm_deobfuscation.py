@@ -3784,8 +3784,6 @@ class VMDeobfuscation(Analysis):
         pieces, locs = [node.irsb], [(node.addr, node.block_id)]
         jumpkind = node.irsb.jumpkind
         while len(list(new_model.graph.successors(node))) == 1:
-            if node.addr == 0x1401f1572 and node.block_id.vm_vpc == 10737664954:
-                l.warning("Unexpected state")
             if skip_call_ret and jumpkind in ['Ijk_Call', 'Ijk_Ret']:
                 break
             succ = list(new_model.graph.successors(node))[0]
@@ -3818,8 +3816,6 @@ class VMDeobfuscation(Analysis):
             return False
         if node.is_simprocedure or len(list(new_model.graph.successors(node))) != 1:
             return False
-        if node.addr == 0x1401f1572 and node.block_id.vm_vpc == 10737664954:
-            l.warning("Unexpected state")
         if skip_call_ret and node.irsb.jumpkind in ['Ijk_Call', 'Ijk_Ret']:
             return False
         succ = list(new_model.graph.successors(node))[0]
@@ -7126,8 +7122,6 @@ class VMDeobfuscation(Analysis):
             node = new_model.get_node(key)
             if not node.is_simprocedure:
                 new_stmts = node.irsb.statements
-                if node.addr == 0x44e41b:
-                    l.warning("Unexpected state")
                 for old, new in repl_pair.items():
                     if not angr.analyses.propagator_emulated.propagator_emulated.PropagatorState.is_top(new):
                         ## This is for the next expression
@@ -7368,8 +7362,6 @@ class VMDeobfuscation(Analysis):
             while len(queue) != 0:# and no_nodes < node_limit:
                 no_nodes+=1
                 node = queue.pop(0)
-                if str(node) == "<CFGENode sprintf0x4300108 ()vm-vpc:`69297812 >":
-                    break
                 sub_graph.add_node(node)
                 for succ in list(cfg.graph.successors(node)):
                     sub_graph.add_edge(node, succ)
