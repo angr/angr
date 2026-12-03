@@ -10,6 +10,14 @@ _ID_AC_D_MASKS = frozenset({0x200000, 0x40000, 0x400})
 
 
 class RemoveIdFlag(PeepholeOptimizationExprBase):
+    """
+    Remove the ID, AC and D flags from an rflags word to simplify the flag handling of VM handlers.
+
+    This pass is a heuristic for VM deobfuscation, where we assume that the deobfuscated code never observes these
+    flags. This pass does not check whether a later statement reads these flags, so it must only be in
+    `VM_PEEPHOLE_OPTS` and not in `ALL_PEEPHOLE_OPTS`.
+    """
+
     __slots__ = ()
 
     NAME = "Remove id, ac and d flags"
