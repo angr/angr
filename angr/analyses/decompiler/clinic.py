@@ -8,7 +8,6 @@ import importlib
 import itertools
 import logging
 import math
-import os
 from collections import defaultdict, namedtuple
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -1338,7 +1337,6 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             if stage < self._start_stage or stage > self._end_stage or stage in self._skip_stages:
                 continue
             stages[stage]()
-            self._dump_stage(stage)
 
         self.decompiled_prototype = self.function.get_prototype(self.flavor)
         if self._upgrade_hidden_ptrarg_to_retval and self._variables_recovered:
@@ -1350,21 +1348,6 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
 
         self.cc_graph = self.copy_graph(self._ail_graph)
         return self._ail_graph
-
-    def _dump_stage(self, stage: ClinicStage) -> None:
-        """
-        Write the AIL graph after `stage` to the directory that the environment variable `CLINIC_STAGE_DUMP` names.
-        This method is for debugging the VM pipeline.
-        """
-        directory = os.environ.get("CLINIC_STAGE_DUMP")
-        if not directory:
-            return
-        os.makedirs(directory, exist_ok=True)
-        with open(f"{directory}/stage_{int(stage):02d}_{stage.name}.txt", "w") as fp:
-            fp.write(f"nodes={self._ail_graph.number_of_nodes()} edges={self._ail_graph.number_of_edges()}\n")
-            for block in sorted(self._ail_graph.nodes(), key=lambda b: (b.addr, b.idx or 0)):
-                succs = ", ".join(f"{s.addr:x}" for s in self._ail_graph.successors(block))
-                fp.write(f"-> [{succs}]\n{block.dbg_repr()}\n")
 
     def _stage_make_return_sites(self) -> None:
         self._update_progress(30.0, text="Making return sites")
@@ -1985,7 +1968,6 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             self._ail_graph = self._vm_deobf_resimplify(self._ail_graph)
             fingerprint = self._vm_graph_fingerprint(self._ail_graph)
             l.info("VM stack-SSA round %d: %s", round_idx, fingerprint)
-            self._dump_vm_transform(90 + round_idx, "stack_ssa", self._ail_graph)
             if fingerprint == previous:
                 # at the fixpoint, we promote the VM context slots that forwarding could not resolve to SSA variables
                 if promoted or not self._promote_vm_context_slots():

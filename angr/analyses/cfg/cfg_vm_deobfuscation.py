@@ -438,7 +438,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
         :param state_add_options:                   State options that will be added to the initial state.
         :param state_remove_options:                State options that will be removed from the initial state.
         :param artifacts_dir:                       Directory for the diagnostic artifacts of this run. The default
-                                                    is `$PUSHAN_ARTIFACTS_DIR`, then the current directory.
+                                                    is the current directory.
         :param exploration_memo:                    The ExplorationMemo that the symbolizer-loop passes share.
         """
         self._memo = exploration_memo

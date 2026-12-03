@@ -8,7 +8,6 @@ import os
 import pickle
 import tempfile
 import unittest
-from unittest import mock
 
 import networkx
 
@@ -35,9 +34,10 @@ def _project():
     return angr.Project(os.path.join(bin_location, "tests", "x86_64", "fauxware"), auto_load_libs=False)
 
 
-def _analysis(project):
+def _analysis(project, checkpoint_dir):
     self = VMDeobfuscation.__new__(VMDeobfuscation)
     self.project = project
+    self._checkpoint_dir = checkpoint_dir
     self.start_addr = self.vm_start_addr = 0x400580
     self.deobfuscation_start_addr = self.deobfuscation_end_addr = None
     self.vm_function_extent = self.vm_entry_sites = None
@@ -46,9 +46,9 @@ def _analysis(project):
 
 class TestCheckpointResume(unittest.TestCase):
     def test_phase_side_effects_restored(self):
-        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"PUSHAN_CHECKPOINT_DIR": d}):
+        with tempfile.TemporaryDirectory() as d:
             p = _project()
-            a = _analysis(p)
+            a = _analysis(p, d)
             assert a._checkpoint_load("data_sens_cfg") is None
             # the data-sensitive CFG leaves these attributes on the project
             bid = BlockID(0x400580, None, "normal", vm_vpc=7)
@@ -64,7 +64,7 @@ class TestCheckpointResume(unittest.TestCase):
             a._checkpoint_save(_CFG([_Node(bid)]), "data_sens_cfg")
 
             p2 = _project()
-            cfg = _analysis(p2)._checkpoint_load("data_sens_cfg")
+            cfg = _analysis(p2, d)._checkpoint_load("data_sens_cfg")
             assert cfg is not None and cfg.graph.number_of_nodes() == 1
             assert p2.bt_ins_addrs == {0x400590}
             assert p2.vm_sp_start_value == 0x7FFF0000
@@ -78,8 +78,8 @@ class TestCheckpointResume(unittest.TestCase):
             assert p2.kb.functions.callgraph.has_edge(0x400580, 0x400600, 0)
 
     def test_bare_cfg_checkpoint_recomputed(self):
-        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"PUSHAN_CHECKPOINT_DIR": d}):
-            a = _analysis(_project())
+        with tempfile.TemporaryDirectory() as d:
+            a = _analysis(_project(), d)
             with open(a._checkpoint_path("data_sens_cfg"), "wb") as f:
                 pickle.dump(_CFG([]), f)
             assert a._checkpoint_load("data_sens_cfg") is None

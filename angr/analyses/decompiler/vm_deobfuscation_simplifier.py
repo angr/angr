@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from collections import defaultdict
 
 import networkx
@@ -246,7 +245,6 @@ class VMDeobfuscationSimplifierMixin:
                 ail_graph = returned
             if resimplify:
                 ail_graph = self._vm_deobf_resimplify(ail_graph)
-            self._dump_vm_transform(idx, name, ail_graph)
         return ail_graph
 
     def _vm_seed_initial_values(self, ail_graph):
@@ -422,17 +420,6 @@ class VMDeobfuscationSimplifierMixin:
         if new_blocks:
             AILGraphWalker(ail_graph, new_blocks.get, replace_nodes=True).walk()
         return ail_graph
-
-    def _dump_vm_transform(self, idx, name, ail_graph):
-        directory = os.environ.get("CLINIC_STAGE_DUMP")
-        if not directory:
-            return
-        os.makedirs(directory, exist_ok=True)
-        with open(f"{directory}/vm_{idx:02d}_{name.lstrip('_')}.txt", "w") as fp:
-            fp.write(f"nodes={ail_graph.number_of_nodes()} edges={ail_graph.number_of_edges()}\n")
-            for block in sorted(ail_graph.nodes(), key=lambda b: (b.addr, b.idx or 0)):
-                succs = ", ".join(f"{s.addr:x}" for s in ail_graph.successors(block))
-                fp.write(f"-> [{succs}]\n{block.dbg_repr()}\n")
 
     def _vm_reuse_equal_values(self, ail_graph):
         """

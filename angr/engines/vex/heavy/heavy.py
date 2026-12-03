@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import os
 
 from angr.claripy.errors import ClaripySolverInterruptError
 import pyvex
@@ -19,8 +18,8 @@ from . import dirty
 
 l = logging.getLogger(__name__)
 
-# ANGR_FAST_REGISTER_STORE=0 sends every Put and Get through the whole register memory stack
-_FAST_REGISTER_STORE = os.environ.get("ANGR_FAST_REGISTER_STORE", "1") not in ("0", "false", "no", "off")
+# When this flag is False, every Put and Get goes through the whole register memory stack
+_FAST_REGISTER_STORE = True
 
 
 class VEXEarlyExit(Exception):
