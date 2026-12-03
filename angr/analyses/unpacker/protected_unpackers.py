@@ -7,6 +7,7 @@ import pefile
 
 from angr.analyses.analysis import AnalysesHub, Analysis
 
+from .binary_data import get_binary_data
 from .emulation import EmulationStop, UnlistedExport
 from .generic_unpacker import EmulatingUnpacker, Engine, GenericUnpackerCore, UnpackedLayer
 from .packer_identifier import PackerInfo, identify_packer
@@ -159,11 +160,7 @@ class Unpacker(Analysis):
         exports_dir: str | None = None,
         return_timeout: float = 20.0,
     ):
-        binary = self.project.loader.main_object.binary
-        if binary is None:
-            raise ValueError("Unpacking requires a file-backed main object")
-        with open(binary, "rb") as f:
-            self.info: PackerInfo = identify_packer(f.read())
+        self.info: PackerInfo = identify_packer(get_binary_data(self.project.loader.main_object))
         self.unpacker: EmulatingUnpacker | None = None
         self.static_unpacker: VMProtectStaticUnpacker | None = None
         self.unpacked: bytes | None = None
