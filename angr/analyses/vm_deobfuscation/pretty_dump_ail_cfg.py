@@ -272,7 +272,6 @@ class PrettyAilConditionalJumpObj(PrettyAilTextObj):
         self.add_text("if ")
         self.add_ailobj(obj.condition)
 
-        #if self.options.show_conditional_jump_targets:
         self.add_text(" goto ")
         self.add_ailobj(obj.true_target)
         if obj.false_target is not None:
@@ -416,7 +415,6 @@ class PrettyVariableObj(PrettyBlockCodeObj):
     Renders a variable
     """
     def create_subobjs(self, obj):
-        #ident = "<%s>" % (obj.ident if obj.ident else "") if self.options.show_variable_identifiers else ""
         ident = ""
         self.add_text(obj.name + ident)
 

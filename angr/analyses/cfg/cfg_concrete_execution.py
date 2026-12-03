@@ -968,7 +968,6 @@ class CFGConcreteExecution(ForwardAnalysis, CFGBase):    # pylint: disable=abstr
 
             # output state of node n is input state for successors to node n
             successors_to_visit = set(self._graph_visitor.successors(n))
-            # successors_to_visit = set()  # a collection of successors whose input states did not reach a fixed point
 
             for succ in successors_to_visit:
                 self._input_states[self._node_key(succ)] = [output_state]
@@ -1001,31 +1000,6 @@ class CFGConcreteExecution(ForwardAnalysis, CFGBase):    # pylint: disable=abstr
         l.debug("Successors: %s", sim_successors)
         _ = repr(sim_successors.all_successors)
         l.debug("All successors: %s", sim_successors.all_successors)
-        # if len(sim_successors.unconstrained_successors) == 1 :
-        #     uncon_succ = sim_successors.unconstrained_successors[0]
-        #
-        #     uncon_succ.regs.rip = uncon_succ.solver.simplify(uncon_succ.regs.rip).replace_dict(
-        #         uncon_succ.solver._solver._replacement_cache)
-        #     uncon_succ.scratch.target = uncon_succ.solver.simplify(uncon_succ.scratch.target).replace_dict(uncon_succ.solver._solver._replacement_cache)
-        #
-        #     new_sim_successors = SimSuccessors(sim_successors.addr, sim_successors.initial_state)
-        #     new_sim_successors.artifacts = sim_successors.artifacts
-        #     new_sim_successors.engine = sim_successors.engine
-        #     new_sim_successors.processed = sim_successors.processed
-        #     new_sim_successors.description = sim_successors.description
-        #     new_sim_successors.sort = sim_successors.sort
-        #
-        #     new_sim_successors.add_successor(uncon_succ, uncon_succ.solver.eval(uncon_succ.scratch.target),
-        #                                      uncon_succ.scratch.guard,
-        #                                      uncon_succ.history.jumpkind, True,
-        #                                      uncon_succ.scratch.exit_stmt_idx,
-        #                                      uncon_succ.scratch.exit_ins_addr,
-        #                                      uncon_succ.scratch.source)
-        #
-        #     sim_successors = new_sim_successors
-        #     sim_successors.artifacts['irsb_direct_next'] = True
-        # elif len(sim_successors.unconstrained_successors) !=0:
-        #     print("More than one unconstrained successor")
 
         # assign block_id's cause indirect jump block id assignments are sometimes wrong by DataSensistive engine
         for succ_node in self._graph.successors(node):
@@ -1038,13 +1012,9 @@ class CFGConcreteExecution(ForwardAnalysis, CFGBase):    # pylint: disable=abstr
             l.warning("Unexpected state")
 
         node.final_states = sim_successors.successors
-        #self._node_iterations[block_key] += 1
         abstract_state.concrete_states = sim_successors.successors
         self._abstract_state_map[block_key] = abstract_state
 
-        # if self._node_iterations[block_key] < self._max_iterations:
-        #     return True, abstract_state
-        # else:
         return None, abstract_state
 
     def _pre_analysis(self):
@@ -3408,7 +3378,6 @@ class CFGConcreteExecution(ForwardAnalysis, CFGBase):    # pylint: disable=abstr
                             regs_written.add(ac.offset)
 
                     # Filter registers, remove unnecessary registers from the set
-                    # regs_overwritten = self.project.arch.argument_registers.intersection(regs_overwritten)
                     regs_read = self.project.arch.argument_registers.intersection(regs_read)
 
                     func.registers_read_afterwards.add(tuple(regs_read))

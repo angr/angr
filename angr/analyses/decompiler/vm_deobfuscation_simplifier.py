@@ -1411,7 +1411,6 @@ class VMDeobfuscationSimplifierMixin:
             for stmt in node.statements:
                 if isinstance(stmt, ailment.statement.Store) and isinstance(stmt.data, ailment.expression.BinaryOp) and stmt.data.op == "Shr" and isinstance(stmt.data.operands[1], ailment.expression.Const) and stmt.data.operands[1].value == 6:
                     jump_cond_load_addr_map = {}
-                    #saved_stmt = stmt
                     saved_stmt = ailment.expression.Load(0, addr=stmt.addr, size=stmt.size, endness=stmt.endness)
                     cur_node = node
                     while not isinstance(cur_node.statements[-1], ailment.statement.ConditionalJump):
