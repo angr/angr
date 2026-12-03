@@ -848,7 +848,6 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             self.countdown_unsupported_stop, max(o.countdown_unsupported_stop for o in others)
         )
         self.countdown_stop_point = max(self.countdown_stop_point, max(o.countdown_stop_point for o in others))
-        
         # get a fresh unicount, just in case
         self._unicount = next(_unicounter)
 
