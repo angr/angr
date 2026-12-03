@@ -1,5 +1,4 @@
 import array
-import ipdb
 import hashlib
 import networkx
 from functools import reduce, wraps
@@ -7,8 +6,6 @@ import operator
 import time
 import ctypes
 import gc
-import objgraph
-import tracemalloc
 import angr
 from angr.procedures.definitions import msvcr as msvcr_defs
 from angr.utils.graph import as_networkx
