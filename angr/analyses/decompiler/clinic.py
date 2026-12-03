@@ -2845,15 +2845,9 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             else:
                 continue
 
-            # A real tail jump has no successor inside the function. If the block already has a successor, the jump is
-            # a call that an obfuscator created, e.g., `push retaddr; jmp func`, and the successor is the return site
-            # of the call. We do not add a Return block in this case.
-            block_has_fallthrough = replace_last_stmt and ail_graph.out_degree[block] > 0
-
-            # this is to handle an actual bug in Pushan's generated AIL blocks where a jump target is not properly
-            # updated to the next block's address. we update the last block's jump target to the next block's address
-            # so that the decompiler can continue to work properly.
-            if block_has_fallthrough:
+            if self.vm_deobfuscation and replace_last_stmt and ail_graph.out_degree[block] > 0:
+                # The VM deobfuscator may leave a stale jump target in a block that has a successor, so we point the
+                # jump at the successor.
                 successor = next(iter(ail_graph.successors(block)))
                 block.statements[-1] = ailment.Stmt.Jump(
                     self._ail_manager.next_atom(),
@@ -2909,7 +2903,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                     )
                     block.statements[-1] = last_stmt
 
-                if target_func.returning and not block_has_fallthrough:
+                if target_func.returning:
                     ret_stmt = ailment.Stmt.Return(self._ail_manager.next_atom(), [], **last_stmt.tags)
                     ret_block = ailment.Block(self.new_block_addr(), 1, statements=[ret_stmt])
                     ail_graph.add_edge(call_block, ret_block, type="fake_return")
