@@ -606,7 +606,6 @@ impl FunctionGraph {
     /// caller that the id is fresh and it should keep the incoming CodeNode object as the canonical object for
     /// it; `changed` is False only on the early-return path (an equal local node was already registered).
     #[pyo3(signature = (is_local, kind, addr, size, thumb, delta=0))]
-    #[allow(clippy::too_many_arguments)]
     pub fn register_node(
         &mut self,
         is_local: bool,
@@ -694,7 +693,7 @@ impl FunctionGraph {
 
     /// Missing nodes are added to the graph. Returns True if the edge is new.
     #[pyo3(signature = (src, dst, kind, present, outside=false, ins_addr=None, stmt_idx=None, confirmed=false))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn add_edge(
         &mut self,
         src: u32,

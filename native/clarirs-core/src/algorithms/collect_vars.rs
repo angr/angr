@@ -4,7 +4,7 @@ use crate::prelude::*;
 
 use super::walk::walk;
 
-#[allow(clippy::mutable_key_type)]
+#[expect(clippy::mutable_key_type)]
 pub fn collect_vars<'c>(ast: &AstRef<'c>) -> Result<HashSet<AstRef<'c>>, ClarirsError> {
     let mut vars: HashSet<AstRef<'c>> = HashSet::new();
     let mut interesting: BTreeSet<InternedString> = ast.variables().clone();
@@ -51,7 +51,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[allow(clippy::mutable_key_type)]
+    #[expect(clippy::mutable_key_type)]
     fn test_collect_vars() -> Result<(), ClarirsError> {
         let ctx = Context::new();
 
@@ -69,7 +69,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::mutable_key_type)]
+    #[expect(clippy::mutable_key_type)]
     fn test_collect_vars_with_repeated_vars() -> Result<(), ClarirsError> {
         let ctx = Context::new();
 

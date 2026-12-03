@@ -340,7 +340,7 @@ impl Block {
         )
     }
 
-    #[allow(clippy::type_complexity)]
+    #[expect(clippy::type_complexity)]
     fn __reduce__<'py>(
         slf: Bound<'py, Self>,
     ) -> PyResult<(

@@ -116,7 +116,7 @@ impl BitVec {
         }
     }
 
-    #[allow(clippy::len_without_is_empty)]
+    #[expect(clippy::len_without_is_empty)]
     pub fn len(&self) -> u32 {
         self.length
     }

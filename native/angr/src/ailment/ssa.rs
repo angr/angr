@@ -851,7 +851,7 @@ const TMP_MODE_USES_DEFS: u8 = 0;
 /// order and overwrite semantics of the original whole-graph scan.
 #[pyfunction]
 #[pyo3(signature = (blocks, vvar_deflocs=None, phi_vvars=None, vvar_uselocs=None, tmp_deflocs=None, tmp_uselocs=None, tmp_mode=0))]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn collect_uses_defs<'py>(
     py: Python<'py>,
     blocks: &Bound<'py, PyAny>,

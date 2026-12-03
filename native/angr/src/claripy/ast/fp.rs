@@ -17,7 +17,7 @@ static FPS_COUNTER: AtomicUsize = AtomicUsize::new(0);
     from_py_object
 )]
 #[derive(Clone, PartialEq, Eq, Hash, Default)]
-#[allow(non_camel_case_types)]
+#[expect(non_camel_case_types)]
 pub enum PyRM {
     #[default]
     RM_NearestTiesEven,
@@ -30,7 +30,7 @@ pub enum PyRM {
 #[pymethods]
 impl PyRM {
     #[staticmethod]
-    #[allow(clippy::should_implement_trait)]
+    #[expect(clippy::should_implement_trait)]
     pub fn default() -> PyRM {
         <PyRM as Default>::default()
     }

@@ -2171,7 +2171,6 @@ fn new_stmt(idx: i64, tags: Tags, inner: StmtInner) -> AilStatement {
 }
 
 /// `_new_binary_op`: depth = max(lhs, rhs) + 1; bits defaults to lhs bits.
-#[allow(clippy::too_many_arguments)]
 /// The scalar AIL op name for a VEX scalar-in-vector ("F0x") generic name, if it is one we lower.
 fn scalar_in_vector_op_name(generic: Option<&str>) -> Option<&'static str> {
     match generic {
@@ -2185,7 +2184,7 @@ fn scalar_in_vector_op_name(generic: Option<&str>) -> Option<&'static str> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn new_binop(
     idx: i64,
     op: String,
@@ -2216,7 +2215,7 @@ fn new_binop(
 }
 
 /// `_new_convert`: depth = operand + 1; header bits = to_bits.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn new_convert(
     idx: i64,
     from_bits: u32,
@@ -2243,7 +2242,7 @@ fn new_convert(
 }
 
 /// `new_convert` with a lane count for vector conversions (`Iop_F32toI32Sx4` etc.).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn new_convert_v(
     idx: i64,
     from_bits: u32,
@@ -2376,7 +2375,7 @@ struct CReader {
     /// the reader drops -- no leak. The `Box` is required: `const_to_expr`
     /// hands out raw pointers into these allocations, which must stay stable
     /// when the `Vec` reallocates.
-    #[allow(clippy::vec_box)]
+    #[expect(clippy::vec_box)]
     dst_exprs: std::cell::RefCell<Vec<Box<IRExpr>>>,
 }
 
@@ -2891,7 +2890,7 @@ impl VEXIRSBConverter {
         load_from_ro_regions=false, const_prop=false, cross_insn_opt=true,
         max_inst=99, max_bytes=None, bytes_offset=0
     ))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn convert_from_lift(
         py: Python<'_>,
         arch: Bound<'_, PyAny>,
