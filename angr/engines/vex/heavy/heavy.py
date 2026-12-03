@@ -213,11 +213,12 @@ class HeavyVEXMixin(SuccessorsEngine, ClaripyDataMixin, SimStateStorageMixin, VE
                     opt_level=opt_level,
                     strict_block_end=strict_block_end,
                 )
-                # the statement loop of VM deobfuscation needs the disassembly of this block
-                self.state.globals["cur_bbl"] = self._block_for_disassembly(addr, irsb)
+                if self._vm_deobfuscation_active():
+                    # the statement loop of VM deobfuscation needs the disassembly of this block
+                    self.state.globals["cur_bbl"] = self._block_for_disassembly(addr, irsb)
 
-                irsb = self._relift_around_nodecode(irsb, addr, insn_bytes, thumb, size, num_inst,
-                                                    extra_stop_points, opt_level, strict_block_end)
+                    irsb = self._relift_around_nodecode(irsb, addr, insn_bytes, thumb, size, num_inst,
+                                                        extra_stop_points, opt_level, strict_block_end)
 
             if (
                 irsb.jumpkind == "Ijk_NoDecode"
@@ -439,6 +440,9 @@ class HeavyVEXMixin(SuccessorsEngine, ClaripyDataMixin, SimStateStorageMixin, VE
             result = concrete_value
 
         return super()._instrument_vex_expr(result)
+
+    def _vm_deobfuscation_active(self) -> bool:
+        return getattr(self.project, "vm_deobfuscation", False)
 
     def _block_for_disassembly(self, addr, irsb):
         """
