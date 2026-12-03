@@ -160,9 +160,9 @@ def _entry_state(project, irsb, sp: int, volatile_pages=()):
 
 
 def _run(project, state, irsb):
-    from angr.engines import UberEngine  # pylint:disable=import-outside-toplevel
+    from angr.engines.vm_deobfuscation import PushanUberEngine  # pylint:disable=import-outside-toplevel
 
-    UberEngine(project).process(state, irsb=irsb)
+    PushanUberEngine(project).process(state, irsb=irsb)
 
 
 def written_image_pages(project, irsbs) -> set[int]:

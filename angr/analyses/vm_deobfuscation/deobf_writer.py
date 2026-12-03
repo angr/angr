@@ -31,6 +31,7 @@ from .deobf_schema import (
     enc_float,
     enc_int,
 )
+from .engine_selection import user_default_engine
 from .entry_seeds import encode_seeds, seeds_for_block_id
 
 _l = logging.getLogger(__name__)
@@ -499,7 +500,6 @@ class _Writer:
         factory_cc = getattr(project.factory, "_default_cc", None)
         if factory_cc is not None and not isinstance(factory_cc, type):
             factory_cc = type(factory_cc)
-        engine = getattr(project.factory, "default_engine_factory", None)
         return {
             "loader": {
                 "binary": getattr(loader, "_main_binary_path", None),
@@ -510,7 +510,7 @@ class _Writer:
                 "entry": enc_int(loader.main_object.entry),
             },
             "project": {
-                "engine": None if engine is None else f"{engine.__module__}:{engine.__qualname__}",
+                "engine": _engine_name(project),
                 "selfmodifying_code": bool(getattr(project, "selfmodifying_code", False)),
                 "use_sim_procedures": bool(getattr(project, "use_sim_procedures", True)),
                 "factory_default_cc": None if factory_cc is None else factory_cc.__name__,
@@ -827,6 +827,11 @@ def _iter_callsite_prototypes(store):
         return
     for addr, entry in store._prototypes.items():
         yield addr, *_unpack_callsite_prototype(entry)
+
+
+def _engine_name(project):
+    engine = user_default_engine(project)
+    return f"{engine.__module__}:{engine.__qualname__}"
 
 
 def _default_cc(project, arch):

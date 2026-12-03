@@ -29,6 +29,7 @@ from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.analyses.cfg.vm_exploration_memo import ExplorationMemo
 from angr.analyses.reaching_definitions.subject import Subject
 from angr.analyses.vm_deobfuscation.data_references import collect_data_references
+from angr.analyses.vm_deobfuscation.engine_selection import vm_default_engine
 from angr.analyses.vm_deobfuscation.entry_seeds import apply_seeded_fold, seeded_fold_enabled
 from angr.analyses.vm_deobfuscation.vex_block_key import block_content_key
 from angr.analyses.vm_deobfuscation.vex_concrete_fold import (
@@ -990,7 +991,7 @@ def _hooked_callee_prototype(hook, arch):
 
 def _restores_project_state(init):
     """
-    Restore the flags and the CFG models that the project had before the analysis.
+    Restore the flags, the default engine and the CFG models that the project had before the analysis.
 
     The analysis clears the CFG manager several times while it runs, so the models of the user are only back in the
     CFG manager after the analysis ends.
@@ -1004,7 +1005,8 @@ def _restores_project_state(init):
         vm_deobfuscation = project.vm_deobfuscation
         manage_callstack = project.manage_callstack
         try:
-            return init(self, *args, **kwargs)
+            with vm_default_engine(project):
+                return init(self, *args, **kwargs)
         finally:
             project.vm_deobfuscation = vm_deobfuscation
             project.manage_callstack = manage_callstack
