@@ -102,6 +102,10 @@ class TestSimplifyLinearSwitch(unittest.TestCase):
     def test_narrowing_disabled(self):
         self._check(NARROWING, False)
 
+    def test_disabled_by_default(self):
+        self.assertFalse(claripy.get_linear_simplification())
+        self.assertEqual(shape(a + a), "(add a a)")
+
     def test_setting_is_restored(self):
         before = claripy.get_linear_simplification()
         with claripy.linear_simplification(not before):

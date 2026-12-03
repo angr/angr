@@ -36,6 +36,8 @@ BID = BlockID.new(ADDR, (), "normal", VIP)
 
 class TestEntrySeedRecording(unittest.TestCase):
     def setUp(self):
+        # the analyses run with linear simplification
+        self.addCleanup(claripy.set_linear_simplification, claripy.set_linear_simplification(True))
         self.proj = angr.load_shellcode(HANDLER, "AMD64", load_address=ADDR)
         self.irsb = self.proj.factory.block(ADDR).vex
         self.cfg = object.__new__(CFGVMDeobfuscation)

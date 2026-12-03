@@ -101,22 +101,12 @@ impl PartialOrd for InternedString {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Context<'c> {
     pub(crate) ast_cache: AstCache<'c>,
     string_interner: RwLock<HashSet<Arc<str>>>,
     /// See [`Context::set_linear_simplification`].
     linear_simplification: AtomicBool,
-}
-
-impl Default for Context<'_> {
-    fn default() -> Self {
-        Self {
-            ast_cache: AstCache::default(),
-            string_interner: RwLock::default(),
-            linear_simplification: AtomicBool::new(true),
-        }
-    }
 }
 
 impl PartialEq for Context<'_> {
@@ -140,7 +130,8 @@ impl Context<'_> {
         self.linear_simplification.load(Ordering::Relaxed)
     }
 
-    /// Enable or disable linear simplification, and return the previous setting.
+    /// Enable or disable linear simplification, and return the previous setting. Linear simplification is
+    /// disabled by default.
     ///
     /// Linear simplification changes two rewrites of the simplifier.
     /// - Linear term cancellation. The simplifier flattens a chain of Add, Sub, Neg and Mul by a constant

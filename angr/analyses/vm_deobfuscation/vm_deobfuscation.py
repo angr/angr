@@ -996,8 +996,8 @@ def _hooked_callee_prototype(hook, arch):
 
 def _restores_project_state(init):
     """
-    Restore the flags, the default engine and the CFG models that the project had before the analysis, and the state
-    options of the states of the caller.
+    Restore the flags, the default engine and the CFG models that the project had before the analysis, the state
+    options of the states of the caller, and the linear simplification setting of claripy.
 
     The analysis clears the CFG manager several times while it runs, so the models of the user are only back in the
     CFG manager after the analysis ends.
@@ -1014,7 +1014,7 @@ def _restores_project_state(init):
         active = ctx.active
         ctx.adopt_project_attributes()
         try:
-            with vm_default_engine(project):
+            with claripy.linear_simplification(True), vm_default_engine(project):
                 return init(self, *args, **kwargs)
         finally:
             for state, options in self._caller_state_options:

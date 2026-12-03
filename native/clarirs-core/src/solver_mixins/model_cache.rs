@@ -1298,6 +1298,7 @@ mod tests {
     #[test]
     fn test_implied_value_reuses_folded_subexpressions() -> Result<(), ClarirsError> {
         let ctx = Context::new();
+        ctx.set_linear_simplification(true);
         let (mut solver, calls) = stub(&ctx, true);
         let x = ctx.bvs("x", 64)?;
         let r = ctx.bvs("r", 32)?;

@@ -300,7 +300,10 @@ fn test_widths() -> Result<()> {
     let b = ctx.bvs("b", 1)?;
     assert_const(&ctx.or2(&b, bvv(&ctx, 1, 1))?, 1);
     assert_const(&ctx.and2(ctx.not(&b)?, &b)?, 0);
+    // linear simplification turns `b + b` into `b * 2`, which has a known low bit
+    ctx.set_linear_simplification(true);
     assert_const(&ctx.and2(ctx.add(&b, &b)?, bvv(&ctx, 1, 1))?, 0);
+    ctx.set_linear_simplification(false);
     let x = ctx.bvs("x", 8)?;
     assert_const(&ctx.or2(ctx.and2(&x, bvv(&ctx, 0x68, 8))?, bvv(&ctx, 0xf8, 8))?, 0xf8);
     let w = ctx.bvs("w", 128)?;

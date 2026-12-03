@@ -12,6 +12,7 @@ from unittest import mock
 import networkx
 
 import angr
+from angr import claripy
 from angr import sim_options as o
 from angr.analyses.cfg import cfg_vm_deobfuscation
 from angr.analyses.vm_deobfuscation import vm_deobfuscation
@@ -59,6 +60,47 @@ class TestVMDeobfuscationProjectState(_FauxwareTestCase):
         assert seen["flag"] is True
         assert vm_context(proj).active is False
         assert proj.kb.cfgs.cfgs["CFGFast"] is user_model
+
+    def test_linear_simplification_is_only_on_during_the_analysis(self):
+        proj = self._project()
+        seen = {}
+        x = claripy.BVS("x", 64)
+        assert claripy.get_linear_simplification() is False
+        before = x + x
+
+        def stop(analysis, *args, **kwargs):
+            seen["enabled"] = claripy.get_linear_simplification()
+            seen["sum"] = x + x
+            raise _Stop
+
+        with self.assertRaises(_Stop):
+            self._run(proj, stop)
+
+        assert seen["enabled"] is True
+        assert seen["sum"] is x * 2
+        assert claripy.get_linear_simplification() is False
+        assert x + x is before and before.op == "__add__"
+
+        # an analysis that starts with linear simplification leaves it on
+        with claripy.linear_simplification(True):
+            with self.assertRaises(_Stop):
+                self._run(proj, stop)
+            assert claripy.get_linear_simplification() is True
+        assert claripy.get_linear_simplification() is False
+
+    def test_cfg_runs_with_linear_simplification(self):
+        proj = angr.load_shellcode(b"\xc3", "AMD64")
+        seen = {}
+
+        def stop(cfg, *args, **kwargs):
+            seen["enabled"] = claripy.get_linear_simplification()
+            raise _Stop
+
+        with mock.patch.object(cfg_vm_deobfuscation.CFGBase, "__init__", stop), self.assertRaises(_Stop):
+            proj.analyses.CFGVMDeobfuscation(no_construct=True, initial_state=proj.factory.blank_state())
+
+        assert seen["enabled"] is True
+        assert claripy.get_linear_simplification() is False
 
     def test_caller_states_only_keep_the_run_options_during_the_analysis(self):
         proj = self._project()

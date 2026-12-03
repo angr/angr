@@ -145,6 +145,7 @@ def get_linear_simplification() -> bool: ...
 def set_linear_simplification(enabled: bool) -> bool:
     """
     Enable or disable linear simplification for every AST of the process, and return the previous setting.
+    Linear simplification is disabled by default.
 
     Linear simplification changes two rewrites of the simplifier.
 

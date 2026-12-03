@@ -321,7 +321,8 @@ fn test_cancellation_is_sound_exhaustive() -> Result<()> {
 #[test]
 fn test_linear_simplification_setting() -> Result<()> {
     let ctx = Context::new();
-    assert!(ctx.linear_simplification());
+    assert!(!ctx.linear_simplification());
+    ctx.set_linear_simplification(true);
     let a = ctx.bvs("a", 32)?;
     let b = ctx.bvs("b", 32)?;
     let sum = ctx.sub(ctx.add(&a, &b)?, &b)?;

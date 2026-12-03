@@ -1161,6 +1161,7 @@ fn test_extract_zeroext() -> Result<(), ClarirsError> {
 #[test]
 fn test_extract_narrows_add_only_at_free_operands() -> Result<(), ClarirsError> {
     let ctx = Context::new();
+    ctx.set_linear_simplification(true);
     let reg = ctx.bvs("reg", 64)?;
     let c = |v: u64, bits: u32| ctx.bvv(BitVec::from((v, bits)));
 

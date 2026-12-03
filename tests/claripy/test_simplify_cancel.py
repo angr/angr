@@ -27,6 +27,9 @@ class Droppable(claripy.Annotation):
 
 
 class TestSimplifyCancel(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(claripy.set_linear_simplification, claripy.set_linear_simplification(True))
+
     def test_examples(self):
         y = claripy.BVS("y", 32)
         c = claripy.BVV(3, 32)

@@ -46,7 +46,8 @@ class TestSharedSubterms(unittest.TestCase):
         x, y = claripy.BVS("x", 32), claripy.BVS("y", 32)
         e = _shared_chain(x, y, self.DEPTH)
         # we use assertTrue because a failing assertIs prints the DAG as a tree
-        self.assertTrue(claripy.simplify((e + x) - (y + e) + y) is x)
+        with claripy.linear_simplification(True):
+            self.assertTrue(claripy.simplify((e + x) - (y + e) + y) is x)
 
 
 if __name__ == "__main__":

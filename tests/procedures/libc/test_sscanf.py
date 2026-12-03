@@ -188,7 +188,8 @@ class TestSscanf(unittest.TestCase):
 
     def test_sscanf_replacement_solver_cancelled_fmt_ptr(self):
         # a VMProtect/Themida shape where the dead variable cancels in the simplifier
-        self._sscanf_through_replacements(lambda y: (0x10 - (y + 0x20)) + y + 0x10, False)
+        with angr.claripy.linear_simplification(True):
+            self._sscanf_through_replacements(lambda y: (0x10 - (y + 0x20)) + y + 0x10, False)
 
     def test_sscanf_replacement_solver_dead_variable_fmt_ptr(self):
         # Under REPLACEMENT_SOLVER, a format pointer that is single-valued but keeps a variable that the

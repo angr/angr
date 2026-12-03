@@ -92,6 +92,8 @@ def _consts(irsb):
 
 class TestEntrySeedContext(unittest.TestCase):
     def setUp(self):
+        # the analyses run with linear simplification
+        self.addCleanup(claripy.set_linear_simplification, claripy.set_linear_simplification(True))
         self.proj = _project()
         a = self.proj.arch
         self.irsb = _handler(a)
