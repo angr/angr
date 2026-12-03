@@ -7,6 +7,7 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 
 import re
 import unittest
+from unittest import mock
 
 import networkx
 
@@ -25,7 +26,8 @@ from angr.ailment.expression import (
     VirtualVariableCategory,
 )
 from angr.ailment.statement import Assignment, Return, SideEffectStatement, Store
-from angr.analyses.decompiler.frame_may_reads import frame_read_vvars
+from angr.analyses.decompiler import frame_may_reads
+from angr.analyses.decompiler.frame_may_reads import frame_read_vvars, frame_read_vvars_for
 
 
 def _decompile(code: bytes) -> str:
@@ -474,6 +476,52 @@ class TestFrameReadNotMovedPastSlotDefinition(unittest.TestCase):
         stmts = self._fold(-0x28, vm=False)
         store = next(s for s in stmts if isinstance(s, Store))
         assert "Load" in str(store.data), stmts
+
+
+class TestFrameReadCaches(unittest.TestCase):
+    @staticmethod
+    def _block(guarded: bool):
+        # both blocks use the same atoms, and the hash of a store does not cover its guard
+        m = ailment.Manager()
+        slot = VirtualVariable(m.next_atom(), 10, 64, VirtualVariableCategory.STACK, oident=-0x28)
+        define = Assignment(m.next_atom(), slot, Const(m.next_atom(), 7, 64), ins_addr=0x1000)
+        store_idx, addr, data = m.next_atom(), Const(m.next_atom(), 0x5000, 64), Const(m.next_atom(), 1, 64)
+        read = Load(m.next_atom(), StackBaseOffset(m.next_atom(), 64, -0x28), 8, "Iend_LE")
+        guard = BinaryOp(m.next_atom(), "CmpNE", [read, Const(m.next_atom(), 0, 64)], bits=1) if guarded else None
+        store = Store(store_idx, addr, data, 8, "Iend_LE", guard=guard, ins_addr=0x1004)
+        return Block(0x1000, 0x10, statements=[define, store], idx=0)
+
+    def test_statements_with_the_same_hash_get_their_own_summaries(self):
+        plain, guarded = self._block(False).statements[1], self._block(True).statements[1]
+        assert hash(plain) == hash(guarded)
+        assert not frame_may_reads._summary(plain)[2]
+        assert frame_may_reads._summary(guarded)[2]
+        assert not frame_may_reads._summary(plain)[2]
+
+    def test_statements_with_the_same_cache_key_get_their_own_summaries(self):
+        plain, guarded = self._block(False).statements[1], self._block(True).statements[1]
+        with mock.patch.object(frame_may_reads, "id", lambda _: 0, create=True):
+            assert not frame_may_reads._summary(plain)[2]
+            assert frame_may_reads._summary(guarded)[2]
+            assert not frame_may_reads._summary(plain)[2]
+
+    def test_a_repeated_statement_reuses_its_summary(self):
+        stmt = self._block(True).statements[1]
+        summary = frame_may_reads._summary(stmt)
+        with mock.patch.object(frame_may_reads, "_Summary", side_effect=AssertionError):
+            assert frame_may_reads._summary(stmt) is summary
+
+    def test_blocks_with_the_same_hashes_get_their_own_frame_reads(self):
+        succs = {(0x1000, 0): []}
+        assert frame_read_vvars_for({(0x1000, 0): self._block(False)}, succs) == set()
+        assert frame_read_vvars_for({(0x1000, 0): self._block(True)}, succs) == {10}
+        assert frame_read_vvars_for({(0x1000, 0): self._block(False)}, succs) == set()
+
+    def test_repeated_blocks_reuse_the_frame_reads(self):
+        blocks, succs = {(0x1000, 0): self._block(True)}, {(0x1000, 0): []}
+        assert frame_read_vvars_for(blocks, succs) == {10}
+        with mock.patch.object(frame_may_reads, "frame_read_vvars", side_effect=AssertionError):
+            assert frame_read_vvars_for(blocks, succs) == {10}
 
 
 if __name__ == "__main__":
