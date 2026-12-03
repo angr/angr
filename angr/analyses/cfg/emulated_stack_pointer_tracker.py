@@ -151,6 +151,7 @@ class StorageState:
         for s in self.concrete_states:
             other_state = other.get_concrete_state(s.globals['cur_block_id'])
             if other_state is not None:
+                s.options.add(o.MERGE_SOLVER_REPLACEMENTS)
                 s = s.merge(other_state)
             merged.append(s[0])
         return merged

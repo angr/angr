@@ -8,6 +8,7 @@ import networkx
 
 from angr import ailment
 from angr import claripy
+from angr import sim_options
 import pyvex
 from angr.utils.graph import GraphUtils
 from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU32, DataSensitiveU64
@@ -441,6 +442,7 @@ class PropagatorVEXState(PropagatorState):
         """
 
         merged = [ ]
+        state0.options.add(sim_options.MERGE_SOLVER_REPLACEMENTS)
         merged_stuff = state0.merge(state1, plugin_whitelist=['inspect', 'preconstrainer', 'globals', 'mem', 'heap', 'regs', 'solver', 'callstack', 'history', 'fs', 'scratch', 'memory', 'registers', 'libc', 'partial_symbolic_constraint_solver'])
         return merged_stuff[0]
 
@@ -909,6 +911,7 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
 
             elif len(states) == 2:
                 if states[0].solver.eval_one(states[0].regs.sp) == states[1].solver.eval_one(states[1].regs.sp):
+                    states[0].options.add(sim_options.MERGE_SOLVER_REPLACEMENTS)
                     merged_stuff = states[0].merge(states[1],
                                                 plugin_whitelist=['inspect', 'preconstrainer', 'globals', 'mem', 'heap',
                                                                   'regs', 'solver', 'callstack', 'history', 'fs', 'scratch',
