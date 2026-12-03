@@ -9,7 +9,7 @@ import unittest
 import pyvex
 
 import angr
-from angr.knowledge_plugins.cfg.cfg_node import CFGENode
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 
 BASE = 0x401000
 # mov rax, 1; add rax, rbx; cmp rax, 2; je +2; nop; nop; ret
@@ -102,7 +102,7 @@ class TestLifterBytesCache(unittest.TestCase):
         a = eng.lift_vex(addr=BASE, state=s)
         n_stmts, jumpkind = len(a.statements), a.jumpkind
 
-        node = CFGENode(BASE, a.size, None, irsb=a, instruction_addrs=list(a.instruction_addresses))
+        node = VMCFGENode(BASE, a.size, None, irsb=a, instruction_addrs=list(a.instruction_addresses))
         assert node.irsb is not a
         node.irsb.statements = node.irsb.statements[:1]
         node.irsb.jumpkind = "Ijk_Ret"

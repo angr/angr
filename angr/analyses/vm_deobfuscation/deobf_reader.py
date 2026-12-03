@@ -319,9 +319,9 @@ class _Reader:
         )
 
     def _node(self, enc, cfg_model):
-        from angr.knowledge_plugins.cfg.cfg_node import CFGENode  # pylint:disable=import-outside-toplevel
+        from angr.analyses.cfg.vm_cfg_node import VMCFGENode  # pylint:disable=import-outside-toplevel
 
-        node = CFGENode(
+        node = VMCFGENode(
             self._addr(dec_int(enc["addr"])),
             enc["size"],
             cfg_model,

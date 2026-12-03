@@ -15,7 +15,7 @@ from angr.analyses.cfg.cfg_vm_deobfuscation import CFGVMDeobfuscation
 from angr.analyses.cfg.vm_cfg_model import VMCFGModel
 from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU64, is_same_ip_branch
 from angr.knowledge_plugins.cfg.block_id import BlockID
-from angr.knowledge_plugins.cfg.cfg_node import CFGENode
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 
 from .test_vm_deob_dae_fixpoint import _analysis
 
@@ -44,12 +44,12 @@ def _split_cfg(proj):
     """Build a dispatch node whose two successors run the same handler under the VPCs 0x100 and 0x200."""
     model = VMCFGModel("test", cfg_manager=proj.kb.cfgs, addr_type="block_id")
     bid = BlockID(0x1000, (), "normal", 0x10)
-    node = CFGENode(0x1000, 2, model, block_id=bid, vm_vpc=0x10, irsb=_dispatch_block(proj, 0x1000))
+    node = VMCFGENode(0x1000, 2, model, block_id=bid, vm_vpc=0x10, irsb=_dispatch_block(proj, 0x1000))
     model.add_node(bid, node)
     succs = []
     for vpc in (0x100, 0x200):
         sbid = BlockID(HANDLER, (), "normal", vpc)
-        succ = CFGENode(HANDLER, 1, model, block_id=sbid, vm_vpc=vpc, irsb=_handler_block(proj))
+        succ = VMCFGENode(HANDLER, 1, model, block_id=sbid, vm_vpc=vpc, irsb=_handler_block(proj))
         model.add_node(sbid, succ)
         model.graph.add_edge(node, succ, jumpkind="Ijk_Boring")
         succs.append(succ)

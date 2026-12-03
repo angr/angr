@@ -28,7 +28,7 @@ from ..analysis import Analysis
 from ..cfg.cfg_vm_deobfuscation import StackTouchedAnnotation, DataRegionAnnotation, VMStackVariableAnnotation
 from ..forward_analysis.visitors.graph import GraphVisitor
 from angr.knowledge_plugins.cfg.block_id import BlockID
-from angr.knowledge_plugins.cfg.cfg_node import CFGENode
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from ..forward_analysis import ForwardAnalysis
 from .values import TOP
 from ...storage import SimMemoryObject
@@ -1324,10 +1324,10 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                 except Exception:
                     l.warning("symbolizer: cannot lift adopted successor %#x; skipping", succ.addr)
                     continue
-                # CFGENode needs a CFG model, so we use the CFG model of the node that we are extending
+                # VMCFGENode needs a CFG model, so we use the CFG model of the node that we are extending
                 cfg_model = getattr(node, "_cfg_model", None) or getattr(self, "model", None)
                 vm_vpc = succ.globals.get("cur_vm_vpc", None)
-                target = CFGENode(
+                target = VMCFGENode(
                     succ.addr,
                     size,
                     cfg_model,

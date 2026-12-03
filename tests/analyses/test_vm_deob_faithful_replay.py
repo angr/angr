@@ -18,7 +18,7 @@ from angr.analyses.vm_deobfuscation.deobf_reader import (
 from angr.analyses.vm_deobfuscation.deobf_schema import DeobfFormatError
 from angr.analyses.vm_deobfuscation.deobf_writer import dump_decompilation_input
 from angr.knowledge_plugins.callsite_prototypes import CallsitePrototypeKind
-from angr.knowledge_plugins.cfg.cfg_node import CFGENode
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.knowledge_plugins.functions.function import Function, PrototypeSource
 from angr.knowledge_plugins.propagations.prop_value import Detail, PropValue
 from angr.sim_type import SimTypeChar, SimTypeFunction, SimTypePointer, parse_signature
@@ -89,7 +89,7 @@ def _producer(main_opts=None):
 
     model = project.kb.cfgs.new_model("decomp_graph")
     nodes = [
-        CFGENode(A + i * STRIDE, 1, model, irsb=_irsb(project, A + i * STRIDE), function_address=A) for i in range(5)
+        VMCFGENode(A + i * STRIDE, 1, model, irsb=_irsb(project, A + i * STRIDE), function_address=A) for i in range(5)
     ]
     func = Function(project.kb.functions, A, "VM_1", None, is_simprocedure=False)
     func.calling_convention = project.factory.cc()

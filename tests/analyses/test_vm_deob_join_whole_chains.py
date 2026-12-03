@@ -12,7 +12,7 @@ import pyvex
 import angr
 from angr.analyses.cfg.vm_cfg_model import VMCFGModel
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
-from angr.knowledge_plugins.cfg.cfg_node import CFGENode
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 
 GLOBAL = 0x2000
 
@@ -69,7 +69,7 @@ def _cfg(proj, irsbs, edges):
     model = VMCFGModel("test", cfg_manager=proj.kb.cfgs, addr_type="block_id")
     nodes = {}
     for irsb in irsbs:
-        node = CFGENode(irsb.addr, irsb.size, model, irsb=irsb)
+        node = VMCFGENode(irsb.addr, irsb.size, model, irsb=irsb)
         model.add_node(irsb.addr, node)
         nodes[irsb.addr] = node
     for u, v in edges:

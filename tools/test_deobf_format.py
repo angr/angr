@@ -17,7 +17,7 @@ import pyvex
 import angr
 from angr.analyses.vm_deobfuscation.deobf_reader import load_decompilation_input
 from angr.analyses.vm_deobfuscation.deobf_writer import dump_decompilation_input
-from angr.knowledge_plugins.cfg.cfg_node import CFGENode
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.knowledge_plugins.functions.function import Function
 from angr.sim_type import parse_signature
 
@@ -105,9 +105,9 @@ def build_function(proj):
         nxt=pyvex.expr.Const(_u64(0x700018)), direct_next=False, jumpkind="Ijk_Call", size=1,
     )
 
-    node_a = CFGENode(WIDE_A, 37, model, block_id=_block_id(0x400C88), irsb=irsb_a,
+    node_a = VMCFGENode(WIDE_A, 37, model, block_id=_block_id(0x400C88), irsb=irsb_a,
                       instruction_addrs=[0x400C88], byte_string=b"\x55\x48\x89\xe5")
-    node_b = CFGENode(WIDE_B, 1, model, block_id=_block_id(0x400D34), irsb=irsb_b,
+    node_b = VMCFGENode(WIDE_B, 1, model, block_id=_block_id(0x400D34), irsb=irsb_b,
                       instruction_addrs=[0x400D34])
 
     func = Function(proj.kb.functions, WIDE_A, "SYNTH", None, is_simprocedure=False)

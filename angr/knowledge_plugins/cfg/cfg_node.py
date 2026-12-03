@@ -399,7 +399,6 @@ class CFGNode(Serializable):
             "_name": self._name,
             "instruction_addrs": self.instruction_addrs,
             "is_syscall": self.is_syscall,
-            "irsb": self.irsb,
         }
 
     def __setstate__(self, state):
@@ -550,7 +549,6 @@ class CFGENode(CFGNode):
         depth=None,
         callstack_key=None,
         creation_failure_info=None,
-        irsb_owned=False,
     ):
         super().__init__(
             addr,
@@ -568,16 +566,6 @@ class CFGENode(CFGNode):
             name=name,
         )
 
-        # Each CFGENode owns its IRSB because the VM deobfuscation passes rewrite the statements of each node.
-        # Some lifters, such as pcode, hold native objects that cannot be copied, so we share the IRSB.
-        # With `irsb_owned`, the caller passes a clone that nobody else holds.
-        if irsb_owned:
-            self.irsb = irsb
-        else:
-            try:
-                self.irsb = clone_irsb(irsb)
-            except (TypeError, ValueError):
-                self.irsb = irsb
         self.vm_vpc = vm_vpc
         self.input_state = input_state
         self._syscall_name = syscall_name
@@ -596,18 +584,6 @@ class CFGENode(CFGNode):
         # Note: this is regardless of whether the call returns or not. You should always check the `no_ret` property if
         # you are using `return_target` to do some serious stuff.
         self.return_target = None
-
-    @property
-    def block(self) -> Block | SootBlock | None:
-        # The VM deobfuscation passes rewrite the IRSB of each node in place. `CFGNode.block` lifts the
-        # bytes at `self.addr` again and loses the rewritten IRSB, so we build the block from the IRSB.
-        if self.irsb is not None and not (self.is_simprocedure or self.is_syscall):
-            project = self._cfg_model.project if self._cfg_model is not None else None
-            if project is not None:
-                from angr.block import Block as _Block  # angr.block imports this module
-
-                return _Block(self.irsb.addr, project=project, vex=self.irsb)
-        return CFGNode.block.fget(self)
 
     @property
     def callstack_key(self):
@@ -837,7 +813,6 @@ class CFGENode(CFGNode):
             depth=state["depth"],
             callstack_key=state["_callstack_key"],
             creation_failure_info=state["creation_failure_info"],
-            irsb=state["irsb"],
             vm_vpc=state["vm_vpc"],
         )
 

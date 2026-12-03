@@ -12,7 +12,7 @@ import pyvex
 import angr
 from angr.analyses.cfg.vm_cfg_model import VMCFGModel
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
-from angr.knowledge_plugins.cfg.cfg_node import CFGENode
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 
 from .test_vm_deob_dae_fixpoint import _analysis
 
@@ -36,9 +36,9 @@ class TestWholeDaeAcrossHookedCalls(unittest.TestCase):
         exit_irsb = _block(arch, 0x1000, exit_stmts, exit_types, CALLEE, "Ijk_Call")
         entry_irsb = _block(arch, 0x1010, entry_stmts, entry_types, 0x1020, "Ijk_Ret")
         model = VMCFGModel("test", cfg_manager=proj.kb.cfgs, addr_type="block_id")
-        exit_node = CFGENode(0x1000, 4, model, irsb=exit_irsb, block_id=1)
-        callee = CFGENode(CALLEE, None, model, simprocedure_name="Nop", function_address=CALLEE, block_id=2)
-        entry_node = CFGENode(0x1010, 4, model, irsb=entry_irsb, block_id=3)
+        exit_node = VMCFGENode(0x1000, 4, model, irsb=exit_irsb, block_id=1)
+        callee = VMCFGENode(CALLEE, None, model, simprocedure_name="Nop", function_address=CALLEE, block_id=2)
+        entry_node = VMCFGENode(0x1010, 4, model, irsb=entry_irsb, block_id=3)
         for n in (exit_node, callee, entry_node):
             model.add_node(n.addr, n)
         model.graph.add_edge(exit_node, callee)
