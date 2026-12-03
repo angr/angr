@@ -11,8 +11,10 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 import os
 import re
 import unittest
+from unittest import mock
 
 from angr.analyses import Decompiler
+from angr.analyses.decompiler.ail_simplifier import AILSimplifier
 from tests.common import bin_location, load_project_with_scoped_cfg
 
 test_location = os.path.join(bin_location, "tests")
@@ -33,6 +35,23 @@ class TestMemoryFence(unittest.TestCase):
         text = _decompile(os.path.join(test_location, "aarch64", "libc.so.6"), 0x4362E4, 0x68)
         assert "unsupported instruction" not in text, text
         assert re.search(r"__sync_synchronize\(\);\n\s*\*v\d+ = 2;", text), text
+
+    def test_aarch64_untouched_dirty_statements_report_no_change(self):
+        # clearenv: two barriers beside load-linked/store-conditional pairs, which stay dirty statements because no
+        # rewriter handles them. Once the barriers are rewritten, rewriting dirty calls must report no change, or the
+        # AIL simplifier never settles and runs every iteration it is allowed.
+        returns = []
+        rewrite_dirty_calls = AILSimplifier._rewrite_dirty_calls  # pylint:disable=protected-access
+
+        def recording_rewrite_dirty_calls(simplifier):
+            updated = rewrite_dirty_calls(simplifier)
+            returns.append(updated)
+            return updated
+
+        with mock.patch.object(AILSimplifier, "_rewrite_dirty_calls", recording_rewrite_dirty_calls):
+            text = _decompile(os.path.join(test_location, "aarch64", "libc.so.6"), 0x4360CC, 0xD4)
+        assert text.count("__sync_synchronize();") == 2, text
+        assert returns.count(True) == 1, returns
 
     def test_amd64_mfence(self):
         text = _decompile(os.path.join(test_location, "x86_64", "igt_stats"), 0x40B6B0, 0x14)

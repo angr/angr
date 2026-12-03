@@ -2956,17 +2956,21 @@ class AILSimplifier(Analysis):
         ) -> Statement:
             # rewrite nested dirty expressions (e.g. IN as an operand of OUT) without dispatching the top-level one
             # to _handle_DirtyExpression, which would turn the statement's dirty into an expression
-            assert isinstance(stmt.dirty, DirtyExpression)
+            # read the dirty expression once: each read of stmt.dirty returns a new Python object, so comparing the
+            # walker's result with a second read would always report a change, and the simplifier would never settle
+            dirty = stmt.dirty
+            assert isinstance(dirty, DirtyExpression)
             r_expr = AILBlockRewriter._handle_DirtyExpression(  # pylint:disable=protected-access
-                walker, 0, stmt.dirty, stmt_idx, stmt, block
+                walker, 0, dirty, stmt_idx, stmt, block
             )
             assert isinstance(r_expr, DirtyExpression)
-            if r_expr is not stmt.dirty:
+            operands_changed = r_expr is not dirty
+            if operands_changed:
                 stmt = DirtyStatement(stmt.idx, r_expr, **stmt.tags)
             rewriter = rewriter_cls(stmt, self.project.arch, self._ail_manager)
             result = rewriter.result if rewriter.result is not None else stmt
             assert isinstance(result, Statement)
-            if rewriter.result is not None or r_expr is not stmt.dirty:
+            if rewriter.result is not None or operands_changed:
                 _any_update.v = True
             return result
 
