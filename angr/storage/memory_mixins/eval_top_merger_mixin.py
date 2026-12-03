@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Iterable
 from typing import Any
 
 from angr.storage.memory_mixins.memory_mixin import MemoryMixin
 from angr import claripy
 import time
-from angr.utils.debug_trap import debug_trap
+
+l = logging.getLogger(name=__name__)
+
 def cur_time():
     return time.perf_counter_ns() / 1000000
 class EvalTopMergerMixin(MemoryMixin):
@@ -121,30 +124,30 @@ class EvalTopMergerMixin(MemoryMixin):
         merge_kind, block_id = self._merge_point_kind(all_states)
         cur_vm_reg = self._current_vpc_reg(all_states)
 
-        print("EvalTopMerger: keeping latest VPC register value instead of merging")
-        print("EvalTopMerger:", {
-            "reason": reason,
-            "merge_kind": merge_kind,
-            "block_id": block_id,
-            "cur_vm_reg": cur_vm_reg,
-            "latest_idx": latest_idx,
-            "page_addr": page_addr,
-            "offset": offset,
-            "size": size,
-        })
+        l.debug(
+            "EvalTopMerger: keeping latest VPC register value instead of merging: %s",
+            {
+                "reason": reason,
+                "merge_kind": merge_kind,
+                "block_id": block_id,
+                "cur_vm_reg": cur_vm_reg,
+                "latest_idx": latest_idx,
+                "page_addr": page_addr,
+                "offset": offset,
+                "size": size,
+            },
+        )
 
         if merge_kind != "loop":
-            print("EvalTopMerger: VPC register merge is not at a loop merge point")
-            debug_trap("unexpected state (eval_top_merger_mixin.py:137)")
+            l.warning("EvalTopMerger: VPC register merge is not at a loop merge point")
 
         return latest_value
 
     def _merge_values(self, values: Iterable[tuple[Any, Any]], merged_size: int, all_states=None, page_addr=None, offset=None, size=None, **kwargs):
         if len(all_states) != len(values):
-            print("We have a problem!")
-            debug_trap("unexpected state (eval_top_merger_mixin.py:144)")
+            l.warning("We have a problem!")
         if len(values) > 2:
-            debug_trap("unexpected state (eval_top_merger_mixin.py:146)")
+            l.warning("Unexpected state")
         value0 = values[0][0]
         value1 = values[1][0]
         state0 = all_states[0]
@@ -261,11 +264,8 @@ class EvalTopMergerMixin(MemoryMixin):
         #             do_check=False
         #
         #         if do_check and conc_addr0 == conc_addr1:
-        #             # import ipdb;ipdb.set_trace()
         #             return value0
         #         # else:
-                #     import ipdb;
-                #     ipdb.set_trace()
 
         if conc_addr0 is not None:
             # this is to deal with the case when we have not yet explored a branch plit, but during symbolization

@@ -9,7 +9,6 @@ import gc
 import angr
 from angr.procedures.definitions import msvcr as msvcr_defs
 from angr.utils.graph import as_networkx
-from angr.utils.debug_trap import debug_trap
 from angr.errors import AngrAnalysisError, AngrRuntimeError
 from angr.analyses.cfg.vm_cfg_model import VMCFGModel
 from angr.analyses.cfg.vm_exploration_memo import ExplorationMemo
@@ -281,7 +280,7 @@ class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimE
             dis = bl.disassembly
             mnemonic = dis.insns[bl.instruction_addrs.index(self.state.scratch.ins_addr)].mnemonic
             if mnemonic == "mov":
-                print("VPC loc: "+str(hex(simplified_addr.args[0])))
+                l.debug("VPC loc: %s", hex(simplified_addr.args[0]))
                 self.state.inspect.add_breakpoint('mem_write',
                                                    BP(BP_AFTER, mem_write_address=simplified_addr, action=save_vpc_at_mem_loc))
                 self.state.globals['mem_vpc_bp_set'] = True
@@ -304,8 +303,7 @@ class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimE
                 save = True
 
         if len(var_ast_list) > 1:
-            print("More than one variables? which one to save.... maybe both")
-            #import ipdb;ipdb.set_trace()
+            l.debug("More than one variables? which one to save.... maybe both")
 
 
         if save:
@@ -407,7 +405,6 @@ class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimE
                 #             is_mba_addr_2 = True
                 #     if is_mba_addr_2 and is_mba_addr_1:
                 #         print("experimental")
-                #         import ipdb;ipdb.set_trace()
 
                 existing_state_split_var = False
                 if self.state.globals['last_added_state_split_cond'] is not None:
@@ -417,9 +414,7 @@ class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimE
                             break
 
                 if existing_state_split_var:
-                    print("experimental")
-                    # import ipdb;
-                    # ipdb.set_trace()
+                    l.debug("experimental")
                     # for ast in list(simplified_addr.leaf_asts()):
                     #     if ast.symbolic:
                     state_split_cond = self.state.globals['last_added_state_split_cond']
@@ -434,11 +429,10 @@ class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimE
                     else:
                         to_return = claripy.If(state_split_cond, loaded_value_1, loaded_value_0)
 
-                    # import ipdb;ipdb.set_trace()
                     return to_return
                 state_split_cond = claripy.BoolS('mba_state_split_cond')
                 if state_split_cond.args[0].startswith("mba_state_split_cond_1096_-1") or state_split_cond.args[0].startswith("mba_state_split_cond_1092_-1") or  state_split_cond.args[0].startswith("mba_state_split_cond_1094_-1"):
-                    debug_trap("unexpected state (vm_deobfuscation.py:385)")
+                    l.warning("Unexpected state")
                 # if state_split_cond.args[0].startswith('mba_state_split_cond_1012') or state_split_cond.args[0].startswith('mba_state_split_cond_1016') and  state_split_cond.args[0].startswith('mba_state_split_cond_1014'):
                 self.state.globals['last_added_state_split_cond'] = state_split_cond
                 self.state.globals['last_state_split_cond_block_id'] = self.state.globals["cur_block_id"]
@@ -471,7 +465,7 @@ class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimE
                                 self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[1], claripy.If(state_split_cond, conc_addrs[0] - addr.args[0], conc_addrs[1] - addr.args[0]))
 
                             elif addr.op == "__sub__":
-                                debug_trap("unexpected state (vm_deobfuscation.py:417)")
+                                l.warning("Unexpected state")
                                 self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[1], claripy.If(state_split_cond, addr.args[0] - conc_addrs[0], addr.args[0] - conc_addrs[1]))
 
                     elif len(addr.args) == 3:
@@ -479,22 +473,19 @@ class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimE
                             if addr.op == "__add__":
                                 self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[1] + addr.args[2], claripy.If(state_split_cond, conc_addrs[0] - addr.args[0], conc_addrs[1] - addr.args[0]))
                             elif addr.op == "__sub__":
-                                print("Not implemented")
-                                debug_trap("unexpected state (vm_deobfuscation.py:426)")
+                                l.warning("Not implemented")
                                 #self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[1], claripy.If(state_split_cond, addr.args[0] - conc_addrs[0], addr.args[0] - conc_addrs[1]))
                         elif addr.args[1].depth == 1:
                             if addr.op == "__add__":
                                 self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[0] + addr.args[2],claripy.If(state_split_cond, conc_addrs[0] - addr.args[1], conc_addrs[1] - addr.args[1]))
                             elif addr.op == "__sub__":
-                                print("Not implemented")
-                                debug_trap("unexpected state (vm_deobfuscation.py:434)")
+                                l.warning("Not implemented")
                                 # self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[0] ,claripy.If(state_split_cond, conc_addrs[0] + addr.args[1], conc_addrs[1] + addr.args[1]))
                         elif addr.args[2].depth == 1:
                             if addr.op == "__add__":
                                 self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[0] + addr.args[1],claripy.If(state_split_cond, conc_addrs[0] - addr.args[2], conc_addrs[1] - addr.args[2]))
                             elif addr.op == "__sub__":
-                                print("Not implemented")
-                                debug_trap("unexpected state (vm_deobfuscation.py:442)")
+                                l.warning("Not implemented")
 
                 ## Do replacement for all registers and temps just to be safe....... although the mba can still be on stack...... will deal with it later.
                 ## That should not be a problem since we try to evaluate every address above, so it should be resolved
@@ -531,8 +522,7 @@ class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimE
 
                 return to_return
             else:
-                print("More than one possible addrs")
-                # import ipdb;ipdb.set_trace()
+                l.debug("More than one possible addrs")
 
 
         return result
@@ -542,7 +532,6 @@ def save_vm_vpc(state):
     expr_val = state.partial_symbolic_constraint_solver.eval_upto(state.inspect.reg_write_expr, 2)
     if len(expr_val) > 1:
         l.debug("More than one VIP, gonna add both values and create a new one")
-        #import ipdb;ipdb.set_trace()
         expr_val = expr_val[0]
     else:
         expr_val = expr_val[0]
@@ -553,13 +542,11 @@ def save_vm_vpc(state):
     else:
         l.debug("The value of the PROBLEMATIC PROGRAM COUNTER is and the PROBLEMATIC REGISTER IS: " + str(state.globals.get('cur_vm_vpc')) + " reg_offset: " + str(
             state.inspect.reg_write_offset))
-        #import ipdb;ipdb.set_trace()
     return
 
 def activate_save_vm_vpc(state):
     # if state.scratch.ins_addr in [0x474FB7, 0x4743F4, 0x407C38, 0x477F66, 0x44E43B, 0x42ECB6, 0x4511b4, 0x409687]:
     #     print(hex(state.scratch.ins_addr))
-    #     import ipdb;ipdb.set_trace()
     # changing the offset to the vpc to differentiate between the two different byte code programs
     if 'visited' not in state.globals.keys():
         # state.inspect.add_breakpoint('reg_write',  BP(BP_AFTER, reg_write_offset=state.project.arch.registers["rbp"][0], reg_write_length=state.project.arch.registers["rbp"][1], action=save_vm_vpc))
@@ -578,7 +565,7 @@ def activate_save_vm_vpc(state):
             for end_addr in vm_end_addrs:
                 state.globals['cur_rm_bps'].append(state.inspect.b('instruction', when=BP_AFTER, instruction=end_addr, action=remove_breakpoints))
         else:
-            debug_trap("unexpected state (vm_deobfuscation.py:527)")
+            l.warning("Unexpected state")
         state.globals['add_offset'] = 0
 
 #This is for execryptor
@@ -587,7 +574,7 @@ def save_vpc_at_loc(state):
     expr_val = state.partial_symbolic_constraint_solver.eval_upto(state.regs.esi, 2)
     if len(expr_val) > 1:
         l.debug("More than one VIP, gonna add both values and create a new one")
-        debug_trap("unexpected state (vm_deobfuscation.py:536)")
+        l.warning("Unexpected state")
         expr_val = expr_val[0]
     else:
         expr_val = expr_val[0]
@@ -601,7 +588,6 @@ def save_vpc_at_mem_loc(state):
     expr_val = state.partial_symbolic_constraint_solver.eval_upto(state.memory.load(state.inspect.mem_write_address, state.arch.bytes, endness=state.arch.memory_endness), 2)
     if len(expr_val) > 1:
         l.debug("More than one VIP, gonna add both values and create a new one")
-        # import ipdb;ipdb.set_trace()
         expr_val = expr_val[0]
     else:
         expr_val = expr_val[0]
@@ -613,7 +599,6 @@ def save_vpc_at_mem_loc(state):
 def remove_breakpoints(state):
     # if state.scratch.ins_addr in [0x474Fa5, 0x474Fa7, 0x439825, 0x407C28, 0x41C69A, 0x477F60, 0x4051E9, 0x4511ae]:
     #     print(hex(state.scratch.ins_addr))
-    #     import ipdb;ipdb.set_trace()
     # remove the vm vpc tracking breakpoint
     state.inspect.remove_breakpoint('reg_write', state.globals['reg_write_bp'])
     # remove all breakpoints related to this save vm breakpoint
@@ -1433,7 +1418,7 @@ class VMDeobfuscation(Analysis):
         pickled_file_name = self.artifacts.path("mid_way_cfg")
         new_cfg = self.pickle_dump_load_cfg(new_cfg, pickled_file_name, DUMP)
 
-        print("start")
+        l.debug("start")
         for i in range(4):
             self._pass_changed = False
             new_cfg = self._eliminate_dead_assignments(new_cfg, proj,  keep_sp_changes_dae=keep_sp_changes_dae)
@@ -2216,7 +2201,7 @@ class VMDeobfuscation(Analysis):
                             if not edge_to_remove_node:
                                 for succ in succs:
                                     if succ.addr == stmt.dst.value:
-                                        debug_trap("unexpected state (vm_deobfuscation.py:1695)")
+                                        l.warning("Unexpected state")
                                 continue
                             dsa_new_model.graph.remove_edge(node, edge_to_remove_node)
                             nodes_to_remove = nodes_to_remove.union(remove_path(dsa_new_model, start_node))
@@ -2257,7 +2242,7 @@ class VMDeobfuscation(Analysis):
                                 pred.irsb.next = node.irsb.next
                             to_remove = True
                         else:
-                            print("Not removing this block, since there the previous block is a Sim Procedure")
+                            l.debug("Not removing this block, since there the previous block is a Sim Procedure")
                     if to_remove:
                         dsa_new_model.graph.remove_node(node)
                 else:
@@ -2532,7 +2517,7 @@ class VMDeobfuscation(Analysis):
             new_stmts = []
             for stmt in node.irsb.statements:
                 if not str(stmt).startswith("If"):
-                    debug_trap("unexpected state (vm_deobfuscation.py:2009)")
+                    l.warning("Unexpected state")
                     new_stmts.append(stmt)
 
             node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
@@ -2739,8 +2724,7 @@ class VMDeobfuscation(Analysis):
                 with open(pickled_file_name,'wb') as final_cfg_pickle:
                     pickle.dump(cfg, final_cfg_pickle)
             except:
-                print("error while dumping pickle")
-                # import ipdb;ipdb.set_trace()
+                l.warning("error while dumping pickle")
             return cfg
         elif dump_or_load == "load":
             with open(pickled_file_name, "rb") as final_cfg_pickle:
@@ -2900,9 +2884,9 @@ class VMDeobfuscation(Analysis):
                         # The hooked callee has no successor in the graph. The hooked callee is a non-returning stub, or
                         # exploration stopped here. We mark the hooked callee as non-returning.
                         succ_func.returning = False
-                        debug_trap(
-                            "hooked callee has no successor; treating the call as non-returning",
-                            callee=hex(succ_func.addr),
+                        l.warning(
+                            "hooked callee has no successor; treating the call as non-returning (callee=%s)",
+                            hex(succ_func.addr),
                         )
                         continue
 
@@ -2922,7 +2906,6 @@ class VMDeobfuscation(Analysis):
                     # # Don't add sim procs
                     # sim_proc_succ = new_cfg.get_successors(succ)
                     # if len(sim_proc_succ) > 1:
-                    #     import ipdb;ipdb.set_trace()
                     # else:
                     #     new_succ = self.create_new_node_with_block_id_addr(sim_proc_succ[0], decomp_model, new_cfg, new_block_id_embed_dict)
                     #     VM_1_func._transit_to(new_cur_node, new_succ)
@@ -3086,7 +3069,7 @@ class VMDeobfuscation(Analysis):
     def CAS_to_mov_simplification(self, cfg, proj):
         # this is specifically for themida to convert CAS stmts to simple store stmts if the comparision is always True
         # only for converting CAS from xchg to simple stores
-        print("CAS simplification")
+        l.debug("CAS simplification")
         for node in cfg.nodes():
             if node.is_simprocedure:
                 continue
@@ -3120,7 +3103,7 @@ class VMDeobfuscation(Analysis):
         actual_stack_end = start_state.solver.eval(start_state.regs.sp)
         start_state.regs.sp = start_state.solver.BVS("precon_sp", proj.arch.bits)
         start_state.preconstrainer.preconstrain(actual_stack_end, start_state.regs.sp)
-        print(start_state.regs.sp)
+        l.debug("Preconstrained SP: %s", start_state.regs.sp)
         new_model = self.new_model_graph(cfg.graph, proj, 'stack_pointer_tracker')
         new_model._nodes_by_addr[self.start_addr][0].input_state = start_state
         spt = proj.analyses.EmulatedStackPointerTracker(model=new_model, keep_state=True, iropt_level=1,
@@ -3159,7 +3142,7 @@ class VMDeobfuscation(Analysis):
             if node.is_simprocedure:
                 graphviz_node.attr["label"] = node.name
             elif node.addr in decomp_function_addresses:
-                debug_trap("unexpected state (vm_deobfuscation.py:2431)")
+                l.warning("Unexpected state")
                 graphviz_node.attr["label"] = decomp_function_addresses[node.addr][1]
             else:
                 graphviz_node.attr["label"] = ""
@@ -3244,7 +3227,7 @@ class VMDeobfuscation(Analysis):
 
             elif old_node.irsb.jumpkind == "Ijk_Call":
                 if len(successors) > 1:
-                    debug_trap("unexpected state (vm_deobfuscation.py:2474)")
+                    l.warning("Unexpected state")
                 elif len(successors) == 1 and not successors[0].is_simprocedure and successors[0].addr not in decomp_function_addresses:
                     new_jumpkind = "Ijk_Boring"
 
@@ -3304,7 +3287,7 @@ class VMDeobfuscation(Analysis):
                     new_statements = new_statements + [cmp_stmt, new_exit_stmt]
                     new_next = pyvex.expr.Const(U32(false_addr_enc))
                 else:
-                    debug_trap("unexpected state (vm_deobfuscation.py:2521)")
+                    l.warning("Unexpected state")
 
                 old_node.irsb.tyenv.types.append('Ity_I1')
 
@@ -3320,7 +3303,7 @@ class VMDeobfuscation(Analysis):
                         elif succ.addr == false_addr and succ.block_id == old_node.irsb.next.con.block_id:
                             false_addr_block_id = succ.block_id
                         else:
-                            debug_trap("unexpected state (vm_deobfuscation.py:2535)")
+                            l.warning("Unexpected state")
                 else:
                     # The block ends with an indirect jump or a ret. The successor that the exit statement does not
                     # reach is the only target of the jump, so we jump to it directly.
@@ -3497,7 +3480,7 @@ class VMDeobfuscation(Analysis):
                              return_symbolic_expr_locations_blockwise=None, new_cfg=None, prev_unroll_vm_addrs=None,
                    do_replacements=False, constant_prop_level=0):
         self.project.prev_symbolic_expr_locations = prev_symbolic_expr_locations
-        print("Doing constant propagation or symbolizing")
+        l.debug("Doing constant propagation or symbolizing")
         # old_graph = cfg.graph
         # new_model = self.new_model_graph(old_graph, proj, "temporary1")
         # new_cfg_graph = new_model.graph
@@ -3511,7 +3494,7 @@ class VMDeobfuscation(Analysis):
         if start_state:
             initial_input_state = start_state.copy()
         else:
-            print("Using blank state!")
+            l.debug("Using blank state!")
             # kwargs = {'plugins': {'memory': DefaultListPagesMemory(memory_id="mem")}, 'cle_memory_backer':proj.loader, }#,
             #                       #'registers': TopListPagesMemory(memory_id="reg")}}
             initial_input_state = proj.factory.blank_state(addr=start_addr, mode="fastpath",
@@ -3664,7 +3647,7 @@ class VMDeobfuscation(Analysis):
         #
         # prop.symbolic_expr_locations_blockwise = tmp_syb_blockwise
 
-        print("Done")
+        l.debug("Done")
         return new_model, prop.symbolic_expr_locations
 
     @logtime
@@ -3838,7 +3821,7 @@ class VMDeobfuscation(Analysis):
 
         def save_vm_vsp(state):
             if state.globals['vsp_active']:
-                print(state.solver.eval(state.registers.load(self.vsp_reg))-state.solver.eval(state.globals['prev_vsp']))
+                l.debug("VSP difference: %s", state.solver.eval(state.registers.load(self.vsp_reg))-state.solver.eval(state.globals['prev_vsp']))
                 stack_diff = state.solver.eval(state.registers.load(self.vsp_reg)) - state.solver.eval(state.globals['prev_vsp'])
                 start_addr=0
                 if stack_diff < 0:
@@ -3850,14 +3833,12 @@ class VMDeobfuscation(Analysis):
                     size = stack_diff
                     state.globals['stack_variables_list'][(start_addr, abs(size))].append(('pop', state.scratch.ins_addr, state.globals['cur_block_id']))
 
-                print(state.registers.load(self.vsp_reg))
-                print(hex(state.addr))
-                print("")
+                l.debug("VSP %s at %s", state.registers.load(self.vsp_reg), hex(state.addr))
                 state.globals['prev_vsp'] = state.registers.load(self.vsp_reg)
 
         def save_rsp(state):
             if not state.globals['vsp_active']:
-                print(state.solver.eval(state.regs.rsp)-state.solver.eval(state.globals['prev_rsp']))
+                l.debug("RSP difference: %s", state.solver.eval(state.regs.rsp)-state.solver.eval(state.globals['prev_rsp']))
                 stack_diff = state.solver.eval(state.regs.rsp) - state.solver.eval(state.globals['prev_rsp'])
                 start_addr = 0
                 if stack_diff < 0:
@@ -3868,9 +3849,7 @@ class VMDeobfuscation(Analysis):
                     start_addr = state.solver.eval(state.regs.rsp)
                     size = stack_diff
                     state.globals['stack_variables_list'][(start_addr, abs(size))].append(('pop', state.scratch.ins_addr, state.globals['cur_block_id']))
-                print(state.regs.rsp)
-                print(hex(state.addr))
-                print("")
+                l.debug("RSP %s at %s", state.regs.rsp, hex(state.addr))
                 state.globals['prev_rsp'] = state.regs.rsp
 
         input_state.inspect.add_breakpoint('instruction', BP(BP_AFTER, instruction=0x140188D8A, action=activate_vsp))
@@ -3893,31 +3872,27 @@ class VMDeobfuscation(Analysis):
             succs = new_cfg.get_successors(node)
             if len(succs) == 0:
                 final_state = node.input_state
-                print(final_state.globals['stack_variables_list'])
+                l.debug("Stack variables: %s", final_state.globals['stack_variables_list'])
 
                 for stack_tuple, action_list in final_state.globals['stack_variables_list'].items():
-                    print(action_list)
+                    l.debug("Stack variable actions: %s", action_list)
                     if action_list[-1][0] == 'push':
                         # (ins_addr, block_id, size)
                         possible_variable_push_addrs.append((action_list[-1][1], action_list[-1][2], stack_tuple[1]))
-                        print(hex(stack_tuple[0]))
-                        print(action_list[-1][1])
+                        l.debug("Stack variable at %s is pushed at %s", hex(stack_tuple[0]), action_list[-1][1])
 
-                print(possible_variable_push_addrs)
+                l.debug("Possible variable push addresses: %s", possible_variable_push_addrs)
 
         def mark_stack_var(state):
             # (ins_addr, block_id, size) = stack_var_loc
             for stack_var_loc in state.globals['stack_variable_locs']:
-                print(hex(stack_var_loc[0]))
-                print(hex(state.inspect.instruction))
-                print(state.globals['cur_block_id'])
-                print(stack_var_loc[1])
+                l.debug("Stack variable location %s, instruction %s, block %s, %s", hex(stack_var_loc[0]),
+                        hex(state.inspect.instruction), state.globals['cur_block_id'], stack_var_loc[1])
                 if stack_var_loc[0] == state.inspect.instruction and state.globals['cur_block_id'] == stack_var_loc[1]:
                     # code to mark the stack, with annotations
                     for i in range(stack_var_loc[2]//8):
                         annotated_stack_var = annotate_with_new_replacements(state, state.memory.load(state.registers.load(self.vsp_reg)+(i*8), 8), VMStackVariableAnnotation(1))
                         state.memory.store(state.registers.load(self.vsp_reg)+(i*8), annotated_stack_var)
-                    print("lola")
 
         start_state_copy = copy.deepcopy(start_state)
         start_state_copy.globals['stack_variable_locs'] = possible_variable_push_addrs
@@ -3931,7 +3906,7 @@ class VMDeobfuscation(Analysis):
 
         cfg = self.convert_to_data_sensitive_irsb(cfg, proj, start_state_copy)
 
-        print("Done")
+        l.debug("Done")
 
         return cfg
 
@@ -3939,7 +3914,7 @@ class VMDeobfuscation(Analysis):
     # this is to remove those vex jump insts that will always to the same location. This is after the data sensitive analysis
     @skip_if_unchanged
     def remove_useless_jump_instructions(self, cfg, keep_sp_changes_dae=None):
-        print("Remove useless jmp insts")
+        l.debug("Remove useless jmp insts")
         #new_model = self.new_model_graph(cfg.graph, proj, 'remove_useless_jumps')
 
         cfg = self.remove_redundant_ip_assignement(cfg)
@@ -3988,13 +3963,13 @@ class VMDeobfuscation(Analysis):
         # new_cfg = proj.analyses.CFGVMDeobfuscation(model=new_model, keep_state=True, iropt_level=1,
         #                                            resolve_indirect_jumps=True, max_iterations=1,
         #                                            vm_vpc_addr=self.vm_vpc_addr)
-        print("Done")
+        l.debug("Done")
         return new_model
 
 
     # remove the unnecessary obfuscation added by VEX for the bts, bt and btc instructions
     def remove_vex_bs(self, cfg, proj, start_addr, start_state, orig_cfg):
-        print("Remove VEX bs insts")
+        l.debug("Remove VEX bs insts")
         to_remove_inst_addrs = []
         for orig_cfg_node in orig_cfg.graph.nodes():
             for orig_ins in proj.factory.block(orig_cfg_node.addr).capstone.insns:
@@ -4046,7 +4021,7 @@ class VMDeobfuscation(Analysis):
         # new_cfg = proj.analyses.CFGVMDeobfuscation(model=new_model, keep_state=True, iropt_level=1,
         #                                            resolve_indirect_jumps=True, max_iterations=1,
         #                                            vm_vpc_addr=self.vm_vpc_addr)
-        print("Done")
+        l.debug("Done")
         return new_model
 
 
@@ -4060,7 +4035,7 @@ class VMDeobfuscation(Analysis):
         jumpkind = node.irsb.jumpkind
         while len(list(new_model.graph.successors(node))) == 1:
             if node.addr == 0x1401f1572 and node.block_id.vm_vpc == 10737664954:
-                debug_trap("unexpected state (vm_deobfuscation.py:3241)")
+                l.warning("Unexpected state")
             if skip_call_ret and jumpkind in ['Ijk_Call', 'Ijk_Ret']:
                 break
             succ = list(new_model.graph.successors(node))[0]
@@ -4094,7 +4069,7 @@ class VMDeobfuscation(Analysis):
         if node.is_simprocedure or len(list(new_model.graph.successors(node))) != 1:
             return False
         if node.addr == 0x1401f1572 and node.block_id.vm_vpc == 10737664954:
-            debug_trap("unexpected state (vm_deobfuscation.py:3241)")
+            l.warning("Unexpected state")
         if skip_call_ret and node.irsb.jumpkind in ['Ijk_Call', 'Ijk_Ret']:
             return False
         succ = list(new_model.graph.successors(node))[0]
@@ -4124,7 +4099,7 @@ class VMDeobfuscation(Analysis):
     @detects_changes
     @skip_if_unchanged
     def join_basic_blocks(self, cfg, proj, start_addr, start_state, skip_call_ret=False):
-        print("Join Basic blocks")
+        l.debug("Join Basic blocks")
         #new_model = self.new_model_graph(cfg.graph, proj, 'join_basic_blocks')
         new_model = cfg
         # Joining a whole chain into its head joins blocks in a different order than joining one pair per round, so
@@ -4153,7 +4128,7 @@ class VMDeobfuscation(Analysis):
         # new_cfg = proj.analyses.CFGVMDeobfuscation(model=new_model, keep_state=True, iropt_level=1,
         #                                            resolve_indirect_jumps=True, max_iterations=1,
         #                                            vm_vpc_addr=self.vm_vpc_addr)
-        print("Done")
+        l.debug("Done")
         return new_model
 
     def _ambiguous_successor_marker(self):
@@ -4267,7 +4242,7 @@ class VMDeobfuscation(Analysis):
 
     @logtime
     def convert_to_data_sensitive_irsb(self, cfg, proj, start_state):
-        print("Convert to data sensisitve irsb")
+        l.debug("Convert to data sensisitve irsb")
         #new_model = self.new_model_graph(cfg.graph, proj, 'data_sensitive_irsb')
         new_model = cfg
         for node in new_model.nodes():
@@ -4285,10 +4260,10 @@ class VMDeobfuscation(Analysis):
                     if len(succs) > 2:
                         # A VM-VPC-context-sensitive CFG can hold several nodes for one block address, so a conditional
                         # exit can have more than two successors. We match successors by address below and do not abort.
-                        debug_trap(
-                            "conditional exit has more than two successors",
-                            node=hex(node.addr),
-                            successors=[hex(s.addr) for s in succs],
+                        l.warning(
+                            "conditional exit has more than two successors (node=%s, successors=%s)",
+                            hex(node.addr),
+                            [hex(s.addr) for s in succs],
                         )
                     branch_block_id = None
                     for succ in succs:
@@ -4364,11 +4339,11 @@ class VMDeobfuscation(Analysis):
         # new_cfg = proj.analyses.CFGVMDeobfuscation(model=new_model, keep_state=True, iropt_level=1,starts=[self.start_addr],
         #                                            resolve_indirect_jumps=True, max_iterations=1,
         #                                            vm_vpc_addr=self.vm_vpc_addr)
-        print("Done")
+        l.debug("Done")
         return new_model
 
     def perform_semantic_verification(self, cfg, proj, start_state=None, start_addr=None,semantic_verf_hooks=None):
-        print("Performing semantic verification")
+        l.debug("Performing semantic verification")
         new_model = self.new_model_graph(cfg.graph, proj, 'semantic_verification')
         chroot = os.path.dirname(self.project.filename)
 
@@ -4393,7 +4368,7 @@ class VMDeobfuscation(Analysis):
                 new_model._nodes_by_addr[self.start_addr][0].input_state.registers.store(new_model._nodes_by_addr[self.start_addr][0].input_state.arch.registers['ss'][0], 0)
 
 
-        print("Initial SP value:"+str(hex(new_model._nodes_by_addr[self.start_addr][0].input_state.regs.sp.args[0])))
+        l.debug("Initial SP value: %s", hex(new_model._nodes_by_addr[self.start_addr][0].input_state.regs.sp.args[0]))
         new_cfg = proj.analyses.CFGConcreteExecution(model=new_model, keep_state=True, iropt_level=1,
                                                    resolve_indirect_jumps=True)
 
@@ -4401,10 +4376,9 @@ class VMDeobfuscation(Analysis):
             succs = new_cfg.get_successors(node)
             if len(succs) == 0 and node.input_state is not None:
                 final_state = node.final_states[0]
-                print(node)
-                print(final_state.posix.dumps(1))
-        print("Done")
-        debug_trap("unexpected state (vm_deobfuscation.py:3477)")
+                l.debug("Output of %s: %s", node, final_state.posix.dumps(1))
+        l.debug("Done")
+        l.warning("Unexpected state")
         if semantic_verf_hooks:
             for symbol_addr, proc in semantic_verf_hooks:
                 if isinstance(symbol_addr, str):
@@ -4477,7 +4451,7 @@ class VMDeobfuscation(Analysis):
     @logtime
     @skip_if_unchanged
     def remove_redundant_Get_Put(self, cfg, proj, start_state=None):
-        print("Remove redundant Get Put")
+        l.debug("Remove redundant Get Put")
         #PUT(rsp) = t334        ===>      PUT(rsp) = t334
         #t116 = GET:I64(rsp)               t116 = t334
 
@@ -5043,7 +5017,7 @@ class VMDeobfuscation(Analysis):
 
     @logtime
     def simplify_or_zero_vex_inst(self, cfg):
-        print("Simplify VEX identity instructions")
+        l.debug("Simplify VEX identity instructions")
         simplified_count = 0
         rewritten_count = 0
         rotate_count = 0
@@ -5206,7 +5180,7 @@ class VMDeobfuscation(Analysis):
 
     @logtime
     def remove_overwritten_sp_updates(self, cfg, proj):
-        print("Remove overwritten stack pointer updates")
+        l.debug("Remove overwritten stack pointer updates")
         sp_offset = proj.arch.sp_offset
         removed_count = 0
         removed_by_block = Counter()
@@ -5263,7 +5237,7 @@ class VMDeobfuscation(Analysis):
 
     @logtime
     def run_post_sp_cleanup_dae(self, cfg, proj, keep_sp_changes_dae=False, iterations=3):
-        print("Run post-SP-cleanup dead assignment elimination")
+        l.debug("Run post-SP-cleanup dead assignment elimination")
         pass_counts = []
 
         for iteration in range(iterations):
@@ -5271,7 +5245,7 @@ class VMDeobfuscation(Analysis):
             cfg = self._eliminate_dead_assignments(cfg, proj, keep_sp_changes_dae=keep_sp_changes_dae)
             after_count = self._vex_stmt_count(cfg)
             pass_counts.append((before_count, after_count))
-            print("post-SP cleanup DAE iteration %d: %d -> %d" % (iteration, before_count, after_count))
+            l.debug("post-SP cleanup DAE iteration %d: %d -> %d", iteration, before_count, after_count)
 
             if after_count == before_count:
                 break
@@ -5401,7 +5375,7 @@ class VMDeobfuscation(Analysis):
 
     @logtime
     def remove_conservative_local_memory_redundancies(self, cfg):
-        print("Remove conservative local memory redundancies")
+        l.debug("Remove conservative local memory redundancies")
         removed_store_count = 0
         forwarded_load_count = 0
         removed_by_block = Counter()
@@ -5457,7 +5431,7 @@ class VMDeobfuscation(Analysis):
         # or t81 = Add64(t66,0x0000000000000000)
         # or t81 = Sub64(t66,0x0000000000000000)
         # e.g. resulting after the `remove_redundant_store_load` simplification
-        print("Remove redundant assignment")
+        l.debug("Remove redundant assignment")
         #dsa_new_model = self.new_model_graph(cfg.graph, proj, 'redun_assignment')
         dsa_new_model = cfg
         for node in dsa_new_model.nodes():
@@ -5470,7 +5444,6 @@ class VMDeobfuscation(Analysis):
                 continue
 
             # if node.addr == 0x1400ff7b0 and node.block_id.vm_vpc == 5369364494:
-            #     import ipdb;ipdb.set_trace()
             if self._node_is_clean("remove_redundant_assignment", node):
                 continue
             _clean_epoch, _clean_counter = self._coarse_epoch, self._change_counter
@@ -5557,7 +5530,7 @@ class VMDeobfuscation(Analysis):
         # new_cfg = proj.analyses.CFGVMDeobfuscation(model=dsa_new_model, keep_state=True, iropt_level=1,
         #                                            resolve_indirect_jumps=True, max_iterations=1,
         #                                            vm_vpc_addr=self.vm_vpc_addr)
-        print("Done")
+        l.debug("Done")
         return dsa_new_model
 
     def _vex_type_size(self, ty):
@@ -5844,7 +5817,7 @@ class VMDeobfuscation(Analysis):
                     if isinstance(irsb.statements[use.stmt_idx], pyvex.stmt.CAS):
                         continue
                     if use.sim_procedure:
-                        debug_trap("unexpected state (vm_deobfuscation.py:4912)")
+                        l.warning("Unexpected state")
 
                     if len(rd.all_uses.get_uses_by_location(use)) == 1:
                         replacement = self._try_make_redundant_store_load_replacement(
@@ -5884,7 +5857,7 @@ class VMDeobfuscation(Analysis):
         # the last LDle can be replaced directly with the first t27 giving t33 = t27
         # only doing this block wise to be conservative
 
-        print("Remove redundant store load")
+        l.debug("Remove redundant store load")
         #dsa_new_model = self.new_model_graph(cfg.graph, proj, 'redun_store_load')
         dsa_new_model = cfg
         for node in dsa_new_model.nodes():
@@ -5948,7 +5921,7 @@ class VMDeobfuscation(Analysis):
         # new_cfg = proj.analyses.CFGVMDeobfuscation(model=dsa_new_model, keep_state=True, iropt_level=1,
         #                                            resolve_indirect_jumps=True, max_iterations=1,
         #                                            vm_vpc_addr=self.vm_vpc_addr)
-        print("Done")
+        l.debug("Done")
         return dsa_new_model
 
 
@@ -5957,7 +5930,7 @@ class VMDeobfuscation(Analysis):
     @logtime
     @skip_if_unchanged
     def testing_new_improved_whole_vm_RDA_deadassignment_elimination(self, cfg, proj, keep_sp_changes_dae=False):
-        print("Whole CFG RDA based dead ass elimination")
+        l.debug("Whole CFG RDA based dead ass elimination")
         #dsa_new_model = self.new_model_graph(cfg.graph, proj, 'test_rda_dae')
         dsa_new_model =cfg
         # start_state = ReachingDefinitionsState()
@@ -5994,10 +5967,10 @@ class VMDeobfuscation(Analysis):
         if not all_live_defs:
             # No observation point produced a result because the graph has no leaf node to observe at, for example a
             # single self-looping block. We leave the graph as it is.
-            debug_trap(
-                "whole-CFG DAE: no live definitions observed, skipping",
-                nodes=len(dsa_new_model.graph.nodes()),
-                observation_points=len(leaf_nodes_list),
+            l.warning(
+                "whole-CFG DAE: no live definitions observed, skipping (nodes=%d, observation_points=%d)",
+                len(dsa_new_model.graph.nodes()),
+                len(leaf_nodes_list),
             )
             return dsa_new_model
         merged_live_defs, merge_occured= all_live_defs[0].merge(*[live_definitions for live_definitions in all_live_defs[1:]])
@@ -6173,7 +6146,7 @@ class VMDeobfuscation(Analysis):
                                 pred.irsb.next = next_val
                             to_remove = True
                         else:
-                            print("Not removing this block, since there the previous block is a Sim Procedure")
+                            l.debug("Not removing this block, since there the previous block is a Sim Procedure")
                     if to_remove:
                         cfg.graph.remove_node(node)
         return cfg
@@ -6299,7 +6272,7 @@ class VMDeobfuscation(Analysis):
                         stack_addr = live_defs.stack_offset_to_stack_addr(d.atom.addr.offset)
                         if isinstance(statements[d.codeloc.stmt_idx], pyvex.stmt.Store) and \
                                 str(statements[d.codeloc.stmt_idx]) == "STle(t464) = t120":
-                            debug_trap("unexpected state (vm_deobfuscation.py:5271)")
+                            l.warning("Unexpected state")
                         try:
                             vs: 'MultiValues' = live_defs.stack.load(stack_addr, size=d.atom.size,
                                                                              endness=d.atom.endness)
@@ -6450,7 +6423,7 @@ class VMDeobfuscation(Analysis):
                                 for succ in succs:
                                     #double check
                                     if succ.addr == stmt.dst.value:
-                                        debug_trap("unexpected state (vm_deobfuscation.py:5359)")
+                                        l.warning("Unexpected state")
                                 continue
 
                             dsa_new_model.graph.remove_edge(node, edge_to_remove_node)
@@ -6485,7 +6458,6 @@ class VMDeobfuscation(Analysis):
                             nodes_to_remove = nodes_to_remove.union(_pruned)
                         # else:
                         #     print("Hmmmmm")
-                        #     import ipdb;ipdb.set_trace()
                         node.irsb.next = pyvex.expr.Const(stmt.dst)
                         continue
                 new_statements.append(stmt)
@@ -6590,7 +6562,7 @@ class VMDeobfuscation(Analysis):
     @logtime
     @skip_if_unchanged
     def block_arithmetic_simplifications_using_dep_graph(self, cfg, proj):
-        print("Block arithmetic simplification using dep graph")
+        l.debug("Block arithmetic simplification using dep graph")
         def check_stmt_add_sub(stmt):
             if isinstance(stmt, pyvex.stmt.WrTmp) and isinstance(stmt.data, pyvex.expr.Binop):
                 add_sub_prefix = ("Iop_Add32", "Iop_Sub32", "Iop_Sub64", "Iop_Add64")
@@ -7081,14 +7053,14 @@ class VMDeobfuscation(Analysis):
 
     def block_arithmetic_simplifications(self, cfg, proj, start_state=None):
         # Naming this this CFGEmulated so that certain other analysis can uses the results from this
-        print("Block arithmetic simplification")
+        l.debug("Block arithmetic simplification")
         #new_model = self.new_model_graph(cfg.graph, proj, 'CFGEmulated')
         new_model = cfg
         for node in list(new_model.nodes()):
             if not node.is_simprocedure:
                 cur_block = angr.Block(node.irsb.addr, project=proj, vex=node.irsb)
                 result = proj.analyses.ReachingDefinitions(cur_block, track_tmps=True, track_consts=False, observation_points=[('node', node.addr, OP_AFTER)], dep_graph=DepGraph())
-                debug_trap("unexpected state (vm_deobfuscation.py:5900)")
+                l.warning("Unexpected state")
                 ## create stmt dependency graph
                 stmt_graph = StatementGraph()
                 cur_ins_addr = None
@@ -7099,14 +7071,12 @@ class VMDeobfuscation(Analysis):
                         cur_ins_ind = ind
                         continue
                     # if cur_ins_addr == 0x6f98b3:
-                    #     import ipdb;ipdb.set_trace()
 
                     code_loc = CodeLocation(node.addr, ind, ins_addr=cur_ins_addr)
                     ins_ind_sens_code_loc = IndSensitiveCodeLocation(node.addr, ind, ins_addr=cur_ins_addr, ins_ind=cur_ins_ind)
 
                     if code_loc in result.all_uses_by_code_loc:
                         # if code_loc.ins_addr == 0x1400ab26d and code_loc.stmt_idx == 44:
-                        #     import ipdb;ipdb.set_trace()
                         for use in result.all_uses_by_code_loc[code_loc]:
                             if isinstance(use.codeloc, ExternalCodeLocation):
                                 use_node = StatementNode(None, use.codeloc, def_atom=use.atom)
@@ -7122,14 +7092,10 @@ class VMDeobfuscation(Analysis):
                                 use_node = StatementNode(use_stmt, new_ins_ind_sens_codeloc, def_atom=tmp_atom)
                                 # if node.addr == 0x1400ab221 and isinstance(use_node.stmt, pyvex.stmt.Put) and isinstance(use_node.stmt.data, pyvex.expr.RdTmp) and use_node.stmt.data.tmp == 198:
                                 #     print(use_node)
-                                #     import ipdb;
-                                #     ipdb.set_trace()
                             stmt_atom = self.convert_to_atom(stmt, node.irsb.tyenv, node.irsb.arch.byte_width)
                             stmt_node = StatementNode(stmt, ins_ind_sens_code_loc, def_atom=stmt_atom)
                             # if node.addr == 0x1400ab221 and isinstance(stmt_node.stmt, pyvex.stmt.Put) and isinstance(stmt_node.stmt.data, pyvex.expr.RdTmp) and stmt_node.stmt.data.tmp == 198:
                             #     print(stmt_node)
-                            #     import ipdb;
-                            #     ipdb.set_trace()
                             stmt_graph.add_edge(stmt_node, use_node)
                     else:
                         ## These are leaf nodes or independent statements
@@ -7188,9 +7154,7 @@ class VMDeobfuscation(Analysis):
                         if cur_stmt_node not in to_simplify_sub_graph.nodes():
                             continue
                         # if node.addr == 0x65eee1 and isinstance(cur_stmt_node.stmt, pyvex.stmt.Put) and isinstance(cur_stmt_node.stmt.data, pyvex.expr.RdTmp) and cur_stmt_node.stmt.data.tmp in [357]:
-                        #     import ipdb;ipdb.set_trace()
                         # if node.addr == 0x65eee1 and isinstance(cur_stmt_node.stmt, pyvex.stmt.Store) and isinstance(cur_stmt_node.stmt.addr, pyvex.expr.RdTmp) and cur_stmt_node.stmt.addr.tmp == 334:
-                        #     import ipdb;ipdb.set_trace()
 
                         succs = list(to_simplify_sub_graph.successors(cur_stmt_node))
                         skip = False
@@ -7315,7 +7279,7 @@ class VMDeobfuscation(Analysis):
                                 new_simpl_stmt = pyvex.stmt.WrTmp(cur_stmt.tmp, pyvex.expr.Binop("Iop_Add" + cur_stmt.data.op[-2:],
                                                                                 [pyvex.expr.RdTmp(tmp_to_keep),
                                                                                  pyvex.expr.Const(cur_stmt_const_class(((const_0+const_1)&(1<<64)-1)))]))
-                                debug_trap("unexpected state (vm_deobfuscation.py:6127)")
+                                l.warning("Unexpected state")
                                 tmp_codeloc = IndSensitiveCodeLocation(successor.codeloc.block_addr,
                                                                        successor.codeloc.stmt_idx,
                                                                        ins_addr=cur_stmt_node.codeloc.ins_addr,
@@ -7410,9 +7374,8 @@ class VMDeobfuscation(Analysis):
                                                    jumpkind=node.irsb.jumpkind,
                                                    size=node.irsb.size)
                 if len(simplified_statements) != len(node.irsb.statements):
-                    debug_trap("unexpected state (vm_deobfuscation.py:6222)")
+                    l.warning("Unexpected state")
                 # if simp_flag == 1:
-                #     import ipdb;ipdb.set_trace()
                 #     pass
 
         # # Returning a new CFGVMDeobfuscation object with the updated graph
@@ -7446,7 +7409,6 @@ class VMDeobfuscation(Analysis):
         new_edges = []
         for src, dst, data in old_graph.edges(data=True):
 
-            print(data['jumpkind'])
             if "Ijk_FakeRet" != data['jumpkind']:
                 new_src = VMCFGENode(irsb=copy.deepcopy(src.irsb),
                                     block_id=copy.deepcopy(src.block_id),
@@ -7654,7 +7616,7 @@ class VMDeobfuscation(Analysis):
     ####### Constant Propagation
     def constant_propagation(self, cfg, proj, start_addr, q, start_state=None, options=None, prev_symbolic_expr_locations_blockwise=None, vm_vpc = None, return_symbolic_expr_locations_blockwise=None, new_cfg=None, prev_unroll_vm_addrs = None):
         self.project.prev_symbolic_expr_locations_blockwise = prev_symbolic_expr_locations_blockwise
-        print("Doing constant propagation")
+        l.debug("Doing constant propagation")
         # old_graph = cfg.graph
         # new_model = self.new_model_graph(old_graph, proj, "temporary1")
         # new_cfg_graph = new_model.graph
@@ -7668,7 +7630,7 @@ class VMDeobfuscation(Analysis):
         if start_state:
             initial_input_state = start_state
         else:
-            print("Using blank state!")
+            l.debug("Using blank state!")
             # kwargs = {'plugins': {'memory': DefaultListPagesMemory(memory_id="mem")}, 'cle_memory_backer':proj.loader, }#,
             #                       #'registers': TopListPagesMemory(memory_id="reg")}}
             initial_input_state = proj.factory.blank_state(addr=start_addr, mode="fastpath", add_options={'REPLACEMENT_SOLVER','DO_CCALLS', 'SYMBOL_FILL_UNCONSTRAINED_REGISTERS', 'SYMBOL_FILL_UNCONSTRAINED_MEMORY', 'TOP_LIST_REGISTERS_CONSTANT_PROP', 'TOP_LIST_MEMORY_CONSTANT_PROP'})#'REPLACEMENT_SOLVER' removed to test the spped without replacements
@@ -7744,7 +7706,7 @@ class VMDeobfuscation(Analysis):
             if not node.is_simprocedure:
                 new_stmts = node.irsb.statements
                 if node.addr == 0x44e41b:
-                    debug_trap("unexpected state (vm_deobfuscation.py:6552)")
+                    l.warning("Unexpected state")
                 # for stmt, repl_pair in value.items():
                 #     for old, new in repl_pair.items():
                 #         ## This is for the next expression
@@ -7769,12 +7731,12 @@ class VMDeobfuscation(Analysis):
 
         prop.symbolic_expr_locations_blockwise = tmp_syb_blockwise
 
-        print("Done")
+        l.debug("Done")
         return new_model, prop.symbolic_expr_locations_blockwise
 
     #### This method removes stuff like empty blocks, empty instructions(Imark, AbiHints etc)
     def remove_junk(self, cfg, proj, start_addr, start_state=None):
-        print("Doing junk removal")
+        l.debug("Doing junk removal")
         if start_addr == None:
             main = proj.loader.main_object.get_symbol("main")
             start_addr = main.rebased_addr
@@ -7805,9 +7767,7 @@ class VMDeobfuscation(Analysis):
                                                    jumpkind=node.irsb.jumpkind,
                                                    size=node.irsb.size)
             else:
-                print("This is a SimProcedure")
-                print(node)
-                print("\n")
+                l.debug("This is a SimProcedure: %s", node)
 
 
         ### Returning a new CFGVMDeobfuscation object with the updated graph
@@ -7823,7 +7783,7 @@ class VMDeobfuscation(Analysis):
                 initial_input_state.registers.store(initial_input_state.arch.registers['ss'][0], 0)
         dce_new_model._nodes_by_addr[start_addr][0].input_state = initial_input_state
         new_cfg = proj.analyses.CFGVMDeobfuscation(model=dce_new_model, keep_state=True, iropt_level=1, resolve_indirect_jumps=True, max_iterations=1)
-        print("Done")
+        l.debug("Done")
         return new_cfg
 
     # def simplifications(self, cfg, proj, start_addr, vm_vpc_addr, start_state=None):
@@ -7889,7 +7849,7 @@ class VMDeobfuscation(Analysis):
 
     ####### Dead Cod Elimination
     def dead_code_elimination(self, cfg, proj, start_addr, start_state):
-        print("Performing dead code elimination")
+        l.debug("Performing dead code elimination")
         if start_addr == None:
             main = proj.loader.main_object.get_symbol("main")
             start_addr = main.rebased_addr
@@ -7899,7 +7859,7 @@ class VMDeobfuscation(Analysis):
         node_replace_dict = {}
         for node in list(cfg.graph.nodes()):
             if not node.is_simprocedure and len(list(cfg.graph.successors(node))) != 0:
-                print(node.simprocedure_name)
+                l.debug("SimProcedure name: %s", node.simprocedure_name)
                 old_stmts = node.irsb.statements
                 new_stmts = []
                 cur_ins_addr = None
@@ -7930,8 +7890,6 @@ class VMDeobfuscation(Analysis):
 
                     location = CodeLocation(node.irsb.addr , ind, node.block_id)
                     # if isinstance(stmt, pyvex.stmt.Put) and cur_ins_addr == 0x6d32fc and isinstance(stmt.data, pyvex.expr.RdTmp) and stmt.offset == 72:
-                    #     import ipdb;
-                    #     ipdb.set_trace()
                     # Check for stmts with no outgoing edges for deadcode
                     if len(ddg._stmt_graph.out_edges([location])) != 0:
                         # print("Dependencies of: "+stmt.__str__(arch=node.irsb.arch, tyenv=node.irsb.tyenv))
@@ -7942,7 +7900,6 @@ class VMDeobfuscation(Analysis):
                     elif (isinstance(stmt, pyvex.stmt.Store) and not type(stmt.addr) == pyvex.expr.Const):
                         new_stmts.append(stmt)
                     # elif isinstance(stmt, pyvex.stmt.WrTmp) and stmt.tmp == 421 and node.addr in [0x6bb92e, 0x6b3241] and node.block_id.vm_vpc in [6736528, 6736645]:
-                    #     import ipdb;ipdb.set_trace()
 
                 if new_stmts != node.irsb.statements:
                     changed = True
@@ -7966,7 +7923,7 @@ class VMDeobfuscation(Analysis):
                                 pred.irsb.next = node.irsb.next
                             to_remove = True
                         else:
-                            print("Not removing this block, since there the previous block is a Sim Procedure")
+                            l.debug("Not removing this block, since there the previous block is a Sim Procedure")
                     if to_remove:
                         cfg.graph.remove_node(node)
                 else:
@@ -7980,9 +7937,7 @@ class VMDeobfuscation(Analysis):
                                                        size=node.irsb.size)
 
             else:
-                print("This is a SimProcedure")
-                print(node)
-                print("\n")
+                l.debug("This is a SimProcedure: %s", node)
 
         # Returning a new CFGVMDeobfuscation object with the updated graph
         dce_new_model = self.new_model_graph(cfg.graph, proj, 'dce')
@@ -7997,7 +7952,7 @@ class VMDeobfuscation(Analysis):
                 initial_input_state.registers.store(initial_input_state.arch.registers['ss'][0], 0)
         dce_new_model._nodes_by_addr[start_addr][0].input_state = initial_input_state
         new_cfg = proj.analyses.CFGVMDeobfuscation(model=dce_new_model, keep_state=True, iropt_level=1, resolve_indirect_jumps=True, max_iterations=1)
-        print("Done")
+        l.debug("Done")
         return new_cfg, changed
 
     ### Draw the graph with vex statements
@@ -8026,13 +7981,13 @@ class VMDeobfuscation(Analysis):
 
     def draw_graph(self, cfg, filename, start_node_str=None, without_insts=True, super_graph_only=True):
         if not self.draw_graph_flag:
-            print("skip graph drawing")
+            l.debug("skip graph drawing")
             return
         if not _project_bool_attr(self.project, "vm_deob_draw_graphs", True):
             return
         node_limit = 10000
         no_nodes = 0
-        print("saving graph "+str(filename))
+        l.debug("saving graph %s", filename)
 
         if start_node_str:
             sub_graph = nx.DiGraph()
@@ -8041,7 +7996,6 @@ class VMDeobfuscation(Analysis):
                     start_node = node
             queue = [start_node]
             while len(queue) != 0:# and no_nodes < node_limit:
-                print(no_nodes)
                 no_nodes+=1
                 node = queue.pop(0)
                 if str(node) == "<CFGENode sprintf0x4300108 ()vm-vpc:`69297812 >":
@@ -8091,7 +8045,7 @@ class VMDeobfuscation(Analysis):
         A.draw(path=filename, format="svg")
 
     def draw_png_graph(self, cfg, filename):
-        print("saving graph "+str(filename))
+        l.debug("saving graph %s", filename)
         A = nx.nx_agraph.to_agraph(as_networkx(cfg.graph))
         for node in cfg.graph.nodes():
             stmt_str = str(node)
@@ -8107,7 +8061,7 @@ class VMDeobfuscation(Analysis):
 
     ### Drawing a graph comparing the removed x86 instructions vs the instructions that were kept(or a part of their statemnts was left beind after simplifications)
     def draw_original_graph(self, cfg, filename, proj):
-        print("Drawing graph")
+        l.debug("Drawing graph")
         A = nx.nx_agraph.to_agraph(as_networkx(cfg.graph))
         for node in cfg.graph.nodes():
             original_addresses = proj.factory.block(node.addr).instruction_addrs
@@ -8132,11 +8086,11 @@ class VMDeobfuscation(Analysis):
             graphviz_node.attr["shape"] = "box"
         A.layout(prog="dot")
         A.draw(path=filename, format="svg")
-        print("Done")
+        l.debug("Done")
 
     ############### !!!! This only works under the assumption that no new statements are added to the final graph, i.e. statements are only removed from the final graph ################
     def compare_vex(self, initial_cfg, final_cfg, folder_name):
-        print("Comparing VEX")
+        l.debug("Comparing VEX")
         A = nx.nx_agraph.to_agraph(as_networkx(initial_cfg.graph))
         B = nx.nx_agraph.to_agraph(as_networkx(final_cfg.graph))
 
@@ -8272,10 +8226,10 @@ class VMDeobfuscation(Analysis):
         A.draw(path=os.path.join(folder_name, "vex_comparision_initial_cfg.svg"), format="svg")
         B.layout(prog="dot")
         B.draw(path=os.path.join(folder_name, "vex_comparision_final_cfg.svg"), format="svg")
-        print("Done")
+        l.debug("Done")
 
     def pattern_match_to_x86_instructions(self, final_cfg, orig_cfg, proj, folder_name):
-        print("Pattern match to x86")
+        l.debug("Pattern match to x86")
         A = nx.nx_agraph.to_agraph(as_networkx(final_cfg.graph))
         original_addresses = []
         original_instructions = []
@@ -8498,7 +8452,7 @@ class VMDeobfuscation(Analysis):
 
         A.layout(prog="dot")
         A.draw(path=os.path.join(folder_name, "x86_regexd_cfg.svg"), format="svg")
-        print("Done")
+        l.debug("Done")
 
 from angr.analyses import AnalysesHub
 AnalysesHub.register_default('VMDeobfuscation', VMDeobfuscation)

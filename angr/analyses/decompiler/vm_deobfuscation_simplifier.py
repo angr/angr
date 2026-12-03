@@ -20,7 +20,6 @@ from .vm_canonical_forms import CanonicalFormResolver
 from .vm_packed_slots import forward_packed_slot_reads
 from .format_calls import FormatCallModel, find_defs_overwritten_by_calls
 from .peephole_optimizations.vm_variable_rotate import VariableRotateFromShifts, VariableRotateRewriter
-from angr.utils.debug_trap import debug_trap
 from .optimization_passes.code_motion import EquivalentDefinitionSinker
 from .optimization_passes.duplicate_branch_merger import (
     DEFAULT_MAX_DUPLICATED_BRANCH_STMTS,
@@ -1044,7 +1043,7 @@ class VMDeobfuscationSimplifierMixin:
                                             break
 
                                     if not global_store_def:
-                                        debug_trap("unexpected state (vm_deobfuscation_simplifier.py:812)")
+                                        l.warning("Unexpected state")
 
                                     uses = list(rd.model.all_uses.get_uses(global_store_def))
                                     # make sure that this atom has no other uses before we remove the branches
@@ -1087,8 +1086,7 @@ class VMDeobfuscationSimplifierMixin:
                                                 isinstance(l_succ.statements[1].condition.operands[1],
                                                            ailment.expression.Const) and \
                                                 l_succ.statements[1].condition.operands[1].value == 0:
-                                            print("please implement")
-                                            debug_trap("unexpected state (vm_deobfuscation_simplifier.py:867)")
+                                            l.warning("please implement")
 
                     elif len(list(ail_graph.successors(r_succ))) == 2 and len(list(ail_graph.successors(l_succ))) == 1:
                         if _flag_check_copy(ail_graph, node, r_succ, l_succ):
@@ -1119,7 +1117,7 @@ class VMDeobfuscationSimplifierMixin:
                                             break
 
                                     if not global_store_def:
-                                        debug_trap("unexpected state (vm_deobfuscation_simplifier.py:898)")
+                                        l.warning("Unexpected state")
 
                                     uses = list(rd.model.all_uses.get_uses(global_store_def))
                                     # make sure that this atom has no other uses before we remove the branches
