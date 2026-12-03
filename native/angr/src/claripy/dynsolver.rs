@@ -194,17 +194,33 @@ impl DynSolver {
     }
 
     /// Copy `other`'s replacements into this solver (only Replacement solver).
-    pub(crate) fn import_replacements(
-        &mut self,
-        other: &HashMap<u64, AstRef<'static>>,
-    ) -> Result<(), ClarirsError> {
-        match self {
-            DynSolver::Replacement(solver) => {
-                solver.import_replacements(other);
-                Ok(())
+    pub(crate) fn import_replacements(&mut self, other: &DynSolver) -> Result<(), ClarirsError> {
+        match (self, other) {
+            (DynSolver::Replacement(solver), DynSolver::Replacement(other)) => {
+                solver.import_replacements(other)
             }
             _ => Err(ClarirsError::UnsupportedOperation(
                 "import_replacements is only supported for Replacement solver".to_string(),
+            )),
+        }
+    }
+
+    /// Whether replacements ignore annotations. Other solvers than the Replacement solver report `false`.
+    pub(crate) fn ignore_annotations(&self) -> bool {
+        match self {
+            DynSolver::Replacement(solver) => solver.ignore_annotations(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn set_ignore_annotations(
+        &mut self,
+        ignore_annotations: bool,
+    ) -> Result<(), ClarirsError> {
+        match self {
+            DynSolver::Replacement(solver) => solver.set_ignore_annotations(ignore_annotations),
+            _ => Err(ClarirsError::UnsupportedOperation(
+                "ignore_annotations is only supported for Replacement solver".to_string(),
             )),
         }
     }

@@ -74,6 +74,11 @@ class _Marker(claripy.Annotation):
     relocatable = True
 
 
+class _Pinned(claripy.Annotation):
+    eliminatable = False
+    relocatable = False
+
+
 class TestReplacementSolverPushanApi(unittest.TestCase):
     """The surface the data-sensitive analyses (pushan) reach into."""
 
@@ -90,7 +95,7 @@ class TestReplacementSolverPushanApi(unittest.TestCase):
         self.assertIn("y", str(replaced.variables))
 
     def test_lookup_ignores_annotations(self):
-        s = claripy.SolverReplacement(auto_replace=False)
+        s = claripy.SolverReplacement(auto_replace=False, ignore_annotations=True)
         x = claripy.BVS("x", 8)
         s.add_replacement(x, claripy.BVV(5, 8))
         annotated = x.annotate(_Marker())
@@ -100,7 +105,7 @@ class TestReplacementSolverPushanApi(unittest.TestCase):
         self.assertIsNone(s.get_replacement(claripy.BVS("y", 8)))
 
     def test_replacement_registered_on_annotated_fires_on_bare(self):
-        s = claripy.SolverReplacement(auto_replace=False)
+        s = claripy.SolverReplacement(auto_replace=False, ignore_annotations=True)
         x = claripy.BVS("x", 8)
         s.add_replacement(x.annotate(_Marker()), claripy.BVV(9, 8))
         self.assertEqual(s.eval(x, 2), [9])
@@ -154,6 +159,97 @@ class TestReplacementSolverPushanApi(unittest.TestCase):
         c1, c2 = claripy.BoolS("c1"), claripy.BoolS("c2")
         _, merged = a.merge([b], [c1, c2], common_ancestor=ancestor)
         self.assertEqual(list(merged.replacements), [x.hash()])
+
+
+class TestReplacementSolverAnnotations(unittest.TestCase):
+    def test_default_matches_exactly(self):
+        s = claripy.SolverReplacement(auto_replace=False)
+        self.assertFalse(s.ignore_annotations)
+        x, y = claripy.BVS("x", 8), claripy.BVS("y", 8)
+        annotated = x.annotate(_Marker())
+        s.add_replacement(x, claripy.BVV(5, 8))
+        self.assertIsNone(s.get_replacement(annotated))
+        self.assertIs(s.apply_replacements(annotated), annotated)
+        self.assertEqual(len(s.eval(annotated, 2)), 2)
+
+        s.add_replacement(annotated, claripy.BVV(9, 8))
+        self.assertEqual(s.eval(annotated, 2), [9])
+        self.assertEqual(s.eval(x, 2), [5])
+
+    def _annotated(self):
+        x, y = claripy.BVS("x", 8), claripy.BVS("y", 8)
+        sibling = (y * claripy.BVS("z", 8).annotate(_Pinned())).annotate(_Pinned())
+        return x, sibling, ((x * y).annotate(_Pinned()) ^ sibling).annotate(_Pinned())
+
+    def test_default_keeps_annotations(self):
+        s = claripy.SolverReplacement(auto_replace=False)
+        x, sibling, expr = self._annotated()
+        s.add_replacement(x, claripy.BVV(5, 8))
+        replaced = s.apply_replacements(expr)
+        self.assertNotIn("x", str(replaced.variables))
+        # the rebuilt nodes and the untouched sibling keep their annotations
+        self.assertEqual(len(replaced.annotations), 1)
+        self.assertEqual(len(replaced.args[0].annotations), 1)
+        self.assertEqual(replaced.args[1].hash(), sibling.hash())
+
+    def test_ignore_annotations_drops_annotations_of_rebuilt_nodes(self):
+        s = claripy.SolverReplacement(auto_replace=False, ignore_annotations=True)
+        self.assertTrue(s.ignore_annotations)
+        x, sibling, expr = self._annotated()
+        s.add_replacement(x, claripy.BVV(5, 8))
+        replaced = s.apply_replacements(expr)
+        self.assertNotIn("x", str(replaced.variables))
+        self.assertEqual(len(replaced.annotations), 0)
+        self.assertEqual(len(replaced.args[0].annotations), 0)
+        # every node that is not a leaf is rebuilt, and the leaves keep their annotations
+        self.assertEqual(len(replaced.args[1].annotations), 0)
+        self.assertEqual(replaced.args[1].args[1].hash(), sibling.args[1].hash())
+
+    def test_ignore_annotations_is_inherited(self):
+        s = claripy.SolverReplacement(auto_replace=False, ignore_annotations=True)
+        x = claripy.BVS("x", 8)
+        s.add(x > 3)
+        c1, c2 = claripy.BoolS("c1"), claripy.BoolS("c2")
+        derived = [
+            s.branch(),
+            s.blank_copy(),
+            *s.split(),
+            s.merge([s.branch()], [c1, c2])[1],
+            s.merge([s.branch()], [c1, c2], common_ancestor=s)[1],
+            pickle.loads(pickle.dumps(s)),
+        ]
+        for solver in derived:
+            self.assertIsInstance(solver, claripy.SolverReplacement)
+            self.assertTrue(solver.ignore_annotations)
+        plain = claripy.SolverReplacement(auto_replace=False)
+        for solver in (plain.branch(), plain.blank_copy(), pickle.loads(pickle.dumps(plain))):
+            self.assertFalse(solver.ignore_annotations)
+
+    def test_turn_on_ignore_annotations_later(self):
+        s = claripy.SolverReplacement(auto_replace=False)
+        fresh = claripy.SolverReplacement(auto_replace=False, ignore_annotations=True)
+        x, y = claripy.BVS("x", 8), claripy.BVS("y", 8)
+        annotated = x.annotate(_Marker())
+        for solver in (s, fresh):
+            solver.add_replacement(annotated, claripy.BVV(9, 8))
+            solver.add_replacement(y, claripy.BVV(1, 8))
+        s.ignore_annotations = True
+        self.assertEqual(s.replacements.keys(), fresh.replacements.keys())
+        self.assertEqual(s.signature, fresh.signature)
+        self.assertEqual(s.eval(x + y.annotate(_Marker()), 2), [10])
+        with self.assertRaises(claripy.ClaripyError):
+            s.ignore_annotations = False
+        with self.assertRaises(claripy.ClaripyError):
+            claripy.Solver().ignore_annotations = True
+
+    def test_import_replacements_keeps_exact_matching(self):
+        a = claripy.SolverReplacement(auto_replace=False)
+        b = claripy.SolverReplacement(auto_replace=False)
+        x = claripy.BVS("x", 8)
+        b.add_replacement(x, claripy.BVV(2, 8))
+        a.import_replacements(b)
+        self.assertEqual(a.eval(x, 2), [2])
+        self.assertEqual(len(a.eval(x.annotate(_Marker()), 2)), 2)
 
 
 class TestLeafAsts(unittest.TestCase):

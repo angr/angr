@@ -311,7 +311,10 @@ class SimSolver(SimStatePlugin, SupportsMerge):
         # `add_replacement` of the replacement solver. So we check REPLACEMENT_SOLVER alone here.
         # This check must stay in the elif chain so that it does not overwrite the VSA solver.
         elif o.REPLACEMENT_SOLVER in self.state.options:
-            self._stored_solver = claripy.SolverReplacement(auto_replace=False)
+            self._stored_solver = claripy.SolverReplacement(
+                auto_replace=False,
+                ignore_annotations=o.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS in self.state.options,
+            )
         elif o.SYMBOLIC in self.state.options and o.CACHELESS_SOLVER in self.state.options:
             self._stored_solver = claripy.SolverCacheless(track=track)
         elif o.SYMBOLIC in self.state.options and o.COMPOSITE_SOLVER in self.state.options:

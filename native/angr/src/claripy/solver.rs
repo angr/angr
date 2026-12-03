@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use crate::claripy::ast::{and, or};
 use crate::claripy::{dynsolver::DynSolver, prelude::*};
@@ -92,14 +92,16 @@ impl PySolver {
                     )))
                 }
                 DynSolver::Replacement(..) => {
-                    DynSolver::Replacement(ReplacementSolver::new_with_options(
+                    let mut solver = ReplacementSolver::new_with_options(
                         wrap_z3_cached(Z3Solver::new_with_options(
                             &GLOBAL_CONTEXT,
                             self.timeout,
                             self.unsat_core,
                         )),
                         self.inner.auto_replace(),
-                    ))
+                    );
+                    solver.set_ignore_annotations(self.inner.ignore_annotations())?;
+                    DynSolver::Replacement(solver)
                 }
                 DynSolver::Composite(..) => DynSolver::Composite(CompositeSolver::new(
                     &GLOBAL_CONTEXT,
@@ -882,8 +884,20 @@ impl PySolver {
         &mut self,
         other: Bound<'py, PySolver>,
     ) -> Result<(), ClaripyError> {
-        let imported: HashMap<u64, AstRef<'static>> = other.borrow().inner.replacements()?.clone();
-        self.inner.import_replacements(&imported)?;
+        self.inner.import_replacements(&other.borrow().inner)?;
+        Ok(())
+    }
+
+    /// Whether replacements also apply to the expressions that only differ from the replaced expression
+    /// in annotations. Only SolverReplacement supports turning this on.
+    #[getter]
+    fn ignore_annotations(&self) -> bool {
+        self.inner.ignore_annotations()
+    }
+
+    #[setter]
+    fn set_ignore_annotations(&mut self, ignore_annotations: bool) -> Result<(), ClaripyError> {
+        self.inner.set_ignore_annotations(ignore_annotations)?;
         Ok(())
     }
 
@@ -902,8 +916,8 @@ impl PySolver {
         // Get the constraints
         let constraints = self.constraints(py)?;
 
-        // Return a tuple of (solver_type, constraints, flag). The last element
-        // is per-type: auto_replace for the Replacement solver,
+        // Return a tuple of (solver_type, constraints, flag, ignore_annotations).
+        // The flag is per-type: auto_replace for the Replacement solver,
         // approximate_first for the Hybrid solver, unused otherwise.
         let flag = match &self.inner {
             DynSolver::Hybrid(..) => self.inner.approximate_first(),
@@ -915,6 +929,7 @@ impl PySolver {
                 solver_type.into_bound_py_any(py)?,
                 constraints.into_bound_py_any(py)?,
                 flag.into_bound_py_any(py)?,
+                self.inner.ignore_annotations().into_bound_py_any(py)?,
             ],
         )?)
     }
@@ -933,6 +948,11 @@ impl PySolver {
         // Default to claripy's `True` for Replacement, `False` for Hybrid.
         let auto_replace = flag.unwrap_or(true);
         let approximate_first = flag.unwrap_or(false);
+        let ignore_annotations: bool = state
+            .get_item(3)
+            .ok()
+            .and_then(|v| v.extract().ok())
+            .unwrap_or(false);
 
         // Create a new solver based on the type
         self.inner = match solver_type.as_str() {
@@ -952,10 +972,14 @@ impl PySolver {
                 wrap_z3_cached(Z3Solver::new_with_timeout(&GLOBAL_CONTEXT, self.timeout)),
                 approximate_first,
             ))),
-            "Replacement" => DynSolver::Replacement(ReplacementSolver::new_with_options(
-                wrap_z3_cached(Z3Solver::new_with_timeout(&GLOBAL_CONTEXT, self.timeout)),
-                auto_replace,
-            )),
+            "Replacement" => {
+                let mut solver = ReplacementSolver::new_with_options(
+                    wrap_z3_cached(Z3Solver::new_with_timeout(&GLOBAL_CONTEXT, self.timeout)),
+                    auto_replace,
+                );
+                solver.set_ignore_annotations(ignore_annotations)?;
+                DynSolver::Replacement(solver)
+            }
             "Composite" => DynSolver::Composite(CompositeSolver::new(
                 &GLOBAL_CONTEXT,
                 wrap_z3_cached(Z3Solver::new_with_timeout(&GLOBAL_CONTEXT, self.timeout)),
@@ -1081,16 +1105,19 @@ pub struct PyReplacementSolver;
 #[pymethods]
 impl PyReplacementSolver {
     #[new]
-    #[pyo3(signature = (auto_replace = true, timeout = None))]
+    #[pyo3(signature = (auto_replace = true, timeout = None, ignore_annotations = false))]
     fn new(
         auto_replace: bool,
         timeout: Option<u32>,
+        ignore_annotations: bool,
     ) -> Result<PyClassInitializer<Self>, ClaripyError> {
+        let mut solver = ReplacementSolver::new_with_options(
+            wrap_z3_cached(Z3Solver::new_with_options(&GLOBAL_CONTEXT, timeout, false)),
+            auto_replace,
+        );
+        solver.set_ignore_annotations(ignore_annotations)?;
         Ok(PyClassInitializer::from(PySolver {
-            inner: DynSolver::Replacement(ReplacementSolver::new_with_options(
-                wrap_z3_cached(Z3Solver::new_with_options(&GLOBAL_CONTEXT, timeout, false)),
-                auto_replace,
-            )),
+            inner: DynSolver::Replacement(solver),
             timeout,
             unsat_core: false,
         })

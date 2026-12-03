@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::algorithms::replace::ReplaceMemo;
+use crate::algorithms::replace::{ReplaceMemo, Replacements};
 use crate::prelude::*;
 
 /// The number of entries after which we clear the replacement memo.
@@ -27,7 +27,13 @@ pub struct ReplacementSolver<'c, S: Solver<'c>> {
     /// solver from `constraints()` must not pick up values substituted by the
     /// replacements.
     original_constraints: Vec<AstRef<'c>>,
-    /// The canonical set of replacements (hash → replacement AST).
+    /// The replacements with the ASTs that they replace. We only fill this map when `ignore_annotations` is off.
+    exact: Replacements<'c>,
+    /// Whether a replacement also applies to the expressions that only differ from its key in annotations.
+    /// In this mode the solver matches whole nodes by hash, and a rebuilt node loses its annotations.
+    ignore_annotations: bool,
+    /// The canonical set of replacements (hash → replacement AST). This map also holds an entry for the
+    /// annotation-free form of each key.
     replacements: HashMap<u64, AstRef<'c>>,
     /// Cache that includes derived replacements from sub-expression traversal.
     replacement_cache: HashMap<u64, AstRef<'c>>,
@@ -66,6 +72,8 @@ impl<'c, S: Solver<'c>> ReplacementSolver<'c, S> {
         Self {
             inner,
             original_constraints: Vec::new(),
+            exact: Replacements::new(),
+            ignore_annotations: false,
             replacements: HashMap::new(),
             replacement_cache: HashMap::new(),
             auto_replace,
@@ -113,9 +121,33 @@ impl<'c, S: Solver<'c>> ReplacementSolver<'c, S> {
         &mut self.inner
     }
 
+    pub fn ignore_annotations(&self) -> bool {
+        self.ignore_annotations
+    }
+
+    /// Switch between exact matching and annotation-insensitive matching. We cannot switch back to
+    /// exact matching once replacements are registered.
+    pub fn set_ignore_annotations(&mut self, ignore_annotations: bool) -> Result<(), ClarirsError> {
+        if ignore_annotations == self.ignore_annotations {
+            return Ok(());
+        }
+        if !ignore_annotations && !self.replacements.is_empty() {
+            return Err(ClarirsError::UnsupportedOperation(
+                "ignore_annotations cannot be turned off on a solver with replacements".to_string(),
+            ));
+        }
+        self.exact.clear();
+        self.memo = Arc::default();
+        self.ignore_annotations = ignore_annotations;
+        Ok(())
+    }
+
     /// Add an explicit replacement mapping: occurrences of `old` will be
     /// replaced with `new` in all future queries.
     pub fn add_replacement(&mut self, old: AstRef<'c>, new: AstRef<'c>) {
+        if !self.ignore_annotations {
+            self.exact.insert(old.clone(), new.clone());
+        }
         let hash = old.hash();
         self.set_replacement(hash, new.clone());
         // Annotations are metadata, not identity: register the bare form too, so a
@@ -130,6 +162,8 @@ impl<'c, S: Solver<'c>> ReplacementSolver<'c, S> {
 
     /// Remove specific replacements by their hashes.
     pub fn remove_replacements(&mut self, hashes: &[u64]) {
+        self.exact
+            .retain(|old, _| !hashes.contains(&old.hash()));
         for hash in hashes {
             self.unset_replacement(*hash);
             if let Some(bare) = self.bare_aliases.remove(hash) {
@@ -143,6 +177,7 @@ impl<'c, S: Solver<'c>> ReplacementSolver<'c, S> {
 
     /// Clear all replacements.
     pub fn clear_replacements(&mut self) {
+        self.exact.clear();
         self.replacements.clear();
         self.replacement_cache.clear();
         self.bare_aliases.clear();
@@ -150,15 +185,30 @@ impl<'c, S: Solver<'c>> ReplacementSolver<'c, S> {
         self.replacements_hash = 0;
     }
 
-    /// Copy every replacement of `other` into this solver.
-    pub fn import_replacements(&mut self, other: &HashMap<u64, AstRef<'c>>) {
-        for (hash, new) in other {
+    /// Copy every replacement of `other` into this solver. A solver that matches exactly cannot import
+    /// from a solver that ignores annotations.
+    pub fn import_replacements(&mut self, other: &Self) -> Result<(), ClarirsError> {
+        if !self.ignore_annotations {
+            if other.ignore_annotations && !other.replacements.is_empty() {
+                return Err(ClarirsError::UnsupportedOperation(
+                    "cannot import replacements from a solver that ignores annotations".to_string(),
+                ));
+            }
+            for (old, new) in other.exact.iter() {
+                self.exact.insert(old.clone(), new.clone());
+            }
+        }
+        for (hash, new) in &other.replacements {
             self.set_replacement(*hash, new.clone());
         }
+        Ok(())
     }
 
-    /// The replacement registered for `ast`, if any, ignoring annotations.
+    /// The replacement registered for `ast`, if any.
     pub fn get_replacement(&self, ast: &AstRef<'c>) -> Option<AstRef<'c>> {
+        if !self.ignore_annotations {
+            return self.exact.get(ast).cloned();
+        }
         self.replacement_cache
             .get(&ast.hash())
             .or_else(|| self.replacement_cache.get(&ast.hash_without_annotations()))
@@ -171,11 +221,20 @@ impl<'c, S: Solver<'c>> ReplacementSolver<'c, S> {
     }
 
     /// Apply known replacements to an AstRef.
+    pub fn apply_replacements(&self, ast: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError> {
+        if self.ignore_annotations {
+            self.apply_replacements_loose(ast)
+        } else {
+            ast.replace_many(&self.exact)
+        }
+    }
+
+    /// Apply known replacements to an AstRef, ignoring annotations.
     ///
     /// `Add` is n-ary and flattened, so a caller that registered `a + b` finds no such
     /// node inside `Add[a, b, c]`. Mirror what they meant: when the first two operands
     /// of the top-level sum have a replacement, apply it and keep the rest.
-    pub fn apply_replacements(&self, ast: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError> {
+    fn apply_replacements_loose(&self, ast: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError> {
         let ast = if let AstOp::Add(args) = ast.op()
             && args.len() > 2
         {
@@ -342,6 +401,7 @@ mod tests {
     fn test_replacement_ignores_annotations_on_lookup() -> Result<(), ClarirsError> {
         let ctx = Context::new();
         let mut solver = ReplacementSolver::new(ConcreteSolver::new(&ctx));
+        solver.set_ignore_annotations(true)?;
         let x = ctx.bvs("x", 8)?;
         let five = ctx.bvv(BitVec::from((5, 8)))?;
         solver.add_replacement(x.clone(), five.clone());
@@ -357,6 +417,7 @@ mod tests {
     fn test_replacement_registered_on_annotated_fires_on_bare() -> Result<(), ClarirsError> {
         let ctx = Context::new();
         let mut solver = ReplacementSolver::new(ConcreteSolver::new(&ctx));
+        solver.set_ignore_annotations(true)?;
         let x = ctx.bvs("x", 8)?;
         let five = ctx.bvv(BitVec::from((5, 8)))?;
         let annotated = x.clone().annotate(std::iter::once(anno()))?;
@@ -369,9 +430,33 @@ mod tests {
     }
 
     #[test]
+    fn test_replacement_keeps_annotations_by_default() -> Result<(), ClarirsError> {
+        let ctx = Context::new();
+        let mut solver = ReplacementSolver::new(ConcreteSolver::new(&ctx));
+        let x = ctx.bvs("x", 8)?;
+        let y = ctx.bvs("y", 8)?;
+        let five = ctx.bvv(BitVec::from((5, 8)))?;
+        solver.add_replacement(x.clone(), five.clone());
+
+        let annotated = x.clone().annotate(std::iter::once(anno()))?;
+        assert_eq!(solver.get_replacement(&annotated), None);
+        assert_eq!(solver.apply_replacements(&annotated)?.hash(), annotated.hash());
+        let sum = ctx.add(&x, &y)?.annotate(std::iter::once(anno()))?;
+        let replaced = solver.apply_replacements(&sum)?;
+        assert_eq!(replaced.annotations().len(), 1);
+        assert!(replaced.variables().is_disjoint(x.variables()));
+
+        solver.set_ignore_annotations(true)?;
+        assert_eq!(solver.get_replacement(&annotated), Some(five));
+        assert!(solver.set_ignore_annotations(false).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn test_replacement_of_flattened_add_prefix() -> Result<(), ClarirsError> {
         let ctx = Context::new();
         let mut solver = ReplacementSolver::new(ConcreteSolver::new(&ctx));
+        solver.set_ignore_annotations(true)?;
         let x = ctx.bvs("x", 8)?;
         let y = ctx.bvs("y", 8)?;
         let z = ctx.bvs("z", 8)?;
@@ -397,7 +482,7 @@ mod tests {
         let two = ctx.bvv(BitVec::from((2, 8)))?;
         a.add_replacement(x.clone(), one.clone());
         b.add_replacement(y.clone(), two.clone());
-        a.import_replacements(b.replacements());
+        a.import_replacements(&b)?;
         assert_eq!(a.eval(&ctx.add(&x, &y)?)?, ctx.bvv(BitVec::from((3, 8)))?);
         Ok(())
     }
@@ -614,6 +699,7 @@ mod tests {
     fn test_replacement_memo_matches_fresh_walk() -> Result<(), ClarirsError> {
         let ctx = Context::new();
         let mut solver = ReplacementSolver::new_with_options(ConcreteSolver::new(&ctx), false);
+        solver.set_ignore_annotations(true)?;
         solver.add_replacement(ctx.bvs("x", 32)?, ctx.bvv(BitVec::from((7, 32)))?);
         solver.add_replacement(ctx.bvs("z4", 32)?, ctx.bvs("w", 32)?);
         let exprs = chain(&ctx, 24)?;
@@ -633,6 +719,7 @@ mod tests {
         let seven = ctx.bvv(BitVec::from((7, 32)))?;
         let e = ctx.add(&ctx.mul(&x, &y)?, &y)?;
         let mut a = ReplacementSolver::new_with_options(ConcreteSolver::new(&ctx), false);
+        a.set_ignore_annotations(true)?;
         a.add_replacement(x.clone(), five.clone());
         let before = a.apply_replacements(&e)?;
         let mut b = a.clone();
