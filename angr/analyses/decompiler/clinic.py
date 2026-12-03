@@ -40,11 +40,11 @@ from angr.analyses.cfg.cfg_base import CFGBase
 from angr.analyses.cfg.indirect_jump_resolvers.jumptable import has_niche_decoded_index
 from angr.analyses.decompiler.block_simplifier import BlockSimplifier, PeepholeOptimizationBundle
 from angr.analyses.decompiler.callsite_maker import CallSiteMaker
-from angr.analyses.decompiler.optimization_pass_registry import name_to_pass, pass_to_name
 from angr.analyses.decompiler.frame_may_reads import frame_read_vvars
+from angr.analyses.decompiler.optimization_pass_registry import name_to_pass, pass_to_name
+from angr.analyses.decompiler.peephole_optimizations import vm_peephole_optimizations
 from angr.analyses.decompiler.vm_deobfuscation_simplifier import VMDeobfuscationSimplifierMixin
 from angr.analyses.decompiler.vm_stack_select import fold_stack_select_loads
-from angr.analyses.decompiler.peephole_optimizations import vm_peephole_optimizations
 from angr.analyses.s_liveness import SLivenessAnalysis
 from angr.analyses.s_reaching_definitions import SReachingDefinitions
 from angr.analyses.s_reaching_definitions.s_rda_model import SRDAModel
@@ -131,16 +131,16 @@ from angr.utils.ssa import (
     get_vvar_deflocs,
     is_phi_assignment,
 )
-from angr.utils.vvar_set import VVarSet
 from angr.utils.types import dereference_simtype_by_lib, unpack_typeref
 from angr.utils.vex import block_branch_ins_addr
+from angr.utils.vvar_set import VVarSet
 
 from .ail_simplifier import AILSimplifier
 from .ailgraph_walker import AILGraphWalker, RemoveNodeNotice
 from .cross_function_type_inference import CrossFunctionTypeInference
+from .dead_global_stores import CallGlobalReads
 from .decompilation_options import DEFAULT_MAX_AIL_STATEMENTS
 from .edits.cache import restore_user_edits, snapshot_user_edits
-from .dead_global_stores import CallGlobalReads
 from .ireg_resolver import IRegisterResolver
 from .notes import DecompilationNote
 from .optimization_passes import (
@@ -164,6 +164,7 @@ from .utils import (
     update_jump_target,
 )
 from .variable_map import VariableMap
+from .variadic_call_reads import block_variadic_tags
 from .vm_context_globals import (
     VMContextLayout,
     find_vm_context_layout,
@@ -171,7 +172,6 @@ from .vm_context_globals import (
     promote_vm_context_slots,
     spin_lock_words,
 )
-from .variadic_call_reads import block_variadic_tags
 
 if TYPE_CHECKING:
     from angr.knowledge_plugins.cfg import CFGModel
@@ -3849,7 +3849,11 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                                 isinstance(value, ailment.Expr.VirtualVariable)
                                 and extent.get(value.varid) == r
                                 and not dirty.get(value.varid)
-                                and all(o is value or o[0][1] <= r[0] or r[1] <= o[0][0] for o in inserts if o[1] is not value)
+                                and all(
+                                    o is value or o[0][1] <= r[0] or r[1] <= o[0][0]
+                                    for o in inserts
+                                    if o[1] is not value
+                                )
                             ):
                                 same.add(value.varid)
                 changes.append((changed, dst.varid, same))
@@ -4030,7 +4034,9 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                     self._ail_manager.next_atom(), e.varid, e.bits, e.category, oident=e.oident, ins_addr=ins_addr
                 )
                 if k[1] is not None:
-                    offset = ailment.Expr.Const(self._ail_manager.next_atom(), k[1][0] - extent[v][0], self.project.arch.bits)
+                    offset = ailment.Expr.Const(
+                        self._ail_manager.next_atom(), k[1][0] - extent[v][0], self.project.arch.bits
+                    )
                     src = ailment.Expr.Extract(
                         self._ail_manager.next_atom(), temps[k].bits, src, offset, "Iend_LE", ins_addr=ins_addr
                     )
@@ -4109,7 +4115,12 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                             stmt.src.idx,
                             stmt.src.bits,
                             [
-                                (src, temp_of((vv.varid, None)) if vv is not None and (tuple(src), vv.varid) in hits else vv)
+                                (
+                                    src,
+                                    temp_of((vv.varid, None))
+                                    if vv is not None and (tuple(src), vv.varid) in hits
+                                    else vv,
+                                )
                                 for src, vv in stmt.src.src_and_vvars
                             ],
                             **stmt.src.tags,
@@ -4361,8 +4372,10 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             stackarg_offset_manager.merge(csm.stackarg_offset_manager)
             if csm.removed_vvar_ids:
                 removed_vvar_ids |= csm.removed_vvar_ids
-            if csm.result_block and csm.result_block == block and block_variadic_tags(csm.result_block) != (
-                block_variadic_tags(block)
+            if (
+                csm.result_block
+                and csm.result_block == block
+                and block_variadic_tags(csm.result_block) != (block_variadic_tags(block))
             ):
                 # block equality ignores tags, e.g., a variadic call that is now resolved to no variadic argument
                 return csm.result_block
@@ -4404,7 +4417,9 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             return expr if isinstance(expr, ailment.Expr.Call) else None
 
         candidates = {
-            block for block in self._ail_graph if (call := _call_of(block)) is not None and is_unresolved_variadic_call(call)
+            block
+            for block in self._ail_graph
+            if (call := _call_of(block)) is not None and is_unresolved_variadic_call(call)
         }
         if not candidates:
             return
@@ -4440,7 +4455,9 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
 
         AILGraphWalker(self._ail_graph, _handler, replace_nodes=True).walk()
         if changed:
-            self._stackarg_offset_manager.update_stackoff_vvars(self._compute_reaching_definitions(func_args=self.func_args))
+            self._stackarg_offset_manager.update_stackoff_vvars(
+                self._compute_reaching_definitions(func_args=self.func_args)
+            )
 
     def _fix_fp_call_return_values(self, ail_graph: networkx.DiGraph) -> None:
         """
@@ -5736,9 +5753,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         def conflicts(v: int, w: int, lo2: int, hi2: int) -> bool:
             lo = infos[v][1]
             return (
-                lo2 < lo + infos[v][2]
-                and lo < hi2
-                and (holds_older_live_value(w, v) or holds_older_live_value(v, w))
+                lo2 < lo + infos[v][2] and lo < hi2 and (holds_older_live_value(w, v) or holds_older_live_value(v, w))
             )
 
         for members in sorted((sorted(m) for m in groups.values()), key=lambda m: m[0]):

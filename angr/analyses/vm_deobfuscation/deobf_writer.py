@@ -303,7 +303,7 @@ class _Writer:
         names = list(getattr(proto, "arg_names", None) or [])
         if not any(names):
             return None
-        return [(n if n else None) for n in names] + [None] * (len(proto.args) - len(names))
+        return [(n or None) for n in names] + [None] * (len(proto.args) - len(names))
 
     def _decl_candidates(self, proto):
         try:

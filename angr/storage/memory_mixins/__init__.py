@@ -179,7 +179,6 @@ class TopListPagesMemory(
     EvalTopMergerMixin,
     PagedMemoryMixin,
 ):
-
     def _default_value(self, addr, size, **kwargs):
         # TODO: Make _default_value() a separate Mixin
 

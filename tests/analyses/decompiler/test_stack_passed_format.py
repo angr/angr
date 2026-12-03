@@ -39,7 +39,7 @@ class TestStackPassedFormat(unittest.TestCase):
                     func.prototype = callee_proto.with_arch(proj.arch)
         dec = proj.analyses.Decompiler(cfg.kb.functions["main"], cfg=cfg.model, vm_deobfuscation=vm, fail_fast=True)
         assert dec.codegen is not None
-        loop = re.search(r"for \(j = 0;.*?\n    }", dec.codegen.text, re.S)
+        loop = re.search(r"for \(j = 0;.*?\n    }", dec.codegen.text, re.DOTALL)
         assert loop is not None, dec.codegen.text
         return loop.group(0)
 

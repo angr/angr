@@ -323,7 +323,9 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
             if const_0.value_int != 0 and const_1.value_int != 0:
                 gcd_ = gcd(const_0.value_int, const_1.value_int)
                 # (x * c1) / c0 == (x * (c1 / g)) / (c0 / g) only holds when x * c1 does not wrap at its width
-                if gcd_ != 1 and self._product_fits(expr0.operands[0], const_1.value_int, expr0.bits, bool(expr.signed)):
+                if gcd_ != 1 and self._product_fits(
+                    expr0.operands[0], const_1.value_int, expr0.bits, bool(expr.signed)
+                ):
                     new_const_1 = Const(const_1.idx, const_1.value_int // gcd_, const_1.bits, **const_1.tags)
                     new_const_0 = Const(const_0.idx, const_0.value_int // gcd_, const_0.bits, **const_0.tags)
                     mul = BinaryOp(

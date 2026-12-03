@@ -3061,7 +3061,9 @@ class PhoenixStructurer(StructurerBase):
             viewer.walk_expression(stmts.pop().condition)
             cond_vvars = viewer.varids
         return any(
-            not (isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable) and stmt.dst.varid in cond_vvars)
+            not (
+                isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable) and stmt.dst.varid in cond_vvars
+            )
             for stmt in stmts
         )
 

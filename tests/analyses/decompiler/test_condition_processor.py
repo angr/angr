@@ -171,7 +171,9 @@ class TestConditionProcessor(TestCase):
         x = _vvar(1, 64, 16)
         for op, mask, back in (("CmpNE", 64, "CmpEQ"), ("CmpEQ", 64, "CmpNE"), ("CmpNE", 1, "CmpEQ")):
             neg = ailment.Expr.UnaryOp(2, "BitwiseNeg", x, bits=64)
-            cond = BinaryOp(5, op, [BinaryOp(3, "And", [neg, Const(4, mask, 64)], False, bits=64), Const(6, 0, 64)], False, bits=1)
+            cond = BinaryOp(
+                5, op, [BinaryOp(3, "And", [neg, Const(4, mask, 64)], False, bits=64), Const(6, 0, 64)], False, bits=1
+            )
             out = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(cond))
             assert "BitwiseNeg" not in str(out), out
             assert isinstance(out, BinaryOp) and out.op == back, out

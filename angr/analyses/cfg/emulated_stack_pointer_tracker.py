@@ -5,7 +5,6 @@ import logging
 import sys
 from collections import defaultdict
 from functools import reduce
-from typing import Dict
 
 import networkx
 import pyvex
@@ -154,7 +153,7 @@ class StorageState:
         return "<StorageState>"
 
     def copy(self):
-        raise NotImplementedError()
+        raise NotImplementedError
 
     def merge(self, other):
         merged_concrete_states = self._merge_concrete_states(other)
@@ -206,7 +205,7 @@ class StorageState:
 
 class EmulatedCFGVisitor(GraphVisitor):
     def __init__(self, graph, start):
-        super(EmulatedCFGVisitor, self).__init__()
+        super().__init__()
         self._start = start
         self.graph = graph
         self.reset()
@@ -240,7 +239,7 @@ class EmulatedCFGVisitor(GraphVisitor):
 
 class CFGJob(CFGJobBase):
     def __init__(self, *args, **kwargs):
-        super(CFGJob, self).__init__(*args, **kwargs)
+        super().__init__(*args, **kwargs)
 
         #
         # local variables used during analysis
@@ -307,7 +306,7 @@ class PendingJob:
         self.call_stack = call_stack
 
     def __repr__(self):
-        return "<PendingJob to %s, from function %s>" % (
+        return "<PendingJob to {}, from function {}>".format(
             self.state.ip,
             hex(self.returning_source) if self.returning_source is not None else "Unknown",
         )
@@ -473,7 +472,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
         self._keep_state = keep_state
         self._advanced_backward_slicing = enable_advanced_backward_slicing
         self._enable_symbolic_back_traversal = enable_symbolic_back_traversal
-        self._additional_edges = additional_edges if additional_edges else {}
+        self._additional_edges = additional_edges or {}
         self._max_steps = max_steps
         self._state_add_options = state_add_options if state_add_options is not None else set()
         self._state_remove_options = state_remove_options if state_remove_options is not None else set()
@@ -917,7 +916,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
         node_wrapper = (start_node, 0)
         stack = [node_wrapper]
         traversed_nodes = {start_node}
-        subgraph_nodes = set([start_node])
+        subgraph_nodes = {start_node}
 
         while stack:
             nw = stack.pop()
@@ -976,11 +975,10 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
             return TOP
         if regval is TOP or type(regval) is Constant:
             return TOP
-        elif regval is BOTTOM:
+        if regval is BOTTOM:
             # we don't really know what it should be. return TOP instead.
             return TOP
-        else:
-            return regval.offset
+        return regval.offset
 
     def offset_after(self, addr, reg):
         return self._offset_for(addr, "post", reg)
@@ -998,7 +996,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
 
     def __setstate__(self, s):
         self.project = s["project"]
-        self.indirect_jumps: Dict[int, IndirectJump] = s["indirect_jumps"]
+        self.indirect_jumps: dict[int, IndirectJump] = s["indirect_jumps"]
         self._loop_back_edges = s["_loop_back_edges"]
         self._thumb_addrs = s["_thumb_addrs"]
         self._unresolvable_runs = s["_unresolvable_runs"]
@@ -1481,9 +1479,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
 
         # Should we skip tracing this block?
         should_skip = False
-        if self._traced_addrs[job.call_stack_suffix][addr] >= self._max_iterations:
-            should_skip = True
-        elif (
+        if self._traced_addrs[job.call_stack_suffix][addr] >= self._max_iterations or (
             self._is_call_jumpkind(job.jumpkind)
             and self._call_depth is not None
             and len(job.call_stack) > self._call_depth
@@ -3157,7 +3153,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
             if action.type == "reg" and action.offset == self.project.arch.ip_offset:
                 # Skip all accesses to IP registers
                 continue
-            elif action.type == "exit":
+            if action.type == "exit":
                 # only consider read/write actions
                 continue
 

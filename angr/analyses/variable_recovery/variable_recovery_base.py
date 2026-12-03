@@ -165,9 +165,7 @@ class VariableRecoveryBase(Analysis):
                 if func_entry is None:
                     # a graph-rewriting pass may replace the entry block with a block of a different idx, so we fall
                     # back to matching the address alone
-                    func_entry = next(
-                        (node for node in self.func_graph if node.addr == entry_node_addr[0]), None
-                    )
+                    func_entry = next((node for node in self.func_graph if node.addr == entry_node_addr[0]), None)
             else:
                 raise TypeError(f"Unsupported entry node address type: {type(entry_node_addr)}")
             if func_entry is None:

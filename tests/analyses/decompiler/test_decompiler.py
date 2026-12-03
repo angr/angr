@@ -1117,7 +1117,9 @@ class TestDecompiler(unittest.TestCase):
             code = dec.codegen.text
             # Make sure argument a0 is correctly typed to char*
             lines = code.split("\n")
-            assert "local_strlen(unsigned char *a0)" in lines[0], f"Argument a0 seems to be incorrectly typed: {lines[0]}"
+            assert "local_strlen(unsigned char *a0)" in lines[0], (
+                f"Argument a0 seems to be incorrectly typed: {lines[0]}"
+            )
 
     def _setup_decompiling_strings_local_strcat(self):
         bin_path = os.path.join(test_location, "x86_64", "types", "strings")

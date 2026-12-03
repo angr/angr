@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Set
+from typing import Any
 
 import networkx
 
@@ -45,7 +45,7 @@ class StatementDependencyAnalysis(ForwardAnalysis, Analysis):
         self._stmt_dep_graph = networkx.DiGraph()
 
         self._engine_vex = SimEngineSDVEX(self.project)
-        self._visited_blocks: Set[Any]
+        self._visited_blocks: set[Any]
 
         self._analyze()
 
@@ -55,8 +55,7 @@ class StatementDependencyAnalysis(ForwardAnalysis, Analysis):
     def _initial_abstract_state(self, node) -> StatementDependencyState:
         if self._init_state is not None:
             return self._init_state
-        else:
-            return StatementDependencyState()
+        return StatementDependencyState()
 
     def _run_on_node(self, node, state: StatementDependencyState):
         """
@@ -104,8 +103,7 @@ class StatementDependencyAnalysis(ForwardAnalysis, Analysis):
 
         if self._node_iterations[block_key] < self._max_iterations:
             return True, state
-        else:
-            return False, state
+        return False, state
 
     def _intra_analysis(self):
         pass

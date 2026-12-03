@@ -6,8 +6,8 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from angr import claripy
-from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
 from angr.storage.memory_mixins.memory_mixin import MemoryMixin
+from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
 
 l = logging.getLogger(name=__name__)
 
@@ -244,14 +244,13 @@ class EvalTopMergerMixin(MemoryMixin):
             if not is_sp_addr1 or not is_sp_addr2 or has_split:
                 conc_ast = claripy.BVV(conc_addr1, value0.size())
                 return conc_ast
-            else:
-                # merged_val = self.state.solver.BVV(0, merged_size * self.state.arch.byte_width)
-                # for tm, fv in values:
-                #     merged_val = self.state.solver.If(fv, tm, merged_val)
-                # # should we add state constraint as well?
-                # return merged_val
-                # we only return value0 to make things easier and quicker for the solver, otherwise the right thing to do is return both as above
-                return value0
+            # merged_val = self.state.solver.BVV(0, merged_size * self.state.arch.byte_width)
+            # for tm, fv in values:
+            #     merged_val = self.state.solver.If(fv, tm, merged_val)
+            # # should we add state constraint as well?
+            # return merged_val
+            # we only return value0 to make things easier and quicker for the solver, otherwise the right thing to do is return both as above
+            return value0
 
         if conc_addr0 is not None:
             # this is to deal with the case when we have not yet explored a branch plit, but during symbolization

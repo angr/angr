@@ -107,9 +107,8 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
             ):
                 flattened = True
                 return collect(item.operands[0]) and collect(item.operands[1])
-            else:
-                operands.append(item)
-                return True
+            operands.append(item)
+            return True
 
         if not (collect(expr.operands[0]) and collect(expr.operands[1])):
             return None
@@ -182,11 +181,11 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
                 return collect(item.operands[0], sign) and collect(
                     item.operands[1], sign if item.op == "Add" else -sign
                 )
-            elif isinstance(item, Const):
+            if isinstance(item, Const):
                 const_sum += sign * item.value
                 const_count += 1
                 return True
-            elif sign > 0:
+            if sign > 0:
                 for idx, existing in enumerate(negative):
                     if item.likes(existing) and is_side_effect_free(item):
                         del negative[idx]
@@ -194,14 +193,13 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
                         return True
                 positive.append(item)
                 return True
-            else:
-                for idx, existing in enumerate(positive):
-                    if item.likes(existing) and is_side_effect_free(item):
-                        del positive[idx]
-                        canceled = True
-                        return True
-                negative.append(item)
-                return True
+            for idx, existing in enumerate(positive):
+                if item.likes(existing) and is_side_effect_free(item):
+                    del positive[idx]
+                    canceled = True
+                    return True
+            negative.append(item)
+            return True
 
         if not (collect(expr.operands[0], 1) and collect(expr.operands[1], 1 if expr.op == "Add" else -1)):
             return None

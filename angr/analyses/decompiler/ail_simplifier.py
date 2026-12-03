@@ -83,8 +83,8 @@ from .counters.expression_counters import SingleExpressionCounter
 from .dead_global_stores import CallGlobalReads, find_dead_global_stores
 from .dirty_rewriters import DIRTY_REWRITERS
 from .expression_narrower import EffectiveSizeExtractor, ExpressionNarrower, ExprNarrowingInfo
+from .frame_may_reads import frame_read_vvars_for, frame_reads_at
 from .stackarg_offset_manager import StackArgOffsetManager
-from .frame_may_reads import frame_reads_at, frame_read_vvars_for
 from .variadic_call_reads import variadic_call_read_vvars
 from .vm_context_globals import VMContextLayout, analyze_vm_context
 
@@ -510,6 +510,8 @@ class _ReferencedStackVVars(AILBlockViewer):
     def referenced(self, vvar: VirtualVariable) -> bool:
         lo, hi = vvar.stack_offset, vvar.stack_offset + vvar.size
         return vvar.varid in self.varids or any(slo < hi and lo < shi for slo, shi in self.slots)
+
+
 def _vvars_read(stmt: Statement) -> set[int]:
     """Return the stack vvars whose values a statement reads. Taking the address of a stack vvar is not a read."""
     return {vvar.varid for vvar in stack_vvar_reads_in_stmt(stmt)}

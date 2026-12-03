@@ -606,9 +606,7 @@ class TestPeepholeOptimizations(unittest.TestCase):
             run(lambda m, x, c1=c1, c0=c0: op(m, "Div", op(m, "Mul", x, c(m, c1)), c(m, c0)), edge)
             run(lambda m, x, c1=c1, c0=c0: op(m, "Div", op(m, "Mul", x, c(m, c1)), c(m, c0), True), edge)
         # we can cancel the gcd when the multiplicand is known to be small enough
-        out = run(
-            lambda m, x: op(m, "Div", op(m, "Mul", op(m, "And", x, c(m, 0xFFFF)), c(m, 100)), c(m, 1000)), edge
-        )
+        out = run(lambda m, x: op(m, "Div", op(m, "Mul", op(m, "And", x, c(m, 0xFFFF)), c(m, 100)), c(m, 1000)), edge)
         assert out.op == "Div" and out.operands[1].value == 10, out
         # `(x /u 7) >> 62` at 64 bits is 0, not a division by a constant that does not fit
         edge64 = [0, 7, (1 << 62) * 7, (1 << 64) - 1, 0x8000000000000000]

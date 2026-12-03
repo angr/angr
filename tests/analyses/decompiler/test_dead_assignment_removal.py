@@ -109,7 +109,6 @@ class TestDeadAssignmentRemoval(unittest.TestCase):
         assert to_keep == {0}
         assert dead_vvar_ids == {2}
 
-
     def test_dead_destination_with_a_live_extra_def(self):
         # We keep the statement because the statement also defines a stack variable. The statement used to keep its
         # whole source while we removed the definition of v1, which left a read of an undefined variable.
@@ -189,14 +188,20 @@ def _loop_carried_cycle(middle_src):
             0x10,
             idx=0,
             statements=[
-                Assignment(2, reg(1, rax), Phi(None, 32, [((entry, 0), reg(0, rax)), ((loop, 0), reg(3, rax))]),
-                           ins_addr=loop),
-                Assignment(3, reg(11, rbx), Phi(None, 32, [((entry, 0), reg(13, rbx)), ((loop, 0), reg(12, rbx))]),
-                           ins_addr=loop),
+                Assignment(
+                    2, reg(1, rax), Phi(None, 32, [((entry, 0), reg(0, rax)), ((loop, 0), reg(3, rax))]), ins_addr=loop
+                ),
+                Assignment(
+                    3,
+                    reg(11, rbx),
+                    Phi(None, 32, [((entry, 0), reg(13, rbx)), ((loop, 0), reg(12, rbx))]),
+                    ins_addr=loop,
+                ),
                 Assignment(4, t, mask, ins_addr=loop + 3),
                 Assignment(5, reg(3, rax), middle_src(t), ins_addr=loop + 6),
-                Assignment(6, reg(12, rbx), BinaryOp(None, "Add", [reg(11, rbx), c(1)], False, bits=32),
-                           ins_addr=loop + 8),
+                Assignment(
+                    6, reg(12, rbx), BinaryOp(None, "Add", [reg(11, rbx), c(1)], False, bits=32), ins_addr=loop + 8
+                ),
                 ConditionalJump(
                     7,
                     BinaryOp(None, "CmpNE", [reg(11, rbx), c(5)], False, bits=1),

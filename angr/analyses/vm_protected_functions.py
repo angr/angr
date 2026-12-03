@@ -270,7 +270,7 @@ class VMProtectedFunctionsAnalysis(Analysis):
         )
 
     def _known_function_starts(self, native: list[PESection], cfg: bool = True) -> set[int]:
-        starts = {f for f in self.kb.functions} if cfg and len(self.kb.functions) else set()
+        starts = {*self.kb.functions} if cfg and len(self.kb.functions) else set()
         table = self._function_table()
         starts |= {b for b, _ in table}
         mo = self.project.loader.main_object
@@ -478,8 +478,7 @@ class VMProtectedFunctionsAnalysis(Analysis):
                     break
             if a == site:
                 return out[::-1]
-            if site - anchor <= w:
-                w = site - anchor
+            w = min(site - anchor, w)
         data = self._mem(site - w, w)
         out = []
         for d in range(1, w + 1):

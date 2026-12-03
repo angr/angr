@@ -773,9 +773,9 @@ class ComposedMBASimplifier:
                 return min(cap, 1 + self._composed_cost(self._defs[expr.varid], seen | {expr.varid}, depth + 1, cap))
             return 1
         own = 1
-        if isinstance(expr, BinaryOp) and expr.op in _BOOLEAN_BINOPS:
-            own = _BOOLEAN_COST
-        elif isinstance(expr, UnaryOp) and expr.op in _BOOLEAN_UNOPS:
+        if (isinstance(expr, BinaryOp) and expr.op in _BOOLEAN_BINOPS) or (
+            isinstance(expr, UnaryOp) and expr.op in _BOOLEAN_UNOPS
+        ):
             own = _BOOLEAN_COST
         children = self._children(expr)
         if not children:

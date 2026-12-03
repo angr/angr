@@ -652,9 +652,7 @@ class FactCollector(Analysis):
                     queue.append((depth, new_state, retnode, None, False))
                 continue
 
-            if self._vm_deobfuscation and (
-                not node.size or self.project.is_hooked(node.addr)
-            ):
+            if self._vm_deobfuscation and (not node.size or self.project.is_hooked(node.addr)):
                 # we skip a hook or a synthesized node that has no body
                 continue
 

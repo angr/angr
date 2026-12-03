@@ -78,8 +78,7 @@ class PropagatorEmulatedEngine(
     def is_symbolized(self, expr):
         if "symbolified_expr" in expr.variables:
             return True
-        else:
-            return False
+        return False
 
     def _handle_vex_expr(self, expr: pyvex.expr.IRExpr):
         result = super()._handle_vex_expr(expr)
@@ -109,11 +108,9 @@ class PropagatorEmulatedEngine(
             and expr in cur_abstract_state._replacements[code_loc]
             and not cur_abstract_state.is_top(cur_abstract_state._replacements[code_loc][expr])
             and cur_abstract_state._replacements[code_loc][expr].con.value != simp_result.args[0]
-        ):
-            cur_abstract_state._replacements[code_loc][expr] = cur_abstract_state.top(simp_result.size())
-
-        elif expr in cur_abstract_state._replacements[code_loc] and (
-            cur_abstract_state.is_top(simp_result) or self.state.solver.symbolic(simp_result)
+        ) or (
+            expr in cur_abstract_state._replacements[code_loc]
+            and (cur_abstract_state.is_top(simp_result) or self.state.solver.symbolic(simp_result))
         ):
             cur_abstract_state._replacements[code_loc][expr] = cur_abstract_state.top(simp_result.size())
         elif (
@@ -331,7 +328,7 @@ class PropagatorEmulatedEngine(
 
 class EmulatedCFGVisitor(GraphVisitor):
     def __init__(self, graph, start):
-        super(EmulatedCFGVisitor, self).__init__()
+        super().__init__()
         self._start = start
         self.graph = graph
         self.reset()
@@ -366,7 +363,7 @@ class PropagatorState:
         return "<PropagatorState>"
 
     def copy(self):
-        raise NotImplementedError()
+        raise NotImplementedError
 
     def merge(self, *others):
         state = self.copy()
@@ -562,7 +559,7 @@ class PropagatorVEXState(PropagatorState):
                     else:
                         if PropagatorState.is_top(repl) and PropagatorState.is_top(merged_replacements[loc][var]):
                             continue
-                        elif PropagatorState.is_top(repl) or PropagatorState.is_top(merged_replacements[loc][var]):
+                        if PropagatorState.is_top(repl) or PropagatorState.is_top(merged_replacements[loc][var]):
                             size = None
                             if PropagatorState.is_top(repl):
                                 size = repl.size()
@@ -1113,8 +1110,7 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
 
         if changed:
             return True, abstract_state
-        else:
-            return False, abstract_state
+        return False, abstract_state
 
     def compare_concrete_states(self, abstract_state0, abstract_state1):
         changed = False
@@ -1131,8 +1127,7 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
                     changed_pages = plugin1.changed_pages(plugin0)
                     if len(changed_pages) != 0:
                         return True
-                    else:
-                        l.warning("Unexpected state")
+                    l.warning("Unexpected state")
 
         return changed
 
@@ -1140,18 +1135,17 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
         for loc, vars_ in replacements_1.items():
             if loc not in replacements_0:
                 return True
-            else:
-                for var, repl in vars_.items():
-                    if var not in replacements_0[loc]:
-                        return True
-                    else:
-                        if PropagatorState.is_top(repl) and PropagatorState.is_top(replacements_0[loc][var]):
-                            continue
-                        elif PropagatorState.is_top(repl) or PropagatorState.is_top(replacements_0[loc][var]):
-                            return True
-
-                        elif replacements_0[loc][var].con.value != repl.con.value:
-                            return True
+            for var, repl in vars_.items():
+                if var not in replacements_0[loc]:
+                    return True
+                if PropagatorState.is_top(repl) and PropagatorState.is_top(replacements_0[loc][var]):
+                    continue
+                if (
+                    PropagatorState.is_top(repl)
+                    or PropagatorState.is_top(replacements_0[loc][var])
+                    or replacements_0[loc][var].con.value != repl.con.value
+                ):
+                    return True
 
         return False
 
@@ -1169,7 +1163,7 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
                     else:
                         if PropagatorState.is_top(repl) and PropagatorState.is_top(replacements_0[loc][var]):
                             continue
-                        elif PropagatorState.is_top(repl) or PropagatorState.is_top(replacements_0[loc][var]):
+                        if PropagatorState.is_top(repl) or PropagatorState.is_top(replacements_0[loc][var]):
                             size = None
                             if PropagatorState.is_top(repl):
                                 size = repl.size()

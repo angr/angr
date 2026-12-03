@@ -45,9 +45,7 @@ class SimStateStorageMixin(VEXMixin):
             conc_addr = addr if isinstance(addr, int) else addr.concrete_value
             # Some protectors read back the bytes of an imported function to check for tampering.
             # A hooked address has no bytes, so we store one plausible byte at the hooked address.
-            if not self.state.project.loader.main_object.contains_addr(conc_addr) and self.project.is_hooked(
-                conc_addr
-            ):
+            if not self.state.project.loader.main_object.contains_addr(conc_addr) and self.project.is_hooked(conc_addr):
                 if self.state.solver.symbolic(self.state.memory.load(conc_addr, 1)):
                     self.state.memory.store(conc_addr, b"\x48")
         return self.state.memory.load(
@@ -216,8 +214,9 @@ class HeavyVEXMixin(SuccessorsEngine, ClaripyDataMixin, SimStateStorageMixin, VE
                     # the statement loop of VM deobfuscation needs the disassembly of this block
                     self.state.globals["cur_bbl"] = self._block_for_disassembly(addr, irsb)
 
-                    irsb = self._relift_around_nodecode(irsb, addr, insn_bytes, thumb, size, num_inst,
-                                                        extra_stop_points, opt_level, strict_block_end)
+                    irsb = self._relift_around_nodecode(
+                        irsb, addr, insn_bytes, thumb, size, num_inst, extra_stop_points, opt_level, strict_block_end
+                    )
 
             if (
                 irsb.jumpkind == "Ijk_NoDecode"

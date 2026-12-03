@@ -166,9 +166,7 @@ def seed_scan(irsb: pyvex.IRSB, vip_off: int, arch, entry_operands=()) -> tuple[
     for stmt in irsb.statements:
         if isinstance(stmt, pyvex.stmt.WrTmp):
             tmps[stmt.tmp] = expr(stmt.data)
-        elif isinstance(stmt, pyvex.stmt.Store):
-            addr_use(stmt.addr)
-        elif isinstance(stmt, (pyvex.stmt.LoadG, pyvex.stmt.StoreG)):
+        elif isinstance(stmt, pyvex.stmt.Store) or isinstance(stmt, (pyvex.stmt.LoadG, pyvex.stmt.StoreG)):
             addr_use(stmt.addr)
         elif isinstance(stmt, pyvex.stmt.Put):
             v = val(stmt.data)

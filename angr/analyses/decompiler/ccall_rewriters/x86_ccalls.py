@@ -87,11 +87,7 @@ class X86CCallRewriter(CCallRewriterBase):
             return r
         if callee == "x86g_calculate_eflags_all":
             op = ccall.operands[0]
-            if (
-                ccall.bits == 32
-                and len(ccall.operands) == 4
-                and all(isinstance(o, Expr.Const) for o in ccall.operands)
-            ):
+            if ccall.bits == 32 and len(ccall.operands) == 4 and all(isinstance(o, Expr.Const) for o in ccall.operands):
                 # We keep a whole flags word that is pushed or stored as the ccall. The ExpandMaskedFlagsWord peephole
                 # expands masked reads of the flags word.
                 builder = FlagsWordBuilder(self.ail_manager, "X86", ccall.tags)

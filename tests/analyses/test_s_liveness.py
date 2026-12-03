@@ -191,9 +191,7 @@ class TestPhiSourceLiveness(unittest.TestCase):
             2,
             idx=0,
             statements=[
-                Assignment(
-                    2, v(2), Phi(5, 64, [((0x400000, 0), v(1)), ((body_addr, 0), v(2))]), ins_addr=head_addr
-                ),
+                Assignment(2, v(2), Phi(5, 64, [((0x400000, 0), v(1)), ((body_addr, 0), v(2))]), ins_addr=head_addr),
                 ConditionalJump(6, cond, Const(7, body_addr, 64), Const(8, exit_addr, 64), ins_addr=0x400011),
             ],
         )

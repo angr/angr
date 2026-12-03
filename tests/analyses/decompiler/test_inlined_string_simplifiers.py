@@ -800,7 +800,7 @@ class TestGlobalDestinations(unittest.TestCase):
     def test_global_variants_fold_only_global_destinations(self):
         stmts = _global_stores(0, 0x56BB0, b"dispatchdrv.integrate.updrv.com\x00")
         simplifier, out = self._run(InlinedGlobalStrcpySimplifier, stmts)
-        (call,) = [s for s in out if isinstance(s, SideEffectStatement)]
+        (call,) = (s for s in out if isinstance(s, SideEffectStatement))
         assert simplifier._copied_bytes(call) == b"dispatchdrv.integrate.updrv.com\x00"
         # the stack writes stay
         assert len(out) == 1 + 2 * 8

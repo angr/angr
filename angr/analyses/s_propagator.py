@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import networkx
 
 from angr.ailment.block import Block
+from angr.ailment.block_walker import AILBlockViewer
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
@@ -26,7 +27,6 @@ from angr.ailment.expression import (
     VirtualVariable,
     VirtualVariableCategory,
 )
-from angr.ailment.block_walker import AILBlockViewer
 from angr.ailment.manager import Manager
 from angr.ailment.statement import CAS, Assignment, ConditionalJump, Jump, Return, SideEffectStatement, Statement, Store
 from angr.analyses.analysis import Analysis, register_analysis
@@ -389,9 +389,7 @@ class SPropagator:
         self._bp_as_gpr = bp_as_gpr
         # registers whose values are frame addresses by construction
         self._frame_reg_offsets: tuple[int, ...] = tuple(
-            off
-            for off in (project.arch.sp_offset, None if bp_as_gpr else project.arch.bp_offset)
-            if off is not None
+            off for off in (project.arch.sp_offset, None if bp_as_gpr else project.arch.bp_offset) if off is not None
         )
         self._frame_escape_sites: dict[tuple[int, int], list] | None = None
         self._frame_writers: dict[tuple[int, int], list[int]] = {}

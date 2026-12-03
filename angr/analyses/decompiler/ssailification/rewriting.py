@@ -379,9 +379,7 @@ class RewritingAnalysis:
             if vvar is None:
                 varid = self._engine_ail.current_vvar_id
                 self._engine_ail.current_vvar_id += 1
-                tags = (
-                    self._engine_ail.int80_tags(offset, size) if category == VirtualVariableCategory.STACK else {}
-                )
+                tags = self._engine_ail.int80_tags(offset, size) if category == VirtualVariableCategory.STACK else {}
                 vvar = VirtualVariable(
                     self._engine_ail.ail_manager.next_atom(), varid, size * 8, category, offset, **tags
                 )

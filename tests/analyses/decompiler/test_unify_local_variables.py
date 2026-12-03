@@ -37,7 +37,6 @@ class TestUnifyLocalVariables(unittest.TestCase):
         assert "a0[2]" in dec.codegen.text
         assert "a0[0]" in dec.codegen.text or "*a0" in dec.codegen.text
 
-
     def test_unification_and_folding_reach_a_fixpoint(self):
         # Unification moved the use of a register onto a stack copy, which is an outgoing argument slot. Expression
         # folding propagated the use back in every round until `_simplify_function` gave up after `max_iterations`.

@@ -6,6 +6,8 @@ This module only imports pyvex, archinfo and a few public classes of angr, so we
 tree together with :mod:`deobf_schema`.
 """
 
+from __future__ import annotations
+
 import ast
 import gzip
 import json

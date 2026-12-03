@@ -78,7 +78,9 @@ class Liveness:
         loc = code_loc.block_addr, code_loc.block_idx, code_loc.block_id, code_loc.stmt_idx
         key = code_loc.block_addr, code_loc.block_idx, code_loc.block_id
         for pred_codeloc in pred_codelocs:
-            all_pred_defs = self.blockend_to_defs[pred_codeloc.block_addr, pred_codeloc.block_idx, pred_codeloc.block_id]
+            all_pred_defs = self.blockend_to_defs[
+                pred_codeloc.block_addr, pred_codeloc.block_idx, pred_codeloc.block_id
+            ]
 
             # remove tmp defs
             pred_defs = set()

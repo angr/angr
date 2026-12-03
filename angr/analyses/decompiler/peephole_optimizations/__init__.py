@@ -298,6 +298,7 @@ def vm_peephole_optimizations() -> list[Any]:
     opts += [v for v in (*MULTI_STMT_OPTS, *STMT_OPTS, *EXPR_OPTS) if v not in opts and v not in replaced]
     return opts
 
+
 __all__ = (
     "EXPR_OPTS",
     "MULTI_STMT_OPTS",

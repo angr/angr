@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from angr.ailment import AILBlockRewriter, AILBlockViewer, UnaryOp
 from angr.ailment.block import Block
 from angr.ailment.expression import (
+    ITE,
     BasePointerOffset,
     BinaryOp,
     Call,
@@ -19,7 +20,6 @@ from angr.ailment.expression import (
     FunctionLikeMacro,
     Insert,
     IRegister,
-    ITE,
     Load,
     MultiStatementExpression,
     Phi,
@@ -715,15 +715,11 @@ def is_side_effect_free(expr: Expression) -> bool:
             and (expr.alt is None or is_side_effect_free(expr.alt))
         )
     if isinstance(expr, ITE):
-        return (
-            is_side_effect_free(expr.cond) and is_side_effect_free(expr.iftrue) and is_side_effect_free(expr.iffalse)
-        )
+        return is_side_effect_free(expr.cond) and is_side_effect_free(expr.iftrue) and is_side_effect_free(expr.iffalse)
     if isinstance(expr, Extract):
         return is_side_effect_free(expr.base) and is_side_effect_free(expr.offset)
     if isinstance(expr, Insert):
-        return (
-            is_side_effect_free(expr.base) and is_side_effect_free(expr.offset) and is_side_effect_free(expr.value)
-        )
+        return is_side_effect_free(expr.base) and is_side_effect_free(expr.offset) and is_side_effect_free(expr.value)
     if isinstance(expr, VEXCCallExpression):
         return all(is_side_effect_free(o) for o in expr.operands)
     if isinstance(expr, BasePointerOffset):

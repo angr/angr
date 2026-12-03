@@ -6,7 +6,6 @@ import sys
 from collections import defaultdict
 from collections.abc import Iterable
 from functools import reduce
-from typing import Dict
 
 import networkx
 import pyvex
@@ -196,7 +195,7 @@ class VMInstructionAnnotation(claripy.Annotation):
 
 class EmulatedCFGVisitor(GraphVisitor):
     def __init__(self, graph, start):
-        super(EmulatedCFGVisitor, self).__init__()
+        super().__init__()
         self._start = start
         self.graph = graph
         ### should change this to stop analysis nodes
@@ -226,7 +225,7 @@ class StorageState:
         return "<StorageState>"
 
     def copy(self):
-        raise NotImplementedError()
+        raise NotImplementedError
 
     def merge(self, other):
         merged_concrete_states = self._merge_concrete_states(other)
@@ -278,7 +277,7 @@ class StorageState:
 
 class CFGJob(CFGJobBase):
     def __init__(self, *args, **kwargs):
-        super(CFGJob, self).__init__(*args, **kwargs)
+        super().__init__(*args, **kwargs)
 
         #
         # local variables used during analysis
@@ -366,7 +365,7 @@ class PendingJob:
         self.context_sensitivity_level = context_sensitivity_level  # Ashwin added this
 
     def __repr__(self):
-        return "<PendingJob to %s, from function %s>" % (
+        return "<PendingJob to {}, from function {}>".format(
             self.state.ip,
             hex(self.returning_source) if self.returning_source is not None else "Unknown",
         )
@@ -620,7 +619,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         self._keep_state = keep_state
         self._advanced_backward_slicing = enable_advanced_backward_slicing
         self._enable_symbolic_back_traversal = enable_symbolic_back_traversal
-        self._additional_edges = additional_edges if additional_edges else {}
+        self._additional_edges = additional_edges or {}
         self._max_steps = max_steps
         self._state_add_options = state_add_options if state_add_options is not None else set()
         self._state_remove_options = state_remove_options if state_remove_options is not None else set()
@@ -714,7 +713,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         :rtype: angr.analyses.CFG
         """
         new_cfg = CFGVMDeobfuscation.__new__(CFGVMDeobfuscation)
-        super(CFGVMDeobfuscation, self).make_copy(new_cfg)
+        super().make_copy(new_cfg)
 
         new_cfg._indirect_jump_target_limit = self._indirect_jump_target_limit
         new_cfg.named_errors = dict(self.named_errors)
@@ -1075,7 +1074,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         node_wrapper = (start_node, 0)
         stack = [node_wrapper]
         traversed_nodes = {start_node}
-        subgraph_nodes = set([start_node])
+        subgraph_nodes = {start_node}
 
         while stack:
             nw = stack.pop()
@@ -1124,7 +1123,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
 
     def __setstate__(self, s):
         self.project = s["project"]
-        self.indirect_jumps: Dict[int, IndirectJump] = s["indirect_jumps"]
+        self.indirect_jumps: dict[int, IndirectJump] = s["indirect_jumps"]
         self._loop_back_edges = s["_loop_back_edges"]
         self._thumb_addrs = s["_thumb_addrs"]
         self._unresolvable_runs = s["_unresolvable_runs"]
@@ -1343,10 +1342,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         if node.is_simprocedure:
             if len(sim_successors.all_successors) > 1 or len(list(self._graph.successors(node))) > 1:
                 raise Exception("Sim Procedure has more than one successor")
-            else:
-                sim_successors.all_successors[0].globals["cur_block_id"] = list(self._graph.successors(node))[
-                    0
-                ].block_id
+            sim_successors.all_successors[0].globals["cur_block_id"] = list(self._graph.successors(node))[0].block_id
 
         self._node_iterations[block_key] += 1
 
@@ -1367,8 +1363,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
 
         if self._node_iterations[block_key] <= self._max_iterations:
             return True, abstract_state
-        else:
-            return False, abstract_state
+        return False, abstract_state
 
     def _pre_analysis(self):
         """
@@ -1837,7 +1832,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
 
             for fd_no, pos in after_positions.items():
                 old = dict(history.get(fd_no, {}))
-                before_pos = before_positions.get(fd_no, old.get("pos", None))
+                before_pos = before_positions.get(fd_no, old.get("pos"))
                 if before_pos is not None and before_pos != pos:
                     changed_sources.add(("fd_read_pos", fd_no))
                     old["changes"] = min(old.get("changes", 0) + 1, 255)
@@ -1858,10 +1853,9 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                 score = 13 + min(hist.get("changes", 0), 8) * 4
                 if changed:
                     score += 48
-                elif is_current_source and self._ctf_project_fd_read_pos_mode_enabled(self.project, "sticky"):
-                    score += 16
-                elif is_current_source and getattr(
-                    self.project, "ctf_vpc_fd_read_pos_commit_unchanged_simprocedures", False
+                elif (is_current_source and self._ctf_project_fd_read_pos_mode_enabled(self.project, "sticky")) or (
+                    is_current_source
+                    and getattr(self.project, "ctf_vpc_fd_read_pos_commit_unchanged_simprocedures", False)
                 ):
                     score += 16
                 elif (
@@ -2020,9 +2014,9 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                             if not vpc_same:
                                 continue
 
-                            if child is self.model.get_node(src_block_id):
-                                return True
-                            elif dfs_find_source_with_same_vpc(child, vpc_val):
+                            if child is self.model.get_node(src_block_id) or dfs_find_source_with_same_vpc(
+                                child, vpc_val
+                            ):
                                 return True
 
                     finished.add(node)
@@ -2404,9 +2398,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                             and ast.args[0].startswith("mba_state_split_cond")
                             and ast.args[0]
                             not in sim_successors.all_successors[0].globals["existing_mba_split_constraints"]
-                        ):
-                            state_var_ast.append(ast)
-                        elif (
+                        ) or (
                             isinstance(ast.args[0], str)
                             and ast.args[0].startswith("switch_case_table")
                             and ast.args[0]
@@ -2622,19 +2614,10 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                     for annotation in successor.scratch.guard.annotations:
                         if isinstance(annotation, DataRegionAnnotation):
                             is_data_region_tainted = True
-                            if successor.solver.eval(successor.scratch.guard):
-                                symbolic_sim_successors.add_successor(
-                                    successor,
-                                    successor.scratch.target,
-                                    successor.scratch.guard,
-                                    successor.history.jumpkind,
-                                    True,
-                                    successor.scratch.exit_stmt_idx,
-                                    successor.scratch.exit_ins_addr,
-                                    successor.scratch.source,
-                                )
-                                break
-                            elif successor.solver.eval(successor.scratch.guard) is False:
+                            if (
+                                successor.solver.eval(successor.scratch.guard)
+                                or successor.solver.eval(successor.scratch.guard) is False
+                            ):
                                 symbolic_sim_successors.add_successor(
                                     successor,
                                     successor.scratch.target,
@@ -5028,7 +5011,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             if action.type == "reg" and action.offset == self.project.arch.ip_offset:
                 # Skip all accesses to IP registers
                 continue
-            elif action.type == "exit":
+            if action.type == "exit":
                 # only consider read/write actions
                 continue
 

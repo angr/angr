@@ -186,7 +186,7 @@ def written_image_pages(project, irsbs) -> set[int]:
             _run(project, state, irsb)
         except Exception:  # pylint:disable=broad-exception-caught
             # the writes of this block are unknown, so we return every page of the image
-            return {page for page in range(obj.min_addr & ~(_PAGE - 1), obj.max_addr + 1, _PAGE)}
+            return {*range(obj.min_addr & ~(_PAGE - 1), obj.max_addr + 1, _PAGE)}
     return pages
 
 

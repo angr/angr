@@ -121,8 +121,7 @@ class SimEngineVRAIL(
             stack_vars = [
                 (off, var)
                 for off, var in self.state.extract_variables(value)
-                if isinstance(var, SimStackVariable)
-                and var.offset <= cvvar.stack_offset < var.offset + (var.size or 1)
+                if isinstance(var, SimStackVariable) and var.offset <= cvvar.stack_offset < var.offset + (var.size or 1)
             ]
             if stack_vars:
                 off, variable = stack_vars[0]

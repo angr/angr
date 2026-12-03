@@ -12,7 +12,7 @@ l = logging.getLogger(name=__name__)
 
 class SimEngineSDVEX(SimEngineLightVEXMixin, SimEngineLight):
     def __init__(self, project):
-        super(SimEngineSDVEX, self).__init__()
+        super().__init__()
         self.project = project
         self._visited_blocks = None
         self._stmt_dep_graph = None

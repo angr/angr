@@ -281,7 +281,7 @@ class TestVMSlotVersions(unittest.TestCase):
 
         read = {v.varid: v for v in _vvars(a.statements[-1])}
         assert 2 in read and 1 not in read, a.statements
-        (temp,) = [v for v in read.values() if v.varid != 2]
+        (temp,) = (v for v in read.values() if v.varid != 2)
         assert temp.was_tmp
         # the temporary is assigned where the version is defined
         copy = a.statements[1]

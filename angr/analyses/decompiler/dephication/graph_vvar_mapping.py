@@ -397,7 +397,10 @@ class GraphDephicationVVarMapping(Analysis):  # pylint:disable=abstract-method
                             phi_stmt.src.idx,
                             phi_stmt.src.bits,
                             [
-                                (src_, new_vvar if src_ == src and vvar_ is not None and vvar_.varid == varid else vvar_)
+                                (
+                                    src_,
+                                    new_vvar if src_ == src and vvar_ is not None and vvar_.varid == varid else vvar_,
+                                )
                                 for src_, vvar_ in phi_stmt.src.src_and_vvars
                             ],
                             **phi_stmt.src.tags,
@@ -449,7 +452,7 @@ class GraphDephicationVVarMapping(Analysis):  # pylint:disable=abstract-method
         if not (src.was_stack and dst.was_stack) or src.bits <= dst.bits:
             return False
         offset = dst.stack_offset - src.stack_offset
-        return 0 <= offset and offset + dst.size <= src.size
+        return offset >= 0 and offset + dst.size <= src.size
 
     def _phi_part(self, src: VirtualVariable, dst: VirtualVariable, ins_addr):
         """

@@ -560,7 +560,7 @@ class StackDeadStoreEliminator:
 
     def _resolve_phi_optimistic(self, phi: Phi) -> tuple[StackAddr, ...] | None:
         """Like `_resolve_phi`, but skip unreached inputs. Raise `_NotReached` if none is reached."""
-        merged: tuple[StackAddr, ...] | None | object = _NOT_REACHED
+        merged: tuple[StackAddr, ...] | object | None = _NOT_REACHED
         for _, vvar in phi.src_and_vvars:
             if vvar is None:
                 return None

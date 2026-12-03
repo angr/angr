@@ -123,8 +123,7 @@ class PropagatorEmulatedEngine(
     def is_symbolized(self, expr):
         if "symbolified_expr" in expr.variables:
             return True
-        else:
-            return False
+        return False
 
     def _handle_vex_expr(self, expr: pyvex.expr.IRExpr):
         result = super()._handle_vex_expr(expr)
@@ -426,7 +425,7 @@ class PropagatorEmulatedEngine(
 
                 return final_cond
 
-            elif len(conc_addrs) == 2 and self.state.scratch.ins_addr not in self.project.bt_ins_addrs:
+            if len(conc_addrs) == 2 and self.state.scratch.ins_addr not in self.project.bt_ins_addrs:
                 loaded_values = []
                 for conc_addr in conc_addrs:
                     loaded_value = self.state.memory.load(
@@ -648,8 +647,7 @@ class PropagatorEmulatedEngine(
                                 self.state.registers.store(offset, new_mba_expr)
 
                 return to_return
-            else:
-                l.debug("More than one possible addrs")
+            l.debug("More than one possible addrs")
 
         return result
 
@@ -677,9 +675,9 @@ class PropagatorEmulatedEngine(
 
                 if diff > 0:
                     return True, mba_split_cond + diff
-                elif diff < 0:
+                if diff < 0:
                     return True, mba_split_cond - abs(diff)
-                elif diff == 0:
+                if diff == 0:
                     return True, mba_split_cond
 
         return False, None
@@ -705,7 +703,7 @@ class PropagatorEmulatedEngine(
 
 class EmulatedCFGVisitor(GraphVisitor):
     def __init__(self, graph, start):
-        super(EmulatedCFGVisitor, self).__init__()
+        super().__init__()
         self._start = start
         self.graph = graph
         self.reset()
@@ -760,7 +758,7 @@ class PropagatorState:
         return "<PropagatorState>"
 
     def copy(self):
-        raise NotImplementedError()
+        raise NotImplementedError
 
     def merge(self, *others):
         state = self.copy()
@@ -802,10 +800,9 @@ class PropagatorState:
         """
         if isinstance(expr, str) and expr == "TOP":
             return True
-        else:
-            for var in expr.variables:
-                if var.startswith("TOP"):
-                    return True
+        for var in expr.variables:
+            if var.startswith("TOP"):
+                return True
         return False
 
     def _get_weakref(self):
@@ -965,7 +962,7 @@ class PropagatorVEXState(PropagatorState):
                     else:
                         if self.is_top_str(repl) and self.is_top_str(merged_replacements[loc][var]):
                             continue
-                        elif self.is_top_str(repl) or self.is_top_str(merged_replacements[loc][var]):
+                        if self.is_top_str(repl) or self.is_top_str(merged_replacements[loc][var]):
                             merged_replacements[loc][var] = "TOP"
                             merge_occurred = True
 
@@ -1178,7 +1175,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
         if len(candidates) == 1:
             return candidates[0]
         if not candidates:
-            raise ValueError("Symbolizer start %r is not present in the graph" % (start,))
+            raise ValueError(f"Symbolizer start {start!r} is not present in the graph")
 
         initialized_candidates = [node for node in candidates if getattr(node, "input_state", None) is not None]
         if len(initialized_candidates) == 1:
@@ -2249,9 +2246,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
 
             if (my_page is None) ^ (other_page is None):
                 changes[pageno] = None
-            elif my_page is None:
-                pass
-            elif my_page is other_page:
+            elif my_page is None or my_page is other_page:
                 pass
             else:
                 changed_offsets = self.changed_bytes(my_page, other_page, page_addr=pageno * plugin0.page_size)
@@ -2260,7 +2255,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
 
         return changes
 
-    def changed_bytes(self, cur_page, other: "ListPage", page_addr: int = None):
+    def changed_bytes(self, cur_page, other: ListPage, page_addr: int = None):
         candidates = None
         if candidates is None:
             candidates = set()
@@ -2283,9 +2278,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
         for c in candidates:
             s_contains = cur_page._contains(c, page_addr)
             o_contains = other._contains(c, page_addr)
-            if not s_contains and o_contains:
-                differences.add(c)
-            elif s_contains and not o_contains:
+            if (not s_contains and o_contains) or (s_contains and not o_contains):
                 differences.add(c)
             else:
                 if cur_page.content[c] is None:
@@ -2333,11 +2326,11 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                     else:
                         if self.is_top_str(repl) and self.is_top_str(replacements_0[loc][var]):
                             continue
-                        elif self.is_top_str(repl) or self.is_top_str(replacements_0[loc][var]):
-                            replacements_0[loc][var] = "TOP"
-                            merge_occurred = True
-
-                        elif replacements_0[loc][var].con.value != repl.con.value:
+                        if (
+                            self.is_top_str(repl)
+                            or self.is_top_str(replacements_0[loc][var])
+                            or replacements_0[loc][var].con.value != repl.con.value
+                        ):
                             replacements_0[loc][var] = "TOP"
                             merge_occurred = True
 

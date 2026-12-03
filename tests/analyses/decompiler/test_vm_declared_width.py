@@ -113,7 +113,7 @@ class TestVMDeclaredWidth(unittest.TestCase):
                 func, func_graph=graph, kb=kb, track_sp=False, vvar_to_vvar={1: 2}, vvar_sizes=vvar_sizes
             )
             manager = kb.variables[0x400000]
-            (variable,) = [var for var, varids in manager._variable_to_vvarids.items() if varids == {1, 2}]
+            (variable,) = (var for var, varids in manager._variable_to_vvarids.items() if varids == {1, 2})
             assert variable.size == size, vvar_sizes
 
 

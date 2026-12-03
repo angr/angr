@@ -5314,7 +5314,8 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         return (
             isinstance(unified, SimStackVariable)
             and unified is (vmi.unified_variable(slot_var) or slot_var)
-            and (self._variable_map.variable_offset(stmt.dst) or 0) == (self._variable_map.variable_offset(stmt.src) or 0)
+            and (self._variable_map.variable_offset(stmt.dst) or 0)
+            == (self._variable_map.variable_offset(stmt.src) or 0)
         )
 
     @staticmethod
@@ -6445,8 +6446,11 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         signed = op == "Sar"
         if op in {"Rol", "Ror"}:
             ws = int_width_and_signedness(unpack_typeref(operand.type)) if operand.type is not None else None
-            if ws is not None and ws[0] == bits and not is_promoted_arithmetic(operand) and not isinstance(
-                operand, CConstant
+            if (
+                ws is not None
+                and ws[0] == bits
+                and not is_promoted_arithmetic(operand)
+                and not isinstance(operand, CConstant)
             ):
                 return operand
         elif self._int_value_is_narrow(operand, bits, signed):
@@ -6465,8 +6469,10 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                 if all(fits):
                     return True
                 # a mask without high bits clears the high bits of the other operand
-                return expr.op == "And" and not signed and any(
-                    f and self._int_value_is_narrow(o, bits, False) for f, o in zip(fits, (expr.lhs, expr.rhs))
+                return (
+                    expr.op == "And"
+                    and not signed
+                    and any(f and self._int_value_is_narrow(o, bits, False) for f, o in zip(fits, (expr.lhs, expr.rhs)))
                 )
             return False
         if is_promoted_arithmetic(expr):
@@ -6853,7 +6859,11 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             ):
                 # this version only covers the leading bytes of the wider declared variable
                 part = cvar.type
-                if part is None or part.size != expr.bits or isinstance(unpack_typeref(part), (SimStruct, SimTypeArray)):
+                if (
+                    part is None
+                    or part.size != expr.bits
+                    or isinstance(unpack_typeref(part), (SimStruct, SimTypeArray))
+                ):
                     part = SimTypeNum(expr.bits, signed=False).with_arch(self.project.arch)
                 whole = CVariable(
                     expr_var,
@@ -7403,9 +7413,8 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         Cast `&v` when it is the base of an access whose width differs from the declared width of `v`. An access is
         an index, a dereference or address arithmetic.
         """
-        if (
-            accessed is None
-            or not (isinstance(expr, CUnaryOp) and expr.op == "Reference" and isinstance(expr.operand, CVariable))
+        if accessed is None or not (
+            isinstance(expr, CUnaryOp) and expr.op == "Reference" and isinstance(expr.operand, CVariable)
         ):
             return expr
         declared = self._declared_type(expr.operand)
@@ -7415,7 +7424,10 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             return expr
         arch = expr.codegen.project.arch
         base = CTypeCast(
-            SimTypePointer(declared).with_arch(arch), SimTypePointer(accessed).with_arch(arch), expr, codegen=expr.codegen
+            SimTypePointer(declared).with_arch(arch),
+            SimTypePointer(accessed).with_arch(arch),
+            expr,
+            codegen=expr.codegen,
         )
         self._low_parts[id(base)] = base
         return base
@@ -7631,10 +7643,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
                 and id(obj.lhs) not in self._low_parts
                 and not self._is_compare_sign_cast(obj, obj.lhs)
                 and not self._is_promoted_sign_cast(obj.lhs)
-                and (
-                    widening
-                    or CBinaryOp.compute_common_type(obj.op, new_lhs.type, obj.rhs.type) == obj.common_type
-                )
+                and (widening or CBinaryOp.compute_common_type(obj.op, new_lhs.type, obj.rhs.type) == obj.common_type)
                 and self._computes_alike(obj, (obj.lhs, obj.rhs), (new_lhs, obj.rhs), bits)
             ):
                 obj.lhs = new_lhs
@@ -7650,8 +7659,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
                     and not self._is_compare_sign_cast(obj, obj.rhs)
                     and not self._is_promoted_sign_cast(obj.rhs)
                     and (
-                        widening
-                        or CBinaryOp.compute_common_type(obj.op, obj.lhs.type, new_rhs.type) == obj.common_type
+                        widening or CBinaryOp.compute_common_type(obj.op, obj.lhs.type, new_rhs.type) == obj.common_type
                     )
                     and self._computes_alike(obj, (obj.lhs, obj.rhs), (obj.lhs, new_rhs), bits)
                 ):
@@ -7784,8 +7792,10 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         else:
             bare = not isinstance(obj.expr, CTypeCast)
             obj.expr = self.handle(obj.expr)
-            if bare and obj.expr.type is not None and (
-                isinstance(obj.dst_type, SimTypeFloat) or self._is_integer_widening(obj.dst_type, obj.expr.type)
+            if (
+                bare
+                and obj.expr.type is not None
+                and (isinstance(obj.dst_type, SimTypeFloat) or self._is_integer_widening(obj.dst_type, obj.expr.type))
             ):
                 obj.expr = self._read_as_typed(obj.expr)
                 if isinstance(obj.expr, CTypeCast):
@@ -7837,7 +7847,6 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             if p is not None and s is not None and p[0] == s[0]:
                 obj.src_type = printed
         return obj
-
 
     @staticmethod
     def _is_truth_value(expr: CExpression) -> bool:

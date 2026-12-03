@@ -367,7 +367,7 @@ class VMDeobfuscationSimplifierMixin:
                 new_blocks[block] = new_block
 
         if new_blocks:
-            AILGraphWalker(ail_graph, lambda node: new_blocks.get(node, None), replace_nodes=True).walk()
+            AILGraphWalker(ail_graph, lambda node: new_blocks.get(node), replace_nodes=True).walk()
         return ail_graph
 
     def _vm_sink_equivalent_definitions(self, ail_graph):
@@ -402,7 +402,7 @@ class VMDeobfuscationSimplifierMixin:
                 new_block.statements = [stmt for i, stmt in enumerate(block.statements) if i not in drop]
                 new_blocks[block] = new_block
         l.debug("Dropped %d definition(s) overwritten by a call", sum(len(v) for v in dead.values()))
-        AILGraphWalker(ail_graph, lambda node: new_blocks.get(node, None), replace_nodes=True).walk()
+        AILGraphWalker(ail_graph, lambda node: new_blocks.get(node), replace_nodes=True).walk()
         return ail_graph
 
     def _vm_recognize_variable_rotates(self, ail_graph):
@@ -640,7 +640,7 @@ class VMDeobfuscationSimplifierMixin:
             ail_graph.add_edge(node, merge_b)
             ail_graph.add_edge(node, body_b)
 
-        AILGraphWalker(ail_graph, lambda node: new_blocks.get(node, None), replace_nodes=True).walk()
+        AILGraphWalker(ail_graph, lambda node: new_blocks.get(node), replace_nodes=True).walk()
         return ail_graph
 
     def conseq_xor_simplification(self, ail_graph):
@@ -684,7 +684,7 @@ class VMDeobfuscationSimplifierMixin:
                 new_blocks[node] = new_block
 
         def _handler(node):
-            return new_blocks.get(node, None)
+            return new_blocks.get(node)
 
         AILGraphWalker(ail_graph, _handler, replace_nodes=True).walk()
 
@@ -788,7 +788,7 @@ class VMDeobfuscationSimplifierMixin:
                     new_blocks[node] = new_block
 
         def _handler(node):
-            return new_blocks.get(node, None)
+            return new_blocks.get(node)
 
         AILGraphWalker(ail_graph, _handler, replace_nodes=True).walk()
 
@@ -890,7 +890,7 @@ class VMDeobfuscationSimplifierMixin:
                                 new_blocks[node] = new_block
 
         def _handler(node):
-            return new_blocks.get(node, None)
+            return new_blocks.get(node)
 
         AILGraphWalker(ail_graph, _handler, replace_nodes=True).walk()
 
@@ -981,7 +981,7 @@ class VMDeobfuscationSimplifierMixin:
                         continue
 
         def _handler(node):
-            return new_blocks.get(node, None)
+            return new_blocks.get(node)
 
         AILGraphWalker(ail_graph, _handler, replace_nodes=True).walk()
 
@@ -1222,7 +1222,7 @@ class VMDeobfuscationSimplifierMixin:
             ail_graph.remove_node(node)
 
         def _handler(node):
-            return new_blocks.get(node, None)
+            return new_blocks.get(node)
 
         AILGraphWalker(ail_graph, _handler, replace_nodes=True).walk()
 
@@ -1316,7 +1316,7 @@ class VMDeobfuscationSimplifierMixin:
                                     new_blocks[cur_succ] = new_block
 
         def _handler(node):
-            return new_blocks.get(node, None)
+            return new_blocks.get(node)
 
         AILGraphWalker(ail_graph, _handler, replace_nodes=True).walk()
 
@@ -1422,10 +1422,10 @@ class VMDeobfuscationSimplifierMixin:
 
             if def_node in completed_nodes:
                 return completed_nodes[def_node]
-            elif def_node in visiting_nodes:
+            if def_node in visiting_nodes:
                 # the chain is in a loop, so we can remove the definition
                 return True
-            elif len(rd.all_uses.get_uses(def_node)) > len(use_nodes):
+            if len(rd.all_uses.get_uses(def_node)) > len(use_nodes):
                 # there is a use that does not create a definition, for example a guard of a jump
                 return False
 
@@ -1480,7 +1480,7 @@ class VMDeobfuscationSimplifierMixin:
 
         # rebuild the graph
         def _handler(node):
-            return new_blocks.get(node, None)
+            return new_blocks.get(node)
 
         AILGraphWalker(ail_graph, _handler, replace_nodes=True).walk()
 
@@ -1539,8 +1539,7 @@ class VMDeobfuscationSimplifierMixin:
                                 and cur_node_stmt.addr.offset == saved_stmt.addr.offset
                             ):
                                 continue
-                            else:
-                                new_statements.append(cur_node_stmt)
+                            new_statements.append(cur_node_stmt)
                         cur_node.statements = new_statements
 
                         cur_node = next(ail_graph.successors(cur_node))

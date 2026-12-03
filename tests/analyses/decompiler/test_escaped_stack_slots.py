@@ -127,7 +127,7 @@ class TestEscapedStackSlots(unittest.TestCase):
         dec = proj.analyses.Decompiler(cfg.functions[0x402210], cfg=cfg.model)
         assert dec.codegen is not None and dec.codegen.text is not None
         text = dec.codegen.text
-        offsets = re.findall(r"^    [^/]*;  // \[(bp-0x[0-9a-f]+)\]", text, re.M)
+        offsets = re.findall(r"^    [^/]*;  // \[(bp-0x[0-9a-f]+)\]", text, re.MULTILINE)
         assert len(offsets) == len(set(offsets)), text
 
     def test_addresses_do_not_keep_a_phi_of_the_slot(self):
