@@ -840,6 +840,15 @@ def _restores_project_state(init):
 
 
 class VMDeobfuscation(Analysis):
+    """
+    Devirtualize a virtualized function and decompile the devirtualized function.
+
+    :ivar function:         The devirtualized function, or None when the analysis did not build the function.
+    :ivar decompilation:    The Decompiler analysis of the devirtualized function, or None when the decompiler did
+                            not run.
+    :ivar codegen:          The code generator of the decompiler, or None when decompilation failed.
+    :ivar decompiled_text:  The decompiled code of the devirtualized function, or None when decompilation failed.
+    """
 
     @_restores_project_state
     def __init__(self, vsp_reg, prev_unroll_vm_addrs=None, start_addr=None, start_state=None, cfg_fast_graph=None,
@@ -854,7 +863,7 @@ class VMDeobfuscation(Analysis):
                  remove_vmp_semantically_same_branch=False, use_ctf_vpc_finder=False,
                  enable_pre_decompilation_vex_simplifications=False, artifacts_dir=None, symbolize_loop_heads=False,
                  clobber_volatile_regs=False, *, checkpoint_dir=None, resume_symbolizer_checkpoint=False,
-                 decompiler_fail_fast=False, check_dangling_tmps=False):
+                 decompiler_fail_fast=False, check_dangling_tmps=False, write_result_files=True):
         """
         :param checkpoint_dir:                  Directory for the pickle checkpoints of the CFG phases. None disables
                                                 checkpoints.
@@ -862,7 +871,16 @@ class VMDeobfuscation(Analysis):
         :param decompiler_fail_fast:            Raise the exceptions of the decompiler.
         :param check_dangling_tmps:             Raise DanglingTmpError when a timed pass returns a block that reads an
                                                 undefined tmp.
+        :param write_result_files:              Write `last_decomp_result.c` into the working directory and the AIL
+                                                pickles into the artifacts directory. This option is transitional.
+                                                The evaluation scripts read these files.
         """
+
+        self.function = None
+        self.decompilation = None
+        self.codegen = None
+        self.decompiled_text = None
+        self._write_result_files = write_result_files
 
         self._checkpoint_dir = checkpoint_dir
         self._decompiler_fail_fast = decompiler_fail_fast
@@ -2600,6 +2618,7 @@ class VMDeobfuscation(Analysis):
         VM_1_func.prototype = _script_prototype(decomp_main_func_prototype, self.project.arch)
 
         self.project.kb.functions[VM_1_func.addr] = VM_1_func
+        self.function = VM_1_func
         # We build the networkx view now so that the view is updated edge by edge and lists predecessors in insertion
         # order. A view that is built afterwards orders predecessors by source node, which changes the predecessor that
         # we pick as a return site below.
@@ -2830,6 +2849,7 @@ class VMDeobfuscation(Analysis):
                                                ail_propagator_init_values=ail_propagator_init_values,
                                                vm_deobfuscation=True,
                                                fail_fast=_fail_fast)
+        self.decompilation = dec
 
         if dec.codegen is None:
             raise AngrRuntimeError(
@@ -2837,10 +2857,16 @@ class VMDeobfuscation(Analysis):
                 f"output (errors: {getattr(dec, 'errors', None)}); "
                 f"re-run with decompiler_fail_fast=True for the underlying exception"
             )
+        self.codegen = dec.codegen
+        self.decompiled_text = dec.codegen.text
+
+        if not self._write_result_files:
+            return
+
         # This file stays in the CWD because run_fast_eval.sh copies the file out of the directory where the target
         # was launched. Do not write this file through `self.artifacts`.
         with open("last_decomp_result.c", "w") as f:
-            f.write(dec.codegen.text)
+            f.write(self.decompiled_text)
 
         pretty_dump_ail_cfg(dec.clinic.cc_graph, self.project, output=self.artifacts.path("ail_cfg.pickle"))
 
