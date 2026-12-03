@@ -123,5 +123,34 @@ class TestVMDeobfuscationSampleWorkarounds(_FauxwareTestCase):
         assert cfg._fresh_vpc_block_addrs == set()
 
 
+class TestVMDeobfuscationVirtualizer(_FauxwareTestCase):
+    def _virtualizer_seen(self, **kwargs):
+        seen = {}
+
+        def stop(analysis, *args, **kwargs):
+            seen["virtualizer"] = analysis.virtualizer
+            raise _Stop
+
+        with self.assertRaises(_Stop):
+            self._run(self._project(), stop, **kwargs)
+        return seen["virtualizer"]
+
+    def test_default(self):
+        assert vm_deobfuscation._DEFAULT_VIRTUALIZER == "themida"
+        assert self._virtualizer_seen() == "themida"
+
+    def test_stored(self):
+        assert vm_deobfuscation.VIRTUALIZERS == ("themida", "vmprotect", "tigress", "other")
+        assert self._virtualizer_seen(virtualizer="vmprotect") == "vmprotect"
+
+    def test_invalid_value(self):
+        proj = self._project()
+        with self.assertRaises(ValueError):
+            self._run(proj, None, virtualizer="Themida")
+        # the analysis rejects the value before it changes the project
+        assert proj.vm_deobfuscation is False
+        assert proj.manage_callstack is True
+
+
 if __name__ == "__main__":
     unittest.main()

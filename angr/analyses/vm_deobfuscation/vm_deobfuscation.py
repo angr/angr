@@ -14,6 +14,7 @@ import time
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Iterable
 from functools import reduce, wraps
+from typing import Literal
 
 import networkx
 import networkx as nx
@@ -721,6 +722,10 @@ _GC_COLLECTING_PASSES = frozenset({"data_sensitive_graph", "symbolify_exprs", "s
 # diskgen
 _DEFAULT_SEMANTICALLY_SAME_BRANCH_POINTS = frozenset({0x7FF74DB5F1EB})
 
+VIRTUALIZERS = ("themida", "vmprotect", "tigress", "other")
+# this default preserves the behaviour of scripts that predate the `virtualizer` option
+_DEFAULT_VIRTUALIZER = "themida"
+
 
 def logtime(func):
     @wraps(func)
@@ -866,6 +871,7 @@ class VMDeobfuscation(Analysis):
                             not run.
     :ivar codegen:          The code generator of the decompiler, or None when decompilation failed.
     :ivar decompiled_text:  The decompiled code of the devirtualized function, or None when decompilation failed.
+    :ivar virtualizer:      The virtualizer that protects the function, which is one of `VIRTUALIZERS`.
     """
 
     @_restores_project_state
@@ -883,7 +889,8 @@ class VMDeobfuscation(Analysis):
                  clobber_volatile_regs=False, *, checkpoint_dir=None, resume_symbolizer_checkpoint=False,
                  decompiler_fail_fast=False, check_dangling_tmps=False, write_result_files=True,
                  semantically_same_branch_points: Iterable[int] | None = None,
-                 vip_candidate_exclusions: Iterable[int] | None = None):
+                 vip_candidate_exclusions: Iterable[int] | None = None,
+                 virtualizer: Literal["themida", "vmprotect", "tigress", "other"] = _DEFAULT_VIRTUALIZER):
         """
         :param checkpoint_dir:                  Directory for the pickle checkpoints of the CFG phases. None disables
                                                 checkpoints.
@@ -900,7 +907,13 @@ class VMDeobfuscation(Analysis):
         :param vip_candidate_exclusions:        A per-sample workaround. The VIP finder never accepts these addresses
                                                 as VIP candidates. None uses the exclusions in
                                                 `angr.engines.vex.light.light`.
+        :param virtualizer:                     The virtualizer that protects the function, which is one of
+                                                `VIRTUALIZERS`. The Themida cleanup passes only run for "themida".
         """
+
+        if virtualizer not in VIRTUALIZERS:
+            raise ValueError(f"Unsupported virtualizer {virtualizer!r}. Supported virtualizers are {VIRTUALIZERS}.")
+        self.virtualizer = virtualizer
 
         self.function = None
         self.decompilation = None
@@ -976,7 +989,6 @@ class VMDeobfuscation(Analysis):
 
         DUMP = "dump"
         LOAD = "load"
-        THEMIDA = True
 
         if only_verification_test:
             pickled_file_name = self.artifacts.path("themida_simplification_cfg")
@@ -1493,7 +1505,7 @@ class VMDeobfuscation(Analysis):
         new_cfg = self.pickle_dump_load_cfg(new_cfg, pickled_file_name, DUMP)
 
 
-        if THEMIDA:
+        if self.virtualizer == "themida":
             new_cfg = self.remove_call_to_next_addr(new_cfg)
 
             new_cfg = self.remove_push_ret(new_cfg, proj, start_addr=start_addr, start_state=None, decomp_function_addresses=decomp_function_addresses)
