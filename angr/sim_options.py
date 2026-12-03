@@ -58,6 +58,9 @@ ABSTRACT_MEMORY = "ABSTRACT_MEMORY"
 
 # This causes symbolic memory to avoid performing symbolic reads and writes. Unconstrained results
 # are returned instead, if these options are present.
+# With REPLACEMENT_SOLVER, an address that the replacements of the solver make concrete is not a symbolic address. A
+# write to such an address is stored. A read from an address that has one solution under the state plugin
+# `partial_symbolic_constraint_solver`, when the state has this plugin, loads from that address.
 AVOID_MULTIVALUED_READS = "AVOID_MULTIVALUED_READS"
 AVOID_MULTIVALUED_WRITES = "AVOID_MULTIVALUED_WRITES"
 
