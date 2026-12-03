@@ -18,6 +18,7 @@ from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.procedures import SIM_PROCEDURES
 from angr.state_plugins.inspect import BP, BP_AFTER, BP_BEFORE
 from angr.utils.graph import GraphUtils, as_networkx
+from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
 
 from ...engines.procedure import ProcedureEngine
 from ...errors import (
@@ -2904,7 +2905,7 @@ class CFGConcreteExecution(ForwardAnalysis, CFGBase):    # pylint: disable=abstr
                     # Now let's live with this big hack...
                     try:
                         const = successor_state.solver.eval_one(data.ast)
-                    except:  # pylint: disable=bare-except
+                    except SOLVER_EVAL_ERRORS:
                         continue
 
                     if self._is_address_executable(const):

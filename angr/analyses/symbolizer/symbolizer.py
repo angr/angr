@@ -14,6 +14,7 @@ from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU32
 from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.utils.constants import DEFAULT_STATEMENT
 from angr.utils.graph import GraphUtils, as_networkx
+from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
 
 from ...code_location import CodeLocation
 from ...engines import HeavyVEXMixin
@@ -24,7 +25,7 @@ from ...engines.successors import SimSuccessors
 from ...engines.syscall import SimEngineSyscall
 from ...engines.unicorn import SimEngineUnicorn
 from ...engines.vex import HeavyResilienceMixin, SimInspectMixin, SuperFastpathMixin
-from ...errors import SimSolverError, SimUnsatError, SimValueError
+from ...errors import SimMemoryError, SimSolverError, SimUnsatError, SimValueError
 from ...storage import SimMemoryObject
 from .. import register_analysis
 from ..analysis import Analysis
@@ -170,7 +171,7 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
                                     self.state.registers.store(cur_stmt.data.offset, simp_result)
                             else:
                                 self.state.globals['no_one_soln_cache'][simp_result] = True
-                        except:
+                        except (*SOLVER_EVAL_ERRORS, SimMemoryError, AttributeError, IndexError, TypeError):
                             self.state.globals['no_one_soln_cache'][simp_result] = True
 
                 elif self.state.globals['constant_prop_level'] == 0:
@@ -299,7 +300,7 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
         if self.state.solver.symbolic(simplified_addr):
             try:
                 conc_addrs = self.state.partial_symbolic_constraint_solver.eval_upto(simplified_addr, 3)
-            except:
+            except SOLVER_EVAL_ERRORS:
                 pass
 
         if conc_addrs:
@@ -377,7 +378,7 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
                         try:
                             new_val = self._eval_one_cached(loaded_value)
                             loaded_value = claripy.BVV(new_val, loaded_value.size())
-                        except:
+                        except SOLVER_EVAL_ERRORS:
                             pass
                     loaded_values.append(loaded_value)
 
@@ -441,7 +442,7 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
                                     self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[1], claripy.If(state_split_cond, conc_addrs[0] - conc_val, conc_addrs[1] - conc_val))
                                 elif addr.op == "__sub__":
                                     self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[1], claripy.If(state_split_cond, conc_val - conc_addrs[0], conc_val - conc_addrs[1]))
-                            except:
+                            except SOLVER_EVAL_ERRORS:
                                 pass
 
                     elif len(addr.args) == 3:
@@ -1574,7 +1575,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
 
                     try:
                         poss_target = self._engine._eval_one_cached(uncon_succ.regs.ip, state=uncon_succ)
-                    except:
+                    except SOLVER_EVAL_ERRORS:
                         l.debug("more than one target?, possible going to split states now")
 
                     # if the ip has become top then just replace with successor ip
@@ -1632,7 +1633,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                                 # This batch eval for switch case variable needs work, right now it doesn't always give all
                                 # possible jump targets due to the way the switch case variable is constructed with the if-else-then.
                                 # the default case ends up in too many of the batch eval solns
-                            except:
+                            except SOLVER_EVAL_ERRORS:
                                 l.warning("Unexpected state")
 
                             if len(solns) > 2:
@@ -1672,7 +1673,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                                                 new_val = new_state.partial_symbolic_constraint_solver.eval_one(old_val)
                                                 new_val = claripy.BVV(new_val, size*self.project.arch.byte_width)
                                                 new_state.registers.store(offset, new_val)
-                                            except:
+                                            except SOLVER_EVAL_ERRORS:
                                                 pass
 
                                 # we are doing eval_one because only when one soln exists unsafe replacements will happen
@@ -1689,7 +1690,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                                     target = self._graph_succ_for_state(node, new_state, new_state.solver.eval_one(new_state.regs.ip))
                                     if target is not None:
                                         new_state.globals['cur_block_id'] = target.block_id
-                                except:
+                                except SOLVER_EVAL_ERRORS:
                                     l.debug("failed to set cur block id")
                                     l.warning("Unexpected state")
 
@@ -1755,7 +1756,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                                 uncon_succ.regs.ip = resolved_target
                                 uncon_succ.scratch.target = resolved_target
                                 matched_successors.append((uncon_succ, resolved_target))
-                        except:
+                        except SOLVER_EVAL_ERRORS:
                             pass
 
                         if len(matched_successors) != 0:

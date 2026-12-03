@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from angr import claripy
+from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
 from angr.storage.memory_mixins.memory_mixin import MemoryMixin
 
 l = logging.getLogger(name=__name__)
@@ -160,12 +161,12 @@ class EvalTopMergerMixin(MemoryMixin):
 
         try:
             conc_addr0 = state0.partial_symbolic_constraint_solver.eval_one(value0)
-        except:
+        except SOLVER_EVAL_ERRORS:
             do_check = False
 
         try:
             conc_addr1 = state1.partial_symbolic_constraint_solver.eval_one(value1)
-        except:
+        except SOLVER_EVAL_ERRORS:
             do_check = False
 
         if value0 is value1:
@@ -262,7 +263,7 @@ class EvalTopMergerMixin(MemoryMixin):
                         # Returning it avoids introducing a fake zero branch from an If-chain default.
                         return value1
 
-            except:
+            except SOLVER_EVAL_ERRORS:
                 pass
         elif conc_addr1 is not None:
             try:
@@ -280,7 +281,7 @@ class EvalTopMergerMixin(MemoryMixin):
                         return value0
 
 
-            except:
+            except SOLVER_EVAL_ERRORS:
                 pass
 
         # special check to simplify away jumps that depend on guards like this

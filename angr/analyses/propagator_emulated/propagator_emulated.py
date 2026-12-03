@@ -9,6 +9,7 @@ import pyvex
 from angr import ailment, claripy, sim_options
 from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU32, DataSensitiveU64
 from angr.utils.graph import GraphUtils
+from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
 
 from ...code_location import CodeLocation
 from ...engines import HeavyVEXMixin
@@ -711,7 +712,7 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
                     # if it's till symbolic try to eval with the partial constraint solver
                     try:
                         poss_target = uncon_succ.partial_symbolic_constraint_solver.eval_one(uncon_succ.regs.ip)
-                    except:
+                    except SOLVER_EVAL_ERRORS:
                         l.debug("more than one target?, possible going to split states now")
 
                     if not uncon_succ.solver.symbolic(poss_target):
@@ -752,7 +753,7 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
                             try:
                                 # This eval result is not added to repalcements even though unsafe replacements is turned on number of solns must be only one
                                 solns = sim_successors.unconstrained_successors[0].partial_symbolic_constraint_solver._solver.batch_eval([sim_successors.unconstrained_successors[0].regs.ip, state_var_ast], 5)
-                            except:
+                            except SOLVER_EVAL_ERRORS:
                                 l.warning("Unexpected state")
 
                             if len(solns) > 2:
@@ -777,7 +778,7 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
                                     try:
                                         if new_state.solver.eval_one(new_state.regs.ip) == node_succ.addr:
                                             new_state.globals['cur_block_id'] = node_succ.block_id
-                                    except:
+                                    except SOLVER_EVAL_ERRORS:
                                         l.warning("failed to set cur block id")
 
                                 new_states.append(new_state)

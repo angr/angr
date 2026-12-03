@@ -20,6 +20,7 @@ from angr.procedures import SIM_PROCEDURES
 from angr.state_plugins.inspect import BP, BP_AFTER, BP_BEFORE
 from angr.utils.graph import GraphUtils, as_networkx
 from angr.utils.pushan_artifacts import store_for as artifact_store_for
+from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
 
 from ...engines.failure import SimEngineFailure
 from ...engines.hook import HooksMixin
@@ -2203,7 +2204,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                         sim_successors.all_successors[0].partial_symbolic_constraint_solver.eval_one(sim_successors.all_successors[0].regs.ip)
                         l.warning("Unexpected state")
                         #check if it evaluates to one address only, if it does, we need to split the state
-                    except:
+                    except SOLVER_EVAL_ERRORS:
                         # if evaluates to two address, the states are anyway going to split
                         split_same_ip_state = False
             state_split_var = None
@@ -2222,7 +2223,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                     ip_sig = uncon_succ.partial_symbolic_constraint_solver.query_signature()
                     try:
                         poss_target = uncon_succ.partial_symbolic_constraint_solver.eval_one(ip_expr)
-                    except:
+                    except SOLVER_EVAL_ERRORS:
                         l.debug("more than one target?, possible going to split states now")
 
                     if not uncon_succ.solver.symbolic(poss_target) and not split_same_ip_state:
@@ -2272,7 +2273,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                             try:
                                 # This eval result is not added to repalcements even though unsafe replacements is turned on number of solns must be only one
                                 solns = uncon_succ.partial_symbolic_constraint_solver._solver.batch_eval([uncon_succ.regs.ip, state_var_ast], 5)
-                            except:
+                            except SOLVER_EVAL_ERRORS:
                                 l.warning("Unexpected state")
 
                             cur_addr_mba=None
@@ -2307,7 +2308,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                                                 new_val = new_state.partial_symbolic_constraint_solver.eval_one(old_val)
                                                 new_val = claripy.BVV(new_val, size*self.project.arch.byte_width)
                                                 new_state.registers.store(offset, new_val)
-                                            except:
+                                            except SOLVER_EVAL_ERRORS:
                                                 pass
 
                                 # we are doing eval_one because only when one soln exists unsafe replacements will happen
@@ -2477,7 +2478,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                                                                               successor.scratch.exit_stmt_idx,
                                                                               successor.scratch.exit_ins_addr,
                                                                               successor.scratch.source)
-                                except:
+                                except SOLVER_EVAL_ERRORS:
                                     symbolic_sim_successors.add_successor(successor, successor.scratch.target,
                                                                           successor.scratch.guard,
                                                                           successor.history.jumpkind, True,
@@ -4700,7 +4701,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                     # Now let's live with this big hack...
                     try:
                         const = successor_state.partial_symbolic_constraint_solver.eval_one(data.ast)
-                    except:  # pylint: disable=bare-except
+                    except SOLVER_EVAL_ERRORS:
                         continue
 
                     if self._is_address_executable(const):

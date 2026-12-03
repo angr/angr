@@ -56,6 +56,7 @@ from angr.procedures.definitions import msvcr as msvcr_defs
 from angr.state_plugins.inspect import BP, BP_AFTER, BP_BEFORE
 from angr.utils.graph import as_networkx
 from angr.utils.pushan_artifacts import store_for as artifact_store_for
+from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
 
 from ...engines import HeavyVEXMixin
 from ...engines.failure import SimEngineFailure
@@ -269,7 +270,7 @@ class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimE
         if self.state.solver.symbolic(addr):
             try:
                 simplified_addr = self.state.partial_symbolic_constraint_solver.eval_one(addr)
-            except:
+            except SOLVER_EVAL_ERRORS:
                 pass
 
         result = super()._perform_vex_expr_Load(simplified_addr, ty, endness, **kwargs)
@@ -2589,7 +2590,7 @@ class VMDeobfuscation(Analysis):
             try:
                 with open(pickled_file_name,'wb') as final_cfg_pickle:
                     pickle.dump(cfg, final_cfg_pickle)
-            except:
+            except (pickle.PicklingError, TypeError, AttributeError, RecursionError, OSError):
                 l.warning("error while dumping pickle")
             return cfg
         elif dump_or_load == "load":
