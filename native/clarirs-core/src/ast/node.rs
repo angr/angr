@@ -307,6 +307,12 @@ mod tests {
     use crate::prelude::*;
 
     #[test]
+    fn test_node_size() {
+        // every AST node pays for a new field, so a change of this size must be deliberate
+        assert_eq!(size_of::<AstNode>(), 128);
+    }
+
+    #[test]
     fn test_variables_shared_with_covering_child() -> Result<(), ClarirsError> {
         let ctx = Context::new();
         let bytes = (0..64)

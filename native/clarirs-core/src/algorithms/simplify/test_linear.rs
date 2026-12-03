@@ -186,3 +186,126 @@ fn test_shared_dag_stays_linear() -> Result<()> {
     assert!(start.elapsed().as_secs_f64() < 2.0);
     Ok(())
 }
+
+/// A linear expression over the variables `a`, `b` and `c`.
+#[derive(Clone)]
+enum Linear {
+    Var(usize),
+    Const(u64),
+    Neg(Box<Linear>),
+    MulConst(Box<Linear>, u64),
+    Add(Box<Linear>, Box<Linear>),
+    Sub(Box<Linear>, Box<Linear>),
+}
+
+const VARS: [&str; 3] = ["a", "b", "c"];
+
+impl Linear {
+    fn build<'c>(&self, ctx: &'c Context<'c>, w: u32) -> Result<AstRef<'c>> {
+        let mask = (1u64 << w) - 1;
+        Ok(match self {
+            Linear::Var(i) => ctx.bvs(VARS[*i], w)?,
+            Linear::Const(v) => bvv(ctx, v & mask, w),
+            Linear::Neg(x) => ctx.neg(x.build(ctx, w)?)?,
+            Linear::MulConst(x, k) => ctx.mul(x.build(ctx, w)?, bvv(ctx, k & mask, w))?,
+            Linear::Add(x, y) => ctx.add(x.build(ctx, w)?, y.build(ctx, w)?)?,
+            Linear::Sub(x, y) => ctx.sub(x.build(ctx, w)?, y.build(ctx, w)?)?,
+        })
+    }
+
+    /// The values of this expression under every assignment in `env`.
+    fn eval(&self, env: &[Vec<u64>; 3], mask: u64) -> Vec<u64> {
+        let zip = |x: &Linear, y: &Linear, f: fn(u64, u64) -> u64| -> Vec<u64> {
+            let (x, y) = (x.eval(env, mask), y.eval(env, mask));
+            x.iter().zip(&y).map(|(p, q)| f(*p, *q) & mask).collect()
+        };
+        match self {
+            Linear::Var(i) => env[*i].clone(),
+            Linear::Const(v) => vec![v & mask; env[0].len()],
+            Linear::Neg(x) => x
+                .eval(env, mask)
+                .iter()
+                .map(|p| p.wrapping_neg() & mask)
+                .collect(),
+            Linear::MulConst(x, k) => x
+                .eval(env, mask)
+                .iter()
+                .map(|p| p.wrapping_mul(*k) & mask)
+                .collect(),
+            Linear::Add(x, y) => zip(x, y, u64::wrapping_add),
+            Linear::Sub(x, y) => zip(x, y, u64::wrapping_sub),
+        }
+    }
+}
+
+/// The values of the simplified AST `e` under every assignment in `env`.
+fn eval_ast(e: &AstRef<'_>, env: &[Vec<u64>; 3], mask: u64) -> Vec<u64> {
+    let fold = |args: &[AstRef<'_>], f: fn(u64, u64) -> u64| -> Vec<u64> {
+        let mut acc = eval_ast(&args[0], env, mask);
+        for arg in &args[1..] {
+            let v = eval_ast(arg, env, mask);
+            acc.iter_mut()
+                .zip(&v)
+                .for_each(|(p, q)| *p = f(*p, *q) & mask);
+        }
+        acc
+    };
+    match e.op() {
+        AstOp::BVS(name, _) => env[VARS.iter().position(|v| *v == name.as_str()).unwrap()].clone(),
+        AstOp::BVV(v) => vec![v.to_u64().unwrap(); env[0].len()],
+        AstOp::Neg(x) => eval_ast(x, env, mask)
+            .iter()
+            .map(|p| p.wrapping_neg() & mask)
+            .collect(),
+        AstOp::Add(args) => fold(args, u64::wrapping_add),
+        AstOp::Mul(args) => fold(args, u64::wrapping_mul),
+        AstOp::Sub(x, y) => fold(&[x.clone(), y.clone()], u64::wrapping_sub),
+        op => panic!("unexpected operator in a simplified linear expression: {op:?}"),
+    }
+}
+
+#[test]
+fn test_cancellation_is_sound_exhaustive() -> Result<()> {
+    let leaves = [
+        Linear::Var(0),
+        Linear::Var(1),
+        Linear::Var(2),
+        Linear::Const(1),
+    ];
+    let binary = |pool: &[Linear]| -> Vec<Linear> {
+        let mut out = Vec::new();
+        for x in pool {
+            for y in pool {
+                out.push(Linear::Add(Box::new(x.clone()), Box::new(y.clone())));
+                out.push(Linear::Sub(Box::new(x.clone()), Box::new(y.clone())));
+            }
+        }
+        out
+    };
+    let mut pool = leaves.to_vec();
+    for i in 0..3 {
+        pool.push(Linear::Neg(Box::new(Linear::Var(i))));
+        pool.push(Linear::MulConst(Box::new(Linear::Var(i)), 3));
+    }
+    pool.extend(binary(&leaves));
+    let mut shapes = binary(&pool);
+    shapes.extend(pool.iter().map(|x| Linear::Neg(Box::new(x.clone()))));
+    shapes.extend(pool);
+
+    for w in 1..=4u32 {
+        let ctx = Context::new();
+        let mask = (1u64 << w) - 1;
+        // every assignment of `a`, `b` and `c`
+        let n = 1u64 << (3 * w);
+        let env: [Vec<u64>; 3] =
+            std::array::from_fn(|i| (0..n).map(|x| (x >> (i as u32 * w)) & mask).collect());
+        for (idx, shape) in shapes.iter().enumerate() {
+            let simplified = shape.build(&ctx, w)?.simplify()?;
+            assert!(
+                eval_ast(&simplified, &env, mask) == shape.eval(&env, mask),
+                "shape {idx} at width {w} simplifies to {simplified:?}"
+            );
+        }
+    }
+    Ok(())
+}
