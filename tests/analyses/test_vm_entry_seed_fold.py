@@ -7,7 +7,6 @@ __package__ = __package__ or "tests.analyses"  # pylint:disable=redefined-builti
 import os
 import tempfile
 import unittest
-from unittest import mock
 
 import pyvex
 from pyvex.const import U64
@@ -108,15 +107,15 @@ class TestEntrySeedFold(unittest.TestCase):
             path = os.path.join(tmpdir, "dump.json.gz")
             dump_decompilation_input(func, self.proj, path, vm_deobfuscation=True)
             results = {}
-            for env in ("1", "0"):
-                with mock.patch.dict(os.environ, {"PUSHAN_ENTRY_SEEDS": env}):
-                    fresh = _project()
-                    loaded, _ = load_decompilation_input(fresh, path)
-                    (n,) = [x for x in loaded.transition_graph.nodes() if getattr(x, "irsb", None) is not None]
-                    results[env] = _consts(n.irsb)
-        assert results == {"1": {0: VIP, 5: 0x5A ^ KEY}, "0": {}}
+            for enabled in (True, False):
+                fresh = _project()
+                fresh.vm_deob_entry_seeds = enabled
+                loaded, _ = load_decompilation_input(fresh, path)
+                (n,) = [x for x in loaded.transition_graph.nodes() if getattr(x, "irsb", None) is not None]
+                results[enabled] = _consts(n.irsb)
+        assert results == {True: {0: VIP, 5: 0x5A ^ KEY}, False: {}}
         # the in-process path folds the same tmps
-        assert apply_seeded_fold(self.proj, [node]) == 1 and _consts(node.irsb) == results["1"]
+        assert apply_seeded_fold(self.proj, [node]) == 1 and _consts(node.irsb) == results[True]
 
 
 if __name__ == "__main__":

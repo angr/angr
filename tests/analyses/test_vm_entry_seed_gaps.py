@@ -4,11 +4,9 @@ from __future__ import annotations
 
 __package__ = __package__ or "tests.analyses"  # pylint:disable=redefined-builtin
 
-import os
 import pickle
 import tempfile
 import unittest
-from unittest import mock
 
 import networkx
 import pyvex
@@ -38,9 +36,10 @@ def _project():
     return angr.load_shellcode(b"\x90" * 0x40, "AMD64", load_address=0x1000)
 
 
-def _analysis(project):
+def _analysis(project, checkpoint_dir):
     self = VMDeobfuscation.__new__(VMDeobfuscation)
     self.project = project
+    self._checkpoint_dir = checkpoint_dir
     self.start_addr = self.vm_start_addr = 0x1000
     self.deobfuscation_start_addr = self.deobfuscation_end_addr = None
     self.vm_function_extent = self.vm_entry_sites = None
@@ -49,9 +48,9 @@ def _analysis(project):
 
 class TestOldCheckpointTurnsSeedingOff(unittest.TestCase):
     def _resume(self, keep_seeds):
-        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"PUSHAN_CHECKPOINT_DIR": d}):
+        with tempfile.TemporaryDirectory() as d:
             p = _project()
-            a = _analysis(p)
+            a = _analysis(p, d)
             assert a._checkpoint_load("data_sens_cfg") is None
             p.vm_entry_seeds[BlockID(0x1000, None, "normal", vm_vpc=7)] = dict(SEEDS)
             a._checkpoint_save(_CFG(), "data_sens_cfg")
@@ -64,7 +63,7 @@ class TestOldCheckpointTurnsSeedingOff(unittest.TestCase):
                 with open(path, "wb") as f:
                     pickle.dump(saved, f)
             p2 = _project()
-            assert _analysis(p2)._checkpoint_load("data_sens_cfg") is not None
+            assert _analysis(p2, d)._checkpoint_load("data_sens_cfg") is not None
             return p2
 
     def test_checkpoint_with_seeds_keeps_seeding_on(self):
@@ -77,7 +76,7 @@ class TestOldCheckpointTurnsSeedingOff(unittest.TestCase):
 class TestSplitCopiesAreNotSeeded(unittest.TestCase):
     def test_synthesized_block_ids_have_no_seeds(self):
         p = _project()
-        a = _analysis(p)
+        a = _analysis(p, None)
         cfg = _CFG(p)
         irsb = p.factory.block(0x1000, 1).vex
 

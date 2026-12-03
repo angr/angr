@@ -5,7 +5,6 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses"  # pylint:disable=redefined-builtin
 
 import unittest
-import unittest.mock
 
 import archinfo
 import networkx
@@ -167,12 +166,9 @@ class TestJoinBasicBlocks(unittest.TestCase):
 
     def test_pass_check(self):
         cfg, _ = self._cfg(_first(), _drop(_second(), _defines(3)))
-        with unittest.mock.patch.dict("os.environ", {"VM_TMP_CHECK": "1"}):
-            with self.assertRaises(DanglingTmpError) as cm:
-                _check_vex_tmps(cfg, "some_pass")
-        assert "some_pass" in str(cm.exception) and cm.exception.tmp == 3
-        with unittest.mock.patch.dict("os.environ", {"VM_TMP_CHECK": ""}):
+        with self.assertRaises(DanglingTmpError) as cm:
             _check_vex_tmps(cfg, "some_pass")
+        assert "some_pass" in str(cm.exception) and cm.exception.tmp == 3
 
 
 if __name__ == "__main__":

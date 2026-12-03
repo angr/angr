@@ -642,44 +642,10 @@ _BAS_BLOCK_ROUNDS = 64
 # the maximum number of store-to-load forwarding rounds per block
 _BLOCK_FIXPOINT_ROUNDS = 1000
 
-_vm_pass_dump_counter = 0
-
-
-def _dump_vex_cfg(result, name):
-    """
-    Write the IRSB of every node of the CFG that a pass returns to `$VM_PASS_DUMP/vm_pass_NN_<name>.txt`.
-    """
-    directory = os.environ.get("VM_PASS_DUMP")
-    if not directory:
-        return
-    cfg = result[0] if isinstance(result, tuple) else result
-    graph = getattr(cfg, "graph", None)
-    if graph is None:
-        return
-    global _vm_pass_dump_counter
-    _vm_pass_dump_counter += 1
-    os.makedirs(directory, exist_ok=True)
-    path = os.path.join(directory, f"vm_pass_{_vm_pass_dump_counter:02d}_{name}.txt")
-    with open(path, "w") as fp:
-        fp.write(f"nodes={graph.number_of_nodes()} edges={graph.number_of_edges()}\n")
-        for node in sorted(graph.nodes(), key=lambda n: (n.addr, str(getattr(n, "block_id", "")))):
-            irsb = getattr(node, "irsb", None)
-            succs = ", ".join(f"{s.addr:#x}" for s in graph.successors(node))
-            fp.write(f"\n## Node {node.addr:#x} {getattr(node, 'block_id', '')} -> [{succs}]\n")
-            if irsb is None:
-                fp.write("(no irsb)\n")
-                continue
-            for i, stmt in enumerate(irsb.statements):
-                fp.write(f"{i:02d} | {stmt.pp_str(arch=irsb.arch, tyenv=irsb.tyenv)}\n")
-            fp.write(f"next: {irsb.next} ; {irsb.jumpkind}\n")
-
-
 def _check_vex_tmps(result, name):
     """
-    When `$VM_TMP_CHECK` is set, we raise DanglingTmpError if a block of the returned CFG reads an undefined tmp.
+    Raise DanglingTmpError if a block of the CFG that a pass returns reads an undefined tmp.
     """
-    if not os.environ.get("VM_TMP_CHECK"):
-        return
     cfg = result[0] if isinstance(result, tuple) else result
     graph = getattr(cfg, "graph", None)
     if graph is None:
@@ -758,8 +724,8 @@ def logtime(func):
             r = _call_with_frozen_heap(func, args, kwargs)
             changes = "" if changes_before is None else f" changes={owner._change_counter - changes_before}"
             l.info(f"Finished: {func.__name__}")
-            _dump_vex_cfg(r, func.__name__)
-            _check_vex_tmps(r, func.__name__)
+            if getattr(owner, "_check_dangling_tmps", False):
+                _check_vex_tmps(r, func.__name__)
             millisec = _t() - start
             sec = millisec / 1000
 
@@ -887,8 +853,20 @@ class VMDeobfuscation(Analysis):
                  ail_propagator_init_values=None, unroll_same_vpc_loop=False, byte_code_regions=None, min_entropy_threshold=5.00, use_mem_vpc_finder=False, hook_other_functions=False,
                  remove_vmp_semantically_same_branch=False, use_ctf_vpc_finder=False,
                  enable_pre_decompilation_vex_simplifications=False, artifacts_dir=None, symbolize_loop_heads=False,
-                 clobber_volatile_regs=False):
+                 clobber_volatile_regs=False, *, checkpoint_dir=None, resume_symbolizer_checkpoint=False,
+                 decompiler_fail_fast=False, check_dangling_tmps=False):
+        """
+        :param checkpoint_dir:                  Directory for the pickle checkpoints of the CFG phases. None disables
+                                                checkpoints.
+        :param resume_symbolizer_checkpoint:    Resume from the checkpoint of the symbolizer loop in `checkpoint_dir`.
+        :param decompiler_fail_fast:            Raise the exceptions of the decompiler.
+        :param check_dangling_tmps:             Raise DanglingTmpError when a timed pass returns a block that reads an
+                                                undefined tmp.
+        """
 
+        self._checkpoint_dir = checkpoint_dir
+        self._decompiler_fail_fast = decompiler_fail_fast
+        self._check_dangling_tmps = check_dangling_tmps
         self.project.vm_deobfuscation = True
         # With this option, stubbed callees leave caller-saved registers at 0. Callers may also set
         # `project.vm_deob_clobber_volatile` directly.
@@ -930,8 +908,7 @@ class VMDeobfuscation(Analysis):
         self.project.byte_code_regions=byte_code_regions
         self.project.min_entropy_threshold = min_entropy_threshold
         self.project.start_deobfuscation_immediately = start_deobfuscation_immediately
-        # We write diagnostics to the artifacts directory. The `artifacts_dir` argument takes priority over
-        # `$PUSHAN_ARTIFACTS_DIR`, and the default is the CWD.
+        # we write diagnostics to `artifacts_dir`, and the default is the CWD
         self.artifacts = artifact_store_for(self.project, artifacts_dir)
         self.hook_other_functions = hook_other_functions
         self.remove_vmp_semantically_same_branch = remove_vmp_semantically_same_branch
@@ -1067,25 +1044,20 @@ class VMDeobfuscation(Analysis):
             max_symbolizer_iterations = 0 if symbolize_loop_heads else 100
         # When we resume from the `initial_full_cfg` checkpoint, we skip the symbolizer loop below and the symbolizer
         # call that follows the loop.
-        # We only resume when `PUSHAN_CHECKPOINT_SYMBOLIZER` is set, because reaching definitions fails on the resumed
+        # We only resume when `resume_symbolizer_checkpoint` is set, because reaching definitions fails on the resumed
         # graph with "'NoneType' object has no attribute 'addr'".
-        _resume_full_cfg = (
-            self._checkpoint_load("initial_full_cfg")
-            if os.environ.get("PUSHAN_CHECKPOINT_SYMBOLIZER") else None
-        )
+        _resume_full_cfg = self._checkpoint_load("initial_full_cfg") if resume_symbolizer_checkpoint else None
         if _resume_full_cfg is not None:
             max_symbolizer_iterations = 0
         # A job whose inputs did not change since the previous pass replays its recorded successors. Set
-        # `vm_deob_exploration_memo` to False or `PUSHAN_EXPLORATION_MEMO` to 0 to disable the exploration memo.
+        # `vm_deob_exploration_memo` to False to disable the exploration memo.
         # A loop of two passes gets no exploration memo unless `vm_deob_exploration_memo_single_replay` is True.
         # Three project attributes bound the size of the exploration memo. `vm_deob_exploration_memo_max_records`
         # defaults to 30000. `vm_deob_exploration_memo_max_growth_gb` limits the RSS growth of this process. It defaults
         # to 16, and 0 means unbounded. `vm_deob_exploration_memo_min_available_gb` is a machine-wide floor that
-        # defaults to `min(32, MemTotal/4)`. The `PUSHAN_EXPLORATION_MEMO_*` environment variables override the project
-        # attributes.
-        def _memo_option(env, attr, default=None):
-            value = os.environ.get(env)
-            return getattr(self.project, attr, default) if value is None else value
+        # defaults to `min(32, MemTotal/4)`.
+        def _memo_option(attr, default=None):
+            return getattr(self.project, attr, default)
 
         def _gb(value):
             return int(float(value) * 2**30) if value not in (None, "") else None
@@ -1094,23 +1066,19 @@ class VMDeobfuscation(Analysis):
         # with `symbolize_loop_heads`, symbolizer passes run after the counted passes until no VM loop has an untried
         # head
         loop_head_mode = symbolize_loop_heads and _resume_full_cfg is None
-        memo_on = max_symbolizer_iterations > 1 and _project_bool_attr(self.project, "vm_deob_exploration_memo", True) \
-            and os.environ.get("PUSHAN_EXPLORATION_MEMO", "1").lower() not in {"0", "false", "no", "off"}
-        single_replay = _memo_option("PUSHAN_EXPLORATION_MEMO_SINGLE_REPLAY", "vm_deob_exploration_memo_single_replay",
-                                     False)
+        memo_on = max_symbolizer_iterations > 1 and _project_bool_attr(self.project, "vm_deob_exploration_memo", True)
+        single_replay = _memo_option("vm_deob_exploration_memo_single_replay", False)
         if isinstance(single_replay, str):
             single_replay = single_replay.lower() not in {"", "0", "false", "no", "off"}
         if memo_on and not ExplorationMemo.wanted(max_symbolizer_iterations, single_replay):
             l.info("exploration memo off: only one replay pass (max_symbolizer_iterations=%d)",
                    max_symbolizer_iterations)
         elif memo_on:
-            max_records = _memo_option("PUSHAN_EXPLORATION_MEMO_MAX_RECORDS", "vm_deob_exploration_memo_max_records")
+            max_records = _memo_option("vm_deob_exploration_memo_max_records")
             self._exploration_memo = ExplorationMemo(
-                min_available=_gb(_memo_option("PUSHAN_EXPLORATION_MEMO_MIN_AVAILABLE_GB",
-                                               "vm_deob_exploration_memo_min_available_gb")),
+                min_available=_gb(_memo_option("vm_deob_exploration_memo_min_available_gb")),
                 max_records=int(max_records) if max_records not in (None, "") else None,
-                max_growth=_gb(_memo_option("PUSHAN_EXPLORATION_MEMO_MAX_GROWTH_GB",
-                                            "vm_deob_exploration_memo_max_growth_gb")))
+                max_growth=_gb(_memo_option("vm_deob_exploration_memo_max_growth_gb")))
         #THe symbolizer should be run till all branches are explored.. Constant loops determine this
         tried_heads = set()  # all block ids that we have symbolized at so far
         tried_as_head = set()  # the tried block ids that we still track as loop heads
@@ -2436,7 +2404,7 @@ class VMDeobfuscation(Analysis):
     # Phase checkpoints
     #
     # The pipeline is a chain of transforms from a CFG to a CFG. A checkpoint saves the CFG at a phase boundary so
-    # that a later run can resume from that phase. Set `$PUSHAN_CHECKPOINT_DIR` to enable checkpoints.
+    # that a later run can resume from that phase. Set `checkpoint_dir` to enable checkpoints.
     #
 
     def _checkpoint_fingerprint(self):
@@ -2457,7 +2425,7 @@ class VMDeobfuscation(Analysis):
         return hashlib.sha1(repr(parts).encode()).hexdigest()[:12]
 
     def _checkpoint_path(self, name):
-        directory = os.environ.get("PUSHAN_CHECKPOINT_DIR")
+        directory = self._checkpoint_dir
         if not directory:
             return None
         os.makedirs(directory, exist_ok=True)
@@ -2833,8 +2801,8 @@ class VMDeobfuscation(Analysis):
         # Optionally, we dump the deobfuscated graph so that another angr version or a later run can decompile the
         # graph without repeating the deobfuscation.
         # Decompiler only raises its exceptions when `fail_fast` is set. Otherwise a failure only shows as a None
-        # `codegen`. Set `PUSHAN_DECOMP_FAIL_FAST` to 1 to raise the underlying error.
-        _fail_fast = os.environ.get("PUSHAN_DECOMP_FAIL_FAST", "").lower() in {"1", "true", "yes", "y"}
+        # `codegen`. Set `decompiler_fail_fast` to raise the underlying error.
+        _fail_fast = self._decompiler_fail_fast
 
         dump_path = getattr(self.project, "vm_deob_dump_path", None)
         # The dump keeps the plain-folded VEX and the entry seeds. The reader of the dump applies the seeded fold.
@@ -2866,7 +2834,7 @@ class VMDeobfuscation(Analysis):
             raise AngrRuntimeError(
                 f"decompilation of the deobfuscated function at {VM_1_func.addr:#x} produced no "
                 f"output (errors: {getattr(dec, 'errors', None)}); "
-                f"re-run with PUSHAN_DECOMP_FAIL_FAST=1 for the underlying exception"
+                f"re-run with decompiler_fail_fast=True for the underlying exception"
             )
         # This file stays in the CWD because run_fast_eval.sh copies the file out of the directory where the target
         # was launched. Do not write this file through `self.artifacts`.

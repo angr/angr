@@ -18,7 +18,6 @@ A general register that only holds a stack address is not an entry seed.
 from __future__ import annotations
 
 import logging
-import os
 
 import pyvex
 
@@ -353,8 +352,6 @@ def encode_seeds(seeds: dict | None, enc_int) -> list | None:
 
 
 def seeded_fold_enabled(project) -> bool:
-    if os.environ.get("PUSHAN_ENTRY_SEEDS", "1").lower() in {"0", "false", "no", "n"}:
-        return False
     return getattr(project, "vm_deob_entry_seeds", True)
 
 
