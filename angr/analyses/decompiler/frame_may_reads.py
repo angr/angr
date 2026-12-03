@@ -38,6 +38,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from contextlib import contextmanager
+from operator import is_
 
 from angr.ailment.block_walker import AILBlockViewer
 from angr.ailment.expression import (
@@ -1414,27 +1415,29 @@ class _Summary(AILBlockViewer):
         super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
 
-# maps the structural hash of a statement to the summary of the statement
-_SUMMARIES: dict = {}
+# maps the ID of a statement to the statement and the summary of the statement
+_SUMMARIES: dict[int, tuple] = {}
 _MAX_SUMMARIES = 1 << 18
 
 
 def _summary(stmt) -> tuple:
-    h = hash(stmt)
-    found = _SUMMARIES.get(h)
-    if found is None:
-        walker = _Summary()
-        walker.walk_statement(stmt)
-        found = (
-            tuple(walker.operands),
-            bool(walker.callees) or isinstance(stmt, DirtyStatement),
-            tuple(walker.sites),
-            frozenset(walker.taken),
-        )
-        if len(_SUMMARIES) >= _MAX_SUMMARIES:
-            _SUMMARIES.clear()
-        _SUMMARIES[h] = found
-    return found
+    key = id(stmt)
+    found = _SUMMARIES.get(key)
+    if found is not None and found[0] is stmt:
+        return found[1]
+    walker = _Summary()
+    walker.walk_statement(stmt)
+    summary = (
+        tuple(walker.operands),
+        bool(walker.callees) or isinstance(stmt, DirtyStatement),
+        tuple(walker.sites),
+        frozenset(walker.taken),
+    )
+    if len(_SUMMARIES) >= _MAX_SUMMARIES:
+        _SUMMARIES.clear()
+    # the entry keeps the statement alive, so no other statement gets its ID
+    _SUMMARIES[key] = (stmt, summary)
+    return summary
 
 
 class _Reads:
@@ -1526,8 +1529,15 @@ _last_call: tuple | None = None
 
 
 def _snapshot(blocks: dict) -> list:
-    # the snapshot keeps the order of the blocks and the structural hash of each statement
-    return [(key, tuple(hash(stmt) for stmt in block.statements)) for key, block in blocks.items()]
+    # the snapshot keeps the order of the blocks and the statements of each block
+    return [(key, tuple(block.statements)) for key, block in blocks.items()]
+
+
+def _same_snapshot(a: list, b: list) -> bool:
+    # statements are immutable, so we compare them by identity
+    return len(a) == len(b) and all(
+        ka == kb and len(sa) == len(sb) and all(map(is_, sa, sb)) for (ka, sa), (kb, sb) in zip(a, b)
+    )
 
 
 def frame_read_vvars_for(blocks: dict, succs: dict, layout=None, context_private=None, regs=None) -> set[int]:
@@ -1540,7 +1550,13 @@ def frame_read_vvars_for(blocks: dict, succs: dict, layout=None, context_private
     global _last_call  # pylint:disable=global-statement
     last = _last_call
     snapshot = _snapshot(blocks)
-    if last is not None and last[2] is layout and last[1] == succs and last[0] == snapshot and last[4] == regs:
+    if (
+        last is not None
+        and last[2] is layout
+        and last[1] == succs
+        and last[4] == regs
+        and _same_snapshot(last[0], snapshot)
+    ):
         return set(last[3])
     hidden = layout.in_region if layout and context_private is not None and context_private() else None
     result = frame_read_vvars(blocks, succs, hidden, regs=regs)
