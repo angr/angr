@@ -7,6 +7,7 @@ import networkx
 
 from angr import ailment
 from angr import claripy
+from angr import sim_options
 import pyvex
 from angr.utils.graph import GraphUtils, as_networkx
 from angr.claripy.errors import ClaripySolverInterruptError
@@ -784,6 +785,7 @@ class PropagatorVEXState(PropagatorState):
         # using the solver to evaluate values
         state0.globals['orig_state_copy'] = state0.copy()
         state1.globals['orig_state_copy'] = state1.copy()
+        state0.options.add(sim_options.MERGE_SOLVER_REPLACEMENTS)
         merged_stuff = state0.merge(state1, plugin_whitelist=['inspect', 'preconstrainer', 'globals', 'mem', 'heap', 'regs', 'solver', 'callstack', 'history', 'fs', 'scratch', 'memory', 'registers', 'libc', 'partial_symbolic_constraint_solver'])
         state0.globals['orig_state_copy'] = None
         state1.globals['orig_state_copy'] = None
@@ -1910,6 +1912,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                 if states[0].solver.eval_one(states[0].regs.sp) == states[1].solver.eval_one(states[1].regs.sp) and not split_same_ip_state:
                     states[0].globals['orig_state_copy'] = states[0].copy()
                     states[1].globals['orig_state_copy'] = states[1].copy()
+                    states[0].options.add(sim_options.MERGE_SOLVER_REPLACEMENTS)
                     merged_stuff = states[0].merge(states[1],
                                                 plugin_whitelist=['inspect', 'preconstrainer', 'globals', 'mem', 'heap',
                                                                   'regs', 'solver', 'callstack', 'history', 'fs', 'scratch',

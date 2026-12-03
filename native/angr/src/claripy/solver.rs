@@ -389,19 +389,6 @@ impl PySolver {
             merged_bound
         };
 
-        // A replacement solver's merge keeps every input's replacements. Data-sensitive
-        // analyses merge states whose solvers hold the concretizations they discovered;
-        // a merged solver that forgot them would answer with the symbolic forms again.
-        if let DynSolver::Replacement(..) = slf.borrow().inner {
-            let mut imported: HashMap<u64, AstRef<'static>> = slf.borrow().inner.replacements()?.clone();
-            for other in &others {
-                if let Ok(theirs) = other.borrow().inner.replacements() {
-                    imported.extend(theirs.iter().map(|(h, a)| (*h, a.clone())));
-                }
-            }
-            merged.borrow_mut().inner.import_replacements(&imported)?;
-        }
-
         Ok((
             matches!(
                 slf.borrow().inner,

@@ -212,6 +212,7 @@ class StorageState:
         for s in self.concrete_states:
             other_state = other.get_concrete_state(s.globals['cur_block_id'])
             if other_state is not None:
+                s.options.add(o.MERGE_SOLVER_REPLACEMENTS)
                 s = s.merge(other_state)
             merged.append(s[0])
         return merged
@@ -3132,6 +3133,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
         state_0 = jobs[0].state
         state_1 = jobs[1].state
 
+        state_0.options.add(o.MERGE_SOLVER_REPLACEMENTS)
         merged_state, merge_conditions, merging_occurred= state_0.merge(state_1)
 
         new_job = CFGJob(jobs[0].addr, merged_state, self._context_sensitivity_level, vm_vpc=jobs[0].vm_vpc,

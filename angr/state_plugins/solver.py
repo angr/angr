@@ -480,11 +480,19 @@ class SimSolver(SimStatePlugin, SupportsMerge):
 
     @error_converter
     def merge(self, others, merge_conditions, common_ancestor=None):  # pylint: disable=W0613
-        merging_occurred, self._stored_solver = self._solver.merge(
-            [oc._solver for oc in others],
+        ours = self._solver
+        theirs = [oc._solver for oc in others]
+        merging_occurred, merged = ours.merge(
+            theirs,
             merge_conditions,
             common_ancestor=common_ancestor._solver if common_ancestor is not None else None,
         )
+        if o.MERGE_SOLVER_REPLACEMENTS in self.state.options and isinstance(ours, claripy.SolverReplacement):
+            # the last solver wins when two solvers replace the same expression
+            for frontend in (ours, *theirs):
+                if isinstance(frontend, claripy.SolverReplacement):
+                    merged.import_replacements(frontend)
+        self._stored_solver = merged
         return merging_occurred
 
     #

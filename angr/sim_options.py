@@ -226,6 +226,11 @@ VALIDATE_APPROXIMATIONS = "VALIDATE_APPROXIMATIONS"
 # use an experimental replacement solver
 REPLACEMENT_SOLVER = "REPLACEMENT_SOLVER"
 
+# When states are merged, the merged replacement solver gets the replacements of every merged state. The replacement
+# of a later state overwrites the replacement of an earlier state for the same expression, so the caller must make
+# sure that the replacements are valid on every merged path.
+MERGE_SOLVER_REPLACEMENTS = "MERGE_SOLVER_REPLACEMENTS"
+
 # use a cache-less solver in claripy
 CACHELESS_SOLVER = "CACHELESS_SOLVER"
 

@@ -129,17 +129,31 @@ class TestReplacementSolverPushanApi(unittest.TestCase):
         self.assertEqual(len(a.replacements), 2)
         self.assertEqual(a.eval(x + y, 2), [3])
 
-    def test_merge_unions_replacements(self):
+    def test_merge_does_not_inherit_replacements(self):
         a = claripy.SolverReplacement(auto_replace=False)
         b = claripy.SolverReplacement(auto_replace=False)
         x, y = claripy.BVS("x", 8), claripy.BVS("y", 8)
         a.add_replacement(x, claripy.BVV(1, 8))
-        b.add_replacement(y, claripy.BVV(2, 8))
+        b.add_replacement(x, claripy.BVV(2, 8))
+        b.add_replacement(y, claripy.BVV(3, 8))
         c1, c2 = claripy.BoolS("c1"), claripy.BoolS("c2")
         merged_occurred, merged = a.merge([b], [c1, c2])
         self.assertTrue(merged_occurred)
-        self.assertEqual(len(merged.replacements), 2)
-        self.assertEqual(merged.eval(x + y, 2), [3])
+        self.assertIsInstance(merged, claripy.SolverReplacement)
+        self.assertEqual(merged.replacement_count, 0)
+        self.assertEqual(merged.replacements, {})
+        self.assertEqual(sorted(merged.eval(x, 3)), [0, 1, 2])
+
+    def test_merge_with_common_ancestor_keeps_ancestor_replacements(self):
+        ancestor = claripy.SolverReplacement(auto_replace=False)
+        x, y = claripy.BVS("x", 8), claripy.BVS("y", 8)
+        ancestor.add_replacement(x, claripy.BVV(1, 8))
+        a, b = ancestor.branch(), ancestor.branch()
+        a.add_replacement(y, claripy.BVV(2, 8))
+        b.add_replacement(y, claripy.BVV(3, 8))
+        c1, c2 = claripy.BoolS("c1"), claripy.BoolS("c2")
+        _, merged = a.merge([b], [c1, c2], common_ancestor=ancestor)
+        self.assertEqual(list(merged.replacements), [x.hash()])
 
 
 class TestLeafAsts(unittest.TestCase):
