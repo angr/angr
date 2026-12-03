@@ -12,6 +12,11 @@ from angr.ailment.expression import BinaryOp, Const, Register, Tmp, VEXCCallExpr
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment
 from angr.analyses.decompiler.peephole_optimizations import (
+    ALL_PEEPHOLE_OPTS,
+    EXPR_OPTS,
+    MULTI_STMT_OPTS,
+    STMT_OPTS,
+    VM_PEEPHOLE_OPTS,
     RemoveIdFlag,
     RemoveUnusedNdeps,
     vm_peephole_optimizations,
@@ -48,6 +53,11 @@ class TestRflagsCcallPeepholes(unittest.TestCase):
     def test_registered(self):
         opts = vm_peephole_optimizations()
         assert RemoveIdFlag in opts and RemoveUnusedNdeps in opts
+
+    def test_remove_id_flag_is_vm_only(self):
+        assert RemoveIdFlag in VM_PEEPHOLE_OPTS
+        for stock in (ALL_PEEPHOLE_OPTS, EXPR_OPTS, STMT_OPTS, MULTI_STMT_OPTS):
+            assert RemoveIdFlag not in stock
 
     def test_remove_id_flag_on_the_ccall(self):
         opt = RemoveIdFlag(self.proj, self.proj.kb, self.manager)
