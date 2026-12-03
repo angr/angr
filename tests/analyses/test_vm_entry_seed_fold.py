@@ -20,7 +20,7 @@ from angr.analyses.vm_deobfuscation.deobf_writer import dump_decompilation_input
 from angr.analyses.vm_deobfuscation.entry_seeds import apply_seeded_fold
 from angr.analyses.vm_deobfuscation.vex_concrete_fold import fold_concrete_tmps, seeded_fold_tmps
 from angr.knowledge_plugins.cfg.block_id import BlockID
-from angr.knowledge_plugins.cfg.cfg_node import CFGENode
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.knowledge_plugins.functions.function import Function
 
 ADDR = 0x1000
@@ -98,7 +98,7 @@ class TestEntrySeedFold(unittest.TestCase):
     def test_reader_applies_the_seeded_fold(self):
         self.proj.vm_entry_seeds[BID] = self.seeds
         model = self.proj.kb.cfgs.new_model("deobf_graph")
-        node = CFGENode(ADDR, 1, model, irsb=self.irsb, block_id=BID, function_address=ADDR)
+        node = VMCFGENode(ADDR, 1, model, irsb=self.irsb, block_id=BID, function_address=ADDR)
         func = Function(self.proj.kb.functions, ADDR, "VM_1", None, is_simprocedure=False)
         self.proj.kb.functions[func.addr] = func
         func.register_node(True, node)

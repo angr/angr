@@ -10,7 +10,7 @@ import pyvex
 
 import angr
 from angr.analyses.cfg.vm_cfg_model import VMCFGModel
-from angr.knowledge_plugins.cfg.cfg_node import CFGENode
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 
 from .test_vm_deob_dae_fixpoint import _analysis
 
@@ -41,7 +41,7 @@ class TestDaeEmptyBlocks(unittest.TestCase):
         exit_ = _block(arch, 0x1030, live(0x5010), ["Ity_I64"], _u64(0x1040))
 
         model = VMCFGModel("test", cfg_manager=proj.kb.cfgs, addr_type="block_id")
-        nodes = [CFGENode(b.addr, 4, model, irsb=b, block_id=i + 1) for i, b in enumerate((entry, body, test, exit_))]
+        nodes = [VMCFGENode(b.addr, 4, model, irsb=b, block_id=i + 1) for i, b in enumerate((entry, body, test, exit_))]
         for n in nodes:
             model.add_node(n.addr, n)
         n_entry, n_body, n_test, n_exit = nodes

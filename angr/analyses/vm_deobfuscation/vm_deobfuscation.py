@@ -39,7 +39,8 @@ from angr.code_location import CodeLocation, ExternalCodeLocation
 from angr.engines import UberEngine
 from angr.analyses.reaching_definitions.function_handler import FunctionHandler
 from angr.analyses.reaching_definitions.subject import Subject
-from angr.knowledge_plugins.cfg.cfg_node import CFGENode, _clone_ir
+from angr.knowledge_plugins.cfg.cfg_node import _clone_ir
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.knowledge_plugins.key_definitions.atoms import Tmp, Register, MemoryLocation
 from angr.knowledge_plugins.key_definitions.constants import OP_AFTER, ObservationPointType
 from angr.errors import SimMemoryMissingError, SimSolverError, SimValueError
@@ -2485,7 +2486,7 @@ class VMDeobfuscation(Analysis):
                                    old_node.block_id.jump_type, new_vm_vpc)
             # we recorded no arrival for this copy, and the block id may also be the name of another explored block
             self.project.vm_entry_seeds[new_block_id] = None
-            new_cur_node = CFGENode(old_node.addr,
+            new_cur_node = VMCFGENode(old_node.addr,
                                     old_node.size,
                                     cfg,
                                     simprocedure_name=old_node.simprocedure_name,
@@ -2727,7 +2728,7 @@ class VMDeobfuscation(Analysis):
         for node in nodes:
             if getattr(node, "block_id", None) is not None:
                 node.block_id._hash = None
-        # CFGModel drops its manager when it is pickled, and `CFGENode.block` needs the project of the manager.
+        # CFGModel drops its manager when it is pickled, and `VMCFGENode.block` needs the project of the manager.
         # We restore the manager here.
         model = new_cfg if hasattr(new_cfg, "nodes") else getattr(new_cfg, "model", None)
         if model is not None and getattr(model, "_cfg_manager", None) is None:
@@ -3380,7 +3381,7 @@ class VMDeobfuscation(Analysis):
                                            direct_next=old_node.irsb.direct_next,
                                            jumpkind=new_jumpkind,
                                            size=synthetic_size)
-        new_cur_node = CFGENode(new_addr,
+        new_cur_node = VMCFGENode(new_addr,
                                 synthetic_size,
                                 new_model,
                                 simprocedure_name=old_node.simprocedure_name,
@@ -7421,7 +7422,7 @@ class VMDeobfuscation(Analysis):
 
             print(data['jumpkind'])
             if "Ijk_FakeRet" != data['jumpkind']:
-                new_src = CFGENode(irsb=copy.deepcopy(src.irsb),
+                new_src = VMCFGENode(irsb=copy.deepcopy(src.irsb),
                                     block_id=copy.deepcopy(src.block_id),
                                     size=copy.deepcopy(src.size),
                                     vm_vpc=copy.deepcopy(src.vm_vpc),
@@ -7434,7 +7435,7 @@ class VMDeobfuscation(Analysis):
                                     final_states=None,
                                     cfg=new_model)
 
-                new_dst = CFGENode(irsb=copy.deepcopy(dst.irsb),
+                new_dst = VMCFGENode(irsb=copy.deepcopy(dst.irsb),
                                     block_id=copy.deepcopy(dst.block_id),
                                     size=copy.deepcopy(dst.size),
                                     vm_vpc=copy.deepcopy(dst.vm_vpc),
@@ -7478,7 +7479,7 @@ class VMDeobfuscation(Analysis):
         new_cfg_graph = new_model.graph
 
         # All four call sites drop the source graph afterwards, so the new nodes take over the IRSBs of the source
-        # graph by default. `irsb_owned` keeps CFGENode from cloning the IRSBs again.
+        # graph by default. `irsb_owned` keeps VMCFGENode from cloning the IRSBs again.
         copy_irsbs = _project_bool_attr(self.project, "vm_deob_copy_irsbs_on_model_rebuild", False)
         # an exploration-memo record keeps the IRSB of its node, which the next pass must see unedited
         memo = getattr(self, "_exploration_memo", None)
@@ -7486,7 +7487,7 @@ class VMDeobfuscation(Analysis):
         for node in old_graph.nodes():
             if "PathTerminator" not in str(node.name):
                 take_over = not copy_irsbs and id(node.irsb) not in memo_held
-                new_node = CFGENode(irsb=copy.deepcopy(node.irsb) if copy_irsbs else node.irsb,
+                new_node = VMCFGENode(irsb=copy.deepcopy(node.irsb) if copy_irsbs else node.irsb,
                                     irsb_owned=copy_irsbs or take_over,
                                     block_id=copy.deepcopy(node.block_id),
                                     size=node.size,
@@ -7532,7 +7533,7 @@ class VMDeobfuscation(Analysis):
         new_cfg_graph = new_model.graph
 
         for node in old_graph.nodes():
-            new_node = CFGENode(irsb=copy.deepcopy(node.irsb),
+            new_node = VMCFGENode(irsb=copy.deepcopy(node.irsb),
                                 block_id=copy.deepcopy(node.block_id),
                                 size=copy.deepcopy(node.size),
                                 vm_vpc=copy.deepcopy(node.vm_vpc),
@@ -7853,7 +7854,7 @@ class VMDeobfuscation(Analysis):
                                                    direct_next=node.irsb.direct_next,
                                                    jumpkind='Ijk_Borking',
                                                    size=100)
-                fake_node = CFGENode(0xdeadbeef, 100, cfg, irsb=fake_irsb)
+                fake_node = VMCFGENode(0xdeadbeef, 100, cfg, irsb=fake_irsb)
 
                 cfg.graph.add_edge(node, fake_node, jumpkind='Ijk_Boring')
 

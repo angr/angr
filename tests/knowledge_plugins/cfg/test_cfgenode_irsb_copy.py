@@ -5,13 +5,18 @@ from __future__ import annotations
 __package__ = __package__ or "tests.knowledge_plugins.cfg"  # pylint:disable=redefined-builtin
 
 import copy
+import pickle
 import unittest
 
 import archinfo
 import pyvex
 
+import angr
+
 from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU64
 from angr.knowledge_plugins.cfg.block_id import BlockID
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
+from angr.block import Block
 from angr.knowledge_plugins.cfg.cfg_node import CFGENode, clone_irsb
 
 # mov rax, 1; add rax, rbx; ret
@@ -37,7 +42,7 @@ def _put_index(irsb, data_type, value=None):
 class TestCFGENodeIRSBCopy(unittest.TestCase):
     def test_node_owns_a_copy_that_shares_the_arch(self):
         irsb = _lift(STRAIGHT)
-        node = CFGENode(0x401000, irsb.size, None, irsb=irsb, instruction_addrs=list(irsb.instruction_addresses))
+        node = VMCFGENode(0x401000, irsb.size, None, irsb=irsb, instruction_addrs=list(irsb.instruction_addresses))
 
         assert node.irsb is not irsb
         assert node.irsb.arch is irsb.arch
@@ -49,6 +54,49 @@ class TestCFGENodeIRSBCopy(unittest.TestCase):
         node.irsb.jumpkind = "Ijk_Boring"
         assert len(irsb.statements) > 1
         assert irsb.jumpkind == "Ijk_Ret"
+
+    def test_stock_node_does_not_keep_the_irsb(self):
+        irsb = _lift(STRAIGHT)
+        node = CFGENode(0x401000, irsb.size, None, irsb=irsb, vm_vpc=7)
+
+        assert node.irsb is None
+        assert list(node.instruction_addrs) == list(irsb.instruction_addresses)
+        assert "irsb" not in node.__getstate__()
+        loaded = pickle.loads(pickle.dumps(node))
+        assert type(loaded) is CFGENode
+        assert loaded.irsb is None
+        assert loaded.vm_vpc == 7
+
+    def test_owned_irsb_is_not_cloned(self):
+        irsb = _lift(STRAIGHT)
+        node = VMCFGENode(0x401000, irsb.size, None, irsb=irsb, irsb_owned=True)
+        assert node.irsb is irsb
+
+    def test_block_wraps_the_irsb_of_the_node(self):
+        proj = angr.load_shellcode(STRAIGHT, "amd64", load_address=0x401000)
+        model = proj.kb.cfgs.new_model("vm")
+        node = VMCFGENode(0x401000, len(STRAIGHT), model, irsb=_lift(STRAIGHT))
+        node.irsb.statements = node.irsb.statements[:1]
+
+        block = node.block
+        assert isinstance(block, Block)
+        assert block.vex is node.irsb
+
+    def test_pickle_and_copy_keep_the_class_the_irsb_and_the_vpc(self):
+        irsb = _lift(STRAIGHT)
+        bid = BlockID(0x401000, None, "normal", 7)
+        node = VMCFGENode(0x401000, irsb.size, None, irsb=irsb, block_id=bid, vm_vpc=7)
+
+        for other in (pickle.loads(pickle.dumps(node)), node.copy(), copy.copy(node)):
+            assert type(other) is VMCFGENode
+            assert other.vm_vpc == 7
+            assert other.irsb is not node.irsb
+            assert str(other.irsb) == str(irsb)
+            assert other == node and hash(other) == hash(node)
+
+        # a node of the base class with the same key is the same graph node
+        stock = CFGENode(0x401000, irsb.size, None, block_id=bid, vm_vpc=7)
+        assert stock == node and node == stock and hash(stock) == hash(node)
 
     def test_clone_matches_deepcopy(self):
         irsb = _lift(BRANCH)

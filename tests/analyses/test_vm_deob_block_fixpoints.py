@@ -11,7 +11,7 @@ import pyvex
 import angr
 from angr.analyses.cfg.vm_cfg_model import VMCFGModel
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
-from angr.knowledge_plugins.cfg.cfg_node import CFGENode
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 
 ADDR = 0x1000
 
@@ -48,7 +48,7 @@ def _block(proj, stmts, ntmps):
 
 def _cfg_with(irsb, proj):
     model = VMCFGModel("test", cfg_manager=proj.kb.cfgs, addr_type="block_id")
-    node = CFGENode(irsb.addr, irsb.size, model, irsb=irsb)
+    node = VMCFGENode(irsb.addr, irsb.size, model, irsb=irsb)
     model.add_node(irsb.addr, node)
     return model, node
 

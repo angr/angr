@@ -35,6 +35,7 @@ from ...sim_state import SimState
 from ...state_plugins.callstack import CallStack
 from ...state_plugins.sim_action import SimActionData
 from ...knowledge_plugins.cfg import CFGENode, IndirectJump
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from ...utils.constants import DEFAULT_STATEMENT
 from ..forward_analysis import ForwardAnalysis
 from ..forward_analysis.visitors.graph import GraphVisitor
@@ -2254,7 +2255,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):    # pylint: disabl
 
             is_thumb = isinstance(self.project.arch, ArchARM) and addr % 2 == 1
 
-            pt = CFGENode(self._block_id_addr(node_key),
+            pt = VMCFGENode(self._block_id_addr(node_key),
                           None,
                           self.model,
                           input_state=None,
@@ -3407,7 +3408,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):    # pylint: disabl
             if syscall is not None and sa['no_ret']:
                 no_ret = True
 
-            cfg_node = CFGENode(sim_successors.addr,
+            cfg_node = VMCFGENode(sim_successors.addr,
                                 None,
                                 self.model,
                                 callstack_key=call_stack.stack_suffix(self.context_sensitivity_level),
@@ -3424,7 +3425,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):    # pylint: disabl
                                 )
 
         else:
-            cfg_node = CFGENode(sim_successors.addr,
+            cfg_node = VMCFGENode(sim_successors.addr,
                                 sa['irsb_size'],
                                 self.model,
                                 callstack_key=call_stack.stack_suffix(self.context_sensitivity_level),

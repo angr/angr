@@ -11,7 +11,7 @@ import pyvex
 import angr
 from angr.analyses.cfg.vm_cfg_model import VMCFGModel
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
-from angr.knowledge_plugins.cfg.cfg_node import CFGENode
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 
 
 def _analysis(proj, start_addr):
@@ -51,7 +51,7 @@ def _dead_chain_block(proj, addr):
 
 def _cfg_with(proj, irsb):
     model = VMCFGModel("test", cfg_manager=proj.kb.cfgs, addr_type="block_id")
-    node = CFGENode(irsb.addr, irsb.size, model, irsb=irsb)
+    node = VMCFGENode(irsb.addr, irsb.size, model, irsb=irsb)
     model.add_node(irsb.addr, node)
     return model, node
 

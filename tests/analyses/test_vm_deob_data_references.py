@@ -10,7 +10,7 @@ import angr
 from angr.analyses.vm_deobfuscation.data_references import collect_data_references
 from angr.analyses.vm_deobfuscation.deobf_reader import load_decompilation_input
 from angr.analyses.vm_deobfuscation.deobf_writer import dump_decompilation_input
-from angr.knowledge_plugins.cfg.cfg_node import CFGENode
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.knowledge_plugins.cfg.memory_data import MemoryDataSort
 from angr.knowledge_plugins.functions.function import Function
 from tests.common import bin_location
@@ -46,7 +46,7 @@ class TestVMDeobDataReferences(TestCase):
                 pyvex.stmt.Put(pyvex.expr.Const(pyvex.const.U64(SYNTHETIC_ADDR + 0x10000)), rip),
             ],
         )
-        node = CFGENode(SYNTHETIC_ADDR, 1, model, irsb=irsb)
+        node = VMCFGENode(SYNTHETIC_ADDR, 1, model, irsb=irsb)
 
         added = collect_data_references(project, project.kb, model, [node])
 
@@ -63,7 +63,7 @@ class TestVMDeobDataReferences(TestCase):
         model = project.kb.cfgs.new_model("deobf_graph")
         rdi = project.arch.registers["rdi"][0]
         irsb = _irsb(project, [pyvex.stmt.Put(pyvex.expr.Const(pyvex.const.U64(WELCOME)), rdi)])
-        node = CFGENode(SYNTHETIC_ADDR, 1, model, irsb=irsb, function_address=SYNTHETIC_ADDR)
+        node = VMCFGENode(SYNTHETIC_ADDR, 1, model, irsb=irsb, function_address=SYNTHETIC_ADDR)
         func = Function(project.kb.functions, SYNTHETIC_ADDR, "VM_1", None, is_simprocedure=False)
         project.kb.functions[func.addr] = func
         func.register_node(True, node)

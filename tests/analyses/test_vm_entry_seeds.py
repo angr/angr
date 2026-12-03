@@ -15,7 +15,7 @@ from angr.analyses.vm_deobfuscation.deobf_reader import load_decompilation_input
 from angr.analyses.vm_deobfuscation.deobf_writer import dump_decompilation_input
 from angr.analyses.vm_deobfuscation.entry_seeds import seed_registers
 from angr.knowledge_plugins.cfg.block_id import BlockID
-from angr.knowledge_plugins.cfg.cfg_node import CFGENode
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.knowledge_plugins.functions.function import Function
 
 # a VMProtect-style handler that fetches a byte-code byte, decodes it with the rolling key, and pops the VM stack
@@ -79,7 +79,7 @@ class TestEntrySeedRecording(unittest.TestCase):
     def test_seeds_survive_the_dump(self):
         seeds = self._arrival()
         model = self.proj.kb.cfgs.new_model("deobf_graph")
-        node = CFGENode(ADDR, len(HANDLER), model, irsb=self.irsb, block_id=BID, function_address=ADDR)
+        node = VMCFGENode(ADDR, len(HANDLER), model, irsb=self.irsb, block_id=BID, function_address=ADDR)
         func = Function(self.proj.kb.functions, ADDR, "VM_1", None, is_simprocedure=False)
         self.proj.kb.functions[func.addr] = func
         func.register_node(True, node)
