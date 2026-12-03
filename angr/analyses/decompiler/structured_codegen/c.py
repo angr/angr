@@ -226,7 +226,11 @@ def int_operand_signedness(expr: CExpression) -> bool | None:
     """
     if isinstance(expr, CConstant):
         return None
-    if isinstance(expr, CBinaryOp) and expr.op in {"Add", "Sub", "Mul", "Div", "Mod", "And", "Or", "Xor", "Shl"}:
+    if (
+        isinstance(expr, CBinaryOp)
+        and not expr.floating_point
+        and expr.op in {"Add", "Sub", "Mul", "Div", "Mod", "And", "Or", "Xor", "Shl"}
+    ):
         lhs = int_operand_signedness(expr.lhs)
         rhs = int_operand_signedness(expr.rhs)
         if lhs is None:
@@ -293,6 +297,8 @@ def extract_terms(expr: CExpression) -> tuple[int, list[tuple[int, CExpression]]
     if isinstance(expr, CConstant) and isinstance(expr.value, int):
         return expr.value, []
     # elif isinstance(expr, CUnaryOp) and expr.op == 'Minus'
+    if isinstance(expr, CBinaryOp) and expr.floating_point:
+        return 0, [(1, expr)]
     if isinstance(expr, CBinaryOp) and expr.op == "Add":
         c1, t1 = extract_terms(expr.lhs)
         c2, t2 = extract_terms(expr.rhs)
@@ -2523,9 +2529,17 @@ class CBinaryOp(CExpression, BinaryOpNode):
     Binary operations.
     """
 
-    __slots__ = ("_cstyle_null_cmp", "common_type", "lhs", "op", "rhs", "signed")
+    __slots__ = ("_cstyle_null_cmp", "common_type", "floating_point", "lhs", "op", "rhs", "signed")
 
-    def __init__(self, op: str, lhs: CExpression, rhs: CExpression, signed: bool | None = None, **kwargs):
+    def __init__(
+        self,
+        op: str,
+        lhs: CExpression,
+        rhs: CExpression,
+        signed: bool | None = None,
+        floating_point: bool = False,
+        **kwargs,
+    ):
         super().__init__(**kwargs)
 
         self.op = op
@@ -2533,9 +2547,10 @@ class CBinaryOp(CExpression, BinaryOpNode):
         self.rhs = rhs
         # signedness of an integer ordering compare, division, or remainder; None when unknown
         self.signed = signed
+        self.floating_point = floating_point
         self._cstyle_null_cmp = self.codegen.cstyle_null_cmp
 
-        self.common_type = self.compute_common_type(self.op, self.lhs.type, self.rhs.type)
+        self.common_type = self.compute_common_type(self.op, self.lhs.type, self.rhs.type, floating_point)
         if self.op.startswith("Cmp") and not self.op.endswith("V"):
             # a lane-wise compare (CmpEQV, ...) yields a vector mask
             self._type = SimTypeChar().with_arch(self.codegen.project.arch)
@@ -2546,7 +2561,7 @@ class CBinaryOp(CExpression, BinaryOpNode):
             self._type = self.common_type
 
     @staticmethod
-    def compute_common_type(op: str, lhs_ty: SimType, rhs_ty: SimType) -> SimType:
+    def compute_common_type(op: str, lhs_ty: SimType, rhs_ty: SimType, floating_point: bool = False) -> SimType:
         # C spec https://www.open-std.org/jtc1/sc22/wg14/www/docs/n2596.pdf 6.3.1.8 Usual arithmetic conversions
         rhs_ptr = isinstance(rhs_ty, SimTypePointer)
         lhs_ptr = isinstance(lhs_ty, SimTypePointer)
@@ -2558,7 +2573,7 @@ class CBinaryOp(CExpression, BinaryOpNode):
         if rhs_cls:
             return rhs_ty
 
-        if op in ("Add", "Sub"):
+        if op in ("Add", "Sub") and not floating_point:
             if lhs_ptr and rhs_ptr:
                 return SimTypeLength().with_arch(rhs_ty._arch)
             if lhs_ptr:
@@ -5775,6 +5790,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             lhs,
             rhs,
             signed=op_signed,
+            floating_point=expr.floating_point,
             tags=expr.tags,
             codegen=self,
             collapsed=expr.depth > self.binop_depth_cutoff,
@@ -6394,7 +6410,8 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             if (
                 new_lhs is not obj.lhs
                 and not self._is_operand_sign_cast(obj, obj.lhs)
-                and CBinaryOp.compute_common_type(obj.op, new_lhs.type, obj.rhs.type) == obj.common_type
+                and CBinaryOp.compute_common_type(obj.op, new_lhs.type, obj.rhs.type, obj.floating_point)
+                == obj.common_type
             ):
                 obj.lhs = new_lhs
             else:
@@ -6403,7 +6420,8 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
                 if (
                     new_rhs is not obj.rhs
                     and not self._is_operand_sign_cast(obj, obj.rhs)
-                    and CBinaryOp.compute_common_type(obj.op, obj.lhs.type, new_rhs.type) == obj.common_type
+                    and CBinaryOp.compute_common_type(obj.op, obj.lhs.type, new_rhs.type, obj.floating_point)
+                    == obj.common_type
                 ):
                     obj.rhs = new_rhs
                 else:
@@ -6466,6 +6484,7 @@ class PointerArithmeticFixer(CStructuredCodeWalker):
         obj: CBinaryOp = super().handle_CBinaryOp(obj)
         if (
             obj.op in ("Add", "Sub")
+            and not obj.floating_point
             and isinstance(obj.type, SimTypePointer)
             and not isinstance(obj.type.pts_to, SimTypeBottom)
         ):
