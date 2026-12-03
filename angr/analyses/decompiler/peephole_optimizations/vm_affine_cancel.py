@@ -13,7 +13,7 @@ from angr.ailment.expression import (
 )
 from angr.utils.ail import BlockDefs
 
-from .base import PeepholeOptimizationExprBase
+from .base import PeepholeOptimizationExprBase, skip_side_effects
 
 
 def _complemented(expr: Expression, bits: int) -> tuple[int, Expression] | None:
@@ -175,6 +175,7 @@ class AffineVVarCancel(PeepholeOptimizationExprBase):
     NAME = "Cancel variables whose definitions differ by a constant"
     expr_classes = (BinaryOp,)
 
+    @skip_side_effects
     def optimize(self, expr: BinaryOp, *, block_defs: BlockDefs | None = None, **kwargs):
         if expr.op not in {"Add", "Sub"} or expr.floating_point or block_defs is None or block_defs.all_defs is None:
             return None

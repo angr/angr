@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from angr.ailment.expression import VEXCCallExpression, BinaryOp, Const, Tmp, VirtualVariable
-from angr.utils.ail import BlockDefs
+from angr.utils.ail import BlockDefs, is_side_effect_free
 
 from .base import PeepholeOptimizationExprBase
 
@@ -22,7 +22,7 @@ class RemoveIdFlag(PeepholeOptimizationExprBase):
         mask = expr.operands[1].operands[1]
         if not (isinstance(mask, Const) and mask.is_int and mask.value_int in _ID_AC_D_MASKS):
             return None
-        if self._is_rflags_all(expr.operands[0], block, block_defs):
+        if self._is_rflags_all(expr.operands[0], block, block_defs) and is_side_effect_free(expr.operands[1]):
             return expr.operands[0]
         return None
 

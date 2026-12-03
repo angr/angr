@@ -6,7 +6,7 @@ import archinfo
 
 from angr.ailment.expression import BinaryOp, Const, Convert, Expression, Extract, Insert, UnaryOp
 
-from .base import PeepholeOptimizationExprBase
+from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .known_bits import block_defs_resolver, frame_regs, known_bits
 from .masked_insert import _extract_shift, _insert_shift, _visibly_fp
 
@@ -154,6 +154,7 @@ class VMInsertSimplifier(PeepholeOptimizationExprBase):
     NAME = "Fold self-referential partial-register Inserts"
     expr_classes = (Insert, Convert, BinaryOp)
 
+    @skip_side_effects
     def optimize(self, expr: Expression, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
         if isinstance(expr, Insert):
             return self._optimize_insert(expr, block_defs, (block, stmt_idx))

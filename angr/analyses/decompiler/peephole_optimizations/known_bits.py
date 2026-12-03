@@ -18,7 +18,7 @@ from angr.ailment.expression import (
 from angr.analyses.decompiler.ccall_rewriters.flags_word import flag_bits, flags_word_ccall, flags_word_support
 from angr.utils.ail import BlockDefs, GraphVVarDefs
 
-from .base import PeepholeOptimizationExprBase
+from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .masked_insert import _insert_shift
 
 _MAX_DEPTH = 24
@@ -343,6 +343,7 @@ class KnownBitsAndMask(PeepholeOptimizationExprBase):
     NAME = "x & C => constant for known bits"
     expr_classes = (BinaryOp,)
 
+    @skip_side_effects
     def optimize(self, expr: BinaryOp, *, block_defs: BlockDefs | None = None, block=None, stmt_idx=None, **kwargs):
         if expr.op != "And" or expr.floating_point or expr.vector_count:
             return None
@@ -371,6 +372,7 @@ class KnownBitsITECondition(PeepholeOptimizationExprBase):
     NAME = "c ? a : b => a or b for a condition of known bits"
     expr_classes = (ITE,)
 
+    @skip_side_effects
     def optimize(self, expr: ITE, *, block_defs: BlockDefs | None = None, block=None, stmt_idx=None, **kwargs):
         if expr.cond.bits != 1 or isinstance(expr.cond, Const):
             return None

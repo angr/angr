@@ -1,4 +1,5 @@
 from angr.ailment.expression import BinaryOp, Const, UnaryOp
+from angr.utils.ail import is_side_effect_free
 
 from .base import PeepholeOptimizationExprBase
 
@@ -54,7 +55,8 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
     @staticmethod
     def _append_or_cancel(terms, term) -> bool:
         for idx, existing in enumerate(terms):
-            if term.likes(existing):
+            # two equal calls are two evaluations, so we keep both
+            if term.likes(existing) and is_side_effect_free(term):
                 del terms[idx]
                 return True
         terms.append(term)
@@ -194,7 +196,7 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
                 return True
             elif sign > 0:
                 for idx, existing in enumerate(negative):
-                    if item.likes(existing):
+                    if item.likes(existing) and is_side_effect_free(item):
                         del negative[idx]
                         canceled = True
                         return True
@@ -202,7 +204,7 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
                 return True
             else:
                 for idx, existing in enumerate(positive):
-                    if item.likes(existing):
+                    if item.likes(existing) and is_side_effect_free(item):
                         del positive[idx]
                         canceled = True
                         return True

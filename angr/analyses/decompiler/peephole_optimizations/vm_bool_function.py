@@ -16,7 +16,7 @@ from angr.ailment.expression import (
 from angr.analyses.decompiler.ccall_rewriters.flags_word import FlagsWordBuilder, flags_word_ccall
 from angr.utils.ail import BlockDefs
 
-from .base import PeepholeOptimizationExprBase
+from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .constant_derefs import ReadOnlyConstantDereferences
 from .known_bits import block_defs_resolver, known_bits
 from .masked_insert import _extract_shift
@@ -423,6 +423,7 @@ class SingleBoolToITE(PeepholeOptimizationExprBase):
     NAME = "f(b) => b ? f(1) : f(0) for a value of one boolean"
     expr_classes = (BinaryOp, UnaryOp, Convert, Load)
 
+    @skip_side_effects
     def optimize(self, expr: Expression, *, block_defs: BlockDefs | None = None, **kwargs):
         if not (isinstance(expr, Load) or expr.bits == 1):
             # We only rewrite what a selection ends in, which is a load from one of two addresses or a branch

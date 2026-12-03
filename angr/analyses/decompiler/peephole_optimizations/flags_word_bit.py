@@ -3,7 +3,7 @@ from __future__ import annotations
 from angr.ailment import AILBlockViewer
 from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Expression, UnaryOp, VirtualVariable
 
-from .base import PeepholeOptimizationExprBase
+from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .bool_scaled_mask import _int_const, _log2
 from .known_bits import block_defs_resolver, frame_regs, known_bits
 
@@ -360,6 +360,7 @@ class FlagsWordBitThroughVVar(PeepholeOptimizationExprBase):
             r = Convert(self.manager.next_atom(), 1, expr.bits, False, r, **expr.tags)
         return r
 
+    @skip_side_effects
     def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
         if expr.floating_point or block_defs is None or block_defs.all_defs is None:
             return None

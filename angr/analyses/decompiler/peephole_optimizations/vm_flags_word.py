@@ -6,7 +6,7 @@ from angr.ailment.statement import Assignment, ConditionalJump, Label
 from angr.analyses.decompiler.ccall_rewriters.flags_word import FlagsWordBuilder, flag_bits, flags_word_ccall
 from angr.utils.ail import BlockDefs
 
-from .base import PeepholeOptimizationExprBase
+from .base import PeepholeOptimizationExprBase, skip_side_effects
 
 
 class _MayWriteMemory(AILBlockViewer):
@@ -125,6 +125,7 @@ class ExpandMaskedFlagsWord(PeepholeOptimizationExprBase):
     NAME = "Expand masked x86 flags words"
     expr_classes = (BinaryOp,)
 
+    @skip_side_effects
     def optimize(self, expr: BinaryOp, *, stmt_idx=None, block=None, block_defs: BlockDefs | None = None, **kwargs):
         if expr.op != "And" or expr.floating_point:
             return None

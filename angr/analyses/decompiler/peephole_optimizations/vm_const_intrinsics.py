@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from angr.ailment.expression import ITE, BinaryOp, Call, Const, Convert, UnaryOp
+from angr.utils.ail import is_side_effect_free
 
 from .base import PeepholeOptimizationExprBase
 
@@ -189,7 +190,7 @@ class CarryOfConstAdd(PeepholeOptimizationExprBase):
             return None
         value = c.value_int & ((1 << bits) - 1)
         if value == 0:
-            return Const(expr.idx, 0, expr.bits, **expr.tags)
+            return Const(expr.idx, 0, expr.bits, **expr.tags) if is_side_effect_free(x) else None
         bound = Const(self.manager.next_atom(), (1 << bits) - value, bits, **c.tags)
         cmp = BinaryOp(self.manager.next_atom(), "CmpGE", [x, bound], False, bits=1, **expr.tags)
         if expr.bits == 1:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from angr.ailment.expression import BinaryOp, Const, Convert, Expression, UnaryOp, VirtualVariable
 
-from .base import PeepholeOptimizationExprBase
+from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .flags_word_bit import VVarDefReader, _pure_vvars, frame_regs
 
 _COMMUTATIVE = frozenset({"Add", "And", "Or", "Xor", "Mul", "CmpEQ", "CmpNE", "LogicalAnd", "LogicalOr"})
@@ -197,6 +197,7 @@ class SignOverflowCompare(PeepholeOptimizationExprBase):
     NAME = "SF != OF => signed comparison"
     expr_classes = (BinaryOp,)
 
+    @skip_side_effects
     def optimize(self, expr: BinaryOp, **kwargs):
         signs = _sign_xor(expr)
         if signs is None or signs[0].bits != signs[1].bits:
@@ -342,6 +343,7 @@ class OrderedOrEqual(PeepholeOptimizationExprBase):
         "LogicalAnd": ("CmpNE", {"CmpGE": "CmpGT", "CmpLE": "CmpLT"}),
     }
 
+    @skip_side_effects
     def optimize(self, expr: BinaryOp, **kwargs):
         rule = self._RULES.get(expr.op)
         if rule is None:
@@ -378,6 +380,7 @@ class ComplementCompare(PeepholeOptimizationExprBase):
     NAME = "~a < ~b => b < a"
     expr_classes = (BinaryOp,)
 
+    @skip_side_effects
     def optimize(self, expr: BinaryOp, **kwargs):
         if expr.op not in _MIRROR or expr.floating_point:
             return None

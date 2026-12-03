@@ -7,20 +7,28 @@ from typing import TYPE_CHECKING
 from angr.ailment import AILBlockRewriter, AILBlockViewer, UnaryOp
 from angr.ailment.block import Block
 from angr.ailment.expression import (
+    BasePointerOffset,
     BinaryOp,
     Call,
+    ComboRegister,
     Const,
     Convert,
     DirtyExpression,
     Expression,
+    Extract,
     FunctionLikeMacro,
+    Insert,
+    IRegister,
     ITE,
     Load,
     MultiStatementExpression,
     Phi,
     Register,
+    Reinterpret,
     StackBaseOffset,
+    StringLiteral,
     Tmp,
+    VEXCCallExpression,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -671,6 +679,74 @@ def dirty_has_side_effects(expr: DirtyExpression) -> bool:
     duplicated nor moved. Placeholders for unsupported operations and the 80-bit load are pure.
     """
     return expr.mfx is not None and expr.callee not in _PURE_DIRTY_HELPERS
+
+
+_SIDE_EFFECT_FREE_ATOMS = (
+    Const,
+    VirtualVariable,
+    Tmp,
+    Register,
+    ComboRegister,
+    IRegister,
+    StackBaseOffset,
+    StringLiteral,
+    Phi,
+)
+_pure_call_targets: frozenset[str] | None = None
+
+
+def is_side_effect_free(expr: Expression) -> bool:
+    """
+    Check whether evaluating `expr` zero, one or two times in one statement makes no observable difference.
+    We reject calls other than pure intrinsics and flag helpers, dirty helpers with side effects, and expression
+    classes that we do not know.
+    """
+    global _pure_call_targets  # pylint:disable=global-statement
+    if isinstance(expr, _SIDE_EFFECT_FREE_ATOMS):
+        return True
+    if isinstance(expr, BinaryOp):
+        return is_side_effect_free(expr.operands[0]) and is_side_effect_free(expr.operands[1])
+    if isinstance(expr, (UnaryOp, Convert, Reinterpret)):
+        return is_side_effect_free(expr.operand)
+    if isinstance(expr, Load):
+        return (
+            is_side_effect_free(expr.addr)
+            and (expr.guard is None or is_side_effect_free(expr.guard))
+            and (expr.alt is None or is_side_effect_free(expr.alt))
+        )
+    if isinstance(expr, ITE):
+        return (
+            is_side_effect_free(expr.cond) and is_side_effect_free(expr.iftrue) and is_side_effect_free(expr.iffalse)
+        )
+    if isinstance(expr, Extract):
+        return is_side_effect_free(expr.base) and is_side_effect_free(expr.offset)
+    if isinstance(expr, Insert):
+        return (
+            is_side_effect_free(expr.base) and is_side_effect_free(expr.offset) and is_side_effect_free(expr.value)
+        )
+    if isinstance(expr, VEXCCallExpression):
+        return all(is_side_effect_free(o) for o in expr.operands)
+    if isinstance(expr, BasePointerOffset):
+        return not isinstance(expr.base, Expression) or is_side_effect_free(expr.base)
+    if isinstance(expr, DirtyExpression):
+        return (
+            not dirty_has_side_effects(expr)
+            and (expr.guard is None or is_side_effect_free(expr.guard))
+            and all(is_side_effect_free(o) for o in expr.operands)
+        )
+    if isinstance(expr, Call):
+        if _pure_call_targets is None:
+            # pylint:disable=import-outside-toplevel
+            from angr.analyses.decompiler.block_walkers import PURE_INTRINSIC_CALLS
+            from angr.analyses.s_propagator import _FLAG_HELPER_CALLS
+
+            _pure_call_targets = PURE_INTRINSIC_CALLS | _FLAG_HELPER_CALLS
+        return (
+            isinstance(expr.target, str)
+            and expr.target in _pure_call_targets
+            and all(is_side_effect_free(a) for a in expr.args or ())
+        )
+    return False
 
 
 def is_phi_assignment(stmt: Statement) -> bool:
