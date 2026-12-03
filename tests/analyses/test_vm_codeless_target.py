@@ -24,7 +24,7 @@ def _setup():
 class TestCodelessTarget(unittest.TestCase):
     def test_classification(self):
         fake, state = _setup()
-        f = lambda a, jk="Ijk_Ret": CFGVMDeobfuscation._is_codeless_target(fake, state, a, jk)  # noqa: E731
+        f = lambda a, jk="Ijk_Ret": CFGVMDeobfuscation._is_codeless_target(fake, state, a, jk)
         assert not f(0x1000)  # executable
         assert f(0x0)  # unmapped memory has symbolic bytes
         assert f(0x9000)  # zero-filled data

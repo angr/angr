@@ -59,7 +59,7 @@ class TestFlagBitsIntoConditions(unittest.TestCase):
 
     def _cond(self, mask):
         flags = VirtualVariable(next(self.idx), 2, 64, VirtualVariableCategory.TMP, oident=2)
-        use = lambda: VirtualVariable(next(self.idx), 2, 64, VirtualVariableCategory.TMP, oident=2)  # noqa: E731
+        use = lambda: VirtualVariable(next(self.idx), 2, 64, VirtualVariableCategory.TMP, oident=2)
         test = self._op(
             "CmpEQ",
             self._op("And", Convert(next(self.idx), 64, 32, False, use()), self._c(mask, 32), 32),

@@ -18,6 +18,7 @@ cannot tell F32 from F32i or F64 from F64i. The non-integer classes are F32, F32
 We store the raw `IRConst.value`, because PUSHAN builds V128 constants with full 128-bit values and not the
 16-bit byte mask of VEX. We store a float value as the hex bits of a double under `"fbits"` instead of `"value"`.
 """
+from __future__ import annotations
 
 import struct
 

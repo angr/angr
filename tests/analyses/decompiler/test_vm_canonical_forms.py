@@ -147,7 +147,7 @@ class TestCanonicalFormResolver(unittest.TestCase):
             ]
             return _resolve(self._keyed_load(defs, _tmp(3), _tmp(4), _c(0)))[2].resolved
 
-        store = lambda addr: Store(next(_ids), addr, _reg(8), 4, "Iend_LE", ins_addr=1)  # noqa:E731
+        store = lambda addr: Store(next(_ids), addr, _reg(8), 4, "Iend_LE", ins_addr=1)
         call = SideEffectStatement(next(_ids), Call(next(_ids), "rand", args=[], bits=32), ins_addr=1)
         assert run([]) == 1
         # a stack store cannot write G, and neither can a store to other bytes
@@ -165,7 +165,7 @@ class TestCanonicalFormResolver(unittest.TestCase):
         # v1 = Load(G); v2 = (Load(G) ^ k) ^ k  ==>  v2 = v1
         # We do not rewrite when a store to G is in between or when v1 is defined after v2.
         k = _op("Sub", _op("Xor", _reg(1), _c(0x5D)), _c(0x41))
-        keyed = lambda: _op("Xor", _op("Xor", _load(GLOBAL), k), _op("Sub", _op("Xor", _reg(1), _c(0x5D)), _c(0x41)))  # noqa
+        keyed = lambda: _op("Xor", _op("Xor", _load(GLOBAL), k), _op("Sub", _op("Xor", _reg(1), _c(0x5D)), _c(0x41)))
         holder = _def(_tmp(1), _load(GLOBAL))
         use = _def(_tmp(2), keyed())
         block = Block(0x1000, 1, statements=[holder, use, Return(next(_ids), [_tmp(2)])])
@@ -187,7 +187,7 @@ class TestCanonicalFormResolver(unittest.TestCase):
         _, repl, resolver = _resolve(block)
         assert resolver.resolved == 0 and not repl
         # two calls are two values
-        call = lambda: Call(next(_ids), "rand", args=[], bits=32)  # noqa:E731
+        call = lambda: Call(next(_ids), "rand", args=[], bits=32)
         defs = [_def(_tmp(3), _op("Add", call(), _c(1))), _def(_tmp(4), _op("Add", call(), _c(1)))]
         block = self._keyed_load(defs, _tmp(3), _tmp(4), _c(0))
         _, repl, resolver = _resolve(block)
@@ -195,7 +195,7 @@ class TestCanonicalFormResolver(unittest.TestCase):
 
     def test_stack_address_is_spelled_from_the_base_it_is_computed_from(self):
         # v2 = &frame + 0x100; Load(((v2 ^ k) ^ k) + 8)  ==>  Load(&frame + 0x108)
-        k = lambda: _op("Sub", _op("Xor", _reg(1), _c(0x5D)), _c(0x41))  # noqa:E731
+        k = lambda: _op("Sub", _op("Xor", _reg(1), _c(0x5D)), _c(0x41))
         frame = _ref(50, -904)
         addr = _op("Add", _op("Xor", _op("Xor", _tmp(2), k()), k()), _c(8))
         block = Block(

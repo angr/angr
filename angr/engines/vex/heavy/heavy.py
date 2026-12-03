@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import logging
 
-from angr.claripy.errors import ClaripySolverInterruptError
 import pyvex
 
 from angr import claripy, errors
 from angr import sim_options as o
+from angr.claripy.errors import ClaripySolverInterruptError
 from angr.engines.successors import SuccessorsEngine
 from angr.engines.vex.claripy.datalayer import ClaripyDataMixin, symbol
 from angr.engines.vex.lifter import VEXLifter

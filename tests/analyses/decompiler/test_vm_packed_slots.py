@@ -11,12 +11,12 @@ import networkx
 
 from angr.ailment.block import Block
 from angr.ailment.expression import (
+    ITE,
     BinaryOp,
     Call,
     Const,
     Convert,
     Extract,
-    ITE,
     Insert,
     Load,
     UnaryOp,

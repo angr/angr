@@ -1,33 +1,29 @@
+from __future__ import annotations
+
 import logging
 import weakref
 from collections import defaultdict
-from functools import reduce
-import copy
 
-import networkx
-
-from angr import ailment
-from angr import claripy
-from angr import sim_options
 import pyvex
-from angr.utils.graph import GraphUtils
+
+from angr import ailment, claripy, sim_options
 from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU32, DataSensitiveU64
-from ...errors import SimUnsatError, SimValueError
+from angr.utils.graph import GraphUtils
+
 from ...code_location import CodeLocation
 from ...engines import HeavyVEXMixin
-
-from ...engines.successors import SimSuccessors
-from ...engines.vex import TrackActionsMixin, SimInspectMixin, HeavyResilienceMixin, SuperFastpathMixin
-from ...engines.unicorn import SimEngineUnicorn
 from ...engines.failure import SimEngineFailure
-from ...engines.syscall import SimEngineSyscall
 from ...engines.hook import HooksMixin
 from ...engines.soot import SootMixin
+from ...engines.successors import SimSuccessors
+from ...engines.syscall import SimEngineSyscall
+from ...engines.unicorn import SimEngineUnicorn
+from ...engines.vex import HeavyResilienceMixin, SimInspectMixin, SuperFastpathMixin, TrackActionsMixin
+from ...errors import SimUnsatError, SimValueError
 from .. import register_analysis
 from ..analysis import Analysis
-from ..cfg.cfg_vm_deobfuscation import StackTouchedAnnotation, DataRegionAnnotation, VMStackVariableAnnotation
-from ..forward_analysis.visitors.graph import GraphVisitor
 from ..forward_analysis import ForwardAnalysis
+from ..forward_analysis.visitors.graph import GraphVisitor
 from .values import TOP
 
 l = logging.getLogger(name=__name__)
@@ -423,7 +419,6 @@ class PropagatorVEXState(PropagatorState):
         merged_replacements = defaultdict(dict)
         for loc, vars_ in all_states[-1]._replacements.items():
             merged_replacements[loc] = vars_.copy()
-        merge_occurred = False
         for state in all_states[:-1]:
             if state is not None:
                 merged_replacements, _ = self._merge_replacements(merged_replacements, state._replacements)
@@ -441,7 +436,6 @@ class PropagatorVEXState(PropagatorState):
         :rtype:                             list
         """
 
-        merged = [ ]
         state0.options.add(sim_options.MERGE_SOLVER_REPLACEMENTS)
         merged_stuff = state0.merge(state1, plugin_whitelist=['inspect', 'preconstrainer', 'globals', 'mem', 'heap', 'regs', 'solver', 'callstack', 'history', 'fs', 'scratch', 'memory', 'registers', 'libc', 'partial_symbolic_constraint_solver'])
         return merged_stuff[0]
@@ -772,7 +766,7 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
 
                                 # we are doing eval_one because only when one soln exists unsafe replacements will happen
 
-                                k= new_state.partial_symbolic_constraint_solver.eval_one(new_state.partial_symbolic_constraint_solver._solver.apply_replacements(new_state.regs.ip))
+                                new_state.partial_symbolic_constraint_solver.eval_one(new_state.partial_symbolic_constraint_solver._solver.apply_replacements(new_state.regs.ip))
 
                                 new_state.regs.ip = new_state.partial_symbolic_constraint_solver.eval_one(new_state.regs.ip)
                                 new_state.scratch.target = new_state.partial_symbolic_constraint_solver.eval_one(new_state.scratch.target)

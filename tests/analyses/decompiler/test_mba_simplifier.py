@@ -153,6 +153,7 @@ class TestComposedMBASimplifier(unittest.TestCase):
 
     def _graph(self):
         import networkx
+
         from angr.ailment.block import Block
         from angr.ailment.expression import VirtualVariable, VirtualVariableCategory
         from angr.ailment.statement import Assignment
@@ -207,6 +208,7 @@ class TestComposedSynthesis(unittest.TestCase):
 
     def _chain(self, obfuscate):
         import networkx
+
         from angr.ailment.block import Block
         from angr.ailment.expression import VirtualVariable, VirtualVariableCategory
         from angr.ailment.statement import Assignment
@@ -254,6 +256,7 @@ class TestComposedSynthesis(unittest.TestCase):
     def test_refuses_when_the_space_was_only_sampled(self):
         """A match on samples is not a proof, so we must not act on the match."""
         import networkx
+
         from angr.ailment.block import Block
         from angr.ailment.expression import VirtualVariable, VirtualVariableCategory
         from angr.ailment.statement import Assignment
@@ -275,6 +278,7 @@ class TestComposedCaching(unittest.TestCase):
 
     def _graph(self):
         import networkx
+
         from angr.ailment.block import Block
         from angr.ailment.expression import VirtualVariable, VirtualVariableCategory
         from angr.ailment.statement import Assignment

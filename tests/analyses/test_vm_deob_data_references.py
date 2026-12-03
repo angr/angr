@@ -7,10 +7,10 @@ from unittest import TestCase, main
 import pyvex
 
 import angr
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.analyses.vm_deobfuscation.data_references import collect_data_references
 from angr.analyses.vm_deobfuscation.deobf_reader import load_decompilation_input
 from angr.analyses.vm_deobfuscation.deobf_writer import dump_decompilation_input
-from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.knowledge_plugins.cfg.memory_data import MemoryDataSort
 from angr.knowledge_plugins.functions.function import Function
 from tests.common import bin_location

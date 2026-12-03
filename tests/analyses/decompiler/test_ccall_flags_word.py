@@ -84,7 +84,7 @@ class TestFlagsWord(unittest.TestCase):
         proj = angr.load_shellcode(b"\x90", "X86")
         m = Manager()
         opt = ExpandMaskedFlagsWord(proj, proj.kb, m)
-        c = lambda v, bits=32: Const(m.next_atom(), v, bits)  # noqa: E731
+        c = lambda v, bits=32: Const(m.next_atom(), v, bits)
         reg = Register(m.next_atom(), 16, 32)
         load = Load(m.next_atom(), c(0x404000), 4, "Iend_LE")
         vvar = VirtualVariable(m.next_atom(), 7, 32, VirtualVariableCategory.TMP, oident=7)
@@ -123,8 +123,8 @@ class TestFlagsWord(unittest.TestCase):
         proj = angr.load_shellcode(b"\x90", "X86")
         m = Manager()
         opt = ExpandMaskedFlagsWord(proj, proj.kb, m)
-        c = lambda v: Const(m.next_atom(), v, 32)  # noqa: E731
-        v = lambda i: VirtualVariable(m.next_atom(), i, 32, VirtualVariableCategory.TMP, oident=i)  # noqa: E731
+        c = lambda v: Const(m.next_atom(), v, 32)
+        v = lambda i: VirtualVariable(m.next_atom(), i, 32, VirtualVariableCategory.TMP, oident=i)
         ccall = VEXCCallExpression(m.next_atom(), "x86g_calculate_eflags_all", (c(6), v(1), c(1), c(0)), 32)
         image = BinaryOp(m.next_atom(), "Or", [BinaryOp(m.next_atom(), "Or", [v(2), c(0x202)], False, bits=32), c(0x200000)], False, bits=32)
         a = Block(0x10, 1, statements=[Assignment(m.next_atom(), v(2), ccall), Assignment(m.next_atom(), v(3), image), Assignment(m.next_atom(), v(4), v(3))])
@@ -143,7 +143,7 @@ class TestFlagsWord(unittest.TestCase):
     def test_x86_rewriter_folds_constant_thunk(self):
         proj = angr.load_shellcode(b"\x90", "X86")
         m = Manager()
-        c = lambda v: Const(m.next_atom(), v, 32)  # noqa: E731
+        c = lambda v: Const(m.next_atom(), v, 32)
         # LOGICL on 64 gives ZF = 0, PF = 0 and SF = 0
         ccall = VEXCCallExpression(m.next_atom(), "x86g_calculate_eflags_all", (c(15), c(64), c(0), c(0)), 32)
         out = CCALL_REWRITERS["X86"](ccall, proj, m).result

@@ -18,7 +18,6 @@ from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
 from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.utils.pushan_artifacts import ArtifactStore
-
 from tests.common import bin_location
 
 RESULT_ATTRS = ("function", "decompilation", "codegen", "decompiled_text")

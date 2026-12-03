@@ -10,6 +10,7 @@ import pyvex
 
 import angr
 from angr import ailment, claripy
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.analyses.vm_deobfuscation.deobf_reader import (
     load_decompilation_input,
     project_options_from_dump,
@@ -18,7 +19,6 @@ from angr.analyses.vm_deobfuscation.deobf_reader import (
 from angr.analyses.vm_deobfuscation.deobf_schema import DeobfFormatError
 from angr.analyses.vm_deobfuscation.deobf_writer import dump_decompilation_input
 from angr.knowledge_plugins.callsite_prototypes import CallsitePrototypeKind
-from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.knowledge_plugins.functions.function import Function, PrototypeSource
 from angr.knowledge_plugins.propagations.prop_value import Detail, PropValue
 from angr.sim_type import SimTypeChar, SimTypeFunction, SimTypePointer, parse_signature

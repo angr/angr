@@ -10,12 +10,12 @@ The dump records intent and not internal representation.
 * Prototypes become C declaration strings.
 * Calling conventions become class names, and `"default"` means the default calling convention of the arch.
 """
+from __future__ import annotations
 
 import gzip
 import json
 import logging
 
-from .entry_seeds import encode_seeds, seeds_for_block_id
 from .deobf_schema import (
     ADDR_ENCODING_RAW,
     DATA_SENSITIVE_CONST_CLASSES,
@@ -30,6 +30,7 @@ from .deobf_schema import (
     enc_float,
     enc_int,
 )
+from .entry_seeds import encode_seeds, seeds_for_block_id
 
 _l = logging.getLogger(__name__)
 

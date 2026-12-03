@@ -69,7 +69,7 @@ class TestAmbiguousSuccessorMarker(unittest.TestCase):
         deob = _deob(project)
         deob._synthetic_addrs = {}
         deob.SYNTHETIC_ADDR_BASE, deob.SYNTHETIC_BLOCK_STRIDE = VMDeobfuscation.SYNTHETIC_ADDR_BASE, 0x1_0000
-        enc = lambda addr, vpc: VMDeobfuscation.convert_addr_to_int(  # noqa: E731
+        enc = lambda addr, vpc: VMDeobfuscation.convert_addr_to_int(
             deob, addr, BlockID.new(addr, (), "normal", vpc))
         src = _Node(enc(0x23A82, None), project.factory.block(0x1000).vex)
         tag_a, tag_b = _Node(enc(0x629B1, 0x7E000000000003D9)), _Node(enc(0x629B1, 0x7E000000000003DA))

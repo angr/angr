@@ -14,12 +14,12 @@ from pyvex.expr import Binop, Const, Get, Load, RdTmp, Unop
 from pyvex.stmt import IMark, Put, WrTmp
 
 import angr
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.analyses.vm_deobfuscation.deobf_reader import load_decompilation_input
 from angr.analyses.vm_deobfuscation.deobf_writer import dump_decompilation_input
 from angr.analyses.vm_deobfuscation.entry_seeds import apply_seeded_fold
 from angr.analyses.vm_deobfuscation.vex_concrete_fold import fold_concrete_tmps, seeded_fold_tmps
 from angr.knowledge_plugins.cfg.block_id import BlockID
-from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.knowledge_plugins.functions.function import Function
 
 ADDR = 0x1000

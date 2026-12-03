@@ -27,7 +27,8 @@ import capstone
 
 from angr import sim_options as o
 from angr.state_plugins.inspect import BP_AFTER
-from .analysis import Analysis, AnalysesHub
+
+from .analysis import AnalysesHub, Analysis
 
 l = logging.getLogger(name=__name__)
 

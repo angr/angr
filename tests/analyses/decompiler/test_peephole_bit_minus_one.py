@@ -24,7 +24,6 @@ from angr.ailment.expression import (
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, SideEffectStatement
 from angr.analyses.decompiler.peephole_optimizations import BitMinusOneToITE, ITEConstArms, ScaledBitTest
-
 from angr.utils.ail import BlockDefs, GraphVVarDefs
 
 from .ail_equivalence import equivalent

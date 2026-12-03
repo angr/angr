@@ -1,82 +1,83 @@
+from __future__ import annotations
+
 import array
-import hashlib
-import networkx
-from functools import reduce, wraps
-import operator
-import time
+import copy
 import ctypes
 import gc
+import hashlib
+import logging
+import operator
+import os
+import pickle
+import re
+import time
+from collections import Counter, OrderedDict, defaultdict
+from functools import reduce, wraps
+
+import networkx
+import networkx as nx
+import pyvex
+from cle.backends.symbol import SymbolType
+from pyvex.const import U32, U64
+
 import angr
-from angr.procedures.definitions import msvcr as msvcr_defs
-from angr.utils.graph import as_networkx
-from angr.errors import AngrAnalysisError, AngrRuntimeError
+from angr import claripy
 from angr.analyses.cfg.vm_cfg_model import VMCFGModel
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.analyses.cfg.vm_exploration_memo import ExplorationMemo
+from angr.analyses.reaching_definitions.subject import Subject
 from angr.analyses.vm_deobfuscation.data_references import collect_data_references
 from angr.analyses.vm_deobfuscation.entry_seeds import apply_seeded_fold, seeded_fold_enabled
 from angr.analyses.vm_deobfuscation.vex_block_key import block_content_key
-from angr.analyses.vm_deobfuscation.vex_dead import syntactically_dead_statements
 from angr.analyses.vm_deobfuscation.vex_concrete_fold import (
     bounded_load_offsets,
     fold_concrete_tmps,
     symbolize_uninitialized_data,
     written_image_pages,
 )
-import logging
-import pyvex
-from cle.backends.symbol import SymbolType
-from angr import claripy
-import networkx as nx
-import re
-import copy
-import os
-import pickle
-
-
-from collections import defaultdict, OrderedDict, Counter
-from angr.code_location import CodeLocation, ExternalCodeLocation
-from angr.engines import UberEngine
-from angr.analyses.reaching_definitions.function_handler import FunctionHandler
-from angr.analyses.reaching_definitions.subject import Subject
-from angr.knowledge_plugins.cfg.cfg_node import _clone_ir
-from angr.analyses.cfg.vm_cfg_node import VMCFGENode
-from angr.knowledge_plugins.key_definitions.atoms import Tmp, Register, MemoryLocation
-from angr.knowledge_plugins.key_definitions.constants import OP_AFTER, ObservationPointType
-from angr.errors import SimMemoryMissingError, SimSolverError, SimValueError
-from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU32, DataSensitiveU64, is_same_ip_branch
+from angr.analyses.vm_deobfuscation.vex_dead import syntactically_dead_statements
 from angr.analyses.vm_deobfuscation.vex_tmps import (
     DanglingTmpError,
     drop_abihints_reading_undefined_tmps,
     find_dangling_tmp_reads,
-    join_irsbs,
     join_irsb_chain,
+    join_irsbs,
 )
-from pyvex.const import U64, U32
-
-from ...state_plugins import SimSolver
-from ...state_plugins.solver import error_converter as _solver_error_converter
-from ...engines.vex import TrackActionsMixin, SimInspectMixin, HeavyResilienceMixin, SuperFastpathMixin
-from ...engines.unicorn import SimEngineUnicorn
-from ...engines.failure import SimEngineFailure
-from ...engines.syscall import SimEngineSyscall
-from ...engines.hook import HooksMixin
-from ...engines.soot import SootMixin
-from ...engines import HeavyVEXMixin
-
+from angr.code_location import CodeLocation, ExternalCodeLocation
+from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU32, DataSensitiveU64, is_same_ip_branch
+from angr.errors import AngrAnalysisError, AngrRuntimeError, SimMemoryMissingError, SimSolverError, SimValueError
 from angr.knowledge_plugins.cfg.block_id import BlockID
-from ..reaching_definitions.dep_graph import DepGraph
-from ..analysis import Analysis
-from ..cfg.cfg_vm_deobfuscation import StackPointerAnnotation, StackTouchedAnnotation, DataRegionAnnotation, annotate_with_new_replacements, VMStackVariableAnnotation
+from angr.knowledge_plugins.cfg.cfg_node import _clone_ir
+from angr.knowledge_plugins.key_definitions.atoms import Tmp
+from angr.knowledge_plugins.key_definitions.constants import OP_AFTER
+from angr.procedures.definitions import msvcr as msvcr_defs
 from angr.state_plugins.inspect import BP, BP_AFTER, BP_BEFORE
-from angr import state_plugins
+from angr.utils.graph import as_networkx
+from angr.utils.pushan_artifacts import store_for as artifact_store_for
+
+from ...engines import HeavyVEXMixin
+from ...engines.failure import SimEngineFailure
+from ...engines.hook import HooksMixin
+from ...engines.light.data import SpOffset
+from ...engines.soot import SootMixin
+from ...engines.syscall import SimEngineSyscall
+from ...engines.unicorn import SimEngineUnicorn
+from ...engines.vex import HeavyResilienceMixin, SimInspectMixin, SuperFastpathMixin
 from ...knowledge_plugins import Function
 from ...knowledge_plugins.key_definitions import atoms
-from ...engines.light.data import SpOffset
+from ...state_plugins import SimSolver
+from ...state_plugins.solver import error_converter as _solver_error_converter
 from ...storage.memory_mixins.paged_memory.pages.multi_values import MultiValues
 from ...utils.constants import DEFAULT_STATEMENT
-
+from ..analysis import Analysis
+from ..cfg.cfg_vm_deobfuscation import (
+    StackTouchedAnnotation,
+    VMStackVariableAnnotation,
+    annotate_with_new_replacements,
+)
+from ..reaching_definitions.dep_graph import DepGraph
 from .pretty_dump_ail_cfg import pretty_dump_ail_cfg
-from angr.utils.pushan_artifacts import store_for as artifact_store_for
+
 to_break = False
 l = logging.getLogger(name=__name__)
 
@@ -790,7 +791,7 @@ def _hooked_callee_prototype(hook, arch):
       arguments from the call sites.
     """
     from angr.procedures.definitions import SIM_LIBRARIES  # pylint:disable=import-outside-toplevel
-    from angr.sim_type import SimTypePointer, PointerDisposition  # pylint:disable=import-outside-toplevel
+    from angr.sim_type import PointerDisposition, SimTypePointer  # pylint:disable=import-outside-toplevel
 
     proto = hook.prototype
     if getattr(hook, "guessed_prototype", False):
@@ -952,7 +953,7 @@ class VMDeobfuscation(Analysis):
         if self.project.arch.bits == 32:
             start_state.registers.store(start_state.arch.registers['ss'][0], 0)
 
-        start_state_copy_without_bps = start_state.copy()
+        start_state.copy()
 
 
         # unroll the loops for the previous VM's
@@ -1875,7 +1876,6 @@ class VMDeobfuscation(Analysis):
                         out.add(d)
                 return out
 
-            changed_any = False
 
             # Iterate until no more new eliminations (fixed point) using the same RD
             while True:
@@ -2008,7 +2008,6 @@ class VMDeobfuscation(Analysis):
                     break  # fixed point for this block
 
                 removed_stmt_idxs |= pass_removed_now
-                changed_any = True
 
             # If nothing changed for this block, we still may simplify constant-guard Exits
             new_statements = []
@@ -4048,8 +4047,8 @@ class VMDeobfuscation(Analysis):
                                                jumpkind=node.irsb.jumpkind,
                                                size=node.irsb.size)
 
-        initial_input_state = proj.factory.blank_state(addr=self.start_addr,
-                                                       mode='fastpath',)
+        proj.factory.blank_state(addr=self.start_addr,
+                                 mode='fastpath',)
         l.debug("Done")
         return new_model
 
@@ -4168,7 +4167,6 @@ class VMDeobfuscation(Analysis):
         dsa_new_model = cfg
         for node in dsa_new_model.nodes():
             if node.addr == self.vm_start_addr:
-                start_node = node
                 break
 
         for node in dsa_new_model.nodes():
@@ -5117,7 +5115,6 @@ class VMDeobfuscation(Analysis):
         dsa_new_model = cfg
         for node in dsa_new_model.nodes():
             if node.addr == self.vm_start_addr:
-                start_node = node
                 break
 
         for node in dsa_new_model.nodes():
@@ -5526,7 +5523,6 @@ class VMDeobfuscation(Analysis):
         dsa_new_model = cfg
         for node in dsa_new_model.nodes():
             if node.addr == self.vm_start_addr:
-                start_node = node
                 break
 
         for node in dsa_new_model.nodes():
@@ -6292,7 +6288,7 @@ class VMDeobfuscation(Analysis):
                                             pred_data_tmp_idx = arg.tmp
                                     new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.Binop(stmt.data.op,
                                                                                     [pyvex.expr.RdTmp(pred_data_tmp_idx),
-                                                                                     pyvex.expr.Const(const_class(((const_0+const_1)&(1<<self.project.arch.bits)-1)))]))
+                                                                                     pyvex.expr.Const(const_class((const_0+const_1)&(1<<self.project.arch.bits)-1))]))
                                     changed_stmt_idx.append(stmt_idx)
 
                                 else:
@@ -6319,7 +6315,7 @@ class VMDeobfuscation(Analysis):
 
                                     new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.Binop("Iop_Add" + stmt.data.op[-2:],
                                                                                    [pyvex.expr.RdTmp(pred_stmt.data.args[0].tmp),
-                                                                                    pyvex.expr.Const(const_class(((const_0 + const_1) & (1 << self.project.arch.bits) - 1)))]))
+                                                                                    pyvex.expr.Const(const_class((const_0 + const_1) & (1 << self.project.arch.bits) - 1))]))
                                     changed_stmt_idx.append(stmt_idx)
 
 
@@ -6389,7 +6385,7 @@ class VMDeobfuscation(Analysis):
                                             isinstance(pred_stmt_2.data.args[0], pyvex.expr.RdTmp) and \
                                         pred_stmt_1.data.args[0].tmp == pred_stmt_2.data.args[0].tmp:
                                         const_class = pred_stmt_1.data.args[1].con.__class__
-                                        new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.Const(const_class(((pred_stmt_1.data.args[1].con.value - pred_stmt_2.data.args[1].con.value) & (1 << self.project.arch.bits) - 1))))
+                                        new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.Const(const_class((pred_stmt_1.data.args[1].con.value - pred_stmt_2.data.args[1].con.value) & (1 << self.project.arch.bits) - 1)))
                                         changed_stmt_idx.append(stmt_idx)
 
 
@@ -6692,7 +6688,6 @@ class VMDeobfuscation(Analysis):
 
                     visited_stmt_nodes = {}
                     simplified_statement_nodes = {}
-                    simp_flag = 0
                     while len(stmt_node_queue) > 0:
                         cur_stmt_node = stmt_node_queue.pop(0)
                         if cur_stmt_node not in to_simplify_sub_graph.nodes():
@@ -6781,7 +6776,7 @@ class VMDeobfuscation(Analysis):
 
                                 new_simpl_stmt = pyvex.stmt.WrTmp(cur_stmt.tmp, pyvex.expr.Binop("Iop_Add" + cur_stmt.data.op[-2:],
                                                                                 [pyvex.expr.RdTmp(tmp_to_keep),
-                                                                                 pyvex.expr.Const(cur_stmt_const_class(((const_0+const_1)&(1<<64)-1)))]))
+                                                                                 pyvex.expr.Const(cur_stmt_const_class((const_0+const_1)&(1<<64)-1))]))
                                 l.warning("Unexpected state")
                                 tmp_codeloc = IndSensitiveCodeLocation(successor.codeloc.block_addr,
                                                                        successor.codeloc.stmt_idx,
@@ -6798,7 +6793,6 @@ class VMDeobfuscation(Analysis):
                                     to_simplify_sub_graph.add_edge(new_simpl_stmt_node, succ_node)
                                 to_simplify_sub_graph.remove_node(successor)
                                 to_simplify_sub_graph.remove_node(cur_stmt_node)
-                                simp_flag = 1
 
                     # add all the stmts to a dictionary using the original indx
                     for stmt_node in to_simplify_sub_graph.nodes():
@@ -7232,7 +7226,6 @@ class VMDeobfuscation(Analysis):
         ddg = proj.analyses.DDG(cfg, start_addr)
         changed = False
 
-        node_replace_dict = {}
         for node in list(cfg.graph.nodes()):
             if not node.is_simprocedure and len(list(cfg.graph.successors(node))) != 0:
                 l.debug("SimProcedure name: %s", node.simprocedure_name)
@@ -7331,8 +7324,6 @@ class VMDeobfuscation(Analysis):
     def super_graph(self, cfg):
         super_graph = cfg.graph.copy()
         all_nodes = list(super_graph.nodes())
-        nodes_to_remove = []
-        edges_to_add = []
         for node in all_nodes:
             if len(list(super_graph.successors(node))) == 1 and len(list(super_graph.predecessors(node))) == 1 and not node.is_simprocedure:
                 succ = list(super_graph.successors(node))[0]
@@ -7349,7 +7340,6 @@ class VMDeobfuscation(Analysis):
             return
         if not _project_bool_attr(self.project, "vm_deob_draw_graphs", True):
             return
-        node_limit = 10000
         no_nodes = 0
         l.debug("saving graph %s", filename)
 
@@ -7374,7 +7364,7 @@ class VMDeobfuscation(Analysis):
                 stmt_str = str(node)
                 if not without_insts and node.irsb != None:
                     for ind, stmt in enumerate(node.irsb.statements):
-                        stmt_str = stmt_str + "\l" + stmt.pp_str(arch=node.irsb.arch, tyenv=node.irsb.tyenv)
+                        stmt_str = stmt_str + r"\l" + stmt.pp_str(arch=node.irsb.arch, tyenv=node.irsb.tyenv)
 
                 graphviz_node = A.get_node(str(node))
                 graphviz_node.attr["label"] = stmt_str
@@ -7386,7 +7376,7 @@ class VMDeobfuscation(Analysis):
                 stmt_str = str(node)
                 if not without_insts and node.irsb != None:
                     for ind, stmt in enumerate(node.irsb.statements):
-                        stmt_str = stmt_str + "\l" + stmt.pp_str(arch=node.irsb.arch, tyenv=node.irsb.tyenv)
+                        stmt_str = stmt_str + r"\l" + stmt.pp_str(arch=node.irsb.arch, tyenv=node.irsb.tyenv)
 
                 graphviz_node = A.get_node(str(node))
                 graphviz_node.attr["label"] = stmt_str
@@ -7398,7 +7388,7 @@ class VMDeobfuscation(Analysis):
                 stmt_str = str(node)
                 if not without_insts and node.irsb != None:
                     for ind, stmt in enumerate(node.irsb.statements):
-                        stmt_str = stmt_str + "\l" + stmt.pp_str(arch=node.irsb.arch, tyenv=node.irsb.tyenv)
+                        stmt_str = stmt_str + r"\l" + stmt.pp_str(arch=node.irsb.arch, tyenv=node.irsb.tyenv)
 
                 graphviz_node = A.get_node(str(node))
                 graphviz_node.attr["label"] = stmt_str
@@ -7616,7 +7606,7 @@ class VMDeobfuscation(Analysis):
                         ###### STle(t0) = 0x00001064
                         ###### to
                         ###### mov dword ptr[reg -constant], constant
-                        match_result = re.match("\nt\d+\s=\sGET:I64\((\w+)\)\nt\d+\s=\sAdd64\(t\d+,(0xff+\w+)\)\nt\d+\s=\st\d+\nSTle\(t\d+\)\s=\s(\w{10})",cur_ins_str)
+                        match_result = re.match("\nt\\d+\\s=\\sGET:I64\\((\\w+)\\)\nt\\d+\\s=\\sAdd64\\(t\\d+,(0xff+\\w+)\\)\nt\\d+\\s=\\st\\d+\nSTle\\(t\\d+\\)\\s=\\s(\\w{10})",cur_ins_str)
                         if match_result:
                             x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(hex(curr_ins_addr))+": mov dword ptr [" + match_result.group(1) + " - "+str((int(match_result.group(2), 16)^0xffffffffffffffff)+1) +"], "+match_result.group(3) +"</FONT>"
                             continue
@@ -7628,7 +7618,7 @@ class VMDeobfuscation(Analysis):
                         # STle(t5) = 0x00
                         # to
                         #  mov byte ptr [rax + 0x000000000060269f], 0x00
-                        match_result = re.match("\nt\d+\s=\sGET:I64\((\w+)\)\nt\d+\s=\sAdd64\(t\d+,(0x\w+)\)\nSTle\(t\d+\)\s=\s(\w{4})",cur_ins_str)
+                        match_result = re.match("\nt\\d+\\s=\\sGET:I64\\((\\w+)\\)\nt\\d+\\s=\\sAdd64\\(t\\d+,(0x\\w+)\\)\nSTle\\(t\\d+\\)\\s=\\s(\\w{4})",cur_ins_str)
                         if match_result:
                             x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(hex(curr_ins_addr))+": mov byte ptr [" + match_result.group(1) + " + "+match_result.group(2) +"], "+match_result.group(3) +"</FONT>"
                             continue
@@ -7638,7 +7628,7 @@ class VMDeobfuscation(Analysis):
                         # STle(0x00000000006027a0) = 0x00
                         # to
                         #  mov byte ptr [0x00000000006027a0], 0x00
-                        match_result = re.match("\nSTle\((\w+)\)\s=\s(\w+)",cur_ins_str)
+                        match_result = re.match("\nSTle\\((\\w+)\\)\\s=\\s(\\w+)",cur_ins_str)
                         if match_result:
                             if len(match_result.group(2)) == 4:
                                 x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(hex(curr_ins_addr))+": mov byte ptr [" + match_result.group(1) +"], "+match_result.group(2) +"</FONT>"
@@ -7653,12 +7643,12 @@ class VMDeobfuscation(Analysis):
                         # STle(t20) = 0x0000000000602320
                         # to
                         # mov byte ptr [rbp - 9], 0x0000000000602320
-                        match_result = re.match("\nt\d+\s=\sAdd64\(t\d+,0x\w+\)\nSTle\((\w+)\)\s=\s(\w+)",cur_ins_str)
+                        match_result = re.match("\nt\\d+\\s=\\sAdd64\\(t\\d+,0x\\w+\\)\nSTle\\((\\w+)\\)\\s=\\s(\\w+)",cur_ins_str)
                         if match_result:
                             if original_instructions[original_addresses.index(curr_ins_addr)].insn.mnemonic != 'push':
                                 second_arg = original_instructions[original_addresses.index(curr_ins_addr)].insn.op_str.split(',')[1]
-                                is_reg = re.match("\s[a-z]+", second_arg)
-                                is_tmp = re.match("\st*", second_arg)
+                                is_reg = re.match(r"\s[a-z]+", second_arg)
+                                is_tmp = re.match(r"\st*", second_arg)
                                 if is_reg and not is_tmp:
                                     x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(original_instructions[original_addresses.index(curr_ins_addr)]).replace("\t", " ")[:-3]+match_result.group(2) + "</FONT>"
                                     continue
@@ -7667,17 +7657,17 @@ class VMDeobfuscation(Analysis):
                                     2) + "</FONT>"
                                 continue
 
-                        match_result = re.match("\nt\d+\s=\sGET:I64\((\w+)\)\nt\d+\s=\s64to32\(t\d+\)\nt\d+\s=\st\d+\nt\d+\s=\sAdd32\((\w+),t\d+\)\nt\d+\s=\s32Uto64\(t\d+\)\nPUT\((\w+)\)\s=\st\d+",cur_ins_str)
+                        match_result = re.match("\nt\\d+\\s=\\sGET:I64\\((\\w+)\\)\nt\\d+\\s=\\s64to32\\(t\\d+\\)\nt\\d+\\s=\\st\\d+\nt\\d+\\s=\\sAdd32\\((\\w+),t\\d+\\)\nt\\d+\\s=\\s32Uto64\\(t\\d+\\)\nPUT\\((\\w+)\\)\\s=\\st\\d+",cur_ins_str)
                         if match_result:
                             x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(hex(curr_ins_addr)) + ": lea " + match_result.group(3) + ", " + "[" + match_result.group(1) + " + " + match_result.group(2)+"]" +"</FONT>"
                             continue
 
-                        match_result = re.match("\nPUT\((\w+)\)\s=\s(0x\w+)", cur_ins_str)
+                        match_result = re.match("\nPUT\\((\\w+)\\)\\s=\\s(0x\\w+)", cur_ins_str)
                         if match_result:
                             x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(hex(curr_ins_addr)) + ": lea " + match_result.group(1) + ", " + "[" + match_result.group(2)+ "]" + "</FONT>"
                             continue
 
-                        match_result = re.match("\nt\d+\s=\sLDle:I32\((0x\w+)\)\nt\d+\s=\s32Uto64\(t\d+\)\nPUT\((\w+)\)\s=\st\d+", cur_ins_str)
+                        match_result = re.match("\nt\\d+\\s=\\sLDle:I32\\((0x\\w+)\\)\nt\\d+\\s=\\s32Uto64\\(t\\d+\\)\nPUT\\((\\w+)\\)\\s=\\st\\d+", cur_ins_str)
                         if match_result:
                             x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(
                                 hex(curr_ins_addr)) + ": mov " + match_result.group(2) + ", dword ptr " + "[" + match_result.group(1) + "]" + "</FONT>"
@@ -7692,7 +7682,7 @@ class VMDeobfuscation(Analysis):
                         # PUT(rax) = t5
                         # to
                         # movzx rax, byte ptr [0x6026a0]
-                        match_result = re.match("\nt\d+\s=\sLDle:I8\((0x\w+)\)\nt\d+\s=\s8Uto32\(t\d+\)\nt\d+\s=\st\d+\nt\d+\s=\s32Uto64\(t\d+\)\nt\d+\s=\st\d+\nPUT\((\w+)\)\s=\st\d+",cur_ins_str)
+                        match_result = re.match("\nt\\d+\\s=\\sLDle:I8\\((0x\\w+)\\)\nt\\d+\\s=\\s8Uto32\\(t\\d+\\)\nt\\d+\\s=\\st\\d+\nt\\d+\\s=\\s32Uto64\\(t\\d+\\)\nt\\d+\\s=\\st\\d+\nPUT\\((\\w+)\\)\\s=\\st\\d+",cur_ins_str)
                         if match_result:
                             x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(
                                 hex(curr_ins_addr)) + ": movzx " + match_result.group(
@@ -7706,7 +7696,7 @@ class VMDeobfuscation(Analysis):
                         # PUT(rax) = t1
                         # to
                         # movsxd rax, dword ptr [0x00000000006010a0]
-                        match_result = re.match("\nt\d+\s=\sLDle:I32\((0x\w+)\)\nt\d+\s=\s32Sto64\(t\d+\)\nPUT\((\w+)\)\s=\st\d+", cur_ins_str)
+                        match_result = re.match("\nt\\d+\\s=\\sLDle:I32\\((0x\\w+)\\)\nt\\d+\\s=\\s32Sto64\\(t\\d+\\)\nPUT\\((\\w+)\\)\\s=\\st\\d+", cur_ins_str)
                         if match_result:
                             x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(
                                 hex(curr_ins_addr)) + ": movsxd " + match_result.group(
@@ -7722,7 +7712,7 @@ class VMDeobfuscation(Analysis):
                         # PUT(rax) = t6
                         # to
                         # movsx eax, byte ptr [rbp + 0x0000000000000140]
-                        match_result = re.match("\nt\d+\s=\sGET:I64\((\w+)\)\nt\d+\s=\sAdd64\(t\d+,(0x\w+)\)\nt\d+\s=\sLDle:I8\(\w+\)\nt\d+\s=\s8Sto32\(t\d+\)\nt\d+\s=\s32Uto64\(t\d+\)\nPUT\((\w+)\)\s=\st\d+", cur_ins_str)
+                        match_result = re.match("\nt\\d+\\s=\\sGET:I64\\((\\w+)\\)\nt\\d+\\s=\\sAdd64\\(t\\d+,(0x\\w+)\\)\nt\\d+\\s=\\sLDle:I8\\(\\w+\\)\nt\\d+\\s=\\s8Sto32\\(t\\d+\\)\nt\\d+\\s=\\s32Uto64\\(t\\d+\\)\nPUT\\((\\w+)\\)\\s=\\st\\d+", cur_ins_str)
                         if match_result:
                             x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(
                                 hex(curr_ins_addr)) + ": movsx " + match_result.group(3) + ", byte ptr [" + match_result.group(1) + " + " + match_result.group(2)+ "]" + "</FONT>"
@@ -7735,7 +7725,7 @@ class VMDeobfuscation(Analysis):
                         # STle(t2) = t6
                         # to
                         # mov byte ptr [rbp + 0x0000000000000141], dl
-                        match_result = re.match("\nt\d+\s=\sGET:I64\((\w+)\)\nt\d+\s=\sAdd64\(t\d+,(0x\w+)\)\nt\d+\s=\sGET:I8\((\w+)\)\nSTle\(t\d+\)\s=\s(t\d+)", cur_ins_str)
+                        match_result = re.match("\nt\\d+\\s=\\sGET:I64\\((\\w+)\\)\nt\\d+\\s=\\sAdd64\\(t\\d+,(0x\\w+)\\)\nt\\d+\\s=\\sGET:I8\\((\\w+)\\)\nSTle\\(t\\d+\\)\\s=\\s(t\\d+)", cur_ins_str)
                         if match_result:
                             x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(
                                 hex(curr_ins_addr)) + ": mov byte ptr " + "[" + match_result.group(1) + " + " + match_result.group(2)+ "], " + match_result.group(3) + "</FONT>"
@@ -7749,7 +7739,7 @@ class VMDeobfuscation(Analysis):
                         # PUT(rcx) = t2
                         # to
                         # movzx rcx, byte ptr [0x00000000006027a0]
-                        match_result = re.match("\nt\d+\s=\sLDle:I8\((0x\w+)\)\nt\d+\s=\s8Uto32\(t\d+\)\nt\d+\s=\s32Uto64\(t\d+\)\nPUT\((\w+)\)\s=\st\d+",cur_ins_str)
+                        match_result = re.match("\nt\\d+\\s=\\sLDle:I8\\((0x\\w+)\\)\nt\\d+\\s=\\s8Uto32\\(t\\d+\\)\nt\\d+\\s=\\s32Uto64\\(t\\d+\\)\nPUT\\((\\w+)\\)\\s=\\st\\d+",cur_ins_str)
                         if match_result:
                             x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(
                                 hex(curr_ins_addr)) + ": movzx " + match_result.group(
@@ -7761,14 +7751,14 @@ class VMDeobfuscation(Analysis):
                         # STle(0x00000000006027a1) = t43
                         # to
                         # mov byte ptr [0x00000000006027a1], cl
-                        match_result = re.match("\nt\d+\s=\sGET:I8\((\w+)\)\nSTle\((0x\w+)\)\s=\s(t\d+)", cur_ins_str)
+                        match_result = re.match("\nt\\d+\\s=\\sGET:I8\\((\\w+)\\)\nSTle\\((0x\\w+)\\)\\s=\\s(t\\d+)", cur_ins_str)
                         if match_result:
                             x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(
                                 hex(curr_ins_addr)) + ": mov " + "byte ptr " + "[" + match_result.group(
                                 2) + "], " + match_result.group(1) + "</FONT>"
                             continue
 
-                        match_result = re.match("\nt\d+\s=\sGET:I64\((\w+)\)\nt\d+\s=\s64to32\(t\d+\)\nSTle\((0x\w+)\)\s=\s(t\d+)", cur_ins_str)
+                        match_result = re.match("\nt\\d+\\s=\\sGET:I64\\((\\w+)\\)\nt\\d+\\s=\\s64to32\\(t\\d+\\)\nSTle\\((0x\\w+)\\)\\s=\\s(t\\d+)", cur_ins_str)
                         if match_result:
                             x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(hex(curr_ins_addr)) + ": mov " + "dword ptr " + "[" + match_result.group(2) + "], " + match_result.group(1)  + "</FONT>"
                             continue
@@ -7779,7 +7769,7 @@ class VMDeobfuscation(Analysis):
                         # STle(0x00000000006010a0) = t0
                         # to
                         # add dword ptr [0x00000000006010a0], 0x000000f1
-                        match_result = re.match("\nt\d+\s=\sLDle:I32\((0x\w+)\)\nt\d+\s=\sAdd32\(t\d+,(0x\w+)\)\nSTle\(0x\w+\)\s=\st\d+", cur_ins_str)
+                        match_result = re.match("\nt\\d+\\s=\\sLDle:I32\\((0x\\w+)\\)\nt\\d+\\s=\\sAdd32\\(t\\d+,(0x\\w+)\\)\nSTle\\(0x\\w+\\)\\s=\\st\\d+", cur_ins_str)
                         if match_result:
                             x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(
                                 hex(curr_ins_addr)) + ": add " + "dword ptr " + "[" + match_result.group(
@@ -7799,4 +7789,5 @@ class VMDeobfuscation(Analysis):
         l.debug("Done")
 
 from angr.analyses import AnalysesHub
+
 AnalysesHub.register_default('VMDeobfuscation', VMDeobfuscation)

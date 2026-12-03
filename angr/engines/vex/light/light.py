@@ -4,7 +4,6 @@ import logging
 
 import collections
 import math
-import time
 
 from angr import claripy
 import pyvex
@@ -3597,12 +3596,12 @@ class VEXMixin(SimEngine):
                             if self.state.project.loader.main_object.contains_addr(addr) and (region[0] <= addr <= region[1]):
                                 data = None
                                 # check if the data lies in the correct segment
-                                t_sec = self.project.loader.main_object.find_section_containing(addr - (data_chunk_size//2))
+                                self.project.loader.main_object.find_section_containing(addr - (data_chunk_size//2))
                                 if not (self.state.project.loader.main_object.contains_addr(
                                         addr - (data_chunk_size//2)) and (region[0] <= addr-(data_chunk_size//2) <= region[1])):
                                     data = self.project.loader.memory.load(addr, data_chunk_size)
                                 else:
-                                    t_sec = self.project.loader.main_object.find_section_containing(addr + (data_chunk_size//2))
+                                    self.project.loader.main_object.find_section_containing(addr + (data_chunk_size//2))
                                     if not (self.state.project.loader.main_object.contains_addr(
                                             addr + (data_chunk_size//2)) and (region[0] <= addr+(data_chunk_size//2) <= region[1])):
                                         data = self.project.loader.memory.load(addr - data_chunk_size, data_chunk_size)
@@ -3645,12 +3644,12 @@ class VEXMixin(SimEngine):
                                         (region[0] <= poss_addr <= region[1]):
                                     data = None
                                     # check if the data lies in the correct segment
-                                    t_sec = self.project.loader.main_object.find_section_containing(poss_addr - (data_chunk_size//2))
+                                    self.project.loader.main_object.find_section_containing(poss_addr - (data_chunk_size//2))
                                     if not (self.state.project.loader.main_object.contains_addr(
                                             poss_addr - (data_chunk_size//2)) and (region[0] <= poss_addr-(data_chunk_size//2) <= region[1])):
                                         data = self.project.loader.memory.load(poss_addr, data_chunk_size)
                                     else:
-                                        t_sec = self.project.loader.main_object.find_section_containing(poss_addr + (data_chunk_size//2))
+                                        self.project.loader.main_object.find_section_containing(poss_addr + (data_chunk_size//2))
                                         if not (self.state.project.loader.main_object.contains_addr(
                                                 poss_addr + (data_chunk_size//2)) and (region[0] <= poss_addr+(data_chunk_size//2) <= region[1])):
                                             data = self.project.loader.memory.load(poss_addr - data_chunk_size, data_chunk_size)
@@ -3854,7 +3853,6 @@ class VEXMixin(SimEngine):
         self.tmps = [None]*self.irsb.tyenv.types_used
         curr_ins_addr = None
         ins_skip = []
-        full_skip_ins = []
 
         if 'vm_graph_exploration' in self.state.globals and self.state.globals['vm_graph_exploration']:
             if self.state.globals.get("use_ctf_vpc_finder", False):

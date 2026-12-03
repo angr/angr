@@ -1,4 +1,6 @@
-from angr.ailment.expression import BinaryOp, Const, UnaryOp, Convert
+from __future__ import annotations
+
+from angr.ailment.expression import BinaryOp, UnaryOp
 from angr.utils.ail import is_side_effect_free
 
 from .base import PeepholeOptimizationExprBase

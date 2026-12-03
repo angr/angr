@@ -10,11 +10,11 @@ import pyvex
 
 import angr
 from angr.analyses.calling_convention.fact_collector import FactCollector
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.analyses.vm_deobfuscation.deobf_reader import load_decompilation_input, project_options_from_dump, read_dump
 from angr.analyses.vm_deobfuscation.deobf_writer import dump_decompilation_input
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation, mark_return_endpoints
 from angr.knowledge_plugins.cfg.block_id import BlockID
-from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.knowledge_plugins.functions.function import Function
 from tests.common import bin_location
 

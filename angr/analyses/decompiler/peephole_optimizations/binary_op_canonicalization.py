@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from angr.ailment.expression import BinaryOp, Const, UnaryOp
 from angr.utils.ail import is_side_effect_free
 

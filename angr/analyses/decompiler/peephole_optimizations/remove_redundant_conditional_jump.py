@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from angr.ailment.block_walker import AILBlockViewer
 from angr.ailment.statement import ConditionalJump, Jump, SideEffectStatement
 from angr.utils.ail import has_call
