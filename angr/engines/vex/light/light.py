@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import logging
 
-from angr import claripy
 import pyvex
 
 from angr.engines.engine import SimEngine
-from angr.engines.vex.data_sensitive import DataSensitiveRdTmp
 from angr.utils.constants import DEFAULT_STATEMENT
 
 l = logging.getLogger(name=__name__)
@@ -26,9 +24,9 @@ class VEXMixin(SimEngine):
         self.tmps = None
 
     def __init_handlers(self):
-        self._vex_expr_handlers = [None] * (pyvex.expr.tag_count + 1)
+        self._vex_expr_handlers = [None] * pyvex.expr.tag_count
         self._vex_stmt_handlers = [None] * pyvex.stmt.tag_count
-        for name, cls in {**vars(pyvex.expr), "DataSensitiveRdTmp": DataSensitiveRdTmp}.items():
+        for name, cls in vars(pyvex.expr).items():
             if isinstance(cls, type) and issubclass(cls, pyvex.expr.IRExpr) and cls is not pyvex.expr.IRExpr:
                 self._vex_expr_handlers[cls.tag_int] = getattr(self, "_handle_vex_expr_" + name)
         for name, cls in vars(pyvex.stmt).items():
@@ -49,13 +47,34 @@ class VEXMixin(SimEngine):
         return pyvex.get_type_size(ty) // getattr(getattr(getattr(self, "state", None), "arch", None), "byte_width", 8)
 
     def _handle_vex_stmt(self, stmt: pyvex.stmt.IRStmt):
-        handler = self._vex_stmt_handlers[stmt.tag_int]
+        try:
+            handler = self._vex_stmt_handlers[stmt.tag_int]
+        except IndexError:
+            handler = self._base_class_handler(self._vex_stmt_handlers, stmt, "_handle_vex_stmt_")
         handler(stmt)
 
     def _handle_vex_expr(self, expr: pyvex.expr.IRExpr):
-        handler = self._vex_expr_handlers[expr.tag_int]
+        try:
+            handler = self._vex_expr_handlers[expr.tag_int]
+        except IndexError:
+            handler = self._base_class_handler(self._vex_expr_handlers, expr, "_handle_vex_expr_")
         result = handler(expr)
         return self._instrument_vex_expr(result)
+
+    def _base_class_handler(self, handlers: list, obj, prefix: str):
+        """
+        Find the handler of an expression or a statement whose class is defined outside pyvex with a new tag.
+        We use the handler of the nearest class in the MRO with a handler.
+        """
+        for cls in type(obj).__mro__:
+            handler = getattr(self, prefix + cls.__name__, None)
+            if handler is not None:
+                break
+        else:
+            raise IndexError(f"No handler for {type(obj).__name__}")
+        if obj.tag_int == len(handlers):
+            handlers.append(handler)
+        return handler
 
     def _instrument_vex_expr(self, result):
         return result
@@ -68,9 +87,6 @@ class VEXMixin(SimEngine):
     #
 
     # expressions dependent on the state impl
-
-    def _handle_vex_expr_DataSensitiveRdTmp(self, expr):
-        return self._handle_vex_expr_RdTmp(expr)
 
     def _handle_vex_expr_RdTmp(self, expr: pyvex.expr.RdTmp):
         return self._perform_vex_expr_RdTmp(expr.tmp)
@@ -193,10 +209,9 @@ class VEXMixin(SimEngine):
         return self._handle_vex_expr(*a, **kw)
 
     def _handle_vex_stmt_Put(self, stmt):
-        offset = self._handle_vex_const(pyvex.const.U32(stmt.offset))
-        data = self._analyze_vex_stmt_Put_data(stmt.data)
-        self._perform_vex_stmt_Put(offset, data)
-        self._ctf_observe_put(offset, data, stmt)
+        self._perform_vex_stmt_Put(
+            self._handle_vex_const(pyvex.const.U32(stmt.offset)), self._analyze_vex_stmt_Put_data(stmt.data)
+        )
 
     def _perform_vex_stmt_Put(self, offset, data, **kwargs):
         pass
@@ -217,10 +232,9 @@ class VEXMixin(SimEngine):
         return self._handle_vex_expr(*a, **kw)
 
     def _handle_vex_stmt_Store(self, stmt: pyvex.stmt.Store):
-        addr = self._analyze_vex_stmt_Store_address(stmt.addr)
-        data = self._analyze_vex_stmt_Store_data(stmt.data)
-        self._perform_vex_stmt_Store(addr, data, stmt.end)
-        self._ctf_observe_store(addr, data, stmt)
+        self._perform_vex_stmt_Store(
+            self._analyze_vex_stmt_Store_address(stmt.addr), self._analyze_vex_stmt_Store_data(stmt.data), stmt.end
+        )
 
     def _perform_vex_stmt_Store(self, addr, data, endness, **kwargs):
         pass
@@ -544,126 +558,15 @@ class VEXMixin(SimEngine):
     def _analyze_vex_defaultexit(self, *a, **kw):
         return self._handle_vex_expr(*a, **kw)
 
-    # temporary defaults of the VM pointer finders in angr.engines.vm_deobfuscation.vip_finder
-
-    def _ctf_finder_enabled(self):
-        return False
-
-    def _ctf_observe_put(self, offset_expr, data_expr, stmt):
-        pass
-
-    def _ctf_observe_store(self, addr_expr, data_expr, stmt):
-        pass
-
-    # evaluation scripts replace `VEXMixin.find_vip`
-    def find_vip(self, probe_stmt_idx=None):
-        return self._find_vip_inner(probe_stmt_idx=probe_stmt_idx)
-
     def handle_vex_block(self, irsb: pyvex.IRSB):
         self.irsb = irsb
-        self.tmps = [None]*self.irsb.tyenv.types_used
-        curr_ins_addr = None
-        ins_skip = []
+        self.tmps = [None] * self.irsb.tyenv.types_used
 
-        if 'vm_graph_exploration' in self.state.globals and self.state.globals['vm_graph_exploration']:
-            if self.state.globals.get("use_ctf_vpc_finder", False):
-                self.state.globals["ctf_vpc_observed_store_candidates"] = []
-                self.state.globals["ctf_vpc_observed_reg_candidates"] = []
-                self.state.globals["ctf_vpc_block_entry_vpc"] = self.state.globals.get("cur_vm_vpc", None)
-                self.state.globals["ctf_vpc_stack_store_ptr_updated_in_block"] = False
-            self.state.globals["last_change_time"] += 1
-            bbl = self.state.globals['cur_bbl']
-
-            for ins in bbl.disassembly.insns:
-                if ins.mnemonic in ["popf", "popfd"]:
-                    ins_skip.append(ins.address)
-                if ins.mnemonic in ['btc', 'bts', 'bt', 'btr']:
-                    self.project.bt_ins_addrs.add(ins.address)
-                if ins.mnemonic in ['rdtsc']:
-                    self.project.rdtsc_ins_addrs.add(ins.address)
-
-        ins_addr = -1
-        curr_imark = None
-        rep_movsb_target = None
         for stmt_idx, stmt in enumerate(irsb.statements):
-            if 'vm_graph_exploration' in self.state.globals and self.state.globals['vm_graph_exploration'] and \
-                    'use_vip_finder' in self.state.globals and self.state.globals['use_vip_finder'] and \
-                    stmt_idx == len(irsb.statements)//2 and \
-                    (self.state.globals['start_deobfuscation'] == True or self.project.start_deobfuscation_immediately==True):
-                self.find_vip(probe_stmt_idx=stmt_idx)
-            if self._ctf_finder_enabled() and stmt_idx == len(irsb.statements)//2 and \
-                    getattr(self.project, "ctf_vpc_find_mid_block", False):
-                self.find_ctf_vpc()
-            if isinstance(stmt, pyvex.stmt.IMark):
-                ins_addr +=1
-                curr_ins_addr = stmt.addr
-                curr_imark = stmt
-
-            if curr_ins_addr in ins_skip and isinstance(stmt, pyvex.stmt.Exit):
-                continue
             self.stmt_idx = stmt_idx
-            handle_rep_movsb = getattr(self.project, "enable_rep_movsb_shortcut", False) and (
-                curr_ins_addr in self.project.rep_movsb_addr or
-                (
-                    'vm_graph_exploration' in self.state.globals and
-                    self.state.globals['vm_graph_exploration'] and
-                    bbl.disassembly.insns[ins_addr].mnemonic == "rep movsb"
-                )
-            )
-            if handle_rep_movsb:
-                l.debug("experimental rep movsb handling")
-                self.project.rep_movsb_addr.add(curr_ins_addr)
-                if curr_ins_addr in ins_skip:
-                    continue
-
-                if self.project.arch.bits == 64:
-                    l.warning("ADD SUPPORT FOR DIRECTION FLAG")
-                    count = self.state.partial_symbolic_constraint_solver.eval_one(self.state.regs.rcx)
-                    buf = self.state.memory.load(self.state.partial_symbolic_constraint_solver.eval_one(self.state.regs.rsi), count, endness="Iend_BE")
-                    self.state.memory.store(self.state.partial_symbolic_constraint_solver.eval_one(self.state.regs.rdi), buf, endness="Iend_BE")
-
-                    self.state.regs.rsi += count
-                    self.state.regs.rdi += count
-                    self.state.regs.rcx = 0  # REP MOVSB decrements ECX to 0
-                    ins_skip.append(curr_ins_addr)
-                if self.project.arch.bits == 32:
-                    count = self.state.partial_symbolic_constraint_solver.eval_one(
-                        self.state.regs.ecx)
-                    buf = self.state.memory.load(
-                        self.state.partial_symbolic_constraint_solver.eval_one(self.state.regs.esi), count,
-                        endness="Iend_BE")
-                    self.state.memory.store(self.state.partial_symbolic_constraint_solver.eval_one(self.state.regs.edi),
-                                            buf, endness="Iend_BE")
-
-                    self.state.regs.esi += count
-                    self.state.regs.edi += count
-                    self.state.regs.ecx = 0  # REP MOVSB decrements ECX to 0
-                    ins_skip.append(curr_ins_addr)
-
-                # We resume after the instruction. libVEX >= 3.27 folds the loop-back next into a Const even
-                # at opt_level 0, so we override the default exit below.
-                rep_movsb_target = curr_imark.addr + curr_imark.len + curr_imark.delta
-                if isinstance(irsb.next, pyvex.expr.RdTmp):
-                    self.state.scratch.temps[irsb.next.tmp] = claripy.BVV(
-                        rep_movsb_target,
-                        pyvex.get_type_size(irsb.tyenv.lookup(irsb.next.tmp)),
-                    )
-
-            else:
-                self._handle_vex_stmt(stmt)
-        if 'vm_graph_exploration' in self.state.globals and self.state.globals['vm_graph_exploration'] and \
-                'use_vip_finder' in self.state.globals and self.state.globals['use_vip_finder'] and \
-                (self.state.globals['start_deobfuscation'] == True or self.project.start_deobfuscation_immediately):
-            self.find_vip()
-            self.state.globals['vip_popped_regs'] = frozenset(self._vip_popped_regs())
-        if self._ctf_finder_enabled():
-            self.find_ctf_vpc()
+            self._handle_vex_stmt(stmt)
         self.stmt_idx = DEFAULT_STATEMENT
-        next_expr = irsb.next
-        if rep_movsb_target is not None:
-            next_expr = pyvex.expr.Const(pyvex.const.vex_int_class(self.project.arch.bits)(rep_movsb_target))
-        self._handle_vex_defaultexit(next_expr, irsb.jumpkind)
-
+        self._handle_vex_defaultexit(irsb.next, irsb.jumpkind)
 
     def _handle_vex_defaultexit(self, expr: pyvex.expr.IRExpr | None, jumpkind: str):
         self._perform_vex_defaultexit(self._analyze_vex_defaultexit(expr) if expr is not None else None, jumpkind)

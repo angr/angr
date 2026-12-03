@@ -4,6 +4,7 @@ from __future__ import annotations
 
 __package__ = __package__ or "tests.engines.vex"  # pylint:disable=redefined-builtin
 
+import pickle
 import unittest
 
 import pyvex
@@ -23,6 +24,19 @@ class _VEXRecorder(VEXMixin):
 
     def _handle_vex_expr_DataSensitiveRdTmp(self, expr):
         return "DataSensitiveRdTmp"
+
+
+class _RdTmpRecorder(VEXMixin):
+    def _handle_vex_expr_RdTmp(self, expr):
+        return "RdTmp"
+
+
+class _DerivedRdTmp(DataSensitiveRdTmp):
+    pass
+
+
+class _UnknownExpr(pyvex.expr.IRExpr):
+    tag_int = pyvex.expr.tag_count + 5
 
 
 class _LightRecorder(VEXIRSBScanner):
@@ -50,6 +64,24 @@ class TestDataSensitiveRdTmp(unittest.TestCase):
         engine = _VEXRecorder(self.proj)
         assert engine._handle_vex_expr(pyvex.expr.RdTmp(3)) == "RdTmp"
         assert engine._handle_vex_expr(DataSensitiveRdTmp(3, None)) == "DataSensitiveRdTmp"
+
+    def test_vex_engine_base_class_dispatch(self):
+        engine = _RdTmpRecorder(self.proj)
+        for _ in range(2):
+            assert engine._handle_vex_expr(DataSensitiveRdTmp(3, None)) == "RdTmp"
+        assert engine._handle_vex_expr(_DerivedRdTmp(3, None)) == "RdTmp"
+        with self.assertRaises(IndexError):
+            engine._handle_vex_expr(_UnknownExpr())
+        engine = pickle.loads(pickle.dumps(engine))
+        assert engine._handle_vex_expr(DataSensitiveRdTmp(3, None)) == "RdTmp"
+
+    def test_stateless_vex_engine(self):
+        engine = VEXMixin(self.proj)
+        assert not hasattr(engine, "state")
+        irsb = self.proj.factory.block(0).vex
+        engine.handle_vex_block(irsb)
+        assert engine.irsb is irsb
+        assert len(engine.tmps) == irsb.tyenv.types_used
 
     def test_light_engine_dispatch(self):
         engine = _LightRecorder(self.proj)

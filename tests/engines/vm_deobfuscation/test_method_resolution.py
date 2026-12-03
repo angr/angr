@@ -101,10 +101,10 @@ PROVIDERS = {
     "_relift_around_nodecode": _providers("HeavyVEXMixin"),
     "_block_for_disassembly": _providers("HeavyVEXMixin"),
     "handle_vex_block": _providers("SuperFastpathMixin", SpTrackerEngine="SpTrackerEngine"),
+    "_handle_vex_stmt_Put": _providers("VMPointerTrackingMixin", UberEngine="VEXMixin"),
+    "_handle_vex_stmt_Store": _providers("VMPointerTrackingMixin", UberEngine="VEXMixin"),
     "_handle_vex_stmt": _providers("VEXSlicingMixin"),
     "_handle_vex_stmt_IMark": _providers("SimInspectMixin"),
-    "_handle_vex_stmt_Put": _providers("VEXMixin"),
-    "_handle_vex_stmt_Store": _providers("VEXMixin"),
     "_handle_vex_stmt_Exit": _providers(
         "VEXMixin",
         DataSensitiveEngine="DataSensitiveHeavyVEXMixin",
@@ -124,7 +124,7 @@ PROVIDERS = {
     ),
     "_handle_vex_expr_RdTmp": _providers("VEXMixin"),
     "_handle_vex_expr_DataSensitiveRdTmp": _providers(
-        "VEXMixin",
+        None,
         InputConcretizeEngine="InputConcretizeEngine",
         DataSensitiveEngine="DataSensitiveHeavyVEXMixin",
         SpTrackerEngine="DataSensitiveHeavyVEXMixin",
@@ -150,13 +150,16 @@ PROVIDERS = {
         "VEXSlicingMixin", SymbolizerEngine="PropagatorEmulatedEngine", PropagatorEngine="PropagatorEmulatedEngine"
     ),
     "_perform_vex_defaultexit": _providers("HeavyVEXMixin", "TrackActionsMixin"),
-    "find_vip": _providers("VEXMixin"),
-    "_find_vip_inner": _providers("VMPointerTrackingMixin", UberEngine=None),
+    "find_vip": _providers("VMPointerTrackingMixin", UberEngine=None),
     "find_ctf_vpc": _providers("VMPointerTrackingMixin", UberEngine=None),
-    "_ctf_finder_enabled": _providers("VMPointerTrackingMixin", UberEngine="VEXMixin"),
-    "_ctf_observe_put": _providers("VMPointerTrackingMixin", UberEngine="VEXMixin"),
-    "_ctf_observe_store": _providers("VMPointerTrackingMixin", UberEngine="VEXMixin"),
+    "_ctf_finder_enabled": _providers("VMPointerTrackingMixin", UberEngine=None),
+    "_ctf_observe_put": _providers("VMPointerTrackingMixin", UberEngine=None),
+    "_ctf_observe_store": _providers("VMPointerTrackingMixin", UberEngine=None),
 }
+
+
+# the `super()` chain of `handle_vex_block` ends at the first of these classes in the MRO of an engine
+BLOCK_HANDLER_BASES = ("VMPointerTrackingMixin", "VEXMixin")
 
 
 def provider(engine, method):
@@ -186,6 +189,12 @@ class TestMethodResolution(unittest.TestCase):
         for method, by_engine in PROVIDERS.items():
             actual = {name: provider(engine, method) for name, engine in ENGINES.items()}
             assert actual == by_engine, method
+
+    def test_block_handler_base(self):
+        for name, engine in ENGINES.items():
+            chain = [cls.__name__ for cls in engine.__mro__ if "handle_vex_block" in vars(cls)]
+            expected = ["VEXMixin"] if name == "UberEngine" else list(BLOCK_HANDLER_BASES)
+            assert [cls for cls in chain if cls in BLOCK_HANDLER_BASES] == expected, name
 
 
 if __name__ == "__main__":

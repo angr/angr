@@ -8,6 +8,8 @@ import unittest
 
 import angr
 from angr import claripy
+from angr.engines import UberEngine
+from angr.engines.vm_deobfuscation import PushanUberEngine
 from angr.state_plugins.solver import SimSolver
 
 SRC = 0x10000
@@ -16,8 +18,10 @@ DATA = b"pushan!!"
 
 
 class TestRepMovsbShortcut(unittest.TestCase):
-    def _step(self, arch, code, rep_off, selfmodifying_code, shortcut=True):
-        proj = angr.load_shellcode(code, arch, load_address=0x1000, selfmodifying_code=selfmodifying_code)
+    def _step(self, arch, code, rep_off, selfmodifying_code, shortcut=True, engine=PushanUberEngine):
+        proj = angr.load_shellcode(
+            code, arch, load_address=0x1000, selfmodifying_code=selfmodifying_code, engine=engine
+        )
         proj.enable_rep_movsb_shortcut = shortcut
         proj.rep_movsb_addr = {0x1000 + rep_off}
         state = proj.factory.blank_state(addr=0x1000)
@@ -54,6 +58,10 @@ class TestRepMovsbShortcut(unittest.TestCase):
         succs = self._step("AMD64", b"\xf3\xa4\x90", 0, True, shortcut=False)
         addrs = sorted(s.addr for s in succs)
         assert addrs == [0x1000]  # one iteration that loops back to itself
+
+    def test_engine_without_the_mixin(self):
+        succs = self._step("AMD64", b"\xf3\xa4\x90", 0, True, engine=UberEngine)
+        assert sorted(s.addr for s in succs) == [0x1000]
 
 
 if __name__ == "__main__":

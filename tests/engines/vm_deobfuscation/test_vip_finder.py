@@ -11,8 +11,7 @@ import angr
 from angr import claripy
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import AndingSimSolver
 from angr.engines import UberEngine
-from angr.engines.vex.light import VEXMixin
-from angr.engines.vm_deobfuscation import PushanUberEngine
+from angr.engines.vm_deobfuscation import PushanUberEngine, VMPointerTrackingMixin
 from angr.engines.vm_deobfuscation.vpc_labels import branch_arm_vpc, instance_vpc
 
 BASE = 0x400000
@@ -71,16 +70,23 @@ class TestVipHelpers(unittest.TestCase):
     def test_engine_without_the_mixin(self):
         engine = angr.load_shellcode(b"\x90", "amd64").factory.default_engine
         assert type(engine) is UberEngine
-        assert engine._ctf_finder_enabled() is False
+        assert not hasattr(engine, "find_vip")
         assert not hasattr(engine, "find_ctf_vpc")
 
     def test_replaced_find_vip(self):
-        # some evaluation scripts replace `VEXMixin.find_vip`
-        engine = angr.load_shellcode(b"\x90", "amd64", engine=PushanUberEngine).factory.default_engine
+        # some evaluation scripts replace `VMPointerTrackingMixin.find_vip`
+        proj = angr.load_shellcode(b"\x90\xc3", "amd64", engine=PushanUberEngine)
+        proj.start_deobfuscation_immediately = True
+        state = proj.factory.blank_state(addr=0)
+        globals_ = {"vm_graph_exploration": True, "use_vip_finder": True, "start_deobfuscation": False}
+        for key, value in {**globals_, "last_change_time": 0, "cur_bbl": proj.factory.block(0)}.items():
+            state.globals[key] = value
         calls = []
-        with mock.patch.object(VEXMixin, "find_vip", lambda self, **kwargs: calls.append(kwargs)):
-            engine.find_vip(probe_stmt_idx=3)
-        assert calls == [{"probe_stmt_idx": 3}]
+        with mock.patch.object(VMPointerTrackingMixin, "find_vip", lambda self, **kwargs: calls.append(kwargs)):
+            proj.factory.successors(state)
+        assert len(calls) == 2
+        assert set(calls[0]) == {"probe_stmt_idx"}
+        assert calls[1] == {}
 
 
 class TestFindVip(unittest.TestCase):

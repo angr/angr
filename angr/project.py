@@ -175,7 +175,7 @@ class Project:
         self.enc_stmt_addr_to_original = {}
         self.simprocedures_to_remove = set()
         self.byte_code_regions = None
-        # the override of the VIP candidate exclusions of `VEXMixin.find_vip`, or None for the built-in exclusions
+        # the override of the VIP candidate exclusions of `VMPointerTrackingMixin.find_vip`, or None for the built-in exclusions
         self.vip_candidate_exclusions = None
         self.min_entropy_threshold = None
         self.start_deobfuscation_immediately = None
