@@ -187,7 +187,7 @@ class TestReplacementSolverIgnoreAnnotations(unittest.TestCase):
 
     def test_vm_deobfuscation_adopts_existing_solvers(self):
         from angr.analyses.vm_deobfuscation.vm_deobfuscation import (  # pylint:disable=import-outside-toplevel
-            ignore_annotations_in_replacement_solvers,
+            prepare_state_for_vm_deobfuscation,
         )
 
         state = self._state()
@@ -199,7 +199,7 @@ class TestReplacementSolverIgnoreAnnotations(unittest.TestCase):
         )
         state.globals["no_constraints_solver"] = claripy.SolverReplacement(auto_replace=False)
 
-        ignore_annotations_in_replacement_solvers(state)
+        prepare_state_for_vm_deobfuscation(state)
         child = state.copy()
         for s in (state, child):
             assert s.solver._solver.ignore_annotations

@@ -14,6 +14,7 @@ from archinfo import ArchARM
 from angr import claripy, procedures
 from angr import sim_options as o
 from angr.analyses.cfg.vm_cfg_node import VMCFGENode
+from angr.engines.vm_deobfuscation.state_options import set_state_mode
 from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.procedures import SIM_PROCEDURES
 from angr.state_plugins.inspect import BP, BP_AFTER, BP_BEFORE
@@ -2698,7 +2699,7 @@ class CFGConcreteExecution(ForwardAnalysis, CFGBase):  # pylint: disable=abstrac
                 base_state = self.project.factory.blank_state(addr=start)
             else:
                 base_state = node.input_state.copy()
-                base_state.set_mode("symbolic")
+                set_state_mode(base_state, "symbolic")
                 base_state.ip = start
 
                 # Clear all initial taints (register values, memory values, etc.)
@@ -3103,7 +3104,7 @@ class CFGConcreteExecution(ForwardAnalysis, CFGBase):  # pylint: disable=abstrac
 
                 if new_state is None:
                     new_state = state.copy()
-                    new_state.set_mode("symbolic")
+                    set_state_mode(new_state, "symbolic")
                 new_state.options.add(o.DO_RET_EMULATION)
                 # Remove bad constraints
                 # FIXME: This is so hackish...
@@ -3698,7 +3699,7 @@ class CFGConcreteExecution(ForwardAnalysis, CFGBase):  # pylint: disable=abstrac
         :return:         None
         """
 
-        state.set_mode(mode)
+        set_state_mode(state, mode)
         state.options |= self._state_add_options
         state.options = state.options.difference(self._state_remove_options)
 

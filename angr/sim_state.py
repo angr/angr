@@ -560,10 +560,7 @@ class SimState[IPTypeConc, IPTypeSym](PluginHub[SimStatePlugin]):
 
         You may pass in any number of symbolic booleans as variadic positional arguments.
         """
-        # VM state merges can create constraints that simplify to False, which make the whole state
-        # unsatisfiable. We only drop these constraints during VM deobfuscation, because stock angr
-        # reports an infeasible path with a false constraint.
-        if getattr(self.project, "vm_deobfuscation", False):
+        if o.DROP_FALSE_CONSTRAINTS in self.options:
             constraints = tuple(c for c in constraints if not self.solver.is_false(c))
 
         return self.solver.add(*constraints)

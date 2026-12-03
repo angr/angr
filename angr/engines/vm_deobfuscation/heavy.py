@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from angr import claripy, errors
+from angr import sim_options as o
 from angr.claripy.errors import ClaripySolverInterruptError
 from angr.engines.vex.heavy.heavy import HeavyVEXMixin, SimStateStorageMixin
 
 from .dirty import VM_DIRTY_HELPERS
+from .state_options import VM_RUN_STATE_OPTIONS
 
 
 def _vm_deobfuscation_active(project) -> bool:
@@ -94,6 +96,17 @@ class VMHeavyMixin(HeavyVEXMixin):
     """
 
     # pylint:disable=arguments-differ
+
+    def process(self, state, *args, **kwargs):
+        # The state code of angr selects the behaviours of VM deobfuscation with state options. We add the state
+        # options here because the analyses also execute states that they did not create.
+        options = state.options
+        options.add(o.SYMBOLIZE_FLAGS_ON_SYMBOLIC_CC_OP)
+        if _vm_deobfuscation_active(self.project):
+            options.update(VM_RUN_STATE_OPTIONS)
+        if getattr(self.project, "vm_deob_clobber_volatile", False):
+            options.add(o.SIMPROCEDURES_ZERO_CALLER_SAVED_REGISTERS)
+        return super().process(state, *args, **kwargs)
 
     def _post_lift(self, irsb, addr, insn_bytes, thumb, size, num_inst, extra_stop_points, opt_level, strict_block_end):
         irsb = super()._post_lift(

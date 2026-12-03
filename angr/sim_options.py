@@ -235,6 +235,22 @@ REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS = "REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS"
 # sure that the replacements are valid on every merged path.
 MERGE_SOLVER_REPLACEMENTS = "MERGE_SOLVER_REPLACEMENTS"
 
+# Do not add the constraints that are concretely false to the state. Without this option, a false constraint makes the
+# state unsatisfiable.
+DROP_FALSE_CONSTRAINTS = "DROP_FALSE_CONSTRAINTS"
+
+# Do not track calls and returns in the callstack of each successor.
+NO_CALLSTACK_MANAGEMENT = "NO_CALLSTACK_MANAGEMENT"
+
+# When a SimProcedure returns, store 0 to the caller-saved registers of its calling convention, except the register of
+# the return value.
+SIMPROCEDURES_ZERO_CALLER_SAVED_REGISTERS = "SIMPROCEDURES_ZERO_CALLER_SAVED_REGISTERS"
+
+# When cc_op is symbolic, the x86 and amd64 flag helpers return an unconstrained value instead of concretizing cc_op.
+# The name of the unconstrained value includes `state.globals["cur_block_id"]`, and this option only applies to the
+# states with `cur_block_id` in their globals.
+SYMBOLIZE_FLAGS_ON_SYMBOLIC_CC_OP = "SYMBOLIZE_FLAGS_ON_SYMBOLIC_CC_OP"
+
 # use a cache-less solver in claripy
 CACHELESS_SOLVER = "CACHELESS_SOLVER"
 

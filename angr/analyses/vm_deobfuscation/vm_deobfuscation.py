@@ -49,6 +49,7 @@ from angr.analyses.vm_deobfuscation.vex_tmps import (
 from angr.code_location import CodeLocation, ExternalCodeLocation
 from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU32, DataSensitiveU64, is_same_ip_branch
 from angr.engines.vm_deobfuscation import VMHeavyMixin, VMPointerTrackingMixin, VMStateStorageMixin
+from angr.engines.vm_deobfuscation.state_options import VM_RUN_STATE_OPTIONS, vm_deobfuscation_state_options
 from angr.errors import AngrAnalysisError, AngrRuntimeError, SimMemoryMissingError, SimSolverError, SimValueError
 from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.knowledge_plugins.cfg.cfg_node import _clone_ir
@@ -87,18 +88,22 @@ l = logging.getLogger(name=__name__)
 TIMING = True
 
 
-def ignore_annotations_in_replacement_solvers(state):
+def prepare_state_for_vm_deobfuscation(state):
     """
-    Make the replacement solvers of a state ignore annotations. This function covers the replacement solvers that the
-    state already has, and the replacement solvers that the state creates later.
+    Add the state options of VM deobfuscation to a state that the caller of the analysis created.
+    The replacement solvers that the state already has also ignore annotations after this call.
+
+    :return: The added state options that `_restores_project_state` removes after the analysis.
     """
-    state.options.add(angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS)
+    added = [option for option in VM_RUN_STATE_OPTIONS if option not in state.options]
+    state.options.update(vm_deobfuscation_state_options(state.project))
     solvers = [plugin._stored_solver for plugin in state.plugins.values() if isinstance(plugin, SimSolver)]
     if state.has_plugin("globals"):
         solvers.extend(state.globals.values())
     for solver in solvers:
         if isinstance(solver, claripy.SolverReplacement):
             solver.ignore_annotations = True
+    return added
 
 
 class AndingSimSolver(SimSolver):
@@ -991,7 +996,8 @@ def _hooked_callee_prototype(hook, arch):
 
 def _restores_project_state(init):
     """
-    Restore the flags, the default engine and the CFG models that the project had before the analysis.
+    Restore the flags, the default engine and the CFG models that the project had before the analysis, and the state
+    options of the states of the caller.
 
     The analysis clears the CFG manager several times while it runs, so the models of the user are only back in the
     CFG manager after the analysis ends.
@@ -1000,16 +1006,19 @@ def _restores_project_state(init):
     @wraps(init)
     def wrapper(self, *args, **kwargs):
         project = self.project
+        # the states of the caller, and the state options that the analysis added to each state
+        self._caller_state_options = []
         cfg_manager = project.kb.cfgs
         user_cfgs = dict(cfg_manager.cfgs)
         vm_deobfuscation = project.vm_deobfuscation
-        manage_callstack = project.manage_callstack
         try:
             with vm_default_engine(project):
                 return init(self, *args, **kwargs)
         finally:
+            for state, options in self._caller_state_options:
+                for option in options:
+                    state.options.discard(option)
             project.vm_deobfuscation = vm_deobfuscation
-            project.manage_callstack = manage_callstack
             cfg_manager.cfgs.update(user_cfgs)
 
     return wrapper
@@ -1126,12 +1135,9 @@ class VMDeobfuscation(Analysis):
         self._check_dangling_tmps = check_dangling_tmps
         self.project.vm_deobfuscation = True
         # With this option, stubbed callees leave caller-saved registers at 0. Callers may also set
-        # `project.vm_deob_clobber_volatile` directly.
+        # `project.vm_deob_clobber_volatile` directly. `vm_deobfuscation_state_options` reads this attribute.
         if clobber_volatile_regs:
             self.project.vm_deob_clobber_volatile = True
-        # We disable callstack management as pushan dcb3dbb12 does. Callstack management pushes frames that later
-        # block state merges.
-        self.project.manage_callstack = False
         # the Windows targets reach msvcrt through imports that have no declarations
         msvcr_defs.publish_procedure_prototypes()
 
@@ -1179,7 +1185,7 @@ class VMDeobfuscation(Analysis):
 
         for state in (start_state, symbolizer_start_state, verification_state):
             if state is not None:
-                ignore_annotations_in_replacement_solvers(state)
+                self._caller_state_options.append((state, prepare_state_for_vm_deobfuscation(state)))
 
         DUMP = "dump"
         LOAD = "load"
@@ -3348,9 +3354,9 @@ class VMDeobfuscation(Analysis):
             addr=start_addr,
             add_options={
                 angr.sim_options.REPLACEMENT_SOLVER,
-                angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS,
                 angr.sim_options.DO_CCALLS,
-            },
+            }
+            | vm_deobfuscation_state_options(proj),
         )
         actual_stack_end = start_state.solver.eval(start_state.regs.sp)
         start_state.regs.sp = start_state.solver.BVS("precon_sp", proj.arch.bits)
@@ -3794,13 +3800,13 @@ class VMDeobfuscation(Analysis):
                 mode="fastpath",
                 add_options={
                     "REPLACEMENT_SOLVER",
-                    "REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS",
                     "DO_CCALLS",
                     "SYMBOL_FILL_UNCONSTRAINED_REGISTERS",
                     "SYMBOL_FILL_UNCONSTRAINED_MEMORY",
                     "TOP_LIST_REGISTERS_SYMBOLIZER",
                     "TOP_LIST_MEMORY_SYMBOLIZER",
-                },
+                }
+                | vm_deobfuscation_state_options(proj),
             )  # 'REPLACEMENT_SOLVER' removed to test the spped without replacements
 
             repl = claripy.SolverReplacement(auto_replace=False, timeout=1200000, ignore_annotations=True)
@@ -3962,8 +3968,8 @@ class VMDeobfuscation(Analysis):
             state_add_options={
                 angr.sim_options.DO_CCALLS,
                 angr.sim_options.REPLACEMENT_SOLVER,
-                angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS,
-            },
+            }
+            | vm_deobfuscation_state_options(proj),
             iropt_level=1,
             cfg_fast_graph=cfg_fast_graph,
             avoid_runs=avoid_runs,
@@ -4179,9 +4185,9 @@ class VMDeobfuscation(Analysis):
                 add_options=angr.sim_options.refs
                 | {
                     angr.sim_options.REPLACEMENT_SOLVER,
-                    angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS,
                     angr.sim_options.DO_CCALLS,
-                },
+                }
+                | vm_deobfuscation_state_options(proj),
             )
         l.debug("Done")
         return new_model
@@ -4511,6 +4517,7 @@ class VMDeobfuscation(Analysis):
         proj.factory.blank_state(
             addr=self.start_addr,
             mode="fastpath",
+            add_options=set(vm_deobfuscation_state_options(proj)),
         )
         l.debug("Done")
         return new_model
@@ -4539,7 +4546,8 @@ class VMDeobfuscation(Analysis):
                     angr.sim_options.DO_CCALLS,
                     angr.sim_options.CONCRETIZE,
                     angr.sim_options.INITIALIZE_ZERO_REGISTERS,
-                },
+                }
+                | vm_deobfuscation_state_options(proj),
                 concrete_fs=True,
                 chroot=chroot,
                 stdin=input,
@@ -7724,9 +7732,9 @@ class VMDeobfuscation(Analysis):
                 addr=start_addr,
                 add_options={
                     angr.sim_options.REPLACEMENT_SOLVER,
-                    angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS,
                     angr.sim_options.DO_CCALLS,
-                },
+                }
+                | vm_deobfuscation_state_options(proj),
             )
             if proj.arch.bits == 32:
                 start_state.registers.store(start_state.arch.registers["ss"][0], 0)
@@ -7744,8 +7752,8 @@ class VMDeobfuscation(Analysis):
             state_add_options={
                 angr.sim_options.DO_CCALLS,
                 angr.sim_options.REPLACEMENT_SOLVER,
-                angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS,
-            },
+            }
+            | vm_deobfuscation_state_options(proj),
             iropt_level=1,
             cfg_fast_graph=cfg_fast_graph,
             avoid_runs=avoid_runs,
@@ -7797,13 +7805,13 @@ class VMDeobfuscation(Analysis):
                 mode="fastpath",
                 add_options={
                     "REPLACEMENT_SOLVER",
-                    "REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS",
                     "DO_CCALLS",
                     "SYMBOL_FILL_UNCONSTRAINED_REGISTERS",
                     "SYMBOL_FILL_UNCONSTRAINED_MEMORY",
                     "TOP_LIST_REGISTERS_CONSTANT_PROP",
                     "TOP_LIST_MEMORY_CONSTANT_PROP",
-                },
+                }
+                | vm_deobfuscation_state_options(proj),
             )  #'REPLACEMENT_SOLVER' removed to test the spped without replacements
 
             initial_input_state.register_plugin(
@@ -7949,9 +7957,9 @@ class VMDeobfuscation(Analysis):
                 add_options=angr.sim_options.refs
                 | {
                     angr.sim_options.REPLACEMENT_SOLVER,
-                    angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS,
                     angr.sim_options.DO_CCALLS,
-                },
+                }
+                | vm_deobfuscation_state_options(proj),
             )
             if proj.arch.bits == 32:
                 initial_input_state.registers.store(initial_input_state.arch.registers["ss"][0], 0)
@@ -8061,9 +8069,9 @@ class VMDeobfuscation(Analysis):
                 add_options=angr.sim_options.refs
                 | {
                     angr.sim_options.REPLACEMENT_SOLVER,
-                    angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS,
                     angr.sim_options.DO_CCALLS,
-                },
+                }
+                | vm_deobfuscation_state_options(proj),
             )
             if proj.arch.bits == 32:
                 initial_input_state.registers.store(initial_input_state.arch.registers["ss"][0], 0)

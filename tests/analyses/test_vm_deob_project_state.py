@@ -12,10 +12,12 @@ from unittest import mock
 import networkx
 
 import angr
+from angr import sim_options as o
 from angr.analyses.cfg import cfg_vm_deobfuscation
 from angr.analyses.vm_deobfuscation import vm_deobfuscation
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
 from angr.engines.vm_deobfuscation import vip_finder
+from angr.engines.vm_deobfuscation.state_options import VM_DEOBFUSCATION_STATE_OPTIONS, VM_RUN_STATE_OPTIONS
 from tests.common import bin_location
 
 
@@ -38,13 +40,13 @@ class _FauxwareTestCase(unittest.TestCase):
 
 
 class TestVMDeobfuscationProjectState(_FauxwareTestCase):
-    def test_failed_analysis_restores_flags_and_user_cfgs(self):
+    def test_failed_analysis_restores_flag_and_user_cfgs(self):
         proj = self._project()
         user_model = proj.kb.cfgs.new_model("CFGFast")
         seen = {}
 
         def stop(analysis, *args, **kwargs):
-            seen["flags"] = (proj.vm_deobfuscation, proj.manage_callstack)
+            seen["flag"] = proj.vm_deobfuscation
             # the analysis clears the CFG manager while it runs
             proj.kb.cfgs.cfgs = {}
             proj.kb.cfgs.new_model("CFGFast")
@@ -53,15 +55,39 @@ class TestVMDeobfuscationProjectState(_FauxwareTestCase):
         with self.assertRaises(_Stop):
             self._run(proj, stop)
 
-        assert seen["flags"] == (True, False)
+        assert seen["flag"] is True
         assert proj.vm_deobfuscation is False
-        assert proj.manage_callstack is True
         assert proj.kb.cfgs.cfgs["CFGFast"] is user_model
+
+    def test_caller_states_only_keep_the_run_options_during_the_analysis(self):
+        proj = self._project()
+        state = proj.factory.blank_state(addr=proj.entry)
+        kept = proj.factory.blank_state(addr=proj.entry, add_options={o.NO_CALLSTACK_MANAGEMENT})
+        seen = {}
+
+        def stop(analysis, *args, **kwargs):
+            seen["options"] = [
+                all(option in s.options for option in VM_DEOBFUSCATION_STATE_OPTIONS) for s in (state, kept)
+            ]
+            raise _Stop
+
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(VMDeobfuscation, "data_sensitive_graph", stop),
+            self.assertRaises(_Stop),
+        ):
+            proj.analyses.VMDeobfuscation(
+                None, start_addr=proj.entry, start_state=state, verification_state=kept, artifacts_dir=d
+            )
+
+        assert seen["options"] == [True, True]
+        assert not any(option in state.options for option in VM_RUN_STATE_OPTIONS)
+        # the analysis only removes the options that it added
+        assert o.NO_CALLSTACK_MANAGEMENT in kept.options and o.DROP_FALSE_CONSTRAINTS not in kept.options
 
     def test_early_return_restores_previous_values(self):
         proj = self._project()
         proj.vm_deobfuscation = True
-        proj.manage_callstack = False
         user_model = proj.kb.cfgs.new_model("CFGFast")
 
         with (
@@ -71,7 +97,6 @@ class TestVMDeobfuscationProjectState(_FauxwareTestCase):
             self._run(proj, None, only_verification_test=True, verification_state=proj.factory.blank_state())
 
         assert proj.vm_deobfuscation is True
-        assert proj.manage_callstack is False
         assert proj.kb.cfgs.cfgs == {"CFGFast": user_model}
 
 
@@ -149,7 +174,6 @@ class TestVMDeobfuscationVirtualizer(_FauxwareTestCase):
             self._run(proj, None, virtualizer="Themida")
         # the analysis rejects the value before it changes the project
         assert proj.vm_deobfuscation is False
-        assert proj.manage_callstack is True
 
 
 if __name__ == "__main__":

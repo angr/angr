@@ -8,7 +8,7 @@ from archinfo.arch_arm import is_arm_arch
 
 from angr import claripy, errors
 from angr.errors import SimCCallError, SimError
-from angr.sim_options import USE_SIMPLIFIED_CCALLS
+from angr.sim_options import SYMBOLIZE_FLAGS_ON_SYMBOLIC_CC_OP, USE_SIMPLIFIED_CCALLS
 from angr.state_plugins.sim_action_object import SimActionObject, _raw_ast
 
 l = logging.getLogger(name=__name__)
@@ -611,11 +611,18 @@ def pc_actions_SMULQ(*args, **kwargs):
     raise SimCCallError("Unsupported flag action. Please implement or bug Yan.")
 
 
+def _symbolizes_flags(state, cc_op) -> bool:
+    return (
+        not isinstance(cc_op, int)
+        and cc_op.symbolic
+        and SYMBOLIZE_FLAGS_ON_SYMBOLIC_CC_OP in state.options
+        and "cur_block_id" in state.globals
+    )
+
+
 def pc_calculate_rdata_all_WRK(state, cc_op, cc_dep1_formal, cc_dep2_formal, cc_ndep_formal, platform: Platform):
     # sanity check
-    if not isinstance(cc_op, int) and cc_op.symbolic and "cur_block_id" in state.globals:
-        # In the VM deobfuscation pipeline, `cc_op` becomes conditional after an obfuscated shr.
-        # We symbolize the flags and do not concretize `cc_op`.
+    if _symbolizes_flags(state, cc_op):
         return state.solver.BVS("symbolized_flag_" + str(state.globals["cur_block_id"]), state.arch.bits)
     cc_op = op_concretize(cc_op)
 
@@ -1008,9 +1015,7 @@ def pc_calculate_condition_simple(state, cond, cc_op, cc_dep1, cc_dep2, cc_ndep,
 
 
 def pc_calculate_rdata_c(state, cc_op, cc_dep1, cc_dep2, cc_ndep, platform: Platform):
-    if not isinstance(cc_op, int) and cc_op.symbolic and "cur_block_id" in state.globals:
-        # In the VM deobfuscation pipeline, `cc_op` becomes conditional after an obfuscated shr.
-        # We symbolize the flags and do not concretize `cc_op`.
+    if _symbolizes_flags(state, cc_op):
         return state.solver.BVS("symbolized_flag_" + str(state.globals["cur_block_id"]), state.arch.bits)
     cc_op = op_concretize(cc_op)
 

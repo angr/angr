@@ -193,7 +193,7 @@ class SimSuccessors:
         # trigger inspect breakpoints here since this statement technically shows up in the IRSB as the "next"
         state.ip = state.scratch.target
 
-        if state.has_plugin("callstack") and getattr(state.project, "manage_callstack", True):
+        if state.has_plugin("callstack") and o.NO_CALLSTACK_MANAGEMENT not in state.options:
             state.callstack._manage()
 
         if len(self.successors) != 0:

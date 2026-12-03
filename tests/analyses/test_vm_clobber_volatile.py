@@ -12,6 +12,7 @@ from unittest import mock
 import angr
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
 from angr.calling_conventions import SimCCMicrosoftAMD64
+from angr.engines.vm_deobfuscation import PushanUberEngine
 from tests.common import bin_location
 
 
@@ -25,12 +26,14 @@ class TestClobberVolatile(unittest.TestCase):
     In CNICdriver halt_cleanup_helper, rdx differs on each path after a stubbed call and breaks the merge at a join.
     """
 
-    def _after_call(self, flag):
-        proj = angr.load_shellcode(b"\xe8\x00\x10\x00\x00\xc3", arch="amd64", load_address=0x1000)  # call 0x2005
+    def _after_call(self, add_options=None, engine=None, flag=None):
+        # call 0x2005
+        proj = angr.load_shellcode(b"\xe8\x00\x10\x00\x00\xc3", arch="amd64", load_address=0x1000, engine=engine)
         proj.hook(0x2005, _Stub(cc=SimCCMicrosoftAMD64(proj.arch)))
+        proj.vm_deobfuscation = True
         if flag is not None:
             proj.vm_deob_clobber_volatile = flag
-        state = proj.factory.blank_state(addr=0x1000)
+        state = proj.factory.blank_state(addr=0x1000, add_options=add_options)
         state.regs.rdx, state.regs.r11, state.regs.rdi = 0x52F50, 7, 9
         for _ in range(2):
             state = proj.factory.successors(state).successors[0]
@@ -38,13 +41,20 @@ class TestClobberVolatile(unittest.TestCase):
         return state
 
     def test_caller_saved_registers_are_clobbered(self):
-        state = self._after_call(True)
+        state = self._after_call({angr.options.SIMPROCEDURES_ZERO_CALLER_SAVED_REGISTERS})
         assert state.solver.eval_one(state.regs.rdx) == 0 and state.solver.eval_one(state.regs.r11) == 0
         assert state.solver.eval_one(state.regs.rdi) == 9  # rdi is callee-saved in the Microsoft x64 convention
         assert state.regs.rax.symbolic  # the return value
 
     def test_off_by_default(self):
-        state = self._after_call(None)
+        # the state option alone selects the behaviour
+        state = self._after_call(flag=True)
+        assert state.solver.eval_one(state.regs.rdx) == 0x52F50
+
+    def test_vm_engine_translates_the_project_attribute(self):
+        state = self._after_call(engine=PushanUberEngine, flag=True)
+        assert state.solver.eval_one(state.regs.rdx) == 0
+        state = self._after_call(engine=PushanUberEngine)
         assert state.solver.eval_one(state.regs.rdx) == 0x52F50
 
     def test_vm_deobfuscation_turns_it_on_only_when_asked(self):

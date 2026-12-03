@@ -163,7 +163,6 @@ class TestVMDeobfuscationEngine(unittest.TestCase):
             proj.analyses.VMDeobfuscation(None, start_addr=proj.entry, start_state=state)
         # the analysis rejects the engine before it changes the project
         assert proj.vm_deobfuscation is False
-        assert proj.manage_callstack is True
         assert proj.kb.cfgs.cfgs == {"CFGFast": user_model}
         assert proj.factory.default_engine_factory is ForeignEngine
 

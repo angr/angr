@@ -532,9 +532,8 @@ class SimProcedure:
         self.successors.add_successor(self.state, ret_addr, claripy.true(), "Ijk_Ret")
 
     def _clobber_volatile_regs(self):
-        # VM deobfuscation enables this with `project.vm_deob_clobber_volatile`. A callee leaves its caller-saved
-        # registers undefined, so we give them one fixed value. The junk computations of a VM then fold.
-        if not getattr(self.project, "vm_deob_clobber_volatile", False) or self.cc is None:
+        # a callee leaves its caller-saved registers undefined, so we give them one fixed value
+        if o.SIMPROCEDURES_ZERO_CALLER_SAVED_REGISTERS not in self.state.options or self.cc is None:
             return
         keep = set()
         name = getattr(self.cc.RETURN_VAL, "reg_name", None)
