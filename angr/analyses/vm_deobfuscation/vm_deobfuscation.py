@@ -929,8 +929,34 @@ def _hooked_callee_prototype(hook, arch):
     return proto
 
 
+def _restores_project_state(init):
+    """
+    Restore the flags and the CFG models that the project had before the analysis.
+
+    The analysis clears the CFG manager several times while it runs, so the models of the user are only back in the
+    CFG manager after the analysis ends.
+    """
+
+    @wraps(init)
+    def wrapper(self, *args, **kwargs):
+        project = self.project
+        cfg_manager = project.kb.cfgs
+        user_cfgs = dict(cfg_manager.cfgs)
+        vm_deobfuscation = project.vm_deobfuscation
+        manage_callstack = project.manage_callstack
+        try:
+            return init(self, *args, **kwargs)
+        finally:
+            project.vm_deobfuscation = vm_deobfuscation
+            project.manage_callstack = manage_callstack
+            cfg_manager.cfgs.update(user_cfgs)
+
+    return wrapper
+
+
 class VMDeobfuscation(Analysis):
 
+    @_restores_project_state
     def __init__(self, vsp_reg, prev_unroll_vm_addrs=None, start_addr=None, start_state=None, cfg_fast_graph=None,
                  avoid_runs=None, vm_start_addr=None, verification_state=None, remove_insts=None,
                  constant_prop_func_replacements=None, semantic_verf_hooks=None, decomp_start_end_node_str=None,
