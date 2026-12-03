@@ -873,8 +873,7 @@ _GC_COLLECTING_PASSES = frozenset({"data_sensitive_graph", "symbolify_exprs", "s
 _DEFAULT_SEMANTICALLY_SAME_BRANCH_POINTS = frozenset({0x7FF74DB5F1EB})
 
 VIRTUALIZERS = ("themida", "vmprotect", "tigress", "other")
-# this default preserves the behaviour of scripts that predate the `virtualizer` option
-_DEFAULT_VIRTUALIZER = "themida"
+_DEFAULT_VIRTUALIZER = "other"
 
 
 def logtime(func):
