@@ -98,8 +98,9 @@ PROVIDERS = {
     "process_successors": _providers("SimEngineFailure"),
     "lift_vex": _providers("VEXLifter"),
     "_load_bytes": _providers("VEXLifter"),
-    "_relift_around_nodecode": _providers("HeavyVEXMixin"),
-    "_block_for_disassembly": _providers("HeavyVEXMixin"),
+    "_post_lift": _providers("VMHeavyMixin", UberEngine="HeavyVEXMixin"),
+    "_relift_around_nodecode": _providers("VMHeavyMixin", UberEngine=None),
+    "_block_for_disassembly": _providers("VMHeavyMixin", UberEngine=None),
     "handle_vex_block": _providers("SuperFastpathMixin", SpTrackerEngine="SpTrackerEngine"),
     "_handle_vex_stmt_Put": _providers("VMPointerTrackingMixin", UberEngine="VEXMixin"),
     "_handle_vex_stmt_Store": _providers("VMPointerTrackingMixin", UberEngine="VEXMixin"),
@@ -118,7 +119,7 @@ PROVIDERS = {
     "_perform_vex_stmt_WrTmp": _providers("SimStateStorageMixin", "TrackActionsMixin"),
     "_perform_vex_stmt_Exit": _providers("HeavyVEXMixin", "TrackActionsMixin"),
     "_perform_vex_stmt_Dirty_call": _providers("SimInspectMixin", "TrackActionsMixin"),
-    "_concretize_store_addr": _providers("SimStateStorageMixin"),
+    "_concretize_store_addr": _providers("VMStateStorageMixin", UberEngine=None),
     "_handle_vex_expr": _providers(
         "SimInspectMixin", SymbolizerEngine="PropagatorEmulatedEngine", PropagatorEngine="PropagatorEmulatedEngine"
     ),
@@ -161,6 +162,14 @@ PROVIDERS = {
 # the `super()` chain of `handle_vex_block` ends at the first of these classes in the MRO of an engine
 BLOCK_HANDLER_BASES = ("VMPointerTrackingMixin", "VEXMixin")
 
+# method -> the VM mixin that overrides the method and the class that the override calls with `super()`
+VM_OVERRIDES = {
+    "_perform_vex_expr_Load": ("VMStateStorageMixin", "SimStateStorageMixin"),
+    "_perform_vex_stmt_Store": ("VMStateStorageMixin", "SimStateStorageMixin"),
+    "_perform_vex_stmt_Dirty_call": ("VMHeavyMixin", "HeavyVEXMixin"),
+    "_post_lift": ("VMHeavyMixin", "HeavyVEXMixin"),
+}
+
 
 def provider(engine, method):
     return next((cls.__name__ for cls in engine.__mro__ if method in vars(cls)), None)
@@ -195,6 +204,15 @@ class TestMethodResolution(unittest.TestCase):
             chain = [cls.__name__ for cls in engine.__mro__ if "handle_vex_block" in vars(cls)]
             expected = ["VEXMixin"] if name == "UberEngine" else list(BLOCK_HANDLER_BASES)
             assert [cls for cls in chain if cls in BLOCK_HANDLER_BASES] == expected, name
+
+    def test_vm_overrides(self):
+        for method, (mixin, parent) in VM_OVERRIDES.items():
+            for name, engine in ENGINES.items():
+                chain = [cls.__name__ for cls in engine.__mro__ if method in vars(cls)]
+                if name == "UberEngine":
+                    assert mixin not in chain, (method, name)
+                else:
+                    assert chain[chain.index(mixin) + 1] == parent, (method, name)
 
 
 if __name__ == "__main__":

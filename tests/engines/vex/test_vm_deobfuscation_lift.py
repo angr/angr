@@ -6,14 +6,16 @@ import unittest
 from unittest import mock
 
 import angr
+from angr.engines import UberEngine
+from angr.engines.vm_deobfuscation import PushanUberEngine
 
 PLAIN = b"\x90\xeb\x00\x90"  # nop; jmp +0; nop
 # nop; movzx ax, cx in the `66 0f b7` form that libVEX does not decode; nop; jmp +0; nop
 NODECODE = b"\x90\x66\x0f\xb7\xc1\x90\xeb\x00\x90"
 
 
-def _step(code: bytes, vm_deobfuscation: bool):
-    proj = angr.load_shellcode(code, arch="amd64", load_address=0x1000)
+def _step(code: bytes, vm_deobfuscation: bool, engine=PushanUberEngine):
+    proj = angr.load_shellcode(code, arch="amd64", load_address=0x1000, engine=engine)
     proj.vm_deobfuscation = vm_deobfuscation
     engine = proj.factory.default_engine
     state = proj.factory.blank_state(addr=0x1000)
@@ -36,6 +38,13 @@ class TestVMDeobfuscationLift(unittest.TestCase):
         assert "cur_bbl" not in succ.globals
         assert lifts == 1
         assert succ.solver.eval(succ.memory.load(0x1000, len(NODECODE)), cast_to=bytes) == NODECODE
+
+    def test_engine_without_the_mixin(self):
+        succ, lifts = _step(NODECODE, True, engine=UberEngine)
+        assert succ.addr == 0x1001
+        assert succ.history.jumpkind == "Ijk_NoDecode"
+        assert "cur_bbl" not in succ.globals
+        assert lifts == 1
 
     def test_vm_deobfuscation_sets_cur_bbl(self):
         succ, _ = _step(PLAIN, True)
