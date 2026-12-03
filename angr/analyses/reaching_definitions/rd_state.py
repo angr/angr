@@ -7,20 +7,22 @@ from typing import TYPE_CHECKING, Any, Self, overload
 import archinfo
 
 from angr import claripy
-from angr.code_location import CodeLocation
+from angr.code_location import CodeLocation, ExternalCodeLocation
 from angr.engines.light import SpOffset
 from angr.knowledge_plugins.key_definitions import Definition, DerefSize, LiveDefinitions
-from angr.knowledge_plugins.key_definitions.atoms import Atom, ConstantSrc, GuardUse, MemoryLocation, Register
+from angr.knowledge_plugins.key_definitions.atoms import Atom, ConstantSrc, GuardUse, MemoryLocation, Register, Tmp
 from angr.knowledge_plugins.key_definitions.definition import A, CodeLoc
 from angr.knowledge_plugins.key_definitions.environment import Environment
 from angr.knowledge_plugins.key_definitions.heap_address import HeapAddress
-from angr.knowledge_plugins.key_definitions.tag import Tag
+from angr.knowledge_plugins.key_definitions.tag import InitialValueTag, Tag
 from angr.storage.memory_mixins import MultiValuedMemory
 from angr.storage.memory_mixins.paged_memory.pages.multi_values import MultiValues
 
 from .heap_allocator import HeapAllocator
 from .rd_initializer import RDAStateInitializer
 from .subject import Subject, SubjectType
+
+_UNSET = object()
 
 if TYPE_CHECKING:
     from .reaching_definitions import ReachingDefinitionsAnalysis
@@ -71,6 +73,9 @@ class ReachingDefinitionsState:
         "exit_observed",
         "heap_allocator",
         "live_definitions",
+        "store_defs_dict",
+        "unresolved_load_codelocs",
+        "uses_of_store_def_dict",
     )
 
     def __init__(
@@ -110,6 +115,13 @@ class ReachingDefinitionsState:
 
         self.codeloc_uses: set[Definition[Any, Any]] = set()
 
+        # the last store definition of each non-stack and non-heap memory location, and its uses
+        self.store_defs_dict = {}
+        self.uses_of_store_def_dict = {}
+        # Loads from undefined addresses. Each code location maps to the size of the load and the stack offset
+        # of a `stack_base + c + x` address, or None.
+        self.unresolved_load_codelocs = {}
+
         # have we observed an exit statement or not during the analysis of the *last instruction* of a block? we should
         # not perform any sp updates if it is the case. this is for handling conditional returns in ARM binaries.
         # this variable is not copied to new states because it only tracks if an exit statement is observed in a single
@@ -129,6 +141,7 @@ class ReachingDefinitionsState:
                 canonical_size=canonical_size,
                 element_limit=element_limit,
                 merge_into_tops=merge_into_tops,
+                merge_stripped_annotations=analysis is not None and analysis.vm_deobfuscation,
             )
             if self.analysis is not None:
                 self.live_definitions.project = self.analysis.project
@@ -297,7 +310,23 @@ class ReachingDefinitionsState:
 
             initializer.initialize_function_state(self, subject.cc, func_addr, rtoc_value)
         elif subject.type == SubjectType.Block:
-            pass
+            # Block-wise RDA still has to track stack variables, so we seed sp. We also seed bp with TOP
+            # because the distance from sp is unknown at a block boundary. Stock angr seeds nothing here.
+            if self.analysis is None or not self.analysis.vm_deobfuscation:
+                return self
+            ex_loc = ExternalCodeLocation()
+            sp_atom = Register(self.arch.sp_offset, self.arch.bytes)
+            sp_def = Definition(sp_atom, ex_loc, tags={InitialValueTag()})
+            sp = self.annotate_with_def(self._initial_stack_pointer(), sp_def)
+            self.registers.store(self.arch.sp_offset, sp)
+
+            bp_atom = Register(self.arch.bp_offset, self.arch.bytes)
+            bp_def = Definition(bp_atom, ex_loc, tags={InitialValueTag()})
+            bp = self.annotate_with_def(self.top(self.arch.bits), bp_def)
+            self.registers.store(self.arch.bp_offset, bp)
+        elif subject.type == SubjectType.Tuple:
+            # `(graph, start_node)` is a slice of a data-sensitive CFG
+            initializer.initialize_function_state(self, None, subject.content[1].irsb.addr, rtoc_value)
 
         return self
 
@@ -362,12 +391,18 @@ class ReachingDefinitionsState:
     ) -> tuple[MultiValues | None, set[Definition[A, CodeLoc]]]:
         codeloc = override_codeloc or self.codeloc
         existing_defs = self.live_definitions.get_definitions(atom)
-        mv = self.live_definitions.kill_and_add_definition(
-            atom, codeloc, data, dummy=dummy, tags=tags, endness=endness, annotated=annotated
-        )
+        if type(atom) is Tmp and not annotated and tags is None:
+            # we do not keep the annotated values of a tmp, and build the definition directly
+            mv = self.live_definitions.kill_and_add_tmp_definition(atom, codeloc, data, dummy=dummy)
+            tmp_defs = {Definition(atom, codeloc, dummy=dummy)}
+        else:
+            mv = self.live_definitions.kill_and_add_definition(
+                atom, codeloc, data, dummy=dummy, tags=tags, endness=endness, annotated=annotated
+            )
+            tmp_defs = None
 
         if mv is not None:
-            defs = set(LiveDefinitions.extract_defs_from_mv(mv))
+            defs = tmp_defs if tmp_defs is not None else set(LiveDefinitions.extract_defs_from_mv(mv))
             self.all_definitions |= defs
 
             if self._dep_graph is not None:
@@ -383,6 +418,7 @@ class ReachingDefinitionsState:
 
                 if uses is None:
                     uses = self.codeloc_uses
+                most_accurate_cfg = _UNSET
                 for used in uses:
                     # sp is always used as a stack pointer, and we do not track dependencies against stack pointers.
                     # bp is sometimes used as a base pointer. we recognize such cases by checking if there is a use to
@@ -420,7 +456,9 @@ class ReachingDefinitionsState:
                             if not def_.dummy:
                                 self._dep_graph.add_edge(used, def_)
 
-                        cfg = self.analysis.project.kb.cfgs.get_most_accurate()
+                        if most_accurate_cfg is _UNSET:
+                            most_accurate_cfg = self.analysis.project.kb.cfgs.get_most_accurate()
+                        cfg = most_accurate_cfg
                         self._dep_graph.add_dependencies_for_concrete_pointers_of(
                             values,
                             used,

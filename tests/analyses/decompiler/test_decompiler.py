@@ -1117,7 +1117,9 @@ class TestDecompiler(unittest.TestCase):
             code = dec.codegen.text
             # Make sure argument a0 is correctly typed to char*
             lines = code.split("\n")
-            assert "local_strlen(char *a0)" in lines[0], f"Argument a0 seems to be incorrectly typed: {lines[0]}"
+            assert "local_strlen(unsigned char *a0)" in lines[0], (
+                f"Argument a0 seems to be incorrectly typed: {lines[0]}"
+            )
 
     def _setup_decompiling_strings_local_strcat(self):
         bin_path = os.path.join(test_location, "x86_64", "types", "strings")
@@ -1145,7 +1147,7 @@ class TestDecompiler(unittest.TestCase):
             code = dec.codegen.text
             # Make sure argument a0 is correctly typed to char*
             lines = code.split("\n")
-            assert "local_strcat(char *a0, char *a1)" in lines[0], (
+            assert "local_strcat(unsigned char *a0, unsigned char *a1)" in lines[0], (
                 f"Argument a0 and a1 seem to be incorrectly typed: {lines[0]}"
             )
 
@@ -1183,7 +1185,7 @@ class TestDecompiler(unittest.TestCase):
             code = dec.codegen.text
             # Make sure argument a0 is correctly typed to char*
             lines = code.split("\n")
-            assert "local_strcat(char *a0, char *a1)" in lines[0], (
+            assert "local_strcat(unsigned char *a0, unsigned char *a1)" in lines[0], (
                 f"Argument a0 and a1 seem to be incorrectly typed: {lines[0]}"
             )
 
@@ -1302,12 +1304,12 @@ class TestDecompiler(unittest.TestCase):
             # hack: work around the problem that `stat()` is undefiend and thus we consider it as returning long long
             dec_text = d.codegen.text.replace("(int)stat(", "stat(")
 
+            # the code loads the path argument of `stat()` before `strcmp()`, which may write memory
             m = re.search(
-                r"if \([^\n]+ == 47 "
-                r"&& !strcmp\([^\n]+\) "
-                r"&& !stat\([^\n]+\) "
-                r"&& [^\n]+ == [^\n]+ "
-                r"&& [^\n]+ == [^\n]+\)",
+                r"(\w+) = [^\n]+;\s+"
+                r"if \([^\n]+ == 47 && !strcmp\([^\n]+\)\)\s+\{\s+"
+                r"(\w+) = stat\(\1, [^\n]+\);\s+"
+                r"if \(!\2 && [^\n]+ == [^\n]+ && [^\n]+ == [^\n]+\)",
                 dec_text,
             )
             assert m is not None
@@ -2080,9 +2082,9 @@ class TestDecompiler(unittest.TestCase):
             print_decompilation_result(d)
 
             # make sure the types of extern variables are correct
-            assert "extern char num_connections;" in d.codegen.text
-            assert "extern char num_packets;" in d.codegen.text
-            assert "extern char src;" in d.codegen.text
+            assert "extern unsigned char num_connections;" in d.codegen.text
+            assert "extern unsigned char num_packets;" in d.codegen.text
+            assert "extern unsigned char src;" in d.codegen.text
 
             # make sure there are no unidentified stack variables
             assert "stack_base" not in d.codegen.text
@@ -2385,7 +2387,8 @@ class TestDecompiler(unittest.TestCase):
         assert d.codegen is not None and isinstance(d.codegen.text, str)
 
         print_decompilation_result(d)
-        assert re.search(r"\([av]\d \* 48271\) % 0x7fffffff;", d.codegen.text) is not None
+        # * and % have the same precedence, so the product needs no parentheses
+        assert re.search(r"\(?[av]\d \* 48271\)? % 0x7fffffff;", d.codegen.text) is not None
 
     # @for_all_structuring_algos
     def _setup_decompiling_dirname_quotearg_n_options(self):
@@ -2957,14 +2960,17 @@ class TestDecompiler(unittest.TestCase):
             print_decompilation_result(d)
 
             condensed = d.codegen.text.replace(" ", "").replace("\n", "")
-            #         if (*((int *)&input_seek_errno) == 29)
+            #         v1 = input_seek_errno;
+            #         if (input_seek_errno == 29)
             #             return 1;
-            #         v1 = __errno_location();
-            #         *(v1) = *((int *)&input_seek_errno);
-            m = re.search(r"[*(]*(\w+)\)*=[^=;]*input_seek_errno[^=;]*;", condensed)
+            #         v2 = __errno_location();
+            #         *v2 = v1;
+            # input_seek_errno is read before __errno_location(), which may write memory
+            m = re.search(
+                r"(\w+)=input_seek_errno;if\(input_seek_errno==29\)return1;(\w+)=__errno_location\(\);\*\(?\2\)?=\1;",
+                condensed,
+            )
             assert m is not None
-            v_input_seed_errno = m.group(1)
-            assert re.search(v_input_seed_errno + r"=__errno_location\(\);", condensed)
 
     def _setup_decompiling_dd_iwrite(self):
         bin_path = os.path.join(test_location, "x86_64", "decompiler", "dd.o")
@@ -3125,6 +3131,8 @@ class TestDecompiler(unittest.TestCase):
 
             # it should make somewhat sense
             assert "calculate_columns(" in d.codegen.text
+            # the code sign-extends eolbyte into the int argument, so eolbyte is a signed char
+            assert "extern char eolbyte;" in d.codegen.text
             assert "putchar_unlocked(eolbyte)" in d.codegen.text
 
     def _setup_who_condensing_opt_reversion(self):
@@ -6831,17 +6839,24 @@ class TestDecompiler(unittest.TestCase):
         dec = proj.analyses.Decompiler(f, cfg=cfg.model, options=decompiler_options)
         assert dec.codegen is not None and dec.codegen.text is not None and dec.codegen.cfunc is not None
 
-        # there are only two variables in the decompilation; more variables probably means RegisterSaveAreaSimplifier
-        # failed, and we kept xmm-spilling statements around.
+        # There should be no stack variables. A stack variable would probably mean that RegisterSaveAreaSimplifier
+        # failed and we kept xmm-spilling statements around. The fprintf arguments read from a0 are register copies
+        # taken before `__iob_func()`, which may write memory.
         # we also ensure the jump table address is not displayed as an extern variable (which is why it's excluded from
         # .variables_in_use).
-        assert {v.ident for v in dec.codegen.cfunc.variables_in_use} == {
-            "arg_0",
-            "ir_0",
-            "ir_1",
-        }
+        idents = {v.ident for v in dec.codegen.cfunc.variables_in_use}
+        assert {"arg_0", "ir_0", "ir_1"} <= idents
+        assert all(ident == "arg_0" or ident.startswith("ir_") for ident in idents)
 
         print_decompilation_result(dec)
+
+        # the %g arguments and the struct fields that they are read from are doubles
+        for off in (0x10, 0x18, 0x20):
+            assert f"double field_{off:x};" in dec.codegen.text
+        m = re.search(r"fprintf\([^;]+, \"[^\"]+\", (\w+), (\w+), (\w+), (\w+), (\w+)\);", dec.codegen.text)
+        assert m is not None
+        for v in m.group(3, 4, 5):
+            assert re.search(rf"double {v};", dec.codegen.text)
 
         fprintf = proj.kb.functions[0x404430]
         assert fprintf.is_plt is True
@@ -7117,7 +7132,7 @@ class TestDecompiler(unittest.TestCase):
                 \1 \+= 8;
                 \1 \+= 9;
             \}
-            .*g\(\1\)
+            .*g\((?:\(unsigned int\))?\1\)
             """)
 
         assert re.search(expected, text) is not None
@@ -7170,7 +7185,8 @@ class TestDecompiler(unittest.TestCase):
         # conventional; how many there are depends on how the classes get split, so allow a little slack here
         for i in range(3):
             if (
-                lines[from_matches_line_no + i + 1] == f"if ({v} != 9223372036854775809)"
+                # The variable is declared as the 16-byte object that it is unified into. The tag is the low 8 bytes.
+                lines[from_matches_line_no + i + 1] == f"if ((unsigned long){v} != 9223372036854775809)"
                 and lines[from_matches_line_no + i + 2] == "{"
             ):
                 break
@@ -7182,7 +7198,7 @@ class TestDecompiler(unittest.TestCase):
             if lines[i] == "}":
                 break
             line = lines[i]
-            if re.match(r"\w+ = " + v + ";", line):
+            if re.match(r"\w+ = (?:\(unsigned long\))?" + v + ";", line):
                 assert v11_eq_v24_line_no is None
                 v11_eq_v24_line_no = i
             elif re.match(v + r"\.with_capacity\(", line):
@@ -7273,7 +7289,10 @@ class TestDecompiler(unittest.TestCase):
             if m is not None:
                 var_ids.append(m.group(1))
         assert len(var_ids) == 2, f"Expected two comparisons with [1] and 7, found {len(var_ids)}: {var_ids}"
-        assert len(set(var_ids)) == 1, f"Expected the same variable in both comparisons, found {var_ids}"
+        # in `receive(fd, buf++, 1, &rx)`, `cgc_receive()` gets the pointer before the increment, so the incremented
+        # pointer and the argument are two variables
+        m = re.search(r"(v\d+) = (v\d+) \+ 1;\s+if \(cgc_receive\(a0, (v\d+), 1, ", dec.codegen.text)
+        assert m is not None and m.group(2) == m.group(3) != m.group(1), dec.codegen.text
 
     def test_decompiling_fauxware_wide_scrt_release_startup_lock(self, decompiler_options=None):
         bin_path = os.path.join(test_location, "x86_64", "windows", "fauxware-wide.exe")
@@ -7418,7 +7437,7 @@ class TestDecompiler(unittest.TestCase):
         assert dec.codegen is not None and dec.codegen.text is not None
         print_decompilation_result(dec)
 
-        assert "char * assign_ite(unsigned int a0, char *a1, char *a2)" in dec.codegen.text
+        assert "unsigned char * assign_ite(unsigned int a0, unsigned char *a1, unsigned char *a2)" in dec.codegen.text
         assert "char *v0" in dec.codegen.text
         assert "v0 = (!a0 ? a2 : a1)" in dec.codegen.text
         assert "return v0" in dec.codegen.text
@@ -7632,7 +7651,7 @@ class TestDecompiler(unittest.TestCase):
         # Before the fix, the rewriter returned a 1-bit expression for a 32-bit ccall and decompilation crashed.
         text = dec.codegen.text
         assert re.search(r"\bv\d+ < 8\b", text), "the CondB SUBB ccall was not rewritten into a byte comparison"
-        assert re.search(r"> \(char\)", text), "the CondBE SUBB ccall operands were not narrowed to byte width"
+        assert re.search(r"> \(unsigned char\)", text), "the CondBE SUBB ccall operands were not narrowed to byte width"
 
     def test_widening_conversion_signedness(self, decompiler_options=None):
         # A widening integer conversion carries the signedness of its source operand: a sign-extending Convert
@@ -7779,7 +7798,7 @@ class TestDecompiler(unittest.TestCase):
         # the straddling read is its own 4-byte variable, and the byte at +14 is read out of it
         m = re.search(r"int (v\d+);\s*// \[bp\+0xb\]", text)
         assert m is not None
-        assert f"*(char *)((void*)&{m.group(1)} + 3)" in text
+        assert f"*(unsigned char *)((void*)&{m.group(1)} + 3)" in text
 
 
 if __name__ == "__main__":

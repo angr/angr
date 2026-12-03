@@ -8,6 +8,7 @@ from typing import Any, TypeVar, overload
 
 from angr import claripy
 from angr import sim_options as o
+from angr.claripy.errors import ClaripySolverInterruptError
 from angr.errors import SimSolverModeError, SimSolverOptionError, SimUnsatError, SimValueError
 from angr.sim_state import SimState
 from angr.utils.balancer import constraint_to_si
@@ -305,8 +306,14 @@ class SimSolver(SimStatePlugin, SupportsMerge):
 
         if o.ABSTRACT_SOLVER in self.state.options:
             self._stored_solver = claripy.SolverVSA()
-        elif o.SYMBOLIC in self.state.options and o.REPLACEMENT_SOLVER in self.state.options:
-            self._stored_solver = claripy.SolverReplacement(auto_replace=False)
+        # PUSHAN runs its CFG states in fastpath mode without SYMBOLIC, and preconstraining calls
+        # `add_replacement` of the replacement solver. So we check REPLACEMENT_SOLVER alone here.
+        # This check must stay in the elif chain so that it does not overwrite the VSA solver.
+        elif o.REPLACEMENT_SOLVER in self.state.options:
+            self._stored_solver = claripy.SolverReplacement(
+                auto_replace=False,
+                ignore_annotations=o.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS in self.state.options,
+            )
         elif o.SYMBOLIC in self.state.options and o.CACHELESS_SOLVER in self.state.options:
             self._stored_solver = claripy.SolverCacheless(track=track)
         elif o.SYMBOLIC in self.state.options and o.COMPOSITE_SOLVER in self.state.options:
@@ -475,11 +482,19 @@ class SimSolver(SimStatePlugin, SupportsMerge):
 
     @error_converter
     def merge(self, others, merge_conditions, common_ancestor=None):  # pylint: disable=W0613
-        merging_occurred, self._stored_solver = self._solver.merge(
-            [oc._solver for oc in others],
+        ours = self._solver
+        theirs = [oc._solver for oc in others]
+        merging_occurred, merged = ours.merge(
+            theirs,
             merge_conditions,
             common_ancestor=common_ancestor._solver if common_ancestor is not None else None,
         )
+        if o.MERGE_SOLVER_REPLACEMENTS in self.state.options and isinstance(ours, claripy.SolverReplacement):
+            # the last solver wins when two solvers replace the same expression
+            for frontend in (ours, *theirs):
+                if isinstance(frontend, claripy.SolverReplacement):
+                    merged.import_replacements(frontend)
+        self._stored_solver = merged
         return merging_occurred
 
     #
@@ -499,6 +514,17 @@ class SimSolver(SimStatePlugin, SupportsMerge):
         Returns the constraints of the state stored by the solver.
         """
         return self._solver.constraints
+
+    def query_signature(self):
+        """
+        Return the signature of this solver, which is the hash of the constraint sequence and the hash
+        of the replacement map. Two solvers with equal signatures give equal answers to the same query.
+        We return None for a solver that does not support signatures.
+        """
+        try:
+            return self._solver.signature
+        except Exception:  # pylint:disable=broad-except
+            return None
 
     @timed_function
     @ast_stripping_decorator
@@ -532,6 +558,19 @@ class SimSolver(SimStatePlugin, SupportsMerge):
         :rtype: tuple
         """
         return self._solver.eval(e, n, extra_constraints=extra_constraints, exact=exact)
+
+    @concrete_path_tuple
+    @timed_function
+    @ast_stripping_decorator
+    @error_converter
+    def _eval_unique(self, e, extra_constraints=(), exact=None):
+        """
+        Evaluate up to two solutions of `e`. With two results, only the number of results is meaningful.
+        """
+        eval_unique = getattr(self._solver, "eval_unique", None)
+        if eval_unique is None:
+            return self._solver.eval(e, 2, extra_constraints=extra_constraints, exact=exact)
+        return eval_unique(e, extra_constraints=extra_constraints, exact=exact)
 
     @concrete_path_scalar
     @timed_function
@@ -937,6 +976,20 @@ class SimSolver(SimStatePlugin, SupportsMerge):
             if "default" in kwargs:
                 return kwargs.pop("default")
             raise
+        # we only catch Z3 timeouts and interrupts
+        except (ClaripySolverInterruptError, claripy.ClaripySolverInterruptError):
+            self._reload_frontend_preserve_replacements()
+            raise
+
+    def _reload_frontend_preserve_replacements(self):
+        """
+        Rebuild the Claripy frontend with a fresh Z3 context and restore the replacement rules.
+        """
+        old = self._solver
+        self.reload_solver()
+        new = self._solver
+        if isinstance(old, claripy.SolverReplacement) and isinstance(new, claripy.SolverReplacement):
+            new.import_replacements(old)
 
     @overload
     def eval_atmost(self, e: claripy.ast.BV, n: int, cast_to: None = ..., **kwargs) -> list[int]: ...
@@ -1067,7 +1120,17 @@ class SimSolver(SimStatePlugin, SupportsMerge):
         :raise SimValueError: if any number of solutions other than `n` were found to satisfy the given constraints
         :return: The solutions for `e`
         """
-        r = self.eval_upto(e, n + 1, cast_to, **kwargs)
+        if n == 1 and type(self).eval_upto is SimSolver.eval_upto and type(self)._eval is SimSolver._eval:
+            # we use the uniqueness query in place of `eval_upto(e, 2)`
+            concrete_val = _concrete_value(e)
+            if concrete_val is not None:
+                r = [self._cast_to(e, concrete_val, cast_to)]
+            else:
+                r = [self._cast_to(e, v, cast_to) for v in self._eval_unique(e, **kwargs)]
+                if len(r) == 0:
+                    raise SimUnsatError(f"Not satisfiable: {e.shallow_repr()}, expected up to 2 solutions")
+        else:
+            r = self.eval_upto(e, n + 1, cast_to, **kwargs)
         if len(r) != n:
             raise SimValueError(f"Concretized {len(r)} values (must be exactly {n}) in eval_exact")
         return r

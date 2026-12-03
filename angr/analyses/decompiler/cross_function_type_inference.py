@@ -25,7 +25,16 @@ from angr.sim_type import (
 )
 from angr.sim_variable import SimMemoryVariable, SimStackVariable
 
-from .struct_union import pointer_to_layout, union_pointer_struct_types
+from .struct_union import (
+    fill_struct,
+    layout_of_candidates,
+    pointee_field_candidates,
+    pointer_to_layout,
+    union_pointer_struct_types,
+)
+
+# The maximum number of member structs of a union struct.
+MAX_MEMBER_STRUCTS = 32
 
 if TYPE_CHECKING:
     from angr import Project
@@ -103,6 +112,9 @@ class CrossFunctionTypeInference:
         if flavor not in states:
             states[flavor] = CrossFunctionInferenceState()
         self._state = states[flavor]
+        # the new member structs and the pointer types that each member struct was built from. The key is the `id()`
+        # of the member struct.
+        self._member_evidence: dict[int, tuple[SimStruct, list[SimTypePointer]]] = {}
 
     @staticmethod
     def _pointee_struct(ty) -> SimStruct | None:
@@ -149,21 +161,39 @@ class CrossFunctionTypeInference:
         """Return the number of fields that are not padding."""
         return sum(1 for name in struct.fields if not name.startswith("padding_"))
 
-    @staticmethod
-    def _struct_layout_signature(struct: SimStruct) -> tuple | None:
-        """Return a signature of the field layout of a struct. The signature does not include the name of the struct."""
+    def _struct_layout_signature(self, struct: SimStruct) -> tuple | None:
+        """
+        Return a signature of the field layout of a struct and of the structs that its fields point to. The signature
+        does not include the names of the structs.
+        """
+        positions: dict[int, int] = {}
+        layouts: list[tuple] = []
+
+        def _walk(st: SimStruct) -> int:
+            position = positions.get(id(st))
+            if position is not None:
+                return position
+            position = positions[id(st)] = len(layouts)
+            layouts.append(())
+            offsets = st.offsets
+            layout = []
+            for fld_name, fld_ty in st.fields.items():
+                offset = offsets.get(fld_name)
+                if fld_name.startswith("padding_") or offset is None:
+                    continue
+                member = self._pointee_struct(fld_ty)
+                if member is not None:
+                    layout.append((offset, "", _walk(member)))
+                else:
+                    layout.append((offset, fld_ty.c_repr() if hasattr(fld_ty, "c_repr") else repr(fld_ty), -1))
+            layouts[position] = tuple(sorted(layout))
+            return position
+
         try:
-            offsets = struct.offsets
-            sig = tuple(
-                sorted(
-                    (offset, fld_ty.c_repr() if hasattr(fld_ty, "c_repr") else repr(fld_ty))
-                    for fld_name, fld_ty in struct.fields.items()
-                    if not fld_name.startswith("padding_") and (offset := offsets.get(fld_name)) is not None
-                )
-            )
+            _walk(struct)
         except (ValueError, AngrTypeError):
             return None
-        return sig or None
+        return tuple(layouts) if layouts[0] else None
 
     def pushed_union_for_argument(self, arg_idx: int) -> SimTypePointer | None:
         """
@@ -480,26 +510,77 @@ class CrossFunctionTypeInference:
             return []
         return [pointer_to_layout(kept, self.project.arch)]
 
-    def _sanitize_union_struct_fields(self, union_struct: SimStruct) -> None:
+    def _unify_member_structs(self, union_struct: SimStruct, candidates: list[SimType]) -> None:
         """
-        Replace each field that points to a struct with `void *`, unless the struct is a union struct.
+        Replace the pointee of each field that points to a struct with a member struct.
 
-        The field types come from the structs in callee prototypes. These structs have per-function names such as
-        `struct_0`, which would collide with the struct names of another function.
+        A member struct is a new struct that merges the structs to which the candidates point at the offset of the
+        field. The structs of the candidates have per-function names such as `st_401000_0`, which would collide with
+        the struct names of a later decompilation of the same function.
         """
-        registry: dict[tuple, str] = self._state.union_struct_layouts
-        minted_names = set(registry.values())
-        for fld_name, fld_ty in list(union_struct.fields.items()):
-            nested = self._pointee_struct(fld_ty)
-            if nested is not None and nested._name not in minted_names:  # pylint:disable=protected-access
-                union_struct.fields[fld_name] = SimTypePointer(SimTypeBottom(label="void")).with_arch(self.project.arch)
+        self._member_evidence = {}
+        self._unify_members(union_struct, pointee_field_candidates(candidates, self.project.arch), {})
+
+    def _unify_members(self, struct: SimStruct, collected: dict[int, list[SimType]], memo: dict) -> None:
+        arch = self.project.arch
+        offsets = struct.offsets
+        for fld_name, fld_ty in list(struct.fields.items()):
+            if fld_name.startswith("padding_") or not isinstance(fld_ty, SimTypePointer):
+                continue
+            pointers = [ty for ty in collected.get(offsets[fld_name], ()) if isinstance(ty, SimTypePointer)]
+            # we also create a member struct when the field is a pointer to a scalar and another candidate points to
+            # a struct
+            if all(self._pointee_struct(ty) is None for ty in pointers):
+                continue
+            member = self._union_of_pointees(pointers, memo)
+            struct.fields[fld_name] = SimTypePointer(
+                member if member is not None else SimTypeBottom(label="void")
+            ).with_arch(arch)
+
+    def _union_of_pointees(self, pointers: list[SimTypePointer], memo: dict) -> SimType | None:
+        """
+        Merge the pointees of several pointer types into a member struct.
+
+        :param memo: The merged type of each set of pointees.
+        :return:     The member struct, a scalar type if the merged layout only has one scalar field at offset 0, or
+                     None if the pointees do not have fields or the union struct has too many member structs.
+        """
+        arch = self.project.arch
+        # we never use a union struct as the input of another union struct
+        expanded: list[SimTypePointer] = []
+        for ptr in pointers:
+            evidence = self._expand_union_evidence(ptr) if self._is_minted_union_type(ptr) else []
+            expanded.extend(x for x in evidence or [ptr] if isinstance(x, SimTypePointer))
+        key = frozenset(
+            id(struct) if (struct := self._pointee_struct(ptr)) is not None else ptr.c_repr()
+            for ptr in expanded
+            if not isinstance(ptr.pts_to, SimTypeBottom)
+        )
+        if key in memo:
+            return memo[key]
+        if len(memo) >= MAX_MEMBER_STRUCTS:
+            return None
+        collected = pointee_field_candidates(expanded, arch)
+        fields = layout_of_candidates(collected, arch)
+        if not fields:
+            return None
+        if len(fields) == 1 and 0 in fields and not isinstance(fields[0], SimTypePointer):
+            # a struct with only one scalar field is a scalar
+            memo[key] = fields[0]
+            return fields[0]
+        member = SimStruct({}, name=None, pack=True).with_arch(arch)
+        memo[key] = member
+        self._member_evidence[id(member)] = member, expanded
+        fill_struct(member, fields, arch)
+        self._unify_members(member, collected, memo)
+        return member
 
     def _canonicalize_union_struct(self, union_struct: SimStruct) -> TypeRef:
         """
         Return the canonical TypeRef for a struct layout.
 
-        We reuse an existing union struct if it has the same layout. Otherwise we register the given struct in
-        `kb.types` under a new `ustruct_N` name.
+        We reuse an existing union struct if it has the same layout. Otherwise we register the given struct and its
+        member structs in `kb.types` under new `ustruct_N` names.
         We only reuse union structs. A struct that the type translator or the user named may collide with per-function
         type names.
         """
@@ -523,6 +604,17 @@ class CrossFunctionTypeInference:
         self.kb.types[name] = ref
         if signature is not None:
             registry[signature] = name
+
+        for fld_name, fld_ty in list(union_struct.fields.items()):
+            member = self._pointee_struct(fld_ty)
+            if member is None or id(member) not in self._member_evidence:
+                continue
+            member_ref = self._canonicalize_union_struct(member)
+            union_struct.fields[fld_name] = SimTypePointer(member_ref.ty).with_arch(self.project.arch)
+            # record the layouts that the member struct was built from
+            provenance = self._state.union_struct_evidence.setdefault(member_ref.name, [])
+            known = {id(x) for x in provenance}
+            provenance.extend(x for x in self._member_evidence[id(member)][1] if id(x) not in known)
         return ref
 
     def register_referenced_union_structs(self, var_manager, vr=None, solved_types=()) -> None:
@@ -618,7 +710,7 @@ class CrossFunctionTypeInference:
         # a struct with only one field is a pointer to a scalar, so we do not create a union struct for it
         if self._real_field_count(union_struct) < 2:
             return None
-        self._sanitize_union_struct_fields(union_struct)
+        self._unify_member_structs(union_struct, candidates)
         canonical_ref = self._canonicalize_union_struct(union_struct)
         # record the layouts that the union struct was built from
         provenance = self._state.union_struct_evidence.setdefault(canonical_ref.name, [])

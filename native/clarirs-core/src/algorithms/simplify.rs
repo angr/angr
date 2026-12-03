@@ -1,6 +1,9 @@
 mod bool;
 mod bv;
 mod float;
+mod known_bits;
+pub(crate) use known_bits::KnownSlot;
+mod linear;
 mod string;
 
 #[cfg(test)]
@@ -10,7 +13,11 @@ mod test_bv;
 #[cfg(test)]
 mod test_float;
 #[cfg(test)]
+mod test_known_bits;
+#[cfg(test)]
 mod test_string;
+#[cfg(test)]
+mod test_linear;
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, atomic::Ordering};
@@ -57,16 +64,20 @@ struct SimplifyState<'c> {
     children: Vec<Option<AstRef<'c>>>,
     /// Children scheduled on the work stack, collected when this state pops again.
     missed: Vec<usize>,
+    /// Whether simplifying this node met a division by a zero constant. See [`dbz_node`].
+    dbz: bool,
 }
 
 impl<'c> SimplifyState<'c> {
     fn new(expr: AstRef<'c>) -> Self {
-        // A child that is already its own simplified form is filled in up front.
+        // We fill in a child that is already its own simplified form. We skip a child whose
+        // simplified form met a division by zero, because the parent must see the division again.
         let children = expr
             .child_iter()
             .map(|child| {
                 (!child.has_blocking_annotations
-                    && child.simplified.load(Ordering::Relaxed) == child.hash())
+                    && child.simplified.load(Ordering::Acquire) == child.hash()
+                    && !child.simplified_dbz.load(Ordering::Relaxed))
                 .then_some(child)
             })
             .collect();
@@ -74,6 +85,7 @@ impl<'c> SimplifyState<'c> {
             expr,
             children,
             missed: Vec::new(),
+            dbz: false,
         }
     }
 
@@ -119,6 +131,13 @@ impl<'c> SimplifyState<'c> {
     }
 }
 
+/// Whether `state` divides by a zero constant. The division is an error under `error_on_dbz`,
+/// and we keep the division otherwise.
+fn dbz_node(state: &SimplifyState<'_>) -> bool {
+    matches!(state.expr.op(), AstOp::UDiv(..) | AstOp::SDiv(..))
+        && matches!(&state.children[1], Some(d) if matches!(d.op(), AstOp::BVV(v) if v.is_zero()))
+}
+
 fn simplify<'c>(
     ast: &AstRef<'c>,
     respect_annotations: bool,
@@ -129,6 +148,8 @@ fn simplify<'c>(
     let mut work_stack: Vec<SimplifyState<'c>> = Vec::new();
     // Each state pushed onto the work stack pushes exactly one result here.
     let mut results: Vec<AstRef<'c>> = Vec::new();
+    // for each entry of `results`, whether computing the result met a division by zero
+    let mut dbz_results: Vec<bool> = Vec::new();
 
     work_stack.push(SimplifyState::new(ast.clone()));
 
@@ -136,6 +157,7 @@ fn simplify<'c>(
         // Collect the results of the children scheduled last time.
         while let Some(idx) = state.missed.pop() {
             state.children[idx] = results.pop();
+            state.dbz |= dbz_results.pop().unwrap_or(false);
         }
 
         let blocked = !state.expr.simplifiable()
@@ -147,23 +169,49 @@ fn simplify<'c>(
         let should_simplify = !respect_annotations || !blocked;
         if should_simplify {
             // Reuse the inline-cached simplified form if present (`0` = none;
-            // a dropped node resolves to a miss via the AST cache).
-            let cached = match state.expr.simplified.load(Ordering::Relaxed) {
+            // a dropped node resolves to a miss via the AST cache). A form whose computation
+            // met a division by zero must raise under `error_on_dbz`, so we compute the form again.
+            let cached = match state.expr.simplified.load(Ordering::Acquire) {
                 0 => None,
+                _ if error_on_dbz && state.expr.simplified_dbz.load(Ordering::Relaxed) => None,
                 hash if hash == state.expr.hash() => Some(state.expr.clone()),
                 hash => state.expr.context().ast_cache.get(&hash),
             };
+            if cached.is_some() {
+                state.dbz |= state.expr.simplified_dbz.load(Ordering::Relaxed);
+            }
             let inner_result = match cached {
                 Some(cached) => Ok(cached),
                 None => match state.expr.ast_type() {
-                    AstType::Bool => bool::simplify_bool(&mut state),
-                    AstType::BitVec(_) => bv::simplify_bv(&mut state, error_on_dbz),
+                    AstType::Bool => bool::simplify_bool(&mut state).and_then(|result| {
+                        // we fold a comparison that the known bits decide to its truth value
+                        match known_bits::decide(&result)? {
+                            Some(value) => Ok(result.context().make_ast_exact(
+                                AstOp::BoolV(value),
+                                result.annotations().clone(),
+                            )?),
+                            None => Ok(result),
+                        }
+                    }),
+                    AstType::BitVec(_) => {
+                        bv::simplify_bv(&mut state, error_on_dbz).and_then(|result| {
+                            // we fold a fully known result to its constant and keep the annotations
+                            match known_bits::fold(&result)? {
+                                Some(value) => Ok(result.context().make_ast_exact(
+                                    AstOp::BVV(value),
+                                    result.annotations().clone(),
+                                )?),
+                                None => Ok(result),
+                            }
+                        })
+                    }
                     AstType::Float(_) => float::simplify_float(&mut state),
                     AstType::String => string::simplify_string(&mut state),
                 },
             };
             match inner_result {
                 Ok(result) => {
+                    state.dbz |= dbz_node(&state);
                     // The result keeps its own non-relocatable annotations and takes over
                     // the relocatable ones of the node it replaces. Only rebuild the node
                     // when that changes its annotation set.
@@ -199,13 +247,18 @@ fn simplify<'c>(
                     // Cache the simplified form for shared sub-exprs.
                     state
                         .expr
+                        .simplified_dbz
+                        .store(state.dbz, Ordering::Relaxed);
+                    state
+                        .expr
                         .simplified
-                        .store(annotated.as_ref().hash(), Ordering::Relaxed);
-                    if !annotated.has_blocking_annotations {
+                        .store(annotated.as_ref().hash(), Ordering::Release);
+                    // A result that met no division by zero is its own simplified form.
+                    if !state.dbz && !annotated.has_blocking_annotations {
                         let _ = annotated.simplified.compare_exchange(
                             0,
                             annotated.hash(),
-                            Ordering::Relaxed,
+                            Ordering::Release,
                             Ordering::Relaxed,
                         );
                     }
@@ -213,6 +266,7 @@ fn simplify<'c>(
                     keep_alive.push(annotated.clone());
                     keep_alive.push(state.expr);
                     results.push(annotated);
+                    dbz_results.push(state.dbz);
                 }
                 Err(SimplifyError::MissingChild(index)) => {
                     let child = state.expr.get_child(index).unwrap();
@@ -248,8 +302,11 @@ fn simplify<'c>(
                             .context()
                             .annotate(&new_ast, relocatable_annotations)?
                     };
-                    // Push a new state with the new_ast onto the stack
-                    work_stack.push(SimplifyState::new(new_ast));
+                    // Push a new state with the new_ast onto the stack. The new state inherits the division
+                    // by zero that the children of this state met.
+                    let mut rerun = SimplifyState::new(new_ast);
+                    rerun.dbz = state.dbz;
+                    work_stack.push(rerun);
                 }
                 Err(SimplifyError::Error(e)) => {
                     return Err(e);
@@ -257,6 +314,7 @@ fn simplify<'c>(
             }
         } else {
             results.push(state.expr.clone());
+            dbz_results.push(state.dbz);
         }
     }
 

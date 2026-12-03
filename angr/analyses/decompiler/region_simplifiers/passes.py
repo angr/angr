@@ -22,6 +22,7 @@ from angr.analyses.decompiler.redundant_label_remover import RedundantLabelRemov
 from angr.analyses.decompiler.semantic_naming.region_loop_counter_naming import RegionLoopCounterNaming
 from angr.analyses.decompiler.structurer_nodes import LoopNode, SequenceNode
 from angr.analyses.decompiler.variable_map import variable_map_of
+from angr.utils.ail import has_call
 
 from .cascading_cond_transformer import CascadingConditionTransformer
 from .cascading_ifs import CascadingIfsRemover
@@ -203,6 +204,10 @@ class OneUseExpressionFolding(RegionSimplificationPass):
             if fail:
                 continue
 
+            if expr_counter.use_occurrences.get(var, 0) > 1 and has_call(definition):
+                # the variable occurs several times in its use location, and folding would run the call each time
+                continue
+
             if isinstance(definition, ailment.Stmt.SideEffectStatement):
                 # clear the existing variable since we no longer write to this variable after expression folding.
                 # deep_copy the ret_expr so it gets a fresh .idx; otherwise clearing its VariableMap entry (which is
@@ -231,7 +236,13 @@ class OneUseExpressionFolding(RegionSimplificationPass):
                 del variable_uses[var]
 
         # ensure there is no interference between the call site and the use site
-        checker = InterferenceChecker(variable_assignments, variable_uses, region, variable_map_of(ail_manager))
+        checker = InterferenceChecker(
+            variable_assignments,
+            variable_uses,
+            region,
+            variable_map_of(ail_manager),
+            unified_variable=_unified_variable_getter(simplifier),
+        )
         for varid in checker.interfered_assignments:
             if varid in variable_assignments:
                 del variable_assignments[varid]
@@ -345,6 +356,25 @@ class CascadingConditionTransformation(RegionSimplificationPass):
     def run(self, simplifier: RegionSimplifier, region: SequenceNode) -> SequenceNode:
         CascadingConditionTransformer(region, simplifier.ail_manager)
         return region
+
+
+def _unified_variable_getter(simplifier: RegionSimplifier):
+    manager = simplifier.variable_manager
+    if manager is None:
+        return None
+
+    variable_map = variable_map_of(simplifier.ail_manager)
+
+    def _get(vvar: ailment.Expr.VirtualVariable):
+        # get the variable that the code generator displays for this expression
+        var = variable_map.variable(vvar)
+        if var is None:
+            var = manager.variable_by_vvar_id(vvar.varid)
+        if var is None:
+            return None
+        return manager.unified_variable(var) or var
+
+    return _get
 
 
 def _has_arg_vvars(simplifier: RegionSimplifier) -> bool:

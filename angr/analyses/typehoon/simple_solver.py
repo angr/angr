@@ -480,7 +480,8 @@ class Sketch:
             and not isinstance(supertype, BottomType)
         ):
             basetype = supertype
-            if not isinstance(basetype, (TopType, BottomType)):
+            # an array pointee already has its extent, so we only size a scalar pointee by its stack slot
+            if not isinstance(basetype, (TopType, BottomType, Array)):
                 assert basetype.size is not None
                 if (
                     max_size not in {0, None}
@@ -2972,8 +2973,14 @@ class SimpleSolver:
         lattice.
         """
         if isinstance(t1, Array) and isinstance(t2, Array):
-            if t1.count != t2.count or t1.element is None or t2.element is None:
+            if t1.element is None or t2.element is None:
                 return None
+            if t1.count != t2.count:
+                same_size = SimpleSolver._array_size(t1)
+                if same_size is None or same_size != SimpleSolver._array_size(t2):
+                    return None
+                # The two arrays describe one buffer with two element types. We keep the array with the wider elements.
+                return t1 if t1.element.size > t2.element.size else t2
             element = op(t1.element, t2.element)
             return unit if element == unit else Array(element, count=t1.count)
         if isinstance(t2, Array):
@@ -3525,6 +3532,13 @@ class SimpleSolver:
     def _is_scalar(tc: TypeConstant) -> bool:
         # pointers are word-sized integers in the lattice but not array elements interchangeable with them
         return isinstance(tc, (Int, Float)) and not isinstance(tc, Pointer)
+
+    @staticmethod
+    def _array_size(tc: Array) -> int | None:
+        """Get the size of an array of scalars in bytes. Return None for other elements or an unknown count."""
+        if not SimpleSolver._is_scalar(tc.element) or not isinstance(tc.count, int):
+            return None
+        return tc.count * tc.element.size
 
     def _is_negative_offset(self, offset: int) -> bool:
         # offsets that wrapped around into the unsigned range are negative offsets in disguise

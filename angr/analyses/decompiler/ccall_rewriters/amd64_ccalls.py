@@ -5,6 +5,7 @@ from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.calling_conventions import SimCCUsercall
 from angr.engines.vex.claripy.ccall import data
 
+from .flags_word import FlagsWordBuilder
 from .rewriter_base import CCallRewriterBase
 
 AMD64_CondTypes = data["AMD64"]["CondTypes"]
@@ -23,6 +24,16 @@ _COPY_FLAG_TESTS = {
     AMD64_CondTypes["CondNB"]: ("G_CC_MASK_C", False),
     AMD64_CondTypes["CondBE"]: ("G_CC_MASK_C|G_CC_MASK_Z", True),
     AMD64_CondTypes["CondNBE"]: ("G_CC_MASK_C|G_CC_MASK_Z", False),
+    AMD64_CondTypes["CondS"]: ("G_CC_MASK_S", True),
+    AMD64_CondTypes["CondNS"]: ("G_CC_MASK_S", False),
+}
+# Signed conditions on copied flags. The values are whether ZF also satisfies the condition, and whether the
+# condition holds when `SF != OF` or ZF is set.
+_COPY_SIGNED_TESTS = {
+    AMD64_CondTypes["CondL"]: (False, True),
+    AMD64_CondTypes["CondNL"]: (False, False),
+    AMD64_CondTypes["CondLE"]: (True, True),
+    AMD64_CondTypes["CondNLE"]: (True, False),
 }
 
 
@@ -66,7 +77,7 @@ class AMD64CCallRewriter(CCallRewriterBase):
         )
         if r is not None:
             return r
-        if ccall.callee == "amd64g_calculate_condition":
+        if callee == "amd64g_calculate_condition":
             cond = ccall.operands[0]
             op = ccall.operands[1]
             dep_1 = ccall.operands[2]
@@ -77,6 +88,11 @@ class AMD64CCallRewriter(CCallRewriterBase):
                 if op_v == AMD64_OpTypes["G_CC_OP_COPY"] and cond_v in _COPY_FLAG_TESTS:
                     mask_names, flag_set = _COPY_FLAG_TESTS[cond_v]
                     return self._copied_flag_test(ccall, dep_1, _flag_mask(AMD64_CondBitMasks, mask_names), flag_set)
+                if op_v == AMD64_OpTypes["G_CC_OP_COPY"] and cond_v in _COPY_SIGNED_TESTS:
+                    with_zf, holds_when_set = _COPY_SIGNED_TESTS[cond_v]
+                    return self._copied_signed_flag_test(
+                        ccall, dep_1, AMD64_CondBitOffsets, with_zf=with_zf, holds_when_set=holds_when_set
+                    )
                 if op_v in AMD64_ADC_SBB_OPS:
                     is_adc, nbits = AMD64_ADC_SBB_OPS[op_v]
                     return self._adc_sbb_condition(ccall, cond_v, nbits, is_adc, dep_1, dep_2, ccall.operands[4])
@@ -861,7 +877,7 @@ class AMD64CCallRewriter(CCallRewriterBase):
                         r = Expr.BinaryOp(ccall.idx, expr_op, (masked_dep, zero), False, **ccall.tags)
                         return Expr.Convert(self.ail_manager.next_atom(), r.bits, ccall.bits, False, r, **ccall.tags)
 
-        elif ccall.callee == "amd64g_calculate_rflags_c":
+        elif callee == "amd64g_calculate_rflags_c":
             # calculate the carry flag
             op = ccall.operands[0]
             dep_1 = ccall.operands[1]
@@ -980,7 +996,26 @@ class AMD64CCallRewriter(CCallRewriterBase):
                         **ccall.tags,
                     )
 
+        elif callee == "amd64g_calculate_rflags_all":
+            op = ccall.operands[0]
+            if isinstance(op, Expr.Const):
+                return self._rewrite_rflags_all(
+                    ccall, op.value_int, ccall.operands[1], ccall.operands[2], ccall.operands[3]
+                )
+
         return None
+
+    def _rewrite_rflags_all(
+        self,
+        ccall: Expr.VEXCCallExpression,
+        op_v: int,
+        dep_1: Expr.Expression,
+        dep_2: Expr.Expression,
+        ndep: Expr.Expression,
+    ) -> Expr.Expression | None:
+        if ccall.bits != 64:
+            return None
+        return FlagsWordBuilder(self.ail_manager, "AMD64", ccall.tags).build(op_v, dep_1, dep_2, ndep, ccall.idx)
 
     @staticmethod
     def _op_nbits(op_v: int, type_8bit, type_16bit, type_32bit) -> int:

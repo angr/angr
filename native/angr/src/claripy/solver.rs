@@ -9,7 +9,7 @@ use clarirs_core::solver_mixins::{
 use clarirs_vsa::VSASolver;
 use clarirs_z3::Z3Solver;
 use num_bigint::BigInt;
-use pyo3::types::PyTuple;
+use pyo3::types::{PyDict, PyTuple};
 
 #[pyclass(name = "Solver", module = "angr.rustylib.claripy.solver", subclass)]
 #[derive(Debug)]
@@ -92,14 +92,16 @@ impl PySolver {
                     )))
                 }
                 DynSolver::Replacement(..) => {
-                    DynSolver::Replacement(ReplacementSolver::new_with_options(
+                    let mut solver = ReplacementSolver::new_with_options(
                         wrap_z3_cached(Z3Solver::new_with_options(
                             &GLOBAL_CONTEXT,
                             self.timeout,
                             self.unsat_core,
                         )),
                         self.inner.auto_replace(),
-                    ))
+                    );
+                    solver.set_ignore_annotations(self.inner.ignore_annotations())?;
+                    DynSolver::Replacement(solver)
                 }
                 DynSolver::Composite(..) => DynSolver::Composite(CompositeSolver::new(
                     &GLOBAL_CONTEXT,
@@ -158,6 +160,88 @@ impl PySolver {
             f(&mut self.inner)
         }
     }
+}
+
+impl PySolver {
+    fn eval_ast_impl<'py>(
+        &mut self,
+        py: Python<'py>,
+        expr: Bound<'py, Base>,
+        n: u32,
+        unique: bool,
+        extra_constraints: Option<Vec<Bool>>,
+        exact: Option<Bound<'py, PyAny>>,
+    ) -> Result<Vec<Bound<'py, Base>>, ClaripyError> {
+        let exact = Self::extract_exact(exact);
+        let ast = expr.get().ast();
+        self.with_extra_constraints(extra_constraints, exact, |solver| {
+            let solutions = if unique {
+                solver.eval_unique(&ast)?
+            } else {
+                solver.eval_n(&ast, n)?
+            };
+            solutions
+                .into_iter()
+                .map(|sol| Base::from_ast(py, sol))
+                .collect()
+        })
+    }
+
+    fn eval_values_impl<'py>(
+        &mut self,
+        py: Python<'py>,
+        expr: Bound<'py, Base>,
+        n: u32,
+        unique: bool,
+        extra_constraints: Option<Vec<Bool>>,
+        exact: Option<Bound<'py, PyAny>>,
+    ) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        match self.eval_ast_impl(py, expr, n, unique, extra_constraints, exact) {
+            Ok(results) => results
+                .into_iter()
+                .filter_map(|r| {
+                    if let Ok(bv_value) = r.cast::<BV>() {
+                        if let AstOp::BVV(bv) = bv_value.get().inner.op() {
+                            Some(bv.to_biguint().into_bound_py_any(py))
+                        } else {
+                            None
+                        }
+                    } else if let Ok(bool_value) = r.cast::<Bool>() {
+                        if let AstOp::BoolV(b) = bool_value.get().inner.op() {
+                            Some(b.into_bound_py_any(py))
+                        } else {
+                            None
+                        }
+                    } else if let Ok(fp_value) = r.cast::<FP>() {
+                        if let AstOp::FPV(fp) = fp_value.get().inner.op() {
+                            fp.to_f64().map(|f| f.into_bound_py_any(py))
+                        } else {
+                            None
+                        }
+                    } else if let Ok(string_value) = r.cast::<PyAstString>() {
+                        if let AstOp::StringV(s) = string_value.get().inner.op() {
+                            Some(s.into_bound_py_any(py))
+                        } else {
+                            None
+                        }
+                    } else {
+                        Some(Err(ClaripyError::UnsupportedOperation(
+                            "eval: Unsupported type".to_string(),
+                        )
+                        .into()))
+                    }
+                })
+                .collect::<Result<Vec<Bound<PyAny>>, pyo3::PyErr>>(),
+            Err(e) => {
+                if e.to_string().contains("UNSAT") {
+                    Ok(vec![]) // Return empty list on UNSAT
+                } else {
+                    Err(e.into())
+                }
+            }
+        }
+    }
+
 }
 
 #[pymethods]
@@ -458,15 +542,7 @@ impl PySolver {
         extra_constraints: Option<Vec<Bool>>,
         exact: Option<Bound<'py, PyAny>>,
     ) -> Result<Vec<Bound<'py, Base>>, ClaripyError> {
-        let exact = Self::extract_exact(exact);
-        let ast = expr.get().ast();
-        self.with_extra_constraints(extra_constraints, exact, |solver| {
-            solver
-                .eval_n(&ast, n)?
-                .into_iter()
-                .map(|sol| Base::from_ast(py, sol))
-                .collect()
-        })
+        self.eval_ast_impl(py, expr, n, false, extra_constraints, exact)
     }
 
     #[pyo3(signature = (expr, n, extra_constraints = None, exact = None))]
@@ -478,54 +554,25 @@ impl PySolver {
         extra_constraints: Option<Vec<Bool>>,
         exact: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Vec<Bound<'py, PyAny>>> {
-        match self.eval_to_ast(py, expr, n, extra_constraints, exact) {
-            Ok(results) => results
-                .into_iter()
-                .filter_map(|r| {
-                    if let Ok(bv_value) = r.cast::<BV>() {
-                        if let AstOp::BVV(bv) = bv_value.get().inner.op() {
-                            Some(bv.to_biguint().into_bound_py_any(py))
-                        } else {
-                            None
-                        }
-                    } else if let Ok(bool_value) = r.cast::<Bool>() {
-                        if let AstOp::BoolV(b) = bool_value.get().inner.op() {
-                            Some(b.into_bound_py_any(py))
-                        } else {
-                            None
-                        }
-                    } else if let Ok(fp_value) = r.cast::<FP>() {
-                        if let AstOp::FPV(fp) = fp_value.get().inner.op() {
-                            fp.to_f64().map(|f| f.into_bound_py_any(py))
-                        } else {
-                            None
-                        }
-                    } else if let Ok(string_value) = r.cast::<PyAstString>() {
-                        if let AstOp::StringV(s) = string_value.get().inner.op() {
-                            Some(s.into_bound_py_any(py))
-                        } else {
-                            None
-                        }
-                    } else {
-                        Some(Err(ClaripyError::UnsupportedOperation(
-                            "eval: Unsupported type".to_string(),
-                        )
-                        .into()))
-                    }
-                })
-                .collect::<Result<Vec<Bound<PyAny>>, pyo3::PyErr>>(),
-            Err(e) => {
-                if e.to_string().contains("UNSAT") {
-                    Ok(vec![]) // Return empty list on UNSAT
-                } else {
-                    Err(e.into())
-                }
-            }
-        }
+        self.eval_values_impl(py, expr, n, false, extra_constraints, exact)
     }
 
-    /// Returns up to `n` tuples, each holding one value per expression, with
-    /// all values in a tuple drawn from a single model (claripy semantics).
+    /// Run `eval(expr, 2)` for a uniqueness check. One value is the only solution, and no value
+    /// means unsatisfiable. Two values only mean that more than one solution exists.
+    #[pyo3(signature = (expr, extra_constraints = None, exact = None))]
+    fn eval_unique<'py>(
+        &mut self,
+        py: Python<'py>,
+        expr: Bound<'py, Base>,
+        extra_constraints: Option<Vec<Bool>>,
+        exact: Option<Bound<'py, PyAny>>,
+    ) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        self.eval_values_impl(py, expr, 2, true, extra_constraints, exact)
+    }
+
+    /// Returns up to `n` distinct tuples, each holding one value per
+    /// expression, with all values in a tuple drawn from a single model
+    /// (claripy semantics).
     #[pyo3(signature = (exprs, n, extra_constraints = None, exact = None))]
     fn batch_eval<'py>(
         &mut self,
@@ -544,7 +591,7 @@ impl PySolver {
 
         let rows: Vec<Vec<AstRef<'static>>> = self
             .with_extra_constraints(extra_constraints, exact, |solver| {
-                solver.batch_eval_n(&asts, n).map_err(ClaripyError::from)
+                Ok(solver.batch_eval_n(&asts, n)?)
             })
             .map_err(PyErr::from)?;
 
@@ -750,10 +797,27 @@ impl PySolver {
     fn add_replacement<'py>(
         &mut self,
         old: Bound<'py, Base>,
-        new: Bound<'py, Base>,
+        new: Bound<'py, PyAny>,
     ) -> Result<(), ClaripyError> {
+        // Python claripy converted a bool or int `new` to BoolV or `BVV(old.length)`, and ignored other values.
+        let new_dyn: AstRef<'static> = if let Ok(base) = new.cast::<Base>() {
+            base.get().ast()
+        } else if !new.is_instance_of::<pyo3::types::PyInt>() {
+            return Ok(());
+        } else if let Ok(bv_old) = old.cast::<BV>() {
+            match new.extract::<CoerceBV>() {
+                Ok(v) => v.unpack_like(&bv_old.get().inner)?,
+                Err(_) => return Ok(()),
+            }
+        } else if old.cast::<Bool>().is_ok() {
+            match new.extract::<BigInt>() {
+                Ok(i) => GLOBAL_CONTEXT.boolv(i != BigInt::ZERO)?,
+                Err(_) => return Ok(()),
+            }
+        } else {
+            return Ok(());
+        };
         let old_dyn = old.get().ast();
-        let new_dyn = new.get().ast();
         self.inner.add_replacement(old_dyn, new_dyn)?;
         Ok(())
     }
@@ -761,6 +825,79 @@ impl PySolver {
     /// Clear all replacements. Only supported for SolverReplacement.
     fn clear_replacements(&mut self) -> Result<(), ClaripyError> {
         self.inner.clear_replacements()?;
+        Ok(())
+    }
+
+    /// `expr` with every registered replacement applied, without evaluating it.
+    /// Only supported for SolverReplacement.
+    fn apply_replacements<'py>(
+        &self,
+        py: Python<'py>,
+        expr: Bound<'py, Base>,
+    ) -> Result<Bound<'py, Base>, ClaripyError> {
+        let replaced = self.inner.apply_replacements(&expr.get().ast())?;
+        Base::from_ast(py, replaced)
+    }
+
+    /// The replacement registered for `expr`, or None. Annotations on `expr` are
+    /// ignored. Only supported for SolverReplacement.
+    fn get_replacement<'py>(
+        &self,
+        py: Python<'py>,
+        expr: Bound<'py, Base>,
+    ) -> Result<Option<Bound<'py, Base>>, ClaripyError> {
+        match self.inner.get_replacement(&expr.get().ast())? {
+            Some(ast) => Ok(Some(Base::from_ast(py, ast)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// The registered replacements as `{Base.hash(): replacement}`. The keys are the u64
+    /// structural hashes, which differ from the results of `hash()` in Python.
+    /// Only supported for SolverReplacement.
+    #[getter]
+    fn replacements<'py>(&self, py: Python<'py>) -> Result<Bound<'py, PyDict>, ClaripyError> {
+        let dict = PyDict::new(py);
+        for (hash, ast) in self.inner.replacements()? {
+            dict.set_item(*hash, Base::from_ast(py, ast.clone())?)?;
+        }
+        Ok(dict)
+    }
+
+    /// The number of registered replacements. Only SolverReplacement supports this.
+    #[getter]
+    fn replacement_count(&self) -> Result<usize, ClaripyError> {
+        Ok(self.inner.replacements()?.len())
+    }
+
+    /// Return `(hash of the constraint sequence, hash of the replacement map)`. Solvers with equal
+    /// signatures have identical content, so a query gets the same answer.
+    /// Only SolverReplacement supports this.
+    #[getter]
+    fn signature(&self) -> Result<(u64, u64), ClaripyError> {
+        Ok(self.inner.signature()?)
+    }
+
+    /// Copy every replacement registered on `other` into this solver. Only supported
+    /// for SolverReplacement.
+    fn import_replacements<'py>(
+        &mut self,
+        other: Bound<'py, PySolver>,
+    ) -> Result<(), ClaripyError> {
+        self.inner.import_replacements(&other.borrow().inner)?;
+        Ok(())
+    }
+
+    /// Whether replacements also apply to the expressions that only differ from the replaced expression
+    /// in annotations. Only SolverReplacement supports turning this on.
+    #[getter]
+    fn ignore_annotations(&self) -> bool {
+        self.inner.ignore_annotations()
+    }
+
+    #[setter]
+    fn set_ignore_annotations(&mut self, ignore_annotations: bool) -> Result<(), ClaripyError> {
+        self.inner.set_ignore_annotations(ignore_annotations)?;
         Ok(())
     }
 
@@ -779,8 +916,8 @@ impl PySolver {
         // Get the constraints
         let constraints = self.constraints(py)?;
 
-        // Return a tuple of (solver_type, constraints, flag). The last element
-        // is per-type: auto_replace for the Replacement solver,
+        // Return a tuple of (solver_type, constraints, flag, ignore_annotations).
+        // The flag is per-type: auto_replace for the Replacement solver,
         // approximate_first for the Hybrid solver, unused otherwise.
         let flag = match &self.inner {
             DynSolver::Hybrid(..) => self.inner.approximate_first(),
@@ -792,6 +929,7 @@ impl PySolver {
                 solver_type.into_bound_py_any(py)?,
                 constraints.into_bound_py_any(py)?,
                 flag.into_bound_py_any(py)?,
+                self.inner.ignore_annotations().into_bound_py_any(py)?,
             ],
         )?)
     }
@@ -810,6 +948,11 @@ impl PySolver {
         // Default to claripy's `True` for Replacement, `False` for Hybrid.
         let auto_replace = flag.unwrap_or(true);
         let approximate_first = flag.unwrap_or(false);
+        let ignore_annotations: bool = state
+            .get_item(3)
+            .ok()
+            .and_then(|v| v.extract().ok())
+            .unwrap_or(false);
 
         // Create a new solver based on the type
         self.inner = match solver_type.as_str() {
@@ -829,10 +972,14 @@ impl PySolver {
                 wrap_z3_cached(Z3Solver::new_with_timeout(&GLOBAL_CONTEXT, self.timeout)),
                 approximate_first,
             ))),
-            "Replacement" => DynSolver::Replacement(ReplacementSolver::new_with_options(
-                wrap_z3_cached(Z3Solver::new_with_timeout(&GLOBAL_CONTEXT, self.timeout)),
-                auto_replace,
-            )),
+            "Replacement" => {
+                let mut solver = ReplacementSolver::new_with_options(
+                    wrap_z3_cached(Z3Solver::new_with_timeout(&GLOBAL_CONTEXT, self.timeout)),
+                    auto_replace,
+                );
+                solver.set_ignore_annotations(ignore_annotations)?;
+                DynSolver::Replacement(solver)
+            }
             "Composite" => DynSolver::Composite(CompositeSolver::new(
                 &GLOBAL_CONTEXT,
                 wrap_z3_cached(Z3Solver::new_with_timeout(&GLOBAL_CONTEXT, self.timeout)),
@@ -958,14 +1105,20 @@ pub struct PyReplacementSolver;
 #[pymethods]
 impl PyReplacementSolver {
     #[new]
-    #[pyo3(signature = (auto_replace = true))]
-    fn new(auto_replace: bool) -> Result<PyClassInitializer<Self>, ClaripyError> {
+    #[pyo3(signature = (auto_replace = true, timeout = None, ignore_annotations = false))]
+    fn new(
+        auto_replace: bool,
+        timeout: Option<u32>,
+        ignore_annotations: bool,
+    ) -> Result<PyClassInitializer<Self>, ClaripyError> {
+        let mut solver = ReplacementSolver::new_with_options(
+            wrap_z3_cached(Z3Solver::new_with_options(&GLOBAL_CONTEXT, timeout, false)),
+            auto_replace,
+        );
+        solver.set_ignore_annotations(ignore_annotations)?;
         Ok(PyClassInitializer::from(PySolver {
-            inner: DynSolver::Replacement(ReplacementSolver::new_with_options(
-                wrap_z3_cached(Z3Solver::new_with_options(&GLOBAL_CONTEXT, None, false)),
-                auto_replace,
-            )),
-            timeout: None,
+            inner: DynSolver::Replacement(solver),
+            timeout,
             unsat_core: false,
         })
         .add_subclass(Self {}))

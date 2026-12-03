@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -8,6 +9,7 @@ from typing import TYPE_CHECKING, cast
 
 from angr.ailment.expression import (
     ITE,
+    BinaryOp,
     ComboRegister,
     Const,
     Convert,
@@ -20,6 +22,7 @@ from angr.ailment.expression import (
     Register,
     StackBaseOffset,
     Tmp,
+    UnaryOp,
     VEXCCallExpression,
     VirtualVariable,
 )
@@ -42,6 +45,7 @@ if TYPE_CHECKING:
     from angr.calling_conventions import SimCC
     from angr.project import Project
 
+FRAME_LOW_SLACK = 0x1000
 CUTOFF = 15  # arbitrary; be mindful of performance as various parts will be O(N^2)
 
 
@@ -51,6 +55,21 @@ def offset_sort_key(v: tuple[int | None, int]) -> tuple[int, int, int, int]:
     # - it produces a total ordering, i.e. f(a) == f(b) iff a == b
     # - it never returns None values, as these cannot be sorted
     return (v[1], 0 if v[0] is not None else 1, abs(v[0] or 0), 0 if v[0] is None or v[0] < 0 else 1)
+
+
+def _stack_base_offsets(expr) -> list[StackBaseOffset]:
+    """Return the frame addresses that an address expression is computed from, without the slots that it loads."""
+    out = []
+    work = [expr]
+    while work:
+        e = work.pop()
+        if isinstance(e, StackBaseOffset):
+            out.append(e)
+        elif isinstance(e, BinaryOp):
+            work.extend(e.operands)
+        elif isinstance(e, (UnaryOp, Convert)):
+            work.append(e.operand)
+    return out
 
 
 def _has_explicit_variadic_args(proto) -> bool:
@@ -104,8 +123,18 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         self.simos = simos
         self.flavor = flavor
         self.sp_tracker = sp_tracker
+        # No object starts below the deepest stack pointer that the function reaches, with a page of slack.
+        # A stack pointer below this bound is a pointer difference such as `&buf - &global`.
+        self.frame_low: int | None = None
+        if stackvars and sp_tracker is not None:
+            lowest = sp_tracker.lowest_offset(project.arch.sp_offset)
+            if lowest is not None:
+                self.frame_low = lowest - FRAME_LOW_SLACK
         self.bp_as_gpr = bp_as_gpr
         self.stackvars = stackvars
+        # Calls define the stack variables whose addresses escape to them. We do not do this for Go yet, because the
+        # Go runtime idiom passes expect a single version of the stack slots whose addresses runtime calls take.
+        self._model_escapes = stackvars and flavor != Flavors.GO_FLAVOR
         self.use_tmps = use_tmps
         self.functions = functions
         self.variable_map: VariableMap | None = variable_map
@@ -113,7 +142,34 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         # a call defines every caller-saved register it clobbers. One synthetic Def per (call, base register),
         # created lazily when a clobbered register is read, so reads on every path share the definition.
         self._clobber_defs: dict[tuple[AILCodeLocation, int], Register] = {}
-        self.clobber_defs_by_loc: dict[tuple[int, int, int], list[Register]] = defaultdict(list)
+        self.clobber_defs_by_loc: dict[tuple[int, int, int], list[Def]] = defaultdict(list)
+        # We also create one synthetic Def per call and escaped stack offset. The Def is for a stack variable that is
+        # read after a call that may have written the variable through its escaped address.
+        self._stack_clobber_defs: dict[tuple[AILCodeLocation, int], StackBaseOffset] = {}
+        # the defs that each `(call, escaped offset)` ended, which keep the extents of the variable
+        self._stack_clobbered_defs: dict[tuple[AILCodeLocation, int], set[Def]] = {}
+        self._stack_clobber_keys: dict[Def, tuple[AILCodeLocation, int]] = {}
+        # the bytes `[lo, hi)` that each `(call, escaped offset)` may access
+        self._stack_clobber_reach: dict[tuple[AILCodeLocation, int], tuple[int, int]] = {}
+        # Sorted frame offsets whose addresses the function takes. A callee that is given a frame address reaches up to
+        # the next taken offset, which is the convention of `variadic_call_reads`.
+        self.taken_offsets: list[int] = []
+        # frame offset -> size of the stack object that a callee prototype declares at this offset
+        self.typed_objects: dict[int, int] = {}
+        self._object_ends: dict[int, int] | None = None
+        # frame offset -> start of the next stack object that was accessed through this offset
+        self.next_object_bases: dict[int, int] = {}
+        # frame offsets that are accessed, passed to a call, stored, or returned
+        self.direct_bases: set[int] = set()
+        # the definitions of the graph, which give the known bits of the index of a frame store
+        self.frame_defs = None
+        # The reach of a frame store whose index has no bound. "side" means the whole side of the frame base, which we
+        # use for machine code such as a devirtualized VM. "object" means C object bounds, as for a callee.
+        # With None, the store ends no version.
+        self.frame_store_reach: str | None = None
+        self._index_bits: dict[tuple[int, int], tuple[int, int]] = {}
+        # stack offsets that are accessed 10 bytes at a time, which are x87 long double slots
+        self.fp80_offsets: set[int] = set()
         self.def_info: dict[Def, DefInfo] = {}
         # stack offset -> code location, StackBaseOffset expr, set of (offset, size) tuples, required, no_reaching_def
         self.pending_ptr_defines_nonlocal: dict[
@@ -134,7 +190,7 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
             v1, v2 = lst[0]
             if k not in self.pending_ptr_defines_nonlocal:
                 # make sure the pending pointer def has a definition of its own
-                no_reaching_def = k not in self.state.stackvar_defs
+                no_reaching_def = k not in self.state.stackvar_defs and k not in self.state.stack_blackout
                 required = k not in self.state.live_stackvars or no_reaching_def
                 self.pending_ptr_defines_nonlocal[k] = v1, v2, set(), required, no_reaching_def
                 self.state.pending_ptr_defines_nonlocal_live.add(k)
@@ -251,15 +307,56 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
 
         return definfo
 
+    def _out_of_frame_base(self, base_offset: int, extra_offset: int) -> bool:
+        # the base is below the frame but the access is inside the frame, so we address the accessed bytes directly
+        return (
+            extra_offset != 0
+            and self.frame_low is not None
+            and base_offset < self.frame_low <= base_offset + extra_offset
+        )
+
+    def _next_object_base(self, base_offset: int, extra_offset: int) -> int | None:
+        """
+        Find the stack object that an access through `base_offset` belongs to when the access leaves the stack object
+        that `base_offset` lies in.
+
+        A compiler may form `buf - 1` for `buf[n - 1]`, and `buf - 1` is the last byte of the preceding stack object.
+        We only return the end of a stack object whose size comes from a callee prototype and whose end is an
+        address-taken frame offset.
+        """
+        if extra_offset <= 0 or not self.typed_objects:
+            return None
+        if self._object_ends is None:
+            taken = set(self.taken_offsets)
+            self._object_ends = {lo: lo + size for lo, size in self.typed_objects.items() if lo + size in taken}
+        concrete_offset = base_offset + extra_offset
+        ends = [hi for lo, hi in self._object_ends.items() if lo < base_offset < hi <= concrete_offset]
+        if not ends:
+            return None
+        self.next_object_bases[base_offset] = max(ends)
+        return max(ends)
+
+    def _note_address_uses(self, value: Value) -> None:
+        for stackref, extra in value:
+            if stackref is not None and self._next_object_base(stackref, extra) is None:
+                self.direct_bases.add(stackref)
+
     def stackvar_get(self, base_offset: int, extra_offset: int, base_size: int) -> Value:
         if extra_offset > 1 << (self.project.arch.bits - 1):
             extra_offset -= 1 << self.project.arch.bits
+        if (next_base := self._next_object_base(base_offset, extra_offset)) is not None:
+            return self.stackvar_get(next_base, base_offset + extra_offset - next_base, base_size)
+        self.direct_bases.add(base_offset)
         if extra_offset < 0 and base_offset == -self.project.arch.bytes:
             # a negative offset from the saved-frame-pointer slot (rbp = sp-8 after the prologue) addresses a local,
             # not an object that starts at the base; treat it as a plain access at the concrete address. pointers
             # into the middle of a stack array (p = &arr[1]; p[-1]) must keep extending the array backwards.
             return self.stackvar_get(base_offset + extra_offset, 0, base_size)
+        if self._out_of_frame_base(base_offset, extra_offset):
+            return self.stackvar_get(base_offset + extra_offset, 0, base_size)
         concrete_offset = base_offset + extra_offset
+        if base_size == 10:
+            self.fp80_offsets.add(concrete_offset)
         offset = min(concrete_offset, base_offset)
         end_offset = max(concrete_offset, base_offset) + base_size
         size = end_offset - offset
@@ -278,10 +375,14 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         # bytes it stored, not on the (merged) base offset of its variable. Collect defs from every byte of the
         # unified range so that all of them get widened to the full variable.
         defs: set[Def] = set()
+        # the defs that a call ended, which no longer reach but still name this variable
+        superseded: set[Def] = set()
         while True:  # this loop should run until the UH OH is never reached
+            self._materialize_stack_clobbers(full_offset, full_offset + full_size)
             for _, _, seg_defs in stackvar_defs.pop_range(full_offset, full_offset + full_size):
                 defs.update(seg_defs)
-            for def2 in defs:
+            superseded = self._superseded_by(defs)
+            for def2 in chain(defs, superseded):
                 definfo = self.def_info[def2]
                 if definfo.variable_offset < full_offset or definfo.variable_endoffset > full_offset + full_size:
                     # UH OH. We have information from a parallel timeline about how big this var actually is...
@@ -293,7 +394,7 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
                     break
             else:
                 break
-        for def2 in defs:
+        for def2 in chain(defs, superseded):
             definfo = self.def_info[def2]
             definfo.variable_offset = full_offset
             definfo.variable_size = full_size
@@ -328,11 +429,20 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
     def stackvar_set(self, base_offset: int, extra_offset: int, base_size: int, value: Value):
         if extra_offset > 1 << (self.project.arch.bits - 1):
             extra_offset -= 1 << self.project.arch.bits
+        if (next_base := self._next_object_base(base_offset, extra_offset)) is not None:
+            self.stackvar_set(next_base, base_offset + extra_offset - next_base, base_size, value)
+            return
+        self.direct_bases.add(base_offset)
         if extra_offset < 0 and base_offset == -self.project.arch.bytes:
             # see stackvar_get
             self.stackvar_set(base_offset + extra_offset, 0, base_size, value)
             return
+        if self._out_of_frame_base(base_offset, extra_offset):
+            self.stackvar_set(base_offset + extra_offset, 0, base_size, value)
+            return
         concrete_offset = base_offset + extra_offset
+        if base_size == 10:
+            self.fp80_offsets.add(concrete_offset)
         offset = min(concrete_offset, base_offset)
         end_offset = max(concrete_offset, base_offset) + base_size
         size = end_offset - offset
@@ -348,6 +458,13 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         self.state.live_stackvars[offset] = value
         store_offset = base_offset + extra_offset
         store_end_offset = store_offset + base_size
+        if any(
+            lo < store_offset or hi > store_end_offset
+            for lo, hi, _ in self.state.stack_blackout.overlapping(offset, end_offset)
+        ):
+            # the bytes this store does not overwrite hold what the call wrote
+            self._materialize_stack_clobbers(offset, end_offset)
+        self.state.stack_blackout.pop_range(offset, end_offset)
         stackvar_defs = self.state.stackvar_defs
         other_defs: set[Def] = set()
         # defs of bytes this store does not overwrite; they get unified with the stored-to variable
@@ -365,7 +482,7 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
                 other_defs.update(old_defs)
                 if seg_lo < store_offset or seg_hi > store_end_offset:
                     liveish_defs.update(old_defs)
-            for old_def in liveish_defs:
+            for old_def in chain(liveish_defs, self._superseded_by(liveish_defs)):
                 definfo = self.def_info[old_def]
                 new_offset = min(definfo.variable_offset, offset)
                 new_end_offset = max(definfo.variable_endoffset, end_offset)
@@ -463,6 +580,201 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
             self.clobber_defs_by_loc[(loc.addr, loc.block_idx, loc.stmt_idx)].append(cdef)
         return cdef
 
+    @property
+    def stack_clobber_defs(self) -> set[Def]:
+        """The definitions that calls created for the escaped stack variables that the calls may write."""
+        return set(self._stack_clobber_keys)
+
+    @property
+    def stack_clobber_reach(self) -> dict[Def, tuple[int, int]]:
+        """The bytes `[lo, hi)` that the call behind each stack clobber definition may access."""
+        return {
+            cdef: reach
+            for cdef, key in self._stack_clobber_keys.items()
+            if (reach := self._stack_clobber_reach.get(key)) is not None
+        }
+
+    def _callee_object(self, off: int) -> tuple[int | None, int | None]:
+        """
+        Return the bounds of the stack object that a callee reaches when the callee is given the frame address `off`.
+        The object starts at the closest taken address at or below `off` and ends at the next taken address above
+        `off`. A missing bound is None.
+        """
+        taken = self.taken_offsets
+        i = bisect_right(taken, off)
+        lo = taken[i - 1] if i > 0 else None
+        j = bisect_left(taken, off + 1)
+        hi = taken[j] if j < len(taken) else None
+        return lo, hi
+
+    def stack_clobber_def_for(self, loc: AILCodeLocation, escaped_offset: int) -> StackBaseOffset | None:
+        """
+        Return the definition that the call at `loc` created for the escaped stack variable at `escaped_offset`.
+        The definition only exists if a read of that variable reached back to this call.
+        """
+        return self._stack_clobber_defs.get((loc, escaped_offset))
+
+    def _superseded_by(self, defs: Iterable[Def]) -> set[Def]:
+        """Return the defs that were ended, transitively, by the call writes in `defs`."""
+        out: set[Def] = set()
+        work = [d for d in defs if d in self._stack_clobber_keys]
+        while work:
+            for old in self._stack_clobbered_defs.get(self._stack_clobber_keys[work.pop()], ()):
+                if old not in out:
+                    out.add(old)
+                    if old in self._stack_clobber_keys:
+                        work.append(old)
+        return out
+
+    def _unify_clobber_extents(self, cdef: Def) -> None:
+        """Give one extent to the definition of a call and the defs that the definition ended transitively."""
+        group = [cdef, *self._superseded_by((cdef,))]
+        infos = [self.def_info[d] for d in group if d in self.def_info]
+        lo = min(di.variable_offset for di in infos)
+        hi = max(di.variable_endoffset for di in infos)
+        for di in infos:
+            di.variable_offset = lo
+            di.variable_size = hi - lo
+
+    def _materialize_stack_clobbers(self, lo: int, hi: int) -> None:
+        """Turn the call writes that may reach bytes `[lo, hi)` into definitions of those bytes."""
+        segs = self.state.stack_blackout.pop_range(lo, hi)
+        if not segs:
+            return
+        stackvar_defs = self.state.stackvar_defs
+        for slo, shi, keys in segs:
+            cdefs: set[Def] = set()
+            for loc, escaped_offset in sorted(
+                keys, key=lambda k: (k[0].addr, -1 if k[0].block_idx is None else k[0].block_idx, k[0].stmt_idx, k[1])
+            ):
+                key = loc, escaped_offset
+                cdef = self._stack_clobber_defs.get(key)
+                if cdef is None:
+                    cdef = StackBaseOffset(self._next_atom(), self.project.arch.bits, escaped_offset)
+                    self._stack_clobber_defs[key] = cdef
+                    self._stack_clobber_keys[cdef] = key
+                    self.clobber_defs_by_loc[(loc.addr, loc.block_idx, loc.stmt_idx)].append(cdef)
+                self.perform_def("stack", cdef, slo, shi - slo, slo, shi - slo, loc)
+                self._unify_clobber_extents(cdef)
+                cdefs.add(cdef)
+            cur = slo
+            for dlo, dhi, dst in list(stackvar_defs.overlapping(slo, shi)):
+                dlo, dhi = max(dlo, slo), min(dhi, shi)
+                if cur < dlo:
+                    stackvar_defs.assign(cur, dlo, set(cdefs))
+                stackvar_defs.assign(dlo, dhi, dst | cdefs)
+                cur = dhi
+            if cur < shi:
+                stackvar_defs.assign(cur, shi, set(cdefs))
+
+    def _escaped_offsets(self, values: Iterable[Value], through_only: bool = False) -> set[int]:
+        """
+        Return the stack offsets that the stack addresses in `values` reach, including through a pointer held in a
+        reached slot. With `through_only`, only return the slots that are reached through held pointers.
+        """
+        out: set[int] = set()
+        seen: set[int] = set()
+        work = [(v, through_only) for value in values for v in value]
+        while work:
+            (stackref, extra), skip = work.pop()
+            if stackref is None:
+                continue
+            if extra > 1 << (self.project.arch.bits - 1):
+                extra -= 1 << self.project.arch.bits
+            for off in (stackref, stackref + extra):
+                if off in seen or abs(off - stackref) >= MAX_STACK_VAR_SIZE:
+                    continue
+                seen.add(off)
+                if not skip:
+                    out.add(off)
+                held = self.state.live_stackvars.get(off)
+                if held:
+                    work.extend((v, False) for v in held)
+        return out
+
+    def _clobber_escaped_stackvars(
+        self, call_loc: AILCodeLocation, passed: set[int], written: set[int], exact: bool = False
+    ) -> None:
+        """
+        A call may write the stack variables whose addresses the call is given, so the reaching defs of these
+        variables end here.
+        A call that is not given the address may still write through a copy kept elsewhere. In that case the SSA
+        versions of the variables do not change.
+        With `exact`, `passed` contains every variable that may be written. Each variable ends over its own extent and
+        is not joined with overlapping variables.
+        """
+        # the references in the arguments of this call that already define their variables here
+        own_refs = {expr for lst in self.state.pending_ptr_defines.values() for loc, expr in lst if loc == call_loc}
+        for off in sorted(passed):
+            if off in written:
+                # the call already defines this offset through an out-pointer
+                continue
+            lo, size = self.state.stackvar_bases.get(off, (off, 1))
+            if size <= 0:
+                lo, size = off, 1
+            hi = lo + size
+            # the callee only reaches the object at the address that the callee is given, even when stack SSA made
+            # one variable out of several objects, as in a VM frame
+            obj_lo, obj_hi = self._callee_object(off)
+            if obj_lo is None:
+                obj_lo = -(1 << self.project.arch.bits)
+            if obj_hi is None:
+                obj_hi = 1 << self.project.arch.bits
+            lo, hi = max(lo, obj_lo), min(hi, obj_hi)
+            reaching = set().union(*(d for _, _, d in self.state.stackvar_defs.overlapping(lo, hi)))
+            # the bytes that an earlier call may have written hold a value that this call may replace
+            written_before = list(self.state.stack_blackout.overlapping(lo, hi))
+            if reaching <= own_refs and not written_before:
+                # no earlier definition reaches the call, so no stale value is left
+                continue
+            if not exact:
+                # the definition of the call covers the variable that the ended defs describe, within the object
+                for d in reaching:
+                    definfo = self.def_info[d]
+                    lo, hi = min(lo, definfo.variable_offset), max(hi, definfo.variable_endoffset)
+                for blo, bhi, _ in written_before:
+                    lo, hi = min(lo, blo), max(hi, bhi)
+                lo, hi = max(lo, obj_lo), min(hi, obj_hi)
+            prev = self._stack_clobber_reach.get((call_loc, off))
+            self._stack_clobber_reach[(call_loc, off)] = (
+                (lo, hi) if prev is None else (min(lo, prev[0]), max(hi, prev[1]))
+            )
+            # The defs stay in `stackvar_defs`. They no longer reach a read, but they still decide the extent of the
+            # variable. Only the variable that the address points into takes the definition of the call as a version.
+            # Another variable in the object keeps its own extent.
+            ended = self._stack_clobbered_defs.setdefault((call_loc, off), set())
+            for _, _, seg_defs in self.state.stackvar_defs.overlapping(lo, hi):
+                for d in seg_defs:
+                    definfo = self.def_info[d]
+                    if definfo.variable_offset <= off < definfo.variable_endoffset:
+                        ended.add(d)
+            for _, _, keys in written_before:
+                # we take the definition of the earlier call if it exists, otherwise the defs that call ended
+                for key in keys:
+                    if exact and key[1] != off:
+                        # this is the version of another variable
+                        continue
+                    earlier = self._stack_clobber_defs.get(key)
+                    if earlier is not None:
+                        ended.add(earlier)
+                    else:
+                        ended |= self._stack_clobbered_defs.get(key, set())
+            cdef = self._stack_clobber_defs.get((call_loc, off))
+            if cdef is not None:
+                # on a later visit of this call, the defs that reach the call only now name the same variable as
+                # the definition of the call
+                self._unify_clobber_extents(cdef)
+            self.state.stack_blackout.assign(lo, hi, frozenset(((call_loc, off),)))
+            if exact:
+                # the slot holds its old value or the value that the store wrote
+                continue
+            # the stack addresses that the variable held are no longer known, but the variable stays live
+            stale = [k for k in self.state.live_stackvars if lo <= k < hi and self.state.live_stackvars.get(k)]
+            if stale:
+                self.state.live_stackvars = self.state.live_stackvars.clean()
+                for k in stale:
+                    self.state.live_stackvars[k] = set()
+
     def register_set(self, offset: int, size: int, value: Value, def_: Def):
         self.state.live_registers[offset] = value
 
@@ -511,15 +823,99 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
 
     def _handle_stmt_Store(self, stmt: Store):
         src = self._expr(stmt.data)
+        self._note_address_uses(src)
         if stmt.guard is not None:
             self._expr(stmt.guard)
 
         addr = self._expr(stmt.addr)
 
         if self.stackvars:
+            resolved = False
             for stackoff, extra in addr:
                 if stackoff is not None:
+                    resolved = True
                     self.stackvar_set(stackoff, extra, stmt.data.size, src)
+            if not resolved and self._model_escapes and self.frame_store_reach is not None:
+                region = self._frame_store_region(stmt.addr, stmt.size)
+                if region is None and not isinstance(stmt.addr, Const):
+                    self._reclobber_store_defined()
+                if region is not None:
+                    # A frame store at an unresolved offset may write any variable in its reach. The versions of these
+                    # variables end here, like the versions of the escaped variables that a call may write.
+                    lo, hi = region
+                    passed = {max(s, lo) for s, _, _ in self.state.stackvar_defs.overlapping(lo, hi)}
+                    self._clobber_escaped_stackvars(self._acodeloc(), passed, set(), exact=True)
+                    if src:
+                        # a slot in reach that held a frame address still holds it or holds the stored address
+                        live = self.state.live_stackvars
+                        held = [k for k in live if lo <= k < hi and live.get(k)]
+                        if held:
+                            self.state.live_stackvars = self.state.live_stackvars.clean()
+                            for k in held:
+                                self.state.live_stackvars[k] = self.state.live_stackvars[k] | src
+
+    def _reclobber_store_defined(self) -> None:
+        """
+        Handle a store through a pointer that we know nothing about.
+        A version that an earlier frame store or call defined stands for what its slot holds in memory, and this store
+        may have written that memory. These versions end here.
+        Variables with their own definitions are not changed.
+        """
+        far = 1 << self.project.arch.bits
+        passed = {lo for lo, _, _ in self.state.stack_blackout.overlapping(-far, far)}
+        for lo, _, defs in self.state.stackvar_defs.overlapping(-far, far):
+            if any(d in self._stack_clobber_keys for d in defs):
+                passed.add(lo)
+        if passed:
+            self._clobber_escaped_stackvars(self._acodeloc(), passed, set(), exact=True)
+
+    def _held_frame_bases(self, addr) -> set[int]:
+        """Return the frame addresses held by the terms of a sum, which are variables, temporaries and slot loads."""
+        out: set[int] = set()
+        work = [addr]
+        while work:
+            e = work.pop()
+            value = None
+            if isinstance(e, BinaryOp):
+                if e.op in {"Add", "Sub"}:
+                    work.extend(e.operands)
+            elif isinstance(e, Convert):
+                work.append(e.operand)
+            elif isinstance(e, VirtualVariable):
+                value = self.state.live_vvars.get(e.varid)
+            elif isinstance(e, Tmp):
+                value = self.state.live_tmps.get(e.tmp_idx)
+            elif isinstance(e, Load) and isinstance(e.addr, StackBaseOffset) and isinstance(e.addr.offset, int):
+                value = self.state.live_stackvars.get(e.addr.offset)
+            for base, extra in value or ():
+                if base is not None:
+                    out.add(base + extra)
+        return out
+
+    def _frame_store_region(self, addr, size: int) -> tuple[int, int] | None:
+        """
+        Return the frame bytes that a store may write when its address is a frame address plus an index.
+        The known bits of the index bound the region when possible. Otherwise the region is the object at the base, or
+        the whole side of the frame base when `frame_store_reach` is "side".
+        Return None when the address has no frame address.
+        """
+        bases = {e.offset for e in _stack_base_offsets(addr) if isinstance(e.offset, int)}
+        if not bases:
+            # The expression has no frame address. We look for a frame address held in a variable or a slot.
+            bases = self._held_frame_bases(addr)
+        if len(bases) != 1:
+            return None
+        base = next(iter(bases))
+        if self.frame_defs is not None:
+            bound = self.frame_defs._indexed_region(addr, size, self._index_bits)
+            if bound is not None:
+                return bound
+        far = 1 << self.project.arch.bits
+        if self.frame_store_reach == "object":
+            lo, hi = self._callee_object(base)
+            return (base if lo is None else lo, (0 if base < 0 else far) if hi is None else hi)
+        # the frame base is one past the last local and is also the first argument, so we take both sides
+        return (-far if base <= 0 else 0, far if base >= 0 else 0)
 
     def _handle_stmt_ConditionalJump(self, stmt: ConditionalJump):
         self._expr(stmt.condition)
@@ -549,6 +945,36 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         if stmt.fp_ret_expr is not None and isinstance(stmt.fp_ret_expr, Register):
             self.register_set(stmt.fp_ret_expr.reg_offset, stmt.fp_ret_expr.size, result, stmt.fp_ret_expr)
 
+    def _call_target_and_prototype(self, expr):
+        target = expr.target
+        if isinstance(target, Const) and isinstance(target.value, int):
+            target = target.value
+        target = self.functions(target) if self.functions is not None and isinstance(target, (str, int)) else None
+        expr_prototype = self.variable_map.prototype(expr) if self.variable_map is not None else None
+        if expr_prototype is not None:
+            proto = expr_prototype
+        elif target is not None and (target_proto := target.get_prototype(self.flavor)) is not None:
+            proto = target_proto
+        else:
+            proto = None
+        return target, proto
+
+    def collect_typed_objects(self, expr) -> None:
+        """Record the stack objects that a call takes through a pointer parameter with a sized pointee."""
+        _, proto = self._call_target_and_prototype(expr)
+        if proto is None:
+            return
+        for ty, argexpr in zip(proto.args, expr.args or []):
+            if (
+                isinstance(argexpr, StackBaseOffset)
+                and isinstance(argexpr.offset, int)
+                and isinstance(ty, SimTypePointer)
+                and ty.disposition not in (PointerDisposition.NONE, PointerDisposition.UNKNOWN)
+                and ty.pts_to is not None
+                and (size := (ty.pts_to.size or 0) // 8) > 1
+            ):
+                self.typed_objects[argexpr.offset] = max(size, self.typed_objects.get(argexpr.offset, 0))
+
     def _handle_expr_Call(self, expr):
         target = expr.target
         if isinstance(target, Expression):
@@ -564,17 +990,12 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
                 def_size = max(def_size_values)[1]
                 def_size_arg = expr.args[2]
 
-        if isinstance(target, Const) and isinstance(target.value, int):
-            target = target.value
-        target = self.functions(target) if self.functions is not None and isinstance(target, (str, int)) else None
-        expr_prototype = self.variable_map.prototype(expr) if self.variable_map is not None else None
-        if expr_prototype is not None:
-            proto = expr_prototype
-        elif target is not None and (target_proto := target.get_prototype(self.flavor)) is not None:
-            proto = target_proto
-        else:
-            proto = None
+        target, proto = self._call_target_and_prototype(expr)
 
+        # the values passed to the callee, and the stack offsets that the call defines through out-pointers
+        arg_values: list[Value] = []
+        read_only_values: list[Value] = []
+        out_written: set[int] = set()
         if proto is not None:
             extra_nones = [None] * max(len(expr.args or []) - len(proto.args), 0)
             for ty, argexpr in zip(chain(proto.args, extra_nones), expr.args or []):
@@ -586,6 +1007,11 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
 
                 if not value:
                     continue
+                if isinstance(ty, SimTypePointer) and ty.disposition == PointerDisposition.IN:
+                    # the callee only reads the pointee, but may write through pointers stored in the pointee
+                    read_only_values.append(value)
+                else:
+                    arg_values.append(value)
 
                 if not isinstance(ty, SimTypePointer):
                     continue
@@ -608,13 +1034,26 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
 
                 for stackref, extra in value:
                     if stackref is not None:
+                        if (
+                            outptr
+                            and self._model_escapes
+                            and stackref not in self.state.pending_ptr_defines
+                            and stackref not in self.state.pending_ptr_defines_nonlocal_live
+                        ):
+                            # the address arrived through a copy and no Reference is left to define the pointee, so the
+                            # call defines the pointee as an escaped variable
+                            continue
                         if outptr:
                             self.stackvar_set(stackref, extra, size, set())
+                            out_written.update((stackref, stackref + extra))
                         else:
                             self.stackvar_get(stackref, extra, size)
         else:
             for argexpr in expr.args or []:
-                self._expr(argexpr)
+                arg_values.append(self._expr(argexpr))
+
+        for value in chain(arg_values, read_only_values):
+            self._note_address_uses(value)
 
         # kill caller-saved registers
 
@@ -641,7 +1080,7 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
                 and (expr.args is None or len(expr.args) <= len(proto.args))
             )
         ):
-            self._use_potential_arg_regs(cc)
+            arg_values.extend(self._use_potential_arg_regs(cc))
 
         # kill caller-saved registers; the call becomes their definition
         call_loc = self._acodeloc()
@@ -659,13 +1098,22 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
                 self.state.register_blackout[suboff] = clobbered_by
                 self.state.register_defs.pop(suboff, None)
 
+        if self._model_escapes:
+            # frame addresses in argument locations outside the prototype, from `Clinic._record_callsite_frame_escapes`
+            hidden = expr.tags.get("frame_escapes", None)
+            if hidden:
+                arg_values.append({(off, 0) for off in hidden})
+            passed = self._escaped_offsets(arg_values) | self._escaped_offsets(read_only_values, through_only=True)
+            self._clobber_escaped_stackvars(call_loc, passed, out_written)
+
         return set()
 
-    def _use_potential_arg_regs(self, cc: SimCC) -> None:
+    def _use_potential_arg_regs(self, cc: SimCC) -> list[Value]:
         """
         Record a conservative set of argument registers as used by the call when we are not sure about the exact
         function prototype.
         """
+        values: list[Value] = []
         for reg_name in chain(cc.ARG_REGS or [], cc.FP_ARG_REGS or []):
             if reg_name not in self.arch.registers:
                 continue
@@ -677,7 +1125,8 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
             if not any(suboff in self.state.register_defs for suboff in range(reg_offset, reg_offset + reg_size)):
                 # no definition of this register reaches this call site; do not synthesize an extern definition
                 continue
-            self.register_get(reg_offset, reg_size, None)
+            values.append(self.register_get(reg_offset, reg_size, None))
+        return values
 
     def _handle_stmt_Dummy(self, stmt):
         pass
@@ -692,7 +1141,7 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
 
     def _handle_stmt_Return(self, stmt):
         for expr in stmt.ret_exprs:
-            self._expr(expr)
+            self._note_address_uses(self._expr(expr))
 
     def _handle_expr_VirtualVariable(self, expr):
         return (
@@ -735,7 +1184,10 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
             # we'll require no more reads-before-writes in the rest of the function
             # to call this a new def
             if expr.offset not in self.state.stackvar_bases:
+                direct = expr.offset in self.direct_bases
                 self.stackvar_get(expr.offset, 0, 1)
+                if not direct:
+                    self.direct_bases.discard(expr.offset)
                 self.state.pending_ptr_defines[expr.offset] = [(self._acodeloc(), expr)]
         else:
             self.state.pending_ptr_defines[expr.offset].append((self._acodeloc(), expr))

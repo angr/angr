@@ -7,8 +7,10 @@ from typing import TYPE_CHECKING, Any
 import archinfo
 
 import angr
+from angr.ailment.expression import Const
 from angr.rust.sim_type import EnumVariant
 from angr.sim_type import SimType
+from angr.sim_variable import SimConstantVariable
 
 if TYPE_CHECKING:
     from angr.ailment.manager import Manager
@@ -36,6 +38,10 @@ def variable_map_of(manager: Manager) -> VariableMap:
         vm = VariableMap()
         manager.variable_map = vm
     return vm
+
+
+def _stack_offset_of(obj) -> int | None:
+    return obj.stack_offset if getattr(obj, "was_stack", False) else None
 
 
 class VariableMap:
@@ -77,6 +83,7 @@ class VariableMap:
         "_variables",
         "_variants",
         "_vvar_id_to_struct_member",
+        "_vvar_id_to_struct_member_stack_offset",
         "_vvar_id_to_variable",
         "_vvar_id_to_variable_offset",
     )
@@ -105,6 +112,8 @@ class VariableMap:
         # of the access into it. Kept apart from ``variable`` so the atom's own variable stays intact.
         self._struct_members: dict[int, tuple[SimVariable, int]] = {}
         self._vvar_id_to_struct_member: dict[int, tuple[SimVariable, int]] = {}
+        # the stack offset of the vvar for which a `struct_member` fallback entry was recorded
+        self._vvar_id_to_struct_member_stack_offset: dict[int, int | None] = {}
 
     #
     # Key helper
@@ -121,6 +130,9 @@ class VariableMap:
     def variable(self, obj: AILObject | int) -> SimVariable | None:
         v = self._variables.get(self._key(obj))
         if v is not None:
+            if type(v) is SimConstantVariable and not isinstance(obj, (int, Const)):
+                # a constant variable only belongs to a Const, and other objects only share the idx of the Const
+                return None
             return v
         varid = getattr(obj, "varid", None)
         if varid is not None:
@@ -141,8 +153,11 @@ class VariableMap:
         if m is not None:
             return m
         varid = getattr(obj, "varid", None)
-        if varid is not None:
-            return self._vvar_id_to_struct_member.get(varid)
+        if varid is not None and varid in self._vvar_id_to_struct_member:
+            # dephication may give one ID to vvars of different stack slots
+            if self._vvar_id_to_struct_member_stack_offset[varid] != _stack_offset_of(obj):
+                return None
+            return self._vvar_id_to_struct_member[varid]
         return None
 
     def custom_string(self, obj: AILObject | int) -> bool:
@@ -207,6 +222,7 @@ class VariableMap:
         varid = getattr(obj, "varid", None)
         if varid is not None:
             self._vvar_id_to_struct_member[varid] = variable, offset
+            self._vvar_id_to_struct_member_stack_offset[varid] = _stack_offset_of(obj)
 
     def set_custom_string(self, obj: AILObject | int, value: bool = True) -> None:
         self._custom_strings[self._key(obj)] = value

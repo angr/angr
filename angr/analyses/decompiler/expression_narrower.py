@@ -276,6 +276,8 @@ class ExpressionNarrower(AILBlockRewriter):
 
         self.new_vvar_sizes: dict[int, int] = {}
         self._fp_narrowed_vvars: set[int] = set()
+        # the extensions that define a narrowed variable as `(from bits, to bits, signed)`, innermost first
+        self._extensions: dict[int, list[tuple[int, int, bool]]] = {}
         self.replacement_core_vvars: dict[int, list[VirtualVariable]] = defaultdict(list)
         self.narrowed_any = False
 
@@ -293,6 +295,30 @@ class ExpressionNarrower(AILBlockRewriter):
                         and def_stmt.src.from_type == def_stmt.src.to_type == Convert.TYPE_FP
                     ):
                         self._fp_narrowed_vvars.add(def_.atom.varid)
+                    elif isinstance(def_stmt, Assignment):
+                        self._record_extensions(def_.atom.varid, def_stmt.src, narrow_info.to_size)
+
+    def _record_extensions(self, varid: int, src: Expression, to_size: int) -> None:
+        """
+        Record the integer extensions that define a narrowed variable.
+
+        The extensions apply to a value that has no more than the kept bits, as in `zext64(sext32(b))` for
+        `movsx ebp, byte`.
+        A use that reads more than the kept bits must read these extensions and not a zero extension.
+        """
+        kept = to_size * self.project.arch.byte_width
+        chain = []
+        while (
+            isinstance(src, Convert)
+            and src.from_type == src.to_type == Convert.TYPE_INT
+            and src.to_bits > src.from_bits
+            and src.to_bits > kept
+        ):
+            chain.append((max(src.from_bits, kept), src.to_bits, bool(src.is_signed)))
+            if src.from_bits <= kept:
+                self._extensions[varid] = chain[::-1]
+                return
+            src = src.operand
 
     def walk(self, block: Block):
         self.narrowed_any = False
@@ -392,6 +418,12 @@ class ExpressionNarrower(AILBlockRewriter):
             # Also treat as FP when widening to 80 bits (x87 extended precision)
             if not is_fp and expr.bits == 80:
                 is_fp = True
+            extensions = None if is_fp else self._extensions.get(expr.varid)
+            if extensions is not None and extensions[-1][1] == expr.bits:
+                widened: Expression = new_expr
+                for from_bits, to_bits, signed in extensions:
+                    widened = Convert(self.manager.next_atom(), from_bits, to_bits, signed, widened, **new_expr.tags)
+                return widened
             return Convert(
                 self.manager.next_atom(),
                 new_expr.bits,

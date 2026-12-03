@@ -54,6 +54,9 @@ class RewritingAnalysis:
         stackvars: bool = False,
         fail_fast: bool = False,
         clobber_defs_by_loc: dict[tuple[int, int, int], list[Def]] | None = None,
+        stack_clobber_reach: dict[Def, tuple[int, int]] | None = None,
+        fp80_stack_offsets: set[int] | None = None,
+        pre_start_bases: dict[int, int] | None = None,
     ):
         self.project = project
         self._fail_fast = fail_fast
@@ -77,6 +80,9 @@ class RewritingAnalysis:
             stackvars=stackvars,
             fail_fast=self._fail_fast,
             clobber_defs_by_loc=clobber_defs_by_loc,
+            stack_clobber_reach=stack_clobber_reach,
+            fp80_stack_offsets=fp80_stack_offsets,
+            pre_start_bases=pre_start_bases,
         )
 
         self._pending_states: dict[ailment.Block, RewritingState] = {}
@@ -172,6 +178,7 @@ class RewritingAnalysis:
                         VirtualVariableCategory.STACK,
                         oident=stack_offset,
                         ins_addr=node.addr,
+                        **self._engine_ail.int80_tags(stack_offset, stack_size),
                     )
                     self._engine_ail.current_vvar_id += 1
                 case _:
@@ -372,7 +379,10 @@ class RewritingAnalysis:
             if vvar is None:
                 varid = self._engine_ail.current_vvar_id
                 self._engine_ail.current_vvar_id += 1
-                vvar = VirtualVariable(self._engine_ail.ail_manager.next_atom(), varid, size * 8, category, offset)
+                tags = self._engine_ail.int80_tags(offset, size) if category == VirtualVariableCategory.STACK else {}
+                vvar = VirtualVariable(
+                    self._engine_ail.ail_manager.next_atom(), varid, size * 8, category, offset, **tags
+                )
             more_args.append(vvar)
 
         # update state with function arguments

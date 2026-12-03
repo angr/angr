@@ -73,6 +73,7 @@ class PostStructuringPeepholeOptimizationPass(SequenceOptimizationPass):
                 func_addr=self._func.addr,
                 ail_manager=self.manager,
                 peephole_bundle=self._peephole_bundle,
+                propagate_stack_addresses=self._vm_deobfuscation,
             )
             assert simp.result_block is not None
             new_block = simp.result_block

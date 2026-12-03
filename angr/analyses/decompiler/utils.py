@@ -35,6 +35,7 @@ from .structurer_nodes import (
     SequenceNode,
     SwitchCaseNode,
 )
+from .x87_fsw import expr_has_fsw_source
 
 if TYPE_CHECKING:
     from archinfo import Arch
@@ -506,13 +507,18 @@ def switch_extract_bitwiseand_jumptable_info(last_stmt: ailment.Stmt.Jump) -> tu
             target = target.operand
             continue
         if isinstance(target, ailment.Expr.BinaryOp) and target.op == "Add":
-            if isinstance(target.operands[0], ailment.Expr.Const) and isinstance(target.operands[1], ailment.Expr.Load):
-                jump_addr_offset = target.operands[0].value
-                jumptable_load_addr = target.operands[1].addr
+            # the loaded offset may be extended before the base is added, e.g. `movsxd rax, [table + i * 4]`
+            op0, op1 = (
+                o.operand if isinstance(o, ailment.Expr.Convert) and o.to_bits > o.from_bits else o
+                for o in target.operands
+            )
+            if isinstance(op0, ailment.Expr.Const) and isinstance(op1, ailment.Expr.Load):
+                jump_addr_offset = op0.value
+                jumptable_load_addr = op1.addr
                 break
-            if isinstance(target.operands[1], ailment.Expr.Const) and isinstance(target.operands[0], ailment.Expr.Load):
-                jump_addr_offset = target.operands[1].value
-                jumptable_load_addr = target.operands[0].addr
+            if isinstance(op1, ailment.Expr.Const) and isinstance(op0, ailment.Expr.Load):
+                jump_addr_offset = op1.value
+                jumptable_load_addr = op0.addr
                 break
             return None
         if isinstance(target, ailment.Expr.Const):
@@ -1159,6 +1165,10 @@ class _PeepholeExprsWalker(ailment.AILBlockRewriter):
                         continue
                     expr = r
                     redo = True
+                    defs = self._block_defs
+                    if defs is not None and defs.fsw_source is not True and expr_has_fsw_source(r):
+                        # the block scan only sees the statements as they were when the walk started
+                        defs.fsw_source = True
                     break
 
         if expr is not old_expr:

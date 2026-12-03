@@ -8,15 +8,18 @@ from angr import ailment, claripy
 from angr.ailment.constant import UNDETERMINED_SIZE
 from angr.ailment.expression import Array, FunctionLikeMacro, Let, RustEnum, StringLiteral, Struct
 from angr.ailment.utils import is_lsb_extract, is_lsb_overwrite
+from angr.analyses.calling_convention.utils import CALLSITE_PASSTHROUGH_LABEL
 from angr.analyses.typehoon import typeconsts, typevars
 from angr.analyses.typehoon.translator import TypeTranslator
+from angr.code_location import ExternalCodeLocation
 from angr.engines.light.engine import SimEngineNostmtAIL, ail_binop_handler, ail_unop_handler
 from angr.errors import SimMemoryMissingError
 from angr.procedures.stubs.format_parser import FormatParser, FormatSpecifier, ScanfFormatParser
-from angr.sim_type import SimTypeBottom, SimTypeFunction, SimTypePointer
+from angr.sim_type import SimTypeArray, SimTypeBottom, SimTypeFunction, SimTypePointer
 from angr.sim_variable import SimStackVariable, SimVariable
 from angr.storage.memory_mixins.paged_memory.pages.multi_values import MultiValues
 from angr.utils.constants import MAX_ACCESS_SIZE
+from angr.utils.ssa import clobber_def_vvars
 from angr.utils.types import dereference_simtype_by_lib
 
 from .engine_base import RichR, SimEngineVRBase
@@ -57,6 +60,7 @@ class SimEngineVRAIL(
         flavor: str | None = None,
         stack_region_vars=None,
         multi_value_returns: bool = False,
+        vvar_sizes: dict[int, int] | None = None,
         **kwargs,
     ):
         super().__init__(
@@ -70,6 +74,8 @@ class SimEngineVRAIL(
         self._reference_spoffset: bool = False
         self.call_info = call_info or {}
         self.vvar_to_vvar = vvar_to_vvar
+        # mapped vvar ID to the size of a register or temporary variable whose vvars differ in size
+        self.vvar_sizes = vvar_sizes
         self.type_lifter = type_lifter
         self.func_ret_var = func_ret_var
         # the words of a return are separate values (Go), not one value split across registers
@@ -93,6 +99,40 @@ class SimEngineVRAIL(
 
     def _process_block_end(self, block, stmt_data, whitelist):
         pass
+
+    def _stmt(self, stmt):
+        result = super()._stmt(stmt)
+        if "clobber_stack_defs" in stmt.tags:
+            # a call that may write escaped stack variables defines new versions of these variables
+            reads = stmt.tags.get("clobber_stack_reads") or ()
+            for cvvar in clobber_def_vvars(stmt):
+                if cvvar.was_stack:
+                    self._assign_clobbered_stack_vvar(cvvar, reads)
+        return result
+
+    def _assign_clobbered_stack_vvar(self, cvvar, reads) -> None:
+        # The call writes the variable that the ended version names, so the new version takes the value, the
+        # variable and the type of the ended version. A version without a variable stays so until its first use.
+        for read_id in reads:
+            mapped_read = self._mapped_vvarid(read_id)
+            value = self.vvar_region.get(mapped_read if mapped_read is not None else read_id)
+            if value is None:
+                continue
+            stack_vars = [
+                (off, var)
+                for off, var in self.state.extract_variables(value)
+                if isinstance(var, SimStackVariable) and var.offset <= cvvar.stack_offset < var.offset + (var.size or 1)
+            ]
+            if stack_vars:
+                off, variable = stack_vars[0]
+                mapped = self._mapped_vvarid(cvvar.varid)
+                self.vvar_region[mapped if mapped is not None else cvvar.varid] = value
+                # we bind the version to the variable without recording an access at the call, because the call
+                # statement writes its return value and not this variable
+                self.state.variable_manager[self.func_addr].record_variable(
+                    ExternalCodeLocation(), variable, off or None, atom=cvvar
+                )
+                return
 
     # Statement handlers
 
@@ -475,6 +515,9 @@ class SimEngineVRAIL(
                 continue
             if self._member_address_argument(_arg_atom):
                 continue
+            if arg_type.label == CALLSITE_PASSTHROUGH_LABEL:
+                # the call site did not set this register, so we ignore the type of the register
+                continue
             arg_type = dereference_simtype_by_lib(arg_type, prototype_libname) if prototype_libname else arg_type
             # record pointer arguments for cross-function type inference. We only record callees whose prototypes are
             # refinable.
@@ -566,7 +609,9 @@ class SimEngineVRAIL(
 
     def _get_format_string_arg_types(self, func_name: str, call_args) -> list | None:
         """
-        For printf/scanf-family functions, parse the format string and return the types of variadic arguments.
+        For printf/scanf-family functions, parse the format string and return a pair for each variadic argument.
+        The pair holds the type of the argument and the type of the single object that a scanf conversion stores
+        through the argument. The second type is None for a buffer or a printf argument.
 
         For scanf-family functions, each format specifier type is wrapped in a SimTypePointer since scanf arguments
         are pointers to the destination variables.
@@ -593,6 +638,10 @@ class SimEngineVRAIL(
 
         parser_cls = ScanfFormatParser if is_scanf else FormatParser
         parser = parser_cls(project=self.project)
+        if not is_scanf:
+            # this is the same argument list that CallSiteMaker determines
+            types = parser.printf_argument_types(fmt_str)
+            return [(ty, None) for ty in types] if types else None
         fmt_str_list = [bytes([b]) for b in fmt_str]
         components = parser.extract_components(fmt_str_list)
 
@@ -606,7 +655,10 @@ class SimEngineVRAIL(
             if is_scanf and not isinstance(ty, SimTypePointer):
                 # scanf arguments are pointers to the destination type
                 ty = SimTypePointer(ty)
-            arg_types.append(ty)
+            # by C11 7.21.6.2, every conversion except %c, %s and %[ takes a pointer to one object of its type
+            conv = spec.string[-1:]
+            single = is_scanf and conv not in (b"c", b"s", b"[") and not isinstance(spec.ty, SimTypePointer)
+            arg_types.append((ty, spec.ty if single else None))
         return arg_types
 
     def _load_string_from_loader(self, addr: int) -> bytes | None:
@@ -656,9 +708,13 @@ class SimEngineVRAIL(
                 return
 
         variadic_args = args[n_fixed:]
-        for arg, fmt_ty in zip(variadic_args, fmt_arg_types):
+        for arg, (fmt_ty, obj_ty) in zip(variadic_args, fmt_arg_types):
             if arg.typevar is None:
                 continue
+            if obj_ty is not None:
+                # C11 6.5.6p7 treats a pointer to one object as a pointer to an array of length one. The explicit
+                # length keeps the pointee from growing into an array that fills its stack slot.
+                fmt_ty = SimTypePointer(SimTypeArray(obj_ty, length=1)).with_arch(self.arch)
             lifted_ty = self.type_lifter.lift(fmt_ty)
             if isinstance(lifted_ty, (typeconsts.TypeConstant, typevars.TypeVariable, typevars.DerivedTypeVariable)):
                 self.state.add_type_constraint(typevars.Subtype(arg.typevar, lifted_ty))
@@ -841,7 +897,7 @@ class SimEngineVRAIL(
         # An 80-bit VirtualVariable can only originate from x87 long double
         # (loadF80le produces 10-byte stack slots).  Add a Float80 lower
         # bound so Typehoon infers long double for the variable.
-        if expr.bits == 80 and result.typevar is not None:
+        if expr.bits == 80 and result.typevar is not None and not expr.tags.get("int80"):
             constraint = typevars.Subtype(typeconsts.Float80(), result.typevar)
             self.state.add_type_constraint(constraint)
             if result.type_constraints is None:
@@ -1321,11 +1377,9 @@ class SimEngineVRAIL(
                     r1.data = claripy.ZeroExt(result_size - r1.data.size(), r1.data)
             return RichR(r0.data * r1.data, typevar=int_type_func(result_size), type_constraints=None)
 
+        # the double-width product is a value of its own, so we do not give it the type of an operand
         r = self.state.top(expr.bits)
-        return RichR(
-            r,
-            typevar=r0.typevar,  # FIXME: the size is probably changed
-        )
+        return RichR(r, typevar=int_type_func(result_size))
 
     @ail_binop_handler
     def _handle_binop_Div(self, expr):

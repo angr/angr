@@ -153,6 +153,66 @@ class Project:
     ):
         self.rustc_version = rustc_version
         self.rustc_optimization_level = rustc_optimization_level
+
+        # Scratch state of VM deobfuscation. The CFG, the symbolizer and the decompilation stages
+        # share these values.
+        self.merger_top_dict_debug = {}
+        self.symbolizer_top_expr_values = {}
+        self.symbolizer_solve_times = []
+        self.to_symbolize = defaultdict(dict)
+        self.breakpoint_flag = False
+        self.breakpoint_flag_2 = False
+        self.load_addr_mba_to_jump_addr_mapping = {}
+        self.initial_sp_value = None
+        self.new_block_id_embed_dict = None
+        self.enc_stmt_addr_to_original = {}
+        self.simprocedures_to_remove = set()
+        self.byte_code_regions = None
+        # the override of the VIP candidate exclusions of `VEXMixin.find_vip`, or None for the built-in exclusions
+        self.vip_candidate_exclusions = None
+        self.min_entropy_threshold = None
+        self.start_deobfuscation_immediately = None
+        self.global_counter = 0
+        self.bt_ins_addrs = set()
+        self.rdtsc_ins_addrs = set()
+        self.unsolvable_expr_cache = {}
+        self.split_same_ips_block_addrs = defaultdict(list)
+        # A map from the block ID of a same-ip split to `(register offset, {successor VPC: register value})`.
+        # See `CFGVMDeobfuscation._record_same_ip_split_guard`.
+        self.same_ip_split_guards = {}
+        # a map from the address of a VM select load to `{(slot address - stack part of the load address, size)}`
+        self.vm_select_load_deltas = defaultdict(set)
+        self.symbolic_reads = {}
+        self.loop_start_nodes = set()
+        self.vpc_reg_at_merge_points = {}
+        self.semantically_same_branch_points = set()
+        self.updated_block_id_map = {}
+        self.existing_vpc_values = set()
+        # VPC keys that are not bytecode addresses, such as sums of branch targets and loop unroll IDs
+        self.composite_vpc_values = set()
+        # a map from a block ID to `(register offset, size, value)` of the VIP when the VM CFG entered the block
+        self.vip_at_block_entry = {}
+        # A map from a block ID to the VM bookkeeping values that every arrival agreed on, or None. See `entry_seeds`.
+        self.vm_entry_seeds = {}
+        # A map from a VM context base register offset to the `(first, end)` byte offsets of the context. See
+        # `entry_seeds.seed_locations`.
+        self.vm_seed_contexts = {}
+        # Maps between a pair of branch targets and its stand-in VPC. See `VEXMixin.composite_vpc`.
+        self.composite_vpc_by_pair = {}
+        self.composite_vpc_owners = {}
+
+        self.enable_rep_movsb_shortcut = False
+        self.rep_movsb_addr = set()
+
+        self.prev_symbolic_expr_locations = None
+        # True while a VMDeobfuscation analysis owns this project. pushan deviates from stock angr in
+        # several places only when this flag is True.
+        self.vm_deobfuscation = False
+        # Track calls and returns in the callstack of each successor. VM deobfuscation turns this off.
+        self.manage_callstack = True
+        # a map from an address to the IRSB of a block that was created and not lifted from the binary
+        self.synthetic_irsbs = {}
+
         # Step 1: Load the binary
 
         if load_options is None:
@@ -221,10 +281,6 @@ class Project:
                 ' instead. "support_selfmodifying_code" will be removed in the near future.'
             )
             self.selfmodifying_code = bool(support_selfmodifying_code)
-
-        if self.selfmodifying_code and self._translation_cache is True:
-            self._translation_cache = False
-            l.warning("Disabling IRSB translation cache because support for self-modifying code is enabled.")
 
         self.entry = self.loader.main_object.entry
         if isinstance(self.entry, int) and self.entry < 0:

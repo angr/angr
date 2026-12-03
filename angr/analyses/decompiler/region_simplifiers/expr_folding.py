@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
 from angr import ailment
@@ -216,12 +216,15 @@ class ExpressionUseFinder(AILBlockRewriter):
 
     __slots__ = (
         "has_load",
+        "occurrences",
         "uses",
     )
 
     def __init__(self):
         super().__init__()
         self.uses: defaultdict[int, set[tuple[Expression, ExpressionLocation | None]]] = defaultdict(set)
+        # `occurrences` counts every use, while `uses` merges identical `(expr, location)` pairs
+        self.occurrences: defaultdict[int, int] = defaultdict(int)
         self.has_load = False
 
     def _handle_expr(
@@ -229,6 +232,7 @@ class ExpressionUseFinder(AILBlockRewriter):
     ) -> Any:
         if isinstance(expr, ailment.Expr.VirtualVariable) and expr.was_reg:
             if not (isinstance(stmt, ailment.Stmt.Assignment) and stmt.dst.idx == expr.idx):
+                self.occurrences[expr.varid] += 1
                 if block is not None:
                     self.uses[expr.varid].add(
                         (
@@ -266,12 +270,13 @@ class ExpressionCounter(SequenceWalker):
             ailment.Block: self._handle_Block,
         }
 
-        # each element in the set is a tuple of (source of the assignment statement, a tuple of unified variables that
+        # each element in the set is a tuple of (source of the assignment statement, a tuple of vvar IDs that
         # the current assignment depends on, StatementLocation of the assignment statement, a Boolean variable that
         # indicates if ExpressionUseFinder has succeeded or not)
         self.assignments: defaultdict[Any, set[tuple]] = defaultdict(set)
         self.outerscope_uses: dict[int, set[tuple[Expression, LocationBase | None]]] = {}
         self.all_uses: dict[int, set[tuple[Expression, LocationBase | None]]] = {}
+        self.use_occurrences: defaultdict[int, int] = defaultdict(int)
         # inner_scope indicates if we are currently within one of the inner scopes (e.g., a loop). we only collect
         # assignments in the outermost level and stop collecting assignments when we enter inner scopes.
         # we always collect uses, but uses in the outmost scope will be recorded in self.outerscope_uses
@@ -345,6 +350,8 @@ class ExpressionCounter(SequenceWalker):
         else:
             use_finder.walk_expression(thing, stmt_idx=-1)
 
+        for varid, n in use_finder.occurrences.items():
+            self.use_occurrences[varid] += n
         for varid, uses in use_finder.uses.items():
             for use in uses:
                 # overwrite the location if loc is specified
@@ -408,6 +415,26 @@ class ExpressionSpotter(VVarUsesCollector):
         super().__init__()
         self.has_calls: bool = False
         self.has_loads: bool = False
+        # this flag is set when the value of a stack variable is read, and not when its address is taken
+        self.has_stack_reads: bool = False
+
+    def _handle_VirtualVariable(
+        self, expr_idx: int, expr: VirtualVariable, stmt_idx: int, stmt: Statement | None, block: Block | None
+    ):
+        if not self._walking_assignment_dst and (
+            expr.was_stack
+            or (expr.was_parameter and expr.parameter_category == ailment.Expr.VirtualVariableCategory.STACK)
+        ):
+            self.has_stack_reads = True
+        return super()._handle_VirtualVariable(expr_idx, expr, stmt_idx, stmt, block)
+
+    def _handle_UnaryOp(self, expr_idx: int, expr, stmt_idx: int, stmt: Statement | None, block: Block | None):
+        if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable):
+            stack_reads = self.has_stack_reads
+            r = super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
+            self.has_stack_reads = stack_reads
+            return r
+        return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
     def _handle_Call(self, expr_idx: int, expr: Call, stmt_idx: int, stmt: Statement, block: Block | None):
         self.has_calls = True
@@ -416,6 +443,23 @@ class ExpressionSpotter(VVarUsesCollector):
     def _handle_Load(self, expr_idx: int, expr: Load, stmt_idx: int, stmt: Statement, block: Block | None):
         self.has_loads = True
         return super()._handle_Load(expr_idx, expr, stmt_idx, stmt, block)
+
+
+class VVarReadsCollector(VVarUsesCollector):
+    """
+    Collect the vvar expressions that are read.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.reads: list[VirtualVariable] = []
+
+    def _handle_VirtualVariable(
+        self, expr_idx: int, expr: VirtualVariable, stmt_idx: int, stmt: Statement | None, block: Block | None
+    ):
+        if not self._walking_assignment_dst:
+            self.reads.append(expr)
+        return super()._handle_VirtualVariable(expr_idx, expr, stmt_idx, stmt, block)
 
 
 class InterferenceChecker(SequenceWalker):
@@ -429,9 +473,24 @@ class InterferenceChecker(SequenceWalker):
     - store statements
     - load expressions
     - Condition and CascadingCondition nodes
+    - an assignment to another vvar of a unified variable that the definition reads
+
+    A loop condition or a loop iterator runs again after every run of the loop body, so a definition that is used
+    there must also survive the loop body.
+    The definition must not contain calls, and the loop body must not assign to a variable that the definition reads.
+    If the definition loads from memory or reads a stack variable, the loop body must not call or store.
+
+    :param unified_variable: Maps a vvar expression to the variable that it is displayed as.
     """
 
-    def __init__(self, assignments: dict[int, Any], uses: dict[int, Any], node, variable_map):
+    def __init__(
+        self,
+        assignments: dict[int, Any],
+        uses: dict[int, Any],
+        node,
+        variable_map,
+        unified_variable: Callable[[VirtualVariable], Any] | None = None,
+    ):
         handlers = {
             ailment.Block: self._handle_Block,
             ConditionNode: self._handle_Condition,
@@ -443,11 +502,19 @@ class InterferenceChecker(SequenceWalker):
         self._assignments = assignments
         self._uses = uses
         self._variable_map = variable_map
+        self._unified_variable = unified_variable
+        # candidate vvar ID -> unified variable -> IDs of the vvars of that variable that the definition reads
+        self._assignment_reads: dict[int, dict[Any, set[int]]] = {}
         self._assignment_interferences: dict[int, list] = {}
+        # the candidates that are used in the condition or the iterator of a loop whose body we are walking
+        self._loop_header_interferences: dict[int, list] = {}
+        self._calls_and_stores: int = 0
         self.interfered_assignments: set[int] = set()
         self.walk(node)
 
     def _after_spotting(self, obj, spotter: ExpressionSpotter) -> None:
+        if spotter.has_calls:
+            self._calls_and_stores += 1
         if spotter.has_calls or spotter.has_loads:
             # mark all existing assignments as interfered
             for vid in list(self._assignment_interferences):
@@ -489,6 +556,9 @@ class InterferenceChecker(SequenceWalker):
                 for vid in self._assignment_interferences:
                     self._assignment_interferences[vid].append(stmt)
 
+            if isinstance(stmt, (ailment.Stmt.Store, ailment.Stmt.SideEffectStatement)):
+                self._calls_and_stores += 1
+
             if isinstance(stmt, ailment.Stmt.Store):
                 # mark all existing assignments as interfered
                 for vid in self._assignment_interferences:
@@ -500,6 +570,13 @@ class InterferenceChecker(SequenceWalker):
                     self._assignment_interferences[vid].append(stmt)
 
             # deal with defs
+            if isinstance(stmt, ailment.Stmt.Assignment) and isinstance(stmt.dst, ailment.Expr.VirtualVariable):
+                self._handle_def(stmt.dst, stmt)
+            elif isinstance(stmt, ailment.Stmt.SideEffectStatement) and isinstance(
+                stmt.ret_expr, ailment.Expr.VirtualVariable
+            ):
+                self._handle_def(stmt.ret_expr, stmt)
+
             if (
                 isinstance(stmt, ailment.Stmt.Assignment)
                 and isinstance(stmt.dst, ailment.Expr.VirtualVariable)
@@ -508,6 +585,7 @@ class InterferenceChecker(SequenceWalker):
             ):
                 # we found this def
                 self._assignment_interferences[stmt.dst.varid] = []
+                self._record_reads(stmt.dst.varid)
 
             if (
                 isinstance(stmt, ailment.Stmt.SideEffectStatement)
@@ -518,6 +596,38 @@ class InterferenceChecker(SequenceWalker):
             ):
                 # we found this def
                 self._assignment_interferences[stmt.ret_expr.varid] = []
+                self._record_reads(stmt.ret_expr.varid)
+
+    def _record_reads(self, varid: int) -> None:
+        if self._unified_variable is None:
+            return
+        definition = self._assignments[varid][0]
+        collector = VVarReadsCollector()
+        if isinstance(definition, Statement):
+            collector.walk_statement(definition)
+        else:
+            collector.walk_expression(definition)
+        reads: dict[Any, set[int]] = {}
+        for vvar in collector.reads:
+            if vvar.varid == varid:
+                continue
+            var = self._unified_variable(vvar)
+            if var is not None:
+                reads.setdefault(var, set()).add(vvar.varid)
+        self._assignment_reads[varid] = reads
+
+    def _handle_def(self, vvar: VirtualVariable, stmt) -> None:
+        # a folded definition would read the unified variable after this assignment changes the variable
+        if self._unified_variable is None or not (self._assignment_interferences or self._loop_header_interferences):
+            return
+        var = self._unified_variable(vvar)
+        if var is None:
+            return
+        for candidates in (self._assignment_interferences, self._loop_header_interferences):
+            for vid, interferences in candidates.items():
+                read_vvars = self._assignment_reads.get(vid, {}).get(var)
+                if read_vvars is not None and vvar.varid not in read_vvars:
+                    interferences.append(stmt)
 
     def _handle_ConditionalBreak(self, node: ConditionalBreakNode, **kwargs):
         spotter = ExpressionSpotter()
@@ -550,10 +660,14 @@ class InterferenceChecker(SequenceWalker):
 
     def _handle_Loop(self, node: LoopNode, **kwargs):
         spotter = ExpressionSpotter()
+        # The condition and the iterator are evaluated again after every run of the body, for every sort of loop.
+        # The initializer is evaluated once before the body.
+        reevaluated = ExpressionSpotter()
 
         # iterator
         if node.iterator is not None:
             spotter.walk_statement(node.iterator)
+            reevaluated.walk_statement(node.iterator)
 
         # initializer
         if node.initializer is not None:
@@ -562,10 +676,38 @@ class InterferenceChecker(SequenceWalker):
         # condition
         if node.condition is not None:
             spotter.walk_expression(node.condition)
+            reevaluated.walk_expression(node.condition)
 
+        header_candidates = [vid for vid in reevaluated.vvars if vid in self._assignment_interferences]
         self._after_spotting(node, spotter)
 
-        return super()._handle_Loop(node, **kwargs)
+        # after the body, we decide the candidates that are still foldable
+        pending: dict[int, bool] = {}
+        for vid in header_candidates:
+            if vid in self.interfered_assignments:
+                continue
+            definition = self._assignments[vid][0]
+            def_spotter = ExpressionSpotter()
+            if isinstance(definition, Statement):
+                def_spotter.walk_statement(definition)
+            else:
+                def_spotter.walk_expression(definition)
+            if def_spotter.has_calls or isinstance(definition, ailment.Stmt.SideEffectStatement):
+                # the call would run once per evaluation
+                self.interfered_assignments.add(vid)
+                continue
+            # a stack variable can change through its address without an assignment in the body
+            pending[vid] = def_spotter.has_loads or def_spotter.has_stack_reads
+            self._loop_header_interferences[vid] = []
+
+        calls_and_stores = self._calls_and_stores
+        r = super()._handle_Loop(node, **kwargs)
+        memory_changed = self._calls_and_stores != calls_and_stores
+
+        for vid, reads_memory in pending.items():
+            if self._loop_header_interferences.pop(vid) or (reads_memory and memory_changed):
+                self.interfered_assignments.add(vid)
+        return r
 
     def _handle_SwitchCase(self, node: SwitchCaseNode, **kwargs):
         spotter = ExpressionSpotter()

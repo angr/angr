@@ -705,6 +705,66 @@ class TestTypes(unittest.TestCase):
         # no match anywhere in the pointer chain: None, not a pointer whose pts_to is None
         assert replace_pointer_pts_to(SimTypePointer(SimTypePointer(SimTypeInt())), struct, new) is None
 
+    def test_unsigned_char_prints_unsigned(self):
+        # C reads a plain char as signed, so an unsigned 8-bit char must not print as char
+        arch = archinfo.ArchAMD64()
+        assert SimTypeChar().c_repr() == "char"
+        assert SimTypeChar(signed=False).c_repr() == "unsigned char"
+        assert SimTypeChar(signed=False).c_repr(name="c") == "unsigned char c"
+        assert SimTypePointer(SimTypeChar(signed=False)).with_arch(arch).c_repr() == "unsigned char *"
+        assert SimTypeChar(signed=False, label="UCHAR").c_repr(name="c") == "UCHAR c"
+        # the 16-bit types already spell their signedness
+        assert SimTypeNum(16, signed=False).c_repr() == "uint16_t"
+        assert SimTypeInt(signed=False).c_repr() == "unsigned int"
+
+    def test_glibc_stat_layout_depends_on_arch(self):
+        # (size, offsets of st_dev, st_ino, st_mode, st_rdev, st_size, st_blksize, st_blocks, st_atime, st_ctimensec) of
+        # struct stat and struct stat64 in glibc on Linux
+        lp64 = (144, 0, 8, 24, 40, 48, 56, 64, 72, 112)
+        generic = (128, 0, 8, 16, 32, 48, 56, 64, 72, 112)
+        ilp32 = (88, 0, 12, 16, 32, 44, 48, 52, 56, 76)
+        s390x = (144, 0, 8, 24, 40, 48, 104, 112, 56, 96)
+        expected = {
+            archinfo.ArchAMD64(): (lp64, lp64),
+            archinfo.ArchX86(): (ilp32, (96, 0, 88, 16, 32, 44, 52, 56, 64, 84)),
+            archinfo.ArchAArch64(): (generic, generic),
+            archinfo.ArchRISCV64(): (generic, generic),
+            archinfo.ArchARMEL(): (ilp32, (104, 0, 96, 16, 32, 48, 56, 64, 72, 92)),
+            archinfo.ArchARMHF(): (ilp32, (104, 0, 96, 16, 32, 48, 56, 64, 72, 92)),
+            archinfo.ArchPPC32(): (ilp32, (104, 0, 8, 16, 32, 48, 56, 64, 72, 92)),
+            archinfo.ArchPPC64(): (lp64, lp64),
+            archinfo.ArchMIPS32(): (
+                (144, 0, 16, 20, 36, 48, 80, 84, 56, 76),
+                (160, 0, 16, 24, 40, 56, 88, 96, 64, 84),
+            ),
+            archinfo.ArchMIPS64(): (
+                (216, 0, 24, 32, 56, 72, 136, 152, 88, 128),
+                (216, 0, 24, 32, 56, 80, 136, 152, 88, 128),
+            ),
+            archinfo.ArchS390X(): (s390x, s390x),
+        }
+        fields = ("st_dev", "st_ino", "st_mode", "st_rdev", "st_size", "st_blksize", "st_blocks", "st_atime")
+        libc = angr.SIM_LIBRARIES["libc.so"][0]
+        for arch, layouts in expected.items():
+            for func, layout in zip(("stat", "stat64"), layouts):
+                proto = libc.get_prototype(func, arch=arch)
+                assert proto is not None
+                st = cast(SimTypePointer, proto.args[1]).pts_to
+                assert isinstance(st, SimStruct) and st.name == func
+                assert st == angr.types.ALL_TYPES[f"struct {func}"].with_arch(arch)
+                offsets = st.offsets
+                found = (st.size // 8, *(offsets[f] for f in fields), offsets["st_ctimensec"])
+                assert found == layout, (arch.name, func, found)
+
+    def test_glibc_timespec_and_timeval(self):
+        for arch in (archinfo.ArchAMD64(), archinfo.ArchX86()):
+            for name, second in (("timespec", "tv_nsec"), ("timeval", "tv_usec")):
+                for key in (name, f"struct {name}"):
+                    ty = angr.types.ALL_TYPES[key].with_arch(arch)
+                    assert isinstance(ty, SimStruct) and ty.name == name
+                    assert ty.offsets == {"tv_sec": 0, second: arch.bytes}
+                    assert ty.size == arch.bits * 2
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,7 @@ from angr.ailment.expression import ITE, BinaryOp, Const, Convert, StackBaseOffs
 from angr.utils.bits import sign_extend
 
 from .base import PeepholeOptimizationExprBase
+from .known_bits import block_defs_resolver, known_bits
 
 
 class EagerEvaluation(PeepholeOptimizationExprBase):
@@ -14,12 +15,47 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
     Eagerly evaluates certain types of expressions.
     """
 
-    __slots__ = ()
+    __slots__ = ("_block_defs",)
 
     NAME = "Eager expression evaluation"
     expr_classes = (BinaryOp, UnaryOp, Convert, ITE)
 
-    def optimize(self, expr, **kwargs):  # type: ignore
+    def _product_fits(self, x, c: int, bits: int, signed: bool) -> bool:
+        """
+        Check whether x * c at `bits` bits equals x * c in the integers for every value that x can take.
+        The range of x comes from its shape or from the known-zero bits of its definition.
+        """
+        c &= (1 << bits) - 1
+        if signed:
+            if c >> (bits - 1):
+                c = (1 << bits) - c
+            if isinstance(x, Convert) and x.to_bits == bits and x.from_bits < bits and x.is_signed:
+                return (1 << (x.from_bits - 1)) * c < 1 << (bits - 1)
+            upper = self._upper_bound(x)
+            return upper is not None and upper * c < 1 << (bits - 1)
+        upper = self._upper_bound(x)
+        return upper is not None and upper * c < 1 << bits
+
+    def _upper_bound(self, x) -> int | None:
+        """Return the largest value of x as an unsigned integer when its top bits are known to be zero."""
+        bits = x.bits
+        zeros = 0
+        if isinstance(x, Convert) and x.to_bits > x.from_bits and not x.is_signed:
+            zeros = ((1 << bits) - 1) & ~((1 << x.from_bits) - 1)
+        elif isinstance(x, BinaryOp) and isinstance(x.operands[1], Const) and isinstance(x.operands[1].value, int):
+            if x.op == "And":
+                zeros = ((1 << bits) - 1) & ~x.operands[1].value
+            elif x.op == "Shr" and 0 < x.operands[1].value < bits:
+                zeros = ((1 << bits) - 1) & ~((1 << (bits - x.operands[1].value)) - 1)
+        block_defs = getattr(self, "_block_defs", None)
+        if block_defs is not None:
+            zeros |= known_bits(x, block_defs_resolver(block_defs), tmps=block_defs.tmps)[0]
+        if not zeros >> (bits - 1):
+            return None
+        return ((1 << bits) - 1) & ~zeros
+
+    def optimize(self, expr, block_defs=None, **kwargs):  # type: ignore
+        self._block_defs = block_defs
         if isinstance(expr, BinaryOp):
             return self._optimize_binaryop(expr)
         if isinstance(expr, Convert):
@@ -73,6 +109,15 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
                 )
             if isinstance(op1, Const) and op1.value == 0:
                 return op0
+            for neg, other in ((op0, op1), (op1, op0)):
+                if (
+                    isinstance(neg, UnaryOp)
+                    and neg.op == "Neg"
+                    and neg.operand.bits == other.bits == expr.bits
+                    and neg.operand.likes(other)
+                ):
+                    # -x + x  ==>  0
+                    return Const(expr.idx, 0, expr.bits, **expr.tags)
             if (
                 isinstance(op1, Const)
                 and isinstance(op1.value, int)
@@ -217,10 +262,9 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
                 assert isinstance(op0.offset, int) and isinstance(op1.offset, int)
                 return Const(expr.idx, op0.offset - op1.offset, expr.bits, **expr.tags)
 
+            # `C - (sp + off)` is `-sp + (C - off)`, which is not a stack address
             if isinstance(op0, StackBaseOffset) and isinstance(op1, Const) and op1.is_int:
                 return StackBaseOffset(expr.idx, op0.bits, op0.offset - op1.value_int, **expr.tags)
-            if isinstance(op1, StackBaseOffset) and isinstance(op0, Const) and op0.is_int:
-                return StackBaseOffset(expr.idx, op1.bits, op1.offset - op0.value_int, **expr.tags)
 
         elif expr.op == "And":
             op0, op1 = expr.operands
@@ -233,6 +277,13 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
                 return Const(expr.idx, (op0.value & op1.value), expr.bits, **expr.tags)
             if isinstance(op1, Const) and op1.value == 0:
                 return Const(expr.idx, 0, expr.bits, **expr.tags)
+            if op0.likes(op1):
+                return op0
+
+        elif expr.op in {"LogicalAnd", "LogicalOr"}:
+            op0, op1 = expr.operands
+            if op0.likes(op1):
+                return op0
 
         elif expr.op == "Mul":
             if isinstance(op1, Const) and op1.value == 1:
@@ -271,7 +322,10 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
             const_1 = expr0.operands[1]
             if const_0.value_int != 0 and const_1.value_int != 0:
                 gcd_ = gcd(const_0.value_int, const_1.value_int)
-                if gcd_ != 1:
+                # (x * c1) / c0 == (x * (c1 / g)) / (c0 / g) only holds when x * c1 does not wrap at its width
+                if gcd_ != 1 and self._product_fits(
+                    expr0.operands[0], const_1.value_int, expr0.bits, bool(expr.signed)
+                ):
                     new_const_1 = Const(const_1.idx, const_1.value_int // gcd_, const_1.bits, **const_1.tags)
                     new_const_0 = Const(const_0.idx, const_0.value_int // gcd_, const_0.bits, **const_0.tags)
                     mul = BinaryOp(
@@ -303,28 +357,44 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
                 and isinstance(expr0.operands[1], Const)
                 and isinstance(expr0.operands[1].value, int)
             ):
-                # (a >> M) >> N  ==>  a >> (M + N)
+                # (a >> M) >> N  ==>  a >> (M + N). The value is non-negative after a logical shift by M > 0, so
+                # an arithmetic shift of the value is also a logical shift. The result is 0 when all bits are gone.
                 const_a = expr0.operands[1]
                 const_b = expr1
-                const = Const(const_b.idx, const_a.value + const_b.value, const_b.bits, **const_b.tags)
-                return BinaryOp(expr.idx, expr.op, (expr0.operands[0], const), False, bits=expr.bits, **expr.tags)
+                total = const_a.value + const_b.value
+                if total >= expr.bits:
+                    return Const(expr.idx, 0, expr.bits, **expr.tags)
+                op = expr.op if const_a.value == 0 else "Shr"
+                const = Const(const_b.idx, total, const_b.bits, **const_b.tags)
+                return BinaryOp(expr.idx, op, (expr0.operands[0], const), False, bits=expr.bits, **expr.tags)
 
             if (
                 isinstance(expr0, BinaryOp)
                 and expr0.op == "Div"
                 and not expr0.floating_point
+                and expr.op == "Shr"
+                and not expr0.signed
                 and isinstance(expr0.operands[1], Const)
                 and isinstance(expr0.operands[1].value, int)
             ):
-                # (a / M0) >> M1  ==>  a / (M0 * 2 ** M1)
+                # (a /u M0) >> M1  ==>  a /u (M0 * 2 ** M1)
                 const_m0 = expr0.operands[1]
                 const_m1 = expr1
-                const = Const(const_m0.idx, const_m0.value * 2**const_m1.value, const_m0.bits, **const_m0.tags)
-                return BinaryOp(expr.idx, "Div", (expr0.operands[0], const), expr.signed, bits=expr.bits, **expr.tags)
+                divisor = const_m0.value * 2**const_m1.value
+                if const_m0.value == 0:
+                    return None
+                if divisor >= 1 << const_m0.bits:
+                    # the divisor is larger than every dividend of this width
+                    return Const(expr.idx, 0, expr.bits, **expr.tags)
+                const = Const(const_m0.idx, divisor, const_m0.bits, **const_m0.tags)
+                return BinaryOp(expr.idx, "Div", (expr0.operands[0], const), False, bits=expr.bits, **expr.tags)
 
             if isinstance(expr0, Const) and isinstance(expr0.value, int):
-                const_a = expr0.value
                 mask = (2**expr0.bits) - 1
+                const_a = expr0.value & mask
+                if expr.op == "Sar" and const_a >> (expr0.bits - 1):
+                    # an arithmetic shift fills with the sign bit
+                    const_a -= 1 << expr0.bits
                 return Const(expr0.idx, (const_a >> expr1.value) & mask, expr0.bits, **expr0.tags)
 
             if expr.op == "Shr" and op0.bits <= op1.value:
@@ -366,6 +436,20 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
                 and isinstance(op1.value, int)
             ):
                 return Const(expr.idx, op0.value ^ op1.value, expr.bits, **expr.tags)
+            if (
+                isinstance(op0, BinaryOp)
+                and op0.op == "Xor"
+                and isinstance(op1, BinaryOp)
+                and op1.op == "Xor"
+                and op0.bits == op1.bits == expr.bits
+            ):
+                for a0, b in (op0.operands, op0.operands[::-1]):
+                    for a1, c in (op1.operands, op1.operands[::-1]):
+                        if a0.likes(a1):
+                            # (a ^ b) ^ (a ^ c)  ==>  b ^ c
+                            if isinstance(b, Const) and not isinstance(c, Const):
+                                b, c = c, b
+                            return BinaryOp(expr.idx, "Xor", [b, c], expr.signed, bits=expr.bits, **expr.tags)
 
         elif expr.op in {"CmpEQ", "CmpLE", "CmpGE"}:
             if op0.likes(op1):
@@ -457,9 +541,10 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
             and isinstance(expr.operand, Const)
             and isinstance(expr.operand.value, int)
         ):
+            # Neg is the two's complement negation -x, and BitwiseNeg is ~x
             const_a = expr.operand.value
             mask = (2**expr.bits) - 1
-            return Const(expr.idx, (~const_a) & mask, expr.bits, **expr.tags)
+            return Const(expr.idx, (-const_a) & mask, expr.bits, **expr.tags)
 
         return None
 
@@ -489,6 +574,6 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
                 # unsigned extension
                 return Const(expr.idx, expr.operand.value, expr.to_bits, **expr.operand.tags)
             # signed extension
-            v = sign_extend(expr.operand.value, expr.to_bits)
+            v = sign_extend(expr.operand.value, expr.from_bits) & ((1 << expr.to_bits) - 1)
             return Const(expr.idx, v, expr.to_bits, **expr.operand.tags)
         return None

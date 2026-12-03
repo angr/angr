@@ -91,6 +91,7 @@ class LiveDefinitions:
     __slots__ = (
         "__weakref__",
         "_canonical_size",
+        "_merge_stripped_annotations",
         "arch",
         "heap",
         "heap_uses",
@@ -128,11 +129,13 @@ class LiveDefinitions:
         other_uses=None,
         element_limit=5,
         merge_into_tops: bool = True,
+        merge_stripped_annotations: bool = False,
     ):
         self.project: Project | None = None
         self.arch = arch
         self.track_tmps = track_tmps
         self._canonical_size: int = canonical_size  # TODO: Drop canonical_size
+        self._merge_stripped_annotations = merge_stripped_annotations
 
         self.registers: MultiValuedMemory = (
             MultiValuedMemory(
@@ -143,6 +146,7 @@ class LiveDefinitions:
                 page_kwargs={"mo_cmp": self._mo_cmp},
                 endness=self.arch.register_endness,
                 element_limit=element_limit,
+                merge_stripped_annotations=merge_stripped_annotations,
                 merge_into_top=merge_into_tops,
             )
             if registers is None
@@ -156,6 +160,7 @@ class LiveDefinitions:
                 skip_missing_values_during_merging=False,
                 page_kwargs={"mo_cmp": self._mo_cmp},
                 element_limit=element_limit,
+                merge_stripped_annotations=merge_stripped_annotations,
                 merge_into_top=merge_into_tops,
             )
             if stack is None
@@ -169,6 +174,7 @@ class LiveDefinitions:
                 skip_missing_values_during_merging=False,
                 page_kwargs={"mo_cmp": self._mo_cmp},
                 element_limit=element_limit,
+                merge_stripped_annotations=merge_stripped_annotations,
                 merge_into_top=merge_into_tops,
             )
             if memory is None
@@ -182,6 +188,7 @@ class LiveDefinitions:
                 skip_missing_values_during_merging=False,
                 page_kwargs={"mo_cmp": self._mo_cmp},
                 element_limit=element_limit,
+                merge_stripped_annotations=merge_stripped_annotations,
                 merge_into_top=merge_into_tops,
             )
             if heap is None
@@ -228,6 +235,7 @@ class LiveDefinitions:
             memory_uses=self.memory_uses.copy(),
             tmp_uses=self.tmp_uses.copy() if not discard_tmpdefs else None,
             other_uses=self.other_uses.copy(),
+            merge_stripped_annotations=self._merge_stripped_annotations,
         )
 
         rd.project = self.project
@@ -371,8 +379,12 @@ class LiveDefinitions:
         """
 
         # strip existing definition annotations
+        annotations = symvar.annotations
+        if all(type(anno) is DefinitionAnnotation for anno in annotations):
+            # all existing annotations are definition annotations, so we replace all of them
+            return symvar.replace_annotations([DefinitionAnnotation(definition)])
         annotations_to_remove = []
-        for anno in symvar.annotations:
+        for anno in annotations:
             if isinstance(anno, DefinitionAnnotation):
                 annotations_to_remove.append(anno)
 
@@ -630,6 +642,26 @@ class LiveDefinitions:
             self.others[atom] = d
 
         return d
+
+    def kill_and_add_tmp_definition(
+        self, atom: Tmp, code_loc: CodeLocation, data: MultiValues, dummy=False
+    ) -> MultiValues | None:
+        """
+        Kill and add the definition of a Tmp. Unlike `kill_and_add_definition()`, we do not annotate `data` with
+        the definition.
+        We return `data` when tmps are tracked, and None otherwise.
+        """
+        if data is None:
+            raise TypeError("kill_and_add_definition() does not take None as data.")
+        count = 0
+        for _, vs in data.items():
+            count += len(vs)
+        assert count != 0, "MV may not be empty, use TOP instead"
+        if self.track_tmps:
+            self.tmps[atom.tmp_idx] = {Definition(atom, code_loc, dummy=dummy)}
+            return data
+        self.tmps[atom.tmp_idx] = self.uses_by_codeloc[code_loc]
+        return None
 
     def add_use(self, atom: Atom, code_loc: CodeLocation, expr: Any | None = None) -> None:
         if isinstance(atom, Register):

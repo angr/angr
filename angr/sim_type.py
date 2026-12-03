@@ -764,6 +764,16 @@ class SimTypeChar(SimTypeReg):
     def __repr__(self) -> str:
         return "char"
 
+    def c_repr(self, name=None, full=0, memo=None, indent=0, name_parens: bool = True):  # pylint: disable=unused-argument
+        # a plain char is signed on common targets, so we print "unsigned" explicitly
+        base = "char" if self.signed else "unsigned char"
+        out = f"{base if self.label is None else self.label} {name}"
+        if self.qualifier:
+            out = f"{' '.join(self.qualifier)} {out}"
+        if name is None:
+            return base
+        return out
+
     def store(self, state, addr, value: StoreType):
         # FIXME: This is a hack.
         self._size = state.arch.byte_width
@@ -2092,6 +2102,43 @@ class SimStruct(NamedTypeMixin, SimType):
         return True
 
 
+class SimArchStruct(SimStruct):
+    """
+    A struct whose layout depends on the architecture.
+
+    :ivar layouts:  The layout of the struct on each architecture, indexed by the name of the architecture. The fields
+                    of the struct itself are used on any other architecture.
+    """
+
+    _ident = "archstruct"
+
+    def __init__(self, fields, layouts: dict[str, SimStruct], name=None, **kwargs):
+        super().__init__(fields, name=name, **kwargs)
+        self.layouts = layouts
+
+    def _with_arch(self, arch, *, memo: dict[str, SimType]):
+        layout = self.layouts.get(arch.name)
+        if layout is None:
+            return super()._with_arch(arch, memo=memo)
+        return layout._with_arch(arch, memo=memo)
+
+    def to_json(self, fields: Iterable[str] | None = None, memo: dict[str, SimTypeRef] | None = None) -> dict[str, Any]:
+        # we do not serialize the layouts
+        plain = SimStruct.copy(self)
+        plain.qualifier = self.qualifier
+        return plain.to_json(fields=fields, memo=memo)
+
+    def copy(self):
+        return SimArchStruct(
+            dict(self.fields),
+            self.layouts,
+            name=self.name,
+            pack=self._pack,
+            align=self._align,
+            anonymous=self.anonymous,
+        )
+
+
 class SimStructValue:
     """
     A SimStruct type paired with some real values
@@ -3009,7 +3056,7 @@ GLIBC_INTERNAL_BASIC_TYPES = {
     "__time_t": ALL_TYPES["long int"],
     # https://github.com/bminor/glibc/blob/a01a13601c95f5d111d25557656d09fe661cfc89/sysdeps/unix/sysv/linux/x86/bits/siginfo-arch.h#L12
     "__clock_t": ALL_TYPES["uint32_t"],
-    "__suseconds_t": ALL_TYPES["int64_t"],
+    "__suseconds_t": ALL_TYPES["long int"],
     "socklen_t": ALL_TYPES["uint32_t"],
     "mode_t": ALL_TYPES["unsigned int"],
 }
@@ -3230,7 +3277,6 @@ GLIBC_INTERNAL_TYPES.update(
         ),
         "timeval": SimStruct(
             {
-                # TODO: This should be architecture dependent
                 "tv_sec": ALL_TYPES["__time_t"],
                 "tv_usec": ALL_TYPES["__suseconds_t"],
             },
@@ -3239,13 +3285,10 @@ GLIBC_INTERNAL_TYPES.update(
         # https://github.com/bminor/glibc/blob/a01a13601c95f5d111d25557656d09fe661cfc89/time/bits/types/struct_timespec.h#L11
         "timespec": SimStruct(
             {
-                # TODO: This should be architecture dependent
                 "tv_sec": ALL_TYPES["__time_t"],
                 "tv_nsec": ALL_TYPES["long int"],
-                # TODO: This should be architecture dependent (byte order)
-                "_pad0": ALL_TYPES["uint32_t"],
             },
-            name="timeval",
+            name="timespec",
         ),
         # https://github.com/bminor/glibc/blob/a01a13601c95f5d111d25557656d09fe661cfc89/bits/utmp.h#L50
         "exit_status": SimStruct(
@@ -3258,6 +3301,195 @@ GLIBC_INTERNAL_TYPES.update(
     }
 )
 ALL_TYPES.update(GLIBC_INTERNAL_TYPES)
+
+
+def _glibc_stat(name: str, largefile: bool, generic: dict[str, SimType]) -> SimArchStruct:
+    """
+    Create `struct stat` or `struct stat64` of glibc on Linux. The layouts are from bits/struct_stat.h of each port.
+
+    :param largefile:   True for `struct stat64`.
+    :param generic:     The fields of the struct on architectures that do not have a layout yet.
+    """
+    u16, u32, i32 = ALL_TYPES["unsigned short"], ALL_TYPES["unsigned int"], ALL_TYPES["int"]
+    ulong, long_ = ALL_TYPES["unsigned long"], ALL_TYPES["long"]
+    u64, i64 = ALL_TYPES["unsigned long long"], ALL_TYPES["long long"]
+    times = {f"st_{x}time{suffix}": ty for x in "amc" for suffix, ty in (("", long_), ("nsec", ulong))}
+    ids = {"st_uid": u32, "st_gid": u32}
+
+    amd64 = {
+        "st_dev": ulong,
+        "st_ino": ulong,
+        "st_nlink": ulong,
+        "st_mode": u32,
+        **ids,
+        "__pad0": i32,
+        "st_rdev": ulong,
+        "st_size": long_,
+        "st_blksize": long_,
+        "st_blocks": long_,
+        **times,
+        "__glibc_reserved": SimTypeFixedSizeArray(long_, 3),
+    }
+    s390x = {
+        "st_dev": ulong,
+        "st_ino": ulong,
+        "st_nlink": ulong,
+        "st_mode": u32,
+        **ids,
+        "__glibc_reserved0": i32,
+        "st_rdev": ulong,
+        "st_size": long_,
+        **times,
+        "st_blksize": long_,
+        "st_blocks": long_,
+        "__glibc_reserved": SimTypeFixedSizeArray(long_, 3),
+    }
+    aarch64 = {
+        "st_dev": ulong,
+        "st_ino": ulong,
+        "st_mode": u32,
+        "st_nlink": u32,
+        **ids,
+        "st_rdev": ulong,
+        "__pad1": ulong,
+        "st_size": long_,
+        "st_blksize": i32,
+        "__pad2": i32,
+        "st_blocks": long_,
+        **times,
+        "__glibc_reserved": SimTypeFixedSizeArray(i32, 2),
+    }
+    if largefile:
+        ilp32 = {
+            "st_dev": u64,
+            "__pad1": u32,
+            "__st_ino": ulong,
+            "st_mode": u32,
+            "st_nlink": u32,
+            **ids,
+            "st_rdev": u64,
+            "__pad2": u32,
+            "st_size": i64,
+            "st_blksize": long_,
+            "st_blocks": i64,
+            **times,
+            "st_ino": u64,
+        }
+        ppc32 = {
+            "st_dev": u64,
+            "st_ino": u64,
+            "st_mode": u32,
+            "st_nlink": u32,
+            **ids,
+            "st_rdev": u64,
+            "__pad2": u16,
+            "st_size": i64,
+            "st_blksize": long_,
+            "st_blocks": i64,
+            **times,
+            "__glibc_reserved4": ulong,
+            "__glibc_reserved5": ulong,
+        }
+        mips32 = {
+            "st_dev": ulong,
+            "st_pad1": SimTypeFixedSizeArray(long_, 3),
+            "st_ino": u64,
+            "st_mode": u32,
+            "st_nlink": u32,
+            **ids,
+            "st_rdev": ulong,
+            "st_pad2": SimTypeFixedSizeArray(long_, 3),
+            "st_size": i64,
+            **times,
+            "st_blksize": long_,
+            "st_pad3": long_,
+            "st_blocks": i64,
+            "st_pad4": SimTypeFixedSizeArray(long_, 14),
+        }
+        mips64 = {
+            "st_dev": ulong,
+            "st_pad1": SimTypeFixedSizeArray(u32, 3),
+            "st_ino": ulong,
+            "st_mode": u32,
+            "st_nlink": ulong,
+            **ids,
+            "st_rdev": ulong,
+            "st_pad2": SimTypeFixedSizeArray(u32, 3),
+            "st_size": long_,
+            **times,
+            "st_blksize": long_,
+            "st_pad3": u32,
+            "st_blocks": long_,
+            "st_pad4": SimTypeFixedSizeArray(i32, 14),
+        }
+    else:
+        ilp32 = {
+            "st_dev": u64,
+            "__pad1": u16,
+            "st_ino": ulong,
+            "st_mode": u32,
+            "st_nlink": u32,
+            **ids,
+            "st_rdev": u64,
+            "__pad2": u16,
+            "st_size": long_,
+            "st_blksize": long_,
+            "st_blocks": long_,
+            **times,
+            "__glibc_reserved4": ulong,
+            "__glibc_reserved5": ulong,
+        }
+        ppc32 = ilp32
+        mips32 = {
+            "st_dev": ulong,
+            "st_pad1": SimTypeFixedSizeArray(long_, 3),
+            "st_ino": ulong,
+            "st_mode": u32,
+            "st_nlink": u32,
+            **ids,
+            "st_rdev": ulong,
+            "st_pad2": SimTypeFixedSizeArray(long_, 2),
+            "st_size": long_,
+            "st_pad3": long_,
+            **times,
+            "st_blksize": long_,
+            "st_blocks": long_,
+            "st_pad5": SimTypeFixedSizeArray(long_, 14),
+        }
+        mips64 = {
+            "st_dev": ulong,
+            "st_pad1": SimTypeFixedSizeArray(i32, 3),
+            "st_ino": ulong,
+            "st_mode": u32,
+            "st_nlink": ulong,
+            **ids,
+            "st_rdev": ulong,
+            "st_pad2": SimTypeFixedSizeArray(u32, 2),
+            "st_size": long_,
+            "st_pad3": i32,
+            **times,
+            "st_blksize": long_,
+            "st_pad4": u32,
+            "st_blocks": long_,
+            "st_pad5": SimTypeFixedSizeArray(i32, 14),
+        }
+    fields_by_arch = {
+        "AMD64": amd64,
+        "PPC64": amd64,
+        "S390X": s390x,
+        "AARCH64": aarch64,
+        "RISCV64": aarch64,
+        "ARMEL": ilp32,
+        "ARMHF": ilp32,
+        "PPC32": ppc32,
+        "MIPS32": mips32,
+        "MIPS64": mips64,
+    }
+    layouts = {arch_name: SimStruct(fields, name=name) for arch_name, fields in fields_by_arch.items()}
+    # i386 aligns 64-bit members to 4 bytes, so `struct stat64` has no padding on i386
+    layouts["X86"] = SimStruct(ilp32, name=name, pack=largefile)
+    return SimArchStruct(generic, layouts, name=name)
+
 
 GLIBC_TYPES = {
     # DO NOT use the glibc manual to define these structs! It is not accurate and does
@@ -3522,41 +3754,40 @@ GLIBC_TYPES = {
         },
         name="dirent64",
     ),
-    # https://github.com/bminor/glibc/blob/2d5ec6692f5746ccb11db60976a6481ef8e9d74f/bits/stat.h#L31
-    "struct stat": SimStruct(
+    "struct stat": _glibc_stat(
+        "stat",
+        False,
+        # TODO: This is the layout in bits/stat.h, which no Linux port uses
+        # https://github.com/bminor/glibc/blob/2d5ec6692f5746ccb11db60976a6481ef8e9d74f/bits/stat.h#L31
         {
             "st_mode": ALL_TYPES["__mode_t"],
-            # TODO: This should be architecture dependent
             "st_ino": ALL_TYPES["__ino_t"],
             "st_dev": ALL_TYPES["__dev_t"],
             "st_nlink": ALL_TYPES["__nlink_t"],
             "st_uid": ALL_TYPES["__uid_t"],
             "st_gid": ALL_TYPES["__gid_t"],
-            # TODO: This should be architecture dependent
             "st_size": ALL_TYPES["__off_t"],
             "st_atime": ALL_TYPES["__time_t"],
             "st_mtime": ALL_TYPES["__time_t"],
             "st_ctime": ALL_TYPES["__time_t"],
         },
-        name="stat",
     ),
-    # https://github.com/bminor/glibc/blob/2d5ec6692f5746ccb11db60976a6481ef8e9d74f/bits/stat.h#L86
-    "struct stat64": SimStruct(
+    "struct stat64": _glibc_stat(
+        "stat64",
+        True,
+        # https://github.com/bminor/glibc/blob/2d5ec6692f5746ccb11db60976a6481ef8e9d74f/bits/stat.h#L86
         {
             "st_mode": ALL_TYPES["__mode_t"],
-            # TODO: This should be architecture dependent
             "st_ino": ALL_TYPES["__ino64_t"],
             "st_dev": ALL_TYPES["__dev_t"],
             "st_nlink": ALL_TYPES["__nlink_t"],
             "st_uid": ALL_TYPES["__uid_t"],
             "st_gid": ALL_TYPES["__gid_t"],
-            # TODO: This should be architecture dependent
             "st_size": ALL_TYPES["__off64_t"],
             "st_atime": ALL_TYPES["__time_t"],
             "st_mtime": ALL_TYPES["__time_t"],
             "st_ctime": ALL_TYPES["__time_t"],
         },
-        name="stat64",
     ),
     # https://github.com/bminor/glibc/blob/2d5ec6692f5746ccb11db60976a6481ef8e9d74f/io/utime.h#L36
     "utimbuf": SimStruct(

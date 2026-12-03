@@ -74,7 +74,8 @@ fn tag_truthy(py: Python<'_>, tags: &Tags, key: &TagKey) -> bool {
     }
 }
 
-/// An int-list tag (``extra_defs`` / ``clobber_defs``); ``None`` when absent or falsy.
+/// Read an int-list tag, which is `extra_defs`, `clobber_defs` or `clobber_stack_defs`.
+/// Return `None` when the tag is absent or falsy.
 fn tag_int_list(py: Python<'_>, tags: &Tags, key: &TagKey) -> PyResult<Option<Vec<i64>>> {
     Ok(match tag_extra(tags, key) {
         Some(TagExtra::IntList(v)) if !v.is_empty() => Some(v.clone()),
@@ -97,14 +98,14 @@ fn varid_of(expr: &AilExpression) -> Option<i64> {
     }
 }
 
-/// ``VirtualVariable(None, varid, bits, REGISTER, oident=reg_offset)`` -- see ``angr.utils.ssa.clobber_def_vvars``.
-fn clobber_vvar(varid: i64, reg_offset: i64, bits: i64) -> AilExpression {
+/// Build `VirtualVariable(None, varid, bits, category, oident=offset)`. See `angr.utils.ssa.clobber_def_vvars`.
+fn clobber_vvar(varid: i64, offset: i64, bits: i64, category: VirtualVariableCategory) -> AilExpression {
     AilExpression {
         header: ExprHeader::new(0, 0, bits as u32, Tags::default()),
         inner: ExprInner::VirtualVariable {
             varid,
-            category: VirtualVariableCategory::Register,
-            oident: OIdent::Int(reg_offset),
+            category,
+            oident: OIdent::Int(offset),
             reg_vvars: None,
         },
     }
@@ -649,15 +650,20 @@ fn stmt_defs(py: Python<'_>, raw: &mut Raw, stmt_idx: usize, stmt: &AilStatement
         raw.vvar_defs.append(&mut w.found);
         raw.extra_declared.extend(declared);
     }
-    if tags.has("clobber_defs")
-        && let Some(triples) = tag_int_list(py, tags, &TagKey::from_key("clobber_defs"))?
-    {
-        for t in triples.as_chunks::<3>().0 {
-            raw.vvar_defs.push(VVarSite {
-                varid: t[0],
-                stmt_idx,
-                expr: clobber_vvar(t[0], t[1], t[2]),
-            });
+    for (key, category) in [
+        ("clobber_defs", VirtualVariableCategory::Register),
+        ("clobber_stack_defs", VirtualVariableCategory::Stack),
+    ] {
+        if tags.has(key)
+            && let Some(triples) = tag_int_list(py, tags, &TagKey::from_key(key))?
+        {
+            for t in triples.as_chunks::<3>().0 {
+                raw.vvar_defs.push(VVarSite {
+                    varid: t[0],
+                    stmt_idx,
+                    expr: clobber_vvar(t[0], t[1], t[2], category),
+                });
+            }
         }
     }
     Ok(())

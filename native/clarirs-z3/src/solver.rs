@@ -36,6 +36,10 @@ fn next_solver_id() -> u64 {
     NEXT_SOLVER_ID.fetch_add(1, Ordering::Relaxed)
 }
 
+/// The work budget, in z3 resource units, of a check on a solver that is extended after the solver answered.
+/// The budget is below one second. We use a resource limit because a time limit depends on the machine load.
+const INCREMENTAL_RLIMIT: u32 = 5_000_000;
+
 #[derive(Debug)]
 pub struct Z3Solver<'c> {
     ctx: &'c Context<'c>,
@@ -167,7 +171,18 @@ impl<'c> Z3Solver<'c> {
     /// unsat_core) but with no assertions yet.
     fn new_z3_solver(&self) -> Result<RcSolver, ClarirsError> {
         let mut z3_solver = RcSolver::new()?;
+        z3_solver.set_params(self.z3_params(None)?)?;
+        Ok(z3_solver)
+    }
 
+    /// Check whether a check that began at `started` reached the timeout of this solver.
+    fn timed_out(&self, started: std::time::Instant) -> bool {
+        self.timeout
+            .is_some_and(|t| started.elapsed() >= std::time::Duration::from_millis(t.into()))
+    }
+
+    /// The z3 params of this solver, plus a resource limit for each check if given.
+    fn z3_params(&self, rlimit: Option<u32>) -> Result<RcParamSet, ClarirsError> {
         let mut params = RcParamSet::new()?;
         if let Some(timeout) = self.timeout {
             params.set_u32("timeout", timeout)?;
@@ -182,8 +197,10 @@ impl<'c> Z3Solver<'c> {
         // sidesteps this by pinning z3-solver 4.13). One round keeps the
         // encoding compact; the same formula then solves faster than on 4.13.
         params.set_u32("max_rounds", 1)?;
-        z3_solver.set_params(params)?;
-        Ok(z3_solver)
+        if let Some(rlimit) = rlimit {
+            params.set_u32("rlimit", rlimit)?;
+        }
+        Ok(params)
     }
 
     /// Assert `self.assertions[idx]` into `z3_solver`, using assert-and-track
@@ -395,6 +412,31 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
         )
     }
 
+    fn eval(&mut self, expr: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError> {
+        self.batch_eval(std::slice::from_ref(expr))?
+            .pop()
+            .ok_or(ClarirsError::Unsat)
+    }
+
+    fn batch_eval(&mut self, exprs: &[AstRef<'c>]) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+        if exprs.is_empty() {
+            return Ok(Vec::new());
+        }
+        // we draw every value from one model, so that the results are consistent with each other
+        let model = self.make_model()?;
+        exprs
+            .iter()
+            .map(|expr| {
+                let expr = expr.simplify()?.simplify_z3()?;
+                if expr.concrete() {
+                    return Ok(expr);
+                }
+                AstRef::from_z3(expr.context(), model.eval(&expr.to_z3()?)?)
+            })
+            .collect()
+    }
+
+    // this method is only reached when the caller uses a `Z3Solver` directly
     fn batch_eval_n(
         &mut self,
         exprs: &[AstRef<'c>],
@@ -618,6 +660,117 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
             .into_bitvec()
             .ok_or(ClarirsError::TypeError("Expected AstRef".to_string()))
     }
+
+    fn eval_n(&mut self, expr: &AstRef<'c>, n: u32) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+        self.eval_n_impl(expr, n, false)
+    }
+
+    fn eval_unique(&mut self, expr: &AstRef<'c>) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+        self.eval_n_impl(expr, 2, true)
+    }
+}
+
+impl<'c> Z3Solver<'c> {
+    /// Implement `eval_n`. With `unique` and an expression that shares no variable with any assertion, the
+    /// second check runs on a fresh solver that only holds the exclusion. See [`Solver::eval_unique`].
+    fn eval_n_impl(&mut self, expr: &AstRef<'c>, n: u32, unique: bool) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+        let mut results = Vec::new();
+
+        // The simplifier of z3 can only short-circuit a concrete result. We solve on the claripy form, as
+        // claripy does.
+        let z3_simplified = expr.simplify_z3()?;
+        if z3_simplified.concrete() {
+            return Ok(vec![z3_simplified]);
+        }
+        let expr = expr.simplify()?;
+
+        let ctx = self.context();
+        let z3_expr = expr.to_z3()?;
+
+        // We exclude found values inside a scope, as claripy does.
+        //
+        // The later checks run on the incremental core of z3, which can take tens of minutes to prove that
+        // a value is unique. So the later checks get a work budget, and we redo a check that exhausts the
+        // budget on a fresh solver.
+        let fresh_solver = |exclusions: &[RcAst]| -> Result<RcSolver, ClarirsError> {
+            let mut z3_solver = self.new_z3_solver()?;
+            for assertion in &self.assertions {
+                z3_solver.assert(&assertion.to_z3()?)?;
+            }
+            for exclusion in exclusions {
+                z3_solver.assert(exclusion)?;
+            }
+            Ok(z3_solver)
+        };
+        let mut z3_solver = fresh_solver(&[])?;
+        if n > 1 {
+            z3_solver.push()?;
+        }
+        let mut exclusions: Vec<RcAst> = Vec::new();
+        let mut budgeted = false;
+        let standalone = unique
+            && n == 2
+            && self.assertions.iter().all(|a| a.variables().is_disjoint(expr.variables()));
+
+        for round in 0..n {
+            if round > 0 && standalone {
+                let mut solver = self.new_z3_solver()?;
+                for exclusion in &exclusions {
+                    solver.assert(exclusion)?;
+                }
+                z3_solver = solver;
+            } else if round > 0 && !budgeted {
+                z3_solver.set_params(self.z3_params(Some(INCREMENTAL_RLIMIT))?)?;
+                budgeted = true;
+            }
+            let started = std::time::Instant::now();
+            let mut verdict = z3_solver.check()?;
+            let mut reopen_scope = false;
+            if verdict == Z3_L_UNDEF && budgeted && !self.timed_out(started) {
+                z3_solver = fresh_solver(&exclusions)?;
+                budgeted = false;
+                verdict = z3_solver.check()?;
+                reopen_scope = round + 1 < n;
+            }
+            match verdict {
+                Z3_L_TRUE => {}
+                Z3_L_FALSE => break,
+                _ => return Err(ClarirsError::SolverUnknown(z3_solver.reason_unknown())),
+            }
+
+            // `Z3_model_eval` is called with model completion, so bits left
+            // unconstrained by the assertions default to zero.
+            let model = z3_solver.model()?;
+            let eval_result = model.eval(&z3_expr)?;
+            drop(model);
+
+            let solution = AstRef::from_z3(ctx, eval_result)?;
+
+            // A push discards the model of the last check, so the fresh solver opens the exclusion scope
+            // after we read the model.
+            if reopen_scope {
+                z3_solver.push()?;
+            }
+
+            if round + 1 < n {
+                // Float disequality is IEEE (NaN != NaN always holds, +0.0 != -0.0 never
+                // does), so a float is excluded by its NaN-ness or its bit pattern.
+                let exclusion = match solution.op() {
+                    AstOp::FPV(f) if f.is_nan() => ctx.not(&ctx.fp_is_nan(&expr)?)?,
+                    AstOp::FPV(f) => {
+                        ctx.neq(&ctx.fp_to_ieeebv(&expr)?, &ctx.bvv(f.to_ieee_bits())?)?
+                    }
+                    _ => ctx.neq(&expr, &solution)?,
+                }
+                .to_z3()?;
+                z3_solver.assert(&exclusion)?;
+                exclusions.push(exclusion);
+            }
+            results.push(solution);
+        }
+
+        Ok(results)
+    }
 }
 
 #[cfg(test)]
@@ -684,6 +837,29 @@ mod tests {
         solver.add(&ctx.eq_(&x, &k(1)?)?)?;
         assert!(!solver.satisfiable()?);
         assert!(matches!(solver.eval(&x), Err(ClarirsError::Unsat)));
+        Ok(())
+    }
+
+    #[test]
+    fn test_eval_unique_expression_disjoint_from_assertions() -> Result<(), ClarirsError> {
+        let ctx = Context::new();
+        let mut solver = Z3Solver::new(&ctx);
+        let x = ctx.bvs("ux", 16)?;
+        let y = ctx.bvs("uy", 8)?;
+        let k = |v: u64, w: u32| ctx.bvv(BitVec::from((v, w)));
+        solver.add(&ctx.eq_(&y, &k(5, 8)?)?)?;
+        let below = |c: u64| ctx.ite(&ctx.ult(&ctx.urem(&x, &k(10, 16)?)?, &k(c, 16)?)?, &k(1, 8)?, &k(0, 8)?);
+        // x % 10 < 10 always holds
+        let unique = below(10)?;
+        assert!(!unique.simplify()?.concrete());
+        assert_eq!(solver.eval_unique(&unique)?, vec![k(1, 8)?]);
+        let two = solver.eval_unique(&below(5)?)?;
+        assert_eq!(two.len(), 2);
+        assert_ne!(two[0], two[1]);
+        // the assertions still decide satisfiability
+        solver.add(&ctx.eq_(&y, &k(6, 8)?)?)?;
+        assert!(solver.eval_unique(&unique)?.is_empty());
+        assert!(solver.eval_unique(&below(5)?)?.is_empty());
         Ok(())
     }
 

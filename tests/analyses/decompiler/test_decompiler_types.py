@@ -247,6 +247,22 @@ class TestDecompilerTypes(unittest.TestCase):
         assert re.search(rf"\b{m.group(1)}\.a = \w+;", dec.codegen.text) is not None, dec.codegen.text
         assert f"callee(&{m.group(1)})" in dec.codegen.text
 
+    def test_libc_stat_buffer_uses_the_layout_of_the_arch(self):
+        # `buf.st_dev = me->me_dev` is an 8-byte store at offset 0 of the struct stat that is passed to `stat()`
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "df.o")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+
+        dec = proj.analyses.Decompiler(proj.kb.functions["filter_mount_list"], cfg=cfg.model, fail_fast=True)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        text = dec.codegen.text
+        m = re.search(r"^\s+stat (v\d+);", text, re.MULTILINE)
+        assert m is not None, text
+        assert re.search(rf"\b{m.group(1)}\.st_dev = \w+->\w+;", text) is not None, text
+        assert f"devlist_for_dev({m.group(1)}.st_dev)" in text
+        assert f"&{m.group(1)}.st_mode" not in text
+
     def test_mutually_recursive_known_structs_are_defined_once(self):
         # a known struct is rendered as defined: one typedef per name, with the recursive references intact
         bin_path = os.path.join(test_location, "x86_64", "fauxware")

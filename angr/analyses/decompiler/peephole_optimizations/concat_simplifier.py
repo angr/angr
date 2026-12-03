@@ -65,6 +65,19 @@ class ConcatSimplifier(PeepholeOptimizationExprBase):
                 **expr.tags,
             )
 
+        # Pattern: -1 CONCAT c with the sign bit of c set  =>  Convert(c, signed, 2*bits)
+        # This is the pattern below with its shift of a constant evaluated.
+        if (
+            isinstance(high, Const)
+            and isinstance(low, Const)
+            and isinstance(high.value, int)
+            and isinstance(low.value, int)
+            and high.bits == low.bits
+            and high.value & ((1 << high.bits) - 1) == (1 << high.bits) - 1
+            and (low.value >> (low.bits - 1)) & 1
+        ):
+            return Convert(expr.idx, low.bits, expr.bits, True, low, **expr.tags)
+
         # Pattern: (a >> (bits-1)) CONCAT a  =>  Convert(a, signed, 2*bits)
         if (
             isinstance(high, BinaryOp)

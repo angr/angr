@@ -40,11 +40,15 @@ from angr.analyses.cfg.cfg_base import CFGBase
 from angr.analyses.cfg.indirect_jump_resolvers.jumptable import has_niche_decoded_index
 from angr.analyses.decompiler.block_simplifier import BlockSimplifier, PeepholeOptimizationBundle
 from angr.analyses.decompiler.callsite_maker import CallSiteMaker
+from angr.analyses.decompiler.frame_may_reads import frame_read_vvars
 from angr.analyses.decompiler.optimization_pass_registry import name_to_pass, pass_to_name
+from angr.analyses.decompiler.peephole_optimizations import vm_peephole_optimizations
+from angr.analyses.decompiler.vm_deobfuscation_simplifier import VMDeobfuscationSimplifierMixin
+from angr.analyses.decompiler.vm_stack_select import fold_stack_select_loads
 from angr.analyses.s_liveness import SLivenessAnalysis
 from angr.analyses.s_reaching_definitions import SReachingDefinitions
 from angr.analyses.s_reaching_definitions.s_rda_model import SRDAModel
-from angr.analyses.stack_pointer_tracker import OffsetVal, Register, StackPointerTracker
+from angr.analyses.stack_pointer_tracker import TOP, OffsetVal, Register, StackPointerTracker, vm_entry_sp_alignment
 from angr.analyses.typehoon import Typehoon
 from angr.analyses.typehoon.simple_solver import SimpleSolver
 from angr.block import Block as VEXBlock
@@ -68,7 +72,7 @@ from angr.calling_conventions import (
 from angr.code_location import ExternalCodeLocation
 from angr.codenode import BlockNode, FuncNode
 from angr.enums import Flavors
-from angr.errors import AngrDecompilationComplexityError, AngrDecompilationError, SimTranslationError
+from angr.errors import AngrDecompilationComplexityError, AngrDecompilationError, AngrRuntimeError, SimTranslationError
 from angr.go.sim_type import GoSimType
 from angr.go.typehoon.translator import GoTypeTranslator
 from angr.knowledge_base import KnowledgeBase
@@ -92,6 +96,7 @@ from angr.sim_type import (
     SimTypeFloat,
     SimTypeFunction,
     SimTypeInt,
+    SimTypeLong,
     SimTypeLongDouble,
     SimTypeLongLong,
     SimTypeNum,
@@ -119,19 +124,28 @@ from angr.utils.ail_serialization import (
 )
 from angr.utils.constants import DEFAULT_STATEMENT
 from angr.utils.graph import GraphUtils
-from angr.utils.ssa import is_phi_assignment
+from angr.utils.ssa import (
+    AILBlacklistExprTypeWalker,
+    VVarUsesCollector,
+    clobber_def_ids,
+    get_vvar_deflocs,
+    is_phi_assignment,
+)
 from angr.utils.types import dereference_simtype_by_lib, unpack_typeref
 from angr.utils.vex import block_branch_ins_addr
+from angr.utils.vvar_set import VVarSet
 
 from .ail_simplifier import AILSimplifier
 from .ailgraph_walker import AILGraphWalker, RemoveNodeNotice
 from .cross_function_type_inference import CrossFunctionTypeInference
+from .dead_global_stores import CallGlobalReads
 from .decompilation_options import DEFAULT_MAX_AIL_STATEMENTS
 from .edits.cache import restore_user_edits, snapshot_user_edits
 from .ireg_resolver import IRegisterResolver
 from .notes import DecompilationNote
 from .optimization_passes import (
     CONDENSING_OPTS,
+    DEFAULT_MAX_DUPLICATED_BRANCH_STMTS,
     DUPLICATING_OPTS,
     OptimizationPassStage,
     StackCanarySimplifier,
@@ -150,6 +164,14 @@ from .utils import (
     update_jump_target,
 )
 from .variable_map import VariableMap
+from .variadic_call_reads import block_variadic_tags
+from .vm_context_globals import (
+    VMContextLayout,
+    find_vm_context_layout,
+    forward_vm_context_stores,
+    promote_vm_context_slots,
+    spin_lock_words,
+)
 
 if TYPE_CHECKING:
     from angr.knowledge_plugins.cfg import CFGModel
@@ -219,9 +241,12 @@ class ClinicStage(enum.IntEnum):
     PRE_SSA_LEVEL1_SIMPLIFICATIONS = 10
     SSA_LEVEL1_TRANSFORMATION = 11
     POST_SSA_LEVEL1_SIMPLIFICATIONS = 12
-    RECOVER_VARIABLES = 13
-    SEMANTIC_VARIABLE_NAMING = 14
-    COLLECT_EXTERNS = 15
+    #: The devirtualization clean-up passes of PUSHAN.
+    #: Clinic only runs these passes on a devirtualized VM body.
+    VM_DEOBFUSCATION_SIMPLIFICATIONS = 13
+    RECOVER_VARIABLES = 14
+    SEMANTIC_VARIABLE_NAMING = 15
+    COLLECT_EXTERNS = 16
 
 
 class ComboRegReferenceWalker(AILBlockRewriter):
@@ -405,7 +430,116 @@ class _BinOpCounter(AILBlockViewer):
         super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
 
-class Clinic(Analysis, Serializable):
+def _stack_vvar_read_ranges(node, varid: int, size: int, out: list[tuple[int, int]], depth: int = 0) -> None:
+    """
+    Collect the byte ranges that an AIL statement or an AIL expression reads from the vvar `varid` as a value.
+    The byte ranges are relative to the vvar.
+    """
+    if depth > 200:
+        out.append((0, size))
+        return
+    if isinstance(node, ailment.Expr.VirtualVariable):
+        if node.varid == varid:
+            out.append((0, size))
+        return
+    if isinstance(node, ailment.Expr.UnaryOp) and node.op == "Reference":
+        return
+    if isinstance(node, ailment.Expr.Extract) and isinstance(node.offset, ailment.Expr.Const):
+        base = node.base
+        if isinstance(base, ailment.Expr.VirtualVariable):
+            if base.varid == varid:
+                out.append((node.offset.value, node.offset.value + node.bits // 8))
+            return
+    if isinstance(node, ailment.Expr.Insert):
+        # the expression does not read the bytes of the base that the inserted values overwrite
+        chain = []
+        base = node
+        while isinstance(base, ailment.Expr.Insert) and isinstance(base.offset, ailment.Expr.Const):
+            chain.append(base)
+            base = base.base
+        if chain and isinstance(base, ailment.Expr.VirtualVariable):
+            if base.varid == varid:
+                ranges = [(0, size)]
+                for ins in chain:
+                    lo, hi = ins.offset.value, ins.offset.value + ins.value.bits // 8
+                    ranges = [r for a, b in ranges for r in ((a, min(b, lo)), (max(a, hi), b)) if r[0] < r[1]]
+                out.extend(ranges)
+            for ins in chain:
+                _stack_vvar_read_ranges(ins.value, varid, size, out, depth + 1)
+            return
+    if isinstance(node, ailment.Stmt.Assignment) and isinstance(node.dst, ailment.Expr.VirtualVariable):
+        _stack_vvar_read_ranges(node.src, varid, size, out, depth + 1)
+        return
+    children = _direct_children(node)
+    if children is None:
+        # for any other node, a value read anywhere inside the node counts as a read of the whole vvar
+        found = _StackReferenceCollector()
+        if isinstance(node, ailment.Stmt.Statement):
+            found.walk_statement(node)
+        else:
+            found.walk_expression(node)
+        if varid in found.values:
+            out.append((0, size))
+        return
+    for child in children:
+        _stack_vvar_read_ranges(child, varid, size, out, depth + 1)
+
+
+def _direct_children(node) -> list | None:
+    """
+    Return the direct sub-expressions of a common AIL expression or statement, or None for any other node.
+    """
+    if isinstance(node, ailment.Expr.Const):
+        return []
+    if isinstance(node, ailment.Expr.BinaryOp):
+        return list(node.operands)
+    if isinstance(node, (ailment.Expr.UnaryOp, ailment.Expr.Convert, ailment.Expr.Reinterpret)):
+        return [node.operand]
+    if isinstance(node, ailment.Expr.Load):
+        return [node.addr]
+    if isinstance(node, ailment.Expr.Extract):
+        return [node.base, node.offset]
+    if isinstance(node, ailment.Expr.Insert):
+        return [node.base, node.offset, node.value]
+    if isinstance(node, ailment.Expr.ITE):
+        return [node.cond, node.iftrue, node.iffalse]
+    if isinstance(node, ailment.Stmt.Store):
+        return [node.addr, node.data]
+    if isinstance(node, ailment.Stmt.ConditionalJump):
+        return [node.condition]
+    return None
+
+
+class _StackReferenceCollector(AILBlockViewer):
+    """
+    Collect the IDs of the vvars whose addresses a statement takes and the IDs of the vvars that the statement reads
+    as values.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.varids: set[int] = set()
+        self.values: set[int] = set()
+
+    def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
+        if expr.op == "Reference" and isinstance(expr.operand, ailment.Expr.VirtualVariable):
+            self.varids.add(expr.operand.varid)
+            return None
+        return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
+
+    def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
+        self.values.add(expr.varid)
+        return super()._handle_VirtualVariable(expr_idx, expr, stmt_idx, stmt, block)
+
+    def _handle_Assignment(self, stmt_idx, stmt, block):
+        if isinstance(stmt.dst, ailment.Expr.VirtualVariable):
+            # the assignment defines the vvar and does not read the vvar
+            self._handle_expr(1, stmt.src, stmt_idx, stmt, block)
+            return None
+        return super()._handle_Assignment(stmt_idx, stmt, block)
+
+
+class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
     """
     A Clinic deals with AILments: it lifts a function to AIL and runs the decompiler's simplification pipeline on it.
 
@@ -486,11 +620,26 @@ class Clinic(Analysis, Serializable):
         save_unoptimized_graph: bool = False,
         known_patterns: str | tuple[str, ...] | None = None,
         recognize_known_patterns: bool = True,
+        max_duplicated_branch_stmts: int = DEFAULT_MAX_DUPLICATED_BRANCH_STMTS,
+        calls_as_rets=None,
+        allow_global_dead_ass_elim: bool = False,
+        ail_propagator_init_values=None,
+        vm_deobfuscation: bool = False,
+        stack_dead_store_elimination: bool = False,
     ):
         if not func.normalized and mode == ClinicMode.DECOMPILE:
             raise ValueError("Decompilation must work on normalized function graphs.")
 
         self.function = func
+
+        # `calls_as_rets` records the call sites that the VM deobfuscator rewrote from returns.
+        # The stack arguments of these call sites are one slot higher than the calling convention says.
+        self.calls_as_rets = calls_as_rets if calls_as_rets is not None else {}
+        self.allow_global_dead_ass_elim = allow_global_dead_ass_elim
+        self.ail_propagator_init_values = ail_propagator_init_values
+        self.vm_deobfuscation = vm_deobfuscation
+        self._vm_context_layout: VMContextLayout | None = None
+        self._vm_lock_words: set[int] = set()
 
         self.graph = None
         self.flavor = flavor
@@ -505,6 +654,14 @@ class Clinic(Analysis, Serializable):
         # struct- and array-typed stack variables: stack offset -> (variable, size in bytes)
         self._stack_complex_types: dict[int, tuple[SimStackVariable, int]] = {}
         self._stack_complex_type_offsets: list[int] = []
+        # Stack vvars inside a struct- or array-typed stack variable. We collect them while linking.
+        # varid -> [base offset, absolute offset, size, whether each occurrence is the variable itself, consistent,
+        # occurrences, the unified variables of the occurrences that are not the variable itself]
+        self._stack_vvar_struct_cover: dict[int, list] = {}
+        # the unified variables of the occurrences of each stack vvar that is outside struct- and array-typed variables
+        self._stack_vvars_outside_struct: dict[int, set[SimVariable]] = {}
+        # stack Load and Store accesses, which we map after we decide the mapping of the stack vvars
+        self._pending_stack_memory_members: list[tuple] = []
         # VariableMap is a side container that holds variable/variable_offset/custom_string/reference_values and the
         # sibling reference_variable/reference_variable_offset for AIL atoms, keyed by their .idx. It supersedes
         # storing this information directly on AIL Statement/Expression objects.
@@ -521,15 +678,30 @@ class Clinic(Analysis, Serializable):
         self._skip_stages = skip_stages
 
         self._blocks_by_addr_and_size = {}
-        self.entry_node_addr: ailment.Address = self.function.addr, 0
+        # The address of a function is normally the address of its entry block. The VM deobfuscator can build a
+        # function whose start point is an interior node of the recovered graph, so we use the address of the start
+        # point when the two addresses differ.
+        entry_addr = self.function.addr
+        startpoint = self.function.startpoint
+        if startpoint is not None and startpoint.addr != entry_addr:
+            entry_addr = startpoint.addr
+        self.entry_node_addr: ailment.Address = entry_addr, 0
 
         self._fold_callexprs_into_conditions = fold_callexprs_into_conditions
         self._fold_expressions = fold_expressions
         self._insert_labels = insert_labels
-        self._remove_dead_memdefs = remove_dead_memdefs
+        # A devirtualized VM body has many dead stack stores that the deobfuscator could not remove at the VEX
+        # level, so we always remove dead memory definitions for VM code.
+        self._remove_dead_memdefs = True if vm_deobfuscation else remove_dead_memdefs
+        # Frame slots that the VM accesses through its own stack pointer never become stack variables, so we enable
+        # the stack dead store elimination for VM code. This elimination assumes that a callee only reads the frame
+        # of its caller through pointers that the callee receives, so it is disabled by default.
+        self._stack_dead_store_elimination = True if vm_deobfuscation else stack_dead_store_elimination
         self._exception_edges = exception_edges
         self._sp_tracker_track_memory = sp_tracker_track_memory
         self._cfg: CFGModel | None = cfg
+        if peephole_optimizations is None and vm_deobfuscation:
+            peephole_optimizations = vm_peephole_optimizations()
         self.peephole_optimizations = list(peephole_optimizations) if peephole_optimizations is not None else None
         # cached PeepholeOptimizationBundle, shared by every BlockSimplifier this Clinic creates; rebuilt whenever
         # the construction parameters change (see _get_peephole_bundle)
@@ -550,7 +722,13 @@ class Clinic(Analysis, Serializable):
         self._max_type_constraints = max_type_constraints
         self._type_constraint_set_degradation_threshold = type_constraint_set_degradation_threshold
         self.vvar_id_start = vvar_id_start
+        # variables that the VM context forwarder created to name stored values
+        self._vm_named_vvars: set[int] = set()
         self.vvar_to_vvar: dict[int, int] | None = None
+        # vvars of VM code that the decompiled text keeps in their own locations
+        self._slot_bound_vvars: set[int] | None = None
+        # vvars of VM code whose values are read through their stack slots
+        self._memory_vvars: set[int] | None = None
         self._stackarg_offset_manager: StackArgOffsetManager = StackArgOffsetManager(self.project.arch.bits)
         self._removed_vvar_ids = None
         # during SSA conversion, we create secondary stack variables because they overlap and are larger than the
@@ -621,6 +799,7 @@ class Clinic(Analysis, Serializable):
         # the user's KnownPattern force-enable selection; consumed by the KnownPatternOutliner optimization pass
         self._known_patterns = known_patterns
         self._recognize_known_patterns = recognize_known_patterns
+        self._max_duplicated_branch_stmts = max_duplicated_branch_stmts
 
         self._new_block_addrs: set[int] = set()
 
@@ -1133,6 +1312,9 @@ class Clinic(Analysis, Serializable):
         # recovered variable-length arrays: (buffer virtual-variable ids, size/dimension Load) per alloca
         self._vla_allocas: list[tuple[frozenset[int], ailment.Expr.Load]] = []
 
+        if self.vm_deobfuscation:
+            self._ail_graph = self._vm_seed_initial_values(self._ail_graph)
+
         stages = {
             ClinicStage.MAKE_RETURN_SITES: self._stage_make_return_sites,
             ClinicStage.MAKE_ARGUMENT_LIST: self._stage_make_function_argument_list,
@@ -1148,6 +1330,7 @@ class Clinic(Analysis, Serializable):
             ClinicStage.RECOVER_VARIABLES: self._stage_recover_variables,
             ClinicStage.SEMANTIC_VARIABLE_NAMING: self._stage_semantic_variable_naming,
             ClinicStage.COLLECT_EXTERNS: self._stage_collect_externs,
+            ClinicStage.VM_DEOBFUSCATION_SIMPLIFICATIONS: self._stage_vm_deobfuscation_simplifications,
         }
 
         for stage in sorted(stages):
@@ -1200,6 +1383,9 @@ class Clinic(Analysis, Serializable):
         self._update_progress(35.0, text="Transforming to partial-SSA form (registers)")
         assert self.func_args is not None
         self._ail_graph = self._transform_to_ssa_level0(self._ail_graph, self.func_args)
+        if self.vm_deobfuscation:
+            # the VM lock identifies the VM context, so we record it before simplification removes it
+            self._vm_lock_words |= spin_lock_words(self._ail_graph)
 
     def _stage_constant_propagation(self) -> None:
         # full-function constant-only propagation
@@ -1218,11 +1404,105 @@ class Clinic(Analysis, Serializable):
     def _stage_track_stack_pointers(self) -> None:
         self._spt = self._track_stack_pointers()
 
+    def _next_vvar_id(self) -> int:
+        varid = self.vvar_id_start
+        self.vvar_id_start += 1
+        return varid
+
+    def _forward_vm_context_globals(self, merge_copies: bool = False) -> bool:
+        """
+        Forward the values stored into the global context of a devirtualized VM to the loads that read them.
+        See `vm_context_globals`.
+
+        :param merge_copies: Whether block copies that were specialized apart may join their predecessors. The
+                             Themida flag patterns expect the copies, so we only set it after the VM transforms.
+        """
+        if not self.vm_deobfuscation or self._ail_graph is None:
+            return False
+        if self._vm_context_layout is None:
+            # simplification removes the lock operations that identify the VM context, so we only find the layout once
+            self._vm_context_layout = find_vm_context_layout(self.project, self._ail_graph, self._vm_lock_words)
+        if not self._vm_context_layout:
+            return False
+        call_reads = CallGlobalReads(self.project, self.variable_map)
+        forwarded = forward_vm_context_stores(
+            self._ail_graph,
+            self._vm_context_layout,
+            self._ail_manager,
+            call_reads,
+            self.function.addr,
+            new_vvar_id=self._next_vvar_id,
+            named_vvars=self._vm_named_vvars,
+            merge_copies=merge_copies,
+        )
+        return forwarded > 0
+
+    def _promote_vm_context_slots(self, stack_addresses_only: bool = False) -> bool:
+        """
+        Turn the private VM context slots that forwarding cannot resolve into SSA variables. See `vm_context_globals`.
+        """
+        if not self.vm_deobfuscation or self._ail_graph is None or not self._vm_context_layout:
+            return False
+        promoted = promote_vm_context_slots(
+            self._ail_graph,
+            self._vm_context_layout,
+            self._ail_manager,
+            self._next_vvar_id,
+            self.function.addr,
+            named_vvars=self._vm_named_vvars,
+            stack_addresses_only=stack_addresses_only,
+        )
+        return promoted > 0
+
+    @timethis
+    def _eliminate_dead_stack_stores(self) -> None:
+        """
+        Remove the stores to frame slots that nothing reads.
+
+        This method is only useful when StackPointerTracker cannot resolve the frame. A devirtualized VM body
+        computes its own stack pointer, so its frame slots never become stack variables.
+        """
+        if not self._stack_dead_store_elimination or self._ail_graph is None:
+            return
+
+        from angr.analyses.decompiler.stack_dead_store_eliminator import StackDeadStoreEliminator
+
+        eliminator = StackDeadStoreEliminator(
+            self.project.arch,
+            self._ail_graph,
+            sp_shift=self._sp_shift,
+            ail_manager=self._ail_manager,
+            entry_sp_alignment=self._entry_sp_alignment(),
+            call_sp_adjustments=self._spt.call_sp_adjustments if self._spt is not None else None,
+        )
+        self._ail_graph, removed = eliminator.run()
+        if eliminator.bailed_reason is not None:
+            l.debug("Dead stack store elimination skipped: %s.", eliminator.bailed_reason)
+        elif removed:
+            l.debug("Dead stack store elimination removed %d stores.", removed)
+
     def _stage_transform_to_ssa_level1(self) -> None:
+        changed = self._forward_vm_context_globals()
+        # a VM stack pointer in the VM context must become a stack address before we build stack variables
+        changed |= self._promote_vm_context_slots(stack_addresses_only=True)
+        if changed:
+            self._simplify_function(
+                self._ail_graph,
+                remove_dead_memdefs=False,
+                unify_variables=False,
+                narrow_expressions=False,
+                fold_callexprs_into_conditions=self._fold_callexprs_into_conditions,
+                arg_vvars=self.arg_vvars,
+            )
         self._update_progress(37.0, text="Transforming to partial-SSA form (stack variables)")
         # rewrite (qualified) stack variables into SSA form
         assert self.func_args is not None
         self._ail_graph = self._transform_to_ssa_level1(self._ail_graph, self.func_args)
+        if self.vm_deobfuscation:
+            arch = self.project.arch
+            bp = None if self.function.info.get("bp_as_gpr", False) else arch.bp_offset
+            frame_regs = tuple(off for off in (arch.sp_offset, bp) if off is not None)
+            fold_stack_select_loads(self._ail_graph, self._ail_manager, frame_regs)
 
         # Run simplification passes
         self._update_progress(49.0, text="Running simplifications 1.5")
@@ -1246,9 +1526,13 @@ class Clinic(Analysis, Serializable):
             preserve_vvar_ids=self._preserve_vvar_ids,
             type_hints=self._type_hints,
         )
+        # we must record the frame escapes before the dead assignments of argument registers are removed
+        self._record_callsite_frame_escapes()
         self._rewrite_alloca(self._ail_graph)
         # recognize & excise GCC's variable-length-array probe idiom while it is still in its clean form
         self._excise_vla(self._ail_graph)
+
+        self._eliminate_dead_stack_stores()
 
         # Run simplification passes
         self._update_progress(40.0, text="Running simplifications 1")
@@ -1300,6 +1584,217 @@ class Clinic(Analysis, Serializable):
                 arg_vvars=self.arg_vvars,
             )
 
+        # propagation has resolved more frame addresses since the first run, so we eliminate dead stack stores again
+        self._eliminate_dead_stack_stores()
+
+    def _record_callsite_frame_escapes(self) -> None:
+        """
+        Tag every call to a callee without a declared prototype with `frame_escapes`, which are the frame addresses in
+        the ABI argument registers and the outgoing stack argument slots of the call.
+        The callee may take more arguments than the recovered ones.
+        """
+        assert self._ail_graph is not None
+        calls = []
+        for block in self._ail_graph:
+            if not block.statements:
+                continue
+            stmt = block.statements[-1]
+            if isinstance(stmt, ailment.Stmt.SideEffectStatement):
+                call = stmt.expr
+            elif isinstance(stmt, Assignment):
+                call = stmt.src
+            else:
+                continue
+            if not isinstance(call, ailment.Expr.Call) or isinstance(call.target, str):
+                continue
+            cc = self._undeclared_callee_cc(block, call)
+            if cc is not None:
+                calls.append((block, stmt, call, cc))
+        if not calls:
+            return
+
+        from angr.analyses.s_propagator import _frame_addr  # pylint:disable=import-outside-toplevel
+
+        arch = self.project.arch
+        mask = (1 << arch.bits) - 1
+        vvar_values: dict[int, ailment.Expr.Expression] = {}
+        for block in self._ail_graph:
+            for stmt in block.statements:
+                if isinstance(stmt, Assignment) and isinstance(stmt.dst, ailment.Expr.VirtualVariable):
+                    vvar_values[stmt.dst.varid] = stmt.src
+
+        def _signed(v: int, bits: int) -> int:
+            return v - (1 << bits) if v >= 1 << (bits - 1) else v
+
+        def _offsets(expr, seen: set[int]) -> set[int]:
+            addr = _frame_addr(expr, ())
+            if addr is not None:
+                off = addr[0] if addr[0] is not None else addr[1]
+                return set() if off is None else {_signed(off & mask, arch.bits)}
+            if isinstance(expr, ailment.Expr.VirtualVariable):
+                if expr.varid in seen or expr.varid not in vvar_values:
+                    return set()
+                seen.add(expr.varid)
+                return _offsets(vvar_values[expr.varid], seen)
+            if isinstance(expr, ailment.Expr.Phi):
+                return set().union(*(_offsets(vvar, seen) for _, vvar in expr.src_and_vvars if vvar is not None))
+            if isinstance(expr, ailment.Expr.Convert):
+                return _offsets(expr.operand, seen) if expr.to_bits >= expr.from_bits else set()
+            if isinstance(expr, ailment.Expr.BinaryOp) and expr.op in ("Add", "Sub"):
+                op0, op1 = expr.operands
+                if expr.op == "Add" and isinstance(op0, ailment.Expr.Const):
+                    op0, op1 = op1, op0
+                if isinstance(op1, ailment.Expr.Const) and isinstance(op1.value, int):
+                    delta = _signed(op1.value, op1.bits)
+                    return {o + delta if expr.op == "Add" else o - delta for o in _offsets(op0, seen)}
+            return set()
+
+        arg_ty = (SimTypeInt if arch.bits == 32 else SimTypeLongLong)().with_arch(arch)
+        for block, stmt, call, cc in calls:
+            last = len(block.statements) - 1
+            ins_addr = call.tags.get("ins_addr", None)
+            sp_base = None
+            if self._spt is not None and ins_addr is not None:
+                sp_base = self._spt.offset_before(ins_addr, arch.sp_offset)
+                if sp_base is TOP:
+                    sp_base = None
+            if ins_addr in self.calls_as_rets:
+                sp_diff = arch.bytes
+            else:
+                sp_diff = -arch.bytes if arch.call_pushes_ret else 0
+            offsets: set[int] = set()
+            session = cc.arg_session(arg_ty)
+            while True:
+                try:
+                    loc = cc.next_arg(session, arg_ty)
+                except (TypeError, ValueError, NotImplementedError):
+                    break
+                if isinstance(loc, SimRegArg):
+                    for value, node, idx in self._reg_values_before_call(block, loc.check_offset(arch), loc.size):
+                        if (
+                            isinstance(value, ailment.Expr.Load)
+                            and isinstance(value.addr, ailment.Expr.StackBaseOffset)
+                            and value.size == arch.bytes
+                        ):
+                            # the value is loaded from a stack slot, so we use the data that the block stored there
+                            value = self._stack_store_data_before(node, idx, value.addr.offset & mask)
+                        if value is not None:
+                            offsets |= _offsets(value, set())
+                elif isinstance(loc, SimStackArg) and sp_base is not None:
+                    # outgoing stack argument slots that the block writes
+                    data = self._stack_store_data_before(block, last, (sp_base + loc.stack_offset + sp_diff) & mask)
+                    if data is None:
+                        break
+                    offsets |= _offsets(data, set())
+                else:
+                    break
+            # the arguments of the call already carry their frame offsets
+            offsets.difference_update(*(_offsets(arg, set()) for arg in call.args or ()))
+            if not offsets:
+                continue
+            call = ailment.Expr.Call(
+                call.idx,
+                call.target,
+                args=call.args,
+                bits=call.bits,
+                arg_vvars=call.arg_vvars,
+                **{**call.tags, "frame_escapes": sorted(offsets)},
+            )
+            if isinstance(stmt, Assignment):
+                block.statements[last] = Assignment(stmt.idx, stmt.dst, call, **stmt.tags)
+            else:
+                block.statements[last] = ailment.Stmt.SideEffectStatement(
+                    stmt.idx, call, ret_expr=stmt.ret_expr, fp_ret_expr=stmt.fp_ret_expr, **stmt.tags
+                )
+
+    def _reg_values_before_call(
+        self, block: Block, reg_offset: int, size: int
+    ) -> list[tuple[ailment.Expr.Expression, Block, int]]:
+        """
+        Find the values that the reaching definitions of a register assign before the call that ends `block`, together
+        with the block and the statement index of each definition.
+        A path with another call on it gives no value because argument registers do not survive a call.
+        """
+        assert self._ail_graph is not None
+        values = []
+        seen = {block}
+        queue = [(block, len(block.statements) - 1)]
+        while queue:
+            node, end = queue.pop()
+            for idx in range(end - 1, -1, -1):
+                stmt = node.statements[idx]
+                if isinstance(stmt, Assignment):
+                    dst = stmt.dst
+                    if (
+                        isinstance(dst, ailment.Expr.VirtualVariable)
+                        and dst.was_reg
+                        and dst.reg_offset < reg_offset + size
+                        and reg_offset < dst.reg_offset + dst.size
+                    ):
+                        if dst.reg_offset == reg_offset and dst.size == size and not self._has_real_call(stmt):
+                            values.append((stmt.src, node, idx))
+                        break
+                if self._has_real_call(stmt):
+                    break
+            else:
+                for pred in self._ail_graph.predecessors(node):
+                    if pred not in seen:
+                        seen.add(pred)
+                        queue.append((pred, len(pred.statements)))
+        return values
+
+    @staticmethod
+    def _has_real_call(stmt: Statement) -> bool:
+        if isinstance(stmt, ailment.Stmt.SideEffectStatement):
+            return not (isinstance(stmt.expr, ailment.Expr.Call) and isinstance(stmt.expr.target, str))
+        if isinstance(stmt, (Assignment, ailment.Stmt.Store, ailment.Stmt.Return, ailment.Stmt.ConditionalJump)):
+            walker = AILBlacklistExprTypeWalker((ailment.Expr.Call,))
+            walker.walk_statement(stmt)
+            return walker.has_blacklisted_exprs
+        return False
+
+    def _undeclared_callee_cc(self, block: Block, call: ailment.Expr.Call) -> SimCC | None:
+        """
+        Get the calling convention to assume for `call`. Return None when the prototype of the callee is declared by
+        the user, a SimProcedure, a signature or a library, or is recovered from the body of the callee.
+        """
+        callsite_protos = self.kb.callsite_prototypes
+        if callsite_protos.is_prototype_manual(block.addr, flavor=self.flavor):
+            return None
+        cc = None
+        if isinstance(call.target, ailment.Expr.Const) and self.kb.functions.contains_addr(call.target.value):
+            func = self.kb.functions.get_by_addr(call.target.value)
+            if func.get_prototype(self.flavor) is not None and (
+                func.is_prototype_groundtruth_for(self.flavor)
+                or func.prototype_libname is not None
+                or not (func.is_simprocedure or func.is_plt)
+            ):
+                return None
+            cc = func.calling_convention
+        if cc is None:
+            cc = callsite_protos.get_cc(block.addr, flavor=self.flavor)
+        if cc is None:
+            cc_cls = default_cc_for_project(self.project)
+            cc = cc_cls(self.project.arch) if cc_cls is not None else None
+        return cc
+
+    def _stack_store_data_before(self, block: Block, idx: int, offset: int) -> ailment.Expr.Expression | None:
+        """
+        Get the data of the last pointer-sized store to the stack slot at `offset` among the statements of `block`
+        before `idx`. Return None if a call is in between.
+        """
+        mask = (1 << self.project.arch.bits) - 1
+        for stmt in reversed(block.statements[:idx]):
+            if (
+                isinstance(stmt, ailment.Stmt.Store)
+                and isinstance(stmt.addr, ailment.Expr.StackBaseOffset)
+                and stmt.addr.offset & mask == offset
+            ):
+                return stmt.data if stmt.size == self.project.arch.bytes else None
+            if self._has_real_call(stmt):
+                return None
+        return None
+
     def _stage_make_function_callsites(self) -> None:
         # Make call-sites
         self._update_progress(50.0, text="Making callsites")
@@ -1337,6 +1832,8 @@ class Clinic(Analysis, Serializable):
             arg_vvars=self.arg_vvars,
             preserve_vvar_ids=self._preserve_vvar_ids,
         )
+
+        self._make_late_variadic_callsites()
 
         # Run simplification passes
         self._update_progress(65.0, text="Running simplifications 3")
@@ -1441,14 +1938,7 @@ class Clinic(Analysis, Serializable):
         # Get the variable manager for this function
         var_manager = self.kb.dec_variables[self.function.addr]
 
-        # Find the entry node
-        entry_node: ailment.Block | None = None
-        for node in self._ail_graph:
-            if (node.addr, node.idx) == self.entry_node_addr:
-                entry_node = node
-                break
-
-        assert entry_node is not None
+        entry_node: ailment.Block = self._entry_block(self._ail_graph)
 
         # Run all semantic naming patterns via the orchestrator
         orchestrator = SemanticNamingOrchestrator(
@@ -1456,6 +1946,44 @@ class Clinic(Analysis, Serializable):
         )
         var_name_mapping = orchestrator.analyze()
         l.debug("Semantic naming renamed %d variables", len(var_name_mapping))
+
+    def _stage_vm_deobfuscation_simplifications(self) -> None:
+        if not self.vm_deobfuscation:
+            return
+        self._ail_graph = self._run_vm_deobfuscation_simplifications(self._ail_graph)
+        # The transforms move statements between blocks and change edges, which breaks SSA. Phi statements may
+        # refer to blocks that are no longer predecessors. We rebuild SSA and then repair what the final
+        # simplification round leaves behind.
+        assert self.func_args is not None
+        # Each round runs the stack variable SSA again on the result of the propagation of the previous round,
+        # so one more level of the emulated stack becomes stack slots. We stop when a round finds nothing new.
+        previous = None
+        promoted = False
+        for round_idx in range(self.VM_DEOBF_SSA_ROUNDS):
+            self._ail_graph = self._vm_drop_unreachable(self._ail_graph)
+            self._ail_graph = self._vm_repair_phis(self._ail_graph)
+            self._ail_graph = self._transform_to_ssa_level1(self._ail_graph, self.func_args)
+            self._ail_graph = self._vm_sink_equivalent_definitions(self._ail_graph)
+            self._forward_vm_context_globals(merge_copies=True)
+            self._ail_graph = self._vm_deobf_resimplify(self._ail_graph)
+            fingerprint = self._vm_graph_fingerprint(self._ail_graph)
+            l.info("VM stack-SSA round %d: %s", round_idx, fingerprint)
+            if fingerprint == previous:
+                # at the fixpoint, we promote the VM context slots that forwarding could not resolve to SSA variables
+                if promoted or not self._promote_vm_context_slots():
+                    break
+                promoted = True
+                self._ail_graph = self._vm_deobf_resimplify(self._ail_graph)
+                fingerprint = None
+            previous = fingerprint
+        self._ail_graph = self._vm_drop_unreachable(self._ail_graph)
+        self._ail_graph = self._vm_repair_phis(self._ail_graph)
+        self._ail_graph = self._vm_drop_defs_overwritten_by_calls(self._ail_graph)
+        self._ail_graph = self._vm_recognize_variable_rotates(self._ail_graph)
+        # the graph has been simplified since we made the dephi mapping, so we collect the dephi mapping again
+        self.vvar_to_vvar, self.copied_var_ids = self._collect_dephi_vvar_mapping_and_rewrite_blocks(
+            self._ail_graph, self.arg_vvars, final=True
+        )
 
     def _stage_collect_externs(self) -> None:
         self.externs = self._collect_externs(self._ail_graph, self.kb, self.variable_map, self.flavor)
@@ -1576,6 +2104,9 @@ class Clinic(Analysis, Serializable):
         """
         assert self._func_graph is not None
         for node in list(self._func_graph.nodes()):
+            if getattr(node, "irsb", None) is not None:
+                # the node is a synthetic block, and there is nothing to lift at its address
+                continue
             if self._func_graph.in_degree(node) == 0 and CFGBase._is_noop_block(
                 self.project.arch, self.project.factory.block(node.addr, node.size)
             ):
@@ -1613,6 +2144,9 @@ class Clinic(Analysis, Serializable):
                 # removing a function does not rewrite its callers' transition graphs, so a FuncNode
                 # outlives the function it names
                 target_func = self.kb.functions.get_by_addr(node.addr)
+            elif isinstance(node, Function) and node.is_simprocedure and node.addr != self.function.addr:
+                # VM deobfuscation uses Function objects as the nodes of hooked callees
+                target_func = node
             else:
                 # TODO: Enable call-site analysis for indirect calls
                 continue
@@ -1649,6 +2183,7 @@ class Clinic(Analysis, Serializable):
                     target_func,
                     fail_fast=self._fail_fast,  # type: ignore
                     flavor=self.flavor,
+                    vm_deobfuscation=self.vm_deobfuscation,
                 )
                 if cc.cc is not None and cc.prototype is not None:
                     target_func.calling_convention = cc.cc
@@ -1668,6 +2203,7 @@ class Clinic(Analysis, Serializable):
                     target_func,
                     fail_fast=self._fail_fast,  # type: ignore
                     flavor=self.flavor,
+                    vm_deobfuscation=self.vm_deobfuscation,
                 )
                 if cc.cc is not None and cc.prototype is not None:
                     target_func.calling_convention = cc.cc
@@ -1716,6 +2252,9 @@ class Clinic(Analysis, Serializable):
                     func_graph=func_graph,
                     fail_fast=self._fail_fast,  # type: ignore
                     flavor=self.flavor,
+                    # only callees without a body need this, because a body shows what the callee reads
+                    callsite_passthrough_args=target_func.is_simprocedure or target_func.is_plt,
+                    vm_deobfuscation=self.vm_deobfuscation,
                 )
 
                 if cc.cc is not None and cc.prototype is not None:
@@ -1771,6 +2310,7 @@ class Clinic(Analysis, Serializable):
                 # it, and this is one function, so asking them is cheap
                 analyze_callsites=True,
                 flavor=self.flavor,
+                vm_deobfuscation=self.vm_deobfuscation,
             )
 
             new_proto = self.function.get_prototype(self.flavor)
@@ -1807,6 +2347,11 @@ class Clinic(Analysis, Serializable):
 
         regs |= self._find_regs_compared_against_sp(self._func_graph)
         regs |= self._find_regs_saving_sp(self._func_graph)
+        if self.vm_deobfuscation:
+            # scratch registers are unknown at the start, so we only track the stack addresses copied into them
+            for reg in self._vm_deobfuscation_spt_regs() - regs:
+                regs.add(reg)
+                initial_reg_values[reg] = TOP
 
         def _run_spt():
             return self.project.analyses[StackPointerTracker].prep(kb=self.kb, fail_fast=self._fail_fast)(
@@ -1816,6 +2361,7 @@ class Clinic(Analysis, Serializable):
                 cross_insn_opt_callback=_cross_insn_opt_callback,
                 initial_reg_values=initial_reg_values,
                 flavor=self.flavor,
+                entry_sp_alignment=self._entry_sp_alignment(),
             )
 
         spt = _run_spt()
@@ -1825,6 +2371,12 @@ class Clinic(Analysis, Serializable):
         if spt.inconsistent_for(self.project.arch.sp_offset):
             l.warning("Inconsistency found during stack pointer tracking. Decompilation results might be incorrect.")
         return spt
+
+    def _entry_sp_alignment(self) -> tuple[int, int] | None:
+        """Get the `(modulus, residue)` of sp on entry for exact stack alignment, or None to keep ignoring masks."""
+        if not self.vm_deobfuscation:
+            return None
+        return vm_entry_sp_alignment(self.project)
 
     MAX_CALLEE_CLEANUP_SUBSET_CANDIDATES = 4
 
@@ -1867,7 +2419,7 @@ class Clinic(Analysis, Serializable):
             ):
                 continue
             if any(
-                isinstance(dst, FuncNode) and not self._is_unresolvable_call_target(dst.addr)
+                isinstance(dst, (FuncNode, Function)) and not self._is_unresolvable_call_target(dst.addr)
                 for dst in self.function.transition_graph.successors(self.function.get_node(block.addr))
             ):
                 # direct calls use the callee's calling convention
@@ -1919,14 +2471,15 @@ class Clinic(Analysis, Serializable):
         """
         for node in self.function.transition_graph:
             for _, dst, data in self.function.transition_graph.out_edges(node, data=True):
-                if (
-                    data.get("type") != "call"
-                    or not isinstance(dst, FuncNode)
-                    or self._is_unresolvable_call_target(dst.addr)
-                    or not self.kb.functions.contains_addr(dst.addr)
-                ):
+                if data.get("type") != "call" or self._is_unresolvable_call_target(dst.addr):
                     continue
-                callee = self.kb.functions.get_by_addr(dst.addr)
+                if isinstance(dst, Function):
+                    # VM deobfuscation uses Function objects as the nodes of callees
+                    callee = dst
+                elif isinstance(dst, FuncNode) and self.kb.functions.contains_addr(dst.addr):
+                    callee = self.kb.functions.get_by_addr(dst.addr)
+                else:
+                    continue
                 if (
                     callee.returning is False
                     or callee.is_simprocedure
@@ -1934,7 +2487,11 @@ class Clinic(Analysis, Serializable):
                     or callee.get_prototype_source(self.flavor) >= PrototypeSource.SIMPROC
                 ):
                     continue
-                extra_pop = self.project.analyses[FactCollector].prep(kb=self.kb)(callee, flavor=self.flavor).extra_pop
+                extra_pop = (
+                    self.project.analyses[FactCollector]
+                    .prep(kb=self.kb)(callee, flavor=self.flavor, vm_deobfuscation=self.vm_deobfuscation)
+                    .extra_pop
+                )
                 if extra_pop is None or extra_pop != spt.callee_cleanup_size_at(node):
                     return False
         return True
@@ -2027,6 +2584,12 @@ class Clinic(Analysis, Serializable):
         :return:            A converted AIL block.
         :rtype:             ailment.Block
         """
+
+        # The function graph of VM deobfuscation holds CFGENodes at synthetic addresses. Each CFGENode carries the
+        # IRSB that the deobfuscator built, and there are no bytes to lift at its address.
+        node_irsb = getattr(block_node, "irsb", None)
+        if node_irsb is not None:
+            return ailment.IRSBConverter.convert(node_irsb, self._ail_manager)
 
         if type(block_node) is not BlockNode:
             return block_node
@@ -2270,6 +2833,19 @@ class Clinic(Analysis, Serializable):
                 ]
                 replace_last_stmt = False
             else:
+                continue
+
+            if self.vm_deobfuscation and replace_last_stmt and ail_graph.out_degree[block] > 0:
+                # The VM deobfuscator may leave a stale jump target in a block that has a successor, so we point the
+                # jump at the successor.
+                successor = next(iter(ail_graph.successors(block)))
+                block.statements[-1] = ailment.Stmt.Jump(
+                    self._ail_manager.next_atom(),
+                    ailment.Expr.Const(
+                        self._ail_manager.next_atom(), successor.addr, slots[0][1].bits, **slots[0][1].tags
+                    ),
+                    **last_stmt.tags,
+                )
                 continue
 
             for slot_name, target in slots:
@@ -2589,6 +3165,7 @@ class Clinic(Analysis, Serializable):
             type_hints=type_hints,
             peephole_bundle=self._get_peephole_bundle(preserve_vvar_ids, type_hints),
             graph_defs=graph_defs,
+            propagate_stack_addresses=self.vm_deobfuscation,
         )
         # update the cache
         if cache is not None:
@@ -2693,6 +3270,11 @@ class Clinic(Analysis, Serializable):
             arg_vvars=arg_vvars,
             avoid_vvar_ids=preserve_vvar_ids,
             remove_dead_assignments=remove_dead_assignments,
+            allow_global_dead_ass_elim=self.allow_global_dead_ass_elim,
+            vm_context_layout=self._vm_context_layout or None,
+            call_sp_adjustments=self._spt.call_sp_adjustments if self._spt is not None else None,
+            keep_referenced_arg_copies=self.flavor != Flavors.GO_FLAVOR,
+            vm_deobfuscation=self.vm_deobfuscation,
         )
         # cache the simplifier's RDA analysis
         self.reaching_definitions = simp._reaching_definitions
@@ -2775,6 +3357,8 @@ class Clinic(Analysis, Serializable):
                 static_buffers=self.static_buffers,
                 known_patterns=self._known_patterns,
                 recognize_known_patterns=self._recognize_known_patterns,
+                max_duplicated_branch_stmts=self._max_duplicated_branch_stmts,
+                vm_deobfuscation=self.vm_deobfuscation,
                 **kwargs,
             )
             if a.out_graph:
@@ -2854,7 +3438,7 @@ class Clinic(Analysis, Serializable):
         ssailification = self.project.analyses[Ssailification].prep(fail_fast=self._fail_fast)(
             self.function,
             ail_graph,
-            entry=next(iter(bb for bb in ail_graph if (bb.addr, bb.idx) == self.entry_node_addr)),
+            entry=self._entry_block(ail_graph),
             ail_manager=self._ail_manager,
             ssa_stackvars=False,
             func_args=func_args,
@@ -2866,6 +3450,33 @@ class Clinic(Analysis, Serializable):
         assert ssailification.out_graph is not None
         return ssailification.out_graph
 
+    def _entry_block(self, ail_graph: networkx.DiGraph):
+        """Get the entry block of the graph.
+
+        Passes that rewrite the graph may replace the entry block with a block that has a different `idx`, or
+        remove the entry block. In this case we match by address only, and then use the only node without
+        predecessors.
+        """
+        addr, idx = self.entry_node_addr
+        for bb in ail_graph:
+            if (bb.addr, bb.idx) == (addr, idx):
+                return bb
+        by_addr = [bb for bb in ail_graph if bb.addr == addr]
+        if len(by_addr) == 1:
+            return by_addr[0]
+        if by_addr:
+            best = min(by_addr, key=lambda bb: (bb.idx is None, bb.idx or 0))
+            l.warning("Entry block %#x has no idx %s; using idx %s.", addr, idx, best.idx)
+            return best
+        roots = [bb for bb in ail_graph if ail_graph.in_degree(bb) == 0]
+        if len(roots) == 1:
+            l.warning("Entry block %#x is gone from the graph; using the unique root %#x.", addr, roots[0].addr)
+            return roots[0]
+        raise AngrRuntimeError(
+            f"cannot find the entry block {addr:#x} (idx {idx}) in a graph of "
+            f"{len(ail_graph)} nodes with {len(roots)} roots"
+        )
+
     @timethis
     def _transform_to_ssa_level1(
         self, ail_graph: networkx.DiGraph, func_args: set[ailment.Expr.VirtualVariable]
@@ -2873,13 +3484,16 @@ class Clinic(Analysis, Serializable):
         ssailification = self.project.analyses[Ssailification].prep(fail_fast=self._fail_fast)(
             self.function,
             ail_graph,
-            entry=next(iter(bb for bb in ail_graph if (bb.addr, bb.idx) == self.entry_node_addr)),
+            entry=self._entry_block(ail_graph),
             ail_manager=self._ail_manager,
             ssa_tmps=True,
             ssa_stackvars=True,
+            stack_pointer_tracker=self._spt,
             func_args=func_args,
             vvar_id_start=self.vvar_id_start,
             flavor=self.flavor,
+            # devirtualized VM code accesses its frame beyond the bounds of any C object
+            frame_store_reach="side" if self.vm_deobfuscation else None,
         )
         self.vvar_id_start = ssailification.max_vvar_id + 1
         self._resize_function_arguments(ssailification.resized_func_args)
@@ -2900,18 +3514,703 @@ class Clinic(Analysis, Serializable):
                         newvar.size = new.size
                         self.arg_vvars[k] = (new, newvar)
 
+    def _with_class_ids(self, vvar_ids: set[int] | None) -> set[int] | None:
+        # return the vvar IDs together with the IDs that out-of-SSA renames them to
+        if vvar_ids is None:
+            return None
+        mapping = self.vvar_to_vvar or {}
+        return vvar_ids | {mapping[v] for v in vvar_ids if v in mapping}
+
+    def _slot_bound_versions(self, ail_graph: networkx.DiGraph) -> set[int]:
+        """
+        Find the vvars of a devirtualized VM body that the decompiled text must keep in their own locations.
+
+        These vvars are the versions of every stack slot that a frame read may read when the frame read is not a
+        variable use, e.g., an indexed load or a callee that receives the address.
+        These vvars also include every vvar without a definition, which is the value that its stack slot or register
+        holds on entry.
+        """
+        blocks = {(block.addr, block.idx): block for block in ail_graph}
+        succs = {(b.addr, b.idx): [(s.addr, s.idx) for s in ail_graph.successors(b)] for b in ail_graph}
+        arch = self.project.arch
+        bp = None if self.function.info.get("bp_as_gpr", False) else arch.bp_offset
+        regs = tuple(off for off in (arch.sp_offset, bp) if off is not None)
+        read = frame_read_vvars(blocks, succs, regs=regs)
+
+        slots: dict[int, tuple[int, int]] = {}
+        used: set[int] = set()
+        defined: set[int] = set()
+
+        taken: set[int] = set()
+        taken_offsets: set[int] = set()
+
+        class _VVars(AILBlockViewer):
+            def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
+                used.add(expr.varid)
+                if expr.was_stack:
+                    slots[expr.varid] = (expr.stack_offset, expr.stack_offset + expr.size)
+
+            def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
+                if expr.op == "Reference" and isinstance(expr.operand, ailment.Expr.VirtualVariable):
+                    taken.add(expr.operand.varid)
+                return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
+
+            def _handle_StackBaseOffset(self, expr_idx, expr, stmt_idx, stmt, block):
+                if stmt is None or not stmt.tags.get("store_defined_version"):
+                    taken_offsets.add(expr.offset)
+
+        walker = _VVars()
+        for block in ail_graph:
+            walker.walk(block)
+            for stmt in block.statements:
+                for dst in (getattr(stmt, "dst", None), getattr(stmt, "ret_expr", None)):
+                    if isinstance(dst, ailment.Expr.VirtualVariable):
+                        defined.add(dst.varid)
+                        if dst.was_stack:
+                            slots[dst.varid] = (dst.stack_offset, dst.stack_offset + dst.size)
+                defined.update((stmt.tags.get("clobber_stack_defs") or ())[0::3])
+
+        extents = {slots[v] for v in read if v in slots}
+        # a stack slot is read as memory when its store-defined version is a load of the stack slot
+        extents |= {
+            (stmt.dst.stack_offset, stmt.dst.stack_offset + stmt.dst.size)
+            for block in ail_graph
+            for stmt in block.statements
+            if stmt.tags.get("store_defined_version")
+        }
+        # a stack slot whose address is taken is read and written through the pointer
+        taken_extents = {slots[v] for v in taken if v in slots}
+        taken_extents |= {(lo, hi) for lo, hi in slots.values() if any(lo <= off < hi for off in taken_offsets)}
+        addressed = {v for v, (lo, hi) in slots.items() if any(a < hi and lo < b for a, b in taken_extents)}
+        bound = {v for v, (lo, hi) in slots.items() if any(a < hi and lo < b for a, b in extents)}
+        bound |= addressed
+        bound |= used - defined
+        # vvars that are read through their stack slots by a frame read, through their addresses, or on entry, and
+        # vvars that a store defines and that are still tags
+        self._memory_vvars = (
+            set(read)
+            | addressed
+            | {v for v in slots if v not in defined}
+            | {
+                v
+                for block in ail_graph
+                for stmt in block.statements
+                for v in (stmt.tags.get("clobber_stack_defs") or ())[0::3]
+            }
+        )
+        return bound
+
+    def _materialize_store_defined_versions(self, ail_graph: networkx.DiGraph) -> None:
+        """
+        Convert each used stack version that a store or a call defines into a statement right after the store or the
+        call. The store or the call defines the version with a `clobber_stack_defs` entry, and the new statement loads
+        the version from its stack slot.
+        Unused versions stay as tags.
+        """
+        used: set[int] = set()
+
+        class _Uses(AILBlockViewer):
+            def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
+                used.add(expr.varid)
+
+        walker = _Uses()
+        for block in ail_graph:
+            walker.walk(block)
+        bits = self.project.arch.bits
+        endness = self.project.arch.memory_endness
+        for block in ail_graph:
+            new_stmts = []
+            for stmt in block.statements:
+                new_stmts.append(stmt)
+                clobbers = stmt.tags.get("clobber_stack_defs")
+                if not clobbers:
+                    continue
+                kept: list[int] = []
+                loads = []
+                ins_addr = stmt.tags.get("ins_addr")
+                for i in range(0, len(clobbers), 3):
+                    varid, offset, vbits = clobbers[i : i + 3]
+                    if varid not in used:
+                        kept.extend((varid, offset, vbits))
+                        continue
+                    dst = ailment.Expr.VirtualVariable(
+                        self._ail_manager.next_atom(),
+                        varid,
+                        vbits,
+                        ailment.Expr.VirtualVariableCategory.STACK,
+                        oident=offset,
+                        ins_addr=ins_addr,
+                    )
+                    src = ailment.Expr.Load(
+                        self._ail_manager.next_atom(),
+                        ailment.Expr.StackBaseOffset(self._ail_manager.next_atom(), bits, offset, ins_addr=ins_addr),
+                        vbits // 8,
+                        endness,
+                        ins_addr=ins_addr,
+                    )
+                    loads.append(
+                        ailment.Stmt.Assignment(
+                            self._ail_manager.next_atom(), dst, src, ins_addr=ins_addr, store_defined_version=True
+                        )
+                    )
+                if loads:
+                    tags = dict(stmt.tags)
+                    if kept:
+                        tags["clobber_stack_defs"] = kept
+                    else:
+                        tags.pop("clobber_stack_defs", None)
+                    retagged = stmt.copy_with(tags=tags)
+                    if isinstance(stmt, (ailment.Stmt.ConditionalJump, ailment.Stmt.Jump, ailment.Stmt.Return)):
+                        # the definer is a call inside the last statement of the block, so we hoist the call
+                        calls, retagged = self._hoist_calls(retagged)
+                        new_stmts[-1:] = [*calls, *loads, retagged]
+                    else:
+                        new_stmts[-1] = retagged
+                        new_stmts.extend(loads)
+            if len(new_stmts) != len(block.statements):
+                # copies of the graph share the statement lists, so we update the list in place
+                block.statements[:] = new_stmts
+        self._reload_unreached_store_defined_versions(ail_graph)
+
+    def _reload_unreached_store_defined_versions(self, ail_graph: networkx.DiGraph) -> None:
+        """
+        A store-defined version is the value that its stack slot holds.
+        When a phi source reads a store-defined version from a predecessor that the store does not dominate, we load
+        the value from the stack slot there as a new version.
+        """
+        defs: dict[int, tuple[ailment.Block, int]] = {}
+        for block in ail_graph:
+            for idx, stmt in enumerate(block.statements):
+                if stmt.tags.get("store_defined_version"):
+                    defs[stmt.dst.varid] = block, idx
+        if not defs:
+            return
+        dominates = self._block_dominance(ail_graph)
+
+        def reload(vvar: ailment.Expr.VirtualVariable, ins_addr):
+            varid = self.vvar_id_start
+            self.vvar_id_start += 1
+            bits = self.project.arch.bits
+            dst = ailment.Expr.VirtualVariable(
+                self._ail_manager.next_atom(), varid, vvar.bits, vvar.category, oident=vvar.oident, ins_addr=ins_addr
+            )
+            src = ailment.Expr.Load(
+                self._ail_manager.next_atom(),
+                ailment.Expr.StackBaseOffset(self._ail_manager.next_atom(), bits, vvar.stack_offset, ins_addr=ins_addr),
+                vvar.size,
+                self.project.arch.memory_endness,
+                ins_addr=ins_addr,
+            )
+            return varid, ailment.Stmt.Assignment(
+                self._ail_manager.next_atom(), dst, src, ins_addr=ins_addr, store_defined_version=True
+            )
+
+        def renamed(vvar: ailment.Expr.VirtualVariable, varid: int) -> ailment.Expr.VirtualVariable:
+            return ailment.Expr.VirtualVariable(
+                self._ail_manager.next_atom(), varid, vvar.bits, vvar.category, oident=vvar.oident, **vvar.tags
+            )
+
+        class _Uses(AILBlockViewer):
+            def __init__(self):
+                super().__init__()
+                self.found: dict[int, ailment.Expr.VirtualVariable] = {}
+
+            def _handle_Assignment(self, stmt_idx, stmt, block):
+                self._handle_expr(1, stmt.src, stmt_idx, stmt, block)
+
+            def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
+                if expr.varid in defs:
+                    self.found[expr.varid] = expr
+
+        blocks = {(block.addr, block.idx): block for block in ail_graph}
+        at_end: dict[ailment.Block, dict[int, tuple[int, ailment.Stmt.Statement]]] = defaultdict(dict)
+        for block in list(ail_graph):
+            new_stmts = []
+            changed = False
+            for idx, stmt in enumerate(block.statements):
+                if isinstance(stmt, ailment.Stmt.Assignment) and isinstance(stmt.src, ailment.Expr.Phi):
+                    sources = []
+                    for src, vvar in stmt.src.src_and_vvars:
+                        pred = blocks.get(tuple(src)) if src is not None else None
+                        if vvar is not None and vvar.varid in defs and pred is not None:
+                            if not dominates(defs[vvar.varid][0], pred):
+                                if vvar.varid not in at_end[pred]:
+                                    at_end[pred][vvar.varid] = reload(vvar, pred.addr)
+                                vvar = renamed(vvar, at_end[pred][vvar.varid][0])
+                                changed = True
+                        sources.append((src, vvar))
+                    if changed:
+                        stmt = ailment.Stmt.Assignment(
+                            stmt.idx,
+                            stmt.dst,
+                            ailment.Expr.Phi(stmt.src.idx, stmt.src.bits, sources, **stmt.src.tags),
+                            **stmt.tags,
+                        )
+                elif not stmt.tags.get("store_defined_version"):
+                    viewer = _Uses()
+                    viewer.walk_statement(stmt, block, idx)
+                    for varid, vvar in viewer.found.items():
+                        def_block, def_idx = defs[varid]
+                        if (def_block is block and def_idx < idx) or (
+                            def_block is not block and dominates(def_block, block)
+                        ):
+                            continue
+                        new_id, load = reload(vvar, stmt.tags.get("ins_addr"))
+                        new_stmts.append(load)
+
+                        def _handle(expr_idx, expr, stmt_idx, stmt_, block_, old=varid, new=new_id):
+                            return renamed(expr, new) if expr.varid == old else expr
+
+                        rewriter = ailment.AILBlockRewriter()
+                        rewriter.expr_handlers[ailment.Expr.VirtualVariable] = _handle
+                        stmt = rewriter.walk_statement(stmt, block, idx) or stmt
+                        changed = True
+                new_stmts.append(stmt)
+            if changed:
+                block.statements[:] = new_stmts
+        for block, loads in at_end.items():
+            stmts = [load for _, load in loads.values()]
+            last = block.statements[-1] if block.statements else None
+            if isinstance(last, (ailment.Stmt.ConditionalJump, ailment.Stmt.Jump, ailment.Stmt.Return)):
+                block.statements[-1:] = [*stmts, last]
+            else:
+                block.statements.extend(stmts)
+
+    def _split_stale_slot_reads(self, ail_graph: networkx.DiGraph, bound: set[int]) -> None:
+        """
+        The versions of a stack slot that the decompiled text keeps at the offset of the stack slot are one C variable.
+        A by-value read of a version is stale when bytes of the stack slot received the value of another version before
+        the read. We give each stale read a temporary that is assigned where the version is defined.
+        """
+        vvars: dict[int, ailment.Expr.VirtualVariable] = {}
+
+        class _Stack(AILBlockViewer):
+            def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
+                if expr.was_stack and expr.varid in bound:
+                    vvars.setdefault(expr.varid, expr)
+
+        collector = _Stack()
+        for block in ail_graph:
+            collector.walk(block)
+        if not vvars:
+            return
+        extent = {v: (e.stack_offset, e.stack_offset + e.size) for v, e in vvars.items()}
+        by_extent: defaultdict[tuple[int, int], list[int]] = defaultdict(list)
+        for v, ext in extent.items():
+            by_extent[ext].append(v)
+        Ranges = tuple[tuple[int, int], ...]
+
+        def merged(ranges) -> Ranges:
+            out: list[tuple[int, int]] = []
+            for lo, hi in sorted(r for r in ranges if r[0] < r[1]):
+                if out and lo <= out[-1][1]:
+                    out[-1] = (out[-1][0], max(out[-1][1], hi))
+                else:
+                    out.append((lo, hi))
+            return tuple(out)
+
+        def clipped(ranges, ext) -> Ranges:
+            return merged((max(lo, ext[0]), min(hi, ext[1])) for lo, hi in ranges)
+
+        def covered(ranges, covers) -> bool:
+            covers = merged(covers)
+            return all(any(a <= lo and hi <= b for a, b in covers) for lo, hi in ranges)
+
+        def is_phi(stmt) -> bool:
+            return isinstance(stmt, ailment.Stmt.Assignment) and isinstance(stmt.src, ailment.Expr.Phi)
+
+        def insert_chain(expr, ext):
+            # get the base and the written frame ranges of an Insert chain, where the ranges are None if one is unknown
+            ranges = []
+            while isinstance(expr, ailment.Expr.Insert):
+                if ranges is not None and isinstance(expr.offset, ailment.Expr.Const) and expr.endness == "Iend_LE":
+                    lo = ext[0] + expr.offset.value
+                    ranges.append(((lo, lo + expr.value.size), expr.value))
+                else:
+                    ranges = None
+                expr = expr.base
+            return expr, ranges
+
+        def transfer(stmt, dirty: dict[int, Ranges]) -> None:
+            # `dirty` maps a version to the bytes of its stack slot that no longer hold the value of the version
+            changes: list[tuple[Ranges, int | None, set[int]]] = []
+            dst = getattr(stmt, "dst", None)
+            if isinstance(dst, ailment.Expr.VirtualVariable) and dst.varid in extent and not is_phi(stmt):
+                ext = extent[dst.varid]
+                changed: Ranges = (ext,)
+                same: set[int] = set()
+                base, inserts = insert_chain(stmt.src, ext)
+                if isinstance(base, ailment.Expr.VirtualVariable) and extent.get(base.varid) == ext:
+                    if inserts is not None:
+                        # the stack slot keeps the bytes of the base outside the inserted ranges
+                        changed = merged([*dirty.get(base.varid, ()), *(r for r, _ in inserts)])
+                        for r, value in inserts:
+                            if (
+                                isinstance(value, ailment.Expr.VirtualVariable)
+                                and extent.get(value.varid) == r
+                                and not dirty.get(value.varid)
+                                and all(
+                                    o is value or o[0][1] <= r[0] or r[1] <= o[0][0]
+                                    for o in inserts
+                                    if o[1] is not value
+                                )
+                            ):
+                                same.add(value.varid)
+                changes.append((changed, dst.varid, same))
+            elif isinstance(dst, ailment.Expr.VirtualVariable) and dst.varid in extent:
+                # a phi names the value that the stack slot holds and writes nothing
+                dirty.pop(dst.varid, None)
+            ret = getattr(stmt, "ret_expr", None)
+            if isinstance(ret, ailment.Expr.VirtualVariable) and ret.varid in extent:
+                changes.append(((extent[ret.varid],), ret.varid, set()))
+            clobbers = stmt.tags.get("clobber_stack_defs") or ()
+            for i in range(0, len(clobbers), 3):
+                changes.append((((clobbers[i + 1], clobbers[i + 1] + clobbers[i + 2] // 8),), None, set()))
+            for changed, defined, same in changes:
+                for ext, versions in by_extent.items():
+                    add = clipped(changed, ext)
+                    if not add:
+                        continue
+                    for u in versions:
+                        if u != defined and u not in same:
+                            dirty[u] = merged([*dirty.get(u, ()), *add])
+                if defined is not None:
+                    dirty.pop(defined, None)
+
+        class _Uses(AILBlockViewer):
+            # By-value reads of tracked versions. Each use has the atom idx, the version, the frame ranges that the
+            # statement overwrites anyway, and the frame range that is read if the read is a part of the version.
+            def __init__(self):
+                super().__init__()
+                self.uses: list[tuple[int, int, Ranges, tuple[int, int] | None]] = []
+
+            def _handle_Assignment(self, stmt_idx, stmt, block):
+                self._handle_expr(1, stmt.src, stmt_idx, stmt, block)
+
+            def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
+                if expr.op == "Reference" and isinstance(expr.operand, ailment.Expr.VirtualVariable):
+                    return None
+                return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
+
+            def _handle_Phi(self, expr_idx, expr, stmt_idx, stmt, block):
+                return None
+
+            def _handle_Insert(self, expr_idx, expr, stmt_idx, stmt, block):
+                node = expr
+                while isinstance(node, ailment.Expr.Insert):
+                    self._handle_expr(1, node.offset, stmt_idx, stmt, block)
+                    self._handle_expr(2, node.value, stmt_idx, stmt, block)
+                    node = node.base
+                if isinstance(node, ailment.Expr.VirtualVariable) and node.varid in extent:
+                    _, inserts = insert_chain(expr, extent[node.varid])
+                    self.uses.append((node.idx, node.varid, tuple(r for r, _ in inserts or ()), None))
+                else:
+                    self._handle_expr(0, node, stmt_idx, stmt, block)
+
+            def _handle_Extract(self, expr_idx, expr, stmt_idx, stmt, block):
+                base = expr.base
+                if (
+                    isinstance(base, ailment.Expr.VirtualVariable)
+                    and base.varid in extent
+                    and isinstance(expr.offset, ailment.Expr.Const)
+                    and expr.endness == "Iend_LE"
+                ):
+                    lo = extent[base.varid][0] + expr.offset.value
+                    self.uses.append((expr.idx, base.varid, (), (lo, lo + expr.size)))
+                    return None
+                return super()._handle_Extract(expr_idx, expr, stmt_idx, stmt, block)
+
+            def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
+                if expr.varid in extent:
+                    self.uses.append((expr.idx, expr.varid, (), None))
+
+        # a forward analysis that finds the bytes of the stack slot of each version that may hold another value
+        def join(states) -> dict[int, Ranges]:
+            out: dict[int, Ranges] = {}
+            for state in states:
+                for v, ranges in state.items():
+                    out[v] = merged([*out.get(v, ()), *ranges])
+            return out
+
+        outs: dict[tuple, dict[int, Ranges]] = {}
+        work = list(ail_graph)
+        queued = set(work)
+        while work:
+            block = work.pop(0)
+            queued.discard(block)
+            dirty = join(outs.get((pred.addr, pred.idx), {}) for pred in ail_graph.predecessors(block))
+            for stmt in block.statements:
+                transfer(stmt, dirty)
+            key = (block.addr, block.idx)
+            if outs.get(key) != dirty:
+                outs[key] = dirty
+                for succ in ail_graph.successors(block):
+                    if succ not in queued:
+                        queued.add(succ)
+                        work.append(succ)
+
+        # A version without a definition is never stale because it is the value that the stack slot holds at the read.
+        # We also do not treat a version as stale when its definition does not dominate the read.
+        defined: dict[int, tuple[ailment.Block, int]] = {}
+        for b in ail_graph:
+            for i, st in enumerate(b.statements):
+                for d in (getattr(st, "dst", None), getattr(st, "ret_expr", None)):
+                    if isinstance(d, ailment.Expr.VirtualVariable):
+                        defined[d.varid] = b, i
+        dominates = self._block_dominance(ail_graph)
+        blocks = {(b.addr, b.idx): b for b in ail_graph}
+
+        def reaches(v: int, block, idx: int | None) -> bool:
+            # an `idx` of None means the end of the block
+            def_block, def_idx = defined[v]
+            if def_block is block:
+                return idx is None or def_idx < idx
+            return dominates(def_block, block)
+
+        # The stale reads. Phi sources are read at the end of the predecessor.
+        # (block, statement index) -> (version, the part read or None for all of it)
+        Key = tuple[int, tuple[int, int] | None]
+        stale: defaultdict[tuple, set[Key]] = defaultdict(set)
+        stale_phi: defaultdict[tuple, set[tuple]] = defaultdict(set)
+        wanted: set[Key] = set()
+        for block in ail_graph:
+            dirty = join(outs.get((pred.addr, pred.idx), {}) for pred in ail_graph.predecessors(block))
+            for idx, stmt in enumerate(block.statements):
+                key = (block.addr, block.idx, idx)
+                if is_phi(stmt):
+                    for src, vvar in stmt.src.src_and_vvars:
+                        if (
+                            vvar is not None
+                            and src is not None
+                            and vvar.varid in defined
+                            and outs.get(tuple(src), {}).get(vvar.varid)
+                            and tuple(src) in blocks
+                            and reaches(vvar.varid, blocks[tuple(src)], None)
+                        ):
+                            stale_phi[key].add((tuple(src), vvar.varid))
+                            wanted.add((vvar.varid, None))
+                else:
+                    viewer = _Uses()
+                    viewer.walk_statement(stmt, block, idx)
+                    for atom, v, covers, part in viewer.uses:
+                        gone = dirty.get(v, ())
+                        if part is not None:
+                            gone = clipped(gone, part)
+                        if v in defined and gone and not covered(gone, covers) and reaches(v, block, idx):
+                            stale[key].add((v, part))
+                            wanted.add((v, part))
+                transfer(stmt, dirty)
+        if not wanted:
+            return
+
+        # we create one temporary per version, or per part of a version that is read
+        temps: dict[Key, ailment.Expr.VirtualVariable] = {}
+        for v, part in sorted(wanted, key=lambda k: (k[0], k[1] or (0, 0), k[1] is not None)):
+            varid = self.vvar_id_start
+            self.vvar_id_start += 1
+            temps[(v, part)] = ailment.Expr.VirtualVariable(
+                self._ail_manager.next_atom(),
+                varid,
+                vvars[v].bits if part is None else (part[1] - part[0]) * self.project.arch.byte_width,
+                ailment.Expr.VirtualVariableCategory.TMP,
+                oident=varid,
+                ins_addr=vvars[v].tags.get("ins_addr"),
+            )
+        parts_of: defaultdict[int, list[Key]] = defaultdict(list)
+        for k in temps:
+            parts_of[k[0]].append(k)
+
+        def temp_of(k: Key) -> ailment.Expr.VirtualVariable:
+            t = temps[k]
+            return ailment.Expr.VirtualVariable(
+                self._ail_manager.next_atom(), t.varid, t.bits, t.category, oident=t.oident, **t.tags
+            )
+
+        def copies_of(v: int, ins_addr) -> list[ailment.Stmt.Assignment]:
+            out = []
+            e = vvars[v]
+            for k in parts_of[v]:
+                src = ailment.Expr.VirtualVariable(
+                    self._ail_manager.next_atom(), e.varid, e.bits, e.category, oident=e.oident, ins_addr=ins_addr
+                )
+                if k[1] is not None:
+                    offset = ailment.Expr.Const(
+                        self._ail_manager.next_atom(), k[1][0] - extent[v][0], self.project.arch.bits
+                    )
+                    src = ailment.Expr.Extract(
+                        self._ail_manager.next_atom(), temps[k].bits, src, offset, "Iend_LE", ins_addr=ins_addr
+                    )
+                out.append(ailment.Stmt.Assignment(self._ail_manager.next_atom(), temp_of(k), src, ins_addr=ins_addr))
+            return out
+
+        class _Rewriter(ailment.AILBlockRewriter):
+            # we use versions and parts as targets because expressions of different widths can share an idx
+            targets: set[Key] = set()
+
+            def _handle_Assignment(self, stmt_idx, stmt, block):
+                src = self._handle_expr(1, stmt.src, stmt_idx, stmt, block)
+                if src is not stmt.src and src != stmt.src:
+                    return ailment.Stmt.Assignment(stmt.idx, stmt.dst, src, **stmt.tags)
+                return stmt
+
+            def _handle_SideEffectStatement(self, stmt_idx, stmt, block):
+                expr = self._handle_expr(0, stmt.expr, stmt_idx, stmt, block)
+                if expr is not stmt.expr and expr != stmt.expr:
+                    return ailment.Stmt.SideEffectStatement(
+                        stmt.idx, expr, ret_expr=stmt.ret_expr, fp_ret_expr=stmt.fp_ret_expr, **stmt.tags
+                    )
+                return stmt
+
+            def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
+                if expr.op == "Reference" and isinstance(expr.operand, ailment.Expr.VirtualVariable):
+                    return expr
+                return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
+
+            def _handle_Extract(self, expr_idx, expr, stmt_idx, stmt, block):
+                base = expr.base
+                if (
+                    isinstance(base, ailment.Expr.VirtualVariable)
+                    and base.varid in extent
+                    and isinstance(expr.offset, ailment.Expr.Const)
+                    and expr.endness == "Iend_LE"
+                ):
+                    lo = extent[base.varid][0] + expr.offset.value
+                    k = (base.varid, (lo, lo + expr.size))
+                    if k in self.targets:
+                        return temp_of(k)
+                    # this is another part of the version, which the temporary of the whole version does not represent
+                    return expr
+                return super()._handle_Extract(expr_idx, expr, stmt_idx, stmt, block)
+
+            def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
+                k = (expr.varid, None)
+                return temp_of(k) if k in self.targets else expr
+
+        for block in ail_graph:
+            new_stmts = []
+            changed = False
+            pending: list[int] = []
+            phis_done = False
+            for idx, stmt in enumerate(block.statements):
+                if not phis_done and not is_phi(stmt) and not isinstance(stmt, ailment.Stmt.Label):
+                    phis_done = True
+                    for v in pending:
+                        new_stmts.extend(copies_of(v, stmt.tags.get("ins_addr")))
+                        changed = True
+                    pending = []
+                key = (block.addr, block.idx, idx)
+                if key in stale:
+                    rewriter = _Rewriter()
+                    rewriter.targets = stale[key]
+                    new_stmt = rewriter.walk_statement(stmt, block, idx)
+                    if new_stmt is not None and new_stmt is not stmt:
+                        stmt = new_stmt
+                        changed = True
+                elif key in stale_phi:
+                    hits = stale_phi[key]
+                    stmt = ailment.Stmt.Assignment(
+                        stmt.idx,
+                        stmt.dst,
+                        ailment.Expr.Phi(
+                            stmt.src.idx,
+                            stmt.src.bits,
+                            [
+                                (
+                                    src,
+                                    temp_of((vv.varid, None))
+                                    if vv is not None and (tuple(src), vv.varid) in hits
+                                    else vv,
+                                )
+                                for src, vv in stmt.src.src_and_vvars
+                            ],
+                            **stmt.src.tags,
+                        ),
+                        **stmt.tags,
+                    )
+                    changed = True
+                new_stmts.append(stmt)
+                for dst in (getattr(stmt, "dst", None), getattr(stmt, "ret_expr", None)):
+                    if isinstance(dst, ailment.Expr.VirtualVariable) and dst.varid in parts_of:
+                        if is_phi(stmt):
+                            pending.append(dst.varid)
+                        else:
+                            new_stmts.extend(copies_of(dst.varid, stmt.tags.get("ins_addr")))
+                        changed = True
+            for v in pending:
+                new_stmts.extend(copies_of(v, block.addr))
+                changed = True
+            if changed:
+                block.statements[:] = new_stmts
+
+    def _block_dominance(self, ail_graph: networkx.DiGraph):
+        idom = networkx.immediate_dominators(ail_graph, self._entry_block(ail_graph))
+
+        def dominates(a, b) -> bool:
+            while b is not a:
+                parent = idom.get(b)
+                if parent is None or parent is b:
+                    return False
+                b = parent
+            return True
+
+        return dominates
+
+    def _hoist_calls(self, stmt: ailment.Stmt.Statement) -> tuple[list[ailment.Stmt.Statement], ailment.Stmt.Statement]:
+        """
+        Move the calls inside a statement into assignments to new temporaries in evaluation order.
+        """
+        calls: list = []
+
+        class _Calls(AILBlockViewer):
+            def _handle_Call(self, expr_idx, expr, stmt_idx, stmt, block):
+                calls.append(expr)
+
+        _Calls().walk_statement(stmt, None, 0)
+        hoisted = []
+        for call in calls:
+            varid = self.vvar_id_start
+            self.vvar_id_start += 1
+            tmp = ailment.Expr.VirtualVariable(
+                self._ail_manager.next_atom(),
+                varid,
+                call.bits,
+                ailment.Expr.VirtualVariableCategory.TMP,
+                oident=varid,
+                ins_addr=stmt.tags.get("ins_addr"),
+            )
+            replaced, new_stmt = stmt.replace(call, tmp)
+            if not replaced:
+                continue
+            stmt = new_stmt
+            hoisted.append(ailment.Stmt.Assignment(self._ail_manager.next_atom(), tmp, call, **call.tags))
+        return hoisted, stmt
+
     @timethis
     def _collect_dephi_vvar_mapping_and_rewrite_blocks(
-        self, ail_graph: networkx.DiGraph, arg_vvars: dict[int, tuple[ailment.Expr.VirtualVariable, SimVariable]]
+        self,
+        ail_graph: networkx.DiGraph,
+        arg_vvars: dict[int, tuple[ailment.Expr.VirtualVariable, SimVariable]],
+        final: bool = False,
     ) -> tuple[dict[int, int], set[int]]:
+        # for VM code, we only do this on the graph that out-of-SSA sees, or the VM stage simplifies the copies away
+        slot_bound = None
+        if final and self.vm_deobfuscation:
+            self._materialize_store_defined_versions(ail_graph)
+            slot_bound = self._slot_bound_versions(ail_graph)
+            self._split_stale_slot_reads(ail_graph, slot_bound)
+        else:
+            self._memory_vvars = None
+        self._slot_bound_vvars = slot_bound
         dephication = self.project.analyses.GraphDephicationVVarMapping(
             self.function,
             ail_graph,
             self._ail_manager,
             fail_fast=self._fail_fast,
-            entry=next(iter(bb for bb in ail_graph if (bb.addr, bb.idx) == self.entry_node_addr)),
+            entry=self._entry_block(ail_graph),
             vvar_id_start=self.vvar_id_start,
             arg_vvars=[arg_vvar for arg_vvar, _ in arg_vvars.values()],
+            slot_bound_vvars=slot_bound,
+            sized_copies=self.vm_deobfuscation,
         )
         self.vvar_id_start = dephication.vvar_id_start + 1
         return dephication.vvar_to_vvar_mapping, dephication.copied_vvar_ids
@@ -3068,10 +4367,18 @@ class Clinic(Analysis, Serializable):
                 ail_manager=self._ail_manager,
                 x87_call_ftop=self._x87_call_ftop,
                 flavor=self.flavor,
+                calls_as_rets=self.calls_as_rets,
             )
             stackarg_offset_manager.merge(csm.stackarg_offset_manager)
             if csm.removed_vvar_ids:
                 removed_vvar_ids |= csm.removed_vvar_ids
+            if (
+                csm.result_block
+                and csm.result_block == block
+                and block_variadic_tags(csm.result_block) != (block_variadic_tags(block))
+            ):
+                # block equality ignores tags, e.g., a variadic call that is now resolved to no variadic argument
+                return csm.result_block
             if csm.result_block and csm.result_block != block:
                 ail_block = csm.result_block
                 simp = BlockSimplifier(
@@ -3082,6 +4389,7 @@ class Clinic(Analysis, Serializable):
                     stack_pointer_tracker=stack_pointer_tracker,
                     preserve_vvar_ids=preserve_vvar_ids,
                     peephole_bundle=self._get_peephole_bundle(preserve_vvar_ids, None),
+                    propagate_stack_addresses=self.vm_deobfuscation,
                 )
                 return simp.result_block
             return None
@@ -3094,6 +4402,62 @@ class Clinic(Analysis, Serializable):
         self._fix_fp_call_return_values(ail_graph)
 
         return ail_graph, stackarg_offset_manager, removed_vvar_ids
+
+    def _make_late_variadic_callsites(self) -> None:
+        """
+        Determine the variadic arguments of calls whose format strings only become constants after stack variables
+        are converted to SSA and simplified.
+        We only rewrite a call if every variadic argument resolves to a variable or a stack slot.
+        """
+        from .variadic_call_reads import is_unresolved_variadic_call  # pylint:disable=import-outside-toplevel
+
+        def _call_of(block):
+            stmt = block.statements[-1] if block.statements else None
+            expr = stmt.expr if isinstance(stmt, ailment.Stmt.SideEffectStatement) else getattr(stmt, "src", None)
+            return expr if isinstance(expr, ailment.Expr.Call) else None
+
+        candidates = {
+            block
+            for block in self._ail_graph
+            if (call := _call_of(block)) is not None and is_unresolved_variadic_call(call)
+        }
+        if not candidates:
+            return
+        rd = self._compute_reaching_definitions(func_args=self.func_args)
+        changed = False
+
+        def _handler(block):
+            nonlocal changed
+            if block not in candidates:
+                return None
+            old_call = _call_of(block)
+            csm = CallSiteMaker(
+                self.project,
+                block,
+                reaching_definitions=rd,
+                stack_pointer_tracker=self._spt,
+                ail_manager=self._ail_manager,
+                x87_call_ftop=self._x87_call_ftop,
+                flavor=self.flavor,
+                calls_as_rets=self.calls_as_rets,
+            )
+            new_block = csm.result_block
+            new_call = _call_of(new_block) if new_block is not None else None
+            if new_call is None or is_unresolved_variadic_call(new_call):
+                return None
+            added = (new_call.args or [])[len(old_call.args or []) :]
+            # the call is also resolved when the format string takes no argument and nothing is added
+            if any(isinstance(arg, ailment.Expr.Register) for arg in added):
+                return None
+            self._stackarg_offset_manager.merge(csm.stackarg_offset_manager)
+            changed = True
+            return new_block
+
+        AILGraphWalker(self._ail_graph, _handler, replace_nodes=True).walk()
+        if changed:
+            self._stackarg_offset_manager.update_stackoff_vvars(
+                self._compute_reaching_definitions(func_args=self.func_args)
+            )
 
     def _fix_fp_call_return_values(self, ail_graph: networkx.DiGraph) -> None:
         """
@@ -3191,6 +4555,30 @@ class Clinic(Analysis, Serializable):
         ReturnMaker(self._ail_manager, self.project.arch, self.function, ail_graph, flavor=self.flavor, cc=cc)
 
         return ail_graph
+
+    def _mixed_vvar_sizes(self, ail_graph: networkx.DiGraph, vvar2vvar: dict[int, int]) -> dict[int, int] | None:
+        """
+        For VM code, out-of-SSA may give one variable to register vvars and temporary vvars of different sizes, e.g.,
+        a phi over a narrower version of a stack slot.
+        Return the widest size of each of these variables, keyed by the mapped vvar ID.
+        """
+        if not (self.vm_deobfuscation and self._slot_bound_vvars is not None):
+            return None
+        sizes: defaultdict[int, set[int]] = defaultdict(set)
+
+        class _Sizes(AILBlockViewer):
+            def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
+                if expr.was_reg or expr.was_tmp:
+                    sizes[vvar2vvar.get(expr.varid, expr.varid)].add(expr.size)
+
+        viewer = _Sizes()
+        for block in ail_graph:
+            viewer.walk(block)
+            for stmt in block.statements:
+                for dst in (getattr(stmt, "dst", None), getattr(stmt, "ret_expr", None)):
+                    if isinstance(dst, ailment.Expr.VirtualVariable):
+                        viewer._handle_VirtualVariable(0, dst, 0, stmt, block)
+        return {varid: max(s) for varid, s in sizes.items() if len(s) > 1}
 
     def _seed_stack_regions(
         self,
@@ -3699,6 +5087,7 @@ class Clinic(Analysis, Serializable):
             flavor=self.flavor,
             stack_region_vars=stack_region_vars,
             multi_value_returns=self.flavor == Flavors.GO_FLAVOR,
+            vvar_sizes=self._mixed_vvar_sizes(ail_graph, vvar2vvar),
         )
         # get ground-truth types
         var_manager = tmp_kb.variables[self.function.addr]
@@ -3863,14 +5252,19 @@ class Clinic(Analysis, Serializable):
         liveness = self.project.analyses[SLivenessAnalysis].prep()(
             self.function,
             func_graph=ail_graph,
-            entry=next(iter(bb for bb in ail_graph if (bb.addr, bb.idx) == self.entry_node_addr)),
+            entry=self._entry_block(ail_graph),
             arg_vvars=[vvar for vvar, _ in arg_vvars.values()],
+            # all versions of an address-taken stack slot are one C variable, so only reads of their values conflict
+            references_are_uses=False,
         )
         if arg_vvars is not None:
             for vvar, var in arg_vvars.values():
                 var_manager.record_variable(ExternalCodeLocation(), var, 0, atom=vvar)
         var_manager.unify_variables(
-            interference=liveness.interference_graph(vvar_ids=var_manager.same_offset_stack_vvarids())
+            interference=liveness.interference_graph(vvar_ids=var_manager.same_offset_stack_vvarids()),
+            vvar_classes=self.vvar_to_vvar,
+            slot_vvars=self._with_class_ids(self._slot_bound_vvars),
+            memory_vvars=self._with_class_ids(self._memory_vvars),
         )
         var_manager.assign_unified_variable_names(
             labels=self.kb.labels,
@@ -3878,6 +5272,9 @@ class Clinic(Analysis, Serializable):
             reset=self._reset_variable_names,
             func_blocks=list(ail_graph),
         )
+        if self.vm_deobfuscation and self._slot_bound_vvars is not None:
+            self._widen_narrow_stack_types(var_manager)
+            self._one_array_type_per_variable(var_manager)
         if user_edits:
             _, missing = restore_user_edits(self.kb, self.function.addr, user_edits)
             if missing:
@@ -3890,8 +5287,12 @@ class Clinic(Analysis, Serializable):
 
         # Link variables and struct member information to every statement and expression
         self._collect_stack_complex_types(var_manager)
+        self._stack_vvar_struct_cover = {}
+        self._stack_vvars_outside_struct = {}
+        self._pending_stack_memory_members = []
         for block in ail_graph.nodes():
             self._link_variables_on_block(block, tmp_kb)
+        self._map_stack_vvars_to_struct_members(ail_graph, liveness)
 
         # combo-register argument vvars only appear inside Reference expressions (created by
         # _rewrite_combo_reg_param_references), which variable recovery does not track, so no accesses were recorded
@@ -3918,6 +5319,62 @@ class Clinic(Analysis, Serializable):
 
         return tmp_kb
 
+    def _widen_narrow_stack_types(self, variable_manager: VariableManagerInternal) -> None:
+        """
+        For VM code, a stack variable or a temporary is printed by name for every access of its full size.
+        A scalar type that is narrower than the variable would declare fewer bytes than these accesses use, so we
+        change the type to an unsigned integer of the size of the variable.
+        """
+        arch = self.project.arch
+        by_size = {
+            1: SimTypeChar,
+            2: SimTypeShort,
+            4: SimTypeInt,
+            8: SimTypeLong if arch.sizeof["long"] == 64 else SimTypeLongLong,
+        }
+        # temporaries are register variables whose offsets are above the registers of the architecture
+        temporaries = [
+            var
+            for var in variable_manager.get_variables(sort="reg")
+            if isinstance(var, SimRegisterVariable) and var.reg >= 4096
+        ]
+        for var in [*variable_manager.get_variables(sort="stack"), *temporaries]:
+            ty = variable_manager.get_variable_type(var)
+            if ty is None or not var.size or isinstance(ty, (SimStruct, SimTypeArray, SimCppClass, SimTypeBottom)):
+                continue
+            if ty.size is None or ty.size >= var.size * arch.byte_width:
+                continue
+            if var.size in by_size:
+                wide = by_size[var.size](signed=False).with_arch(arch)
+            else:
+                wide = SimTypeNum(var.size * arch.byte_width, signed=False).with_arch(arch)
+            variable_manager.variable_to_types[var] = wide
+
+    @staticmethod
+    def _one_array_type_per_variable(variable_manager: VariableManagerInternal) -> None:
+        """
+        For VM code, the SSA variables of one stack variable are typed one by one, while the declaration shows only one
+        of the types.
+        When some of the SSA variables are arrays, the arrays and the SSA variables that are read as one wide integer
+        all take the array type with the smallest element.
+        """
+        groups: defaultdict[SimVariable, list[SimVariable]] = defaultdict(list)
+        for var in variable_manager.get_variables(sort="stack"):
+            unified = variable_manager.unified_variable(var)
+            if unified is not None:
+                groups[unified].append(var)
+        for unified, members in groups.items():
+            types = {var: variable_manager.get_variable_type(var) for var in {unified, *members}}
+            arrays = [ty for ty in types.values() if isinstance(ty, SimTypeArray) and ty.elem_type.size and ty.size]
+            if not arrays:
+                continue
+            chosen = min(arrays, key=lambda ty: (ty.elem_type.size, -(ty.length or 0), repr(ty)))
+            for var, ty in types.items():
+                # an integer that is wider than any register is the whole array read at once
+                wide = not isinstance(ty, (SimStruct, SimTypeArray)) and var.size > 16
+                if ty is not chosen and (isinstance(ty, SimTypeArray) or wide):
+                    variable_manager.variable_to_types[var] = chosen
+
     def _collect_stack_complex_types(self, variable_manager: VariableManagerInternal) -> None:
         """
         Collect the struct- and array-typed stack variables by stack offset. Each one is taken to own its bytes for the
@@ -3937,6 +5394,16 @@ class Clinic(Analysis, Serializable):
         self._stack_complex_types = found
         self._stack_complex_type_offsets = sorted(found)
 
+    def _stack_complex_type_covering(self, stack_offset: int, size: int) -> tuple[int, SimStackVariable] | None:
+        idx = bisect.bisect_right(self._stack_complex_type_offsets, stack_offset)
+        if idx == 0:
+            return None
+        base_offset = self._stack_complex_type_offsets[idx - 1]
+        the_var, the_size = self._stack_complex_types[base_offset]
+        if stack_offset + size > base_offset + the_size:
+            return None
+        return base_offset, the_var
+
     def _map_stackvar_to_struct_member(
         self,
         variable_manager: VariableManagerInternal,
@@ -3946,22 +5413,396 @@ class Clinic(Analysis, Serializable):
         size: int,
     ) -> bool:
         """
-        Map a stack access that falls inside a struct- or array-typed stack variable to a member access of that
+        Map a stack memory access that falls inside a struct- or array-typed stack variable to a member access of that
         variable.
         """
-        idx = bisect.bisect_right(self._stack_complex_type_offsets, stack_offset)
-        if idx == 0:
+        cover = self._stack_complex_type_covering(stack_offset, size)
+        if cover is None:
             return False
-        base_offset = self._stack_complex_type_offsets[idx - 1]
-        the_var, the_size = self._stack_complex_types[base_offset]
-        if stack_offset + size > base_offset + the_size:
-            return False
+        base_offset, the_var = cover
         unified = variable_manager.unified_variable(variable)
         if unified is not None and unified is variable_manager.unified_variable(the_var):
             # an access to the variable itself
             return False
         self.variable_map.set_struct_member(expr_or_stmt, the_var, stack_offset - base_offset)
         return True
+
+    def _note_stack_memory_access(
+        self,
+        variable_manager: VariableManagerInternal,
+        atom: ailment.Expr.Expression | ailment.Stmt.Statement,
+        addr: ailment.Expr.Expression,
+        variable: SimStackVariable,
+        stack_offset: int,
+        size: int,
+    ) -> None:
+        """
+        Record a stack memory access.
+        We map the access to a struct member in `_map_pending_stack_memory_members()`, after we know how the vvars of
+        its variable and the vvars whose addresses it uses are rendered.
+        """
+        finder = _StackReferenceCollector()
+        finder.walk_expression(addr)
+        self._pending_stack_memory_members.append(
+            (variable_manager, atom, variable, stack_offset, size, frozenset(finder.varids))
+        )
+
+    def _note_stack_vvar_in_struct(
+        self,
+        variable_manager: VariableManagerInternal,
+        vvar: ailment.Expr.VirtualVariable,
+        variable: SimStackVariable,
+        offset: int | None,
+    ) -> None:
+        """
+        Record an occurrence of a stack vvar that is inside a struct- or array-typed stack variable.
+        We decide the mapping of each vvar in `_map_stack_vvars_to_struct_members()` after all occurrences are known.
+        """
+        stack_offset = variable.offset + (offset or 0)
+        if (
+            stack_offset != vvar.stack_offset
+            and variable.size
+            and variable.offset <= vvar.stack_offset
+            and vvar.stack_offset + vvar.size <= variable.offset + variable.size
+        ):
+            # the variable covers the whole region that the vvar is in, so we use the stack offset of the vvar
+            stack_offset = vvar.stack_offset
+        cover = self._stack_complex_type_covering(stack_offset, vvar.size)
+        info = self._stack_vvar_struct_cover.get(vvar.varid)
+        unified = variable_manager.unified_variable(variable)
+        if cover is None:
+            self._stack_vvars_outside_struct.setdefault(vvar.varid, set()).add(
+                unified if unified is not None else variable
+            )
+            return
+        base_offset, the_var = cover
+        # only an occurrence at the base offset is the variable itself, and any other access is a member access
+        is_self = (
+            stack_offset == base_offset
+            and unified is not None
+            and unified is variable_manager.unified_variable(the_var)
+        )
+        # the occurrence must be at the stack offset of its variable
+        consistent = vvar.stack_offset == stack_offset
+        if info is None:
+            info = self._stack_vvar_struct_cover[vvar.varid] = [
+                base_offset,
+                stack_offset,
+                vvar.size,
+                set(),
+                consistent,
+                [],
+                set(),
+            ]
+        elif info[:3] != [base_offset, stack_offset, vvar.size] or not consistent:
+            info[4] = False
+        info[3].add(is_self)
+        info[5].append(vvar)
+        if not is_self:
+            info[6].add(unified if unified is not None else variable)
+
+    def _map_stack_vvars_to_struct_members(self, ail_graph: networkx.DiGraph, liveness) -> None:
+        """
+        Map stack vvars inside struct- or array-typed stack variables to member accesses.
+
+        We decide for a whole group of vvars at once. A group contains the vvars of a phi congruence class, which get
+        one ID from dephication, and the vvars that share a variable.
+        We only map a group when none of its vvars overlaps an older vvar that is rendered as the same struct and whose
+        bytes are still read after the newer vvar writes them.
+        Taking the address of the older vvar is not a read.
+        """
+        infos = self._stack_vvar_struct_cover
+        mapped: set[int] = set()
+        if not infos:
+            self._map_pending_stack_memory_members(infos, mapped)
+            return
+
+        parent: dict[int, int] = {}
+
+        def find(v: int) -> int:
+            parent.setdefault(v, v)
+            while parent[v] != v:
+                parent[v] = parent[parent[v]]
+                v = parent[v]
+            return v
+
+        for block in ail_graph:
+            for stmt in block.statements:
+                if is_phi_assignment(stmt):
+                    for _, src in stmt.src.src_and_vvars:
+                        if src is not None:
+                            parent[find(src.varid)] = find(stmt.dst.varid)
+        classes: defaultdict[int, list[int]] = defaultdict(list)
+        for varid in infos:
+            classes[find(varid)].append(varid)
+
+        blocks = {(b.addr, b.idx): b for b in ail_graph}
+        deflocs = get_vvar_deflocs(ail_graph.nodes)
+        entry = blocks.get(self.entry_node_addr)
+        idoms = networkx.immediate_dominators(ail_graph, entry) if entry is not None else {}
+
+        # a vvar that is only defined by taking its address is defined at its first reference
+        ref_deflocs: dict[int, tuple[tuple[int, int], int]] = {}
+        # vvars that are read without any definition, which is broken SSA, represent the value that the slot holds
+        undefined_values: set[int] = set()
+        undefined = {v for v in infos if v not in deflocs}
+        # The statements that read each vvar as a value. A phi reads its sources at the end of the source blocks.
+        # varid -> block -> statement indices
+        value_uses: defaultdict[int, defaultdict[tuple[int, int], list[int]]] = defaultdict(lambda: defaultdict(list))
+        finder = _StackReferenceCollector()
+        for block in GraphUtils.quasi_topological_sort_nodes(ail_graph):
+            block_key = block.addr, block.idx
+            for stmt_idx, stmt in enumerate(block.statements):
+                if is_phi_assignment(stmt):
+                    for src, vvar in stmt.src.src_and_vvars:
+                        if vvar is not None and vvar.varid in infos:
+                            src_key = (src[0], src[1]) if src is not None else block_key
+                            value_uses[vvar.varid][src_key].append(len(blocks[src_key].statements))
+                    continue
+                finder.varids.clear()
+                finder.values.clear()
+                finder.walk_statement(stmt)
+                for v in finder.varids & undefined:
+                    ref_deflocs.setdefault(v, (block_key, stmt_idx))
+                undefined_values |= finder.values & undefined
+                for v in finder.values & infos.keys():
+                    value_uses[v][block_key].append(stmt_idx)
+
+        def defloc(v: int) -> tuple[tuple[int, int], int] | None:
+            # None means that the vvar is an argument, which is defined before the function body
+            loc = deflocs.get(v)
+            if loc is None:
+                return ref_deflocs.get(v)
+            if loc[1].block_addr is None or loc[1].is_extern:
+                return None
+            return (loc[1].block_addr, loc[1].block_idx), loc[1].stmt_idx
+
+        def dominates(d0, d1) -> bool:
+            if d0 is None:
+                return True
+            if d1 is None:
+                return False
+            if d0[0] == d1[0]:
+                return d0[1] < d1[1]
+            node, target = blocks.get(d1[0]), blocks.get(d0[0])
+            while node is not None and node is not target:
+                up = idoms.get(node)
+                node = None if up is node else up
+            return node is not None
+
+        live_after_cache: dict[int, VVarSet | None] = {}
+
+        def live_after_def(v: int):
+            if v not in live_after_cache:
+                d = defloc(v)
+                live = None
+                if d is not None and d[0] in liveness.model.live_outs:
+                    live = liveness.model.live_outs[d[0]].copy()
+                    collector = VVarUsesCollector()
+                    for stmt in reversed(blocks[d[0]].statements[d[1] + 1 :]):
+                        defs = list(stmt.tags.get("extra_defs", [])) + clobber_def_ids(stmt)
+                        if isinstance(stmt, ailment.Stmt.Assignment) and isinstance(
+                            stmt.dst, ailment.Expr.VirtualVariable
+                        ):
+                            defs.append(stmt.dst.varid)
+                        elif isinstance(stmt, ailment.Stmt.SideEffectStatement) and isinstance(
+                            stmt.ret_expr, ailment.Expr.VirtualVariable
+                        ):
+                            defs.append(stmt.ret_expr.varid)
+                        for def_varid in defs:
+                            live.discard(def_varid)
+                        if is_phi_assignment(stmt):
+                            continue
+                        collector.reset()
+                        collector.walk_statement(stmt)
+                        live |= collector.vvars
+                live_after_cache[v] = live
+            return live_after_cache[v]
+
+        def holds_older_live_value(older: int, newer: int) -> bool:
+            if older in undefined_values or newer in undefined_values:
+                return False
+            d_newer, d_older = defloc(newer), defloc(older)
+            if d_newer is None:
+                # `newer` is an argument, and nothing is older than an argument
+                return False
+            # liveness treats a vvar that is defined by a reference as live from the function entry
+            if older in ref_deflocs and not dominates(d_older, d_newer):
+                return False
+            if d_older is not None and dominates(d_newer, d_older):
+                return False
+            live = live_after_def(newer)
+            if live is not None and older not in live:
+                return False
+            return any(read_after_def(older, d_newer, d_older, lo, hi) for lo, hi in written_ranges(newer, older))
+
+        def written_ranges(newer: int, older: int) -> list[tuple[int, int]]:
+            """
+            Get the stack bytes in which `newer` may differ from `older`.
+            When `newer` is defined by inserting values into `older`, only the inserted bytes may differ.
+            """
+            n_lo, n_size = infos[newer][1], infos[newer][2]
+            loc = deflocs.get(newer)
+            if loc is not None and loc[1].block_addr is not None and loc[1].stmt_idx is not None:
+                stmt = blocks[(loc[1].block_addr, loc[1].block_idx)].statements[loc[1].stmt_idx]
+                if isinstance(stmt, ailment.Stmt.Assignment):
+                    src = stmt.src
+                    ranges = []
+                    while isinstance(src, ailment.Expr.Insert) and isinstance(src.offset, ailment.Expr.Const):
+                        ranges.append((n_lo + src.offset.value, n_lo + src.offset.value + src.value.bits // 8))
+                        src = src.base
+                    if (
+                        ranges
+                        and isinstance(src, ailment.Expr.VirtualVariable)
+                        and src.varid == older
+                        and infos[older][1] == n_lo
+                        and infos[older][2] == n_size
+                    ):
+                        return ranges
+            return [(n_lo, n_lo + n_size)]
+
+        read_cache: dict[tuple, bool] = {}
+        overlap_cache: dict[tuple, dict[tuple[int, int], list[int]]] = {}
+
+        def overlapping_value_uses(older: int, lo: int, hi: int) -> dict[tuple[int, int], list[int]]:
+            """
+            Get the value reads of `older` that touch the stack bytes `[lo, hi)`.
+            """
+            key = older, lo, hi
+            if key not in overlap_cache:
+                o_lo, o_size = infos[older][1], infos[older][2]
+                result: dict[tuple[int, int], list[int]] = {}
+                for block_key, stmt_idxs in value_uses.get(older, {}).items():
+                    stmts = blocks[block_key].statements
+                    kept = []
+                    for i in stmt_idxs:
+                        ranges: list[tuple[int, int]] = []
+                        if i >= len(stmts):
+                            # the read is a phi in a successor
+                            ranges.append((0, o_size))
+                        else:
+                            _stack_vvar_read_ranges(stmts[i], older, o_size, ranges)
+                        if any(o_lo + a < hi and lo < o_lo + b for a, b in ranges):
+                            kept.append(i)
+                    if kept:
+                        result[block_key] = kept
+                overlap_cache[key] = result
+            return overlap_cache[key]
+
+        def read_after_def(older: int, d_newer, d_older, lo: int, hi: int) -> bool:
+            """
+            Check whether the bytes `[lo, hi)` of the value of `older` are read on some path from `d_newer` before
+            `older` is defined again.
+            """
+            key = older, d_newer, lo, hi
+            if key in read_cache:
+                return read_cache[key]
+            uses = overlapping_value_uses(older, lo, hi)
+            result = False
+            if uses:
+                start, start_idx = d_newer
+                seen = set()
+                queue = [(start, start_idx + 1, None)]
+                while queue and not result:
+                    block_key, lo_idx, hi_idx = queue.pop()
+                    if d_older is not None and d_older[0] == block_key and d_older[1] >= lo_idx:
+                        hi_idx = d_older[1] if hi_idx is None else min(hi_idx, d_older[1])
+                    if any(lo_idx <= i and (hi_idx is None or i <= hi_idx) for i in uses.get(block_key, ())):
+                        result = True
+                        break
+                    if hi_idx is not None or block_key not in blocks:
+                        continue
+                    for succ in ail_graph.successors(blocks[block_key]):
+                        succ_key = succ.addr, succ.idx
+                        if succ_key in seen:
+                            continue
+                        seen.add(succ_key)
+                        # we are back at the definition of `newer`, so we only check the statements before it
+                        queue.append((succ_key, 0, start_idx if succ_key == start else None))
+            read_cache[key] = result
+            return result
+
+        # a class is rendered as the variable when all of its occurrences are the variable itself
+        all_self = {v for m in classes.values() if all(infos[v][3] == {True} for v in m) for v in m}
+        # base offset -> byte ranges rendered as that variable, with their vvar IDs
+        taken: defaultdict[int, list[tuple[int, int, int]]] = defaultdict(list)
+        for varid in all_self:
+            base, lo, size = infos[varid][:3]
+            taken[base].append((lo, lo + size, varid))
+
+        # group the other classes by the variables that their occurrences are linked to
+        group_parent: dict = {}
+
+        def group_find(k):
+            group_parent.setdefault(k, k)
+            while group_parent[k] != k:
+                group_parent[k] = group_parent[group_parent[k]]
+                k = group_parent[k]
+            return k
+
+        for varid, info in infos.items():
+            if varid in all_self:
+                continue
+            for variable in info[6]:
+                group_parent[group_find(("var", id(variable)))] = group_find(("class", find(varid)))
+        groups: defaultdict = defaultdict(list)
+        for varid in infos:
+            if varid not in all_self:
+                groups[group_find(("class", find(varid)))].append(varid)
+
+        def conflicts(v: int, w: int, lo2: int, hi2: int) -> bool:
+            lo = infos[v][1]
+            return (
+                lo2 < lo + infos[v][2] and lo < hi2 and (holds_older_live_value(w, v) or holds_older_live_value(v, w))
+            )
+
+        for members in sorted((sorted(m) for m in groups.values()), key=lambda m: m[0]):
+            if not all(infos[v][4] and v not in self._stack_vvars_outside_struct for v in members):
+                continue
+            by_class: defaultdict[int, list[int]] = defaultdict(list)
+            for v in members:
+                by_class[find(v)].append(v)
+            if any(len({(infos[v][0], infos[v][1]) for v in cls}) != 1 for cls in by_class.values()):
+                continue
+            if any(conflicts(v, w, lo2, hi2) for v in members for lo2, hi2, w in taken[infos[v][0]]):
+                continue
+            if any(
+                find(v) != find(w)
+                and infos[v][0] == infos[w][0]
+                and conflicts(v, w, infos[w][1], infos[w][1] + infos[w][2])
+                for i, v in enumerate(members)
+                for w in members[i + 1 :]
+            ):
+                continue
+            for v in members:
+                base, lo, size = infos[v][:3]
+                the_var = self._stack_complex_types[base][0]
+                taken[base].append((lo, lo + size, v))
+                mapped.add(v)
+                for vvar in infos[v][5]:
+                    self.variable_map.set_struct_member(vvar, the_var, lo - base)
+        self._map_pending_stack_memory_members(infos, mapped | all_self)
+        self._stack_vvar_struct_cover = {}
+        self._stack_vvars_outside_struct = {}
+
+    def _map_pending_stack_memory_members(self, infos: dict[int, list], rendered_in_struct: set[int]) -> None:
+        """
+        Map the deferred Load and Store accesses.
+        An access through the address of a stack vvar that stays its own variable is not a member access.
+        An access to a variable that some stack vvar is rendered as is not a member access either.
+        """
+        own_variables = {id(var) for variables in self._stack_vvars_outside_struct.values() for var in variables}
+        for v, info in infos.items():
+            if v not in rendered_in_struct:
+                own_variables.update(id(var) for var in info[6])
+        for variable_manager, atom, variable, stack_offset, size, ref_varids in self._pending_stack_memory_members:
+            if any(v in infos and v not in rendered_in_struct for v in ref_varids):
+                continue
+            unified = variable_manager.unified_variable(variable)
+            if id(unified if unified is not None else variable) in own_variables:
+                continue
+            self._map_stackvar_to_struct_member(variable_manager, atom, variable, stack_offset, size)
+        self._pending_stack_memory_members = []
 
     def _set_expr_variable(self, expr, variable, offset) -> None:
         self.variable_map.set_variable(expr, variable, offset)
@@ -3994,8 +5835,8 @@ class Clinic(Analysis, Serializable):
                     var, offset = next(iter(mem_vars))
                     self._set_store_variable(stmt, var, offset)
                     if isinstance(var, SimStackVariable):
-                        self._map_stackvar_to_struct_member(
-                            variable_manager, stmt, var, var.offset + (offset or 0), stmt.size
+                        self._note_stack_memory_access(
+                            variable_manager, stmt, stmt.addr, var, var.offset + (offset or 0), stmt.size
                         )
                 else:
                     # check if the dest address is a variable
@@ -4103,8 +5944,8 @@ class Clinic(Analysis, Serializable):
             if len(vars_) >= 1:
                 var, offset = _pick_var_and_offset(vars_)
                 self._set_expr_variable(expr, var, offset)
-                if expr.was_stack:
-                    self._map_stackvar_to_struct_member(variable_manager, expr, var, expr.stack_offset, expr.size)
+                if expr.was_stack and isinstance(var, SimStackVariable) and isinstance(var.offset, int):
+                    self._note_stack_vvar_in_struct(variable_manager, expr, var, offset)
 
             if expr.was_combo_reg:
                 for reg_vvar in expr.reg_vvars:
@@ -4149,8 +5990,8 @@ class Clinic(Analysis, Serializable):
                 var, offset = _pick_var_and_offset(variables)
                 self._set_expr_variable(expr, var, offset)
                 if isinstance(var, SimStackVariable):
-                    self._map_stackvar_to_struct_member(
-                        variable_manager, expr, var, var.offset + (offset or 0), expr.size
+                    self._note_stack_memory_access(
+                        variable_manager, expr, expr.addr, var, var.offset + (offset or 0), expr.size
                     )
 
         elif isinstance(expr, ailment.Expr.BinaryOp):
@@ -4687,6 +6528,10 @@ class Clinic(Analysis, Serializable):
         self._fold_bool_ites(ail_graph)
 
     def _create_triangle_for_ite_expression(self, ail_graph, block_addr: int, ite_ins_addr: int):
+        # This rewrite lifts the instruction from the binary again, so the address must have real bytes. The blocks
+        # that the VM deobfuscator creates are at addresses that no object covers.
+        if self.project.loader.find_object_containing(ite_ins_addr) is None:
+            return None
         ite_insn_only_block = self.project.factory.block(ite_ins_addr, num_inst=1)
         ite_insn_size = ite_insn_only_block.size
         assert ite_insn_size is not None
@@ -5593,6 +7438,16 @@ class Clinic(Analysis, Serializable):
                             extra_regs.add(self.project.arch.registers[reg_name][0])
 
         return extra_regs
+
+    VM_DEOBFUSCATION_SPT_REGS = {
+        "AMD64": ("rax", "rbx", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"),
+        "X86": ("eax", "ebx", "ecx", "edx", "esi", "edi"),
+    }
+
+    def _vm_deobfuscation_spt_regs(self) -> set[int]:
+        # VM handlers copy the stack pointer into scratch registers and compute the stack pointer from them again
+        names = self.VM_DEOBFUSCATION_SPT_REGS.get(self.project.arch.name, ())
+        return {self.project.arch.registers[name][0] for name in names}
 
     def _find_regs_saving_sp(self, func_graph):
         # Functions with a dynamic stack allocation (VLA / alloca) save the stack pointer into a

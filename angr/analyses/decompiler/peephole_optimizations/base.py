@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 from typing import TYPE_CHECKING
 
 from angr.ailment import Block
@@ -7,10 +8,27 @@ from angr.ailment.expression import BinaryOp, Expression, UnaryOp
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, Statement
 from angr.knowledge_plugins.key_definitions import atoms
+from angr.utils.ail import is_side_effect_free
 
 if TYPE_CHECKING:
     from angr.knowledge_base import KnowledgeBase
     from angr.project import Project
+
+
+def skip_side_effects(optimize):
+    """
+    Decorate the `optimize` method of an expression peephole optimization that drops or merges sub-expressions.
+    The decorated method keeps an expression with side effects unchanged.
+    """
+
+    @functools.wraps(optimize)
+    def wrapper(self, expr, **kwargs):
+        new_expr = optimize(self, expr, **kwargs)
+        if new_expr is not None and not is_side_effect_free(expr):
+            return None
+        return new_expr
+
+    return wrapper
 
 
 class PeepholeOptimizationStmtBase:

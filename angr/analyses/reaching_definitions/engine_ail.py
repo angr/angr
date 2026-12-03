@@ -29,6 +29,17 @@ from .subject import SubjectType
 l = logging.getLogger(name=__name__)
 
 
+def _msb_byte_offset(endness, outer_bits: int, offset: int, inner_bits: int) -> int | None:
+    """Return the byte offset, counted from the most significant byte, of an `inner_bits` value at byte `offset` of an
+    `outer_bits` value in `endness`. Return None if either size is not whole bytes or the range does not fit."""
+    if outer_bits % 8 or inner_bits % 8:
+        return None
+    outer, inner = outer_bits // 8, inner_bits // 8
+    if offset < 0 or offset + inner > outer:
+        return None
+    return outer - offset - inner if endness == archinfo.Endness.LE else offset
+
+
 class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, None, ReachingDefinitionsState]):
     def __init__(
         self,
@@ -38,8 +49,11 @@ class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, N
         use_callee_saved_regs_at_return=True,
         bp_as_gpr: bool = False,
         variable_map=None,
+        *,
+        vm_deobfuscation: bool = False,
     ):
         super().__init__(project)
+        self._vm_deobfuscation = vm_deobfuscation
         self._function_handler = function_handler
         self._visited_blocks = None
         self._dep_graph = None
@@ -359,7 +373,9 @@ class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, N
 
         # base pointer
         # TODO: Check if the stack base pointer is used as a stack base pointer in this function or not
-        self.state.add_register_use(self.project.arch.bp_offset, self.project.arch.bytes)
+        if not self._vm_deobfuscation:
+            # PUSHAN does not add this use because the devirtualized body handles bp on its own
+            self.state.add_register_use(self.project.arch.bp_offset, self.project.arch.bytes)
         # We don't add sp since stack pointers are supposed to be get rid of in AIL. this is definitely a hack though
         # self.state.add_use(Register(self.project.arch.sp_offset, self.project.arch.bits // 8))
 
@@ -461,7 +477,9 @@ class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, N
             top = self.state.top(size * self.state.arch.byte_width)
             # annotate it
             extloc = self._external_codeloc()
-            top = self.state.annotate_with_def(top, Definition(reg_atom, extloc))
+            # PUSHAN marks the synthesized definition as dummy so that it is not reported as a real definition
+            dummy = self._vm_deobfuscation
+            top = self.state.annotate_with_def(top, Definition(reg_atom, extloc, dummy=dummy))
             value = MultiValues(top)
             # write it back
             self.state.kill_and_add_definition(reg_atom, value, override_codeloc=extloc)
@@ -622,7 +640,10 @@ class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, N
         if conc_offset is None:
             return self._top(expr.bits)
 
-        return base.extract(conc_offset, expr.offset.size, archinfo.Endness.BE)
+        start = _msb_byte_offset(expr.endness, expr.base.bits, conc_offset, expr.bits)
+        if start is None:
+            return self._top(expr.bits)
+        return base.extract(start, expr.bits // 8, archinfo.Endness.BE)
 
     def _handle_expr_Insert(self, expr: ailment.expression.Insert):
         base = self._expr(expr.base)
@@ -636,15 +657,27 @@ class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, N
         if conc_offset is None:
             return self._top(expr.bits)
 
-        return (
-            base.extract(0, conc_offset, archinfo.Endness.BE)
-            .concat(value)
-            .concat(
-                base.extract(
-                    conc_offset + expr.offset.size, len(base) // 8 - conc_offset - expr.offset.size, archinfo.Endness.BE
-                )
-            )
-        )
+        start = _msb_byte_offset(expr.endness, expr.bits, conc_offset, expr.value.bits)
+        if start is None:
+            return self._top(expr.bits)
+        one_base, one_value = base.one_value(), value.one_value()
+        if one_base is not None and one_value is not None and len(one_base) == expr.bits:
+            low = expr.bits - start * 8 - expr.value.bits
+            parts = []
+            if start:
+                parts.append(one_base[expr.bits - 1 : expr.bits - start * 8])
+            parts.append(one_value)
+            if low:
+                parts.append(one_base[low - 1 : 0])
+            return MultiValues(claripy.Concat(*parts) if len(parts) > 1 else parts[0])
+        # MultiValues are laid out from the most significant byte. The order is the bytes above the value, the
+        # value, and the bytes below the value.
+        end = start + expr.value.bits // 8
+        result = base.extract(0, start, archinfo.Endness.BE) if start else MultiValues(claripy.BVV(b""))
+        result = result.concat(value)
+        if end < expr.bits // 8:
+            result = result.concat(base.extract(end, expr.bits // 8 - end, archinfo.Endness.BE))
+        return result
 
     @ail_unop_handler
     def _handle_unop_Not(self, expr) -> MultiValues:

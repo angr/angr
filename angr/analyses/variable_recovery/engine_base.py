@@ -176,9 +176,10 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
 
             # find the correct variable
             existing_vars: list[tuple[SimVariable, int]] = []
-            for candidate, offset in var_candidates:
+            for candidate, _ in var_candidates:
                 if isinstance(candidate, SimStackVariable) and candidate.offset == stack_offset:
-                    existing_vars.append((candidate, offset if offset is not None else 0))
+                    # the recorded offset may belong to another address in this statement
+                    existing_vars.append((candidate, 0))
             if existing_vars:
                 variable, _ = existing_vars[0]
 
@@ -197,6 +198,13 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
                         for values in vs.values():
                             for v in values:
                                 for var_stack_offset, var in self.state.extract_variables(v):
+                                    if (
+                                        isinstance(var, SimStackVariable)
+                                        and isinstance(var.offset, int)
+                                        and 0 <= stack_offset - var.offset < var.size
+                                    ):
+                                        # the annotation is the offset of the stored value, so we recompute it
+                                        var_stack_offset = stack_offset - var.offset
                                     existing_vars.append((var, var_stack_offset))
 
                     if not existing_vars:
@@ -282,9 +290,10 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
 
             # find the correct variable
             existing_vars: list[tuple[SimVariable, int]] = []
-            for candidate, offset in var_candidates:
+            for candidate, _ in var_candidates:
                 if isinstance(candidate, SimStackVariable) and candidate.offset == stack_offset:
-                    existing_vars.append((candidate, offset if offset is not None else 0))
+                    # the recorded offset may belong to another address in this statement
+                    existing_vars.append((candidate, 0))
         elif self.state.is_global_variable_address(data):
             # this is probably an address for a global variable
             global_var_addr = data.concrete_value
@@ -456,10 +465,12 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
 
         var_offset = 0
         if not existing_vars:
+            # we use the widest size of the vvars that share this variable
+            size = max(vvar.size, (getattr(self, "vvar_sizes", None) or {}).get(vvar_id, 0))
             if vvar.was_reg:
                 variable = SimRegisterVariable(
                     vvar.reg_offset,
-                    vvar.size,
+                    size,
                     ident=self.state.variable_manager[self.func_addr].next_variable_ident("register"),
                     region=self.func_addr,
                 )
@@ -499,7 +510,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
                 assert vvar.tmp_idx is not None
                 variable = SimRegisterVariable(
                     4096 + vvar.tmp_idx,
-                    vvar.size,
+                    size,
                     ident=self.state.variable_manager[self.func_addr].next_variable_ident("register"),
                     region=self.func_addr,
                 )
@@ -1502,4 +1513,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
         if seg is not None:
             return True
         sec = self.project.loader.find_section_containing(offset)
-        return sec is not None
+        if sec is not None:
+            return True
+        # the loader also maps bytes outside of segments and sections, like the headers of a PE image
+        return offset in self.project.loader.memory

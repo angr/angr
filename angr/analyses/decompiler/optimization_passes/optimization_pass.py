@@ -155,9 +155,11 @@ class OptimizationPass(BaseOptimizationPass):
         peephole_optimizations=None,
         stack_pointer_tracker=None,
         notes: dict | None = None,
+        vm_deobfuscation: bool = False,
         **kwargs,
     ):
         super().__init__(func, manager)
+        self._vm_deobfuscation = vm_deobfuscation
         # self._blocks is just a cache
         self._blocks_by_addr: dict[int, set[ailment.Block]] = blocks_by_addr or {}
         self._blocks_by_addr_and_idx: dict[tuple[int, int], ailment.Block] = blocks_by_addr_and_idx or {}
@@ -420,6 +422,7 @@ class OptimizationPass(BaseOptimizationPass):
             self._func.addr,
             cached_propagator=cached_prop,
             peephole_bundle=self._get_peephole_bundle(),
+            propagate_stack_addresses=self._vm_deobfuscation,
         )
         # update the cache
         if cache is not None:
@@ -444,6 +447,7 @@ class OptimizationPass(BaseOptimizationPass):
                 use_callee_saved_regs_at_return=False,
                 gp=self._func.info.get("gp", None) if self.project.arch.name in {"MIPS32", "MIPS64"} else None,
                 avoid_vvar_ids=self._avoid_vvar_ids,
+                vm_deobfuscation=self._vm_deobfuscation,
             )
             if simp.simplified:
                 graph = simp.func_graph
@@ -474,8 +478,9 @@ class SequenceOptimizationPass(BaseOptimizationPass):
     The base class for any sequence node optimization pass.
     """
 
-    def __init__(self, func, manager, seq=None, **kwargs):
+    def __init__(self, func, manager, seq=None, vm_deobfuscation: bool = False, **kwargs):
         super().__init__(func, manager)
+        self._vm_deobfuscation = vm_deobfuscation
         self.seq = seq
         self.out_seq = None
 

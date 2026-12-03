@@ -1400,8 +1400,9 @@ class VariableManagerInternal(Serializable):
 
     def same_offset_stack_vvarids(self) -> set[int]:
         """
-        Return the IDs of vvars backing stack variables that share their offset with another stack variable. These are
-        the only vvars whose interference unify_variables() consults.
+        Return the IDs of the vvars of stack variables that share their offset with another stack variable, and
+        the IDs of the vvars of phi variables and of the variables that the phi variables merge.
+        `unify_variables()` only uses the interference of these vvars.
         """
         vars_by_offset: dict[int, list[SimStackVariable]] = defaultdict(list)
         for v in chain(self.get_variables(), self._phi_variables):
@@ -1412,25 +1413,12 @@ class VariableManagerInternal(Serializable):
             if len(vs) > 1:
                 for v in vs:
                     vvar_ids |= self._variable_to_vvarids[v]
+        for phi, subvs in self._phi_variables.items():
+            if isinstance(phi, (SimRegisterVariable, SimStackVariable)):
+                vvar_ids |= self._variable_to_vvarids.get(phi, set())
+                for subv in subvs:
+                    vvar_ids |= self._variable_to_vvarids.get(subv, set())
         return vvar_ids
-
-    def _variables_interfere(self, interference: networkx.Graph[int], v0: SimVariable, v1: SimVariable) -> bool:
-        vvar_ids_0 = self._variable_to_vvarids[v0]
-        vvar_ids_1 = self._variable_to_vvarids[v1]
-        for vvar_id_0 in vvar_ids_0:
-            for vvar_id_1 in vvar_ids_1:
-                if interference.has_edge(vvar_id_0, vvar_id_1):
-                    return True
-        return False
-
-    def _classes_interfere(
-        self,
-        interference: networkx.Graph[int],
-        class1: set[SimVariable],
-        class2: set[SimVariable],
-    ) -> bool:
-        """Check whether any variable in *class1* interferes with any in *class2*."""
-        return any(self._variables_interfere(interference, m1, m2) for m1 in class1 for m2 in class2)
 
     def _stack_vars_are_slot_reuse(self, v1: SimVariable, v2: SimVariable) -> bool:
         """Detect stack slot reuse: two variables at the same offset that
@@ -1465,14 +1453,52 @@ class VariableManagerInternal(Serializable):
             return "stack", v_.offset, v_.ident
         return "none", 0, ""
 
-    def unify_variables(self, interference: networkx.Graph[int] | None = None) -> None:
+    def unify_variables(
+        self,
+        interference: networkx.Graph[int] | None = None,
+        vvar_classes: dict[int, int] | None = None,
+        slot_vvars: set[int] | None = None,
+        memory_vvars: set[int] | None = None,
+    ) -> None:
         """
         Map SSA variables to a unified variable. Fill in self._unified_variables.
+
+        :param slot_vvars:   Vvars that are read as the memory of their own slot in devirtualized VM code. We do
+                             not merge a stack variable that holds such a vvar with a variable of another offset
+                             or of a register.
+        :param memory_vvars: Vvars whose value is read through their stack slot in devirtualized VM code. When two
+                             variables at one offset are live together, we declare the variable that holds none
+                             of these vvars without the frame offset.
+
+        :param vvar_classes: A map from a vvar ID to the vvar that dephication rewrites it to. Vvars of one class
+                             are one variable already and do not interfere.
         """
+
+        if interference is not None and vvar_classes:
+            interference = networkx.Graph(
+                (a, b) for a, b in interference.edges if a not in vvar_classes or vvar_classes[a] != vvar_classes.get(b)
+            )
 
         congruence_classes = {
             v: {v} for v in self.get_variables() + list(self._phi_variables) if not isinstance(v, SimConstantVariable)
         }
+        # A map from `id(class)` to the vvar IDs of the class members and their interference neighbors.
+        class_vvars: dict[int, tuple[set[int], set[int]]] = {}
+
+        def class_sets(class_: set[SimVariable]) -> tuple[set[int], set[int]]:
+            sets = class_vvars.get(id(class_))
+            if sets is None:
+                assert interference is not None
+                vvar_ids: set[int] = set()
+                for m in class_:
+                    vvar_ids.update(self._variable_to_vvarids.get(m, ()))
+                neighbors: set[int] = set()
+                adj = interference.adj
+                for vvar_id in vvar_ids:
+                    if vvar_id in adj:
+                        neighbors.update(adj[vvar_id])
+                sets = class_vvars[id(class_)] = (vvar_ids, neighbors)
+            return sets
 
         def unify(v1: SimVariable, v2: SimVariable):
             canon_partition = congruence_classes[v1]
@@ -1482,13 +1508,42 @@ class VariableManagerInternal(Serializable):
             canon_partition.update(old_partition)
             for v in old_partition:
                 congruence_classes[v] = canon_partition
+            old_sets = class_vvars.pop(id(old_partition), None)
+            canon_sets = class_vvars.get(id(canon_partition))
+            if canon_sets is not None:
+                if old_sets is None:
+                    del class_vvars[id(canon_partition)]
+                else:
+                    canon_sets[0].update(old_sets[0])
+                    canon_sets[1].update(old_sets[1])
 
+        # `id()` of the classes of stack variables that we declare without a frame offset
+        off_slot: set[int] = set()
+        self._off_slot_variables: list[SimRegisterVariable] = []
+        # True when a unified stack variable takes the size of its widest SSA variable
+        self.widest_declared = False
         if interference is not None:
             # unify variables based on phi nodes
             for v, subvs in self._phi_variables.items():
                 if not isinstance(v, (SimRegisterVariable, SimStackVariable)):
                     continue
-                for subv in subvs:
+                # merging is greedy, so we use a fixed order to get a deterministic result
+                for subv in sorted(subvs, key=lambda s: (*VariableManagerInternal._unify_variables_varkey(s), s.ident)):
+                    if (
+                        slot_vvars
+                        and (isinstance(v, SimStackVariable) or isinstance(subv, SimStackVariable))
+                        and (type(v) is not type(subv) or v.offset != subv.offset)  # type: ignore[union-attr]
+                        and not (
+                            class_sets(congruence_classes[v])[0].isdisjoint(slot_vvars)
+                            and class_sets(congruence_classes[subv])[0].isdisjoint(slot_vvars)
+                        )
+                    ):
+                        continue
+                    if not class_sets(congruence_classes[v])[1].isdisjoint(class_sets(congruence_classes[subv])[0]):
+                        # A phi variable can name the variable of another slot or register, which is a forwarded copy
+                        # source or a source that is read before its definition. We do not merge variables that are
+                        # live together.
+                        continue
                     unify(subv, v)
 
             # unify stack variables at the same offsets only if their corresponding vvars do not interfere
@@ -1499,11 +1554,21 @@ class VariableManagerInternal(Serializable):
             ):
                 stack_vars_by_offset[v.offset].add(v)
             for vs in stack_vars_by_offset.values():
+                if len(vs) < 2:
+                    continue
                 elems = sorted(vs, key=lambda v: v.ident or "")
+                distinct_keys = len({v.ident or "" for v in elems}) == len(elems)
                 for v1 in elems:
-                    for v2 in sorted(
-                        vs - cast(set[SimStackVariable], congruence_classes[v1]), key=lambda v: v.ident or ""
-                    ):
+                    class1 = congruence_classes[v1]
+                    if distinct_keys:
+                        candidates = [v2 for v2 in elems if v2 not in class1]
+                    else:
+                        candidates = sorted(vs - cast(set[SimStackVariable], class1), key=lambda v: v.ident or "")
+                    for v2 in candidates:
+                        class1 = congruence_classes[v1]
+                        class2 = congruence_classes[v2]
+                        if class1 is class2:
+                            continue
                         if v1.size != v2.size and (
                             v1 in self.variables_with_manual_types or v2 in self.variables_with_manual_types
                         ):
@@ -1512,11 +1577,24 @@ class VariableManagerInternal(Serializable):
                             continue
                         if self._stack_vars_are_slot_reuse(v1, v2):
                             continue
-                        # Check that merging v1's class with v2's class
-                        # doesn't put interfering variables together.
-                        class1 = congruence_classes[v1]
-                        class2 = congruence_classes[v2]
-                        if class1 is not class2 and self._classes_interfere(interference, class1, class2):
+                        if (
+                            slot_vvars
+                            and v1.size == v2.size
+                            and not class_sets(class1)[0].isdisjoint(slot_vvars)
+                            and not class_sets(class2)[0].isdisjoint(slot_vvars)
+                        ):
+                            # both variables are the slot as memory reads the slot, so we unify them
+                            unify(v1, v2)
+                            continue
+                        # we must not merge interfering variables
+                        if not class_sets(class1)[1].isdisjoint(class_sets(class2)[0]):
+                            if memory_vvars is not None:
+                                # Both variables are live at once and the slot holds one value. The variable that is
+                                # read through the slot is the slot. The other variable is only used by name.
+                                in_memory1 = not class_sets(class1)[0].isdisjoint(memory_vvars)
+                                in_memory2 = not class_sets(class2)[0].isdisjoint(memory_vvars)
+                                if not (in_memory1 and in_memory2):
+                                    off_slot.add(id(class1) if in_memory2 else id(class2))
                             continue
                         unify(v1, v2)
 
@@ -1526,7 +1604,34 @@ class VariableManagerInternal(Serializable):
         for exemplar, class_ in sorted(
             classes_dedup.items(), key=lambda x: VariableManagerInternal._unify_variables_varkey(x[0])
         ):
+            if slot_vvars is not None and isinstance(exemplar, SimStackVariable):
+                # In devirtualized VM code, the variable is declared once and its SSA variables are printed by
+                # name. The variable takes the size and the type of the widest SSA variable at its offset.
+                widest = max(
+                    (v.size or 0) for v in class_ if isinstance(v, SimStackVariable) and v.offset == exemplar.offset
+                )
+                if (exemplar.size or 0) < widest:
+                    exemplar = min(
+                        (
+                            v
+                            for v in class_
+                            if isinstance(v, SimStackVariable) and v.offset == exemplar.offset and v.size == widest
+                        ),
+                        key=VariableManagerInternal._unify_variables_varkey,
+                    )
+                self.widest_declared = True
             uv = exemplar.copy()
+            if id(class_) in off_slot and isinstance(exemplar, SimStackVariable):
+                # This is a variable of its own, like a temporary. No register of the architecture has this offset.
+                uv = SimRegisterVariable(
+                    0x100000 + 16 * len(self._off_slot_variables),
+                    exemplar.size,
+                    ident=exemplar.ident,
+                    name=exemplar.name,
+                    region=exemplar.region,
+                    category=exemplar.category,
+                )
+                self._off_slot_variables.append(uv)
             for v in sorted(class_, key=lambda v: v.ident or ""):
                 self.set_unified_variable(v, uv)
 

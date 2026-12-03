@@ -78,7 +78,9 @@ from angr.sim_type import (
     SimTypeInt,
     SimTypeNum,
     SimTypePointer,
+    SimTypeShort,
 )
+from angr.sim_variable import SimRegisterVariable
 from angr.utils.constants import MAX_POINTSTO_BITS, MAX_TYPE_NESTING
 from tests.common import bin_location, print_decompilation_result
 
@@ -469,6 +471,27 @@ class TestTypehoon(unittest.TestCase):
         sol = typehoon.solution[buf]
         assert isinstance(sol, Array) and isinstance(sol.element, Int8) and sol.count == 1036, sol
 
+    def test_buffer_seen_as_dwords_and_qwords_keeps_its_array(self):
+        # In curl, a 160-byte stack buffer is written through a uint32 pointer and passed as a sint64 pointer. The two
+        # array bounds `uint32[40]` and `sint64[20]` cover the same bytes and must not cancel out.
+        proj = angr.load_shellcode(b"\x90\x90", "AMD64")
+        func_f = TypeVariable(name="F")
+        buf, p1, p2 = TypeVariable(name="tv_buf"), TypeVariable(name="tv_p1"), TypeVariable(name="tv_p2")
+        type_constraints = {
+            func_f: {
+                Subtype(buf, DerivedTypeVariable(p1, None, labels=[Load(), HasField(MAX_POINTSTO_BITS, 0)])),
+                Subtype(buf, DerivedTypeVariable(p2, None, labels=[Load(), HasField(MAX_POINTSTO_BITS, 0)])),
+                Subtype(p1, Pointer64(UInt32())),
+                Subtype(p2, Pointer64(SInt64())),
+            }
+        }
+        typehoon = proj.analyses.Typehoon(
+            type_constraints, func_f, var_mapping={None: {buf}}, stackvar_max_sizes={buf: 160}
+        )
+
+        sol = typehoon.solution[buf]
+        assert isinstance(sol, Array) and sol.element.size == 8 and sol.count == 20, sol
+
     def test_whole_object_takes_the_layout_of_its_pointer(self):
         # int len; char buf[64]; on the stack: the object is the entire pointee of p, and p + 4 is passed as a char *.
         # the char at offset 4 of the pointee types the object as a char array of its slot size
@@ -487,6 +510,30 @@ class TestTypehoon(unittest.TestCase):
 
         sol = typehoon.solution[buf]
         assert isinstance(sol, Array) and isinstance(sol.element, Int8) and sol.count == 68, sol
+
+    def _stack_object_through(self, pointee, max_size=24):
+        proj = angr.load_shellcode(b"\x90\x90", "AMD64")
+        func_f = TypeVariable(name="F")
+        obj, p = TypeVariable(name="tv_obj"), TypeVariable(name="tv_p")
+        type_constraints = {
+            func_f: {
+                Subtype(obj, DerivedTypeVariable(p, None, labels=[Load(), HasField(MAX_POINTSTO_BITS, 0)])),
+                Subtype(p, Pointer64(pointee)),
+            }
+        }
+        typehoon = proj.analyses.Typehoon(
+            type_constraints, func_f, var_mapping={None: {obj}}, stackvar_max_sizes={obj: max_size}
+        )
+        return typehoon.solution[obj]
+
+    def test_pointer_to_one_object_keeps_its_extent(self):
+        # x has 24 free bytes after it in `scanf("%d", &x)`. A pointer to one int is a pointer to `int[1]` by
+        # C11 6.5.6p7, so we do not stretch x into `int[6]`.
+        sol = self._stack_object_through(Array(SInt32(), count=1))
+        assert isinstance(sol, Array) and sol.count == 1 and isinstance(sol.element, (Int32, SInt32)), sol
+        # a pointer to a scalar still sizes the pointee by its stack slot
+        sol = self._stack_object_through(SInt32())
+        assert isinstance(sol, Array) and sol.count == 6, sol
 
     def test_unrolled_byte_cursor_is_a_byte_pointer(self):
         # p[0..7] read directly, then p = p + 8 (an unrolled copy loop): consecutive same-sized fields stepped over by
@@ -1409,6 +1456,35 @@ class TestLocalVariableTypeFlattening(unittest.TestCase):
         ty = SimTypePointer(SimTypeChar()).with_arch(self.arch)
         flattened = Typehoon._flatten_pointer_to_array(ty, self.arch)
         assert flattened is ty
+
+
+class TestVariableSizedTypes(unittest.TestCase):
+    """
+    Test `Typehoon._at_least_variable_sized`.
+    A 4-byte variable gets a char as its solution when only its low byte takes part in a typed operation.
+    The variable is still read and written as 4 bytes, so it cannot be declared as a char.
+    """
+
+    arch = archinfo.arch_from_id("amd64")
+
+    def test_narrower_integer_is_widened_to_the_variable(self):
+        var = SimRegisterVariable(16, 4)
+        ty = Typehoon._at_least_variable_sized(var, SimTypeChar(signed=False).with_arch(self.arch), self.arch)
+        assert isinstance(ty, SimTypeInt) and ty.size == 32 and not ty.signed
+        short = SimTypeShort(signed=True).with_arch(self.arch)
+        ty = Typehoon._at_least_variable_sized(var, short, self.arch)
+        assert isinstance(ty, SimTypeInt) and ty.size == 32 and ty.signed
+        assert Typehoon._at_least_variable_sized(SimRegisterVariable(16, 2), short, self.arch) is short
+
+    def test_fitting_and_non_integer_types_are_kept(self):
+        var = SimRegisterVariable(16, 4)
+        for ty in (SimTypeInt().with_arch(self.arch), SimTypePointer(SimTypeChar()).with_arch(self.arch)):
+            assert Typehoon._at_least_variable_sized(var, ty, self.arch) is ty
+        # an int in a 64-bit register stays an int
+        int_ty = SimTypeInt().with_arch(self.arch)
+        assert Typehoon._at_least_variable_sized(SimRegisterVariable(16, 8), int_ty, self.arch) is int_ty
+        char = SimTypeChar().with_arch(self.arch)
+        assert Typehoon._at_least_variable_sized(SimRegisterVariable(16, 1), char, self.arch) is char
 
 
 class TestDFAConstraintSolver(unittest.TestCase):

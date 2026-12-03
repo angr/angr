@@ -125,6 +125,7 @@ class KnownPatternOutliner(OptimizationPass):
                 use_callee_saved_regs_at_return=False,
                 gp=self._func.info.get("gp", None) if self.project.arch.name in {"MIPS32", "MIPS64"} else None,
                 avoid_vvar_ids=self._avoid_vvar_ids,
+                vm_deobfuscation=self._vm_deobfuscation,
             )
             if not simp.simplified:
                 break

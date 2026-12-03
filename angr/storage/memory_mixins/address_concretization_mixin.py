@@ -282,7 +282,18 @@ class AddressConcretizationMixin(MemoryMixin):
             )
 
         if options.AVOID_MULTIVALUED_READS in self.state.options:
-            return self._default_value(addr, size, name="symbolic_read_unconstrained", **kwargs)
+            # With a replacement solver, an address such as a preconstrained stack pointer is often
+            # symbolic in name only. We resolve the address with the partial-symbolic solver, because
+            # a fresh unconstrained value loses every store made at the same address.
+            if options.REPLACEMENT_SOLVER not in self.state.options:
+                return self._default_value(addr, size, name="symbolic_read_unconstrained", **kwargs)
+            try:
+                addr = claripy.BVV(self.state.partial_symbolic_constraint_solver.eval_one(addr), addr.size())
+            except Exception:  # pylint:disable=broad-except
+                return self._default_value(addr, size, name="symbolic_read_unconstrained", **kwargs)
+            return self._load_one_addr(
+                self.state.solver.eval(addr), True, addr, condition, size, read_value=None, **kwargs
+            )
 
         if (
             not addr.variables.intersection(self.state.solver._solver.variables)
@@ -337,7 +348,13 @@ class AddressConcretizationMixin(MemoryMixin):
             return
 
         if self.state.solver.symbolic(addr) and options.AVOID_MULTIVALUED_WRITES in self.state.options:
-            # not completed
+            # with a replacement solver, we resolve the address so that we do not drop the write
+            if options.REPLACEMENT_SOLVER not in self.state.options:
+                return  # not completed
+            addr = self.state.solver._solver.apply_replacements(addr)
+            if self.state.solver.symbolic(addr):
+                return  # not completed
+            self._store_one_addr(self.state.solver.eval(addr), data, True, addr, condition, size, **kwargs)
             return
 
         try:

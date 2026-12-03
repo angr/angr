@@ -7,22 +7,32 @@ from typing import TYPE_CHECKING
 from angr.ailment import AILBlockRewriter, AILBlockViewer, UnaryOp
 from angr.ailment.block import Block
 from angr.ailment.expression import (
+    ITE,
+    BasePointerOffset,
     BinaryOp,
     Call,
+    ComboRegister,
     Const,
     Convert,
     DirtyExpression,
     Expression,
+    Extract,
     FunctionLikeMacro,
+    Insert,
+    IRegister,
     Load,
     MultiStatementExpression,
     Phi,
     Register,
+    Reinterpret,
+    StackBaseOffset,
+    StringLiteral,
     Tmp,
+    VEXCCallExpression,
     VirtualVariable,
     VirtualVariableCategory,
 )
-from angr.ailment.statement import Assignment, ConditionalJump, Statement
+from angr.ailment.statement import CAS, Assignment, ConditionalJump, Statement, Store
 from angr.rustylib.ailment import Statement as _RustStatement  # pylint:disable=import-error,no-name-in-module
 
 if TYPE_CHECKING:
@@ -38,7 +48,7 @@ _PURE_DIRTY_HELPERS = frozenset({"x86g_dirtyhelper_loadF80le", "amd64g_dirtyhelp
 class BlockDefs:
     """Same-block definition maps: VirtualVariable id and Tmp index -> defining expression (last assignment wins)."""
 
-    __slots__ = ("all_defs", "stmt_has_call", "tmps", "vvars")
+    __slots__ = ("all_defs", "fsw_source", "stmt_has_call", "tmps", "vvars")
 
     def __init__(self, statements: Sequence[Statement] = (), all_defs: GraphVVarDefs | None = None):
         self.vvars: dict[int, Expression] = {}
@@ -47,6 +57,8 @@ class BlockDefs:
         self.stmt_has_call: dict[int, bool] = {}
         # whole-graph definitions, consulted after the block-local ones
         self.all_defs = all_defs
+        # Whether the block may hold an x87 status-word source. None means not yet known.
+        self.fsw_source: bool | None = None
         for stmt in statements:
             if isinstance(stmt, Assignment):
                 if isinstance(stmt.dst, VirtualVariable):
@@ -137,30 +149,446 @@ class GraphVVarDefs(Mapping[int, Expression]):
     any block the vvar is used in. Built on first lookup.
     """
 
-    __slots__ = ("_defs", "_graph", "_resolved")
+    __slots__ = (
+        "_deflocs",
+        "_defs",
+        "_frame_info",
+        "_graph",
+        "_multi",
+        "_philocs",
+        "_phis",
+        "_resolved",
+        "_stmt_pos",
+        "bool_value_memo",
+        "known_bits_memo",
+        "phi_known_bits",
+    )
 
     def __init__(self, graph: networkx.DiGraph):
         self._graph = graph
         # varid -> (definition, Tmp definitions of its block, register offset of the vvar or None)
         self._defs: dict[int, tuple[Expression, dict[int, Expression], int | None]] | None = None
         self._resolved: dict[int, Expression | None] = {}
+        # varid -> `(bits, source vvars)` of the vvars whose only definition is a phi. An undefined source is None.
+        self._phis: dict[int, tuple[int, list[VirtualVariable | None]]] = {}
+        # varid -> `(known zeros, known ones)`, which value-level analyses fill
+        self.known_bits_memo: dict[int, tuple[int, int]] = {}
+        # varid -> `(known zeros, known ones)` of the vvars defined by a phi
+        self.phi_known_bits: dict[int, tuple[int, int]] | None = None
+        # varid -> the defined value as a function of one boolean for SingleBoolToITE, or a failure marker
+        self.bool_value_memo: dict[int, object] = {}
+        # varid -> `(block, statement index)` of the definitions in `_defs`
+        self._deflocs: dict[int, tuple[Block, int]] = {}
+        # varid -> `(block, statement index, source blocks)` of the phis in `_phis`
+        self._philocs: dict[int, tuple[Block, int, list[Block | None]]] = {}
+        # ids of the vvars defined more than once
+        self._multi: set[int] = set()
+        self._frame_info = None
+        # node -> id of each of its statements -> index
+        self._stmt_pos: dict[Block, dict[int, int]] = {}
+
+    def def_location(self, varid: int) -> tuple[Block, int] | None:
+        self._build()
+        return self._deflocs.get(varid)
+
+    def phi_location(self, varid: int) -> tuple[Block, int] | None:
+        """Return `(block, statement index)` of the phi that is the only definition of the vvar."""
+        self._build()
+        loc = self._philocs.get(varid)
+        return None if loc is None else loc[:2]
+
+    def on_every_path(self, loc: tuple[Block, int], block: Block, stmt_idx: int) -> bool:
+        """Check whether every path from the function entry to `(block, stmt_idx)` runs through `loc`."""
+        def_block, def_idx = loc
+        if block is def_block and def_idx < stmt_idx:
+            return True
+        seen = {block}
+        work = [block]
+        while work:
+            preds = list(self._graph.predecessors(work.pop()))
+            if not preds:
+                return False
+            for pred in preds:
+                if pred is not def_block and pred not in seen:
+                    seen.add(pred)
+                    work.append(pred)
+        return True
+
+    def stack_read_holds(self, vvar: VirtualVariable, block: Block, stmt_idx: int, frame_regs) -> bool:
+        """
+        Check whether the stack variable read at `(block, stmt_idx)` still holds the value from its definition or phi.
+        The definition must be on every path to the read, and no statement in between may write the stack variable.
+        """
+        loc = self.def_location(vvar.varid) or self.phi_location(vvar.varid)
+        return (
+            frame_regs is not None
+            and loc is not None
+            and self.on_every_path(loc, block, stmt_idx)
+            and not self.stack_read_clobbered(vvar, block, stmt_idx, frame_regs, phi=True)
+        )
+
+    def redefined(self, varid: int) -> bool:
+        """Check whether the vvar has more than one definition, so the graph is not in SSA form for the vvar."""
+        self._build()
+        return varid in self._multi
+
+    def phi_source_ends(self, varid: int) -> list[tuple[Block, int] | None]:
+        """Return where each source of a phi in `phi_sources()` is read, which is the end of the source block."""
+        self._build()
+        return [None if b is None else (b, len(b.statements)) for b in self._philocs[varid][2]]
+
+    def _frame_writes(self, frame_regs):
+        """Return `(escape sites, wild writers, frame writes, nodes by key)` of the graph for `stack_read_clobbered`."""
+        if self._frame_info is None:
+            # pylint:disable=import-outside-toplevel
+            from angr.analyses.decompiler.block_walkers import PURE_INTRINSIC_CALLS
+            from angr.analyses.s_propagator import (
+                _FLAG_HELPER_CALLS,
+                _addr_region,
+                _frame_addr,
+                _FrameEscapeCollector,
+            )
+
+            collector = _FrameEscapeCollector(frame_regs, PURE_INTRINSIC_CALLS | _FLAG_HELPER_CALLS)
+            sites: dict[Block, list[tuple[int, tuple[float, float]]]] = {}
+            # statements that may write any slot whose address escaped
+            writers: dict[Block, list[int]] = {}
+            # `(statement index, start, end, full)` of the frame bytes that a statement writes.
+            # `full` tells whether the statement writes all of `[start, end)` with its value.
+            frame_writes: dict[Block, list[tuple[int, float, float, bool]]] = {}
+            # `(varid, depth)` -> known bits of the register variables in store indices
+            index_bits: dict[tuple[int, int], tuple[int, int]] = {}
+            for block in self._graph.nodes():
+                for idx, stmt in enumerate(block.statements):
+                    collector.reset()
+                    collector.walk_statement(stmt, block, idx)
+                    for addr in collector.escaped:
+                        # object bounds are unknown, so the address may reach its whole side of the frame base
+                        for off in set(addr) - {None} or {None}:
+                            sites.setdefault(block, []).append((idx, self._side(off, _addr_region)))
+                    wild = collector.writes
+                    if isinstance(stmt, (Store, CAS)):
+                        addr = _frame_addr(stmt.addr, frame_regs)
+                        if addr is not None:
+                            size = stmt.size if isinstance(stmt, Store) else None
+                            offsets = None if addr[0] is not None or size is None else self._frame_offsets(stmt.addr)
+                            if offsets is None:
+                                bound = None if size is None else self._indexed_region(stmt.addr, size, index_bits)
+                                if bound is not None:
+                                    regions = [(*bound, False)]
+                                elif addr[0] is None:
+                                    regions = [(*self._side(addr[1], _addr_region), False)]
+                                else:
+                                    regions = [(*_addr_region(addr, size), False)]
+                            else:
+                                regions = [(off, off + size, True) for off in offsets]
+                            frame_writes.setdefault(block, []).extend((idx, *region) for region in regions)
+                        elif not isinstance(stmt.addr, Const):
+                            # the store goes through a pointer that may hold any escaped frame address
+                            wild = True
+                    elif (
+                        isinstance(stmt, Assignment)
+                        and isinstance(stmt.dst, VirtualVariable)
+                        and stmt.dst.was_stack
+                        and not isinstance(stmt.src, Phi)
+                    ):
+                        dst = stmt.dst
+                        frame_writes.setdefault(block, []).append(
+                            (idx, dst.stack_offset, dst.stack_offset + dst.size, True)
+                        )
+                    if wild:
+                        writers.setdefault(block, []).append(idx)
+            self._frame_info = (
+                sites,
+                writers,
+                frame_writes,
+                {(block.addr, block.idx): block for block in self._graph.nodes()},
+            )
+        return self._frame_info
+
+    def stack_read_clobbered(
+        self, vvar: VirtualVariable, use_block: Block, use_idx: int, frame_regs, phi: bool = False
+    ) -> bool:
+        """
+        Check whether a statement on some path from the definition of the stack variable to its read at
+        `(use_block, use_idx)` may write the slot.
+        A store to a frame address that overlaps the slot may write the slot, and so may the definition of a stack
+        variable that overlaps the slot. A call or a store through a pointer may write the slot when a frame address
+        on the same side of the frame base has escaped.
+        When `phi` is True, a variable defined by a phi counts as defined at the phi.
+        """
+        loc = self.def_location(vvar.varid)
+        if loc is None and phi and vvar.varid in self._philocs:
+            loc = self._philocs[vvar.varid][:2]
+        if loc is None:
+            return True
+        self._frame_writes(frame_regs)
+        sites, writers, frame_writes, nodes = self._frame_info
+        if not writers and not frame_writes:
+            return False
+        use_node = nodes.get((use_block.addr, use_block.idx))
+        if use_node is None:
+            return True
+        if use_node is not use_block:
+            # `use_block` is a rewritten copy of the node with statements removed or replaced. We place the read
+            # before the first statement at or after the read that the node still holds.
+            pos = self._stmt_pos.get(use_node)
+            if pos is None:
+                pos = self._stmt_pos[use_node] = {id(stmt): i for i, stmt in enumerate(use_node.statements)}
+            use_idx = next(
+                (pos[id(stmt)] for stmt in use_block.statements[use_idx:] if id(stmt) in pos), len(use_node.statements)
+            )
+        def_block, def_idx = loc
+        lo, hi = vvar.stack_offset, vvar.stack_offset + vvar.size
+        # writers between the definition and the read, plus writers after the read when a loop runs the read again
+        between = []
+        visited = set()
+        queue = [(use_node, True)]
+        while queue:
+            block, initial = queue.pop()
+            if initial:
+                end = use_idx
+            else:
+                if block in visited:
+                    continue
+                visited.add(block)
+                end = len(block.statements)
+            start = def_idx + 1 if block is def_block else 0
+            for i, wlo, whi, _ in frame_writes.get(block, ()):
+                if start <= i < end and wlo < hi and lo < whi:
+                    return True
+            between += [(block, i) for i in writers.get(block, ()) if start <= i < end]
+            if block is not def_block:
+                queue.extend((pred, False) for pred in self._graph.predecessors(block))
+        if not between:
+            return False
+        first_escape = {}
+        for block, block_sites in sites.items():
+            idxs = [idx for idx, (rlo, rhi) in block_sites if rlo < hi and lo < rhi]
+            if idxs:
+                first_escape[block] = min(idxs)
+        if not first_escape:
+            return False
+        if any(first_escape.get(block, i + 1) <= i for block, i in between):
+            return True
+        # look for an escape in a block that can reach a writer
+        seen = set()
+        queue = [pred for block, _ in between for pred in self._graph.predecessors(block)]
+        while queue:
+            block = queue.pop()
+            if block in seen:
+                continue
+            seen.add(block)
+            if block in first_escape:
+                return True
+            queue.extend(self._graph.predecessors(block))
+        return False
+
+    def stack_slot_writers(
+        self, vvar: VirtualVariable, use_block: Block, use_idx: int, frame_regs, may_write_frame=None
+    ) -> list[tuple[Block, int]] | None:
+        """
+        Return the statements between the definition or phi of the stack variable and its read at
+        `(use_block, use_idx)` that may write the slot. Each returned statement writes the whole slot with its own
+        value, as a definition of the same slot or a store at exactly the offset and size of the slot.
+        Return None when the slot may hold anything else. This happens with a partial write, a store whose reach
+        covers the slot, a call or a store through a pointer after the address of the slot escaped, or a path to the
+        read that misses the definition.
+        `may_write_frame(block, idx, lo, hi)` tells whether a call or store may write the bytes `[lo, hi)` of the frame.
+        """
+        loc = self.def_location(vvar.varid) or self.phi_location(vvar.varid)
+        if frame_regs is None or loc is None or not self.on_every_path(loc, use_block, use_idx):
+            return None
+        sites, writers, frame_writes, nodes = self._frame_writes(frame_regs)
+        use_node = nodes.get((use_block.addr, use_block.idx))
+        if use_node is not use_block:
+            return None
+        def_block, def_idx = loc
+        lo, hi = vvar.stack_offset, vvar.stack_offset + vvar.size
+        found: list[tuple[Block, int]] = []
+        between = []
+        visited = set()
+        queue = [(use_node, True)]
+        while queue:
+            block, initial = queue.pop()
+            if initial:
+                end = use_idx
+            else:
+                if block in visited:
+                    continue
+                visited.add(block)
+                end = len(block.statements)
+            start = def_idx + 1 if block is def_block else 0
+            for i, wlo, whi, exact in frame_writes.get(block, ()):
+                if start <= i < end and wlo < hi and lo < whi:
+                    if not (exact and (wlo, whi) == (lo, hi)):
+                        return None
+                    found.append((block, i))
+            between += [
+                (block, i)
+                for i in writers.get(block, ())
+                if start <= i < end and (may_write_frame is None or may_write_frame(block, i, lo, hi))
+            ]
+            if block is not def_block:
+                queue.extend((pred, False) for pred in self._graph.predecessors(block))
+        if between and self._escape_reaches(between, lo, hi, sites):
+            return None
+        return found
+
+    def _escape_reaches(self, between, lo: int, hi: int, sites) -> bool:
+        """Check whether an address of a slot overlapping `[lo, hi)` escapes before one of the writers in `between`."""
+        first_escape = {}
+        for block, block_sites in sites.items():
+            idxs = [idx for idx, (rlo, rhi) in block_sites if rlo < hi and lo < rhi]
+            if idxs:
+                first_escape[block] = min(idxs)
+        if not first_escape:
+            return False
+        if any(first_escape.get(block, i + 1) <= i for block, i in between):
+            return True
+        seen = set()
+        queue = [pred for block, _ in between for pred in self._graph.predecessors(block)]
+        while queue:
+            block = queue.pop()
+            if block in seen:
+                continue
+            seen.add(block)
+            if block in first_escape:
+                return True
+            queue.extend(self._graph.predecessors(block))
+        return False
+
+    @staticmethod
+    def _side(off: int | None, addr_region) -> tuple[float, float]:
+        """
+        Return the side of the frame base that an address at frame offset `off` may point into. `off` is None when
+        the offset is unknown. The frame base is one past the last local and also the first incoming argument, so
+        the frame base belongs to both sides.
+        """
+        return addr_region((None, off or None), None)
+
+    def _indexed_region(
+        self, addr: Expression, size: int, memo: dict[tuple[int, int], tuple[int, int]]
+    ) -> tuple[int, int] | None:
+        """
+        Return the frame bytes that a store at a frame address plus an index may write, when the known bits of the
+        index give a bound. An index whose top bit is clear writes nothing below the address that the index is added
+        to. Return None when there is no bound.
+        `memo` holds the bits of the register variables already walked, by the depth at which they were reached.
+        """
+        from angr.analyses.decompiler.peephole_optimizations.known_bits import (  # pylint:disable=import-outside-toplevel
+            known_bits,
+        )
+
+        bits = addr.bits
+        mask = (1 << bits) - 1
+
+        def resolve(vvar: VirtualVariable, depth: int) -> tuple[int, int]:
+            key = vvar.varid, depth
+            found = memo.get(key)
+            if found is None:
+                src = None if vvar.was_stack else self.get(vvar.varid)
+                found = memo[key] = (0, 0) if src is None or src.bits != vvar.bits else known_bits(src, resolve, depth)
+            return found
+
+        def split(expr: Expression) -> tuple[int | None, int] | None:
+            # return `(frame offset including constant terms, largest sum of the other terms)`
+            if isinstance(expr, StackBaseOffset):
+                return expr.offset, 0
+            if isinstance(expr, UnaryOp):
+                if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable) and expr.operand.was_stack:
+                    return expr.operand.stack_offset, 0
+                return None
+            if expr.bits != bits:
+                return None
+            if isinstance(expr, BinaryOp) and expr.op == "Add":
+                a, b = (split(op) for op in expr.operands)
+                if a is None or b is None or (a[0] is not None and b[0] is not None):
+                    return None
+                return (b[0] if a[0] is None else a[0]), a[1] + b[1]
+            zeros, _ = known_bits(expr, resolve)
+            return None, ~zeros & mask
+
+        found = split(addr)
+        if found is None or found[0] is None or found[1] >> (bits - 1):
+            return None
+        return found[0], found[0] + found[1] + size
+
+    def _frame_offsets(self, addr: Expression) -> set[int] | None:
+        """
+        Return the frame offsets that an indexed frame address may take when its index is one of finitely many
+        constants. We accept sums of constants, selects of constants, and register variables defined as sums or
+        selects of constants. Return None when the offsets are unknown.
+        """
+        bits = addr.bits
+        mask = (1 << bits) - 1
+
+        def values(expr: Expression, seen: frozenset[int]) -> set[int] | None:
+            if isinstance(expr, Const):
+                return {expr.value_int & mask} if isinstance(expr.value, int) else None
+            if isinstance(expr, StackBaseOffset):
+                return {expr.offset & mask}
+            if isinstance(expr, UnaryOp) and expr.op == "Reference":
+                operand = expr.operand
+                if isinstance(operand, VirtualVariable) and operand.was_stack:
+                    return {operand.stack_offset & mask}
+                return None
+            if expr.bits != bits:
+                return None
+            if isinstance(expr, ITE):
+                t, f = values(expr.iftrue, seen), values(expr.iffalse, seen)
+                return None if t is None or f is None else t | f
+            if isinstance(expr, BinaryOp) and expr.op in {"Add", "Sub"}:
+                a, b = (values(op, seen) for op in expr.operands)
+                if a is None or b is None:
+                    return None
+                sign = 1 if expr.op == "Add" else -1
+                return {(x + sign * y) & mask for x in a for y in b}
+            if isinstance(expr, VirtualVariable) and not expr.was_stack and expr.varid not in seen:
+                src = self.get(expr.varid)
+                if src is not None:
+                    return values(src, seen | {expr.varid})
+            return None
+
+        found = values(addr, frozenset())
+        if found is None:
+            return None
+        return {v - (1 << bits) if v >> (bits - 1) else v for v in found}
 
     def _build(self) -> dict[int, tuple[Expression, dict[int, Expression], int | None]]:
         if self._defs is None:
             defs: dict[int, tuple[Expression, dict[int, Expression], int | None] | None] = {}
+            phis: dict[int, tuple[int, list[VirtualVariable | None]] | None] = {}
+            nodes = {(block.addr, block.idx): block for block in self._graph.nodes()}
             for block in self._graph.nodes():
                 tmps = BlockDefs(block.statements).tmps
-                for stmt in block.statements:
+                for idx, stmt in enumerate(block.statements):
                     if isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable):
                         dst = stmt.dst
+                        if dst.varid in defs:
+                            phis[dst.varid] = None
+                            self._multi.add(dst.varid)
+                        elif isinstance(stmt.src, Phi):
+                            phis[dst.varid] = (dst.bits, [v for _, v in stmt.src.src_and_vvars])
+                            self._philocs[dst.varid] = block, idx, [nodes.get(k) for k, _ in stmt.src.src_and_vvars]
                         # a second definition (even within one block) disqualifies the vvar
                         if dst.varid in defs or isinstance(stmt.src, Phi):
                             defs[dst.varid] = None
                         else:
                             reg = dst.oident if dst.category == VirtualVariableCategory.REGISTER else None
                             defs[dst.varid] = (stmt.src, tmps, reg)
+                            self._deflocs[dst.varid] = block, idx
             self._defs = {varid: d for varid, d in defs.items() if d is not None}
+            self._phis = {varid: srcs for varid, srcs in phis.items() if srcs is not None}
+            # we only keep the locations of the unique definitions
+            self._deflocs = {varid: loc for varid, loc in self._deflocs.items() if varid in self._defs}
+            self._philocs = {varid: loc for varid, loc in self._philocs.items() if varid in self._phis}
         return self._defs
+
+    def phi_sources(self) -> Mapping[int, tuple[int, list[VirtualVariable | None]]]:
+        """Return a mapping from varid to `(bits, source vvars)` for the vvars whose only definition is a phi."""
+        self._build()
+        return self._phis
 
     def _resolve(self, varid: int) -> Expression | None:
         if varid in self._resolved:
@@ -177,6 +605,20 @@ class GraphVVarDefs(Mapping[int, Expression]):
                 expr = src
         self._resolved[varid] = expr
         return expr
+
+    def value_def(self, varid: int) -> Expression | None:
+        """
+        Return the defining expression as written.
+        The expression is only good for properties of the defined value such as known bits. Do not move the
+        expression elsewhere.
+        """
+        d = self._build().get(varid)
+        return None if d is None else d[0]
+
+    def definition(self, varid: int) -> tuple[Expression, dict[int, Expression]] | None:
+        """Return the defining expression as written and the Tmp definitions of its block."""
+        d = self._build().get(varid)
+        return None if d is None else (d[0], d[1])
 
     def register_offset(self, varid: int) -> int | None:
         d = self._build().get(varid)
@@ -237,6 +679,70 @@ def dirty_has_side_effects(expr: DirtyExpression) -> bool:
     duplicated nor moved. Placeholders for unsupported operations and the 80-bit load are pure.
     """
     return expr.mfx is not None and expr.callee not in _PURE_DIRTY_HELPERS
+
+
+_SIDE_EFFECT_FREE_ATOMS = (
+    Const,
+    VirtualVariable,
+    Tmp,
+    Register,
+    ComboRegister,
+    IRegister,
+    StackBaseOffset,
+    StringLiteral,
+    Phi,
+)
+_pure_call_targets: frozenset[str] | None = None
+
+
+def is_side_effect_free(expr: Expression) -> bool:
+    """
+    Check whether evaluating `expr` zero, one or two times in one statement makes no observable difference.
+    We reject calls other than pure intrinsics and flag helpers, dirty helpers with side effects, and expression
+    classes that we do not know.
+    """
+    global _pure_call_targets  # pylint:disable=global-statement
+    if isinstance(expr, _SIDE_EFFECT_FREE_ATOMS):
+        return True
+    if isinstance(expr, BinaryOp):
+        return is_side_effect_free(expr.operands[0]) and is_side_effect_free(expr.operands[1])
+    if isinstance(expr, (UnaryOp, Convert, Reinterpret)):
+        return is_side_effect_free(expr.operand)
+    if isinstance(expr, Load):
+        return (
+            is_side_effect_free(expr.addr)
+            and (expr.guard is None or is_side_effect_free(expr.guard))
+            and (expr.alt is None or is_side_effect_free(expr.alt))
+        )
+    if isinstance(expr, ITE):
+        return is_side_effect_free(expr.cond) and is_side_effect_free(expr.iftrue) and is_side_effect_free(expr.iffalse)
+    if isinstance(expr, Extract):
+        return is_side_effect_free(expr.base) and is_side_effect_free(expr.offset)
+    if isinstance(expr, Insert):
+        return is_side_effect_free(expr.base) and is_side_effect_free(expr.offset) and is_side_effect_free(expr.value)
+    if isinstance(expr, VEXCCallExpression):
+        return all(is_side_effect_free(o) for o in expr.operands)
+    if isinstance(expr, BasePointerOffset):
+        return not isinstance(expr.base, Expression) or is_side_effect_free(expr.base)
+    if isinstance(expr, DirtyExpression):
+        return (
+            not dirty_has_side_effects(expr)
+            and (expr.guard is None or is_side_effect_free(expr.guard))
+            and all(is_side_effect_free(o) for o in expr.operands)
+        )
+    if isinstance(expr, Call):
+        if _pure_call_targets is None:
+            # pylint:disable=import-outside-toplevel
+            from angr.analyses.decompiler.block_walkers import PURE_INTRINSIC_CALLS
+            from angr.analyses.s_propagator import _FLAG_HELPER_CALLS
+
+            _pure_call_targets = PURE_INTRINSIC_CALLS | _FLAG_HELPER_CALLS
+        return (
+            isinstance(expr.target, str)
+            and expr.target in _pure_call_targets
+            and all(is_side_effect_free(a) for a in expr.args or ())
+        )
+    return False
 
 
 def is_phi_assignment(stmt: Statement) -> bool:

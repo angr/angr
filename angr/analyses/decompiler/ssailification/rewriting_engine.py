@@ -81,9 +81,17 @@ class SimEngineSSARewriting(
         stackvars: bool = False,
         fail_fast: bool = False,
         clobber_defs_by_loc: dict[tuple[int, int, int], list[Def]] | None = None,
+        stack_clobber_reach: dict[Def, tuple[int, int]] | None = None,
+        fp80_stack_offsets: set[int] | None = None,
+        pre_start_bases: dict[int, int] | None = None,
     ):
         super().__init__(project)
+        # Stack offsets with a 10-byte x87 access. With None, we treat every 10-byte stack variable as a long double.
+        self.fp80_stack_offsets = fp80_stack_offsets
+        # frame offset -> start of the next stack object, for offsets that are only used to access that object
+        self.pre_start_bases = pre_start_bases if pre_start_bases is not None else {}
         self.clobber_defs_by_loc = clobber_defs_by_loc if clobber_defs_by_loc is not None else {}
+        self.stack_clobber_reach = stack_clobber_reach if stack_clobber_reach is not None else {}
         # (block addr, block idx) -> (position, count) of the phi statements the rewriting analysis inserted
         self.phi_insertions: dict[tuple[int, int], tuple[int, int]] = {}
 
@@ -159,17 +167,32 @@ class SimEngineSSARewriting(
         if clobber_defs and result is None:
             result = stmt.copy()
         clobber_tag: list[int] = []
+        stack_clobber_tag: list[int] = []
+        # the versions of the stack variables that this call may write, which the callee may read first
+        stack_reads: set[int] = set()
+        stack_pieces: dict[Def, list[tuple[int, int]]] = {}
+        for clobber_def in clobber_defs:
+            if isinstance(clobber_def, StackBaseOffset) and (udef := self.def_to_udef.get(clobber_def)) is not None:
+                stack_pieces[clobber_def] = self._stack_clobber_pieces(clobber_def, udef, stack_reads)
         # create the vvars that this call clobbers
         for clobber_def in clobber_defs:
-            vvar = self._expr_to_vvar(clobber_def, True)
-            clobber_tag += [vvar.varid, vvar.reg_offset, vvar.bits]
+            pieces = stack_pieces.get(clobber_def)
+            vvar = self._expr_to_vvar(clobber_def, pieces is None)
+            for lo, hi in pieces or ():
+                self.state.stackvars.assign(lo, hi, vvar)
+            if vvar.was_stack:
+                stack_clobber_tag += [vvar.varid, vvar.stack_offset, vvar.bits]
+            else:
+                clobber_tag += [vvar.varid, vvar.reg_offset, vvar.bits]
         if isinstance(result, tuple):
-            return tuple(self._tag_defs(rstmt, clobber_tag) for rstmt in result)
+            return tuple(self._tag_defs(rstmt, clobber_tag, stack_clobber_tag, stack_reads) for rstmt in result)
         if isinstance(result, Statement):
-            return self._tag_defs(result, clobber_tag)
+            return self._tag_defs(result, clobber_tag, stack_clobber_tag, stack_reads)
         return result
 
-    def _tag_defs(self, stmt: Statement, clobber_tag: list[int]) -> Statement:
+    def _tag_defs(
+        self, stmt: Statement, clobber_tag: list[int], stack_clobber_tag: list[int], stack_reads: set[int]
+    ) -> Statement:
         tags = dict(stmt.tags)
         if self._extra_defs:
             tags["extra_defs"] = self._extra_defs
@@ -177,7 +200,36 @@ class SimEngineSSARewriting(
             tags.pop("extra_defs", None)
         if clobber_tag:
             tags["clobber_defs"] = clobber_tag
+        if stack_clobber_tag:
+            tags["clobber_stack_defs"] = stack_clobber_tag
+            if stack_reads:
+                tags["clobber_stack_reads"] = sorted(stack_reads)
         return stmt.copy_with(tags=tags) if tags != stmt.tags else stmt
+
+    def _stack_clobber_pieces(self, cdef: Def, udef, reads: set[int]) -> list[tuple[int, int]]:
+        """
+        Return the bytes of the variable `udef` that the call's version of the variable replaces.
+        These are the bytes that earlier versions of the variable hold, the bytes that no variable holds, and all bytes
+        that the callee may access.
+        We add the replaced versions to `reads`.
+        """
+        _, off, size = udef
+        end = off + size
+        rlo, rhi = self.stack_clobber_reach.get(cdef, (off, end))
+        pieces: list[tuple[int, int]] = []
+        cur = off
+        for s, e, holder in self.state.stackvars.overlapping(off, end):
+            s, e = max(s, off), min(e, end)
+            if cur < s:
+                pieces.append((cur, s))
+            same_var = holder.was_stack and holder.stack_offset == off and holder.size == size
+            if same_var or (s < rhi and rlo < e):
+                pieces.append((s, e))
+                reads.add(holder.varid)
+            cur = e
+        if cur < end:
+            pieces.append((cur, end))
+        return pieces
 
     def _handle_expr_VirtualVariable(self, expr):
         return None
@@ -623,6 +675,20 @@ class SimEngineSSARewriting(
         if expr in self.incomplete_defs and expr.offset in self.state.stackvars:
             self.def_to_udef.pop(expr, None)
 
+        if (
+            expr not in self.def_to_udef
+            and (start := self.pre_start_bases.get(expr.offset)) is not None
+            and (next_vvar := self.state.stackvars.get(start)) is not None
+            and next_vvar.stack_offset == start
+        ):
+            # we express this address relative to the stack object that it is used to access
+            refers = UnaryOp(expr.idx, "Reference", next_vvar, bits=expr.bits, **expr.tags)
+            return BinaryOp(
+                expr.idx,
+                "Sub",
+                [refers, Const(self.ail_manager.next_atom(), start - expr.offset, refers.bits)],
+            )
+
         vvar = self._expr_to_vvar(expr, True)
         refers = UnaryOp(expr.idx, "Reference", vvar, bits=expr.bits, **expr.tags)
         if expr in self.def_to_udef:
@@ -785,6 +851,12 @@ class SimEngineSSARewriting(
     def _extern_def_covers(self, kind: str, offset: int) -> bool:
         return any(k == kind and off <= offset < off + size for k, off, size in self.extern_defs)
 
+    def int80_tags(self, stack_offset: int, size: int) -> dict:
+        # a 10-byte stack variable without an x87 access comes from overlapping integer slots and is not a long double
+        if size == 10 and self.fp80_stack_offsets is not None and stack_offset not in self.fp80_stack_offsets:
+            return {"int80": True}
+        return {}
+
     def _expr_to_vvar(self, expr: Def, def_is_implicit: bool, size_hint: int | None = None) -> VirtualVariable:
         # is this a use, not a def?
         if (udef := self.def_to_udef.get(expr, None)) is None:
@@ -836,7 +908,10 @@ class SimEngineSSARewriting(
             # limit the stack variable size
             size = MAX_STACK_VAR_SIZE
 
-        vvar = VirtualVariable(idx, varid, size * 8, category, oident, **(expr.tags | {"ins_addr": self.ins_addr}))
+        tags = expr.tags | {"ins_addr": self.ins_addr}
+        if kind == "stack":
+            tags |= self.int80_tags(offset, size)
+        vvar = VirtualVariable(idx, varid, size * 8, category, oident, **tags)
         if def_is_implicit:
             if kind == "stack":
                 self.state.stackvars.assign(offset, offset + size, vvar)
@@ -872,7 +947,7 @@ class SimEngineSSARewriting(
         # 80-bit variables only arise from x87 long double (fstpt/fldt), so
         # extracting 32 or 64 bits at offset 0 is always an FP narrowing
         # (e.g. fstpl truncating long double to double).
-        if vvar.bits == 80 and offset == 0 and size in (8, 4):
+        if vvar.bits == 80 and offset == 0 and size in (8, 4) and not vvar.tags.get("int80"):
             return Convert(
                 self.ail_manager.next_atom(),
                 vvar.bits,
@@ -892,6 +967,75 @@ class SimEngineSSARewriting(
             **orig_tags.tags,
         )
 
+    def _live_pieces(self, vvar: VirtualVariable, lo: int, hi: int):
+        """
+        Yield one piece for each run of bytes in `[lo, hi)` that a live variable holds.
+        Offsets are register offsets or stack offsets, depending on the category of vvar.
+        """
+        if vvar.category == VirtualVariableCategory.STACK:
+            for s, e, holder in self.state.stackvars.overlapping(lo, hi):
+                yield max(s, lo), min(e, hi), holder, holder.stack_offset
+        elif vvar.category == VirtualVariableCategory.REGISTER:
+            regs = self.state.registers
+            start, cur = lo, regs.get(lo)
+            for x in range(lo + 1, hi + 1):
+                nxt = regs.get(x) if x < hi else None
+                if x == hi or nxt is not cur:
+                    if cur is not None:
+                        yield start, x, cur, cur.reg_offset
+                    start, cur = x, nxt
+        else:
+            raise TypeError(vvar.category)
+
+    def _live_base(self, vvar: VirtualVariable, offset: int, size: int, endness) -> Expression | None:
+        """
+        Return the current value of the bytes of vvar that a write of `size` bytes at `offset` keeps.
+        We assemble the value from the live variables that hold these bytes.
+        Return None if no live variable holds any of these bytes.
+        """
+        lo = vvar.oident
+        hi = lo + vvar.size
+        pieces = []
+        for a, b in ((lo, lo + offset), (lo + offset + size, hi)):
+            if a < b:
+                for s, e, holder, holder_off in self._live_pieces(vvar, a, b):
+                    if holder_off <= s and e <= holder_off + holder.size:
+                        pieces.append((s, e, holder, holder_off))
+        if not pieces:
+            return None
+        holders = {id(p[2]) for p in pieces}
+        if len(holders) == 1:
+            _, _, holder, holder_off = pieces[0]
+            if holder_off <= lo and hi <= holder_off + holder.size:
+                if holder_off == lo and holder.size == vvar.size:
+                    return holder
+                return Extract(
+                    self.ail_manager.next_atom(),
+                    vvar.bits,
+                    holder,
+                    Const(self.ail_manager.next_atom(), lo - holder_off, 64),
+                    endness,
+                )
+        base: Expression = Const(self.ail_manager.next_atom(), 0, vvar.bits, uninitialized=True)
+        for s, e, holder, holder_off in pieces:
+            piece: Expression = holder
+            if e - s != holder.size:
+                piece = Extract(
+                    self.ail_manager.next_atom(),
+                    (e - s) * 8,
+                    holder,
+                    Const(self.ail_manager.next_atom(), s - holder_off, 64),
+                    endness,
+                )
+            base = Insert(
+                self.ail_manager.next_atom(),
+                base,
+                Const(self.ail_manager.next_atom(), s - lo, 64),
+                piece,
+                endness,
+            )
+        return base
+
     def _vvar_update(
         self, vvar: VirtualVariable, offset: int, value: Expression, orig_tags: Expression | Statement
     ) -> Assignment:
@@ -899,19 +1043,14 @@ class SimEngineSSARewriting(
         if value.bits == vvar.bits:
             combined = value
         else:
-            if vvar.category == VirtualVariableCategory.STACK:
-                base = self.state.stackvars.get(vvar.stack_offset, None)
-            elif vvar.category == VirtualVariableCategory.REGISTER:
-                base = self.state.registers.get(vvar.reg_offset, None)
-            else:
-                raise TypeError(vvar.category)
-            if base is None:
-                base = Const(self.ail_manager.next_atom(), 0, vvar.bits, uninitialized=True)
             endness = (
                 self.project.arch.memory_endness
                 if vvar.was_stack or (vvar.was_parameter and vvar.parameter_category == VirtualVariableCategory.STACK)
                 else self.project.arch.register_endness
             )
+            base = self._live_base(vvar, offset, value.size, endness)
+            if base is None:
+                base = Const(self.ail_manager.next_atom(), 0, vvar.bits, uninitialized=True)
             if base.bits < vvar.bits:
                 base = BinaryOp(
                     self.ail_manager.next_atom(),
@@ -933,6 +1072,7 @@ class SimEngineSSARewriting(
             # is always an FP promotion (e.g. tmp = (long double)x).
             if (
                 vvar.bits == 80
+                and not vvar.tags.get("int80")
                 and offset == 0
                 and value.bits in (32, 64)
                 and (base is None or (isinstance(base, Const) and base.tags.get("uninitialized")))

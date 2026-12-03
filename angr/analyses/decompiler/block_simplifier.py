@@ -160,6 +160,8 @@ class BlockSimplifier:
         cached_propagator=None,
         peephole_bundle: PeepholeOptimizationBundle | None = None,
         graph_defs: GraphVVarDefs | None = None,
+        *,
+        propagate_stack_addresses: bool = False,
     ):
         """
         :param block:   The AIL block to simplify. Setting it to None to skip calling self._analyze(), which is useful
@@ -169,6 +171,7 @@ class BlockSimplifier:
                         pass it to every BlockSimplifier they create.
         :param graph_defs:  Unique vvar definitions of the graph the block belongs to, for peephole optimizations that
                         see through definitions made in other blocks.
+        :param propagate_stack_addresses:   Fold stack addresses that are stored in stack variables into their uses.
         """
 
         self.project = project
@@ -181,6 +184,7 @@ class BlockSimplifier:
         self._type_hints = type_hints
         self._ail_manager = ail_manager
         self._graph_defs = graph_defs
+        self._propagate_stack_addresses = propagate_stack_addresses
 
         if peephole_bundle is None:
             peephole_bundle = PeepholeOptimizationBundle(
@@ -259,7 +263,9 @@ class BlockSimplifier:
                 subject=block,
                 func_addr=self.func_addr,
                 stack_pointer_tracker=self._stack_pointer_tracker,
+                graph_defs=self._graph_defs,
                 ail_manager=self._ail_manager,
+                propagate_stack_addresses=self._propagate_stack_addresses,
             )
         return self._propagator
 
@@ -346,7 +352,12 @@ class BlockSimplifier:
         replace_registers: bool = True,
         max_expr_depth: int | None = 13,
         max_stmt_size: int = 20_000,
+        depth_exempt: set[tuple[AILCodeLocation, int]] | None = None,
     ) -> tuple[bool, Block]:
+        """
+        :param depth_exempt: Pairs of `(use location, varid)` whose replacement ignores `max_expr_depth`. The
+                             caller guarantees that these replacements cannot blow up.
+        """
         new_statements = block.statements[::]
         replaced = False
 
@@ -381,6 +392,11 @@ class BlockSimplifier:
                     break
                 new = new.deep_copy(ail_manager)
                 stmt = new_statements[codeloc.stmt_idx]
+                exempt = (
+                    depth_exempt is not None
+                    and isinstance(old, VirtualVariable)
+                    and (codeloc, old.varid) in depth_exempt
+                )
                 if (
                     not replace_loads
                     and isinstance(old, Load)
@@ -433,6 +449,7 @@ class BlockSimplifier:
                             if (
                                 r
                                 and max_expr_depth is not None
+                                and not exempt
                                 and new.depth > 1
                                 and new_src.depth >= old.depth
                                 and new_src.depth > max_expr_depth
@@ -447,6 +464,7 @@ class BlockSimplifier:
                         if (
                             r
                             and max_expr_depth is not None
+                            and not exempt
                             and new.depth > 1
                             and new_stmt.depth >= stmt.depth
                             and new_stmt.depth > max_expr_depth - 1

@@ -10,17 +10,20 @@ from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.sim_type import SimTypeFloat
 
 from .base import PeepholeOptimizationExprBase
+from .known_bits import block_defs_resolver, known_bits
 
 _FP_WIDTHS = frozenset((32, 64, 80))
 
 
 class RemoveRedundantConversions(PeepholeOptimizationExprBase):
-    __slots__ = ()
+    __slots__ = ("_resolver", "_tmps")
 
     NAME = "Remove or rewrite redundant conversions around binary operators"
     expr_classes = (BinaryOp, Convert)
 
-    def optimize(self, expr: BinaryOp | Convert, **kwargs):
+    def optimize(self, expr: BinaryOp | Convert, block_defs=None, **kwargs):
+        self._resolver = block_defs_resolver(block_defs)
+        self._tmps = None if block_defs is None else block_defs.tmps
         if isinstance(expr, BinaryOp):
             return self._optimize_BinaryOp(expr)
         if isinstance(expr, Convert):
@@ -44,7 +47,34 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
             return None
         return Const(self.manager.next_atom(), struct.unpack("<I", packed)[0], from_bits, **const.tags)
 
+    def _narrow_sum(self, expr, bits: int) -> BinaryOp | None:
+        """
+        Get the low `bits` bits of `Add/Sub(Conv(bits->N, x), A)`, which is the sum of `x` and `A` at that width.
+        """
+        if not (isinstance(expr, BinaryOp) and expr.op in {"Add", "Sub"} and not expr.floating_point):
+            return None
+        op0, op1 = expr.operands
+        if not (
+            isinstance(op0, Convert)
+            and isinstance(op1, Const)
+            and isinstance(op1.value, int)
+            and op0.from_bits == bits
+            and op0.to_bits > bits >= 8
+            and Convert.TYPE_FP not in (op0.from_type, op0.to_type)
+        ):
+            return None
+        con = Const(op1.idx, op1.value & ((1 << bits) - 1), bits)
+        return BinaryOp(expr.idx, expr.op, [op0.operand, con], expr.signed, bits=bits, **expr.tags)
+
     def _optimize_BinaryOp(self, expr: BinaryOp):
+        if expr.op == "And" and isinstance(expr.operands[1], Const) and isinstance(expr.operands[1].value, int):
+            # (Conv(n->N, x) + A) & (2**n - 1)  ==>  Conv(n->N, x + A)
+            mask = expr.operands[1].value
+            bits = mask.bit_length()
+            if mask == (1 << bits) - 1:
+                narrow = self._narrow_sum(expr.operands[0], bits)
+                if narrow is not None:
+                    return Convert(self.manager.next_atom(), bits, expr.bits, False, narrow, **expr.tags)
         # TODO make this lhs/rhs agnostic
         if isinstance(expr.operands[0], Convert):  # noqa: SIM102
             # check: is the lhs convert an up-cast and is rhs a const?
@@ -112,26 +142,8 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                             **expr.tags,
                         )
 
-                elif (
-                    expr.op in {"Add", "Sub"}
-                    and from_bits >= 8
-                    and Convert.TYPE_FP not in (expr.operands[0].from_type, expr.operands[0].to_type)
-                ):
-                    # Add(Conv(32->64, expr), A) ==> Conv(32->64, Add(expr, A))
-                    # sub-byte operands (booleans) have no C type of that width; keep the wider add
-                    # a floating-point conversion stays outside: the rebuilt Convert and Add would be integer ones
-                    op0, op1 = expr.operands
-                    con = Const(op1.idx, op1.value, op0.from_bits)
-                    return Convert(
-                        op0.idx,
-                        op0.from_bits,
-                        op0.to_bits,
-                        op0.is_signed,
-                        BinaryOp(
-                            expr.idx, expr.op, [op0.operand, con], expr.signed, bits=op0.operand.bits, **expr.tags
-                        ),
-                        **op0.tags,
-                    )
+                # `Add(Conv(n->N, x), A)` is not `Conv(n->N, Add(x, A))` because the narrow sum drops the carry out of
+                # n bits. We keep the sum at the width where it is computed.
 
         # a more complex case
         # (Conv(expr) >> A) & B == C  ==>  (expr >> A) & B == C
@@ -206,6 +218,36 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
 
         return None
 
+    def _wide_op_fits(self, op: str, op0: Convert, op1: Convert, expr: Convert) -> bool:
+        """
+        Check whether `ext(trunc_n(a) op trunc_n(b))` equals `a op b` at the wide width.
+        This holds when `a` and `b` are n-bit values extended the way the result is, and the result fits n bits.
+        The ranges come from the shape of `a` and `b` and from the known-zero bits of their definitions.
+        """
+        n = expr.from_bits
+        if op0.to_type != Convert.TYPE_INT or op0.from_type != Convert.TYPE_INT:
+            return False
+        limit = 1 << (n - 1) if expr.is_signed else 1 << n
+        bounds = []
+        for conv in (op0, op1):
+            x = conv.operand
+            if expr.is_signed and isinstance(x, Convert) and x.is_signed and x.from_bits < n and x.to_bits == x.bits:
+                # `x` is a sign-extended narrow value
+                bounds.append(1 << (x.from_bits - 1))
+                continue
+            zeros = known_bits(x, getattr(self, "_resolver", None), tmps=getattr(self, "_tmps", None))[0]
+            if isinstance(x, Convert) and x.to_bits > x.from_bits and not x.is_signed:
+                zeros |= ((1 << x.bits) - 1) & ~((1 << x.from_bits) - 1)
+            bound = ((1 << x.bits) - 1) & ~zeros
+            if bound >= limit:
+                return False
+            bounds.append(bound)
+        if op == "Add" or (op == "Sub" and expr.is_signed):
+            return bounds[0] + bounds[1] < limit
+        if op == "Mul":
+            return bounds[0] * bounds[1] < limit
+        return False
+
     def _optimize_Convert(self, expr: Convert):
         operand_expr = expr.operand
         # Conv(big->small, Conv(small->big, x)) => x  (round-trip widening then narrowing)
@@ -268,6 +310,11 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                     floating_point=operand_expr.floating_point,
                     ins_addr=operand_expr.tags.get("ins_addr"),
                 )
+        if expr.to_bits < expr.from_bits and expr.from_type == expr.to_type == Convert.TYPE_INT:
+            # Conv(N->n, Conv(n->N, x) + A)  ==>  x + A at n bits
+            narrow = self._narrow_sum(operand_expr, expr.to_bits)
+            if narrow is not None:
+                return narrow
         if isinstance(operand_expr, BinaryOp) and not (
             operand_expr.floating_point and expr.from_type == Convert.TYPE_INT
         ):
@@ -289,21 +336,60 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                     and op0.to_bits == op1.to_bits
                     and expr.from_bits == op0.to_bits
                     and expr.to_bits == op1.from_bits
+                    # We fold a narrowing of widened operands. `Conv(16->64, Conv(64->16, a) + Conv(64->16, b))` is not
+                    # the 64-bit `a + b`, which carries out of bit 15, unless the operands are known to be small.
+                    # C code keeps the fold of a zero-extension anyway because idiom recognition downstream depends
+                    # on the wide form. Devirtualized VM code does not keep it because handlers add 16-bit halves of
+                    # unrelated values. We never fold a sign-extension unless the operands are known to be small.
+                    and (
+                        expr.to_bits < expr.from_bits
+                        or self._wide_op_fits(operand_expr.op, op0, op1, expr)
+                        or not (expr.is_signed or getattr(self.project, "vm_deobfuscation", False))
+                    )
                     # an int->float operand beside a float->float one: the fold would be an integer operation
                     and op0.from_type == op1.from_type == expr.to_type
                     and op0.to_type == op1.to_type == expr.from_type
-                    and (
-                        operand_expr.op not in {"Div", "DivMod", "Mod"}
-                        or op0.is_signed == op1.is_signed == operand_expr.signed
-                    )
                 ):
+                    signed = operand_expr.signed
+                    if operand_expr.op in {"Div", "DivMod", "Mod"} and operand_expr.floating_point:
+                        if not op0.is_signed == op1.is_signed == operand_expr.signed:
+                            return None
+                    elif operand_expr.op in {"Div", "DivMod", "Mod"}:
+                        # we fold only when both operands are extended with the signedness of the wide division
+                        if not bool(op0.is_signed) == bool(op1.is_signed) == bool(operand_expr.signed):
+                            return None
+                        signed = bool(op0.is_signed)
                     return BinaryOp(
                         operand_expr.idx,
                         operand_expr.op,
                         [op0.operand, op1.operand],
-                        operand_expr.signed,
+                        signed,
                         **operand_expr.tags,
                     )
+                if (
+                    operand_expr.op in {"Div", "Mod"}
+                    and not operand_expr.floating_point
+                    and expr.to_bits < expr.from_bits
+                    and isinstance(op0, Const)
+                    and isinstance(op0.value, int)
+                    and isinstance(op1, Convert)
+                    and op1.to_bits == expr.from_bits
+                    and op1.from_bits == expr.to_bits
+                    and op1.from_type == op1.to_type == Convert.TYPE_INT
+                    and bool(op1.is_signed) == bool(operand_expr.signed)
+                ):
+                    # a constant dividend extended the way the divisor is, such as cqto of a constant before idiv
+                    n = expr.to_bits
+                    low = op0.value & ((1 << n) - 1)
+                    ext = low - (1 << n) if op1.is_signed and low >> (n - 1) else low
+                    if ext & ((1 << expr.from_bits) - 1) == op0.value & ((1 << expr.from_bits) - 1):
+                        return BinaryOp(
+                            operand_expr.idx,
+                            operand_expr.op,
+                            [Const(op0.idx, low, n, **op0.tags), op1.operand],
+                            bool(op1.is_signed),
+                            **operand_expr.tags,
+                        )
             elif operand_expr.op == "Or" and expr.from_bits > expr.to_bits:
                 # Conv(64->32,((vvar_183{reg 128} & 0xffffffff00000000<64>)
                 #   | Conv(32->64, Load(addr=0x200002dc<32>, size=4, endness=Iend_LE))))

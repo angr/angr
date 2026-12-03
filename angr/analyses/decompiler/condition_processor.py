@@ -74,17 +74,43 @@ def _op_with_unified_size(op, conv: Callable, operand0, operand1, ins_addr: int,
     return op(conv(operand0, nobool=True, ins_addr=ins_addr), conv(operand1, nobool=True, ins_addr=ins_addr))
 
 
+def _unshared_name(name: str, condition, condition_mapping) -> str:
+    """
+    Find a variable name that the condition mapping does not use for a structurally different expression.
+    The repr of an AIL expression does not show the signedness of its operations.
+    """
+    candidate, n = name, 0
+    while True:
+        existing = condition_mapping.get(candidate)
+        if existing is None or existing.likes(condition):
+            return candidate
+        n += 1
+        candidate = f"{name}#{n}"
+
+
 def _dummy_bvs(condition, condition_mapping, name_suffix="", must_bool=False):
+    name = _unshared_name(f"ailexpr_{condition!r}{name_suffix}", condition, condition_mapping)
     if must_bool:
-        var = claripy.BoolS(f"ailexpr_{condition!r}{name_suffix}", explicit_name=True)
+        var = claripy.BoolS(name, explicit_name=True)
     else:
-        var = claripy.BVS(f"ailexpr_{condition!r}{name_suffix}", condition.bits, explicit_name=True)
+        var = claripy.BVS(name, condition.bits, explicit_name=True)
     condition_mapping[var.args[0]] = condition
     return var
 
 
+def _convert_kind(condition) -> str:
+    """
+    Describe the signedness and the types of a conversion.
+    """
+    kind = "s" if condition.is_signed else ""
+    if condition.from_type != ailment.Expr.Convert.TYPE_INT or condition.to_type != ailment.Expr.Convert.TYPE_INT:
+        kind += f"t{int(condition.from_type)}>{int(condition.to_type)}r{condition.rounding_mode}"
+    return kind
+
+
 def _dummy_bools(condition, condition_mapping, name_suffix=""):
-    var = claripy.BoolS(f"ailexpr_{condition!r}{name_suffix}", explicit_name=True)
+    name = _unshared_name(f"ailexpr_{condition!r}{name_suffix}", condition, condition_mapping)
+    var = claripy.BoolS(name, explicit_name=True)
     condition_mapping[var.args[0]] = condition
     return var
 
@@ -131,6 +157,10 @@ def _cmp_with_unified_size(op: Callable) -> Callable:
     return _cmp
 
 
+def _signed_or(signed_op, op, expr):
+    return signed_op if expr.signed and not expr.floating_point else op
+
+
 _ail2claripy_op_mapping = {
     "LogicalAnd": lambda expr, conv, _, ia, *args: claripy.And(
         conv(expr.operands[0], ins_addr=ia), conv(expr.operands[1], ins_addr=ia)
@@ -167,10 +197,11 @@ _ail2claripy_op_mapping = {
     "Mul": lambda expr, conv, _, ia, am: _op_with_unified_size(
         operator.mul, conv, expr.operands[0], expr.operands[1], ia, am
     ),
-    "Div": lambda expr, conv, _, ia, *args: (claripy.SDiv if expr.signed else operator.floordiv)(
+    # a signed integer division stays signed because `/` and `%` of claripy are unsigned
+    "Div": lambda expr, conv, _, ia, *args: _signed_or(claripy.SDiv, operator.truediv, expr)(
         conv(expr.operands[0], nobool=True, ins_addr=ia), conv(expr.operands[1], nobool=True, ins_addr=ia)
     ),
-    "Mod": lambda expr, conv, _, ia, *args: (claripy.SMod if expr.signed else operator.mod)(
+    "Mod": lambda expr, conv, _, ia, *args: _signed_or(claripy.SMod, operator.mod, expr)(
         conv(expr.operands[0], nobool=True, ins_addr=ia), conv(expr.operands[1], nobool=True, ins_addr=ia)
     ),
     "Not": lambda expr, conv, _, ia, *args: claripy.Not(conv(expr.operand, ins_addr=ia)),
@@ -908,6 +939,13 @@ class ConditionProcessor:
             return ailment.Expr.UnaryOp(self.ail_manager.next_atom(), op, r, **tags)
 
         def _cmp_reduce(op, cond_, tags):
+            if op in {"CmpEQ", "CmpNE"}:
+                # clarirs writes `(~x & (1 << k)) != 0` as `~x[k:k] != 0`. A one-bit complement becomes a bitwise NOT,
+                # which C promotes to a nonzero int, so we test the bit itself and flip the comparison.
+                for inv, other in (cond_.args, cond_.args[::-1]):
+                    if inv.op == "__invert__" and inv.size() == 1 and other.op == "BVV" and other.args[0] == 0:
+                        flipped = inv.args[0] == other if op == "CmpNE" else inv.args[0] != other
+                        return self.convert_claripy_bool_ast(flipped)
             # A bit test like `(base & 0b100) != 0` is canonicalized by clarirs into
             # `Extract(hi, lo, base) != 0`. Lowering that extract literally yields `(base >> lo) & mask`;
             # re-express the comparison against zero as the in-place mask `base & (mask << lo)` instead so
@@ -940,7 +978,10 @@ class ConditionProcessor:
         _mapping = {
             "Not": lambda cond_, tags: _unary_op_reduce("Not", cond_.args[0], tags),
             "__neg__": lambda cond_, tags: _unary_op_reduce("Neg", cond_.args[0], tags),
-            "__invert__": lambda cond_, tags: _unary_op_reduce("BitwiseNeg", cond_.args[0], tags),
+            # for one bit, `~b` is `!b`, because C promotes `~b` to an int that is never zero
+            "__invert__": lambda cond_, tags: _unary_op_reduce(
+                "Not" if cond_.size() == 1 else "BitwiseNeg", cond_.args[0], tags
+            ),
             "And": lambda cond_, tags: _binary_op_reduce("LogicalAnd", cond_.args, tags),
             "Or": lambda cond_, tags: _binary_op_reduce("LogicalOr", cond_.args, tags),
             "__le__": lambda cond_, tags: _binary_op_reduce("CmpLE", cond_.args, tags, signed=True),
@@ -957,8 +998,11 @@ class ConditionProcessor:
             "ULE": lambda cond_, tags: _binary_op_reduce("CmpLE", cond_.args, tags),
             "__eq__": lambda cond_, tags: _cmp_reduce("CmpEQ", cond_, tags),
             "__ne__": lambda cond_, tags: _cmp_reduce("CmpNE", cond_, tags),
-            "__add__": lambda cond_, tags: _binary_op_reduce("Add", cond_.args, tags, signed=False),
-            "__sub__": lambda cond_, tags: _binary_op_reduce("Sub", cond_.args, tags),
+            # for one bit, the sum and the difference are both the exclusive or
+            "__add__": lambda cond_, tags: _binary_op_reduce(
+                "Xor" if cond_.size() == 1 else "Add", cond_.args, tags, signed=False
+            ),
+            "__sub__": lambda cond_, tags: _binary_op_reduce("Xor" if cond_.size() == 1 else "Sub", cond_.args, tags),
             "__mul__": lambda cond_, tags: _binary_op_reduce("Mul", cond_.args, tags),
             "__xor__": lambda cond_, tags: _binary_op_reduce("Xor", cond_.args, tags),
             "__or__": lambda cond_, tags: _binary_op_reduce("Or", cond_.args, tags, signed=False),
@@ -1090,11 +1134,13 @@ class ConditionProcessor:
             # convert is special. if it generates a 1-bit variable, it should be treated as a BoolS
             if condition.to_bits == 1 and not nobool:
                 var_ = self.claripy_ast_from_ail_condition(condition.operands[0], ins_addr=ins_addr)
-                name = f"ailcond_Conv({condition.from_bits}->{condition.to_bits}, {var_.hash()})"
+                kind = _convert_kind(condition)
+                name = f"ailcond_Conv({condition.from_bits}->{kind}{condition.to_bits}, {var_.hash()})"
                 var = claripy.BoolS(name, explicit_name=True)
             else:
                 var_ = self.claripy_ast_from_ail_condition(condition.operands[0], ins_addr=ins_addr)
-                name = f"ailexpr_Conv({condition.from_bits}->{condition.to_bits}, {var_.hash()})"
+                kind = _convert_kind(condition)
+                name = f"ailexpr_Conv({condition.from_bits}->{kind}{condition.to_bits}, {var_.hash()})"
                 var = claripy.BVS(name, condition.to_bits, explicit_name=True)
             self._condition_mapping[var.args[0]] = condition
             return var
@@ -1172,14 +1218,20 @@ class ConditionProcessor:
             r = NotImplemented
 
         if isinstance(r, claripy.ast.Bool) and nobool:
-            r = claripy.BVS(f"ailexpr_from_bool_{r!r}", 1, explicit_name=True)
+            name = f"ailexpr_from_bool_{r!r}"
+            if r.op == "BoolV":
+                # the folded constant does not name the operands of the expression, so we name the variable after
+                # the AIL expression
+                name = _unshared_name(f"{name}_{condition!r}", condition, self._condition_mapping)
+            r = claripy.BVS(name, 1, explicit_name=True)
             self._condition_mapping[r.args[0]] = condition
 
         if r is NotImplemented:
+            name = _unshared_name(f"ailexpr_{condition!r}", condition, self._condition_mapping)
             if condition.bits == 1 and not nobool:
-                r = claripy.BoolS(f"ailexpr_{condition!r}", explicit_name=True)
+                r = claripy.BoolS(name, explicit_name=True)
             else:
-                r = claripy.BVS(f"ailexpr_{condition!r}", condition.bits, explicit_name=True)
+                r = claripy.BVS(name, condition.bits, explicit_name=True)
             self._condition_mapping[r.args[0]] = condition
         # don't lose tags, nor the floating-point flag of an FP comparison (claripy folds !(a == b) into a != b,
         # so the negation of an FP comparison annotates that comparison)

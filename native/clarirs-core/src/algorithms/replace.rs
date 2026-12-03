@@ -23,6 +23,19 @@ fn commutative_operands<'a, 'c>(op: &'a AstOp<'c>) -> Option<&'a [AstRef<'c>]> {
     }
 }
 
+/// `node` rebuilt over `children`, a leaf as is. Unlike [`AstNode::replace_many`], a rebuilt node
+/// drops its own annotations (the pre-#7748 rebuild, which the replacement solver's walks keep).
+fn rebuild_unannotated<'c>(
+    ctx: &'c Context<'c>,
+    node: &AstRef<'c>,
+    children: &[AstRef<'c>],
+) -> Result<AstRef<'c>, ClarirsError> {
+    if node.op().num_children() == 0 {
+        return Ok(node.clone());
+    }
+    ctx.make_ast(node.op().with_children(children))
+}
+
 /// A set of `from -> to` substitutions for [`AstNode::replace_many`].
 ///
 /// Besides whole-node matches, an entry whose `from` is an associative and
@@ -106,6 +119,9 @@ impl<'c> Extend<(AstRef<'c>, AstRef<'c>)> for Replacements<'c> {
         }
     }
 }
+
+/// The results of a replacement walk by node hash. `None` means that the result is the node itself.
+pub type ReplaceMemo<'c> = ahash::HashMap<u64, Option<AstRef<'c>>>;
 
 impl<'c> AstNode<'c> {
     /// Replaces every occurrence of `from` in this AST with `to`.
@@ -226,6 +242,118 @@ impl<'c> AstNode<'c> {
                     ),
                 }
             },
+            &GenericCache::default(),
+        )
+    }
+
+    /// Replaces the subtrees whose hash is a key of `replacements`. This is the hash-keyed
+    /// `replace_many` from before #7739/#7748, which does no operand-subset matching and no sort
+    /// check, and a rebuilt node drops its own annotations. The model cache uses this function.
+    pub fn replace_by_hash(
+        self: &Arc<Self>,
+        replacements: &HashMap<u64, AstRef<'c>>,
+    ) -> Result<AstRef<'c>, ClarirsError> {
+        if replacements.is_empty() {
+            return Ok(self.clone());
+        }
+
+        let ctx = self.context();
+        walk(
+            self.clone(),
+            |node| Ok(replacements.get(&node.hash()).cloned()),
+            |node, children| rebuild_unannotated(ctx, &node, children),
+            &GenericCache::default(),
+        )
+    }
+
+    /// [`replace_many`](Self::replace_many), or [`replace_many_loose`](Self::replace_many_loose)
+    /// when `loose` is set, with `memo` holding the results of the walk across calls.
+    /// The caller must keep `memo` valid for `replacements`.
+    /// A node that the walk returns unchanged is recorded as `None`.
+    pub fn replace_many_memo(
+        self: &Arc<Self>,
+        replacements: &HashMap<u64, AstRef<'c>>,
+        memo: &mut ReplaceMemo<'c>,
+        loose: bool,
+    ) -> Result<AstRef<'c>, ClarirsError> {
+        if replacements.is_empty() {
+            return Ok(self.clone());
+        }
+        let ctx = self.context();
+        let known = |memo: &ReplaceMemo<'c>, node: &AstRef<'c>| {
+            memo.get(&node.hash()).map(|r| r.clone().unwrap_or_else(|| node.clone()))
+        };
+        let record = |memo: &mut ReplaceMemo<'c>, node: &AstRef<'c>, result: &AstRef<'c>| {
+            let entry = if result.hash() == node.hash() { None } else { Some(result.clone()) };
+            memo.insert(node.hash(), entry);
+        };
+        // `(node, results of its finished children)`
+        let mut stack: Vec<(AstRef<'c>, Vec<AstRef<'c>>)> = vec![(self.clone(), Vec::new())];
+        let mut last: Option<AstRef<'c>> = None;
+        while let Some((node, mut done)) = stack.pop() {
+            if let Some(result) = last.take() {
+                done.push(result);
+            } else if done.is_empty() {
+                if let Some(result) = known(memo, &node) {
+                    last = Some(result);
+                    continue;
+                }
+                let found = match replacements.get(&node.hash()) {
+                    None if loose => replacements.get(&node.hash_without_annotations()),
+                    found => found,
+                };
+                if let Some(replacement) = found {
+                    record(memo, &node, replacement);
+                    last = Some(replacement.clone());
+                    continue;
+                }
+            }
+            let n = node.child_iter().len();
+            if done.len() < n {
+                let child = node.get_child(done.len()).unwrap();
+                stack.push((node, done));
+                stack.push((child, Vec::new()));
+            } else {
+                let result = match known(memo, &node) {
+                    Some(result) => result,
+                    None => {
+                        let result = rebuild_unannotated(ctx, &node, &done)?;
+                        record(memo, &node, &result);
+                        result
+                    }
+                };
+                last = Some(result);
+            }
+        }
+        last.ok_or(ClarirsError::EmptyTraversal)
+    }
+
+    /// [`replace_many`](Self::replace_many), but a node carrying annotations also matches
+    /// a replacement registered for its bare form and vice versa. The replacement solver
+    /// uses this: annotations are metadata about where a value came from, not part of
+    /// its identity, and a concretization learned for `x` must fire on `x{region}`.
+    pub fn replace_many_loose(
+        self: &Arc<Self>,
+        replacements: &HashMap<u64, AstRef<'c>>,
+    ) -> Result<AstRef<'c>, ClarirsError> {
+        if replacements.is_empty() {
+            return Ok(self.clone());
+        }
+
+        let ctx = self.context();
+        walk(
+            self.clone(),
+            |node| {
+                if let Some(replacement) = replacements
+                    .get(&node.hash())
+                    .or_else(|| replacements.get(&node.hash_without_annotations()))
+                {
+                    Ok(Some(replacement.clone()))
+                } else {
+                    Ok(None)
+                }
+            },
+            |node, children| rebuild_unannotated(ctx, &node, children),
             &GenericCache::default(),
         )
     }

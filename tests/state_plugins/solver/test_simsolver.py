@@ -118,5 +118,97 @@ class TestSolverErrors(unittest.TestCase):
                 assert [s.addr for s in simgr.active] == [0x10]
 
 
+class TestSolverMergeReplacements(unittest.TestCase):
+    """
+    Merging states with replacement solvers.
+    """
+
+    @staticmethod
+    def _states():
+        x, y, z = claripy.BVS("x", 8), claripy.BVS("y", 8), claripy.BVS("z", 8)
+        states = []
+        for replacements in ({x: 1, y: 10}, {x: 2, z: 20}, {x: 3}):
+            s = angr.SimState(
+                project=minimal_project("AMD64"), mode="fastpath", add_options={angr.options.REPLACEMENT_SOLVER}
+            )
+            assert isinstance(s.solver._solver, claripy.SolverReplacement)
+            for old, new in replacements.items():
+                s.solver._solver.add_replacement(old, claripy.BVV(new, 8))
+            states.append(s)
+        return states, (x, y, z)
+
+    def test_merged_solver_does_not_inherit_replacements(self):
+        states, _ = self._states()
+        merged, _, _ = states[0].merge(*states[1:], plugin_whitelist=["solver"])
+        assert isinstance(merged.solver._solver, claripy.SolverReplacement)
+        assert merged.solver._solver.replacement_count == 0
+
+    def test_merge_solver_replacements_option(self):
+        states, (x, y, z) = self._states()
+        states[0].options.add(angr.options.MERGE_SOLVER_REPLACEMENTS)
+        merged, _, _ = states[0].merge(*states[1:], plugin_whitelist=["solver"])
+
+        # the replacement of the last state wins
+        expected = {}
+        for s in states:
+            expected.update({h: r.hash() for h, r in s.solver._solver.replacements.items()})
+        merged_solver = merged.solver._solver
+        assert {h: r.hash() for h, r in merged_solver.replacements.items()} == expected
+        assert merged_solver.replacement_count == 3
+        assert merged_solver.get_replacement(x).concrete_value == 3
+        assert merged_solver.get_replacement(y).concrete_value == 10
+        assert merged_solver.get_replacement(z).concrete_value == 20
+        assert merged.solver.eval_upto(x + y + z, 2) == [33]
+        # the merged states keep their own replacements
+        assert [s.solver._solver.replacement_count for s in states] == [2, 2, 1]
+
+
+class TestReplacementSolverIgnoreAnnotations(unittest.TestCase):
+    @staticmethod
+    def _state(*options):
+        proj = minimal_project()
+        return proj.factory.blank_state(add_options={angr.options.REPLACEMENT_SOLVER, *options})
+
+    def test_default_matches_exactly(self):
+        state = self._state()
+        assert not state.solver._solver.ignore_annotations
+        assert not state.copy().solver._solver.ignore_annotations
+
+    def test_option_reaches_every_solver_of_the_state(self):
+        state = self._state(angr.options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS)
+        assert state.solver._solver.ignore_annotations
+        assert state.copy().solver._solver.ignore_annotations
+        merged, _, _ = state.copy().merge(state.copy(), plugin_whitelist=["solver"])
+        assert merged.solver._solver.ignore_annotations
+        state.solver.reload_solver()
+        assert state.solver._solver.ignore_annotations
+        state.solver._reload_frontend_preserve_replacements()
+        assert state.solver._solver.ignore_annotations
+
+    def test_vm_deobfuscation_adopts_existing_solvers(self):
+        from angr.analyses.vm_deobfuscation.vm_deobfuscation import (  # pylint:disable=import-outside-toplevel
+            ignore_annotations_in_replacement_solvers,
+        )
+
+        state = self._state()
+        x = claripy.BVS("x", 8)
+        state.solver._solver.add_replacement(x, claripy.BVV(5, 8))
+        state.register_plugin(
+            "partial_symbolic_constraint_solver",
+            angr.state_plugins.solver.SimSolver(claripy.SolverReplacement(auto_replace=False)),
+        )
+        state.globals["no_constraints_solver"] = claripy.SolverReplacement(auto_replace=False)
+
+        ignore_annotations_in_replacement_solvers(state)
+        child = state.copy()
+        for s in (state, child):
+            assert s.solver._solver.ignore_annotations
+            assert s.partial_symbolic_constraint_solver._solver.ignore_annotations
+            assert s.globals["no_constraints_solver"].ignore_annotations
+        assert child.solver.eval_upto(x.annotate(claripy.annotation.UninitializedAnnotation()), 2) == [5]
+        child.solver.reload_solver()
+        assert child.solver._solver.ignore_annotations
+
+
 if __name__ == "__main__":
     unittest.main()

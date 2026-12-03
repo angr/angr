@@ -68,30 +68,42 @@ impl<'c, S: Solver<'c>> Solver<'c> for ConcreteEarlyResolutionMixin<'c, S> {
         self.inner.satisfiable_with_extra(extra)
     }
 
-    fn batch_eval_n(
-        &mut self,
-        exprs: &[AstRef<'c>],
-        n: u32,
-    ) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError> {
-        // A batch of concrete expressions has exactly one row, known without
-        // the solver when simplification folds every expression to a constant.
-        // Anything else (e.g. an op the simplifier cannot fold) needs the full
-        // solver.
-        if exprs.iter().all(|expr| expr.concrete()) {
-            let row = exprs
-                .iter()
-                .map(|expr| expr.simplify_ext(false, true))
-                .collect::<Result<Vec<_>, _>>()?;
-            if row.iter().all(|value| {
-                matches!(
-                    value.op(),
-                    AstOp::BoolV(..) | AstOp::BVV(..) | AstOp::FPV(..) | AstOp::StringV(..)
-                )
-            }) {
-                return Ok(if n == 0 { Vec::new() } else { vec![row] });
+    fn eval_n(&mut self, expr: &AstRef<'c>, n: u32) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+        // we try to resolve a concrete expression without invoking the solver
+        if expr.concrete() {
+            if n == 0 {
+                return Ok(Vec::new());
+            }
+            let simplified = expr.simplify_ext(false, true)?;
+            // We only use the shortcut if simplification folded the expression to
+            // a constant. Anything else needs the full solver.
+            if matches!(
+                simplified.op(),
+                AstOp::BoolV(..) | AstOp::BVV(..) | AstOp::FPV(..) | AstOp::StringV(..)
+            ) {
+                return Ok(vec![simplified]);
             }
         }
-        self.inner.batch_eval_n(exprs, n)
+        self.inner.eval_n(expr, n)
+    }
+
+    fn eval_unique(&mut self, expr: &AstRef<'c>) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+        // the same shortcut for concrete expressions as in `eval_n`
+        if expr.concrete() {
+            let simplified = expr.simplify_ext(false, true)?;
+            if matches!(
+                simplified.op(),
+                AstOp::BoolV(..) | AstOp::BVV(..) | AstOp::FPV(..) | AstOp::StringV(..)
+            ) {
+                return Ok(vec![simplified]);
+            }
+        }
+        self.inner.eval_unique(expr)
+    }
+
+    fn batch_eval(&mut self, exprs: &[AstRef<'c>]) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+        // we forward the batch so that the backend draws every value from a single model
+        self.inner.batch_eval(exprs)
     }
 
     fn is_true(&mut self, expr: &AstRef<'c>) -> Result<bool, ClarirsError> {
@@ -206,6 +218,10 @@ mod tests {
 
         fn satisfiable(&mut self) -> Result<bool, ClarirsError> {
             panic!("PanickingSolver::satisfiable should not be called");
+        }
+
+        fn eval_n(&mut self, _: &AstRef<'c>, _: u32) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+            panic!("PanickingSolver::eval_n should not be called");
         }
 
         fn batch_eval_n(

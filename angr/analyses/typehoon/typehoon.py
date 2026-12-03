@@ -6,7 +6,15 @@ from typing import TYPE_CHECKING
 
 from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.errors import AngrRuntimeError
-from angr.sim_type import SimStruct, SimTypeArray, SimTypePointer
+from angr.sim_type import (
+    SimStruct,
+    SimTypeArray,
+    SimTypeChar,
+    SimTypeInt,
+    SimTypeLongLong,
+    SimTypePointer,
+    SimTypeShort,
+)
 from angr.sim_variable import SimMemoryVariable, SimRegisterVariable, SimStackVariable, SimVariable
 
 from .simple_solver import SimpleSolver
@@ -144,6 +152,11 @@ class Typehoon(Analysis):
 
             if func_addr != "global":
                 the_type = self._flatten_pointer_to_array(the_type, self.project.arch)
+                if isinstance(the_type, SimTypeArray) and the_type.length == 1:
+                    # C11 6.5.6p7 treats an object as an array of length one
+                    the_type = the_type.elem_type
+
+                the_type = self._at_least_variable_sized(var, the_type, self.project.arch)
 
             name = the_type.name if isinstance(the_type, SimStruct) else None
             if func_addr == "global" and isinstance(the_type, SimStruct) and isinstance(var, SimMemoryVariable):
@@ -171,6 +184,22 @@ class Typehoon(Analysis):
                 for tv in tvs:
                     sizes[tv] = symbol.size
         return sizes
+
+    @staticmethod
+    def _at_least_variable_sized(var: SimVariable, the_type: SimType, arch) -> SimType:
+        """
+        Widen a char type or a short type to the integer type of the size of the variable when the variable is wider.
+
+        We do not change wider integer types, because the ABI passes an int in a 64-bit register.
+        """
+        if not isinstance(the_type, (SimTypeChar, SimTypeShort)) or not var.size:
+            return the_type
+        if the_type.size is None or the_type.size >= var.size * arch.byte_width:
+            return the_type
+        wider = {16: SimTypeShort, 32: SimTypeInt, 64: SimTypeLongLong}.get(var.size * arch.byte_width)
+        if wider is None:
+            return the_type
+        return wider(signed=the_type.signed).with_arch(arch)
 
     def _variable_manager_for(self, func_addr: int | str, flavor: str | None) -> VariableManagerInternal:
         if func_addr == "global":

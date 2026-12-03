@@ -153,6 +153,14 @@ SUPER_FASTPATH = "SUPER_FASTPATH"
 # use FastMemory for memory
 FAST_MEMORY = "FAST_MEMORY"
 
+TOP_LIST_MEMORY_CONSTANT_PROP = "TOP_LIST_MEMORY_CONSTANT_PROP"
+
+TOP_LIST_REGISTERS_CONSTANT_PROP = "TOP_LIST_REGISTERS_CONSTANT_PROP"
+
+TOP_LIST_MEMORY_SYMBOLIZER = "TOP_LIST_MEMORY_SYMBOLIZER"
+
+TOP_LIST_REGISTERS_SYMBOLIZER = "TOP_LIST_REGISTERS_SYMBOLIZER"
+
 # use FastMemory for registers
 FAST_REGISTERS = "FAST_REGISTERS"
 
@@ -217,6 +225,15 @@ VALIDATE_APPROXIMATIONS = "VALIDATE_APPROXIMATIONS"
 
 # use an experimental replacement solver
 REPLACEMENT_SOLVER = "REPLACEMENT_SOLVER"
+
+# The replacement solver also applies a replacement to the expressions that only differ from the replaced expression
+# in annotations, and the expressions that the replacement solver rebuilds lose their annotations.
+REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS = "REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS"
+
+# When states are merged, the merged replacement solver gets the replacements of every merged state. The replacement
+# of a later state overwrites the replacement of an earlier state for the same expression, so the caller must make
+# sure that the replacements are valid on every merged path.
+MERGE_SOLVER_REPLACEMENTS = "MERGE_SOLVER_REPLACEMENTS"
 
 # use a cache-less solver in claripy
 CACHELESS_SOLVER = "CACHELESS_SOLVER"

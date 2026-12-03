@@ -64,10 +64,14 @@ from angr.utils.ail import (
 )
 from angr.utils.graph import dominates, immediate_dominators
 from angr.utils.ssa import (
+    AILBlacklistExprTypeWalker,
+    StackSlotVersions,
+    check_in_between_stmts,
     has_call_in_between_stmts,
     has_load_expr_in_between_stmts,
     has_store_stmt_in_between_stmts,
     is_vvar_eliminatable,
+    stack_vvar_reads_in_stmt,
 )
 from angr.utils.timing import timethis
 
@@ -76,9 +80,13 @@ from .block_simplifier import BlockSimplifier
 from .block_walkers import HasCallExprWalker, HasCallNotification
 from .ccall_rewriters import CCALL_REWRITERS
 from .counters.expression_counters import SingleExpressionCounter
+from .dead_global_stores import CallGlobalReads, find_dead_global_stores
 from .dirty_rewriters import DIRTY_REWRITERS
 from .expression_narrower import EffectiveSizeExtractor, ExpressionNarrower, ExprNarrowingInfo
+from .frame_may_reads import frame_read_vvars_for, frame_reads_at
 from .stackarg_offset_manager import StackArgOffsetManager
+from .variadic_call_reads import variadic_call_read_vvars
+from .vm_context_globals import VMContextLayout, analyze_vm_context
 
 if TYPE_CHECKING:
     from angr.ailment.manager import Manager
@@ -172,6 +180,36 @@ def _is_flags_read_expr(expr: Expression) -> bool:
     return False
 
 
+_FLAGS_THUNK_CALLEES = frozenset(
+    f"{arch}g_calculate_{what}"
+    for arch in ("x86", "amd64")
+    for what in ("eflags_all", "rflags_all", "eflags_c", "rflags_c", "condition")
+)
+
+
+class _FlagsThunkOperandFinder(AILBlockViewer):
+    """This viewer sets `found` when `varid` is a direct operand of a flags thunk ccall."""
+
+    def __init__(self, varid: int):
+        super().__init__()
+        self.varid = varid
+        self.found = False
+
+    def _handle_VEXCCallExpression(self, expr_idx, expr, stmt_idx, stmt, block):
+        callee = expr.tags.get("vex_callee", expr.callee) if expr.callee == "_ccall" else expr.callee
+        if callee in _FLAGS_THUNK_CALLEES and any(
+            isinstance(op, VirtualVariable) and op.varid == self.varid for op in expr.operands
+        ):
+            self.found = True
+        return super()._handle_VEXCCallExpression(expr_idx, expr, stmt_idx, stmt, block)
+
+
+def _is_flags_thunk_operand(varid: int, stmt: Statement) -> bool:
+    finder = _FlagsThunkOperandFinder(varid)
+    finder.walk_statement(stmt)
+    return finder.found
+
+
 def _is_flags_read_assignment(stmt: Statement) -> bool:
     """A flags read has no side effects: a dead one can be removed like any other dead assignment."""
     return isinstance(stmt, Assignment) and _is_flags_read_expr(stmt.src)
@@ -216,9 +254,11 @@ class PartialConstantExprRewriter(AILBlockRewriter):
     properly.
     """
 
-    def __init__(self, varid: int, zero_high_bits: int):
+    def __init__(self, zero_high_bits: dict[int, int]):
+        """
+        :param zero_high_bits:  A mapping from each varid to the number of high bits that are known to be zero.
+        """
         super().__init__(update_block=False)
-        self.varid = varid
         self.zero_high_bits = zero_high_bits
 
     def _handle_BinaryOp(  # type: ignore
@@ -227,16 +267,17 @@ class PartialConstantExprRewriter(AILBlockRewriter):
         if (
             expr.op == "And"
             and isinstance(expr.operands[0], VirtualVariable)
-            and expr.operands[0].varid == self.varid
+            and expr.operands[0].varid in self.zero_high_bits
             and isinstance(expr.operands[1], Const)
             and expr.operands[1].is_int
         ):
             vvar = expr.operands[0]
+            zero_high_bits = self.zero_high_bits[vvar.varid]
             mask_expr = expr.operands[1]
             mask = mask_expr.value
             assert isinstance(mask, int)
-            # high_bits_mask[vvar.bits - 1:vvar.bits - self.zero_high_bits] == 0
-            high_bits_mask = ((1 << vvar.bits) - 1) ^ ((1 << (vvar.bits - self.zero_high_bits)) - 1)
+            # high_bits_mask[vvar.bits - 1:vvar.bits - zero_high_bits] == 0
+            high_bits_mask = ((1 << vvar.bits) - 1) ^ ((1 << (vvar.bits - zero_high_bits)) - 1)
             high_bits_mask &= mask  # in case high bits of mask are zero
             new_mask = mask ^ high_bits_mask
             if new_mask == mask:
@@ -248,16 +289,45 @@ class PartialConstantExprRewriter(AILBlockRewriter):
         return super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
 
+class _NodeLimitReached(Exception):
+    pass
+
+
+class _NodeCounter(AILBlockViewer):
+    """This viewer counts expression nodes and stops once the count exceeds `limit`."""
+
+    def __init__(self, limit: int):
+        super().__init__()
+        self.limit = limit
+        self.count = 0
+
+    def _handle_expr(self, expr_idx, expr, stmt_idx, stmt, block):
+        self.count += 1
+        if self.count > self.limit:
+            raise _NodeLimitReached
+        return super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
+
+
+def _expr_has_more_nodes_than(expr: Expression, limit: int) -> bool:
+    try:
+        _NodeCounter(limit).walk_expression(expr)
+    except _NodeLimitReached:
+        return True
+    return False
+
+
 class InsertLowBitsReadRewriter(AILBlockRewriter):
     """
     Rewrites truncating reads of Insert definitions: given ``vvar = Insert(base, 0, value)``, the use
     ``Convert(vvar.bits->value.bits, vvar)`` reads back exactly the inserted value.
     """
 
-    def __init__(self, varid: int, value_expr: Expression):
+    def __init__(self, varid: int, value_expr: Expression, serve_extract: bool = True):
         super().__init__(update_block=False)
         self.varid = varid
         self.value_expr = value_expr
+        self.serve_extract = serve_extract
+        self.extract_reads = 0
 
     def _handle_Convert(  # type: ignore
         self, expr_idx: int, expr: Convert, stmt_idx: int, stmt: Statement, block: Block | None
@@ -272,6 +342,23 @@ class InsertLowBitsReadRewriter(AILBlockRewriter):
         ):
             return self.value_expr
         return super()._handle_Convert(expr_idx, expr, stmt_idx, stmt, block)
+
+    def _handle_Extract(  # type: ignore
+        self, expr_idx: int, expr: Extract, stmt_idx: int, stmt: Statement, block: Block | None
+    ):
+        if (
+            isinstance(expr.base, VirtualVariable)
+            and expr.base.varid == self.varid
+            and isinstance(expr.offset, Const)
+            and expr.offset.value == 0
+            and expr.bits == self.value_expr.bits
+            and expr.base.bits <= 64
+        ):
+            # we only handle scalars
+            self.extract_reads += 1
+            if self.serve_extract:
+                return self.value_expr
+        return super()._handle_Extract(expr_idx, expr, stmt_idx, stmt, block)
 
 
 class VVarToCondJumpRewriter(AILBlockRewriter):
@@ -290,6 +377,96 @@ class VVarToCondJumpRewriter(AILBlockRewriter):
         if value is not None and value.bits == expr.bits:
             return value
         return expr
+
+    def walk_statement(self, stmt: Statement, block: Block | None = None):  # type: ignore
+        if not isinstance(stmt, ConditionalJump):
+            return stmt
+        return super().walk_statement(stmt, block)
+
+
+def _possible_bits(expr: Expression, depth: int = 0) -> int:
+    """
+    Over-approximate the bits that may be set in the value of a pure expression.
+    """
+    full = (1 << expr.bits) - 1
+    if depth > 16:
+        return full
+    if isinstance(expr, Const) and isinstance(expr.value, int):
+        return expr.value & full
+    if isinstance(expr, Convert) and not expr.is_signed:
+        if expr.from_bits == 1:
+            return 1
+        return _possible_bits(expr.operand, depth + 1) & full
+    if isinstance(expr, BinaryOp):
+        if expr.op.startswith("Cmp"):
+            return full & 1
+        op0, op1 = expr.operands
+        if expr.op in {"Or", "Xor"}:
+            return _possible_bits(op0, depth + 1) | _possible_bits(op1, depth + 1)
+        if expr.op == "And":
+            return _possible_bits(op0, depth + 1) & _possible_bits(op1, depth + 1)
+        if expr.op == "Shr":
+            bits = _possible_bits(op0, depth + 1)
+            if isinstance(op1, Const) and isinstance(op1.value, int):
+                return bits >> op1.value
+            return (1 << bits.bit_length()) - 1
+        if expr.op in {"Shl", "Mul"}:
+            for value, other in ((op1, op0), (op0, op1)):
+                if isinstance(value, Const) and isinstance(value.value, int):
+                    if expr.op == "Mul" and value.value <= 0:
+                        break  # not a power of two
+                    shift = value.value if expr.op == "Shl" else value.value.bit_length() - 1
+                    if expr.op == "Mul" and value.value != 1 << shift:
+                        break
+                    return (_possible_bits(other, depth + 1) << shift) & full
+                if expr.op == "Shl":
+                    break
+    return full
+
+
+def _or_terms(expr: Expression) -> list[Expression]:
+    if isinstance(expr, BinaryOp) and expr.op == "Or":
+        return _or_terms(expr.operands[0]) + _or_terms(expr.operands[1])
+    return [expr]
+
+
+class FlagBitsToCondJumpRewriter(AILBlockRewriter):
+    """
+    This rewriter handles a bit test `v & C` in the condition of a ConditionalJump, where `v` is an Or of terms.
+    The rewriter reduces `v` to the terms that may set a bit of `C`.
+    """
+
+    def __init__(self, vvar_terms: dict[int, list[tuple[Expression, int]]], ail_manager):
+        super().__init__(update_block=False)
+        self.vvar_terms = vvar_terms
+        self._ail_manager = ail_manager
+
+    def _handle_BinaryOp(  # type: ignore
+        self, expr_idx: int, expr: BinaryOp, stmt_idx: int, stmt: Statement, block: Block | None
+    ):
+        if expr.op == "And" and isinstance(expr.operands[1], Const) and isinstance(expr.operands[1].value, int):
+            base = expr.operands[0]
+            conv = None
+            if isinstance(base, Convert) and not base.is_signed and base.to_bits < base.from_bits:
+                conv, base = base, base.operand
+            terms = self.vvar_terms.get(base.varid) if isinstance(base, VirtualVariable) else None
+            if terms is not None and terms[0][0].bits == base.bits:
+                mask = expr.operands[1].value
+                if conv is not None:
+                    mask &= (1 << conv.to_bits) - 1
+                kept = [term for term, bits in terms if bits & mask]
+                if len(kept) < len(terms):
+                    value = kept[0] if kept else Const(self._ail_manager.next_atom(), 0, base.bits, **base.tags)
+                    for term in kept[1:]:
+                        value = BinaryOp(
+                            self._ail_manager.next_atom(), "Or", [value, term], False, bits=base.bits, **base.tags
+                        )
+                    if conv is not None:
+                        value = Convert(conv.idx, conv.from_bits, conv.to_bits, False, value, **conv.tags)
+                    return BinaryOp(
+                        expr.idx, "And", [value, expr.operands[1]], expr.signed, bits=expr.bits, **expr.tags
+                    )
+        return super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
     def walk_statement(self, stmt: Statement, block: Block | None = None):  # type: ignore
         if not isinstance(stmt, ConditionalJump):
@@ -317,10 +494,72 @@ class _FPOpOriginFinder(AILBlockViewer):
         super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
 
 
+class _ReferencedStackVVars(AILBlockViewer):
+    def __init__(self):
+        super().__init__()
+        self.varids: set[int] = set()
+        # the `(offset, end)` ranges of the stack slots whose addresses are taken
+        self.slots: set[tuple[int, int]] = set()
+
+    def _handle_UnaryOp(self, expr_idx: int, expr: UnaryOp, stmt_idx: int, stmt, block):
+        if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable) and expr.operand.was_stack:
+            self.varids.add(expr.operand.varid)
+            self.slots.add((expr.operand.stack_offset, expr.operand.stack_offset + expr.operand.size))
+        return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
+
+    def referenced(self, vvar: VirtualVariable) -> bool:
+        lo, hi = vvar.stack_offset, vvar.stack_offset + vvar.size
+        return vvar.varid in self.varids or any(slo < hi and lo < shi for slo, shi in self.slots)
+
+
+def _vvars_read(stmt: Statement) -> set[int]:
+    """Return the stack vvars whose values a statement reads. Taking the address of a stack vvar is not a read."""
+    return {vvar.varid for vvar in stack_vvar_reads_in_stmt(stmt)}
+
+
+class _ExtraDefRefFinder(AILBlockViewer):
+    """
+    Collect the References that define a stack variable through `extra_def`, and note dirty expressions.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.refs: list[UnaryOp] = []
+        self.has_dirty = False
+
+    def _handle_UnaryOp(self, expr_idx: int, expr, stmt_idx: int, stmt, block):
+        if expr.op == "Reference" and expr.tags.get("extra_def", False):
+            self.refs.append(expr)
+        return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
+
+    def _handle_DirtyExpression(self, expr_idx: int, expr, stmt_idx: int, stmt, block):
+        self.has_dirty = True
+        return super()._handle_DirtyExpression(expr_idx, expr, stmt_idx, stmt, block)
+
+
+def _has_load(expr) -> bool:
+    walker = AILBlacklistExprTypeWalker((Load,))
+    walker.walk_expression(expr)
+    return walker.has_blacklisted_exprs
+
+
+def _is_stack_def(stmt) -> bool:
+    return isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable) and stmt.dst.was_stack
+
+
 class AILSimplifier(Analysis):
     """
     Perform function-level simplifications.
     """
+
+    # the ids of stack variables that may be read through unresolved frame addresses
+    _frame_read_vvar_ids: frozenset[int] | set[int] = frozenset()
+    _frame_reads_cache: set[int] | None = None
+    _vm_context_now = None
+
+    # the maximum number of expression nodes of an inserted value that `_propagate_insert_low_bits_reads`
+    # copies into the reads of a vvar with other uses
+    _INSERT_READ_MAX_COPY_NODES = 32
 
     def __init__(
         self,
@@ -344,7 +583,16 @@ class AILSimplifier(Analysis):
         avoid_vvar_ids: set[int] | None = None,
         secondary_stackvars: set[int] | None = None,
         remove_dead_assignments: bool | None = True,
+        allow_global_dead_ass_elim: bool = False,
+        vm_context_layout: VMContextLayout | None = None,
+        call_sp_adjustments: dict[int, int | None] | None = None,
+        keep_referenced_arg_copies: bool = False,
+        *,
+        vm_deobfuscation: bool = False,
     ):
+        """
+        :param vm_deobfuscation:    The function is a devirtualized VM body.
+        """
         self.func = func
         self.func_graph = func_graph
         self._reaching_definitions: SRDAModel | None = None
@@ -353,6 +601,12 @@ class AILSimplifier(Analysis):
         self._remove_dead_memdefs = remove_dead_memdefs
         self._stackarg_offset_manager = stackarg_offset_manager
         self._should_remove_dead_assignments = remove_dead_assignments
+        self._allow_global_dead_ass_elim = allow_global_dead_ass_elim
+        self._vm_context_layout = vm_context_layout
+        self._call_sp_adjustments = call_sp_adjustments
+        # we keep a stack copy of an argument register when the address of the stack copy is taken
+        self._keep_referenced_arg_copies = keep_referenced_arg_copies or vm_deobfuscation
+        self._vm_deobfuscation = vm_deobfuscation
         self._unify_vars = unify_variables
         self._ail_manager = ail_manager
         self._gp = gp
@@ -368,6 +622,8 @@ class AILSimplifier(Analysis):
         self._arg_vvars = arg_vvars
         self._avoid_vvar_ids = avoid_vvar_ids if avoid_vvar_ids is not None else set()
         self._propagator_dead_vvar_ids: set[int] = set()
+        # assignments with dead destinations that we reduce to the Reference that defines a stack variable
+        self._dead_dst_carriers: dict[tuple[int, int | None, int], Expression] = {}
         # per-block cache of dirty/ccall-defined vvar IDs, keyed by block key, validated by block identity
         self._dirty_vvar_scan_cache: dict[tuple[int, int], tuple[Block, set[int]]] = {}
         # only set to True when any simplification pass has modified the graph or updated any blocks.
@@ -441,11 +697,27 @@ class AILSimplifier(Analysis):
             # reaching definition analysis results are no longer reliable
             self._clear_cache()
 
+        _l.debug("Folding single-use Insert bases")
+        insert_bases_folded = self._fold_single_use_insert_bases()
+        self.simplified |= insert_bases_folded
+        if insert_bases_folded:
+            _l.debug("... single-use Insert bases folded")
+            self._rebuild_func_graph()
+            self._clear_cache()
+
         _l.debug("Propagating compare masks into conditional jumps")
         masks_propagated = self._propagate_compare_masks_into_conditions()
         self.simplified |= masks_propagated
         if masks_propagated:
             _l.debug("... compare masks propagated")
+            self._rebuild_func_graph()
+            self._clear_cache()
+
+        _l.debug("Propagating flag bits into conditional jumps")
+        flag_bits_propagated = self._propagate_flag_bits_into_conditions()
+        self.simplified |= flag_bits_propagated
+        if flag_bits_propagated:
+            _l.debug("... flag bits propagated")
             self._rebuild_func_graph()
             self._clear_cache()
 
@@ -553,6 +825,8 @@ class AILSimplifier(Analysis):
             if self._stackarg_offset_manager is not None
             else None,
             ail_manager=self._ail_manager,
+            call_sp_adjustments=self._call_sp_adjustments,
+            propagate_stack_addresses=self._vm_deobfuscation,
         )
         self._propagator = prop
         self._propagator_dead_vvar_ids = prop.dead_vvar_ids
@@ -1178,7 +1452,7 @@ class AILSimplifier(Analysis):
 
         # propagator
         propagator = self._compute_propagation()
-        replacements = propagator.replacements
+        replacements = self._keep_frame_reads_before_stack_defs(propagator.replacements)
 
         # take replacements and rebuild the corresponding blocks
         replacements_by_block_addrs_and_idx = defaultdict(dict)
@@ -1189,10 +1463,67 @@ class AILSimplifier(Analysis):
         if not replacements_by_block_addrs_and_idx:
             return False
 
-        return self._replace_exprs_in_blocks(replacements_by_block_addrs_and_idx)
+        return self._replace_exprs_in_blocks(
+            replacements_by_block_addrs_and_idx, depth_exempt=propagator.model.depth_exempt
+        )
+
+    def _keep_frame_reads_before_stack_defs(self, replacements):
+        """
+        Drop the replacements that move a read through a frame address past a definition of a stack variable whose
+        slot the read may access.
+        Stack SSA does not assign a version to a read through a frame address.
+        We only do this for devirtualized VM code, which reads its frame through computed addresses.
+        """
+        if not self._vm_deobfuscation:
+            return replacements
+        blocks = {(node.addr, node.idx): node for node in self.func_graph}
+        rd = None
+        moves = []
+        for useloc, reps in replacements.items():
+            for vvar, value in reps.items():
+                if not isinstance(vvar, VirtualVariable) or not _has_load(value):
+                    continue
+                if rd is None:
+                    rd = self._compute_reaching_definitions()
+                defloc = rd.all_vvar_definitions.get(vvar.varid)
+                if defloc is None or defloc.is_extern:
+                    continue
+                if check_in_between_stmts(self.func_graph, blocks, defloc, useloc, _is_stack_def):
+                    moves.append((useloc, vvar, defloc))
+        if not moves:
+            return replacements
+
+        succs = {
+            key: [(succ.addr, succ.idx) for succ in self.func_graph.successors(node)] for key, node in blocks.items()
+        }
+        locs = {((d.block_addr, d.block_idx), d.stmt_idx) for _, _, d in moves}
+        reads_at = frame_reads_at(blocks, succs, locs, regs=self._frame_regs())
+        if not reads_at:
+            return replacements
+
+        def writes_read(reads, stmt) -> bool:
+            if not _is_stack_def(stmt):
+                return False
+            dst = stmt.dst
+            read_all, regions = reads
+            return read_all or any(
+                off < dst.stack_offset + dst.size and (size is None or dst.stack_offset < off + size)
+                for off, size in regions
+            )
+
+        out = {useloc: dict(reps) for useloc, reps in replacements.items()}
+        for useloc, vvar, defloc in moves:
+            reads = reads_at.get(((defloc.block_addr, defloc.block_idx), defloc.stmt_idx))
+            if reads is not None and check_in_between_stmts(
+                self.func_graph, blocks, defloc, useloc, lambda st, r=reads: writes_read(r, st)
+            ):
+                del out[useloc][vvar]
+        return out
 
     def _replace_exprs_in_blocks(
-        self, replacements: dict[tuple[int, int], dict[AILCodeLocation, dict[Expression, Expression]]]
+        self,
+        replacements: dict[tuple[int, int], dict[AILCodeLocation, dict[Expression, Expression]]],
+        depth_exempt: set[tuple[AILCodeLocation, int]] | None = None,
     ) -> bool:
         blocks_by_addr_and_idx = {(node.addr, node.idx): node for node in self.func_graph.nodes()}
         insn_addrs_using_stack_args = (
@@ -1220,7 +1551,7 @@ class AILSimplifier(Analysis):
                 reps = filtered_reps
 
             r, new_block = BlockSimplifier.replace_and_build(
-                block, reps, self._ail_manager, gp=self._gp, replace_loads=replace_loads
+                block, reps, self._ail_manager, gp=self._gp, replace_loads=replace_loads, depth_exempt=depth_exempt
             )
             replaced |= r
             if r:
@@ -1264,23 +1595,27 @@ class AILSimplifier(Analysis):
             addr_and_idx_to_block[(block.addr, block.idx)] = block
 
         rda = self._compute_reaching_definitions()
-        changed = False
+        vvars_by_use_loc: dict[tuple[int, int | None, int], dict[int, int]] = {}
         for vvarid, zero_high_bits in vvar_zero_bits.items():
-            rewriter = PartialConstantExprRewriter(vvarid, zero_high_bits)
             for _, use_loc in rda.all_vvar_uses[vvarid]:
                 assert use_loc.block_addr is not None
-                original_block = addr_and_idx_to_block[(use_loc.block_addr, use_loc.block_idx)]
-                block = self.blocks.get(original_block, original_block)
-                stmt = block.statements[use_loc.stmt_idx]
-                new_stmt = rewriter.walk_statement(stmt, block)
+                assert use_loc.stmt_idx is not None
+                key = (use_loc.block_addr, use_loc.block_idx, use_loc.stmt_idx)
+                vvars_by_use_loc.setdefault(key, {})[vvarid] = zero_high_bits
+        changed = False
+        for (block_addr, block_idx, stmt_idx), zero_bits in vvars_by_use_loc.items():
+            original_block = addr_and_idx_to_block[(block_addr, block_idx)]
+            block = self.blocks.get(original_block, original_block)
+            stmt = block.statements[stmt_idx]
+            new_stmt = PartialConstantExprRewriter(zero_bits).walk_statement(stmt, block)
 
-                if new_stmt is not None and new_stmt is not stmt:
-                    statements = block.statements[::]
-                    statements[use_loc.stmt_idx] = new_stmt
-                    new_block = block.copy(statements=statements)
+            if new_stmt is not None and new_stmt is not stmt:
+                statements = block.statements[::]
+                statements[stmt_idx] = new_stmt
+                new_block = block.copy(statements=statements)
 
-                    self.blocks[original_block] = new_block
-                    changed = True
+                self.blocks[original_block] = new_block
+                changed = True
 
         return changed
 
@@ -1318,8 +1653,20 @@ class AILSimplifier(Analysis):
         rda = self._compute_reaching_definitions()
         changed = False
         for vvarid, value_expr in vvar_insert_values.items():
+            uses = rda.all_vvar_uses[vvarid]
+            if len(uses) > 1 and _expr_has_more_nodes_than(value_expr, self._INSERT_READ_MAX_COPY_NODES):
+                # we do not duplicate a large value, because chains of partial register writes grow exponentially in
+                # devirtualized VM bodies
+                continue
             rewriter = InsertLowBitsReadRewriter(vvarid, value_expr)
-            for _, use_loc in rda.all_vvar_uses[vvarid]:
+            if not isinstance(value_expr, (VirtualVariable, Const)):
+                # an Extract read only gets a computed value when it is the only read of the vvar
+                for _, use_loc in uses:
+                    original_block = addr_and_idx_to_block[(use_loc.block_addr, use_loc.block_idx)]
+                    block = self.blocks.get(original_block, original_block)
+                    rewriter.walk_statement(block.statements[use_loc.stmt_idx], block)
+                rewriter = InsertLowBitsReadRewriter(vvarid, value_expr, serve_extract=rewriter.extract_reads <= 1)
+            for _, use_loc in uses:
                 assert use_loc.block_addr is not None
                 original_block = addr_and_idx_to_block[(use_loc.block_addr, use_loc.block_idx)]
                 block = self.blocks.get(original_block, original_block)
@@ -1334,6 +1681,93 @@ class AILSimplifier(Analysis):
                     self.blocks[original_block] = new_block
                     changed = True
 
+        return changed
+
+    def _merge_inserts(self, inner: Insert, outer: Insert) -> Expression | None:
+        """
+        Merge `Insert(Insert(base, o1, x), o2, y)` into one expression when `y` covers `x`, or when `x` and `y`
+        together cover every byte. In the second case the result is a Concat without `base`.
+        """
+        if not (isinstance(inner.offset, Const) and isinstance(outer.offset, Const)) or inner.endness != outer.endness:
+            return None
+        if inner.bits != outer.bits or inner.endness != "Iend_LE" or outer.bits > 64:
+            # we only handle scalars, and an aggregate like a spilled Go string header keeps its partial writes
+            return None
+        o1, n1 = inner.offset.value, inner.value.bits // 8
+        o2, n2 = outer.offset.value, outer.value.bits // 8
+        width = outer.bits // 8
+        tags = outer.tags
+        if o2 <= o1 and o1 + n1 <= o2 + n2:
+            return Insert(self._ail_manager.next_atom(), inner.base, outer.offset, outer.value, outer.endness, **tags)
+        if n1 + n2 != width or {o1, o2} != {0, n1 if o1 == 0 else n2}:
+            return None
+        lo, hi = (inner.value, outer.value) if o1 == 0 else (outer.value, inner.value)
+        if (
+            isinstance(lo, Extract)
+            and isinstance(hi, Extract)
+            and isinstance(lo.base, VirtualVariable)
+            and isinstance(hi.base, VirtualVariable)
+            and lo.base.varid == hi.base.varid
+            and lo.base.bits == outer.bits
+            and isinstance(lo.offset, Const)
+            and isinstance(hi.offset, Const)
+            and lo.offset.value == 0
+            and hi.offset.value == lo.bits // 8
+            and lo.endness == hi.endness == outer.endness
+        ):
+            # the two values are the two halves of one variable
+            return lo.base
+        return BinaryOp(self._ail_manager.next_atom(), "Concat", [hi, lo], False, bits=outer.bits, **tags)
+
+    def _fold_single_use_insert_bases(self) -> bool:
+        """
+        Fold the inner insert into `b` for `a = Insert(base, o1, x)` followed by `b = Insert(a, o2, y)`, when `b` is
+        the only use of `a` and `_merge_inserts` can merge the two inserts.
+        We also handle the nested form `b = Insert(Insert(base, o1, x), o2, y)`.
+        Partial writes into an overlapping stack slot create these pairs.
+        """
+        insert_stmts: list[tuple[Block, int, Insert]] = []
+        movable: dict[int, Insert] = {}
+        for block in self.func_graph:
+            for idx, stmt in enumerate(block.statements):
+                if (
+                    isinstance(stmt, Assignment)
+                    and isinstance(stmt.dst, VirtualVariable)
+                    and isinstance(stmt.src, Insert)
+                ):
+                    insert_stmts.append((block, idx, stmt.src))
+                    if self._is_pure_timeless_expr(stmt.src.base) and self._is_pure_timeless_expr(stmt.src.value):
+                        movable[stmt.dst.varid] = stmt.src
+        if not insert_stmts:
+            return False
+
+        rda = None
+        changed = False
+        folded: set[int] = set()
+        for block, idx, outer in insert_stmts:
+            base = outer.base
+            if isinstance(base, Insert):
+                merged = self._merge_inserts(base, outer)
+            elif isinstance(base, VirtualVariable) and base.varid in movable and base.varid not in folded:
+                if rda is None:
+                    rda = self._compute_reaching_definitions()
+                if len(rda.all_vvar_uses[base.varid]) != 1:
+                    continue
+                merged = self._merge_inserts(movable[base.varid], outer)
+                if merged is not None:
+                    folded.add(base.varid)
+            else:
+                continue
+            if merged is None:
+                continue
+            cur = self.blocks.get(block, block)
+            stmt = cur.statements[idx]
+            if not (isinstance(stmt, Assignment) and isinstance(stmt.src, Insert)):
+                continue
+            statements = cur.statements[::]
+            statements[idx] = Assignment(stmt.idx, stmt.dst, merged, **stmt.tags)
+            self.blocks[block] = cur.copy(statements=statements)
+            changed = True
         return changed
 
     def _propagate_compare_masks_into_conditions(self) -> bool:
@@ -1360,6 +1794,44 @@ class AILSimplifier(Analysis):
             return False
 
         rewriter = VVarToCondJumpRewriter(vvar_values)
+        changed = False
+        for original_block in self.func_graph:
+            block = self.blocks.get(original_block, original_block)
+            if not block.statements or not isinstance(block.statements[-1], ConditionalJump):
+                continue
+            new_stmt = rewriter.walk_statement(block.statements[-1], block)
+            if new_stmt is not None and new_stmt is not block.statements[-1]:
+                statements = block.statements[::]
+                statements[-1] = new_stmt
+                self.blocks[original_block] = block.copy(statements=statements)
+                changed = True
+
+        return changed
+
+    def _propagate_flag_bits_into_conditions(self) -> bool:
+        """
+        The propagator does not fold a materialized flags value `vvar = t0 | t1 | ...` that has other uses.
+        Examples are the pushfq of a VM and a lowered rflags ccall.
+        For a branch that tests some bits of the flags value, we substitute the terms that may set these bits.
+        `(... | (x == 5) * 64 | ...) & 64` then simplifies to `x == 5`.
+        """
+
+        vvar_terms: dict[int, list[tuple[Expression, int]]] = {}
+        for block in self.func_graph:
+            for stmt in block.statements:
+                if (
+                    isinstance(stmt, Assignment)
+                    and isinstance(stmt.dst, VirtualVariable)
+                    and isinstance(stmt.src, BinaryOp)
+                    and stmt.src.op == "Or"
+                    and self._is_pure_timeless_expr(stmt.src)
+                ):
+                    vvar_terms[stmt.dst.varid] = [(term, _possible_bits(term)) for term in _or_terms(stmt.src)]
+
+        if not vvar_terms:
+            return False
+
+        rewriter = FlagBitsToCondJumpRewriter(vvar_terms, self._ail_manager)
         changed = False
         for original_block in self.func_graph:
             block = self.blocks.get(original_block, original_block)
@@ -1501,6 +1973,8 @@ class AILSimplifier(Analysis):
 
         # built on-demand
         stack_defs_by_offset: dict[int, list[Definition[atoms.VirtualVariable, AILCodeLocation]]] | None = None
+        referenced_stack_vvars: _ReferencedStackVVars | None = None
+        slot_versions: StackSlotVersions | None = None
         idoms: dict[tuple[int, int], tuple[int, int]] | None = None
 
         for _, atom in sorted_loc_and_atoms:
@@ -1817,6 +2291,19 @@ class AILSimplifier(Analysis):
                     if self._statement_uses_ref_vvar(stmt, to_replace.varid):
                         to_replace_used_in_refs = True
                         break
+            if (
+                def_eq_rel == DefEqRelation.DEF_IS_FUNCARG
+                and self._keep_referenced_arg_copies
+                and not (isinstance(replace_with, VirtualVariable) and replace_with.was_parameter)
+            ):
+                # We keep a stack copy of a register that is live on entry when the address of the stack copy is
+                # taken. Go keeps `&reg` for a multi-word argument until its map rewriting.
+                for use_def, (_, use_loc) in all_uses_with_def:
+                    assert use_loc.block_addr is not None and use_loc.stmt_idx is not None
+                    block = addr_and_idx_to_block[(use_loc.block_addr, use_loc.block_idx)]
+                    if self._statement_uses_ref_vvar(block.statements[use_loc.stmt_idx], use_def.atom.varid):
+                        to_replace_used_in_refs = True
+                        break
             if to_replace_used_in_refs:
                 continue
 
@@ -1863,6 +2350,15 @@ class AILSimplifier(Analysis):
                 # definitions without uses may simply be our data-flow analysis being incorrect. do not remove them.
                 continue
 
+            if (
+                isinstance(replace_with, VirtualVariable)
+                and isinstance(eq.atom0, VirtualVariable)
+                and replace_with.varid == eq.atom0.varid
+                and self._copy_propagated_after(eq, rd, all_uses_with_def, addr_and_idx_to_block)
+            ):
+                # expression folding would propagate the unused copy back into every use, so we skip
+                continue
+
             # TODO: We can only replace all these uses with the stack variable if the stack variable isn't
             # TODO: re-assigned of a new value. Perform this check.
 
@@ -1906,6 +2402,30 @@ class AILSimplifier(Analysis):
                 ):
                     all_uses_replaced = False
                     continue
+                if isinstance(replace_with, VirtualVariable) and replace_with.was_stack:
+                    if referenced_stack_vvars is None:
+                        referenced_stack_vvars = self._referenced_stack_vvars()
+                    if referenced_stack_vvars.referenced(replace_with) and has_call_in_between_stmts(
+                        self.func_graph, addr_and_idx_to_block, eq.codeloc, u
+                    ):
+                        # The address of the slot is taken and a call in between may write to the slot. SSA does not
+                        # give the slot a new version at the call.
+                        all_uses_replaced = False
+                        continue
+                    if slot_versions is None:
+                        slot_versions = StackSlotVersions(
+                            {d.atom.varid: (d.atom, d.codeloc) for d in rd.all_definitions},
+                            self.func_graph,
+                            addr_and_idx_to_block,
+                        )
+                    stale = slot_versions.redefined_between(replace_with, u)
+                else:
+                    stale = False
+                if stale:
+                    # Another version of the slot is live at the use. The other version comes from a store or from a
+                    # call that writes through the escaped address of the slot.
+                    all_uses_replaced = False
+                    continue
 
                 # if there is an updated block, use it
                 the_block = self.blocks.get(old_block, old_block)
@@ -1946,6 +2466,43 @@ class AILSimplifier(Analysis):
             self._clear_cache()
         return simplified
 
+    def _copy_propagated_after(self, eq: Equivalence, rd, uses_with_def, addr_and_idx_to_block) -> bool:
+        """
+        Check whether expression folding would undo moving the uses in `uses_with_def` onto the unused copy at
+        `eq.codeloc`, which is `eq.atom0 = eq.atom1`.
+        Expression folding propagates an unused copy back into all of these uses.
+        A copy that already has uses is not restored, because expression folding would rewrite those uses too.
+        """
+        loc = eq.codeloc
+        assert loc.block_addr is not None and loc.stmt_idx is not None
+        # `rd` describes the blocks of the graph
+        blocks = addr_and_idx_to_block
+        stmt = blocks[(loc.block_addr, loc.block_idx)].statements[loc.stmt_idx]
+        copy = eq.atom0
+        if not (
+            isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable) and stmt.dst.varid == copy.varid
+        ):
+            return False
+        if rd.all_vvar_uses.get(copy.varid):
+            return False
+        uses = [expr_and_use for _, expr_and_use in uses_with_def if expr_and_use[1] != loc]
+        deflocs = {}
+        if isinstance(stmt.src, VirtualVariable):
+            src_loc = rd.all_vvar_definitions.get(stmt.src.varid)
+            if src_loc is not None:
+                deflocs[stmt.src.varid] = (stmt.src, src_loc)
+        return SPropagator.copy_propagated(
+            stmt.dst,
+            stmt,
+            loc,
+            uses,
+            blocks,
+            self.func_graph,
+            deflocs,
+            self._stackarg_offset_manager.get_stackarg_offsets() if self._stackarg_offset_manager is not None else None,
+            self._vm_deobfuscation,
+        )
+
     def _block_idoms(
         self, addr_and_idx_to_block: dict[tuple[int, int], Block]
     ) -> dict[tuple[int, int], tuple[int, int]]:
@@ -1957,6 +2514,13 @@ class AILSimplifier(Analysis):
             return {}
         idoms = immediate_dominators(self.func_graph, entry)
         return {(n.addr, n.idx): (d.addr, d.idx) for n, d in idoms.items()}
+
+    def _referenced_stack_vvars(self) -> _ReferencedStackVVars:
+        """Return the stack vvars and the stack slots whose addresses are taken somewhere in the function."""
+        collector = _ReferencedStackVVars()
+        for block in self.func_graph:
+            collector.walk(block)
+        return collector
 
     @staticmethod
     def _find_atom_def_at(atom, rd, codeloc: AILCodeLocation) -> Definition | None:
@@ -2099,18 +2663,29 @@ class AILSimplifier(Analysis):
                 # later statement reads). Folding moves the call to its single return-value use site, which would
                 # move those definitions as well and leave their other uses reading an undefined value.
                 def_block = addr_and_idx_to_block.get((the_def.codeloc.block_addr, the_def.codeloc.block_idx))
+                # the stack variables that the call may write through their escaped addresses
+                stack_clobbers: list[int] = []
+                stack_reads: list[int] = []
+                stack_kept: list[int] = []
                 if def_block is not None:
                     def_block = self.blocks.get(def_block, def_block)
                     def_tags = def_block.statements[the_def.codeloc.stmt_idx].tags
                     if def_tags.get("extra_defs") or def_tags.get("clobber_defs"):
                         continue
+                    stack_clobbers = list(def_tags.get("clobber_stack_defs") or ())
+                    stack_reads = list(def_tags.get("clobber_stack_reads") or ())
+                    stack_kept = list(def_tags.get("clobber_stack_kept") or ())
 
                 all_uses = rd.get_vvar_uses_with_expr(the_def.atom)
+                # We count occurrences instead of distinct `(expr, loc)` pairs. A vvar expression that is used twice
+                # in a statement means two evaluations of the call.
+                n_uses = len(rd.all_vvar_uses.get(the_def.atom.varid, ()))
                 if eq.is_weakassignment:
                     # eliminate the "use" at the weak assignment site
                     all_uses = {use for use in all_uses if use[1] != eq.codeloc}
+                    n_uses -= sum(1 for use in rd.all_vvar_uses.get(the_def.atom.varid, ()) if use[1] == eq.codeloc)
 
-                if len(all_uses) != 1:
+                if len(all_uses) != 1 or n_uses != 1:
                     continue
                 used_expr, u = next(iter(all_uses))
                 if used_expr is None:
@@ -2129,6 +2704,13 @@ class AILSimplifier(Analysis):
                     the_block = addr_and_idx_to_block[(u.block_addr, u.block_idx)]
                     if isinstance(the_block.statements[u.stmt_idx], ConditionalJump):
                         continue
+
+                # We keep a call result that a flags thunk reads as a variable. A single masked flag of the call
+                # result, e.g. ZF of a logic op, then expands without repeating the call.
+                if _is_flags_thunk_operand(
+                    the_def.atom.varid, addr_and_idx_to_block[(u.block_addr, u.block_idx)].statements[u.stmt_idx]
+                ):
+                    continue
 
                 if isinstance(call, Expression) and _is_flags_read_expr(call):
                     # a later instruction may change the flags
@@ -2175,6 +2757,17 @@ class AILSimplifier(Analysis):
                     )
                 ):
                     continue
+                if stack_clobbers:
+                    clobber_ids = set(stack_clobbers[0::3])
+                    if check_in_between_stmts(
+                        self.func_graph,
+                        addr_and_idx_to_block,
+                        the_def.codeloc,
+                        u_inclusive,
+                        lambda stmt_: bool(_vvars_read(stmt_) & clobber_ids),
+                    ):
+                        # a statement before the use reads a stack variable that the call writes, so we skip
+                        continue
 
                 # replace all uses
                 old_block = addr_and_idx_to_block.get((u.block_addr, u.block_idx))
@@ -2208,6 +2801,14 @@ class AILSimplifier(Analysis):
 
                 if replaced:
                     assert new_block is not None
+                    if stack_clobbers:
+                        new_stmt = new_block.statements[u.stmt_idx]
+                        tags = dict(new_stmt.tags)
+                        tags["clobber_stack_defs"] = list(tags.get("clobber_stack_defs") or ()) + stack_clobbers
+                        for tag, ids in (("clobber_stack_reads", stack_reads), ("clobber_stack_kept", stack_kept)):
+                            if ids:
+                                tags[tag] = sorted(set(tags.get(tag) or ()) | set(ids))
+                        new_block.statements[u.stmt_idx] = new_stmt.copy_with(tags=tags)
                     self.blocks[old_block] = new_block
                     # this call has been folded to the use site. we can remove this call.
                     self._calls_to_remove.add(eq.codeloc)
@@ -2300,6 +2901,7 @@ class AILSimplifier(Analysis):
             # nothing that _remove_dead_assignments() reads has changed since it last reported nothing to remove
             return False
         anything_removed = False
+        self._frame_reads_cache = None
         while True:
             r, changed_block_keys = self._remove_dead_assignments()
             if not r:
@@ -2320,6 +2922,7 @@ class AILSimplifier(Analysis):
             self._propagator = None
 
         self._should_eliminate_dead_assignments = False
+        self._frame_reads_cache = None
 
         # NoOp placeholders are left in the graph and the reaching-definitions cache is kept valid: subsequent
         # simplification steps reuse it instead of rebuilding from scratch. The placeholders are compacted away once,
@@ -2373,8 +2976,22 @@ class AILSimplifier(Analysis):
         # count the uses of every vvar that is a candidate for removal. vvars that are excluded from removal
         # altogether (e.g., non-eliminatable stack variables) are left out and are neither removed nor kept.
         live_use_counts: dict[int, int] = {}
+        # when we do not remove dead memory definitions, only stores used as explicit call arguments are removable
+        variadic_reads = self._unresolved_variadic_call_reads(blocks) if self._remove_dead_memdefs else set()
+        # stack variables that are read through frame pointers that stack SSA did not resolve
+        self._frame_read_vvar_ids = self._frame_reads(blocks) if self._remove_dead_memdefs else set()
+        variadic_reads |= self._frame_read_vvar_ids
+        # The versions of stack variables that a call may read before the call writes them through an escaped
+        # address. No vvar use records these reads.
+        call_reads = {
+            varid
+            for block in blocks.values()
+            for stmt in block.statements
+            for tag in ("clobber_stack_reads", "clobber_stack_kept")
+            for varid in stmt.tags.get(tag) or ()
+        }
         for vvar_id, codeloc in rd.all_vvar_definitions.items():
-            if vvar_id in dead_vvar_ids:
+            if vvar_id in dead_vvar_ids or vvar_id in variadic_reads or vvar_id in call_reads:
                 continue
             uses = None
             if vvar_id in self._propagator_dead_vvar_ids:
@@ -2388,6 +3005,9 @@ class AILSimplifier(Analysis):
                 else:
                     assert codeloc.block_addr is not None and codeloc.stmt_idx is not None
                     def_stmt = blocks[(codeloc.block_addr, codeloc.block_idx)].statements[codeloc.stmt_idx]
+                if isinstance(def_stmt, Store):
+                    # a store at an unresolved frame offset may write this version, and we do not remove the store
+                    continue
                 if is_vvar_eliminatable(vvar, def_stmt):
                     uses = rd.all_vvar_uses[vvar_id]
                 elif vvar.was_stack:
@@ -2414,6 +3034,13 @@ class AILSimplifier(Analysis):
 
             live_use_counts[vvar_id] = len(uses)
 
+        # All vvars defined at each site. A site with extra_defs or multiple return values defines several vvars.
+        vvars_by_defloc: dict[AILCodeLocation, list[int]] = defaultdict(list)
+        for vvar_id, codeloc in rd.all_vvar_definitions.items():
+            if not codeloc.is_extern:
+                vvars_by_defloc[codeloc].append(vvar_id)
+        self._dead_dst_carriers = {}
+
         # retire every vvar without live uses. retiring a vvar kills its definition site, which in turn discounts the
         # uses that this site makes of other vvars, potentially retiring them as well.
         worklist = deque(vvar_id for vvar_id, count in live_use_counts.items() if count == 0)
@@ -2423,19 +3050,28 @@ class AILSimplifier(Analysis):
                 continue
             dead_vvar_ids.add(vvar_id)
             codeloc = rd.all_vvar_definitions[vvar_id]
-            if not codeloc.is_extern:
-                stmts_to_remove_per_block[(codeloc.block_addr, codeloc.block_idx)].add(codeloc.stmt_idx)
-                stmts_to_keep_per_block[(codeloc.block_addr, codeloc.block_idx)].discard(codeloc.stmt_idx)
-            if codeloc in dead_vvar_codelocs:
-                # another vvar defined at this site died first; its uses were already discounted
-                continue
-            dead_vvar_codelocs.add(codeloc)
             if codeloc.is_extern:
                 continue
+            block_key = codeloc.block_addr, codeloc.block_idx
+            stmts_to_remove_per_block[block_key].add(codeloc.stmt_idx)
+            stmt = blocks[block_key].statements[codeloc.stmt_idx]
+            if any(other in live_use_counts and other not in dead_vvar_ids for other in vvars_by_defloc[codeloc]):
+                # the site also defines another live candidate, so we keep the site and its uses still count
+                stmts_to_keep_per_block[block_key].add(codeloc.stmt_idx)
+                carrier = self._extra_def_carrier(stmt, vvar_id, vvars_by_defloc[codeloc])
+                if carrier is None:
+                    continue
+                # the site only has to keep the extra definition, so we discount its uses
+                self._dead_dst_carriers[(*block_key, codeloc.stmt_idx)] = carrier
+            else:
+                stmts_to_keep_per_block[block_key].discard(codeloc.stmt_idx)
+            if codeloc in dead_vvar_codelocs:
+                # we already discounted the uses of this site
+                continue
+            dead_vvar_codelocs.add(codeloc)
             users = rd.vvar_uses_by_loc.get(codeloc)
             if not users:
                 continue
-            stmt = blocks[(codeloc.block_addr, codeloc.block_idx)].statements[codeloc.stmt_idx]
             if (self._statement_has_call_exprs(stmt) and not _is_flags_read_assignment(stmt)) or isinstance(
                 stmt, (DirtyStatement, SideEffectStatement)
             ):
@@ -2458,7 +3094,73 @@ class AILSimplifier(Analysis):
 
         return stmts_to_remove_per_block, stmts_to_keep_per_block, dead_vvar_ids
 
+    def _extra_def_carrier(self, stmt: Statement, dead_varid: int, defined_varids: list[int]) -> Expression | None:
+        """
+        Return the Reference that an assignment must keep when the destination of the assignment is dead.
+        The Reference is tagged with `extra_def` and defines one stack variable.
+        """
+        if not (
+            isinstance(stmt, Assignment)
+            and isinstance(stmt.dst, VirtualVariable)
+            and stmt.dst.varid == dead_varid
+            and stmt.dst.varid not in self._avoid_vvar_ids
+            and not stmt.dst.was_combo_reg
+            and len(defined_varids) == 2
+        ):
+            return None
+        src = stmt.src
+        if src.tags.get("extra_def", False) or src.bits != stmt.dst.bits or self._statement_has_call_exprs(stmt):
+            return None
+        finder = _ExtraDefRefFinder()
+        finder.walk_expression(src)
+        if finder.has_dirty or len(finder.refs) != 1:
+            return None
+        ref = finder.refs[0]
+        if ref.bits != src.bits or [ref.operand.varid] != [v for v in defined_varids if v != dead_varid]:
+            return None
+        return ref
+
+    def _unresolved_variadic_call_reads(self, blocks: dict[Address, Block]) -> set[int]:
+        succs = {
+            (node.addr, node.idx): [(succ.addr, succ.idx) for succ in self.func_graph.successors(node)]
+            for node in self.func_graph
+        }
+        return variadic_call_read_vvars(blocks, succs)
+
+    def _frame_reads(self, blocks: dict[Address, Block]) -> set[int]:
+        if self._frame_reads_cache is not None:
+            return self._frame_reads_cache
+        succs = {
+            (node.addr, node.idx): [(succ.addr, succ.idx) for succ in self.func_graph.successors(node)]
+            for node in self.func_graph
+        }
+        layout = self._vm_context_layout or None
+        # no callee holds an address inside a private VM context
+        self._frame_reads_cache = frame_read_vvars_for(
+            blocks,
+            succs,
+            layout,
+            lambda: self._current_vm_context().private,
+            self._frame_regs(),
+        )
+        return self._frame_reads_cache
+
+    def _frame_regs(self) -> tuple[int, ...] | None:
+        if self.project is None:
+            return None
+        arch = self.project.arch
+        bp_as_gpr = self.func is not None and self.func.info.get("bp_as_gpr", False)
+        bp = None if bp_as_gpr else arch.bp_offset
+        return tuple(off for off in (arch.sp_offset, bp) if off is not None)
+
+    def _current_vm_context(self):
+        """Return the VM-context analysis of the graph in the current round of `_remove_dead_assignments`."""
+        if self._vm_context_now is None and self._vm_context_layout:
+            self._vm_context_now = analyze_vm_context(self.func_graph, self._vm_context_layout, self.blocks)
+        return self._vm_context_now
+
     def _remove_dead_assignments(self) -> tuple[bool, set[tuple[int, int]]]:
+        self._vm_context_now = None
         blocks: dict[Address, Block] = {
             (node.addr, node.idx): self.blocks.get(node, node) for node in self.func_graph.nodes()
         }
@@ -2501,6 +3203,30 @@ class AILSimplifier(Analysis):
                 stmts_to_remove_per_block[(loc.block_addr, loc.block_idx)].add(loc.stmt_idx)
                 stmts_to_keep_per_block[(loc.block_addr, loc.block_idx)].discard(loc.stmt_idx)
 
+        if self._allow_global_dead_ass_elim:
+            call_reads = CallGlobalReads(
+                self.project, self._ail_manager.variable_map if self._ail_manager is not None else None
+            )
+            vm_context = self._current_vm_context()
+            dead_global_stores = find_dead_global_stores(
+                self.func_graph,
+                self.blocks,
+                call_reads,
+                vm_context,
+                returns_read_globals=self._vm_deobfuscation,
+                frame_read_vvars=self._frame_read_vvar_ids,
+            )
+            for old_block in self.func_graph if dead_global_stores else ():
+                block = self.blocks.get(old_block, old_block)
+                for stmt_idx in dead_global_stores.get((block.addr, block.idx), ()):
+                    stmts_to_remove_per_block[(block.addr, block.idx)].add(stmt_idx)
+                    stmt = block.statements[stmt_idx]
+                    if isinstance(stmt, SideEffectStatement):
+                        # the statement is an atomic intrinsic on a dead global
+                        self._calls_to_remove.add(
+                            AILCodeLocation(block.addr, block.idx, stmt_idx, stmt.tags.get("ins_addr"))
+                        )
+
         for codeloc in self._calls_to_remove | self._assignments_to_remove:
             # this call can be removed. make sure it exists in stmts_to_remove_per_block
             assert codeloc.block_addr is not None and codeloc.stmt_idx is not None
@@ -2530,6 +3256,13 @@ class AILSimplifier(Analysis):
                 continue
 
             for idx, stmt in enumerate(block.statements):
+                if idx in stmts_to_remove and idx in stmts_to_keep:
+                    carrier = self._dead_dst_carriers.get((block.addr, block.idx, idx))
+                    if carrier is not None:
+                        # the destination is dead, so we only keep the definition of the stack variable
+                        assert isinstance(stmt, Assignment)
+                        stmt = Assignment(stmt.idx, stmt.dst, carrier, **stmt.tags)
+                        simplified = True
                 if (
                     idx in stmts_to_remove
                     and idx in stmts_to_keep
@@ -2796,13 +3529,14 @@ class AILSimplifier(Analysis):
                     vvar_used_by[used_by_varid].add(var_id)  # probably unnecessary
             vvar_used_by[var_id] |= self._get_vvar_used_by(var_id, rd, blocks_dict).difference(dead_vvar_ids)
 
-        # a cycle may also pass through register assignments that are neither phis nor phi operands, e.g.
+        # A cycle may also pass through register or temporary assignments that are neither phis nor phi operands, e.g.
         # v1 = phi(v0, v3); v2 = f(v1); v3 = g(v2). follow them so that such cycles are closed. assignments with calls
         # are not followed: their statements are kept for the side effects.
         worklist = [u for used_by in vvar_used_by.values() for u in used_by if u is not None and u not in vvar_used_by]
         while worklist:
             varid = worklist.pop()
-            if varid in vvar_used_by or varid in dead_vvar_ids or not rd.varid_to_vvar[varid].was_reg:
+            vvar = rd.varid_to_vvar[varid]
+            if varid in vvar_used_by or varid in dead_vvar_ids or not (vvar.was_reg or vvar.was_tmp):
                 continue
             loc = rd.all_vvar_definitions[varid]
             if loc.is_extern:
@@ -2846,10 +3580,25 @@ class AILSimplifier(Analysis):
                 if any(succ_varid not in scc for succ_varid in succs_map[varid]):
                     bail = True
                     break
-            if bail:
+                # we keep a call or a dirty helper with side effects, and the kept statement reads the other members
+                loc = rd.all_vvar_definitions[varid]
+                if loc.is_extern:
+                    continue
+                stmt = blocks_dict[(loc.block_addr, loc.block_idx)].statements[loc.stmt_idx]
+                if (self._statement_has_call_exprs(stmt) and not _is_flags_read_assignment(stmt)) or (
+                    isinstance(stmt, Assignment)
+                    and isinstance(stmt.src, DirtyExpression)
+                    and dirty_has_side_effects(stmt.src)
+                ):
+                    bail = True
+                    break
+            if bail or not self._frame_read_vvar_ids.isdisjoint(scc):
                 continue
 
-            if all(varid in phi_and_dirty_vvar_ids or rd.varid_to_vvar[varid].was_reg for varid in scc):
+            if all(
+                varid in phi_and_dirty_vvar_ids or rd.varid_to_vvar[varid].was_reg or rd.varid_to_vvar[varid].was_tmp
+                for varid in scc
+            ):
                 cyclic_dependent_phi_varids |= set(scc)
 
         return cyclic_dependent_phi_varids

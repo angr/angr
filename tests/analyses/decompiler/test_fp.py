@@ -1230,7 +1230,7 @@ class TestByteSliceOfNonLvalue:
 
     def test_ah_of_sum(self):
         text = _decompile_asm_func("byte_slice_i386.o", "ah_of_sum", cca=True)
-        assert "(char)(a0 + 24341 >> 8)" in text, text
+        assert "(unsigned char)(a0 + 24341 >> 8)" in text, text
         assert "&(" not in text, text
 
     def test_al_of_sum(self):
@@ -1239,7 +1239,7 @@ class TestByteSliceOfNonLvalue:
 
     def test_ah_of_slot(self):
         text = _decompile_asm_func("byte_slice_i386.o", "ah_of_slot", cca=True)
-        assert "*(char *)((void*)&v0 + 1)" in text, text
+        assert "*(unsigned char *)((void*)&v0 + 1)" in text, text
 
 
 class TestAdcSbbCarry:
@@ -1289,7 +1289,7 @@ class TestStackLoadAcrossSpUpdate:
     def test_load_offset(self, func_name, slot):
         text = _decompile_asm_func("sp_lea_i386.o", func_name, cca=True)
         assert "[bp+0x1]" not in text, text
-        assert f"if (*(char *)((void*)&{slot} + 1) & 65)" in text, text
+        assert f"if (*(unsigned char *)((void*)&{slot} + 1) & 65)" in text, text
 
 
 _FLOAT_BITS = r"__float_as_int\(\(float\)a0\)|\*\(unsigned int \*\)&v\d+"
@@ -1720,7 +1720,7 @@ class TestX87CallDelta:
         text = _decompile_asm_func(_X87_CALL_DELTA_BIN, "fxam_fn")
         _assert_no_x87_leaks(text)
         assert "_ccall" not in text
-        if text.startswith("char "):
+        if text.startswith(("char ", "unsigned char ")):
             # with the (inferred) char return type only al is returned, and al is zero after fnstsw ax
             assert "return 0;" in text, text
         else:
@@ -1966,7 +1966,7 @@ class TestX87PushEcxFrame:
         text = self._text(self.set_exp)
         assert re.search(r"double sub_40b8f4\(double a0, [\w ]+ a1\)", text), text
         assert "0x3fe" in text, text
-        assert "32783" in text, text
+        assert "0x800f" in text, text
         assert re.search(r"return \w+;", text), text
 
     def test_frnd(self):

@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+# pylint:disable=missing-class-docstring,no-self-use
+from __future__ import annotations
+
+__package__ = __package__ or "tests.analyses"  # pylint:disable=redefined-builtin
+
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+import networkx
+
+import angr
+from angr.analyses.cfg import cfg_vm_deobfuscation
+from angr.analyses.vm_deobfuscation import vm_deobfuscation
+from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
+from angr.engines.vex.light import light
+from tests.common import bin_location
+
+
+class _Stop(Exception):
+    pass
+
+
+class _FauxwareTestCase(unittest.TestCase):
+    def _run(self, proj, data_sensitive_graph, **kwargs):
+        state = proj.factory.blank_state(addr=proj.entry)
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(VMDeobfuscation, "data_sensitive_graph", data_sensitive_graph),
+        ):
+            proj.analyses.VMDeobfuscation(None, start_addr=proj.entry, start_state=state, artifacts_dir=d, **kwargs)
+
+    def _project(self):
+        path = os.path.join(bin_location, "tests", "x86_64", "windows", "fauxware.exe")
+        return angr.Project(path, auto_load_libs=False)
+
+
+class TestVMDeobfuscationProjectState(_FauxwareTestCase):
+    def test_failed_analysis_restores_flags_and_user_cfgs(self):
+        proj = self._project()
+        user_model = proj.kb.cfgs.new_model("CFGFast")
+        seen = {}
+
+        def stop(analysis, *args, **kwargs):
+            seen["flags"] = (proj.vm_deobfuscation, proj.manage_callstack)
+            # the analysis clears the CFG manager while it runs
+            proj.kb.cfgs.cfgs = {}
+            proj.kb.cfgs.new_model("CFGFast")
+            raise _Stop
+
+        with self.assertRaises(_Stop):
+            self._run(proj, stop)
+
+        assert seen["flags"] == (True, False)
+        assert proj.vm_deobfuscation is False
+        assert proj.manage_callstack is True
+        assert proj.kb.cfgs.cfgs["CFGFast"] is user_model
+
+    def test_early_return_restores_previous_values(self):
+        proj = self._project()
+        proj.vm_deobfuscation = True
+        proj.manage_callstack = False
+        user_model = proj.kb.cfgs.new_model("CFGFast")
+
+        with (
+            mock.patch.object(VMDeobfuscation, "pickle_dump_load_cfg", return_value=None),
+            mock.patch.object(VMDeobfuscation, "perform_semantic_verification"),
+        ):
+            self._run(proj, None, only_verification_test=True, verification_state=proj.factory.blank_state())
+
+        assert proj.vm_deobfuscation is True
+        assert proj.manage_callstack is False
+        assert proj.kb.cfgs.cfgs == {"CFGFast": user_model}
+
+
+class TestVMDeobfuscationSampleWorkarounds(_FauxwareTestCase):
+    def _options_seen(self, **kwargs):
+        proj = self._project()
+        seen = {}
+
+        def stop(analysis, *args, **kwargs):
+            cfg = mock.Mock(graph=networkx.DiGraph())
+            analysis.remove_vmp_semantic_same_branches(cfg)
+            seen["branch_points"] = set(proj.semantically_same_branch_points)
+            seen["vip_exclusions"] = [light.vip_candidate_exclusions(proj, regions) for regions in (True, False)]
+            raise _Stop
+
+        with self.assertRaises(_Stop):
+            self._run(proj, stop, **kwargs)
+        return seen
+
+    def test_defaults(self):
+        defaults = (
+            vm_deobfuscation._DEFAULT_SEMANTICALLY_SAME_BRANCH_POINTS,
+            light._VIP_EXCLUSIONS_WITH_REGIONS,
+            light._VIP_EXCLUSIONS_WITHOUT_REGIONS,
+            cfg_vm_deobfuscation._DEFAULT_FRESH_VPC_BLOCK_ADDRS,
+        )
+        assert defaults == ({0x7FF74DB5F1EB}, {54231039}, {4995114}, {0x16B9BAB51A1})
+
+        seen = self._options_seen()
+        assert seen["branch_points"] == {0x7FF74DB5F1EB}
+        assert seen["vip_exclusions"] == [{54231039}, {4995114}]
+
+    def test_empty_overrides(self):
+        seen = self._options_seen(semantically_same_branch_points=(), vip_candidate_exclusions=())
+        assert seen["branch_points"] == set()
+        assert seen["vip_exclusions"] == [set(), set()]
+
+    def test_overrides(self):
+        seen = self._options_seen(semantically_same_branch_points=[0x1000], vip_candidate_exclusions=[0x2000])
+        assert seen["branch_points"] == {0x1000}
+        assert seen["vip_exclusions"] == [{0x2000}, {0x2000}]
+
+    def test_fresh_vpc_block_addrs(self):
+        proj = angr.load_shellcode(b"\xc3", "AMD64")
+        state = proj.factory.blank_state()
+        cfg = proj.analyses.CFGVMDeobfuscation(no_construct=True, initial_state=state)
+        assert cfg._fresh_vpc_block_addrs == {0x16B9BAB51A1}
+        cfg = proj.analyses.CFGVMDeobfuscation(no_construct=True, initial_state=state, fresh_vpc_block_addrs=())
+        assert cfg._fresh_vpc_block_addrs == set()
+
+
+class TestVMDeobfuscationVirtualizer(_FauxwareTestCase):
+    def _virtualizer_seen(self, **kwargs):
+        seen = {}
+
+        def stop(analysis, *args, **kwargs):
+            seen["virtualizer"] = analysis.virtualizer
+            raise _Stop
+
+        with self.assertRaises(_Stop):
+            self._run(self._project(), stop, **kwargs)
+        return seen["virtualizer"]
+
+    def test_default(self):
+        assert vm_deobfuscation._DEFAULT_VIRTUALIZER == "other"
+        assert self._virtualizer_seen() == "other"
+
+    def test_stored(self):
+        assert vm_deobfuscation.VIRTUALIZERS == ("themida", "vmprotect", "tigress", "other")
+        assert self._virtualizer_seen(virtualizer="vmprotect") == "vmprotect"
+
+    def test_invalid_value(self):
+        proj = self._project()
+        with self.assertRaises(ValueError):
+            self._run(proj, None, virtualizer="Themida")
+        # the analysis rejects the value before it changes the project
+        assert proj.vm_deobfuscation is False
+        assert proj.manage_callstack is True
+
+
+if __name__ == "__main__":
+    unittest.main()
