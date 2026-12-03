@@ -50,6 +50,8 @@ def fast_memory_load_pointer(project, addr, size=None):
 
 
 def string_at_addr(cfg, addr, project, max_size=50):
+    if cfg is None:
+        return None
     try:
         mem_data = cfg.memory_data[addr]
     except KeyError:
@@ -83,6 +85,45 @@ def string_at_addr(cfg, addr, project, max_size=50):
 #
 # Pretty Printing Classes
 #
+
+OPSTR_MAP = {
+    "Add": "+",
+    "AddF": "+",
+    "AddV": "+",
+    "Sub": "-",
+    "SubF": "-",
+    "Mul": "*",
+    "MulF": "*",
+    "MulV": "*",
+    "Div": "/",
+    "DivF": "/",
+    "Mod": "%",
+    "Xor": "^",
+    "And": "&",
+    "LogicalAnd": "&&",
+    "Or": "|",
+    "LogicalOr": "||",
+    "Shl": "<<",
+    "Shr": ">>",
+    "Sar": ">>a",
+    "CmpEQ": "==",
+    "CmpNE": "!=",
+    "CmpLT": "<",
+    "CmpLE": "<=",
+    "CmpGT": ">",
+    "CmpGE": ">=",
+    "CmpLT (signed)": "<s",
+    "CmpLE (signed)": "<=s",
+    "CmpGT (signed)": ">s",
+    "CmpGE (signed)": ">=s",
+    "Concat": "CONCAT",
+    "Ror": "ROR",
+    "Rol": "ROL",
+    "Carry": "CARRY",
+    "SCarry": "SCARRY",
+    "SBorrow": "SBORROW",
+}
+
 
 class OutputBuffer:
     def __init__(self):
@@ -156,22 +197,26 @@ class PrettyAilObj(PrettyBlockCodeObj):
         """
         Map appropriate AIL type to the display type
         """
-        subobjcls = {
-            ailment.statement.Assignment: PrettyAilAssignmentObj,
-            ailment.statement.Store: PrettyAilStoreObj,
-            ailment.statement.Jump: PrettyAilJumpObj,
-            ailment.statement.ConditionalJump: PrettyAilConditionalJumpObj,
-            ailment.statement.Return: PrettyAilReturnObj,
-            ailment.statement.SideEffectStatement: PrettyAilSideEffectStatementObj,
-            ailment.expression.Call: PrettyAilCallObj,
-            ailment.expression.Const: PrettyAilConstObj,
-            ailment.expression.Tmp: PrettyAilTmpObj,
-            ailment.expression.Register: PrettyAilRegisterObj,
-            ailment.expression.UnaryOp: PrettyAilUnaryOpObj,
-            ailment.expression.BinaryOp: PrettyAilBinaryOpObj,
-            ailment.expression.Convert: PrettyAilConvertObj,
-            ailment.expression.Load: PrettyAilLoadObj,
-        }.get(type(obj), PrettyAilTextObj)
+        subobjcls = PrettyAilTextObj
+        for ail_cls, cls in (
+            (ailment.statement.Assignment, PrettyAilAssignmentObj),
+            (ailment.statement.Store, PrettyAilStoreObj),
+            (ailment.statement.Jump, PrettyAilJumpObj),
+            (ailment.statement.ConditionalJump, PrettyAilConditionalJumpObj),
+            (ailment.statement.Return, PrettyAilReturnObj),
+            (ailment.statement.SideEffectStatement, PrettyAilSideEffectStatementObj),
+            (ailment.expression.Call, PrettyAilCallObj),
+            (ailment.expression.Const, PrettyAilConstObj),
+            (ailment.expression.Tmp, PrettyAilTmpObj),
+            (ailment.expression.Register, PrettyAilRegisterObj),
+            (ailment.expression.UnaryOp, PrettyAilUnaryOpObj),
+            (ailment.expression.BinaryOp, PrettyAilBinaryOpObj),
+            (ailment.expression.Convert, PrettyAilConvertObj),
+            (ailment.expression.Load, PrettyAilLoadObj),
+        ):
+            if isinstance(obj, ail_cls):
+                subobjcls = cls
+                break
         subobj = subobjcls(obj, self.project, self.cfg, stmt=self.stmt)
         self._add_subobj(subobj)
 
@@ -202,16 +247,10 @@ class PrettyAilStoreObj(PrettyAilTextObj):
     """
 
     def create_subobjs(self, obj: ailment.statement.Store):
-        #if obj.variable is None or not self.options.show_variables:
-        if obj.variable is None:
-            self.add_text("*(")
-            self.add_ailobj(obj.addr)
-            self.add_text(") = ")
-            self.add_ailobj(obj.data)
-        else:
-            self.add_variable(obj.variable)
-            self.add_text(" = ")
-            self.add_ailobj(obj.data)
+        self.add_text("*(")
+        self.add_ailobj(obj.addr)
+        self.add_text(") = ")
+        self.add_ailobj(obj.data)
 
 
 class PrettyAilJumpObj(PrettyAilTextObj):
@@ -236,8 +275,9 @@ class PrettyAilConditionalJumpObj(PrettyAilTextObj):
         #if self.options.show_conditional_jump_targets:
         self.add_text(" goto ")
         self.add_ailobj(obj.true_target)
-        self.add_text(" else goto ")
-        self.add_ailobj(obj.false_target)
+        if obj.false_target is not None:
+            self.add_text(" else goto ")
+            self.add_ailobj(obj.false_target)
 
 
 class PrettyAilReturnObj(PrettyAilTextObj):
@@ -246,8 +286,9 @@ class PrettyAilReturnObj(PrettyAilTextObj):
     """
 
     def create_subobjs(self, obj: ailment.statement.Return):
-        self.add_text("return ")
-        for expr in obj.ret_exprs:
+        self.add_text("return")
+        for i, expr in enumerate(obj.ret_exprs):
+            self.add_text(", " if i > 0 else " ")
             self.add_ailobj(expr)
 
 
@@ -282,6 +323,10 @@ class PrettyAilConstObj(PrettyAilTextObj):
     """
 
     def create_subobjs(self, obj: ailment.expression.Const):
+        if not isinstance(obj.value, int):
+            self.add_text(str(obj))
+            return
+
         # take care of labels first
         kb = self.project.kb
         if obj.value in kb.labels:
@@ -311,12 +356,9 @@ class PrettyAilRegisterObj(PrettyAilTextObj):
     Renders an ailment.expression.Register
     """
     def create_subobjs(self, obj: ailment.expression.Register):
-        #if obj.variable is not None and self.options.show_variables:
-        if obj.variable is not None:
-            self.add_variable(obj.variable)
-        else:
-            s = f"{obj.reg_name}" if hasattr(obj, "reg_name") else "reg_%d<%d>" % (obj.reg_offset, obj.bits // 8)
-            self.add_text(s)
+        size = obj.bits // 8
+        reg_name = self.project.arch.register_size_names.get((obj.reg_offset, size))
+        self.add_text(reg_name if reg_name is not None else "reg_%d<%d>" % (obj.reg_offset, size))
 
 
 class PrettyAilUnaryOpObj(PrettyAilTextObj):
@@ -339,7 +381,7 @@ class PrettyAilBinaryOpObj(PrettyAilTextObj):
     def create_subobjs(self, obj: ailment.expression.BinaryOp):
         self.add_text("(")
         self.add_ailobj(obj.operands[0])
-        verbose_op = obj.OPSTR_MAP.get(obj.verbose_op, obj.verbose_op)
+        verbose_op = OPSTR_MAP.get(obj.verbose_op, obj.verbose_op)
         if verbose_op is None:
             verbose_op = "unknown_op"
         self.add_text(" " + verbose_op + " ")
@@ -364,13 +406,9 @@ class PrettyAilLoadObj(PrettyAilTextObj):
     """
 
     def create_subobjs(self, obj: ailment.expression.Load):
-        #if obj.variable is not None and self.options.show_variables:
-        if obj.variable is not None:
-            self.add_variable(obj.variable)
-        else:
-            self.add_text("*(")
-            self.add_ailobj(obj.addr)
-            self.add_text(")")
+        self.add_text("*(")
+        self.add_ailobj(obj.addr)
+        self.add_text(")")
 
 
 class PrettyVariableObj(PrettyBlockCodeObj):
