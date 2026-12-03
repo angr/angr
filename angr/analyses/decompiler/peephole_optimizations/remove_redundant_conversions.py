@@ -378,7 +378,7 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                     and (
                         expr.to_bits < expr.from_bits
                         or self._wide_op_fits(operand_expr.op, op0, op1, expr)
-                        or not (expr.is_signed or getattr(self.project, "vm_deobfuscation", False))
+                        or not (expr.is_signed or self.vm_deobfuscation)
                     )
                     # an int->float operand beside a float->float one: the fold would be an integer operation
                     and op0.from_type == op1.from_type == expr.to_type

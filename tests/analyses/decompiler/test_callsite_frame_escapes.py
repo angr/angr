@@ -7,6 +7,7 @@ import unittest
 
 import angr
 from angr.ailment.block_walker import AILBlockViewer
+from angr.engines.vm_deobfuscation.context import vm_context
 
 EXT = 0x400100
 
@@ -16,7 +17,7 @@ def _decompile(code: bytes):
     proj = angr.load_shellcode(code, "AMD64", load_address=0x400000, start_offset=0)
     # the callee of a devirtualized function has no body or declaration
     proj.hook(EXT, angr.SIM_PROCEDURES["stubs"]["ReturnUnconstrained"]())
-    proj.vm_deobfuscation = True
+    vm_context(proj).active = True
     cfg = proj.analyses.CFGFast(normalize=True, function_starts=[0x400000], fail_fast=True, show_progressbar=False)
     proj.analyses.CompleteCallingConventions(recover_variables=False, vm_deobfuscation=True)
     dec = proj.analyses.Decompiler(cfg.functions[0x400000], cfg=cfg, fail_fast=True, vm_deobfuscation=True)

@@ -17,6 +17,7 @@ from angr.analyses.vm_deobfuscation.engine_selection import user_default_engine,
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import InputConcretizeEngine, VMDeobfuscation
 from angr.engines import HeavyVEXMixin, UberEngine
 from angr.engines.vm_deobfuscation import PushanUberEngine, VMHeavyMixin
+from angr.engines.vm_deobfuscation.context import vm_context
 from tests.common import bin_location
 
 
@@ -162,7 +163,7 @@ class TestVMDeobfuscationEngine(unittest.TestCase):
         with self.assertRaises(TypeError):
             proj.analyses.VMDeobfuscation(None, start_addr=proj.entry, start_state=state)
         # the analysis rejects the engine before it changes the project
-        assert proj.vm_deobfuscation is False
+        assert vm_context(proj).active is False
         assert proj.kb.cfgs.cfgs == {"CFGFast": user_model}
         assert proj.factory.default_engine_factory is ForeignEngine
 

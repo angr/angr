@@ -5,13 +5,14 @@ from angr import sim_options as o
 from angr.claripy.errors import ClaripySolverInterruptError
 from angr.engines.vex.heavy.heavy import HeavyVEXMixin, SimStateStorageMixin
 
-from .context import knob
+from .context import existing_vm_context, knob
 from .dirty import VM_DIRTY_HELPERS
 from .state_options import VM_RUN_STATE_OPTIONS
 
 
 def _vm_deobfuscation_active(project) -> bool:
-    return getattr(project, "vm_deobfuscation", False)
+    ctx = existing_vm_context(project)
+    return ctx is not None and ctx.active
 
 
 class VMStateStorageMixin(SimStateStorageMixin):

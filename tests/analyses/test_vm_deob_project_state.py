@@ -47,7 +47,7 @@ class TestVMDeobfuscationProjectState(_FauxwareTestCase):
         seen = {}
 
         def stop(analysis, *args, **kwargs):
-            seen["flag"] = proj.vm_deobfuscation
+            seen["flag"] = vm_context(proj).active
             # the analysis clears the CFG manager while it runs
             proj.kb.cfgs.cfgs = {}
             proj.kb.cfgs.new_model("CFGFast")
@@ -57,7 +57,7 @@ class TestVMDeobfuscationProjectState(_FauxwareTestCase):
             self._run(proj, stop)
 
         assert seen["flag"] is True
-        assert proj.vm_deobfuscation is False
+        assert vm_context(proj).active is False
         assert proj.kb.cfgs.cfgs["CFGFast"] is user_model
 
     def test_caller_states_only_keep_the_run_options_during_the_analysis(self):
@@ -88,7 +88,7 @@ class TestVMDeobfuscationProjectState(_FauxwareTestCase):
 
     def test_early_return_restores_previous_values(self):
         proj = self._project()
-        proj.vm_deobfuscation = True
+        vm_context(proj).active = True
         user_model = proj.kb.cfgs.new_model("CFGFast")
 
         with (
@@ -97,7 +97,7 @@ class TestVMDeobfuscationProjectState(_FauxwareTestCase):
         ):
             self._run(proj, None, only_verification_test=True, verification_state=proj.factory.blank_state())
 
-        assert proj.vm_deobfuscation is True
+        assert vm_context(proj).active is True
         assert proj.kb.cfgs.cfgs == {"CFGFast": user_model}
 
 
@@ -174,7 +174,7 @@ class TestVMDeobfuscationVirtualizer(_FauxwareTestCase):
         with self.assertRaises(ValueError):
             self._run(proj, None, virtualizer="Themida")
         # the analysis rejects the value before it changes the project
-        assert proj.vm_deobfuscation is False
+        assert vm_context(proj).active is False
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ from unittest import mock
 import angr
 from angr.engines import UberEngine
 from angr.engines.vm_deobfuscation import PushanUberEngine
+from angr.engines.vm_deobfuscation.context import vm_context
 
 PLAIN = b"\x90\xeb\x00\x90"  # nop; jmp +0; nop
 # nop; movzx ax, cx in the `66 0f b7` form that libVEX does not decode; nop; jmp +0; nop
@@ -16,7 +17,7 @@ NODECODE = b"\x90\x66\x0f\xb7\xc1\x90\xeb\x00\x90"
 
 def _step(code: bytes, vm_deobfuscation: bool, engine=PushanUberEngine):
     proj = angr.load_shellcode(code, arch="amd64", load_address=0x1000, engine=engine)
-    proj.vm_deobfuscation = vm_deobfuscation
+    vm_context(proj).active = vm_deobfuscation
     engine = proj.factory.default_engine
     state = proj.factory.blank_state(addr=0x1000)
     with mock.patch.object(engine, "lift_vex", wraps=engine.lift_vex) as lift_vex:

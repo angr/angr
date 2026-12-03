@@ -13,6 +13,7 @@ import angr
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
 from angr.calling_conventions import SimCCMicrosoftAMD64
 from angr.engines.vm_deobfuscation import PushanUberEngine
+from angr.engines.vm_deobfuscation.context import vm_context
 from tests.common import bin_location
 
 
@@ -30,7 +31,7 @@ class TestClobberVolatile(unittest.TestCase):
         # call 0x2005
         proj = angr.load_shellcode(b"\xe8\x00\x10\x00\x00\xc3", arch="amd64", load_address=0x1000, engine=engine)
         proj.hook(0x2005, _Stub(cc=SimCCMicrosoftAMD64(proj.arch)))
-        proj.vm_deobfuscation = True
+        vm_context(proj).active = True
         if flag is not None:
             proj.vm_deob_clobber_volatile = flag
         state = proj.factory.blank_state(addr=0x1000, add_options=add_options)

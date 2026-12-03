@@ -13,6 +13,7 @@ from angr import claripy
 from angr import sim_options as o
 from angr.analyses.vm_deobfuscation import vm_deobfuscation
 from angr.engines.vm_deobfuscation import PushanUberEngine
+from angr.engines.vm_deobfuscation.context import vm_context
 from angr.engines.vm_deobfuscation.state_options import (
     VM_DEOBFUSCATION_STATE_OPTIONS,
     VM_EXECUTION_STATE_OPTIONS,
@@ -29,7 +30,7 @@ SETB = b"\x0f\x92\xc0\xc3"
 def _project(code=b"\x90\xc3", engine=None):
     proj = angr.load_shellcode(code, "amd64", load_address=0x1000, engine=engine)
     # the state options alone select the behaviours
-    proj.vm_deobfuscation = True
+    vm_context(proj).active = True
     return proj
 
 
@@ -132,7 +133,7 @@ class TestVMDeobfuscationStateOptions(unittest.TestCase):
 class TestVMEngineStateOptions(unittest.TestCase):
     def _options_after_step(self, running: bool):
         proj = _project(engine=PushanUberEngine)
-        proj.vm_deobfuscation = running
+        vm_context(proj).active = running
         state = proj.factory.blank_state(addr=0x1000)
         (succ,) = proj.factory.successors(state, num_inst=1).flat_successors
         return {option for option in VM_EXECUTION_STATE_OPTIONS if option in succ.options}

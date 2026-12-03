@@ -1010,8 +1010,9 @@ def _restores_project_state(init):
         self._caller_state_options = []
         cfg_manager = project.kb.cfgs
         user_cfgs = dict(cfg_manager.cfgs)
-        vm_deobfuscation = getattr(project, "vm_deobfuscation", False)
-        vm_context(project).adopt_project_attributes()
+        ctx = vm_context(project)
+        active = ctx.active
+        ctx.adopt_project_attributes()
         try:
             with vm_default_engine(project):
                 return init(self, *args, **kwargs)
@@ -1019,7 +1020,7 @@ def _restores_project_state(init):
             for state, options in self._caller_state_options:
                 for option in options:
                     state.options.discard(option)
-            project.vm_deobfuscation = vm_deobfuscation
+            ctx.active = active
             cfg_manager.cfgs.update(user_cfgs)
 
     return wrapper
@@ -1134,7 +1135,7 @@ class VMDeobfuscation(Analysis):
         self._checkpoint_dir = checkpoint_dir
         self._decompiler_fail_fast = decompiler_fail_fast
         self._check_dangling_tmps = check_dangling_tmps
-        self.project.vm_deobfuscation = True
+        vm_context(self.project).active = True
         # With this option, stubbed callees leave caller-saved registers at 0. Callers may also set
         # `project.vm_deob_clobber_volatile` directly. `vm_deobfuscation_state_options` reads this attribute.
         if clobber_volatile_regs:

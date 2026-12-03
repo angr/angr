@@ -18,6 +18,7 @@ from angr.ailment.expression import (
     VirtualVariableCategory,
 )
 from angr.analyses.decompiler.ail_simplifier import AILSimplifier
+from angr.engines.vm_deobfuscation.context import vm_context
 
 
 class TestSSAOverlappingStackWrites(unittest.TestCase):
@@ -41,7 +42,7 @@ class TestSSAOverlappingStackWrites(unittest.TestCase):
             "c3"
         )
         proj = angr.load_shellcode(code, arch="amd64")
-        proj.vm_deobfuscation = True
+        vm_context(proj).active = True
         cfg = proj.analyses.CFGFast(normalize=True)
         dec = proj.analyses.Decompiler(cfg.functions[0], cfg=cfg.model, fail_fast=True, vm_deobfuscation=True)
         assert dec.codegen is not None
@@ -64,7 +65,7 @@ class TestSSAOverlappingStackWrites(unittest.TestCase):
             "c3"
         )
         proj = angr.load_shellcode(code, arch="amd64")
-        proj.vm_deobfuscation = True
+        vm_context(proj).active = True
         cfg = proj.analyses.CFGFast(normalize=True)
         dec = proj.analyses.Decompiler(cfg.functions[0], cfg=cfg.model, fail_fast=True, vm_deobfuscation=True)
         assert dec.codegen is not None

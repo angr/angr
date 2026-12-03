@@ -7,6 +7,7 @@ __package__ = __package__ or "tests.engines"  # pylint:disable=redefined-builtin
 import unittest
 
 import angr
+from angr.engines.vm_deobfuscation.context import vm_context
 
 
 class TestCallstackOptOut(unittest.TestCase):
@@ -15,7 +16,7 @@ class TestCallstackOptOut(unittest.TestCase):
         # call 0x6; ret | 0x6: ret
         p = angr.load_shellcode(b"\xe8\x01\x00\x00\x00\xc3\xc3", "x86", load_address=0x1000)
         # the option alone selects the behaviour
-        p.vm_deobfuscation = True
+        vm_context(p).active = True
         state = p.factory.blank_state(addr=0x1000, add_options=add_options)
         assert state.callstack is not None  # only an existing callstack plugin is managed
         simgr = p.factory.simulation_manager(state)

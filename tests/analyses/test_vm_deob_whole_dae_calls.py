@@ -13,6 +13,7 @@ import angr
 from angr.analyses.cfg.vm_cfg_model import VMCFGModel
 from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
+from angr.engines.vm_deobfuscation.context import vm_context
 
 from .test_vm_deob_dae_fixpoint import _analysis
 
@@ -36,7 +37,7 @@ class TestWholeDaeAcrossHookedCalls(unittest.TestCase):
         """Build VM exit block -> hooked callee -> VM re-entry block, where the VM re-entry block is the last block."""
         proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000)
         proj.hook(CALLEE, angr.SIM_PROCEDURES["stubs"]["Nop"](), replace=True)
-        proj.vm_deobfuscation = True
+        vm_context(proj).active = True
         arch = proj.arch
         exit_irsb = _block(arch, 0x1000, exit_stmts, exit_types, CALLEE, "Ijk_Call")
         entry_irsb = _block(arch, 0x1010, entry_stmts, entry_types, 0x1020, "Ijk_Ret")

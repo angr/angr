@@ -83,7 +83,11 @@ class PeepholeOptimizationBundle:
             type[PeepholeOptimizationStmtBase | PeepholeOptimizationExprBase | PeepholeOptimizationMultiStmtBase]
         ]
         | None = None,
+        vm_deobfuscation: bool = False,
     ):
+        """
+        :param vm_deobfuscation:    The function is a devirtualized VM body.
+        """
         if peephole_optimizations is None:
             expr_classes: Iterable = EXPR_OPTS
             stmt_classes: Iterable = STMT_OPTS
@@ -97,12 +101,23 @@ class PeepholeOptimizationBundle:
             ]
 
         args = (project, kb, ail_manager, func_addr, preserve_vvar_ids, type_hints)
-        self.expr_opts = [cls(*args) for cls in expr_classes if project is None or cls.supports_arch(project.arch)]
+        expr_kwargs = {"vm_deobfuscation": True} if vm_deobfuscation else {}
+        self.expr_opts = [
+            cls(*args, **expr_kwargs) for cls in expr_classes if project is None or cls.supports_arch(project.arch)
+        ]
         self.stmt_opts = [cls(*args) for cls in stmt_classes]
         self.multistmt_opts = [cls(*args) for cls in multistmt_classes]
         self.stmt_opts_by_kind = build_stmt_opts_by_kind(self.stmt_opts)
         self.expr_walker = _PeepholeExprsWalker(expr_opts=self.expr_opts)
-        self._params = (project, ail_manager, func_addr, preserve_vvar_ids, type_hints, peephole_optimizations)
+        self._params = (
+            project,
+            ail_manager,
+            func_addr,
+            preserve_vvar_ids,
+            type_hints,
+            peephole_optimizations,
+            vm_deobfuscation,
+        )
 
     def matches(
         self,
@@ -112,10 +127,12 @@ class PeepholeOptimizationBundle:
         preserve_vvar_ids: set[int] | None,
         type_hints: list | None,
         peephole_optimizations,
+        vm_deobfuscation: bool = False,
     ) -> bool:
-        p_project, p_manager, p_func_addr, p_preserve, p_hints, p_opts = self._params
+        p_project, p_manager, p_func_addr, p_preserve, p_hints, p_opts, p_vm_deobfuscation = self._params
         return (
             p_project is project
+            and p_vm_deobfuscation == vm_deobfuscation
             and p_manager is ail_manager
             and p_func_addr == func_addr
             and p_preserve is preserve_vvar_ids

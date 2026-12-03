@@ -47,6 +47,13 @@ except ImportError:  # this angr tree keeps the state of VM deobfuscation on the
         return project
 
 
+def _set_vm_deobfuscation_active(project):
+    if _HAS_VM_CONTEXT:
+        _vm_state(project).active = True
+    elif hasattr(project, "vm_deobfuscation"):
+        project.vm_deobfuscation = True
+
+
 _l = logging.getLogger(__name__)
 
 
@@ -486,8 +493,7 @@ class _Reader:
             for key, node in self._objs.items():
                 if key.startswith("n") and node.irsb is not None:
                     synthetic_irsbs[node.addr] = node.irsb
-            if _HAS_VM_CONTEXT or hasattr(self.project, "vm_deobfuscation"):
-                self.project.vm_deobfuscation = True
+            _set_vm_deobfuscation_active(self.project)
 
         # The dump carries the plain-folded VEX. We fold it from the entry seeds before we collect data references.
         if apply_seeded_fold is not None and self.entry_seeds and seeded_fold_enabled(self.project):
@@ -983,8 +989,8 @@ def restore_project_state(project, doc, script=None):
         from angr import calling_conventions  # pylint:disable=import-outside-toplevel
 
         project.factory._default_cc = getattr(calling_conventions, proj["factory_default_cc"])
-    if proj.get("vm_deobfuscation") and (_HAS_VM_CONTEXT or hasattr(project, "vm_deobfuscation")):
-        project.vm_deobfuscation = True
+    if proj.get("vm_deobfuscation"):
+        _set_vm_deobfuscation_active(project)
     if proj.get("byte_code_regions"):
         # the decompiler dereferences reads of byte code as constants
         _vm_state(project).byte_code_regions = [(dec_int(lo), dec_int(hi)) for lo, hi in proj["byte_code_regions"]]

@@ -387,7 +387,13 @@ class OptimizationPass(BaseOptimizationPass):
     def _get_peephole_bundle(self) -> PeepholeOptimizationBundle:
         bundle: PeepholeOptimizationBundle | None = self._scratch.get("peephole_bundle")
         if bundle is None or not bundle.matches(
-            self.project, self.manager, self._func.addr, None, None, self._peephole_optimizations
+            self.project,
+            self.manager,
+            self._func.addr,
+            None,
+            None,
+            self._peephole_optimizations,
+            self._vm_deobfuscation,
         ):
             bundle = PeepholeOptimizationBundle(
                 self.project,
@@ -395,6 +401,7 @@ class OptimizationPass(BaseOptimizationPass):
                 self.manager,
                 func_addr=self._func.addr,
                 peephole_optimizations=self._peephole_optimizations,
+                vm_deobfuscation=self._vm_deobfuscation,
             )
             self._scratch["peephole_bundle"] = bundle
         return bundle

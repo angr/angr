@@ -31,7 +31,7 @@ def _vm_function(endpoints=True, exclude=()):
     """Build a devirtualized function like VM_1, with CFGENodes over synthetic IRSBs and two rets."""
     project = angr.Project(BINARY, auto_load_libs=False)
     project.factory._default_cc = angr.calling_conventions.SimCCMicrosoftAMD64
-    project.vm_deobfuscation = True
+    vm_context(project).active = True
     model = project.kb.cfgs.new_model("decomp_graph")
     nodes = []
     for i, code in enumerate((ENTRY, RET0, RET1)):

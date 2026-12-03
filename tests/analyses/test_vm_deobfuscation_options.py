@@ -19,6 +19,7 @@ from angr.analyses.decompiler.block_simplifier import BlockSimplifier
 from angr.analyses.reaching_definitions.reaching_definitions import ReachingDefinitionsAnalysis
 from angr.analyses.s_propagator import SPropagator
 from angr.codenode import BlockNode
+from angr.engines.vm_deobfuscation.context import vm_context
 from angr.knowledge_plugins.functions import Function
 from angr.knowledge_plugins.key_definitions.constants import OP_AFTER
 
@@ -60,7 +61,7 @@ class TestVMDeobfuscationOptions(unittest.TestCase):
         for flag in (False, True):
             for option in (False, True):
                 proj = angr.load_shellcode(b"\xc3", "AMD64")
-                proj.vm_deobfuscation = flag
+                vm_context(proj).active = flag
 
                 def slot(varid: int, offset: int, bits: int = 64) -> VirtualVariable:
                     return VirtualVariable(varid, varid, bits, VirtualVariableCategory.STACK, oident=offset)
@@ -98,7 +99,7 @@ class TestVMDeobfuscationOptions(unittest.TestCase):
         for flag in (False, True):
             for option in (False, True):
                 proj = angr.load_shellcode(b"\xc3", "AMD64")
-                proj.vm_deobfuscation = flag
+                vm_context(proj).active = flag
                 rdi = VirtualVariable(5, 25, 64, VirtualVariableCategory.REGISTER, oident=proj.arch.registers["rdi"][0])
 
                 def slot(idx: int) -> VirtualVariable:
@@ -135,7 +136,7 @@ class TestVMDeobfuscationOptions(unittest.TestCase):
         proj = angr.load_shellcode(bytes.fromhex("488b442408c3"), "AMD64", load_address=0x1000)
         for flag in (False, True):
             for option in (False, True):
-                proj.vm_deobfuscation = flag
+                vm_context(proj).active = flag
                 rd = proj.analyses.ReachingDefinitions(
                     proj.factory.block(0x1000),
                     observation_points=[("node", 0x1000, OP_AFTER)],
@@ -150,7 +151,7 @@ class TestVMDeobfuscationOptions(unittest.TestCase):
         for flag in (False, True):
             for option in (False, True):
                 proj = angr.load_shellcode(code, "AMD64", load_address=0x1000)
-                proj.vm_deobfuscation = flag
+                vm_context(proj).active = flag
                 func = Function(proj.kb.functions, 0x1000)
                 proj.kb.functions[0x1000] = func
                 entry, hooked = BlockNode(0x1000, 5), BlockNode(0x1010, 4)
@@ -166,7 +167,7 @@ class TestVMDeobfuscationOptions(unittest.TestCase):
             for option in (False, True):
                 proj = angr.load_shellcode(CALLER_AND_CALLEE, "AMD64", load_address=0x400000, start_offset=0)
                 proj.analyses.CFGFast(normalize=True, function_starts=[0x400000, 0x400006], show_progressbar=False)
-                proj.vm_deobfuscation = flag
+                vm_context(proj).active = flag
                 seen: list = []
                 with (
                     _spy(FactCollector, "vm_deobfuscation", seen),
@@ -190,7 +191,7 @@ class TestVMDeobfuscationOptions(unittest.TestCase):
                 cfg = proj.analyses.CFGFast(
                     normalize=True, function_starts=[0x400000, 0x400006], show_progressbar=False
                 )
-                proj.vm_deobfuscation = flag
+                vm_context(proj).active = flag
                 seen: list = []
                 spies = _spies(seen)
                 for spy in spies:

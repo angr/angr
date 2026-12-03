@@ -20,6 +20,7 @@ from angr.engines.vm_deobfuscation.context import (
     knob,
     vm_context,
 )
+from angr.engines.vm_deobfuscation.heavy import _vm_deobfuscation_active
 
 # the values that `Project.__init__` gave these attributes before the context existed
 _PROJECT_DEFAULTS = {
@@ -128,6 +129,16 @@ class TestVMDeobfuscationContext(unittest.TestCase):
         # explicit bytes win over the synthetic IRSB
         assert proj.factory.block(irsb.addr, byte_string=b"\xc3").vex is not irsb
         assert proj.factory.block(0).vex is not irsb
+
+    def test_engine_mixins_read_the_active_flag_of_the_context(self):
+        proj = _project()
+        assert not _vm_deobfuscation_active(proj)
+        assert existing_vm_context(proj) is None
+        proj.vm_deobfuscation = True
+        assert not _vm_deobfuscation_active(proj)
+        vm_context(proj).active = True
+        assert _vm_deobfuscation_active(proj)
+        assert not hasattr(angr.Project, "vm_deobfuscation")
 
     def test_checkpoints_save_fields_of_the_context(self):
         assert set(VMDeobfuscation._CHECKPOINT_PROJECT_ATTRS) <= CONTEXT_FIELDS

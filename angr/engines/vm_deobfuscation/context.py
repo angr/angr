@@ -39,6 +39,10 @@ class VMDeobfuscationContext:
 
     _kb: Any = None
 
+    # True while a VMDeobfuscation analysis runs on the project, and on a project that replays a dump of VM
+    # deobfuscation. The engine mixins only change the execution when this flag is True.
+    active: bool = False
+
     merger_top_dict_debug: dict = field(default_factory=dict)
     symbolizer_top_expr_values: dict = field(default_factory=dict)
     symbolizer_solve_times: list = field(default_factory=list)
@@ -128,7 +132,7 @@ class VMDeobfuscationContext:
             setattr(self, name, attrs.pop(name))
 
 
-CONTEXT_FIELDS = frozenset(f.name for f in fields(VMDeobfuscationContext) if f.name != "_kb")
+CONTEXT_FIELDS = frozenset(f.name for f in fields(VMDeobfuscationContext) if f.name not in {"_kb", "active"})
 
 KnowledgeBasePlugin.register_default(PLUGIN_NAME, VMDeobfuscationContext)
 

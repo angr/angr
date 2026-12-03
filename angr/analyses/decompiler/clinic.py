@@ -3400,6 +3400,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             preserve_vvar_ids,
             type_hints,
             self.peephole_optimizations,
+            self.vm_deobfuscation,
         ):
             bundle = PeepholeOptimizationBundle(
                 self.project,
@@ -3409,6 +3410,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                 preserve_vvar_ids=preserve_vvar_ids,
                 type_hints=type_hints,
                 peephole_optimizations=self.peephole_optimizations,
+                vm_deobfuscation=self.vm_deobfuscation,
             )
             self._peephole_bundle = bundle
         return bundle

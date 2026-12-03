@@ -516,7 +516,7 @@ class _Writer:
                 "selfmodifying_code": bool(getattr(project, "selfmodifying_code", False)),
                 "use_sim_procedures": bool(getattr(project, "use_sim_procedures", True)),
                 "factory_default_cc": None if factory_cc is None else factory_cc.__name__,
-                "vm_deobfuscation": bool(getattr(project, "vm_deobfuscation", False)),
+                "vm_deobfuscation": bool(vm_context(project).active),
                 "byte_code_regions": [
                     [enc_int(lo), enc_int(hi)] for lo, hi in (vm_context(project).byte_code_regions or ())
                 ],

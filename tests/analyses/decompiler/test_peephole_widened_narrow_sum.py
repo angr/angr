@@ -9,6 +9,7 @@ import unittest
 import angr
 from angr import ailment
 from angr.ailment.expression import BinaryOp, Convert, VirtualVariable, VirtualVariableCategory
+from angr.analyses.decompiler.block_simplifier import PeepholeOptimizationBundle
 from angr.analyses.decompiler.peephole_optimizations import RemoveRedundantConversions
 
 
@@ -20,8 +21,7 @@ class TestWidenedNarrowSum(unittest.TestCase):
 
     def setUp(self):
         self.proj = angr.load_shellcode(b"\xc3", "AMD64")
-        self.proj.vm_deobfuscation = True
-        self.opt = RemoveRedundantConversions(self.proj, self.proj.kb, ailment.Manager(), 0)
+        self.opt = RemoveRedundantConversions(self.proj, self.proj.kb, ailment.Manager(), 0, vm_deobfuscation=True)
 
     @staticmethod
     def _reg(varid, bits):
@@ -43,8 +43,16 @@ class TestWidenedNarrowSum(unittest.TestCase):
             assert self.opt.optimize(self._sum(16, 64, op)) is None, op
 
     def test_c_code_keeps_the_fold(self):
-        self.proj.vm_deobfuscation = False
-        assert isinstance(self.opt.optimize(self._sum(16, 64)), BinaryOp)
+        opt = RemoveRedundantConversions(self.proj, self.proj.kb, ailment.Manager(), 0)
+        assert isinstance(opt.optimize(self._sum(16, 64)), BinaryOp)
+
+    def test_bundle_passes_the_option_to_expression_optimizations(self):
+        for flag in (False, True):
+            bundle = PeepholeOptimizationBundle(self.proj, self.proj.kb, ailment.Manager(), vm_deobfuscation=flag)
+            assert bundle.expr_opts
+            assert all(opt.vm_deobfuscation is flag for opt in bundle.expr_opts)
+            assert bundle.matches(self.proj, bundle._params[1], None, None, None, None, flag)
+            assert not bundle.matches(self.proj, bundle._params[1], None, None, None, None, not flag)
 
     def test_narrowing_of_a_wide_sum_still_folds(self):
         out = self.opt.optimize(self._sum(64, 16))

@@ -77,7 +77,7 @@ def _select_block(proj, addr, offset_from_stack=True, mask=8):
 class TestSelectLoadDae(unittest.TestCase):
     def setUp(self):
         self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000)
-        self.proj.vm_deobfuscation = True  # with this flag, block-wise RDA seeds sp
+        vm_context(self.proj).active = True  # with this flag, block-wise RDA seeds sp
 
     def _stores(self, node):
         return [

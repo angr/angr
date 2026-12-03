@@ -11,13 +11,14 @@ from angr import claripy
 from angr.engines import UberEngine
 from angr.engines.vex.heavy import dirty
 from angr.engines.vm_deobfuscation import PushanUberEngine
+from angr.engines.vm_deobfuscation.context import vm_context
 from angr.engines.vm_deobfuscation.dirty import VM_DIRTY_HELPERS
 from angr.state_plugins.solver import SimSolver
 
 HOOKED = 0x500000
 TARGET = 0x3000
 
-# (engine, `project.vm_deobfuscation`, whether the step takes the VM deobfuscation branches)
+# (engine, `vm_context(project).active`, whether the step takes the VM deobfuscation branches)
 CASES = [
     (UberEngine, False, False),
     (UberEngine, True, False),
@@ -28,7 +29,7 @@ CASES = [
 
 def _step(code, arch, engine, flag, **regs):
     proj = angr.load_shellcode(code + b"\x90", arch, load_address=0x1000, engine=engine)
-    proj.vm_deobfuscation = flag
+    vm_context(proj).active = flag
     proj.hook(HOOKED, angr.SIM_PROCEDURES["stubs"]["ReturnUnconstrained"]())
     state = proj.factory.blank_state(addr=0x1000)
     for reg, value in regs.items():
@@ -60,7 +61,7 @@ class TestVMHeavyMixins(unittest.TestCase):
 
     def test_cpuid_symbolic(self):
         proj = angr.load_shellcode(b"\x0f\xa2\x90", "amd64", engine=PushanUberEngine)
-        proj.vm_deobfuscation = True
+        vm_context(proj).active = True
         state = proj.factory.blank_state(addr=0, add_options={angr.options.CPUID_SYMBOLIC})
         succ = proj.factory.successors(state, num_inst=1).flat_successors[0]
         assert succ.regs.ebx.symbolic
