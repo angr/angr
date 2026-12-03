@@ -136,8 +136,8 @@ class TestVMDeobfuscationVirtualizer(_FauxwareTestCase):
         return seen["virtualizer"]
 
     def test_default(self):
-        assert vm_deobfuscation._DEFAULT_VIRTUALIZER == "themida"
-        assert self._virtualizer_seen() == "themida"
+        assert vm_deobfuscation._DEFAULT_VIRTUALIZER == "other"
+        assert self._virtualizer_seen() == "other"
 
     def test_stored(self):
         assert vm_deobfuscation.VIRTUALIZERS == ("themida", "vmprotect", "tigress", "other")
