@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use super::batch_eval_n_packed;
 use crate::prelude::*;
 
 /// A hybrid solver that combines an approximate solver with an exact solver.
@@ -180,8 +181,15 @@ impl<'c, A: Solver<'c>, E: Solver<'c>> Solver<'c> for HybridSolver<'c, A, E> {
         }
     }
 
-    fn batch_eval(&mut self, exprs: &[AstRef<'c>]) -> Result<Vec<AstRef<'c>>, ClarirsError> {
-        self.exact.batch_eval(exprs)
+    fn batch_eval_n(
+        &mut self,
+        exprs: &[AstRef<'c>],
+        n: u32,
+    ) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError> {
+        if n != 1 || exprs.is_empty() {
+            return batch_eval_n_packed(self, exprs, n);
+        }
+        self.exact.batch_eval_n(exprs, 1)
     }
 
     fn is_true(&mut self, expr: &AstRef<'c>) -> Result<bool, ClarirsError> {
@@ -310,10 +318,6 @@ mod tests {
 
         fn satisfiable(&mut self) -> Result<bool, ClarirsError> {
             Ok(true)
-        }
-
-        fn eval_n(&mut self, expr: &AstRef<'c>, _: u32) -> Result<Vec<AstRef<'c>>, ClarirsError> {
-            Ok(vec![expr.clone()])
         }
 
         fn batch_eval_n(

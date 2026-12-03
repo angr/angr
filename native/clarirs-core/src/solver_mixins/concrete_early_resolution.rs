@@ -1,4 +1,5 @@
 use crate::prelude::*;
+use crate::solver::batch_eval_n_packed;
 
 /// A mixin that checks if expressions are concrete and returns them directly
 /// without invoking the underlying solver. This can significantly improve
@@ -101,9 +102,15 @@ impl<'c, S: Solver<'c>> Solver<'c> for ConcreteEarlyResolutionMixin<'c, S> {
         self.inner.eval_unique(expr)
     }
 
-    fn batch_eval(&mut self, exprs: &[AstRef<'c>]) -> Result<Vec<AstRef<'c>>, ClarirsError> {
-        // we forward the batch so that the backend draws every value from a single model
-        self.inner.batch_eval(exprs)
+    fn batch_eval_n(
+        &mut self,
+        exprs: &[AstRef<'c>],
+        n: u32,
+    ) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError> {
+        if n != 1 || exprs.is_empty() {
+            return batch_eval_n_packed(self, exprs, n);
+        }
+        self.inner.batch_eval_n(exprs, 1)
     }
 
     fn is_true(&mut self, expr: &AstRef<'c>) -> Result<bool, ClarirsError> {
@@ -218,10 +225,6 @@ mod tests {
 
         fn satisfiable(&mut self) -> Result<bool, ClarirsError> {
             panic!("PanickingSolver::satisfiable should not be called");
-        }
-
-        fn eval_n(&mut self, _: &AstRef<'c>, _: u32) -> Result<Vec<AstRef<'c>>, ClarirsError> {
-            panic!("PanickingSolver::eval_n should not be called");
         }
 
         fn batch_eval_n(

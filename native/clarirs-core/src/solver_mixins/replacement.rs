@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::algorithms::replace::{ReplaceMemo, Replacements};
 use crate::prelude::*;
+use crate::solver::batch_eval_n_packed;
 
 /// The number of entries after which we clear the replacement memo.
 const REPLACE_MEMO_MAX: usize = 1 << 20;
@@ -338,12 +339,19 @@ impl<'c, S: Solver<'c>> Solver<'c> for ReplacementSolver<'c, S> {
         self.inner.eval_unique(&replaced)
     }
 
-    fn batch_eval(&mut self, exprs: &[AstRef<'c>]) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+    fn batch_eval_n(
+        &mut self,
+        exprs: &[AstRef<'c>],
+        n: u32,
+    ) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError> {
+        if n != 1 || exprs.is_empty() {
+            return batch_eval_n_packed(self, exprs, n);
+        }
         let replaced = exprs
             .iter()
             .map(|e| self.apply_replacements(e))
             .collect::<Result<Vec<_>, _>>()?;
-        self.inner.batch_eval(&replaced)
+        self.inner.batch_eval_n(&replaced, 1)
     }
 
     fn is_true(&mut self, expr: &AstRef<'c>) -> Result<bool, ClarirsError> {

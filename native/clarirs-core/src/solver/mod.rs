@@ -50,65 +50,58 @@ pub trait Solver<'c>: Clone + HasContext<'c> {
         solver.satisfiable()
     }
 
-    /// Evaluate an expression in the current model. The result has the same
-    /// sort as the input expression.
-    ///
-    /// If the constraints are unsatisfiable, an error is returned.
-    fn eval(&mut self, expr: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError> {
-        let mut results = self.eval_n(expr, 1)?;
-        results.pop().ok_or(ClarirsError::Unsat)
-    }
-
-    /// Evaluate several expressions against a single model. This method returns
-    /// one value for each input expression, in order.
-    ///
-    /// Every value comes from the same satisfying assignment, so the values are
-    /// consistent with each other. This method returns
+    /// Evaluate an expression in the current model. Returns
     /// [`ClarirsError::Unsat`] if the constraints are unsatisfiable.
-    ///
-    /// The default implementation evaluates each expression independently. A
-    /// backend that admits multiple models, like Z3, must override this method.
-    /// Every mixin or frontend above the backend must forward this method as one
-    /// call.
-    fn batch_eval(&mut self, exprs: &[AstRef<'c>]) -> Result<Vec<AstRef<'c>>, ClarirsError> {
-        exprs.iter().map(|expr| self.eval(expr)).collect()
+    fn eval(&mut self, expr: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError> {
+        self.eval_n(expr, 1)?.pop().ok_or(ClarirsError::Unsat)
     }
 
-    /// Get up to `n` distinct rows of values for `exprs`. Each row comes from a
-    /// single model, like claripy's `batch_eval`. For more than one row, we pack
-    /// the expressions into one bitvector and enumerate the rows with
-    /// [`Solver::eval_n`]. Unsatisfiable constraints yield no rows.
+    /// Find up to `n` distinct solutions for an expression. Returns none if
+    /// the constraints are unsatisfiable.
+    ///
+    /// A solver may override this method to enumerate the solutions of one
+    /// expression with another strategy than it uses for rows. A mixin or a
+    /// frontend above such a solver forwards this method.
+    fn eval_n(&mut self, expr: &AstRef<'c>, n: u32) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+        self.batch_eval_n(std::slice::from_ref(expr), n)?
+            .into_iter()
+            .map(|mut row| {
+                row.pop().ok_or_else(|| {
+                    ClarirsError::InvalidArguments(
+                        "batch_eval_n returned a row with no value".to_string(),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// Run `eval_n(expr, 2)` for callers that only need to know whether `expr` has a single value.
+    /// One result is the single value, and no result means that the constraints are unsatisfiable.
+    /// Two results only mean that `expr` has more than one value.
+    fn eval_unique(&mut self, expr: &AstRef<'c>) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+        self.eval_n(expr, 2)
+    }
+
+    /// Evaluate several expressions against one shared model, returning one
+    /// value per expression in order. Returns [`ClarirsError::Unsat`] if the
+    /// constraints are unsatisfiable.
+    fn batch_eval(&mut self, exprs: &[AstRef<'c>]) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+        self.batch_eval_n(exprs, 1)?
+            .pop()
+            .ok_or(ClarirsError::Unsat)
+    }
+
+    /// Find up to `n` distinct rows, each holding one value per expression in
+    /// order and drawn from a single model. Returns no rows if the constraints
+    /// are unsatisfiable; an empty `exprs` yields the single empty row.
+    ///
+    /// This is the primitive the other evaluation methods default to, so a
+    /// backend only has to implement this one.
     fn batch_eval_n(
         &mut self,
         exprs: &[AstRef<'c>],
         n: u32,
-    ) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError> {
-        if n == 0 {
-            return Ok(Vec::new());
-        }
-        if exprs.is_empty() {
-            return Ok(vec![Vec::new()]);
-        }
-        if n == 1 {
-            return match self.batch_eval(exprs) {
-                Ok(row) => Ok(vec![row]),
-                Err(ClarirsError::Unsat) => Ok(Vec::new()),
-                Err(e) => Err(e),
-            };
-        }
-        let ctx = self.context();
-        match pack_exprs(ctx, exprs)? {
-            Some(packed) => match self.eval_n(&packed, n) {
-                Ok(values) => values
-                    .iter()
-                    .map(|value| unpack_row(ctx, exprs, value))
-                    .collect(),
-                Err(ClarirsError::Unsat) => Ok(Vec::new()),
-                Err(e) => Err(e),
-            },
-            None => batch_eval_n_by_blocking(self, exprs, n),
-        }
-    }
+    ) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError>;
 
     /// Check if an expression is true in the current model. If the constraints are unsatisfiable, an
     /// error is returned. Equivalent to `eval(expr) == ctx.true_()`
@@ -141,18 +134,6 @@ pub trait Solver<'c>: Clone + HasContext<'c> {
     /// Get the maximum value of an expression in the current model, interpreting the bitvector as signed.
     /// If the constraints are unsatisfiable, an error is returned.
     fn max_signed(&mut self, expr: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError>;
-
-    /// Find up to `n` solutions for an expression. The results have the same
-    /// sort as the input expression. Every frontend and mixin forwards this
-    /// method and [`Solver::batch_eval`].
-    fn eval_n(&mut self, expr: &AstRef<'c>, n: u32) -> Result<Vec<AstRef<'c>>, ClarirsError>;
-
-    /// Run `eval_n(expr, 2)` for callers that only need to know whether `expr` has a single value.
-    /// One result is the single value, and no result means that the constraints are unsatisfiable.
-    /// Two results only mean that `expr` has more than one value.
-    fn eval_unique(&mut self, expr: &AstRef<'c>) -> Result<Vec<AstRef<'c>>, ClarirsError> {
-        self.eval_n(expr, 2)
-    }
 }
 
 /// Width of `expr` in a packed row, or `None` if it has no fixed-width bit
@@ -245,6 +226,34 @@ fn batch_eval_n_by_blocking<'c, S: Solver<'c>>(
     Ok(rows)
 }
 
+/// Get up to `n` distinct rows of values for `exprs`. We pack the expressions into one bitvector and enumerate
+/// the values of the bitvector with [`Solver::eval_n`], so each row comes from a single model.
+/// Unsatisfiable constraints yield no rows.
+pub fn batch_eval_n_packed<'c, S: Solver<'c>>(
+    solver: &mut S,
+    exprs: &[AstRef<'c>],
+    n: u32,
+) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError> {
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    if exprs.is_empty() {
+        return Ok(vec![Vec::new()]);
+    }
+    let ctx = solver.context();
+    match pack_exprs(ctx, exprs)? {
+        Some(packed) => match solver.eval_n(&packed, n) {
+            Ok(values) => values
+                .iter()
+                .map(|value| unpack_row(ctx, exprs, value))
+                .collect(),
+            Err(ClarirsError::Unsat) => Ok(Vec::new()),
+            Err(e) => Err(e),
+        },
+        None => batch_eval_n_by_blocking(solver, exprs, n),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -254,8 +263,8 @@ mod tests {
     use super::*;
 
     /// A brute-force solver over a fixed set of small variables. `eval_n` starts
-    /// at a different model on every call, so only a single `batch_eval` call
-    /// yields a consistent row.
+    /// at a different model on every call, so only a single row of `batch_eval_n`
+    /// is consistent.
     #[derive(Clone, Debug)]
     struct Brute<'c> {
         ctx: &'c Context<'c>,
@@ -331,9 +340,25 @@ mod tests {
         fn satisfiable(&mut self) -> Result<bool, ClarirsError> {
             Ok(!self.models()?.is_empty())
         }
-        fn batch_eval(&mut self, exprs: &[AstRef<'c>]) -> Result<Vec<AstRef<'c>>, ClarirsError> {
-            let m = self.rotated_models()?.swap_remove(0);
-            exprs.iter().map(|e| e.replace_by_hash(&m)?.simplify()).collect()
+        fn batch_eval_n(
+            &mut self,
+            exprs: &[AstRef<'c>],
+            n: u32,
+        ) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError> {
+            if n != 1 || exprs.is_empty() {
+                return batch_eval_n_packed(self, exprs, n);
+            }
+            let m = match self.rotated_models() {
+                Ok(mut models) => models.swap_remove(0),
+                Err(ClarirsError::Unsat) => return Ok(Vec::new()),
+                Err(e) => return Err(e),
+            };
+            Ok(vec![
+                exprs
+                    .iter()
+                    .map(|e| e.replace_by_hash(&m)?.simplify())
+                    .collect::<Result<_, _>>()?,
+            ])
         }
         fn is_true(&mut self, _: &AstRef<'c>) -> Result<bool, ClarirsError> {
             unimplemented!()

@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use crate::algorithms::collect_vars::collect_vars;
 use crate::algorithms::replace::ReplaceMemo;
 use crate::prelude::*;
+use crate::solver::batch_eval_n_packed;
 
 /// Upper bound on the number of distinct models retained. Bounds the work each
 /// query may do scanning the cache; once reached, no new models are stored
@@ -427,14 +428,18 @@ impl<'c, S: Solver<'c>> ModelCacheMixin<'c, S> {
         }
 
         // A single batch_eval yields a consistent assignment for all leaves.
-        let values = match self.inner.batch_eval(&leaves) {
-            Ok(values) => values,
-            Err(ClarirsError::Unsat) => {
-                self.sat = Some(false);
-                return Ok(());
+        let values = if leaves.is_empty() {
+            Vec::new()
+        } else {
+            match self.inner.batch_eval(&leaves) {
+                Ok(values) => values,
+                Err(ClarirsError::Unsat) => {
+                    self.sat = Some(false);
+                    return Ok(());
+                }
+                // Don't let caching surface backend errors; treat as a miss.
+                Err(_) => return Ok(()),
             }
-            // Don't let caching surface backend errors; treat as a miss.
-            Err(_) => return Ok(()),
         };
 
         let assignments: HashMap<u64, AstRef<'c>> =
@@ -748,25 +753,23 @@ impl<'c, S: Solver<'c>> Solver<'c> for ModelCacheMixin<'c, S> {
         self.eval_n_impl(expr, 2, true)
     }
 
-    fn batch_eval(&mut self, exprs: &[AstRef<'c>]) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+    fn batch_eval_n(
+        &mut self,
+        exprs: &[AstRef<'c>],
+        n: u32,
+    ) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError> {
+        if n != 1 || exprs.is_empty() {
+            return batch_eval_n_packed(self, exprs, n);
+        }
         if self.sat == Some(false) {
-            return Err(ClarirsError::Unsat);
+            return Ok(Vec::new());
         }
-        // We forward the batch so that the backend draws every value from one model.
+        // We forward the row so that the backend draws every value from one model.
         // We only update the satisfiability flag here.
-        match self.inner.batch_eval(exprs) {
-            Ok(results) => {
-                self.sat = Some(true);
-                Ok(results)
-            }
-            Err(ClarirsError::Unsat) => {
-                self.sat = Some(false);
-                Err(ClarirsError::Unsat)
-            }
-            Err(e) => Err(e),
-        }
+        let rows = self.inner.batch_eval_n(exprs, 1)?;
+        self.sat = Some(!rows.is_empty());
+        Ok(rows)
     }
-
 
     fn is_true(&mut self, expr: &AstRef<'c>) -> Result<bool, ClarirsError> {
         self.inner.is_true(expr)
@@ -875,9 +878,13 @@ mod tests {
         fn max_signed(&mut self, expr: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError> {
             self.inner.max_signed(expr)
         }
-        fn eval_n(&mut self, expr: &AstRef<'c>, n: u32) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+        fn batch_eval_n(
+            &mut self,
+            exprs: &[AstRef<'c>],
+            n: u32,
+        ) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError> {
             self.eval_calls.set(self.eval_calls.get() + 1);
-            self.inner.eval_n(expr, n)
+            self.inner.batch_eval_n(exprs, n)
         }
     }
 
@@ -1072,6 +1079,13 @@ mod tests {
                 self.inner.inner.eval_n(expr, n)
             }
         }
+        fn batch_eval_n(
+            &mut self,
+            exprs: &[AstRef<'c>],
+            n: u32,
+        ) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError> {
+            self.inner.inner.batch_eval_n(exprs, n)
+        }
     }
 
     fn storing_cache<'c>(
@@ -1228,8 +1242,12 @@ mod tests {
             self.unique_targets.borrow_mut().push(e.clone());
             self.eval_n(e, 2)
         }
-        fn batch_eval(&mut self, exprs: &[AstRef<'c>]) -> Result<Vec<AstRef<'c>>, ClarirsError> {
-            exprs
+        fn batch_eval_n(
+            &mut self,
+            exprs: &[AstRef<'c>],
+            _: u32,
+        ) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError> {
+            let row = exprs
                 .iter()
                 .map(|e| {
                     self.model
@@ -1237,7 +1255,8 @@ mod tests {
                         .cloned()
                         .ok_or(ClarirsError::UnsupportedOperation("stub".to_string()))
                 })
-                .collect()
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(vec![row])
         }
     }
 
