@@ -60,3 +60,18 @@ class TestNestedIf(unittest.TestCase):
     def test_bool(self):
         c, a, b, d = (claripy.BoolS(n) for n in "cabd")
         self.assertIs(claripy.If(c, claripy.If(c, a, b), d), claripy.If(c, a, d))
+
+
+class TestDivisionByZeroCache(unittest.TestCase):
+    """An operator raises on a division by a zero constant, even when `simplify()` cached a form of the operand."""
+
+    def test_operator_raises_after_simplify(self):
+        y, w = claripy.BVS("y", 32), claripy.BVS("w", 32)
+        zero = claripy.BVV(0, 32)
+        e = claripy.ast.BV("__and__", (claripy.ast.BV("__floordiv__", (y, zero)), zero))
+        # `simplify()` keeps divisions by zero
+        self.assertIs(claripy.simplify(e), zero)
+        with self.assertRaises(ZeroDivisionError):
+            _ = e | w
+        with self.assertRaises(ZeroDivisionError):
+            _ = e.args[0] + w
