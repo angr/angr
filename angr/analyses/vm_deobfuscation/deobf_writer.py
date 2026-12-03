@@ -17,6 +17,8 @@ import gzip
 import json
 import logging
 
+from angr.engines.vm_deobfuscation.context import vm_context
+
 from .deobf_schema import (
     ADDR_ENCODING_RAW,
     DATA_SENSITIVE_CONST_CLASSES,
@@ -516,17 +518,17 @@ class _Writer:
                 "factory_default_cc": None if factory_cc is None else factory_cc.__name__,
                 "vm_deobfuscation": bool(getattr(project, "vm_deobfuscation", False)),
                 "byte_code_regions": [
-                    [enc_int(lo), enc_int(hi)] for lo, hi in (getattr(project, "byte_code_regions", None) or ())
+                    [enc_int(lo), enc_int(hi)] for lo, hi in (vm_context(project).byte_code_regions or ())
                 ],
                 "vm_written_image_pages": (
                     None
-                    if getattr(project, "vm_written_image_pages", None) is None
-                    else [enc_int(page) for page in project.vm_written_image_pages]
+                    if vm_context(project).vm_written_image_pages is None
+                    else [enc_int(page) for page in vm_context(project).vm_written_image_pages]
                 ),
                 "vm_ambiguous_successor_marker": (
                     None
-                    if getattr(project, "vm_ambiguous_successor_marker", None) is None
-                    else enc_int(project.vm_ambiguous_successor_marker)
+                    if vm_context(project).vm_ambiguous_successor_marker is None
+                    else enc_int(vm_context(project).vm_ambiguous_successor_marker)
                 ),
             },
             "hooks": self._hooks(),
@@ -695,7 +697,7 @@ class _Writer:
             )
 
         enc_addr_map = []
-        for enc_addr, (addr, stmt_idx, block_id) in self.project.enc_stmt_addr_to_original.items():
+        for enc_addr, (addr, stmt_idx, block_id) in vm_context(self.project).enc_stmt_addr_to_original.items():
             enc_addr_map.append(
                 {
                     "enc": enc_int(enc_addr),

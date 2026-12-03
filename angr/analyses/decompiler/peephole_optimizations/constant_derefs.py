@@ -3,6 +3,7 @@ from __future__ import annotations
 from cle.backends import Blob, Hex
 
 from angr.ailment.expression import Const, Load
+from angr.engines.vm_deobfuscation.context import existing_vm_context
 from angr.utils.loader import is_in_readonly_section
 
 from .base import PeepholeOptimizationExprBase
@@ -86,8 +87,9 @@ class ReadOnlyConstantDereferences(ConstantDereferences):
     def _is_constant_memory(self, sec, addr: int, size: int) -> bool:
         # The byte code of a VM is in a writable section. The byte code is constant on the image pages that the
         # devirtualized function never stores to.
-        regions = getattr(self.project, "byte_code_regions", None) or ()
-        written = getattr(self.project, "vm_written_image_pages", None)
+        ctx = existing_vm_context(self.project)
+        regions = (ctx.byte_code_regions or ()) if ctx is not None else ()
+        written = ctx.vm_written_image_pages if ctx is not None else None
         if (
             written is not None
             and any(lo <= addr and addr + size <= hi for lo, hi in regions)

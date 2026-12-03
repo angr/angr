@@ -12,6 +12,7 @@ from angr import claripy
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import AndingSimSolver
 from angr.engines import UberEngine
 from angr.engines.vm_deobfuscation import PushanUberEngine, VMPointerTrackingMixin
+from angr.engines.vm_deobfuscation.context import vm_context
 from angr.engines.vm_deobfuscation.vpc_labels import branch_arm_vpc, instance_vpc
 
 BASE = 0x400000
@@ -54,7 +55,7 @@ class TestVipHelpers(unittest.TestCase):
         assert branch_arm_vpc(proj, 0x1000, False, 0x500) == 2 * STRIDE + 0x500
         assert branch_arm_vpc(proj, 0x1000, True, 0x500) == taken
         assert branch_arm_vpc(proj, 0x1000, True, None) == STRIDE
-        assert proj.composite_vpc_values == {STRIDE, STRIDE + 0x500, 2 * STRIDE + 0x500}
+        assert vm_context(proj).composite_vpc_values == {STRIDE, STRIDE + 0x500, 2 * STRIDE + 0x500}
 
     def test_instance_vpc(self):
         proj = angr.load_shellcode(b"\x90", "amd64")
@@ -76,7 +77,7 @@ class TestVipHelpers(unittest.TestCase):
     def test_replaced_find_vip(self):
         # some evaluation scripts replace `VMPointerTrackingMixin.find_vip`
         proj = angr.load_shellcode(b"\x90\xc3", "amd64", engine=PushanUberEngine)
-        proj.start_deobfuscation_immediately = True
+        vm_context(proj).start_deobfuscation_immediately = True
         state = proj.factory.blank_state(addr=0)
         globals_ = {"vm_graph_exploration": True, "use_vip_finder": True, "start_deobfuscation": False}
         for key, value in {**globals_, "last_change_time": 0, "cur_bbl": proj.factory.block(0)}.items():
@@ -95,8 +96,8 @@ class TestFindVip(unittest.TestCase):
         self.proj = angr.load_shellcode(
             b"\x90" * 0x100 + bytecode + b"\x00" * 0x200, "amd64", load_address=BASE, engine=PushanUberEngine
         )
-        self.proj.byte_code_regions = [(BASE + 0x100, BASE + 0x4FF)]
-        self.proj.min_entropy_threshold = 5.0
+        vm_context(self.proj).byte_code_regions = [(BASE + 0x100, BASE + 0x4FF)]
+        vm_context(self.proj).min_entropy_threshold = 5.0
         self.state = self.proj.factory.blank_state()
         self.solver = AndingSimSolver(claripy.SolverReplacement(auto_replace=False))
         self.state.register_plugin("partial_symbolic_constraint_solver", self.solver)
@@ -137,7 +138,7 @@ class TestFindVip(unittest.TestCase):
         composite = 2 * BASE + 0x214 + 0x314
         pair = {RSI: (BASE + 0x214, BASE + 0x314)}
         assert self._find_vip(rsi=x + 4) == (RSI, composite, composite, 2, pair)
-        assert composite in self.proj.composite_vpc_values
+        assert composite in vm_context(self.proj).composite_vpc_values
 
     def test_value_outside_the_bytecode_is_not_a_candidate(self):
         self._find_vip(rsi=BASE + 0x200)

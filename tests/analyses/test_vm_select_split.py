@@ -12,6 +12,7 @@ from angr import claripy
 from angr.analyses.cfg.cfg_vm_deobfuscation import CFGVMDeobfuscation
 from angr.analyses.symbolizer.symbolizer import Symbolizer
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import AndingSimSolver
+from angr.engines.vm_deobfuscation.context import vm_context
 from angr.engines.vm_deobfuscation.vpc_labels import branch_arm_vpc, composite_vpc
 from angr.knowledge_plugins.cfg.block_id import BlockID
 
@@ -69,7 +70,7 @@ class TestSelectSplit(unittest.TestCase):
         for vip in (0x554B9, 0x554B8, 0x554A7):
             t, f = (self.cfgvm._branch_arm_label(s, vip) for s in states)
             assert t != f and vip not in (t, f)
-            assert {t, f} <= self.proj.composite_vpc_values
+            assert {t, f} <= vm_context(self.proj).composite_vpc_values
             assert self.cfgvm._branch_arm_vip(t) == self.cfgvm._branch_arm_vip(f) == vip
             # the label is stable for each site, target and VIP
             assert self.cfgvm._branch_arm_label(states[0], vip) == t
@@ -89,7 +90,7 @@ class TestSelectSplit(unittest.TestCase):
         rax = self.proj.arch.registers["rax"][0]
         split_bid = BlockID(0x23431, (), "normal", 0x554B9)
         labels = {True: 0x1000000554B9, False: 0x2000000554B9}
-        self.proj.same_ip_split_guards = {split_bid: (rax, {labels[True]: A, labels[False]: B})}
+        vm_context(self.proj).same_ip_split_guards = {split_bid: (rax, {labels[True]: A, labels[False]: B})}
         fake = SimpleNamespace(project=self.proj)
         node = SimpleNamespace(block_id=split_bid)
         picked = claripy.BVS("symbolic_read_unconstrained", 64)

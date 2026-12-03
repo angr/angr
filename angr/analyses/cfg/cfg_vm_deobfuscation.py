@@ -577,7 +577,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         actual_stack_end = initial_state.solver.eval(initial_state.regs.sp)
         initial_state.globals["sp_start_value"] = actual_stack_end
         # the decompiler uses this sp to align stack addresses of the deobfuscated body
-        self.project.vm_sp_start_value = actual_stack_end
+        vm_context(self.project).vm_sp_start_value = actual_stack_end
         self._reset_vip_finder(initial_state.globals)
         initial_state.globals["vm_graph_exploration"] = True
         initial_state.globals["last_added_state_split_cond"] = None
@@ -1663,11 +1663,11 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
 
     def _vpc_escaped_byte_code(self, vpc: int) -> bool:
         """Check whether the VM program counter is outside every declared byte-code region and every loaded object."""
-        regions = getattr(self.project, "byte_code_regions", None)
+        regions = vm_context(self.project).byte_code_regions
         if not regions:
             return False
         # a branch VPC is the sum of both targets and is outside the image, so we skip it
-        if vpc in getattr(self.project, "composite_vpc_values", ()):
+        if vpc in vm_context(self.project).composite_vpc_values:
             return False
         if any(start <= vpc <= end for start, end in regions):
             return False
@@ -1755,7 +1755,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
 
     @staticmethod
     def _ctf_project_fd_read_pos_mode_enabled(project, setting):
-        mode = getattr(project, "ctf_vpc_fd_read_pos_mode", None)
+        mode = knob(project, "ctf_vpc_fd_read_pos_mode")
         if isinstance(mode, str):
             modes = {mode}
         elif isinstance(mode, (tuple, list, set)):
@@ -1833,10 +1833,10 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         if not self._ctf_project_fd_read_pos_mode_enabled(self.project, "candidate"):
             return False
 
-        if getattr(self.project, "ctf_vpc_require_deobfuscation_start", False):
+        if knob(self.project, "ctf_vpc_require_deobfuscation_start"):
             return (
                 state.globals.get("start_deobfuscation", False) is True
-                or getattr(self.project, "start_deobfuscation_immediately", False) is True
+                or vm_context(self.project).start_deobfuscation_immediately is True
             )
 
         return True
@@ -1883,16 +1883,14 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                     score += 48
                 elif is_current_source and self._ctf_project_fd_read_pos_mode_enabled(self.project, "sticky"):
                     score += 16
-                elif is_current_source and getattr(
-                    self.project, "ctf_vpc_fd_read_pos_commit_unchanged_simprocedures", False
-                ):
+                elif is_current_source and knob(self.project, "ctf_vpc_fd_read_pos_commit_unchanged_simprocedures"):
                     score += 16
                 elif (
                     hist.get("changes", 0) == 0
                     and len(nonzero_positions) == 1
                     and self._ctf_project_fd_read_pos_mode_enabled(self.project, "allow_initial")
                 ):
-                    if getattr(self.project, "ctf_vpc_fd_read_pos_initial_requires_namespace", False):
+                    if knob(self.project, "ctf_vpc_fd_read_pos_initial_requires_namespace"):
                         continue
                     score -= 2
                 else:
@@ -1945,21 +1943,18 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         if block_id is None:
             return
 
-        is_merge_point = is_merge_point or block_id in getattr(self.project, "loop_start_nodes", set())
+        is_merge_point = is_merge_point or block_id in vm_context(self.project).loop_start_nodes
         if not is_merge_point:
             return
-
-        if not hasattr(self.project, "vpc_reg_at_merge_points"):
-            self.project.vpc_reg_at_merge_points = {}
 
         for state in states:
             cur_vm_reg = self._state_cur_vm_reg(state)
             if cur_vm_reg is None:
                 continue
 
-            existing_reg = self.project.vpc_reg_at_merge_points.get(block_id, None)
+            existing_reg = vm_context(self.project).vpc_reg_at_merge_points.get(block_id, None)
             if existing_reg is None:
-                self.project.vpc_reg_at_merge_points[block_id] = cur_vm_reg
+                vm_context(self.project).vpc_reg_at_merge_points[block_id] = cur_vm_reg
             elif existing_reg != cur_vm_reg:
                 l.debug(
                     "Keeping existing VPC register %s for merge point %s instead of %s",
@@ -2062,7 +2057,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                 if same_vpc_loop:
                     # there is a loop within the same vpc we need to unroll it
                     new_vpc = (job.state.globals["vpc"] << 24) + self.loop_counter
-                    self.project.composite_vpc_values.add(new_vpc)
+                    vm_context(self.project).composite_vpc_values.add(new_vpc)
                     job._block_id = BlockID.new(
                         job.addr, job.call_stack.stack_suffix(self._context_sensitivity_level), "normal", new_vpc
                     )
@@ -2172,11 +2167,11 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             )
             block_update_vpc = successor_vpc
             stack_store_entry_vpc_kinds = set()
-            if getattr(self.project, "ctf_vpc_stack_raw_preserve_block_entry_vpc", True):
+            if knob(self.project, "ctf_vpc_stack_raw_preserve_block_entry_vpc"):
                 stack_store_entry_vpc_kinds.add("stack_store_raw_offset")
-            if getattr(self.project, "ctf_vpc_stack_store_ptr_preserve_block_entry_vpc", False):
+            if knob(self.project, "ctf_vpc_stack_store_ptr_preserve_block_entry_vpc"):
                 stack_store_entry_vpc_kinds.add("stack_store_ptr")
-            if getattr(self.project, "ctf_vpc_fd_read_pos_preserve_block_entry_vpc", False):
+            if knob(self.project, "ctf_vpc_fd_read_pos_preserve_block_entry_vpc"):
                 stack_store_entry_vpc_kinds.add("fd_read_pos")
             if (
                 job.state.globals.get("use_ctf_vpc_finder", False)
@@ -2211,7 +2206,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                 job.addr, job.call_stack.stack_suffix(self._context_sensitivity_level), "normal", block_update_vpc
             )
             job.vm_vpc = block_update_vpc
-            self.project.updated_block_id_map[block_id] = job.block_id
+            vm_context(self.project).updated_block_id_map[block_id] = job.block_id
 
             block_id = job.block_id
             l.debug("UPDATED Block Id!!: " + str(block_id))
@@ -2221,13 +2216,13 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                 job.addr,
                 job.call_stack.stack_suffix(self._context_sensitivity_level),
                 "normal",
-                self.project.global_counter,
+                vm_context(self.project).global_counter,
             )
-            job.vm_vpc = self.project.global_counter
-            self.project.composite_vpc_values.add(self.project.global_counter)
+            job.vm_vpc = vm_context(self.project).global_counter
+            vm_context(self.project).composite_vpc_values.add(vm_context(self.project).global_counter)
             block_id = job.block_id
-            sim_successors.all_successors[0].globals["cur_vm_vpc"] = self.project.global_counter
-            self.project.global_counter += 1
+            sim_successors.all_successors[0].globals["cur_vm_vpc"] = vm_context(self.project).global_counter
+            vm_context(self.project).global_counter += 1
             l.debug("UPDATED Block Id!!: " + str(block_id))
 
         relabel = self._entry_vip_mismatch(block_id, job.state)
@@ -2246,11 +2241,11 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                 job.addr, job.call_stack.stack_suffix(self._context_sensitivity_level), "normal", new_vpc
             )
             job.vm_vpc = new_vpc
-            self.project.updated_block_id_map[block_id] = job.block_id
+            vm_context(self.project).updated_block_id_map[block_id] = job.block_id
             block_id = job.block_id
             self._record_block_entry_vip(block_id, job.state, reg=vip_reg)
 
-        self.project.existing_vpc_values.add(block_id.vm_vpc)
+        vm_context(self.project).existing_vpc_values.add(block_id.vm_vpc)
         irsb = (getattr(sim_successors, "artifacts", None) or {}).get("irsb", None)
         self._track_operand_regs(job.state, irsb, sim_successors.all_successors)
         self._record_block_entry_vip(block_id, job.state, irsb=irsb)
@@ -2311,7 +2306,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         if self._jumps_into_vm(job.state.globals, sim_successors, vm_exit_here):
             # native code jumps into the VM again, so we start a new region and reset the VIP finder
             tag = self._vm_region_tag_for(block_id)
-            self.project.composite_vpc_values.add(tag)
+            vm_context(self.project).composite_vpc_values.add(tag)
             arch = self.project.arch
             native_regs = [
                 r.name
@@ -2458,18 +2453,18 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                             l.warning("Unexpected state")
 
                         cur_addr_mba = None
-                        for addr_mba in self.project.load_addr_mba_to_jump_addr_mapping.keys():
+                        for addr_mba in vm_context(self.project).load_addr_mba_to_jump_addr_mapping.keys():
                             if addr_mba.args[0] is state_var_ast:
                                 cur_addr_mba = addr_mba
                                 for soln in solns:
                                     if soln[1] is True:
                                         ## tuple of (mba_state_var, jumpaddress, loadaddress)
-                                        self.project.load_addr_mba_to_jump_addr_mapping[addr_mba].append(
+                                        vm_context(self.project).load_addr_mba_to_jump_addr_mapping[addr_mba].append(
                                             (True, soln[0], addr_mba.args[1].args[0])
                                         )
                                     elif soln[1] is False:
                                         ## tuple of (mba_state_var, jumpaddress, loadaddress)
-                                        self.project.load_addr_mba_to_jump_addr_mapping[addr_mba].append(
+                                        vm_context(self.project).load_addr_mba_to_jump_addr_mapping[addr_mba].append(
                                             (False, soln[0], addr_mba.args[2].args[0])
                                         )
 
@@ -2514,9 +2509,9 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                                 ]
                                 if state_split_var is not None:
                                     # the block that ran the select may have been renamed later
-                                    while select_block_id in self.project.updated_block_id_map:
-                                        select_block_id = self.project.updated_block_id_map[select_block_id]
-                                self.project.split_same_ips_block_addrs[block_id] = (
+                                    while select_block_id in vm_context(self.project).updated_block_id_map:
+                                        select_block_id = vm_context(self.project).updated_block_id_map[select_block_id]
+                                vm_context(self.project).split_same_ips_block_addrs[block_id] = (
                                     sim_successors.all_successors[0].addr,
                                     select_block_id,
                                 )
@@ -2747,7 +2742,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
 
         if self.remove_vmp_semantically_same_branch and not VMP_branch and (len(sim_successors.successors) == 2):
             #     # for the rorshark VMP malware, we keep only one branch, to  prevent semantically same branches
-            self.project.semantically_same_branch_points.add(addr)
+            vm_context(self.project).semantically_same_branch_points.add(addr)
 
         # Should we skip tracing this block?
         if "stop_analysis" in job.state.globals and job.state.globals["stop_analysis"] is True:
@@ -2771,7 +2766,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             )
             job.vm_vpc = instance_vpc
             block_id = job.block_id
-            self.project.existing_vpc_values.add(instance_vpc)
+            vm_context(self.project).existing_vpc_values.add(instance_vpc)
             self._record_block_entry_vip(
                 block_id, job.state, irsb=(getattr(sim_successors, "artifacts", None) or {}).get("irsb", None)
             )
@@ -3140,14 +3135,14 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         Store a fresh symbol at every location that the symbolizer flagged for this block id.
         Return the applied `(kind, page, offset, size)` tuples in application order.
         """
-        to_symbolize = self.project.to_symbolize
+        to_symbolize = vm_context(self.project).to_symbolize
         if block_id in to_symbolize:
             key = block_id
         elif (
-            block_id in self.project.updated_block_id_map
-            and self.project.updated_block_id_map[block_id] in to_symbolize
+            block_id in vm_context(self.project).updated_block_id_map
+            and vm_context(self.project).updated_block_id_map[block_id] in to_symbolize
         ):
-            key = self.project.updated_block_id_map[block_id]
+            key = vm_context(self.project).updated_block_id_map[block_id]
         else:
             return []
         applied = []
@@ -3182,7 +3177,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         if tag is None or vpc is None:
             return vpc
         site, arm, seen = tag
-        composite = self.project.composite_vpc_values
+        composite = vm_context(self.project).composite_vpc_values
         if vpc in composite:
             # the VIP had two values at the split, so the block is still under a stand-in label
             return branch_arm_vpc(self.project, site, arm, vpc)
@@ -3202,7 +3197,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
 
     def _branch_arm_vip(self, vpc):
         """Return the VIP that a branch-target label stands for. We return any other VPC unchanged."""
-        key = self.project.__dict__.get("composite_vpc_owners", {}).get(vpc)
+        key = vm_context(self.project).composite_vpc_owners.get(vpc)
         if isinstance(key, tuple) and len(key) == 4 and key[0] == "arm":
             return key[3]
         return vpc
@@ -3266,10 +3261,10 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             reg = state.globals.get("cur_vm_reg", None) if state is not None else None
         if block_id is None or block_id.vm_vpc is None or reg is None:
             return
-        if block_id not in self.project.vip_at_block_entry:
+        if block_id not in vm_context(self.project).vip_at_block_entry:
             value = self._single_value(state, reg)
             if value is not None:
-                self.project.vip_at_block_entry[block_id] = (reg[0], reg[1], value)
+                vm_context(self.project).vip_at_block_entry[block_id] = (reg[0], reg[1], value)
         if irsb is not None:
             self._record_entry_seeds(block_id, state, irsb)
 
@@ -3296,17 +3291,17 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         """Intersect the VM bookkeeping values of this arrival at `block_id` with the values of the earlier arrivals."""
         from ..vm_deobfuscation import entry_seeds  # pylint:disable=import-outside-toplevel
 
-        table = self.project.vm_entry_seeds
+        table = vm_context(self.project).vm_entry_seeds
         if block_id in table and table[block_id] is None:
             return
-        entry = self.project.vip_at_block_entry.get(block_id)
+        entry = vm_context(self.project).vip_at_block_entry.get(block_id)
         if entry is None:
             table[block_id] = None
             return
         vip_reg = (entry[0], entry[1])
         regs = self._seed_scan(irsb, vip_reg[0], state)
         # a context that one block indexes belongs to the VM, so later arrivals at any block record this context
-        known = self.project.vm_seed_contexts
+        known = vm_context(self.project).vm_seed_contexts
         discovered = not known and bool(regs[2])
         for reg, lo, hi in regs[2]:
             plo, phi = known.get(reg, (lo, hi))
@@ -3348,13 +3343,13 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         The returned VPC is the label moved by the difference of the two entry VIPs.
         We return None if the arrival agrees or if either VIP is not a single value.
         """
-        entry = self.project.vip_at_block_entry.get(block_id)
+        entry = vm_context(self.project).vip_at_block_entry.get(block_id)
         vpc = block_id.vm_vpc
         if (
             entry is None
             or state is None
             or vpc is None
-            or vpc in self.project.composite_vpc_values
+            or vpc in vm_context(self.project).composite_vpc_values
             or vpc >= self._VM_REGION_TAG_BASE
         ):
             return None
@@ -3400,7 +3395,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             l.warning("same-ip split at %s: no register tells the two successors apart", block_id)
             return
         _, offset, values = best
-        self.project.same_ip_split_guards[block_id] = (
+        vm_context(self.project).same_ip_split_guards[block_id] = (
             offset,
             {self._branch_arm_label(s, s.globals["cur_vm_vpc"]): v for s, v in zip(new_states, values)},
         )
@@ -5691,7 +5686,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             return None
         if popped >= entry_sp or not (self._returns_to_code(state) or self._returns_to_caller(state)):
             return None
-        callees = self.project.__dict__.setdefault("_vm_call_by_ret_callees", {})
+        callees = vm_context(self.project).vm_call_by_ret_callees
         callee = callees.get(addr)
         if callee is None:
             # we allocate a new address for the callee instead of the 0 that a zero-filled pointer gives
@@ -5864,3 +5859,4 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
 from angr.analyses.analysis import AnalysesHub
 
 AnalysesHub.register_default("CFGVMDeobfuscation", CFGVMDeobfuscation)
+from angr.engines.vm_deobfuscation.context import knob, vm_context

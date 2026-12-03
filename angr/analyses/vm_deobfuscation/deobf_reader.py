@@ -36,6 +36,17 @@ except ImportError:  # this angr tree has no VM deobfuscation support
     collect_data_references = None
     apply_seeded_fold = seeded_fold_enabled = None
 
+try:
+    from angr.engines.vm_deobfuscation.context import vm_context as _vm_state
+
+    _HAS_VM_CONTEXT = True
+except ImportError:  # this angr tree keeps the state of VM deobfuscation on the project
+    _HAS_VM_CONTEXT = False
+
+    def _vm_state(project):
+        return project
+
+
 _l = logging.getLogger(__name__)
 
 
@@ -194,7 +205,7 @@ class _Reader:
             return pyvex.expr.GetI(self._regarray(enc["descr"]), self._expr(enc["ix"]), enc["bias"])
         if tag == "Load":
             addr = self._expr(enc["addr"])
-            remap = getattr(self.project, "_vm_marker_remap", None)
+            remap = getattr(_vm_state(self.project), "_vm_marker_remap", None)
             if remap is not None and isinstance(addr, pyvex.expr.Const) and addr.con.value == remap[0]:
                 addr = pyvex.expr.Const(pyvex.const.U64(remap[1]))
             return pyvex.expr.Load(enc["end"], enc["ty"], addr)
@@ -460,21 +471,22 @@ class _Reader:
             if enc.get("entry_seeds") and self._objs[enc["key"]].block_id is not None:
                 self.entry_seeds = True
                 # block id -> {(kind, register offset, size): value}, as the producer's project keeps them
-                if getattr(self.project, "vm_entry_seeds", None) is None:
-                    self.project.vm_entry_seeds = {}
-                self.project.vm_entry_seeds[self._objs[enc["key"]].block_id] = {
+                vm_state = _vm_state(self.project)
+                if getattr(vm_state, "vm_entry_seeds", None) is None:
+                    vm_state.vm_entry_seeds = {}
+                vm_state.vm_entry_seeds[self._objs[enc["key"]].block_id] = {
                     (kind, off, size): dec_int(value) for kind, off, size, value in enc["entry_seeds"]
                 }
 
         # These nodes are at synthetic addresses that have no bytes. Newer angr keeps a registry of synthetic
         # IRSBs, so that analyses that lift a block by address see the deobfuscated code. Newer angr also has a
         # project flag that tells these analyses to skip nodes without a body, such as SimProcedure callees.
-        synthetic_irsbs = getattr(self.project, "synthetic_irsbs", None)
+        synthetic_irsbs = getattr(_vm_state(self.project), "synthetic_irsbs", None)
         if synthetic_irsbs is not None:
             for key, node in self._objs.items():
                 if key.startswith("n") and node.irsb is not None:
                     synthetic_irsbs[node.addr] = node.irsb
-            if hasattr(self.project, "vm_deobfuscation"):
+            if _HAS_VM_CONTEXT or hasattr(self.project, "vm_deobfuscation"):
                 self.project.vm_deobfuscation = True
 
         # The dump carries the plain-folded VEX. We fold it from the entry seeds before we collect data references.
@@ -482,7 +494,7 @@ class _Reader:
             self.report["entry_seed_folded_nodes"] = apply_seeded_fold(
                 self.project,
                 [node for key, node in self._objs.items() if key.startswith("n")],
-                getattr(self.project, "vm_written_image_pages", None) or (),
+                getattr(_vm_state(self.project), "vm_written_image_pages", None) or (),
             )
 
         # The dump only carries the VEX. We recompute string and global references from the VEX, so that the
@@ -609,7 +621,7 @@ class _Reader:
                 self._block_id(enc["block_id"]),
             )
         try:
-            self.project.enc_stmt_addr_to_original = enc_addr_map
+            _vm_state(self.project).enc_stmt_addr_to_original = enc_addr_map
         except AttributeError:
             pass
 
@@ -971,20 +983,20 @@ def restore_project_state(project, doc, script=None):
         from angr import calling_conventions  # pylint:disable=import-outside-toplevel
 
         project.factory._default_cc = getattr(calling_conventions, proj["factory_default_cc"])
-    if proj.get("vm_deobfuscation") and hasattr(project, "vm_deobfuscation"):
+    if proj.get("vm_deobfuscation") and (_HAS_VM_CONTEXT or hasattr(project, "vm_deobfuscation")):
         project.vm_deobfuscation = True
     if proj.get("byte_code_regions"):
         # the decompiler dereferences reads of byte code as constants
-        project.byte_code_regions = [(dec_int(lo), dec_int(hi)) for lo, hi in proj["byte_code_regions"]]
+        _vm_state(project).byte_code_regions = [(dec_int(lo), dec_int(hi)) for lo, hi in proj["byte_code_regions"]]
     if proj.get("vm_written_image_pages") is not None:
-        project.vm_written_image_pages = [dec_int(page) for page in proj["vm_written_image_pages"]]
+        _vm_state(project).vm_written_image_pages = [dec_int(page) for page in proj["vm_written_image_pages"]]
     if proj.get("vm_ambiguous_successor_marker") is not None:
         # the extern address of the marker may differ in this project, so we remap the recorded address to it
         from cle.backends.symbol import SymbolType  # pylint:disable=import-outside-toplevel
 
         sym = project.loader.extern_object.make_extern("__ambiguous_successor", sym_type=SymbolType.TYPE_OBJECT)
-        project.vm_ambiguous_successor_marker = sym.rebased_addr
-        project._vm_marker_remap = (dec_int(proj["vm_ambiguous_successor_marker"]), sym.rebased_addr)
+        _vm_state(project).vm_ambiguous_successor_marker = sym.rebased_addr
+        _vm_state(project)._vm_marker_remap = (dec_int(proj["vm_ambiguous_successor_marker"]), sym.rebased_addr)
 
     rehooked = []
     surrogates = {}

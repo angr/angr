@@ -10,6 +10,7 @@ from angr import claripy
 from angr.engines.vex.light import VEXMixin
 from angr.utils.constants import DEFAULT_STATEMENT
 
+from .context import knob, vm_context
 from .vpc_labels import branch_arm_vpc, composite_vpc, instance_vpc
 
 # cached results of `_calc_entropy`, with the content as the key
@@ -33,9 +34,9 @@ def vip_candidate_exclusions(project, with_regions: bool):
     """
     Return the addresses that `VMPointerTrackingMixin.find_vip` never accepts as VIP candidates.
 
-    :param with_regions:    True for the candidate check that uses `project.byte_code_regions`.
+    :param with_regions:    True for the candidate check that uses `byte_code_regions`.
     """
-    override = getattr(project, "vip_candidate_exclusions", None)
+    override = vm_context(project).vip_candidate_exclusions
     if override is not None:
         return override
     return _VIP_EXCLUSIONS_WITH_REGIONS if with_regions else _VIP_EXCLUSIONS_WITHOUT_REGIONS
@@ -166,16 +167,16 @@ class VMPointerTrackingMixin(VEXMixin):
         if not state.globals.get("vm_graph_exploration", False) or not state.globals.get("use_ctf_vpc_finder", False):
             return False
 
-        if getattr(self.project, "ctf_vpc_require_deobfuscation_start", False):
+        if knob(self.project, "ctf_vpc_require_deobfuscation_start"):
             return (
                 state.globals.get("start_deobfuscation", False) is True
-                or getattr(self.project, "start_deobfuscation_immediately", False) is True
+                or vm_context(self.project).start_deobfuscation_immediately is True
             )
 
         return True
 
     def _ctf_stack_store_ptr_mode_enabled(self, setting):
-        mode = getattr(self.project, "ctf_vpc_stack_store_ptr_mode", None)
+        mode = knob(self.project, "ctf_vpc_stack_store_ptr_mode")
         if isinstance(mode, str):
             modes = {mode}
         elif isinstance(mode, (tuple, list, set)):
@@ -198,7 +199,7 @@ class VMPointerTrackingMixin(VEXMixin):
         )
 
     def _ctf_fd_read_pos_mode_enabled(self, setting):
-        mode = getattr(self.project, "ctf_vpc_fd_read_pos_mode", None)
+        mode = knob(self.project, "ctf_vpc_fd_read_pos_mode")
         if isinstance(mode, str):
             modes = {mode}
         elif isinstance(mode, (tuple, list, set)):
@@ -326,7 +327,7 @@ class VMPointerTrackingMixin(VEXMixin):
         if (
             self.state.globals.get("ctf_cur_vpc_kind", None) == "reg_index"
             and self._ctf_locked_entropy_regions()
-            and getattr(self.project, "ctf_vpc_skip_store_candidates_when_reg_index_locked", True)
+            and knob(self.project, "ctf_vpc_skip_store_candidates_when_reg_index_locked")
         ):
             return
 
@@ -352,7 +353,7 @@ class VMPointerTrackingMixin(VEXMixin):
         if value is None or value < 0:
             return
 
-        if getattr(self.project, "ctf_vpc_allow_stack_store_raw_offset", False):
+        if knob(self.project, "ctf_vpc_allow_stack_store_raw_offset"):
             self._ctf_note_stack_raw_base_store(value)
 
         if self._ctf_try_stack_store_ptr_fast_path(addr, size, value):
@@ -377,12 +378,12 @@ class VMPointerTrackingMixin(VEXMixin):
         stack_index_regions = {key[2] for key in stack_index_uses}
         candidates = []
 
-        if getattr(self.project, "ctf_vpc_allow_stack_store_raw_offset", False):
+        if knob(self.project, "ctf_vpc_allow_stack_store_raw_offset"):
             raw_index_uses = self._ctf_stack_raw_index_uses()
             raw_info = raw_index_uses.get((addr, size), None) if self._ctf_stack_raw_slot_allowed(addr, size) else None
             if raw_info is None:
                 raw_info = self._ctf_stack_raw_info_for_slot(addr, size)
-            if raw_info is not None and value <= getattr(self.project, "ctf_vpc_max_index", 0x100000):
+            if raw_info is not None and value <= knob(self.project, "ctf_vpc_max_index"):
                 base_addr = raw_info.get("base", None)
                 namespace_bias = self._ctf_stack_raw_namespace_bias(base_addr, value)
                 old_candidate_count = len(candidates)
@@ -390,20 +391,18 @@ class VMPointerTrackingMixin(VEXMixin):
                     candidates,
                     ("stack_store_raw_offset", addr, size, base_addr),
                     namespace_bias + value,
-                    getattr(self.project, "ctf_vpc_stack_raw_source_score", 40) + raw_info.get("score", 0),
+                    knob(self.project, "ctf_vpc_stack_raw_source_score") + raw_info.get("score", 0),
                     "stack_store_raw_offset",
                     origin="stack_store",
                 )
-                if len(candidates) > old_candidate_count and getattr(
-                    self.project, "ctf_vpc_stack_raw_commit_on_store", True
-                ):
+                if len(candidates) > old_candidate_count and knob(self.project, "ctf_vpc_stack_raw_commit_on_store"):
                     self._ctf_commit_candidate(candidates[-1])
 
         stack_store_ptr_candidates = []
         for region in entropy_regions:
             if self._ctf_region_contains(region, value):
-                if region["start"] in stack_index_regions and getattr(
-                    self.project, "ctf_vpc_prefer_stack_index_over_pointer", True
+                if region["start"] in stack_index_regions and knob(
+                    self.project, "ctf_vpc_prefer_stack_index_over_pointer"
                 ):
                     continue
 
@@ -413,7 +412,7 @@ class VMPointerTrackingMixin(VEXMixin):
                     allow_unconfirmed = self._ctf_stack_store_ptr_mode_enabled(
                         "allow_unconfirmed_store"
                     ) and not self.state.globals.get("ctf_stack_store_ptr_source_confirmed", False)
-                    if not allow_unconfirmed and getattr(self.project, "ctf_vpc_require_stack_pointer_use", True):
+                    if not allow_unconfirmed and knob(self.project, "ctf_vpc_require_stack_pointer_use"):
                         continue
                     pointer_use_score = 0
                     origin = "stack_store_unconfirmed"
@@ -421,13 +420,13 @@ class VMPointerTrackingMixin(VEXMixin):
                 if (
                     self.state.globals.get("ctf_cur_vpc_kind", None) == "stack_store_ptr"
                     and self.state.globals.get("ctf_stack_store_ptr_source_confirmed", False)
-                    and getattr(self.project, "ctf_vpc_sticky_stack_store_ptr_source", True)
+                    and knob(self.project, "ctf_vpc_sticky_stack_store_ptr_source")
                 ):
                     cur_slot = self._ctf_stack_source_slot(self.state.globals.get("ctf_cur_vpc_source", None))
                     if cur_slot is not None and cur_slot != (addr, size):
                         continue
 
-                if pointer_use_score is None and getattr(self.project, "ctf_vpc_require_stack_pointer_use", True):
+                if pointer_use_score is None and knob(self.project, "ctf_vpc_require_stack_pointer_use"):
                     continue
 
                 old_candidate_count = len(candidates)
@@ -443,9 +442,9 @@ class VMPointerTrackingMixin(VEXMixin):
                 stack_store_ptr_candidates.extend(candidates[old_candidate_count:])
 
             region_size = region["end"] - region["start"]
-            if 0 <= value < min(region_size, getattr(self.project, "ctf_vpc_max_index", 0x100000)):
+            if 0 <= value < min(region_size, knob(self.project, "ctf_vpc_max_index")):
                 index_use_score = stack_index_uses.get((addr, size, region["start"]), None)
-                if index_use_score is None and getattr(self.project, "ctf_vpc_require_stack_index_use", True):
+                if index_use_score is None and knob(self.project, "ctf_vpc_require_stack_index_use"):
                     continue
 
                 score = 18 + (region["delta"] * 2)
@@ -469,9 +468,7 @@ class VMPointerTrackingMixin(VEXMixin):
             if stack_store_ptr_candidates:
                 self._ctf_commit_candidate(max(stack_store_ptr_candidates, key=lambda cand: cand["score"]))
 
-        if getattr(self.project, "ctf_vpc_allow_codeptr", False) and self.project.loader.main_object.contains_addr(
-            value
-        ):
+        if knob(self.project, "ctf_vpc_allow_codeptr") and self.project.loader.main_object.contains_addr(value):
             sec = self.project.loader.main_object.find_section_containing(value)
             if sec is not None and getattr(sec, "is_executable", False):
                 self._ctf_add_candidate(
@@ -602,9 +599,9 @@ class VMPointerTrackingMixin(VEXMixin):
         """
         code = getattr(bbl, "bytes", None)
         key = (bbl.addr, getattr(bbl, "thumb", False), code) if code is not None else None
-        cache = getattr(self.project, "_vip_block_use_scores_cache", None)
+        cache = vm_context(self.project).vip_block_use_scores_cache
         if cache is None:
-            cache = self.project._vip_block_use_scores_cache = {}
+            cache = vm_context(self.project).vip_block_use_scores_cache = {}
         if key is not None:
             hit = cache.get(key)
             if hit is not None:
@@ -703,9 +700,9 @@ class VMPointerTrackingMixin(VEXMixin):
         the instruction pops off the native stack or jumps through, or None."""
         code = getattr(bbl, "bytes", None)
         key = (bbl.addr, getattr(bbl, "thumb", False), code) if code is not None else None
-        cache = getattr(self.project, "_vip_block_reg_writes_cache", None)
+        cache = vm_context(self.project).vip_block_reg_writes_cache
         if cache is None:
-            cache = self.project._vip_block_reg_writes_cache = {}
+            cache = vm_context(self.project).vip_block_reg_writes_cache = {}
         if key is not None:
             hit = cache.get(key)
             if hit is not None:
@@ -752,20 +749,20 @@ class VMPointerTrackingMixin(VEXMixin):
         return regs
 
     def _vip_candidate_use_allowed(self, reg_tup, candidate_vips, use_scores):
-        if not getattr(self.project, "vip_candidate_use_filter", True):
+        if not knob(self.project, "vip_candidate_use_filter"):
             return True
         if len(candidate_vips) <= 1:
             return True
 
         best_score = max((use_scores.get(tup, 0) for tup in candidate_vips), default=0)
-        if best_score < getattr(self.project, "vip_candidate_strong_use_score", 36):
+        if best_score < knob(self.project, "vip_candidate_strong_use_score"):
             return True
 
         score = use_scores.get(reg_tup, 0)
-        if score >= getattr(self.project, "vip_candidate_min_use_score", 12):
+        if score >= knob(self.project, "vip_candidate_min_use_score"):
             return True
 
-        return score >= best_score - getattr(self.project, "vip_candidate_use_score_slack", 24)
+        return score >= best_score - knob(self.project, "vip_candidate_use_score_slack")
 
     def _vip_value_discarded(self, irsb, probe_stmt_idx, reg_tup):
         # we do not cache by address because self-modifying code can put different blocks at one address
@@ -840,7 +837,7 @@ class VMPointerTrackingMixin(VEXMixin):
 
         cache = None
         key = None
-        if getattr(self.project, "ctf_vpc_cache_evals", True):
+        if knob(self.project, "ctf_vpc_cache_evals"):
             # We only use the cache for the state that the cache was built from. We hold a strong
             # reference to the state so that the id of the state cannot be reused.
             if getattr(self, "_ctf_eval_cache_state", None) is not self.state:
@@ -853,7 +850,7 @@ class VMPointerTrackingMixin(VEXMixin):
                 key = None
             if key is not None and key in cache:
                 hit = cache[key]
-                if not getattr(self.project, "ctf_vpc_verify_eval_cache", False):
+                if not knob(self.project, "ctf_vpc_verify_eval_cache"):
                     return hit
                 fresh = self._ctf_eval_one_uncached(expr)
                 if fresh != hit:
@@ -862,7 +859,7 @@ class VMPointerTrackingMixin(VEXMixin):
 
         val = self._ctf_eval_one_uncached(expr)
         if key is not None:
-            if len(cache) >= getattr(self.project, "ctf_vpc_eval_cache_size", 200000):
+            if len(cache) >= knob(self.project, "ctf_vpc_eval_cache_size"):
                 cache.clear()
             cache[key] = val
         return val
@@ -1769,8 +1766,8 @@ class VMPointerTrackingMixin(VEXMixin):
             raw_info = dict(raw_info)
             if self._ctf_is_likely_bytecode_base(pending_base) and raw_info.get("base", None) != pending_base:
                 raw_info["base"] = pending_base
-                raw_info["score"] = raw_info.get("score", 0) + getattr(
-                    self.project, "ctf_vpc_stack_raw_pending_base_score", 24
+                raw_info["score"] = raw_info.get("score", 0) + knob(
+                    self.project, "ctf_vpc_stack_raw_pending_base_score"
                 )
             return raw_info
 
@@ -1785,7 +1782,7 @@ class VMPointerTrackingMixin(VEXMixin):
             return with_pending_base(
                 {
                     "base": cur_source[3],
-                    "score": getattr(self.project, "ctf_vpc_stack_raw_current_source_score", 32),
+                    "score": knob(self.project, "ctf_vpc_stack_raw_current_source_score"),
                 }
             )
 
@@ -1797,7 +1794,7 @@ class VMPointerTrackingMixin(VEXMixin):
             return with_pending_base(
                 {
                     "base": raw_info,
-                    "score": getattr(self.project, "ctf_vpc_stack_raw_cached_source_score", 16),
+                    "score": knob(self.project, "ctf_vpc_stack_raw_cached_source_score"),
                 }
             )
 
@@ -1814,7 +1811,7 @@ class VMPointerTrackingMixin(VEXMixin):
         source_by_slot = dict(self.state.globals.get("ctf_stack_raw_source_by_slot", {}))
         source_by_slot[(source_id[1], source_id[2])] = {
             "base": source_id[3],
-            "score": getattr(self.project, "ctf_vpc_stack_raw_cached_source_score", 16),
+            "score": knob(self.project, "ctf_vpc_stack_raw_cached_source_score"),
         }
         self.state.globals["ctf_stack_raw_source_by_slot"] = source_by_slot
 
@@ -1864,7 +1861,7 @@ class VMPointerTrackingMixin(VEXMixin):
         region_start = source_id[3]
         return {
             "start": region_start,
-            "end": region_start + getattr(self.project, "ctf_dynamic_region_size", 0x1000),
+            "end": region_start + knob(self.project, "ctf_dynamic_region_size"),
             "entropy": 0,
             "delta": 0,
             "kind": "locked",
@@ -1880,8 +1877,8 @@ class VMPointerTrackingMixin(VEXMixin):
 
         cur_slot = self._ctf_stack_source_slot(cur_source)
         if cur_slot != (addr, size):
-            return self.state.globals.get("ctf_stack_store_ptr_source_confirmed", False) and getattr(
-                self.project, "ctf_vpc_stack_store_ptr_skip_non_current_stores", True
+            return self.state.globals.get("ctf_stack_store_ptr_source_confirmed", False) and knob(
+                self.project, "ctf_vpc_stack_store_ptr_skip_non_current_stores"
             )
 
         region = self._ctf_stack_store_ptr_region_for_source(cur_source)
@@ -1892,7 +1889,7 @@ class VMPointerTrackingMixin(VEXMixin):
             {
                 "source_id": cur_source,
                 "value": value,
-                "score": getattr(self.project, "ctf_vpc_stack_store_ptr_fast_path_score", 80),
+                "score": knob(self.project, "ctf_vpc_stack_store_ptr_fast_path_score"),
                 "kind": "stack_store_ptr",
                 "reg_tup": None,
                 "origin": "stack_store_fast",
@@ -1940,7 +1937,7 @@ class VMPointerTrackingMixin(VEXMixin):
             return
 
         value = self._ctf_read_state_int(addr, size)
-        if value is None or value < 0 or value > getattr(self.project, "ctf_vpc_max_index", 0x100000):
+        if value is None or value < 0 or value > knob(self.project, "ctf_vpc_max_index"):
             return
 
         base_addr = raw_info.get("base", None)
@@ -1958,7 +1955,7 @@ class VMPointerTrackingMixin(VEXMixin):
         """
         Get the raw-offset stack slot that the VPC currently comes from, or None.
         """
-        if not getattr(self.project, "ctf_vpc_allow_stack_store_raw_offset", False):
+        if not knob(self.project, "ctf_vpc_allow_stack_store_raw_offset"):
             return None
         if self.state.globals.get("ctf_cur_vpc_kind", None) != "stack_store_raw_offset":
             return None
@@ -1975,7 +1972,7 @@ class VMPointerTrackingMixin(VEXMixin):
         We return False if the slot no longer looks like a VPC. The caller must then fall back to
         the full search.
         """
-        if value is None or value < 0 or value > getattr(self.project, "ctf_vpc_max_index", 0x100000):
+        if value is None or value < 0 or value > knob(self.project, "ctf_vpc_max_index"):
             return False
 
         addr, size, base_addr = cur_source[1], cur_source[2], cur_source[3]
@@ -2005,7 +2002,7 @@ class VMPointerTrackingMixin(VEXMixin):
         Once the VPC slot is known, a store either lands on this slot or cannot affect this slot.
         When the store lands on the slot, we commit the new index directly.
         """
-        if not getattr(self.project, "ctf_vpc_stack_raw_store_fast_path", True):
+        if not knob(self.project, "ctf_vpc_stack_raw_store_fast_path"):
             return False
 
         cur_source = self._ctf_stack_raw_current_source()
@@ -2013,12 +2010,12 @@ class VMPointerTrackingMixin(VEXMixin):
             return False
 
         if (cur_source[1], cur_source[2]) != (addr, size):
-            return getattr(self.project, "ctf_vpc_stack_raw_skip_non_current_stores", True)
+            return knob(self.project, "ctf_vpc_stack_raw_skip_non_current_stores")
 
         return self._ctf_commit_stack_raw_source(
             cur_source,
             value,
-            getattr(self.project, "ctf_vpc_stack_raw_source_score", 40),
+            knob(self.project, "ctf_vpc_stack_raw_source_score"),
             "stack_store",
         )
 
@@ -2027,7 +2024,7 @@ class VMPointerTrackingMixin(VEXMixin):
         A shortcut at block end for a settled raw-offset source. We read the slot that the VPC already
         comes from. We fall back to the full search if the slot stops looking like a VPC index.
         """
-        if not getattr(self.project, "ctf_vpc_stack_raw_block_fast_path", True):
+        if not knob(self.project, "ctf_vpc_stack_raw_block_fast_path"):
             return False
 
         cur_source = self._ctf_stack_raw_current_source()
@@ -2037,12 +2034,12 @@ class VMPointerTrackingMixin(VEXMixin):
         return self._ctf_commit_stack_raw_source(
             cur_source,
             self._ctf_read_state_int(cur_source[1], cur_source[2]),
-            getattr(self.project, "ctf_vpc_stack_raw_current_slot_score", 36),
+            knob(self.project, "ctf_vpc_stack_raw_current_slot_score"),
             "stack_slot_current",
         )
 
     def _ctf_stack_raw_slot_candidates(self):
-        if not getattr(self.project, "ctf_vpc_allow_stack_store_raw_offset", False):
+        if not knob(self.project, "ctf_vpc_allow_stack_store_raw_offset"):
             return []
 
         candidates = []
@@ -2058,7 +2055,7 @@ class VMPointerTrackingMixin(VEXMixin):
                 size,
                 raw_info,
                 "stack_slot_use",
-                getattr(self.project, "ctf_vpc_stack_raw_slot_score", 28),
+                knob(self.project, "ctf_vpc_stack_raw_slot_score"),
             )
             seen.add((addr, size, raw_info.get("base", None)))
             seen_slots.add((addr, size))
@@ -2074,7 +2071,7 @@ class VMPointerTrackingMixin(VEXMixin):
                     cur_source[2],
                     raw_info,
                     "stack_slot_current",
-                    getattr(self.project, "ctf_vpc_stack_raw_current_slot_score", 36),
+                    knob(self.project, "ctf_vpc_stack_raw_current_slot_score"),
                 )
                 seen.add(key)
 
@@ -2090,13 +2087,13 @@ class VMPointerTrackingMixin(VEXMixin):
                 size,
                 raw_info,
                 "stack_slot_cached",
-                getattr(self.project, "ctf_vpc_stack_raw_cached_slot_score", 18),
+                knob(self.project, "ctf_vpc_stack_raw_cached_slot_score"),
             )
 
         return candidates
 
     def _ctf_stack_raw_namespace_bias(self, base_addr, value):
-        if base_addr is None or not getattr(self.project, "ctf_vpc_stack_raw_compact_namespaces", True):
+        if base_addr is None or not knob(self.project, "ctf_vpc_stack_raw_compact_namespaces"):
             return 0
 
         offsets = dict(self.state.globals.get("ctf_stack_raw_base_offsets", {}))
@@ -2107,7 +2104,7 @@ class VMPointerTrackingMixin(VEXMixin):
                 offsets[base_addr] = 0
             else:
                 next_offset = max(offsets[known_base] + max_values.get(known_base, 0) + 1 for known_base in offsets)
-                if getattr(self.project, "ctf_vpc_stack_raw_round_namespaces", True):
+                if knob(self.project, "ctf_vpc_stack_raw_round_namespaces"):
                     boundary = self._ctf_stack_raw_next_namespace_boundary(next_offset)
                     next_offset = max(next_offset, boundary - 1)
                 offsets[base_addr] = next_offset
@@ -2125,8 +2122,9 @@ class VMPointerTrackingMixin(VEXMixin):
         return boundary
 
     def _ctf_text_entropy(self):
-        if hasattr(self.project, "_ctf_text_entropy"):
-            return self.project._ctf_text_entropy
+        cached = vm_context(self.project).ctf_text_entropy
+        if cached is not None:
+            return cached
 
         text_entropy = 0
         text_size = 0
@@ -2150,7 +2148,7 @@ class VMPointerTrackingMixin(VEXMixin):
                 text_entropy = self._calc_entropy(data, len(data))
                 text_size = len(data)
 
-        self.project._ctf_text_entropy = text_entropy
+        vm_context(self.project).ctf_text_entropy = text_entropy
         return text_entropy
 
     def _ctf_merge_regions(self, regions):
@@ -2167,18 +2165,19 @@ class VMPointerTrackingMixin(VEXMixin):
         return merged
 
     def _ctf_static_entropy_regions(self):
-        if hasattr(self.project, "_ctf_static_entropy_regions"):
-            return self.project._ctf_static_entropy_regions
+        cached = vm_context(self.project).ctf_static_entropy_regions
+        if cached is not None:
+            return cached
 
         text_entropy = self._ctf_text_entropy()
         delta_threshold = getattr(
             self.project,
             "ctf_dynamic_entropy_delta_threshold",
-            min(getattr(self.project, "ctf_entropy_delta_threshold", 0.75), 0.10),
+            min(knob(self.project, "ctf_entropy_delta_threshold"), 0.10),
         )
         regions = []
 
-        for region in self.project.byte_code_regions or []:
+        for region in vm_context(self.project).byte_code_regions or []:
             start, end = region
             if end > start:
                 regions.append(
@@ -2234,8 +2233,8 @@ class VMPointerTrackingMixin(VEXMixin):
                     }
                 )
 
-        self.project._ctf_static_entropy_regions = self._ctf_merge_regions(regions)
-        return self.project._ctf_static_entropy_regions
+        vm_context(self.project).ctf_static_entropy_regions = self._ctf_merge_regions(regions)
+        return vm_context(self.project).ctf_static_entropy_regions
 
     def _ctf_is_stack_addr(self, addr):
         if addr is None:
@@ -2252,7 +2251,7 @@ class VMPointerTrackingMixin(VEXMixin):
 
     def _ctf_dynamic_entropy_regions(self, reg_vals, stack_words):
         text_entropy = self._ctf_text_entropy()
-        delta_threshold = getattr(self.project, "ctf_entropy_delta_threshold", 0.75)
+        delta_threshold = knob(self.project, "ctf_entropy_delta_threshold")
         base_addrs = set()
 
         for _, _, val in reg_vals:
@@ -2286,7 +2285,7 @@ class VMPointerTrackingMixin(VEXMixin):
             regions.append(
                 {
                     "start": addr,
-                    "end": addr + getattr(self.project, "ctf_dynamic_region_size", 0x1000),
+                    "end": addr + knob(self.project, "ctf_dynamic_region_size"),
                     "entropy": entropy,
                     "delta": delta,
                     "kind": "dynamic",
@@ -2296,7 +2295,7 @@ class VMPointerTrackingMixin(VEXMixin):
         return self._ctf_merge_regions(regions)
 
     def _ctf_locked_entropy_regions(self):
-        if not getattr(self.project, "ctf_vpc_use_locked_regions", True):
+        if not knob(self.project, "ctf_vpc_use_locked_regions"):
             return []
 
         return [dict(region) for region in self.state.globals.get("ctf_vpc_locked_regions", [])]
@@ -2342,7 +2341,7 @@ class VMPointerTrackingMixin(VEXMixin):
         if self.project.arch.bytes != 4:
             word_sizes.append(self.project.arch.bytes)
 
-        window = getattr(self.project, "ctf_vpc_stack_scan_size", 0x80)
+        window = knob(self.project, "ctf_vpc_stack_scan_size")
         for anchor_reg, anchor in anchors:
             for addr in range(anchor - window, anchor + window + 1, 4):
                 if addr < 0:
@@ -2373,7 +2372,7 @@ class VMPointerTrackingMixin(VEXMixin):
         return region["start"] <= addr < region["end"]
 
     def _ctf_region_biases(self, regions):
-        stride = getattr(self.project, "ctf_vpc_region_stride", 0x10000)
+        stride = knob(self.project, "ctf_vpc_region_stride")
         starts = sorted({region["start"] for region in regions})
         return {start: idx * stride for idx, start in enumerate(starts)}
 
@@ -2407,11 +2406,11 @@ class VMPointerTrackingMixin(VEXMixin):
         return {fd_no: pos for fd_no, pos in self._ctf_fd_positions()}
 
     def _ctf_fd_read_pos_namespace_active(self, pos):
-        stride = getattr(self.project, "ctf_vpc_fd_read_pos_namespace_stride", 0)
+        stride = knob(self.project, "ctf_vpc_fd_read_pos_namespace_stride")
         if not stride:
             return False
 
-        namespace_addrs = getattr(self.project, "ctf_vpc_fd_read_pos_namespace_addrs", None)
+        namespace_addrs = knob(self.project, "ctf_vpc_fd_read_pos_namespace_addrs")
         if namespace_addrs:
             bbl = self.state.globals.get("cur_bbl", None)
             bbl_addr = getattr(bbl, "addr", None)
@@ -2422,7 +2421,7 @@ class VMPointerTrackingMixin(VEXMixin):
             if bbl_addr not in namespace_addrs and not (insn_addrs & namespace_addrs):
                 return False
 
-        modulus = getattr(self.project, "ctf_vpc_fd_read_pos_namespace_modulus", None)
+        modulus = knob(self.project, "ctf_vpc_fd_read_pos_namespace_modulus")
         if modulus is not None:
             if modulus <= 0 or pos % modulus != 0:
                 return False
@@ -2431,7 +2430,7 @@ class VMPointerTrackingMixin(VEXMixin):
 
     def _ctf_fd_read_pos_value(self, pos):
         if self._ctf_fd_read_pos_namespace_active(pos):
-            return pos + getattr(self.project, "ctf_vpc_fd_read_pos_namespace_stride", 0)
+            return pos + knob(self.project, "ctf_vpc_fd_read_pos_namespace_stride")
 
         return pos
 
@@ -2476,8 +2475,8 @@ class VMPointerTrackingMixin(VEXMixin):
             elif hist.get("changes", 0) == 0:
                 if len(nonzero_positions) != 1 or not self._ctf_fd_read_pos_mode_enabled("allow_initial"):
                     continue
-                if getattr(
-                    self.project, "ctf_vpc_fd_read_pos_initial_requires_namespace", False
+                if knob(
+                    self.project, "ctf_vpc_fd_read_pos_initial_requires_namespace"
                 ) and not self._ctf_fd_read_pos_namespace_active(pos):
                     continue
                 score -= 2
@@ -2532,7 +2531,7 @@ class VMPointerTrackingMixin(VEXMixin):
         candidate = {
             "source_id": cur_source,
             "value": value,
-            "score": getattr(self.project, "ctf_vpc_fd_read_pos_fast_path_score", 80),
+            "score": knob(self.project, "ctf_vpc_fd_read_pos_fast_path_score"),
             "kind": "fd_read_pos",
             "reg_tup": None,
             "origin": "fd_read_pos_fast",
@@ -2548,13 +2547,13 @@ class VMPointerTrackingMixin(VEXMixin):
         if value is None or value < 0:
             return
         allow_zero_reg_index = (
-            kind == "reg_index" and region is not None and getattr(self.project, "ctf_vpc_allow_zero_reg_index", True)
+            kind == "reg_index" and region is not None and knob(self.project, "ctf_vpc_allow_zero_reg_index")
         )
-        allow_zero_stack_raw = kind == "stack_store_raw_offset" and getattr(
-            self.project, "ctf_vpc_allow_zero_stack_raw_offset", True
+        allow_zero_stack_raw = kind == "stack_store_raw_offset" and knob(
+            self.project, "ctf_vpc_allow_zero_stack_raw_offset"
         )
         if value == 0 and not (
-            getattr(self.project, "ctf_vpc_allow_zero", False) or allow_zero_reg_index or allow_zero_stack_raw
+            knob(self.project, "ctf_vpc_allow_zero") or allow_zero_reg_index or allow_zero_stack_raw
         ):
             return
 
@@ -2601,7 +2600,7 @@ class VMPointerTrackingMixin(VEXMixin):
 
         return {
             "start": region_start,
-            "end": region_start + getattr(self.project, "ctf_dynamic_region_size", 0x1000),
+            "end": region_start + knob(self.project, "ctf_dynamic_region_size"),
             "entropy": 0,
             "delta": 0,
             "kind": "locked",
@@ -2621,7 +2620,7 @@ class VMPointerTrackingMixin(VEXMixin):
         self.state.globals["ctf_vpc_region_lock_candidate_source"] = source_id
         self.state.globals["ctf_vpc_region_lock_candidate_hits"] = min(hits, 255)
 
-        if hits < getattr(self.project, "ctf_vpc_region_lock_min_hits", 2):
+        if hits < knob(self.project, "ctf_vpc_region_lock_min_hits"):
             return
 
         region = self._ctf_region_for_candidate(candidate)
@@ -2632,7 +2631,7 @@ class VMPointerTrackingMixin(VEXMixin):
         self.state.globals["ctf_vpc_locked_regions"] = [region]
 
     def _ctf_try_locked_reg_index_fast_path(self):
-        if not getattr(self.project, "ctf_vpc_locked_source_fast_path", True):
+        if not knob(self.project, "ctf_vpc_locked_source_fast_path"):
             return False
 
         locked_regions = self._ctf_locked_entropy_regions()
@@ -2668,7 +2667,7 @@ class VMPointerTrackingMixin(VEXMixin):
             cur_vpc is not None
             and value != cur_vpc
             and not observed_source_write
-            and getattr(self.project, "ctf_vpc_require_reg_write_for_locked_reg_index", True)
+            and knob(self.project, "ctf_vpc_require_reg_write_for_locked_reg_index")
         ):
             self.state.globals["ctf_cur_vpc_source"] = source_id
             self.state.globals["ctf_cur_vpc_kind"] = "reg_index"
@@ -2679,7 +2678,7 @@ class VMPointerTrackingMixin(VEXMixin):
         candidate = {
             "source_id": source_id,
             "value": value,
-            "score": getattr(self.project, "ctf_vpc_locked_source_score", 64),
+            "score": knob(self.project, "ctf_vpc_locked_source_score"),
             "kind": "reg_index",
             "reg_tup": idx_tup,
             "origin": "locked_source",
@@ -2728,9 +2727,9 @@ class VMPointerTrackingMixin(VEXMixin):
                     cand["score"] += 8
 
             if cand["source_id"] == cur_source:
-                cand["score"] += getattr(self.project, "ctf_vpc_current_source_bonus", 24)
+                cand["score"] += knob(self.project, "ctf_vpc_current_source_bonus")
                 if cand["kind"] in ("stack_ptr", "stack_store_ptr", "reg_ptr"):
-                    cand["score"] += getattr(self.project, "ctf_vpc_pointer_source_bonus", 8)
+                    cand["score"] += knob(self.project, "ctf_vpc_pointer_source_bonus")
 
         for cand in candidates:
             hist = history.get(cand["source_id"], {"seen": 0})
@@ -2756,7 +2755,7 @@ class VMPointerTrackingMixin(VEXMixin):
         return {source_id: tuple(sorted(values)) for source_id, values in values_by_source.items()}
 
     def _ctf_has_plausible_delta(self, prev_values, cur_values):
-        max_delta = getattr(self.project, "ctf_vpc_delta_threshold", 15)
+        max_delta = knob(self.project, "ctf_vpc_delta_threshold")
         for prev_value in prev_values or ():
             for cur_value in cur_values or ():
                 if 0 < abs(prev_value - cur_value) <= max_delta:
@@ -2773,7 +2772,7 @@ class VMPointerTrackingMixin(VEXMixin):
             if self._ctf_has_plausible_delta(prev_values, cur_values):
                 delta_hits[source_id] = min(delta_hits.get(source_id, 0) + 1, 255)
 
-        history_limit = getattr(self.project, "ctf_vpc_source_history_limit", 256)
+        history_limit = knob(self.project, "ctf_vpc_source_history_limit")
         if len(delta_hits) > history_limit:
             active_sources = set(cur_values_by_source) | set(prev_values_by_source)
             delta_hits = {source_id: hits for source_id, hits in delta_hits.items() if source_id in active_sources}
@@ -2815,11 +2814,11 @@ class VMPointerTrackingMixin(VEXMixin):
         missing_count = self.state.globals.get("ctf_vpc_current_source_missing_count", 0) + 1
         self.state.globals["ctf_vpc_current_source_missing_count"] = min(missing_count, 255)
 
-        min_switch_hits = getattr(self.project, "ctf_vpc_source_switch_min_delta_hits", 2)
+        min_switch_hits = knob(self.project, "ctf_vpc_source_switch_min_delta_hits")
         switch_candidates = [
             cand for cand in reg_index_candidates if source_delta_hits.get(cand["source_id"], 0) >= min_switch_hits
         ]
-        if getattr(self.project, "ctf_vpc_require_reg_write_for_reg_index_source_switch", True):
+        if knob(self.project, "ctf_vpc_require_reg_write_for_reg_index_source_switch"):
             reg_write_sources = {
                 cand["source_id"]
                 for cand in reg_index_candidates
@@ -2827,7 +2826,7 @@ class VMPointerTrackingMixin(VEXMixin):
             }
             switch_candidates = [cand for cand in switch_candidates if cand["source_id"] in reg_write_sources]
 
-        min_missing_count = getattr(self.project, "ctf_vpc_source_switch_min_missing_count", 2)
+        min_missing_count = knob(self.project, "ctf_vpc_source_switch_min_missing_count")
         if switch_candidates and missing_count >= min_missing_count:
             self.state.globals["ctf_vpc_current_source_missing_count"] = 0
             return switch_candidates
@@ -2870,7 +2869,7 @@ class VMPointerTrackingMixin(VEXMixin):
         candidates = []
         candidates.extend(self.state.globals.get("ctf_vpc_observed_reg_candidates", []))
         candidates.extend(self.state.globals.get("ctf_vpc_observed_store_candidates", []))
-        if getattr(self.project, "ctf_vpc_stack_raw_use_passive_slot_candidates", False):
+        if knob(self.project, "ctf_vpc_stack_raw_use_passive_slot_candidates"):
             candidates.extend(self._ctf_stack_raw_slot_candidates())
 
         for base_reg, _, base_val in reg_vals:
@@ -2879,7 +2878,7 @@ class VMPointerTrackingMixin(VEXMixin):
                 continue
 
             for idx_reg, idx_tup, idx_val in reg_vals:
-                if idx_val > getattr(self.project, "ctf_vpc_max_index", 0x100000):
+                if idx_val > knob(self.project, "ctf_vpc_max_index"):
                     continue
 
                 for scale in (1, 2, 4, 8):
@@ -2927,7 +2926,7 @@ class VMPointerTrackingMixin(VEXMixin):
         }
         allow_fallback_sources = not has_reg_index_candidate or cur_kind in sticky_fallback_kinds
 
-        if allow_fallback_sources and getattr(self.project, "ctf_vpc_allow_reg_ptr", False):
+        if allow_fallback_sources and knob(self.project, "ctf_vpc_allow_reg_ptr"):
             for reg_name, reg_tup, reg_val in reg_vals:
                 for region in entropy_regions:
                     if not self._ctf_region_contains(region, reg_val):
@@ -2947,15 +2946,13 @@ class VMPointerTrackingMixin(VEXMixin):
             for word in stack_words:
                 for region in entropy_regions:
                     if self._ctf_region_contains(region, word["value"]):
-                        if region["start"] in stack_index_regions and getattr(
-                            self.project, "ctf_vpc_prefer_stack_index_over_pointer", True
+                        if region["start"] in stack_index_regions and knob(
+                            self.project, "ctf_vpc_prefer_stack_index_over_pointer"
                         ):
                             continue
 
                         pointer_use_score = stack_pointer_uses.get((word["addr"], word["size"], region["start"]), None)
-                        if pointer_use_score is None and getattr(
-                            self.project, "ctf_vpc_require_stack_pointer_use", True
-                        ):
+                        if pointer_use_score is None and knob(self.project, "ctf_vpc_require_stack_pointer_use"):
                             continue
 
                         self._ctf_add_candidate(
@@ -2970,7 +2967,7 @@ class VMPointerTrackingMixin(VEXMixin):
                     region_size = region["end"] - region["start"]
                     if 0 < word["value"] < region_size:
                         index_use_score = stack_index_uses.get((word["addr"], word["size"], region["start"]), None)
-                        if index_use_score is None and getattr(self.project, "ctf_vpc_require_stack_index_use", True):
+                        if index_use_score is None and knob(self.project, "ctf_vpc_require_stack_index_use"):
                             continue
 
                         score = 10 + (region["delta"] * 2)
@@ -2989,7 +2986,7 @@ class VMPointerTrackingMixin(VEXMixin):
         self._ctf_note_fd_read_pos_candidates(candidates)
 
         cur_source = self.state.globals.get("ctf_cur_vpc_source", None)
-        if cur_kind == "stack_store_raw_offset" and getattr(self.project, "ctf_vpc_sticky_stack_raw_source", True):
+        if cur_kind == "stack_store_raw_offset" and knob(self.project, "ctf_vpc_sticky_stack_raw_source"):
             cur_slot = cur_source[1:3] if isinstance(cur_source, tuple) and len(cur_source) >= 3 else None
             raw_candidates = [
                 cand
@@ -3009,7 +3006,7 @@ class VMPointerTrackingMixin(VEXMixin):
             else:
                 return
 
-        if cur_kind == "stack_store_ptr" and getattr(self.project, "ctf_vpc_sticky_stack_store_ptr_source", True):
+        if cur_kind == "stack_store_ptr" and knob(self.project, "ctf_vpc_sticky_stack_store_ptr_source"):
             stack_store_ptr_candidates = self._ctf_stack_store_ptr_candidates_for_current_source(candidates)
             if stack_store_ptr_candidates:
                 candidates = stack_store_ptr_candidates
@@ -3036,11 +3033,7 @@ class VMPointerTrackingMixin(VEXMixin):
         cur_vpc = self.state.globals.get("cur_vm_vpc", None)
         cur_kind = self.state.globals.get("ctf_cur_vpc_kind", None)
         pointer_kinds = {"stack_ptr", "stack_store_ptr", "reg_ptr"}
-        if (
-            cur_kind in pointer_kinds
-            and cur_source is not None
-            and getattr(self.project, "ctf_vpc_sticky_pointer_source", True)
-        ):
+        if cur_kind in pointer_kinds and cur_source is not None and knob(self.project, "ctf_vpc_sticky_pointer_source"):
             pointer_candidates = [cand for cand in candidates if cand["kind"] in pointer_kinds]
             has_current_pointer_candidate = any(cand["source_id"] == cur_source for cand in pointer_candidates)
             if not has_current_pointer_candidate:
@@ -3052,7 +3045,7 @@ class VMPointerTrackingMixin(VEXMixin):
         if (
             cur_kind == "reg_index"
             and cur_source is not None
-            and getattr(self.project, "ctf_vpc_require_reg_write_to_advance_reg_index", True)
+            and knob(self.project, "ctf_vpc_require_reg_write_to_advance_reg_index")
         ):
             has_current_reg_write = any(
                 cand["kind"] == "reg_index"
@@ -3081,16 +3074,16 @@ class VMPointerTrackingMixin(VEXMixin):
                 if cand["kind"] != "reg_index" or cand["source_id"] == cur_source:
                     continue
                 if cur_vpc is not None and cand["value"] == cur_vpc:
-                    cand["score"] -= getattr(self.project, "ctf_vpc_same_value_source_switch_penalty", 32)
+                    cand["score"] -= knob(self.project, "ctf_vpc_same_value_source_switch_penalty")
                 elif has_current_reg_candidate:
-                    cand["score"] -= getattr(self.project, "ctf_vpc_reg_source_switch_penalty", 24)
+                    cand["score"] -= knob(self.project, "ctf_vpc_reg_source_switch_penalty")
 
         candidates = self._ctf_score_candidates(candidates)
         best_candidate = max(candidates, key=lambda cand: cand["score"])
-        if best_candidate["score"] < getattr(self.project, "ctf_vpc_score_threshold", 10):
+        if best_candidate["score"] < knob(self.project, "ctf_vpc_score_threshold"):
             return
 
-        if getattr(self.project, "ctf_vpc_debug", False):
+        if knob(self.project, "ctf_vpc_debug"):
             bbl = self.state.globals.get("cur_bbl", None)
             bbl_addr = getattr(bbl, "addr", None)
             top_candidates = sorted(candidates, key=lambda cand: cand["score"], reverse=True)[:5]
@@ -3156,8 +3149,8 @@ class VMPointerTrackingMixin(VEXMixin):
                     if not skip:
                         self.state.registers.store(reg_off, poss_addrs[0], size)
                     addr = poss_addrs[0]
-                    if self.project.byte_code_regions:
-                        for region in self.project.byte_code_regions:
+                    if vm_context(self.project).byte_code_regions:
+                        for region in vm_context(self.project).byte_code_regions:
                             if self.state.project.loader.main_object.contains_addr(addr) and (
                                 region[0] <= addr <= region[1]
                             ):
@@ -3186,7 +3179,7 @@ class VMPointerTrackingMixin(VEXMixin):
                                         addr - (data_chunk_size // 2), data_chunk_size
                                     )
                                 entropy = self._calc_entropy(data, data_chunk_size)
-                                if entropy > self.project.min_entropy_threshold and poss_addrs[
+                                if entropy > vm_context(self.project).min_entropy_threshold and poss_addrs[
                                     0
                                 ] not in vip_candidate_exclusions(self.project, True):
                                     l.debug("VPC candidate %s has entropy %s", addr, entropy)
@@ -3207,7 +3200,7 @@ class VMPointerTrackingMixin(VEXMixin):
                             entropy = self._calc_entropy(data, data_chunk_size)
 
                             l.debug("VPC candidate %s has entropy %s", addr, entropy)
-                            if entropy > self.project.min_entropy_threshold and poss_addrs[
+                            if entropy > vm_context(self.project).min_entropy_threshold and poss_addrs[
                                 0
                             ] not in vip_candidate_exclusions(self.project, False):
                                 candidate_vips[(reg_off, size)] = (poss_addrs[0],)
@@ -3217,11 +3210,11 @@ class VMPointerTrackingMixin(VEXMixin):
                                 candidate_vips[(reg_off, size)] = (poss_addrs[0],)
 
                 elif len(poss_addrs) == 2:
-                    if self.project.byte_code_regions:
+                    if vm_context(self.project).byte_code_regions:
                         dont_add_addr = False
                         for poss_addr in poss_addrs:
                             is_vpc = False
-                            for region in self.project.byte_code_regions:
+                            for region in vm_context(self.project).byte_code_regions:
                                 if self.state.project.loader.main_object.contains_addr(poss_addr) and (
                                     region[0] <= poss_addr <= region[1]
                                 ):
@@ -3256,7 +3249,7 @@ class VMPointerTrackingMixin(VEXMixin):
                                             poss_addr - (data_chunk_size // 2), data_chunk_size
                                         )
                                     entropy = self._calc_entropy(data, data_chunk_size)
-                                    if entropy > self.project.min_entropy_threshold:
+                                    if entropy > vm_context(self.project).min_entropy_threshold:
                                         l.debug("VPC candidate %s has entropy %s", poss_addr, entropy)
                                         is_vpc = True
                                         break
@@ -3283,7 +3276,7 @@ class VMPointerTrackingMixin(VEXMixin):
                                         poss_addr - (data_chunk_size // 2), data_chunk_size
                                     )
                                 entropy = self._calc_entropy(data, data_chunk_size)
-                                if entropy > self.project.min_entropy_threshold:
+                                if entropy > vm_context(self.project).min_entropy_threshold:
                                     l.debug("VPC candidate %s has entropy %s", poss_addr, entropy)
                                     is_vpc = True
 
@@ -3306,7 +3299,7 @@ class VMPointerTrackingMixin(VEXMixin):
             if (
                 reg_tup != self.state.globals["cur_vm_reg"]
                 and self.state.globals["cur_vm_reg"] is not None
-                and getattr(self.project, "vip_popped_value_filter", True)
+                and knob(self.project, "vip_popped_value_filter")
             ):
                 # A VM exit pops the native registers back. A popped value is native data and not the VIP.
                 if popped_regs is None:
@@ -3328,7 +3321,7 @@ class VMPointerTrackingMixin(VEXMixin):
             if (
                 probe_stmt_idx is None
                 or reg_tup == self.state.globals["cur_vm_reg"]
-                or not getattr(self.project, "vip_discarded_value_filter", True)
+                or not knob(self.project, "vip_discarded_value_filter")
             ):
                 return False
             if self._vip_value_discarded(self.irsb, probe_stmt_idx, reg_tup):
@@ -3509,9 +3502,9 @@ class VMPointerTrackingMixin(VEXMixin):
                 if ins.mnemonic in ["popf", "popfd"]:
                     ins_skip.append(ins.address)
                 if ins.mnemonic in ["btc", "bts", "bt", "btr"]:
-                    self.project.bt_ins_addrs.add(ins.address)
+                    vm_context(self.project).bt_ins_addrs.add(ins.address)
                 if ins.mnemonic in ["rdtsc"]:
-                    self.project.rdtsc_ins_addrs.add(ins.address)
+                    vm_context(self.project).rdtsc_ins_addrs.add(ins.address)
 
         ins_addr = -1
         curr_imark = None
@@ -3525,14 +3518,14 @@ class VMPointerTrackingMixin(VEXMixin):
                 and stmt_idx == len(irsb.statements) // 2
                 and (
                     self.state.globals["start_deobfuscation"] == True
-                    or self.project.start_deobfuscation_immediately == True
+                    or vm_context(self.project).start_deobfuscation_immediately == True
                 )
             ):
                 self.find_vip(probe_stmt_idx=stmt_idx)
             if (
                 self._ctf_finder_enabled()
                 and stmt_idx == len(irsb.statements) // 2
-                and getattr(self.project, "ctf_vpc_find_mid_block", False)
+                and knob(self.project, "ctf_vpc_find_mid_block")
             ):
                 self.find_ctf_vpc()
             if isinstance(stmt, pyvex.stmt.IMark):
@@ -3543,8 +3536,8 @@ class VMPointerTrackingMixin(VEXMixin):
             if curr_ins_addr in ins_skip and isinstance(stmt, pyvex.stmt.Exit):
                 continue
             self.stmt_idx = stmt_idx
-            handle_rep_movsb = getattr(self.project, "enable_rep_movsb_shortcut", False) and (
-                curr_ins_addr in self.project.rep_movsb_addr
+            handle_rep_movsb = knob(self.project, "enable_rep_movsb_shortcut") and (
+                curr_ins_addr in vm_context(self.project).rep_movsb_addr
                 or (
                     "vm_graph_exploration" in self.state.globals
                     and self.state.globals["vm_graph_exploration"]
@@ -3553,7 +3546,7 @@ class VMPointerTrackingMixin(VEXMixin):
             )
             if handle_rep_movsb:
                 l.debug("experimental rep movsb handling")
-                self.project.rep_movsb_addr.add(curr_ins_addr)
+                vm_context(self.project).rep_movsb_addr.add(curr_ins_addr)
                 if curr_ins_addr in ins_skip:
                     continue
 
@@ -3609,7 +3602,10 @@ class VMPointerTrackingMixin(VEXMixin):
             and self.state.globals["vm_graph_exploration"]
             and "use_vip_finder" in self.state.globals
             and self.state.globals["use_vip_finder"]
-            and (self.state.globals["start_deobfuscation"] == True or self.project.start_deobfuscation_immediately)
+            and (
+                self.state.globals["start_deobfuscation"] == True
+                or vm_context(self.project).start_deobfuscation_immediately
+            )
         ):
             self.find_vip()
             self.state.globals["vip_popped_regs"] = frozenset(self._vip_popped_regs())

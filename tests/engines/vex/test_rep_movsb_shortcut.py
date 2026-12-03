@@ -10,6 +10,7 @@ import angr
 from angr import claripy
 from angr.engines import UberEngine
 from angr.engines.vm_deobfuscation import PushanUberEngine
+from angr.engines.vm_deobfuscation.context import vm_context
 from angr.state_plugins.solver import SimSolver
 
 SRC = 0x10000
@@ -23,7 +24,7 @@ class TestRepMovsbShortcut(unittest.TestCase):
             code, arch, load_address=0x1000, selfmodifying_code=selfmodifying_code, engine=engine
         )
         proj.enable_rep_movsb_shortcut = shortcut
-        proj.rep_movsb_addr = {0x1000 + rep_off}
+        vm_context(proj).rep_movsb_addr = {0x1000 + rep_off}
         state = proj.factory.blank_state(addr=0x1000)
         state.register_plugin("partial_symbolic_constraint_solver", SimSolver(claripy.SolverReplacement()))
         state.memory.store(SRC, DATA)

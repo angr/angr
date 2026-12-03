@@ -11,6 +11,7 @@ import angr
 from angr import ailment
 from angr.ailment.expression import Const, Load
 from angr.analyses.decompiler.peephole_optimizations import ReadOnlyConstantDereferences
+from angr.engines.vm_deobfuscation.context import vm_context
 from tests.common import bin_location
 
 BINARY = os.path.join(bin_location, "tests", "x86_64", "fauxware")
@@ -29,8 +30,8 @@ class TestVMBytecodeDeref(unittest.TestCase):
         return Load(1, Const(2, addr, 64), size, "Iend_LE")
 
     def test_byte_code_region_is_constant(self):
-        self.proj.byte_code_regions = [(DATA, DATA + 0x10)]
-        self.proj.vm_written_image_pages = []
+        vm_context(self.proj).byte_code_regions = [(DATA, DATA + 0x10)]
+        vm_context(self.proj).vm_written_image_pages = []
         out = self.opt.optimize(self._load(DATA + 4, 4))
         assert isinstance(out, Const)
         assert out.value == self.proj.loader.memory.unpack_word(DATA + 4, 4)
@@ -39,17 +40,17 @@ class TestVMBytecodeDeref(unittest.TestCase):
 
     def test_a_page_the_function_writes_is_not_constant(self):
         # the devirtualized function itself sets a global next to the byte code
-        self.proj.byte_code_regions = [(DATA, DATA + 0x10)]
-        self.proj.vm_written_image_pages = [DATA & ~0xFFF]
+        vm_context(self.proj).byte_code_regions = [(DATA, DATA + 0x10)]
+        vm_context(self.proj).vm_written_image_pages = [DATA & ~0xFFF]
         assert self.opt.optimize(self._load(DATA + 4, 4)) is None
 
     def test_unknown_writes_are_not_constant(self):
-        self.proj.byte_code_regions = [(DATA, DATA + 0x10)]
-        self.proj.vm_written_image_pages = None
+        vm_context(self.proj).byte_code_regions = [(DATA, DATA + 0x10)]
+        vm_context(self.proj).vm_written_image_pages = None
         assert self.opt.optimize(self._load(DATA + 4, 4)) is None
 
     def test_writable_section_is_not_constant(self):
-        self.proj.byte_code_regions = None
+        vm_context(self.proj).byte_code_regions = None
         assert self.opt.optimize(self._load(DATA + 4, 4)) is None
 
 

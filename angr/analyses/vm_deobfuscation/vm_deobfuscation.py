@@ -276,7 +276,7 @@ class InputConcretizeEngine(
         except (SimValueError, SimSolverError):
             return
         bits = addr.size()
-        deltas = self.state.project.vm_select_load_deltas[self.state.scratch.ins_addr]
+        deltas = vm_context(self.state.project).vm_select_load_deltas[self.state.scratch.ins_addr]
         for value in values:
             delta = (value - base_value) & ((1 << bits) - 1)
             deltas.add((delta - (1 << bits) if delta >> (bits - 1) else delta, size))
@@ -405,7 +405,7 @@ class InputConcretizeEngine(
 
                 return final_cond
 
-            elif len(conc_addrs) == 2 and self.state.scratch.ins_addr not in self.project.bt_ins_addrs:
+            elif len(conc_addrs) == 2 and self.state.scratch.ins_addr not in vm_context(self.project).bt_ins_addrs:
                 loaded_values = []
                 for conc_addr in conc_addrs:
                     loaded_value = self.state.memory.load(
@@ -454,7 +454,7 @@ class InputConcretizeEngine(
                 self._note_select_load(simplified_addr, [a.concrete_value for a in conc_addrs], self._ty_to_bytes(ty))
                 ## this is used later in decompilation to simplify the branching
                 ## This gets filled with the corresponding jump address for the each of the load address.... used for decomp results regex
-                self.project.load_addr_mba_to_jump_addr_mapping[addr_mba] = []
+                vm_context(self.project).load_addr_mba_to_jump_addr_mapping[addr_mba] = []
                 self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr, addr_mba)
                 self.state.scratch.temps[kwargs["expr"].addr.tmp] = addr_mba
                 to_return = claripy.If(state_split_cond, loaded_values[0], loaded_values[1])
@@ -1010,7 +1010,8 @@ def _restores_project_state(init):
         self._caller_state_options = []
         cfg_manager = project.kb.cfgs
         user_cfgs = dict(cfg_manager.cfgs)
-        vm_deobfuscation = project.vm_deobfuscation
+        vm_deobfuscation = getattr(project, "vm_deobfuscation", False)
+        vm_context(project).adopt_project_attributes()
         try:
             with vm_default_engine(project):
                 return init(self, *args, **kwargs)
@@ -1168,12 +1169,12 @@ class VMDeobfuscation(Analysis):
         self.allow_global_mem_simplifications = allow_global_mem_simplifications
         self.nodes_to_prune = nodes_to_prune
         calls_as_rets = {}
-        self.project.byte_code_regions = byte_code_regions
-        self.project.vip_candidate_exclusions = (
+        vm_context(self.project).byte_code_regions = byte_code_regions
+        vm_context(self.project).vip_candidate_exclusions = (
             None if vip_candidate_exclusions is None else frozenset(vip_candidate_exclusions)
         )
-        self.project.min_entropy_threshold = min_entropy_threshold
-        self.project.start_deobfuscation_immediately = start_deobfuscation_immediately
+        vm_context(self.project).min_entropy_threshold = min_entropy_threshold
+        vm_context(self.project).start_deobfuscation_immediately = start_deobfuscation_immediately
         # we write diagnostics to `artifacts_dir`, and the default is the CWD
         self.artifacts = artifact_store_for(self.project, artifacts_dir)
         self.hook_other_functions = hook_other_functions
@@ -1277,11 +1278,11 @@ class VMDeobfuscation(Analysis):
 
         pickled_file_name = self.artifacts.path("rep_movsb_addr_pickle")
         with open(pickled_file_name, "wb") as f:
-            pickle.dump(self.project.rep_movsb_addr, f)
+            pickle.dump(vm_context(self.project).rep_movsb_addr, f)
 
         pickled_file_name = self.artifacts.path("same_branch_points")
         with open(pickled_file_name, "wb") as f:
-            pickle.dump(self.project.semantically_same_branch_points, f)
+            pickle.dump(vm_context(self.project).semantically_same_branch_points, f)
 
         self.project.kb.cfgs.cfgs = {}
         # clearing the saved states to save space
@@ -1381,7 +1382,7 @@ class VMDeobfuscation(Analysis):
             if kind == "heads" and not head_pass:
                 # the block ids that the counted passes symbolized count as tried
                 head_pass = True
-                tried_heads |= set(self.project.to_symbolize)
+                tried_heads |= set(vm_context(self.project).to_symbolize)
             if head_pass:
                 vm_loops, head_targets, no_longer_head = self._loop_head_targets(
                     new_cfg.graph, tried_heads, tried_as_head
@@ -1398,7 +1399,7 @@ class VMDeobfuscation(Analysis):
                 if action is None:
                     break
                 final_pass = action == "final"
-            proj.merger_top_dict_debug = {}
+            vm_context(proj).merger_top_dict_debug = {}
             if themida_split_branches:
                 to_split_nodes = self.split_redundant_branch_themida(new_cfg)
                 new_cfg = self.split_redundant_branch_obf(new_cfg, to_split_nodes)
@@ -1428,36 +1429,41 @@ class VMDeobfuscation(Analysis):
 
             pickled_file_name = self.artifacts.path(f"symbolizer_z3_time_prof_iter_{symb_iter}")
             with open(pickled_file_name, "wb") as f:
-                pickle.dump(self.project.symbolizer_solve_times, f)
+                pickle.dump(vm_context(self.project).symbolizer_solve_times, f)
 
             pickled_file_name = self.artifacts.path(f"merge_state_to_symb{symb_iter}")
             with open(pickled_file_name, "wb") as f:
-                pickle.dump(self.project.to_symbolize, f)
+                pickle.dump(vm_context(self.project).to_symbolize, f)
 
-            self.project.symbolizer_solve_times = []
+            vm_context(self.project).symbolizer_solve_times = []
 
-            vpc_regs = getattr(self.project, "vpc_reg_at_merge_points", None) or {}
+            vpc_regs = vm_context(self.project).vpc_reg_at_merge_points or {}
             if head_pass and not final_pass:
                 # we only symbolize at the loop heads of this pass and of every earlier pass
-                kept = self._head_symbolizations(self.project.to_symbolize, tried_heads, head_targets, vpc_regs)
+                kept = self._head_symbolizations(
+                    vm_context(self.project).to_symbolize, tried_heads, head_targets, vpc_regs
+                )
                 tried_heads |= head_targets
                 # the loop-head passes settle when no value differs at any untried head
                 action = self._head_phase_action(any(h in kept for h in head_targets), final_done)
                 if action is None:
                     break
                 if action == "heads":
-                    self.project.to_symbolize = kept
+                    vm_context(self.project).to_symbolize = kept
                 else:
                     final_pass = True
             if final_pass:
                 # we keep every merge point that this symbolizer pass flagged, except the ones where the VIP differs
                 kept = self._head_symbolizations(
-                    self.project.to_symbolize, tried_heads, set(self.project.to_symbolize), vpc_regs
+                    vm_context(self.project).to_symbolize,
+                    tried_heads,
+                    set(vm_context(self.project).to_symbolize),
+                    vpc_regs,
                 )
                 l.info("loop-head symbolizer: pass %d symbolizes all %d merge points", symb_iter, len(kept))
                 final_done = True
                 tried_heads |= set(kept)
-                self.project.to_symbolize = kept
+                vm_context(self.project).to_symbolize = kept
 
             self.merge_symbolic_expr_locations(all_symbolic_expr_locations, symbolic_expr_locations)
 
@@ -1509,7 +1515,7 @@ class VMDeobfuscation(Analysis):
 
             pickled_file_name = self.artifacts.path(f"rep_movsb_addr_pickle_{symb_iter}")
             with open(pickled_file_name, "wb") as f:
-                pickle.dump(self.project.rep_movsb_addr, f)
+                pickle.dump(vm_context(self.project).rep_movsb_addr, f)
 
             self.project.kb.cfgs.cfgs = {}
             # clearing the saved states to save space
@@ -1565,10 +1571,10 @@ class VMDeobfuscation(Analysis):
 
         pickled_file_name = self.artifacts.path("pickled_load_addr_mba_to_jump_addr_mapping")
         with open(pickled_file_name, "wb") as load_addr_mba_to_jump_addr_mapping:
-            pickle.dump(self.project.load_addr_mba_to_jump_addr_mapping, load_addr_mba_to_jump_addr_mapping)
+            pickle.dump(vm_context(self.project).load_addr_mba_to_jump_addr_mapping, load_addr_mba_to_jump_addr_mapping)
 
         _return_freed_memory()
-        self.project.to_symbolize = defaultdict(dict)
+        vm_context(self.project).to_symbolize = defaultdict(dict)
         ## This is constant propgation along with finding non-constants
         if _resume_full_cfg is None:
             new_cfg = self.symbolizer(
@@ -1599,9 +1605,11 @@ class VMDeobfuscation(Analysis):
         new_cfg = self.pickle_dump_load_cfg(new_cfg, pickled_file_name, DUMP)
         self.inst_count(new_cfg)
 
-        new_cfg = self.vmp_remove_bt_rdtsc_insts(new_cfg, self.project.bt_ins_addrs, self.project.rdtsc_ins_addrs)
+        new_cfg = self.vmp_remove_bt_rdtsc_insts(
+            new_cfg, vm_context(self.project).bt_ins_addrs, vm_context(self.project).rdtsc_ins_addrs
+        )
         if remove_dead_simprocedures:
-            new_cfg = self.eliminate_dead_simprocedures(new_cfg, proj, self.project.simprocedures_to_remove)
+            new_cfg = self.eliminate_dead_simprocedures(new_cfg, proj, vm_context(self.project).simprocedures_to_remove)
 
         # important to perform this first before any other simplifiactions
         new_cfg = self.remove_segment_selector_vex_inst(new_cfg)
@@ -2040,7 +2048,7 @@ class VMDeobfuscation(Analysis):
         """
         if not _project_bool_attr(self.project, "vm_deob_block_memo", True):
             return None
-        passes = getattr(self.project, "vm_deob_block_memo_passes", None) or self._BLOCK_MEMO_PASSES
+        passes = knob(self.project, "vm_deob_block_memo_passes") or self._BLOCK_MEMO_PASSES
         if pass_name not in passes:
             return None
         try:
@@ -2069,7 +2077,7 @@ class VMDeobfuscation(Analysis):
         2. Removing the pruned branch and all its unique successors
            until they rejoin nodes with multiple predecessors
         """
-        self.project.semantically_same_branch_points.update(self._semantically_same_branch_points)
+        vm_context(self.project).semantically_same_branch_points.update(self._semantically_same_branch_points)
 
         # Create a list copy of nodes to avoid "dictionary changed size during iteration"
         nodes_list = list(cfg.graph.nodes())
@@ -2079,7 +2087,7 @@ class VMDeobfuscation(Analysis):
             if node not in cfg.graph:
                 continue
 
-            if node.addr in self.project.semantically_same_branch_points:
+            if node.addr in vm_context(self.project).semantically_same_branch_points:
                 succs = list(cfg.graph.successors(node))
                 if len(succs) >= 2:
                     succs_sorted = sorted(succs, key=lambda s: s.addr)
@@ -2653,7 +2661,7 @@ class VMDeobfuscation(Analysis):
                 old_node.block_id.addr, old_node.block_id.callsite_tuples, old_node.block_id.jump_type, new_vm_vpc
             )
             # we recorded no arrival for this copy, and the block id may also be the name of another explored block
-            self.project.vm_entry_seeds[new_block_id] = None
+            vm_context(self.project).vm_entry_seeds[new_block_id] = None
             new_cur_node = VMCFGENode(
                 old_node.addr,
                 old_node.size,
@@ -2790,7 +2798,7 @@ class VMDeobfuscation(Analysis):
             self.deobfuscation_start_addr,
             tuple(self.vm_function_extent) if self.vm_function_extent else None,
             tuple(sorted(self.vm_entry_sites)) if self.vm_entry_sites else None,
-            tuple(tuple(r) for r in (getattr(self.project, "byte_code_regions", None) or ())),
+            tuple(tuple(r) for r in (vm_context(self.project).byte_code_regions or ())),
         )
         return hashlib.sha1(repr(parts).encode()).hexdigest()[:12]
 
@@ -2801,8 +2809,8 @@ class VMDeobfuscation(Analysis):
         os.makedirs(directory, exist_ok=True)
         return os.path.join(directory, f"{name}.{self._checkpoint_fingerprint()}.pickle")
 
-    # The project attributes that the checkpointed phases set and later phases read. We save these project attributes
-    # in a checkpoint.
+    # The fields of the VM deobfuscation context that the checkpointed phases set and later phases read. We save these
+    # fields in a checkpoint.
     _CHECKPOINT_PROJECT_ATTRS = (
         "merger_top_dict_debug",
         "symbolizer_top_expr_values",
@@ -2851,8 +2859,9 @@ class VMDeobfuscation(Analysis):
             l.warning("checkpoint %r predates saved project state; recomputing", name)
             return None
         cfg = self._fixup_loaded_cfg(saved["cfg"]) if saved["cfg"] is not None else None
+        ctx = vm_context(self.project)
         for attr, value in saved["project_attrs"].items():
-            setattr(self.project, attr, value)
+            setattr(ctx, attr, value)
         if "vm_entry_seeds" not in saved["project_attrs"]:
             # the checkpoint has no entry seeds, so we turn off the seeded fold
             l.warning("checkpoint %r predates entry seeds; the seeded fold is off for this run", name)
@@ -2881,11 +2890,10 @@ class VMDeobfuscation(Analysis):
             return cfg
         try:
             before = getattr(self, "_checkpoint_hooked_before", None) or set()
+            ctx = vm_context(self.project)
             saved = {
                 "cfg": cfg,
-                "project_attrs": {
-                    a: getattr(self.project, a) for a in self._CHECKPOINT_PROJECT_ATTRS if hasattr(self.project, a)
-                },
+                "project_attrs": {a: getattr(ctx, a) for a in self._CHECKPOINT_PROJECT_ATTRS},
                 "hooks": {a: p for a, p in self.project._sim_procedures.items() if a not in before},
                 "functions": dict(self.project.kb.functions.items()),
                 "callgraph_edges": list(self.project.kb.functions.callgraph.edges(keys=True, data=True)),
@@ -3219,16 +3227,16 @@ class VMDeobfuscation(Analysis):
                 start_node.addr,
                 len(end_node_block_ids),
             )
-        self.project.new_block_id_embed_dict = new_block_id_embed_dict
+        vm_context(self.project).new_block_id_embed_dict = new_block_id_embed_dict
 
         # The nodes of the virtualized function live at synthetic addresses that have no bytes. We register the IRSBs
         # of the nodes so that every analysis that lifts a block by address sees the deobfuscated code.
-        fold = getattr(self.project, "vm_deob_fold_concrete_tmps", True)
+        fold = knob(self.project, "vm_deob_fold_concrete_tmps")
         if fold:
             bodies = [getattr(n, "irsb", None) for n in VM_1_func.transition_graph.nodes()]
             volatile_pages = written_image_pages(self.project, [b for b in bodies if b is not None and b.statements])
             # the decompiler only reads byte code as constants outside the written image pages
-            self.project.vm_written_image_pages = sorted(volatile_pages)
+            vm_context(self.project).vm_written_image_pages = sorted(volatile_pages)
         for node in VM_1_func.transition_graph.nodes():
             node_irsb = getattr(node, "irsb", None)
             if node_irsb is not None:
@@ -3236,10 +3244,10 @@ class VMDeobfuscation(Analysis):
                     folded_irsb = fold_concrete_tmps(self.project, node_irsb, volatile_pages)
                     if folded_irsb is not None:
                         node.irsb = node_irsb = folded_irsb
-                self.project.synthetic_irsbs[node.addr] = node_irsb
+                vm_context(self.project).synthetic_irsbs[node.addr] = node_irsb
         # we mark ambiguous successors after the fold, because the fold would read the bytes of the marker as a constant
         for node in self._mark_ambiguous_successors(VM_1_func.transition_graph):
-            self.project.synthetic_irsbs[node.addr] = node.irsb
+            vm_context(self.project).synthetic_irsbs[node.addr] = node.irsb
 
         # Optionally, we dump the deobfuscated graph so that another angr version or a later run can decompile the
         # graph without repeating the deobfuscation.
@@ -3247,7 +3255,7 @@ class VMDeobfuscation(Analysis):
         # `codegen`. Set `decompiler_fail_fast` to raise the underlying error.
         _fail_fast = self._decompiler_fail_fast
 
-        dump_path = getattr(self.project, "vm_deob_dump_path", None)
+        dump_path = knob(self.project, "vm_deob_dump_path")
         # The dump keeps the plain-folded VEX and the entry seeds. The reader of the dump applies the seeded fold.
         if dump_path:
             from .deobf_writer import dump_decompilation_input
@@ -3262,7 +3270,7 @@ class VMDeobfuscation(Analysis):
                 vm_deobfuscation=True,
                 fail_fast=_fail_fast,
             )
-            if getattr(self.project, "vm_deob_dump_only", False):
+            if knob(self.project, "vm_deob_dump_only"):
                 l.info("vm_deob_dump_only is set; skipping decompilation")
                 return
         if fold and seeded_fold_enabled(self.project):
@@ -3652,7 +3660,7 @@ class VMDeobfuscation(Analysis):
         for stmt_idx, stmt in enumerate(new_statements):
             if isinstance(stmt, pyvex.stmt.IMark):
                 enc_addr = new_addr if not synthetic_ins_addrs else new_addr + stmt_idx
-                self.project.enc_stmt_addr_to_original[enc_addr] = (stmt.addr, stmt_idx, old_node.block_id)
+                vm_context(self.project).enc_stmt_addr_to_original[enc_addr] = (stmt.addr, stmt_idx, old_node.block_id)
                 stmt.addr = enc_addr
                 synthetic_ins_addrs.append(enc_addr)
 
@@ -3714,7 +3722,7 @@ class VMDeobfuscation(Analysis):
             self._synthetic_addrs[key] = block_base
         assert stmt_idx < self.SYNTHETIC_BLOCK_STRIDE
         enc_addr = block_base + stmt_idx
-        self.project.enc_stmt_addr_to_original[enc_addr] = (addr, stmt_idx, block_id)
+        vm_context(self.project).enc_stmt_addr_to_original[enc_addr] = (addr, stmt_idx, block_id)
         return enc_addr
 
     @detects_changes
@@ -3782,7 +3790,7 @@ class VMDeobfuscation(Analysis):
         do_replacements=False,
         constant_prop_level=0,
     ):
-        self.project.prev_symbolic_expr_locations = prev_symbolic_expr_locations
+        vm_context(self.project).prev_symbolic_expr_locations = prev_symbolic_expr_locations
         l.debug("Doing constant propagation or symbolizing")
         new_model = cfg
         new_cfg_graph = cfg.graph
@@ -3822,7 +3830,7 @@ class VMDeobfuscation(Analysis):
 
             # preconstrain the stack pointer
             # we use the sp that the CFG was traced with, so that both agree on the alignment of the stack
-            actual_stack_end = getattr(proj, "vm_sp_start_value", None)
+            actual_stack_end = vm_context(proj).vm_sp_start_value
             if actual_stack_end is None:
                 actual_stack_end = initial_input_state.solver.eval(initial_input_state.regs.sp)
             initial_input_state.regs.sp = initial_input_state.solver.BVS("precon_sp", self.project.arch.bits)
@@ -3953,7 +3961,7 @@ class VMDeobfuscation(Analysis):
     ):
         start_state.globals["to_use_symbolic_exprs"] = []
         start_state.globals["expr_loc_map"] = {}
-        self.project.prev_symbolic_expr_locations = symbolic_expr_locations
+        vm_context(self.project).prev_symbolic_expr_locations = symbolic_expr_locations
         self.remove_action_tracking(start_state)
         if exploration_memo is not None:
             exploration_memo.begin_pass()
@@ -3986,7 +3994,7 @@ class VMDeobfuscation(Analysis):
             artifacts_dir=self.artifacts.dir,
             exploration_memo=exploration_memo,
         )
-        self.project.prev_symbolic_expr_locations = None
+        vm_context(self.project).prev_symbolic_expr_locations = None
         self.release_memory(cfg, proj)
 
         return cfg, cfg.to_use_symbolic_exprs
@@ -4286,12 +4294,12 @@ class VMDeobfuscation(Analysis):
         Get the address of `__ambiguous_successor`, which is a named extern byte that the decompiler prints by its name.
         The bytes of this extern byte are not its value, so we mark the blocks that read it after vex_concrete_fold.
         """
-        addr = getattr(self.project, "vm_ambiguous_successor_marker", None)
+        addr = vm_context(self.project).vm_ambiguous_successor_marker
         if addr is None:
             sym = self.project.loader.extern_object.make_extern(
                 "__ambiguous_successor", sym_type=SymbolType.TYPE_OBJECT
             )
-            addr = self.project.vm_ambiguous_successor_marker = sym.rebased_addr
+            addr = vm_context(self.project).vm_ambiguous_successor_marker = sym.rebased_addr
         return addr
 
     def _mark_ambiguous_successors(self, graph):
@@ -4371,7 +4379,7 @@ class VMDeobfuscation(Analysis):
         We add the branch `if (reg == value of successor 0) goto succ0; goto succ1` on the register that is recorded
         at the split.
         """
-        guard = self.project.same_ip_split_guards.get(node.block_id)
+        guard = vm_context(self.project).same_ip_split_guards.get(node.block_id)
         if guard is None:
             return False
         reg_offset, values_by_vpc = guard
@@ -4381,14 +4389,14 @@ class VMDeobfuscation(Analysis):
         values = [values_by_vpc.get(succ.block_id.vm_vpc) for succ in succs]
         if None in values:
             # a successor was renamed because its VIP changed inside the block, so we find it by its first name
-            renamed = getattr(self.project, "updated_block_id_map", {})
+            renamed = vm_context(self.project).updated_block_id_map
             for i, succ in enumerate(succs):
                 old = [o for o, n in renamed.items() if n == succ.block_id and o.vm_vpc in values_by_vpc]
                 if values[i] is None and len(old) == 1:
                     values[i] = values_by_vpc[old[0].vm_vpc]
             if None not in values:
                 # the symbolizer looks up the successors by their final names, so we update the guard
-                self.project.same_ip_split_guards[node.block_id] = (
+                vm_context(self.project).same_ip_split_guards[node.block_id] = (
                     reg_offset,
                     {succ.block_id.vm_vpc: v for succ, v in zip(succs, values)},
                 )
@@ -4484,7 +4492,7 @@ class VMDeobfuscation(Analysis):
                         len(succs),
                         [(hex(s.addr), s.block_id.vm_vpc) for s in succs],
                     )
-                    self.project.__dict__.setdefault("vm_ambiguous_successor_blocks", []).append(node.block_id)
+                    vm_context(self.project).vm_ambiguous_successor_blocks.append(node.block_id)
                 elif len(succs) == 0:  # Last node in the graph
                     block_id_for_next = None
                 elif len(succs) == 1:
@@ -6336,7 +6344,7 @@ class VMDeobfuscation(Analysis):
                     block_fixpoint,
                     first_overwrite,
                     cur_irsb is not node.irsb,
-                    len(getattr(self.project, "vm_select_load_deltas", None) or ()),
+                    len(vm_context(self.project).vm_select_load_deltas or ()),
                 ),
                 "dae",
             )
@@ -6372,7 +6380,7 @@ class VMDeobfuscation(Analysis):
                 for c, (size, base_off) in rd.unresolved_load_codelocs.items():
                     if base_off is None or not isinstance(c.stmt_idx, int):
                         continue
-                    deltas = self.project.vm_select_load_deltas.get(c.ins_addr)
+                    deltas = vm_context(self.project).vm_select_load_deltas.get(c.ins_addr)
                     if deltas:
                         select_loads[c.stmt_idx] = {(base_off + delta, dsize) for delta, dsize in deltas}
                     else:
@@ -7787,7 +7795,7 @@ class VMDeobfuscation(Analysis):
         new_cfg=None,
         prev_unroll_vm_addrs=None,
     ):
-        self.project.prev_symbolic_expr_locations_blockwise = prev_symbolic_expr_locations_blockwise
+        vm_context(self.project).prev_symbolic_expr_locations_blockwise = prev_symbolic_expr_locations_blockwise
         l.debug("Doing constant propagation")
         new_model = cfg
         new_cfg_graph = cfg.graph
@@ -8845,5 +8853,6 @@ class VMDeobfuscation(Analysis):
 
 
 from angr.analyses import AnalysesHub
+from angr.engines.vm_deobfuscation.context import knob, vm_context
 
 AnalysesHub.register_default("VMDeobfuscation", VMDeobfuscation)

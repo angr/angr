@@ -22,6 +22,7 @@ import logging
 import pyvex
 
 from angr import claripy
+from angr.engines.vm_deobfuscation.context import knob, vm_context
 
 _l = logging.getLogger(name=__name__)
 
@@ -339,8 +340,8 @@ def merge_seeds(prev: dict | None, new: dict) -> dict | None:
 
 def seeds_for_block_id(project, block_id) -> dict | None:
     """Return the seeds recorded for `block_id`, or None. We follow the relabels of block IDs."""
-    table = getattr(project, "vm_entry_seeds", None) or {}
-    upd = getattr(project, "updated_block_id_map", None) or {}
+    table = vm_context(project).vm_entry_seeds or {}
+    upd = vm_context(project).updated_block_id_map or {}
     seen = set()
     b = block_id
     while b is not None and b not in table and b in upd and b not in seen:
@@ -356,7 +357,7 @@ def encode_seeds(seeds: dict | None, enc_int) -> list | None:
 
 
 def seeded_fold_enabled(project) -> bool:
-    return getattr(project, "vm_deob_entry_seeds", True)
+    return knob(project, "vm_deob_entry_seeds")
 
 
 def apply_seeded_fold(project, nodes, volatile_pages=()) -> int:
@@ -368,7 +369,7 @@ def apply_seeded_fold(project, nodes, volatile_pages=()) -> int:
     """
     from .vex_concrete_fold import seeded_fold_tmps  # pylint:disable=import-outside-toplevel
 
-    synthetic = getattr(project, "synthetic_irsbs", None)
+    synthetic = vm_context(project).synthetic_irsbs
     changed = 0
     for node in nodes:
         irsb = getattr(node, "irsb", None)

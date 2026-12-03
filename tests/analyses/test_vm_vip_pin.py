@@ -15,6 +15,7 @@ from angr import claripy
 from angr.analyses.cfg.cfg_vm_deobfuscation import CFGVMDeobfuscation
 from angr.analyses.symbolizer.symbolizer import Symbolizer
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import AndingSimSolver
+from angr.engines.vm_deobfuscation.context import vm_context
 from angr.engines.vm_deobfuscation.eval_top_merger_mixin import EvalTopMergerMixin
 from angr.engines.vm_deobfuscation.memory import VMListPage
 from angr.knowledge_plugins.cfg.block_id import BlockID
@@ -55,17 +56,17 @@ class TestVipPin(unittest.TestCase):
         s.globals["cur_vm_reg"] = self.rsi
         s.regs.rsi = TRACED
         cfgvm._record_block_entry_vip(self.bid, s)
-        assert self.proj.vip_at_block_entry[self.bid] == (*self.rsi, TRACED)
+        assert vm_context(self.proj).vip_at_block_entry[self.bid] == (*self.rsi, TRACED)
         # a VIP that the VM-CFG has not decided is not recorded
         other = BlockID(0x236F4, (), "normal", 325144)
         s.regs.rsi = claripy.If(
             claripy.BoolS("mba_state_split_cond_1"), claripy.BVV(TRACED, 64), claripy.BVV(UNTRACED, 64)
         )
         cfgvm._record_block_entry_vip(other, s)
-        assert other not in self.proj.vip_at_block_entry
+        assert other not in vm_context(self.proj).vip_at_block_entry
 
     def test_pin_to_the_traced_target(self):
-        self.proj.vip_at_block_entry[self.bid] = (*self.rsi, TRACED)
+        vm_context(self.proj).vip_at_block_entry[self.bid] = (*self.rsi, TRACED)
         c1 = claripy.BoolS("mba_state_split_cond_1")
         c2 = claripy.BoolS("mba_state_split_cond_2")
         s = self._state()
@@ -82,7 +83,7 @@ class TestVipPin(unittest.TestCase):
         assert s.globals["last_added_state_split_cond"] is None
 
     def test_no_pin_off_the_traced_targets(self):
-        self.proj.vip_at_block_entry[self.bid] = (*self.rsi, TRACED)
+        vm_context(self.proj).vip_at_block_entry[self.bid] = (*self.rsi, TRACED)
         c1 = claripy.BoolS("mba_state_split_cond_1")
         s = self._state()
         s.globals["cur_block_id"] = self.bid
@@ -96,8 +97,8 @@ class TestVipPin(unittest.TestCase):
         graph = nx.DiGraph()
         for succ in succs:
             graph.add_edge(node, succ)
-        self.proj.vip_at_block_entry[succs[0].block_id] = (*self.rsi, TRACED)
-        self.proj.vip_at_block_entry[succs[1].block_id] = (*self.rsi, UNTRACED)
+        vm_context(self.proj).vip_at_block_entry[succs[0].block_id] = (*self.rsi, TRACED)
+        vm_context(self.proj).vip_at_block_entry[succs[1].block_id] = (*self.rsi, UNTRACED)
         for vip, expected in ((TRACED, succs[0]), (UNTRACED, succs[1])):
             s = self._state()
             s.regs.rsi = vip

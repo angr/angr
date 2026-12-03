@@ -13,6 +13,7 @@ import networkx
 
 import angr
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
+from angr.engines.vm_deobfuscation.context import vm_context
 from angr.knowledge_plugins.cfg.block_id import BlockID
 
 from ..common import bin_location
@@ -52,9 +53,9 @@ class TestCheckpointResume(unittest.TestCase):
             assert a._checkpoint_load("data_sens_cfg") is None
             # the data-sensitive CFG leaves these attributes on the project
             bid = BlockID(0x400580, None, "normal", vm_vpc=7)
-            p.bt_ins_addrs.add(0x400590)
-            p.updated_block_id_map[bid] = bid
-            p.vm_sp_start_value = 0x7FFF0000
+            vm_context(p).bt_ins_addrs.add(0x400590)
+            vm_context(p).updated_block_id_map[bid] = bid
+            vm_context(p).vm_sp_start_value = 0x7FFF0000
             from angr.engines.vm_deobfuscation.vpc_labels import instance_vpc  # pylint:disable=import-outside-toplevel
 
             label = instance_vpc(p, 0x400590, (0x4005A0,), 7)
@@ -66,13 +67,13 @@ class TestCheckpointResume(unittest.TestCase):
             p2 = _project()
             cfg = _analysis(p2, d)._checkpoint_load("data_sens_cfg")
             assert cfg is not None and cfg.graph.number_of_nodes() == 1
-            assert p2.bt_ins_addrs == {0x400590}
-            assert p2.vm_sp_start_value == 0x7FFF0000
+            assert vm_context(p2).bt_ins_addrs == {0x400590}
+            assert vm_context(p2).vm_sp_start_value == 0x7FFF0000
             # the same instance gets its stand-in VPC label again, and another instance gets a new label
             assert instance_vpc(p2, 0x400590, (0x4005A0,), 7) == label
             assert instance_vpc(p2, 0x400590, (0x4005B0,), 7) != label
             # a freshly built key must find the restored entry
-            assert BlockID(0x400580, None, "normal", vm_vpc=7) in p2.updated_block_id_map
+            assert BlockID(0x400580, None, "normal", vm_vpc=7) in vm_context(p2).updated_block_id_map
             assert p2.is_hooked(0x400600)
             assert 0x400580 in p2.kb.functions and p2.kb.functions[0x400580].project is p2
             assert p2.kb.functions.callgraph.has_edge(0x400580, 0x400600, 0)

@@ -8,6 +8,7 @@ import unittest
 
 import angr
 from angr.analyses.cfg.cfg_vm_deobfuscation import CFGVMDeobfuscation
+from angr.engines.vm_deobfuscation.context import vm_context
 from angr.knowledge_plugins.cfg.block_id import BlockID
 
 RAX, RSI = (16, 8), (64, 8)
@@ -19,8 +20,8 @@ class TestEntryVipConsistency(unittest.TestCase):
 
     def setUp(self):
         self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000)
-        self.proj.vip_at_block_entry = {}
-        self.proj.composite_vpc_values = set()
+        vm_context(self.proj).vip_at_block_entry = {}
+        vm_context(self.proj).composite_vpc_values = set()
         self.cfg = object.__new__(CFGVMDeobfuscation)
         self.cfg.project = self.proj
 
@@ -38,7 +39,7 @@ class TestEntryVipConsistency(unittest.TestCase):
         assert self.cfg._entry_vip_mismatch(HEAD, late) == (396593, RSI)
         # the record of the first trace stays
         self.cfg._record_block_entry_vip(HEAD, late)
-        assert self.proj.vip_at_block_entry[HEAD] == (64, 8, 396722)
+        assert vm_context(self.proj).vip_at_block_entry[HEAD] == (64, 8, 396722)
 
         self.cfg._track_vip_reg(late, RSI)
         assert (late.globals["cur_vm_reg"], late.globals["cur_vm_vpc"], late.globals["vpc"]) == (RSI, 396593, 396593)
@@ -50,7 +51,7 @@ class TestEntryVipConsistency(unittest.TestCase):
     def test_untraced_or_composite_block_is_left_alone(self):
         assert self.cfg._entry_vip_mismatch(HEAD, self._state(396593, 0, RSI)) is None
         self.cfg._record_block_entry_vip(HEAD, self._state(396722, 0, RSI))
-        self.proj.composite_vpc_values.add(HEAD.vm_vpc)
+        vm_context(self.proj).composite_vpc_values.add(HEAD.vm_vpc)
         assert self.cfg._entry_vip_mismatch(HEAD, self._state(396593, 0, RSI)) is None
 
 

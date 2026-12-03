@@ -17,6 +17,7 @@ from angr.analyses.vm_deobfuscation.vex_concrete_fold import (
     uninitialized_data_ranges,
     written_image_pages,
 )
+from angr.engines.vm_deobfuscation.context import vm_context
 from tests.common import bin_location
 
 
@@ -146,7 +147,7 @@ class TestUninitializedData(unittest.TestCase):
         value = state.memory.load(word, 8)
         assert value.symbolic and state.solver.eval_one(value[63:56]) == 1
         # we keep the image bytes inside `byte_code_regions`
-        proj.byte_code_regions = [(addr, addr + 1)]
+        vm_context(proj).byte_code_regions = [(addr, addr + 1)]
         assert uninitialized_data_ranges(proj) == []
 
     def test_elf_bss(self):

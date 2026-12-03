@@ -22,6 +22,7 @@ from angr.analyses.vm_deobfuscation.deobf_writer import dump_decompilation_input
 from angr.analyses.vm_deobfuscation.entry_seeds import seed_locations, seed_scan
 from angr.analyses.vm_deobfuscation.vex_concrete_fold import seeded_fold_tmps
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
+from angr.engines.vm_deobfuscation.context import vm_context
 from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.knowledge_plugins.functions.function import Function
 
@@ -37,7 +38,7 @@ BID = BlockID.new(ADDR, (), "normal", VIP)
 def _project():
     code = b"\x90" * 0x100 + b"\x5a" + b"\x00" * 0xFF
     proj = angr.load_shellcode(code, "AMD64", load_address=ADDR)
-    proj.byte_code_regions = [(VIP, VIP + 0xFF)]
+    vm_context(proj).byte_code_regions = [(VIP, VIP + 0xFF)]
     return proj
 
 
@@ -114,7 +115,7 @@ class TestEntrySeedContext(unittest.TestCase):
         s.memory.store(self.sp + ctx + 0x20, claripy.BVS("input", 64) if flags is None else claripy.BVV(flags, 64))
         s.globals["cur_vm_reg"] = self.rsi
         self.cfg._record_block_entry_vip(BID, s, irsb=irsb or self.irsb)
-        return self.proj.vm_entry_seeds.get(BID)
+        return vm_context(self.proj).vm_entry_seeds.get(BID)
 
     def _mem(self, seeds):
         return {k[2]: v for k, v in seeds.items() if k[0] == "mem"}
@@ -221,7 +222,7 @@ class TestEntrySeedContext(unittest.TestCase):
         s.memory.store(self.sp + ctx + 0x38, claripy.BVV(other, 8))
         s.globals["cur_vm_reg"] = self.rsi
         self.cfg._record_block_entry_vip(bid, s, irsb=irsb)
-        return self.proj.vm_entry_seeds.get(bid)
+        return vm_context(self.proj).vm_entry_seeds.get(bid)
 
     def test_context_is_recorded_at_blocks_that_do_not_index_it(self):
         self._arrival()
@@ -295,8 +296,8 @@ class TestEntrySeedContext(unittest.TestCase):
             fresh = _project()
             fresh.vm_deob_entry_seeds = False  # we compare the table and not the fold
             load_decompilation_input(fresh, path)
-        assert fresh.vm_entry_seeds == {BID: seeds}
-        assert self.proj.vm_seed_contexts == {self.rdi[0]: (0, 0xFF + 8)}
+        assert vm_context(fresh).vm_entry_seeds == {BID: seeds}
+        assert vm_context(self.proj).vm_seed_contexts == {self.rdi[0]: (0, 0xFF + 8)}
         assert "vm_seed_contexts" in VMDeobfuscation._CHECKPOINT_PROJECT_ATTRS
 
 

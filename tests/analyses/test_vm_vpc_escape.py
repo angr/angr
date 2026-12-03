@@ -8,11 +8,18 @@ import types
 import unittest
 
 from angr.analyses.cfg.cfg_vm_deobfuscation import CFGVMDeobfuscation
+from angr.knowledge_base import KnowledgeBase
+
+
+def _fake_project(**attrs):
+    project = types.SimpleNamespace(**attrs)
+    project.kb = KnowledgeBase(project)
+    return project
 
 
 def _fake_cfg(composite=()):
     loader = types.SimpleNamespace(find_object_containing=lambda addr: None)
-    project = types.SimpleNamespace(
+    project = _fake_project(
         byte_code_regions=[(0x405000, 0x4938D0)], loader=loader, composite_vpc_values=set(composite)
     )
     return types.SimpleNamespace(project=project)

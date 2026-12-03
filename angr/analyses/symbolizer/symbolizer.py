@@ -12,6 +12,7 @@ from angr import ailment, claripy, sim_options
 from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU32, DataSensitiveU64, is_same_ip_branch
 from angr.engines.vm_deobfuscation import VMHeavyMixin, VMPointerTrackingMixin, VMStateStorageMixin
+from angr.engines.vm_deobfuscation.context import knob, vm_context
 from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.utils.constants import DEFAULT_STATEMENT
 from angr.utils.graph import GraphUtils, as_networkx
@@ -85,7 +86,7 @@ class PropagatorEmulatedEngine(
         `state` defaults to the current state of the engine.
         """
         solver = (self.state if state is None else state).partial_symbolic_constraint_solver
-        if not getattr(self.project, "symbolizer_cache_evals", True):
+        if not knob(self.project, "symbolizer_cache_evals"):
             return solver.eval_one(ast)
 
         sig = solver.query_signature()
@@ -96,9 +97,9 @@ class PropagatorEmulatedEngine(
         except AttributeError:
             return solver.eval_one(ast)
 
-        cache = getattr(self.project, "_symbolizer_eval_cache", None)
+        cache = vm_context(self.project).symbolizer_eval_cache
         if cache is None:
-            cache = self.project._symbolizer_eval_cache = {}
+            cache = vm_context(self.project).symbolizer_eval_cache = {}
 
         hit = cache.get(full_key, _EVAL_MISSING)
         if hit is not _EVAL_MISSING:
@@ -108,7 +109,7 @@ class PropagatorEmulatedEngine(
             return hit
         self._eval_cache_misses += 1
 
-        if len(cache) >= getattr(self.project, "symbolizer_eval_cache_size", 200000):
+        if len(cache) >= knob(self.project, "symbolizer_eval_cache_size"):
             cache.clear()
 
         try:
@@ -322,9 +323,9 @@ class PropagatorEmulatedEngine(
         if (
             isinstance(result.args[0], str)
             and result.args[0].startswith("symbolic_read_unconstrained_")
-            and result.args[0] not in self.project.symbolic_reads
+            and result.args[0] not in vm_context(self.project).symbolic_reads
         ):
-            self.project.symbolic_reads[result.args[0]] = simplified_addr
+            vm_context(self.project).symbolic_reads[result.args[0]] = simplified_addr
 
         # Check if the addr is a stack address, if so skip it
         merged_stack_address = None
@@ -428,7 +429,7 @@ class PropagatorEmulatedEngine(
 
                 return final_cond
 
-            elif len(conc_addrs) == 2 and self.state.scratch.ins_addr not in self.project.bt_ins_addrs:
+            elif len(conc_addrs) == 2 and self.state.scratch.ins_addr not in vm_context(self.project).bt_ins_addrs:
                 loaded_values = []
                 for conc_addr in conc_addrs:
                     loaded_value = self.state.memory.load(
@@ -472,7 +473,7 @@ class PropagatorEmulatedEngine(
                 state_split_cond = claripy.BoolS("mba_state_split_cond")
                 self.state.globals["last_added_state_split_cond"] = state_split_cond
                 addr_mba = claripy.If(state_split_cond, conc_addrs[0], conc_addrs[1])
-                self.project.load_addr_mba_to_jump_addr_mapping[addr_mba] = []
+                vm_context(self.project).load_addr_mba_to_jump_addr_mapping[addr_mba] = []
                 self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr, addr_mba)
                 to_return = claripy.If(state_split_cond, loaded_values[0], loaded_values[1])
                 self.state.partial_symbolic_constraint_solver._solver.add_replacement(result, to_return)
@@ -1095,17 +1096,15 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
         self._prev_input_states = {}
         # the block IDs of the nodes whose input state we took
         self._input_taken = set()
-        self.project.simprocedures_to_remove = set()
+        vm_context(self.project).simprocedures_to_remove = set()
         self._engine = PropagatorEmulatedEngine(project=self.project)
 
         backs = self.back_edges_from_start(self._graph, start)
         headers = self.loop_headers_from_back_edges(backs)
-        self.project.loop_start_nodes = headers
+        vm_context(self.project).loop_start_nodes = headers
         # a node that the traversal visits exactly once never compares against its previous input
         self._once_only = (
-            self._nodes_visited_once(graph)
-            if getattr(self.project, "vm_deob_symbolizer_skip_once_only_inputs", True)
-            else set()
+            self._nodes_visited_once(graph) if knob(self.project, "vm_deob_symbolizer_skip_once_only_inputs") else set()
         )
         self._start_node = start
         ids = defaultdict(int)
@@ -1279,7 +1278,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
     def _entry_vip(self, block_id, state):
         """Get the value that `state` holds in the VIP register at the entry of `block_id`, and the VIP that the VM-CFG
         entered `block_id` with. Return None if the VM-CFG did not record the entry."""
-        entry = self.project.vip_at_block_entry.get(block_id)
+        entry = vm_context(self.project).vip_at_block_entry.get(block_id)
         if entry is None:
             return None
         offset, size, traced = entry
@@ -1456,7 +1455,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
             # we only store the merged states for loop entries, the result of any other merge is used by the current node but not stored.
             # if we store it then it starts to merge at locations that are not the entry points of loop and TOP's values that should not be
 
-            if node.block_id in self.project.loop_start_nodes:
+            if node.block_id in vm_context(self.project).loop_start_nodes:
                 self._input_states[self._node_key(node)] = [input_state]
             else:
                 del self._input_states[self._node_key(node)]
@@ -1519,7 +1518,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
         The split register holds the value of the target. The select condition takes the value that gives the split
         register this value, and every register that the select condition decides becomes concrete.
         """
-        guard = self.project.same_ip_split_guards.get(node.block_id)
+        guard = vm_context(self.project).same_ip_split_guards.get(node.block_id)
         if guard is None:
             return
         reg_offset, values_by_vpc = guard
@@ -1605,11 +1604,11 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
             conc_state.globals["cur_iter"] = self._node_iterations[block_key]
             engine = self._engine
 
-            if self._node_iterations[block_key] == 0 and block_key in self.project.to_symbolize:
-                for k in self.project.to_symbolize[block_key].keys():
-                    for page_no, offset, size in self.project.to_symbolize[block_key][k]:
+            if self._node_iterations[block_key] == 0 and block_key in vm_context(self.project).to_symbolize:
+                for k in vm_context(self.project).to_symbolize[block_key].keys():
+                    for page_no, offset, size in vm_context(self.project).to_symbolize[block_key][k]:
                         sym_result = PropagatorState.top(size * self.project.arch.byte_width)
-                        self.project.merger_top_dict_debug[sym_result.args[0]] = (
+                        vm_context(self.project).merger_top_dict_debug[sym_result.args[0]] = (
                             block_key,
                             (page_no, offset, size, k),
                             "This comes from symbolizing existing values",
@@ -1628,7 +1627,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                 read_buf_addr = conc_state.regs.rsi
                 read_buf_size = conc_state.regs.edx
 
-            for block_id, (same_ip, split_block_id) in self.project.split_same_ips_block_addrs.items():
+            for block_id, (same_ip, split_block_id) in vm_context(self.project).split_same_ips_block_addrs.items():
                 if split_block_id == node.block_id:
                     conc_state.globals["skip_same_ip_constant_prop"] = True
 
@@ -1636,7 +1635,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
             drop_emulation_warning_exits(sim_successors)
 
             for succ in sim_successors.all_successors:
-                for block_id, (same_ip, split_block_id) in self.project.split_same_ips_block_addrs.items():
+                for block_id, (same_ip, split_block_id) in vm_context(self.project).split_same_ips_block_addrs.items():
                     if block_id == node.block_id:
                         l.warning("Unexpected state")
                         if "skip_same_ip_constant_prop" in succ.globals:
@@ -1659,7 +1658,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                 if not sim_successors.all_successors[0].solver.symbolic(
                     sim_successors.all_successors[0].memory.load(read_buf_addr, read_buf_size)
                 ) and not sim_successors.all_successors[0].solver.symbolic(sim_successors.all_successors[0].regs.rax):
-                    self.project.simprocedures_to_remove.add(node)
+                    vm_context(self.project).simprocedures_to_remove.add(node)
 
             l.debug("The length of the constraints is: " + str(len(conc_state.solver.constraints)))
             l.debug(sim_successors)
@@ -1701,12 +1700,12 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
             else:
                 split_same_ip_state = False
                 if len(sim_successors.all_successors) == 1:
-                    if node.block_id in self.project.split_same_ips_block_addrs:
+                    if node.block_id in vm_context(self.project).split_same_ips_block_addrs:
                         l.warning("Unexpected state")
                         split_same_ip_state = True
                         new_states = []
                         cur_addr_mba = None
-                        for addr_mba in self.project.load_addr_mba_to_jump_addr_mapping.keys():
+                        for addr_mba in vm_context(self.project).load_addr_mba_to_jump_addr_mapping.keys():
                             cur_state_var = sim_successors.all_successors[0].globals["last_added_state_split_cond"]
                             if cur_state_var is addr_mba.args[0]:
                                 cur_addr_mba = addr_mba
@@ -1847,20 +1846,20 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                                 l.warning("Unexpected state")
 
                             cur_addr_mba = None
-                            for addr_mba in self.project.load_addr_mba_to_jump_addr_mapping.keys():
+                            for addr_mba in vm_context(self.project).load_addr_mba_to_jump_addr_mapping.keys():
                                 if addr_mba.args[0] is state_var_ast:
                                     cur_addr_mba = addr_mba
                                     for soln in solns:
                                         if soln[1] is True:
                                             ## tuple of (mba_state_var, jumpaddress, loadaddress)
-                                            self.project.load_addr_mba_to_jump_addr_mapping[addr_mba].append(
-                                                (True, soln[0], addr_mba.args[1].args[0])
-                                            )
+                                            vm_context(self.project).load_addr_mba_to_jump_addr_mapping[
+                                                addr_mba
+                                            ].append((True, soln[0], addr_mba.args[1].args[0]))
                                         elif soln[1] is False:
                                             ## tuple of (mba_state_var, jumpaddress, loadaddress)
-                                            self.project.load_addr_mba_to_jump_addr_mapping[addr_mba].append(
-                                                (False, soln[0], addr_mba.args[2].args[0])
-                                            )
+                                            vm_context(self.project).load_addr_mba_to_jump_addr_mapping[
+                                                addr_mba
+                                            ].append((False, soln[0], addr_mba.args[2].args[0]))
 
                             for soln_pair in solns:
                                 new_state = sim_successors.unconstrained_successors[0].copy()

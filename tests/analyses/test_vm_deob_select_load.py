@@ -16,9 +16,17 @@ import angr
 from angr import claripy
 from angr.analyses.vm_deobfuscation.vex_concrete_fold import bounded_load_offsets
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import InputConcretizeEngine
+from angr.engines.vm_deobfuscation.context import vm_context
+from angr.knowledge_base import KnowledgeBase
 from angr.state_plugins.solver import SimSolver
 
 from .test_vm_deob_dae_fixpoint import _analysis, _cfg_with
+
+
+def _fake_project(**attrs):
+    project = SimpleNamespace(**attrs)
+    project.kb = KnowledgeBase(project)
+    return project
 
 
 def _c(v):
@@ -86,7 +94,7 @@ class TestSelectLoadDae(unittest.TestCase):
 
     def _proved_select(self):
         # the VM-CFG saw the load at 0x1000 read from `sp - 16` plus 0 or plus 8
-        self.proj.vm_select_load_deltas = defaultdict(set, {0x1000: {(0, 8), (8, 8)}})
+        vm_context(self.proj).vm_select_load_deltas = defaultdict(set, {0x1000: {(0, 8), (8, 8)}})
 
     def test_rda_records_unresolved_loads_with_sp(self):
         irsb = _select_block(self.proj, 0x1000)
@@ -122,7 +130,7 @@ class TestSelectLoadDae(unittest.TestCase):
     def test_block_bounded_select_keeps_stores(self):
         # The VM-CFG did not see this select, because the condition of a loop exit is concrete in every explored run.
         # The block itself bounds the offset to {0, 8}.
-        self.proj.vm_select_load_deltas = defaultdict(set)
+        vm_context(self.proj).vm_select_load_deltas = defaultdict(set)
         assert self._dae(_select_block(self.proj, 0x1000)) == [
             "STle(t1) = 0x0000000000000011",
             "STle(t2) = 0x0000000000000022",
@@ -131,7 +139,7 @@ class TestSelectLoadDae(unittest.TestCase):
         ]
 
     def test_unbounded_loads_do_not_keep_stores(self):
-        self.proj.vm_select_load_deltas = defaultdict(set)
+        vm_context(self.proj).vm_select_load_deltas = defaultdict(set)
         for from_stack, mask in ((True, 0xFFFFFFFFFFFFFFFF), (False, 8)):
             assert self._dae(_select_block(self.proj, 0x1000, offset_from_stack=from_stack, mask=mask)) == [
                 "STle(t1) = 0x0000000000000000",
@@ -181,15 +189,15 @@ class TestSelectLoadRecord(unittest.TestCase):
         addr = sel + ~(~sp + 0x38) + 0xFFFFFFFFFFFFFFF0
         state = SimpleNamespace(
             partial_symbolic_constraint_solver=SimpleNamespace(eval_one=lambda e: solver.eval(e, 1)[0]),
-            project=SimpleNamespace(vm_select_load_deltas=defaultdict(set)),
+            project=_fake_project(),
             scratch=SimpleNamespace(ins_addr=0x1234),
         )
         base = 0x7FFFFFFF0000 - 0x48
         InputConcretizeEngine._note_select_load(SimpleNamespace(state=state), addr, [base, base + 8], 8)
-        assert state.project.vm_select_load_deltas == {0x1234: {(0, 8), (8, 8)}}
+        assert vm_context(state.project).vm_select_load_deltas == {0x1234: {(0, 8), (8, 8)}}
         # an address without a stack part is not recorded
         InputConcretizeEngine._note_select_load(SimpleNamespace(state=state), sel.zero_extend(0) + 0x1000, [0x1000], 8)
-        assert set(state.project.vm_select_load_deltas) == {0x1234}
+        assert set(vm_context(state.project).vm_select_load_deltas) == {0x1234}
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ from angr import claripy
 from angr.analyses.propagator_emulated.propagator_emulated import PropagatorState as ConstantPropState
 from angr.analyses.symbolizer.symbolizer import PropagatorState as SymbolizerState
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import AndingSimSolver
+from angr.engines.vm_deobfuscation.context import vm_context
 from angr.storage.memory_mixins import DefaultListPagesMemory, DefaultMemory, FastMemory
 from angr.storage.memory_mixins.fast_register_store import _chain_ok, _load_chain_ok
 
@@ -36,8 +37,8 @@ STACK_AND_PERMISSION_ATTRS = (
 
 def _project():
     proj = angr.load_shellcode(b"\x90" * 16, "amd64", load_address=0x1000)
-    proj.to_symbolize = defaultdict(dict)
-    proj.merger_top_dict_debug = {}
+    vm_context(proj).to_symbolize = defaultdict(dict)
+    vm_context(proj).merger_top_dict_debug = {}
     return proj
 
 
@@ -210,11 +211,11 @@ class TestTopListMerge(unittest.TestCase):
 
         # the merge only covers the bytes on which the sides differ
         rax = proj.arch.registers["rax"][0]
-        assert proj.to_symbolize == {
+        assert vm_context(proj).to_symbolize == {
             "blk": {"mem": [(ADDR, 0x07, 1), (ADDR, 0x30, 8), (ADDR, 0x67, 1)], "reg": [(0, rax, 8)]}
         }
         # the TOP values of constant propagation share one name
-        assert len(proj.merger_top_dict_debug) == (4 if symbolizer else 1)
+        assert len(vm_context(proj).merger_top_dict_debug) == (4 if symbolizer else 1)
 
     def test_symbolizer_merge(self):
         self._check(True)

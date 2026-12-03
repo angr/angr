@@ -19,6 +19,7 @@ from angr.block import BlockNode
 from angr.calling_conventions import SimCC, SimReferenceArgument, SimStackArg, is_stack_probe
 from angr.codenode import FuncNode
 from angr.engines import pcode
+from angr.engines.vm_deobfuscation.context import existing_vm_context
 from angr.errors import SimTranslationError
 from angr.knowledge_plugins import Function
 from angr.knowledge_plugins.callsite_prototypes import CallsitePrototypeKind
@@ -474,9 +475,10 @@ def vm_entry_sp_alignment(project) -> tuple[int, int]:
     Get `(modulus, residue)` of sp on entry to a devirtualized VM body.
 
     VM deobfuscation explores the VM body from a state whose sp is preconstrained to one value. The value is
-    `project.vm_sp_start_value`, or `arch.initial_sp` of a blank state when `project.vm_sp_start_value` is not set.
+    the `vm_sp_start_value` of the VM deobfuscation context, or `arch.initial_sp` of a blank state when it is not set.
     """
-    start = getattr(project, "vm_sp_start_value", None)
+    ctx = existing_vm_context(project)
+    start = None if ctx is None else ctx.vm_sp_start_value
     if start is None:
         start = project.arch.initial_sp
     return 1 << 16, start & 0xFFFF

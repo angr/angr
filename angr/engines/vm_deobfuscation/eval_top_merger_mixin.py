@@ -6,8 +6,10 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from angr import claripy
-from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
 from angr.storage.memory_mixins.memory_mixin import MemoryMixin
+from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
+
+from .context import vm_context
 
 l = logging.getLogger(name=__name__)
 
@@ -64,7 +66,7 @@ class EvalTopMergerMixin(MemoryMixin):
             return None
 
         project = getattr(self.state, "project", None)
-        return getattr(project, "vpc_reg_at_merge_points", {}).get(block_id, None)
+        return vm_context(project).vpc_reg_at_merge_points.get(block_id, None)
 
     def _current_block_id(self, all_states):
         block_id = self._state_global(self.state, "cur_block_id")
@@ -114,7 +116,7 @@ class EvalTopMergerMixin(MemoryMixin):
         block_id = self._current_block_id(all_states)
         project = getattr(self.state, "project", None)
 
-        if block_id in getattr(project, "loop_start_nodes", set()):
+        if block_id in vm_context(project).loop_start_nodes:
             return "loop", block_id
 
         if block_id is not None:
@@ -308,14 +310,22 @@ class EvalTopMergerMixin(MemoryMixin):
             and value1.args[0].concrete_value == value0.args[0].concrete_value
         ):
             merged_val = self._top_func(merged_size * self.state.arch.byte_width)
-            self.state.project.merger_top_dict_debug[merged_val.args[0]] = (values, "This comes from the special case")
+            vm_context(self.state.project).merger_top_dict_debug[merged_val.args[0]] = (
+                values,
+                "This comes from the special case",
+            )
             return value1.args[0].concrete_value | merged_val
 
         merged_val = self._top_func(merged_size * self.state.arch.byte_width)
-        self.state.project.merger_top_dict_debug[merged_val.args[0]] = (values, self.state.globals["cur_block_id"])
-        if self.id not in self.state.project.to_symbolize[self.state.globals["cur_block_id"]]:
-            self.state.project.to_symbolize[self.state.globals["cur_block_id"]][self.id] = []
-        self.state.project.to_symbolize[self.state.globals["cur_block_id"]][self.id].append((page_addr, offset, size))
+        vm_context(self.state.project).merger_top_dict_debug[merged_val.args[0]] = (
+            values,
+            self.state.globals["cur_block_id"],
+        )
+        if self.id not in vm_context(self.state.project).to_symbolize[self.state.globals["cur_block_id"]]:
+            vm_context(self.state.project).to_symbolize[self.state.globals["cur_block_id"]][self.id] = []
+        vm_context(self.state.project).to_symbolize[self.state.globals["cur_block_id"]][self.id].append(
+            (page_addr, offset, size)
+        )
         return merged_val
 
     def copy(self, memo=None):

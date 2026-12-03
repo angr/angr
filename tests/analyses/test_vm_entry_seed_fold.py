@@ -19,6 +19,7 @@ from angr.analyses.vm_deobfuscation.deobf_reader import load_decompilation_input
 from angr.analyses.vm_deobfuscation.deobf_writer import dump_decompilation_input
 from angr.analyses.vm_deobfuscation.entry_seeds import apply_seeded_fold
 from angr.analyses.vm_deobfuscation.vex_concrete_fold import fold_concrete_tmps, seeded_fold_tmps
+from angr.engines.vm_deobfuscation.context import vm_context
 from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.knowledge_plugins.functions.function import Function
 
@@ -31,7 +32,7 @@ BID = BlockID.new(ADDR, (), "normal", VIP)
 def _project():
     code = b"\x90" * 0x100 + b"\x5a" + b"\x00" * 0xFF
     proj = angr.load_shellcode(code, "AMD64", load_address=ADDR)
-    proj.byte_code_regions = [(VIP, VIP + 0xFF)]
+    vm_context(proj).byte_code_regions = [(VIP, VIP + 0xFF)]
     return proj
 
 
@@ -95,7 +96,7 @@ class TestEntrySeedFold(unittest.TestCase):
         assert seeded_fold_tmps(self.proj, self.irsb, seeds, VIP) is None
 
     def test_reader_applies_the_seeded_fold(self):
-        self.proj.vm_entry_seeds[BID] = self.seeds
+        vm_context(self.proj).vm_entry_seeds[BID] = self.seeds
         model = self.proj.kb.cfgs.new_model("deobf_graph")
         node = VMCFGENode(ADDR, 1, model, irsb=self.irsb, block_id=BID, function_address=ADDR)
         func = Function(self.proj.kb.functions, ADDR, "VM_1", None, is_simprocedure=False)

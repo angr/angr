@@ -10,7 +10,14 @@ import pyvex
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
 from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU64
 from angr.errors import AngrAnalysisError
+from angr.knowledge_base import KnowledgeBase
 from angr.knowledge_plugins.cfg.block_id import BlockID
+
+
+def _fake_project(**attrs):
+    project = SimpleNamespace(**attrs)
+    project.kb = KnowledgeBase(project)
+    return project
 
 
 class _Node:
@@ -61,7 +68,7 @@ class TestVMBranchRewriteIndirectNext(TestCase):
         analysis = SimpleNamespace(
             find_exit_stmt=lambda irsb: VMDeobfuscation.find_exit_stmt(None, irsb),
             convert_addr_to_int=lambda addr, block_id, stmt_idx=0: addr + 0x7000_0000,
-            project=SimpleNamespace(arch=arch, enc_stmt_addr_to_original={}),
+            project=_fake_project(arch=arch),
         )
         new_node, _ = VMDeobfuscation.create_new_node_with_block_id_addr(
             analysis, node, None, SimpleNamespace(graph=graph), {}, set()
@@ -101,7 +108,7 @@ class TestVMBranchRewriteIndirectNext(TestCase):
         analysis = SimpleNamespace(
             find_exit_stmt=lambda irsb: VMDeobfuscation.find_exit_stmt(None, irsb),
             convert_addr_to_int=lambda addr, block_id, stmt_idx=0: addr + 0x7000_0000,
-            project=SimpleNamespace(arch=arch, enc_stmt_addr_to_original={}),
+            project=_fake_project(arch=arch),
         )
         analysis._retarget_early_exits = lambda *args: VMDeobfuscation._retarget_early_exits(analysis, *args)
         new_node, _ = VMDeobfuscation.create_new_node_with_block_id_addr(

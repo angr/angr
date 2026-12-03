@@ -25,6 +25,7 @@ from cle.backends.elf.regions import ELFSection
 from angr import claripy
 from angr import sim_options as o
 from angr.concretization_strategies import SimConcretizationStrategy
+from angr.engines.vm_deobfuscation.context import vm_context
 
 l = logging.getLogger(name=__name__)
 
@@ -65,7 +66,7 @@ def uninitialized_data_ranges(project) -> list[tuple[int, int]]:
     These bytes are zero only at load time, and the program assigns them at run time.
     """
     obj = project.loader.main_object
-    regions = getattr(project, "byte_code_regions", None) or ()
+    regions = vm_context(project).byte_code_regions or ()
     ranges = []
     for sec in getattr(obj, "sections", ()) or ():
         if not sec.is_writable or sec.is_executable:
@@ -233,7 +234,7 @@ def bounded_load_offsets(project, irsb, stmt_idxs, limit: int = 4) -> dict[int, 
         return {}
     bits = project.arch.bits
     # value sets of address expressions that we have seen, by their variable-renamed form
-    memo = project.__dict__.setdefault("_vm_bounded_load_memo", {})
+    memo = vm_context(project).vm_bounded_load_memo
     rnd = random.Random(0)
     result = {}
     for idx, addr in addrs.items():
@@ -426,7 +427,7 @@ def seeded_fold_tmps(project, irsb: pyvex.IRSB, seeds: dict, label, volatile_pag
     vip = next(((k, v) for k, v in seeds.items() if k[0] == "vip"), None)
     if vip is None:
         return None
-    regions = getattr(project, "byte_code_regions", None) or ()
+    regions = vm_context(project).byte_code_regions or ()
 
     def in_bc(a):
         return any(lo <= a <= hi for lo, hi in regions)

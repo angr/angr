@@ -67,12 +67,22 @@ class AngrObjectFactory:
         self.project = project
         self._default_cc = None
         self.procedure_engine = ProcedureEngine(project)
+        # An optional callable that takes a block address and returns the IRSB of the block, or None. `block` uses the
+        # IRSB instead of lifting the bytes at the address.
+        self.block_vex_provider = None
 
     def __getstate__(self):
-        return self.project, self.default_engine_factory, self.procedure_engine, self._default_cc
+        return (
+            self.project,
+            self.default_engine_factory,
+            self.procedure_engine,
+            self._default_cc,
+            self.block_vex_provider,
+        )
 
     def __setstate__(self, state):
-        self.project, self.default_engine_factory, self.procedure_engine, self._default_cc = state
+        self.project, self.default_engine_factory, self.procedure_engine, self._default_cc = state[:4]
+        self.block_vex_provider = state[4] if len(state) > 4 else None
         self._tls = threading.local()
 
     @property
@@ -390,12 +400,10 @@ class AngrObjectFactory:
         if insn_bytes is not None:
             byte_string = insn_bytes
 
-        # Blocks that the VM deobfuscator creates have no bytes at their addresses. The project holds
-        # the IRSB that the VM deobfuscator built for each of these blocks.
-        if byte_string is None:
-            synthetic = self.project.synthetic_irsbs.get(addr, None)
-            if synthetic is not None:
-                return Block(addr, project=self.project, vex=synthetic, thumb=thumb)
+        if byte_string is None and self.block_vex_provider is not None:
+            vex = self.block_vex_provider(addr)
+            if vex is not None:
+                return Block(addr, project=self.project, vex=vex, thumb=thumb)
 
         # positional: passing all of these by keyword costs about 0.4 us per Block (test_block_factory_args)
         return Block(

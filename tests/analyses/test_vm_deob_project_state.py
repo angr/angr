@@ -17,6 +17,7 @@ from angr.analyses.cfg import cfg_vm_deobfuscation
 from angr.analyses.vm_deobfuscation import vm_deobfuscation
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
 from angr.engines.vm_deobfuscation import vip_finder
+from angr.engines.vm_deobfuscation.context import vm_context
 from angr.engines.vm_deobfuscation.state_options import VM_DEOBFUSCATION_STATE_OPTIONS, VM_RUN_STATE_OPTIONS
 from tests.common import bin_location
 
@@ -108,7 +109,7 @@ class TestVMDeobfuscationSampleWorkarounds(_FauxwareTestCase):
         def stop(analysis, *args, **kwargs):
             cfg = mock.Mock(graph=networkx.DiGraph())
             analysis.remove_vmp_semantic_same_branches(cfg)
-            seen["branch_points"] = set(proj.semantically_same_branch_points)
+            seen["branch_points"] = set(vm_context(proj).semantically_same_branch_points)
             seen["vip_exclusions"] = [vip_finder.vip_candidate_exclusions(proj, regions) for regions in (True, False)]
             raise _Stop
 

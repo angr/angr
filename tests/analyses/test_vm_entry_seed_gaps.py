@@ -14,6 +14,7 @@ import angr
 from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.analyses.vm_deobfuscation.entry_seeds import seeded_fold_enabled, seeds_for_block_id
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
+from angr.engines.vm_deobfuscation.context import vm_context
 from angr.knowledge_plugins.cfg.block_id import BlockID
 
 SEEDS = {("vip", 64, 8): 0x1100}
@@ -51,7 +52,7 @@ class TestOldCheckpointTurnsSeedingOff(unittest.TestCase):
             p = _project()
             a = _analysis(p, d)
             assert a._checkpoint_load("data_sens_cfg") is None
-            p.vm_entry_seeds[BlockID(0x1000, None, "normal", vm_vpc=7)] = dict(SEEDS)
+            vm_context(p).vm_entry_seeds[BlockID(0x1000, None, "normal", vm_vpc=7)] = dict(SEEDS)
             a._checkpoint_save(_CFG(), "data_sens_cfg")
             path = a._checkpoint_path("data_sens_cfg")
             if not keep_seeds:
@@ -97,7 +98,7 @@ class TestSplitCopiesAreNotSeeded(unittest.TestCase):
         off = 0x10
         copies = [BlockID(n.addr, None, "normal", vm_vpc=n.block_id.vm_vpc + off) for n in (start, end)]
         for bid in copies:
-            p.vm_entry_seeds[bid] = dict(SEEDS)
+            vm_context(p).vm_entry_seeds[bid] = dict(SEEDS)
         a.split_redundant_branch_obf(cfg, [(start, end, chr(off))])
         new_ids = {n.block_id for n in cfg.graph.nodes()} - {pred.block_id, other.block_id, after.block_id}
         assert new_ids == set(copies)

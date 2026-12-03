@@ -13,6 +13,7 @@ import angr
 from angr.analyses.cfg.vm_cfg_model import VMCFGModel
 from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
+from angr.engines.vm_deobfuscation.context import vm_context
 
 GLOBAL = 0x2000
 
@@ -102,7 +103,7 @@ def _shape(proj, model):
 class TestJoinWholeChains(unittest.TestCase):
     def setUp(self):
         self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000)
-        self.proj.vm_select_load_deltas = {}
+        vm_context(self.proj).vm_select_load_deltas = {}
 
     def _diamond_with_chains(self):
         # 0x1000 -> 0x1010 -> 0x1020 -> 0x1030 -> {0x1040, 0x1050}; 0x1040 -> 0x1060 -> 0x1030 (loop);

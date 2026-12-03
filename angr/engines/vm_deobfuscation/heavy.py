@@ -5,6 +5,7 @@ from angr import sim_options as o
 from angr.claripy.errors import ClaripySolverInterruptError
 from angr.engines.vex.heavy.heavy import HeavyVEXMixin, SimStateStorageMixin
 
+from .context import knob
 from .dirty import VM_DIRTY_HELPERS
 from .state_options import VM_RUN_STATE_OPTIONS
 
@@ -104,7 +105,7 @@ class VMHeavyMixin(HeavyVEXMixin):
         options.add(o.SYMBOLIZE_FLAGS_ON_SYMBOLIC_CC_OP)
         if _vm_deobfuscation_active(self.project):
             options.update(VM_RUN_STATE_OPTIONS)
-        if getattr(self.project, "vm_deob_clobber_volatile", False):
+        if knob(self.project, "vm_deob_clobber_volatile"):
             options.add(o.SIMPROCEDURES_ZERO_CALLER_SAVED_REGISTERS)
         return super().process(state, *args, **kwargs)
 

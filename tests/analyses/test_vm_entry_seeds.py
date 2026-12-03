@@ -15,6 +15,7 @@ from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.analyses.vm_deobfuscation.deobf_reader import load_decompilation_input
 from angr.analyses.vm_deobfuscation.deobf_writer import dump_decompilation_input
 from angr.analyses.vm_deobfuscation.entry_seeds import seed_registers
+from angr.engines.vm_deobfuscation.context import vm_context
 from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.knowledge_plugins.functions.function import Function
 
@@ -52,7 +53,7 @@ class TestEntrySeedRecording(unittest.TestCase):
         s.regs.rdx = self.sp + rdx
         s.globals["cur_vm_reg"] = self.rsi
         self.cfg._record_block_entry_vip(BID, s, irsb=self.irsb)
-        return self.proj.vm_entry_seeds.get(BID)
+        return vm_context(self.proj).vm_entry_seeds.get(BID)
 
     def test_scan_finds_key_and_vm_stack_pointer_only(self):
         a = self.proj.arch
@@ -73,7 +74,7 @@ class TestEntrySeedRecording(unittest.TestCase):
         s.regs.rsi = VIP + 1
         s.globals["cur_vm_reg"] = self.rsi
         self.cfg._record_block_entry_vip(BID, s, irsb=self.irsb)
-        assert BID in self.proj.vm_entry_seeds and self.proj.vm_entry_seeds[BID] is None
+        assert BID in vm_context(self.proj).vm_entry_seeds and vm_context(self.proj).vm_entry_seeds[BID] is None
         assert self._arrival() is None
 
     def test_seeds_survive_the_dump(self):
@@ -90,7 +91,7 @@ class TestEntrySeedRecording(unittest.TestCase):
             dump_decompilation_input(func, self.proj, path, vm_deobfuscation=True)
             fresh = angr.load_shellcode(HANDLER, "AMD64", load_address=ADDR)
             load_decompilation_input(fresh, path)
-        assert fresh.vm_entry_seeds == {BID: seeds}
+        assert vm_context(fresh).vm_entry_seeds == {BID: seeds}
 
 
 if __name__ == "__main__":

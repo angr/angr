@@ -18,6 +18,7 @@ from angr.analyses.vm_deobfuscation.deobf_reader import (
 )
 from angr.analyses.vm_deobfuscation.deobf_schema import DeobfFormatError
 from angr.analyses.vm_deobfuscation.deobf_writer import dump_decompilation_input
+from angr.engines.vm_deobfuscation.context import vm_context
 from angr.knowledge_plugins.callsite_prototypes import CallsitePrototypeKind
 from angr.knowledge_plugins.functions.function import Function, PrototypeSource
 from angr.knowledge_plugins.propagations.prop_value import Detail, PropValue
@@ -206,15 +207,15 @@ class TestVMDeobFaithfulReplay(TestCase):
     def test_byte_code_regions_round_trip(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             project, func, init_values = _producer()
-            project.byte_code_regions = [(0x601038, 0x601048)]
-            project.vm_written_image_pages = [0x602000]
+            vm_context(project).byte_code_regions = [(0x601038, 0x601048)]
+            vm_context(project).vm_written_image_pages = [0x602000]
             path = os.path.join(tmpdir, "dump.json.gz")
             dump_decompilation_input(func, project, path, ail_propagator_init_values=init_values, vm_deobfuscation=True)
             doc = read_dump(path)
             fresh = angr.Project(BINARY, **project_options_from_dump(doc))
             load_decompilation_input(fresh, doc)
-        assert fresh.byte_code_regions == [(0x601038, 0x601048)]
-        assert fresh.vm_written_image_pages == [0x602000]
+        assert vm_context(fresh).byte_code_regions == [(0x601038, 0x601048)]
+        assert vm_context(fresh).vm_written_image_pages == [0x602000]
 
     def test_dumps_without_replay_state_still_load(self):
         with tempfile.TemporaryDirectory() as tmpdir:

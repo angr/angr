@@ -14,6 +14,7 @@ from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.analyses.vm_deobfuscation.deobf_reader import load_decompilation_input, project_options_from_dump, read_dump
 from angr.analyses.vm_deobfuscation.deobf_writer import dump_decompilation_input
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation, mark_return_endpoints
+from angr.engines.vm_deobfuscation.context import vm_context
 from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.knowledge_plugins.functions.function import Function
 from tests.common import bin_location
@@ -39,7 +40,7 @@ def _vm_function(endpoints=True, exclude=()):
         if i == 0:
             irsb.next = pyvex.expr.Const(pyvex.const.U64(A + 0x10000))
             irsb.statements[-1].dst = pyvex.const.U64(A + 0x20000)
-        project.synthetic_irsbs[addr] = irsb
+        vm_context(project).synthetic_irsbs[addr] = irsb
         nodes.append(VMCFGENode(addr, irsb.size, model, irsb=irsb, function_address=A))
     func = Function(project.kb.functions, A, "VM_1", None, is_simprocedure=False)
     func.calling_convention = project.factory.cc()

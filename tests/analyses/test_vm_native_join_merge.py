@@ -10,7 +10,16 @@ from collections import defaultdict
 
 import angr
 from angr.analyses.cfg.cfg_vm_deobfuscation import CFGVMDeobfuscation
+from angr.engines.vm_deobfuscation.context import vm_context
+from angr.knowledge_base import KnowledgeBase
 from angr.knowledge_plugins.cfg.block_id import BlockID
+
+
+def _fake_project(**attrs):
+    project = types.SimpleNamespace(**attrs)
+    project.kb = KnowledgeBase(project)
+    return project
+
 
 JOIN = 0x25383
 
@@ -101,7 +110,7 @@ class TestNativeJoinMerge(unittest.TestCase):
 
     def test_arrival_with_other_successors_is_another_instance(self):
         # two paths that take different arms of a junk branch reach one handler block at one VIP
-        project = types.SimpleNamespace(composite_vpc_values=set())
+        project = _fake_project()
         cfg = types.SimpleNamespace(
             project=project, _join_traced_gen={}, _join_traced_targets={}, _VM_REGION_TAG_BASE=1 << 62
         )
@@ -116,7 +125,7 @@ class TestNativeJoinMerge(unittest.TestCase):
         cfg._join_traced_targets[key] = arm_a
         assert inst(job, bid, 17, arm_a) is None  # the trace covers this arrival
         label = inst(job, bid, 17, arm_b)
-        assert label is not None and label != vpc and label in project.composite_vpc_values
+        assert label is not None and label != vpc and label in vm_context(project).composite_vpc_values
         assert inst(job, bid, 12, arm_b) == label  # the trace does not cover an arrival of an older generation either
         assert inst(job, bid, 18, arm_b) is None  # a newer generation replaces the trace
         assert inst(job, bid, 17, None) is None  # the successor is symbolic

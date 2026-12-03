@@ -11,6 +11,7 @@ import unittest
 import angr
 from angr.analyses.cfg.cfg_vm_deobfuscation import CFGVMDeobfuscation
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
+from angr.engines.vm_deobfuscation.context import vm_context
 from angr.knowledge_plugins.cfg.block_id import BlockID
 
 
@@ -42,13 +43,13 @@ class TestReentryRegionTags(unittest.TestCase):
         src = _Node(0x1000, None, project.factory.block(0x1000).vex)
         succs = [_Node(0x1010, 0x7E00000000000001), _Node(0x1010, 0x7E00000000000002)]
         cfg = types.SimpleNamespace(nodes=lambda: [src], get_successors=lambda n: succs if n is src else [])
-        project.same_ip_split_guards = {}
+        vm_context(project).same_ip_split_guards = {}
         deob = types.SimpleNamespace(project=project, start_addr=0x1000)
         deob._add_same_ip_guard = types.MethodType(VMDeobfuscation._add_same_ip_guard, deob)
         with self.assertLogs("angr.analyses.vm_deobfuscation.vm_deobfuscation", logging.WARNING) as logs:
             VMDeobfuscation.convert_to_data_sensitive_irsb(deob, cfg, project, None)
         assert any("no conditional exit but 2 successors" in m for m in logs.output)
-        assert project.vm_ambiguous_successor_blocks == [src.block_id]
+        assert vm_context(project).vm_ambiguous_successor_blocks == [src.block_id]
         assert src.irsb.next.con.block_id is None  # neither successor is named
 
 

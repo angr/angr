@@ -15,8 +15,6 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-_PROJECT_ATTR = "_pushan_artifact_store"
-
 
 def resolve_artifacts_dir(artifacts_dir: str | os.PathLike | None = None) -> Path:
     """
@@ -57,8 +55,10 @@ def store_for(project, artifacts_dir: str | os.PathLike | None = None) -> Artifa
     Return the store of `project`, which we create on first use.
     An explicit `artifacts_dir` points the project at that directory.
     """
-    store = getattr(project, _PROJECT_ATTR, None)
+    from angr.engines.vm_deobfuscation.context import vm_context  # pylint:disable=import-outside-toplevel
+
+    ctx = vm_context(project)
+    store = ctx.artifact_store
     if store is None or artifacts_dir is not None:
-        store = ArtifactStore(artifacts_dir)
-        setattr(project, _PROJECT_ATTR, store)
+        store = ctx.artifact_store = ArtifactStore(artifacts_dir)
     return store

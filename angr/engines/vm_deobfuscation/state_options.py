@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from angr import sim_options as o
 
+from .context import knob
+
 # the state options that a state only has while the analysis runs
 VM_RUN_STATE_OPTIONS = frozenset({o.DROP_FALSE_CONSTRAINTS, o.NO_CALLSTACK_MANAGEMENT})
 
@@ -24,7 +26,7 @@ def vm_deobfuscation_state_options(project) -> frozenset[str]:
     """
     Get the state options of the states that VM deobfuscation creates for `project`.
     """
-    if getattr(project, "vm_deob_clobber_volatile", False):
+    if knob(project, "vm_deob_clobber_volatile"):
         return VM_DEOBFUSCATION_STATE_OPTIONS | {o.SIMPROCEDURES_ZERO_CALLER_SAVED_REGISTERS}
     return VM_DEOBFUSCATION_STATE_OPTIONS
 
