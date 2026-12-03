@@ -82,7 +82,10 @@ class TestScaledBitTest(unittest.TestCase):
             ("and", lambda: self._bin("And", x, self._c(0xA5, 8))),
             ("or", lambda: self._bin("Or", self._c(0xA5, 8), x)),
             ("xor", lambda: self._bin("Xor", x, self._c(0xA5, 8))),
-            ("nested", lambda: self._neg(self._bin("Mul", self._neg(self._bin("Shr", x, self._c(1, 8))), self._c(8, 8)))),
+            (
+                "nested",
+                lambda: self._neg(self._bin("Mul", self._neg(self._bin("Shr", x, self._c(1, 8))), self._c(8, 8))),
+            ),
         ]
         fired = set()
         for name, build in shapes:

@@ -202,8 +202,8 @@ class _GraphSelectFolder:
             src = tmps.get(expr.tmp_idx)
             if src is not None and src.bits == expr.bits:
                 return self._flatten(src, tmps)
-        elif isinstance(expr, BinaryOp) and len(expr.operands) == 2 and all(
-            op.bits == expr.bits for op in expr.operands
+        elif (
+            isinstance(expr, BinaryOp) and len(expr.operands) == 2 and all(op.bits == expr.bits for op in expr.operands)
         ):
             if expr.op == "Add":
                 s.add(self._flatten(expr.operands[0], tmps))

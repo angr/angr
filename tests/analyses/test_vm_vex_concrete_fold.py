@@ -85,7 +85,7 @@ class TestVexConcreteFold(unittest.TestCase):
         reader = reader[:0x40] + (0x11223344).to_bytes(4, "little") + reader[0x44:]
         _, folded = self._fold(reader, size=8)
         assert folded is not None and _const_of_tmp_loaded_into(folded, "rax") == 0x11223344
-        writer = bytes.fromhex("c7042540000000" "01000000" "c3").ljust(0x48, b"\x00")  # mov dword [0x40], 1; ret
+        writer = bytes.fromhex("c704254000000001000000c3").ljust(0x48, b"\x00")  # mov dword [0x40], 1; ret
         proj = angr.load_shellcode(writer, arch="amd64")
         assert written_image_pages(proj, [proj.factory.block(0, 11, opt_level=0).vex]) == {0}
         _, folded = self._fold(reader, volatile_pages={0}, size=8)
@@ -93,23 +93,23 @@ class TestVexConcreteFold(unittest.TestCase):
 
     def test_flags_at_block_entry_are_unknown(self):
         # blank_state seeds cc_op and the direction flag, but a block entered from anywhere knows neither
-        _, folded = self._fold(bytes.fromhex("9c" "58" "2500040000" "c3"))  # pushfq; pop rax; and eax, 0x400; ret
+        _, folded = self._fold(bytes.fromhex("9c582500040000c3"))  # pushfq; pop rax; and eax, 0x400; ret
         assert folded is None or _const_of_tmp_loaded_into(folded, "rax") is None
 
     def test_a_block_that_reads_the_entry_flags_is_folded(self):
         # pushfq at a VM entry saves the native flags, and the rest of the block still folds
-        _, folded = self._fold(bytes.fromhex("9c" "b805000000" "c3"))  # pushfq; mov eax, 5; ret
+        _, folded = self._fold(bytes.fromhex("9cb805000000c3"))  # pushfq; mov eax, 5; ret
         assert folded is not None and _const_of_tmp_loaded_into(folded, "rax") == 5
 
     def test_the_entry_cc_op_is_not_a_constant(self):
-        irsb, folded = self._fold(bytes.fromhex("9c" "b805000000" "c3"))
+        irsb, folded = self._fold(bytes.fromhex("9cb805000000c3"))
         cc_op = irsb.arch.registers["cc_op"][0]
         for old, new in zip(irsb.statements, folded.statements):
             if isinstance(old, pyvex.stmt.WrTmp) and isinstance(old.data, pyvex.expr.Get) and old.data.offset == cc_op:
                 assert not isinstance(new.data, pyvex.expr.Const)
 
     def test_a_block_that_reads_the_entry_flags_has_known_writes(self):
-        code = bytes.fromhex("9c" "c7042540000000" "01000000" "c3").ljust(0x1100, b"\x00")  # pushfq; mov [0x40], 1
+        code = bytes.fromhex("9cc704254000000001000000c3").ljust(0x1100, b"\x00")  # pushfq; mov [0x40], 1
         proj = angr.load_shellcode(code, arch="amd64")
         assert written_image_pages(proj, [proj.factory.block(0, 13, opt_level=0).vex]) == {0}
 
@@ -120,7 +120,7 @@ class TestUninitializedData(unittest.TestCase):
     @staticmethod
     def _guard_on_global(addr: int) -> bytes:
         # movabs rax, [addr]; cmp rax, 0; setne cl; ret
-        return b"\x48\xa1" + addr.to_bytes(8, "little") + bytes.fromhex("4883f800" "0f95c1" "c3")
+        return b"\x48\xa1" + addr.to_bytes(8, "little") + bytes.fromhex("4883f8000f95c1c3")
 
     def _check(self, path, expected):
         proj = angr.Project(path, auto_load_libs=False)
@@ -154,9 +154,7 @@ class TestUninitializedData(unittest.TestCase):
 
     def test_pe_data_tail(self):
         # .data has 0x400 bytes of file contents and 0xa19 bytes in memory
-        self._check(
-            os.path.join(bin_location, "tests", "x86_64", "windows", "fauxware.exe"), [(0x14000C400, 0x619)]
-        )
+        self._check(os.path.join(bin_location, "tests", "x86_64", "windows", "fauxware.exe"), [(0x14000C400, 0x619)])
 
 
 if __name__ == "__main__":

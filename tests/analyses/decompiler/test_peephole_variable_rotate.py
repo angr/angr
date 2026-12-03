@@ -47,7 +47,11 @@ class TestVariableRotateFromShifts(unittest.TestCase):
 
     def _wide_n(self, bits):
         # `1 | (15 & (v >> 1))` at the width of the rotated value
-        return self._bin("Or", self._c(1, bits), self._bin("And", self._c(15, bits), self._bin("Shr", self._v(2, bits), self._c(1, 8), bits=bits)))
+        return self._bin(
+            "Or",
+            self._c(1, bits),
+            self._bin("And", self._c(15, bits), self._bin("Shr", self._v(2, bits), self._c(1, 8), bits=bits)),
+        )
 
     def _narrow_n(self, bits):
         # the same amount computed at 8 bits
@@ -56,7 +60,9 @@ class TestVariableRotateFromShifts(unittest.TestCase):
 
     def _amounts(self, bits, widen):
         # `(-n & (w-1), n & (w-1))` as VM code writes them
-        neg = self._bin("And", self._conv(self._bin("Sub", self._c(bits, bits), self._wide_n(bits)), 8), self._c(bits - 1, 8))
+        neg = self._bin(
+            "And", self._conv(self._bin("Sub", self._c(bits, bits), self._wide_n(bits)), 8), self._c(bits - 1, 8)
+        )
         pos = self._bin("And", self._narrow_n(bits), self._c(bits - 1, 8))
         if widen and bits > 8:
             neg, pos = self._conv(neg, bits), self._conv(pos, bits)
@@ -153,7 +159,11 @@ class TestVariableRotateFromShifts(unittest.TestCase):
         shifts = self._bin("Or", self._bin("Mul", v, self._c(1 << 57)), self._bin("Shr", v, self._c(7, 8), bits=64))
 
         def n(rot):
-            return self._bin("Or", self._c(1), self._bin("And", self._c(15), self._bin("Shr", self._bin("Add", rot, w), self._c(2, 8), bits=64)))
+            return self._bin(
+                "Or",
+                self._c(1),
+                self._bin("And", self._c(15), self._bin("Shr", self._bin("Add", rot, w), self._c(2, 8), bits=64)),
+            )
 
         neg = self._bin("And", self._conv(self._bin("Sub", self._c(64), n(spelled)), 8), self._c(63, 8))
         pos = self._bin("And", self._conv(n(shifts), 8), self._c(63, 8))

@@ -272,7 +272,11 @@ class TestStackSelectFoldAcrossBlocks(unittest.TestCase):
     def test_pick_index_through_phi_uses_known_bits_of_every_source(self):
         # `s = phi(s1, s2)`, where each of s1 and s2 is 0 or 8
         sel2 = self._sel()
-        a = Block(0x10, 1, statements=[self._assign(self._svar(1, -72), self._c(0xB)), self._assign(self._svar(2, -80), self._c(0xA))])
+        a = Block(
+            0x10,
+            1,
+            statements=[self._assign(self._svar(1, -72), self._c(0xB)), self._assign(self._svar(2, -80), self._c(0xA))],
+        )
         b1 = Block(0x20, 1, statements=[self._assign(self._rvar(10), self._sel())])
         b2 = Block(0x30, 1, statements=[self._assign(self._rvar(11), sel2)])
         phi = Phi(self.m.next_atom(), 64, [((0x20, 1), self._rvar(10)), ((0x30, 1), self._rvar(11))])
@@ -292,7 +296,9 @@ class TestStackSelectFoldAcrossBlocks(unittest.TestCase):
         stmts.append(self._assign(self._rvar(100, 48), ref))
         for i in range(101, 3101):
             prev = self._rvar(i - 1, 48)
-            stmts.append(self._assign(self._rvar(i, 48), self._bin("Sub", self._bin("Add", prev, self._c(8)), self._c(8))))
+            stmts.append(
+                self._assign(self._rvar(i, 48), self._bin("Sub", self._bin("Add", prev, self._c(8)), self._c(8)))
+            )
         stmts.append(self._load(self._bin("Add", self._rvar(3100, 48), self._rvar(4))))
         block = Block(0x10, 1, statements=stmts)
         assert fold_stack_select_loads(_single(block), self.m) == 1

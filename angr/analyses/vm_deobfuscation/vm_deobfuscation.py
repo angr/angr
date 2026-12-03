@@ -85,6 +85,7 @@ l = logging.getLogger(name=__name__)
 
 TIMING = True
 
+
 def ignore_annotations_in_replacement_solvers(state):
     """
     Make the replacement solvers of a state ignore annotations. This function covers the replacement solvers that the
@@ -156,11 +157,23 @@ class AndingSimSolver(SimSolver):
         self._stored_solver = merged_frontend
         return True
 
+
 class IndSensitiveCodeLocation(CodeLocation):
-    def __init__(self, block_addr: int, stmt_idx: int, ins_ind=None, sim_procedure=None, ins_addr=None,
-                 context=None, block_idx=None, block_id=None, **kwargs):
-        super(IndSensitiveCodeLocation, self).__init__(block_addr, stmt_idx, sim_procedure, ins_addr,
-                 context, block_idx, block_id, **kwargs)
+    def __init__(
+        self,
+        block_addr: int,
+        stmt_idx: int,
+        ins_ind=None,
+        sim_procedure=None,
+        ins_addr=None,
+        context=None,
+        block_idx=None,
+        block_id=None,
+        **kwargs,
+    ):
+        super(IndSensitiveCodeLocation, self).__init__(
+            block_addr, stmt_idx, sim_procedure, ins_addr, context, block_idx, block_id, **kwargs
+        )
         self.ins_ind = ins_ind
 
 
@@ -170,7 +183,7 @@ class StatementNode:
         self.stmt = stmt
         self.codeloc = codeloc
 
-        #definition_atom
+        # definition_atom
         self.def_atom = def_atom
 
     def __repr__(self):
@@ -181,6 +194,7 @@ class StatementNode:
 
     def __hash__(self):
         return hash((self.stmt, self.codeloc, self.def_atom))
+
 
 class StatementGraph:
     def __init__(self, graph=None):
@@ -206,9 +220,18 @@ class StatementGraph:
     def subgraph(self, nodes):
         return self._graph.subgraph(nodes)
 
-class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimEngineUnicorn, SuperFastpathMixin,
-                            SimInspectMixin, HeavyResilienceMixin, SootMixin, HeavyVEXMixin):
 
+class InputConcretizeEngine(
+    SimEngineFailure,
+    SimEngineSyscall,
+    HooksMixin,
+    SimEngineUnicorn,
+    SuperFastpathMixin,
+    SimInspectMixin,
+    HeavyResilienceMixin,
+    SootMixin,
+    HeavyVEXMixin,
+):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
@@ -257,12 +280,12 @@ class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimE
         # the above expression is missed in the cache because of the three argument expr
         # we simplify the above to mba_part_a + mba_part_b
 
-        if old_ast.op == '__sub__':
+        if old_ast.op == "__sub__":
             if len(old_ast.args) == 2:
                 if old_ast.args[1].depth == 1:
-                    if old_ast.args[0].op == '__add__':
+                    if old_ast.args[0].op == "__add__":
                         if old_ast.args[0].args[0] is old_ast.args[1]:
-                            return old_ast.args[0].args[1] +  old_ast.args[0].args[2]
+                            return old_ast.args[0].args[1] + old_ast.args[0].args[2]
         return old_ast
 
     def _perform_vex_expr_Load(self, addr, ty, endness, **kwargs):
@@ -275,22 +298,30 @@ class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimE
 
         result = super()._perform_vex_expr_Load(simplified_addr, ty, endness, **kwargs)
 
-
-        if 'vm_graph_exploration' in self.state.globals and self.state.globals['vm_graph_exploration'] and \
-                'use_mem_vpc_finder' in self.state.globals and self.state.globals['use_mem_vpc_finder'] and \
-                not self.state.globals['mem_vpc_bp_set'] and \
-                not result.symbolic and \
-                self.state.project.loader.main_object.contains_addr(self.state.partial_symbolic_constraint_solver.eval_one(result)) and \
-                self.state.project.loader.main_object.contains_addr(self.state.partial_symbolic_constraint_solver.eval_one(simplified_addr)):
+        if (
+            "vm_graph_exploration" in self.state.globals
+            and self.state.globals["vm_graph_exploration"]
+            and "use_mem_vpc_finder" in self.state.globals
+            and self.state.globals["use_mem_vpc_finder"]
+            and not self.state.globals["mem_vpc_bp_set"]
+            and not result.symbolic
+            and self.state.project.loader.main_object.contains_addr(
+                self.state.partial_symbolic_constraint_solver.eval_one(result)
+            )
+            and self.state.project.loader.main_object.contains_addr(
+                self.state.partial_symbolic_constraint_solver.eval_one(simplified_addr)
+            )
+        ):
             addr = self.state.partial_symbolic_constraint_solver.eval_one(result)
-            bl=self.state.block()
+            bl = self.state.block()
             dis = bl.disassembly
             mnemonic = dis.insns[bl.instruction_addrs.index(self.state.scratch.ins_addr)].mnemonic
             if mnemonic == "mov":
                 l.debug("VPC loc: %s", hex(simplified_addr.args[0]))
-                self.state.inspect.add_breakpoint('mem_write',
-                                                   BP(BP_AFTER, mem_write_address=simplified_addr, action=save_vpc_at_mem_loc))
-                self.state.globals['mem_vpc_bp_set'] = True
+                self.state.inspect.add_breakpoint(
+                    "mem_write", BP(BP_AFTER, mem_write_address=simplified_addr, action=save_vpc_at_mem_loc)
+                )
+                self.state.globals["mem_vpc_bp_set"] = True
 
         if not self.state.solver.symbolic(simplified_addr):
             return result
@@ -312,16 +343,21 @@ class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimE
         if len(var_ast_list) > 1:
             l.debug("More than one variables? which one to save.... maybe both")
 
-
         if save:
-            if len(conc_addrs) > 2 and len(simplified_addr.variables) == 1 and list(simplified_addr.variables)[0].startswith('switch_case_table'):
+            if (
+                len(conc_addrs) > 2
+                and len(simplified_addr.variables) == 1
+                and list(simplified_addr.variables)[0].startswith("switch_case_table")
+            ):
                 # loading different vip values based on the switch case jump table
 
                 switch_case_var = None
                 for ast in simplified_addr.leaf_asts():
-                    if isinstance(ast.args[0], str) and ast.args[0].startswith('switch_case_table'):
+                    if isinstance(ast.args[0], str) and ast.args[0].startswith("switch_case_table"):
                         switch_case_var = ast
-                solns = self.state.partial_symbolic_constraint_solver._solver.batch_eval([simplified_addr, switch_case_var], 8)
+                solns = self.state.partial_symbolic_constraint_solver._solver.batch_eval(
+                    [simplified_addr, switch_case_var], 8
+                )
                 solns_dict = defaultdict(set)
                 for soln in solns:
                     # we sort the conc addrs such that they are in the same order as the previous switch case condition
@@ -337,12 +373,11 @@ class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimE
                         last_addr = k
 
                 conc_addrs = []
-                for i in range(len(solns_dict)-1):
+                for i in range(len(solns_dict) - 1):
                     conc_addrs.append(conc_addrs_dict[i])
 
                 # conc_addrs sorted in the same order as the jump case conditional variable
                 conc_addrs.append(last_addr)
-
 
                 ast_addrs = []
                 for con_addr in conc_addrs:
@@ -351,8 +386,9 @@ class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimE
                 conc_addrs = ast_addrs
                 loaded_values = []
                 for conc_addr in conc_addrs:
-                    loaded_value = self.state.memory.load(conc_addr, self._ty_to_bytes(ty),
-                                                          endness=self.state.arch.memory_endness)
+                    loaded_value = self.state.memory.load(
+                        conc_addr, self._ty_to_bytes(ty), endness=self.state.arch.memory_endness
+                    )
                     loaded_values.append(loaded_value)
 
                 final_cond = loaded_values[-1]
@@ -361,87 +397,144 @@ class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimE
 
                 return final_cond
 
-
             elif len(conc_addrs) == 2 and self.state.scratch.ins_addr not in self.project.bt_ins_addrs:
                 loaded_values = []
                 for conc_addr in conc_addrs:
-                    loaded_value = self.state.memory.load(conc_addr, self._ty_to_bytes(ty),
-                                                          endness=self.state.arch.memory_endness)
+                    loaded_value = self.state.memory.load(
+                        conc_addr, self._ty_to_bytes(ty), endness=self.state.arch.memory_endness
+                    )
                     loaded_values.append(loaded_value)
 
                 existing_state_split_var = False
-                if self.state.globals['last_added_state_split_cond'] is not None:
+                if self.state.globals["last_added_state_split_cond"] is not None:
                     for var in simplified_addr.variables:
-                        if var == self.state.globals['last_added_state_split_cond'].args[0]:
+                        if var == self.state.globals["last_added_state_split_cond"].args[0]:
                             existing_state_split_var = True
                             break
 
                 if existing_state_split_var:
                     l.debug("experimental")
-                    state_split_cond = self.state.globals['last_added_state_split_cond']
-                    solns = self.state.partial_symbolic_constraint_solver._solver.batch_eval([state_split_cond, simplified_addr], 2)
+                    state_split_cond = self.state.globals["last_added_state_split_cond"]
+                    solns = self.state.partial_symbolic_constraint_solver._solver.batch_eval(
+                        [state_split_cond, simplified_addr], 2
+                    )
                     self._note_select_load(simplified_addr, [soln[1] for soln in solns], self._ty_to_bytes(ty))
-                    loaded_value_0 = self.state.memory.load(solns[0][1], self._ty_to_bytes(ty),
-                                                            endness=self.state.arch.memory_endness)
-                    loaded_value_1 = self.state.memory.load(solns[1][1], self._ty_to_bytes(ty),
-                                                            endness=self.state.arch.memory_endness)
+                    loaded_value_0 = self.state.memory.load(
+                        solns[0][1], self._ty_to_bytes(ty), endness=self.state.arch.memory_endness
+                    )
+                    loaded_value_1 = self.state.memory.load(
+                        solns[1][1], self._ty_to_bytes(ty), endness=self.state.arch.memory_endness
+                    )
                     if solns[0][0] is True:
                         to_return = claripy.If(state_split_cond, loaded_value_0, loaded_value_1)
                     else:
                         to_return = claripy.If(state_split_cond, loaded_value_1, loaded_value_0)
 
                     return to_return
-                state_split_cond = claripy.BoolS('mba_state_split_cond')
-                if state_split_cond.args[0].startswith("mba_state_split_cond_1096_-1") or state_split_cond.args[0].startswith("mba_state_split_cond_1092_-1") or  state_split_cond.args[0].startswith("mba_state_split_cond_1094_-1"):
+                state_split_cond = claripy.BoolS("mba_state_split_cond")
+                if (
+                    state_split_cond.args[0].startswith("mba_state_split_cond_1096_-1")
+                    or state_split_cond.args[0].startswith("mba_state_split_cond_1092_-1")
+                    or state_split_cond.args[0].startswith("mba_state_split_cond_1094_-1")
+                ):
                     l.warning("Unexpected state")
-                self.state.globals['last_added_state_split_cond'] = state_split_cond
-                self.state.globals['last_state_split_cond_block_id'] = self.state.globals["cur_block_id"]
+                self.state.globals["last_added_state_split_cond"] = state_split_cond
+                self.state.globals["last_state_split_cond_block_id"] = self.state.globals["cur_block_id"]
                 ## IF OPTIMIZATION IS ZERO THEN WE HAVE TO STORE THIS IN THE REGISTER WHICH CREATED THIS TMP AS WELL,SINCE THE TEMP WILL NOT BE USED LATER WHEN THE REGISTER IS READ
                 ## OR WE CAN JUST DO _replacement on all regs and current temps....... but still possible it might be on stack
-                addr_mba=claripy.If(state_split_cond, conc_addrs[0], conc_addrs[1])
+                addr_mba = claripy.If(state_split_cond, conc_addrs[0], conc_addrs[1])
                 self._note_select_load(simplified_addr, [a.concrete_value for a in conc_addrs], self._ty_to_bytes(ty))
                 ## this is used later in decompilation to simplify the branching
                 ## This gets filled with the corresponding jump address for the each of the load address.... used for decomp results regex
                 self.project.load_addr_mba_to_jump_addr_mapping[addr_mba] = []
                 self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr, addr_mba)
                 self.state.scratch.temps[kwargs["expr"].addr.tmp] = addr_mba
-                to_return=claripy.If(state_split_cond, loaded_values[0], loaded_values[1])
+                to_return = claripy.If(state_split_cond, loaded_values[0], loaded_values[1])
                 self.state.partial_symbolic_constraint_solver._solver.add_replacement(result, to_return)
                 ## This to add addrs which are of the following form mba+offset, mba+4
-                if addr.op in ["__add__","__sub__"]:
+                if addr.op in ["__add__", "__sub__"]:
                     if len(addr.args) == 2:
                         if addr.args[0].depth == 1:
                             if addr.op == "__add__":
-                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[1], claripy.If(state_split_cond, conc_addrs[0] - addr.args[0], conc_addrs[1] - addr.args[0]))
+                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(
+                                    addr.args[1],
+                                    claripy.If(
+                                        state_split_cond, conc_addrs[0] - addr.args[0], conc_addrs[1] - addr.args[0]
+                                    ),
+                                )
                             elif addr.op == "__sub__":
-                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[1], claripy.If(state_split_cond, addr.args[0] - conc_addrs[0], addr.args[0] - conc_addrs[1]))
+                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(
+                                    addr.args[1],
+                                    claripy.If(
+                                        state_split_cond, addr.args[0] - conc_addrs[0], addr.args[0] - conc_addrs[1]
+                                    ),
+                                )
                         elif addr.args[1].depth == 1:
                             if addr.op == "__add__":
-                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[0] ,claripy.If(state_split_cond, conc_addrs[0] - addr.args[1], conc_addrs[1] - addr.args[1]))
+                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(
+                                    addr.args[0],
+                                    claripy.If(
+                                        state_split_cond, conc_addrs[0] - addr.args[1], conc_addrs[1] - addr.args[1]
+                                    ),
+                                )
                             elif addr.op == "__sub__":
-                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[0] ,claripy.If(state_split_cond, conc_addrs[0] + addr.args[1], conc_addrs[1] + addr.args[1]))
-                        elif addr.args[0].depth == 2 and len(addr.args[0].variables) == 1 and list(addr.args[0].variables)[0].startswith("precon_sp"):
+                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(
+                                    addr.args[0],
+                                    claripy.If(
+                                        state_split_cond, conc_addrs[0] + addr.args[1], conc_addrs[1] + addr.args[1]
+                                    ),
+                                )
+                        elif (
+                            addr.args[0].depth == 2
+                            and len(addr.args[0].variables) == 1
+                            and list(addr.args[0].variables)[0].startswith("precon_sp")
+                        ):
                             if addr.op == "__add__":
-                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[1], claripy.If(state_split_cond, conc_addrs[0] - addr.args[0], conc_addrs[1] - addr.args[0]))
+                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(
+                                    addr.args[1],
+                                    claripy.If(
+                                        state_split_cond, conc_addrs[0] - addr.args[0], conc_addrs[1] - addr.args[0]
+                                    ),
+                                )
 
                             elif addr.op == "__sub__":
                                 l.warning("Unexpected state")
-                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[1], claripy.If(state_split_cond, addr.args[0] - conc_addrs[0], addr.args[0] - conc_addrs[1]))
+                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(
+                                    addr.args[1],
+                                    claripy.If(
+                                        state_split_cond, addr.args[0] - conc_addrs[0], addr.args[0] - conc_addrs[1]
+                                    ),
+                                )
 
                     elif len(addr.args) == 3:
                         if addr.args[0].depth == 1:
                             if addr.op == "__add__":
-                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[1] + addr.args[2], claripy.If(state_split_cond, conc_addrs[0] - addr.args[0], conc_addrs[1] - addr.args[0]))
+                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(
+                                    addr.args[1] + addr.args[2],
+                                    claripy.If(
+                                        state_split_cond, conc_addrs[0] - addr.args[0], conc_addrs[1] - addr.args[0]
+                                    ),
+                                )
                             elif addr.op == "__sub__":
                                 l.warning("Not implemented")
                         elif addr.args[1].depth == 1:
                             if addr.op == "__add__":
-                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[0] + addr.args[2],claripy.If(state_split_cond, conc_addrs[0] - addr.args[1], conc_addrs[1] - addr.args[1]))
+                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(
+                                    addr.args[0] + addr.args[2],
+                                    claripy.If(
+                                        state_split_cond, conc_addrs[0] - addr.args[1], conc_addrs[1] - addr.args[1]
+                                    ),
+                                )
                             elif addr.op == "__sub__":
                                 l.warning("Not implemented")
                         elif addr.args[2].depth == 1:
                             if addr.op == "__add__":
-                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[0] + addr.args[1],claripy.If(state_split_cond, conc_addrs[0] - addr.args[2], conc_addrs[1] - addr.args[2]))
+                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(
+                                    addr.args[0] + addr.args[1],
+                                    claripy.If(
+                                        state_split_cond, conc_addrs[0] - addr.args[2], conc_addrs[1] - addr.args[2]
+                                    ),
+                                )
                             elif addr.op == "__sub__":
                                 l.warning("Not implemented")
 
@@ -449,7 +542,11 @@ class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimE
                 ## That should not be a problem since we try to evaluate every address above, so it should be resolved
                 for ind in range(len(self.state.scratch.temps)):
                     if self.state.scratch.temps[ind] is not None:
-                        self.state.scratch.temps[ind] = self.state.partial_symbolic_constraint_solver._solver.apply_replacements(self.state.scratch.temps[ind])
+                        self.state.scratch.temps[ind] = (
+                            self.state.partial_symbolic_constraint_solver._solver.apply_replacements(
+                                self.state.scratch.temps[ind]
+                            )
+                        )
 
                 for reg in self.state.arch.registers.keys():
                     offset = self.state.arch.registers[reg][0]
@@ -459,7 +556,7 @@ class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimE
                     if old_val is not new_val:
                         self.state.registers.store(offset, new_val)
                     else:
-                        #perform extra simplifications and check
+                        # perform extra simplifications and check
                         simp_ast = self.custom_simplify_ast(old_val)
                         if simp_ast is not old_val:
                             new_val = self.state.partial_symbolic_constraint_solver._solver.apply_replacements(simp_ast)
@@ -469,11 +566,26 @@ class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimE
                             new_val = old_val
                             # deal with three argument adds, since they are not in the replacements
                             if old_val.args[0].depth == 1:
-                                new_val = self.state.partial_symbolic_constraint_solver._solver.apply_replacements(old_val.args[1] + old_val.args[2]) + old_val.args[0]
+                                new_val = (
+                                    self.state.partial_symbolic_constraint_solver._solver.apply_replacements(
+                                        old_val.args[1] + old_val.args[2]
+                                    )
+                                    + old_val.args[0]
+                                )
                             elif old_val.args[1].depth == 1:
-                                new_val = self.state.partial_symbolic_constraint_solver._solver.apply_replacements(old_val.args[0] + old_val.args[2]) + old_val.args[1]
+                                new_val = (
+                                    self.state.partial_symbolic_constraint_solver._solver.apply_replacements(
+                                        old_val.args[0] + old_val.args[2]
+                                    )
+                                    + old_val.args[1]
+                                )
                             elif old_val.args[2].depth == 1:
-                                new_val = self.state.partial_symbolic_constraint_solver._solver.apply_replacements(old_val.args[0] + old_val.args[1]) + old_val.args[2]
+                                new_val = (
+                                    self.state.partial_symbolic_constraint_solver._solver.apply_replacements(
+                                        old_val.args[0] + old_val.args[1]
+                                    )
+                                    + old_val.args[2]
+                                )
 
                             if new_val is not old_val:
                                 self.state.registers.store(offset, new_val)
@@ -482,8 +594,8 @@ class InputConcretizeEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimE
             else:
                 l.debug("More than one possible addrs")
 
-
         return result
+
 
 def save_vm_vpc(state):
     # This is just a hack to make sure that when the VIP reg is being used for something else we don't track it ### NEED A BETTER AND GENERIC WAY
@@ -493,36 +605,52 @@ def save_vm_vpc(state):
         expr_val = expr_val[0]
     else:
         expr_val = expr_val[0]
-    if state.project.loader.main_object.contains_addr(expr_val + state.globals['add_offset']):
-        state.globals['cur_vm_vpc'] = expr_val + state.globals['add_offset']
-        l.debug("The value of PROGRAM COUNTER is: " + str(state.globals.get('cur_vm_vpc')) + " reg_offset: " + str(state.inspect.reg_write_offset))
+    if state.project.loader.main_object.contains_addr(expr_val + state.globals["add_offset"]):
+        state.globals["cur_vm_vpc"] = expr_val + state.globals["add_offset"]
+        l.debug(
+            "The value of PROGRAM COUNTER is: "
+            + str(state.globals.get("cur_vm_vpc"))
+            + " reg_offset: "
+            + str(state.inspect.reg_write_offset)
+        )
     else:
-        l.debug("The value of the PROBLEMATIC PROGRAM COUNTER is and the PROBLEMATIC REGISTER IS: " + str(state.globals.get('cur_vm_vpc')) + " reg_offset: " + str(
-            state.inspect.reg_write_offset))
+        l.debug(
+            "The value of the PROBLEMATIC PROGRAM COUNTER is and the PROBLEMATIC REGISTER IS: "
+            + str(state.globals.get("cur_vm_vpc"))
+            + " reg_offset: "
+            + str(state.inspect.reg_write_offset)
+        )
     return
+
 
 def activate_save_vm_vpc(state):
     # changing the offset to the vpc to differentiate between the two different byte code programs
-    if 'visited' not in state.globals.keys():
-        cur_vip_reg = state.globals['vm_vip_regs'][state.inspect.instruction]
-        vm_end_addrs = state.globals['vm_end_addrs'][state.inspect.instruction]
-        state.globals['reg_write_bp'] = state.inspect.b('reg_write', when=BP_AFTER, reg_write_offset=state.project.arch.registers[cur_vip_reg][0],
-                                                                        reg_write_length=state.project.arch.registers[cur_vip_reg][1],
-                                                                        action=save_vm_vpc)
+    if "visited" not in state.globals.keys():
+        cur_vip_reg = state.globals["vm_vip_regs"][state.inspect.instruction]
+        vm_end_addrs = state.globals["vm_end_addrs"][state.inspect.instruction]
+        state.globals["reg_write_bp"] = state.inspect.b(
+            "reg_write",
+            when=BP_AFTER,
+            reg_write_offset=state.project.arch.registers[cur_vip_reg][0],
+            reg_write_length=state.project.arch.registers[cur_vip_reg][1],
+            action=save_vm_vpc,
+        )
 
-        state.globals['call_stack_context_sensitivity_on'] = False
-
+        state.globals["call_stack_context_sensitivity_on"] = False
 
         # also activate the bp removing breakpoints
-        state.globals['cur_rm_bps'] = []
+        state.globals["cur_rm_bps"] = []
         if vm_end_addrs is not None:
             for end_addr in vm_end_addrs:
-                state.globals['cur_rm_bps'].append(state.inspect.b('instruction', when=BP_AFTER, instruction=end_addr, action=remove_breakpoints))
+                state.globals["cur_rm_bps"].append(
+                    state.inspect.b("instruction", when=BP_AFTER, instruction=end_addr, action=remove_breakpoints)
+                )
         else:
             l.warning("Unexpected state")
-        state.globals['add_offset'] = 0
+        state.globals["add_offset"] = 0
 
-#This is for execryptor
+
+# This is for execryptor
 def save_vpc_at_loc(state):
     # # This is just a hack to make sure that when the VIP reg is being used for something else we don't track it ### NEED A BETTER AND GENERIC WAY
     expr_val = state.partial_symbolic_constraint_solver.eval_upto(state.regs.esi, 2)
@@ -532,32 +660,47 @@ def save_vpc_at_loc(state):
         expr_val = expr_val[0]
     else:
         expr_val = expr_val[0]
-        state.globals['cur_vm_vpc'] = expr_val
+        state.globals["cur_vm_vpc"] = expr_val
 
-    l.debug("The value of PROGRAM COUNTER is: " + str(state.globals.get('cur_vm_vpc')) + " mem_address: " + str(state.regs.esi))
+    l.debug(
+        "The value of PROGRAM COUNTER is: "
+        + str(state.globals.get("cur_vm_vpc"))
+        + " mem_address: "
+        + str(state.regs.esi)
+    )
     return
 
-#This is for Themida
+
+# This is for Themida
 def save_vpc_at_mem_loc(state):
-    expr_val = state.partial_symbolic_constraint_solver.eval_upto(state.memory.load(state.inspect.mem_write_address, state.arch.bytes, endness=state.arch.memory_endness), 2)
+    expr_val = state.partial_symbolic_constraint_solver.eval_upto(
+        state.memory.load(state.inspect.mem_write_address, state.arch.bytes, endness=state.arch.memory_endness), 2
+    )
     if len(expr_val) > 1:
         l.debug("More than one VIP, gonna add both values and create a new one")
         expr_val = expr_val[0]
     else:
         expr_val = expr_val[0]
-        state.globals['cur_vm_vpc'] = expr_val
+        state.globals["cur_vm_vpc"] = expr_val
 
-    l.debug("The value of PROGRAM COUNTER is: " + str(state.globals.get('cur_vm_vpc')) + " mem_address: " + str(state.inspect.mem_write_address))
+    l.debug(
+        "The value of PROGRAM COUNTER is: "
+        + str(state.globals.get("cur_vm_vpc"))
+        + " mem_address: "
+        + str(state.inspect.mem_write_address)
+    )
     return
+
 
 def remove_breakpoints(state):
     # remove the vm vpc tracking breakpoint
-    state.inspect.remove_breakpoint('reg_write', state.globals['reg_write_bp'])
+    state.inspect.remove_breakpoint("reg_write", state.globals["reg_write_bp"])
     # remove all breakpoints related to this save vm breakpoint
-    for bp in state.globals['cur_rm_bps']:
-        state.inspect.remove_breakpoint('instruction', bp)
-    state.globals['reg_write_bp'] = None
-    state.globals['call_stack_context_sensitivity_on'] = True
+    for bp in state.globals["cur_rm_bps"]:
+        state.inspect.remove_breakpoint("instruction", bp)
+    state.globals["reg_write_bp"] = None
+    state.globals["call_stack_context_sensitivity_on"] = True
+
 
 time_so_far = 0
 total_time = defaultdict(float)
@@ -615,6 +758,7 @@ def detects_changes(func):
     A decorator for graph-editing passes.
     We compare the shape of the CFG before and after the pass, and record a change if the shape is different.
     """
+
     @wraps(func)
     def wrapper(self, cfg, *args, **kwargs):
         before = _cfg_shape(cfg)
@@ -634,6 +778,7 @@ def skip_if_unchanged(func):
     This decorator only works for passes that return the CFG that they receive.
     Set `project.vm_deob_skip_unchanged_passes` to False to disable this decorator.
     """
+
     @wraps(func)
     def wrapper(self, cfg, *args, **kwargs):
         if not _project_bool_attr(self.project, "vm_deob_skip_unchanged_passes", True):
@@ -658,6 +803,7 @@ def skip_if_unchanged(func):
 _BAS_BLOCK_ROUNDS = 64
 # the maximum number of store-to-load forwarding rounds per block
 _BLOCK_FIXPOINT_ROUNDS = 1000
+
 
 def _check_vex_tmps(result, name):
     """
@@ -684,8 +830,11 @@ def _call_with_frozen_heap(func, args, kwargs):
     """
     global _gc_frozen
     self = args[0] if args else None
-    if _gc_frozen or func.__name__ in _GC_COLLECTING_PASSES or \
-            not _project_bool_attr(getattr(self, "project", None), "vm_deob_gc_freeze_passes", True):
+    if (
+        _gc_frozen
+        or func.__name__ in _GC_COLLECTING_PASSES
+        or not _project_bool_attr(getattr(self, "project", None), "vm_deob_gc_freeze_passes", True)
+    ):
         return func(*args, **kwargs)
     _gc_frozen = True
     gc.freeze()
@@ -876,22 +1025,64 @@ class VMDeobfuscation(Analysis):
     """
 
     @_restores_project_state
-    def __init__(self, vsp_reg, prev_unroll_vm_addrs=None, start_addr=None, start_state=None, cfg_fast_graph=None,
-                 avoid_runs=None, vm_start_addr=None, verification_state=None, remove_insts=None,
-                 constant_prop_func_replacements=None, semantic_verf_hooks=None, decomp_start_end_node_str=None,
-                 decomp_function_addresses=None, decomp_function_prototypes=None,
-                 decomp_main_func_prototype=None,  keep_sp_changes_dae=False, start_deobfuscation_immediately=False,
-                 deobfuscation_start_addr=None, deobfuscation_end_addr=None, vm_function_extent=None, vm_entry_sites=None, vpc_loc=None, vpc_mem_loc=None, allow_global_dead_ass_elim=False,
-                 max_symbolizer_iterations=None, allow_global_mem_simplifications=True, constant_prop_level=0, use_vip_finder=False, skip_call_ret=False,
-                 symbolizer_start_state=None, nodes_to_prune=[], themida_split_branches=False, remove_dead_simprocedures=False, only_verification_test=False,
-                 ail_propagator_init_values=None, unroll_same_vpc_loop=False, byte_code_regions=None, min_entropy_threshold=5.00, use_mem_vpc_finder=False, hook_other_functions=False,
-                 remove_vmp_semantically_same_branch=False, use_ctf_vpc_finder=False,
-                 enable_pre_decompilation_vex_simplifications=False, artifacts_dir=None, symbolize_loop_heads=False,
-                 clobber_volatile_regs=False, *, checkpoint_dir=None, resume_symbolizer_checkpoint=False,
-                 decompiler_fail_fast=False, check_dangling_tmps=False, write_result_files=True,
-                 semantically_same_branch_points: Iterable[int] | None = None,
-                 vip_candidate_exclusions: Iterable[int] | None = None,
-                 virtualizer: Literal["themida", "vmprotect", "tigress", "other"] = _DEFAULT_VIRTUALIZER):
+    def __init__(
+        self,
+        vsp_reg,
+        prev_unroll_vm_addrs=None,
+        start_addr=None,
+        start_state=None,
+        cfg_fast_graph=None,
+        avoid_runs=None,
+        vm_start_addr=None,
+        verification_state=None,
+        remove_insts=None,
+        constant_prop_func_replacements=None,
+        semantic_verf_hooks=None,
+        decomp_start_end_node_str=None,
+        decomp_function_addresses=None,
+        decomp_function_prototypes=None,
+        decomp_main_func_prototype=None,
+        keep_sp_changes_dae=False,
+        start_deobfuscation_immediately=False,
+        deobfuscation_start_addr=None,
+        deobfuscation_end_addr=None,
+        vm_function_extent=None,
+        vm_entry_sites=None,
+        vpc_loc=None,
+        vpc_mem_loc=None,
+        allow_global_dead_ass_elim=False,
+        max_symbolizer_iterations=None,
+        allow_global_mem_simplifications=True,
+        constant_prop_level=0,
+        use_vip_finder=False,
+        skip_call_ret=False,
+        symbolizer_start_state=None,
+        nodes_to_prune=[],
+        themida_split_branches=False,
+        remove_dead_simprocedures=False,
+        only_verification_test=False,
+        ail_propagator_init_values=None,
+        unroll_same_vpc_loop=False,
+        byte_code_regions=None,
+        min_entropy_threshold=5.00,
+        use_mem_vpc_finder=False,
+        hook_other_functions=False,
+        remove_vmp_semantically_same_branch=False,
+        use_ctf_vpc_finder=False,
+        enable_pre_decompilation_vex_simplifications=False,
+        artifacts_dir=None,
+        symbolize_loop_heads=False,
+        clobber_volatile_regs=False,
+        *,
+        checkpoint_dir=None,
+        resume_symbolizer_checkpoint=False,
+        decompiler_fail_fast=False,
+        check_dangling_tmps=False,
+        write_result_files=True,
+        semantically_same_branch_points: Iterable[int] | None = None,
+        vip_candidate_exclusions: Iterable[int] | None = None,
+        virtualizer: Literal["themida", "vmprotect", "tigress", "other"] = _DEFAULT_VIRTUALIZER,
+    ):
         """
         :param checkpoint_dir:                  Directory for the pickle checkpoints of the CFG phases. None disables
                                                 checkpoints.
@@ -968,7 +1159,7 @@ class VMDeobfuscation(Analysis):
         self.allow_global_mem_simplifications = allow_global_mem_simplifications
         self.nodes_to_prune = nodes_to_prune
         calls_as_rets = {}
-        self.project.byte_code_regions=byte_code_regions
+        self.project.byte_code_regions = byte_code_regions
         self.project.vip_candidate_exclusions = (
             None if vip_candidate_exclusions is None else frozenset(vip_candidate_exclusions)
         )
@@ -983,7 +1174,6 @@ class VMDeobfuscation(Analysis):
             or _project_bool_attr(self.project, "enable_pre_decompilation_vex_simplifications", False)
         )
 
-
         for state in (start_state, symbolizer_start_state, verification_state):
             if state is not None:
                 ignore_annotations_in_replacement_solvers(state)
@@ -995,29 +1185,33 @@ class VMDeobfuscation(Analysis):
             pickled_file_name = self.artifacts.path("themida_simplification_cfg")
             new_cfg = self.pickle_dump_load_cfg(None, pickled_file_name, LOAD)
 
-
             verification_state_copy = verification_state.copy()
-            self.perform_semantic_verification(new_cfg, self.project, start_state=verification_state_copy, start_addr=start_addr,semantic_verf_hooks=semantic_verf_hooks)
+            self.perform_semantic_verification(
+                new_cfg,
+                self.project,
+                start_state=verification_state_copy,
+                start_addr=start_addr,
+                semantic_verf_hooks=semantic_verf_hooks,
+            )
             return
 
         if self.project.arch.bits == 32:
-            start_state.registers.store(start_state.arch.registers['ss'][0], 0)
+            start_state.registers.store(start_state.arch.registers["ss"][0], 0)
 
         start_state.copy()
 
-
         # unroll the loops for the previous VM's
-        start_state.globals['vm_vip_regs'] = {}
-        start_state.globals['vm_end_addrs'] = {}
-        start_state.globals['cur_rm_bps'] = []
+        start_state.globals["vm_vip_regs"] = {}
+        start_state.globals["vm_end_addrs"] = {}
+        start_state.globals["cur_rm_bps"] = []
 
         if start_deobfuscation_immediately:
             # if we are starting the deobfuscation immediately then no need to have call stack sensitivity since it doesn't make sense for obfuscated code
-            start_state.globals['call_stack_context_sensitivity_on'] = False
+            start_state.globals["call_stack_context_sensitivity_on"] = False
         else:
-            start_state.globals['call_stack_context_sensitivity_on'] = True
+            start_state.globals["call_stack_context_sensitivity_on"] = True
 
-        start_state.globals['start_deobfuscation'] = False
+        start_state.globals["start_deobfuscation"] = False
 
         # add breakpoints to activate and remove bps for each vm region
         if prev_unroll_vm_addrs:
@@ -1025,51 +1219,60 @@ class VMDeobfuscation(Analysis):
                 vm_start_addr = vm_tuple[0]
                 vm_end_addrs = vm_tuple[1]
                 cur_vip_reg = vm_tuple[2]
-                start_state.globals['vm_vip_regs'][vm_start_addr] = cur_vip_reg
-                start_state.globals['vm_end_addrs'][vm_start_addr] = vm_end_addrs
-                start_state.inspect.add_breakpoint('instruction',
-                                                   BP(BP_BEFORE, instruction=vm_start_addr, action=activate_save_vm_vpc))
+                start_state.globals["vm_vip_regs"][vm_start_addr] = cur_vip_reg
+                start_state.globals["vm_end_addrs"][vm_start_addr] = vm_end_addrs
+                start_state.inspect.add_breakpoint(
+                    "instruction", BP(BP_BEFORE, instruction=vm_start_addr, action=activate_save_vm_vpc)
+                )
         elif vpc_loc:
-            start_state.inspect.add_breakpoint('instruction',
-                                               BP(BP_BEFORE, instruction=vpc_loc, action=save_vpc_at_loc))
+            start_state.inspect.add_breakpoint(
+                "instruction", BP(BP_BEFORE, instruction=vpc_loc, action=save_vpc_at_loc)
+            )
 
         elif vpc_mem_loc:
-            start_state.inspect.add_breakpoint('mem_write',
-                                           BP(BP_AFTER, mem_write_address=vpc_mem_loc, action=save_vpc_at_mem_loc))
+            start_state.inspect.add_breakpoint(
+                "mem_write", BP(BP_AFTER, mem_write_address=vpc_mem_loc, action=save_vpc_at_mem_loc)
+            )
         elif use_vip_finder:
-            start_state.globals['use_vip_finder'] = True
+            start_state.globals["use_vip_finder"] = True
         elif use_ctf_vpc_finder:
-            start_state.globals['use_ctf_vpc_finder'] = True
+            start_state.globals["use_ctf_vpc_finder"] = True
             if symbolizer_start_state is not None:
-                symbolizer_start_state.globals['use_ctf_vpc_finder'] = True
+                symbolizer_start_state.globals["use_ctf_vpc_finder"] = True
         elif use_mem_vpc_finder:
-            start_state.globals['use_mem_vpc_finder'] = True
-            start_state.globals['mem_vpc_bp_set'] = False
+            start_state.globals["use_mem_vpc_finder"] = True
+            start_state.globals["mem_vpc_bp_set"] = False
 
         # exploration must not decide a VM branch on the load-time zero of a runtime global
         symbolize_uninitialized_data(start_state, self.project)
 
-        proj=self.project
+        proj = self.project
         cfg = self._checkpoint_load("data_sens_cfg")
         if cfg is None:
             start_state_copy = start_state.copy()
-            cfg, proj = self.data_sensitive_graph(self.project.filename, start_addr=self.start_addr, start_state=start_state_copy,
-                                                  cfg_fast_graph=cfg_fast_graph, avoid_runs=avoid_runs, remove_insts=remove_insts,
-                                                  unroll_same_vpc_loop=unroll_same_vpc_loop)
+            cfg, proj = self.data_sensitive_graph(
+                self.project.filename,
+                start_addr=self.start_addr,
+                start_state=start_state_copy,
+                cfg_fast_graph=cfg_fast_graph,
+                avoid_runs=avoid_runs,
+                remove_insts=remove_insts,
+                unroll_same_vpc_loop=unroll_same_vpc_loop,
+            )
             self._checkpoint_save(cfg, "data_sens_cfg")
 
-        with self.artifacts.open('total_node_count', 'w') as f:
+        with self.artifacts.open("total_node_count", "w") as f:
             f.write(str(len(list(cfg.graph.nodes()))))
 
         import pickle
+
         pickled_file_name = self.artifacts.path("rep_movsb_addr_pickle")
-        with open(pickled_file_name, 'wb') as f:
+        with open(pickled_file_name, "wb") as f:
             pickle.dump(self.project.rep_movsb_addr, f)
 
         pickled_file_name = self.artifacts.path("same_branch_points")
-        with open(pickled_file_name, 'wb') as f:
+        with open(pickled_file_name, "wb") as f:
             pickle.dump(self.project.semantically_same_branch_points, f)
-
 
         self.project.kb.cfgs.cfgs = {}
         # clearing the saved states to save space
@@ -1078,7 +1281,7 @@ class VMDeobfuscation(Analysis):
             node.final_states = None
 
         # removing path terminators, cause...............they causing problems
-        cfg = self.new_model_without_terminator_graph(cfg.graph, proj, 'without_path_terminator')
+        cfg = self.new_model_without_terminator_graph(cfg.graph, proj, "without_path_terminator")
 
         cfg = self.keep_only_one_graph(cfg, start_addr)
         start_state_copy = start_state.copy()
@@ -1094,7 +1297,7 @@ class VMDeobfuscation(Analysis):
             node.final_states = None
 
         # removing path terminators, cause...............they causing problems
-        cfg = self.new_model_without_terminator_graph(cfg.graph, proj, 'without_path_terminator')
+        cfg = self.new_model_without_terminator_graph(cfg.graph, proj, "without_path_terminator")
 
         cfg = self.keep_only_one_graph(cfg, start_addr)
         start_state_copy = start_state.copy()
@@ -1102,10 +1305,11 @@ class VMDeobfuscation(Analysis):
 
         cfg = self.remove_vmp_semantic_same_branches(cfg)
 
-        new_cfg=cfg
+        new_cfg = cfg
         cfg = None
         all_symbolic_expr_locations = {}
         import pickle
+
         prev_node_count = 0
         fixed_point = False
         if max_symbolizer_iterations is None:
@@ -1118,6 +1322,7 @@ class VMDeobfuscation(Analysis):
         _resume_full_cfg = self._checkpoint_load("initial_full_cfg") if resume_symbolizer_checkpoint else None
         if _resume_full_cfg is not None:
             max_symbolizer_iterations = 0
+
         # A job whose inputs did not change since the previous pass replays its recorded successors. Set
         # `vm_deob_exploration_memo` to False to disable the exploration memo.
         # A loop of two passes gets no exploration memo unless `vm_deob_exploration_memo_single_replay` is True.
@@ -1140,15 +1345,17 @@ class VMDeobfuscation(Analysis):
         if isinstance(single_replay, str):
             single_replay = single_replay.lower() not in {"", "0", "false", "no", "off"}
         if memo_on and not ExplorationMemo.wanted(max_symbolizer_iterations, single_replay):
-            l.info("exploration memo off: only one replay pass (max_symbolizer_iterations=%d)",
-                   max_symbolizer_iterations)
+            l.info(
+                "exploration memo off: only one replay pass (max_symbolizer_iterations=%d)", max_symbolizer_iterations
+            )
         elif memo_on:
             max_records = _memo_option("vm_deob_exploration_memo_max_records")
             self._exploration_memo = ExplorationMemo(
                 min_available=_gb(_memo_option("vm_deob_exploration_memo_min_available_gb")),
                 max_records=int(max_records) if max_records not in (None, "") else None,
-                max_growth=_gb(_memo_option("vm_deob_exploration_memo_max_growth_gb")))
-        #THe symbolizer should be run till all branches are explored.. Constant loops determine this
+                max_growth=_gb(_memo_option("vm_deob_exploration_memo_max_growth_gb")),
+            )
+        # THe symbolizer should be run till all branches are explored.. Constant loops determine this
         tried_heads = set()  # all block ids that we have symbolized at so far
         tried_as_head = set()  # the tried block ids that we still track as loop heads
         counted_passes = max_symbolizer_iterations
@@ -1167,12 +1374,17 @@ class VMDeobfuscation(Analysis):
                 head_pass = True
                 tried_heads |= set(self.project.to_symbolize)
             if head_pass:
-                vm_loops, head_targets, no_longer_head = self._loop_head_targets(new_cfg.graph, tried_heads,
-                                                                                tried_as_head)
+                vm_loops, head_targets, no_longer_head = self._loop_head_targets(
+                    new_cfg.graph, tried_heads, tried_as_head
+                )
                 tried_as_head -= no_longer_head
                 tried_as_head |= {h for _, heads in vm_loops for h in heads} & head_targets
-                l.info("loop-head symbolizer: before pass %d: %d VM loops, %d untried heads", symb_iter,
-                       len(vm_loops), len(head_targets))
+                l.info(
+                    "loop-head symbolizer: before pass %d: %d VM loops, %d untried heads",
+                    symb_iter,
+                    len(vm_loops),
+                    len(head_targets),
+                )
                 action = self._head_phase_action(bool(head_targets), final_done)
                 if action is None:
                     break
@@ -1184,28 +1396,33 @@ class VMDeobfuscation(Analysis):
             self.draw_graph(new_cfg, self.artifacts.path(f"{symb_iter}after_all_split.svg"))
 
             pickled_file_name = self.artifacts.path(f"pickled_{symb_iter}_all_symbolic_expr_location")
-            with open(pickled_file_name, 'wb') as f:
+            with open(pickled_file_name, "wb") as f:
                 pickle.dump(all_symbolic_expr_locations, f)
 
             # this constant prop is just used to get the symbolic_expr_locations_blockwise not to actually do constant prop
             # symbolizer here tells us which values to symbolize during next cfg exploration stage, it does not discover new nodes
-            #we need to pass previous symb exprs because, once a conditonal jmp is symbolized, we may not necessariy explore the branchs in the correct order
+            # we need to pass previous symb exprs because, once a conditonal jmp is symbolized, we may not necessariy explore the branchs in the correct order
             # in symbolizer. which could lead to a incomplete graph. e.g exploring the False branch first, will cause us to miss the loop branch which symbolzies the
             # correct variable. this is specifically in themida which has two conditionals jmp for every conditional jump
-            symbolic_expr_locations= self.symbolizer(new_cfg, proj,
-                                                                  start_addr, None,
-                                                                  start_state=symbolizer_start_state,
-                                                                  prev_symbolic_expr_locations=all_symbolic_expr_locations,
-                                                                  prev_unroll_vm_addrs=prev_unroll_vm_addrs,
-                                                                  constant_prop_level=constant_prop_level)[1]
+            symbolic_expr_locations = self.symbolizer(
+                new_cfg,
+                proj,
+                start_addr,
+                None,
+                start_state=symbolizer_start_state,
+                prev_symbolic_expr_locations=all_symbolic_expr_locations,
+                prev_unroll_vm_addrs=prev_unroll_vm_addrs,
+                constant_prop_level=constant_prop_level,
+            )[1]
 
             import pickle
+
             pickled_file_name = self.artifacts.path(f"symbolizer_z3_time_prof_iter_{symb_iter}")
-            with open(pickled_file_name, 'wb') as f:
+            with open(pickled_file_name, "wb") as f:
                 pickle.dump(self.project.symbolizer_solve_times, f)
 
             pickled_file_name = self.artifacts.path(f"merge_state_to_symb{symb_iter}")
-            with open(pickled_file_name, 'wb') as f:
+            with open(pickled_file_name, "wb") as f:
                 pickle.dump(self.project.to_symbolize, f)
 
             self.project.symbolizer_solve_times = []
@@ -1225,8 +1442,9 @@ class VMDeobfuscation(Analysis):
                     final_pass = True
             if final_pass:
                 # we keep every merge point that this symbolizer pass flagged, except the ones where the VIP differs
-                kept = self._head_symbolizations(self.project.to_symbolize, tried_heads,
-                                                 set(self.project.to_symbolize), vpc_regs)
+                kept = self._head_symbolizations(
+                    self.project.to_symbolize, tried_heads, set(self.project.to_symbolize), vpc_regs
+                )
                 l.info("loop-head symbolizer: pass %d symbolizes all %d merge points", symb_iter, len(kept))
                 final_done = True
                 tried_heads |= set(kept)
@@ -1235,7 +1453,7 @@ class VMDeobfuscation(Analysis):
             self.merge_symbolic_expr_locations(all_symbolic_expr_locations, symbolic_expr_locations)
 
             pickled_file_name = self.artifacts.path(f"pickled_{symb_iter}_all_symbolic_expr_location")
-            with open(pickled_file_name, 'wb') as f:
+            with open(pickled_file_name, "wb") as f:
                 pickle.dump(all_symbolic_expr_locations, f)
 
             self.project.kb.cfgs.cfgs = {}
@@ -1243,35 +1461,45 @@ class VMDeobfuscation(Analysis):
             for node in new_cfg.graph.nodes():
                 node.input_state = None
                 node.final_states = None
-            node = None # remove refernce to this node, so gc can collect it
+            node = None  # remove refernce to this node, so gc can collect it
             new_cfg.graph.clear()
             new_cfg = None
             _return_freed_memory()
             start_state_copy = start_state.copy()
             if self._exploration_memo is not None:
                 self._exploration_memo.recording = ExplorationMemo.records_in_pass(symb_iter, max_symbolizer_iterations)
-            #here we discover new nodes based on the values to symbolize from the symbolizer
-            #here we discover one nested branch each iteration,so more the nested branches more iterations of this needed
-            #TO DO: there is a way to do this together in one analysis, by allowing to visit the blocks more than once in CFGEmulated(max_iter)
-            #and also changing the way merging of values happens
-            #INFO: The reason we need to pass all previous symb locs is that cfgemulated does not merge values as it does not
+            # here we discover new nodes based on the values to symbolize from the symbolizer
+            # here we discover one nested branch each iteration,so more the nested branches more iterations of this needed
+            # TO DO: there is a way to do this together in one analysis, by allowing to visit the blocks more than once in CFGEmulated(max_iter)
+            # and also changing the way merging of values happens
+            # INFO: The reason we need to pass all previous symb locs is that cfgemulated does not merge values as it does not
             # explore a node(merge point node) twice, so it cannot symbolize values itself.
-            new_cfg, _ = self.symbolify_exprs(proj, all_symbolic_expr_locations,
-                                                                  start_addr=start_addr, start_state=start_state_copy,
-                                                                  cfg_fast_graph=cfg_fast_graph, avoid_runs=avoid_runs,
-                                                                  remove_insts=remove_insts,
-                                                                unroll_same_vpc_loop=unroll_same_vpc_loop,
-                                                                exploration_memo=self._exploration_memo)
+            new_cfg, _ = self.symbolify_exprs(
+                proj,
+                all_symbolic_expr_locations,
+                start_addr=start_addr,
+                start_state=start_state_copy,
+                cfg_fast_graph=cfg_fast_graph,
+                avoid_runs=avoid_runs,
+                remove_insts=remove_insts,
+                unroll_same_vpc_loop=unroll_same_vpc_loop,
+                exploration_memo=self._exploration_memo,
+            )
             if self._exploration_memo is not None:
                 memo_stats = self._exploration_memo.end_pass()
                 unchanged = self._exploration_memo.pass_unchanged()
-                l.info("symbolify_exprs pass %d: %r%s", symb_iter, memo_stats,
-                       " (nothing changed: every job replayed its recorded result)" if unchanged else "")
+                l.info(
+                    "symbolify_exprs pass %d: %r%s",
+                    symb_iter,
+                    memo_stats,
+                    " (nothing changed: every job replayed its recorded result)" if unchanged else "",
+                )
                 with self.artifacts.open("exploration_memo", "a") as f:
                     f.write(f"pass {symb_iter}: {memo_stats!r} unchanged={unchanged}\n")
             import pickle
+
             pickled_file_name = self.artifacts.path(f"rep_movsb_addr_pickle_{symb_iter}")
-            with open(pickled_file_name, 'wb') as f:
+            with open(pickled_file_name, "wb") as f:
                 pickle.dump(self.project.rep_movsb_addr, f)
 
             self.project.kb.cfgs.cfgs = {}
@@ -1280,7 +1508,7 @@ class VMDeobfuscation(Analysis):
                 node.input_state = None
                 node.final_states = None
 
-            new_cfg = self.new_model_without_terminator_graph(new_cfg.graph, proj, 'without_path_terminator')
+            new_cfg = self.new_model_without_terminator_graph(new_cfg.graph, proj, "without_path_terminator")
 
             new_cfg = self.keep_only_one_graph(new_cfg, start_addr)
 
@@ -1292,9 +1520,9 @@ class VMDeobfuscation(Analysis):
 
             new_cfg = self.remove_vmp_semantic_same_branches(new_cfg)
 
-            self.draw_graph_flag=True
+            self.draw_graph_flag = True
             self.draw_graph(new_cfg, self.artifacts.path(f"{symb_iter}symb_result.svg"))
-            self.draw_graph_flag=False
+            self.draw_graph_flag = False
 
             if head_pass:
                 continue
@@ -1325,17 +1553,26 @@ class VMDeobfuscation(Analysis):
         self.draw_graph_flag = False
 
         import pickle
-        pickled_file_name = self.artifacts.path("pickled_load_addr_mba_to_jump_addr_mapping")
-        with open(pickled_file_name,'wb') as load_addr_mba_to_jump_addr_mapping:
-            pickle.dump(self.project.load_addr_mba_to_jump_addr_mapping, load_addr_mba_to_jump_addr_mapping)
 
+        pickled_file_name = self.artifacts.path("pickled_load_addr_mba_to_jump_addr_mapping")
+        with open(pickled_file_name, "wb") as load_addr_mba_to_jump_addr_mapping:
+            pickle.dump(self.project.load_addr_mba_to_jump_addr_mapping, load_addr_mba_to_jump_addr_mapping)
 
         _return_freed_memory()
         self.project.to_symbolize = defaultdict(dict)
         ## This is constant propgation along with finding non-constants
         if _resume_full_cfg is None:
-            new_cfg = self.symbolizer(new_cfg, proj, start_addr, None, start_state=symbolizer_start_state, prev_symbolic_expr_locations=None,
-                                      prev_unroll_vm_addrs=prev_unroll_vm_addrs,do_replacements=True, constant_prop_level=constant_prop_level)[0]
+            new_cfg = self.symbolizer(
+                new_cfg,
+                proj,
+                start_addr,
+                None,
+                start_state=symbolizer_start_state,
+                prev_symbolic_expr_locations=None,
+                prev_unroll_vm_addrs=prev_unroll_vm_addrs,
+                do_replacements=True,
+                constant_prop_level=constant_prop_level,
+            )[0]
         self.project.kb.cfgs.cfgs = {}
         # clearing the saved states to save space
         for node in new_cfg.graph.nodes():
@@ -1366,14 +1603,16 @@ class VMDeobfuscation(Analysis):
         new_cfg, calls_as_rets = self.replace_jumpkinds(new_cfg)
 
         import pickle
+
         pickled_file_name = self.artifacts.path("calls_as_rets")
-        with open(pickled_file_name,'wb') as calls_as_rets_pickle:
+        with open(pickled_file_name, "wb") as calls_as_rets_pickle:
             pickle.dump(calls_as_rets, calls_as_rets_pickle)
 
         # this is a simplification pass to remove all push x, ret to x type of jumpsh
-        new_cfg = self.remove_push_ret(new_cfg, proj, start_addr=start_addr, start_state=None, decomp_function_addresses=decomp_function_addresses)
+        new_cfg = self.remove_push_ret(
+            new_cfg, proj, start_addr=start_addr, start_state=None, decomp_function_addresses=decomp_function_addresses
+        )
         self.draw_graph(new_cfg, self.artifacts.path("remove_push_ret.svg"))
-
 
         # this is to remove those vex jump insts that will always to the same location. This is after the data sensitive analysis
         new_cfg = self.remove_useless_jump_instructions(new_cfg, keep_sp_changes_dae=keep_sp_changes_dae)
@@ -1385,7 +1624,7 @@ class VMDeobfuscation(Analysis):
         l.debug("start")
         for i in range(4):
             self._pass_changed = False
-            new_cfg = self._eliminate_dead_assignments(new_cfg, proj,  keep_sp_changes_dae=keep_sp_changes_dae)
+            new_cfg = self._eliminate_dead_assignments(new_cfg, proj, keep_sp_changes_dae=keep_sp_changes_dae)
             new_cfg = self.keep_only_one_graph(new_cfg, start_addr)
             self.draw_graph(new_cfg, self.artifacts.path(f"dae_{i}_result.svg"))
 
@@ -1394,21 +1633,23 @@ class VMDeobfuscation(Analysis):
             new_cfg = self.block_arithmetic_simplifications_using_dep_graph(new_cfg, proj)
             self.draw_graph(new_cfg, self.artifacts.path(f"{i}block_arithmetic_simplifications.svg"))
 
-            new_cfg = self.join_basic_blocks(new_cfg, proj, start_addr=start_addr, start_state=None, skip_call_ret=skip_call_ret)
+            new_cfg = self.join_basic_blocks(
+                new_cfg, proj, start_addr=start_addr, start_state=None, skip_call_ret=skip_call_ret
+            )
 
             if self._converged():
                 break
         else:
             self._note_round_cap("dae_bas_join", 4)
 
-
-
         #### These need to be after join basic blocks becasue of the way RDA considers a libc func call as internal instead of external
         for i in range(4):
             global to_break
             to_break = True
             self._pass_changed = False
-            new_cfg = self.testing_new_improved_whole_vm_RDA_deadassignment_elimination(new_cfg, proj, keep_sp_changes_dae=keep_sp_changes_dae)
+            new_cfg = self.testing_new_improved_whole_vm_RDA_deadassignment_elimination(
+                new_cfg, proj, keep_sp_changes_dae=keep_sp_changes_dae
+            )
             self.draw_graph(new_cfg, self.artifacts.path(f"{i}whole_cfg_deadassignment_elimination.svg"))
             if self._converged():
                 break
@@ -1428,13 +1669,14 @@ class VMDeobfuscation(Analysis):
         else:
             self._note_round_cap("dae", 4)
 
-
         new_cfg = self.remove_redundant_store_load(new_cfg, proj, start_state=start_state)
         self.draw_graph(new_cfg, self.artifacts.path("debug_2_result.svg"))
 
         for i in range(2):
             self._pass_changed = False
-            new_cfg = self.testing_new_improved_whole_vm_RDA_deadassignment_elimination(new_cfg, proj, keep_sp_changes_dae=keep_sp_changes_dae)
+            new_cfg = self.testing_new_improved_whole_vm_RDA_deadassignment_elimination(
+                new_cfg, proj, keep_sp_changes_dae=keep_sp_changes_dae
+            )
             self.draw_graph(new_cfg, self.artifacts.path(f"{i}whole_cfg_deadassignment_elimination.svg"))
             if self._converged():
                 break
@@ -1442,7 +1684,7 @@ class VMDeobfuscation(Analysis):
             self._note_round_cap("whole_dae_2", 2)
         for i in range(2):
             self._pass_changed = False
-            new_cfg = self._eliminate_dead_assignments(new_cfg, proj,  keep_sp_changes_dae=keep_sp_changes_dae)
+            new_cfg = self._eliminate_dead_assignments(new_cfg, proj, keep_sp_changes_dae=keep_sp_changes_dae)
             self.draw_graph(new_cfg, self.artifacts.path(f"dae_{i}_result.svg"))
             if self._converged():
                 break
@@ -1453,21 +1695,21 @@ class VMDeobfuscation(Analysis):
         new_cfg = self.remove_redundant_assignment(new_cfg, proj, start_state=start_state)
         self.draw_graph(new_cfg, self.artifacts.path("redun_store_load.svg"))
 
-
         pickled_file_name = self.artifacts.path("before_get_put")
         new_cfg = self.pickle_dump_load_cfg(new_cfg, pickled_file_name, DUMP)
 
         for i in range(8):
             self._pass_changed = False
-            new_cfg = self.testing_new_improved_whole_vm_RDA_deadassignment_elimination(new_cfg, proj,  keep_sp_changes_dae=keep_sp_changes_dae)
+            new_cfg = self.testing_new_improved_whole_vm_RDA_deadassignment_elimination(
+                new_cfg, proj, keep_sp_changes_dae=keep_sp_changes_dae
+            )
             self.draw_graph(new_cfg, self.artifacts.path(f"{i}whole_cfg_deadassignment_elimination.svg"))
 
-            new_cfg = self._eliminate_dead_assignments(new_cfg, proj,  keep_sp_changes_dae=keep_sp_changes_dae)
+            new_cfg = self._eliminate_dead_assignments(new_cfg, proj, keep_sp_changes_dae=keep_sp_changes_dae)
             self.draw_graph(new_cfg, self.artifacts.path(f"dae_cake_{i}_result.svg"))
 
             new_cfg = self.block_arithmetic_simplifications_using_dep_graph(new_cfg, proj)
             self.draw_graph(new_cfg, self.artifacts.path(f"{i}_block_arithmetic_simplifications.svg"))
-
 
             new_cfg = self.remove_redundant_Get_Put(new_cfg, proj, start_state=start_state)
             self.draw_graph(new_cfg, self.artifacts.path(f"{i}remove_redun_get_put.svg"))
@@ -1480,7 +1722,6 @@ class VMDeobfuscation(Analysis):
         pickled_file_name = self.artifacts.path("after_get_put")
         new_cfg = self.pickle_dump_load_cfg(new_cfg, pickled_file_name, DUMP)
 
-
         new_cfg = self.remove_redundant_assignment(new_cfg, proj, start_state=start_state)
         self.draw_graph(new_cfg, self.artifacts.path("redun_store_load.svg"))
 
@@ -1489,10 +1730,12 @@ class VMDeobfuscation(Analysis):
             new_cfg = self.remove_redundant_Get_Put(new_cfg, proj, start_state=start_state)
             self.draw_graph(new_cfg, self.artifacts.path(f"{i}remove_redun_get_put.svg"))
 
-            new_cfg = self.testing_new_improved_whole_vm_RDA_deadassignment_elimination(new_cfg, proj,  keep_sp_changes_dae=keep_sp_changes_dae)
+            new_cfg = self.testing_new_improved_whole_vm_RDA_deadassignment_elimination(
+                new_cfg, proj, keep_sp_changes_dae=keep_sp_changes_dae
+            )
             self.draw_graph(new_cfg, self.artifacts.path(f"{i}whole_cfg_deadassignment_elimination.svg"))
 
-            new_cfg = self._eliminate_dead_assignments(new_cfg, proj,  keep_sp_changes_dae=keep_sp_changes_dae)
+            new_cfg = self._eliminate_dead_assignments(new_cfg, proj, keep_sp_changes_dae=keep_sp_changes_dae)
             self.draw_graph(new_cfg, self.artifacts.path(f"dae_{i}_result.svg"))
 
             new_cfg = self.remove_useless_jump_instructions(new_cfg, keep_sp_changes_dae=keep_sp_changes_dae)
@@ -1505,27 +1748,42 @@ class VMDeobfuscation(Analysis):
         pickled_file_name = self.artifacts.path("pickled_final_cfg")
         new_cfg = self.pickle_dump_load_cfg(new_cfg, pickled_file_name, DUMP)
 
-
         if self.virtualizer == "themida":
             new_cfg = self.remove_call_to_next_addr(new_cfg)
 
-            new_cfg = self.remove_push_ret(new_cfg, proj, start_addr=start_addr, start_state=None, decomp_function_addresses=decomp_function_addresses)
+            new_cfg = self.remove_push_ret(
+                new_cfg,
+                proj,
+                start_addr=start_addr,
+                start_state=None,
+                decomp_function_addresses=decomp_function_addresses,
+            )
 
             for i in range(35):
                 self._pass_changed = False
-                new_cfg = self.testing_new_improved_whole_vm_RDA_deadassignment_elimination(new_cfg, proj,  keep_sp_changes_dae=keep_sp_changes_dae)
+                new_cfg = self.testing_new_improved_whole_vm_RDA_deadassignment_elimination(
+                    new_cfg, proj, keep_sp_changes_dae=keep_sp_changes_dae
+                )
                 self.draw_graph(new_cfg, self.artifacts.path(f"{i}whole_cfg_deadassignment_elimination.svg"))
 
-                new_cfg = self._eliminate_dead_assignments(new_cfg, proj,  keep_sp_changes_dae=keep_sp_changes_dae)
+                new_cfg = self._eliminate_dead_assignments(new_cfg, proj, keep_sp_changes_dae=keep_sp_changes_dae)
                 self.draw_graph(new_cfg, self.artifacts.path(f"dae_cake_{i}_result.svg"))
 
                 new_cfg = self.remove_redundant_store_load(new_cfg, proj, start_state=start_state)
 
                 new_cfg = self.remove_redundant_assignment(new_cfg, proj, start_state=start_state)
 
-                new_cfg = self.join_basic_blocks(new_cfg, proj, start_addr=start_addr, start_state=None, skip_call_ret=skip_call_ret)
+                new_cfg = self.join_basic_blocks(
+                    new_cfg, proj, start_addr=start_addr, start_state=None, skip_call_ret=skip_call_ret
+                )
 
-                new_cfg = self.remove_push_ret(new_cfg, proj, start_addr=start_addr, start_state=None, decomp_function_addresses=decomp_function_addresses)
+                new_cfg = self.remove_push_ret(
+                    new_cfg,
+                    proj,
+                    start_addr=start_addr,
+                    start_state=None,
+                    decomp_function_addresses=decomp_function_addresses,
+                )
 
                 if self._converged():
                     break
@@ -1535,8 +1793,7 @@ class VMDeobfuscation(Analysis):
             pickled_file_name = self.artifacts.path("pickled_beyond_final_cfg")
             new_cfg = self.pickle_dump_load_cfg(new_cfg, pickled_file_name, DUMP)
 
-
-            self.draw_graph(new_cfg,self.artifacts.path("before_beyond.svg"))
+            self.draw_graph(new_cfg, self.artifacts.path("before_beyond.svg"))
 
             new_cfg = self.CAS_to_mov_simplification(new_cfg, proj)
 
@@ -1548,16 +1805,21 @@ class VMDeobfuscation(Analysis):
 
                 new_cfg = self._eliminate_dead_assignments(new_cfg, proj, keep_sp_changes_dae=keep_sp_changes_dae)
 
-                new_cfg = self.testing_new_improved_whole_vm_RDA_deadassignment_elimination(new_cfg, proj,
-                                                                                            keep_sp_changes_dae=keep_sp_changes_dae)
+                new_cfg = self.testing_new_improved_whole_vm_RDA_deadassignment_elimination(
+                    new_cfg, proj, keep_sp_changes_dae=keep_sp_changes_dae
+                )
 
                 new_cfg = self.remove_redundant_store_load(new_cfg, proj, start_state=start_state)
 
                 new_cfg = self.remove_redundant_Get_Put(new_cfg, proj, start_state=start_state)
 
-                new_cfg = self.join_basic_blocks(new_cfg, proj, start_addr=start_addr, start_state=None, skip_call_ret=skip_call_ret)
+                new_cfg = self.join_basic_blocks(
+                    new_cfg, proj, start_addr=start_addr, start_state=None, skip_call_ret=skip_call_ret
+                )
 
-                self.draw_graph(new_cfg, self.artifacts.path(f"{i}block_arithmetic_simplifications_using_dep_graph.svg"))
+                self.draw_graph(
+                    new_cfg, self.artifacts.path(f"{i}block_arithmetic_simplifications_using_dep_graph.svg")
+                )
 
                 if self._converged():
                     break
@@ -1578,19 +1840,27 @@ class VMDeobfuscation(Analysis):
             new_cfg = self.remove_segment_selector_vex_inst(new_cfg)
 
         pickled_file_name = self.artifacts.path("calls_as_rets")
-        with open(pickled_file_name, 'rb') as calls_as_rets_pickle:
+        with open(pickled_file_name, "rb") as calls_as_rets_pickle:
             calls_as_rets = pickle.load(calls_as_rets_pickle)
 
         self.draw_graph_flag = True
 
         if _project_bool_attr(self.project, "vm_deob_draw_final_svg", False):
-            self.draw_graph(new_cfg, self.artifacts.path("final_result.svg"), without_insts=False, super_graph_only=False)
+            self.draw_graph(
+                new_cfg, self.artifacts.path("final_result.svg"), without_insts=False, super_graph_only=False
+            )
 
-        self.try_decompilation(new_cfg, decomp_start_end_node_str, decomp_function_addresses=decomp_function_addresses,
-                               decomp_function_prototypes=decomp_function_prototypes, semantic_verf_hooks=semantic_verf_hooks,
-                               decomp_main_func_prototype=decomp_main_func_prototype, calls_as_rets=calls_as_rets,
-                               allow_global_dead_ass_elim=allow_global_dead_ass_elim, ail_propagator_init_values=ail_propagator_init_values)
-
+        self.try_decompilation(
+            new_cfg,
+            decomp_start_end_node_str,
+            decomp_function_addresses=decomp_function_addresses,
+            decomp_function_prototypes=decomp_function_prototypes,
+            semantic_verf_hooks=semantic_verf_hooks,
+            decomp_main_func_prototype=decomp_main_func_prototype,
+            calls_as_rets=calls_as_rets,
+            allow_global_dead_ass_elim=allow_global_dead_ass_elim,
+            ail_propagator_init_values=ail_propagator_init_values,
+        )
 
         self.draw_graph(new_cfg, self.artifacts.path("final_result_enc_addr.svg"))
 
@@ -1729,8 +1999,7 @@ class VMDeobfuscation(Analysis):
         if not _project_bool_attr(self.project, "vm_deob_skip_unchanged_nodes", True):
             return False
         seen = self._node_seen.get((pass_name, node))
-        return seen is not None and seen[0] == self._coarse_epoch and \
-            seen[1] >= self._node_dirty.get(node, -1)
+        return seen is not None and seen[0] == self._coarse_epoch and seen[1] >= self._node_dirty.get(node, -1)
 
     def _mark_node_clean(self, pass_name, node, epoch, counter):
         """Record a no-op examination. `epoch` and `counter` are the values from before the pass examined the node."""
@@ -1824,8 +2093,7 @@ class VMDeobfuscation(Analysis):
                             cfg.graph.remove_node(removed_node)
 
                     # Remove all Exit statements from the branch point
-                    new_stmts = [stmt for stmt in node.irsb.statements
-                                 if not isinstance(stmt, pyvex.stmt.Exit)]
+                    new_stmts = [stmt for stmt in node.irsb.statements if not isinstance(stmt, pyvex.stmt.Exit)]
                     node.irsb.statements = new_stmts
 
                     # Set unconditional next target
@@ -1890,7 +2158,7 @@ class VMDeobfuscation(Analysis):
                 cur_block,
                 track_tmps=True,
                 track_consts=False,
-                observation_points=[('node', node.addr, OP_AFTER)],
+                observation_points=[("node", node.addr, OP_AFTER)],
                 vm_deobfuscation=True,
             )
             rd.model.liveness.def_to_liveness = None
@@ -1909,8 +2177,8 @@ class VMDeobfuscation(Analysis):
                 """
                 filtered = []
                 for u in uses or []:
-                    cl = getattr(u, 'codeloc', u)
-                    if getattr(cl, 'stmt_idx', None) is None:
+                    cl = getattr(u, "codeloc", u)
+                    if getattr(cl, "stmt_idx", None) is None:
                         filtered.append(u)
                     else:
                         if cl.stmt_idx not in removed_stmt_idxs:
@@ -1921,11 +2189,10 @@ class VMDeobfuscation(Analysis):
                 """Filter a set of Definition objects so only keep those not already removed."""
                 out = set()
                 for d in defs_set:
-                    si = getattr(d.codeloc, 'stmt_idx', None)
+                    si = getattr(d.codeloc, "stmt_idx", None)
                     if si is None or si not in removed_stmt_idxs:
                         out.add(d)
                 return out
-
 
             # Iterate until no more new eliminations (fixed point) using the same RD
             while True:
@@ -1934,14 +2201,14 @@ class VMDeobfuscation(Analysis):
 
                 # Recompute used_tmp_indices *considering only non-removed uses*
                 used_tmp_indices = set()
-                for tmp_idx, tmp_uses in (getattr(live_defs, 'tmp_uses', {}) or {}).items():
+                for tmp_idx, tmp_uses in (getattr(live_defs, "tmp_uses", {}) or {}).items():
                     filt = _filter_uses_excluding_removed(tmp_uses)
                     if filt:
                         used_tmp_indices.add(tmp_idx)
 
                 # Scan all defs; if their only remaining uses are in removed stmts (or none), mark stmt dead
                 for d in all_defs:
-                    si = getattr(d.codeloc, 'stmt_idx', None)
+                    si = getattr(d.codeloc, "stmt_idx", None)
                     if isinstance(d.codeloc, ExternalCodeLocation) or d.dummy:
                         continue
                     if si is None or si in removed_stmt_idxs:
@@ -1972,28 +2239,24 @@ class VMDeobfuscation(Analysis):
                             if keep_sp_changes_dae and d.atom.reg_offset == self.project.arch.sp_offset:
                                 continue
                             try:
-                                vs = live_defs.registers.load(
-                                    d.atom.reg_offset, size=d.atom.size
-                                )
+                                vs = live_defs.registers.load(d.atom.reg_offset, size=d.atom.size)
                             except SimMemoryMissingError:
                                 vs = None
 
                         elif isinstance(d.atom, atoms.MemoryLocation) and isinstance(d.atom.addr, SpOffset):
                             stack_addr = live_defs.stack_offset_to_stack_addr(d.atom.addr.offset)
                             try:
-                                vs = live_defs.stack.load(
-                                    stack_addr, size=d.atom.size, endness=d.atom.endness
-                                )
+                                vs = live_defs.stack.load(stack_addr, size=d.atom.size, endness=d.atom.endness)
                             except SimMemoryMissingError:
                                 vs = None
 
-                        elif isinstance(d.atom, atoms.MemoryLocation) and \
-                                isinstance(node.irsb.statements[si], pyvex.stmt.Store) and \
-                                isinstance(node.irsb.statements[si].addr, pyvex.expr.Const):
+                        elif (
+                            isinstance(d.atom, atoms.MemoryLocation)
+                            and isinstance(node.irsb.statements[si], pyvex.stmt.Store)
+                            and isinstance(node.irsb.statements[si].addr, pyvex.expr.Const)
+                        ):
                             try:
-                                vs = live_defs.memory.load(
-                                    d.atom.addr, size=d.atom.size, endness=d.atom.endness
-                                )
+                                vs = live_defs.memory.load(d.atom.addr, size=d.atom.size, endness=d.atom.endness)
                             except SimMemoryMissingError:
                                 vs = None
                         else:
@@ -2070,8 +2333,11 @@ class VMDeobfuscation(Analysis):
                     continue
                 elif isinstance(stmt, pyvex.stmt.AbiHint) and idx == len(cur_block.vex.statements) - 1:
                     continue
-                elif isinstance(stmt, pyvex.stmt.IMark) and idx + 1 < len(cur_block.vex.statements) and \
-                        isinstance(cur_block.vex.statements[idx + 1], (pyvex.stmt.IMark, pyvex.stmt.AbiHint)):
+                elif (
+                    isinstance(stmt, pyvex.stmt.IMark)
+                    and idx + 1 < len(cur_block.vex.statements)
+                    and isinstance(cur_block.vex.statements[idx + 1], (pyvex.stmt.IMark, pyvex.stmt.AbiHint))
+                ):
                     continue
 
                 # Constant-guard Exit pruning + CFG surgery (unchanged logic)
@@ -2096,7 +2362,10 @@ class VMDeobfuscation(Analysis):
                         succs = list(dsa_new_model.graph.successors(node))
                         if len(succs) == 2:
                             for succ in succs:
-                                if succ.addr == node.irsb.next.con.value and node.irsb.next.con.block_id == succ.block_id:
+                                if (
+                                    succ.addr == node.irsb.next.con.value
+                                    and node.irsb.next.con.block_id == succ.block_id
+                                ):
                                     edge_to_remove_node = succ
                             dsa_new_model.graph.remove_edge(node, edge_to_remove_node)
                             nodes_to_remove = nodes_to_remove.union(remove_path(dsa_new_model, start_node))
@@ -2114,14 +2383,16 @@ class VMDeobfuscation(Analysis):
                     for pred in preds:
                         pred_edge_data = dsa_new_model.graph.get_edge_data(pred, node)
                         if not pred.is_simprocedure:
-                            dsa_new_model.graph.add_edge(pred, succ, jumpkind=pred_edge_data['jumpkind'])
+                            dsa_new_model.graph.add_edge(pred, succ, jumpkind=pred_edge_data["jumpkind"])
                             if len(pred.irsb.statements) > 0 and isinstance(pred.irsb.statements[-1], pyvex.stmt.Exit):
                                 if pred.irsb.statements[-1].dst.block_id == node.block_id:
                                     pred.irsb.statements[-1].dst = node.irsb.next.con
                                 else:
                                     pred.irsb.next = node.irsb.next
-                                if pred.irsb.next.con.block_id == pred.irsb.statements[-1].dst.block_id and \
-                                        pred.irsb.statements[-1].dst.value == pred.irsb.next.con.value:
+                                if (
+                                    pred.irsb.next.con.block_id == pred.irsb.statements[-1].dst.block_id
+                                    and pred.irsb.statements[-1].dst.value == pred.irsb.next.con.value
+                                ):
                                     pred.irsb.statements = pred.irsb.statements[:-1]
                             else:
                                 pred.irsb.next = node.irsb.next
@@ -2142,7 +2413,7 @@ class VMDeobfuscation(Analysis):
                     nxt=node.irsb.next,
                     direct_next=node.irsb.direct_next,
                     jumpkind=node.irsb.jumpkind,
-                    size=node.irsb.size
+                    size=node.irsb.size,
                 )
 
         dsa_new_model.graph.remove_nodes_from(nodes_to_remove)
@@ -2164,6 +2435,7 @@ class VMDeobfuscation(Analysis):
                 state.options.discard(opt)  # drop the key entirely
                 removed.append(opt)
         return removed
+
     def vmp_remove_bt_rdtsc_insts(self, cfg, inst_to_remove, rdtsc_ins_addr):
         for node in cfg.nodes():
             if not node.is_simprocedure:
@@ -2171,17 +2443,17 @@ class VMDeobfuscation(Analysis):
                 for stmt_idx, stmt in enumerate(node.irsb.statements):
                     if isinstance(stmt, pyvex.stmt.IMark) and stmt.addr in inst_to_remove:
                         skip = True
-                    elif isinstance(stmt, pyvex.stmt.IMark) and not(stmt.addr in inst_to_remove):
+                    elif isinstance(stmt, pyvex.stmt.IMark) and not (stmt.addr in inst_to_remove):
                         skip = False
                     if skip and isinstance(stmt, pyvex.stmt.Store):
                         # the stores in bt* insts are not tracked by RDA, because the addrs has been crafted using shift and AND operations possibly
-                        #removing just the store instrs is enough, as rest will be removed by dead assignment elimination
+                        # removing just the store instrs is enough, as rest will be removed by dead assignment elimination
                         to_remove.add(stmt_idx)
 
                 for stmt_idx, stmt in enumerate(node.irsb.statements):
                     if isinstance(stmt, pyvex.stmt.IMark) and stmt.addr in rdtsc_ins_addr:
                         skip = True
-                    elif isinstance(stmt, pyvex.stmt.IMark) and not(stmt.addr in rdtsc_ins_addr):
+                    elif isinstance(stmt, pyvex.stmt.IMark) and not (stmt.addr in rdtsc_ins_addr):
                         skip = False
 
                     if skip:
@@ -2191,24 +2463,27 @@ class VMDeobfuscation(Analysis):
                 for stmt_idx, stmt in enumerate(node.irsb.statements):
                     if stmt_idx not in to_remove:
                         new_statements.append(stmt)
-                node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                                   node.irsb.addr,
-                                                   statements=new_statements,
-                                                   tyenv=node.irsb.tyenv,
-                                                   nxt=node.irsb.next,
-                                                   direct_next=node.irsb.direct_next,
-                                                   jumpkind=node.irsb.jumpkind,
-                                                   size=node.irsb.size)
+                node.irsb = pyvex.IRSB.empty_block(
+                    node.irsb.arch,
+                    node.irsb.addr,
+                    statements=new_statements,
+                    tyenv=node.irsb.tyenv,
+                    nxt=node.irsb.next,
+                    direct_next=node.irsb.direct_next,
+                    jumpkind=node.irsb.jumpkind,
+                    size=node.irsb.size,
+                )
         return cfg
+
     def inst_count(self, cfg):
-        count=0
+        count = 0
         for node in cfg.nodes():
             if not node.is_simprocedure:
                 for stmt in node.irsb.statements:
                     if isinstance(stmt, pyvex.stmt.IMark):
-                        count+=1
+                        count += 1
 
-        with self.artifacts.open('inst_count.txt', 'w') as f:
+        with self.artifacts.open("inst_count.txt", "w") as f:
             f.write(str(count))
 
     def log_timing_results(self):
@@ -2218,18 +2493,17 @@ class VMDeobfuscation(Analysis):
 
         l.info("block memo: %r", dict(self._block_memo_stats))
         timestr = time.strftime("%Y%m%d_%H%M%S")
-        log_file_name = self.artifacts.path('logs/total_time_' + timestr + ".log")
+        log_file_name = self.artifacts.path("logs/total_time_" + timestr + ".log")
 
-        with open(log_file_name, 'w') as f:
+        with open(log_file_name, "w") as f:
             for key, value in total_time.items():
-                f.write(str(key)+": " + str(value) + "\n")
+                f.write(str(key) + ": " + str(value) + "\n")
 
         timestr = time.strftime("%Y%m%d_%H%M%S")
-        log_file_name = self.artifacts.path('logs/time_distribution_' + timestr + ".log")
-        with open(log_file_name, 'w') as f:
+        log_file_name = self.artifacts.path("logs/time_distribution_" + timestr + ".log")
+        with open(log_file_name, "w") as f:
             for key, value in time_distribution.items():
-                f.write(str(key)+": " + str(value) + "\n")
-
+                f.write(str(key) + ": " + str(value) + "\n")
 
     def merge_symbolic_expr_locations(self, all_symbolic_expr_locations, cur_symbolic_expr_locations):
 
@@ -2245,25 +2519,28 @@ class VMDeobfuscation(Analysis):
         for node in cfg.graph.nodes():
             if not node.is_simprocedure:
                 last_stmt = node.irsb.statements[-1]
-                if isinstance(last_stmt, pyvex.stmt.Put) and \
-                    last_stmt.offset == self.project.arch.registers['ip'][0] and \
-                    isinstance(last_stmt.data, pyvex.expr.Const) and \
-                    isinstance(node.irsb.next, pyvex.expr.Const) and \
-                    last_stmt.data.result_size(node.irsb.tyenv) == self.project.arch.bits:
-
+                if (
+                    isinstance(last_stmt, pyvex.stmt.Put)
+                    and last_stmt.offset == self.project.arch.registers["ip"][0]
+                    and isinstance(last_stmt.data, pyvex.expr.Const)
+                    and isinstance(node.irsb.next, pyvex.expr.Const)
+                    and last_stmt.data.result_size(node.irsb.tyenv) == self.project.arch.bits
+                ):
                     self._note_change(node)
                     new_statements = node.irsb.statements[:-1]
-                    node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                                       node.irsb.addr,
-                                                       statements=new_statements,
-                                                       tyenv=node.irsb.tyenv,
-                                                       nxt=node.irsb.next,
-                                                       direct_next=node.irsb.direct_next,
-                                                       jumpkind=node.irsb.jumpkind,
-                                                       size=node.irsb.size)
-
+                    node.irsb = pyvex.IRSB.empty_block(
+                        node.irsb.arch,
+                        node.irsb.addr,
+                        statements=new_statements,
+                        tyenv=node.irsb.tyenv,
+                        nxt=node.irsb.next,
+                        direct_next=node.irsb.direct_next,
+                        jumpkind=node.irsb.jumpkind,
+                        size=node.irsb.size,
+                    )
 
         return cfg
+
     @logtime
     def split_redundant_branch_themida(self, cfg):
         #                     node_A (guard_cond_A)
@@ -2284,7 +2561,7 @@ class VMDeobfuscation(Analysis):
         # TODO: ensure the guard is same and no writes happen between the first and second guard to the values used by the check
 
         # the start_node, the end_node and the offset to add to the vm_vpc
-        to_split_nodes =[]
+        to_split_nodes = []
 
         for node in cfg.graph.nodes():
             exit_flag = False
@@ -2298,11 +2575,11 @@ class VMDeobfuscation(Analysis):
                 for succ in succs:
                     cur_node = succ
                     no_nodes_in_branch = 0
-                    while (len(list(cfg.graph.predecessors(cur_node))) < 2):
+                    while len(list(cfg.graph.predecessors(cur_node))) < 2:
                         if len(list(cfg.graph.successors(cur_node))) == 0:
                             exit_flag = True
                             break
-                        no_nodes_in_branch+=1
+                        no_nodes_in_branch += 1
                         cur_node = list(cfg.graph.successors(cur_node))[0]
                     if exit_flag:
                         break
@@ -2336,8 +2613,8 @@ class VMDeobfuscation(Analysis):
                         for succ in succs:
                             cur_node = succ
                             no_nodes_in_branch = 0
-                            while (len(list(cfg.graph.predecessors(cur_node))) < 2):
-                                no_nodes_in_branch+=1
+                            while len(list(cfg.graph.predecessors(cur_node))) < 2:
+                                no_nodes_in_branch += 1
                                 if len(list(cfg.graph.successors(cur_node))) == 0:
                                     exit_flag = True
                                     break
@@ -2353,33 +2630,37 @@ class VMDeobfuscation(Analysis):
                                     r_branch.append(succ)
 
                         if len(l_branch) == 2 and len(r_branch) == 2:
-                            l_branch.append('l')
-                            r_branch.append('r')
+                            l_branch.append("l")
+                            r_branch.append("r")
                             to_split_nodes.append(l_branch)
                             to_split_nodes.append(r_branch)
 
         return to_split_nodes
+
     @logtime
     def split_redundant_branch_obf(self, cfg, saved_same_guard_cond_to_merge):
         def get_new_node(old_node, new_vm_vpc, cfg):
-            new_block_id = BlockID(old_node.block_id.addr, old_node.block_id.callsite_tuples,
-                                   old_node.block_id.jump_type, new_vm_vpc)
+            new_block_id = BlockID(
+                old_node.block_id.addr, old_node.block_id.callsite_tuples, old_node.block_id.jump_type, new_vm_vpc
+            )
             # we recorded no arrival for this copy, and the block id may also be the name of another explored block
             self.project.vm_entry_seeds[new_block_id] = None
-            new_cur_node = VMCFGENode(old_node.addr,
-                                    old_node.size,
-                                    cfg,
-                                    simprocedure_name=old_node.simprocedure_name,
-                                    no_ret=old_node.no_ret,
-                                    function_address=old_node.function_address,
-                                    block_id=new_block_id,
-                                    vm_vpc=new_vm_vpc,
-                                    irsb=copy.deepcopy(old_node.irsb),
-                                    instruction_addrs=copy.copy(old_node.instruction_addrs),
-                                    thumb=copy.copy(old_node.thumb),
-                                    byte_string=copy.copy(old_node.byte_string),
-                                    is_syscall=old_node.is_syscall,
-                                    name=copy.copy(old_node.name))
+            new_cur_node = VMCFGENode(
+                old_node.addr,
+                old_node.size,
+                cfg,
+                simprocedure_name=old_node.simprocedure_name,
+                no_ret=old_node.no_ret,
+                function_address=old_node.function_address,
+                block_id=new_block_id,
+                vm_vpc=new_vm_vpc,
+                irsb=copy.deepcopy(old_node.irsb),
+                instruction_addrs=copy.copy(old_node.instruction_addrs),
+                thumb=copy.copy(old_node.thumb),
+                byte_string=copy.copy(old_node.byte_string),
+                is_syscall=old_node.is_syscall,
+                name=copy.copy(old_node.name),
+            )
             return new_cur_node
 
         def remove_if_stmt(node):
@@ -2389,15 +2670,16 @@ class VMDeobfuscation(Analysis):
                     l.warning("Unexpected state")
                     new_stmts.append(stmt)
 
-            node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                               node.irsb.addr,
-                                               statements=new_stmts,
-                                               tyenv=node.irsb.tyenv,
-                                               nxt=node.irsb.next,
-                                               direct_next=node.irsb.direct_next,
-                                               jumpkind=node.irsb.jumpkind,
-                                               size=node.irsb.size)
-
+            node.irsb = pyvex.IRSB.empty_block(
+                node.irsb.arch,
+                node.irsb.addr,
+                statements=new_stmts,
+                tyenv=node.irsb.tyenv,
+                nxt=node.irsb.next,
+                direct_next=node.irsb.direct_next,
+                jumpkind=node.irsb.jumpkind,
+                size=node.irsb.size,
+            )
 
         nodes_to_remove = set()
 
@@ -2425,7 +2707,7 @@ class VMDeobfuscation(Analysis):
                 nodes_to_remove.add(succ)
                 new_succ = get_new_node(succ, succ.block_id.vm_vpc + vpc_offset, cfg)
                 prev_edge_data = cfg.graph.get_edge_data(old_node, succ)
-                cfg.graph.add_edge(cur_node, new_succ, jumpkind=prev_edge_data['jumpkind'])
+                cfg.graph.add_edge(cur_node, new_succ, jumpkind=prev_edge_data["jumpkind"])
                 ## add to _nodes and _node_by_addr
                 cfg.add_node(new_succ.block_id, new_succ)
 
@@ -2439,7 +2721,7 @@ class VMDeobfuscation(Analysis):
             assert len(list(cfg.graph.successors(old_node))) == 1
 
             prev_edge_data = cfg.graph.get_edge_data(succ, list(cfg.graph.successors(old_node))[0])
-            cfg.graph.add_edge(cur_node, list(cfg.graph.successors(old_node))[0], jumpkind=prev_edge_data['jumpkind'])
+            cfg.graph.add_edge(cur_node, list(cfg.graph.successors(old_node))[0], jumpkind=prev_edge_data["jumpkind"])
 
         for node in nodes_to_remove:
             cfg.graph.remove_node(node)
@@ -2447,6 +2729,7 @@ class VMDeobfuscation(Analysis):
             cfg.remove_node(node.block_id, node)
 
         return cfg
+
     @logtime
     def remove_segment_selector_vex_inst(self, cfg):
         if self.project.arch.bits == 32:
@@ -2457,12 +2740,20 @@ class VMDeobfuscation(Analysis):
                 new_statements = []
                 for stmt in node.irsb.statements:
                     new_stmt = stmt
-                    if isinstance(stmt, pyvex.stmt.WrTmp) and isinstance(stmt.data, pyvex.expr.CCall) and stmt.data.cee.name == "x86g_use_seg_selector":
+                    if (
+                        isinstance(stmt, pyvex.stmt.WrTmp)
+                        and isinstance(stmt.data, pyvex.expr.CCall)
+                        and stmt.data.cee.name == "x86g_use_seg_selector"
+                    ):
                         if stmt.data.args[2].con.value == 0 and isinstance(stmt.data.args[3], pyvex.expr.RdTmp):
-                            if node.irsb.tyenv.lookup(stmt.data.args[3].tmp) == "Ity_I32" and stmt.data.ret_type == "Ity_I64":
-                                new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.Unop("Iop_32Uto64", [stmt.data.args[3]]))
+                            if (
+                                node.irsb.tyenv.lookup(stmt.data.args[3].tmp) == "Ity_I32"
+                                and stmt.data.ret_type == "Ity_I64"
+                            ):
+                                new_stmt = pyvex.stmt.WrTmp(
+                                    stmt.tmp, pyvex.expr.Unop("Iop_32Uto64", [stmt.data.args[3]])
+                                )
                     new_statements.append(new_stmt)
-
 
                 node.irsb.statements = new_statements
 
@@ -2484,7 +2775,9 @@ class VMDeobfuscation(Analysis):
         parts = (
             self.start_addr,
             self.vm_start_addr,
-            tuple(sorted(self.deobfuscation_end_addr)) if isinstance(self.deobfuscation_end_addr, (list, tuple, set)) else self.deobfuscation_end_addr,
+            tuple(sorted(self.deobfuscation_end_addr))
+            if isinstance(self.deobfuscation_end_addr, (list, tuple, set))
+            else self.deobfuscation_end_addr,
             self.deobfuscation_start_addr,
             tuple(self.vm_function_extent) if self.vm_function_extent else None,
             tuple(sorted(self.vm_entry_sites)) if self.vm_entry_sites else None,
@@ -2502,13 +2795,32 @@ class VMDeobfuscation(Analysis):
     # The project attributes that the checkpointed phases set and later phases read. We save these project attributes
     # in a checkpoint.
     _CHECKPOINT_PROJECT_ATTRS = (
-        "merger_top_dict_debug", "symbolizer_top_expr_values", "to_symbolize", "load_addr_mba_to_jump_addr_mapping",
-        "new_block_id_embed_dict", "enc_stmt_addr_to_original", "simprocedures_to_remove", "global_counter",
-        "bt_ins_addrs", "rdtsc_ins_addrs", "unsolvable_expr_cache", "split_same_ips_block_addrs",
-        "same_ip_split_guards", "vm_select_load_deltas", "symbolic_reads", "loop_start_nodes",
-        "vpc_reg_at_merge_points", "semantically_same_branch_points", "updated_block_id_map",
-        "existing_vpc_values", "composite_vpc_values", "composite_vpc_by_pair", "composite_vpc_owners",
-        "vip_at_block_entry", "vm_entry_seeds", "vm_seed_contexts",
+        "merger_top_dict_debug",
+        "symbolizer_top_expr_values",
+        "to_symbolize",
+        "load_addr_mba_to_jump_addr_mapping",
+        "new_block_id_embed_dict",
+        "enc_stmt_addr_to_original",
+        "simprocedures_to_remove",
+        "global_counter",
+        "bt_ins_addrs",
+        "rdtsc_ins_addrs",
+        "unsolvable_expr_cache",
+        "split_same_ips_block_addrs",
+        "same_ip_split_guards",
+        "vm_select_load_deltas",
+        "symbolic_reads",
+        "loop_start_nodes",
+        "vpc_reg_at_merge_points",
+        "semantically_same_branch_points",
+        "updated_block_id_map",
+        "existing_vpc_values",
+        "composite_vpc_values",
+        "composite_vpc_by_pair",
+        "composite_vpc_owners",
+        "vip_at_block_entry",
+        "vm_entry_seeds",
+        "vm_seed_contexts",
         "rep_movsb_addr",
         "vm_sp_start_value",
     )
@@ -2562,8 +2874,9 @@ class VMDeobfuscation(Analysis):
             before = getattr(self, "_checkpoint_hooked_before", None) or set()
             saved = {
                 "cfg": cfg,
-                "project_attrs": {a: getattr(self.project, a) for a in self._CHECKPOINT_PROJECT_ATTRS
-                                  if hasattr(self.project, a)},
+                "project_attrs": {
+                    a: getattr(self.project, a) for a in self._CHECKPOINT_PROJECT_ATTRS if hasattr(self.project, a)
+                },
                 "hooks": {a: p for a, p in self.project._sim_procedures.items() if a not in before},
                 "functions": dict(self.project.kb.functions.items()),
                 "callgraph_edges": list(self.project.kb.functions.callgraph.edges(keys=True, data=True)),
@@ -2571,13 +2884,18 @@ class VMDeobfuscation(Analysis):
             tmp = path + ".part"
             with open(tmp, "wb") as fp:
                 pickle.dump(saved, fp)
-            os.replace(tmp, path)          # we never leave a half-written checkpoint behind
+            os.replace(tmp, path)  # we never leave a half-written checkpoint behind
             l.warning("checkpoint: saved %r (%d nodes)", name, cfg.graph.number_of_nodes())
         except Exception:
             l.warning("checkpoint: could not save %r", name, exc_info=True)
         return cfg
 
-    def pickle_dump_load_cfg(self, cfg, pickled_file_name, dump_or_load=None,):
+    def pickle_dump_load_cfg(
+        self,
+        cfg,
+        pickled_file_name,
+        dump_or_load=None,
+    ):
         if dump_or_load is None:
             return
 
@@ -2588,7 +2906,7 @@ class VMDeobfuscation(Analysis):
             if not _project_bool_attr(self.project, "vm_deob_dump_cfg_pickles", False):
                 return cfg
             try:
-                with open(pickled_file_name,'wb') as final_cfg_pickle:
+                with open(pickled_file_name, "wb") as final_cfg_pickle:
                     pickle.dump(cfg, final_cfg_pickle)
             except (pickle.PicklingError, TypeError, AttributeError, RecursionError, OSError):
                 l.warning("error while dumping pickle")
@@ -2613,9 +2931,18 @@ class VMDeobfuscation(Analysis):
         return new_cfg
 
     @logtime
-    def try_decompilation(self, new_cfg, decomp_start_end_node_str=None, decomp_function_addresses=None, decomp_function_prototypes=None,
-                          semantic_verf_hooks=[], decomp_main_func_prototype=None, calls_as_rets={}, allow_global_dead_ass_elim=False,
-                          ail_propagator_init_values=None):
+    def try_decompilation(
+        self,
+        new_cfg,
+        decomp_start_end_node_str=None,
+        decomp_function_addresses=None,
+        decomp_function_prototypes=None,
+        semantic_verf_hooks=[],
+        decomp_main_func_prototype=None,
+        calls_as_rets={},
+        allow_global_dead_ass_elim=False,
+        ail_propagator_init_values=None,
+    ):
         decomp_function_addresses = decomp_function_addresses if decomp_function_addresses is not None else {}
         decomp_function_prototypes = decomp_function_prototypes if decomp_function_prototypes is not None else {}
         visited_nodes = {}
@@ -2627,7 +2954,7 @@ class VMDeobfuscation(Analysis):
             end_points = None
         end_node_block_ids = []
         node_stack = []
-        start_node= None
+        start_node = None
         roots = []
         for cur_node in new_cfg.nodes():
             # If the decomp start end node str is provided then use that
@@ -2660,8 +2987,14 @@ class VMDeobfuscation(Analysis):
                     ", ".join(hex(n.addr) for n in roots[:8]),
                     start_node.addr,
                 )
-        VM_1_func = Function(self.project.kb.functions, self.convert_addr_to_int(start_node.addr, start_node.block_id), 'VM_1', None, is_simprocedure=False)
-        #set the calling convention
+        VM_1_func = Function(
+            self.project.kb.functions,
+            self.convert_addr_to_int(start_node.addr, start_node.block_id),
+            "VM_1",
+            None,
+            is_simprocedure=False,
+        )
+        # set the calling convention
         VM_1_func.calling_convention = self.project.factory.cc()
         # prototype for toy samples
         VM_1_func.prototype = _script_prototype(decomp_main_func_prototype, self.project.arch)
@@ -2684,7 +3017,9 @@ class VMDeobfuscation(Analysis):
             if not node.is_simprocedure:
                 for stmt_idx, stmt in enumerate(node.irsb.statements):
                     if isinstance(stmt, pyvex.stmt.IMark) and stmt.addr in calls_as_rets:
-                        calls_as_rets[self.convert_addr_to_int(node.addr, node.block_id, stmt_idx)] = calls_as_rets[stmt.addr]
+                        calls_as_rets[self.convert_addr_to_int(node.addr, node.block_id, stmt_idx)] = calls_as_rets[
+                            stmt.addr
+                        ]
 
         # These are the end nodes that are native rets. Every end node, including a VM exit, becomes an Ijk_Ret leaf.
         native_ret_addrs = set()
@@ -2702,19 +3037,24 @@ class VMDeobfuscation(Analysis):
                 continue
 
             # new block_id for cur_node
-            new_cur_node, calls_as_rets = self.create_new_node_with_block_id_addr(cur_node, decomp_model, new_cfg, new_block_id_embed_dict,
-                                                                   end_node_block_ids,
-                                                                   decomp_function_addresses=decomp_function_addresses,
-                                                                   calls_as_rets=calls_as_rets)
+            new_cur_node, calls_as_rets = self.create_new_node_with_block_id_addr(
+                cur_node,
+                decomp_model,
+                new_cfg,
+                new_block_id_embed_dict,
+                end_node_block_ids,
+                decomp_function_addresses=decomp_function_addresses,
+                calls_as_rets=calls_as_rets,
+            )
             if str(cur_node) == traversal_start_node or (traversal_start_node is None and cur_node is start_node):
                 VM_1_func.startpoint = new_cur_node
             if len(new_cfg.nodes()) == 1:
-                #ONLY ONE NODE IN THE FUNCTION
+                # ONLY ONE NODE IN THE FUNCTION
                 VM_1_func.register_node(True, new_cur_node)
             for succ in succs:
                 if succ.is_simprocedure:
                     succ_func = None
-                    succ_proc=None
+                    succ_proc = None
                     for name_addr, sim_proc in semantic_verf_hooks:
                         if isinstance(name_addr, str) and succ.name == name_addr:
                             succ_proc = sim_proc
@@ -2722,16 +3062,17 @@ class VMDeobfuscation(Analysis):
                             succ_proc = sim_proc
 
                     if succ_proc:
-                        succ_func=self.project.kb.functions.function(succ.addr, create=True)
+                        succ_func = self.project.kb.functions.function(succ.addr, create=True)
                         # get the prototype from the sim procedure
                         succ_func.prototype = _hooked_callee_prototype(succ_proc, self.project.arch)
                         succ_func.calling_convention = succ_proc.cc
                     else:
                         # probably a Nop simprocedure so we try to get the prototype from the hooks
-                        succ_func=self.project.kb.functions.function(succ.addr, create=True)
+                        succ_func = self.project.kb.functions.function(succ.addr, create=True)
                         # get the prototype from the hooks
-                        succ_func.prototype = _hooked_callee_prototype(self.project.hooked_by(succ_func.addr),
-                                                                       self.project.arch)
+                        succ_func.prototype = _hooked_callee_prototype(
+                            self.project.hooked_by(succ_func.addr), self.project.arch
+                        )
                         succ_func.calling_convention = self.project.hooked_by(succ_func.addr).cc
                         if succ_func.calling_convention is None:
                             succ_func.calling_convention = self.project.factory.cc()
@@ -2753,31 +3094,36 @@ class VMDeobfuscation(Analysis):
                         )
                         continue
 
-                    #special check for exit() loops, which we ignore
+                    # special check for exit() loops, which we ignore
                     if sim_proc_succ[0] is succ and succ_func.name == "exit":
                         continue
-                    new_succ, calls_as_rets = self.create_new_node_with_block_id_addr(sim_proc_succ[0], decomp_model, new_cfg,
-                                                                       new_block_id_embed_dict,
-                                                                       end_node_block_ids,
-                                                                       decomp_function_addresses=decomp_function_addresses,
-                                                                       calls_as_rets=calls_as_rets)
+                    new_succ, calls_as_rets = self.create_new_node_with_block_id_addr(
+                        sim_proc_succ[0],
+                        decomp_model,
+                        new_cfg,
+                        new_block_id_embed_dict,
+                        end_node_block_ids,
+                        decomp_function_addresses=decomp_function_addresses,
+                        calls_as_rets=calls_as_rets,
+                    )
 
                     VM_1_func.call_to(new_cur_node, succ_func, new_succ)
                     VM_1_func.return_from_call(succ_func, new_succ)
 
                     continue
                 elif succ.addr in decomp_function_addresses:
-                    succ_func = self.project.kb.functions.function(succ.addr, decomp_function_addresses[succ.addr][1], create=True)
+                    succ_func = self.project.kb.functions.function(
+                        succ.addr, decomp_function_addresses[succ.addr][1], create=True
+                    )
                     succ_func.is_simprocedure = False
 
                     succ_func.calling_convention = self.project.factory.cc()
 
                     if succ.addr in decomp_function_prototypes:
                         script_proto = _script_prototype(decomp_function_prototypes[succ.addr], self.project.arch)
-                        self.project.kb.callsite_prototypes.set_prototype(new_cur_node.addr,
-                                                                          self.project.factory.cc(),
-                                                                          script_proto,
-                                                                          manual=True)
+                        self.project.kb.callsite_prototypes.set_prototype(
+                            new_cur_node.addr, self.project.factory.cc(), script_proto, manual=True
+                        )
                         succ_func.prototype = script_proto
 
                     if succ_func.prototype:
@@ -2796,25 +3142,32 @@ class VMDeobfuscation(Analysis):
 
                         if cur_func_node.addr in decomp_function_addresses[succ.addr][0]:
                             func_ret_node = new_cfg.get_successors(cur_func_node)[0]
-                            new_func_ret_node, calls_as_rets = self.create_new_node_with_block_id_addr(func_ret_node, decomp_model, new_cfg,
-                                                                               new_block_id_embed_dict,
-                                                                                end_node_block_ids,
-                                                                               decomp_function_addresses=decomp_function_addresses,
-                                                                                calls_as_rets=calls_as_rets)
+                            new_func_ret_node, calls_as_rets = self.create_new_node_with_block_id_addr(
+                                func_ret_node,
+                                decomp_model,
+                                new_cfg,
+                                new_block_id_embed_dict,
+                                end_node_block_ids,
+                                decomp_function_addresses=decomp_function_addresses,
+                                calls_as_rets=calls_as_rets,
+                            )
                             VM_1_func.call_to(new_cur_node, succ_func, new_func_ret_node)
                             VM_1_func.return_from_call(succ_func, new_func_ret_node)
                             node_stack = [func_ret_node] + node_stack
                             continue
 
-
                         func_stack = new_cfg.get_successors(cur_func_node) + func_stack
                     continue
 
-
-                new_succ, calls_as_rets = self.create_new_node_with_block_id_addr(succ, decomp_model, new_cfg, new_block_id_embed_dict,
-                                                                   end_node_block_ids,
-                                                                   decomp_function_addresses=decomp_function_addresses,
-                                                                   calls_as_rets=calls_as_rets)
+                new_succ, calls_as_rets = self.create_new_node_with_block_id_addr(
+                    succ,
+                    decomp_model,
+                    new_cfg,
+                    new_block_id_embed_dict,
+                    end_node_block_ids,
+                    decomp_function_addresses=decomp_function_addresses,
+                    calls_as_rets=calls_as_rets,
+                )
                 if succ.block_id in end_node_block_ids and self._is_native_ret(succ):
                     native_ret_addrs.add(new_succ.addr)
                 VM_1_func.transit_to(new_cur_node, new_succ)
@@ -2828,22 +3181,34 @@ class VMDeobfuscation(Analysis):
                     VM_1_func.mark_ret_site(list(VM_1_func.transition_graph.predecessors(node))[0])
 
         mark_return_endpoints(VM_1_func, native_ret_addrs)
-        l.info("VM_1: return endpoints %s; other end nodes %s",
-               sorted(hex(a) for a in native_ret_addrs),
-               sorted(hex(n.addr) for n in VM_1_func.transition_graph.nodes()
-                      if VM_1_func.transition_graph.out_degree(n) == 0 and n.addr not in native_ret_addrs))
+        l.info(
+            "VM_1: return endpoints %s; other end nodes %s",
+            sorted(hex(a) for a in native_ret_addrs),
+            sorted(
+                hex(n.addr)
+                for n in VM_1_func.transition_graph.nodes()
+                if VM_1_func.transition_graph.out_degree(n) == 0 and n.addr not in native_ret_addrs
+            ),
+        )
 
         # we log how many nodes of the deobfuscated graph VM_1 covers, and warn when VM_1 is truncated
         _cfg_nodes = new_cfg.graph.number_of_nodes()
         _visited = len(visited_nodes)
-        l.info("VM_1: visited %d of %d deobfuscated CFG nodes (%d end nodes)",
-               _visited, _cfg_nodes, len(end_node_block_ids))
+        l.info(
+            "VM_1: visited %d of %d deobfuscated CFG nodes (%d end nodes)",
+            _visited,
+            _cfg_nodes,
+            len(end_node_block_ids),
+        )
         if _cfg_nodes and _visited * 4 < _cfg_nodes:
             l.warning(
                 "VM_1 covers only %d of %d deobfuscated CFG nodes; the decompiled output will be "
                 "missing most of the devirtualized code. Check the traversal start node (%#x) and "
                 "the %d end nodes.",
-                _visited, _cfg_nodes, start_node.addr, len(end_node_block_ids),
+                _visited,
+                _cfg_nodes,
+                start_node.addr,
+                len(end_node_block_ids),
             )
         self.project.new_block_id_embed_dict = new_block_id_embed_dict
 
@@ -2877,12 +3242,17 @@ class VMDeobfuscation(Analysis):
         # The dump keeps the plain-folded VEX and the entry seeds. The reader of the dump applies the seeded fold.
         if dump_path:
             from .deobf_writer import dump_decompilation_input
-            dump_decompilation_input(VM_1_func, self.project, dump_path,
-                                     calls_as_rets=calls_as_rets,
-                                     allow_global_dead_ass_elim=allow_global_dead_ass_elim,
-                                     ail_propagator_init_values=ail_propagator_init_values,
-                                     vm_deobfuscation=True,
-                                     fail_fast=_fail_fast)
+
+            dump_decompilation_input(
+                VM_1_func,
+                self.project,
+                dump_path,
+                calls_as_rets=calls_as_rets,
+                allow_global_dead_ass_elim=allow_global_dead_ass_elim,
+                ail_propagator_init_values=ail_propagator_init_values,
+                vm_deobfuscation=True,
+                fail_fast=_fail_fast,
+            )
             if getattr(self.project, "vm_deob_dump_only", False):
                 l.info("vm_deob_dump_only is set; skipping decompilation")
                 return
@@ -2893,11 +3263,15 @@ class VMDeobfuscation(Analysis):
         # decompiler renders string arguments from the memory data of this model.
         collect_data_references(self.project, self.project.kb, decomp_model, VM_1_func.transition_graph.nodes())
 
-        dec = self.project.analyses.Decompiler(VM_1_func, cfg=decomp_model, calls_as_rets=calls_as_rets,
-                                               allow_global_dead_ass_elim=allow_global_dead_ass_elim,
-                                               ail_propagator_init_values=ail_propagator_init_values,
-                                               vm_deobfuscation=True,
-                                               fail_fast=_fail_fast)
+        dec = self.project.analyses.Decompiler(
+            VM_1_func,
+            cfg=decomp_model,
+            calls_as_rets=calls_as_rets,
+            allow_global_dead_ass_elim=allow_global_dead_ass_elim,
+            ail_propagator_init_values=ail_propagator_init_values,
+            vm_deobfuscation=True,
+            fail_fast=_fail_fast,
+        )
         self.decompilation = dec
 
         if dec.codegen is None:
@@ -2920,8 +3294,9 @@ class VMDeobfuscation(Analysis):
         pretty_dump_ail_cfg(dec.clinic.cc_graph, self.project, output=self.artifacts.path("ail_cfg.pickle"))
 
         import pickle
+
         pickled_file_name = self.artifacts.path("raw_ail_pickle.pickle")
-        with open(pickled_file_name, 'wb') as f:
+        with open(pickled_file_name, "wb") as f:
             pickle.dump(dec.clinic.cc_graph, f)
 
     @logtime
@@ -2938,37 +3313,53 @@ class VMDeobfuscation(Analysis):
                 if isinstance(stmt, pyvex.stmt.IMark):
                     cur_ins_addr = stmt.addr
                 if isinstance(stmt, pyvex.stmt.CAS):
-                    bbl=self.project.factory.block(cur_ins_addr, num_inst=1)
+                    bbl = self.project.factory.block(cur_ins_addr, num_inst=1)
                     cas_ins = bbl.disassembly.insns[0]
                     if cas_ins.mnemonic == "xchg":
-                        new_stmts.append(pyvex.stmt.WrTmp(stmt.oldLo, pyvex.expr.Load(stmt.endness, node.irsb.tyenv.lookup(stmt.oldLo), stmt.addr)))
+                        new_stmts.append(
+                            pyvex.stmt.WrTmp(
+                                stmt.oldLo, pyvex.expr.Load(stmt.endness, node.irsb.tyenv.lookup(stmt.oldLo), stmt.addr)
+                            )
+                        )
                         new_stmts.append(pyvex.stmt.Store(stmt.addr, stmt.dataLo, stmt.endness))
                         continue
 
                 new_stmts.append(stmt)
             if len(new_stmts) != len(node.irsb.statements):
                 self._note_change(node)
-            node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                               node.irsb.addr,
-                                               statements=new_stmts,
-                                               tyenv=node.irsb.tyenv,
-                                               nxt=node.irsb.next,
-                                               direct_next=node.irsb.direct_next,
-                                               jumpkind=node.irsb.jumpkind,
-                                               size=node.irsb.size)
+            node.irsb = pyvex.IRSB.empty_block(
+                node.irsb.arch,
+                node.irsb.addr,
+                statements=new_stmts,
+                tyenv=node.irsb.tyenv,
+                nxt=node.irsb.next,
+                direct_next=node.irsb.direct_next,
+                jumpkind=node.irsb.jumpkind,
+                size=node.irsb.size,
+            )
 
         return cfg
+
     def emulated_stack_pointer_tracker(self, cfg, proj, start_state=None, start_addr=None):
-        start_state = proj.factory.blank_state(addr=start_addr, add_options={angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS, angr.sim_options.DO_CCALLS})
+        start_state = proj.factory.blank_state(
+            addr=start_addr,
+            add_options={
+                angr.sim_options.REPLACEMENT_SOLVER,
+                angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS,
+                angr.sim_options.DO_CCALLS,
+            },
+        )
         actual_stack_end = start_state.solver.eval(start_state.regs.sp)
         start_state.regs.sp = start_state.solver.BVS("precon_sp", proj.arch.bits)
         start_state.preconstrainer.preconstrain(actual_stack_end, start_state.regs.sp)
         l.debug("Preconstrained SP: %s", start_state.regs.sp)
-        new_model = self.new_model_graph(cfg.graph, proj, 'stack_pointer_tracker')
+        new_model = self.new_model_graph(cfg.graph, proj, "stack_pointer_tracker")
         new_model._nodes_by_addr[self.start_addr][0].input_state = start_state
-        spt = proj.analyses.EmulatedStackPointerTracker(model=new_model, keep_state=True, iropt_level=1,
-                                                   resolve_indirect_jumps=True)
+        spt = proj.analyses.EmulatedStackPointerTracker(
+            model=new_model, keep_state=True, iropt_level=1, resolve_indirect_jumps=True
+        )
         return spt
+
     def create_virtualized_func_svg(self, virt_func, decomp_function_addresses):
         for i in range(1):
             all_nodes = list(virt_func.transition_graph.nodes())
@@ -2991,8 +3382,10 @@ class VMDeobfuscation(Analysis):
                 virt_func.add_graph_edge(preds[0], succs[0])
 
         for edge in list(virt_func.transition_graph.edges()):
-            if 'type' in virt_func.transition_graph.get_edge_data(edge[0], edge[1]) \
-                    and virt_func.transition_graph.get_edge_data(edge[0], edge[1])['type'] == 'fake_return':
+            if (
+                "type" in virt_func.transition_graph.get_edge_data(edge[0], edge[1])
+                and virt_func.transition_graph.get_edge_data(edge[0], edge[1])["type"] == "fake_return"
+            ):
                 virt_func.remove_edge(edge[0], edge[1])
 
         A = nx.nx_agraph.to_agraph(as_networkx(virt_func.transition_graph))
@@ -3027,11 +3420,7 @@ class VMDeobfuscation(Analysis):
         at a VM exit.
         """
         irsb = getattr(node, "irsb", None)
-        return (
-            irsb is not None
-            and irsb.jumpkind == "Ijk_Ret"
-            and getattr(node.block_id, "vm_vpc", None) is None
-        )
+        return irsb is not None and irsb.jumpkind == "Ijk_Ret" and getattr(node.block_id, "vm_vpc", None) is None
 
     def _retarget_early_exits(self, irsb, last_exit_idx, successors):
         """
@@ -3061,9 +3450,16 @@ class VMDeobfuscation(Analysis):
             remaining.remove(reached[0])
         return statements, remaining
 
-    def create_new_node_with_block_id_addr(self, old_node, new_model, old_graph, new_block_id_embed_dict, end_node_block_ids,
-                                           decomp_function_addresses=[],
-                                           calls_as_rets={}):
+    def create_new_node_with_block_id_addr(
+        self,
+        old_node,
+        new_model,
+        old_graph,
+        new_block_id_embed_dict,
+        end_node_block_ids,
+        decomp_function_addresses=[],
+        calls_as_rets={},
+    ):
         if old_node.block_id in new_block_id_embed_dict:
             return new_block_id_embed_dict[old_node.block_id], calls_as_rets
 
@@ -3082,16 +3478,26 @@ class VMDeobfuscation(Analysis):
             new_jumpkind = "Ijk_Ret"
 
         elif len(successors) != 0:
-            if old_node.irsb.jumpkind in ["Ijk_Ret", "Ijk_Boring"] and (successors[0].is_simprocedure or successors[0].addr in decomp_function_addresses):
+            if old_node.irsb.jumpkind in ["Ijk_Ret", "Ijk_Boring"] and (
+                successors[0].is_simprocedure or successors[0].addr in decomp_function_addresses
+            ):
                 new_jumpkind = "Ijk_Call"
 
             elif old_node.irsb.jumpkind == "Ijk_Call":
                 if len(successors) > 1:
                     l.warning("Unexpected state")
-                elif len(successors) == 1 and not successors[0].is_simprocedure and successors[0].addr not in decomp_function_addresses:
+                elif (
+                    len(successors) == 1
+                    and not successors[0].is_simprocedure
+                    and successors[0].addr not in decomp_function_addresses
+                ):
                     new_jumpkind = "Ijk_Boring"
 
-            elif old_node.irsb.jumpkind == "Ijk_Ret" and not successors[0].is_simprocedure and successors[0].addr not in decomp_function_addresses:
+            elif (
+                old_node.irsb.jumpkind == "Ijk_Ret"
+                and not successors[0].is_simprocedure
+                and successors[0].addr not in decomp_function_addresses
+            ):
                 new_jumpkind = "Ijk_Boring"
 
             orig_exit_stmt, orig_exit_stmt_idx = self.find_exit_stmt(old_node.irsb)
@@ -3124,11 +3530,15 @@ class VMDeobfuscation(Analysis):
                     true_addr = pyvex.expr.Const(U64(true_addr_int))
                     false_addr_enc = self.convert_addr_to_int(successors[1].addr, successors[1].block_id)
                     jmp_tmp_no = old_node.irsb.next.tmp
-                    cmp_stmt = pyvex.stmt.WrTmp(cmp_tmp_no, pyvex.expr.Binop("Iop_CmpEQ64", [true_addr, pyvex.expr.RdTmp(jmp_tmp_no)]))
-                    new_exit_stmt = pyvex.stmt.Exit(pyvex.expr.RdTmp(cmp_tmp_no),
-                                    U64(true_addr_enc),
-                                    "Ijk_Boring",
-                                    self.project.arch.registers['ip'][0])
+                    cmp_stmt = pyvex.stmt.WrTmp(
+                        cmp_tmp_no, pyvex.expr.Binop("Iop_CmpEQ64", [true_addr, pyvex.expr.RdTmp(jmp_tmp_no)])
+                    )
+                    new_exit_stmt = pyvex.stmt.Exit(
+                        pyvex.expr.RdTmp(cmp_tmp_no),
+                        U64(true_addr_enc),
+                        "Ijk_Boring",
+                        self.project.arch.registers["ip"][0],
+                    )
 
                     new_statements = new_statements + [cmp_stmt, new_exit_stmt]
                     new_next = pyvex.expr.Const(U64(false_addr_enc))
@@ -3137,19 +3547,22 @@ class VMDeobfuscation(Analysis):
                     false_addr_enc = self.convert_addr_to_int(successors[1].addr, successors[1].block_id)
 
                     jmp_tmp_no = old_node.irsb.next.tmp
-                    cmp_stmt = pyvex.stmt.WrTmp(cmp_tmp_no, pyvex.expr.Binop("Iop_CmpEQ32",
-                                                                             [true_addr, pyvex.expr.RdTmp(jmp_tmp_no)]))
-                    new_exit_stmt = pyvex.stmt.Exit(pyvex.expr.RdTmp(cmp_tmp_no),
-                                                U32(true_addr_enc),
-                                                "Ijk_Boring",
-                                                self.project.arch.registers['ip'][0])
+                    cmp_stmt = pyvex.stmt.WrTmp(
+                        cmp_tmp_no, pyvex.expr.Binop("Iop_CmpEQ32", [true_addr, pyvex.expr.RdTmp(jmp_tmp_no)])
+                    )
+                    new_exit_stmt = pyvex.stmt.Exit(
+                        pyvex.expr.RdTmp(cmp_tmp_no),
+                        U32(true_addr_enc),
+                        "Ijk_Boring",
+                        self.project.arch.registers["ip"][0],
+                    )
 
                     new_statements = new_statements + [cmp_stmt, new_exit_stmt]
                     new_next = pyvex.expr.Const(U32(false_addr_enc))
                 else:
                     l.warning("Unexpected state")
 
-                old_node.irsb.tyenv.types.append('Ity_I1')
+                old_node.irsb.tyenv.types.append("Ity_I1")
 
             elif len(branch_successors) == 2 and orig_exit_stmt and (not same_ip or is_same_ip_branch(old_node.irsb)):
                 # For existing branches we need to replace the addrs with the new hashed addresses
@@ -3193,12 +3606,16 @@ class VMDeobfuscation(Analysis):
 
                 # a synthetic address is as wide as the architecture, so we pick the constant type by `arch.bits`
                 addr_const = U64 if self.project.arch.bits == 64 else U32
-                new_exit_stmt = pyvex.stmt.Exit(pyvex.expr.RdTmp(orig_exit_stmt.guard.tmp),
-                                            addr_const(true_addr_int),
-                                            "Ijk_Boring",
-                                            self.project.arch.registers['ip'][0])
+                new_exit_stmt = pyvex.stmt.Exit(
+                    pyvex.expr.RdTmp(orig_exit_stmt.guard.tmp),
+                    addr_const(true_addr_int),
+                    "Ijk_Boring",
+                    self.project.arch.registers["ip"][0],
+                )
                 new_next = pyvex.expr.Const(addr_const(false_addr_int))
-                new_statements = new_statements[:orig_exit_stmt_idx] + [new_exit_stmt] + new_statements[orig_exit_stmt_idx+1:]
+                new_statements = (
+                    new_statements[:orig_exit_stmt_idx] + [new_exit_stmt] + new_statements[orig_exit_stmt_idx + 1 :]
+                )
 
         elif len(successors) == 0 and old_node.irsb.jumpkind == "Ijk_Call":
             new_jumpkind = "Ijk_Ret"
@@ -3237,29 +3654,33 @@ class VMDeobfuscation(Analysis):
             for stmt in new_statements:
                 if isinstance(stmt, pyvex.stmt.IMark):
                     last_ins_addr = stmt.addr
-            calls_as_rets[last_ins_addr]="Ijk_Ret"
+            calls_as_rets[last_ins_addr] = "Ijk_Ret"
 
-        new_irsb= pyvex.IRSB.empty_block(old_node.irsb.arch,
-                                           new_addr,
-                                           statements=new_statements,
-                                           tyenv=old_node.irsb.tyenv,
-                                           nxt=new_next,
-                                           direct_next=old_node.irsb.direct_next,
-                                           jumpkind=new_jumpkind,
-                                           size=synthetic_size)
-        new_cur_node = VMCFGENode(new_addr,
-                                synthetic_size,
-                                new_model,
-                                simprocedure_name=old_node.simprocedure_name,
-                                no_ret=old_node.no_ret,
-                                function_address=old_node.function_address,
-                                block_id=old_node.block_id,
-                                irsb=new_irsb,
-                                instruction_addrs=synthetic_ins_addrs or old_node.instruction_addrs,
-                                thumb=old_node.thumb,
-                                byte_string=old_node.byte_string,
-                                is_syscall=old_node.is_syscall,
-                                name=old_node.name)
+        new_irsb = pyvex.IRSB.empty_block(
+            old_node.irsb.arch,
+            new_addr,
+            statements=new_statements,
+            tyenv=old_node.irsb.tyenv,
+            nxt=new_next,
+            direct_next=old_node.irsb.direct_next,
+            jumpkind=new_jumpkind,
+            size=synthetic_size,
+        )
+        new_cur_node = VMCFGENode(
+            new_addr,
+            synthetic_size,
+            new_model,
+            simprocedure_name=old_node.simprocedure_name,
+            no_ret=old_node.no_ret,
+            function_address=old_node.function_address,
+            block_id=old_node.block_id,
+            irsb=new_irsb,
+            instruction_addrs=synthetic_ins_addrs or old_node.instruction_addrs,
+            thumb=old_node.thumb,
+            byte_string=old_node.byte_string,
+            is_syscall=old_node.is_syscall,
+            name=old_node.name,
+        )
         new_block_id_embed_dict[old_node.block_id] = new_cur_node
         return new_cur_node, calls_as_rets
 
@@ -3297,8 +3718,12 @@ class VMDeobfuscation(Analysis):
         for node in cfg.nodes():
             if node.is_simprocedure:
                 continue
-            if node.irsb.jumpkind == "Ijk_Call" and isinstance(node.irsb.statements[-1], pyvex.stmt.Store) and \
-                    isinstance(node.irsb.statements[-1].data, pyvex.expr.Const) and isinstance(node.irsb.next, pyvex.expr.Const):
+            if (
+                node.irsb.jumpkind == "Ijk_Call"
+                and isinstance(node.irsb.statements[-1], pyvex.stmt.Store)
+                and isinstance(node.irsb.statements[-1].data, pyvex.expr.Const)
+                and isinstance(node.irsb.next, pyvex.expr.Const)
+            ):
                 if node.irsb.statements[-1].data.con.value == node.irsb.next.con.value:
                     node.irsb.jumpkind = "Ijk_Boring"
                     self._note_change(node)
@@ -3332,10 +3757,22 @@ class VMDeobfuscation(Analysis):
         return new_cfg, calls_as_rets
 
     @logtime
-    def symbolizer(self, cfg, proj, start_addr, q, start_state=None, options=None,
-                             prev_symbolic_expr_locations=None, vm_vpc=None,
-                             return_symbolic_expr_locations_blockwise=None, new_cfg=None, prev_unroll_vm_addrs=None,
-                   do_replacements=False, constant_prop_level=0):
+    def symbolizer(
+        self,
+        cfg,
+        proj,
+        start_addr,
+        q,
+        start_state=None,
+        options=None,
+        prev_symbolic_expr_locations=None,
+        vm_vpc=None,
+        return_symbolic_expr_locations_blockwise=None,
+        new_cfg=None,
+        prev_unroll_vm_addrs=None,
+        do_replacements=False,
+        constant_prop_level=0,
+    ):
         self.project.prev_symbolic_expr_locations = prev_symbolic_expr_locations
         l.debug("Doing constant propagation or symbolizing")
         new_model = cfg
@@ -3349,26 +3786,30 @@ class VMDeobfuscation(Analysis):
             initial_input_state = start_state.copy()
         else:
             l.debug("Using blank state!")
-            initial_input_state = proj.factory.blank_state(addr=start_addr, mode="fastpath",
-                                                           add_options={'REPLACEMENT_SOLVER', 'REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS', 'DO_CCALLS',
-                                                                        'SYMBOL_FILL_UNCONSTRAINED_REGISTERS',
-                                                                        'SYMBOL_FILL_UNCONSTRAINED_MEMORY',
-                                                                        'TOP_LIST_REGISTERS_SYMBOLIZER',
-                                                                        'TOP_LIST_MEMORY_SYMBOLIZER'})  # 'REPLACEMENT_SOLVER' removed to test the spped without replacements
+            initial_input_state = proj.factory.blank_state(
+                addr=start_addr,
+                mode="fastpath",
+                add_options={
+                    "REPLACEMENT_SOLVER",
+                    "REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS",
+                    "DO_CCALLS",
+                    "SYMBOL_FILL_UNCONSTRAINED_REGISTERS",
+                    "SYMBOL_FILL_UNCONSTRAINED_MEMORY",
+                    "TOP_LIST_REGISTERS_SYMBOLIZER",
+                    "TOP_LIST_MEMORY_SYMBOLIZER",
+                },
+            )  # 'REPLACEMENT_SOLVER' removed to test the spped without replacements
 
             repl = claripy.SolverReplacement(auto_replace=False, timeout=1200000, ignore_annotations=True)
 
-            initial_input_state.register_plugin('solver', angr.state_plugins.solver.SimSolver(repl))
+            initial_input_state.register_plugin("solver", angr.state_plugins.solver.SimSolver(repl))
 
             repl = claripy.SolverReplacement(auto_replace=False, timeout=1200000, ignore_annotations=True)
 
-            initial_input_state.register_plugin(
-                'partial_symbolic_constraint_solver',
-                AndingSimSolver(repl)
-            )
+            initial_input_state.register_plugin("partial_symbolic_constraint_solver", AndingSimSolver(repl))
 
             if proj.arch.bits == 32:
-                initial_input_state.registers.store('ss', 0)
+                initial_input_state.registers.store("ss", 0)
 
             # preconstrain the stack pointer
             # we use the sp that the CFG was traced with, so that both agree on the alignment of the stack
@@ -3381,37 +3822,42 @@ class VMDeobfuscation(Analysis):
             initial_input_state.partial_symbolic_constraint_solver.add(initial_input_state.regs.sp == actual_stack_end)
             # We do not add this to replacements so that it does not replace sp in symbolizer(making it a constant), when performing the replacemnts
             # on the regs and temps to replace the symb_unconstained to state_split_cond variables (in _perform_vex_expr_Load)
-            initial_input_state.globals['sp_constraint'] = initial_input_state.regs.sp == actual_stack_end
-            initial_input_state.globals['sp_start_value'] = actual_stack_end
-            initial_input_state.globals['concretized_load_addr_dict'] = {}
-            initial_input_state.globals['replaced_asts_str'] = {}
-            initial_input_state.globals['existing_mba_split_constraints'] = []
-            initial_input_state.globals['mba_locs'] = {}
-            initial_input_state.globals['constant_prop_level'] = constant_prop_level
-            initial_input_state.globals['same_sp_merged'] = False
-            initial_input_state.globals['no_one_soln_cache'] = {}
-            initial_input_state.globals['no_constraints_solver'] = claripy.SolverReplacement(auto_replace=False, timeout=500000, ignore_annotations=True)
+            initial_input_state.globals["sp_constraint"] = initial_input_state.regs.sp == actual_stack_end
+            initial_input_state.globals["sp_start_value"] = actual_stack_end
+            initial_input_state.globals["concretized_load_addr_dict"] = {}
+            initial_input_state.globals["replaced_asts_str"] = {}
+            initial_input_state.globals["existing_mba_split_constraints"] = []
+            initial_input_state.globals["mba_locs"] = {}
+            initial_input_state.globals["constant_prop_level"] = constant_prop_level
+            initial_input_state.globals["same_sp_merged"] = False
+            initial_input_state.globals["no_one_soln_cache"] = {}
+            initial_input_state.globals["no_constraints_solver"] = claripy.SolverReplacement(
+                auto_replace=False, timeout=500000, ignore_annotations=True
+            )
 
             def preconstrain_return_value(state):
-                if state.inspect.simprocedure_name == "malloc" and state.inspect.simprocedure_result is not None and not state.solver.symbolic(
-                        state.inspect.simprocedure_result):
+                if (
+                    state.inspect.simprocedure_name == "malloc"
+                    and state.inspect.simprocedure_result is not None
+                    and not state.solver.symbolic(state.inspect.simprocedure_result)
+                ):
                     value = state.solver.eval(state.inspect.simprocedure_result)
                     state.inspect.simprocedure_result = state.solver.BVS("return_val", 64)
                     state.preconstrainer.preconstrain(value, state.inspect.simprocedure_result)
                 return
 
             ### preconstraining return values of library calls like malloc
-            initial_input_state.inspect.add_breakpoint('simprocedure', BP(BP_AFTER, action=preconstrain_return_value))
+            initial_input_state.inspect.add_breakpoint("simprocedure", BP(BP_AFTER, action=preconstrain_return_value))
 
         if do_replacements:
-            initial_input_state.globals['is_constant_propagation'] = True
-            initial_input_state.globals['is_symbolizer'] = False
+            initial_input_state.globals["is_constant_propagation"] = True
+            initial_input_state.globals["is_symbolizer"] = False
             # a global that the program assigns at run time is not the constant zero that the image holds
             symbolize_uninitialized_data(initial_input_state, proj)
 
         else:
-            initial_input_state.globals['is_constant_propagation'] = False
-            initial_input_state.globals['is_symbolizer'] = True
+            initial_input_state.globals["is_constant_propagation"] = False
+            initial_input_state.globals["is_symbolizer"] = True
 
         ####### Adding breakpoints
         def annotate_stack_read_value(state):
@@ -3422,13 +3868,15 @@ class VMDeobfuscation(Analysis):
                         is_stack_touched = True
                         break
             if is_stack_touched:
-                state.inspect.mem_read_expr = annotate_with_new_replacements(state, state.inspect.mem_read_expr,
-                                                                             StackTouchedAnnotation(1))
+                state.inspect.mem_read_expr = annotate_with_new_replacements(
+                    state, state.inspect.mem_read_expr, StackTouchedAnnotation(1)
+                )
+
         self.remove_action_tracking(initial_input_state)
 
-
         symbolizer_start_nodes = [
-            node for node in new_model._nodes_by_addr[start_addr]
+            node
+            for node in new_model._nodes_by_addr[start_addr]
             if node.addr == start_addr and node.block_id.vm_vpc == vm_vpc
         ]
         if len(symbolizer_start_nodes) != 1:
@@ -3451,7 +3899,9 @@ class VMDeobfuscation(Analysis):
             proj.unhook(func_addr)
             proj.hook(func_addr, repl_sim_proc)
 
-        prop = proj.analyses.Symbolizer(graph=new_cfg_graph, iropt_level=1, start=symbolizer_start_node, max_iterations=2)
+        prop = proj.analyses.Symbolizer(
+            graph=new_cfg_graph, iropt_level=1, start=symbolizer_start_node, max_iterations=2
+        )
 
         for func_addr, orig_sim_proc, repl_sim_proc in self.constant_prop_func_replacements:
             proj.unhook(func_addr)
@@ -3469,49 +3919,64 @@ class VMDeobfuscation(Analysis):
 
                     for stmt, repl_pair in value.items():
                         for old, new in repl_pair.items():
-                            if not(isinstance(new, str) and new == "TOP"):
+                            if not (isinstance(new, str) and new == "TOP"):
                                 ## This is for the next expression
                                 if stmt.stmt_idx == -2:
                                     node.irsb.next = new
                                 else:
                                     new_stmts[stmt.stmt_idx].replace_expression({old: new})
 
-
         l.debug("Done")
         return new_model, prop.symbolic_expr_locations
 
     @logtime
-    def symbolify_exprs(self, proj, symbolic_expr_locations, start_addr=None, start_state=None, cfg_fast_graph=None, remove_insts=None, avoid_runs=None, unroll_same_vpc_loop=False, exploration_memo=None):
-        start_state.globals['to_use_symbolic_exprs'] = []
-        start_state.globals['expr_loc_map'] = {}
+    def symbolify_exprs(
+        self,
+        proj,
+        symbolic_expr_locations,
+        start_addr=None,
+        start_state=None,
+        cfg_fast_graph=None,
+        remove_insts=None,
+        avoid_runs=None,
+        unroll_same_vpc_loop=False,
+        exploration_memo=None,
+    ):
+        start_state.globals["to_use_symbolic_exprs"] = []
+        start_state.globals["expr_loc_map"] = {}
         self.project.prev_symbolic_expr_locations = symbolic_expr_locations
         self.remove_action_tracking(start_state)
         if exploration_memo is not None:
             exploration_memo.begin_pass()
-        cfg = proj.analyses.CFGVMDeobfuscation(fail_fast=True,
-                                               data_sensitive=True,
-                                               starts=(start_addr,),
-                                               initial_state=start_state,
-                                               max_iterations=1,
-                                               resolve_indirect_jumps=False,
-                                               keep_state=False,
-                                               state_add_options={angr.sim_options.DO_CCALLS, angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS},
-                                               iropt_level=1,
-                                               cfg_fast_graph=cfg_fast_graph,
-                                               avoid_runs=avoid_runs,
-                                               remove_insts=remove_insts,
-                                               start_deobfuscation_immediately=self.start_deobfuscation_immediately,
-                                               deobfuscation_start_addr=self.deobfuscation_start_addr,
-                                               deobfuscation_end_addr = self.deobfuscation_end_addr,
-                                               vm_function_extent=self.vm_function_extent,
-                                               vm_entry_sites=self.vm_entry_sites,
-                                               nodes_to_prune=self.nodes_to_prune,
-                                               unroll_same_vpc_loop=unroll_same_vpc_loop,
-                                               hook_other_functions=self.hook_other_functions,
-                                               remove_vmp_semantically_same_branch=self.remove_vmp_semantically_same_branch,
-                                               artifacts_dir=self.artifacts.dir,
-                                               exploration_memo=exploration_memo,
-                                               )
+        cfg = proj.analyses.CFGVMDeobfuscation(
+            fail_fast=True,
+            data_sensitive=True,
+            starts=(start_addr,),
+            initial_state=start_state,
+            max_iterations=1,
+            resolve_indirect_jumps=False,
+            keep_state=False,
+            state_add_options={
+                angr.sim_options.DO_CCALLS,
+                angr.sim_options.REPLACEMENT_SOLVER,
+                angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS,
+            },
+            iropt_level=1,
+            cfg_fast_graph=cfg_fast_graph,
+            avoid_runs=avoid_runs,
+            remove_insts=remove_insts,
+            start_deobfuscation_immediately=self.start_deobfuscation_immediately,
+            deobfuscation_start_addr=self.deobfuscation_start_addr,
+            deobfuscation_end_addr=self.deobfuscation_end_addr,
+            vm_function_extent=self.vm_function_extent,
+            vm_entry_sites=self.vm_entry_sites,
+            nodes_to_prune=self.nodes_to_prune,
+            unroll_same_vpc_loop=unroll_same_vpc_loop,
+            hook_other_functions=self.hook_other_functions,
+            remove_vmp_semantically_same_branch=self.remove_vmp_semantically_same_branch,
+            artifacts_dir=self.artifacts.dir,
+            exploration_memo=exploration_memo,
+        )
         self.project.prev_symbolic_expr_locations = None
         self.release_memory(cfg, proj)
 
@@ -3520,7 +3985,7 @@ class VMDeobfuscation(Analysis):
     @logtime
     @detects_changes
     @skip_if_unchanged
-    def remove_push_ret(self, cfg, proj, start_addr, start_state=None,options=None, decomp_function_addresses=None):
+    def remove_push_ret(self, cfg, proj, start_addr, start_state=None, options=None, decomp_function_addresses=None):
         # this pass is to simplify push x, retn to x kind of jumps
         decomp_function_addresses = decomp_function_addresses if decomp_function_addresses is not None else {}
         for node in cfg.graph.nodes():
@@ -3528,12 +3993,24 @@ class VMDeobfuscation(Analysis):
                 continue
             _clean_epoch, _clean_counter = self._coarse_epoch, self._change_counter
             # this is to replace any indirect jumps to a simprocedure with a direct jump, should I do this for all jumps/calls?
-            if not node.is_simprocedure and isinstance(node.irsb.next, pyvex.expr.RdTmp) and len(list(cfg.graph.successors(node))) == 1:
+            if (
+                not node.is_simprocedure
+                and isinstance(node.irsb.next, pyvex.expr.RdTmp)
+                and len(list(cfg.graph.successors(node))) == 1
+            ):
                 self._note_change(node)
                 if self.project.arch.bits == 32:
-                    node.irsb.next = pyvex.expr.Const(DataSensitiveU32(list(cfg.graph.successors(node))[0].addr, list(cfg.graph.successors(node))[0].block_id))
+                    node.irsb.next = pyvex.expr.Const(
+                        DataSensitiveU32(
+                            list(cfg.graph.successors(node))[0].addr, list(cfg.graph.successors(node))[0].block_id
+                        )
+                    )
                 elif self.project.arch.bits == 64:
-                    node.irsb.next = pyvex.expr.Const(DataSensitiveU64(list(cfg.graph.successors(node))[0].addr, list(cfg.graph.successors(node))[0].block_id))
+                    node.irsb.next = pyvex.expr.Const(
+                        DataSensitiveU64(
+                            list(cfg.graph.successors(node))[0].addr, list(cfg.graph.successors(node))[0].block_id
+                        )
+                    )
 
             # this pass is to simplify push x, retn to x kind of jumps
             if not node.is_simprocedure:
@@ -3551,15 +4028,15 @@ class VMDeobfuscation(Analysis):
                             possible_addr = stmt.data.con.value
                             if possible_addr == next_node_addr:
                                 cur_block = angr.Block(node.irsb.addr, project=proj, vex=node.irsb)
-                                rd = self.project.analyses.ReachingDefinitions(cur_block,
-                                                                               track_tmps=True,
-                                                                               track_consts = False,
-                                                                               observation_points=[
-                                                                                   ('node', node.addr, OP_AFTER)],
-                                                                               track_liveness=False,
-                                                                               dep_graph=False,
-                                                                               vm_deobfuscation=True,
-                                                                               )
+                                rd = self.project.analyses.ReachingDefinitions(
+                                    cur_block,
+                                    track_tmps=True,
+                                    track_consts=False,
+                                    observation_points=[("node", node.addr, OP_AFTER)],
+                                    track_liveness=False,
+                                    dep_graph=False,
+                                    vm_deobfuscation=True,
+                                )
                                 all_defs = rd.all_definitions
                                 flag = 0
 
@@ -3596,7 +4073,7 @@ class VMDeobfuscation(Analysis):
                 if cfg.graph.in_degree(node) == 0 and node.addr == start_addr:
                     sub_graph_to_keep = comp
 
-        new_model = self.new_model_graph(cfg.graph.subgraph(sub_graph_to_keep), self.project, 'keep_only_one')
+        new_model = self.new_model_graph(cfg.graph.subgraph(sub_graph_to_keep), self.project, "keep_only_one")
         return new_model
 
     @logtime
@@ -3611,34 +4088,41 @@ class VMDeobfuscation(Analysis):
             if node.is_simprocedure:
                 continue
 
-            if len(list(new_model.graph.successors(node))) == 1 and isinstance(node.irsb.statements[-1], pyvex.stmt.Exit):
+            if len(list(new_model.graph.successors(node))) == 1 and isinstance(
+                node.irsb.statements[-1], pyvex.stmt.Exit
+            ):
                 self._note_change(node)
                 if node.irsb.statements[-1].dst.value == list(new_model.graph.successors(node))[0].addr:
                     new_statements = node.irsb.statements[:-1]
-                    new_next = pyvex.expr.Const(DataSensitiveU64(node.irsb.statements[-1].dst.value, node.irsb.statements[-1].dst.block_id))
-                    node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                                       node.irsb.addr,
-                                                       statements=new_statements,
-                                                       tyenv=node.irsb.tyenv,
-                                                       nxt=new_next,
-                                                       direct_next=node.irsb.direct_next,
-                                                       jumpkind=node.irsb.jumpkind,
-                                                       size=node.irsb.size)
+                    new_next = pyvex.expr.Const(
+                        DataSensitiveU64(node.irsb.statements[-1].dst.value, node.irsb.statements[-1].dst.block_id)
+                    )
+                    node.irsb = pyvex.IRSB.empty_block(
+                        node.irsb.arch,
+                        node.irsb.addr,
+                        statements=new_statements,
+                        tyenv=node.irsb.tyenv,
+                        nxt=new_next,
+                        direct_next=node.irsb.direct_next,
+                        jumpkind=node.irsb.jumpkind,
+                        size=node.irsb.size,
+                    )
 
                 else:
                     new_statements = node.irsb.statements[:-1]
-                    node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                                       node.irsb.addr,
-                                                       statements=new_statements,
-                                                       tyenv=node.irsb.tyenv,
-                                                       nxt=node.irsb.next,
-                                                       direct_next=node.irsb.direct_next,
-                                                       jumpkind=node.irsb.jumpkind,
-                                                       size=node.irsb.size)
+                    node.irsb = pyvex.IRSB.empty_block(
+                        node.irsb.arch,
+                        node.irsb.addr,
+                        statements=new_statements,
+                        tyenv=node.irsb.tyenv,
+                        nxt=node.irsb.next,
+                        direct_next=node.irsb.direct_next,
+                        jumpkind=node.irsb.jumpkind,
+                        size=node.irsb.size,
+                    )
 
         l.debug("Done")
         return new_model
-
 
     # remove the unnecessary obfuscation added by VEX for the bts, bt and btc instructions
     def remove_vex_bs(self, cfg, proj, start_addr, start_state, orig_cfg):
@@ -3646,10 +4130,10 @@ class VMDeobfuscation(Analysis):
         to_remove_inst_addrs = []
         for orig_cfg_node in orig_cfg.graph.nodes():
             for orig_ins in proj.factory.block(orig_cfg_node.addr).capstone.insns:
-                if orig_ins.mnemonic in ['btc', 'bts', 'bt', 'btr']:
+                if orig_ins.mnemonic in ["btc", "bts", "bt", "btr"]:
                     to_remove_inst_addrs.append(orig_ins.address)
 
-        new_model = self.new_model_graph(cfg.graph, proj, 'remove_vex_bs')
+        new_model = self.new_model_graph(cfg.graph, proj, "remove_vex_bs")
         for node in list(new_model.graph.nodes()):
             if node.is_simprocedure:
                 continue
@@ -3665,7 +4149,6 @@ class VMDeobfuscation(Analysis):
                 if add_to_list == 1 and isinstance(stmt, pyvex.stmt.Store):
                     to_remove_stmt_idxs.append(ind)
 
-
             new_statements = []
             for idx, stmt in enumerate(node.irsb.statements):
                 if idx in to_remove_stmt_idxs:
@@ -3673,26 +4156,32 @@ class VMDeobfuscation(Analysis):
 
                 new_statements.append(stmt)
 
-            node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                               node.irsb.addr,
-                                               statements=new_statements,
-                                               tyenv=node.irsb.tyenv,
-                                               nxt=node.irsb.next,
-                                               direct_next=node.irsb.direct_next,
-                                               jumpkind=node.irsb.jumpkind,
-                                               size=node.irsb.size)
+            node.irsb = pyvex.IRSB.empty_block(
+                node.irsb.arch,
+                node.irsb.addr,
+                statements=new_statements,
+                tyenv=node.irsb.tyenv,
+                nxt=node.irsb.next,
+                direct_next=node.irsb.direct_next,
+                jumpkind=node.irsb.jumpkind,
+                size=node.irsb.size,
+            )
 
         if start_state:
             initial_input_state = start_state
         else:
-            initial_input_state = proj.factory.blank_state(addr=self.start_addr,
-                                                           mode='fastpath',
-                                                           add_options=angr.sim_options.refs | {
-                                                               angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS,
-                                                               angr.sim_options.DO_CCALLS})
+            initial_input_state = proj.factory.blank_state(
+                addr=self.start_addr,
+                mode="fastpath",
+                add_options=angr.sim_options.refs
+                | {
+                    angr.sim_options.REPLACEMENT_SOLVER,
+                    angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS,
+                    angr.sim_options.DO_CCALLS,
+                },
+            )
         l.debug("Done")
         return new_model
-
 
     def _join_chain(self, new_model, cfg, node, skip_call_ret):
         """
@@ -3703,7 +4192,7 @@ class VMDeobfuscation(Analysis):
         pieces, locs = [node.irsb], [(node.addr, node.block_id)]
         jumpkind = node.irsb.jumpkind
         while len(list(new_model.graph.successors(node))) == 1:
-            if skip_call_ret and jumpkind in ['Ijk_Call', 'Ijk_Ret']:
+            if skip_call_ret and jumpkind in ["Ijk_Call", "Ijk_Ret"]:
                 break
             succ = list(new_model.graph.successors(node))[0]
             if len(list(new_model.graph.predecessors(succ))) != 1 or succ.is_simprocedure:
@@ -3714,19 +4203,21 @@ class VMDeobfuscation(Analysis):
             self._note_change(node)
             for succ_of_succ in new_model.graph.successors(succ):
                 edge_data = cfg.graph.get_edge_data(node, succ)
-                new_model.graph.add_edge(node, succ_of_succ, jumpkind=edge_data['jumpkind'])
+                new_model.graph.add_edge(node, succ_of_succ, jumpkind=edge_data["jumpkind"])
             new_model.graph.remove_node(succ)
         if len(pieces) == 1:
             return
         new_stmts, new_types_list, new_next = join_irsb_chain(pieces, locs)
-        node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                           node.irsb.addr,
-                                           statements=new_stmts,
-                                           tyenv=pyvex.block.IRTypeEnv(node.irsb.arch, types=new_types_list),
-                                           nxt=new_next,
-                                           direct_next=pieces[-1].direct_next,
-                                           jumpkind=pieces[-1].jumpkind,
-                                           size=sum(p.size for p in pieces))
+        node.irsb = pyvex.IRSB.empty_block(
+            node.irsb.arch,
+            node.irsb.addr,
+            statements=new_stmts,
+            tyenv=pyvex.block.IRTypeEnv(node.irsb.arch, types=new_types_list),
+            nxt=new_next,
+            direct_next=pieces[-1].direct_next,
+            jumpkind=pieces[-1].jumpkind,
+            size=sum(p.size for p in pieces),
+        )
 
     def _join_with_successor(self, new_model, cfg, node, skip_call_ret):
         """Append the single successor of `node` to `node` if it has no other predecessor. Return True if joined."""
@@ -3735,7 +4226,7 @@ class VMDeobfuscation(Analysis):
             return False
         if node.is_simprocedure or len(list(new_model.graph.successors(node))) != 1:
             return False
-        if skip_call_ret and node.irsb.jumpkind in ['Ijk_Call', 'Ijk_Ret']:
+        if skip_call_ret and node.irsb.jumpkind in ["Ijk_Call", "Ijk_Ret"]:
             return False
         succ = list(new_model.graph.successors(node))[0]
         if len(list(new_model.graph.predecessors(succ))) != 1 or succ.is_simprocedure:
@@ -3744,19 +4235,21 @@ class VMDeobfuscation(Analysis):
             node.irsb, succ.irsb, (node.addr, node.block_id), (succ.addr, succ.block_id)
         )
 
-        node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                          node.irsb.addr,
-                                          statements=new_stmts,
-                                          tyenv=pyvex.block.IRTypeEnv(node.irsb.arch,types=new_types_list),
-                                          nxt=new_next,
-                                          direct_next=succ.irsb.direct_next,
-                                          jumpkind=succ.irsb.jumpkind,
-                                          size=node.irsb.size+succ.irsb.size)
+        node.irsb = pyvex.IRSB.empty_block(
+            node.irsb.arch,
+            node.irsb.addr,
+            statements=new_stmts,
+            tyenv=pyvex.block.IRTypeEnv(node.irsb.arch, types=new_types_list),
+            nxt=new_next,
+            direct_next=succ.irsb.direct_next,
+            jumpkind=succ.irsb.jumpkind,
+            size=node.irsb.size + succ.irsb.size,
+        )
         self._note_change(node)
 
         for succ_of_succ in new_model.graph.successors(succ):
             edge_data = cfg.graph.get_edge_data(node, succ)
-            new_model.graph.add_edge(node, succ_of_succ, jumpkind=edge_data['jumpkind'])
+            new_model.graph.add_edge(node, succ_of_succ, jumpkind=edge_data["jumpkind"])
         new_model.graph.remove_node(succ)
         return True
 
@@ -3786,7 +4279,9 @@ class VMDeobfuscation(Analysis):
         """
         addr = getattr(self.project, "vm_ambiguous_successor_marker", None)
         if addr is None:
-            sym = self.project.loader.extern_object.make_extern("__ambiguous_successor", sym_type=SymbolType.TYPE_OBJECT)
+            sym = self.project.loader.extern_object.make_extern(
+                "__ambiguous_successor", sym_type=SymbolType.TYPE_OBJECT
+            )
             addr = self.project.vm_ambiguous_successor_marker = sym.rebased_addr
         return addr
 
@@ -3812,8 +4307,13 @@ class VMDeobfuscation(Analysis):
                 continue
             if len({s.addr for s in succs}) < len(succs):
                 # an exit refers to its successor by address, so we cannot distinguish successors that share an address
-                l.warning("block %#x has %d successors at %d addresses; not marked: %s", node.addr, len(succs),
-                          len({s.addr for s in succs}), [hex(s.addr) for s in succs])
+                l.warning(
+                    "block %#x has %d successors at %d addresses; not marked: %s",
+                    node.addr,
+                    len(succs),
+                    len({s.addr for s in succs}),
+                    [hex(s.addr) for s in succs],
+                )
                 continue
             marker = self._ambiguous_successor_marker()
             stmts = list(irsb.statements)
@@ -3821,17 +4321,38 @@ class VMDeobfuscation(Analysis):
             for i, succ in enumerate(succs[:-1]):
                 val = tyenv.add("Ity_I8")
                 guard = tyenv.add("Ity_I1")
-                stmts.append(pyvex.stmt.WrTmp(val, pyvex.expr.Load(
-                    "Iend_LE", "Ity_I8", pyvex.expr.Const(pyvex.const.U64(marker)))))
-                stmts.append(pyvex.stmt.WrTmp(guard, pyvex.expr.Binop(
-                    "Iop_CmpEQ8", [pyvex.expr.RdTmp(val), pyvex.expr.Const(pyvex.const.U8(i))])))
-                stmts.append(pyvex.stmt.Exit(pyvex.expr.RdTmp(guard), pyvex.const.U64(succ.addr), "Ijk_Boring",
-                                             self.project.arch.ip_offset))
-            node.irsb = pyvex.IRSB.empty_block(irsb.arch, irsb.addr, statements=stmts, tyenv=tyenv,
-                                               nxt=pyvex.expr.Const(pyvex.const.U64(succs[-1].addr)),
-                                               direct_next=True, jumpkind=irsb.jumpkind, size=irsb.size)
-            l.warning("block %#x jumps to one of %d successors on __ambiguous_successor: %s", node.addr,
-                      len(succs), [hex(s.addr) for s in succs])
+                stmts.append(
+                    pyvex.stmt.WrTmp(
+                        val, pyvex.expr.Load("Iend_LE", "Ity_I8", pyvex.expr.Const(pyvex.const.U64(marker)))
+                    )
+                )
+                stmts.append(
+                    pyvex.stmt.WrTmp(
+                        guard,
+                        pyvex.expr.Binop("Iop_CmpEQ8", [pyvex.expr.RdTmp(val), pyvex.expr.Const(pyvex.const.U8(i))]),
+                    )
+                )
+                stmts.append(
+                    pyvex.stmt.Exit(
+                        pyvex.expr.RdTmp(guard), pyvex.const.U64(succ.addr), "Ijk_Boring", self.project.arch.ip_offset
+                    )
+                )
+            node.irsb = pyvex.IRSB.empty_block(
+                irsb.arch,
+                irsb.addr,
+                statements=stmts,
+                tyenv=tyenv,
+                nxt=pyvex.expr.Const(pyvex.const.U64(succs[-1].addr)),
+                direct_next=True,
+                jumpkind=irsb.jumpkind,
+                size=irsb.size,
+            )
+            l.warning(
+                "block %#x jumps to one of %d successors on __ambiguous_successor: %s",
+                node.addr,
+                len(succs),
+                [hex(s.addr) for s in succs],
+            )
             marked.append(node)
         return marked
 
@@ -3859,7 +4380,9 @@ class VMDeobfuscation(Analysis):
             if None not in values:
                 # the symbolizer looks up the successors by their final names, so we update the guard
                 self.project.same_ip_split_guards[node.block_id] = (
-                    reg_offset, {succ.block_id.vm_vpc: v for succ, v in zip(succs, values)})
+                    reg_offset,
+                    {succ.block_id.vm_vpc: v for succ, v in zip(succs, values)},
+                )
         if None in values or values[0] == values[1]:
             return False
 
@@ -3873,19 +4396,23 @@ class VMDeobfuscation(Analysis):
         cond_tmp = tyenv.add("Ity_I1")
         stmts = list(node.irsb.statements) + [
             pyvex.stmt.WrTmp(reg_tmp, pyvex.expr.Get(reg_offset, ty)),
-            pyvex.stmt.WrTmp(cond_tmp, pyvex.expr.Binop(cmp_op, [pyvex.expr.RdTmp(reg_tmp),
-                                                                  pyvex.expr.Const(const_cls(values[0]))])),
-            pyvex.stmt.Exit(pyvex.expr.RdTmp(cond_tmp), ds_const_cls(succs[0].addr, succs[0].block_id), "Ijk_Boring",
-                            arch.ip_offset),
+            pyvex.stmt.WrTmp(
+                cond_tmp, pyvex.expr.Binop(cmp_op, [pyvex.expr.RdTmp(reg_tmp), pyvex.expr.Const(const_cls(values[0]))])
+            ),
+            pyvex.stmt.Exit(
+                pyvex.expr.RdTmp(cond_tmp), ds_const_cls(succs[0].addr, succs[0].block_id), "Ijk_Boring", arch.ip_offset
+            ),
         ]
-        node.irsb = pyvex.IRSB.empty_block(arch,
-                                           node.irsb.addr,
-                                           statements=stmts,
-                                           tyenv=tyenv,
-                                           nxt=pyvex.expr.Const(ds_const_cls(succs[1].addr, succs[1].block_id)),
-                                           direct_next=True,
-                                           jumpkind="Ijk_Boring",
-                                           size=node.irsb.size)
+        node.irsb = pyvex.IRSB.empty_block(
+            arch,
+            node.irsb.addr,
+            statements=stmts,
+            tyenv=tyenv,
+            nxt=pyvex.expr.Const(ds_const_cls(succs[1].addr, succs[1].block_id)),
+            direct_next=True,
+            jumpkind="Ijk_Boring",
+            size=node.irsb.size,
+        )
         return True
 
     @logtime
@@ -3922,25 +4449,34 @@ class VMDeobfuscation(Analysis):
 
                     # if block_id is None then it's probably some weird VEX instruction......
                     if isinstance(poss_exit_stmt.dst, pyvex.const.U64):
-                        new_stmts[ind] = pyvex.stmt.Exit(poss_exit_stmt.guard,
-                                                            DataSensitiveU64(poss_exit_stmt.dst.value, branch_block_id),
-                                                            poss_exit_stmt.jk,
-                                                            poss_exit_stmt.offsIP)
+                        new_stmts[ind] = pyvex.stmt.Exit(
+                            poss_exit_stmt.guard,
+                            DataSensitiveU64(poss_exit_stmt.dst.value, branch_block_id),
+                            poss_exit_stmt.jk,
+                            poss_exit_stmt.offsIP,
+                        )
                     elif isinstance(poss_exit_stmt.dst, pyvex.const.U32):
-                        new_stmts[ind] = pyvex.stmt.Exit(poss_exit_stmt.guard,
-                                                            DataSensitiveU32(poss_exit_stmt.dst.value, branch_block_id),
-                                                            poss_exit_stmt.jk,
-                                                            poss_exit_stmt.offsIP)
+                        new_stmts[ind] = pyvex.stmt.Exit(
+                            poss_exit_stmt.guard,
+                            DataSensitiveU32(poss_exit_stmt.dst.value, branch_block_id),
+                            poss_exit_stmt.jk,
+                            poss_exit_stmt.offsIP,
+                        )
 
             if block_id_for_next is None:
                 succs = cfg.get_successors(node)
                 if len(succs) > 1 and not any(isinstance(st, pyvex.stmt.Exit) for st in new_stmts):
                     # The block has one jump and several successors, and nothing here tells which edge is real. We flag
                     # the block and choose no successor.
-                    l.warning("block %#x (vpc %s) has no conditional exit but %d successors: %s", node.addr,
-                              node.block_id.vm_vpc, len(succs), [(hex(s.addr), s.block_id.vm_vpc) for s in succs])
+                    l.warning(
+                        "block %#x (vpc %s) has no conditional exit but %d successors: %s",
+                        node.addr,
+                        node.block_id.vm_vpc,
+                        len(succs),
+                        [(hex(s.addr), s.block_id.vm_vpc) for s in succs],
+                    )
                     self.project.__dict__.setdefault("vm_ambiguous_successor_blocks", []).append(node.block_id)
-                elif len(succs) == 0: # Last node in the graph
+                elif len(succs) == 0:  # Last node in the graph
                     block_id_for_next = None
                 elif len(succs) == 1:
                     block_id_for_next = succs[0].block_id
@@ -3958,33 +4494,35 @@ class VMDeobfuscation(Analysis):
             elif isinstance(node.irsb.next.con, pyvex.const.U32):
                 new_next = pyvex.expr.Const(DataSensitiveU32(node.irsb.next.con.value, block_id_for_next))
 
-            node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                               node.irsb.addr,
-                                               statements=new_stmts,
-                                               tyenv=node.irsb.tyenv,
-                                               nxt=new_next,
-                                               direct_next=node.irsb.direct_next,
-                                               jumpkind=node.irsb.jumpkind,
-                                               size=node.irsb.size)
+            node.irsb = pyvex.IRSB.empty_block(
+                node.irsb.arch,
+                node.irsb.addr,
+                statements=new_stmts,
+                tyenv=node.irsb.tyenv,
+                nxt=new_next,
+                direct_next=node.irsb.direct_next,
+                jumpkind=node.irsb.jumpkind,
+                size=node.irsb.size,
+            )
 
-        proj.factory.blank_state(addr=self.start_addr,
-                                 mode='fastpath',)
+        proj.factory.blank_state(
+            addr=self.start_addr,
+            mode="fastpath",
+        )
         l.debug("Done")
         return new_model
 
-    def perform_semantic_verification(self, cfg, proj, start_state=None, start_addr=None,semantic_verf_hooks=None):
+    def perform_semantic_verification(self, cfg, proj, start_state=None, start_addr=None, semantic_verf_hooks=None):
         l.debug("Performing semantic verification")
-        new_model = self.new_model_graph(cfg.graph, proj, 'semantic_verification')
+        new_model = self.new_model_graph(cfg.graph, proj, "semantic_verification")
         chroot = os.path.dirname(self.project.filename)
 
         if semantic_verf_hooks:
             for symbol_addr, proc in semantic_verf_hooks:
                 if isinstance(symbol_addr, str):
-                    proj.hook_symbol(symbol_addr,proc, replace=True)
+                    proj.hook_symbol(symbol_addr, proc, replace=True)
                 else:
                     proj.hook(symbol_addr, proc, replace=True)
-
-
 
         if start_state:
             start_state.options.add(angr.sim_options.CONCRETIZE)
@@ -3992,15 +4530,26 @@ class VMDeobfuscation(Analysis):
             start_state.options.add(angr.sim_options.DO_CCALLS)
             new_model._nodes_by_addr[self.start_addr][0].input_state = start_state
         else:
-            new_model._nodes_by_addr[self.start_addr][0].input_state = proj.factory.blank_state(addr=start_addr, add_options={angr.sim_options.DO_CCALLS, angr.sim_options.CONCRETIZE, angr.sim_options.INITIALIZE_ZERO_REGISTERS},
-                                            concrete_fs=True, chroot=chroot, stdin=input)
+            new_model._nodes_by_addr[self.start_addr][0].input_state = proj.factory.blank_state(
+                addr=start_addr,
+                add_options={
+                    angr.sim_options.DO_CCALLS,
+                    angr.sim_options.CONCRETIZE,
+                    angr.sim_options.INITIALIZE_ZERO_REGISTERS,
+                },
+                concrete_fs=True,
+                chroot=chroot,
+                stdin=input,
+            )
             if proj.arch.bits == 32:
-                new_model._nodes_by_addr[self.start_addr][0].input_state.registers.store(new_model._nodes_by_addr[self.start_addr][0].input_state.arch.registers['ss'][0], 0)
-
+                new_model._nodes_by_addr[self.start_addr][0].input_state.registers.store(
+                    new_model._nodes_by_addr[self.start_addr][0].input_state.arch.registers["ss"][0], 0
+                )
 
         l.debug("Initial SP value: %s", hex(new_model._nodes_by_addr[self.start_addr][0].input_state.regs.sp.args[0]))
-        new_cfg = proj.analyses.CFGConcreteExecution(model=new_model, keep_state=True, iropt_level=1,
-                                                   resolve_indirect_jumps=True)
+        new_cfg = proj.analyses.CFGConcreteExecution(
+            model=new_model, keep_state=True, iropt_level=1, resolve_indirect_jumps=True
+        )
 
         for node in new_cfg.graph.nodes():
             succs = new_cfg.get_successors(node)
@@ -4014,12 +4563,23 @@ class VMDeobfuscation(Analysis):
                 if isinstance(symbol_addr, str):
                     sym = proj.loader.find_symbol(symbol_addr)
                     if sym.owner is proj.loader._extern_object:
-                        proj.hook_symbol(symbol_addr, angr.SIM_PROCEDURES['stubs']['ReturnUnconstrained'](cc=proj.factory._default_cc(start_state.arch), prototype=proc.prototype),replace=True)
+                        proj.hook_symbol(
+                            symbol_addr,
+                            angr.SIM_PROCEDURES["stubs"]["ReturnUnconstrained"](
+                                cc=proj.factory._default_cc(start_state.arch), prototype=proc.prototype
+                            ),
+                            replace=True,
+                        )
                     else:
                         proj.unhook_symbol(symbol_addr)
                 else:
-                    proj.hook(symbol_addr, angr.SIM_PROCEDURES['stubs']['ReturnUnconstrained'](cc=proj.factory._default_cc(start_state.arch), prototype=proc.prototype),replace=True)
-
+                    proj.hook(
+                        symbol_addr,
+                        angr.SIM_PROCEDURES["stubs"]["ReturnUnconstrained"](
+                            cc=proj.factory._default_cc(start_state.arch), prototype=proc.prototype
+                        ),
+                        replace=True,
+                    )
 
     def convert_to_atom(self, vex_inst, tyenv, byte_width):
         if isinstance(vex_inst, pyvex.expr.RdTmp):
@@ -4073,7 +4633,7 @@ class VMDeobfuscation(Analysis):
             successors = list(sub_graph.graph.successors(cur_stmt_node))
             return node.input_state.solver.simplify(sub_graph.simplified_asts[successors[0]])
         elif isinstance(expr, pyvex.expr.Get):
-            return claripy.BVS(f'reg_{expr.offset}', expr.result_size(tyenv))
+            return claripy.BVS(f"reg_{expr.offset}", expr.result_size(tyenv))
         elif isinstance(expr, pyvex.expr.Const):
             return expr.con.value
 
@@ -4081,8 +4641,8 @@ class VMDeobfuscation(Analysis):
     @skip_if_unchanged
     def remove_redundant_Get_Put(self, cfg, proj, start_state=None):
         l.debug("Remove redundant Get Put")
-        #PUT(rsp) = t334        ===>      PUT(rsp) = t334
-        #t116 = GET:I64(rsp)               t116 = t334
+        # PUT(rsp) = t334        ===>      PUT(rsp) = t334
+        # t116 = GET:I64(rsp)               t116 = t334
 
         dsa_new_model = cfg
         for node in dsa_new_model.nodes():
@@ -4097,14 +4657,15 @@ class VMDeobfuscation(Analysis):
             _clean_epoch, _clean_counter = self._coarse_epoch, self._change_counter
 
             cur_block = angr.Block(node.irsb.addr, project=proj, vex=node.irsb)
-            rd = self.project.analyses.ReachingDefinitions(cur_block,
-                                                           track_tmps=True,
-                                                           track_consts=False,
-                                                           observation_points=[('node', node.addr, OP_AFTER)],
-                                                           track_liveness=False,
-                                                           dep_graph=False,
-                                                           vm_deobfuscation=True,
-                                                           )
+            rd = self.project.analyses.ReachingDefinitions(
+                cur_block,
+                track_tmps=True,
+                track_consts=False,
+                observation_points=[("node", node.addr, OP_AFTER)],
+                track_liveness=False,
+                dep_graph=False,
+                vm_deobfuscation=True,
+            )
 
             # Find redundant loads
             live_defs = rd.one_result
@@ -4137,10 +4698,17 @@ class VMDeobfuscation(Analysis):
                         if use.stmt_idx is None:
                             # this is a sim procedure function use
                             continue
-                        #make sure that other stmts don't define parts of a register e.g. put(cl) i.e. there's only one definition used at the location of the use
+                        # make sure that other stmts don't define parts of a register e.g. put(cl) i.e. there's only one definition used at the location of the use
                         if len(rd.all_uses.get_uses_by_location(use)) == 1:
                             # This is an internal function or a sim procedure for which I have not written a rda handler
-                            if isinstance(node.irsb.statements[use.stmt_idx], pyvex.stmt.WrTmp) and isinstance(node.irsb.statements[use.stmt_idx].data, pyvex.expr.Get) and (node.irsb.statements[d.codeloc.stmt_idx].data.result_size(node.irsb.tyenv) == node.irsb.statements[use.stmt_idx].data.result_size(node.irsb.tyenv)):
+                            if (
+                                isinstance(node.irsb.statements[use.stmt_idx], pyvex.stmt.WrTmp)
+                                and isinstance(node.irsb.statements[use.stmt_idx].data, pyvex.expr.Get)
+                                and (
+                                    node.irsb.statements[d.codeloc.stmt_idx].data.result_size(node.irsb.tyenv)
+                                    == node.irsb.statements[use.stmt_idx].data.result_size(node.irsb.tyenv)
+                                )
+                            ):
                                 replace_get_dict[use.stmt_idx] = node.irsb.statements[d.codeloc.stmt_idx].data
 
             if replace_get_dict or to_remove:
@@ -4154,20 +4722,20 @@ class VMDeobfuscation(Analysis):
                 elif idx not in to_remove:
                     new_statements.append(stmt)
 
-            node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                               node.irsb.addr,
-                                               statements=new_statements,
-                                               tyenv=node.irsb.tyenv,
-                                               nxt=node.irsb.next,
-                                               direct_next=node.irsb.direct_next,
-                                               jumpkind=node.irsb.jumpkind,
-                                               size=node.irsb.size)
+            node.irsb = pyvex.IRSB.empty_block(
+                node.irsb.arch,
+                node.irsb.addr,
+                statements=new_statements,
+                tyenv=node.irsb.tyenv,
+                nxt=node.irsb.next,
+                direct_next=node.irsb.direct_next,
+                jumpkind=node.irsb.jumpkind,
+                size=node.irsb.size,
+            )
 
             self._mark_node_clean("remove_redundant_Get_Put", node, _clean_epoch, _clean_counter)
 
         return dsa_new_model
-
-
 
     @staticmethod
     def _vex_const_value(expr):
@@ -4261,22 +4829,26 @@ class VMDeobfuscation(Analysis):
     @staticmethod
     def _vex_pure_operand_inline_allowed(expr):
         if isinstance(expr, pyvex.expr.Binop):
-            if not expr.op.startswith(("Iop_Add", "Iop_Sub", "Iop_Xor", "Iop_Or", "Iop_And", "Iop_Shl", "Iop_Shr", "Iop_Sar")):
+            if not expr.op.startswith(
+                ("Iop_Add", "Iop_Sub", "Iop_Xor", "Iop_Or", "Iop_And", "Iop_Shl", "Iop_Shr", "Iop_Sar")
+            ):
                 return False
             return all(VMDeobfuscation._vex_pure_operand_inline_allowed(arg) for arg in expr.args)
         if isinstance(expr, pyvex.expr.Unop):
-            if not expr.op.startswith((
-                "Iop_Not",
-                "Iop_8Uto",
-                "Iop_16Uto",
-                "Iop_32Uto",
-                "Iop_64to",
-                "Iop_32to",
-                "Iop_16to",
-                "Iop_8Sto",
-                "Iop_16Sto",
-                "Iop_32Sto",
-            )):
+            if not expr.op.startswith(
+                (
+                    "Iop_Not",
+                    "Iop_8Uto",
+                    "Iop_16Uto",
+                    "Iop_32Uto",
+                    "Iop_64to",
+                    "Iop_32to",
+                    "Iop_16to",
+                    "Iop_8Sto",
+                    "Iop_16Sto",
+                    "Iop_32Sto",
+                )
+            ):
                 return False
             return all(VMDeobfuscation._vex_pure_operand_inline_allowed(arg) for arg in expr.args)
         return isinstance(expr, (pyvex.expr.RdTmp, pyvex.expr.Const, pyvex.expr.Get))
@@ -4294,7 +4866,7 @@ class VMDeobfuscation(Analysis):
     def _vex_has_put_barrier(statements, start_idx, end_idx, get_offsets):
         if not get_offsets:
             return False
-        for stmt in statements[start_idx + 1:end_idx]:
+        for stmt in statements[start_idx + 1 : end_idx]:
             if isinstance(stmt, pyvex.stmt.Put) and stmt.offset in get_offsets:
                 return True
         return False
@@ -4534,12 +5106,8 @@ class VMDeobfuscation(Analysis):
         return inline_count
 
     def _vex_inline_single_use_pure_operands(
-            self,
-            node,
-            max_pred_depth=4,
-            max_result_depth=7,
-            max_result_size=18,
-            max_replacements_per_stmt=4):
+        self, node, max_pred_depth=4, max_result_depth=7, max_result_size=18, max_replacements_per_stmt=4
+    ):
         defs = {}
         use_counts = Counter()
         statements = list(node.irsb.statements)
@@ -4770,8 +5338,7 @@ class VMDeobfuscation(Analysis):
     @staticmethod
     def _vex_stmt_uses_get_offset(stmt, reg_offset):
         return any(
-            VMDeobfuscation._vex_expr_uses_get_offset(expr, reg_offset)
-            for expr in getattr(stmt, "expressions", ())
+            VMDeobfuscation._vex_expr_uses_get_offset(expr, reg_offset) for expr in getattr(stmt, "expressions", ())
         )
 
     @staticmethod
@@ -4872,16 +5439,12 @@ class VMDeobfuscation(Analysis):
         if isinstance(expr, pyvex.expr.Load):
             return True
         return any(
-            VMDeobfuscation._vex_expr_has_load(child)
-            for child in VMDeobfuscation._vex_inline_expr_children(expr)
+            VMDeobfuscation._vex_expr_has_load(child) for child in VMDeobfuscation._vex_inline_expr_children(expr)
         )
 
     @staticmethod
     def _vex_stmt_has_load(stmt):
-        return any(
-            VMDeobfuscation._vex_expr_has_load(expr)
-            for expr in getattr(stmt, "expressions", ())
-        )
+        return any(VMDeobfuscation._vex_expr_has_load(expr) for expr in getattr(stmt, "expressions", ()))
 
     @staticmethod
     def _vex_get_ranges(expr, tyenv):
@@ -4934,12 +5497,13 @@ class VMDeobfuscation(Analysis):
                 store_info = pending_stores.get(addr_key)
                 load_size = self._vex_type_size(stmt.data.ty)
                 if (
-                        store_info is not None
-                        and store_info["store_generation"] == store_generation
-                        and store_info["size"] is not None
-                        and load_size is not None
-                        and store_info["size"] == load_size
-                        and store_info["endness"] == stmt.data.endness):
+                    store_info is not None
+                    and store_info["store_generation"] == store_generation
+                    and store_info["size"] is not None
+                    and load_size is not None
+                    and store_info["size"] == load_size
+                    and store_info["endness"] == stmt.data.endness
+                ):
                     load_replacements[idx] = copy.deepcopy(store_info["data"])
 
                 pending_stores.clear()
@@ -4953,11 +5517,12 @@ class VMDeobfuscation(Analysis):
                 store_size = self._vex_expr_size(stmt.data, irsb.tyenv)
                 store_info = pending_stores.get(addr_key)
                 if (
-                        store_info is not None
-                        and store_info["size"] is not None
-                        and store_size is not None
-                        and store_info["size"] == store_size
-                        and store_info["endness"] == stmt.endness):
+                    store_info is not None
+                    and store_info["size"] is not None
+                    and store_size is not None
+                    and store_info["size"] == store_size
+                    and store_info["endness"] == stmt.endness
+                ):
                     remove_store_stmt_idxs.add(store_info["stmt_idx"])
 
                 store_generation += 1
@@ -5048,7 +5613,7 @@ class VMDeobfuscation(Analysis):
             tmp_replace_dict = {}
             new_statements = []
             for stmt in node.irsb.statements:
-                #checking for  t33 = t27
+                # checking for  t33 = t27
                 if isinstance(stmt, pyvex.stmt.WrTmp) and isinstance(stmt.data, pyvex.expr.RdTmp):
                     to_be_replaced_with = stmt.data
                     while to_be_replaced_with in tmp_replace_dict:
@@ -5056,9 +5621,13 @@ class VMDeobfuscation(Analysis):
                         to_be_replaced_with = tmp_replace_dict[to_be_replaced_with]
                     tmp_replace_dict[pyvex.expr.RdTmp(stmt.tmp)] = to_be_replaced_with
                     continue
-                #checking for t81 = Add64(t66,0x0000000000000000)
-                elif isinstance(stmt, pyvex.stmt.WrTmp) and isinstance(stmt.data, pyvex.expr.Binop) and stmt.data.op[4:7] in ['Add', 'Sub']:
-                    if stmt.data.op[4:].startswith('Add'):
+                # checking for t81 = Add64(t66,0x0000000000000000)
+                elif (
+                    isinstance(stmt, pyvex.stmt.WrTmp)
+                    and isinstance(stmt.data, pyvex.expr.Binop)
+                    and stmt.data.op[4:7] in ["Add", "Sub"]
+                ):
+                    if stmt.data.op[4:].startswith("Add"):
                         check = False
                         for a in stmt.data.args:
                             if isinstance(a, pyvex.expr.Const) and a.con.value == 0:
@@ -5071,16 +5640,19 @@ class VMDeobfuscation(Analysis):
                                 to_be_replaced_with = tmp_replace_dict[to_be_replaced_with]
                             tmp_replace_dict[pyvex.expr.RdTmp(stmt.tmp)] = to_be_replaced_with
                             continue
-                    elif stmt.data.op[4:].startswith('Sub'):
-                        #making sure that for Sub it looks like this only Sub(t3,0) and not like Sub(0,t3)
-                        if isinstance(stmt.data.args[1], pyvex.expr.Const) and stmt.data.args[1].con.value == 0 and isinstance(stmt.data.args[0], pyvex.expr.RdTmp):
+                    elif stmt.data.op[4:].startswith("Sub"):
+                        # making sure that for Sub it looks like this only Sub(t3,0) and not like Sub(0,t3)
+                        if (
+                            isinstance(stmt.data.args[1], pyvex.expr.Const)
+                            and stmt.data.args[1].con.value == 0
+                            and isinstance(stmt.data.args[0], pyvex.expr.RdTmp)
+                        ):
                             to_be_replaced_with = stmt.data.args[0]
                             while to_be_replaced_with in tmp_replace_dict:
                                 # This is for the recursive replacements
                                 to_be_replaced_with = tmp_replace_dict[to_be_replaced_with]
                             tmp_replace_dict[pyvex.expr.RdTmp(stmt.tmp)] = to_be_replaced_with
                             continue
-
 
                 if tmp_replace_dict and not isinstance(stmt, pyvex.stmt.IMark):
                     # we look up the tmps of the statement instead of scanning every recorded copy
@@ -5093,7 +5665,7 @@ class VMDeobfuscation(Analysis):
                         stmt.replace_expression(replacements)
                 new_statements.append(stmt)
 
-            #also make sure the replacements happen for next
+            # also make sure the replacements happen for next
             new_next = node.irsb.next
             if isinstance(node.irsb.next, pyvex.expr.RdTmp):
                 for tmp in tmp_replace_dict:
@@ -5103,14 +5675,16 @@ class VMDeobfuscation(Analysis):
             if tmp_replace_dict or new_next is not node.irsb.next:
                 self._note_change(node)
 
-            node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                               node.irsb.addr,
-                                               statements=new_statements,
-                                               tyenv=node.irsb.tyenv,
-                                               nxt=new_next,
-                                               direct_next=node.irsb.direct_next,
-                                               jumpkind=node.irsb.jumpkind,
-                                               size=node.irsb.size)
+            node.irsb = pyvex.IRSB.empty_block(
+                node.irsb.arch,
+                node.irsb.addr,
+                statements=new_statements,
+                tyenv=node.irsb.tyenv,
+                nxt=new_next,
+                direct_next=node.irsb.direct_next,
+                jumpkind=node.irsb.jumpkind,
+                size=node.irsb.size,
+            )
 
             self._mark_node_clean("remove_redundant_assignment", node, _clean_epoch, _clean_counter)
 
@@ -5364,14 +5938,15 @@ class VMDeobfuscation(Analysis):
         Map statement indices to expressions for the loads of `irsb` that read a value that a store of `irsb` wrote.
         """
         cur_block = angr.Block(irsb.addr, project=proj, vex=irsb)
-        rd = self.project.analyses.ReachingDefinitions(cur_block,
-                                                       track_tmps=True,
-                                                       track_consts=False,
-                                                       observation_points=[('node', node_addr, OP_AFTER)],
-                                                       track_liveness=False,
-                                                       dep_graph=False,
-                                                       vm_deobfuscation=True,
-                                                       )
+        rd = self.project.analyses.ReachingDefinitions(
+            cur_block,
+            track_tmps=True,
+            track_consts=False,
+            observation_points=[("node", node_addr, OP_AFTER)],
+            track_liveness=False,
+            dep_graph=False,
+            vm_deobfuscation=True,
+        )
 
         # Find redundant loads
         replace_stle_dict = self._collect_local_store_load_replacements(irsb)
@@ -5410,9 +5985,11 @@ class VMDeobfuscation(Analysis):
                         if replacement is not None:
                             replace_stle_dict[use.stmt_idx] = replacement
 
-            elif isinstance(d.atom, atoms.MemoryLocation) and \
-                isinstance(irsb.statements[d.codeloc.stmt_idx], pyvex.stmt.Store) and \
-                isinstance(irsb.statements[d.codeloc.stmt_idx].addr, pyvex.expr.Const):
+            elif (
+                isinstance(d.atom, atoms.MemoryLocation)
+                and isinstance(irsb.statements[d.codeloc.stmt_idx], pyvex.stmt.Store)
+                and isinstance(irsb.statements[d.codeloc.stmt_idx].addr, pyvex.expr.Const)
+            ):
                 for use in uses:
                     if len(rd.all_uses.get_uses_by_location(use)) == 1:
                         replacement = self._try_make_redundant_store_load_replacement(
@@ -5428,7 +6005,7 @@ class VMDeobfuscation(Analysis):
     @skip_if_unchanged
     def remove_redundant_store_load(self, cfg, proj, start_state=None):
         # removing redundant store and loads in a block that look like this
-        #------ IMark(0x401212, 0, 0) ------
+        # ------ IMark(0x401212, 0, 0) ------
         # t29 = Add64(t12,0xfffffffffffffe80)
         # STle(t29) = t27
         # ....
@@ -5462,43 +6039,54 @@ class VMDeobfuscation(Analysis):
                 if not replace_stle_dict:
                     break
                 changed = True
-                new_statements = [pyvex.stmt.WrTmp(stmt.tmp, replace_stle_dict[idx]) if idx in replace_stle_dict else stmt
-                                  for idx, stmt in enumerate(cur_irsb.statements)]
-                cur_irsb = pyvex.IRSB.empty_block(cur_irsb.arch, cur_irsb.addr, statements=new_statements,
-                                                  tyenv=cur_irsb.tyenv, nxt=cur_irsb.next,
-                                                  direct_next=cur_irsb.direct_next, jumpkind=cur_irsb.jumpkind,
-                                                  size=cur_irsb.size)
+                new_statements = [
+                    pyvex.stmt.WrTmp(stmt.tmp, replace_stle_dict[idx]) if idx in replace_stle_dict else stmt
+                    for idx, stmt in enumerate(cur_irsb.statements)
+                ]
+                cur_irsb = pyvex.IRSB.empty_block(
+                    cur_irsb.arch,
+                    cur_irsb.addr,
+                    statements=new_statements,
+                    tyenv=cur_irsb.tyenv,
+                    nxt=cur_irsb.next,
+                    direct_next=cur_irsb.direct_next,
+                    jumpkind=cur_irsb.jumpkind,
+                    size=cur_irsb.size,
+                )
                 if not block_fixpoint:
                     break
             else:
-                l.warning("remove_redundant_store_load: block %#x still forwarding after %d rounds", node.addr,
-                          _BLOCK_FIXPOINT_ROUNDS)
+                l.warning(
+                    "remove_redundant_store_load: block %#x still forwarding after %d rounds",
+                    node.addr,
+                    _BLOCK_FIXPOINT_ROUNDS,
+                )
 
             if changed:
                 self._note_change(node)
 
-            node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                               node.irsb.addr,
-                                               statements=list(cur_irsb.statements),
-                                               tyenv=node.irsb.tyenv,
-                                               nxt=node.irsb.next,
-                                               direct_next=node.irsb.direct_next,
-                                               jumpkind=node.irsb.jumpkind,
-                                               size=node.irsb.size)
+            node.irsb = pyvex.IRSB.empty_block(
+                node.irsb.arch,
+                node.irsb.addr,
+                statements=list(cur_irsb.statements),
+                tyenv=node.irsb.tyenv,
+                nxt=node.irsb.next,
+                direct_next=node.irsb.direct_next,
+                jumpkind=node.irsb.jumpkind,
+                size=node.irsb.size,
+            )
 
             self._mark_node_clean("remove_redundant_store_load", node, _clean_epoch, _clean_counter)
 
         l.debug("Done")
         return dsa_new_model
 
-
-
-# Eliminated dead stack-memdefs and regdefs in the whoel CFG
+    # Eliminated dead stack-memdefs and regdefs in the whoel CFG
     @logtime
     @skip_if_unchanged
     def testing_new_improved_whole_vm_RDA_deadassignment_elimination(self, cfg, proj, keep_sp_changes_dae=False):
         l.debug("Whole CFG RDA based dead ass elimination")
-        dsa_new_model =cfg
+        dsa_new_model = cfg
         for node in dsa_new_model.nodes():
             if node.addr == self.vm_start_addr:
                 start_node = node
@@ -5511,24 +6099,23 @@ class VMDeobfuscation(Analysis):
         leaf_nodes_list = []
         for node in list(dsa_new_model.graph.nodes()):
             if not node.is_simprocedure and len(list(dsa_new_model.graph.successors(node))) == 0:
-                leaf_nodes_list.append(('node', (node.addr, node.block_id), OP_AFTER))
+                leaf_nodes_list.append(("node", (node.addr, node.block_id), OP_AFTER))
             elif node.is_simprocedure and node.name == "exit":
                 for pred_node in list(dsa_new_model.graph.predecessors(node)):
                     if not (pred_node.is_simprocedure and pred_node.name == "exit"):
-                        leaf_nodes_list.append(('node', (pred_node.addr, pred_node.block_id), OP_AFTER))
-
+                        leaf_nodes_list.append(("node", (pred_node.addr, pred_node.block_id), OP_AFTER))
 
         # only register and memory definitions are candidates below, so we do not track tmps by default
-        rd = self.project.analyses.ReachingDefinitions(subject=Subject((dsa_new_model.graph, start_node)),
-                                                       track_tmps=not _project_bool_attr(
-                                                           self.project, "vm_deob_whole_dae_untracked_tmps", True),
-                                                       track_consts=False,
-                                                       max_iterations=3,
-                                                       observation_points=leaf_nodes_list,
-                                                       track_liveness=False,
-                                                       dep_graph=False,
-                                                       vm_deobfuscation=True,
-                                                       )
+        rd = self.project.analyses.ReachingDefinitions(
+            subject=Subject((dsa_new_model.graph, start_node)),
+            track_tmps=not _project_bool_attr(self.project, "vm_deob_whole_dae_untracked_tmps", True),
+            track_consts=False,
+            max_iterations=3,
+            observation_points=leaf_nodes_list,
+            track_liveness=False,
+            dep_graph=False,
+            vm_deobfuscation=True,
+        )
         all_live_defs = list(rd.observed_results.values())
         if not all_live_defs:
             # No observation point produced a result because the graph has no leaf node to observe at, for example a
@@ -5539,7 +6126,9 @@ class VMDeobfuscation(Analysis):
                 len(leaf_nodes_list),
             )
             return dsa_new_model
-        merged_live_defs, merge_occured= all_live_defs[0].merge(*[live_definitions for live_definitions in all_live_defs[1:]])
+        merged_live_defs, merge_occured = all_live_defs[0].merge(
+            *[live_definitions for live_definitions in all_live_defs[1:]]
+        )
 
         # Find dead assignments
         dead_defs_locs = set()
@@ -5576,21 +6165,27 @@ class VMDeobfuscation(Analysis):
                         dead_defs_locs.add(d.codeloc)
                         continue
                     try:
-                        vs: 'MultiValues' = merged_live_defs.registers.load(d.atom.reg_offset, size=d.atom.size)
+                        vs: "MultiValues" = merged_live_defs.registers.load(d.atom.reg_offset, size=d.atom.size)
                     except SimMemoryMissingError:
                         vs = None
                         reg_absent = True
                     except Exception:
                         vs = None
                 # ##THIS IS AN UNSAFE SIMPLIFICATION, ASSUMES ALL CONSTANT ADDRESSES HAVE BEEN PROPAGATED CORRECTLY AND COMPLETELY
-                elif self.allow_global_mem_simplifications and isinstance(d.atom, atoms.MemoryLocation) and \
-                    isinstance(node_dict[d.codeloc.block_id].irsb.statements[d.codeloc.stmt_idx], pyvex.stmt.Store) and \
-                    isinstance(node_dict[d.codeloc.block_id].irsb.statements[d.codeloc.stmt_idx].addr, pyvex.expr.Const):
-                    #Only for store at const address in the binary, cannot check d.atom.addr since it's values are not correct for whole cfg rda
+                elif (
+                    self.allow_global_mem_simplifications
+                    and isinstance(d.atom, atoms.MemoryLocation)
+                    and isinstance(node_dict[d.codeloc.block_id].irsb.statements[d.codeloc.stmt_idx], pyvex.stmt.Store)
+                    and isinstance(
+                        node_dict[d.codeloc.block_id].irsb.statements[d.codeloc.stmt_idx].addr, pyvex.expr.Const
+                    )
+                ):
+                    # Only for store at const address in the binary, cannot check d.atom.addr since it's values are not correct for whole cfg rda
 
                     try:
-                        vs: 'MultiValues' = merged_live_defs.memory.load(d.atom.addr, size=d.atom.size,
-                                                                              endness=d.atom.endness)
+                        vs: "MultiValues" = merged_live_defs.memory.load(
+                            d.atom.addr, size=d.atom.size, endness=d.atom.endness
+                        )
                     except SimMemoryMissingError:
                         # We do not treat a missing memory location like an absent register, because a missing memory
                         # location says nothing about aliasing.
@@ -5609,8 +6204,7 @@ class VMDeobfuscation(Analysis):
                 if d not in defs_:
                     dead_defs_locs.add(d.codeloc)
 
-
-        #Remove dead assignments
+        # Remove dead assignments
         for node in dsa_new_model.nodes():
             new_statements = []
             if not node.is_simprocedure:
@@ -5618,11 +6212,9 @@ class VMDeobfuscation(Analysis):
                     if isinstance(stmt, pyvex.stmt.IMark):
                         cur_ins_addr = stmt.addr
 
-                    stmt_loc = CodeLocation(node.irsb.addr,
-                                            idx,
-                                            block_id=node.block_id,
-                                            ins_addr=cur_ins_addr,
-                                            context=None)
+                    stmt_loc = CodeLocation(
+                        node.irsb.addr, idx, block_id=node.block_id, ins_addr=cur_ins_addr, context=None
+                    )
 
                     # is it a dead virgin?
                     if stmt_loc in dead_defs_locs:
@@ -5633,21 +6225,23 @@ class VMDeobfuscation(Analysis):
                 if len(new_statements) != len(node.irsb.statements):
                     self._note_change(node)
 
-                node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                                   node.irsb.addr,
-                                                   statements=new_statements,
-                                                   tyenv=node.irsb.tyenv,
-                                                   nxt=node.irsb.next,
-                                                   direct_next=node.irsb.direct_next,
-                                                   jumpkind=node.irsb.jumpkind,
-                                                   size=node.irsb.size)
+                node.irsb = pyvex.IRSB.empty_block(
+                    node.irsb.arch,
+                    node.irsb.addr,
+                    statements=new_statements,
+                    tyenv=node.irsb.tyenv,
+                    nxt=node.irsb.next,
+                    direct_next=node.irsb.direct_next,
+                    jumpkind=node.irsb.jumpkind,
+                    size=node.irsb.size,
+                )
 
         return dsa_new_model
 
     def eliminate_dead_simprocedures(self, cfg, proj, simprocedures_to_remove):
         for node in simprocedures_to_remove:
             if node.is_simprocedure and node.name == "read":
-                if len(list(cfg.graph.successors(node))) >0:
+                if len(list(cfg.graph.successors(node))) > 0:
                     succ = cfg.graph.successors(node)
                     succ = next(succ)
                     preds = cfg.graph.predecessors(node)
@@ -5658,20 +6252,19 @@ class VMDeobfuscation(Analysis):
                         if not pred.is_simprocedure:
                             next_val = None
                             if self.project.arch.bits == 32:
-                                next_val = pyvex.expr.Const(
-                                    DataSensitiveU32(succ.addr,
-                                                     succ.block_id))
+                                next_val = pyvex.expr.Const(DataSensitiveU32(succ.addr, succ.block_id))
                             elif self.project.arch.bits == 64:
-                                next_val = pyvex.expr.Const(
-                                    DataSensitiveU64(succ.addr,
-                                                     succ.block_id))
-                            cfg.graph.add_edge(pred, succ, jumpkind=pred_edge_data['jumpkind'])
+                                next_val = pyvex.expr.Const(DataSensitiveU64(succ.addr, succ.block_id))
+                            cfg.graph.add_edge(pred, succ, jumpkind=pred_edge_data["jumpkind"])
                             if len(pred.irsb.statements) > 0 and isinstance(pred.irsb.statements[-1], pyvex.stmt.Exit):
                                 if pred.irsb.statements[-1].dst.block_id == node.block_id:
                                     pred.irsb.statements[-1].dst = next_val.con
                                 else:
                                     pred.irsb.next = next_val
-                                if pred.irsb.next.con.block_id == pred.irsb.statements[-1].dst.block_id and pred.irsb.statements[-1].dst.value == pred.irsb.next.con.value:
+                                if (
+                                    pred.irsb.next.con.block_id == pred.irsb.statements[-1].dst.block_id
+                                    and pred.irsb.statements[-1].dst.value == pred.irsb.next.con.value
+                                ):
                                     # remove the redundant if cond, if both targets become same
                                     pred.irsb.statements = pred.irsb.statements[:-1]
                             else:
@@ -5689,7 +6282,7 @@ class VMDeobfuscation(Analysis):
     def _eliminate_dead_assignments(self, cfg, proj, keep_sp_changes_dae=False):
 
         def remove_path(cur_cfg, start_node):
-            reachable = set(networkx.dfs_preorder_nodes(as_networkx(cur_cfg.graph), source= start_node))
+            reachable = set(networkx.dfs_preorder_nodes(as_networkx(cur_cfg.graph), source=start_node))
             # Nodes dominated by the edge are now unreachable
             to_prune = [n for n in cur_cfg.graph.nodes if n not in reachable]
             return to_prune
@@ -5714,34 +6307,43 @@ class VMDeobfuscation(Analysis):
             if block_fixpoint and _project_bool_attr(self.project, "vm_deob_dae_syntactic_prepass", True):
                 pre_dead = syntactically_dead_statements(node.irsb, proj.arch.sp_offset, proj.arch.bytes)
                 if pre_dead:
-                    cur_irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                                      node.irsb.addr,
-                                                      statements=[s for i, s in enumerate(node.irsb.statements)
-                                                                  if i not in pre_dead],
-                                                      tyenv=node.irsb.tyenv,
-                                                      nxt=node.irsb.next,
-                                                      direct_next=node.irsb.direct_next,
-                                                      jumpkind=node.irsb.jumpkind,
-                                                      size=node.irsb.size)
+                    cur_irsb = pyvex.IRSB.empty_block(
+                        node.irsb.arch,
+                        node.irsb.addr,
+                        statements=[s for i, s in enumerate(node.irsb.statements) if i not in pre_dead],
+                        tyenv=node.irsb.tyenv,
+                        nxt=node.irsb.next,
+                        direct_next=node.irsb.direct_next,
+                        jumpkind=node.irsb.jumpkind,
+                        size=node.irsb.size,
+                    )
             # identical blocks have identical sets of dead statements, so we reuse the result
-            memo_key = self._block_memo_key(node.irsb, (keep_sp_changes_dae, block_fixpoint, first_overwrite,
-                                                        cur_irsb is not node.irsb,
-                                                        len(getattr(self.project, "vm_select_load_deltas", None) or ())),
-                                            "dae")
+            memo_key = self._block_memo_key(
+                node.irsb,
+                (
+                    keep_sp_changes_dae,
+                    block_fixpoint,
+                    first_overwrite,
+                    cur_irsb is not node.irsb,
+                    len(getattr(self.project, "vm_select_load_deltas", None) or ()),
+                ),
+                "dae",
+            )
             dead_stmts = self._dae_memo.get(memo_key) if memo_key is not None else None
             if dead_stmts is not None:
                 dead_stmts = set(array.array("I", dead_stmts))
             self._block_memo_stats["dae_hit" if dead_stmts is not None else "dae_miss"] += 1
             if dead_stmts is None:
                 cur_block = angr.Block(node.irsb.addr, project=proj, vex=cur_irsb)
-                rd = self.project.analyses.ReachingDefinitions(cur_block,
-                                                               track_tmps=True,
-                                                               track_consts=False,
-                                                               observation_points=[('node', node.addr, OP_AFTER)],
-                                                               track_liveness=False,
-                                                               dep_graph=False,
-                                                               vm_deobfuscation=True,
-                                                               )
+                rd = self.project.analyses.ReachingDefinitions(
+                    cur_block,
+                    track_tmps=True,
+                    track_consts=False,
+                    observation_points=[("node", node.addr, OP_AFTER)],
+                    track_liveness=False,
+                    dep_graph=False,
+                    vm_deobfuscation=True,
+                )
 
                 live_defs = rd.one_result
                 all_defs = rd.all_definitions
@@ -5796,26 +6398,32 @@ class VMDeobfuscation(Analysis):
                             _liveout_cache[d] = None
                             return None
                         try:
-                            vs: 'MultiValues' = live_defs.registers.load(d.atom.reg_offset, size=d.atom.size)
+                            vs: "MultiValues" = live_defs.registers.load(d.atom.reg_offset, size=d.atom.size)
                         except SimMemoryMissingError:
                             vs = None
 
                     elif isinstance(d.atom, atoms.MemoryLocation) and isinstance(d.atom.addr, SpOffset):
                         stack_addr = live_defs.stack_offset_to_stack_addr(d.atom.addr.offset)
-                        if isinstance(statements[d.codeloc.stmt_idx], pyvex.stmt.Store) and \
-                                str(statements[d.codeloc.stmt_idx]) == "STle(t464) = t120":
+                        if (
+                            isinstance(statements[d.codeloc.stmt_idx], pyvex.stmt.Store)
+                            and str(statements[d.codeloc.stmt_idx]) == "STle(t464) = t120"
+                        ):
                             l.warning("Unexpected state")
                         try:
-                            vs: 'MultiValues' = live_defs.stack.load(stack_addr, size=d.atom.size,
-                                                                             endness=d.atom.endness)
+                            vs: "MultiValues" = live_defs.stack.load(
+                                stack_addr, size=d.atom.size, endness=d.atom.endness
+                            )
                         except SimMemoryMissingError:
                             vs = None
-                    elif isinstance(d.atom, atoms.MemoryLocation) and \
-                        isinstance(statements[d.codeloc.stmt_idx], pyvex.stmt.Store) and \
-                        isinstance(statements[d.codeloc.stmt_idx].addr, pyvex.expr.Const):
+                    elif (
+                        isinstance(d.atom, atoms.MemoryLocation)
+                        and isinstance(statements[d.codeloc.stmt_idx], pyvex.stmt.Store)
+                        and isinstance(statements[d.codeloc.stmt_idx].addr, pyvex.expr.Const)
+                    ):
                         try:
-                            vs: 'MultiValues' = live_defs.memory.load(d.atom.addr, size=d.atom.size,
-                                                                             endness=d.atom.endness)
+                            vs: "MultiValues" = live_defs.memory.load(
+                                d.atom.addr, size=d.atom.size, endness=d.atom.endness
+                            )
                         except SimMemoryMissingError:
                             vs = None
 
@@ -5869,7 +6477,7 @@ class VMDeobfuscation(Analysis):
                         # additonal aliasing check for mem locs with const addr
                         if isinstance(d.atom, atoms.MemoryLocation) and not isinstance(d.atom.addr, SpOffset):
                             possible_alias = False
-                            #check if there is a symbolic load between the two defs, if so then do not eliminate the def
+                            # check if there is a symbolic load between the two defs, if so then do not eliminate the def
                             kill = _first_overwrite(d.codeloc.stmt_idx, dead) if first_overwrite else None
                             for n_def in defs_:
                                 assert d.codeloc.stmt_idx < n_def.codeloc.stmt_idx
@@ -5877,7 +6485,9 @@ class VMDeobfuscation(Analysis):
                                 for i in range(d.codeloc.stmt_idx, end):
                                     if i in dead:
                                         continue
-                                    if isinstance(statements[i], pyvex.stmt.WrTmp) and isinstance(statements[i].data, pyvex.expr.Load):
+                                    if isinstance(statements[i], pyvex.stmt.WrTmp) and isinstance(
+                                        statements[i].data, pyvex.expr.Load
+                                    ):
                                         if not isinstance(statements[i].data.addr, pyvex.IRExpr.Const):
                                             possible_alias = True
                                             break
@@ -5886,11 +6496,14 @@ class VMDeobfuscation(Analysis):
                         elif isinstance(d.atom, atoms.MemoryLocation) and select_loads:
                             # A VM branch loads one of two stack slots through a computed offset that this analysis
                             # cannot resolve. We keep the slots that the VM branch may read before they are overwritten.
-                            last = max((n.codeloc.stmt_idx for n in defs_ if isinstance(n.codeloc.stmt_idx, int)),
-                                       default=len(statements))
+                            last = max(
+                                (n.codeloc.stmt_idx for n in defs_ if isinstance(n.codeloc.stmt_idx, int)),
+                                default=len(statements),
+                            )
                             lo, hi = d.atom.addr.offset, d.atom.addr.offset + d.atom.size
                             if not any(
-                                d.codeloc.stmt_idx < i < last and i not in dead
+                                d.codeloc.stmt_idx < i < last
+                                and i not in dead
                                 and any(o < hi and lo < o + size for o, size in slots)
                                 for i, slots in select_loads.items()
                             ):
@@ -5953,7 +6566,7 @@ class VMDeobfuscation(Analysis):
                                 # this is probably some sort of vex error checking, to go back to the beginning of the inst
                                 # we remove it
                                 for succ in succs:
-                                    #double check
+                                    # double check
                                     if succ.addr == stmt.dst.value:
                                         l.warning("Unexpected state")
                                 continue
@@ -5966,7 +6579,11 @@ class VMDeobfuscation(Analysis):
                                 l.warning(
                                     "DAE: constant guard at %#x removed edge -> %#x and pruned %d of %d "
                                     "nodes as unreachable from %#x",
-                                    node.addr, edge_to_remove_node.addr, len(_pruned), _before, start_node.addr,
+                                    node.addr,
+                                    edge_to_remove_node.addr,
+                                    len(_pruned),
+                                    _before,
+                                    start_node.addr,
                                 )
                             nodes_to_remove = nodes_to_remove.union(_pruned)
                         continue
@@ -5975,7 +6592,10 @@ class VMDeobfuscation(Analysis):
                         succs = list(dsa_new_model.graph.successors(node))
                         if len(succs) == 2:
                             for succ in succs:
-                                if succ.addr == node.irsb.next.con.value and node.irsb.next.con.block_id == succ.block_id:
+                                if (
+                                    succ.addr == node.irsb.next.con.value
+                                    and node.irsb.next.con.block_id == succ.block_id
+                                ):
                                     edge_to_remove_node = succ
                             dsa_new_model.graph.remove_edge(node, edge_to_remove_node)
                             self._note_graph_change()
@@ -5985,7 +6605,11 @@ class VMDeobfuscation(Analysis):
                                 l.warning(
                                     "DAE: constant guard at %#x removed edge -> %#x and pruned %d of %d "
                                     "nodes as unreachable from %#x",
-                                    node.addr, edge_to_remove_node.addr, len(_pruned), _before, start_node.addr,
+                                    node.addr,
+                                    edge_to_remove_node.addr,
+                                    len(_pruned),
+                                    _before,
+                                    start_node.addr,
                                 )
                             nodes_to_remove = nodes_to_remove.union(_pruned)
                         node.irsb.next = pyvex.expr.Const(stmt.dst)
@@ -5999,8 +6623,9 @@ class VMDeobfuscation(Analysis):
                     stripped = []
                     last = len(new_statements) - 1
                     for idx, stmt in enumerate(new_statements):
-                        if isinstance(stmt, pyvex.stmt.IMark) and \
-                                (idx == last or isinstance(new_statements[idx + 1], (pyvex.stmt.IMark, pyvex.stmt.AbiHint))):
+                        if isinstance(stmt, pyvex.stmt.IMark) and (
+                            idx == last or isinstance(new_statements[idx + 1], (pyvex.stmt.IMark, pyvex.stmt.AbiHint))
+                        ):
                             continue
                         if isinstance(stmt, pyvex.stmt.AbiHint) and idx == last:
                             continue
@@ -6014,26 +6639,33 @@ class VMDeobfuscation(Analysis):
 
             # Dealing with empty blocks i.e. removing them
             if len(new_statements) == 0:
-                if len(list(dsa_new_model.graph.successors(node))) >0:
+                if len(list(dsa_new_model.graph.successors(node))) > 0:
                     succ = dsa_new_model.graph.successors(node)
                     succ = next(succ)
                     preds = list(dsa_new_model.graph.predecessors(node))
                     # A predecessor that branches is not rewired, so removing the block would drop the edge of the
                     # predecessor. We only remove the block when every predecessor is rewired.
-                    to_remove = bool(preds) and dsa_new_model.graph.out_degree(node) == 1 and all(
-                        dsa_new_model.graph.out_degree(pred) == 1 and not pred.is_simprocedure for pred in preds
+                    to_remove = (
+                        bool(preds)
+                        and dsa_new_model.graph.out_degree(node) == 1
+                        and all(
+                            dsa_new_model.graph.out_degree(pred) == 1 and not pred.is_simprocedure for pred in preds
+                        )
                     )
                     for pred in preds if to_remove else ():
                         pred_edge_data = dsa_new_model.graph.get_edge_data(pred, node)
                         # Reassigning the next expression of the previous
                         self._note_change(pred)
-                        dsa_new_model.graph.add_edge(pred, succ, jumpkind=pred_edge_data['jumpkind'])
+                        dsa_new_model.graph.add_edge(pred, succ, jumpkind=pred_edge_data["jumpkind"])
                         if len(pred.irsb.statements) > 0 and isinstance(pred.irsb.statements[-1], pyvex.stmt.Exit):
                             if pred.irsb.statements[-1].dst.block_id == node.block_id:
                                 pred.irsb.statements[-1].dst = node.irsb.next.con
                             else:
                                 pred.irsb.next = node.irsb.next
-                            if pred.irsb.next.con.block_id == pred.irsb.statements[-1].dst.block_id and pred.irsb.statements[-1].dst.value == pred.irsb.next.con.value:
+                            if (
+                                pred.irsb.next.con.block_id == pred.irsb.statements[-1].dst.block_id
+                                and pred.irsb.statements[-1].dst.value == pred.irsb.next.con.value
+                            ):
                                 # remove the redundant if cond, if both targets become same
                                 pred.irsb.statements = pred.irsb.statements[:-1]
                         else:
@@ -6047,14 +6679,16 @@ class VMDeobfuscation(Analysis):
             else:
                 if new_statements != node.irsb.statements:
                     self._note_change(node)
-                node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                                   node.irsb.addr,
-                                                   statements=new_statements,
-                                                   tyenv=node.irsb.tyenv,
-                                                   nxt=node.irsb.next,
-                                                   direct_next=node.irsb.direct_next,
-                                                   jumpkind=node.irsb.jumpkind,
-                                                   size=node.irsb.size)
+                node.irsb = pyvex.IRSB.empty_block(
+                    node.irsb.arch,
+                    node.irsb.addr,
+                    statements=new_statements,
+                    tyenv=node.irsb.tyenv,
+                    nxt=node.irsb.next,
+                    direct_next=node.irsb.direct_next,
+                    jumpkind=node.irsb.jumpkind,
+                    size=node.irsb.size,
+                )
 
             # an empty block that survived depends on the shape of its predecessors, so we do not mark it clean
             if new_statements:
@@ -6064,11 +6698,11 @@ class VMDeobfuscation(Analysis):
             self._note_graph_change()
         dsa_new_model.graph.remove_nodes_from(nodes_to_remove)
 
-
         return dsa_new_model
+
     def find_index_of_IMark(self, imark_addr, statements, stmt_idx):
         imark_ind = None
-        min_gap = len(statements)+1
+        min_gap = len(statements) + 1
         for ind, cur_stmt in enumerate(statements):
             if isinstance(cur_stmt, pyvex.stmt.IMark) and cur_stmt.addr == imark_addr:
                 if 0 < stmt_idx - ind < min_gap:
@@ -6079,6 +6713,7 @@ class VMDeobfuscation(Analysis):
     @skip_if_unchanged
     def block_arithmetic_simplifications_using_dep_graph(self, cfg, proj):
         l.debug("Block arithmetic simplification using dep graph")
+
         def check_stmt_add_sub(stmt):
             if isinstance(stmt, pyvex.stmt.WrTmp) and isinstance(stmt.data, pyvex.expr.Binop):
                 add_sub_prefix = ("Iop_Add32", "Iop_Sub32", "Iop_Sub64", "Iop_Add64")
@@ -6094,7 +6729,7 @@ class VMDeobfuscation(Analysis):
             pred_def_to_return = None
             for pred_def in pred_defs:
                 if isinstance(pred_def.atom, atoms.Tmp):
-                    no_pred_defs +=1
+                    no_pred_defs += 1
                     pred_def_to_return = pred_def
 
             if no_pred_defs != 1:
@@ -6102,7 +6737,7 @@ class VMDeobfuscation(Analysis):
             return True, statements[pred_def_to_return.codeloc.stmt_idx], pred_def_to_return.codeloc.stmt_idx
 
         def one_const(stmt):
-            #t465 = Add32(t667,t667)
+            # t465 = Add32(t667,t667)
             # check for the above fails in onle_one_pred
             for arg in stmt.data.args:
                 if isinstance(arg, pyvex.expr.Const):
@@ -6116,7 +6751,6 @@ class VMDeobfuscation(Analysis):
                     consts.append(arg)
             assert len(consts) == 1
             return consts[0].con.__class__, consts[0].con.value
-
 
         for node in list(cfg.nodes()):
             if node.is_simprocedure:
@@ -6144,10 +6778,15 @@ class VMDeobfuscation(Analysis):
                 all_changed = set()
                 for _ in range(_BAS_BLOCK_ROUNDS):
                     cur_block = angr.Block(cur_irsb.addr, project=proj, vex=cur_irsb)
-                    result = proj.analyses.ReachingDefinitions(cur_block, track_tmps=True, track_consts=False,
-                                                               observation_points=[('node', node.addr, OP_AFTER)],
-                                                               dep_graph=True, track_liveness=False,
-                                                               vm_deobfuscation=True)
+                    result = proj.analyses.ReachingDefinitions(
+                        cur_block,
+                        track_tmps=True,
+                        track_consts=False,
+                        observation_points=[("node", node.addr, OP_AFTER)],
+                        dep_graph=True,
+                        track_liveness=False,
+                        vm_deobfuscation=True,
+                    )
                     dep_graph = result.dep_graph
                     tmp_defs_index = None
 
@@ -6165,16 +6804,19 @@ class VMDeobfuscation(Analysis):
                     for stmt_idx, stmt in enumerate(cur_irsb.statements):
                         new_stmt = stmt
                         if check_stmt_add_sub(stmt):
-
-                            if isinstance(stmt.data.args[0], pyvex.expr.Const) and isinstance(stmt.data.args[1], pyvex.expr.Const):
+                            if isinstance(stmt.data.args[0], pyvex.expr.Const) and isinstance(
+                                stmt.data.args[1], pyvex.expr.Const
+                            ):
                                 # this was skipped by constant prop because it's outside the VM area so we skip it
                                 new_stmts.append(new_stmt)
                                 continue
 
-                            only_one_pred, pred_stmt, pred_stmt_idx = get_single_pred_stmt(stmt.tmp, cur_irsb.statements)
+                            only_one_pred, pred_stmt, pred_stmt_idx = get_single_pred_stmt(
+                                stmt.tmp, cur_irsb.statements
+                            )
 
                             if only_one_pred and check_stmt_add_sub(pred_stmt) and one_const(stmt):
-                                #add sub simplifications, where atleast one argument is constant for both
+                                # add sub simplifications, where atleast one argument is constant for both
                                 only_one_pred, _, _ = get_single_pred_stmt(pred_stmt.tmp, cur_irsb.statements)
 
                                 if not only_one_pred or not one_const(pred_stmt):
@@ -6194,9 +6836,12 @@ class VMDeobfuscation(Analysis):
                                     # t1=add324(t2,4)
                                     # t3=sub324(t1,4)
                                     # both the operations are the same
-                                    if stmt.data.op.startswith('Iop_Sub'):
-                                        #make sure that both the constnts are the second args if Sub
-                                        if not (isinstance(stmt.data.args[1], pyvex.expr.Const) and isinstance(pred_stmt.data.args[1], pyvex.expr.Const)):
+                                    if stmt.data.op.startswith("Iop_Sub"):
+                                        # make sure that both the constnts are the second args if Sub
+                                        if not (
+                                            isinstance(stmt.data.args[1], pyvex.expr.Const)
+                                            and isinstance(pred_stmt.data.args[1], pyvex.expr.Const)
+                                        ):
                                             new_stmts.append(new_stmt)
                                             continue
 
@@ -6206,18 +6851,30 @@ class VMDeobfuscation(Analysis):
                                     for arg in pred_stmt.data.args:
                                         if isinstance(arg, pyvex.expr.RdTmp):
                                             pred_data_tmp_idx = arg.tmp
-                                    new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.Binop(stmt.data.op,
-                                                                                    [pyvex.expr.RdTmp(pred_data_tmp_idx),
-                                                                                     pyvex.expr.Const(const_class((const_0+const_1)&(1<<self.project.arch.bits)-1))]))
+                                    new_stmt = pyvex.stmt.WrTmp(
+                                        stmt.tmp,
+                                        pyvex.expr.Binop(
+                                            stmt.data.op,
+                                            [
+                                                pyvex.expr.RdTmp(pred_data_tmp_idx),
+                                                pyvex.expr.Const(
+                                                    const_class((const_0 + const_1) & (1 << self.project.arch.bits) - 1)
+                                                ),
+                                            ],
+                                        ),
+                                    )
                                     changed_stmt_idx.append(stmt_idx)
 
                                 else:
-                                    #both the operations are different, and const in the second arg for both
-                                    #t14 = Add32(t11, 0xfffffff8)
-                                    #t10 = Sub32(t11, 0x00000004)
+                                    # both the operations are different, and const in the second arg for both
+                                    # t14 = Add32(t11, 0xfffffff8)
+                                    # t10 = Sub32(t11, 0x00000004)
 
-                                     #make sure that both the second args are consts
-                                    if not (isinstance(stmt.data.args[1], pyvex.expr.Const) and isinstance(pred_stmt.data.args[1], pyvex.expr.Const)):
+                                    # make sure that both the second args are consts
+                                    if not (
+                                        isinstance(stmt.data.args[1], pyvex.expr.Const)
+                                        and isinstance(pred_stmt.data.args[1], pyvex.expr.Const)
+                                    ):
                                         new_stmts.append(new_stmt)
                                         continue
 
@@ -6233,11 +6890,19 @@ class VMDeobfuscation(Analysis):
                                     else:
                                         const_1 = pred_stmt.data.args[1].con.value
 
-                                    new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.Binop("Iop_Add" + stmt.data.op[-2:],
-                                                                                   [pyvex.expr.RdTmp(pred_stmt.data.args[0].tmp),
-                                                                                    pyvex.expr.Const(const_class((const_0 + const_1) & (1 << self.project.arch.bits) - 1))]))
+                                    new_stmt = pyvex.stmt.WrTmp(
+                                        stmt.tmp,
+                                        pyvex.expr.Binop(
+                                            "Iop_Add" + stmt.data.op[-2:],
+                                            [
+                                                pyvex.expr.RdTmp(pred_stmt.data.args[0].tmp),
+                                                pyvex.expr.Const(
+                                                    const_class((const_0 + const_1) & (1 << self.project.arch.bits) - 1)
+                                                ),
+                                            ],
+                                        ),
+                                    )
                                     changed_stmt_idx.append(stmt_idx)
-
 
                             elif not only_one_pred:
                                 # t1492 = Sub32(t1491, t1458)
@@ -6250,15 +6915,17 @@ class VMDeobfuscation(Analysis):
                                 pred_stmt_idx = find_tmp_definitions(cur_stmt_tmp_arg1)[0].codeloc.stmt_idx
                                 pred_stmt = cur_irsb.statements[pred_stmt_idx]
 
-
                                 if pred_stmt_idx in changed_stmt_idx:
                                     # if the pred_stmt has been modified already then skip
                                     new_stmts.append(new_stmt)
                                     continue
 
-                                #make sure both the pred args are tmps
-                                if check_stmt_add_sub(pred_stmt) and isinstance(pred_stmt.data.args[0], pyvex.expr.RdTmp) and \
-                                        isinstance(pred_stmt.data.args[1], pyvex.expr.RdTmp):
+                                # make sure both the pred args are tmps
+                                if (
+                                    check_stmt_add_sub(pred_stmt)
+                                    and isinstance(pred_stmt.data.args[0], pyvex.expr.RdTmp)
+                                    and isinstance(pred_stmt.data.args[1], pyvex.expr.RdTmp)
+                                ):
                                     pred_stmt_tmp_arg1 = pred_stmt.data.args[0].tmp
                                     pred_stmt_tmp_arg2 = pred_stmt.data.args[1].tmp
 
@@ -6267,15 +6934,20 @@ class VMDeobfuscation(Analysis):
                                         new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.RdTmp(pred_stmt_tmp_arg1))
                                         changed_stmt_idx.append(stmt_idx)
 
-                                elif check_stmt_add_sub(pred_stmt) and isinstance(pred_stmt.data.args[0], pyvex.expr.Const) and \
-                                        isinstance(pred_stmt.data.args[1], pyvex.expr.RdTmp):
+                                elif (
+                                    check_stmt_add_sub(pred_stmt)
+                                    and isinstance(pred_stmt.data.args[0], pyvex.expr.Const)
+                                    and isinstance(pred_stmt.data.args[1], pyvex.expr.RdTmp)
+                                ):
                                     # t1143 = Sub32(0xfffff7fc,t1089)
                                     # t34 = Add32(t1143,t1089)
 
                                     pred_stmt_tmp_arg2 = pred_stmt.data.args[1].tmp
                                     # check if the second tmp arg is same for both and the operations or opposites i.e add/sub
                                     if cur_stmt_tmp_arg2 == pred_stmt_tmp_arg2 and stmt.data.op != pred_stmt.data.op:
-                                        new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.Const(pred_stmt.data.args[0]).con)
+                                        new_stmt = pyvex.stmt.WrTmp(
+                                            stmt.tmp, pyvex.expr.Const(pred_stmt.data.args[0]).con
+                                        )
                                         changed_stmt_idx.append(stmt_idx)
                                 else:
                                     # t76 = Add32(t855,0xfe604eee)
@@ -6290,27 +6962,43 @@ class VMDeobfuscation(Analysis):
                                     pred_stmt_idx_2 = find_tmp_definitions(cur_stmt_tmp_arg2)[0].codeloc.stmt_idx
                                     pred_stmt_2 = cur_irsb.statements[pred_stmt_idx_2]
 
-                                    if (pred_stmt_idx_1 in changed_stmt_idx) or  (pred_stmt_idx_2 in changed_stmt_idx):
+                                    if (pred_stmt_idx_1 in changed_stmt_idx) or (pred_stmt_idx_2 in changed_stmt_idx):
                                         # if the pred_stmt has been modified already then skip
                                         new_stmts.append(new_stmt)
                                         continue
 
-                                    if check_stmt_add_sub(pred_stmt_1) and check_stmt_add_sub(pred_stmt_2) and \
-                                            stmt.data.op.startswith("Iop_Sub") and \
-                                            pred_stmt_1.data.op.startswith("Iop_Add") and \
-                                            pred_stmt_2.data.op.startswith("Iop_Add") and \
-                                            isinstance(pred_stmt_1.data.args[1], pyvex.expr.Const) and \
-                                            isinstance(pred_stmt_2.data.args[1], pyvex.expr.Const) and \
-                                            isinstance(pred_stmt_1.data.args[0], pyvex.expr.RdTmp) and \
-                                            isinstance(pred_stmt_2.data.args[0], pyvex.expr.RdTmp) and \
-                                        pred_stmt_1.data.args[0].tmp == pred_stmt_2.data.args[0].tmp:
+                                    if (
+                                        check_stmt_add_sub(pred_stmt_1)
+                                        and check_stmt_add_sub(pred_stmt_2)
+                                        and stmt.data.op.startswith("Iop_Sub")
+                                        and pred_stmt_1.data.op.startswith("Iop_Add")
+                                        and pred_stmt_2.data.op.startswith("Iop_Add")
+                                        and isinstance(pred_stmt_1.data.args[1], pyvex.expr.Const)
+                                        and isinstance(pred_stmt_2.data.args[1], pyvex.expr.Const)
+                                        and isinstance(pred_stmt_1.data.args[0], pyvex.expr.RdTmp)
+                                        and isinstance(pred_stmt_2.data.args[0], pyvex.expr.RdTmp)
+                                        and pred_stmt_1.data.args[0].tmp == pred_stmt_2.data.args[0].tmp
+                                    ):
                                         const_class = pred_stmt_1.data.args[1].con.__class__
-                                        new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.Const(const_class((pred_stmt_1.data.args[1].con.value - pred_stmt_2.data.args[1].con.value) & (1 << self.project.arch.bits) - 1)))
+                                        new_stmt = pyvex.stmt.WrTmp(
+                                            stmt.tmp,
+                                            pyvex.expr.Const(
+                                                const_class(
+                                                    (
+                                                        pred_stmt_1.data.args[1].con.value
+                                                        - pred_stmt_2.data.args[1].con.value
+                                                    )
+                                                    & (1 << self.project.arch.bits) - 1
+                                                )
+                                            ),
+                                        )
                                         changed_stmt_idx.append(stmt_idx)
 
-
-
-                        elif isinstance(stmt, pyvex.stmt.WrTmp) and isinstance(stmt.data, pyvex.expr.Binop) and stmt.data.op.startswith("Iop_Xor"):
+                        elif (
+                            isinstance(stmt, pyvex.stmt.WrTmp)
+                            and isinstance(stmt.data, pyvex.expr.Binop)
+                            and stmt.data.op.startswith("Iop_Xor")
+                        ):
                             # XOR simplification
                             # t154 = Xor32(t151,t26)
                             # t158 = Xor32(t26,t154)
@@ -6339,9 +7027,13 @@ class VMDeobfuscation(Analysis):
                                     if isinstance(arg, pyvex.expr.Const):
                                         cur_stmt_const_arg = arg.con.value
 
-                                if cur_stmt_const_arg and isinstance(pred_stmt, pyvex.stmt.WrTmp) and isinstance(pred_stmt.data, pyvex.expr.Binop) and \
-                                    pred_stmt.data.op.startswith(stmt.data.op):
-                                    #check if the pred stmt is also XOR
+                                if (
+                                    cur_stmt_const_arg
+                                    and isinstance(pred_stmt, pyvex.stmt.WrTmp)
+                                    and isinstance(pred_stmt.data, pyvex.expr.Binop)
+                                    and pred_stmt.data.op.startswith(stmt.data.op)
+                                ):
+                                    # check if the pred stmt is also XOR
 
                                     pred_stmt_const_arg = None
                                     pred_stmt_tmp_arg = None
@@ -6353,19 +7045,29 @@ class VMDeobfuscation(Analysis):
                                             pred_stmt_tmp_arg = arg.tmp
 
                                     if pred_stmt_const_arg and pred_stmt_tmp_arg:
-                                        #make sure one arg is tmp and one is constant
+                                        # make sure one arg is tmp and one is constant
                                         if pred_stmt_const_arg == cur_stmt_const_arg:
                                             new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.RdTmp(pred_stmt_tmp_arg))
                                             changed_stmt_idx.append(stmt_idx)
                                         else:
-                                            new_stmt = pyvex.stmt.WrTmp(stmt.tmp,
-                                                                        pyvex.expr.Binop(stmt.data.op,
-                                                                                         [pyvex.expr.RdTmp(
-                                                                                             pred_stmt_tmp_arg),
-                                                                                          pyvex.expr.Const(
-                                                                                              const_class(pred_stmt_const_arg ^ cur_stmt_const_arg))]))
+                                            new_stmt = pyvex.stmt.WrTmp(
+                                                stmt.tmp,
+                                                pyvex.expr.Binop(
+                                                    stmt.data.op,
+                                                    [
+                                                        pyvex.expr.RdTmp(pred_stmt_tmp_arg),
+                                                        pyvex.expr.Const(
+                                                            const_class(pred_stmt_const_arg ^ cur_stmt_const_arg)
+                                                        ),
+                                                    ],
+                                                ),
+                                            )
                                             changed_stmt_idx.append(stmt_idx)
-                                elif isinstance(stmt.data.args[0], pyvex.expr.RdTmp) and isinstance(stmt.data.args[1], pyvex.expr.RdTmp) and stmt.data.args[0].tmp == stmt.data.args[1].tmp:
+                                elif (
+                                    isinstance(stmt.data.args[0], pyvex.expr.RdTmp)
+                                    and isinstance(stmt.data.args[1], pyvex.expr.RdTmp)
+                                    and stmt.data.args[0].tmp == stmt.data.args[1].tmp
+                                ):
                                     # t89 = Xor32(t355,t355)
                                     const_class = pyvex.const.ty_to_const_class(cur_irsb.tyenv.lookup(stmt.tmp))
                                     new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.Const(const_class(0)))
@@ -6384,96 +7086,127 @@ class VMDeobfuscation(Analysis):
                                 pred_stmt_1 = cur_irsb.statements[pred_stmt_1_idx]
                                 pred_stmt_2 = cur_irsb.statements[pred_stmt_2_idx]
 
-
                                 if pred_stmt_1_idx in changed_stmt_idx or pred_stmt_2_idx in changed_stmt_idx:
                                     # if the pred_stmt has been modified already then skip
                                     new_stmts.append(new_stmt)
                                     continue
 
-
-                                if isinstance(pred_stmt_1, pyvex.stmt.WrTmp) and isinstance(pred_stmt_1.data, pyvex.expr.Binop) and \
-                                    pred_stmt_1.data.op.startswith(stmt.data.op):
-                                    #make sure its a XOR
-                                    if isinstance(pred_stmt_1.data.args[0], pyvex.expr.RdTmp) and \
-                                            isinstance(pred_stmt_1.data.args[1], pyvex.expr.RdTmp):
-                                        #make sure both the args are tmps as well
+                                if (
+                                    isinstance(pred_stmt_1, pyvex.stmt.WrTmp)
+                                    and isinstance(pred_stmt_1.data, pyvex.expr.Binop)
+                                    and pred_stmt_1.data.op.startswith(stmt.data.op)
+                                ):
+                                    # make sure its a XOR
+                                    if isinstance(pred_stmt_1.data.args[0], pyvex.expr.RdTmp) and isinstance(
+                                        pred_stmt_1.data.args[1], pyvex.expr.RdTmp
+                                    ):
+                                        # make sure both the args are tmps as well
                                         if pred_stmt_2.tmp == pred_stmt_1.data.args[0].tmp:
-                                            new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.RdTmp(pred_stmt_1.data.args[1].tmp))
+                                            new_stmt = pyvex.stmt.WrTmp(
+                                                stmt.tmp, pyvex.expr.RdTmp(pred_stmt_1.data.args[1].tmp)
+                                            )
                                             changed_stmt_idx.append(stmt_idx)
                                         elif pred_stmt_2.tmp == pred_stmt_1.data.args[1].tmp:
-                                            new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.RdTmp(pred_stmt_1.data.args[0].tmp))
+                                            new_stmt = pyvex.stmt.WrTmp(
+                                                stmt.tmp, pyvex.expr.RdTmp(pred_stmt_1.data.args[0].tmp)
+                                            )
                                             changed_stmt_idx.append(stmt_idx)
-                                    elif isinstance(pred_stmt_1.data.args[0], pyvex.expr.RdTmp) and \
-                                            isinstance(pred_stmt_1.data.args[1], pyvex.expr.Const):
-                                        #onc is constant and other is tmp
+                                    elif isinstance(pred_stmt_1.data.args[0], pyvex.expr.RdTmp) and isinstance(
+                                        pred_stmt_1.data.args[1], pyvex.expr.Const
+                                    ):
+                                        # onc is constant and other is tmp
                                         if pred_stmt_2.tmp == pred_stmt_1.data.args[0].tmp:
-                                            new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.Const(pred_stmt_1.data.args[1]).con)
+                                            new_stmt = pyvex.stmt.WrTmp(
+                                                stmt.tmp, pyvex.expr.Const(pred_stmt_1.data.args[1]).con
+                                            )
                                             changed_stmt_idx.append(stmt_idx)
-                                    elif isinstance(pred_stmt_1.data.args[0], pyvex.expr.Const) and \
-                                         isinstance(pred_stmt_1.data.args[1], pyvex.expr.RdTmp):
-                                        #onc is constant and other is tmp
+                                    elif isinstance(pred_stmt_1.data.args[0], pyvex.expr.Const) and isinstance(
+                                        pred_stmt_1.data.args[1], pyvex.expr.RdTmp
+                                    ):
+                                        # onc is constant and other is tmp
                                         if pred_stmt_2.tmp == pred_stmt_1.data.args[1].tmp:
-                                            new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.Const(pred_stmt_1.data.args[0]).con)
+                                            new_stmt = pyvex.stmt.WrTmp(
+                                                stmt.tmp, pyvex.expr.Const(pred_stmt_1.data.args[0]).con
+                                            )
                                             changed_stmt_idx.append(stmt_idx)
 
-                                if stmt_idx not in changed_stmt_idx and isinstance(pred_stmt_2, pyvex.stmt.WrTmp) and isinstance(pred_stmt_2.data, pyvex.expr.Binop) and \
-                                    pred_stmt_2.data.op.startswith(stmt.data.op):
-                                    #make sure its a XOR
-                                    if isinstance(pred_stmt_2.data.args[0], pyvex.expr.RdTmp) and \
-                                            isinstance(pred_stmt_2.data.args[1], pyvex.expr.RdTmp):
-                                        #make sure both the args are tmps as well
+                                if (
+                                    stmt_idx not in changed_stmt_idx
+                                    and isinstance(pred_stmt_2, pyvex.stmt.WrTmp)
+                                    and isinstance(pred_stmt_2.data, pyvex.expr.Binop)
+                                    and pred_stmt_2.data.op.startswith(stmt.data.op)
+                                ):
+                                    # make sure its a XOR
+                                    if isinstance(pred_stmt_2.data.args[0], pyvex.expr.RdTmp) and isinstance(
+                                        pred_stmt_2.data.args[1], pyvex.expr.RdTmp
+                                    ):
+                                        # make sure both the args are tmps as well
                                         if pred_stmt_1.tmp == pred_stmt_2.data.args[0].tmp:
-                                            new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.RdTmp(pred_stmt_2.data.args[1].tmp))
+                                            new_stmt = pyvex.stmt.WrTmp(
+                                                stmt.tmp, pyvex.expr.RdTmp(pred_stmt_2.data.args[1].tmp)
+                                            )
                                             changed_stmt_idx.append(stmt_idx)
                                         elif pred_stmt_1.tmp == pred_stmt_2.data.args[1].tmp:
-                                            new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.RdTmp(pred_stmt_2.data.args[0].tmp))
+                                            new_stmt = pyvex.stmt.WrTmp(
+                                                stmt.tmp, pyvex.expr.RdTmp(pred_stmt_2.data.args[0].tmp)
+                                            )
                                             changed_stmt_idx.append(stmt_idx)
 
-                                    elif isinstance(pred_stmt_2.data.args[0], pyvex.expr.RdTmp) and \
-                                            isinstance(pred_stmt_2.data.args[1], pyvex.expr.Const):
-                                        #onc is constant and other is tmp
+                                    elif isinstance(pred_stmt_2.data.args[0], pyvex.expr.RdTmp) and isinstance(
+                                        pred_stmt_2.data.args[1], pyvex.expr.Const
+                                    ):
+                                        # onc is constant and other is tmp
                                         if pred_stmt_1.tmp == pred_stmt_2.data.args[0].tmp:
-                                            new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.Const(pred_stmt_2.data.args[1]).con)
+                                            new_stmt = pyvex.stmt.WrTmp(
+                                                stmt.tmp, pyvex.expr.Const(pred_stmt_2.data.args[1]).con
+                                            )
                                             changed_stmt_idx.append(stmt_idx)
 
-                                    elif isinstance(pred_stmt_2.data.args[0], pyvex.expr.Const) and \
-                                         isinstance(pred_stmt_2.data.args[1], pyvex.expr.RdTmp):
-                                        #onc is constant and other is tmp
+                                    elif isinstance(pred_stmt_2.data.args[0], pyvex.expr.Const) and isinstance(
+                                        pred_stmt_2.data.args[1], pyvex.expr.RdTmp
+                                    ):
+                                        # onc is constant and other is tmp
                                         if pred_stmt_1.tmp == pred_stmt_2.data.args[1].tmp:
-                                            new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.Const(pred_stmt_2.data.args[0]).con)
+                                            new_stmt = pyvex.stmt.WrTmp(
+                                                stmt.tmp, pyvex.expr.Const(pred_stmt_2.data.args[0]).con
+                                            )
                                             changed_stmt_idx.append(stmt_idx)
 
                                 if stmt_idx not in changed_stmt_idx:
-                                    if isinstance(pred_stmt_1, pyvex.stmt.WrTmp) and isinstance(pred_stmt_1.data,
-                                                                                                pyvex.expr.Binop) and \
-                                            pred_stmt_1.data.op.startswith(stmt.data.op) and isinstance(pred_stmt_2,
-                                                                                                        pyvex.stmt.WrTmp) and \
-                                            isinstance(pred_stmt_2.data, pyvex.expr.Binop) and pred_stmt_2.data.op.startswith(
-                                        stmt.data.op) and \
-                                            isinstance(pred_stmt_1.data.args[0], pyvex.expr.RdTmp) and isinstance(
-                                        pred_stmt_2.data.args[0], pyvex.expr.RdTmp) and \
-                                            pred_stmt_1.data.args[0].tmp == pred_stmt_2.data.args[0].tmp and isinstance(
-                                        pred_stmt_1.data.args[1], pyvex.expr.Const) and \
-                                            isinstance(pred_stmt_2.data.args[1], pyvex.expr.Const):
+                                    if (
+                                        isinstance(pred_stmt_1, pyvex.stmt.WrTmp)
+                                        and isinstance(pred_stmt_1.data, pyvex.expr.Binop)
+                                        and pred_stmt_1.data.op.startswith(stmt.data.op)
+                                        and isinstance(pred_stmt_2, pyvex.stmt.WrTmp)
+                                        and isinstance(pred_stmt_2.data, pyvex.expr.Binop)
+                                        and pred_stmt_2.data.op.startswith(stmt.data.op)
+                                        and isinstance(pred_stmt_1.data.args[0], pyvex.expr.RdTmp)
+                                        and isinstance(pred_stmt_2.data.args[0], pyvex.expr.RdTmp)
+                                        and pred_stmt_1.data.args[0].tmp == pred_stmt_2.data.args[0].tmp
+                                        and isinstance(pred_stmt_1.data.args[1], pyvex.expr.Const)
+                                        and isinstance(pred_stmt_2.data.args[1], pyvex.expr.Const)
+                                    ):
                                         # t445 = Xor32(t423,0x00cb8c6a)
                                         # t447 = Xor32(t423,0x00cb8c03)
                                         # t1105 = Xor32(t447,t445)
                                         const_class = pred_stmt_1.data.args[1].con.__class__
-                                        new_const = pred_stmt_2.data.args[1].con.value ^ pred_stmt_1.data.args[1].con.value
+                                        new_const = (
+                                            pred_stmt_2.data.args[1].con.value ^ pred_stmt_1.data.args[1].con.value
+                                        )
                                         new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.Const(const_class(new_const)))
                                         changed_stmt_idx.append(stmt_idx)
 
-
                             if stmt_idx not in changed_stmt_idx:
                                 if isinstance(stmt.data.args[1], pyvex.expr.Const) and stmt.data.args[1].con.value == 0:
-                                    #t135 = Xor8(t138, 0x00)
+                                    # t135 = Xor8(t138, 0x00)
                                     new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.RdTmp(stmt.data.args[0].tmp))
                                     changed_stmt_idx.append(stmt_idx)
-                                elif isinstance(stmt.data.args[0], pyvex.expr.Const) and stmt.data.args[0].con.value == 0:
-                                    #t135 = Xor8(0x00, t138)
+                                elif (
+                                    isinstance(stmt.data.args[0], pyvex.expr.Const) and stmt.data.args[0].con.value == 0
+                                ):
+                                    # t135 = Xor8(0x00, t138)
                                     new_stmt = pyvex.stmt.WrTmp(stmt.tmp, pyvex.expr.RdTmp(stmt.data.args[1].tmp))
                                     changed_stmt_idx.append(stmt_idx)
-
 
                         new_stmts.append(new_stmt)
                     # a rewrite to an identical statement is not a change
@@ -6481,20 +7214,33 @@ class VMDeobfuscation(Analysis):
                     all_changed.update(changed_stmt_idx)
                     if not changed_stmt_idx or not block_fixpoint:
                         break
-                    cur_irsb = pyvex.IRSB.empty_block(cur_irsb.arch, cur_irsb.addr, statements=new_stmts, tyenv=cur_irsb.tyenv,
-                                                      nxt=cur_irsb.next, direct_next=cur_irsb.direct_next,
-                                                      jumpkind=cur_irsb.jumpkind, size=cur_irsb.size)
+                    cur_irsb = pyvex.IRSB.empty_block(
+                        cur_irsb.arch,
+                        cur_irsb.addr,
+                        statements=new_stmts,
+                        tyenv=cur_irsb.tyenv,
+                        nxt=cur_irsb.next,
+                        direct_next=cur_irsb.direct_next,
+                        jumpkind=cur_irsb.jumpkind,
+                        size=cur_irsb.size,
+                    )
                 else:
-                    l.warning("block arithmetic simplification: block %#x still folding after %d rounds", node.addr,
-                              _BAS_BLOCK_ROUNDS)
+                    l.warning(
+                        "block arithmetic simplification: block %#x still folding after %d rounds",
+                        node.addr,
+                        _BAS_BLOCK_ROUNDS,
+                    )
                 if block_fixpoint and all_changed:
                     # Folding to the chain root can recompute a value that an earlier statement holds. For example,
                     # `x - 8 + 8` is a copy of `x`. We reuse the tmp of the earlier statement.
                     first_def = {}
                     for idx, st in enumerate(new_stmts):
-                        if not (isinstance(st, pyvex.stmt.WrTmp) and isinstance(st.data, pyvex.expr.Binop)
-                                and st.data.op.startswith(("Iop_Add", "Iop_Sub"))
-                                and all(isinstance(a, (pyvex.expr.RdTmp, pyvex.expr.Const)) for a in st.data.args)):
+                        if not (
+                            isinstance(st, pyvex.stmt.WrTmp)
+                            and isinstance(st.data, pyvex.expr.Binop)
+                            and st.data.op.startswith(("Iop_Add", "Iop_Sub"))
+                            and all(isinstance(a, (pyvex.expr.RdTmp, pyvex.expr.Const)) for a in st.data.args)
+                        ):
                             continue
                         key = str(st.data)
                         if key not in first_def:
@@ -6508,19 +7254,22 @@ class VMDeobfuscation(Analysis):
             if changed_stmt_idx:
                 self._note_change(node)
 
-            node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                               node.irsb.addr,
-                                               statements=new_stmts,
-                                               tyenv=node.irsb.tyenv,
-                                               nxt=node.irsb.next,
-                                               direct_next=node.irsb.direct_next,
-                                               jumpkind=node.irsb.jumpkind,
-                                               size=node.irsb.size)
+            node.irsb = pyvex.IRSB.empty_block(
+                node.irsb.arch,
+                node.irsb.addr,
+                statements=new_stmts,
+                tyenv=node.irsb.tyenv,
+                nxt=node.irsb.next,
+                direct_next=node.irsb.direct_next,
+                jumpkind=node.irsb.jumpkind,
+                size=node.irsb.size,
+            )
 
-            self._mark_node_clean("block_arithmetic_simplifications_using_dep_graph", node, _clean_epoch, _clean_counter)
+            self._mark_node_clean(
+                "block_arithmetic_simplifications_using_dep_graph", node, _clean_epoch, _clean_counter
+            )
 
         return cfg
-
 
     def block_arithmetic_simplifications(self, cfg, proj, start_state=None):
         # Naming this this CFGEmulated so that certain other analysis can uses the results from this
@@ -6529,7 +7278,14 @@ class VMDeobfuscation(Analysis):
         for node in list(new_model.nodes()):
             if not node.is_simprocedure:
                 cur_block = angr.Block(node.irsb.addr, project=proj, vex=node.irsb)
-                result = proj.analyses.ReachingDefinitions(cur_block, track_tmps=True, track_consts=False, observation_points=[('node', node.addr, OP_AFTER)], dep_graph=DepGraph(), vm_deobfuscation=True)
+                result = proj.analyses.ReachingDefinitions(
+                    cur_block,
+                    track_tmps=True,
+                    track_consts=False,
+                    observation_points=[("node", node.addr, OP_AFTER)],
+                    dep_graph=DepGraph(),
+                    vm_deobfuscation=True,
+                )
                 l.warning("Unexpected state")
                 ## create stmt dependency graph
                 stmt_graph = StatementGraph()
@@ -6542,7 +7298,9 @@ class VMDeobfuscation(Analysis):
                         continue
 
                     code_loc = CodeLocation(node.addr, ind, ins_addr=cur_ins_addr)
-                    ins_ind_sens_code_loc = IndSensitiveCodeLocation(node.addr, ind, ins_addr=cur_ins_addr, ins_ind=cur_ins_ind)
+                    ins_ind_sens_code_loc = IndSensitiveCodeLocation(
+                        node.addr, ind, ins_addr=cur_ins_addr, ins_ind=cur_ins_ind
+                    )
 
                     if code_loc in result.all_uses_by_code_loc:
                         for use in result.all_uses_by_code_loc[code_loc]:
@@ -6551,12 +7309,15 @@ class VMDeobfuscation(Analysis):
                             else:
                                 use_stmt = node.irsb.statements[use.codeloc.stmt_idx]
                                 tmp_atom = self.convert_to_atom(use_stmt, node.irsb.tyenv, node.irsb.arch.byte_width)
-                                imark_ins_ind = self.find_index_of_IMark(use.codeloc.ins_addr, node.irsb.statements,
-                                                                         use.codeloc.stmt_idx)
-                                new_ins_ind_sens_codeloc = IndSensitiveCodeLocation(use.codeloc.block_addr,
-                                                                                    use.codeloc.stmt_idx,
-                                                                                    ins_addr=use.codeloc.ins_addr,
-                                                                                    ins_ind=imark_ins_ind)
+                                imark_ins_ind = self.find_index_of_IMark(
+                                    use.codeloc.ins_addr, node.irsb.statements, use.codeloc.stmt_idx
+                                )
+                                new_ins_ind_sens_codeloc = IndSensitiveCodeLocation(
+                                    use.codeloc.block_addr,
+                                    use.codeloc.stmt_idx,
+                                    ins_addr=use.codeloc.ins_addr,
+                                    ins_ind=imark_ins_ind,
+                                )
                                 use_node = StatementNode(use_stmt, new_ins_ind_sens_codeloc, def_atom=tmp_atom)
                             stmt_atom = self.convert_to_atom(stmt, node.irsb.tyenv, node.irsb.arch.byte_width)
                             stmt_node = StatementNode(stmt, ins_ind_sens_code_loc, def_atom=stmt_atom)
@@ -6575,12 +7336,15 @@ class VMDeobfuscation(Analysis):
                             if isinstance(load_loc, ExternalCodeLocation):
                                 load_node = StatementNode(None, load_loc, def_atom=tmp_atom)
                             else:
-                                imark_ins_ind = self.find_index_of_IMark(load_loc.ins_addr, node.irsb.statements,
-                                                                         load_loc.stmt_idx)
-                                new_ins_ind_sens_codeloc = IndSensitiveCodeLocation(load_loc.block_addr,
-                                                                                    load_loc.stmt_idx,
-                                                                                    ins_addr=load_loc.ins_addr,
-                                                                                    ins_ind=imark_ins_ind)
+                                imark_ins_ind = self.find_index_of_IMark(
+                                    load_loc.ins_addr, node.irsb.statements, load_loc.stmt_idx
+                                )
+                                new_ins_ind_sens_codeloc = IndSensitiveCodeLocation(
+                                    load_loc.block_addr,
+                                    load_loc.stmt_idx,
+                                    ins_addr=load_loc.ins_addr,
+                                    ins_ind=imark_ins_ind,
+                                )
                                 load_node = StatementNode(load_stmt, new_ins_ind_sens_codeloc, def_atom=tmp_atom)
                             store_atom = self.convert_to_atom(stmt, node.irsb.tyenv, node.irsb.arch.byte_width)
                             store_node = StatementNode(stmt, ins_ind_sens_code_loc, def_atom=store_atom)
@@ -6657,11 +7421,16 @@ class VMDeobfuscation(Analysis):
                         # t3 = Add32(t0, 0x00000002)
                         # THIS IS ONLY IF THE SECOND ARG IS CONSTANT
                         successors = list(to_simplify_sub_graph.successors(cur_stmt_node))
-                        if hasattr(cur_stmt, 'data') and isinstance(cur_stmt.data, pyvex.expr.Binop) and cur_stmt.data.op in ["Iop_Add32", "Iop_Add64", "Iop_Sub32", "Iop_Sub64"] and len(successors) == 1:
+                        if (
+                            hasattr(cur_stmt, "data")
+                            and isinstance(cur_stmt.data, pyvex.expr.Binop)
+                            and cur_stmt.data.op in ["Iop_Add32", "Iop_Add64", "Iop_Sub32", "Iop_Sub64"]
+                            and len(successors) == 1
+                        ):
                             # skip nodes that possible don't exist anymore since they have been simplified away
                             if cur_stmt_node in simplified_statement_nodes:
                                 continue
-                            if not(isinstance(cur_stmt.data.args[1], pyvex.expr.Const)):
+                            if not (isinstance(cur_stmt.data.args[1], pyvex.expr.Const)):
                                 continue
                             for arg in cur_stmt.data.args:
                                 if isinstance(arg, pyvex.expr.Const):
@@ -6676,13 +7445,18 @@ class VMDeobfuscation(Analysis):
 
                             successors = list(to_simplify_sub_graph.successors(successor))
                             predecessors = list(to_simplify_sub_graph.predecessors(successor))
-                            if isinstance(successor.stmt.data, pyvex.expr.Binop) and successor.stmt.data.op in ["Iop_Add32", "Iop_Add64", "Iop_Sub32", "Iop_Sub64"] and len(successors) == 1 and len(predecessors) == 1:
+                            if (
+                                isinstance(successor.stmt.data, pyvex.expr.Binop)
+                                and successor.stmt.data.op in ["Iop_Add32", "Iop_Add64", "Iop_Sub32", "Iop_Sub64"]
+                                and len(successors) == 1
+                                and len(predecessors) == 1
+                            ):
                                 # skip nodes that possible don't exist anymore since they have been simplified away
                                 if successor in simplified_statement_nodes:
                                     continue
                                 if not (isinstance(successor.stmt.data.args[1], pyvex.expr.Const)):
                                     continue
-                                succ_nodes_to_join = successors # Since only one successor is there
+                                succ_nodes_to_join = successors  # Since only one successor is there
                                 simplified_statement_nodes[successor] = True
                                 simplified_statement_nodes[cur_stmt_node] = True
                                 for arg in successor.stmt.data.args:
@@ -6694,15 +7468,23 @@ class VMDeobfuscation(Analysis):
                                 if successor.stmt.data.op in ["Iop_Sub32", "Iop_Sub64"]:
                                     const_1 = -const_1
 
-                                new_simpl_stmt = pyvex.stmt.WrTmp(cur_stmt.tmp, pyvex.expr.Binop("Iop_Add" + cur_stmt.data.op[-2:],
-                                                                                [pyvex.expr.RdTmp(tmp_to_keep),
-                                                                                 pyvex.expr.Const(cur_stmt_const_class((const_0+const_1)&(1<<64)-1))]))
+                                new_simpl_stmt = pyvex.stmt.WrTmp(
+                                    cur_stmt.tmp,
+                                    pyvex.expr.Binop(
+                                        "Iop_Add" + cur_stmt.data.op[-2:],
+                                        [
+                                            pyvex.expr.RdTmp(tmp_to_keep),
+                                            pyvex.expr.Const(cur_stmt_const_class((const_0 + const_1) & (1 << 64) - 1)),
+                                        ],
+                                    ),
+                                )
                                 l.warning("Unexpected state")
-                                tmp_codeloc = IndSensitiveCodeLocation(successor.codeloc.block_addr,
-                                                                       successor.codeloc.stmt_idx,
-                                                                       ins_addr=cur_stmt_node.codeloc.ins_addr,
-                                                                       ins_ind=cur_stmt_node.codeloc.ins_ind
-                                                                       )
+                                tmp_codeloc = IndSensitiveCodeLocation(
+                                    successor.codeloc.block_addr,
+                                    successor.codeloc.stmt_idx,
+                                    ins_addr=cur_stmt_node.codeloc.ins_addr,
+                                    ins_ind=cur_stmt_node.codeloc.ins_ind,
+                                )
 
                                 new_simpl_stmt_node = StatementNode(new_simpl_stmt, tmp_codeloc)
                                 # mark the new node as visited to that it's predecessor can be visited
@@ -6731,14 +7513,16 @@ class VMDeobfuscation(Analysis):
                 for k in sorted(orig_stmt_idx_to_stmt_node.keys()):
                     simplified_statements.append(orig_stmt_idx_to_stmt_node[k])
 
-                node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                                   node.irsb.addr,
-                                                   statements=simplified_statements,
-                                                   tyenv=node.irsb.tyenv,
-                                                   nxt=node.irsb.next,
-                                                   direct_next=node.irsb.direct_next,
-                                                   jumpkind=node.irsb.jumpkind,
-                                                   size=node.irsb.size)
+                node.irsb = pyvex.IRSB.empty_block(
+                    node.irsb.arch,
+                    node.irsb.addr,
+                    statements=simplified_statements,
+                    tyenv=node.irsb.tyenv,
+                    nxt=node.irsb.next,
+                    direct_next=node.irsb.direct_next,
+                    jumpkind=node.irsb.jumpkind,
+                    size=node.irsb.size,
+                )
                 if len(simplified_statements) != len(node.irsb.statements):
                     l.warning("Unexpected state")
 
@@ -6756,41 +7540,42 @@ class VMDeobfuscation(Analysis):
 
         new_edges = []
         for src, dst, data in old_graph.edges(data=True):
+            if "Ijk_FakeRet" != data["jumpkind"]:
+                new_src = VMCFGENode(
+                    irsb=copy.deepcopy(src.irsb),
+                    block_id=copy.deepcopy(src.block_id),
+                    size=copy.deepcopy(src.size),
+                    vm_vpc=copy.deepcopy(src.vm_vpc),
+                    looping_times=copy.deepcopy(src.looping_times),
+                    callstack_key=copy.deepcopy(src.callstack_key),
+                    simprocedure_name=copy.deepcopy(src.simprocedure_name),
+                    addr=copy.deepcopy(src.addr),
+                    function_address=copy.deepcopy(src.function_address),
+                    input_state=None,
+                    final_states=None,
+                    cfg=new_model,
+                )
 
-            if "Ijk_FakeRet" != data['jumpkind']:
-                new_src = VMCFGENode(irsb=copy.deepcopy(src.irsb),
-                                    block_id=copy.deepcopy(src.block_id),
-                                    size=copy.deepcopy(src.size),
-                                    vm_vpc=copy.deepcopy(src.vm_vpc),
-                                    looping_times=copy.deepcopy(src.looping_times),
-                                    callstack_key=copy.deepcopy(src.callstack_key),
-                                    simprocedure_name=copy.deepcopy(src.simprocedure_name),
-                                    addr=copy.deepcopy(src.addr),
-                                    function_address=copy.deepcopy(src.function_address),
-                                    input_state=None,
-                                    final_states=None,
-                                    cfg=new_model)
+                new_dst = VMCFGENode(
+                    irsb=copy.deepcopy(dst.irsb),
+                    block_id=copy.deepcopy(dst.block_id),
+                    size=copy.deepcopy(dst.size),
+                    vm_vpc=copy.deepcopy(dst.vm_vpc),
+                    looping_times=copy.deepcopy(dst.looping_times),
+                    callstack_key=copy.deepcopy(dst.callstack_key),
+                    simprocedure_name=copy.deepcopy(dst.simprocedure_name),
+                    addr=copy.deepcopy(dst.addr),
+                    function_address=copy.deepcopy(dst.function_address),
+                    input_state=None,
+                    final_states=None,
+                    cfg=new_model,
+                )
 
-                new_dst = VMCFGENode(irsb=copy.deepcopy(dst.irsb),
-                                    block_id=copy.deepcopy(dst.block_id),
-                                    size=copy.deepcopy(dst.size),
-                                    vm_vpc=copy.deepcopy(dst.vm_vpc),
-                                    looping_times=copy.deepcopy(dst.looping_times),
-                                    callstack_key=copy.deepcopy(dst.callstack_key),
-                                    simprocedure_name=copy.deepcopy(dst.simprocedure_name),
-                                    addr=copy.deepcopy(dst.addr),
-                                    function_address=copy.deepcopy(dst.function_address),
-                                    input_state=None,
-                                    final_states=None,
-                                    cfg=new_model)
-
-
-                new_edges.append((new_src, new_dst, {'jumpkind': data['jumpkind']}))
+                new_edges.append((new_src, new_dst, {"jumpkind": data["jumpkind"]}))
                 node_map[new_src.block_id] = new_src
                 node_map[new_dst.block_id] = new_dst
                 node_map_by_addr[new_src.addr].append(new_src)
                 node_map_by_addr[new_dst.addr].append(new_dst)
-
 
         for block_id, node in node_map.items():
             new_nodes.append(node)
@@ -6802,7 +7587,6 @@ class VMDeobfuscation(Analysis):
         new_model._nodes_by_addr = node_map_by_addr
 
         return new_model
-
 
     def new_model_without_terminator_graph(self, old_graph, proj, identifier):
         # the CFG graph is owned by its model in modern angr, so we take the graph of the new model
@@ -6823,19 +7607,21 @@ class VMDeobfuscation(Analysis):
         for node in old_graph.nodes():
             if "PathTerminator" not in str(node.name):
                 take_over = not copy_irsbs and id(node.irsb) not in memo_held
-                new_node = VMCFGENode(irsb=copy.deepcopy(node.irsb) if copy_irsbs else node.irsb,
-                                    irsb_owned=copy_irsbs or take_over,
-                                    block_id=copy.deepcopy(node.block_id),
-                                    size=node.size,
-                                    vm_vpc=node.vm_vpc,
-                                    looping_times=node.looping_times,
-                                    callstack_key=node.callstack_key,
-                                    simprocedure_name=node.simprocedure_name,
-                                    addr=node.addr,
-                                    function_address=node.function_address,
-                                    input_state=None,
-                                    final_states=None,
-                                    cfg=new_model)
+                new_node = VMCFGENode(
+                    irsb=copy.deepcopy(node.irsb) if copy_irsbs else node.irsb,
+                    irsb_owned=copy_irsbs or take_over,
+                    block_id=copy.deepcopy(node.block_id),
+                    size=node.size,
+                    vm_vpc=node.vm_vpc,
+                    looping_times=node.looping_times,
+                    callstack_key=node.callstack_key,
+                    simprocedure_name=node.simprocedure_name,
+                    addr=node.addr,
+                    function_address=node.function_address,
+                    input_state=None,
+                    final_states=None,
+                    cfg=new_model,
+                )
 
                 new_nodes.append(new_node)
                 node_map[new_node.block_id] = new_node
@@ -6847,7 +7633,7 @@ class VMDeobfuscation(Analysis):
                 if src.block_id not in node_map or dst.block_id not in node_map:
                     # an endpoint of the edge is no longer a node in the graph
                     continue
-                new_edges.append((node_map[src.block_id], node_map[dst.block_id], {'jumpkind': data['jumpkind']}))
+                new_edges.append((node_map[src.block_id], node_map[dst.block_id], {"jumpkind": data["jumpkind"]}))
 
         for block_id, node in node_map.items():
             new_model.add_node(block_id, node)
@@ -6856,6 +7642,7 @@ class VMDeobfuscation(Analysis):
         new_model._nodes_by_addr = node_map_by_addr
 
         return new_model
+
     ## creates a new model which contains a graph that is structurally similar to the old one but resets the states
     ## and keeps certain attributes
     def new_model_graph(self, old_graph, proj, identifier):
@@ -6869,18 +7656,20 @@ class VMDeobfuscation(Analysis):
         new_cfg_graph = new_model.graph
 
         for node in old_graph.nodes():
-            new_node = VMCFGENode(irsb=copy.deepcopy(node.irsb),
-                                block_id=copy.deepcopy(node.block_id),
-                                size=copy.deepcopy(node.size),
-                                vm_vpc=copy.deepcopy(node.vm_vpc),
-                                looping_times=copy.deepcopy(node.looping_times),
-                                callstack_key=copy.deepcopy(node.callstack_key),
-                                simprocedure_name=copy.deepcopy(node.simprocedure_name),
-                                addr=copy.deepcopy(node.addr),
-                                function_address=copy.deepcopy(node.function_address),
-                                input_state=None,
-                                final_states=None,
-                                cfg=new_model)
+            new_node = VMCFGENode(
+                irsb=copy.deepcopy(node.irsb),
+                block_id=copy.deepcopy(node.block_id),
+                size=copy.deepcopy(node.size),
+                vm_vpc=copy.deepcopy(node.vm_vpc),
+                looping_times=copy.deepcopy(node.looping_times),
+                callstack_key=copy.deepcopy(node.callstack_key),
+                simprocedure_name=copy.deepcopy(node.simprocedure_name),
+                addr=copy.deepcopy(node.addr),
+                function_address=copy.deepcopy(node.function_address),
+                input_state=None,
+                final_states=None,
+                cfg=new_model,
+            )
 
             new_nodes.append(new_node)
             node_map[new_node.block_id] = new_node
@@ -6888,7 +7677,7 @@ class VMDeobfuscation(Analysis):
 
         new_edges = []
         for src, dst, data in old_graph.edges(data=True):
-            new_edges.append((node_map[src.block_id], node_map[dst.block_id], {'jumpkind': data['jumpkind']}))
+            new_edges.append((node_map[src.block_id], node_map[dst.block_id], {"jumpkind": data["jumpkind"]}))
 
         for block_id, node in node_map.items():
             new_model.add_node(block_id, node)
@@ -6911,7 +7700,16 @@ class VMDeobfuscation(Analysis):
 
     ####### Run the data sensisitve, loop unrolling, CFGEmulated analysis
     @logtime
-    def data_sensitive_graph(self, filename, start_addr, start_state, cfg_fast_graph, avoid_runs, remove_insts=None, unroll_same_vpc_loop=False):
+    def data_sensitive_graph(
+        self,
+        filename,
+        start_addr,
+        start_state,
+        cfg_fast_graph,
+        avoid_runs,
+        remove_insts=None,
+        unroll_same_vpc_loop=False,
+    ):
         proj = self.project
 
         if start_state is None:
@@ -6919,42 +7717,65 @@ class VMDeobfuscation(Analysis):
                 main = proj.loader.main_object.get_symbol("main")
                 start_addr = main.rebased_addr
 
-            start_state = proj.factory.blank_state(addr=start_addr,
-                                                   add_options={angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS,
-                                                                  angr.sim_options.DO_CCALLS})
+            start_state = proj.factory.blank_state(
+                addr=start_addr,
+                add_options={
+                    angr.sim_options.REPLACEMENT_SOLVER,
+                    angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS,
+                    angr.sim_options.DO_CCALLS,
+                },
+            )
             if proj.arch.bits == 32:
-                start_state.registers.store(start_state.arch.registers['ss'][0], 0)
+                start_state.registers.store(start_state.arch.registers["ss"][0], 0)
 
         self.remove_action_tracking(start_state)
 
-        cfg = proj.analyses.CFGVMDeobfuscation(fail_fast=True,
-                                        data_sensitive=True,
-                                        starts=(start_addr,),
-                                        initial_state=start_state,
-                                        max_iterations=1,
-                                        resolve_indirect_jumps=False,
-                                        keep_state=False,
-                                        state_add_options={angr.sim_options.DO_CCALLS, angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS},
-                                        iropt_level=1,
-                                        cfg_fast_graph=cfg_fast_graph,
-                                        avoid_runs=avoid_runs,
-                                        remove_insts=remove_insts,
-                                        start_deobfuscation_immediately=self.start_deobfuscation_immediately,
-                                        deobfuscation_start_addr=self.deobfuscation_start_addr,
-                                        deobfuscation_end_addr=self.deobfuscation_end_addr,
-                                        vm_function_extent=self.vm_function_extent,
-                                        vm_entry_sites=self.vm_entry_sites,
-                                        nodes_to_prune=self.nodes_to_prune,
-                                        unroll_same_vpc_loop=unroll_same_vpc_loop,
-                                        hook_other_functions=self.hook_other_functions,
-                                        remove_vmp_semantically_same_branch=self.remove_vmp_semantically_same_branch,
-                                        artifacts_dir=self.artifacts.dir
-                                        )
+        cfg = proj.analyses.CFGVMDeobfuscation(
+            fail_fast=True,
+            data_sensitive=True,
+            starts=(start_addr,),
+            initial_state=start_state,
+            max_iterations=1,
+            resolve_indirect_jumps=False,
+            keep_state=False,
+            state_add_options={
+                angr.sim_options.DO_CCALLS,
+                angr.sim_options.REPLACEMENT_SOLVER,
+                angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS,
+            },
+            iropt_level=1,
+            cfg_fast_graph=cfg_fast_graph,
+            avoid_runs=avoid_runs,
+            remove_insts=remove_insts,
+            start_deobfuscation_immediately=self.start_deobfuscation_immediately,
+            deobfuscation_start_addr=self.deobfuscation_start_addr,
+            deobfuscation_end_addr=self.deobfuscation_end_addr,
+            vm_function_extent=self.vm_function_extent,
+            vm_entry_sites=self.vm_entry_sites,
+            nodes_to_prune=self.nodes_to_prune,
+            unroll_same_vpc_loop=unroll_same_vpc_loop,
+            hook_other_functions=self.hook_other_functions,
+            remove_vmp_semantically_same_branch=self.remove_vmp_semantically_same_branch,
+            artifacts_dir=self.artifacts.dir,
+        )
         self.release_memory(cfg, proj)
         return cfg, proj
 
     ####### Constant Propagation
-    def constant_propagation(self, cfg, proj, start_addr, q, start_state=None, options=None, prev_symbolic_expr_locations_blockwise=None, vm_vpc = None, return_symbolic_expr_locations_blockwise=None, new_cfg=None, prev_unroll_vm_addrs = None):
+    def constant_propagation(
+        self,
+        cfg,
+        proj,
+        start_addr,
+        q,
+        start_state=None,
+        options=None,
+        prev_symbolic_expr_locations_blockwise=None,
+        vm_vpc=None,
+        return_symbolic_expr_locations_blockwise=None,
+        new_cfg=None,
+        prev_unroll_vm_addrs=None,
+    ):
         self.project.prev_symbolic_expr_locations_blockwise = prev_symbolic_expr_locations_blockwise
         l.debug("Doing constant propagation")
         new_model = cfg
@@ -6968,12 +7789,29 @@ class VMDeobfuscation(Analysis):
             initial_input_state = start_state
         else:
             l.debug("Using blank state!")
-            initial_input_state = proj.factory.blank_state(addr=start_addr, mode="fastpath", add_options={'REPLACEMENT_SOLVER', 'REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS','DO_CCALLS', 'SYMBOL_FILL_UNCONSTRAINED_REGISTERS', 'SYMBOL_FILL_UNCONSTRAINED_MEMORY', 'TOP_LIST_REGISTERS_CONSTANT_PROP', 'TOP_LIST_MEMORY_CONSTANT_PROP'})#'REPLACEMENT_SOLVER' removed to test the spped without replacements
+            initial_input_state = proj.factory.blank_state(
+                addr=start_addr,
+                mode="fastpath",
+                add_options={
+                    "REPLACEMENT_SOLVER",
+                    "REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS",
+                    "DO_CCALLS",
+                    "SYMBOL_FILL_UNCONSTRAINED_REGISTERS",
+                    "SYMBOL_FILL_UNCONSTRAINED_MEMORY",
+                    "TOP_LIST_REGISTERS_CONSTANT_PROP",
+                    "TOP_LIST_MEMORY_CONSTANT_PROP",
+                },
+            )  #'REPLACEMENT_SOLVER' removed to test the spped without replacements
 
-            initial_input_state.register_plugin('partial_symbolic_constraint_solver',angr.state_plugins.solver.SimSolver(claripy.SolverReplacement(auto_replace=False, ignore_annotations=True))) #auto replace needs to be Fals otherwiseit will wrongly replace constraints that start with NOT to False
+            initial_input_state.register_plugin(
+                "partial_symbolic_constraint_solver",
+                angr.state_plugins.solver.SimSolver(
+                    claripy.SolverReplacement(auto_replace=False, ignore_annotations=True)
+                ),
+            )  # auto replace needs to be Fals otherwiseit will wrongly replace constraints that start with NOT to False
 
             if proj.arch.bits == 32:
-                initial_input_state.registers.store('ss', 0)
+                initial_input_state.registers.store("ss", 0)
 
             # preconstrain the stack pointer
             actual_stack_end = initial_input_state.solver.eval(initial_input_state.regs.sp)
@@ -6982,9 +7820,9 @@ class VMDeobfuscation(Analysis):
 
             initial_input_state.partial_symbolic_constraint_solver.add(initial_input_state.regs.sp == actual_stack_end)
 
-            initial_input_state.globals['concretized_load_addr_dict'] = {}
-            initial_input_state.globals['replaced_asts_str'] = {}
-            initial_input_state.globals['existing_mba_split_constraints'] = []
+            initial_input_state.globals["concretized_load_addr_dict"] = {}
+            initial_input_state.globals["replaced_asts_str"] = {}
+            initial_input_state.globals["existing_mba_split_constraints"] = []
 
         ####### Adding breakpoints
         def annotate_stack_read_value(state):
@@ -6995,29 +7833,30 @@ class VMDeobfuscation(Analysis):
                         is_stack_touched = True
                         break
             if is_stack_touched:
-                state.inspect.mem_read_expr = annotate_with_new_replacements(state, state.inspect.mem_read_expr, StackTouchedAnnotation(1))
+                state.inspect.mem_read_expr = annotate_with_new_replacements(
+                    state, state.inspect.mem_read_expr, StackTouchedAnnotation(1)
+                )
 
-        initial_input_state.inspect.add_breakpoint('mem_read',
-                                     BP(
-                                         BP_AFTER,
-                                         action=annotate_stack_read_value
-                                     ))
+        initial_input_state.inspect.add_breakpoint("mem_read", BP(BP_AFTER, action=annotate_stack_read_value))
 
         def preconstrain_return_value(state):
-            if state.inspect.simprocedure_name == "malloc" and state.inspect.simprocedure_result is not None and not state.solver.symbolic(state.inspect.simprocedure_result):
+            if (
+                state.inspect.simprocedure_name == "malloc"
+                and state.inspect.simprocedure_result is not None
+                and not state.solver.symbolic(state.inspect.simprocedure_result)
+            ):
                 value = state.solver.eval(state.inspect.simprocedure_result)
                 state.inspect.simprocedure_result = state.solver.BVS("return_val", 64)
                 state.preconstrainer.preconstrain(value, state.inspect.simprocedure_result)
             return
 
         ### preconstraining return values of library calls like malloc
-        initial_input_state.inspect.add_breakpoint('simprocedure', BP(BP_AFTER, action=preconstrain_return_value))
+        initial_input_state.inspect.add_breakpoint("simprocedure", BP(BP_AFTER, action=preconstrain_return_value))
 
         for node in new_model._nodes_by_addr[start_addr]:
             if node.addr == start_addr and node.block_id.vm_vpc == vm_vpc:
                 node.input_state = initial_input_state
         ## find the replacements
-
 
         # replacing the printf hook with unconstrained return just for constant prop, since it get's a symbolic fmt str poitner
         for func_addr, orig_sim_proc, repl_sim_proc in self.constant_prop_func_replacements:
@@ -7068,8 +7907,11 @@ class VMDeobfuscation(Analysis):
                 old_stmts = node.irsb.statements
                 new_stmts = []
                 for ind, stmt in enumerate(old_stmts):
-                    if isinstance(stmt, pyvex.stmt.IMark) or isinstance(stmt, pyvex.stmt.AbiHint)\
-                             or isinstance(stmt, pyvex.stmt.Exit):
+                    if (
+                        isinstance(stmt, pyvex.stmt.IMark)
+                        or isinstance(stmt, pyvex.stmt.AbiHint)
+                        or isinstance(stmt, pyvex.stmt.Exit)
+                    ):
                         new_stmts.append(stmt)
                         continue
 
@@ -7080,31 +7922,40 @@ class VMDeobfuscation(Analysis):
                     elif isinstance(stmt, pyvex.stmt.Store) and not type(stmt.addr) == pyvex.expr.Const:
                         new_stmts.append(stmt)
 
-                node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                                   node.irsb.addr,
-                                                   statements=new_stmts,
-                                                   tyenv=node.irsb.tyenv,
-                                                   nxt=node.irsb.next,
-                                                   direct_next=node.irsb.direct_next,
-                                                   jumpkind=node.irsb.jumpkind,
-                                                   size=node.irsb.size)
+                node.irsb = pyvex.IRSB.empty_block(
+                    node.irsb.arch,
+                    node.irsb.addr,
+                    statements=new_stmts,
+                    tyenv=node.irsb.tyenv,
+                    nxt=node.irsb.next,
+                    direct_next=node.irsb.direct_next,
+                    jumpkind=node.irsb.jumpkind,
+                    size=node.irsb.size,
+                )
             else:
                 l.debug("This is a SimProcedure: %s", node)
 
-
         ### Returning a new CFGVMDeobfuscation object with the updated graph
-        dce_new_model = self.new_model_graph(cfg.graph, proj, 'dce')
+        dce_new_model = self.new_model_graph(cfg.graph, proj, "dce")
         if start_state:
             initial_input_state = start_state
         else:
-            initial_input_state = proj.factory.blank_state(addr=start_addr,
-                                                           mode='fastpath',
-                                                           add_options=angr.sim_options.refs | {
-                                                           angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS, angr.sim_options.DO_CCALLS})
+            initial_input_state = proj.factory.blank_state(
+                addr=start_addr,
+                mode="fastpath",
+                add_options=angr.sim_options.refs
+                | {
+                    angr.sim_options.REPLACEMENT_SOLVER,
+                    angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS,
+                    angr.sim_options.DO_CCALLS,
+                },
+            )
             if proj.arch.bits == 32:
-                initial_input_state.registers.store(initial_input_state.arch.registers['ss'][0], 0)
+                initial_input_state.registers.store(initial_input_state.arch.registers["ss"][0], 0)
         dce_new_model._nodes_by_addr[start_addr][0].input_state = initial_input_state
-        new_cfg = proj.analyses.CFGVMDeobfuscation(model=dce_new_model, keep_state=True, iropt_level=1, resolve_indirect_jumps=True, max_iterations=1)
+        new_cfg = proj.analyses.CFGVMDeobfuscation(
+            model=dce_new_model, keep_state=True, iropt_level=1, resolve_indirect_jumps=True, max_iterations=1
+        )
         l.debug("Done")
         return new_cfg
 
@@ -7126,20 +7977,20 @@ class VMDeobfuscation(Analysis):
                 for ind, stmt in enumerate(old_stmts):
                     if isinstance(stmt, pyvex.stmt.IMark):
                         cur_ins_addr = stmt.addr
-                    if isinstance(stmt, pyvex.stmt.IMark) and ind == len(old_stmts)-1:
+                    if isinstance(stmt, pyvex.stmt.IMark) and ind == len(old_stmts) - 1:
                         continue
-                    elif isinstance(stmt, pyvex.stmt.AbiHint) and ind == len(old_stmts)-1:
+                    elif isinstance(stmt, pyvex.stmt.AbiHint) and ind == len(old_stmts) - 1:
                         continue
-                    elif isinstance(stmt, pyvex.stmt.IMark) and isinstance(old_stmts[ind+1], pyvex.stmt.IMark):
+                    elif isinstance(stmt, pyvex.stmt.IMark) and isinstance(old_stmts[ind + 1], pyvex.stmt.IMark):
                         continue
-                    elif isinstance(stmt, pyvex.stmt.IMark) and isinstance(old_stmts[ind+1], pyvex.stmt.AbiHint):
+                    elif isinstance(stmt, pyvex.stmt.IMark) and isinstance(old_stmts[ind + 1], pyvex.stmt.AbiHint):
                         continue
                     elif isinstance(stmt, pyvex.stmt.Exit) and type(stmt.guard) == pyvex.expr.Const:
                         # Removing conditional statements that depend on a constant
                         if stmt.guard.con.value == 0:
                             continue
                         elif stmt.guard.con.value == 1:
-                            node.irsb.next =pyvex.expr.Const(stmt.dst)
+                            node.irsb.next = pyvex.expr.Const(stmt.dst)
                             continue
                     elif isinstance(stmt, pyvex.stmt.Exit) and not type(stmt.guard) == pyvex.expr.Const:
                         new_stmts.append(stmt)
@@ -7148,12 +7999,12 @@ class VMDeobfuscation(Analysis):
                         new_stmts.append(stmt)
                         continue
 
-                    location = CodeLocation(node.irsb.addr , ind, node.block_id)
+                    location = CodeLocation(node.irsb.addr, ind, node.block_id)
                     # Check for stmts with no outgoing edges for deadcode
                     if len(ddg._stmt_graph.out_edges([location])) != 0:
                         new_stmts.append(stmt)
                     # check if there's a Store from a symbolic memory address
-                    elif (isinstance(stmt, pyvex.stmt.Store) and not type(stmt.addr) == pyvex.expr.Const):
+                    elif isinstance(stmt, pyvex.stmt.Store) and not type(stmt.addr) == pyvex.expr.Const:
                         new_stmts.append(stmt)
 
                 if new_stmts != node.irsb.statements:
@@ -7168,7 +8019,7 @@ class VMDeobfuscation(Analysis):
                         pred_edge_data = cfg.graph.get_edge_data(pred, node)
                         # Reassigning the next expression of the previous
                         if not pred.is_simprocedure:
-                            cfg.graph.add_edge(pred, succ, jumpkind=pred_edge_data['jumpkind'])
+                            cfg.graph.add_edge(pred, succ, jumpkind=pred_edge_data["jumpkind"])
                             if isinstance(pred.irsb.statements[-1], pyvex.stmt.Exit):
                                 if pred.irsb.statements[-1].dst.block_id == node.block_id:
                                     pred.irsb.statements[-1].dst = node.irsb.next.con
@@ -7182,31 +8033,41 @@ class VMDeobfuscation(Analysis):
                     if to_remove:
                         cfg.graph.remove_node(node)
                 else:
-                    node.irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                                       node.irsb.addr,
-                                                       statements=new_stmts,
-                                                       tyenv=node.irsb.tyenv,
-                                                       nxt=node.irsb.next,
-                                                       direct_next=node.irsb.direct_next,
-                                                       jumpkind=node.irsb.jumpkind,
-                                                       size=node.irsb.size)
+                    node.irsb = pyvex.IRSB.empty_block(
+                        node.irsb.arch,
+                        node.irsb.addr,
+                        statements=new_stmts,
+                        tyenv=node.irsb.tyenv,
+                        nxt=node.irsb.next,
+                        direct_next=node.irsb.direct_next,
+                        jumpkind=node.irsb.jumpkind,
+                        size=node.irsb.size,
+                    )
 
             else:
                 l.debug("This is a SimProcedure: %s", node)
 
         # Returning a new CFGVMDeobfuscation object with the updated graph
-        dce_new_model = self.new_model_graph(cfg.graph, proj, 'dce')
+        dce_new_model = self.new_model_graph(cfg.graph, proj, "dce")
         if start_state:
             initial_input_state = start_state
         else:
-            initial_input_state = proj.factory.blank_state(addr=start_addr,
-                                                           mode='fastpath',
-                                                           add_options=angr.sim_options.refs | {
-                                                           angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS, angr.sim_options.DO_CCALLS})
+            initial_input_state = proj.factory.blank_state(
+                addr=start_addr,
+                mode="fastpath",
+                add_options=angr.sim_options.refs
+                | {
+                    angr.sim_options.REPLACEMENT_SOLVER,
+                    angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS,
+                    angr.sim_options.DO_CCALLS,
+                },
+            )
             if proj.arch.bits == 32:
-                initial_input_state.registers.store(initial_input_state.arch.registers['ss'][0], 0)
+                initial_input_state.registers.store(initial_input_state.arch.registers["ss"][0], 0)
         dce_new_model._nodes_by_addr[start_addr][0].input_state = initial_input_state
-        new_cfg = proj.analyses.CFGVMDeobfuscation(model=dce_new_model, keep_state=True, iropt_level=1, resolve_indirect_jumps=True, max_iterations=1)
+        new_cfg = proj.analyses.CFGVMDeobfuscation(
+            model=dce_new_model, keep_state=True, iropt_level=1, resolve_indirect_jumps=True, max_iterations=1
+        )
         l.debug("Done")
         return new_cfg, changed
 
@@ -7216,7 +8077,11 @@ class VMDeobfuscation(Analysis):
         super_graph = cfg.graph.copy()
         all_nodes = list(super_graph.nodes())
         for node in all_nodes:
-            if len(list(super_graph.successors(node))) == 1 and len(list(super_graph.predecessors(node))) == 1 and not node.is_simprocedure:
+            if (
+                len(list(super_graph.successors(node))) == 1
+                and len(list(super_graph.predecessors(node))) == 1
+                and not node.is_simprocedure
+            ):
                 succ = list(super_graph.successors(node))[0]
                 pred = list(super_graph.predecessors(node))[0]
                 if len(list(super_graph.successors(pred))) == 1 and len(list(super_graph.predecessors(succ))) == 1:
@@ -7240,8 +8105,8 @@ class VMDeobfuscation(Analysis):
                 if str(node) == start_node_str:
                     start_node = node
             queue = [start_node]
-            while len(queue) != 0:# and no_nodes < node_limit:
-                no_nodes+=1
+            while len(queue) != 0:  # and no_nodes < node_limit:
+                no_nodes += 1
                 node = queue.pop(0)
                 sub_graph.add_node(node)
                 for succ in list(cfg.graph.successors(node)):
@@ -7316,13 +8181,23 @@ class VMDeobfuscation(Analysis):
                 for addr in original_addresses:
                     if addr in addresses_left_in_simplified:
                         ## statements that have been kept
-                        stmt_str = stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='blue'>" + str(original_instructions[original_addresses.index(addr)]).replace("\t", " ") + "</FONT>"
+                        stmt_str = (
+                            stmt_str
+                            + "<BR ALIGN='LEFT'/> <FONT COLOR='blue'>"
+                            + str(original_instructions[original_addresses.index(addr)]).replace("\t", " ")
+                            + "</FONT>"
+                        )
                     else:
                         ## statements that have been removed
-                        stmt_str = stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='red'>" + str(original_instructions[original_addresses.index(addr)]).replace("\t", " ") + "</FONT>"
+                        stmt_str = (
+                            stmt_str
+                            + "<BR ALIGN='LEFT'/> <FONT COLOR='red'>"
+                            + str(original_instructions[original_addresses.index(addr)]).replace("\t", " ")
+                            + "</FONT>"
+                        )
 
             graphviz_node = A.get_node(str(node))
-            graphviz_node.attr["label"] = stmt_str+">"
+            graphviz_node.attr["label"] = stmt_str + ">"
             graphviz_node.attr["shape"] = "box"
         A.layout(prog="dot")
         A.draw(path=filename, format="svg")
@@ -7359,103 +8234,172 @@ class VMDeobfuscation(Analysis):
                 final_cfg_node_stmts = final_cfg_node.irsb.statements
 
                 while True:
-
                     ### End loop if end of statements is reached for one of the nodes
                     if final_cfg_index == len(final_cfg_node_stmts) or initial_cfg_index == len(initial_cfg_node_stmts):
                         break
 
                     ### if the next instruction(IMark) is reached on the final graph then run through the statements of the initial graph till we find the coresponding instruction(IMark)
-                    if isinstance(final_cfg_node_stmts[final_cfg_index], pyvex.stmt.IMark) and not isinstance(initial_cfg_node_stmts[final_cfg_index], pyvex.stmt.IMark):
+                    if isinstance(final_cfg_node_stmts[final_cfg_index], pyvex.stmt.IMark) and not isinstance(
+                        initial_cfg_node_stmts[final_cfg_index], pyvex.stmt.IMark
+                    ):
                         while True:
-                            if isinstance(initial_cfg_node_stmts[initial_cfg_index], pyvex.stmt.IMark) and initial_cfg_node_stmts[initial_cfg_index].addr == final_cfg_node_stmts[final_cfg_index].addr:
+                            if (
+                                isinstance(initial_cfg_node_stmts[initial_cfg_index], pyvex.stmt.IMark)
+                                and initial_cfg_node_stmts[initial_cfg_index].addr
+                                == final_cfg_node_stmts[final_cfg_index].addr
+                            ):
                                 break
-                            initial_cfg_node_stmt_str = initial_cfg_node_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='red'>" + \
-                                                      initial_cfg_node_stmts[initial_cfg_index].__str__(
-                                                          arch=initial_cfg_node.irsb.arch,
-                                                          tyenv=initial_cfg_node.irsb.tyenv).replace("\t", " ") + "</FONT>"
+                            initial_cfg_node_stmt_str = (
+                                initial_cfg_node_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='red'>"
+                                + initial_cfg_node_stmts[initial_cfg_index]
+                                .__str__(arch=initial_cfg_node.irsb.arch, tyenv=initial_cfg_node.irsb.tyenv)
+                                .replace("\t", " ")
+                                + "</FONT>"
+                            )
                             initial_cfg_index += 1
                     ### If both the statments are the same then make then blue
                     if str(initial_cfg_node_stmts[initial_cfg_index]) == str(final_cfg_node_stmts[final_cfg_index]):
-                        initial_cfg_node_stmt_str = initial_cfg_node_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='blue'>" + initial_cfg_node_stmts[initial_cfg_index].__str__(arch=initial_cfg_node.irsb.arch, tyenv=initial_cfg_node.irsb.tyenv).replace("\t", " ") + "</FONT>"
-                        final_cfg_node_stmt_str = final_cfg_node_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='blue'>" + final_cfg_node_stmts[final_cfg_index].__str__(arch=final_cfg_node.irsb.arch, tyenv=final_cfg_node.irsb.tyenv).replace("\t", " ") + "</FONT>"
+                        initial_cfg_node_stmt_str = (
+                            initial_cfg_node_stmt_str
+                            + "<BR ALIGN='LEFT'/> <FONT COLOR='blue'>"
+                            + initial_cfg_node_stmts[initial_cfg_index]
+                            .__str__(arch=initial_cfg_node.irsb.arch, tyenv=initial_cfg_node.irsb.tyenv)
+                            .replace("\t", " ")
+                            + "</FONT>"
+                        )
+                        final_cfg_node_stmt_str = (
+                            final_cfg_node_stmt_str
+                            + "<BR ALIGN='LEFT'/> <FONT COLOR='blue'>"
+                            + final_cfg_node_stmts[final_cfg_index]
+                            .__str__(arch=final_cfg_node.irsb.arch, tyenv=final_cfg_node.irsb.tyenv)
+                            .replace("\t", " ")
+                            + "</FONT>"
+                        )
                         initial_cfg_index += 1
                         final_cfg_index += 1
                     ### If both statemnts are WrTmp to the same variable but different value then make it orange, otherwise red
-                    elif isinstance(initial_cfg_node_stmts[initial_cfg_index], pyvex.stmt.WrTmp) and isinstance(final_cfg_node_stmts[final_cfg_index], pyvex.stmt.WrTmp):
+                    elif isinstance(initial_cfg_node_stmts[initial_cfg_index], pyvex.stmt.WrTmp) and isinstance(
+                        final_cfg_node_stmts[final_cfg_index], pyvex.stmt.WrTmp
+                    ):
                         if initial_cfg_node_stmts[initial_cfg_index].tmp == final_cfg_node_stmts[final_cfg_index].tmp:
-                            initial_cfg_node_stmt_str = initial_cfg_node_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + \
-                                                        initial_cfg_node_stmts[initial_cfg_index].__str__(
-                                                            arch=initial_cfg_node.irsb.arch,
-                                                            tyenv=initial_cfg_node.irsb.tyenv).replace("\t",
-                                                                                                       " ") + "</FONT>"
-                            final_cfg_node_stmt_str = final_cfg_node_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + \
-                                                      final_cfg_node_stmts[final_cfg_index].__str__(
-                                                          arch=final_cfg_node.irsb.arch,
-                                                          tyenv=final_cfg_node.irsb.tyenv).replace("\t", " ") + "</FONT>"
+                            initial_cfg_node_stmt_str = (
+                                initial_cfg_node_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                + initial_cfg_node_stmts[initial_cfg_index]
+                                .__str__(arch=initial_cfg_node.irsb.arch, tyenv=initial_cfg_node.irsb.tyenv)
+                                .replace("\t", " ")
+                                + "</FONT>"
+                            )
+                            final_cfg_node_stmt_str = (
+                                final_cfg_node_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                + final_cfg_node_stmts[final_cfg_index]
+                                .__str__(arch=final_cfg_node.irsb.arch, tyenv=final_cfg_node.irsb.tyenv)
+                                .replace("\t", " ")
+                                + "</FONT>"
+                            )
                             initial_cfg_index += 1
                             final_cfg_index += 1
                         else:
-                            initial_cfg_node_stmt_str = initial_cfg_node_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='red'>" + \
-                                                        initial_cfg_node_stmts[initial_cfg_index].__str__(
-                                                            arch=initial_cfg_node.irsb.arch,
-                                                            tyenv=initial_cfg_node.irsb.tyenv).replace("\t",
-                                                                                                       " ") + "</FONT>"
+                            initial_cfg_node_stmt_str = (
+                                initial_cfg_node_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='red'>"
+                                + initial_cfg_node_stmts[initial_cfg_index]
+                                .__str__(arch=initial_cfg_node.irsb.arch, tyenv=initial_cfg_node.irsb.tyenv)
+                                .replace("\t", " ")
+                                + "</FONT>"
+                            )
                             initial_cfg_index += 1
                     ### If both statements are Put to the same variable but different value then make it orange, otherwise red
-                    elif isinstance(initial_cfg_node_stmts[initial_cfg_index], pyvex.stmt.Put) and isinstance(final_cfg_node_stmts[final_cfg_index], pyvex.stmt.Put):
-                        if initial_cfg_node_stmts[initial_cfg_index].offset == final_cfg_node_stmts[final_cfg_index].offset:
-                            initial_cfg_node_stmt_str = initial_cfg_node_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + \
-                                                        initial_cfg_node_stmts[initial_cfg_index].__str__(
-                                                            arch=initial_cfg_node.irsb.arch,
-                                                            tyenv=initial_cfg_node.irsb.tyenv).replace("\t",
-                                                                                                       " ") + "</FONT>"
-                            final_cfg_node_stmt_str = final_cfg_node_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + \
-                                                      final_cfg_node_stmts[final_cfg_index].__str__(
-                                                          arch=final_cfg_node.irsb.arch,
-                                                          tyenv=final_cfg_node.irsb.tyenv).replace("\t", " ") + "</FONT>"
+                    elif isinstance(initial_cfg_node_stmts[initial_cfg_index], pyvex.stmt.Put) and isinstance(
+                        final_cfg_node_stmts[final_cfg_index], pyvex.stmt.Put
+                    ):
+                        if (
+                            initial_cfg_node_stmts[initial_cfg_index].offset
+                            == final_cfg_node_stmts[final_cfg_index].offset
+                        ):
+                            initial_cfg_node_stmt_str = (
+                                initial_cfg_node_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                + initial_cfg_node_stmts[initial_cfg_index]
+                                .__str__(arch=initial_cfg_node.irsb.arch, tyenv=initial_cfg_node.irsb.tyenv)
+                                .replace("\t", " ")
+                                + "</FONT>"
+                            )
+                            final_cfg_node_stmt_str = (
+                                final_cfg_node_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                + final_cfg_node_stmts[final_cfg_index]
+                                .__str__(arch=final_cfg_node.irsb.arch, tyenv=final_cfg_node.irsb.tyenv)
+                                .replace("\t", " ")
+                                + "</FONT>"
+                            )
                             initial_cfg_index += 1
                             final_cfg_index += 1
                         else:
-                            initial_cfg_node_stmt_str = initial_cfg_node_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='red'>" + \
-                                                        initial_cfg_node_stmts[initial_cfg_index].__str__(
-                                                            arch=initial_cfg_node.irsb.arch,
-                                                            tyenv=initial_cfg_node.irsb.tyenv).replace("\t",
-                                                                                                       " ") + "</FONT>"
+                            initial_cfg_node_stmt_str = (
+                                initial_cfg_node_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='red'>"
+                                + initial_cfg_node_stmts[initial_cfg_index]
+                                .__str__(arch=initial_cfg_node.irsb.arch, tyenv=initial_cfg_node.irsb.tyenv)
+                                .replace("\t", " ")
+                                + "</FONT>"
+                            )
                             initial_cfg_index += 1
                     ### If both statements are Store to the same variable but different value then make it orange, otherwise red
-                    elif isinstance(initial_cfg_node_stmts[initial_cfg_index], pyvex.stmt.Store) and isinstance(final_cfg_node_stmts[final_cfg_index], pyvex.stmt.Store):
-                        if (str(initial_cfg_node_stmts[initial_cfg_index].addr) == str(final_cfg_node_stmts[final_cfg_index].addr)) or (str(initial_cfg_node_stmts[initial_cfg_index].data) == str(final_cfg_node_stmts[final_cfg_index].data)):
-                            initial_cfg_node_stmt_str = initial_cfg_node_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + \
-                                                        initial_cfg_node_stmts[initial_cfg_index].__str__(
-                                                            arch=initial_cfg_node.irsb.arch,
-                                                            tyenv=initial_cfg_node.irsb.tyenv).replace("\t",
-                                                                                                       " ") + "</FONT>"
-                            final_cfg_node_stmt_str = final_cfg_node_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + \
-                                                      final_cfg_node_stmts[final_cfg_index].__str__(
-                                                          arch=final_cfg_node.irsb.arch,
-                                                          tyenv=final_cfg_node.irsb.tyenv).replace("\t", " ") + "</FONT>"
+                    elif isinstance(initial_cfg_node_stmts[initial_cfg_index], pyvex.stmt.Store) and isinstance(
+                        final_cfg_node_stmts[final_cfg_index], pyvex.stmt.Store
+                    ):
+                        if (
+                            str(initial_cfg_node_stmts[initial_cfg_index].addr)
+                            == str(final_cfg_node_stmts[final_cfg_index].addr)
+                        ) or (
+                            str(initial_cfg_node_stmts[initial_cfg_index].data)
+                            == str(final_cfg_node_stmts[final_cfg_index].data)
+                        ):
+                            initial_cfg_node_stmt_str = (
+                                initial_cfg_node_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                + initial_cfg_node_stmts[initial_cfg_index]
+                                .__str__(arch=initial_cfg_node.irsb.arch, tyenv=initial_cfg_node.irsb.tyenv)
+                                .replace("\t", " ")
+                                + "</FONT>"
+                            )
+                            final_cfg_node_stmt_str = (
+                                final_cfg_node_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                + final_cfg_node_stmts[final_cfg_index]
+                                .__str__(arch=final_cfg_node.irsb.arch, tyenv=final_cfg_node.irsb.tyenv)
+                                .replace("\t", " ")
+                                + "</FONT>"
+                            )
                             initial_cfg_index += 1
                             final_cfg_index += 1
                         else:
-                            initial_cfg_node_stmt_str = initial_cfg_node_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='red'>" + \
-                                                        initial_cfg_node_stmts[initial_cfg_index].__str__(
-                                                            arch=initial_cfg_node.irsb.arch,
-                                                            tyenv=initial_cfg_node.irsb.tyenv).replace("\t",
-                                                                                                       " ") + "</FONT>"
+                            initial_cfg_node_stmt_str = (
+                                initial_cfg_node_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='red'>"
+                                + initial_cfg_node_stmts[initial_cfg_index]
+                                .__str__(arch=initial_cfg_node.irsb.arch, tyenv=initial_cfg_node.irsb.tyenv)
+                                .replace("\t", " ")
+                                + "</FONT>"
+                            )
                             initial_cfg_index += 1
                     ### If none of the above conditions are true then just go to the next statement on the initial graph
                     else:
-                        initial_cfg_node_stmt_str = initial_cfg_node_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='red'>" + \
-                                                    initial_cfg_node_stmts[initial_cfg_index].__str__(
-                                                        arch=initial_cfg_node.irsb.arch,
-                                                        tyenv=initial_cfg_node.irsb.tyenv).replace("\t",
-                                                                                                   " ") + "</FONT>"
+                        initial_cfg_node_stmt_str = (
+                            initial_cfg_node_stmt_str
+                            + "<BR ALIGN='LEFT'/> <FONT COLOR='red'>"
+                            + initial_cfg_node_stmts[initial_cfg_index]
+                            .__str__(arch=initial_cfg_node.irsb.arch, tyenv=initial_cfg_node.irsb.tyenv)
+                            .replace("\t", " ")
+                            + "</FONT>"
+                        )
                         initial_cfg_index += 1
 
-
-
             graphviz_node = A.get_node(str(initial_cfg_node))
-            graphviz_node.attr["label"] = initial_cfg_node_stmt_str+">"
+            graphviz_node.attr["label"] = initial_cfg_node_stmt_str + ">"
             graphviz_node.attr["shape"] = "box"
 
             graphviz_node = B.get_node(str(final_cfg_node))
@@ -7487,9 +8431,15 @@ class VMDeobfuscation(Analysis):
                         curr_ins_addr = stmt.addr
                         cur_ins_str = ""
                     else:
-                        cur_ins_str = cur_ins_str + "\n" + stmt.__str__(arch=final_cfg_node.irsb.arch, tyenv=final_cfg_node.irsb.tyenv)
+                        cur_ins_str = (
+                            cur_ins_str
+                            + "\n"
+                            + stmt.__str__(arch=final_cfg_node.irsb.arch, tyenv=final_cfg_node.irsb.tyenv)
+                        )
 
-                    if ind == len(final_cfg_node.irsb.statements)-1 or isinstance(final_cfg_node.irsb.statements[ind+1], pyvex.stmt.IMark):
+                    if ind == len(final_cfg_node.irsb.statements) - 1 or isinstance(
+                        final_cfg_node.irsb.statements[ind + 1], pyvex.stmt.IMark
+                    ):
                         ###### This is a regex for converting
                         ###### t5 = GET:I64(rbp)
                         ###### t4 = Add64(t5,0xfffffffffffffffc)
@@ -7497,9 +8447,23 @@ class VMDeobfuscation(Analysis):
                         ###### STle(t0) = 0x00001064
                         ###### to
                         ###### mov dword ptr[reg -constant], constant
-                        match_result = re.match("\nt\\d+\\s=\\sGET:I64\\((\\w+)\\)\nt\\d+\\s=\\sAdd64\\(t\\d+,(0xff+\\w+)\\)\nt\\d+\\s=\\st\\d+\nSTle\\(t\\d+\\)\\s=\\s(\\w{10})",cur_ins_str)
+                        match_result = re.match(
+                            "\nt\\d+\\s=\\sGET:I64\\((\\w+)\\)\nt\\d+\\s=\\sAdd64\\(t\\d+,(0xff+\\w+)\\)\nt\\d+\\s=\\st\\d+\nSTle\\(t\\d+\\)\\s=\\s(\\w{10})",
+                            cur_ins_str,
+                        )
                         if match_result:
-                            x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(hex(curr_ins_addr))+": mov dword ptr [" + match_result.group(1) + " - "+str((int(match_result.group(2), 16)^0xffffffffffffffff)+1) +"], "+match_result.group(3) +"</FONT>"
+                            x86_stmt_str = (
+                                x86_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                + str(hex(curr_ins_addr))
+                                + ": mov dword ptr ["
+                                + match_result.group(1)
+                                + " - "
+                                + str((int(match_result.group(2), 16) ^ 0xFFFFFFFFFFFFFFFF) + 1)
+                                + "], "
+                                + match_result.group(3)
+                                + "</FONT>"
+                            )
                             continue
 
                         ###### This is a regex for converting
@@ -7509,9 +8473,23 @@ class VMDeobfuscation(Analysis):
                         # STle(t5) = 0x00
                         # to
                         #  mov byte ptr [rax + 0x000000000060269f], 0x00
-                        match_result = re.match("\nt\\d+\\s=\\sGET:I64\\((\\w+)\\)\nt\\d+\\s=\\sAdd64\\(t\\d+,(0x\\w+)\\)\nSTle\\(t\\d+\\)\\s=\\s(\\w{4})",cur_ins_str)
+                        match_result = re.match(
+                            "\nt\\d+\\s=\\sGET:I64\\((\\w+)\\)\nt\\d+\\s=\\sAdd64\\(t\\d+,(0x\\w+)\\)\nSTle\\(t\\d+\\)\\s=\\s(\\w{4})",
+                            cur_ins_str,
+                        )
                         if match_result:
-                            x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(hex(curr_ins_addr))+": mov byte ptr [" + match_result.group(1) + " + "+match_result.group(2) +"], "+match_result.group(3) +"</FONT>"
+                            x86_stmt_str = (
+                                x86_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                + str(hex(curr_ins_addr))
+                                + ": mov byte ptr ["
+                                + match_result.group(1)
+                                + " + "
+                                + match_result.group(2)
+                                + "], "
+                                + match_result.group(3)
+                                + "</FONT>"
+                            )
                             continue
 
                         ###### This is a regex for converting
@@ -7519,14 +8497,30 @@ class VMDeobfuscation(Analysis):
                         # STle(0x00000000006027a0) = 0x00
                         # to
                         #  mov byte ptr [0x00000000006027a0], 0x00
-                        match_result = re.match("\nSTle\\((\\w+)\\)\\s=\\s(\\w+)",cur_ins_str)
+                        match_result = re.match("\nSTle\\((\\w+)\\)\\s=\\s(\\w+)", cur_ins_str)
                         if match_result:
                             if len(match_result.group(2)) == 4:
-                                x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(hex(curr_ins_addr))+": mov byte ptr [" + match_result.group(1) +"], "+match_result.group(2) +"</FONT>"
+                                x86_stmt_str = (
+                                    x86_stmt_str
+                                    + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                    + str(hex(curr_ins_addr))
+                                    + ": mov byte ptr ["
+                                    + match_result.group(1)
+                                    + "], "
+                                    + match_result.group(2)
+                                    + "</FONT>"
+                                )
                             elif len(match_result.group(2)) == 18:
-                                x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(
-                                    hex(curr_ins_addr)) + ": mov [" + match_result.group(
-                                    1) + "], " + match_result.group(2) + "</FONT>"
+                                x86_stmt_str = (
+                                    x86_stmt_str
+                                    + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                    + str(hex(curr_ins_addr))
+                                    + ": mov ["
+                                    + match_result.group(1)
+                                    + "], "
+                                    + match_result.group(2)
+                                    + "</FONT>"
+                                )
                             continue
                         ###### This is a regex for converting
                         # ------ IMark(0x40085f, 0, 0) ------
@@ -7534,34 +8528,91 @@ class VMDeobfuscation(Analysis):
                         # STle(t20) = 0x0000000000602320
                         # to
                         # mov byte ptr [rbp - 9], 0x0000000000602320
-                        match_result = re.match("\nt\\d+\\s=\\sAdd64\\(t\\d+,0x\\w+\\)\nSTle\\((\\w+)\\)\\s=\\s(\\w+)",cur_ins_str)
+                        match_result = re.match(
+                            "\nt\\d+\\s=\\sAdd64\\(t\\d+,0x\\w+\\)\nSTle\\((\\w+)\\)\\s=\\s(\\w+)", cur_ins_str
+                        )
                         if match_result:
-                            if original_instructions[original_addresses.index(curr_ins_addr)].insn.mnemonic != 'push':
-                                second_arg = original_instructions[original_addresses.index(curr_ins_addr)].insn.op_str.split(',')[1]
+                            if original_instructions[original_addresses.index(curr_ins_addr)].insn.mnemonic != "push":
+                                second_arg = original_instructions[
+                                    original_addresses.index(curr_ins_addr)
+                                ].insn.op_str.split(",")[1]
                                 is_reg = re.match(r"\s[a-z]+", second_arg)
                                 is_tmp = re.match(r"\st*", second_arg)
                                 if is_reg and not is_tmp:
-                                    x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(original_instructions[original_addresses.index(curr_ins_addr)]).replace("\t", " ")[:-3]+match_result.group(2) + "</FONT>"
+                                    x86_stmt_str = (
+                                        x86_stmt_str
+                                        + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                        + str(original_instructions[original_addresses.index(curr_ins_addr)]).replace(
+                                            "\t", " "
+                                        )[:-3]
+                                        + match_result.group(2)
+                                        + "</FONT>"
+                                    )
                                     continue
                             else:
-                                x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + "push " + match_result.group(
-                                    2) + "</FONT>"
+                                x86_stmt_str = (
+                                    x86_stmt_str
+                                    + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                    + "push "
+                                    + match_result.group(2)
+                                    + "</FONT>"
+                                )
                                 continue
 
-                        match_result = re.match("\nt\\d+\\s=\\sGET:I64\\((\\w+)\\)\nt\\d+\\s=\\s64to32\\(t\\d+\\)\nt\\d+\\s=\\st\\d+\nt\\d+\\s=\\sAdd32\\((\\w+),t\\d+\\)\nt\\d+\\s=\\s32Uto64\\(t\\d+\\)\nPUT\\((\\w+)\\)\\s=\\st\\d+",cur_ins_str)
+                        match_result = re.match(
+                            "\nt\\d+\\s=\\sGET:I64\\((\\w+)\\)\nt\\d+\\s=\\s64to32\\(t\\d+\\)\nt\\d+\\s=\\st\\d+\nt\\d+\\s=\\sAdd32\\((\\w+),t\\d+\\)\nt\\d+\\s=\\s32Uto64\\(t\\d+\\)\nPUT\\((\\w+)\\)\\s=\\st\\d+",
+                            cur_ins_str,
+                        )
                         if match_result:
-                            x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(hex(curr_ins_addr)) + ": lea " + match_result.group(3) + ", " + "[" + match_result.group(1) + " + " + match_result.group(2)+"]" +"</FONT>"
+                            x86_stmt_str = (
+                                x86_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                + str(hex(curr_ins_addr))
+                                + ": lea "
+                                + match_result.group(3)
+                                + ", "
+                                + "["
+                                + match_result.group(1)
+                                + " + "
+                                + match_result.group(2)
+                                + "]"
+                                + "</FONT>"
+                            )
                             continue
 
                         match_result = re.match("\nPUT\\((\\w+)\\)\\s=\\s(0x\\w+)", cur_ins_str)
                         if match_result:
-                            x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(hex(curr_ins_addr)) + ": lea " + match_result.group(1) + ", " + "[" + match_result.group(2)+ "]" + "</FONT>"
+                            x86_stmt_str = (
+                                x86_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                + str(hex(curr_ins_addr))
+                                + ": lea "
+                                + match_result.group(1)
+                                + ", "
+                                + "["
+                                + match_result.group(2)
+                                + "]"
+                                + "</FONT>"
+                            )
                             continue
 
-                        match_result = re.match("\nt\\d+\\s=\\sLDle:I32\\((0x\\w+)\\)\nt\\d+\\s=\\s32Uto64\\(t\\d+\\)\nPUT\\((\\w+)\\)\\s=\\st\\d+", cur_ins_str)
+                        match_result = re.match(
+                            "\nt\\d+\\s=\\sLDle:I32\\((0x\\w+)\\)\nt\\d+\\s=\\s32Uto64\\(t\\d+\\)\nPUT\\((\\w+)\\)\\s=\\st\\d+",
+                            cur_ins_str,
+                        )
                         if match_result:
-                            x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(
-                                hex(curr_ins_addr)) + ": mov " + match_result.group(2) + ", dword ptr " + "[" + match_result.group(1) + "]" + "</FONT>"
+                            x86_stmt_str = (
+                                x86_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                + str(hex(curr_ins_addr))
+                                + ": mov "
+                                + match_result.group(2)
+                                + ", dword ptr "
+                                + "["
+                                + match_result.group(1)
+                                + "]"
+                                + "</FONT>"
+                            )
                             continue
 
                         # ------ IMark(0x400cd5, 0, 0) - -----
@@ -7573,13 +8624,24 @@ class VMDeobfuscation(Analysis):
                         # PUT(rax) = t5
                         # to
                         # movzx rax, byte ptr [0x6026a0]
-                        match_result = re.match("\nt\\d+\\s=\\sLDle:I8\\((0x\\w+)\\)\nt\\d+\\s=\\s8Uto32\\(t\\d+\\)\nt\\d+\\s=\\st\\d+\nt\\d+\\s=\\s32Uto64\\(t\\d+\\)\nt\\d+\\s=\\st\\d+\nPUT\\((\\w+)\\)\\s=\\st\\d+",cur_ins_str)
+                        match_result = re.match(
+                            "\nt\\d+\\s=\\sLDle:I8\\((0x\\w+)\\)\nt\\d+\\s=\\s8Uto32\\(t\\d+\\)\nt\\d+\\s=\\st\\d+\nt\\d+\\s=\\s32Uto64\\(t\\d+\\)\nt\\d+\\s=\\st\\d+\nPUT\\((\\w+)\\)\\s=\\st\\d+",
+                            cur_ins_str,
+                        )
                         if match_result:
-                            x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(
-                                hex(curr_ins_addr)) + ": movzx " + match_result.group(
-                                2) + ", byte ptr " + "[" + match_result.group(1) + "]" + "</FONT>"
+                            x86_stmt_str = (
+                                x86_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                + str(hex(curr_ins_addr))
+                                + ": movzx "
+                                + match_result.group(2)
+                                + ", byte ptr "
+                                + "["
+                                + match_result.group(1)
+                                + "]"
+                                + "</FONT>"
+                            )
                             continue
-
 
                         # ------ IMark(0x4009e4, 0, 0) - -----
                         # t2 = LDle:I32(0x00000000006010a0)
@@ -7587,11 +8649,23 @@ class VMDeobfuscation(Analysis):
                         # PUT(rax) = t1
                         # to
                         # movsxd rax, dword ptr [0x00000000006010a0]
-                        match_result = re.match("\nt\\d+\\s=\\sLDle:I32\\((0x\\w+)\\)\nt\\d+\\s=\\s32Sto64\\(t\\d+\\)\nPUT\\((\\w+)\\)\\s=\\st\\d+", cur_ins_str)
+                        match_result = re.match(
+                            "\nt\\d+\\s=\\sLDle:I32\\((0x\\w+)\\)\nt\\d+\\s=\\s32Sto64\\(t\\d+\\)\nPUT\\((\\w+)\\)\\s=\\st\\d+",
+                            cur_ins_str,
+                        )
                         if match_result:
-                            x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(
-                                hex(curr_ins_addr)) + ": movsxd " + match_result.group(
-                                2) + ", dword ptr " + "[" + match_result.group(1) + "]" + "</FONT>"
+                            x86_stmt_str = (
+                                x86_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                + str(hex(curr_ins_addr))
+                                + ": movsxd "
+                                + match_result.group(2)
+                                + ", dword ptr "
+                                + "["
+                                + match_result.group(1)
+                                + "]"
+                                + "</FONT>"
+                            )
                             continue
 
                         # ------ IMark(0x4009eb, 0, 0) - -----
@@ -7603,10 +8677,24 @@ class VMDeobfuscation(Analysis):
                         # PUT(rax) = t6
                         # to
                         # movsx eax, byte ptr [rbp + 0x0000000000000140]
-                        match_result = re.match("\nt\\d+\\s=\\sGET:I64\\((\\w+)\\)\nt\\d+\\s=\\sAdd64\\(t\\d+,(0x\\w+)\\)\nt\\d+\\s=\\sLDle:I8\\(\\w+\\)\nt\\d+\\s=\\s8Sto32\\(t\\d+\\)\nt\\d+\\s=\\s32Uto64\\(t\\d+\\)\nPUT\\((\\w+)\\)\\s=\\st\\d+", cur_ins_str)
+                        match_result = re.match(
+                            "\nt\\d+\\s=\\sGET:I64\\((\\w+)\\)\nt\\d+\\s=\\sAdd64\\(t\\d+,(0x\\w+)\\)\nt\\d+\\s=\\sLDle:I8\\(\\w+\\)\nt\\d+\\s=\\s8Sto32\\(t\\d+\\)\nt\\d+\\s=\\s32Uto64\\(t\\d+\\)\nPUT\\((\\w+)\\)\\s=\\st\\d+",
+                            cur_ins_str,
+                        )
                         if match_result:
-                            x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(
-                                hex(curr_ins_addr)) + ": movsx " + match_result.group(3) + ", byte ptr [" + match_result.group(1) + " + " + match_result.group(2)+ "]" + "</FONT>"
+                            x86_stmt_str = (
+                                x86_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                + str(hex(curr_ins_addr))
+                                + ": movsx "
+                                + match_result.group(3)
+                                + ", byte ptr ["
+                                + match_result.group(1)
+                                + " + "
+                                + match_result.group(2)
+                                + "]"
+                                + "</FONT>"
+                            )
                             continue
 
                         # ------ IMark(0x40092d, 0, 0) - -----
@@ -7616,12 +8704,25 @@ class VMDeobfuscation(Analysis):
                         # STle(t2) = t6
                         # to
                         # mov byte ptr [rbp + 0x0000000000000141], dl
-                        match_result = re.match("\nt\\d+\\s=\\sGET:I64\\((\\w+)\\)\nt\\d+\\s=\\sAdd64\\(t\\d+,(0x\\w+)\\)\nt\\d+\\s=\\sGET:I8\\((\\w+)\\)\nSTle\\(t\\d+\\)\\s=\\s(t\\d+)", cur_ins_str)
+                        match_result = re.match(
+                            "\nt\\d+\\s=\\sGET:I64\\((\\w+)\\)\nt\\d+\\s=\\sAdd64\\(t\\d+,(0x\\w+)\\)\nt\\d+\\s=\\sGET:I8\\((\\w+)\\)\nSTle\\(t\\d+\\)\\s=\\s(t\\d+)",
+                            cur_ins_str,
+                        )
                         if match_result:
-                            x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(
-                                hex(curr_ins_addr)) + ": mov byte ptr " + "[" + match_result.group(1) + " + " + match_result.group(2)+ "], " + match_result.group(3) + "</FONT>"
+                            x86_stmt_str = (
+                                x86_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                + str(hex(curr_ins_addr))
+                                + ": mov byte ptr "
+                                + "["
+                                + match_result.group(1)
+                                + " + "
+                                + match_result.group(2)
+                                + "], "
+                                + match_result.group(3)
+                                + "</FONT>"
+                            )
                             continue
-
 
                         # ------ IMark(0x400928, 0, 0) - -----
                         # t31 = LDle:I8(0x00000000006027a0)
@@ -7630,11 +8731,23 @@ class VMDeobfuscation(Analysis):
                         # PUT(rcx) = t2
                         # to
                         # movzx rcx, byte ptr [0x00000000006027a0]
-                        match_result = re.match("\nt\\d+\\s=\\sLDle:I8\\((0x\\w+)\\)\nt\\d+\\s=\\s8Uto32\\(t\\d+\\)\nt\\d+\\s=\\s32Uto64\\(t\\d+\\)\nPUT\\((\\w+)\\)\\s=\\st\\d+",cur_ins_str)
+                        match_result = re.match(
+                            "\nt\\d+\\s=\\sLDle:I8\\((0x\\w+)\\)\nt\\d+\\s=\\s8Uto32\\(t\\d+\\)\nt\\d+\\s=\\s32Uto64\\(t\\d+\\)\nPUT\\((\\w+)\\)\\s=\\st\\d+",
+                            cur_ins_str,
+                        )
                         if match_result:
-                            x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(
-                                hex(curr_ins_addr)) + ": movzx " + match_result.group(
-                                2) + ", byte ptr " + "[" + match_result.group(1) + "]" + "</FONT>"
+                            x86_stmt_str = (
+                                x86_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                + str(hex(curr_ins_addr))
+                                + ": movzx "
+                                + match_result.group(2)
+                                + ", byte ptr "
+                                + "["
+                                + match_result.group(1)
+                                + "]"
+                                + "</FONT>"
+                            )
                             continue
 
                         # ------ IMark(0x400939, 0, 0) - -----
@@ -7642,16 +8755,41 @@ class VMDeobfuscation(Analysis):
                         # STle(0x00000000006027a1) = t43
                         # to
                         # mov byte ptr [0x00000000006027a1], cl
-                        match_result = re.match("\nt\\d+\\s=\\sGET:I8\\((\\w+)\\)\nSTle\\((0x\\w+)\\)\\s=\\s(t\\d+)", cur_ins_str)
+                        match_result = re.match(
+                            "\nt\\d+\\s=\\sGET:I8\\((\\w+)\\)\nSTle\\((0x\\w+)\\)\\s=\\s(t\\d+)", cur_ins_str
+                        )
                         if match_result:
-                            x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(
-                                hex(curr_ins_addr)) + ": mov " + "byte ptr " + "[" + match_result.group(
-                                2) + "], " + match_result.group(1) + "</FONT>"
+                            x86_stmt_str = (
+                                x86_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                + str(hex(curr_ins_addr))
+                                + ": mov "
+                                + "byte ptr "
+                                + "["
+                                + match_result.group(2)
+                                + "], "
+                                + match_result.group(1)
+                                + "</FONT>"
+                            )
                             continue
 
-                        match_result = re.match("\nt\\d+\\s=\\sGET:I64\\((\\w+)\\)\nt\\d+\\s=\\s64to32\\(t\\d+\\)\nSTle\\((0x\\w+)\\)\\s=\\s(t\\d+)", cur_ins_str)
+                        match_result = re.match(
+                            "\nt\\d+\\s=\\sGET:I64\\((\\w+)\\)\nt\\d+\\s=\\s64to32\\(t\\d+\\)\nSTle\\((0x\\w+)\\)\\s=\\s(t\\d+)",
+                            cur_ins_str,
+                        )
                         if match_result:
-                            x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(hex(curr_ins_addr)) + ": mov " + "dword ptr " + "[" + match_result.group(2) + "], " + match_result.group(1)  + "</FONT>"
+                            x86_stmt_str = (
+                                x86_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                + str(hex(curr_ins_addr))
+                                + ": mov "
+                                + "dword ptr "
+                                + "["
+                                + match_result.group(2)
+                                + "], "
+                                + match_result.group(1)
+                                + "</FONT>"
+                            )
                             continue
 
                         # ------ IMark(0x4009cb, 0, 0) - -----
@@ -7660,25 +8798,41 @@ class VMDeobfuscation(Analysis):
                         # STle(0x00000000006010a0) = t0
                         # to
                         # add dword ptr [0x00000000006010a0], 0x000000f1
-                        match_result = re.match("\nt\\d+\\s=\\sLDle:I32\\((0x\\w+)\\)\nt\\d+\\s=\\sAdd32\\(t\\d+,(0x\\w+)\\)\nSTle\\(0x\\w+\\)\\s=\\st\\d+", cur_ins_str)
+                        match_result = re.match(
+                            "\nt\\d+\\s=\\sLDle:I32\\((0x\\w+)\\)\nt\\d+\\s=\\sAdd32\\(t\\d+,(0x\\w+)\\)\nSTle\\(0x\\w+\\)\\s=\\st\\d+",
+                            cur_ins_str,
+                        )
                         if match_result:
-                            x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>" + str(
-                                hex(curr_ins_addr)) + ": add " + "dword ptr " + "[" + match_result.group(
-                                1) + "], " + match_result.group(2) + "</FONT>"
+                            x86_stmt_str = (
+                                x86_stmt_str
+                                + "<BR ALIGN='LEFT'/> <FONT COLOR='orange'>"
+                                + str(hex(curr_ins_addr))
+                                + ": add "
+                                + "dword ptr "
+                                + "["
+                                + match_result.group(1)
+                                + "], "
+                                + match_result.group(2)
+                                + "</FONT>"
+                            )
                             continue
 
-
-                        x86_stmt_str = x86_stmt_str + "<BR ALIGN='LEFT'/> <FONT COLOR='blue'>" + str(original_instructions[original_addresses.index(curr_ins_addr)]).replace("\t", " ") + "</FONT>"
-
+                        x86_stmt_str = (
+                            x86_stmt_str
+                            + "<BR ALIGN='LEFT'/> <FONT COLOR='blue'>"
+                            + str(original_instructions[original_addresses.index(curr_ins_addr)]).replace("\t", " ")
+                            + "</FONT>"
+                        )
 
             graphviz_node = A.get_node(str(final_cfg_node))
-            graphviz_node.attr["label"] = x86_stmt_str+">"
+            graphviz_node.attr["label"] = x86_stmt_str + ">"
             graphviz_node.attr["shape"] = "box"
 
         A.layout(prog="dot")
         A.draw(path=os.path.join(folder_name, "x86_regexd_cfg.svg"), format="svg")
         l.debug("Done")
 
+
 from angr.analyses import AnalysesHub
 
-AnalysesHub.register_default('VMDeobfuscation', VMDeobfuscation)
+AnalysesHub.register_default("VMDeobfuscation", VMDeobfuscation)

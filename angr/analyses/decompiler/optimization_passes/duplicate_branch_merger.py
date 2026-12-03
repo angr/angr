@@ -68,8 +68,7 @@ def _expr_is_pure(expr) -> bool:
 
 
 def _rename_vvars(expr, mapping: dict[int, int]):
-    """Return `expr` with every virtual variable in `mapping` replaced by its counterpart, or None if the rewrite fails.
-    """
+    """Return `expr` with every virtual variable in `mapping` replaced by its counterpart, or None if the rewrite fails."""
     if not mapping:
         return expr
 
@@ -120,9 +119,7 @@ def _equivalent_modulo_renaming(kept_stmts, dropped_stmts, seed=None):
     for kept, dropped in zip(kept_stmts, dropped_stmts):
         # AIL statements are Rust-backed and every variant shares one Python type, so we cannot compare
         # the two statements with `type()`
-        if not isinstance(kept, ailment.statement.Assignment) or not isinstance(
-            dropped, ailment.statement.Assignment
-        ):
+        if not isinstance(kept, ailment.statement.Assignment) or not isinstance(dropped, ailment.statement.Assignment):
             return None
         if not _expr_is_pure(kept.src) or not _expr_is_pure(dropped.src):
             return None
@@ -145,8 +142,7 @@ def _equivalent_modulo_renaming(kept_stmts, dropped_stmts, seed=None):
 
 
 class _VVarReaders(AILBlockViewer):
-    """Record where each virtual variable is read, as a map from a varid to a set of `(block, in_a_phi)`.
-    """
+    """Record where each virtual variable is read, as a map from a varid to a set of `(block, in_a_phi)`."""
 
     def __init__(self, graph):
         super().__init__()
@@ -211,9 +207,7 @@ def _repair_phis(join_block, kept_block, dropped_block, mapping: dict[int, int],
                 if len(remaining) == 1 and remaining[0][1] is not None:
                     # only one incoming value is left, so we replace the phi with a copy
                     readers.note_read(remaining[0][1].varid, join_block, False)
-                    new_stmts.append(
-                        ailment.statement.Assignment(stmt.idx, stmt.dst, remaining[0][1], **stmt.tags)
-                    )
+                    new_stmts.append(ailment.statement.Assignment(stmt.idx, stmt.dst, remaining[0][1], **stmt.tags))
                     continue
                 for _, vvar in remaining:
                     if vvar is not None:
@@ -439,7 +433,11 @@ def _merge_round(graph, max_stmts, manager) -> int:
             merged += 1
             _l.debug(
                 "merged duplicate branches at %#x: kept %#x, dropped %#x (%d statements, join %#x)",
-                branch.addr, kept.addr, dropped.addr, len(kept_stmts), join.addr,
+                branch.addr,
+                kept.addr,
+                dropped.addr,
+                len(kept_stmts),
+                join.addr,
             )
             break
         else:

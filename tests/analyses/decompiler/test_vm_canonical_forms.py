@@ -171,7 +171,9 @@ class TestCanonicalFormResolver(unittest.TestCase):
         block = Block(0x1000, 1, statements=[holder, use, Return(next(_ids), [_tmp(2)])])
         _, repl, resolver = _resolve(block)
         assert resolver.resolved == 1 and repl[block].statements[1].src.likes(_tmp(1))
-        block = Block(0x1000, 1, statements=[_def(_tmp(2), keyed()), _def(_tmp(1), _load(GLOBAL)), Return(next(_ids), [])])
+        block = Block(
+            0x1000, 1, statements=[_def(_tmp(2), keyed()), _def(_tmp(1), _load(GLOBAL)), Return(next(_ids), [])]
+        )
         _, repl, _ = _resolve(block)
         assert not repl or not isinstance(repl[block].statements[0].src, VirtualVariable)
         store = Store(next(_ids), _c(GLOBAL), _reg(8), 4, "Iend_LE", ins_addr=1)
@@ -201,7 +203,11 @@ class TestCanonicalFormResolver(unittest.TestCase):
         block = Block(
             0x1000,
             1,
-            statements=[_def(_tmp(2), _op("Add", frame, _c(0x100))), _def(_tmp(9), _load(addr)), Return(next(_ids), [])],
+            statements=[
+                _def(_tmp(2), _op("Add", frame, _c(0x100))),
+                _def(_tmp(9), _load(addr)),
+                Return(next(_ids), []),
+            ],
         )
         _, repl, _ = _resolve(block)
         assert repl[block].statements[1].src.addr.likes(_op("Add", frame, _c(0x108)))

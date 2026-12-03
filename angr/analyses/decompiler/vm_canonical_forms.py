@@ -418,9 +418,7 @@ class CanonicalForms:
                 counts: dict[int, int] = {}
                 for _, _, fid in leaves:
                     counts[fid] = counts.get(fid, 0) + 1
-                nxt = next(
-                    ((e, s) for e, s, fid in leaves if counts[fid] % 2 and self.sb_coefficient(fid) == 1), None
-                )
+                nxt = next(((e, s) for e, s, fid in leaves if counts[fid] % 2 and self.sb_coefficient(fid) == 1), None)
                 if nxt is None:
                     return None
                 expr, site = nxt
@@ -712,7 +710,9 @@ def _is_compound(expr: Expression) -> bool:
             stack.extend(e.operands)
         elif isinstance(e, Const):
             continue
-        elif isinstance(e, (VirtualVariable, StackBaseOffset, Load)) or (isinstance(e, UnaryOp) and e.op == "Reference"):
+        elif isinstance(e, (VirtualVariable, StackBaseOffset, Load)) or (
+            isinstance(e, UnaryOp) and e.op == "Reference"
+        ):
             leaves += 1
         else:
             return True
@@ -795,9 +795,7 @@ class CanonicalFormResolver:
             if vvar is None:
                 # we look for a variable in the expression whose value is that atom, e.g. a copy
                 target = forms._atom(bits, atom)
-                vvar = next(
-                    (v for v in _VVars.of(expr) if v.bits == bits and forms.form_at(v, site) == target), None
-                )
+                vvar = next((v for v in _VVars.of(expr) if v.bits == bits and forms.form_at(v, site) == target), None)
             if vvar is None or vvar.bits != bits:
                 return None
             return self._plus(vvar, offset, bits, tags)

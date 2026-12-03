@@ -18,9 +18,7 @@ def _decompile(code: bytes, vm_deobfuscation: bool = False):
     proj = angr.load_shellcode(code, "AMD64", load_address=0x400000, start_offset=0)
     cfg = proj.analyses.CFGFast(normalize=True, function_starts=[0x400000], fail_fast=True, show_progressbar=False)
     proj.analyses.CompleteCallingConventions(recover_variables=False)
-    dec = proj.analyses.Decompiler(
-        cfg.functions[0x400000], cfg=cfg, fail_fast=True, vm_deobfuscation=vm_deobfuscation
-    )
+    dec = proj.analyses.Decompiler(cfg.functions[0x400000], cfg=cfg, fail_fast=True, vm_deobfuscation=vm_deobfuscation)
     assert dec.codegen is not None and dec.codegen.text is not None
     return dec
 
@@ -165,8 +163,7 @@ class TestEscapedStackSlots(unittest.TestCase):
         #   call poke; mov eax, ebx; sub eax, [rsp+0xc]; add rsp, 0x10; pop rbx; ret
         # escape: mov dword [rdi], 7; ret      poke: mov eax, 1; ret
         code = bytes.fromhex(
-            "534883ec10897c240c488d7c240ce8150000008b5c240ce81300000089d82b44240c4883c4105bc3c70707000000c3"
-            "b801000000c3"
+            "534883ec10897c240c488d7c240ce8150000008b5c240ce81300000089d82b44240c4883c4105bc3c70707000000c3b801000000c3"
         )
         text = _decompile(code).codegen.text
         assert not re.search(r"\b(v\d+) - \1\b", text), text
@@ -294,6 +291,7 @@ class TestEscapedStackSlots(unittest.TestCase):
         ret = re.search(r"return (\w+);", text)
         assert ret is not None, text
         assert re.search(r"\n    %s = \w+;" % ret.group(1), text), text
+
     def test_phi_of_a_store_defined_version_and_another_slot_is_one_variable(self):
         # sub rsp, 0x48; lea rax, [rsp+0x20]; mov [rsp+0x10], rax; test edi, edi; jz skip; mov [rsp+0x18], rax;
         # mov [rsp+rsi*8+0x30], rdx; mov rax, [rsp+0x18]; mov [rsp+0x10], rax; skip: mov rax, [rsp+0x10];
@@ -307,7 +305,6 @@ class TestEscapedStackSlots(unittest.TestCase):
         read = re.search(r"return \*(\w+);", text)
         if read is not None:
             assert re.search(r"\n    %s = &" % read.group(1), text), text
-
 
 
 def _store_defined(stmts, store) -> dict[int, int]:

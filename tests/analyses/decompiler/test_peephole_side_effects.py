@@ -192,9 +192,7 @@ class TestPeepholeSideEffects(unittest.TestCase):
         self._check(RemoveIdFlag, flags)
 
     def test_carry_of_const_add(self):
-        self._check(
-            CarryOfConstAdd, lambda x: Call(self.m.next_atom(), "__CFADD__", args=[x(), self._c(0)], bits=1)
-        )
+        self._check(CarryOfConstAdd, lambda x: Call(self.m.next_atom(), "__CFADD__", args=[x(), self._c(0)], bits=1))
 
     def test_variable_rotate(self):
         self._check(

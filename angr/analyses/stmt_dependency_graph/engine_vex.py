@@ -20,8 +20,8 @@ class SimEngineSDVEX(SimEngineLightVEXMixin, SimEngineLight):
         self.state: StatementDependencyState
 
     def process(self, state, *args, **kwargs):
-        self._stmt_dep_graph = kwargs.pop('stmt_dep_graph', None)
-        self._visited_blocks = kwargs.pop('visited_blocks', None)
+        self._stmt_dep_graph = kwargs.pop("stmt_dep_graph", None)
+        self._visited_blocks = kwargs.pop("visited_blocks", None)
 
         # we are using a completely different state. Therefore, we directly call our _process() method before
         # SimEngine becomes flexible enough.
@@ -29,10 +29,10 @@ class SimEngineSDVEX(SimEngineLightVEXMixin, SimEngineLight):
             self._process(
                 state,
                 None,
-                block=kwargs.pop('block', None),
+                block=kwargs.pop("block", None),
             )
         except SimEngineError as e:
-            if kwargs.pop('fail_fast', False) is True:
+            if kwargs.pop("fail_fast", False) is True:
                 raise e
             l.error(e)
         return self.state, self._visited_blocks, self._stmt_dep_graph

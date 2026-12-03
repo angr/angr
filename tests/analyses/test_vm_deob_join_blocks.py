@@ -73,7 +73,11 @@ class TestJoinIRSBs(unittest.TestCase):
         assert nxt is b.next
         # the joined block only reads the tmps that it defines, and the input block is unchanged
         joined = pyvex.IRSB.empty_block(
-            ARCH, a.addr, statements=stmts, tyenv=pyvex.block.IRTypeEnv(ARCH, types=types), nxt=nxt,
+            ARCH,
+            a.addr,
+            statements=stmts,
+            tyenv=pyvex.block.IRTypeEnv(ARCH, types=types),
+            nxt=nxt,
             jumpkind=b.jumpkind,
         )
         assert find_dangling_tmp_reads(joined) == []

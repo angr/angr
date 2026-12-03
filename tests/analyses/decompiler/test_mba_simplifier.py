@@ -87,7 +87,6 @@ class TestMBATemplateSimplifier(unittest.TestCase):
         assert self.s.verified_away == 0
 
 
-
 class TestLinearMBASolver(unittest.TestCase):
     """Synthesis finds the simplest equivalent expression."""
 
@@ -334,6 +333,7 @@ class TestComposedCaching(unittest.TestCase):
         assert space == 256
         for point, expected in zip(s._last_points, table):
             assert s.evaluate(out, point, {}) == expected, "accepted a candidate that is not equal"
+
 
 if __name__ == "__main__":
     unittest.main()

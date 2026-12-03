@@ -689,7 +689,9 @@ class VMProtectedFunctionsAnalysis(Analysis):
         name = tsec.name.lower() if tsec else ""
         if stub != site or kind == "call":
             protector, variant = "vmprotect", "3.6+ inline entry stub"
-            ev.append(f"mutated push/call entry stub built in place at {stub:#x}, ends in call into {tsec.name if tsec else '?'}")
+            ev.append(
+                f"mutated push/call entry stub built in place at {stub:#x}, ends in call into {tsec.name if tsec else '?'}"
+            )
             conf = 0.8
         elif push_call:
             protector, variant = "vmprotect", "3.x push/call entry stub"

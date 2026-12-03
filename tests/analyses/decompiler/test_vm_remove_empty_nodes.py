@@ -105,7 +105,6 @@ class TestRemoveAllEmptyNodes(unittest.TestCase):
         assert shell in out.nodes()
         assert _phi_sources(join) == [(0x1000, 2), (0x2000, 1)]
 
-
     def test_retargeted_jumps_name_the_successor_copy(self):
         # In branch -> {shell_a -> shell_b, shell_b} -> ret.2 with a duplicated return, both arms must name idx 2.
         branch = Block(

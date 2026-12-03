@@ -57,7 +57,11 @@ class TestKnownBits(unittest.TestCase):
 
     def _flags_word(self, x):
         # Build `PF | ZF | SF` of a LOGIC result as the flags rewriter writes it.
-        parity = self._bin("Mul", self._bin("And", self._bin("Shr", self._c(0x9669), self._bin("And", x, self._c(15)), 32), self._c(1)), self._c(4))
+        parity = self._bin(
+            "Mul",
+            self._bin("And", self._bin("Shr", self._c(0x9669), self._bin("And", x, self._c(15)), 32), self._c(1)),
+            self._c(4),
+        )
         zf = self._flag(BinaryOp(self.m.next_atom(), "CmpEQ", [x, self._c(0)], False, bits=1), 64)
         sf = self._flag(BinaryOp(self.m.next_atom(), "CmpLT", [x, self._c(0)], True, bits=1), 128)
         return self._bin("Or", self._bin("Or", parity, zf), sf)
@@ -67,16 +71,43 @@ class TestKnownBits(unittest.TestCase):
         shapes = [
             self._flags_word(x),
             self._bin("Or", self._flags_word(x), self._c(0x202)),
-            self._bin("Add", self._flag(BinaryOp(self.m.next_atom(), "CmpNE", [x, y], False, bits=1), 0x800), self._bin("And", y, self._c(0xFF))),
+            self._bin(
+                "Add",
+                self._flag(BinaryOp(self.m.next_atom(), "CmpNE", [x, y], False, bits=1), 0x800),
+                self._bin("And", y, self._c(0xFF)),
+            ),
             self._bin("Xor", self._bin("Shl", self._bin("And", x, self._c(0xF0)), self._c(4, 8)), self._c(0xF)),
             Convert(self.m.next_atom(), 16, 32, True, self._bin("Or", self._r(16, 16), self._c(0x8000, 16))),
             Convert(self.m.next_atom(), 16, 32, False, self._r(16, 16)),
             UnaryOp(self.m.next_atom(), "BitwiseNeg", self._bin("And", x, self._c(0xFF00)), bits=32),
-            ITE(self.m.next_atom(), BinaryOp(self.m.next_atom(), "CmpEQ", [x, y], False, bits=1), self._c(0x10), self._c(0x30)),
+            ITE(
+                self.m.next_atom(),
+                BinaryOp(self.m.next_atom(), "CmpEQ", [x, y], False, bits=1),
+                self._c(0x10),
+                self._c(0x30),
+            ),
             self._bin("Concat", self._c(0x7F, 16), self._r(24, 16), bits=32),
-            ITE(self.m.next_atom(), BinaryOp(self.m.next_atom(), "CmpNE", [self._bin("And", x, self._c(0x400)), self._c(0x800)], False, bits=1), self._c(0x10), y),
-            ITE(self.m.next_atom(), BinaryOp(self.m.next_atom(), "CmpEQ", [self._bin("Or", x, self._c(1)), self._c(0)], False, bits=1), y, self._c(0x30)),
-            BinaryOp(self.m.next_atom(), "CmpEQ", [self._bin("And", self._c(0xF0), self._c(0x30)), self._c(0x30)], False, bits=1),
+            ITE(
+                self.m.next_atom(),
+                BinaryOp(
+                    self.m.next_atom(), "CmpNE", [self._bin("And", x, self._c(0x400)), self._c(0x800)], False, bits=1
+                ),
+                self._c(0x10),
+                y,
+            ),
+            ITE(
+                self.m.next_atom(),
+                BinaryOp(self.m.next_atom(), "CmpEQ", [self._bin("Or", x, self._c(1)), self._c(0)], False, bits=1),
+                y,
+                self._c(0x30),
+            ),
+            BinaryOp(
+                self.m.next_atom(),
+                "CmpEQ",
+                [self._bin("And", self._c(0xF0), self._c(0x30)), self._c(0x30)],
+                False,
+                bits=1,
+            ),
         ]
         for e in shapes:
             z, o = known_bits(e)
@@ -97,7 +128,11 @@ class TestKnownBits(unittest.TestCase):
         flags = self._vvar(1)
         merged = self._vvar(2)
         b0 = Block(0x1000, 1, statements=[Assignment(self.m.next_atom(), flags, self._flags_word(call))])
-        b1 = Block(0x2000, 1, statements=[Assignment(self.m.next_atom(), merged, self._bin("Or", self._vvar(1), self._c(0x202)))])
+        b1 = Block(
+            0x2000,
+            1,
+            statements=[Assignment(self.m.next_atom(), merged, self._bin("Or", self._vvar(1), self._c(0x202)))],
+        )
         graph = networkx.DiGraph()
         graph.add_edge(b0, b1)
         defs = BlockDefs(b1.statements, all_defs=GraphVVarDefs(graph))
@@ -120,7 +155,9 @@ class TestKnownBits(unittest.TestCase):
         b1 = Block(0x2000, 1, statements=[Assignment(self.m.next_atom(), self._vvar(3), phi)])
         kept = self._bin("And", self._vvar(3), self._c(0xFFFFF72A))
         new_flags = self._bin("And", self._flags_word(call), self._c(0x8D5))
-        b2 = Block(0x3000, 1, statements=[Assignment(self.m.next_atom(), self._vvar(4), self._bin("Or", kept, new_flags))])
+        b2 = Block(
+            0x3000, 1, statements=[Assignment(self.m.next_atom(), self._vvar(4), self._bin("Or", kept, new_flags))]
+        )
         graph = networkx.DiGraph()
         graph.add_edges_from([(b0, b1), (b1, b2), (b2, b1)])
         defs = BlockDefs(b2.statements, all_defs=GraphVVarDefs(graph))
@@ -199,7 +236,9 @@ class TestKnownBits(unittest.TestCase):
         graph.add_node(b0)
         work = b0.copy(statements=stmts[1:3] + [asg(self._vvar(3), self._r(24))])
         defs = BlockDefs(work.statements, all_defs=GraphVVarDefs(graph))
-        test = lambda idx: opt.optimize(self._bin("And", self._svar(1), self._c(0x200)), block_defs=defs, block=work, stmt_idx=idx)
+        test = lambda idx: opt.optimize(
+            self._bin("And", self._svar(1), self._c(0x200)), block_defs=defs, block=work, stmt_idx=idx
+        )
         out = test(1)
         assert isinstance(out, Const) and out.value == 0x200
         assert test(2) is None
@@ -211,7 +250,9 @@ class TestKnownBits(unittest.TestCase):
         def build(escape_in_loop, escape_after_phi):
             b0 = Block(0x1000, 1, idx=0, statements=[asg(self._svar(1), self._c(0x200))])
             phi = Phi(self.m.next_atom(), 32, [((0x1000, 0), self._svar(1)), ((0x3000, 0), self._svar(4))])
-            b1 = Block(0x2000, 1, idx=0, statements=[asg(self._svar(3), phi)] + ([self._escape()] if escape_after_phi else []))
+            b1 = Block(
+                0x2000, 1, idx=0, statements=[asg(self._svar(3), phi)] + ([self._escape()] if escape_after_phi else [])
+            )
             body = [asg(self._svar(4), self._bin("Or", self._svar(3), self._c(1)))]
             b2 = Block(0x3000, 1, idx=0, statements=body + ([self._escape()] if escape_in_loop else []))
             graph = networkx.DiGraph()
@@ -234,29 +275,57 @@ class TestKnownBits(unittest.TestCase):
         """
         asg = lambda dst, src: Assignment(self.m.next_atom(), dst, src)
         sbo = lambda off: StackBaseOffset(self.m.next_atom(), 32, off)
-        store = lambda addr, value: Store(self.m.next_atom(), addr, value if isinstance(value, StackBaseOffset) else self._c(value), 4, "Iend_LE")
+        store = lambda addr, value: Store(
+            self.m.next_atom(), addr, value if isinstance(value, StackBaseOffset) else self._c(value), 4, "Iend_LE"
+        )
         index = lambda: self._bin("Mul", self._bin("And", self._vvar(6), self._c(3)), self._c(4))
         ptr = lambda: self._vvar(7)
-        other = lambda off, bits: VirtualVariable(self.m.next_atom(), 8, bits, VirtualVariableCategory.STACK, oident=off)
+        other = lambda off, bits: VirtualVariable(
+            self.m.next_atom(), 8, bits, VirtualVariableCategory.STACK, oident=off
+        )
         glob = lambda: self._c(0x4000)
         pick = lambda: ITE(self.m.next_atom(), self._vvar(9), self._c(0x8), self._c(0x10), bits=32)
         return {
             # a[0] = ..; a[i & 3] = 2
             "indexed frame store": ([store(self._bin("Add", sbo(-0x10), index()), 2)], True),
-            "indexed store off the slot": ([store(self._bin("Add", UnaryOp(self.m.next_atom(), "Reference", self._svar(1), bits=32), index()), 2)], True),
-            "indexed store from a lower local": ([store(self._bin("Add", sbo(-0x20), self._bin("Mul", self._vvar(6), self._c(4))), 2)], True),
+            "indexed store off the slot": (
+                [store(self._bin("Add", UnaryOp(self.m.next_atom(), "Reference", self._svar(1), bits=32), index()), 2)],
+                True,
+            ),
+            "indexed store from a lower local": (
+                [store(self._bin("Add", sbo(-0x20), self._bin("Mul", self._vvar(6), self._c(4))), 2)],
+                True,
+            ),
             # These cases store to `t[i & 3]` with t four words below s, or to `s[i & 3]` with s two words above.
             # The index is at most 12.
             "bounded indexed store from a lower local": ([store(self._bin("Add", sbo(-0x20), index()), 2)], False),
             "bounded indexed store from a higher local": ([store(self._bin("Add", sbo(-0x8), index()), 2)], False),
-            "bounded indexed store reaching the slot": ([store(self._bin("Add", sbo(-0x1c), index()), 2)], True),
-            "bounded index in a register": ([asg(ptr(), index()), store(self._bin("Add", sbo(-0x20), ptr()), 2)], False),
+            "bounded indexed store reaching the slot": ([store(self._bin("Add", sbo(-0x1C), index()), 2)], True),
+            "bounded index in a register": (
+                [asg(ptr(), index()), store(self._bin("Add", sbo(-0x20), ptr()), 2)],
+                False,
+            ),
             "bounded index and a negative offset": (
                 [store(self._bin("Add", self._bin("Add", sbo(-0x8), index()), self._c(0xFFFFFFF8)), 2)],
                 True,
             ),
             "sign-extended index": (
-                [store(self._bin("Add", sbo(-0x20), Convert(self.m.next_atom(), 8, 32, True, Convert(self.m.next_atom(), 32, 8, False, self._vvar(6)))), 2)],
+                [
+                    store(
+                        self._bin(
+                            "Add",
+                            sbo(-0x20),
+                            Convert(
+                                self.m.next_atom(),
+                                8,
+                                32,
+                                True,
+                                Convert(self.m.next_atom(), 32, 8, False, self._vvar(6)),
+                            ),
+                        ),
+                        2,
+                    )
+                ],
                 True,
             ),
             # p = c ? &s : &t; *p = 2
@@ -265,7 +334,10 @@ class TestKnownBits(unittest.TestCase):
                 True,
             ),
             # gp = &s; *gp = 2
-            "store through a global pointer": ([store(glob(), sbo(-0x10)), store(Load(self.m.next_atom(), glob(), 4, "Iend_LE"), 2)], True),
+            "store through a global pointer": (
+                [store(glob(), sbo(-0x10)), store(Load(self.m.next_atom(), glob(), 4, "Iend_LE"), 2)],
+                True,
+            ),
             "overlapping narrow stack variable": ([asg(other(-0x10, 8), self._c(2, 8))], True),
             "overlapping wide stack variable": ([asg(other(-0x14, 64), self._c(2, 64))], True),
             # none of the following cases can reach the slot
@@ -284,18 +356,52 @@ class TestKnownBits(unittest.TestCase):
             # a missing stack phi may leave the read on the old version
             "next version of the slot": ([asg(other(-0x10, 32), self._c(2))], True),
             # unsigned a[4]; a[0] = ..; p = a + 4; *--p = 2
-            "store below an escaped higher address": ([asg(ptr(), sbo(-0x8)), store(self._bin("Sub", ptr(), self._c(8)), 2)], True),
-            # a[0] = ..; f(&a[2])
-            "call with a higher address": ([SideEffectStatement(self.m.next_atom(), Call(self.m.next_atom(), "f", args=[sbo(-0x8)], bits=32))], True),
-            # The frame base is one past the last local.
-            # `q = base; *(q - 0x10) = 2; f(base); base[n]; base[-(i & 3) - 1]`
-            "store below the escaped frame base": ([asg(ptr(), sbo(0)), store(self._bin("Sub", ptr(), self._c(0x10)), 2)], True),
-            "call with the frame base": ([SideEffectStatement(self.m.next_atom(), Call(self.m.next_atom(), "f", args=[sbo(0)], bits=32))], True),
-            "indexed store from the frame base": (
-                [store(self._bin("Add", sbo(0), self._bin("Mul", Convert(self.m.next_atom(), 8, 32, True, Convert(self.m.next_atom(), 32, 8, False, self._vvar(6))), self._c(4))), 2)],
+            "store below an escaped higher address": (
+                [asg(ptr(), sbo(-0x8)), store(self._bin("Sub", ptr(), self._c(8)), 2)],
                 True,
             ),
-            "indexed store below the frame base": ([store(self._bin("Sub", self._bin("Sub", sbo(0), index()), self._c(4)), 2)], True),
+            # a[0] = ..; f(&a[2])
+            "call with a higher address": (
+                [SideEffectStatement(self.m.next_atom(), Call(self.m.next_atom(), "f", args=[sbo(-0x8)], bits=32))],
+                True,
+            ),
+            # The frame base is one past the last local.
+            # `q = base; *(q - 0x10) = 2; f(base); base[n]; base[-(i & 3) - 1]`
+            "store below the escaped frame base": (
+                [asg(ptr(), sbo(0)), store(self._bin("Sub", ptr(), self._c(0x10)), 2)],
+                True,
+            ),
+            "call with the frame base": (
+                [SideEffectStatement(self.m.next_atom(), Call(self.m.next_atom(), "f", args=[sbo(0)], bits=32))],
+                True,
+            ),
+            "indexed store from the frame base": (
+                [
+                    store(
+                        self._bin(
+                            "Add",
+                            sbo(0),
+                            self._bin(
+                                "Mul",
+                                Convert(
+                                    self.m.next_atom(),
+                                    8,
+                                    32,
+                                    True,
+                                    Convert(self.m.next_atom(), 32, 8, False, self._vvar(6)),
+                                ),
+                                self._c(4),
+                            ),
+                        ),
+                        2,
+                    )
+                ],
+                True,
+            ),
+            "indexed store below the frame base": (
+                [store(self._bin("Sub", self._bin("Sub", sbo(0), index()), self._c(4)), 2)],
+                True,
+            ),
             "bounded indexed store from the frame base": ([store(self._bin("Add", sbo(0), index()), 2)], False),
         }
 
@@ -311,7 +417,9 @@ class TestKnownBits(unittest.TestCase):
         opt = KnownBitsAndMask(self.proj, self.proj.kb, self.m)
         for name, (between, writes) in self._store_cases().items():
             with self.subTest(name):
-                before, after = self._read_after(opt, self._c(0x200), self._bin("And", self._svar(1), self._c(0x200)), between)
+                before, after = self._read_after(
+                    opt, self._c(0x200), self._bin("And", self._svar(1), self._c(0x200)), between
+                )
                 assert isinstance(before, Const) and before.value == 0x200
                 assert (after is None) == writes
 
@@ -320,7 +428,13 @@ class TestKnownBits(unittest.TestCase):
         opt = ShiftedCmpZero(self.proj, self.proj.kb, self.m)
         for name, (between, writes) in self._store_cases().items():
             with self.subTest(name):
-                read = BinaryOp(self.m.next_atom(), "CmpEQ", [self._bin("Shr", self._svar(1), self._c(4, 8)), self._c(0)], False, bits=1)
+                read = BinaryOp(
+                    self.m.next_atom(),
+                    "CmpEQ",
+                    [self._bin("Shr", self._svar(1), self._c(4, 8)), self._c(0)],
+                    False,
+                    bits=1,
+                )
                 before, after = self._read_after(opt, self._bin("Shl", self._vvar(2), self._c(4, 8)), read, between)
                 assert before is not None
                 assert (after is None) == writes
@@ -330,7 +444,13 @@ class TestKnownBits(unittest.TestCase):
         opt = ScaledCmpZero(self.proj, self.proj.kb, self.m)
         for name, (between, writes) in self._store_cases().items():
             with self.subTest(name):
-                read = BinaryOp(self.m.next_atom(), "CmpEQ", [self._bin("Shl", self._svar(1), self._c(4, 8)), self._c(0)], False, bits=1)
+                read = BinaryOp(
+                    self.m.next_atom(),
+                    "CmpEQ",
+                    [self._bin("Shl", self._svar(1), self._c(4, 8)), self._c(0)],
+                    False,
+                    bits=1,
+                )
                 before, after = self._read_after(opt, self._bin("And", self._vvar(2), self._c(1)), read, between)
                 assert before is not None
                 assert (after is None) == writes
@@ -340,11 +460,21 @@ class TestKnownBits(unittest.TestCase):
         opt = KnownBitsAndMask(self.proj, self.proj.kb, self.m)
         b0 = Block(0x1000, 1, idx=0, statements=[Assignment(self.m.next_atom(), self._svar(1), self._c(0x200))])
         addr = self._bin("Add", StackBaseOffset(self.m.next_atom(), 32, -0x10), self._vvar(6))
-        b1 = Block(0x2000, 1, idx=0, statements=[Assignment(self.m.next_atom(), self._vvar(3), self._r(16)), Store(self.m.next_atom(), addr, self._c(2), 4, "Iend_LE")])
+        b1 = Block(
+            0x2000,
+            1,
+            idx=0,
+            statements=[
+                Assignment(self.m.next_atom(), self._vvar(3), self._r(16)),
+                Store(self.m.next_atom(), addr, self._c(2), 4, "Iend_LE"),
+            ],
+        )
         graph = networkx.DiGraph()
         graph.add_edges_from([(b0, b1), (b1, b1)])
         defs = BlockDefs(b1.statements, all_defs=GraphVVarDefs(graph))
-        assert opt.optimize(self._bin("And", self._svar(1), self._c(0x200)), block_defs=defs, block=b1, stmt_idx=0) is None
+        assert (
+            opt.optimize(self._bin("And", self._svar(1), self._c(0x200)), block_defs=defs, block=b1, stmt_idx=0) is None
+        )
 
     def test_next_version_without_a_phi(self):
         opt = KnownBitsAndMask(self.proj, self.proj.kb, self.m)
@@ -381,7 +511,9 @@ class TestKnownBits(unittest.TestCase):
         opt = KnownBitsAndMask(self.proj, self.proj.kb, self.m)
         between = [Assignment(self.m.next_atom(), self._vvar(21), self._bin("And", self._vvar(6), self._c(3)))]
         for i in range(21, 32):
-            between.append(Assignment(self.m.next_atom(), self._vvar(i + 1), self._bin("And", self._vvar(i), self._vvar(i))))
+            between.append(
+                Assignment(self.m.next_atom(), self._vvar(i + 1), self._bin("And", self._vvar(i), self._vvar(i)))
+            )
         addr = self._bin("Add", StackBaseOffset(self.m.next_atom(), 32, -0x20), self._vvar(32))
         between.append(Store(self.m.next_atom(), addr, self._c(2), 4, "Iend_LE"))
         with mock.patch.object(module, "known_bits", wraps=module.known_bits) as counted:
@@ -394,7 +526,9 @@ class TestKnownBits(unittest.TestCase):
         opt = KnownBitsAndMask(self.proj, self.proj.kb, self.m)
         stmts = [Assignment(self.m.next_atom(), self._vvar(1), self._bin("Or", self._r(16), self._c(0x200)))]
         for i in range(1, 120):
-            stmts.append(Assignment(self.m.next_atom(), self._vvar(i + 1), self._bin("Or", self._vvar(i), self._vvar(i))))
+            stmts.append(
+                Assignment(self.m.next_atom(), self._vvar(i + 1), self._bin("Or", self._vvar(i), self._vvar(i)))
+            )
         b0 = Block(0x1000, 1, statements=stmts)
         graph = networkx.DiGraph()
         graph.add_node(b0)

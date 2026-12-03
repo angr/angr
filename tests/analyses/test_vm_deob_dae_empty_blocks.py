@@ -21,8 +21,13 @@ def _u64(v):
 
 def _block(arch, addr, stmts, types, nxt):
     return pyvex.IRSB.empty_block(
-        arch, addr, statements=[pyvex.stmt.IMark(addr, 4, 0), *stmts], tyenv=pyvex.block.IRTypeEnv(arch, types=types),
-        nxt=nxt, jumpkind="Ijk_Boring", size=4,
+        arch,
+        addr,
+        statements=[pyvex.stmt.IMark(addr, 4, 0), *stmts],
+        tyenv=pyvex.block.IRTypeEnv(arch, types=types),
+        nxt=nxt,
+        jumpkind="Ijk_Boring",
+        size=4,
     )
 
 
@@ -34,7 +39,10 @@ class TestDaeEmptyBlocks(unittest.TestCase):
         proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000)
         arch = proj.arch
         rax = arch.registers["rax"][0]
-        live = lambda addr: [pyvex.stmt.WrTmp(0, pyvex.expr.Get(rax, "Ity_I64")), pyvex.stmt.Store(_u64(addr), pyvex.expr.RdTmp(0), "Iend_LE")]
+        live = lambda addr: [
+            pyvex.stmt.WrTmp(0, pyvex.expr.Get(rax, "Ity_I64")),
+            pyvex.stmt.Store(_u64(addr), pyvex.expr.RdTmp(0), "Iend_LE"),
+        ]
         entry = _block(arch, 0x1000, live(0x5000), ["Ity_I64"], _u64(0x1010))
         body = _block(arch, 0x1010, [pyvex.stmt.WrTmp(0, pyvex.expr.Get(rax, "Ity_I64"))], ["Ity_I64"], _u64(0x1020))
         test = _block(arch, 0x1020, live(0x5008), ["Ity_I64"], pyvex.expr.RdTmp(0))

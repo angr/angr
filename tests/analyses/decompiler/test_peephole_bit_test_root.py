@@ -110,7 +110,6 @@ class TestBitTestOfRootVariable(unittest.TestCase):
         # the optimization gets no definitions
         assert self.opt.optimize(self._test(a, 6)) is None
 
-
     def _block(self, stmts):
         blk = Block(0x10, 1, statements=stmts)
         graph = networkx.DiGraph()
@@ -142,6 +141,7 @@ class TestBitTestOfRootVariable(unittest.TestCase):
             [Assignment(self.m.next_atom(), d, e) for d, e in ((w, ld(0x4000)), (v, self._not(w)), (w, ld(0x4008)))]
         )
         assert self.opt.optimize(self._test(v, 6), block_defs=bd, block=blk, stmt_idx=3) is None
+
 
 if __name__ == "__main__":
     unittest.main()

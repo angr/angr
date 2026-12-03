@@ -37,8 +37,13 @@ def _c64(v):
 
 def _irsb(arch, addr, stmts, types, nxt):
     return pyvex.IRSB.empty_block(
-        arch, addr, statements=stmts, tyenv=pyvex.block.IRTypeEnv(arch, types=types),
-        nxt=_c64(nxt), jumpkind="Ijk_Boring", size=4,
+        arch,
+        addr,
+        statements=stmts,
+        tyenv=pyvex.block.IRTypeEnv(arch, types=types),
+        nxt=_c64(nxt),
+        jumpkind="Ijk_Boring",
+        size=4,
     )
 
 
@@ -156,7 +161,10 @@ class TestJoinWholeChains(unittest.TestCase):
         joined_first = self._dae_then_join(True)
         assert joined_first == self._dae_then_join(False)
         stores = [s for s in joined_first if s.startswith("STle")]
-        assert stores == ["STle(0x0000000000002000) = 0x0000000000000002", "STle(0x0000000000002000) = 0x0000000000000003"]
+        assert stores == [
+            "STle(0x0000000000002000) = 0x0000000000000002",
+            "STle(0x0000000000002000) = 0x0000000000000003",
+        ]
 
     def test_symbolic_load_before_the_overwrite_keeps_the_store(self):
         self.proj.vm_deob_dae_first_overwrite = True
@@ -164,8 +172,11 @@ class TestJoinWholeChains(unittest.TestCase):
         # STle(GLOBAL) = 1; t1 = LDle(t0); ...; STle(GLOBAL) = 3
         # the load may read the first store
         irsb = _tmp_block(arch, 0x1000, 0x1010, store_value=3)
-        irsb.statements = [pyvex.stmt.IMark(0x1000, 1, 0), pyvex.stmt.Store(_c64(GLOBAL), _c64(1), "Iend_LE"),
-                           *irsb.statements]
+        irsb.statements = [
+            pyvex.stmt.IMark(0x1000, 1, 0),
+            pyvex.stmt.Store(_c64(GLOBAL), _c64(1), "Iend_LE"),
+            *irsb.statements,
+        ]
         model, nodes = _cfg(self.proj, [irsb], [])
         _analysis(self.proj, 0x1000)._eliminate_dead_assignments(model, self.proj)
         stores = [s for s in _canon(self.proj, nodes[0x1000].irsb) if s.startswith("STle")]

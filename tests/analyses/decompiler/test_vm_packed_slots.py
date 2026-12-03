@@ -172,7 +172,7 @@ class TestVMPackedSlots(unittest.TestCase):
         # The flags word of `pushfd` is in a 4-byte slot, and DF is read back as `Conv(32->1, slot >> 10)`. The
         # flags-word folds match that read, so the read must stay a read of the slot.
         a = _reg(1)
-        flags = _slot(2, 32, -0x1b0)
+        flags = _slot(2, 32, -0x1B0)
         df = Convert(None, 32, 1, False, BinaryOp(None, "Shr", [flags, _c(10, 8)], False, bits=32))
         graph = _graph(
             Assignment(10, flags, BinaryOp(None, "Or", [a, _c(0x202, 32)], False, bits=32)),

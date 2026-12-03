@@ -31,6 +31,6 @@ class DataSensitiveFunctionSubGraphVisitor(GraphVisitor):
         sorted_nodes = new_sorted_nodes
 
         if nodes is not None:
-            sorted_nodes = [ n for n in sorted_nodes if n in set(nodes) ]
+            sorted_nodes = [n for n in sorted_nodes if n in set(nodes)]
 
         return sorted_nodes

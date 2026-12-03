@@ -41,8 +41,13 @@ def _t(i):
 def _block(proj, stmts, ntmps):
     stmts = [pyvex.stmt.IMark(ADDR, 4, 0)] + stmts
     return pyvex.IRSB.empty_block(
-        proj.arch, ADDR, statements=stmts, tyenv=pyvex.block.IRTypeEnv(proj.arch, types=["Ity_I64"] * ntmps),
-        nxt=_c(ADDR + 4), jumpkind="Ijk_Boring", size=4,
+        proj.arch,
+        ADDR,
+        statements=stmts,
+        tyenv=pyvex.block.IRTypeEnv(proj.arch, types=["Ity_I64"] * ntmps),
+        nxt=_c(ADDR + 4),
+        jumpkind="Ijk_Boring",
+        size=4,
     )
 
 

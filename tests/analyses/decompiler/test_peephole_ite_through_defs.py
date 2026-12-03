@@ -150,15 +150,21 @@ class TestITEConstArmsThroughDefs(unittest.TestCase):
             vdef = self._bin(op, hi(), lo())
             _, defs = self._graph([(v, vdef), (u, self._bin("Add", hi(), self._bin("Shr", w, c(2))))])
             bd = BlockDefs((), all_defs=defs)
-            expr = self._bin("Xor", self._ite(test(self._bin("Xor", lo(), hi())), 180, 131, bits), self._ite(test(v), 81, 209, bits))
+            expr = self._bin(
+                "Xor", self._ite(test(self._bin("Xor", lo(), hi())), 180, 131, bits), self._ite(test(v), 81, 209, bits)
+            )
             out = self.opt.optimize(expr, block_defs=bd)
             assert isinstance(out, ITE) and (out.iftrue.value_int, out.iffalse.value_int) == (180 ^ 81, 131 ^ 209)
             assert equivalent(self._inline(expr, {2: vdef}), self._inline(out, {2: vdef}))
             # nothing folds for another sum or for a higher bit of the same sum
-            other = self._bin("Xor", self._ite(test(self._bin("Xor", lo(), hi())), 180, 131, bits), self._ite(test(u), 81, 209, bits))
+            other = self._bin(
+                "Xor", self._ite(test(self._bin("Xor", lo(), hi())), 180, 131, bits), self._ite(test(u), 81, 209, bits)
+            )
             assert self.opt.optimize(other, block_defs=bd) is None
             t2 = lambda e: self._bin("CmpNE", self._bin("And", e, c(2)), c(0), bits=1)
-            high = self._bin("Xor", self._ite(t2(self._bin("Xor", lo(), hi())), 180, 131, bits), self._ite(t2(v), 81, 209, bits))
+            high = self._bin(
+                "Xor", self._ite(t2(self._bin("Xor", lo(), hi())), 180, 131, bits), self._ite(t2(v), 81, 209, bits)
+            )
             assert self.opt.optimize(high, block_defs=bd) is None
 
     def test_formula_spelling_keeps_the_truth_table(self):

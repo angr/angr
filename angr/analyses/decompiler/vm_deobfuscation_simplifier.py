@@ -263,7 +263,9 @@ class VMDeobfuscationSimplifierMixin:
             return ail_graph
 
         arch = self.project.arch
-        ins_addr = next((stmt.tags.get("ins_addr") for stmt in entry.statements if stmt.tags.get("ins_addr")), entry.addr)
+        ins_addr = next(
+            (stmt.tags.get("ins_addr") for stmt in entry.statements if stmt.tags.get("ins_addr")), entry.addr
+        )
 
         def _fresh(expr):
             # the caller built these expressions, so we give them ids from our manager
@@ -580,11 +582,7 @@ class VMDeobfuscationSimplifierMixin:
                 continue
             if touched.intersection((node, merge_a, body_a, merge_b, body_b)):
                 continue
-            if not (
-                node.statements
-                and jumps_to(node, merge_a, body_a)
-                and jumps_to(merge_a, merge_b, body_b)
-            ):
+            if not (node.statements and jumps_to(node, merge_a, body_a) and jumps_to(merge_a, merge_b, body_b)):
                 continue
             arm_a, arm_b = arm_statements(body_a), arm_statements(body_b)
             if not (is_idempotent_arm(arm_a) and same_statements(arm_a, arm_b)):
@@ -652,25 +650,33 @@ class VMDeobfuscationSimplifierMixin:
 
         for node in ail_graph.nodes():
             new_stmts = []
-            idx=0
+            idx = 0
             while idx < len(node.statements):
-                stmt=node.statements[idx]
-                if idx+1 < len(node.statements):
-                    nex_stmt=node.statements[idx+1]
-                    if isinstance(stmt, Stmt.Assignment) and isinstance(stmt.src, Expr.BinaryOp) and stmt.src.op == "Xor" and \
-                        isinstance(nex_stmt, Stmt.Assignment) and isinstance(nex_stmt.src, Expr.BinaryOp) and \
-                                nex_stmt.src.op == "Xor" and nex_stmt.src.operands[0].likes(stmt.dst) and \
-                                nex_stmt.src.operands[1].likes(stmt.src.operands[1]):
-                            new_stmt=Stmt.Assignment(src=stmt.src.operands[0], dst=nex_stmt.dst, idx=stmt.idx, **stmt.tags)
-                            new_stmts.append(stmt)
-                            new_stmts.append(new_stmt)
-                            idx+=1
+                stmt = node.statements[idx]
+                if idx + 1 < len(node.statements):
+                    nex_stmt = node.statements[idx + 1]
+                    if (
+                        isinstance(stmt, Stmt.Assignment)
+                        and isinstance(stmt.src, Expr.BinaryOp)
+                        and stmt.src.op == "Xor"
+                        and isinstance(nex_stmt, Stmt.Assignment)
+                        and isinstance(nex_stmt.src, Expr.BinaryOp)
+                        and nex_stmt.src.op == "Xor"
+                        and nex_stmt.src.operands[0].likes(stmt.dst)
+                        and nex_stmt.src.operands[1].likes(stmt.src.operands[1])
+                    ):
+                        new_stmt = Stmt.Assignment(
+                            src=stmt.src.operands[0], dst=nex_stmt.dst, idx=stmt.idx, **stmt.tags
+                        )
+                        new_stmts.append(stmt)
+                        new_stmts.append(new_stmt)
+                        idx += 1
                     else:
                         new_stmts.append(stmt)
                 else:
                     new_stmts.append(stmt)
 
-                idx+=1
+                idx += 1
 
             if new_stmts != node.statements:
                 new_block = node.copy()
@@ -736,30 +742,32 @@ class VMDeobfuscationSimplifierMixin:
                     tmp_comon_stmts = []
                     iter_ind = -1
                     while abs(iter_ind) <= min(len(common_stmts), len(pred.statements)):
-                        if common_stmts[iter_ind].likes(pred.statements[iter_ind]) and not isinstance(common_stmts[iter_ind], (Expr.Call, Stmt.Label)):
+                        if common_stmts[iter_ind].likes(pred.statements[iter_ind]) and not isinstance(
+                            common_stmts[iter_ind], (Expr.Call, Stmt.Label)
+                        ):
                             tmp_comon_stmts.append(common_stmts[iter_ind])
                         else:
                             common_stmts = list(reversed(tmp_comon_stmts[:]))
                             break
-                        iter_ind=iter_ind-1
+                        iter_ind = iter_ind - 1
                     if len(common_stmts) == 0:
                         break
 
                 if len(common_stmts) != 0:
-                    keep_jmp_stmt=False
+                    keep_jmp_stmt = False
                     if isinstance(common_stmts[-1], Stmt.Jump):
-                        keep_jmp_stmt=True
+                        keep_jmp_stmt = True
 
                     # we remove these statements from the predecessors
                     for pred in preds:
-                        new_stmts = pred.statements[:-len(common_stmts)]
+                        new_stmts = pred.statements[: -len(common_stmts)]
                         if keep_jmp_stmt:
                             new_stmts.append(common_stmts[-1])
                         new_block = pred.copy()
                         new_block.statements = new_stmts
                         new_blocks[pred] = new_block
 
-                    new_stmts=[]
+                    new_stmts = []
                     if isinstance(node.statements[0], Stmt.Label):
                         new_stmts.append(node.statements[0])
 
@@ -795,73 +803,99 @@ class VMDeobfuscationSimplifierMixin:
         new_blocks = {}
         for node in ail_graph:
             if isinstance(node.statements[-1], Stmt.ConditionalJump):
-                if isinstance(node.statements[-1].condition, Expr.BinaryOp) and node.statements[-1].condition.op == "CmpEQ" \
-                        and isinstance(node.statements[-1].condition.operands[1], Expr.Const) and \
-                        node.statements[-1].condition.operands[1].value == 0:
-
+                if (
+                    isinstance(node.statements[-1].condition, Expr.BinaryOp)
+                    and node.statements[-1].condition.op == "CmpEQ"
+                    and isinstance(node.statements[-1].condition.operands[1], Expr.Const)
+                    and node.statements[-1].condition.operands[1].value == 0
+                ):
                     # check if the outermost operation is an AND with 64
-                    if isinstance(node.statements[-1].condition.operands[0], Expr.BinaryOp) and \
-                            node.statements[-1].condition.operands[0].op == "And" and isinstance(
-                        node.statements[-1].condition.operands[0].operands[1], Expr.Const) and \
-                            node.statements[-1].condition.operands[0].operands[1].value == 64:
-
-                        if isinstance(node.statements[-1].condition.operands[0].operands[0], Expr.BinaryOp) and \
-                                node.statements[-1].condition.operands[0].operands[0].op == "Or" and \
-                                isinstance(node.statements[-1].condition.operands[0].operands[0].operands[0],
-                                           Expr.BinaryOp) and \
-                                node.statements[-1].condition.operands[0].operands[0].operands[0].op == "Or" and \
-                                isinstance(
-                                    node.statements[-1].condition.operands[0].operands[0].operands[0].operands[0],
-                                    Expr.BinaryOp) and \
-                                node.statements[-1].condition.operands[0].operands[0].operands[0].operands[
-                                    0].op == "Or" and \
-                                isinstance(node.statements[-1].condition.operands[0].operands[0].operands[0].operands[
-                                               0].operands[0],
-                                           Expr.BinaryOp) and \
-                                node.statements[-1].condition.operands[0].operands[0].operands[0].operands[0].operands[
-                                    0].op == "Or":
-                            ccall = node.statements[-1].condition.operands[0].operands[0].operands[0].operands[
-                                0].operands[0].operands[0]
-                            if isinstance(ccall, Expr.VEXCCallExpression) and ccall.callee == "x86g_calculate_eflags_all":
-                                new_cond_stmt = Stmt.ConditionalJump(node.statements[-1].idx,
-                                                                     condition=Expr.BinaryOp(
-                                                                         node.statements[-1].condition.idx,
-                                                                         "CmpEQ", (
-                                                                             Expr.BinaryOp(
-                                                                                 node.statements[-1].condition.operands[
-                                                                                     0].idx,
-                                                                                 "And", (
-                                                                                     ccall,
-                                                                                     node.statements[
-                                                                                         -1].condition.operands[
-                                                                                         0].operands[1]),
-                                                                                 node.statements[-1].condition.operands[
-                                                                                     0].signed,
-                                                                                 **
-                                                                                 node.statements[-1].condition.operands[
-                                                                                     0].tags),
-                                                                             node.statements[-1].condition.operands[1]),
-                                                                         node.statements[-1].condition.signed,
-                                                                         **node.statements[-1].condition.tags),
-                                                                     true_target=node.statements[-1].true_target,
-                                                                     false_target=node.statements[
-                                                                         -1].false_target,
-                                                                     true_target_idx=node.statements[-1].true_target_idx,
-                                                                     false_target_idx=node.statements[-1].false_target_idx,
-                                                                     **node.statements[-1].tags)
+                    if (
+                        isinstance(node.statements[-1].condition.operands[0], Expr.BinaryOp)
+                        and node.statements[-1].condition.operands[0].op == "And"
+                        and isinstance(node.statements[-1].condition.operands[0].operands[1], Expr.Const)
+                        and node.statements[-1].condition.operands[0].operands[1].value == 64
+                    ):
+                        if (
+                            isinstance(node.statements[-1].condition.operands[0].operands[0], Expr.BinaryOp)
+                            and node.statements[-1].condition.operands[0].operands[0].op == "Or"
+                            and isinstance(
+                                node.statements[-1].condition.operands[0].operands[0].operands[0], Expr.BinaryOp
+                            )
+                            and node.statements[-1].condition.operands[0].operands[0].operands[0].op == "Or"
+                            and isinstance(
+                                node.statements[-1].condition.operands[0].operands[0].operands[0].operands[0],
+                                Expr.BinaryOp,
+                            )
+                            and node.statements[-1].condition.operands[0].operands[0].operands[0].operands[0].op == "Or"
+                            and isinstance(
+                                node.statements[-1]
+                                .condition.operands[0]
+                                .operands[0]
+                                .operands[0]
+                                .operands[0]
+                                .operands[0],
+                                Expr.BinaryOp,
+                            )
+                            and node.statements[-1]
+                            .condition.operands[0]
+                            .operands[0]
+                            .operands[0]
+                            .operands[0]
+                            .operands[0]
+                            .op
+                            == "Or"
+                        ):
+                            ccall = (
+                                node.statements[-1]
+                                .condition.operands[0]
+                                .operands[0]
+                                .operands[0]
+                                .operands[0]
+                                .operands[0]
+                                .operands[0]
+                            )
+                            if (
+                                isinstance(ccall, Expr.VEXCCallExpression)
+                                and ccall.callee == "x86g_calculate_eflags_all"
+                            ):
+                                new_cond_stmt = Stmt.ConditionalJump(
+                                    node.statements[-1].idx,
+                                    condition=Expr.BinaryOp(
+                                        node.statements[-1].condition.idx,
+                                        "CmpEQ",
+                                        (
+                                            Expr.BinaryOp(
+                                                node.statements[-1].condition.operands[0].idx,
+                                                "And",
+                                                (ccall, node.statements[-1].condition.operands[0].operands[1]),
+                                                node.statements[-1].condition.operands[0].signed,
+                                                **node.statements[-1].condition.operands[0].tags,
+                                            ),
+                                            node.statements[-1].condition.operands[1],
+                                        ),
+                                        node.statements[-1].condition.signed,
+                                        **node.statements[-1].condition.tags,
+                                    ),
+                                    true_target=node.statements[-1].true_target,
+                                    false_target=node.statements[-1].false_target,
+                                    true_target_idx=node.statements[-1].true_target_idx,
+                                    false_target_idx=node.statements[-1].false_target_idx,
+                                    **node.statements[-1].tags,
+                                )
 
                                 new_stmts = node.statements[:-1] + [new_cond_stmt]
                                 new_block = node.copy()
                                 new_block.statements = new_stmts
                                 new_blocks[node] = new_block
 
-
         def _handler(node):
             return new_blocks.get(node, None)
 
         AILGraphWalker(ail_graph, _handler, replace_nodes=True).walk()
-                                                                         
+
         return ail_graph
+
     def separate_overlapping_blocks(self, ail_graph):
         # When the successors of a branch share the same suffix instructions, we split the suffix into another block.
         #
@@ -877,7 +911,6 @@ class VMDeobfuscationSimplifierMixin:
             skip_node = False
             succs = list(ail_graph.successors(node))
             if len(succs) == 2:
-
                 l_succ = succs[0]
                 r_succ = succs[1]
 
@@ -900,7 +933,7 @@ class VMDeobfuscationSimplifierMixin:
                         continue
 
                     if len(l_succ.statements) < len(r_succ.statements):
-                        non_match_idx = len(r_succ.statements)-no_match_stmts
+                        non_match_idx = len(r_succ.statements) - no_match_stmts
                         new_stmts = r_succ.statements[:non_match_idx]
 
                         # we cannot separate the remaining statements if they define a tmp
@@ -986,41 +1019,49 @@ class VMDeobfuscationSimplifierMixin:
                 global_const_addr = None
                 for stmt in reversed(node.statements):
                     # check if the current node sets a global variable to 0
-                    if isinstance(stmt, ailment.statement.Store) and \
-                            isinstance(stmt.addr, ailment.expression.Const) and \
-                            isinstance(stmt.data, ailment.expression.Const) and \
-                            stmt.data.value == 0:
+                    if (
+                        isinstance(stmt, ailment.statement.Store)
+                        and isinstance(stmt.addr, ailment.expression.Const)
+                        and isinstance(stmt.data, ailment.expression.Const)
+                        and stmt.data.value == 0
+                    ):
                         global_const_addr = stmt.addr.value
                         break
 
                 if global_const_addr:
-
                     l_succ = succs[0]
                     r_succ = succs[1]
 
-
                     if len(list(ail_graph.successors(l_succ))) == 2 and len(list(ail_graph.successors(r_succ))) == 1:
-
                         # check if the right branch jumps to the left successor or to a copy of the left successor
                         if _flag_check_copy(ail_graph, node, l_succ, r_succ):
-
                             # check if the right branch sets the global variable to 1
-                            if isinstance(r_succ.statements[1], ailment.statement.Store) and \
-                                    global_const_addr == r_succ.statements[1].addr.value and \
-                                    isinstance(r_succ.statements[1].data, ailment.expression.Const) and \
-                                    r_succ.statements[1].data.value == 1 and len(r_succ.statements) == 3:
-
+                            if (
+                                isinstance(r_succ.statements[1], ailment.statement.Store)
+                                and global_const_addr == r_succ.statements[1].addr.value
+                                and isinstance(r_succ.statements[1].data, ailment.expression.Const)
+                                and r_succ.statements[1].data.value == 1
+                                and len(r_succ.statements) == 3
+                            ):
                                 global_store_stmt_idx = 1
 
                                 # check if the left branch only has the second conditional check
-                                if len(l_succ.statements) == 2 and isinstance(l_succ.statements[1], ailment.statement.ConditionalJump) and \
-                                    isinstance(l_succ.statements[1].condition, ailment.expression.BinaryOp):
-
+                                if (
+                                    len(l_succ.statements) == 2
+                                    and isinstance(l_succ.statements[1], ailment.statement.ConditionalJump)
+                                    and isinstance(l_succ.statements[1].condition, ailment.expression.BinaryOp)
+                                ):
                                     conditional_check_stmt_idx = 1
 
-                                    codeloc = CodeLocation(r_succ.addr, global_store_stmt_idx, ins_addr=r_succ.statements[1].tags.get("ins_addr"), block_idx=r_succ.idx)
-                                    matom = atoms.MemoryLocation(addr=r_succ.statements[1].addr.value,
-                                                                 size=r_succ.statements[1].size)
+                                    codeloc = CodeLocation(
+                                        r_succ.addr,
+                                        global_store_stmt_idx,
+                                        ins_addr=r_succ.statements[1].tags.get("ins_addr"),
+                                        block_idx=r_succ.idx,
+                                    )
+                                    matom = atoms.MemoryLocation(
+                                        addr=r_succ.statements[1].addr.value, size=r_succ.statements[1].size
+                                    )
 
                                     defs = list(rd.model.get_defs(matom, codeloc, OP_AFTER))
                                     global_store_def = None
@@ -1034,17 +1075,29 @@ class VMDeobfuscationSimplifierMixin:
 
                                     uses = list(rd.model.all_uses.get_uses(global_store_def))
                                     # make sure that this atom has no other uses before we remove the branches
-                                    if len(uses) == 1 and uses[0].block_addr == l_succ.addr and uses[0].ins_addr == l_succ.statements[1].tags.get("ins_addr") and \
-                                        uses[0].stmt_idx == conditional_check_stmt_idx:
-
+                                    if (
+                                        len(uses) == 1
+                                        and uses[0].block_addr == l_succ.addr
+                                        and uses[0].ins_addr == l_succ.statements[1].tags.get("ins_addr")
+                                        and uses[0].stmt_idx == conditional_check_stmt_idx
+                                    ):
                                         # check if the conditional check is CmpEQ or CmpNE
-                                        if l_succ.statements[1].condition.op == "CmpEQ" and \
-                                                isinstance(l_succ.statements[1].condition.operands[0], ailment.expression.Load) and \
-                                                isinstance(l_succ.statements[1].condition.operands[0].addr, ailment.expression.Const) and \
-                                                l_succ.statements[1].condition.operands[0].addr.value == global_const_addr and \
-                                                isinstance(l_succ.statements[1].condition.operands[1], ailment.expression.Const) and \
-                                                l_succ.statements[1].condition.operands[1].value == 0:
-
+                                        if (
+                                            l_succ.statements[1].condition.op == "CmpEQ"
+                                            and isinstance(
+                                                l_succ.statements[1].condition.operands[0], ailment.expression.Load
+                                            )
+                                            and isinstance(
+                                                l_succ.statements[1].condition.operands[0].addr,
+                                                ailment.expression.Const,
+                                            )
+                                            and l_succ.statements[1].condition.operands[0].addr.value
+                                            == global_const_addr
+                                            and isinstance(
+                                                l_succ.statements[1].condition.operands[1], ailment.expression.Const
+                                            )
+                                            and l_succ.statements[1].condition.operands[1].value == 0
+                                        ):
                                             new_cond_stmt = _flag_check_folded_jump(ail_graph, node, l_succ, r_succ)
                                             if new_cond_stmt is not None:
                                                 new_block = node.copy()
@@ -1064,37 +1117,52 @@ class VMDeobfuscationSimplifierMixin:
                                                 # the setter may jump to its own copy of the check, which we also remove
                                                 to_remove.update(ail_graph.successors(r_succ))
 
-                                        elif l_succ.statements[1].condition.op == "CmpNE" and \
-                                                isinstance(l_succ.statements[1].condition.operands[0],
-                                                           ailment.expression.Load) and \
-                                                isinstance(l_succ.statements[1].condition.operands[0].addr,
-                                                           ailment.expression.Const) and \
-                                                l_succ.statements[1].condition.operands[0].addr.value == global_const_addr and \
-                                                isinstance(l_succ.statements[1].condition.operands[1],
-                                                           ailment.expression.Const) and \
-                                                l_succ.statements[1].condition.operands[1].value == 0:
+                                        elif (
+                                            l_succ.statements[1].condition.op == "CmpNE"
+                                            and isinstance(
+                                                l_succ.statements[1].condition.operands[0], ailment.expression.Load
+                                            )
+                                            and isinstance(
+                                                l_succ.statements[1].condition.operands[0].addr,
+                                                ailment.expression.Const,
+                                            )
+                                            and l_succ.statements[1].condition.operands[0].addr.value
+                                            == global_const_addr
+                                            and isinstance(
+                                                l_succ.statements[1].condition.operands[1], ailment.expression.Const
+                                            )
+                                            and l_succ.statements[1].condition.operands[1].value == 0
+                                        ):
                                             l.warning("please implement")
 
                     elif len(list(ail_graph.successors(r_succ))) == 2 and len(list(ail_graph.successors(l_succ))) == 1:
                         if _flag_check_copy(ail_graph, node, r_succ, l_succ):
                             # check if the left branch sets the global variable to 1
-                            if isinstance(l_succ.statements[1], ailment.statement.Store) and \
-                                    global_const_addr == l_succ.statements[1].addr.value and \
-                                    isinstance(l_succ.statements[1].data, ailment.expression.Const) and \
-                                    l_succ.statements[1].data.value == 1:
-
+                            if (
+                                isinstance(l_succ.statements[1], ailment.statement.Store)
+                                and global_const_addr == l_succ.statements[1].addr.value
+                                and isinstance(l_succ.statements[1].data, ailment.expression.Const)
+                                and l_succ.statements[1].data.value == 1
+                            ):
                                 global_store_stmt_idx = 1
 
                                 # check if the right branch has the second conditional check
-                                if len(r_succ.statements) == 2 and isinstance(r_succ.statements[1],
-                                                                              ailment.statement.ConditionalJump) and \
-                                        isinstance(r_succ.statements[1].condition, ailment.expression.BinaryOp):
-
+                                if (
+                                    len(r_succ.statements) == 2
+                                    and isinstance(r_succ.statements[1], ailment.statement.ConditionalJump)
+                                    and isinstance(r_succ.statements[1].condition, ailment.expression.BinaryOp)
+                                ):
                                     conditional_check_stmt_idx = 1
 
-                                    codeloc = CodeLocation(l_succ.addr, global_store_stmt_idx, ins_addr=l_succ.statements[1].tags.get("ins_addr"), block_idx=l_succ.idx)
-                                    matom = atoms.MemoryLocation(addr=l_succ.statements[1].addr.value,
-                                                                 size=l_succ.statements[1].size)
+                                    codeloc = CodeLocation(
+                                        l_succ.addr,
+                                        global_store_stmt_idx,
+                                        ins_addr=l_succ.statements[1].tags.get("ins_addr"),
+                                        block_idx=l_succ.idx,
+                                    )
+                                    matom = atoms.MemoryLocation(
+                                        addr=l_succ.statements[1].addr.value, size=l_succ.statements[1].size
+                                    )
 
                                     defs = list(rd.model.get_defs(matom, codeloc, OP_AFTER))
                                     global_store_def = None
@@ -1108,21 +1176,29 @@ class VMDeobfuscationSimplifierMixin:
 
                                     uses = list(rd.model.all_uses.get_uses(global_store_def))
                                     # make sure that this atom has no other uses before we remove the branches
-                                    if len(uses) == 1 and uses[0].block_addr == r_succ.addr and uses[0].ins_addr == r_succ.statements[1].tags.get("ins_addr") and \
-                                        uses[0].stmt_idx == conditional_check_stmt_idx:
-
+                                    if (
+                                        len(uses) == 1
+                                        and uses[0].block_addr == r_succ.addr
+                                        and uses[0].ins_addr == r_succ.statements[1].tags.get("ins_addr")
+                                        and uses[0].stmt_idx == conditional_check_stmt_idx
+                                    ):
                                         # check if the conditional check is CmpEQ or CmpNE
-                                        if r_succ.statements[1].condition.op == "CmpEQ" and \
-                                                isinstance(r_succ.statements[1].condition.operands[0],
-                                                           ailment.expression.Load) and \
-                                                isinstance(r_succ.statements[1].condition.operands[0].addr,
-                                                           ailment.expression.Const) and \
-                                                r_succ.statements[1].condition.operands[
-                                                    0].addr.value == global_const_addr and \
-                                                isinstance(r_succ.statements[1].condition.operands[1],
-                                                           ailment.expression.Const) and \
-                                                r_succ.statements[1].condition.operands[1].value == 0:
-
+                                        if (
+                                            r_succ.statements[1].condition.op == "CmpEQ"
+                                            and isinstance(
+                                                r_succ.statements[1].condition.operands[0], ailment.expression.Load
+                                            )
+                                            and isinstance(
+                                                r_succ.statements[1].condition.operands[0].addr,
+                                                ailment.expression.Const,
+                                            )
+                                            and r_succ.statements[1].condition.operands[0].addr.value
+                                            == global_const_addr
+                                            and isinstance(
+                                                r_succ.statements[1].condition.operands[1], ailment.expression.Const
+                                            )
+                                            and r_succ.statements[1].condition.operands[1].value == 0
+                                        ):
                                             new_cond_stmt = _flag_check_folded_jump(ail_graph, node, r_succ, l_succ)
                                             if new_cond_stmt is not None:
                                                 new_block = node.copy()
@@ -1142,7 +1218,6 @@ class VMDeobfuscationSimplifierMixin:
                                                 # the setter may jump to its own copy of the check, which we also remove
                                                 to_remove.update(ail_graph.successors(l_succ))
 
-
         for node in to_remove:
             ail_graph.remove_node(node)
 
@@ -1157,7 +1232,6 @@ class VMDeobfuscationSimplifierMixin:
         # This handles a very specific case. We should replace it with a more generic version in the future.
         new_blocks = {}
         for node in ail_graph.nodes():
-
             preds = list(pred for pred in ail_graph.predecessors(node) if pred is not node)
             succs = list(succ for succ in ail_graph.successors(node) if succ is not node)
 
@@ -1168,7 +1242,6 @@ class VMDeobfuscationSimplifierMixin:
 
                 # we skip a cur_succ with a self loop because its load may run again without the store
                 if len(succs_of_succ) == 1 and len(preds_of_succs) == 1 and not ail_graph.has_edge(cur_succ, cur_succ):
-
                     if isinstance(node.statements[-1], Stmt.Jump):
                         first_last_stmt = node.statements[-2]
                     else:
@@ -1180,44 +1253,60 @@ class VMDeobfuscationSimplifierMixin:
                         second_first_stmt = cur_succ.statements[0]
                         second_idx = 0
 
-                    if isinstance(first_last_stmt, Stmt.Store) and \
-                            isinstance(first_last_stmt.addr, Expr.Const) and \
-                            isinstance(first_last_stmt.data, Expr.BinaryOp) and \
-                            first_last_stmt.data.op == "Sub" and \
-                            isinstance(first_last_stmt.data.operands[0], Expr.Load) and \
-                            isinstance(first_last_stmt.data.operands[0].addr, Expr.Const) and \
-                            isinstance(first_last_stmt.data.operands[1], Expr.Const) and \
-                            abs(first_last_stmt.addr.value - first_last_stmt.data.operands[0].addr.value) >= first_last_stmt.size:
+                    if (
+                        isinstance(first_last_stmt, Stmt.Store)
+                        and isinstance(first_last_stmt.addr, Expr.Const)
+                        and isinstance(first_last_stmt.data, Expr.BinaryOp)
+                        and first_last_stmt.data.op == "Sub"
+                        and isinstance(first_last_stmt.data.operands[0], Expr.Load)
+                        and isinstance(first_last_stmt.data.operands[0].addr, Expr.Const)
+                        and isinstance(first_last_stmt.data.operands[1], Expr.Const)
+                        and abs(first_last_stmt.addr.value - first_last_stmt.data.operands[0].addr.value)
+                        >= first_last_stmt.size
+                    ):
                         # pattern match this
-                        #STORE(addr=0x7ff6b5bfeba0<64>, data=(Load(addr=0x7ff6b5bfebe4<64>, size=8, endness=Iend_LE) - 0x330af03c<64>), size=8, endness=Iend_LE, guard=None)
+                        # STORE(addr=0x7ff6b5bfeba0<64>, data=(Load(addr=0x7ff6b5bfebe4<64>, size=8, endness=Iend_LE) - 0x330af03c<64>), size=8, endness=Iend_LE, guard=None)
                         first_store_size = first_last_stmt.data.size
                         first_store_addr = first_last_stmt.addr.value
 
                         to_replace_with_load_expr = first_last_stmt.data.operands[0]
 
-                        if isinstance(second_first_stmt, Stmt.Assignment) and \
-                            isinstance(second_first_stmt.src, Expr.BinaryOp) and \
-                            second_first_stmt.src.op == "Add" and \
-                            isinstance(second_first_stmt.src.operands[1], Expr.Const) and \
-                            isinstance(second_first_stmt.src.operands[0], Expr.Load) and \
-                            isinstance(second_first_stmt.src.operands[0].addr, Expr.Const):
+                        if (
+                            isinstance(second_first_stmt, Stmt.Assignment)
+                            and isinstance(second_first_stmt.src, Expr.BinaryOp)
+                            and second_first_stmt.src.op == "Add"
+                            and isinstance(second_first_stmt.src.operands[1], Expr.Const)
+                            and isinstance(second_first_stmt.src.operands[0], Expr.Load)
+                            and isinstance(second_first_stmt.src.operands[0].addr, Expr.Const)
+                        ):
                             # pattern match this
                             # rdi<8> = (Load(addr=0x7ff6b5bfeba0<64>, size=8, endness=Iend_LE) + 0x330af06c<64>)
                             second_load_addr = second_first_stmt.src.operands[0].addr.value
                             second_load_size = second_first_stmt.src.operands[0].size
 
                             if first_store_addr == second_load_addr and first_store_size == second_load_size:
-                                simplified_offset = second_first_stmt.src.operands[1].value - first_last_stmt.data.operands[1].value
-                                if simplified_offset > 0 and not second_first_stmt.src.signed and not first_last_stmt.data.signed:
+                                simplified_offset = (
+                                    second_first_stmt.src.operands[1].value - first_last_stmt.data.operands[1].value
+                                )
+                                if (
+                                    simplified_offset > 0
+                                    and not second_first_stmt.src.signed
+                                    and not first_last_stmt.data.signed
+                                ):
                                     # we replace the Load in the second statement with the data of the first Store,
                                     # and simplify the arithmetic
-                                    new_expr = Expr.BinaryOp(None,
-                                                             "Add",
-                                                             [to_replace_with_load_expr, Expr.Const(None,
-                                                                                                    simplified_offset,
-                                                                                                    second_first_stmt.src.operands[1].bits)],
-                                                             False)
-                                    new_stmt = Stmt.Assignment(None, second_first_stmt.dst, new_expr, **second_first_stmt.tags)
+                                    new_expr = Expr.BinaryOp(
+                                        None,
+                                        "Add",
+                                        [
+                                            to_replace_with_load_expr,
+                                            Expr.Const(None, simplified_offset, second_first_stmt.src.operands[1].bits),
+                                        ],
+                                        False,
+                                    )
+                                    new_stmt = Stmt.Assignment(
+                                        None, second_first_stmt.dst, new_expr, **second_first_stmt.tags
+                                    )
                                     new_block = cur_succ.copy()
                                     new_stmts = cur_succ.statements[::]
 
@@ -1238,10 +1327,15 @@ class VMDeobfuscationSimplifierMixin:
             # we never remove the entry block, which has no predecessors
             if (node.addr, node.idx) == self.entry_node_addr:
                 return None
-            if (len(node.statements) == 1 and isinstance(node.statements[0], ailment.statement.Label)) or \
-                (len(node.statements) == 2 and isinstance(node.statements[0], ailment.statement.Label) and \
-                 isinstance(node.statements[1], ailment.statement.Jump)) or \
-                    len(node.statements) == 0:
+            if (
+                (len(node.statements) == 1 and isinstance(node.statements[0], ailment.statement.Label))
+                or (
+                    len(node.statements) == 2
+                    and isinstance(node.statements[0], ailment.statement.Label)
+                    and isinstance(node.statements[1], ailment.statement.Jump)
+                )
+                or len(node.statements) == 0
+            ):
                 preds = list(pred for pred in ail_graph.predecessors(node) if pred is not node)
                 succs = list(succ for succ in ail_graph.successors(node) if succ is not node)
                 if len(preds) == 1 and len(succs) == 1:
@@ -1260,7 +1354,7 @@ class VMDeobfuscationSimplifierMixin:
                     if pred.statements and _retarget_past(pred, node, succ, ail_graph):
                         ail_graph.add_edge(pred, succ)
                         _remove()
-                elif len(preds) ==2 and len(succs) == 1:
+                elif len(preds) == 2 and len(succs) == 1:
                     succ = succs[0]
                     succ_statements = _phi_sources_moved(
                         succ, (node.addr, node.idx), [(pred.addr, pred.idx) for pred in preds]
@@ -1271,7 +1365,6 @@ class VMDeobfuscationSimplifierMixin:
                     for pred in preds:
                         if pred.statements and _retarget_past(pred, node, succ, ail_graph):
                             edges_to_add.add((pred, succ))
-
 
                     for n1, n2 in edges_to_add:
                         ail_graph.add_edge(n1, n2)
@@ -1393,11 +1486,16 @@ class VMDeobfuscationSimplifierMixin:
 
         return ail_graph
 
-
     def simplify_vm_protect_mba_branching_condition(self, ail_graph, jump_addr_to_load_addr_map):
         for node in ail_graph.nodes():
             for stmt in node.statements:
-                if isinstance(stmt, ailment.statement.Store) and isinstance(stmt.data, ailment.expression.BinaryOp) and stmt.data.op == "Shr" and isinstance(stmt.data.operands[1], ailment.expression.Const) and stmt.data.operands[1].value == 6:
+                if (
+                    isinstance(stmt, ailment.statement.Store)
+                    and isinstance(stmt.data, ailment.expression.BinaryOp)
+                    and stmt.data.op == "Shr"
+                    and isinstance(stmt.data.operands[1], ailment.expression.Const)
+                    and stmt.data.operands[1].value == 6
+                ):
                     jump_cond_load_addr_map = {}
                     saved_stmt = ailment.expression.Load(0, addr=stmt.addr, size=stmt.size, endness=stmt.endness)
                     cur_node = node
@@ -1410,21 +1508,36 @@ class VMDeobfuscationSimplifierMixin:
                                 continue
 
                             # this statement has the first load address
-                            if isinstance(cur_node_stmt, ailment.statement.Store) and isinstance(cur_node_stmt.data, ailment.expression.BinaryOp) \
-                                    and cur_node_stmt.data.op == "Or" and isinstance(cur_node_stmt.data.operands[1], ailment.expression.Const):
+                            if (
+                                isinstance(cur_node_stmt, ailment.statement.Store)
+                                and isinstance(cur_node_stmt.data, ailment.expression.BinaryOp)
+                                and cur_node_stmt.data.op == "Or"
+                                and isinstance(cur_node_stmt.data.operands[1], ailment.expression.Const)
+                            ):
                                 # the load address is the bitwise NOT of the constant
-                                load_addr = (1 << cur_node_stmt.data.operands[1].size*8) - 1 - cur_node_stmt.data.operands[1].value
+                                load_addr = (
+                                    (1 << cur_node_stmt.data.operands[1].size * 8)
+                                    - 1
+                                    - cur_node_stmt.data.operands[1].value
+                                )
                                 # We check if this condition must be 1 for the branching condition to be true.
                                 # A BinaryOp probably looks like this.
                                 #         v37 = !(v35) | !(v37); or v37 = !(v35) & !(v37);
                                 #         v39 = !(v37) | -4358253;
                                 # In this case the condition must be 1 to use this address.
-                                if isinstance(list(ail_graph.predecessors(cur_node))[0].statements[-2].data, ailment.expression.BinaryOp):
+                                if isinstance(
+                                    list(ail_graph.predecessors(cur_node))[0].statements[-2].data,
+                                    ailment.expression.BinaryOp,
+                                ):
                                     jump_cond_load_addr_map[load_addr] = 1
                                 else:
                                     jump_cond_load_addr_map[load_addr] = 0
 
-                            if isinstance(cur_node_stmt, ailment.statement.Store) and isinstance(cur_node_stmt.addr, ailment.expression.StackBaseOffset) and cur_node_stmt.addr.offset == saved_stmt.addr.offset:
+                            if (
+                                isinstance(cur_node_stmt, ailment.statement.Store)
+                                and isinstance(cur_node_stmt.addr, ailment.expression.StackBaseOffset)
+                                and cur_node_stmt.addr.offset == saved_stmt.addr.offset
+                            ):
                                 continue
                             else:
                                 new_statements.append(cur_node_stmt)
@@ -1439,14 +1552,15 @@ class VMDeobfuscationSimplifierMixin:
                     # The load address from the analysis may differ from the load address in VEX by 4 or 8.
                     jump_cond_to_use = None
                     for load_addr_from_vex, jump_cond in jump_cond_load_addr_map.items():
-                        if abs(load_addr_from_analysis-load_addr_from_vex) <= 8:
+                        if abs(load_addr_from_analysis - load_addr_from_vex) <= 8:
                             jump_cond_to_use = jump_cond
 
-
-                    new_stmt = ailment.expression.BinaryOp(cur_node.statements[-1].condition.idx,
-                                                           cur_node.statements[-1].condition.op,
-                                                           (saved_stmt, ailment.expression.Const(None, None, jump_cond_to_use, self.project.arch.bits)),
-                                                           cur_node.statements[-1].condition.signed)
+                    new_stmt = ailment.expression.BinaryOp(
+                        cur_node.statements[-1].condition.idx,
+                        cur_node.statements[-1].condition.op,
+                        (saved_stmt, ailment.expression.Const(None, None, jump_cond_to_use, self.project.arch.bits)),
+                        cur_node.statements[-1].condition.signed,
+                    )
                     cur_node.statements[-1] = cur_node.statements[-1].copy_with(condition=new_stmt)
 
         return ail_graph

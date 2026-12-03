@@ -16,7 +16,12 @@ from angr.knowledge_plugins.cfg.block_id import BlockID
 
 class _Node:
     def __init__(self, addr, vpc, irsb=None):
-        self.addr, self.block_id, self.irsb, self.is_simprocedure = addr, BlockID.new(addr, (), "normal", vpc), irsb, False
+        self.addr, self.block_id, self.irsb, self.is_simprocedure = (
+            addr,
+            BlockID.new(addr, (), "normal", vpc),
+            irsb,
+            False,
+        )
 
 
 class TestReentryRegionTags(unittest.TestCase):

@@ -53,7 +53,11 @@ class TestFlagsWordBitThroughVVar(unittest.TestCase):
         """Build `~(CF | PF-ish * 4 | ZF * 64 | SF * 128)` of `a + ~b`, which is how a VM writes a flags word."""
         s = self._bin("Add", a, UnaryOp(self.m.next_atom(), "BitwiseNeg", b, bits=64))
         cf = self._flag(self._bin("CmpLT", s, a, 1), 1)
-        pf = self._bin("Mul", self._bin("And", self._bin("Shr", self._c(38505), self._bin("And", s, self._c(15))), self._c(1)), self._c(4))
+        pf = self._bin(
+            "Mul",
+            self._bin("And", self._bin("Shr", self._c(38505), self._bin("And", s, self._c(15))), self._c(1)),
+            self._c(4),
+        )
         zf = self._flag(self._bin("CmpEQ", s, self._c(0), 1), 64)
         sf = self._flag(self._bin("CmpLT", s, self._c(0), 1, signed=True), 128)
         word = self._bin("Or", self._bin("Or", self._bin("Or", cf, pf), zf), sf)
@@ -304,12 +308,18 @@ class TestFlagsWordBitThroughVVar(unittest.TestCase):
         # `s = x; t = zext(s < 5); <writer>; t & 1`
         # The flag reads s where t is defined, not at the test.
         def run(writer):
-            s = lambda varid=20: VirtualVariable(self.m.next_atom(), varid, 64, VirtualVariableCategory.STACK, oident=-0x20)
+            s = lambda varid=20: VirtualVariable(
+                self.m.next_atom(), varid, 64, VirtualVariableCategory.STACK, oident=-0x20
+            )
             addr = lambda: StackBaseOffset(self.m.next_atom(), 64, -0x20)
             between = {
                 None: [],
-                "call": [SideEffectStatement(self.m.next_atom(), Call(self.m.next_atom(), "f", args=[addr()], bits=64))],
-                "store": [Store(self.m.next_atom(), self._bin("Add", addr(), self._v(4, 40)), self._c(9), 8, "Iend_LE")],
+                "call": [
+                    SideEffectStatement(self.m.next_atom(), Call(self.m.next_atom(), "f", args=[addr()], bits=64))
+                ],
+                "store": [
+                    Store(self.m.next_atom(), self._bin("Add", addr(), self._v(4, 40)), self._c(9), 8, "Iend_LE")
+                ],
                 # With `s = 9`, the copied flag would read the first version of the slot next to the second version.
                 "next version": [Assignment(self.m.next_atom(), s(23), self._c(9))],
             }[writer]
