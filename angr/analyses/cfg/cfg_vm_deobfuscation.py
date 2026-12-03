@@ -4,6 +4,7 @@ import itertools
 import logging
 import sys
 from collections import defaultdict
+from collections.abc import Iterable
 from functools import reduce
 from typing import Dict
 
@@ -60,6 +61,9 @@ from .vm_cfg_model import VMCFGModel
 from .vm_exploration_memo import ExplorationMemo, live_symbolizations
 
 l = logging.getLogger(name=__name__)
+
+# rorshark
+_DEFAULT_FRESH_VPC_BLOCK_ADDRS = frozenset({0x16B9BAB51A1})
 
 
 class DataSensitiveEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimEngineUnicorn, SuperFastpathMixin, TrackActionsMixin, SimInspectMixin, HeavyResilienceMixin, SootMixin, DataSensitiveHeavyVEXMixin):
@@ -403,6 +407,8 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                  remove_vmp_semantically_same_branch=False,
                  artifacts_dir=None,
                  exploration_memo=None,
+                 *,
+                 fresh_vpc_block_addrs: Iterable[int] | None = None,
                  ):
         """
         All parameters are optional.
@@ -454,8 +460,14 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
         :param artifacts_dir:                       Directory for the diagnostic artifacts of this run. The default
                                                     is the current directory.
         :param exploration_memo:                    The ExplorationMemo that the symbolizer-loop passes share.
+        :param fresh_vpc_block_addrs:               A per-sample workaround. Each visit of a block at one of these
+                                                    addresses gets a block ID with a fresh VPC. None uses
+                                                    `_DEFAULT_FRESH_VPC_BLOCK_ADDRS`.
         """
         self._memo = exploration_memo
+        self._fresh_vpc_block_addrs = (
+            _DEFAULT_FRESH_VPC_BLOCK_ADDRS if fresh_vpc_block_addrs is None else frozenset(fresh_vpc_block_addrs)
+        )
         ### This is a temporary solution for overlapping blocks, by using the block size from CFGFast
         self.cfg_fast_graph = cfg_fast_graph
         self._block_size_hints = None
@@ -2079,8 +2091,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
             block_id = job.block_id
             l.debug("UPDATED Block Id!!: " + str(block_id))
 
-        if addr == 0x16b9bab51a1:
-            # this is for rorshark
+        if addr in self._fresh_vpc_block_addrs:
             job._block_id = BlockID.new(job.addr, job.call_stack.stack_suffix(self._context_sensitivity_level), 'normal',
                                             self.project.global_counter)
             job.vm_vpc = self.project.global_counter
