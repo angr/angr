@@ -163,6 +163,7 @@ class ConstPropOptReverter(OptimizationPass):
             dep_graph=None,
             track_liveness=False,
             variable_map=variable_map_of(self.manager),
+            vm_deobfuscation=self._vm_deobfuscation,
         )
 
         for (call0, blk0, call1, blk1, arg_conflicts), _ in self._call_pair_targets:

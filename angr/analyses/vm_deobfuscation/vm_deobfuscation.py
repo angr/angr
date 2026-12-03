@@ -1821,7 +1821,8 @@ class VMDeobfuscation(Analysis):
                 cur_block,
                 track_tmps=True,
                 track_consts=False,
-                observation_points=[('node', node.addr, OP_AFTER)]
+                observation_points=[('node', node.addr, OP_AFTER)],
+                vm_deobfuscation=True,
             )
             rd.model.liveness.def_to_liveness = None
             rd.model.liveness.loc_to_defs = None
@@ -3482,6 +3483,7 @@ class VMDeobfuscation(Analysis):
                                                                                    ('node', node.addr, OP_AFTER)],
                                                                                track_liveness=False,
                                                                                dep_graph=False,
+                                                                               vm_deobfuscation=True,
                                                                                )
                                 all_defs = rd.all_definitions
                                 flag = 0
@@ -4161,6 +4163,7 @@ class VMDeobfuscation(Analysis):
                                                            observation_points=[('node', node.addr, OP_AFTER)],
                                                            track_liveness=False,
                                                            dep_graph=False,
+                                                           vm_deobfuscation=True,
                                                            )
 
             # Find redundant loads
@@ -5428,6 +5431,7 @@ class VMDeobfuscation(Analysis):
                                                        observation_points=[('node', node_addr, OP_AFTER)],
                                                        track_liveness=False,
                                                        dep_graph=False,
+                                                       vm_deobfuscation=True,
                                                        )
 
         # Find redundant loads
@@ -5585,6 +5589,7 @@ class VMDeobfuscation(Analysis):
                                                        observation_points=leaf_nodes_list,
                                                        track_liveness=False,
                                                        dep_graph=False,
+                                                       vm_deobfuscation=True,
                                                        )
         all_live_defs = list(rd.observed_results.values())
         if not all_live_defs:
@@ -5797,6 +5802,7 @@ class VMDeobfuscation(Analysis):
                                                                observation_points=[('node', node.addr, OP_AFTER)],
                                                                track_liveness=False,
                                                                dep_graph=False,
+                                                               vm_deobfuscation=True,
                                                                )
 
                 live_defs = rd.one_result
@@ -6202,7 +6208,8 @@ class VMDeobfuscation(Analysis):
                     cur_block = angr.Block(cur_irsb.addr, project=proj, vex=cur_irsb)
                     result = proj.analyses.ReachingDefinitions(cur_block, track_tmps=True, track_consts=False,
                                                                observation_points=[('node', node.addr, OP_AFTER)],
-                                                               dep_graph=True, track_liveness=False)
+                                                               dep_graph=True, track_liveness=False,
+                                                               vm_deobfuscation=True)
                     dep_graph = result.dep_graph
                     tmp_defs_index = None
 
@@ -6584,7 +6591,7 @@ class VMDeobfuscation(Analysis):
         for node in list(new_model.nodes()):
             if not node.is_simprocedure:
                 cur_block = angr.Block(node.irsb.addr, project=proj, vex=node.irsb)
-                result = proj.analyses.ReachingDefinitions(cur_block, track_tmps=True, track_consts=False, observation_points=[('node', node.addr, OP_AFTER)], dep_graph=DepGraph())
+                result = proj.analyses.ReachingDefinitions(cur_block, track_tmps=True, track_consts=False, observation_points=[('node', node.addr, OP_AFTER)], dep_graph=DepGraph(), vm_deobfuscation=True)
                 l.warning("Unexpected state")
                 ## create stmt dependency graph
                 stmt_graph = StatementGraph()

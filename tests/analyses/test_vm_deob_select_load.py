@@ -79,7 +79,9 @@ class TestSelectLoadDae(unittest.TestCase):
 
     def test_rda_records_unresolved_loads_with_sp(self):
         irsb = _select_block(self.proj, 0x1000)
-        rd = self.proj.analyses.ReachingDefinitions(angr.Block(0x1000, project=self.proj, vex=irsb), track_tmps=True)
+        rd = self.proj.analyses.ReachingDefinitions(
+            angr.Block(0x1000, project=self.proj, vex=irsb), track_tmps=True, vm_deobfuscation=True
+        )
         loads = {c.stmt_idx: v for c, v in rd.unresolved_load_codelocs.items()}
         # each value is the size and the stack offset of the known part of the address
         assert loads == {9: (8, -16)}

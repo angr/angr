@@ -931,6 +931,7 @@ class Decompiler(Analysis):
                 refine_loops_with_single_successor=self._refine_loops_with_single_successor,
                 expose_loop_head_backedges=self._expose_loop_head_backedges,
                 force_single_loop_entry=self._force_single_loop_entry,
+                vm_deobfuscation=self.vm_deobfuscation,
                 **kwargs,
             )
 
@@ -1004,6 +1005,7 @@ class Decompiler(Analysis):
                 force_single_loop_entry=self._force_single_loop_entry,
                 peephole_optimizations=self._peephole_optimizations,
                 avoid_vvar_ids=self._copied_var_ids,
+                vm_deobfuscation=self.vm_deobfuscation,
                 **kwargs,
             )
 
@@ -1042,6 +1044,7 @@ class Decompiler(Analysis):
                 seq=seq_node,
                 scratch=self._optimization_scratch,
                 peephole_optimizations=self._peephole_optimizations,
+                vm_deobfuscation=self.vm_deobfuscation,
                 **kwargs,
             )
             if a.out_seq:

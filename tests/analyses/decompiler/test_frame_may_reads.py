@@ -425,7 +425,6 @@ class TestFrameReadNotMovedPastSlotDefinition(unittest.TestCase):
         entry = 0x400000
         proj = angr.load_shellcode(b"\x90" * 0x10 + b"\xc3", arch="amd64", load_address=entry)
         proj.analyses.CFGFast(normalize=True, cross_references=False, function_starts=[entry])
-        proj.vm_deobfuscation = vm
         m = ailment.Manager()
 
         def svar(varid, off):
@@ -452,7 +451,7 @@ class TestFrameReadNotMovedPastSlotDefinition(unittest.TestCase):
         graph = networkx.DiGraph()
         graph.add_node(Block(entry, 0x11, idx=0, statements=stmts))
         simp = proj.analyses.AILSimplifier(
-            proj.kb.functions[entry], func_graph=graph, ail_manager=m, remove_dead_memdefs=True
+            proj.kb.functions[entry], func_graph=graph, ail_manager=m, remove_dead_memdefs=True, vm_deobfuscation=vm
         )
         return next(iter(simp.func_graph)).statements
 

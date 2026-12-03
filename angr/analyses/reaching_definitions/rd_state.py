@@ -141,9 +141,7 @@ class ReachingDefinitionsState:
                 canonical_size=canonical_size,
                 element_limit=element_limit,
                 merge_into_tops=merge_into_tops,
-                merge_stripped_annotations=getattr(
-                    analysis.project if analysis is not None else None, "vm_deobfuscation", False
-                ),
+                merge_stripped_annotations=analysis is not None and analysis.vm_deobfuscation,
             )
             if self.analysis is not None:
                 self.live_definitions.project = self.analysis.project
@@ -314,7 +312,7 @@ class ReachingDefinitionsState:
         elif subject.type == SubjectType.Block:
             # Block-wise RDA still has to track stack variables, so we seed sp. We also seed bp with TOP
             # because the distance from sp is unknown at a block boundary. Stock angr seeds nothing here.
-            if project is None or not getattr(project, "vm_deobfuscation", False):
+            if self.analysis is None or not self.analysis.vm_deobfuscation:
                 return self
             ex_loc = ExternalCodeLocation()
             sp_atom = Register(self.arch.sp_offset, self.arch.bytes)

@@ -587,7 +587,12 @@ class AILSimplifier(Analysis):
         allow_global_dead_ass_elim: bool = False,
         vm_context_layout: VMContextLayout | None = None,
         call_sp_adjustments: dict[int, int | None] | None = None,
+        *,
+        vm_deobfuscation: bool = False,
     ):
+        """
+        :param vm_deobfuscation:    The function is a devirtualized VM body.
+        """
         self.func = func
         self.func_graph = func_graph
         self._reaching_definitions: SRDAModel | None = None
@@ -597,10 +602,11 @@ class AILSimplifier(Analysis):
         self._stackarg_offset_manager = stackarg_offset_manager
         self._should_remove_dead_assignments = remove_dead_assignments
         # a stack copy of an argument register whose address is taken is not replaced by the register
-        self._keep_referenced_arg_copies = keep_referenced_arg_copies
+        self._keep_referenced_arg_copies = keep_referenced_arg_copies or vm_deobfuscation
         self._allow_global_dead_ass_elim = allow_global_dead_ass_elim
         self._vm_context_layout = vm_context_layout
         self._call_sp_adjustments = call_sp_adjustments
+        self._vm_deobfuscation = vm_deobfuscation
         self._unify_vars = unify_variables
         self._ail_manager = ail_manager
         self._gp = gp
@@ -820,6 +826,7 @@ class AILSimplifier(Analysis):
             else None,
             ail_manager=self._ail_manager,
             call_sp_adjustments=self._call_sp_adjustments,
+            propagate_stack_addresses=self._vm_deobfuscation,
         )
         self._propagator = prop
         self._propagator_dead_vvar_ids = prop.dead_vvar_ids
@@ -1469,7 +1476,7 @@ class AILSimplifier(Analysis):
         Stack SSA does not assign a version to a read through a frame address.
         We only do this for devirtualized VM code, which reads its frame through computed addresses.
         """
-        if not getattr(self.project, "vm_deobfuscation", False):
+        if not self._vm_deobfuscation:
             return replacements
         blocks = {(node.addr, node.idx): node for node in self.func_graph}
         rd = None
@@ -2557,7 +2564,7 @@ class AILSimplifier(Analysis):
             self.func_graph,
             deflocs,
             self._stackarg_offset_manager.get_stackarg_offsets() if self._stackarg_offset_manager is not None else None,
-            getattr(self.project, "vm_deobfuscation", False),
+            self._vm_deobfuscation,
         )
 
     def _block_idoms(
@@ -3288,7 +3295,7 @@ class AILSimplifier(Analysis):
                 self.blocks,
                 call_reads,
                 vm_context,
-                returns_read_globals=getattr(self.project, "vm_deobfuscation", False),
+                returns_read_globals=self._vm_deobfuscation,
                 frame_read_vvars=self._frame_read_vvar_ids,
             )
             for old_block in self.func_graph if dead_global_stores else ():

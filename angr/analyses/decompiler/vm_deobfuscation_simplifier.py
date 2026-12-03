@@ -976,7 +976,8 @@ class VMDeobfuscationSimplifierMixin:
             # init_context=(),    <-- in case of fire break glass
             observe_all=False,
             use_callee_saved_regs_at_return=False,
-            dep_graph=True
+            dep_graph=True,
+            vm_deobfuscation=True,
         )
 
         for node in ail_graph.nodes():
@@ -1314,7 +1315,8 @@ class VMDeobfuscationSimplifierMixin:
             # init_context=(),    <-- in case of fire break glass
             observe_all=False,
             use_callee_saved_regs_at_return=False,
-            dep_graph=True
+            dep_graph=True,
+            vm_deobfuscation=True,
         )
 
         possible_global_stores_to_remove = {}
