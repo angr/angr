@@ -14,6 +14,7 @@ from angr import Project, calling_conventions, claripy, load_shellcode, types
 from angr.calling_conventions import (
     SimArrayArg,
     SimCC,
+    SimCCAArch64,
     SimCCARM,
     SimCCARMHF,
     SimCCARMLinuxSyscall,
@@ -26,6 +27,7 @@ from angr.calling_conventions import (
     SimCCN32LinuxSyscall,
     SimCCN64,
     SimCCN64LinuxSyscall,
+    SimCCO32,
     SimCCRISCV64,
     SimCCS390X,
     SimCCStdcall,
@@ -42,7 +44,7 @@ from angr.calling_conventions import (
     SimTypeInt,
     default_cc,
 )
-from angr.engines.pcode.cc import SimCCPARISC
+from angr.engines.pcode.cc import SimCCM68k, SimCCPARISC
 from angr.errors import AngrTypeError
 from angr.procedures import SIM_LIBRARIES
 from angr.sim_type import (
@@ -58,6 +60,7 @@ from angr.sim_type import (
     SimTypeNum,
     SimTypePointer,
     SimTypeRef,
+    SimTypeString,
     SimUnion,
     TypeRef,
     parse_file,
@@ -123,6 +126,35 @@ class TestCallingConvention(TestCase):
         proto = libstdcxx.get_stub(name, archinfo.ArchAMD64()).prototype
         assert isinstance(proto, SimTypeFunction)
         assert isinstance(proto.args[-1], SimTypeLongDouble)
+
+    def test_mangled_by_value_std_string_is_placed_like_a_pointer(self):
+        # std::tr1::hash<std::string>::operator()(std::string) const: the Itanium C++ ABI passes a by-value
+        # std::string by invisible reference, so the string and every argument after it are placed as if the
+        # string were a char *
+        name = "_ZNKSt3tr14hashINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEEclES6_"
+        libstdcxx = SIM_LIBRARIES["libstdc++.so"][0]
+        for arch, cc_cls in (
+            (archinfo.ArchAMD64(), SimCCSystemVAMD64),
+            (archinfo.ArchX86(), SimCCCdecl),
+            (archinfo.ArchAArch64(), SimCCAArch64),
+            (archinfo.ArchARMEL(), SimCCARM),
+            (archinfo.ArchMIPS32(), SimCCO32),
+            (archinfo.ArchPcode("68000:BE:32:default"), SimCCM68k),
+        ):
+            proto = libstdcxx.get_stub(name, arch).prototype
+            assert isinstance(proto, SimTypeFunction)
+            assert isinstance(proto.args[-1], SimTypeString)
+            string_then_int = SimTypeFunction([*proto.args, SimTypeInt()], proto.returnty).with_arch(arch)
+            pointer_then_int = SimTypeFunction(
+                [*proto.args[:-1], SimTypePointer(SimTypeChar()), SimTypeInt()], proto.returnty
+            ).with_arch(arch)
+            cc = cc_cls(arch)
+            string_locs = cc.arg_locs(string_then_int)
+            pointer_locs = cc.arg_locs(pointer_then_int)
+            assert [loc.get_footprint() for loc in string_locs] == [loc.get_footprint() for loc in pointer_locs], (
+                arch.name
+            )
+            assert string_locs[-2].size == arch.bytes, arch.name
 
     def test_opaque_cpp_class_returns_are_placed_like_integers(self):
         for arch, cc_cls, return_reg in (
