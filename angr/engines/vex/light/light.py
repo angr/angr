@@ -24,6 +24,24 @@ _VIP_PTR_ARITH = {"Iop_Add8", "Iop_Add16", "Iop_Add32", "Iop_Add64",
                   "Iop_Sub8", "Iop_Sub16", "Iop_Sub32", "Iop_Sub64"}
 
 
+# blog_malware_checkpoint_research
+_VIP_EXCLUSIONS_WITH_REGIONS = frozenset({54231039})
+# blaster_vmp_3.10
+_VIP_EXCLUSIONS_WITHOUT_REGIONS = frozenset({4995114})
+
+
+def vip_candidate_exclusions(project, with_regions: bool):
+    """
+    Return the addresses that `VEXMixin.find_vip` never accepts as VIP candidates.
+
+    :param with_regions:    True for the candidate check that uses `project.byte_code_regions`.
+    """
+    override = getattr(project, "vip_candidate_exclusions", None)
+    if override is not None:
+        return override
+    return _VIP_EXCLUSIONS_WITH_REGIONS if with_regions else _VIP_EXCLUSIONS_WITHOUT_REGIONS
+
+
 def vip_value_discarded(arch, irsb, probe_stmt_idx, reg_tup):
     """
     Check whether the block drops the value that a register holds at a mid-block probe.
@@ -3609,7 +3627,7 @@ class VEXMixin(SimEngine):
                                 if data is None:
                                     data = self.project.loader.memory.load(addr - (data_chunk_size//2), data_chunk_size)
                                 entropy = self._calc_entropy(data, data_chunk_size)
-                                if entropy > self.project.min_entropy_threshold and poss_addrs[0] not in [54231039]:
+                                if entropy > self.project.min_entropy_threshold and poss_addrs[0] not in vip_candidate_exclusions(self.project, True):
                                     l.debug("VPC candidate %s has entropy %s", addr, entropy)
                                     candidate_vips[(reg_off, size)] = (poss_addrs[0],)
                                     break
@@ -3628,7 +3646,7 @@ class VEXMixin(SimEngine):
                             entropy = self._calc_entropy(data, data_chunk_size)
 
                             l.debug("VPC candidate %s has entropy %s", addr, entropy)
-                            if entropy > self.project.min_entropy_threshold and poss_addrs[0] not in [4995114]: # this vpc exception is for blaster_vmp_3.10
+                            if entropy > self.project.min_entropy_threshold and poss_addrs[0] not in vip_candidate_exclusions(self.project, False):
                                 candidate_vips[(reg_off, size)] = (poss_addrs[0],)
                             elif (reg_off, size) == self.state.globals['cur_vm_reg'] and 1 < abs(addr- self.state.globals['vpc']) < 15:
                                 candidate_vips[(reg_off, size)] = (poss_addrs[0],)

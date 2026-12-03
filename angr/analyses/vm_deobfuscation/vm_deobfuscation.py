@@ -12,6 +12,7 @@ import pickle
 import re
 import time
 from collections import Counter, OrderedDict, defaultdict
+from collections.abc import Iterable
 from functools import reduce, wraps
 
 import networkx
@@ -72,7 +73,6 @@ from ...utils.constants import DEFAULT_STATEMENT
 from ..analysis import Analysis
 from ..cfg.cfg_vm_deobfuscation import (
     StackTouchedAnnotation,
-    VMStackVariableAnnotation,
     annotate_with_new_replacements,
 )
 from ..reaching_definitions.dep_graph import DepGraph
@@ -718,6 +718,9 @@ _gc_full_rss = [None]
 # records would stay until the pass ends.
 _GC_COLLECTING_PASSES = frozenset({"data_sensitive_graph", "symbolify_exprs", "symbolizer"})
 
+# diskgen
+_DEFAULT_SEMANTICALLY_SAME_BRANCH_POINTS = frozenset({0x7FF74DB5F1EB})
+
 
 def logtime(func):
     @wraps(func)
@@ -878,7 +881,9 @@ class VMDeobfuscation(Analysis):
                  remove_vmp_semantically_same_branch=False, use_ctf_vpc_finder=False,
                  enable_pre_decompilation_vex_simplifications=False, artifacts_dir=None, symbolize_loop_heads=False,
                  clobber_volatile_regs=False, *, checkpoint_dir=None, resume_symbolizer_checkpoint=False,
-                 decompiler_fail_fast=False, check_dangling_tmps=False, write_result_files=True):
+                 decompiler_fail_fast=False, check_dangling_tmps=False, write_result_files=True,
+                 semantically_same_branch_points: Iterable[int] | None = None,
+                 vip_candidate_exclusions: Iterable[int] | None = None):
         """
         :param checkpoint_dir:                  Directory for the pickle checkpoints of the CFG phases. None disables
                                                 checkpoints.
@@ -889,6 +894,12 @@ class VMDeobfuscation(Analysis):
         :param write_result_files:              Write `last_decomp_result.c` into the working directory and the AIL
                                                 pickles into the artifacts directory. This option is transitional.
                                                 The evaluation scripts read these files.
+        :param semantically_same_branch_points: A per-sample workaround. Each block at one of these addresses with
+                                                two or more successors only keeps its lowest-address successor.
+                                                None uses `_DEFAULT_SEMANTICALLY_SAME_BRANCH_POINTS`.
+        :param vip_candidate_exclusions:        A per-sample workaround. The VIP finder never accepts these addresses
+                                                as VIP candidates. None uses the exclusions in
+                                                `angr.engines.vex.light.light`.
         """
 
         self.function = None
@@ -896,6 +907,11 @@ class VMDeobfuscation(Analysis):
         self.codegen = None
         self.decompiled_text = None
         self._write_result_files = write_result_files
+        self._semantically_same_branch_points = (
+            _DEFAULT_SEMANTICALLY_SAME_BRANCH_POINTS
+            if semantically_same_branch_points is None
+            else frozenset(semantically_same_branch_points)
+        )
 
         self._checkpoint_dir = checkpoint_dir
         self._decompiler_fail_fast = decompiler_fail_fast
@@ -939,6 +955,9 @@ class VMDeobfuscation(Analysis):
         self.nodes_to_prune = nodes_to_prune
         calls_as_rets = {}
         self.project.byte_code_regions=byte_code_regions
+        self.project.vip_candidate_exclusions = (
+            None if vip_candidate_exclusions is None else frozenset(vip_candidate_exclusions)
+        )
         self.project.min_entropy_threshold = min_entropy_threshold
         self.project.start_deobfuscation_immediately = start_deobfuscation_immediately
         # we write diagnostics to `artifacts_dir`, and the default is the CWD
@@ -1759,7 +1778,7 @@ class VMDeobfuscation(Analysis):
         2. Removing the pruned branch and all its unique successors
            until they rejoin nodes with multiple predecessors
         """
-        self.project.semantically_same_branch_points.add(0x7ff74db5f1eb)
+        self.project.semantically_same_branch_points.update(self._semantically_same_branch_points)
 
         # Create a list copy of nodes to avoid "dictionary changed size during iteration"
         nodes_list = list(cfg.graph.nodes())
@@ -3566,136 +3585,6 @@ class VMDeobfuscation(Analysis):
 
         new_model = self.new_model_graph(cfg.graph.subgraph(sub_graph_to_keep), self.project, 'keep_only_one')
         return new_model
-
-    def remove_non_local_variable_dep_branches(self, cfg, proj, start_state, start_addr, user_input, cfg_fast_graph, avoid_runs):
-        # This function removes constant guard branches that are not dependent on a local variable that was created in the actual program.
-        # e.g. removes constant guard branches that virtual stack tainted but belong to the VM's local variables
-
-        # convert the cfg to a non cross inss optimization cfg because some stack operations were being clubbed
-        to_remove_inst_addrs = []
-        for cfg_node in cfg.graph.nodes():
-            for orig_ins in proj.factory.block(cfg_node.addr, opt_level=1, cross_insn_opt=False).capstone.insns:
-                if orig_ins.mnemonic in ['btc', 'bts', 'bt', 'btr']:
-                    to_remove_inst_addrs.append(orig_ins.address)
-
-
-        new_model = self.new_model_graph(cfg.graph, proj, 'remove_non_local_variable_dep_branches')
-        for node in list(new_model.graph.nodes()):
-            if node.is_simprocedure:
-                continue
-            node.irsb = proj.factory.block(node.addr, opt_level=1, cross_insn_opt=False).vex
-
-        data_sens_cfg = self.convert_to_data_sensitive_irsb(new_model, proj, start_state)
-        new_model = self.new_model_graph(data_sens_cfg.graph, proj, 'remove_non_local_variable_dep_branches')
-
-        # Method 1: using the longest living variable as the local variable
-        input_state = proj.factory.blank_state(addr=start_addr, add_options={angr.sim_options.REPLACEMENT_SOLVER, angr.sim_options.REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS, angr.sim_options.DO_CCALLS},
-                                        concrete_fs=True, stdin=user_input)
-        if proj.arch.bits == 32:
-            input_state.registers.store(input_state.arch.registers['ss'][0], 0)
-        input_state.globals['prev_rsp'] = 0
-        input_state.globals['prev_vsp'] = 0
-        input_state.globals['vsp_active'] = False
-        input_state.globals['stack_variables_list'] = defaultdict(list)
-
-
-        def activate_vsp(state):
-            state.globals['prev_vsp'] = state.globals['prev_rsp']
-            state.globals['vsp_active'] = True
-
-        def deactivate_vsp(state):
-            state.globals['prev_rsp'] = state.globals['prev_vsp']
-            state.globals['vsp_active'] = False
-
-        def save_vm_vsp(state):
-            if state.globals['vsp_active']:
-                l.debug("VSP difference: %s", state.solver.eval(state.registers.load(self.vsp_reg))-state.solver.eval(state.globals['prev_vsp']))
-                stack_diff = state.solver.eval(state.registers.load(self.vsp_reg)) - state.solver.eval(state.globals['prev_vsp'])
-                start_addr=0
-                if stack_diff < 0:
-                    start_addr = state.solver.eval(state.globals['prev_vsp'])
-                    size = stack_diff
-                    state.globals['stack_variables_list'][(start_addr, abs(size))].append(('push', state.scratch.ins_addr, state.globals['cur_block_id']))
-                elif stack_diff > 0:
-                    start_addr = state.solver.eval(state.registers.load(self.vsp_reg))
-                    size = stack_diff
-                    state.globals['stack_variables_list'][(start_addr, abs(size))].append(('pop', state.scratch.ins_addr, state.globals['cur_block_id']))
-
-                l.debug("VSP %s at %s", state.registers.load(self.vsp_reg), hex(state.addr))
-                state.globals['prev_vsp'] = state.registers.load(self.vsp_reg)
-
-        def save_rsp(state):
-            if not state.globals['vsp_active']:
-                l.debug("RSP difference: %s", state.solver.eval(state.regs.rsp)-state.solver.eval(state.globals['prev_rsp']))
-                stack_diff = state.solver.eval(state.regs.rsp) - state.solver.eval(state.globals['prev_rsp'])
-                start_addr = 0
-                if stack_diff < 0:
-                    start_addr = state.solver.eval(state.globals['prev_rsp'])
-                    size = stack_diff
-                    state.globals['stack_variables_list'][(start_addr, abs(size))].append(('push', state.scratch.ins_addr, state.globals['cur_block_id']))
-                elif stack_diff > 0:
-                    start_addr = state.solver.eval(state.regs.rsp)
-                    size = stack_diff
-                    state.globals['stack_variables_list'][(start_addr, abs(size))].append(('pop', state.scratch.ins_addr, state.globals['cur_block_id']))
-                l.debug("RSP %s at %s", state.regs.rsp, hex(state.addr))
-                state.globals['prev_rsp'] = state.regs.rsp
-
-        input_state.inspect.add_breakpoint('instruction', BP(BP_AFTER, instruction=0x140188D8A, action=activate_vsp))
-        input_state.inspect.add_breakpoint('instruction', BP(BP_BEFORE, instruction=0x14018D665, action=deactivate_vsp))
-
-        input_state.inspect.add_breakpoint('reg_write', BP(BP_AFTER, reg_write_offset=input_state.project.arch.registers[self.vsp_reg][0],
-                                                     action=save_vm_vsp))
-
-        input_state.inspect.add_breakpoint('reg_write', BP(BP_AFTER, reg_write_offset=input_state.project.arch.registers["rsp"][0],
-                                                     action=save_rsp))
-
-        new_model._nodes_by_addr[self.start_addr][0].input_state = input_state
-
-
-        new_cfg = proj.analyses.CFGConcreteExecution(model=new_model, keep_state=True, iropt_level=1,
-                                                   resolve_indirect_jumps=True)
-
-        possible_variable_push_addrs = []
-        for node in new_cfg.graph.nodes():
-            succs = new_cfg.get_successors(node)
-            if len(succs) == 0:
-                final_state = node.input_state
-                l.debug("Stack variables: %s", final_state.globals['stack_variables_list'])
-
-                for stack_tuple, action_list in final_state.globals['stack_variables_list'].items():
-                    l.debug("Stack variable actions: %s", action_list)
-                    if action_list[-1][0] == 'push':
-                        # (ins_addr, block_id, size)
-                        possible_variable_push_addrs.append((action_list[-1][1], action_list[-1][2], stack_tuple[1]))
-                        l.debug("Stack variable at %s is pushed at %s", hex(stack_tuple[0]), action_list[-1][1])
-
-                l.debug("Possible variable push addresses: %s", possible_variable_push_addrs)
-
-        def mark_stack_var(state):
-            for stack_var_loc in state.globals['stack_variable_locs']:
-                l.debug("Stack variable location %s, instruction %s, block %s, %s", hex(stack_var_loc[0]),
-                        hex(state.inspect.instruction), state.globals['cur_block_id'], stack_var_loc[1])
-                if stack_var_loc[0] == state.inspect.instruction and state.globals['cur_block_id'] == stack_var_loc[1]:
-                    # code to mark the stack, with annotations
-                    for i in range(stack_var_loc[2]//8):
-                        annotated_stack_var = annotate_with_new_replacements(state, state.memory.load(state.registers.load(self.vsp_reg)+(i*8), 8), VMStackVariableAnnotation(1))
-                        state.memory.store(state.registers.load(self.vsp_reg)+(i*8), annotated_stack_var)
-
-        start_state_copy = copy.deepcopy(start_state)
-        start_state_copy.globals['stack_variable_locs'] = possible_variable_push_addrs
-
-        for addr, block_id, size in possible_variable_push_addrs:
-            start_state_copy.inspect.add_breakpoint('instruction',
-                                               BP(BP_AFTER, instruction=addr, action=mark_stack_var))
-
-        cfg, proj = self.data_sensitive_graph(self.project.filename, start_addr=start_addr, start_state=start_state_copy, cfg_fast_graph=cfg_fast_graph, avoid_runs=avoid_runs)
-        cfg = self.new_model_without_terminator_graph(cfg.graph, proj, 'without_path_terminator')
-
-        cfg = self.convert_to_data_sensitive_irsb(cfg, proj, start_state_copy)
-
-        l.debug("Done")
-
-        return cfg
 
     @logtime
     # this is to remove those vex jump insts that will always to the same location. This is after the data sensitive analysis
@@ -7205,35 +7094,6 @@ class VMDeobfuscation(Analysis):
         new_cfg = proj.analyses.CFGVMDeobfuscation(model=dce_new_model, keep_state=True, iropt_level=1, resolve_indirect_jumps=True, max_iterations=1)
         l.debug("Done")
         return new_cfg
-
-    def add_fake_node_for_DCE(self, cfg):
-        # Add a fake node that uses all the registers, so that we do not eliminate them all in DCE
-        reg_to_add = ['rax', 'eax', 'ax', 'al', 'ah', 'rcx', 'ecx', 'cx', 'cl', 'ch', 'rdx', 'edx', 'dx', 'dl', 'dh', 'rbx', 'ebx', 'bx', 'bl', 'bh', 'rsp', 'sp', 'esp', 'rbp', 'bp', 'ebp', 'bpl', 'bph', 'rsi', 'esi', 'si', 'sil', 'sih', 'rdi', 'edi', 'di', 'dil', 'dih', 'r8', 'r8d', 'r8w', 'r8b', 'r9', 'r9d', 'r9w', 'r9b', 'r10', 'r10d', 'r10w', 'r10b', 'r11', 'r11d', 'r11w', 'r11b', 'r12', 'r12d', 'r12w', 'r12b', 'r13', 'r13d', 'r13w', 'r13b', 'r14', 'r14d', 'r14w', 'r14b', 'r15', 'r15d', 'r15w', 'r15b', 'cc_op', 'cc_dep1', 'cc_dep2', 'cc_ndep', 'd', 'dflag', 'rip']
-        for node in list(cfg.graph.nodes()):
-            # Looking for the last node
-            if not node.is_simprocedure and len(list(cfg.graph.successors(node))) == 0:
-                new_stmts = []
-                new_types_list = []
-                t_ind = 0
-                for reg in reg_to_add:
-                    reg_tuple = self.project.arch.registers[reg]
-                    new_stmts.append(pyvex.stmt.WrTmp(t_ind, pyvex.expr.Get(reg_tuple[0], 'Ity_I'+str(reg_tuple[1]*self.project.arch.byte_width))))
-                    new_types_list.append('Ity_I'+str(reg_tuple[1]*self.project.arch.byte_width))
-                    t_ind = t_ind+1
-                fake_irsb = pyvex.IRSB.empty_block(node.irsb.arch,
-                                                   0xdeadbeef,
-                                                   statements=new_stmts,
-                                                   tyenv=pyvex.block.IRTypeEnv(self.project.arch, types=new_types_list),
-                                                   nxt=node.irsb.next,
-                                                   direct_next=node.irsb.direct_next,
-                                                   jumpkind='Ijk_Borking',
-                                                   size=100)
-                fake_node = VMCFGENode(0xdeadbeef, 100, cfg, irsb=fake_irsb)
-
-                cfg.graph.add_edge(node, fake_node, jumpkind='Ijk_Boring')
-
-        return cfg
-
 
     ####### Dead Cod Elimination
     def dead_code_elimination(self, cfg, proj, start_addr, start_state):
