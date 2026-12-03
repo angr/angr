@@ -47,6 +47,7 @@ from angr.analyses.vm_deobfuscation.vex_tmps import (
 )
 from angr.code_location import CodeLocation, ExternalCodeLocation
 from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU32, DataSensitiveU64, is_same_ip_branch
+from angr.engines.vm_deobfuscation import VMHeavyMixin, VMPointerTrackingMixin, VMStateStorageMixin
 from angr.errors import AngrAnalysisError, AngrRuntimeError, SimMemoryMissingError, SimSolverError, SimValueError
 from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.knowledge_plugins.cfg.cfg_node import _clone_ir
@@ -58,7 +59,6 @@ from angr.utils.graph import as_networkx
 from angr.utils.pushan_artifacts import store_for as artifact_store_for
 from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
 
-from ...engines import HeavyVEXMixin
 from ...engines.failure import SimEngineFailure
 from ...engines.hook import HooksMixin
 from ...engines.light.data import SpOffset
@@ -230,7 +230,9 @@ class InputConcretizeEngine(
     SimInspectMixin,
     HeavyResilienceMixin,
     SootMixin,
-    HeavyVEXMixin,
+    VMHeavyMixin,
+    VMStateStorageMixin,
+    VMPointerTrackingMixin,
 ):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

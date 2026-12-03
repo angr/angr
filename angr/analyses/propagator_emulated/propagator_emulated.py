@@ -8,11 +8,11 @@ import pyvex
 
 from angr import ailment, claripy, sim_options
 from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU32, DataSensitiveU64
+from angr.engines.vm_deobfuscation import VMHeavyMixin, VMPointerTrackingMixin, VMStateStorageMixin
 from angr.utils.graph import GraphUtils
 from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
 
 from ...code_location import CodeLocation
-from ...engines import HeavyVEXMixin
 from ...engines.failure import SimEngineFailure
 from ...engines.hook import HooksMixin
 from ...engines.soot import SootMixin
@@ -43,7 +43,9 @@ class PropagatorEmulatedEngine(
     SimInspectMixin,
     HeavyResilienceMixin,
     SootMixin,
-    HeavyVEXMixin,
+    VMHeavyMixin,
+    VMStateStorageMixin,
+    VMPointerTrackingMixin,
 ):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

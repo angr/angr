@@ -12,9 +12,18 @@ from angr.analyses.propagator_emulated.propagator_emulated import PropagatorEmul
 from angr.analyses.symbolizer.symbolizer import PropagatorEmulatedEngine as SymbolizerEngine
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import InputConcretizeEngine
 from angr.engines import UberEngine
+from angr.engines.vex.heavy.heavy import HeavyVEXMixin, SimStateStorageMixin
+from angr.engines.vex.light import VEXMixin
+from angr.engines.vm_deobfuscation import (
+    PushanUberEngine,
+    VMHeavyMixin,
+    VMPointerTrackingMixin,
+    VMStateStorageMixin,
+)
 
 ENGINES = {
     "UberEngine": UberEngine,
+    "PushanUberEngine": PushanUberEngine,
     "InputConcretizeEngine": InputConcretizeEngine,
     "DataSensitiveEngine": DataSensitiveEngine,
     "SpTrackerEngine": SpTrackerEngine,
@@ -24,6 +33,7 @@ ENGINES = {
 
 # the base classes of every engine follow this order
 CLASS_ORDER = [
+    "UberEngine",
     "SimEngineFailure",
     "SimEngineSyscall",
     "HooksMixin",
@@ -37,10 +47,13 @@ CLASS_ORDER = [
     "SootMixin",
     "AILMixin",
     "DataSensitiveHeavyVEXMixin",
+    "VMHeavyMixin",
     "HeavyVEXMixin",
     "SuccessorsEngine",
     "ClaripyDataMixin",
+    "VMStateStorageMixin",
     "SimStateStorageMixin",
+    "VMPointerTrackingMixin",
     "VEXMixin",
     "VEXLifter",
     "SimEngine",
@@ -49,17 +62,20 @@ CLASS_ORDER = [
     "object",
 ]
 
+VM_MIXINS = {"VMHeavyMixin", "VMStateStorageMixin", "VMPointerTrackingMixin"}
+
 MISSING_CLASSES = {
-    "UberEngine": {"DataSensitiveHeavyVEXMixin"},
-    "InputConcretizeEngine": {"TrackActionsMixin", "AILMixin", "DataSensitiveHeavyVEXMixin"},
-    "DataSensitiveEngine": {"AILMixin"},
-    "SpTrackerEngine": {"AILMixin"},
-    "SymbolizerEngine": {"TrackActionsMixin", "AILMixin", "DataSensitiveHeavyVEXMixin"},
-    "PropagatorEngine": {"AILMixin", "DataSensitiveHeavyVEXMixin"},
+    "UberEngine": {"UberEngine", "DataSensitiveHeavyVEXMixin"} | VM_MIXINS,
+    "PushanUberEngine": {"DataSensitiveHeavyVEXMixin"},
+    "InputConcretizeEngine": {"UberEngine", "TrackActionsMixin", "AILMixin", "DataSensitiveHeavyVEXMixin"},
+    "DataSensitiveEngine": {"UberEngine", "AILMixin"},
+    "SpTrackerEngine": {"UberEngine", "AILMixin"},
+    "SymbolizerEngine": {"UberEngine", "TrackActionsMixin", "AILMixin", "DataSensitiveHeavyVEXMixin"},
+    "PropagatorEngine": {"UberEngine", "AILMixin", "DataSensitiveHeavyVEXMixin"},
 }
 
 # the engines that record actions take these methods from TrackActionsMixin
-TRACKS_ACTIONS = ("UberEngine", "DataSensitiveEngine", "SpTrackerEngine", "PropagatorEngine")
+TRACKS_ACTIONS = ("UberEngine", "PushanUberEngine", "DataSensitiveEngine", "SpTrackerEngine", "PropagatorEngine")
 
 
 def _providers(default, track_actions=None, **overrides):
@@ -148,6 +164,19 @@ class TestMethodResolution(unittest.TestCase):
         for name, engine in ENGINES.items():
             expected = [cls for cls in CLASS_ORDER if cls not in MISSING_CLASSES[name]]
             assert [cls.__name__ for cls in engine.__mro__[1:]] == expected, name
+
+    def test_vm_mixins_precede_their_parents(self):
+        pairs = [
+            (VMHeavyMixin, HeavyVEXMixin),
+            (VMStateStorageMixin, SimStateStorageMixin),
+            (VMPointerTrackingMixin, VEXMixin),
+        ]
+        for name, engine in ENGINES.items():
+            if name == "UberEngine":
+                continue
+            mro = engine.__mro__
+            for mixin, parent in pairs:
+                assert mro.index(mixin) == mro.index(parent) - 1, (name, mixin)
 
     def test_providers(self):
         for method, by_engine in PROVIDERS.items():

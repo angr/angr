@@ -15,6 +15,7 @@ from archinfo import ArchARM
 from angr import claripy, procedures
 from angr import sim_options as o
 from angr.analyses.cfg.vm_cfg_node import VMCFGENode
+from angr.engines.vm_deobfuscation import VMHeavyMixin, VMPointerTrackingMixin, VMStateStorageMixin
 from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.procedures import SIM_PROCEDURES
 from angr.state_plugins.inspect import BP, BP_AFTER, BP_BEFORE
@@ -78,6 +79,9 @@ class DataSensitiveEngine(
     HeavyResilienceMixin,
     SootMixin,
     DataSensitiveHeavyVEXMixin,
+    VMHeavyMixin,
+    VMStateStorageMixin,
+    VMPointerTrackingMixin,
 ):
     pass
 

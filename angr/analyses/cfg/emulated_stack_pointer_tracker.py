@@ -15,6 +15,7 @@ from angr import claripy, procedures
 from angr import sim_options as o
 from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.analyses.stack_pointer_tracker import Constant
+from angr.engines.vm_deobfuscation import VMHeavyMixin, VMPointerTrackingMixin, VMStateStorageMixin
 from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.procedures import SIM_PROCEDURES
 from angr.state_plugins.inspect import BP, BP_AFTER, BP_BEFORE
@@ -85,6 +86,9 @@ class SpTrackerEngine(
     HeavyResilienceMixin,
     SootMixin,
     DataSensitiveHeavyVEXMixin,
+    VMHeavyMixin,
+    VMStateStorageMixin,
+    VMPointerTrackingMixin,
 ):
     def _set_post_state(self, ins_addr, abstract_state):
         # if the sp looks comlicated try to simplify to sp+offset form
