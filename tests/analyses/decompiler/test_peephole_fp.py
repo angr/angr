@@ -168,11 +168,18 @@ class TestRemoveRedundantConversions(unittest.TestCase):
         x = VirtualVariable(1, 10, 32, category=VirtualVariableCategory.REGISTER, oident=224)
         widened = Convert(2, 32, 64, False, x, from_type=Convert.TYPE_FP, to_type=Convert.TYPE_FP)
         (zero_bits,) = struct.unpack("<Q", struct.pack("<d", 0.0))
-        result = self._opt(BinaryOp(3, "CmpEQ", [widened, Const(4, zero_bits, 64)], False))
+        result = self._opt(BinaryOp(3, "CmpEQ", [widened, Const(4, zero_bits, 64)], False, floating_point=True))
         assert isinstance(result, BinaryOp) and result.op == "CmpEQ" and result.floating_point
         assert result.operands[0].likes(x) and result.operands[1].bits == 32 and result.operands[1].value == 0
         (tenth_bits,) = struct.unpack("<Q", struct.pack("<d", 0.1))
-        assert self._opt(BinaryOp(5, "CmpEQ", [widened, Const(6, tenth_bits, 64)], False)) is None
+        assert self._opt(BinaryOp(5, "CmpEQ", [widened, Const(6, tenth_bits, 64)], False, floating_point=True)) is None
+        # an integer comparison of the double's bit pattern is not a float comparison
+        assert self._opt(BinaryOp(7, "CmpEQ", [widened, Const(8, zero_bits, 64)], False)) is None
+        # and a float comparison of a zero-extended integer is not an integer comparison
+        extended = Convert(9, 32, 64, False, x)
+        assert self._opt(BinaryOp(10, "CmpEQ", [extended, Const(11, 5, 64)], False, floating_point=True)) is None
+        narrowed = self._opt(BinaryOp(12, "CmpEQ", [extended, Const(13, 5, 64)], False))
+        assert isinstance(narrowed, BinaryOp) and narrowed.operands[0].likes(x) and not narrowed.floating_point
 
     def test_fp_narrowing_of_int_widening(self):
         """Conv(64F->32F, Conv(32I->64I, x)) should eliminate both Convs."""
