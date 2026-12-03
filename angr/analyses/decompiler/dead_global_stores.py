@@ -50,9 +50,8 @@ from .peephole_optimizations.cas_intrinsics import _INTRINSICS_NAMES
 if TYPE_CHECKING:
     from angr.project import Project
 
-    from .vm_context_globals import VMContext
-
     from .variable_map import VariableMap
+    from .vm_context_globals import VMContext
 
 # `addrs` holds the live bytes when `top` is False, and the bytes that are not live when `top` is True
 Liveness = tuple[bool, frozenset[int]]

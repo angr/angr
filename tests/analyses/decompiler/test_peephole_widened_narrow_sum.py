@@ -8,7 +8,7 @@ import unittest
 
 import angr
 from angr import ailment
-from angr.ailment.expression import BinaryOp, Const, Convert, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import BinaryOp, Convert, VirtualVariable, VirtualVariableCategory
 from angr.analyses.decompiler.peephole_optimizations import RemoveRedundantConversions
 
 

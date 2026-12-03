@@ -12,7 +12,6 @@ from unittest import mock
 import angr
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
 from angr.calling_conventions import SimCCMicrosoftAMD64
-
 from tests.common import bin_location
 
 

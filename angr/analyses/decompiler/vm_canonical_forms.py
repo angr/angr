@@ -35,6 +35,7 @@ from angr.ailment.block_walker import AILBlockViewer
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
+    Call,
     Const,
     Convert,
     Expression,
@@ -44,7 +45,6 @@ from angr.ailment.expression import (
     Phi,
     Register,
     StackBaseOffset,
-    Call,
     Tmp,
     UnaryOp,
     VEXCCallExpression,

@@ -15,16 +15,16 @@ from angr.utils.ssa import AILBlacklistExprTypeWalker
 
 from .ailgraph_walker import AILGraphWalker, RemoveNodeNotice
 from .equal_value_reuse import EqualValueReuser
-from .vm_canonical_forms import CanonicalFormResolver
-from .vm_packed_slots import forward_packed_slot_reads
 from .format_calls import FormatCallModel, find_defs_overwritten_by_calls
-from .peephole_optimizations.vm_variable_rotate import VariableRotateFromShifts, VariableRotateRewriter
 from .optimization_passes.code_motion import EquivalentDefinitionSinker
 from .optimization_passes.duplicate_branch_merger import (
     DEFAULT_MAX_DUPLICATED_BRANCH_STMTS,
     merge_duplicate_branches,
 )
 from .optimization_passes.optimization_pass import OptimizationPassStage
+from .peephole_optimizations.vm_variable_rotate import VariableRotateFromShifts, VariableRotateRewriter
+from .vm_canonical_forms import CanonicalFormResolver
+from .vm_packed_slots import forward_packed_slot_reads
 
 l = logging.getLogger(name=__name__)
 
@@ -998,7 +998,6 @@ class VMDeobfuscationSimplifierMixin:
                     l_succ = succs[0]
                     r_succ = succs[1]
 
-                    merge_point_node = None
 
                     if len(list(ail_graph.successors(l_succ))) == 2 and len(list(ail_graph.successors(r_succ))) == 1:
 

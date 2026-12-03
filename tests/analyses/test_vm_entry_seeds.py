@@ -11,11 +11,11 @@ import unittest
 import angr
 from angr import claripy
 from angr.analyses.cfg.cfg_vm_deobfuscation import CFGVMDeobfuscation
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.analyses.vm_deobfuscation.deobf_reader import load_decompilation_input
 from angr.analyses.vm_deobfuscation.deobf_writer import dump_decompilation_input
 from angr.analyses.vm_deobfuscation.entry_seeds import seed_registers
 from angr.knowledge_plugins.cfg.block_id import BlockID
-from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.knowledge_plugins.functions.function import Function
 
 # a VMProtect-style handler that fetches a byte-code byte, decodes it with the rolling key, and pops the VM stack

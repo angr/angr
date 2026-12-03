@@ -84,7 +84,7 @@ class TestBitToMask(unittest.TestCase):
 
     def test_or_of_masks(self):
         x, y, z = self._v(1), self._v(2), self._v(3)
-        m = lambda v, c: self._bin("And", v, self._c(c))  # noqa: E731
+        m = lambda v, c: self._bin("And", v, self._c(c))
         e = self._bin("Or", self._bin("Or", self._bin("Or", self._bin("Or", z, self._c(0x202)), m(x, 0x400)), m(y, 0x80)), m(x, 0x200000))
         e = self._bin("Or", e, self._bin("And", self._c(0x40000), x))
         out = self.merge.optimize(e)
@@ -110,8 +110,8 @@ class TestBitToMask(unittest.TestCase):
 
     def test_mask_of_a_chain_with_masks(self):
         x, y = self._v(1), self._v(2)
-        m = lambda v, c: self._bin("And", v, self._c(c))  # noqa: E731
-        inner = lambda c: self._bin("Or", y, m(x, c))  # noqa: E731
+        m = lambda v, c: self._bin("And", v, self._c(c))
+        inner = lambda c: self._bin("Or", y, m(x, c))
         # We build `y | 0x202 | (y | x & c) & c` for three bits. y absorbs the masks of y, and the masks of x merge.
         e = self._bin("Or", y, self._c(0x202))
         for c in (0x400, 0x200000, 0x40000):
@@ -131,7 +131,7 @@ class TestBitToMask(unittest.TestCase):
 
     def test_inner_mask_under_mask(self):
         x, y, z = self._v(1), self._v(2), self._v(3)
-        m = lambda v, c: self._bin("And", v, self._c(c))  # noqa: E731
+        m = lambda v, c: self._bin("And", v, self._c(c))
         opt = InnerMaskUnderMask(self.proj, self.proj.kb, self.m)
         e = m(self._bin("Or", self._bin("Or", y, m(x, 0x240400)), m(z, 0x3)), 0x400)
         out = opt.optimize(e)
@@ -141,7 +141,7 @@ class TestBitToMask(unittest.TestCase):
         # the inner mask drops bits that the outer mask keeps
         assert opt.optimize(m(self._bin("Or", y, m(x, 0x240000)), 0x400)) is None
         # And, xor and complement are bitwise too. This case tests bit 6 of a merged pair of flags words.
-        neg = lambda v: UnaryOp(self.m.next_atom(), "BitwiseNeg", v, bits=v.bits)  # noqa: E731
+        neg = lambda v: UnaryOp(self.m.next_atom(), "BitwiseNeg", v, bits=v.bits)
         either = self._bin("Or", self._bin("Or", x, self._c(0x200202)), y)
         not_both = self._bin("Or", m(neg(x), 0xFFDFFDFD), m(neg(y), 0xFFDFFDFD))
         e = m(self._bin("And", either, not_both), 0x40)

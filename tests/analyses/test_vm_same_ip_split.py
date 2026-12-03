@@ -13,9 +13,9 @@ import angr
 from angr import claripy
 from angr.analyses.cfg.cfg_vm_deobfuscation import CFGVMDeobfuscation
 from angr.analyses.cfg.vm_cfg_model import VMCFGModel
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU64, is_same_ip_branch
 from angr.knowledge_plugins.cfg.block_id import BlockID
-from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 
 from .test_vm_deob_dae_fixpoint import _analysis
 

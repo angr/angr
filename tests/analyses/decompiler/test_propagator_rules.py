@@ -165,8 +165,8 @@ class TestPropagatorRules(unittest.TestCase):
 
     def test_spropagator_propagates_constant_tmp_vvars_to_every_use(self):
         proj = angr.Project(os.path.join(test_location, "i386", "fauxware"), auto_load_libs=False)
-        tmp_vvar = lambda: VirtualVariable(1, 1, 32, VirtualVariableCategory.TMP, oident=3)  # noqa: E731
-        reg = lambda varid: VirtualVariable(varid, varid, 32, VirtualVariableCategory.REGISTER, oident=16)  # noqa: E731
+        tmp_vvar = lambda: VirtualVariable(1, 1, 32, VirtualVariableCategory.TMP, oident=3)
+        reg = lambda varid: VirtualVariable(varid, varid, 32, VirtualVariableCategory.REGISTER, oident=16)
         block_a = Block(
             BLOCK_A,
             8,

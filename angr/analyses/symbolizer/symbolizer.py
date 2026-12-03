@@ -1,40 +1,36 @@
+from __future__ import annotations
+
+import logging
+import time
 import weakref
 from collections import defaultdict
-from functools import reduce
-import copy
-import logging
-import networkx
 
-from angr import ailment
-from angr import claripy
-from angr import sim_options
+import networkx
 import pyvex
-from angr.utils.graph import GraphUtils, as_networkx
-from angr.claripy.errors import ClaripySolverInterruptError
+
+from angr import ailment, claripy, sim_options
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU32, DataSensitiveU64, is_same_ip_branch
+from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.utils.constants import DEFAULT_STATEMENT
-from ...errors import SimUnsatError, SimValueError, SimSolverError
+from angr.utils.graph import GraphUtils, as_networkx
+
 from ...code_location import CodeLocation
 from ...engines import HeavyVEXMixin
-
-from ...engines.successors import SimSuccessors
-from ...engines.vex import TrackActionsMixin, SimInspectMixin, HeavyResilienceMixin, SuperFastpathMixin
-from ...engines.unicorn import SimEngineUnicorn
 from ...engines.failure import SimEngineFailure
-from ...engines.syscall import SimEngineSyscall
 from ...engines.hook import HooksMixin
 from ...engines.soot import SootMixin
+from ...engines.successors import SimSuccessors
+from ...engines.syscall import SimEngineSyscall
+from ...engines.unicorn import SimEngineUnicorn
+from ...engines.vex import HeavyResilienceMixin, SimInspectMixin, SuperFastpathMixin
+from ...errors import SimSolverError, SimUnsatError, SimValueError
+from ...storage import SimMemoryObject
 from .. import register_analysis
 from ..analysis import Analysis
-from ..cfg.cfg_vm_deobfuscation import StackTouchedAnnotation, DataRegionAnnotation, VMStackVariableAnnotation
-from ..forward_analysis.visitors.graph import GraphVisitor
-from angr.knowledge_plugins.cfg.block_id import BlockID
-from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from ..forward_analysis import ForwardAnalysis
+from ..forward_analysis.visitors.graph import GraphVisitor
 from .values import TOP
-from ...storage import SimMemoryObject
-
-import time
 
 debug=False
 l = logging.getLogger(name=__name__)
@@ -271,7 +267,7 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
                 simplified_addr = self._eval_one_cached(addr)
             except SimValueError:
                 pass
-            except claripy.ClaripyError as e:
+            except claripy.ClaripyError:
                 pass
         result = super()._perform_vex_expr_Load(simplified_addr, ty, endness, **kwargs)
 
@@ -762,7 +758,6 @@ class PropagatorVEXState(PropagatorState):
         merged_replacements = defaultdict(dict)
         for loc, vars_ in all_states[-1]._replacements.items():
             merged_replacements[loc] = vars_.copy()
-        merge_occurred = False
         for state in all_states[:-1]:
             if state is not None:
                 merged_replacements, _ = self._merge_replacements(merged_replacements, state._replacements)
@@ -780,7 +775,6 @@ class PropagatorVEXState(PropagatorState):
         :rtype:                             list
         """
 
-        merged = [ ]
         # add a copy of the original state to globals, so that the order in which the plugins are merged doesn't impact the constraints when
         # using the solver to evaluate values
         state0.globals['orig_state_copy'] = state0.copy()
@@ -1852,7 +1846,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                                                                               successor.scratch.exit_stmt_idx,
                                                                               successor.scratch.exit_ins_addr,
                                                                               successor.scratch.source)
-                                    except Exception as e:
+                                    except Exception:
                                         symbolic_sim_successors.add_successor(successor, successor.scratch.target,
                                                                               successor.scratch.guard,
                                                                               successor.history.jumpkind, True,
@@ -1897,7 +1891,6 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                 all_successors[succ.globals['cur_block_id']].append(succ)
 
 
-            prev_abstract_state = None
 
         l.debug("replacemtns: "+str(len(self.replacements)))
         l.debug("symb locs: "+str(len(self.symbolic_expr_locations)))

@@ -11,7 +11,6 @@ from unittest import mock
 
 import angr
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
-
 from tests.common import bin_location
 
 

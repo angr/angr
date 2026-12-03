@@ -17,7 +17,6 @@ from angr.analyses.vm_deobfuscation.vex_concrete_fold import (
     uninitialized_data_ranges,
     written_image_pages,
 )
-
 from tests.common import bin_location
 
 

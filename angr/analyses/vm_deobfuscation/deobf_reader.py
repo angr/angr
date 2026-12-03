@@ -28,6 +28,7 @@ from .deobf_schema import (
 
 try:
     from angr.analyses.cfg.vm_cfg_model import VMCFGModel
+
     from .data_references import collect_data_references
     from .entry_seeds import apply_seeded_fold, seeded_fold_enabled
 except ImportError:  # this angr tree has no VM deobfuscation support

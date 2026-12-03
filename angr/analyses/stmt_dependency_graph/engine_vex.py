@@ -1,9 +1,11 @@
+from __future__ import annotations
+
 import logging
 
-from .stmt_dependency import StatementDependencyState
 from ...engines.light import SimEngineLight, SimEngineLightVEXMixin
 from ...errors import SimEngineError
 from ...utils.constants import DEFAULT_STATEMENT
+from .stmt_dependency import StatementDependencyState
 
 l = logging.getLogger(name=__name__)
 

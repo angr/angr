@@ -264,7 +264,7 @@ class TestVMBoolSelect(unittest.TestCase):
 
     def test_ite_arms_with_complementary_conditions(self):
         opt = ITEConstArms(self.proj, self.proj.kb, self.m)
-        bit = lambda: self._bin("And", self._reg(16), self._const(4))  # noqa: E731
+        bit = lambda: self._bin("And", self._reg(16), self._const(4))
         c0 = self._cmp("CmpNE", bit(), self._const(0))
         c1 = self._cmp("CmpEQ", self._const(0), bit())
         for c in (c1, UnaryOp(self.m.next_atom(), "Not", c0, bits=1)):
@@ -278,6 +278,7 @@ class TestVMBoolSelect(unittest.TestCase):
 
     def test_insert_of_const_arms(self):
         import archinfo
+
         from angr.ailment.expression import Insert
 
         opt = ITEConstArms(self.proj, self.proj.kb, self.m)

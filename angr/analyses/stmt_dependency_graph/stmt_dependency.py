@@ -1,12 +1,15 @@
+from __future__ import annotations
+
 import logging
+from typing import Any, Set
+
 import networkx
 
-from typing import Optional, DefaultDict, Dict, List, Tuple, Set, Any, Union, TYPE_CHECKING
-from ...code_location import CodeLocation
-from ..forward_analysis import ForwardAnalysis, SingleNodeGraphVisitor
 from ...block import Block
-from ...knowledge_plugins.cfg.cfg_node import CFGNode
+from ...code_location import CodeLocation
 from ...codenode import CodeNode
+from ...knowledge_plugins.cfg.cfg_node import CFGNode
+from ..forward_analysis import ForwardAnalysis, SingleNodeGraphVisitor
 
 l = logging.getLogger(name=__name__)
 

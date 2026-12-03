@@ -1,4 +1,6 @@
-from angr.ailment.expression import BinaryOp, UnaryOp, Const
+from __future__ import annotations
+
+from angr.ailment.expression import BinaryOp, Const
 
 from .base import PeepholeOptimizationExprBase
 

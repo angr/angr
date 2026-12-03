@@ -11,8 +11,8 @@ import pyvex
 
 import angr
 from angr.analyses.cfg.vm_cfg_model import VMCFGModel
-from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
 from angr.analyses.cfg.vm_cfg_node import VMCFGENode
+from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
 
 GLOBAL = 0x2000
 

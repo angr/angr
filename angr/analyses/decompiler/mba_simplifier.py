@@ -4,21 +4,20 @@ import logging
 from typing import TYPE_CHECKING
 
 from angr import claripy
-
-from angr.ailment.statement import Assignment
 from angr.ailment.expression import (
     BinaryOp,
-    Extract,
-    Insert,
     Const,
     Convert,
     Expression,
+    Extract,
+    Insert,
     Load,
     Register,
     StackBaseOffset,
     UnaryOp,
     VirtualVariable,
 )
+from angr.ailment.statement import Assignment
 
 if TYPE_CHECKING:
     from angr.ailment.manager import Manager

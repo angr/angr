@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import itertools
 import logging
 import sys
@@ -5,45 +7,56 @@ from collections import defaultdict
 from functools import reduce
 from typing import Dict
 
-from angr import claripy
 import networkx
 import pyvex
 from archinfo import ArchARM
+
+from angr import claripy, procedures
 from angr import sim_options as o
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
+from angr.knowledge_plugins.cfg.block_id import BlockID
+from angr.procedures import SIM_PROCEDURES
+from angr.state_plugins.inspect import BP, BP_AFTER, BP_BEFORE
 from angr.utils.graph import GraphUtils, as_networkx
-from .data_sensitive_vex_engine.engine_vex import DataSensitiveHeavyVEXMixin
-from ...engines.vex import TrackActionsMixin, SimInspectMixin, HeavyResilienceMixin, SuperFastpathMixin
-from ...engines.vex.light.light import VEXMixin
-from ...engines.unicorn import SimEngineUnicorn
+from angr.utils.pushan_artifacts import store_for as artifact_store_for
+
 from ...engines.failure import SimEngineFailure
-from ...engines.syscall import SimEngineSyscall
 from ...engines.hook import HooksMixin
+from ...engines.procedure import ProcedureEngine
 from ...engines.soot import SootMixin
 from ...engines.successors import SimSuccessors
-from angr.state_plugins.inspect import BP, BP_AFTER, BP_BEFORE
-from angr.procedures import SIM_PROCEDURES
-from angr import procedures
-from angr import state_plugins
-from ...engines.procedure import ProcedureEngine
-from ...exploration_techniques.loop_seer import LoopSeer
-from ...exploration_techniques.slicecutor import Slicecutor
+from ...engines.syscall import SimEngineSyscall
+from ...engines.unicorn import SimEngineUnicorn
+from ...engines.vex import HeavyResilienceMixin, SimInspectMixin, SuperFastpathMixin, TrackActionsMixin
+from ...engines.vex.light.light import VEXMixin
+from ...errors import (
+    AngrCFGError,
+    AngrError,
+    AngrExitError,
+    AngrSkipJobNotice,
+    SimEmptyCallStackError,
+    SimError,
+    SimFastPathError,
+    SimIRSBError,
+    SimSolverModeError,
+    SimUnsatError,
+    SimValueError,
+)
 from ...exploration_techniques.explorer import Explorer
 from ...exploration_techniques.lengthlimiter import LengthLimiter
-from ...errors import AngrCFGError, AngrError, AngrSkipJobNotice, SimError, SimValueError, SimSolverModeError, \
-    SimFastPathError, SimIRSBError, AngrExitError, SimEmptyCallStackError, SimUnsatError
+from ...exploration_techniques.loop_seer import LoopSeer
+from ...exploration_techniques.slicecutor import Slicecutor
+from ...knowledge_plugins.cfg import CFGENode, IndirectJump
 from ...sim_state import SimState
 from ...state_plugins.callstack import CallStack
 from ...state_plugins.sim_action import SimActionData
-from ...knowledge_plugins.cfg import CFGENode, IndirectJump
-from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from ...utils.constants import DEFAULT_STATEMENT
 from ..forward_analysis import ForwardAnalysis
 from ..forward_analysis.visitors.graph import GraphVisitor
 from .cfg_base import CFGBase
-from .vm_cfg_model import VMCFGModel
-from angr.utils.pushan_artifacts import store_for as artifact_store_for
-from angr.knowledge_plugins.cfg.block_id import BlockID
 from .cfg_job_base import CFGJobBase
+from .data_sensitive_vex_engine.engine_vex import DataSensitiveHeavyVEXMixin
+from .vm_cfg_model import VMCFGModel
 from .vm_exploration_memo import ExplorationMemo, live_symbolizations
 
 l = logging.getLogger(name=__name__)
@@ -2288,7 +2301,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
 
                                 # we are doing eval_one because only when one soln exists unsafe replacements will happen
 
-                                k= new_state.partial_symbolic_constraint_solver.eval_one(new_state.partial_symbolic_constraint_solver._solver.apply_replacements(new_state.regs.ip))
+                                new_state.partial_symbolic_constraint_solver.eval_one(new_state.partial_symbolic_constraint_solver._solver.apply_replacements(new_state.regs.ip))
 
                                 new_state.regs.ip = new_state.partial_symbolic_constraint_solver.eval_one(new_state.regs.ip)
                                 new_state.scratch.target = new_state.partial_symbolic_constraint_solver.eval_one(new_state.scratch.target)
@@ -4823,7 +4836,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
             inst = SIM_PROCEDURES["stubs"]["PathTerminator"]()
             sim_successors = ProcedureEngine(self.project).process(state, procedure=inst)
 
-        except AngrExitError as ex:
+        except AngrExitError:
             exception_info = sys.exc_info()
             l.debug("Caught a AngrExitError during CFG recovery. Don't panic, this is usually expected.", exc_info=True)
             # Generate a PathTerminator to terminate the current path
@@ -5454,4 +5467,5 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
         state.options = state.options.difference(self._state_remove_options)
 
 from angr.analyses.analysis import AnalysesHub
+
 AnalysesHub.register_default('CFGVMDeobfuscation', CFGVMDeobfuscation)

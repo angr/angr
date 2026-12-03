@@ -1,10 +1,13 @@
-import signal
+from __future__ import annotations
+
 import logging
-from typing import Any, List, Union, Dict
 import pickle
+import signal
+from typing import Any
+
+import networkx as nx
 
 from angr import ailment
-import networkx as nx
 
 l = logging.getLogger(__name__)
 

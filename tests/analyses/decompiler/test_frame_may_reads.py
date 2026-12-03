@@ -257,7 +257,7 @@ class TestFrameMayReads(unittest.TestCase):
 
     def test_index_slot_rewritten_holds_one_of_its_values(self):
         # after `i{s-0x60} = 8; i'{s-0x60} = 0`, the read still names i, so the slot holds 8 or 0
-        rewrite = lambda m, const: Assignment(m.next_atom(), self._svar(m, 22, -0x60), const(0))  # noqa: E731
+        rewrite = lambda m, const: Assignment(m.next_atom(), self._svar(m, 22, -0x60), const(0))
         assert self._stack_indexed_read((rewrite,)) == {10, 11}
         assert self._stack_indexed_read((rewrite,), unknown_reads=True) == {10, 11}
         assert self._stack_indexed_read((rewrite,), mask_at_load=True) == {10, 11, 12, 13, 14}

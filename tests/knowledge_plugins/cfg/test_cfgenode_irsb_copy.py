@@ -12,11 +12,10 @@ import archinfo
 import pyvex
 
 import angr
-
-from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU64
-from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.block import Block
+from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU64
+from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.knowledge_plugins.cfg.cfg_node import CFGENode, clone_irsb
 
 # mov rax, 1; add rax, rbx; ret

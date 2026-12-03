@@ -1,7 +1,9 @@
-from angr import claripy
+from __future__ import annotations
+
 import pyvex
 
 from ....engines.vex.heavy.heavy import HeavyVEXMixin
+
 
 class DataSensitiveHeavyVEXMixin(HeavyVEXMixin):
 

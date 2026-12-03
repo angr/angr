@@ -21,10 +21,6 @@ from .bitwise_inserts import SimplifyBitwiseInserts
 from .bitwise_or_to_logical_or import BitwiseOrToLogicalOr
 from .bool_expr_xor_1 import BoolExprXor1
 from .bool_scaled_mask import BoolScaledMask
-from .masked_bool_or import MaskedBoolOrCmpZero
-from .flags_word_bit import FlagsWordBitThroughVVar
-from .scaled_cmp_zero import ScaledCmpZero
-from .shifted_cmp_zero import ShiftedCmpZero
 from .bswap import Bswap
 from .bt_rflags_merge import BTRflagsMergeBitExtraction
 from .cas_intrinsics import CASIntrinsics
@@ -42,11 +38,14 @@ from .conv_shl_shr import ConvShlShr
 from .eager_eval import EagerEvaluation
 from .evaluate_const_conversions import EvaluateConstConversions
 from .extended_byte_and_mask import ExtendedByteAndMask
+from .flags_word_bit import FlagsWordBitThroughVVar
 from .float_const_bits import FloatConstBits
 from .fp_exact_identities import FPExactIdentities
 from .invert_negated_logical_conjuction_disjunction import InvertNegatedLogicalConjunctionsAndDisjunctions
+from .known_bits import KnownBitsAndMask, KnownBitsITECondition
 from .known_pattern_call_info import KnownPatternCallInfo
 from .magic_div_simplifier import MagicDivisionSimplifier
+from .masked_bool_or import MaskedBoolOrCmpZero
 from .masked_insert import SimplifyMaskedInsert
 from .modulo_simplifier import ModuloSimplifier
 from .narrow_fp_ops import NarrowFPOperations
@@ -59,12 +58,12 @@ from .remove_const_insert import RemoveConstInsert
 from .remove_cxx_destructor_calls import RemoveCxxDestructorCalls
 from .remove_empty_if_body import RemoveEmptyIfBody
 from .remove_fptag_nan_ite import RemoveFptagNanITE
-from .remove_int_fp_int_roundtrip import RemoveIntFPIntRoundTrip
 from .remove_id_ac_d_flags import RemoveIdFlag
+from .remove_int_fp_int_roundtrip import RemoveIntFPIntRoundTrip
 from .remove_noop_conversions import RemoveNoopConversions
+from .remove_redundant_and import RemoveRedundantAnds
 from .remove_redundant_bitmasks import RemoveRedundantBitmasks
 from .remove_redundant_conditional_jump import RemoveRedunCondJump, RemoveRedunCondJumpKeepCalls
-from .remove_redundant_and import RemoveRedundantAnds
 from .remove_redundant_conversions import RemoveRedundantConversions
 from .remove_redundant_derefs import RemoveRedundantDerefs
 from .remove_redundant_insert import RemoveRedundantInsert
@@ -85,8 +84,16 @@ from .rewrite_mips_gp_loads import RewriteMipsGpLoads
 from .rol_ror import RolRorRewriter
 from .sar_to_signed_div import SarToSignedDiv
 from .sbb_mask_to_ite import SbbMaskToITE
+from .scaled_cmp_zero import ScaledCmpZero
+from .shifted_cmp_zero import ShiftedCmpZero
 from .shl_to_mul import ShlToMul
 from .sign_bit_test import SignBitTest
+from .sign_overflow_compare import (
+    ComplementCompare,
+    OrderedOrEqual,
+    SignOverflowCompare,
+    SignOverflowCompareOfCopies,
+)
 from .simplify_pc_relative_loads import SimplifyPcRelativeLoads
 from .single_bit_cond_to_boolexpr import SingleBitCondToBoolExpr
 from .single_bit_xor import SingleBitXor
@@ -95,14 +102,14 @@ from .sse_movemask import SSEMoveMask
 from .sse_scalar_lowering import SSEScalarLowering, SSEVectorConvertLowering
 from .sse_vector_lane_lowering import SSEVectorLaneLowering
 from .tidy_stack_addr import TidyStackAddr, TidyStackAddrExactAlignment
-from .x87_cmpf import X87CmpF
-from .x87_narrowing_store import X87NarrowingStore
-from .vm_bool_function import SingleBoolToITE
-from .vm_bool_select import BoolMulXor, BoolPlusConstToITE, DisjointAddToOr, ITEConstArms, MulPow2ShrCancel
-from .vm_insert_simplifier import VMInsertSimplifier
-from .known_bits import KnownBitsAndMask, KnownBitsITECondition
-from .vm_flags_word import ExpandMaskedFlagsWord
 from .vm_affine_cancel import AffineVVarCancel
+from .vm_bit_mask import BitToMask, InnerMaskUnderMask, OrOfMasks
+from .vm_bit_test import BitMinusOneToITE, OneLiveBitZeroTest, ScaledBitTest, SingleBitZeroTest
+from .vm_bit_test_root import BitTestOfRootVariable
+from .vm_bool_function import SingleBoolToITE
+from .vm_bool_mba import XorAbsorb, XorFromAndOr
+from .vm_bool_select import BoolMulXor, BoolPlusConstToITE, DisjointAddToOr, ITEConstArms, MulPow2ShrCancel
+from .vm_borrowless_sub import BorrowlessSub
 from .vm_const_intrinsics import (
     CarryOfConstAdd,
     ConstBitwiseNeg,
@@ -112,20 +119,13 @@ from .vm_const_intrinsics import (
     ExpCmpNEToCmpNE,
     XorAllOnes,
 )
-from .vm_bit_mask import BitToMask, InnerMaskUnderMask, OrOfMasks
-from .vm_bool_mba import XorAbsorb, XorFromAndOr
-from .vm_borrowless_sub import BorrowlessSub
+from .vm_flags_word import ExpandMaskedFlagsWord
+from .vm_insert_simplifier import VMInsertSimplifier
 from .vm_low_bit_sum import LowBitOfSum
-from .vm_remainder_fixup import SignedRemainderFixup
-from .vm_bit_test_root import BitTestOfRootVariable
-from .vm_bit_test import BitMinusOneToITE, OneLiveBitZeroTest, ScaledBitTest, SingleBitZeroTest
-from .sign_overflow_compare import (
-    ComplementCompare,
-    OrderedOrEqual,
-    SignOverflowCompare,
-    SignOverflowCompareOfCopies,
-)
 from .vm_protect_sub_as_not import VMPSubAsNot
+from .vm_remainder_fixup import SignedRemainderFixup
+from .x87_cmpf import X87CmpF
+from .x87_narrowing_store import X87NarrowingStore
 from .xor_simplifications import XorSimplifications
 
 ALL_PEEPHOLE_OPTS: list[Any] = [

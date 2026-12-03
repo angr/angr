@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import unittest
+
 import networkx
 
 import angr
 from angr import claripy
-from angr.analyses.symbolizer.symbolizer import Symbolizer, PropagatorState
+from angr.analyses.symbolizer.symbolizer import PropagatorState, Symbolizer
 from angr.storage.memory_mixins import DefaultListPagesMemory
+
 
 class Node:
     # nodes are hashed by identity, so two nodes may share a block id

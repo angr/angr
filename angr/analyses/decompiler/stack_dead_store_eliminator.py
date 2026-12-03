@@ -4,6 +4,7 @@ import logging
 from collections import defaultdict
 from typing import TYPE_CHECKING, NamedTuple
 
+from angr.ailment import AILBlockRewriter, AILBlockViewer
 from angr.ailment.expression import (
     BinaryOp,
     Call,
@@ -17,9 +18,6 @@ from angr.ailment.expression import (
     UnaryOp,
     VirtualVariable,
 )
-from angr.ailment import AILBlockRewriter, AILBlockViewer
-from angr.analyses.stack_pointer_tracker import abi_entry_sp_alignment
-from .variadic_call_reads import VARIADIC_STACK_ARGS_TAG, VARIADIC_UNRESOLVED_TAG, is_unresolved_variadic_call
 from angr.ailment.statement import (
     Assignment,
     ConditionalJump,
@@ -30,6 +28,9 @@ from angr.ailment.statement import (
     Statement,
     Store,
 )
+from angr.analyses.stack_pointer_tracker import abi_entry_sp_alignment
+
+from .variadic_call_reads import VARIADIC_STACK_ARGS_TAG, VARIADIC_UNRESOLVED_TAG, is_unresolved_variadic_call
 
 if TYPE_CHECKING:
     import networkx

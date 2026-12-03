@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from angr.ailment.expression import ITE
 from angr.utils.ail import is_side_effect_free
 

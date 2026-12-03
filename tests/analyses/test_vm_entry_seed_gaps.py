@@ -9,13 +9,12 @@ import tempfile
 import unittest
 
 import networkx
-import pyvex
 
 import angr
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.analyses.vm_deobfuscation.entry_seeds import seeded_fold_enabled, seeds_for_block_id
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
 from angr.knowledge_plugins.cfg.block_id import BlockID
-from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 
 SEEDS = {("vip", 64, 8): 0x1100}
 

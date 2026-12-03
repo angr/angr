@@ -251,7 +251,7 @@ class TestForwarding(unittest.TestCase):
         entry = Block(0x1000, 1, statements=[ConditionalJump(next(_ids), _vvar(9, 1), _c(0x1010), _c(0x1020))])
         left = Block(0x1010, 1, statements=[_store(CTX, _c(0, 8), 1), Jump(next(_ids), _c(0x1030), ins_addr=1)])
         right = Block(0x1020, 1, statements=[_store(CTX, _c(1, 8), 1), Jump(next(_ids), _c(0x1030), ins_addr=1)])
-        test = lambda: ConditionalJump(next(_ids), _op("CmpEQ", _load(CTX, 1), _c(0, 8)), _c(0x1040), _c(0x1050))  # noqa: E731
+        test = lambda: ConditionalJump(next(_ids), _op("CmpEQ", _load(CTX, 1), _c(0, 8)), _c(0x1040), _c(0x1050))
         copy0 = Block(0x1030, 1, statements=[Label(next(_ids), "L1030", ins_addr=0x1030), test()], idx=0)
         copy1 = Block(0x1030, 1, statements=[Label(next(_ids), "L1030", ins_addr=0x1030), test()], idx=1)
         exits = [Block(a, 1, statements=[_ret()]) for a in (0x1040, 0x1050)]
