@@ -79,7 +79,6 @@ from .remove_redundant_shifts_around_comparators import RemoveRedundantShiftsAro
 from .remove_reinterprets_at_stores import RemoveReinterpretsAtStores
 from .remove_unused_ndep import RemoveUnusedNdeps
 from .rewrite_bit_extractions import RewriteBitExtractions
-from .rewrite_constant_offset_loads import RewriteConstantOffsetLoads
 from .rewrite_conv_mul import RewriteConvMul
 from .rewrite_cxx_operator_calls import RewriteCxxOperatorCalls
 from .rewrite_mips_gp_loads import RewriteMipsGpLoads
@@ -239,7 +238,6 @@ VM_PEEPHOLE_OPTS: list[Any] = [
     RemoveRedunCondJumpKeepCalls,
     RemoveRedundantNegations,
     RemoveUnusedNdeps,
-    # RewriteConstantOffsetLoads is disabled for now because it turns upstream's `Load(x + C)` into `Load(C + x)`
     TwoSubToAdd,
     VMPSubAsNot,
     XorSimplifications,
