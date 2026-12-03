@@ -109,6 +109,31 @@ class SimState[IPTypeConc, IPTypeSym](PluginHub[SimStatePlugin]):
     scratch: SimStateScratch
     heap: SimHeapBase
 
+    # state option -> (name of the plugin in the plugin preset, extra arguments of the plugin constructor)
+    _memory_plugins_by_option: dict[str, tuple[str, dict[str, Any]]] = {}
+    _registers_plugins_by_option: dict[str, tuple[str, dict[str, Any]]] = {}
+
+    @classmethod
+    def register_memory_option(cls, option: str, plugin_name: str, registers: bool = False, **plugin_kwargs):
+        """
+        Make a state option select the memory plugin of new states. Options that are registered earlier take
+        precedence, and all registered options take precedence over `ABSTRACT_MEMORY`, `FAST_MEMORY` and
+        `FAST_REGISTERS`.
+
+        :param option:          The state option.
+        :param plugin_name:     Name of the memory plugin in the plugin preset.
+        :param registers:       True if the option selects the registers plugin instead of the memory plugin.
+        :param plugin_kwargs:   Extra arguments of the plugin constructor.
+        """
+        registry = cls._registers_plugins_by_option if registers else cls._memory_plugins_by_option
+        registry[option] = (plugin_name, plugin_kwargs)
+
+    def _plugin_selected_by_options(self, registry: dict[str, tuple[str, dict[str, Any]]]):
+        for option, selected in registry.items():
+            if option in self.options:
+                return selected
+        return None
+
     def __init__(
         self,
         project: Project,
@@ -197,8 +222,9 @@ class SimState[IPTypeConc, IPTypeSym](PluginHub[SimStatePlugin]):
                 sim_memory_cls = self.plugin_preset.request_plugin("javavm_memory")
                 sim_memory = sim_memory_cls(memory_id="mem")
 
-            elif o.TOP_LIST_MEMORY_CONSTANT_PROP in self.options:
-                sim_memory_cls = self.plugin_preset.request_plugin("top_list_memory")
+            elif (selected := self._plugin_selected_by_options(self._memory_plugins_by_option)) is not None:
+                plugin_name, plugin_kwargs = selected
+                sim_memory_cls = self.plugin_preset.request_plugin(plugin_name)
                 sim_memory = sim_memory_cls(
                     cle_memory_backer=cle_memory_backer,
                     dict_memory_backer=dict_memory_backer,
@@ -208,21 +234,7 @@ class SimState[IPTypeConc, IPTypeSym](PluginHub[SimStatePlugin]):
                     stack_perms=stack_perms,
                     stack_end=stack_end,
                     stack_size=stack_size,
-                    top_func=angr.analyses.propagator_emulated.propagator_emulated.PropagatorState.top
-                )
-
-            elif o.TOP_LIST_MEMORY_SYMBOLIZER in self.options:
-                sim_memory_cls = self.plugin_preset.request_plugin("top_list_memory")
-                sim_memory = sim_memory_cls(
-                    cle_memory_backer=cle_memory_backer,
-                    dict_memory_backer=dict_memory_backer,
-                    memory_id="mem",
-                    permissions_map=permissions_map,
-                    default_permissions=default_permissions,
-                    stack_perms=stack_perms,
-                    stack_end=stack_end,
-                    stack_size=stack_size,
-                    top_func=angr.analyses.symbolizer.symbolizer.PropagatorState.top
+                    **plugin_kwargs,
                 )
 
             elif o.ABSTRACT_MEMORY in self.options:
@@ -287,14 +299,10 @@ class SimState[IPTypeConc, IPTypeSym](PluginHub[SimStatePlugin]):
                 sim_registers_cls = self.plugin_preset.request_plugin("keyvalue_memory")
                 sim_registers = sim_registers_cls(memory_id="reg")
 
-
-            elif o.TOP_LIST_REGISTERS_CONSTANT_PROP in self.options:
-                sim_registers_cls = self.plugin_preset.request_plugin("top_list_memory")
-                sim_registers = sim_registers_cls(memory_id="reg", endness=register_endness, top_func=angr.analyses.propagator_emulated.propagator_emulated.PropagatorState.top)
-
-            elif o.TOP_LIST_REGISTERS_SYMBOLIZER in self.options:
-                sim_registers_cls = self.plugin_preset.request_plugin("top_list_memory")
-                sim_registers = sim_registers_cls(memory_id="reg", endness=register_endness, top_func=angr.analyses.symbolizer.symbolizer.PropagatorState.top)
+            elif (selected := self._plugin_selected_by_options(self._registers_plugins_by_option)) is not None:
+                plugin_name, plugin_kwargs = selected
+                sim_registers_cls = self.plugin_preset.request_plugin(plugin_name)
+                sim_registers = sim_registers_cls(memory_id="reg", endness=register_endness, **plugin_kwargs)
 
             elif o.FAST_REGISTERS in self.options:
                 sim_registers_cls = self.plugin_preset.request_plugin("fast_memory")

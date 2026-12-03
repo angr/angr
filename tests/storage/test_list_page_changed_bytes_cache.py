@@ -9,7 +9,6 @@ import unittest
 import angr
 from angr import claripy
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import AndingSimSolver
-from angr.storage.memory_mixins import DefaultListPagesMemory
 
 ADDR = 0x500000
 
@@ -19,16 +18,10 @@ class TestListPageChangedBytesCache(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls._old_mem = angr.SimState._presets["default"]._default_plugins["sym_memory"]
-        angr.SimState._presets["default"]._default_plugins["sym_memory"] = DefaultListPagesMemory
         cls.proj = angr.load_shellcode(b"\x90", "amd64")
 
-    @classmethod
-    def tearDownClass(cls):
-        angr.SimState._presets["default"]._default_plugins["sym_memory"] = cls._old_mem
-
     def _state(self, name, *values):
-        state = self.proj.factory.blank_state()
+        state = self.proj.factory.blank_state(add_options={"TOP_LIST_MEMORY_SYMBOLIZER"})
         state.register_plugin(
             "partial_symbolic_constraint_solver", AndingSimSolver(claripy.SolverReplacement(auto_replace=False))
         )

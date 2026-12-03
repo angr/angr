@@ -181,7 +181,7 @@ class EvalTopMergerMixin(MemoryMixin):
             do_check = False
 
         if value0 is value1:
-            # ListPage.changed_bytes reports this value because the value depends on split conditions.
+            # VMListPage.changed_bytes reports this value because the value depends on split conditions.
             # We concretize the value when both paths agree on it, and we keep the value otherwise.
             if do_check and conc_addr0 == conc_addr1:
                 return claripy.BVV(conc_addr0, value0.size())

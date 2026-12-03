@@ -15,9 +15,9 @@ from angr import claripy
 from angr.analyses.cfg.cfg_vm_deobfuscation import CFGVMDeobfuscation
 from angr.analyses.symbolizer.symbolizer import Symbolizer
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import AndingSimSolver
+from angr.engines.vm_deobfuscation.eval_top_merger_mixin import EvalTopMergerMixin
+from angr.engines.vm_deobfuscation.memory import VMListPage
 from angr.knowledge_plugins.cfg.block_id import BlockID
-from angr.storage.memory_mixins.eval_top_merger_mixin import EvalTopMergerMixin
-from angr.storage.memory_mixins.paged_memory.pages.list_page import ListPage
 from angr.storage.memory_object import SimMemoryObject
 
 _Node = namedtuple("_Node", ["addr", "block_id"])
@@ -158,14 +158,14 @@ class TestSplitSelectedMerge(unittest.TestCase):
         c = claripy.BoolS("mba_state_split_cond_1")
         mo = SimMemoryObject(claripy.If(c, claripy.BVV(TRACED, 64), claripy.BVV(UNTRACED, 64)), 0x10, "Iend_BE")
         memory = SimpleNamespace(page_size=0x100)
-        p0, p1 = ListPage(memory=memory), ListPage(memory=memory)
+        p0, p1 = VMListPage(memory=memory), VMListPage(memory=memory)
         for p in (p0, p1):
             p.store(0x10, mo, size=8, endness="Iend_BE", cooperate=True)
         states = [self._state(c), self._state(claripy.Not(c))]
         assert set(range(0x10, 0x18)) <= p0.changed_bytes(p1, page_addr=0, all_states=states)
         # unrelated identical objects are not a difference
         plain = SimMemoryObject(claripy.BVS("x", 64), 0x20, "Iend_BE")
-        q0, q1 = ListPage(memory=memory), ListPage(memory=memory)
+        q0, q1 = VMListPage(memory=memory), VMListPage(memory=memory)
         for q in (q0, q1):
             q.store(0x20, plain, size=8, endness="Iend_BE", cooperate=True)
         assert not q0.changed_bytes(q1, page_addr=0, all_states=states)
