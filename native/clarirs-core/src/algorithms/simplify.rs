@@ -66,17 +66,29 @@ struct SimplifyState<'c> {
     missed: Vec<usize>,
     /// Whether simplifying this node met a division by a zero constant. See [`dbz_node`].
     dbz: bool,
+    /// Whether linear simplification is enabled. See [`Context::set_linear_simplification`].
+    linear: bool,
+}
+
+/// The hash of the cached simplified form of `node`, or `0` when `node` does not have a cached form
+/// that was computed under the `linear` setting.
+fn cached_form(node: &AstNode<'_>, linear: bool) -> u64 {
+    match node.simplified.load(Ordering::Acquire) {
+        0 => 0,
+        _ if node.simplified_linear.load(Ordering::Relaxed) != linear => 0,
+        hash => hash,
+    }
 }
 
 impl<'c> SimplifyState<'c> {
-    fn new(expr: AstRef<'c>) -> Self {
+    fn new(expr: AstRef<'c>, linear: bool) -> Self {
         // We fill in a child that is already its own simplified form. We skip a child whose
         // simplified form met a division by zero, because the parent must see the division again.
         let children = expr
             .child_iter()
             .map(|child| {
                 (!child.has_blocking_annotations
-                    && child.simplified.load(Ordering::Acquire) == child.hash()
+                    && cached_form(&child, linear) == child.hash()
                     && !child.simplified_dbz.load(Ordering::Relaxed))
                 .then_some(child)
             })
@@ -86,6 +98,7 @@ impl<'c> SimplifyState<'c> {
             children,
             missed: Vec::new(),
             dbz: false,
+            linear,
         }
     }
 
@@ -151,7 +164,9 @@ fn simplify<'c>(
     // for each entry of `results`, whether computing the result met a division by zero
     let mut dbz_results: Vec<bool> = Vec::new();
 
-    work_stack.push(SimplifyState::new(ast.clone()));
+    // one call uses one setting, even when another thread changes the setting during the call
+    let linear = ast.context().linear_simplification();
+    work_stack.push(SimplifyState::new(ast.clone(), linear));
 
     while let Some(mut state) = work_stack.pop() {
         // Collect the results of the children scheduled last time.
@@ -171,7 +186,7 @@ fn simplify<'c>(
             // Reuse the inline-cached simplified form if present (`0` = none;
             // a dropped node resolves to a miss via the AST cache). A form whose computation
             // met a division by zero must raise under `error_on_dbz`, so we compute the form again.
-            let cached = match state.expr.simplified.load(Ordering::Acquire) {
+            let cached = match cached_form(&state.expr, linear) {
                 0 => None,
                 _ if error_on_dbz && state.expr.simplified_dbz.load(Ordering::Relaxed) => None,
                 hash if hash == state.expr.hash() => Some(state.expr.clone()),
@@ -251,10 +266,18 @@ fn simplify<'c>(
                         .store(state.dbz, Ordering::Relaxed);
                     state
                         .expr
+                        .simplified_linear
+                        .store(linear, Ordering::Relaxed);
+                    state
+                        .expr
                         .simplified
                         .store(annotated.as_ref().hash(), Ordering::Release);
                     // A result that met no division by zero is its own simplified form.
-                    if !state.dbz && !annotated.has_blocking_annotations {
+                    if !state.dbz
+                        && !annotated.has_blocking_annotations
+                        && annotated.simplified.load(Ordering::Acquire) == 0
+                    {
+                        annotated.simplified_linear.store(linear, Ordering::Relaxed);
                         let _ = annotated.simplified.compare_exchange(
                             0,
                             annotated.hash(),
@@ -272,7 +295,7 @@ fn simplify<'c>(
                     let child = state.expr.get_child(index).unwrap();
                     state.missed.push(index);
                     work_stack.push(state);
-                    work_stack.push(SimplifyState::new(child));
+                    work_stack.push(SimplifyState::new(child, linear));
                 }
                 Err(SimplifyError::MissingChildren(indices)) => {
                     // Schedule every missing child at once, so a wide n-ary op is dispatched once.
@@ -282,7 +305,12 @@ fn simplify<'c>(
                         .collect();
                     state.missed = indices;
                     work_stack.push(state);
-                    work_stack.extend(children.into_iter().rev().map(SimplifyState::new));
+                    work_stack.extend(
+                        children
+                            .into_iter()
+                            .rev()
+                            .map(|child| SimplifyState::new(child, linear)),
+                    );
                 }
                 Err(SimplifyError::ReRun(new_ast)) => {
                     // Forward the rewritten node's relocatable annotations onto the
@@ -304,7 +332,7 @@ fn simplify<'c>(
                     };
                     // Push a new state with the new_ast onto the stack. The new state inherits the division
                     // by zero that the children of this state met.
-                    let mut rerun = SimplifyState::new(new_ast);
+                    let mut rerun = SimplifyState::new(new_ast, linear);
                     rerun.dbz = state.dbz;
                     work_stack.push(rerun);
                 }

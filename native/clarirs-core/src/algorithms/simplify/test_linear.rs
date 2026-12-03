@@ -2,13 +2,20 @@ use crate::prelude::*;
 type Result<T, E = ClarirsError> = std::result::Result<T, E>;
 use std::time::Instant;
 
+/// A context with linear simplification.
+fn linear_context<'c>() -> Context<'c> {
+    let ctx = Context::new();
+    ctx.set_linear_simplification(true);
+    ctx
+}
+
 fn bvv<'c>(ctx: &'c Context<'c>, v: u64, n: u32) -> AstRef<'c> {
     ctx.bvv(BitVec::from((v, n))).unwrap()
 }
 
 #[test]
 fn test_cancel_add_sub() -> Result<()> {
-    let ctx = Context::new();
+    let ctx = linear_context();
     let y = ctx.bvs("y", 32)?;
     let c = bvv(&ctx, 3, 32);
 
@@ -34,7 +41,7 @@ fn test_cancel_add_sub() -> Result<()> {
 
 #[test]
 fn test_partial_cancel_and_coefficients() -> Result<()> {
-    let ctx = Context::new();
+    let ctx = linear_context();
     let a = ctx.bvs("a", 32)?;
     let b = ctx.bvs("b", 32)?;
     let c = ctx.bvs("c", 32)?;
@@ -73,7 +80,7 @@ fn test_partial_cancel_and_coefficients() -> Result<()> {
 
 #[test]
 fn test_wraparound_and_widths() -> Result<()> {
-    let ctx = Context::new();
+    let ctx = linear_context();
     let x = ctx.bvs("x", 32)?;
     let e = ctx.add_many([x.clone(), bvv(&ctx, 0xffff_ffff, 32), bvv(&ctx, 1, 32)])?;
     assert_eq!(e.simplify()?, x);
@@ -112,7 +119,7 @@ fn test_wraparound_and_widths() -> Result<()> {
 
 #[test]
 fn test_annotations() -> Result<()> {
-    let ctx = Context::new();
+    let ctx = linear_context();
     let x = ctx.bvs("x", 32)?;
     let y = ctx.bvs("y", 32)?;
     let c = bvv(&ctx, 3, 32);
@@ -148,7 +155,7 @@ fn test_annotations() -> Result<()> {
 
 #[test]
 fn test_shared_dag_stays_linear() -> Result<()> {
-    let ctx = Context::new();
+    let ctx = linear_context();
     let x = ctx.bvs("x", 64)?;
     let start = Instant::now();
 
@@ -292,8 +299,9 @@ fn test_cancellation_is_sound_exhaustive() -> Result<()> {
     shapes.extend(pool.iter().map(|x| Linear::Neg(Box::new(x.clone()))));
     shapes.extend(pool);
 
-    for w in 1..=4u32 {
+    for (w, linear) in (1..=4u32).flat_map(|w| [(w, false), (w, true)]) {
         let ctx = Context::new();
+        ctx.set_linear_simplification(linear);
         let mask = (1u64 << w) - 1;
         // every assignment of `a`, `b` and `c`
         let n = 1u64 << (3 * w);
@@ -303,8 +311,40 @@ fn test_cancellation_is_sound_exhaustive() -> Result<()> {
             let simplified = shape.build(&ctx, w)?.simplify()?;
             assert!(
                 eval_ast(&simplified, &env, mask) == shape.eval(&env, mask),
-                "shape {idx} at width {w} simplifies to {simplified:?}"
+                "shape {idx} at width {w} simplifies to {simplified:?} (linear: {linear})"
             );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_linear_simplification_setting() -> Result<()> {
+    let ctx = Context::new();
+    assert!(ctx.linear_simplification());
+    let a = ctx.bvs("a", 32)?;
+    let b = ctx.bvs("b", 32)?;
+    let sum = ctx.sub(ctx.add(&a, &b)?, &b)?;
+    let low = ctx.extract(ctx.add(ctx.xor2(&a, &b)?, bvv(&ctx, 1, 32))?, 7, 0)?;
+    let narrowed = ctx.add(
+        ctx.xor2(ctx.extract(&a, 7, 0)?, ctx.extract(&b, 7, 0)?)?,
+        bvv(&ctx, 1, 8),
+    )?;
+
+    // each setting gives its own forms, and a form cached under the other setting is not reused
+    for linear in [false, true, false, true] {
+        assert_eq!(ctx.set_linear_simplification(linear), !linear);
+        if linear {
+            assert_eq!(sum.simplify()?, a);
+            assert_eq!(low.simplify()?, low);
+            // a parent whose children were simplified under the other setting
+            assert_eq!(ctx.neg(&sum)?.simplify()?, ctx.neg(&a)?);
+            assert_eq!(ctx.not(&narrowed)?.simplify()?, ctx.not(&narrowed)?);
+        } else {
+            assert_eq!(sum.simplify()?, sum);
+            assert_eq!(low.simplify()?, narrowed);
+            assert_eq!(ctx.neg(&sum)?.simplify()?, ctx.neg(&sum)?);
+            assert_eq!(ctx.not(&low)?.simplify()?, ctx.not(&narrowed)?);
         }
     }
     Ok(())

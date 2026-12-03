@@ -105,6 +105,62 @@ fn is_false(expr: Bool) -> Result<bool, ClaripyError> {
     Ok(expr.inner.simplify()?.is_false())
 }
 
+/// Whether linear simplification is enabled.
+#[pyfunction]
+fn get_linear_simplification() -> bool {
+    ast::GLOBAL_CONTEXT.linear_simplification()
+}
+
+/// Enable or disable linear simplification for every AST of the process, and return the previous setting.
+///
+/// Linear simplification changes two rewrites of the simplifier.
+///
+/// - Linear term cancellation. The simplifier flattens a chain of additions, subtractions, negations and
+///   multiplications by a constant into a sum of terms with coefficients and merges equal terms, so `x + x`
+///   becomes `x * 2` and `(k - (c + y)) + y + c` becomes `k`.
+/// - Wide arithmetic under an extract. Without linear simplification, `(a + b)[n:0]` always becomes
+///   `a[n:0] + b[n:0]`. With linear simplification, the simplifier keeps the wide sum unless every operand
+///   is a leaf or a zero or sign extension.
+///
+/// Expressions that were built under the other setting keep their structure until they are simplified again.
+#[pyfunction]
+fn set_linear_simplification(enabled: bool) -> bool {
+    ast::GLOBAL_CONTEXT.set_linear_simplification(enabled)
+}
+
+/// A context manager that sets linear simplification to `enabled`, and restores the previous setting on
+/// exit. See `set_linear_simplification`.
+#[pyclass(name = "linear_simplification", module = "angr.rustylib.claripy")]
+struct LinearSimplification {
+    enabled: bool,
+    previous: Vec<bool>,
+}
+
+#[pymethods]
+impl LinearSimplification {
+    #[new]
+    #[pyo3(signature = (enabled = true))]
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            previous: Vec::new(),
+        }
+    }
+
+    fn __enter__(&mut self) {
+        self.previous
+            .push(ast::GLOBAL_CONTEXT.set_linear_simplification(self.enabled));
+    }
+
+    #[pyo3(signature = (*_args))]
+    fn __exit__(&mut self, _args: &Bound<'_, pyo3::types::PyTuple>) -> bool {
+        if let Some(previous) = self.previous.pop() {
+            ast::GLOBAL_CONTEXT.set_linear_simplification(previous);
+        }
+        false
+    }
+}
+
 /// Populate the `claripy` module. Its canonical home is
 /// `angr.rustylib.claripy` (pickled objects reference these paths);
 /// `angr/__init__.py` additionally aliases it as `angr.claripy`. There is
@@ -273,6 +329,9 @@ pub fn claripy(py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_minimize_boolean, m)?)?;
     m.add_function(wrap_pyfunction!(is_true, m)?)?;
     m.add_function(wrap_pyfunction!(is_false, m)?)?;
+    m.add_function(wrap_pyfunction!(get_linear_simplification, m)?)?;
+    m.add_function(wrap_pyfunction!(set_linear_simplification, m)?)?;
+    m.add_class::<LinearSimplification>()?;
     m.add_function(wrap_pyfunction!(ast::bool::ite_cases, m)?)?;
     m.add_function(wrap_pyfunction!(ast::bool::reverse_ite_cases, m)?)?;
     m.add_function(wrap_pyfunction!(ast::bool::ite_dict, m)?)?;

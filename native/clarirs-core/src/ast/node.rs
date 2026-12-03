@@ -32,6 +32,8 @@ pub struct AstNode<'c> {
     pub(crate) simplified: AtomicU64,
     /// Whether computing `simplified` met a division by a zero constant.
     pub(crate) simplified_dbz: AtomicBool,
+    /// Whether `simplified` was computed with linear simplification.
+    pub(crate) simplified_linear: AtomicBool,
     /// The known bits. The simplifier computes the known bits on demand.
     pub(crate) known: KnownSlot,
 }
@@ -100,6 +102,7 @@ impl<'c> AstNode<'c> {
             has_blocking_annotations,
             simplified: AtomicU64::new(0),
             simplified_dbz: AtomicBool::new(false),
+            simplified_linear: AtomicBool::new(false),
             known: KnownSlot::default(),
         }
     }
@@ -149,6 +152,7 @@ impl<'c> AstNode<'c> {
             has_blocking_annotations,
             simplified: AtomicU64::new(0),
             simplified_dbz: AtomicBool::new(false),
+            simplified_linear: AtomicBool::new(false),
             known: KnownSlot::default(),
         })
     }

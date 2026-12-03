@@ -141,6 +141,31 @@ def excavate_ite[T: Base](expr: T) -> T: ...
 def minimize_boolean(expr: Bool, max_predicates: int = 8) -> Bool: ...
 def is_true(expr: Bool | bool) -> bool: ...
 def is_false(expr: Bool | bool) -> bool: ...
+def get_linear_simplification() -> bool: ...
+def set_linear_simplification(enabled: bool) -> bool:
+    """
+    Enable or disable linear simplification for every AST of the process, and return the previous setting.
+
+    Linear simplification changes two rewrites of the simplifier.
+
+    - Linear term cancellation. The simplifier flattens a chain of additions, subtractions, negations and
+      multiplications by a constant into a sum of terms with coefficients and merges equal terms, so `x + x`
+      becomes `x * 2` and `(k - (c + y)) + y + c` becomes `k`.
+    - Wide arithmetic under an extract. Without linear simplification, `(a + b)[n:0]` always becomes
+      `a[n:0] + b[n:0]`. With linear simplification, the simplifier keeps the wide sum unless every operand
+      is a leaf or a zero or sign extension.
+
+    Expressions that were built under the other setting keep their structure until they are simplified again.
+    """
+
+class linear_simplification:
+    """
+    A context manager that sets linear simplification to `enabled`, and restores the previous setting on exit.
+    """
+
+    def __init__(self, enabled: bool = True) -> None: ...
+    def __enter__(self) -> None: ...
+    def __exit__(self, *args: object) -> bool: ...
 
 __all__ = [
     "BV",
@@ -257,14 +282,17 @@ __all__ = [
     "fpToIEEEBV",
     "fpToSBV",
     "fpToUBV",
+    "get_linear_simplification",
     "intersection",
     "is_false",
     "is_true",
     "ite_cases",
     "ite_dict",
+    "linear_simplification",
     "minimize_boolean",
     "replace",
     "reverse_ite_cases",
+    "set_linear_simplification",
     "simplify",
     "solver",
     "true",
