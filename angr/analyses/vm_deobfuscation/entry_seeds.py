@@ -172,8 +172,13 @@ def seed_scan(irsb: pyvex.IRSB, vip_off: int, arch, entry_operands=()) -> tuple[
             addr_use(stmt.addr)
         elif isinstance(stmt, pyvex.stmt.Put):
             v = val(stmt.data)
-            if stmt.offset in gprs and stmt.offset not in written and v.base is not None and \
-                    v.base[0] == stmt.offset and v.base[1]:
+            if (
+                stmt.offset in gprs
+                and stmt.offset not in written
+                and v.base is not None
+                and v.base[0] == stmt.offset
+                and v.base[1]
+            ):
                 # `reg = reg +/- c` is a push or a pop
                 adjusted.add(stmt.offset)
             size = pyvex.const.get_type_size(stmt.data.result_type(irsb.tyenv)) // 8
@@ -198,7 +203,7 @@ def seed_scan(irsb: pyvex.IRSB, vip_off: int, arch, entry_operands=()) -> tuple[
 
 def _sp_distance(state, value) -> int | None:
     """Return `value - sp` at entry if the difference is a constant structurally."""
-    d = (value - state.regs.sp)
+    d = value - state.regs.sp
     if d.symbolic:
         d = claripy.simplify(d)
     if d.symbolic:
@@ -348,7 +353,6 @@ def encode_seeds(seeds: dict | None, enc_int) -> list | None:
     if not seeds:
         return None
     return [[k[0], k[1], k[2], enc_int(v)] for k, v in sorted(seeds.items())]
-
 
 
 def seeded_fold_enabled(project) -> bool:

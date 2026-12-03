@@ -123,10 +123,16 @@ class TestVMSlotVersions(unittest.TestCase):
             4,
             statements=[
                 Assignment(
-                    11, _stack(2, -80), BinaryOp(12, "Div", [_stack(3, -32), Const(13, 10, 64)], bits=64), ins_addr=0x400020
+                    11,
+                    _stack(2, -80),
+                    BinaryOp(12, "Div", [_stack(3, -32), Const(13, 10, 64)], bits=64),
+                    ins_addr=0x400020,
                 ),
                 Assignment(
-                    14, _stack(4, -32), BinaryOp(15, "Div", [_stack(3, -32), Const(16, 10, 64)], bits=64), ins_addr=0x400021
+                    14,
+                    _stack(4, -32),
+                    BinaryOp(15, "Div", [_stack(3, -32), Const(16, 10, 64)], bits=64),
+                    ins_addr=0x400021,
                 ),
                 Jump(17, Const(18, 0x400010, 64), ins_addr=0x400022),
             ],
@@ -360,12 +366,16 @@ class TestVMSlotVersions(unittest.TestCase):
         cond = ConditionalJump(1, _stack(9, -64), Const(2, 0x400010, 64), Const(3, 0x400020, 64), ins_addr=0x400000)
         a = Block(0x400000, 4, statements=[cond])
         store = SideEffectStatement(
-            4, Call(5, Const(6, 0x500000, 64), args=[_ref(_stack(1, -32))], bits=64), ins_addr=0x400010,
+            4,
+            Call(5, Const(6, 0x500000, 64), args=[_ref(_stack(1, -32))], bits=64),
+            ins_addr=0x400010,
             clobber_stack_defs=[2, -32, 64],
         )
         b = Block(0x400010, 4, statements=[store, Jump(7, Const(8, 0x400030, 64), ins_addr=0x400011)])
         c = Block(0x400020, 4, statements=[Jump(9, Const(10, 0x400030, 64), ins_addr=0x400020)])
-        phi = Assignment(11, _stack(3, -32), Phi(12, 64, [((0x400010, 0), _stack(2, -32)), ((0x400020, 0), _stack(2, -32))]))
+        phi = Assignment(
+            11, _stack(3, -32), Phi(12, 64, [((0x400010, 0), _stack(2, -32)), ((0x400020, 0), _stack(2, -32))])
+        )
         d = Block(0x400030, 4, statements=[phi, Return(13, [_stack(3, -32)], ins_addr=0x400030)])
         graph = networkx.DiGraph([(a, b), (a, c), (b, d), (c, d)])
         _clinic()._materialize_store_defined_versions(graph)

@@ -1,5 +1,6 @@
 # pylint:disable=missing-class-docstring,no-self-use
 """Translate AIL expressions into claripy, so that tests can prove with the solver that rewrites are equivalent."""
+
 from __future__ import annotations
 
 import archinfo

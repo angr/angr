@@ -144,7 +144,12 @@ class TestSignOverflowCompare(unittest.TestCase):
         assert self.lt.optimize(ne(self._sign(d), self._sign(self._add_ov(x, y, d)))) is None
         ov = self._add_ov(x, y, s)
         either = self._bin("LogicalOr", self._sign(s), self._sign(ov), 1)
-        assert self.lt.optimize(self._bin("LogicalAnd", either, self._bin("LogicalOr", self._sign(s, True), self._sign(ov), 1), 1)) is None
+        assert (
+            self.lt.optimize(
+                self._bin("LogicalAnd", either, self._bin("LogicalOr", self._sign(s, True), self._sign(ov), 1), 1)
+            )
+            is None
+        )
         assert self.lt.optimize(ne(self._bin("CmpLT", s, self._c(0, 32), 1), self._sign(ov))) is None
         assert self.lt.optimize(ne(self._bin("CmpLT", s, self._c(1, 32), 1, signed=True), self._sign(ov))) is None
 

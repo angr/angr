@@ -60,7 +60,9 @@ class TestFlagsWord(unittest.TestCase):
         m = Manager()
         deps = [Register(m.next_atom(), off, 32) for off in (16, 24, 32)]
         for op_v in sorted({**_FAMILIES["X86"], 0: None}):
-            ccall = VEXCCallExpression(m.next_atom(), "x86g_calculate_eflags_all", (Const(m.next_atom(), op_v, 32), *deps), 32)
+            ccall = VEXCCallExpression(
+                m.next_atom(), "x86g_calculate_eflags_all", (Const(m.next_atom(), op_v, 32), *deps), 32
+            )
             z, o = known_bits(ccall)
             ref = to_claripy(ccall)
             s = claripy.Solver()
@@ -73,12 +75,17 @@ class TestFlagsWord(unittest.TestCase):
         opt = ExpandMaskedFlagsWord(proj, proj.kb, m)
         deps = [Register(m.next_atom(), off, 32) for off in (16, 24, 32)]
         for op_v in (3, 6, 15, 18, 24, 27):
-            ccall = VEXCCallExpression(m.next_atom(), "x86g_calculate_eflags_all", (Const(m.next_atom(), op_v, 32), *deps), 32)
+            ccall = VEXCCallExpression(
+                m.next_atom(), "x86g_calculate_eflags_all", (Const(m.next_atom(), op_v, 32), *deps), 32
+            )
             expr = BinaryOp(m.next_atom(), "And", [ccall, Const(m.next_atom(), 0x40, 32)], False, bits=32)
             out = opt.optimize(expr)
             assert out is not None and equivalent(expr, out), op_v
         # the whole word and bits outside the flags stay a ccall
-        assert opt.optimize(BinaryOp(m.next_atom(), "And", [ccall, Const(m.next_atom(), 0x10000, 32)], False, bits=32)) is None
+        assert (
+            opt.optimize(BinaryOp(m.next_atom(), "And", [ccall, Const(m.next_atom(), 0x10000, 32)], False, bits=32))
+            is None
+        )
 
     def test_masked_flags_word_from_block_local_definition(self):
         proj = angr.load_shellcode(b"\x90", "X86")
@@ -126,8 +133,22 @@ class TestFlagsWord(unittest.TestCase):
         c = lambda v: Const(m.next_atom(), v, 32)
         v = lambda i: VirtualVariable(m.next_atom(), i, 32, VirtualVariableCategory.TMP, oident=i)
         ccall = VEXCCallExpression(m.next_atom(), "x86g_calculate_eflags_all", (c(6), v(1), c(1), c(0)), 32)
-        image = BinaryOp(m.next_atom(), "Or", [BinaryOp(m.next_atom(), "Or", [v(2), c(0x202)], False, bits=32), c(0x200000)], False, bits=32)
-        a = Block(0x10, 1, statements=[Assignment(m.next_atom(), v(2), ccall), Assignment(m.next_atom(), v(3), image), Assignment(m.next_atom(), v(4), v(3))])
+        image = BinaryOp(
+            m.next_atom(),
+            "Or",
+            [BinaryOp(m.next_atom(), "Or", [v(2), c(0x202)], False, bits=32), c(0x200000)],
+            False,
+            bits=32,
+        )
+        a = Block(
+            0x10,
+            1,
+            statements=[
+                Assignment(m.next_atom(), v(2), ccall),
+                Assignment(m.next_atom(), v(3), image),
+                Assignment(m.next_atom(), v(4), v(3)),
+            ],
+        )
         b = Block(0x20, 1, statements=[Assignment(m.next_atom(), v(5), v(3))])
         phi = Phi(m.next_atom(), 32, [((0x10, 0), v(4)), ((0x20, 0), v(5))])
         j = Block(0x30, 1, statements=[Assignment(m.next_atom(), v(6), phi)])

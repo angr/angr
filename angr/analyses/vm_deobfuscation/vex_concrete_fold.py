@@ -437,8 +437,11 @@ def seeded_fold_tmps(project, irsb: pyvex.IRSB, seeds: dict, label, volatile_pag
         l.debug("Cannot execute block %#x from its entry seeds; not folding it", irsb.addr, exc_info=True)
         return None
     (v0, a0, w0), (v1, a1, _) = runs
-    if isinstance(label, int) and in_bc(label) and \
-            label not in w0 | {vip[1]} | {a for a in a0.values() if a is not None and in_bc(a)}:
+    if (
+        isinstance(label, int)
+        and in_bc(label)
+        and label not in w0 | {vip[1]} | {a for a in a0.values() if a is not None and in_bc(a)}
+    ):
         return None
     sp0, sp1 = _STACK_POINTERS
     addr_tmps, uses = _address_uses(irsb)
@@ -466,7 +469,9 @@ def seeded_fold_tmps(project, irsb: pyvex.IRSB, seeds: dict, label, volatile_pag
     while changed:
         changed = False
         for t in list(slice_):
-            if not all((u[0] == "addr" and u[1] in roots) or (u[0] == "def" and u[1] in slice_) for u in uses.get(t, ())):
+            if not all(
+                (u[0] == "addr" and u[1] in roots) or (u[0] == "def" and u[1] in slice_) for u in uses.get(t, ())
+            ):
                 slice_.discard(t)
                 changed = True
     statements = list(irsb.statements)

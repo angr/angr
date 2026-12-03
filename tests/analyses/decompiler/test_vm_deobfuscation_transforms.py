@@ -110,7 +110,14 @@ class _Host(VMDeobfuscationSimplifierMixin):
 
 class TestFoldConstantBranches(unittest.TestCase):
     def _graph(self, cond, false_target=0x400020):
-        head = Block(0x400000, 4, statements=[_label(0x400000), ConditionalJump(next(_ids), cond, _c(0x400010), _c(false_target), ins_addr=0x400000)])
+        head = Block(
+            0x400000,
+            4,
+            statements=[
+                _label(0x400000),
+                ConditionalJump(next(_ids), cond, _c(0x400010), _c(false_target), ins_addr=0x400000),
+            ],
+        )
         a = Block(0x400010, 1, statements=[Return(next(_ids), [], ins_addr=0x400010)])
         b = Block(0x400020, 1, statements=[Return(next(_ids), [], ins_addr=0x400020)])
         graph = networkx.DiGraph([(head, a), (head, b)])
@@ -264,9 +271,7 @@ class TestVMDecompilerPasses(unittest.TestCase):
         proj = angr.load_shellcode(self.CODE + b"\xc3", arch="amd64", load_address=0x400000)
         proj.hook(0x400100, angr.SIM_PROCEDURES["libc"]["puts"]())
         cfg = proj.analyses.CFGFast(normalize=True, function_starts=[0x400000])
-        dec = proj.analyses.Decompiler(
-            proj.kb.functions[0x400000], cfg=cfg.model, vm_deobfuscation=vm, fail_fast=True
-        )
+        dec = proj.analyses.Decompiler(proj.kb.functions[0x400000], cfg=cfg.model, vm_deobfuscation=vm, fail_fast=True)
         assert dec.codegen is not None and dec.codegen.text is not None
         return dec.codegen.text
 

@@ -21,8 +21,13 @@ CALLEE = 0x2000
 
 def _block(arch, addr, stmts, types, nxt, jumpkind):
     return pyvex.IRSB.empty_block(
-        arch, addr, statements=[pyvex.stmt.IMark(addr, 4, 0), *stmts], tyenv=pyvex.block.IRTypeEnv(arch, types=types),
-        nxt=pyvex.expr.Const(pyvex.const.U64(nxt)), jumpkind=jumpkind, size=4,
+        arch,
+        addr,
+        statements=[pyvex.stmt.IMark(addr, 4, 0), *stmts],
+        tyenv=pyvex.block.IRTypeEnv(arch, types=types),
+        nxt=pyvex.expr.Const(pyvex.const.U64(nxt)),
+        jumpkind=jumpkind,
+        size=4,
     )
 
 
@@ -66,8 +71,14 @@ class TestWholeDaeAcrossHookedCalls(unittest.TestCase):
         # The VM exit then calls, and the re-entry pushes rbx.
         get_rcx = pyvex.stmt.WrTmp(0, pyvex.expr.Get(self._reg("rcx"), "Ity_I64"))
         exit_puts, _ = self._run(
-            [get_rcx, pyvex.stmt.Put(pyvex.expr.RdTmp(0), self._reg("rbx")), pyvex.stmt.Put(pyvex.expr.RdTmp(0), self._reg("r11"))],
-            ["Ity_I64"], self._push("rbx"), ["Ity_I64", "Ity_I64"],
+            [
+                get_rcx,
+                pyvex.stmt.Put(pyvex.expr.RdTmp(0), self._reg("rbx")),
+                pyvex.stmt.Put(pyvex.expr.RdTmp(0), self._reg("r11")),
+            ],
+            ["Ity_I64"],
+            self._push("rbx"),
+            ["Ity_I64", "Ity_I64"],
         )
         assert self._reg("rbx") in exit_puts
         # the call clobbers r11, so the definition of r11 is still dead
@@ -78,8 +89,10 @@ class TestWholeDaeAcrossHookedCalls(unittest.TestCase):
         # cc_dep1 in between. The cc_op write of the re-entry only reaches the exit of the function.
         get_rcx = pyvex.stmt.WrTmp(0, pyvex.expr.Get(self._reg("rcx"), "Ity_I64"))
         exit_puts, entry_puts = self._run(
-            [get_rcx, pyvex.stmt.Put(pyvex.expr.RdTmp(0), self._reg("cc_dep1"))], ["Ity_I64"],
-            [*self._push("cc_dep1"), pyvex.stmt.Put(pyvex.expr.RdTmp(0), self._reg("cc_op"))], ["Ity_I64", "Ity_I64"],
+            [get_rcx, pyvex.stmt.Put(pyvex.expr.RdTmp(0), self._reg("cc_dep1"))],
+            ["Ity_I64"],
+            [*self._push("cc_dep1"), pyvex.stmt.Put(pyvex.expr.RdTmp(0), self._reg("cc_op"))],
+            ["Ity_I64", "Ity_I64"],
         )
         assert self._reg("cc_dep1") not in exit_puts
         assert self._reg("cc_op") not in entry_puts

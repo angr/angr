@@ -58,7 +58,14 @@ class TestAndMultipleConditionsIdx(unittest.TestCase):
             merge_b_addr, 1, statements=[Label(None, "Lm"), Return(None, [], ins_addr=merge_b_addr)], idx=merge_b_idx
         )
         graph = networkx.DiGraph(
-            [(node, body_a), (node, merge_a), (body_a, merge_a), (merge_a, body_b), (merge_a, merge_b), (body_b, merge_b)]
+            [
+                (node, body_a),
+                (node, merge_a),
+                (body_a, merge_a),
+                (merge_a, body_b),
+                (merge_a, merge_b),
+                (body_b, merge_b),
+            ]
         )
         VMDeobfuscationSimplifierMixin.and_multiple_conditions(SimpleNamespace(_ail_manager=ailment.Manager()), graph)
         return next(b for b in graph if b.addr == 0x1000)

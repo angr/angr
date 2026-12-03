@@ -194,6 +194,7 @@ class MBATemplateSimplifier:
             return None
 
         self.candidates += 1
+
         def evaluate_target(concrete):
             return self._to_claripy(expr, dict(zip(names, concrete)), bits)
 
@@ -677,9 +678,7 @@ class ComposedMBASimplifier:
         if any(w is None for w in widths):
             return None
         widths = [self._effective_width(expr, names, widths, i) for i in range(len(names))]
-        self.narrowed = any(
-            w < self._input_widths[n] for n, w in zip(names, widths)
-        )
+        self.narrowed = any(w < self._input_widths[n] for n, w in zip(names, widths))
         space = 1
         for w in widths:
             space *= 1 << w
@@ -758,7 +757,6 @@ class ComposedMBASimplifier:
             return int(name.split("|")[-1].split("b}")[0]) * 8
         except ValueError:
             return None
-
 
     #
     # synthesis from composed behaviour

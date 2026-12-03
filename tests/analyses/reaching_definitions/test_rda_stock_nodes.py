@@ -15,7 +15,7 @@ from angr.knowledge_plugins.cfg import CFGNode
 from angr.knowledge_plugins.key_definitions.constants import OP_AFTER, OP_BEFORE
 
 # mov rax, 1; add rax, rbx; cmp rax, 5; jne +2; xor ecx, ecx; ret
-CODE = bytes.fromhex("48c7c001000000" "4801d8" "4883f805" "7502" "31c9" "c3")
+CODE = bytes.fromhex("48c7c0010000004801d84883f805750231c9c3")
 ADDR = 0x400000
 
 
@@ -67,9 +67,7 @@ class TestRDAStockNodes(TestCase):
         assert all(type(n) is CFGNode for n in graph)  # pylint:disable=unidiomatic-typecheck
 
         points = [("node", ADDR, OP_BEFORE), ("node", ADDR, OP_AFTER)]
-        rd = proj.analyses.ReachingDefinitions(
-            cfg.kb.functions[ADDR], func_graph=graph, observation_points=points
-        )
+        rd = proj.analyses.ReachingDefinitions(cfg.kb.functions[ADDR], func_graph=graph, observation_points=points)
         assert set(rd.observed_results) == set(points)
         assert all(d.codeloc.block_id is None for d in rd.all_definitions if isinstance(d.codeloc, CodeLocation))
 

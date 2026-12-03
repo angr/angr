@@ -98,8 +98,10 @@ class _LinearForms:
         # We do not expand a stack variable.
         # A callee that writes through the address of the stack slot would make the expansion stale.
         src = None if vvar.was_stack else self.defs.get(vvar.varid)
-        if isinstance(src, (BinaryOp, VirtualVariable)) and src.bits == self.bits and (
-            isinstance(src, VirtualVariable) or (src.op in {"Add", "Sub"} and not src.floating_point)
+        if (
+            isinstance(src, (BinaryOp, VirtualVariable))
+            and src.bits == self.bits
+            and (isinstance(src, VirtualVariable) or (src.op in {"Add", "Sub"} and not src.floating_point))
         ):
             # this guard only stops a malformed graph, because SSA definitions do not depend on themselves
             self._visiting.add(vvar.varid)

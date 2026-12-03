@@ -30,9 +30,21 @@ from .values import TOP
 l = logging.getLogger(name=__name__)
 
 
-debug=False
+debug = False
 
-class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, SimEngineUnicorn, SuperFastpathMixin, TrackActionsMixin, SimInspectMixin, HeavyResilienceMixin, SootMixin, HeavyVEXMixin):
+
+class PropagatorEmulatedEngine(
+    SimEngineFailure,
+    SimEngineSyscall,
+    HooksMixin,
+    SimEngineUnicorn,
+    SuperFastpathMixin,
+    TrackActionsMixin,
+    SimInspectMixin,
+    HeavyResilienceMixin,
+    SootMixin,
+    HeavyVEXMixin,
+):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
@@ -43,7 +55,6 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
                 return True, resulting_arg[1]
 
         return False, resulting_arg[1]
-
 
     def _handle_vex_expr_Binop(self, expr: pyvex.IRExpr.Binop):
         result = self.check_args_is_top(expr)
@@ -65,7 +76,7 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
         return r
 
     def is_symbolized(self, expr):
-        if 'symbolified_expr' in expr.variables:
+        if "symbolified_expr" in expr.variables:
             return True
         else:
             return False
@@ -73,15 +84,14 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
     def _handle_vex_expr(self, expr: pyvex.expr.IRExpr):
         result = super()._handle_vex_expr(expr)
         simp_result = result[0]
-        code_loc = CodeLocation(self.irsb.addr, self.stmt_idx, block_id=self.state.globals['cur_block_id'])
+        code_loc = CodeLocation(self.irsb.addr, self.stmt_idx, block_id=self.state.globals["cur_block_id"])
 
-        cur_abstract_state = self.state.globals['abstract_state']()
-
+        cur_abstract_state = self.state.globals["abstract_state"]()
 
         if self.state.solver.symbolic(result[0]):
             skip = False
             for var in result[0].variables:
-                if var.startswith('precon_sp'):
+                if var.startswith("precon_sp"):
                     skip = True
                     break
 
@@ -94,16 +104,24 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
                     pass
 
         #### This is to deal with the late merging non constants
-        if not self.state.solver.symbolic(simp_result) and \
-                expr in cur_abstract_state._replacements[code_loc] and \
-                not cur_abstract_state.is_top(cur_abstract_state._replacements[code_loc][expr]) and \
-                cur_abstract_state._replacements[code_loc][expr].con.value != simp_result.args[0]:
-
+        if (
+            not self.state.solver.symbolic(simp_result)
+            and expr in cur_abstract_state._replacements[code_loc]
+            and not cur_abstract_state.is_top(cur_abstract_state._replacements[code_loc][expr])
+            and cur_abstract_state._replacements[code_loc][expr].con.value != simp_result.args[0]
+        ):
             cur_abstract_state._replacements[code_loc][expr] = cur_abstract_state.top(simp_result.size())
 
-        elif expr in cur_abstract_state._replacements[code_loc] and (cur_abstract_state.is_top(simp_result) or self.state.solver.symbolic(simp_result)):
+        elif expr in cur_abstract_state._replacements[code_loc] and (
+            cur_abstract_state.is_top(simp_result) or self.state.solver.symbolic(simp_result)
+        ):
             cur_abstract_state._replacements[code_loc][expr] = cur_abstract_state.top(simp_result.size())
-        elif expr not in cur_abstract_state._replacements[code_loc] and not self.state.solver.symbolic(simp_result) and not(isinstance(expr, pyvex.expr.Const)) and not cur_abstract_state.is_top(simp_result):
+        elif (
+            expr not in cur_abstract_state._replacements[code_loc]
+            and not self.state.solver.symbolic(simp_result)
+            and not (isinstance(expr, pyvex.expr.Const))
+            and not cur_abstract_state.is_top(simp_result)
+        ):
             const_class = pyvex.const.ty_to_const_class(expr.result_type(self.state.scratch.tyenv))
             if len(simp_result.args) > 2:
                 l.warning("Hmmm possible need to simplify the expr")
@@ -112,8 +130,9 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
                     const_class = DataSensitiveU64
                 elif const_class == pyvex.const.U32:
                     const_class = DataSensitiveU32
-                cur_abstract_state.add_replacement(code_loc, expr, pyvex.expr.Const(
-                    const_class(simp_result.args[0], expr.block_id)))
+                cur_abstract_state.add_replacement(
+                    code_loc, expr, pyvex.expr.Const(const_class(simp_result.args[0], expr.block_id))
+                )
             else:
                 cur_abstract_state.add_replacement(code_loc, expr, pyvex.expr.Const(const_class(simp_result.args[0])))
 
@@ -129,11 +148,9 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
                 pass
         result = super()._perform_vex_expr_Load((simplified_addr, addr[1]), ty, endness, **kwargs)
 
-
-
         # Check if the addr is a stack address, if so skip it
         merged_stack_address = None
-        var_dict ={}
+        var_dict = {}
         for var in addr[0].variables:
             if var.startswith("state_merge"):
                 var_dict["state_merge"] = True
@@ -151,7 +168,7 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
         save = False
         var_ast_list = []
 
-        conc_addrs = self.state.partial_symbolic_constraint_solver.eval_upto(addr[0],5)
+        conc_addrs = self.state.partial_symbolic_constraint_solver.eval_upto(addr[0], 5)
         ast_addrs = []
         for con_addr in conc_addrs:
             ast_addrs.append(claripy.BVV(con_addr, addr[0].size()))
@@ -159,13 +176,20 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
         conc_addrs = ast_addrs
 
         if len(conc_addrs) < 5:
-            if isinstance(result[0].args[0], str) and result[0].args[0].startswith('symbolic_read_unconstrained_') and not merged_stack_address:
+            if (
+                isinstance(result[0].args[0], str)
+                and result[0].args[0].startswith("symbolic_read_unconstrained_")
+                and not merged_stack_address
+            ):
                 if not self.state.solver.symbolic(simplified_addr):
                     return result
                 save = True
                 for ast in simplified_addr.leaf_asts():
-                    if isinstance(ast.args[0], str) and not ast.args[0].startswith('precon') and ast.args[0] not in \
-                            self.state.globals['replaced_asts_str']:
+                    if (
+                        isinstance(ast.args[0], str)
+                        and not ast.args[0].startswith("precon")
+                        and ast.args[0] not in self.state.globals["replaced_asts_str"]
+                    ):
                         var_ast_list.append(ast)
                 if not save:
                     poss_addrs = self.state.partial_symbolic_constraint_solver.eval_upto(addr[0], 5)
@@ -181,56 +205,109 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
 
                         for ast in simplified_addr.leaf_asts():
                             if self.state.solver.symbolic(ast):
-                                if ast.args[0] not in self.state.globals['replaced_asts_str']:
+                                if ast.args[0] not in self.state.globals["replaced_asts_str"]:
                                     var_ast_list.append(ast)
 
         if len(var_ast_list) > 1:
             l.debug("More than one variables? which one to save.... maybe both")
 
         if save:
-
             loaded_values = []
             for conc_addr in conc_addrs:
-                loaded_value = self.state.memory.load(conc_addr, self._ty_to_bytes(ty),
-                                                      endness=self.state.arch.memory_endness)
+                loaded_value = self.state.memory.load(
+                    conc_addr, self._ty_to_bytes(ty), endness=self.state.arch.memory_endness
+                )
                 loaded_values.append(loaded_value)
 
             if len(conc_addrs) == 1 or len(conc_addrs) > 2:
                 l.warning("Unexpected state")
             else:
                 l.warning("Unexpected state")
-                state_split_cond = claripy.BoolS('mba_state_split_cond')
-                self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr[0], claripy.If(state_split_cond, conc_addrs[0], conc_addrs[1]))
-                self.state.partial_symbolic_constraint_solver._solver.add_replacement(result[0], claripy.If(state_split_cond, loaded_values[0], loaded_values[1]))
+                state_split_cond = claripy.BoolS("mba_state_split_cond")
+                self.state.partial_symbolic_constraint_solver._solver.add_replacement(
+                    addr[0], claripy.If(state_split_cond, conc_addrs[0], conc_addrs[1])
+                )
+                self.state.partial_symbolic_constraint_solver._solver.add_replacement(
+                    result[0], claripy.If(state_split_cond, loaded_values[0], loaded_values[1])
+                )
 
                 ## This to add addrs which are of the following form mba+offset, mba+4
-                if addr[0].op in ["__add__","__sub__"]:
+                if addr[0].op in ["__add__", "__sub__"]:
                     if len(addr[0].args) == 2:
                         if addr[0].args[0].depth == 1:
                             if addr[0].op == "__add__":
-                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr[0].args[1], claripy.If(state_split_cond, conc_addrs[0] - addr[0].args[0], conc_addrs[1] - addr[0].args[0]))
+                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(
+                                    addr[0].args[1],
+                                    claripy.If(
+                                        state_split_cond,
+                                        conc_addrs[0] - addr[0].args[0],
+                                        conc_addrs[1] - addr[0].args[0],
+                                    ),
+                                )
                             elif addr[0].op == "__sub__":
-                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr[0].args[1], claripy.If(state_split_cond, addr[0].args[0] - conc_addrs[0], addr[0].args[0] - conc_addrs[1]))
+                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(
+                                    addr[0].args[1],
+                                    claripy.If(
+                                        state_split_cond,
+                                        addr[0].args[0] - conc_addrs[0],
+                                        addr[0].args[0] - conc_addrs[1],
+                                    ),
+                                )
                         elif addr[0].args[1].depth == 1:
                             if addr[0].op == "__add__":
-                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr[0].args[0] ,claripy.If(state_split_cond, conc_addrs[0] - addr[0].args[1], conc_addrs[1] - addr[0].args[1]))
+                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(
+                                    addr[0].args[0],
+                                    claripy.If(
+                                        state_split_cond,
+                                        conc_addrs[0] - addr[0].args[1],
+                                        conc_addrs[1] - addr[0].args[1],
+                                    ),
+                                )
                             elif addr[0].op == "__sub__":
-                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr[0].args[0] ,claripy.If(state_split_cond, conc_addrs[0] + addr[0].args[1], conc_addrs[1] + addr[0].args[1]))
+                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(
+                                    addr[0].args[0],
+                                    claripy.If(
+                                        state_split_cond,
+                                        conc_addrs[0] + addr[0].args[1],
+                                        conc_addrs[1] + addr[0].args[1],
+                                    ),
+                                )
 
                     elif len(addr[0].args) == 3:
                         if addr[0].args[0].depth == 1:
                             if addr[0].op == "__add__":
-                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr[0].args[1] + addr[0].args[2], claripy.If(state_split_cond, conc_addrs[0] - addr[0].args[0], conc_addrs[1] - addr[0].args[0]))
+                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(
+                                    addr[0].args[1] + addr[0].args[2],
+                                    claripy.If(
+                                        state_split_cond,
+                                        conc_addrs[0] - addr[0].args[0],
+                                        conc_addrs[1] - addr[0].args[0],
+                                    ),
+                                )
                             elif addr[0].op == "__sub__":
                                 l.warning("Not implemented")
                         elif addr[0].args[1].depth == 1:
                             if addr[0].op == "__add__":
-                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr[0].args[0] + addr[0].args[2],claripy.If(state_split_cond, conc_addrs[0] - addr[0].args[1], conc_addrs[1] - addr[0].args[1]))
+                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(
+                                    addr[0].args[0] + addr[0].args[2],
+                                    claripy.If(
+                                        state_split_cond,
+                                        conc_addrs[0] - addr[0].args[1],
+                                        conc_addrs[1] - addr[0].args[1],
+                                    ),
+                                )
                             elif addr[0].op == "__sub__":
                                 l.warning("Not implemented")
                         elif addr[0].args[2].depth == 1:
                             if addr[0].op == "__add__":
-                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr[0].args[0] + addr[0].args[1],claripy.If(state_split_cond, conc_addrs[0] - addr[0].args[2], conc_addrs[1] - addr[0].args[2]))
+                                self.state.partial_symbolic_constraint_solver._solver.add_replacement(
+                                    addr[0].args[0] + addr[0].args[1],
+                                    claripy.If(
+                                        state_split_cond,
+                                        conc_addrs[0] - addr[0].args[2],
+                                        conc_addrs[1] - addr[0].args[2],
+                                    ),
+                                )
                             elif addr[0].op == "__sub__":
                                 l.warning("Not implemented")
 
@@ -241,23 +318,22 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
         # if blockid is None then it's probably some weird VEX instruction and we are still in the same block most likely
         if isinstance(expr, pyvex.expr.RdTmp):
             if expr.block_id:
-                self.state.globals['cur_block_id'] = expr.block_id
+                self.state.globals["cur_block_id"] = expr.block_id
         else:
             if expr.con.block_id:
-                self.state.globals['cur_block_id'] = expr.con.block_id
+                self.state.globals["cur_block_id"] = expr.con.block_id
 
     def _handle_vex_stmt_Exit(self, stmt):
         super()._handle_vex_stmt_Exit(stmt)
         if stmt.dst.block_id:
-            self.state.globals['cur_block_id'] = stmt.dst.block_id
+            self.state.globals["cur_block_id"] = stmt.dst.block_id
 
 
 class EmulatedCFGVisitor(GraphVisitor):
-
     def __init__(self, graph, start):
         super(EmulatedCFGVisitor, self).__init__()
         self._start = start
-        self.graph=graph
+        self.graph = graph
         self.reset()
 
     def startpoints(self):
@@ -272,13 +348,14 @@ class EmulatedCFGVisitor(GraphVisitor):
     def sort_nodes(self, nodes=None):
         sorted_nodes = GraphUtils.quasi_topological_sort_nodes(self.graph)
         if nodes is not None:
-            sorted_nodes = [ n for n in sorted_nodes if n in set(nodes) ]
+            sorted_nodes = [n for n in sorted_nodes if n in set(nodes)]
         return sorted_nodes
+
 
 # The base state
 
-class PropagatorState:
 
+class PropagatorState:
     def __init__(self, arch, replacements=None, concrete_states=None):
         self.arch = arch
         self.gpr_size = arch.bits // arch.byte_width  # size of the general-purpose registers
@@ -305,7 +382,6 @@ class PropagatorState:
                             if state._replacements[loc][var] != repl:
                                 state._replacements[loc][var] = TOP
         return state
-
 
     def add_replacement(self, codeloc, old, new):
         self._replacements[codeloc][old] = new
@@ -361,17 +437,18 @@ class PropagatorState:
         """
         ## This is for handling the initial concrete_states set with a list
         to_return = []
-        possible_successors =self.concrete_states
+        possible_successors = self.concrete_states
         for s in possible_successors:
-            if s.globals['cur_block_id'] == block_id:
+            if s.globals["cur_block_id"] == block_id:
                 to_return.append(s)
 
         return to_return
 
+
 # VEX state
 
-class PropagatorVEXState(PropagatorState):
 
+class PropagatorVEXState(PropagatorState):
     def __init__(self, arch, replacements=None, concrete_states=None):
         super().__init__(arch, replacements=replacements, concrete_states=concrete_states)
         # this mapping is used to decide which exprs to treat as symbolic in future analysis
@@ -383,11 +460,11 @@ class PropagatorVEXState(PropagatorState):
         return PropagatorVEXState(self.arch, replacements=self._replacements.copy())
 
     def merge(self, node, *all_states):
-        #here we merge the input states and the input replacements
-        #the replacements merge here is not what decides the fixed_point......... that happens in run_on_node
-        #the replacements merge here are just to carry the replacements from other states e.g. multiple states merging into one
+        # here we merge the input states and the input replacements
+        # the replacements merge here is not what decides the fixed_point......... that happens in run_on_node
+        # the replacements merge here are just to carry the replacements from other states e.g. multiple states merging into one
 
-        #Collect all concretes states for the current node from all the abstract states and merge them
+        # Collect all concretes states for the current node from all the abstract states and merge them
 
         conc_states_to_merge = []
         for state in all_states:
@@ -397,9 +474,9 @@ class PropagatorVEXState(PropagatorState):
 
         merged_concrete_states = []
         merged_concrete_state = None
-        states_on_same_sp =defaultdict(list)
+        states_on_same_sp = defaultdict(list)
 
-        #group states based on same stack pointer value
+        # group states based on same stack pointer value
         for cur_conc_state in conc_states_to_merge:
             states_on_same_sp[cur_conc_state.solver.eval_one(cur_conc_state.regs.sp)].append(cur_conc_state)
         # We have states which don't have matching stack pointer, so we should not be merging now
@@ -416,7 +493,6 @@ class PropagatorVEXState(PropagatorState):
                 merged_concrete_state = self._merge_concrete_states(merged_concrete_state, cur_conc_state)
             merged_concrete_states.append(merged_concrete_state)
 
-
         merged_replacements = defaultdict(dict)
         for loc, vars_ in all_states[-1]._replacements.items():
             merged_replacements[loc] = vars_.copy()
@@ -427,7 +503,9 @@ class PropagatorVEXState(PropagatorState):
         if merged_concrete_state is None:
             l.warning("Unexpected state")
 
-        return PropagatorVEXState(arch=self.arch, concrete_states=merged_concrete_states, replacements=merged_replacements), None
+        return PropagatorVEXState(
+            arch=self.arch, concrete_states=merged_concrete_states, replacements=merged_replacements
+        ), None
 
     def _merge_concrete_states(self, state0, state1):
         """
@@ -438,7 +516,26 @@ class PropagatorVEXState(PropagatorState):
         """
 
         state0.options.add(sim_options.MERGE_SOLVER_REPLACEMENTS)
-        merged_stuff = state0.merge(state1, plugin_whitelist=['inspect', 'preconstrainer', 'globals', 'mem', 'heap', 'regs', 'solver', 'callstack', 'history', 'fs', 'scratch', 'memory', 'registers', 'libc', 'partial_symbolic_constraint_solver'])
+        merged_stuff = state0.merge(
+            state1,
+            plugin_whitelist=[
+                "inspect",
+                "preconstrainer",
+                "globals",
+                "mem",
+                "heap",
+                "regs",
+                "solver",
+                "callstack",
+                "history",
+                "fs",
+                "scratch",
+                "memory",
+                "registers",
+                "libc",
+                "partial_symbolic_constraint_solver",
+            ],
+        )
         return merged_stuff[0]
 
     def add_replacement(self, codeloc, old, new):
@@ -485,11 +582,11 @@ class PropagatorVEXState(PropagatorState):
 
 # AIL state
 
-class PropagatorAILState(PropagatorState):
 
+class PropagatorAILState(PropagatorState):
     def __init__(self, arch, replacements=None):
         super().__init__(arch, replacements=replacements)
-        self._variables = { }  # variable to values
+        self._variables = {}  # variable to values
 
     def __repr__(self):
         return "<PropagatorAILState>"
@@ -553,13 +650,29 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
     - Writing values to a stack variable
     """
 
-    def __init__(self, func=None, block=None, func_graph=None, base_state=None, max_iterations=1,
-                 load_callback=None, stack_pointer_tracker=None, start=None, graph=None, iropt_level=None):
+    def __init__(
+        self,
+        func=None,
+        block=None,
+        func_graph=None,
+        base_state=None,
+        max_iterations=1,
+        load_callback=None,
+        stack_pointer_tracker=None,
+        start=None,
+        graph=None,
+        iropt_level=None,
+    ):
         graph_visitor = EmulatedCFGVisitor(graph, self.project.entry if start is None else start)
-        ForwardAnalysis.__init__(self, order_jobs=True, allow_merging=False, allow_state_merging=True,
-                                 allow_widening=False,
-                                 graph_visitor=graph_visitor)
-        self._graph=graph
+        ForwardAnalysis.__init__(
+            self,
+            order_jobs=True,
+            allow_merging=False,
+            allow_state_merging=True,
+            allow_widening=False,
+            graph_visitor=graph_visitor,
+        )
+        self._graph = graph
         self._base_state = base_state
         self._function = func
         self._max_iterations = max_iterations
@@ -567,15 +680,15 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
         self._stack_pointer_tracker = stack_pointer_tracker  # only used when analyzing AIL functions
         self._iropt_level = iropt_level
         self._node_iterations = defaultdict(int)
-        self._states = { }
+        self._states = {}
         self.replacements = {}
         self.symbolic_expr_locations_blockwise = {}
         self._engine_ail = None
-        self._engine= PropagatorEmulatedEngine(project=self.project)
+        self._engine = PropagatorEmulatedEngine(project=self.project)
         self._analyze()
         self._initial_state = None
 
-        #Merge all replacements from nodes that do not have any successors
+        # Merge all replacements from nodes that do not have any successors
         for node in graph.nodes():
             succs = graph.successors(node)
             if len(list(succs)) == 0:
@@ -585,7 +698,7 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
                     self._merge_replacements(self.replacements, cur_abstract_state._replacements)
                     l.debug("Merged the replacements of %s", node)
 
-        #Get all the symbolic locations
+        # Get all the symbolic locations
         for loc, vars_ in self.replacements.items():
             for var, repl in vars_.items():
                 if PropagatorState.is_top(repl):
@@ -594,12 +707,14 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
                     else:
                         self.symbolic_expr_locations_blockwise[loc] = [var]
 
-
-        for key,value in self._states.items():
+        for key, value in self._states.items():
             self._states[key] = None
 
-        l.debug("%d symbolic expression locations, %d replacements",
-                len(self.symbolic_expr_locations_blockwise), len(self.replacements))
+        l.debug(
+            "%d symbolic expression locations, %d replacements",
+            len(self.symbolic_expr_locations_blockwise),
+            len(self.replacements),
+        )
 
     #
     # Main analysis routines
@@ -615,7 +730,7 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
         if not node.input_state:
             # This is for nodes that do not have any concrete state yet
             return PropagatorVEXState(arch=self.project.arch, concrete_states=[])
-        node.input_state.globals['cur_block_id'] = node.block_id
+        node.input_state.globals["cur_block_id"] = node.block_id
         if isinstance(node, ailment.Block):
             # AIL
             state = PropagatorAILState(arch=self.project.arch)
@@ -650,7 +765,6 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
             else:
                 abstract_state = PropagatorVEXState(arch=self.project.arch)
 
-
         else:
             # clear self._initial_state so that we *do not* run this optimization again!
             self._initial_state = None
@@ -658,13 +772,12 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
         all_successors = defaultdict(list)
         changed = False
 
-
         for conc_state in concrete_states:
             block_key = node.block_id
 
-            conc_state.globals['abstract_state'] = weakref.ref(abstract_state)
-            conc_state.globals['cur_block_id'] = block_key
-            conc_state.globals['cur_iter'] = self._node_iterations[block_key]
+            conc_state.globals["abstract_state"] = weakref.ref(abstract_state)
+            conc_state.globals["cur_block_id"] = block_key
+            conc_state.globals["cur_iter"] = self._node_iterations[block_key]
             engine = self._engine
             sim_successors = engine.process(conc_state, opt_level=self._iropt_level, irsb=node.irsb)
 
@@ -684,27 +797,33 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
                     for succ in self.graph.successors(node):
                         new_state = sim_successors.unconstrained_successors[0].copy()
                         new_state.regs.ip = claripy.BVV(succ.addr, new_state.arch.bits)
-                        new_sim_successors.add_successor(new_state, succ.addr,
-                                                         new_state.scratch.guard,
-                                                         new_state.history.jumpkind, True,
-                                                         new_state.scratch.exit_stmt_idx,
-                                                         new_state.scratch.exit_ins_addr,
-                                                         new_state.scratch.source)
+                        new_sim_successors.add_successor(
+                            new_state,
+                            succ.addr,
+                            new_state.scratch.guard,
+                            new_state.history.jumpkind,
+                            True,
+                            new_state.scratch.exit_stmt_idx,
+                            new_state.scratch.exit_ins_addr,
+                            new_state.scratch.source,
+                        )
 
                     sim_successors = new_sim_successors
-                    sim_successors.artifacts['irsb_direct_next'] = True
+                    sim_successors.artifacts["irsb_direct_next"] = True
 
                 for succ in sim_successors.all_successors:
                     for graph_succ in self._graph.successors(node):
                         if succ.addr == graph_succ.addr:
-                            succ.globals['cur_block_id'] = graph_succ.block_id
+                            succ.globals["cur_block_id"] = graph_succ.block_id
 
                 symbolic_sim_successors = sim_successors
 
             else:
-
-                if len(sim_successors.unconstrained_successors) == 1 and len(sim_successors.all_successors) == 1 and len(list(self.graph.successors(node))) !=0:
-
+                if (
+                    len(sim_successors.unconstrained_successors) == 1
+                    and len(sim_successors.all_successors) == 1
+                    and len(list(self.graph.successors(node))) != 0
+                ):
                     new_states = []
                     uncon_succ = sim_successors.unconstrained_successors[0]
                     poss_target = uncon_succ.regs.ip
@@ -725,34 +844,51 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
 
                         uncon_succ.regs.ip = poss_target
 
-                        new_sim_successors.add_successor(uncon_succ, uncon_succ.partial_symbolic_constraint_solver.eval_one(uncon_succ.scratch.target),
-                                                         uncon_succ.scratch.guard,
-                                                         uncon_succ.history.jumpkind, True,
-                                                         uncon_succ.scratch.exit_stmt_idx,
-                                                         uncon_succ.scratch.exit_ins_addr,
-                                                         uncon_succ.scratch.source)
+                        new_sim_successors.add_successor(
+                            uncon_succ,
+                            uncon_succ.partial_symbolic_constraint_solver.eval_one(uncon_succ.scratch.target),
+                            uncon_succ.scratch.guard,
+                            uncon_succ.history.jumpkind,
+                            True,
+                            uncon_succ.scratch.exit_stmt_idx,
+                            uncon_succ.scratch.exit_ins_addr,
+                            uncon_succ.scratch.source,
+                        )
 
                         sim_successors = new_sim_successors
-                        sim_successors.artifacts['irsb_direct_next'] = True
-
+                        sim_successors.artifacts["irsb_direct_next"] = True
 
                     else:
-                        repl_ip= sim_successors.all_successors[0].partial_symbolic_constraint_solver._solver.apply_replacements(sim_successors.all_successors[0].regs.ip)
+                        repl_ip = sim_successors.all_successors[
+                            0
+                        ].partial_symbolic_constraint_solver._solver.apply_replacements(
+                            sim_successors.all_successors[0].regs.ip
+                        )
 
                         state_var_ast = []
                         for ast in repl_ip.leaf_asts():
-                            if isinstance(ast.args[0], str) and ast.args[0].startswith('mba_state_split_cond') and ast.args[0] not in sim_successors.all_successors[0].globals['existing_mba_split_constraints']:
+                            if (
+                                isinstance(ast.args[0], str)
+                                and ast.args[0].startswith("mba_state_split_cond")
+                                and ast.args[0]
+                                not in sim_successors.all_successors[0].globals["existing_mba_split_constraints"]
+                            ):
                                 state_var_ast.append(ast)
 
                         if len(state_var_ast) > 0:
-
                             state_var_ast = state_var_ast[0]
 
-                            sim_successors.all_successors[0].globals['existing_mba_split_constraints'].append(state_var_ast.args[0])
+                            sim_successors.all_successors[0].globals["existing_mba_split_constraints"].append(
+                                state_var_ast.args[0]
+                            )
 
                             try:
                                 # This eval result is not added to repalcements even though unsafe replacements is turned on number of solns must be only one
-                                solns = sim_successors.unconstrained_successors[0].partial_symbolic_constraint_solver._solver.batch_eval([sim_successors.unconstrained_successors[0].regs.ip, state_var_ast], 5)
+                                solns = sim_successors.unconstrained_successors[
+                                    0
+                                ].partial_symbolic_constraint_solver._solver.batch_eval(
+                                    [sim_successors.unconstrained_successors[0].regs.ip, state_var_ast], 5
+                                )
                             except SOLVER_EVAL_ERRORS:
                                 l.warning("Unexpected state")
 
@@ -762,22 +898,28 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
                             for soln_pair in solns:
                                 new_state = sim_successors.unconstrained_successors[0].copy()
 
-
                                 new_state.partial_symbolic_constraint_solver.add(state_var_ast == soln_pair[1])
 
                                 # we are doing eval_one because only when one soln exists unsafe replacements will happen
 
-                                new_state.partial_symbolic_constraint_solver.eval_one(new_state.partial_symbolic_constraint_solver._solver.apply_replacements(new_state.regs.ip))
+                                new_state.partial_symbolic_constraint_solver.eval_one(
+                                    new_state.partial_symbolic_constraint_solver._solver.apply_replacements(
+                                        new_state.regs.ip
+                                    )
+                                )
 
-                                new_state.regs.ip = new_state.partial_symbolic_constraint_solver.eval_one(new_state.regs.ip)
-                                new_state.scratch.target = new_state.partial_symbolic_constraint_solver.eval_one(new_state.scratch.target)
-
+                                new_state.regs.ip = new_state.partial_symbolic_constraint_solver.eval_one(
+                                    new_state.regs.ip
+                                )
+                                new_state.scratch.target = new_state.partial_symbolic_constraint_solver.eval_one(
+                                    new_state.scratch.target
+                                )
 
                                 # Fill the block id
                                 for node_succ in self.graph.successors(node):
                                     try:
                                         if new_state.solver.eval_one(new_state.regs.ip) == node_succ.addr:
-                                            new_state.globals['cur_block_id'] = node_succ.block_id
+                                            new_state.globals["cur_block_id"] = node_succ.block_id
                                     except SOLVER_EVAL_ERRORS:
                                         l.warning("failed to set cur block id")
 
@@ -793,16 +935,19 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
 
                             uncon_succ.regs.ip = list(self.graph.successors(node))[0].addr
 
-                            new_sim_successors.add_successor(uncon_succ, list(self.graph.successors(node))[0].addr,
-                                                             uncon_succ.scratch.guard,
-                                                             uncon_succ.history.jumpkind, True,
-                                                             uncon_succ.scratch.exit_stmt_idx,
-                                                             uncon_succ.scratch.exit_ins_addr,
-                                                             uncon_succ.scratch.source)
+                            new_sim_successors.add_successor(
+                                uncon_succ,
+                                list(self.graph.successors(node))[0].addr,
+                                uncon_succ.scratch.guard,
+                                uncon_succ.history.jumpkind,
+                                True,
+                                uncon_succ.scratch.exit_stmt_idx,
+                                uncon_succ.scratch.exit_ins_addr,
+                                uncon_succ.scratch.source,
+                            )
 
                             sim_successors = new_sim_successors
-                            sim_successors.artifacts['irsb_direct_next'] = True
-
+                            sim_successors.artifacts["irsb_direct_next"] = True
 
                         if len(new_states) != 0:
                             new_sim_successors = SimSuccessors(sim_successors.addr, sim_successors.initial_state)
@@ -812,26 +957,32 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
                             new_sim_successors.description = sim_successors.description
                             new_sim_successors.sort = sim_successors.sort
                             for new_state in new_states:
-                                new_sim_successors.add_successor(new_state, new_state.solver.eval(new_state.scratch.target), new_state.scratch.guard,
-                                                                          new_state.history.jumpkind, True,
-                                                                          new_state.scratch.exit_stmt_idx,
-                                                                          new_state.scratch.exit_ins_addr,
-                                                                          new_state.scratch.source)
-                            sim_successors=new_sim_successors
-                            sim_successors.artifacts['irsb_direct_next'] = True
+                                new_sim_successors.add_successor(
+                                    new_state,
+                                    new_state.solver.eval(new_state.scratch.target),
+                                    new_state.scratch.guard,
+                                    new_state.history.jumpkind,
+                                    True,
+                                    new_state.scratch.exit_stmt_idx,
+                                    new_state.scratch.exit_ins_addr,
+                                    new_state.scratch.source,
+                                )
+                            sim_successors = new_sim_successors
+                            sim_successors.artifacts["irsb_direct_next"] = True
 
-                elif (len(sim_successors.unconstrained_successors) == 1 and len(sim_successors.all_successors) != 1) or len(sim_successors.unconstrained_successors) > 1:
+                elif (
+                    len(sim_successors.unconstrained_successors) == 1 and len(sim_successors.all_successors) != 1
+                ) or len(sim_successors.unconstrained_successors) > 1:
                     l.warning("More than one unconstrained successor?!")
-
 
                 for succ in sim_successors.all_successors:
                     for graph_succ in self._graph.successors(node):
                         if succ.addr == graph_succ.addr:
-                            succ.globals['cur_block_id'] = graph_succ.block_id
+                            succ.globals["cur_block_id"] = graph_succ.block_id
 
                 symbolic_sim_successors = sim_successors
 
-                if len(sim_successors.all_successors) >1:
+                if len(sim_successors.all_successors) > 1:
                     symbolic_sim_successors = SimSuccessors(sim_successors.addr, sim_successors.initial_state)
                     symbolic_sim_successors.artifacts = sim_successors.artifacts
                     symbolic_sim_successors.engine = sim_successors.engine
@@ -841,64 +992,77 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
 
                     ## Only keep those successors that are already in the cfg
                     for successor in sim_successors.all_successors:
-                        keep=False
+                        keep = False
                         for graph_succ in self._graph.successors(node):
                             if successor.addr == graph_succ.addr:
-                                keep=True
+                                keep = True
 
                         if keep:
                             if successor.solver.symbolic(successor.scratch.guard):
                                 # special case to deal with preconstrained sp related guards
-                                if len(list(successor.scratch.guard.variables)) == 1 and \
-                                        list(successor.scratch.guard.variables)[0].startswith("precon_sp"):
+                                if len(list(successor.scratch.guard.variables)) == 1 and list(
+                                    successor.scratch.guard.variables
+                                )[0].startswith("precon_sp"):
                                     try:
                                         if successor.solver.eval(successor.scratch.guard):
-                                            symbolic_sim_successors.add_successor(successor, successor.scratch.target,
-                                                                                  successor.scratch.guard,
-                                                                                  successor.history.jumpkind, True,
-                                                                                  successor.scratch.exit_stmt_idx,
-                                                                                  successor.scratch.exit_ins_addr,
-                                                                                  successor.scratch.source)
+                                            symbolic_sim_successors.add_successor(
+                                                successor,
+                                                successor.scratch.target,
+                                                successor.scratch.guard,
+                                                successor.history.jumpkind,
+                                                True,
+                                                successor.scratch.exit_stmt_idx,
+                                                successor.scratch.exit_ins_addr,
+                                                successor.scratch.source,
+                                            )
                                     except SimUnsatError:
                                         l.warning("Unexpected state")
                                 else:
-                                    symbolic_sim_successors.add_successor(successor, successor.scratch.target,
-                                                                          successor.scratch.guard,
-                                                                          successor.history.jumpkind, True,
-                                                                          successor.scratch.exit_stmt_idx,
-                                                                          successor.scratch.exit_ins_addr,
-                                                                          successor.scratch.source)
-
+                                    symbolic_sim_successors.add_successor(
+                                        successor,
+                                        successor.scratch.target,
+                                        successor.scratch.guard,
+                                        successor.history.jumpkind,
+                                        True,
+                                        successor.scratch.exit_stmt_idx,
+                                        successor.scratch.exit_ins_addr,
+                                        successor.scratch.source,
+                                    )
 
                             elif successor.scratch.guard.is_true():
                                 # only adding successors that are non-symbolic and true guard
-                                symbolic_sim_successors.add_successor(successor, successor.scratch.target,
-                                                                      successor.scratch.guard,
-                                                                      successor.history.jumpkind, True,
-                                                                      successor.scratch.exit_stmt_idx,
-                                                                      successor.scratch.exit_ins_addr,
-                                                                      successor.scratch.source)
-
+                                symbolic_sim_successors.add_successor(
+                                    successor,
+                                    successor.scratch.target,
+                                    successor.scratch.guard,
+                                    successor.history.jumpkind,
+                                    True,
+                                    successor.scratch.exit_stmt_idx,
+                                    successor.scratch.exit_ins_addr,
+                                    successor.scratch.source,
+                                )
 
             _ = repr(symbolic_sim_successors.all_successors)
             l.debug("All successors: %s", symbolic_sim_successors.all_successors)
             l.debug("Successors: %s", symbolic_sim_successors)
 
-
             # If we don't do this it won't free the memory..... prolly due to cyclic references
-            conc_state.globals['abstract_state'] = None
+            conc_state.globals["abstract_state"] = None
             for succ in symbolic_sim_successors.all_successors:
-                succ.globals['abstract_state'] = None
+                succ.globals["abstract_state"] = None
 
             self._merge_replacements(self.replacements, abstract_state._replacements)
 
             for succ in symbolic_sim_successors.all_successors:
                 all_successors[succ.regs.ip].append(succ)
 
-        l.debug("replacements: %d, symbolic locations: %d",
-                len(self.replacements), len(self.symbolic_expr_locations_blockwise))
+        l.debug(
+            "replacements: %d, symbolic locations: %d",
+            len(self.replacements),
+            len(self.symbolic_expr_locations_blockwise),
+        )
 
-        #trying to merge same addr successors, this is part of the late mergning strategy
+        # trying to merge same addr successors, this is part of the late mergning strategy
         merged_state_collection = []
         for addr, states in all_successors.items():
             if len(states) > 2:
@@ -907,11 +1071,26 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
             elif len(states) == 2:
                 if states[0].solver.eval_one(states[0].regs.sp) == states[1].solver.eval_one(states[1].regs.sp):
                     states[0].options.add(sim_options.MERGE_SOLVER_REPLACEMENTS)
-                    merged_stuff = states[0].merge(states[1],
-                                                plugin_whitelist=['inspect', 'preconstrainer', 'globals', 'mem', 'heap',
-                                                                  'regs', 'solver', 'callstack', 'history', 'fs', 'scratch',
-                                                                  'memory', 'registers', 'libc',
-                                                                  'partial_symbolic_constraint_solver'])
+                    merged_stuff = states[0].merge(
+                        states[1],
+                        plugin_whitelist=[
+                            "inspect",
+                            "preconstrainer",
+                            "globals",
+                            "mem",
+                            "heap",
+                            "regs",
+                            "solver",
+                            "callstack",
+                            "history",
+                            "fs",
+                            "scratch",
+                            "memory",
+                            "registers",
+                            "libc",
+                            "partial_symbolic_constraint_solver",
+                        ],
+                    )
 
                     merged_state_collection.append(merged_stuff[0])
 
@@ -940,10 +1119,13 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
     def compare_concrete_states(self, abstract_state0, abstract_state1):
         changed = False
 
-        if len(abstract_state1.concrete_states) == len(abstract_state0.concrete_states) and len(abstract_state1.concrete_states) == 1:
+        if (
+            len(abstract_state1.concrete_states) == len(abstract_state0.concrete_states)
+            and len(abstract_state1.concrete_states) == 1
+        ):
             all_plugins = set(abstract_state1.concrete_states[0].plugins.keys())
             for p in all_plugins:
-                if p in ["memory","registers"]:
+                if p in ["memory", "registers"]:
                     plugin0 = abstract_state0.concrete_states[0].plugins[p]
                     plugin1 = abstract_state1.concrete_states[0].plugins[p]
                     changed_pages = plugin1.changed_pages(plugin0)
@@ -951,7 +1133,6 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
                         return True
                     else:
                         l.warning("Unexpected state")
-
 
         return changed
 
@@ -1010,5 +1191,6 @@ class PropagatorEmulatedAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=a
 
     def _post_analysis(self):
         pass
+
 
 register_analysis(PropagatorEmulatedAnalysis, "PropagatorEmulated")

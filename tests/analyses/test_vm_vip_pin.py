@@ -58,7 +58,9 @@ class TestVipPin(unittest.TestCase):
         assert self.proj.vip_at_block_entry[self.bid] == (*self.rsi, TRACED)
         # a VIP that the VM-CFG has not decided is not recorded
         other = BlockID(0x236F4, (), "normal", 325144)
-        s.regs.rsi = claripy.If(claripy.BoolS("mba_state_split_cond_1"), claripy.BVV(TRACED, 64), claripy.BVV(UNTRACED, 64))
+        s.regs.rsi = claripy.If(
+            claripy.BoolS("mba_state_split_cond_1"), claripy.BVV(TRACED, 64), claripy.BVV(UNTRACED, 64)
+        )
         cfgvm._record_block_entry_vip(other, s)
         assert other not in self.proj.vip_at_block_entry
 
@@ -69,7 +71,9 @@ class TestVipPin(unittest.TestCase):
         s = self._state()
         s.globals["cur_block_id"] = self.bid
         s.globals["last_added_state_split_cond"] = c2
-        s.regs.rsi = claripy.If(c1, claripy.BVV(0x501A1, 64), claripy.If(c2, claripy.BVV(TRACED, 64), claripy.BVV(UNTRACED, 64)))
+        s.regs.rsi = claripy.If(
+            c1, claripy.BVV(0x501A1, 64), claripy.If(c2, claripy.BVV(TRACED, 64), claripy.BVV(UNTRACED, 64))
+        )
         Symbolizer._pin_vip_to_label(self._symbolizer(), s)
         solver = s.partial_symbolic_constraint_solver
         assert solver.eval_upto(s.regs.rsi, 3) == [TRACED]

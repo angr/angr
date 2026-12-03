@@ -40,5 +40,6 @@ class TestConvAddConst(unittest.TestCase):
         r = self._opt(Convert(8, 32, 8, False, add))
         assert isinstance(r, BinaryOp) and r.operands[1].value == 0xFF and r.operands[1].bits == 8
 
+
 if __name__ == "__main__":
     unittest.main()

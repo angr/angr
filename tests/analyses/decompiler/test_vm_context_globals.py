@@ -105,7 +105,11 @@ class TestForwarding(unittest.TestCase):
         # ctx[0:4] = v1; ctx[4:8] = 0; v2 = (int)f(*(long *)ctx)
         # The argument is read before the call runs.
         call = Call(next(_ids), "f", args=[_load(CTX)], bits=64)
-        stmts = [_store(CTX, _vvar(1, 32), 4), _store(CTX + 4, _c(0, 32), 4), _def(2, Convert(next(_ids), 64, 32, False, call))]
+        stmts = [
+            _store(CTX, _vvar(1, 32), 4),
+            _store(CTX + 4, _c(0, 32), 4),
+            _def(2, Convert(next(_ids), 64, 32, False, call)),
+        ]
         block = Block(0x1000, 1, statements=[*stmts, _ret()])
         assert _forward(_graph(block)) == 1
         assert not isinstance(_src(block, 2).operand.args[0], Load)
@@ -200,15 +204,17 @@ class TestForwarding(unittest.TestCase):
         block = Block(
             0x1000,
             1,
-            statements=[_store(CTX, _vvar(1)), _store(StackBaseOffset(next(_ids), 64, -8), _vvar(6)), _def(2, _load(CTX))],
+            statements=[
+                _store(CTX, _vvar(1)),
+                _store(StackBaseOffset(next(_ids), 64, -8), _vvar(6)),
+                _def(2, _load(CTX)),
+            ],
         )
         assert _forward(_graph(block)) == 1
 
     def test_calls(self):
         def run(*between):
-            block = Block(
-                0x1000, 1, statements=[_store(CTX, _vvar(1)), *between, _def(2, _load(CTX)), _ret(_vvar(2))]
-            )
+            block = Block(0x1000, 1, statements=[_store(CTX, _vvar(1)), *between, _def(2, _load(CTX)), _ret(_vvar(2))])
             return _forward(_graph(block))
 
         # a callee that receives no context address cannot reach the context, which the VM expects to survive the call
@@ -523,12 +529,16 @@ class TestLoadForwarding(unittest.TestCase):
             count, block = run(hi)
             assert count == 1
             stores = [st for st in block.statements if isinstance(st, Store)]
-            names = {st.dst.varid: st.src for st in block.statements if isinstance(st, Assignment) and st.dst.varid >= 6000}
+            names = {
+                st.dst.varid: st.src for st in block.statements if isinstance(st, Assignment) and st.dst.varid >= 6000
+            }
             assert all(isinstance(src, Load) for src in names.values())
             lo, hi_v = (to_claripy(st.data) for st in stores)
             value = block.statements[-2].src
             assert not isinstance(value, Load)
-            assert claripy.Solver().satisfiable(extra_constraints=[to_claripy(value) != claripy.Concat(hi_v, lo)]) is False
+            assert (
+                claripy.Solver().satisfiable(extra_constraints=[to_claripy(value) != claripy.Concat(hi_v, lo)]) is False
+            )
 
     def test_unnamed_copy_is_replaced_in_phis(self):
         # a phi reads a named copy, so dropping the name also rewrites the phi operand
@@ -634,9 +644,12 @@ class TestSlotPromotion(unittest.TestCase):
         tail = Block(0x1030, 1, statements=[_ret(_load(CTX + 8))])
         graph = _graph(entry, head, body, tail, edges=[(entry, head), (head, body), (body, head), (head, tail)])
         ids = itertools.count(7000)
-        assert promote_vm_context_slots(
-            graph, LAYOUT, Manager(), lambda: next(ids), entry_addr=0x1000, stack_addresses_only=True
-        ) == 2
+        assert (
+            promote_vm_context_slots(
+                graph, LAYOUT, Manager(), lambda: next(ids), entry_addr=0x1000, stack_addresses_only=True
+            )
+            == 2
+        )
         # the trivial phi folds because both loads read the frame address
         assert not any(isinstance(st, Assignment) and isinstance(st.src, Phi) for b in graph for st in b.statements)
         name = entry.statements[0]
@@ -685,17 +698,16 @@ def _mini_pe(sections) -> bytes:
 
 # .text (rx), .prot (rwx: lock at 0x402000, context slot at 0x402008), .data (rw: program global at 0x403000)
 _IMAGE = _mini_pe(
-    [(b".text", 0x1000, 0x1000, 0x60000020), (b".prot", 0x2000, 0x1000, 0xE0000060), (b".data", 0x3000, 0x1000, 0xC0000040)]
+    [
+        (b".text", 0x1000, 0x1000, 0x60000020),
+        (b".prot", 0x2000, 0x1000, 0xE0000060),
+        (b".data", 0x3000, 0x1000, 0xC0000040),
+    ]
 )
 # xor eax, eax; mov ecx, 1; lock cmpxchg [0x402000], ecx; mov [0x402008], rdi; mov [0x403000], rsi;
 # mov rax, [0x402008]; add rax, [0x403000]; ret
 _CODE = bytes.fromhex(
-    "31c0b901000000f00fb10c2500204000"
-    "48893c2508204000"
-    "4889342500304000"
-    "488b042508204000"
-    "4803042500304000"
-    "c3"
+    "31c0b901000000f00fb10c250020400048893c25082040004889342500304000488b0425082040004803042500304000c3"
 )
 
 

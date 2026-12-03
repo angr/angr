@@ -14,22 +14,34 @@ from ..forward_analysis import ForwardAnalysis, SingleNodeGraphVisitor
 l = logging.getLogger(name=__name__)
 
 
-class StmtNode():
-    def __init__(self, codeloc: CodeLocation, operand, operator=None,):
+class StmtNode:
+    def __init__(
+        self,
+        codeloc: CodeLocation,
+        operand,
+        operator=None,
+    ):
         self.operand = operand
         self.operator = operator
         self.codeloc = codeloc
 
-class StatementDependencyState():
+
+class StatementDependencyState:
     def __init__(self):
         pass
+
 
 class StatementDependencyAnalysis(ForwardAnalysis, Analysis):
     def __init__(self, all_definitions, vex):
         self._all_definitions = all_definitions
         self._vex = vex
-        ForwardAnalysis.__init__(self, order_jobs=True, allow_merging=True, allow_widening=False,
-                                 graph_visitor=SingleNodeGraphVisitor(self._vex))
+        ForwardAnalysis.__init__(
+            self,
+            order_jobs=True,
+            allow_merging=True,
+            allow_widening=False,
+            graph_visitor=SingleNodeGraphVisitor(self._vex),
+        )
         self._stmt_dep_graph = networkx.DiGraph()
 
         self._engine_vex = SimEngineSDVEX(self.project)
@@ -100,4 +112,3 @@ class StatementDependencyAnalysis(ForwardAnalysis, Analysis):
 
     def _post_analysis(self):
         pass
-

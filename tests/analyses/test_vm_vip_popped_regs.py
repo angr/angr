@@ -30,7 +30,7 @@ def _eng(arch, code, popped=()):
 class TestVipPoppedRegs(unittest.TestCase):
     def test_amd64_vm_exit(self):
         # pop rsi; pop rax; lea r8, [rax-1]; pop rbx; mov ebx, ecx; xchg r12d, ebp; pop rdx
-        eng = _eng("amd64", bytes.fromhex("5e58" "4c8d40ff" "5b" "89cb" "4487e5" "5a"), popped=frozenset({"rbp", "rdi"}))
+        eng = _eng("amd64", bytes.fromhex("5e584c8d40ff5b89cb4487e55a"), popped=frozenset({"rbp", "rdi"}))
         assert eng._vip_popped_regs() == {"rsi", "rax", "rdi", "rdx"}
         # before the mov, rbx still holds its popped value
         assert eng._vip_popped_regs(0x1000 + 7) == {"rsi", "rax", "rbx", "rbp", "rdi"}
@@ -39,13 +39,13 @@ class TestVipPoppedRegs(unittest.TestCase):
     def test_i386_partial_write(self):
         # pop esi; mov si, ax; pop edi; inc edi
         # a 16-bit write keeps most of the popped value
-        eng = _eng("x86", bytes.fromhex("5e" "6689c6" "5f" "47"))
+        eng = _eng("x86", bytes.fromhex("5e6689c65f47"))
         assert eng._vip_popped_regs() == {"esi"}
         assert eng._vip_popped_regs(0x1000 + 5) == {"esi", "edi"}
 
     def test_amd64_partial_write(self):
         # pop rcx; and cl, 5; dec ch; mov ecx, eax
-        eng = _eng("amd64", bytes.fromhex("59" "80e105" "fecd" "89c1"))
+        eng = _eng("amd64", bytes.fromhex("5980e105fecd89c1"))
         assert eng._vip_popped_regs(0x1000 + 6) == {"rcx"}
         assert eng._vip_popped_regs() == set()
 
@@ -54,7 +54,7 @@ class TestVipPoppedRegs(unittest.TestCase):
         # handler address in rcx, so rcx never becomes the VIP. `lea rcx, [rax-1]` replaces the handler address.
         eng = _eng("amd64", bytes.fromhex("ffe1"))
         assert eng._vip_popped_regs() == {"rcx"}
-        eng = _eng("amd64", bytes.fromhex("66d3c1" "0fc0f9" "488d48ff"), popped=frozenset({"rcx"}))
+        eng = _eng("amd64", bytes.fromhex("66d3c10fc0f9488d48ff"), popped=frozenset({"rcx"}))
         assert eng._vip_popped_regs(0x1000 + 6) == {"rcx"}
         assert eng._vip_popped_regs() == set()
 

@@ -39,7 +39,7 @@ class TestExplorationUninitGuard(unittest.TestCase):
         st = captured["state"]
 
         # movabs rax, [bss]; test rax, rax; je +1; nop; ret
-        code = b"\x48\xa1" + bss.to_bytes(8, "little") + bytes.fromhex("4885c0" "7401" "90" "c3")
+        code = b"\x48\xa1" + bss.to_bytes(8, "little") + bytes.fromhex("4885c0740190c3")
         st.regs.ip = 0x1000
         irsb = proj.factory.block(0x1000, byte_string=code, opt_level=0).vex
         succs = proj.factory.successors(st, irsb=irsb)

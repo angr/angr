@@ -3,6 +3,7 @@ Structural keys of VEX blocks.
 
 Per-block analyses use a structural key to reuse the result of an identical block.
 """
+
 from __future__ import annotations
 
 import hashlib

@@ -28,7 +28,9 @@ class TestSelectSplit(unittest.TestCase):
 
     def _blank(self, **kwargs):
         s = self.proj.factory.blank_state(**kwargs)
-        s.register_plugin("partial_symbolic_constraint_solver", AndingSimSolver(claripy.SolverReplacement(auto_replace=False)))
+        s.register_plugin(
+            "partial_symbolic_constraint_solver", AndingSimSolver(claripy.SolverReplacement(auto_replace=False))
+        )
         return s
 
     def _state(self, cond):

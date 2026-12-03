@@ -60,9 +60,7 @@ class TestUnifySlotVariables(unittest.TestCase):
             manager = _manager()
             first = _stack(manager, -0x20, 1)
             second = _stack(manager, -0x20, 2)
-            manager.unify_variables(
-                interference=networkx.Graph([(1, 2)]), vvar_classes={}, memory_vvars=memory_vvars
-            )
+            manager.unify_variables(interference=networkx.Graph([(1, 2)]), vvar_classes={}, memory_vvars=memory_vvars)
             assert not _same(manager, first, second)
             got = tuple(isinstance(manager.unified_variable(v), SimStackVariable) for v in (first, second))
             # The variable that is not read through the slot is declared without the frame offset. Neither variable

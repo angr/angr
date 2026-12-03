@@ -61,8 +61,19 @@ def _handler(arch):
         WrTmp(10, Unop("Iop_8Uto64", [RdTmp(9)])),
         Put(RdTmp(10), r["rdx"][0]),
     ]
-    types = ["Ity_I64", "Ity_I8", "Ity_I64", "Ity_I8", "Ity_I8", "Ity_I64", "Ity_I64", "Ity_I64", "Ity_I64", "Ity_I8",
-             "Ity_I64"]
+    types = [
+        "Ity_I64",
+        "Ity_I8",
+        "Ity_I64",
+        "Ity_I8",
+        "Ity_I8",
+        "Ity_I64",
+        "Ity_I64",
+        "Ity_I64",
+        "Ity_I64",
+        "Ity_I8",
+        "Ity_I64",
+    ]
     return pyvex.IRSB.empty_block(
         arch,
         ADDR,
@@ -116,17 +127,36 @@ class TestEntrySeedContext(unittest.TestCase):
         a, r = self.proj.arch, self.proj.arch.registers
 
         def block(stmts, types):
-            return pyvex.IRSB.empty_block(a, ADDR, statements=[IMark(ADDR, 1, 0), *stmts], size=1, jumpkind="Ijk_Boring",
-                                          tyenv=pyvex.block.IRTypeEnv(a, types=types), nxt=Const(U64(ADDR + 0x10)))
+            return pyvex.IRSB.empty_block(
+                a,
+                ADDR,
+                statements=[IMark(ADDR, 1, 0), *stmts],
+                size=1,
+                jumpkind="Ijk_Boring",
+                tyenv=pyvex.block.IRTypeEnv(a, types=types),
+                nxt=Const(U64(ADDR + 0x10)),
+            )
 
         # one block reads the operand into rax, and the next block uses rax as the index into the context
-        read = block([WrTmp(0, Get(r["rsi"][0], "Ity_I64")), WrTmp(1, Load("Iend_LE", "Ity_I8", RdTmp(0))),
-                      WrTmp(2, Unop("Iop_8Uto64", [RdTmp(1)])), Put(RdTmp(2), r["rax"][0])],
-                     ["Ity_I64", "Ity_I8", "Ity_I64"])
-        index = block([WrTmp(0, Get(r["rdi"][0], "Ity_I64")), WrTmp(1, Get(r["rax"][0], "Ity_I64")),
-                       WrTmp(2, Binop("Iop_Add64", [RdTmp(0), RdTmp(1)])), WrTmp(3, Load("Iend_LE", "Ity_I64", RdTmp(2))),
-                       Put(RdTmp(3), r["rax"][0])],
-                      ["Ity_I64"] * 4)
+        read = block(
+            [
+                WrTmp(0, Get(r["rsi"][0], "Ity_I64")),
+                WrTmp(1, Load("Iend_LE", "Ity_I8", RdTmp(0))),
+                WrTmp(2, Unop("Iop_8Uto64", [RdTmp(1)])),
+                Put(RdTmp(2), r["rax"][0]),
+            ],
+            ["Ity_I64", "Ity_I8", "Ity_I64"],
+        )
+        index = block(
+            [
+                WrTmp(0, Get(r["rdi"][0], "Ity_I64")),
+                WrTmp(1, Get(r["rax"][0], "Ity_I64")),
+                WrTmp(2, Binop("Iop_Add64", [RdTmp(0), RdTmp(1)])),
+                WrTmp(3, Load("Iend_LE", "Ity_I64", RdTmp(2))),
+                Put(RdTmp(3), r["rax"][0]),
+            ],
+            ["Ity_I64"] * 4,
+        )
         ops = seed_scan(read, self.rsi[0], a)[3]
         assert ops == {(r["rax"][0], 8)}
         assert not seed_scan(index, self.rsi[0], a)[2]
@@ -140,11 +170,20 @@ class TestEntrySeedContext(unittest.TestCase):
     def test_operand_registers_follow_the_path(self):
         a, r = self.proj.arch, self.proj.arch.registers
         read = pyvex.IRSB.empty_block(
-            a, ADDR, size=1, jumpkind="Ijk_Boring", nxt=Const(U64(ADDR + 0x10)),
-            statements=[IMark(ADDR, 1, 0), WrTmp(0, Get(r["rsi"][0], "Ity_I64")),
-                        WrTmp(1, Load("Iend_LE", "Ity_I8", RdTmp(0))), WrTmp(2, Unop("Iop_8Uto64", [RdTmp(1)])),
-                        Put(RdTmp(2), r["rax"][0])],
-            tyenv=pyvex.block.IRTypeEnv(a, types=["Ity_I64", "Ity_I8", "Ity_I64"]))
+            a,
+            ADDR,
+            size=1,
+            jumpkind="Ijk_Boring",
+            nxt=Const(U64(ADDR + 0x10)),
+            statements=[
+                IMark(ADDR, 1, 0),
+                WrTmp(0, Get(r["rsi"][0], "Ity_I64")),
+                WrTmp(1, Load("Iend_LE", "Ity_I8", RdTmp(0))),
+                WrTmp(2, Unop("Iop_8Uto64", [RdTmp(1)])),
+                Put(RdTmp(2), r["rax"][0]),
+            ],
+            tyenv=pyvex.block.IRTypeEnv(a, types=["Ity_I64", "Ity_I8", "Ity_I64"]),
+        )
         s, succ = self.proj.factory.blank_state(addr=ADDR), self.proj.factory.blank_state(addr=ADDR + 0x10)
         s.globals["cur_vm_reg"] = self.rsi
         self.cfg._track_operand_regs(s, read, [succ])

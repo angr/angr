@@ -10,6 +10,7 @@ The dump records intent and not internal representation.
 * Prototypes become C declaration strings.
 * Calling conventions become class names, and `"default"` means the default calling convention of the arch.
 """
+
 from __future__ import annotations
 
 import gzip
@@ -445,9 +446,7 @@ class _Writer:
         protos = []
         for flavor, proto in getattr(func, "_prototypes", {}).items():
             source = getattr(func, "_prototype_sources", {}).get(flavor)
-            protos.append(
-                {"flavor": flavor, "proto": self._type_json(proto), "source": getattr(source, "name", None)}
-            )
+            protos.append({"flavor": flavor, "proto": self._type_json(proto), "source": getattr(source, "name", None)})
         out = {
             "name": func.name,
             "prototypes": protos,
@@ -730,7 +729,7 @@ class _Writer:
                 "addr": enc_int(func.addr),
                 "name": func.name,
                 "prototype": self._prototype(func.prototype),
-            "prototype_arg_names": self._prototype_arg_names(func.prototype),
+                "prototype_arg_names": self._prototype_arg_names(func.prototype),
                 "calling_convention": self._cc(func.calling_convention),
                 "normalized": bool(func.normalized),
                 "returning": func.returning,

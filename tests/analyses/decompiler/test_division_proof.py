@@ -389,5 +389,6 @@ class TestDivisionProof(unittest.TestCase):
                 f0, f1 = _fn(e), _fn(out)
                 assert all(f0(v) == f1(v) for v in edge32), f"{name}: {out}"
 
+
 if __name__ == "__main__":
     unittest.main()

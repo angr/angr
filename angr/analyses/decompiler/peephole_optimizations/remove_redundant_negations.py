@@ -30,7 +30,8 @@ class RemoveRedundantNegations(PeepholeOptimizationExprBase):
             return expr.operand.operand
 
         # Neg(Const + Neg(expr)) ==> expr - Const
-        if (expr.op == "BitwiseNeg"
+        if (
+            expr.op == "BitwiseNeg"
             and isinstance(expr.operand, BinaryOp)
             and expr.operand.op == "Add"
             and isinstance(expr.operand.operands[0], Const)

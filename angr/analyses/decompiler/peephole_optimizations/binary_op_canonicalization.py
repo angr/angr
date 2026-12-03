@@ -36,9 +36,7 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
             return new_expr
         if isinstance(new_expr, Const):
             return Const(expr.idx, new_expr.value, new_expr.bits, **new_expr.tags)
-        return BinaryOp(
-            expr.idx, new_expr.op, new_expr.operands, new_expr.signed, bits=new_expr.bits, **new_expr.tags
-        )
+        return BinaryOp(expr.idx, new_expr.op, new_expr.operands, new_expr.signed, bits=new_expr.bits, **new_expr.tags)
 
     @staticmethod
     def _can_reassociate(expr: BinaryOp) -> bool:
@@ -85,18 +83,10 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
         if isinstance(operand_0, Const) and isinstance(operand_1, Const):
             return ((operand_0.value ^ operand_1.value) & ((1 << bits) - 1)) == (1 << bits) - 1
 
-        if (
-            isinstance(operand_0, UnaryOp)
-            and operand_0.op == "BitwiseNeg"
-            and operand_0.operand.likes(operand_1)
-        ):
+        if isinstance(operand_0, UnaryOp) and operand_0.op == "BitwiseNeg" and operand_0.operand.likes(operand_1):
             return True
 
-        if (
-            isinstance(operand_1, UnaryOp)
-            and operand_1.op == "BitwiseNeg"
-            and operand_1.operand.likes(operand_0)
-        ):
+        if isinstance(operand_1, UnaryOp) and operand_1.op == "BitwiseNeg" and operand_1.operand.likes(operand_0):
             return True
 
         return False
@@ -213,10 +203,7 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
                 negative.append(item)
                 return True
 
-        if not (
-            collect(expr.operands[0], 1)
-            and collect(expr.operands[1], 1 if expr.op == "Add" else -1)
-        ):
+        if not (collect(expr.operands[0], 1) and collect(expr.operands[1], 1 if expr.op == "Add" else -1)):
             return None
 
         if expr.bits is not None:

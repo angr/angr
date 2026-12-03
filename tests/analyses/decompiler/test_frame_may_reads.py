@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # pylint: disable=missing-class-docstring,no-self-use
 """Dead store removal in VM mode keeps stack stores that a load through an unresolved frame pointer may read."""
+
 from __future__ import annotations
 
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
@@ -65,7 +66,10 @@ class TestFrameMayReads(unittest.TestCase):
         flag = BinaryOp(
             m.next_atom(),
             "Mul",
-            [Convert(m.next_atom(), 1, 64, False, BinaryOp(m.next_atom(), "CmpLT", [ref, const(64)], bits=1)), const(4)],
+            [
+                Convert(m.next_atom(), 1, 64, False, BinaryOp(m.next_atom(), "CmpLT", [ref, const(64)], bits=1)),
+                const(4),
+            ],
             bits=64,
         )
         pointer = Load(m.next_atom(), const(0x5000), 8, "Iend_LE")
@@ -106,7 +110,9 @@ class TestFrameMayReads(unittest.TestCase):
             Assignment(m.next_atom(), slot, const(7)),
             Assignment(m.next_atom(), key, load(0x6000)),
         ]
-        addr = binop("Add", binop("Sub", binop("Sub", binop("Add", load(0x5000), load(0x6000)), const(0x40)), key), const(0x60))
+        addr = binop(
+            "Add", binop("Sub", binop("Sub", binop("Add", load(0x5000), load(0x6000)), const(0x40)), key), const(0x60)
+        )
         ret = Return(m.next_atom(), [Load(m.next_atom(), addr, 8, "Iend_LE")])
         block = Block(0x1000, 0x10, statements=[*stmts, ret], idx=0)
         # the address is `&base + 0x20 = s-0x28`, so the slot at s-0x18 is not read

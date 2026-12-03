@@ -15,8 +15,9 @@ l = logging.getLogger(__name__)
 # Utility
 #
 
+
 class timeout:
-    def __init__(self, seconds=1, error_message='Timeout'):
+    def __init__(self, seconds=1, error_message="Timeout"):
         self.seconds = seconds
         self.error_message = error_message
 
@@ -350,6 +351,7 @@ class PrettyAilTmpObj(PrettyAilTextObj):
     """
     Renders an ailment.expression.Tmp
     """
+
     pass
 
 
@@ -357,6 +359,7 @@ class PrettyAilRegisterObj(PrettyAilTextObj):
     """
     Renders an ailment.expression.Register
     """
+
     def create_subobjs(self, obj: ailment.expression.Register):
         size = obj.bits // 8
         reg_name = self.project.arch.register_size_names.get((obj.reg_offset, size))
@@ -417,6 +420,7 @@ class PrettyVariableObj(PrettyBlockCodeObj):
     """
     Renders a variable
     """
+
     def create_subobjs(self, obj):
         ident = ""
         self.add_text(obj.name + ident)
@@ -426,10 +430,12 @@ class PrettyVariableObj(PrettyBlockCodeObj):
 # Output Linear AIL
 #
 
+
 def pretty_dump_ail_cfg(ail_cfg, proj, output=None):
     # when `output` is None, we use the artifacts directory of the project
     if output is None:
         from angr.utils.pushan_artifacts import store_for
+
         output = store_for(proj).path("ail_cfg.pickle")
     str_cfg = nx.DiGraph()
     str_cfg.name = ail_cfg.name
@@ -441,11 +447,11 @@ def pretty_dump_ail_cfg(ail_cfg, proj, output=None):
             pretty_obj = PrettyAilObj(stmt, proj, proj_cfg)
             pretty_obj.render(output_buffer)
             stmts.append(output_buffer.text)
-        
+
         str_cfg.add_node(node.addr, label=stmts)
-    
+
     for src, dst in ail_cfg.edges:
         str_cfg.add_edge(src.addr, dst.addr)
-    
+
     with open(output, "wb") as fp:
         pickle.dump(str_cfg, fp)

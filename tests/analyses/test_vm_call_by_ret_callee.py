@@ -27,7 +27,13 @@ def _setup():
         _executable_address_ranges=[(0x1000, 0x1002)],
         artifacts=types.SimpleNamespace(open=lambda *a, **kw: contextlib.nullcontext(io.StringIO())),
     )
-    for name in ("_entry_sp", "_call_by_ret_callee", "_returns_to_code", "_returns_to_caller", "_is_address_executable"):
+    for name in (
+        "_entry_sp",
+        "_call_by_ret_callee",
+        "_returns_to_code",
+        "_returns_to_caller",
+        "_is_address_executable",
+    ):
         setattr(fake, name, types.MethodType(getattr(CFGVMDeobfuscation, name), fake))
     return fake
 

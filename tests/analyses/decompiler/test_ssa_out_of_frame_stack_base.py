@@ -58,9 +58,7 @@ class TestSSAOutOfFrameStackBase(unittest.TestCase):
         dec = proj.analyses.Decompiler(func, cfg=cfg, fail_fast=True)
         assert dec.codegen is not None and dec.codegen.text is not None
 
-        stack_vars = [
-            v for v in proj.kb.dec_variables[func.addr].get_variables() if isinstance(v, SimStackVariable)
-        ]
+        stack_vars = [v for v in proj.kb.dec_variables[func.addr].get_variables() if isinstance(v, SimStackVariable)]
         assert stack_vars
         assert max(v.size or 0 for v in stack_vars) <= 0x58, dec.codegen.text
         # the first comparison is peeled and reads `buf[0]` at rsp+0x10, which is bp-0x48

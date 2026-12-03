@@ -47,8 +47,11 @@ class TestAmbiguousSuccessorMarker(unittest.TestCase):
         # the exit on the marker goes to one successor, and the jump goes to the other successor
         assert [st.dst.value for st in exits] == [0x2000]
         assert src.irsb.next.con.value == 0x3000
-        loads = [st.data for st in src.irsb.statements
-                 if isinstance(st, pyvex.stmt.WrTmp) and isinstance(st.data, pyvex.expr.Load)]
+        loads = [
+            st.data
+            for st in src.irsb.statements
+            if isinstance(st, pyvex.stmt.WrTmp) and isinstance(st.data, pyvex.expr.Load)
+        ]
         assert any(isinstance(ld.addr, pyvex.expr.Const) and ld.addr.con.value == marker for ld in loads)
         src.irsb.typecheck()
 
@@ -69,8 +72,7 @@ class TestAmbiguousSuccessorMarker(unittest.TestCase):
         deob = _deob(project)
         deob._synthetic_addrs = {}
         deob.SYNTHETIC_ADDR_BASE, deob.SYNTHETIC_BLOCK_STRIDE = VMDeobfuscation.SYNTHETIC_ADDR_BASE, 0x1_0000
-        enc = lambda addr, vpc: VMDeobfuscation.convert_addr_to_int(
-            deob, addr, BlockID.new(addr, (), "normal", vpc))
+        enc = lambda addr, vpc: VMDeobfuscation.convert_addr_to_int(deob, addr, BlockID.new(addr, (), "normal", vpc))
         src = _Node(enc(0x23A82, None), project.factory.block(0x1000).vex)
         tag_a, tag_b = _Node(enc(0x629B1, 0x7E000000000003D9)), _Node(enc(0x629B1, 0x7E000000000003DA))
         assert tag_a.addr != tag_b.addr
@@ -81,7 +83,9 @@ class TestAmbiguousSuccessorMarker(unittest.TestCase):
         targets = [st.dst.value for st in src.irsb.statements if isinstance(st, pyvex.stmt.Exit)]
         assert sorted(targets + [src.irsb.next.con.value]) == sorted([tag_a.addr, tag_b.addr])
         assert {project.enc_stmt_addr_to_original[t][2].vm_vpc for t in (tag_a.addr, tag_b.addr)} == {
-            0x7E000000000003D9, 0x7E000000000003DA}
+            0x7E000000000003D9,
+            0x7E000000000003DA,
+        }
 
     def test_successors_at_one_address_are_not_marked(self):
         # Two block ids share one address here. An exit names its successor by address, so we do not add the marker.
@@ -102,8 +106,12 @@ class TestAmbiguousSuccessorMarker(unittest.TestCase):
         reader = types.SimpleNamespace(project=project, _addr=lambda a: a)
         for name in ("_expr", "_const"):
             setattr(reader, name, types.MethodType(getattr(_Reader, name), reader))
-        load = {"e": "Load", "end": "Iend_LE", "ty": "Ity_I8",
-                "addr": {"e": "Const", "con": {"ty": "Ity_I64", "value": str(0x201048)}}}
+        load = {
+            "e": "Load",
+            "end": "Iend_LE",
+            "ty": "Ity_I8",
+            "addr": {"e": "Const", "con": {"ty": "Ity_I64", "value": str(0x201048)}},
+        }
         assert reader._expr(load).addr.con.value == 0x100018
         load["addr"]["con"]["value"] = str(0x201050)
         assert reader._expr(load).addr.con.value == 0x201050

@@ -49,7 +49,11 @@ class TestAffineVVarCancel(unittest.TestCase):
     def test_key_spelled_through_two_variables_cancels(self):
         # `v2 = v1 ^ K` is opaque, `v3 = v2 - 5961539` and `v4 = v3`.
         # `frame + v4 - v2 + 5961619` is `frame + 80`.
-        defs = {2: self.op("Xor", self.v(1), self.c(0x1234)), 3: self.op("Sub", self.v(2), self.c(5961539)), 4: self.v(3)}
+        defs = {
+            2: self.op("Xor", self.v(1), self.c(0x1234)),
+            3: self.op("Sub", self.v(2), self.c(5961539)),
+            4: self.v(3),
+        }
         frame = self.v(9)
         expr = self.op("Add", self.op("Sub", self.op("Add", frame, self.v(4)), self.v(2)), self.c(5961619))
         out = self.opt.optimize(expr, block_defs=self._defs(defs))
@@ -77,6 +81,7 @@ class TestAffineVVarCancel(unittest.TestCase):
             cond = BinaryOp(self.m.next_atom(), "CmpEQ", [self.v(2), self.c(0)], False, bits=1)
             ite = ITE(self.m.next_atom(), cond, self.c(0), self.c(1024))
             return self.op("Xor", self.op("Or", self.v(2), ite), self.c(26))
+
         defs = {3: self.op("Add", self.v(1), self.op("Add", e(), self.c(40))), 4: self.op("Sub", e(), self.c(7))}
         expr = self.op("Sub", self.v(3), self.v(4))
         out = self.opt.optimize(expr, block_defs=self._defs(defs))

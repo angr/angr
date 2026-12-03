@@ -16,7 +16,9 @@ from angr.analyses.decompiler.variable_map import VariableMap
 REGS = {"x": 32, "y": 88, "t": 24, "i": 40}
 
 
-def _interfered(stmts: list[tuple[int, int | tuple[int, ...]]], names: dict[int, str], candidates: set[int]) -> set[int]:
+def _interfered(
+    stmts: list[tuple[int, int | tuple[int, ...]]], names: dict[int, str], candidates: set[int]
+) -> set[int]:
     """
     Run the checker over one block of `dst = src` or `dst = src0 + src1` statements.
 

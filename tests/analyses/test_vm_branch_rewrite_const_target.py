@@ -35,7 +35,9 @@ class TestVMBranchRewriteConstTarget(TestCase):
             project=SimpleNamespace(arch=arch),
         )
         with self.assertRaisesRegex(AngrAnalysisError, "two successors"):
-            VMDeobfuscation.create_new_node_with_block_id_addr(analysis, node, None, SimpleNamespace(graph=graph), {}, set())
+            VMDeobfuscation.create_new_node_with_block_id_addr(
+                analysis, node, None, SimpleNamespace(graph=graph), {}, set()
+            )
 
 
 if __name__ == "__main__":
