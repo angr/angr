@@ -1138,7 +1138,6 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):    # pylint: disabl
 
             # output state of node n is input state for successors to node n
             successors_to_visit = set(self._graph_visitor.successors(n))
-            # successors_to_visit = set()  # a collection of successors whose input states did not reach a fixed point
 
             for succ in successors_to_visit:
                 self._input_states[self._node_key(succ)] = [output_state]
@@ -1185,13 +1184,9 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):    # pylint: disabl
             l.warning("Unexpected state")
 
         node.final_states = sim_successors.successors
-        #self._node_iterations[block_key] += 1
         abstract_state.concrete_states = sim_successors.successors
         self._abstract_state_map[block_key] = abstract_state
 
-        # if self._node_iterations[block_key] < self._max_iterations:
-        #     return True, abstract_state
-        # else:
         return None, abstract_state
 
     def _pre_analysis(self):
@@ -3555,7 +3550,6 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):    # pylint: disabl
                             regs_written.add(ac.offset)
 
                     # Filter registers, remove unnecessary registers from the set
-                    # regs_overwritten = self.project.arch.argument_registers.intersection(regs_overwritten)
                     regs_read = self.project.arch.argument_registers.intersection(regs_read)
 
                     func.registers_read_afterwards.add(tuple(regs_read))

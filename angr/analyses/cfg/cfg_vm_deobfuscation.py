@@ -481,7 +481,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
         self.to_use_symbolic_exprs = set()
 
         # create a new solver which holds partial constriants, this is essentially used as simplification solver
-        #initial_state.register_plugin('partial_symbolic_constraint_solver', state_plugins.solver.SimSolver(solver=claripy.SolverComposite()))
         if not hasattr(initial_state, 'partial_symbolic_constraint_solver'):
             from ..vm_deobfuscation.vm_deobfuscation import AndingSimSolver
             initial_state.register_plugin('partial_symbolic_constraint_solver', AndingSimSolver(claripy.SolverReplacement(auto_replace=False)))
@@ -1224,24 +1223,12 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
 
     def _initial_abstract_state(self, node):
         state = StorageState()
-        # if not node.input_state:
-        #     node.input_state = self.project.factory.blank_state(addr=node.addr,
-        #                                                    mode='fastpath',
-        #                                                    add_options=o.sim_options.refs | {
-        #                                                        o.sim_options.REPLACEMENT_SOLVER,
-        #                                                        o.sim_options.DO_CCALLS})
-        #
-        #     node.input_state.globals['cur_block_id'] = node.block_id
         node.input_state.globals['cur_block_id'] = node.block_id
         state.concrete_states = [node.input_state]
         return state
 
     def _merge_states(self, node, *states):
         return states[0], True
-        ##merge abstract states
-        # if len(states) == 1:
-        #     return states[0]
-        # return reduce(lambda s_0, s_1: s_0.merge(s_1), states[1:], states[0])
 
     def _run_on_node(self, node, abstract_state):
         input_state = abstract_state.get_concrete_state(node.block_id)
@@ -1355,17 +1342,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
         """
         # I commented this so that we do not run the analysis on fake returns
         return
-        # self._iteratively_clean_pending_exits()
-        #
-        # while self._pending_jobs:
-        #     # We don't have any exits remaining. Let's pop out a pending exit
-        #     pending_job = self._get_one_pending_job()
-        #     if pending_job is None:
-        #         continue
-        #
-        #     self._insert_job(pending_job)
-        #     self._register_analysis_job(pending_job.func_addr, pending_job)
-        #     break
 
     def _create_initial_state(self, ip, jumpkind):
         """
@@ -2016,9 +1992,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
 
 
 
-        # if addr in [0x484E04, 0x407c28, 0x4462EE, 0x484DFF, 0x42C074]:
-
-        # if block_id.vm_vpc in [4594391]:
         applied_symbolizations = self._apply_symbolizations(job, block_id)
 
         if not self.project.is_hooked(addr) and self.hook_other_functions:
@@ -2035,7 +2008,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                         self.project.hook(addr, SIM_PROCEDURES['stubs']['ReturnUnconstrained']())
                         with self.artifacts.open('runtime_hooked_addrs', 'a') as fp:
                             fp.write(hex(addr)+"\n")
-        # if not (0x07FF74DB5F000 <= addr <= 0x07FF74DB5F000+0x4000) and addr != 0x7ff74daea200:
 
         if job.state.globals.get('use_ctf_vpc_finder', False):
             job.state.globals["ctf_vpc_block_entry_vpc"] = job.state.globals.get("cur_vm_vpc", None)
@@ -2122,10 +2094,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
         irsb = (getattr(sim_successors, 'artifacts', None) or {}).get('irsb', None)
         self._track_operand_regs(job.state, irsb, sim_successors.all_successors)
         self._record_block_entry_vip(block_id, job.state, irsb=irsb)
-        # if 0x3331000 <= addr <= 0x334D000:
-        #     # in .text section
-        #     with open('./text_entry_points.txt', 'a') as f:
-        #         f.write(str(hex(addr)) + "==>" + str(hex(sim_successors.all_successors[0].addr)) + "\n")
         if self.saved_call_stack is None:
             #save the call stack suffix at the start of the function
             self.saved_call_stack = job.call_stack_copy()
@@ -2147,11 +2115,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                 l.warning("VM re-entry at %#x", addr)
 
             job.state.globals['start_deobfuscation'] = True
-            # self._context_sensitivity_level = 0
-            #
-            # job._block_id = BlockID.new(job.addr, job.call_stack.stack_suffix(self._context_sensitivity_level), 'normal', sim_successors.all_successors[0].globals['cur_vm_vpc'])
-            # job.vm_vpc = sim_successors.all_successors[0].globals['cur_vm_vpc']
-            # block_id = job.block_id
 
         vm_exit_here = False
         if self._vm_mode_should_end(addr, job):
@@ -2199,11 +2162,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                 succ.globals['vm_region_tag'] = tag
                 succ.globals['vm_exited'] = False
 
-        # curl bp
-        # if addr == 0x1400f5ae1 and job.block_id.vm_vpc == 5369227282:
-        #
-        # if addr == 0x1800cfa28 and job.block_id.vm_vpc == 6442902574:
-
         VMP_branch = False
         if self.data_sensitive:
             split_same_ip_state = False
@@ -2232,19 +2190,15 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                     new_states = []
                     uncon_succ = (sim_successors.all_successors[0] if state_split_var is not None
                                   else sim_successors.unconstrained_successors[0])
-                    #poss_target = uncon_succ.partial_symbolic_constraint_solver._solver.apply_replacements(uncon_succ.regs.ip)
                     poss_target = uncon_succ.regs.ip
 
                     # if it's till symbolic try to eval with the partial constraint solver
-                    #if uncon_succ.solver.symbolic(poss_target):
                     ip_expr = uncon_succ.regs.ip
                     ip_sig = uncon_succ.partial_symbolic_constraint_solver.query_signature()
                     try:
                         poss_target = uncon_succ.partial_symbolic_constraint_solver.eval_one(ip_expr)
                     except:
                         l.debug("more than one target?, possible going to split states now")
-
-                   # poss_target = uncon_succ.solver.simplify(uncon_succ.scratch.target).replace_dict(uncon_succ.solver._solver._replacement_cache)
 
                     if not uncon_succ.solver.symbolic(poss_target) and not split_same_ip_state:
                         new_sim_successors = SimSuccessors(sim_successors.addr, sim_successors.initial_state)
@@ -2280,14 +2234,10 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                                 state_var_ast.append(ast)
 
 
-                        # if len(state_var_ast) != 1 and sim_successors.all_successors[0].regs.ip.depth>2:
-
                         if state_split_var is not None:
                             state_var_ast = [state_split_var]
                         if len(state_var_ast) > 0:
                             VMP_branch = True
-
-                            # state_var_ast = state_var_ast[0]
 
                             state_var_ast = sim_successors.all_successors[0].globals['last_added_state_split_cond']
                             sim_successors.all_successors[0].globals['last_added_state_split_cond'] = None
@@ -2300,7 +2250,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                             except:
                                 l.warning("Unexpected state")
 
-                            # if len(solns) > 2:
                             cur_addr_mba=None
                             for addr_mba in self.project.load_addr_mba_to_jump_addr_mapping.keys():
                                 if addr_mba.args[0] is state_var_ast:
@@ -2413,7 +2362,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                     len(sim_successors.unsat_successors),
                 )
 
-            #l.debug("All possible successors: " + str(sim_successors.all_successors))
         if job.block_id.vm_vpc is not None or self.start_deobfuscation_immediately or job.state.globals['start_deobfuscation']:
             #### Keeping only symbolic and True successors
             if self.data_sensitive:
@@ -2424,7 +2372,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                 symbolic_sim_successors.description = sim_successors.description
                 symbolic_sim_successors.sort = sim_successors.sort
                 for successor in sim_successors.all_successors:
-                    # l.debug("Successor: " + str(successor))
                     l.debug("Guard: " + str(successor.scratch.guard.shallow_repr()))
                     l.debug("Guard annotations: " + str(successor.scratch.guard.annotations))
 
@@ -2445,12 +2392,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                                                              successor.scratch.exit_ins_addr,
                                                              successor.scratch.source)
                         continue
-                    # if successor.history.jumpkind == 'Ijk_FakeRet':
-                    #     symbolic_sim_successors.add_successor(successor, successor.scratch.target, successor.scratch.guard,
-                    #                                           successor.history.jumpkind, True,
-                    #                                           successor.scratch.exit_stmt_idx,
-                    #                                           successor.scratch.exit_ins_addr,
-                    #                                           successor.scratch.source)
 
                     ### Only add those successors whose guard is tainted by the stack, this essentially adds False branches also if they belong to the bytecode logic
                     ### Also add both the branches if the guard is tainted by the data region of the VM, but add the false branch to the list of pending jobs
@@ -2476,15 +2417,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                                                                       successor.scratch.exit_ins_addr,
                                                                       successor.scratch.source)
                                 break
-                        # elif isinstance(annotation, StackTouchedAnnotation):
-                        #     is_stack_tainted = True
-                        #     symbolic_sim_successors.add_successor(successor, successor.scratch.target,
-                        #                                           successor.scratch.guard,
-                        #                                           successor.history.jumpkind, True,
-                        #                                           successor.scratch.exit_stmt_idx,
-                        #                                           successor.scratch.exit_ins_addr,
-                        #                                           successor.scratch.source)
-                        #     break
                         elif isinstance(annotation, VMStackVariableAnnotation):
                             is_stack_tainted = True
                             symbolic_sim_successors.add_successor(successor, successor.scratch.target,
@@ -2541,24 +2473,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
 
 
             sim_successors = symbolic_sim_successors
-        # else:
-        #     # remove fake rets also when VM mode is not active
-        #     symbolic_sim_successors = SimSuccessors(sim_successors.addr, sim_successors.initial_state)
-        #     symbolic_sim_successors.artifacts = sim_successors.artifacts
-        #     symbolic_sim_successors.engine = sim_successors.engine
-        #     symbolic_sim_successors.processed = sim_successors.processed
-        #     symbolic_sim_successors.description = sim_successors.description
-        #     symbolic_sim_successors.sort = sim_successors.sort
-        #     for successor in sim_successors.all_successors:
-        #         if successor.history.jumpkind == 'Ijk_FakeRet':
-        #             continue
-        #         else:
-        #             symbolic_sim_successors.add_successor(successor, successor.scratch.target, successor.scratch.guard,
-        #                                                                                     successor.history.jumpkind, True,
-        #                                                                                     successor.scratch.exit_stmt_idx,
-        #                                                                                     successor.scratch.exit_ins_addr,
-        #                                                                                     successor.scratch.source)
-        #     sim_successors=symbolic_sim_successors
 
 
         if self.remove_vmp_semantically_same_branch and not VMP_branch and (len(sim_successors.successors) == 2):
@@ -3398,13 +3312,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
         # TODO: replace it with a DDG-based function IO analysis
         # Ashwin commented this because we don't need this?!?!
         # handle all actions
-        # if successors:
-        #     self._handle_actions(successors[0],
-        #                          sim_successors,
-        #                          job.current_function,
-        #                          job.current_stack_pointer,
-        #                          set(),
-        #                          )
 
         return successors
 
@@ -4839,55 +4746,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
         try:
             sim_successors = None
 
-            # if not self._keep_state:
-            #     if self.project.is_hooked(addr):
-            #         old_proc = self.project._sim_procedures[addr]
-            #         is_continuation = old_proc.is_continuation
-            #     elif self.project.simos.is_syscall_addr(addr):
-            #         old_proc = self.project.simos.syscall_from_addr(addr)
-            #         is_continuation = False  # syscalls don't support continuation
-            #     else:
-            #         old_proc = None
-            #         is_continuation = None
-            #
-            #     if old_proc is not None and \
-            #             not is_continuation and \
-            #             not old_proc.ADDS_EXITS and \
-            #             not old_proc.NO_RET:
-            #         # DON'T CREATE USELESS SIMPROCEDURES if we don't care about the accuracy of states
-            #         # When generating CFG, a SimProcedure will not be created as it is but be created as a
-            #         # ReturnUnconstrained stub if it satisfies the following conditions:
-            #         # - It doesn't add any new exits.
-            #         # - It returns as normal.
-            #         # In this way, we can speed up the CFG generation by quite a lot as we avoid simulating
-            #         # those functions like read() and puts(), which has no impact on the overall control flow at all.
-            #         #
-            #         # Special notes about SimProcedure continuation: Any SimProcedure instance that is a continuation
-            #         # will add new exits, otherwise the original SimProcedure wouldn't have been executed anyway. Hence
-            #         # it's reasonable for us to always simulate a SimProcedure with continuation.
-            #
-            #         old_name = None
-            #
-            #         if old_proc.is_syscall:
-            #             new_stub = SIM_PROCEDURES["stubs"]["syscall"]
-            #             ret_to = state.regs.ip_at_syscall
-            #         else:
-            #             # normal SimProcedures
-            #             new_stub = SIM_PROCEDURES["stubs"]["ReturnUnconstrained"]
-            #             ret_to = None
-            #
-            #         old_name = old_proc.display_name
-            #
-            #         # instantiate the stub
-            #         new_stub_inst = new_stub(display_name=old_name)
-            #
-            #         sim_successors = self.project.factory.procedure_engine.process(
-            #             state,
-            #             procedure=new_stub_inst,
-            #             force_addr=addr,
-            #             ret_to=ret_to,
-            #         )
-
             if sim_successors is None:
                 jumpkind = state.history.jumpkind
                 jumpkind = 'Ijk_Boring' if jumpkind is None else jumpkind
@@ -5277,7 +5135,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                             regs_written.add(ac.offset)
 
                     # Filter registers, remove unnecessary registers from the set
-                    # regs_overwritten = self.project.arch.argument_registers.intersection(regs_overwritten)
                     regs_read = self.project.arch.argument_registers.intersection(regs_read)
 
                     func.registers_read_afterwards.add(tuple(regs_read))

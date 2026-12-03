@@ -3568,8 +3568,6 @@ class VEXMixin(SimEngine):
         return result
 
     def find_vip(self, probe_stmt_idx=None):
-        # if 'prev_candidate_vips' in self.state.globals:
-        #     print(self.state.globals['prev_candidate_vips'])
         candidate_vips = {}
         if self.project.arch.bits == 64:
             candidate_regs = ['rbx', 'rcx', 'rdx', 'rax', 'rsp', 'rbp', 'rsi', 'rdi','r8', 'r9', 'r10', 'r11']
@@ -3612,7 +3610,7 @@ class VEXMixin(SimEngine):
                                 if data is None:
                                     data = self.project.loader.memory.load(addr - (data_chunk_size//2), data_chunk_size)
                                 entropy = self._calc_entropy(data, data_chunk_size)
-                                if entropy > self.project.min_entropy_threshold and poss_addrs[0] not in [54231039]:#, 55656928, 55002152, 54543638]:
+                                if entropy > self.project.min_entropy_threshold and poss_addrs[0] not in [54231039]:
                                     l.debug("VPC candidate %s has entropy %s", addr, entropy)
                                     candidate_vips[(reg_off, size)] = (poss_addrs[0],)
                                     break
@@ -3777,18 +3775,6 @@ class VEXMixin(SimEngine):
                         break
 
 
-            # if not found_vip:
-            #     # looks for the case when multiple vpcs for branching
-            #     for reg_tup, poss_addrs in candidate_vips.items():
-            #         if reg_tup in self.state.globals['prev_candidate_vips'] and len(poss_addrs) == 2 and len(self.state.globals['prev_candidate_vips'][reg_tup]) == 2:
-            #             poss_vpc_val_0 = sum(self.state.globals['prev_candidate_vips'][reg_tup])
-            #             poss_vpc_val_1 = sum(poss_addrs)
-            #             if 0 < abs(poss_vpc_val_0 - poss_vpc_val_1) <=25:
-            #                 self.state.globals['cur_vm_vpc'] = poss_vpc_val_1
-            #                 self.state.globals['cur_vm_reg'] = reg_tup
-            #                 found_vip = True
-            #                 break
-
             if not found_vip and self.state.globals["last_change_time"] > 1:
                 # keep the previous vpc
                 reg_off, size = self.state.globals['cur_vm_reg']
@@ -3817,15 +3803,6 @@ class VEXMixin(SimEngine):
                             self.state.globals["last_change_time"] = 0
                             found_vip = True
                             break
-
-            # if not found_vip:
-            #     for reg_tup, poss_addrs in candidate_vips.items():
-            #         if len(poss_addrs) == 2:
-            #             #possible branching so add the vpcs
-            #             self.state.globals['cur_vm_vpc'] = sum(poss_addrs)
-            #             self.state.globals['cur_vm_reg'] = reg_tup
-            #             found_vip = True
-            #             break
 
 
         elif len(candidate_vips) == 1:

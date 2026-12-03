@@ -238,35 +238,6 @@ class EvalTopMergerMixin(MemoryMixin):
                 # we only return value0 to make things easier and quicker for the solver, otherwise the right thing to do is return both as above
                 return value0
 
-        # if value0.symbolic and value1.symbolic:
-        #     is_sp_addr1 = False
-        #     is_sp_addr2 = False
-        #     for var in value0.variables:
-        #         if var.startswith('precon_sp'):
-        #             is_sp_addr1 = True
-        #             break
-        #     if is_sp_addr1:
-        #         for var in value1.variables:
-        #             if var.startswith('precon_sp'):
-        #                 is_sp_addr2 = True
-        #                 break
-        #
-        #     if is_sp_addr1 and is_sp_addr2:
-        #         do_check = True
-        #         try:
-        #             conc_addr0 = state0.partial_symbolic_constraint_solver.eval_one(value0)
-        #         except:
-        #             do_check=False
-        #
-        #         try:
-        #             conc_addr1 = state1.partial_symbolic_constraint_solver.eval_one(value1)
-        #         except:
-        #             do_check=False
-        #
-        #         if do_check and conc_addr0 == conc_addr1:
-        #             return value0
-        #         # else:
-
         if conc_addr0 is not None:
             # this is to deal with the case when we have not yet explored a branch plit, but during symbolization
             # the vips are resolving to two values and now a merge is happening with the previous single vip value
@@ -311,13 +282,6 @@ class EvalTopMergerMixin(MemoryMixin):
 
             except:
                 pass
-        # elif self.state.globals['is_constant_propagation']:
-        #     #keep both symbolic values, we could replace this with TOP to make things faster
-        #     merged_val = self.state.solver.BVV(0, merged_size * self.state.arch.byte_width)
-        #     for tm, fv in values:
-        #         merged_val = self.state.solver.If(fv, tm, merged_val)
-        #     # should we add state constraint as well?
-        #     return merged_val
 
         # special check to simplify away jumps that depend on guards like this
         # if (3 | big_expression) == 0:

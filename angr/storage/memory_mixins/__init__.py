@@ -189,7 +189,6 @@ class TopListPagesMemory(
             return self._top_func(size * self.state.arch.byte_width)
 
         # we never fill default values for non-existent loads
-        #kwargs["fill_missing"] = False
         return super()._default_value(addr, size, **kwargs)
 
 
