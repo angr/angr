@@ -49,6 +49,19 @@ class TestBatchEval(unittest.TestCase):
         s = claripy.Solver()
         self.assertEqual(s.batch_eval([], 5), [()])
 
+    def test_batch_eval_concrete_row_needs_no_model(self):
+        for name, mk in SOLVERS.items():
+            if name in ("z3", "vsa", "concrete"):
+                continue
+            with self.subTest(name):
+                s = mk()
+                x = claripy.BVS("x", 8)
+                # an unsatisfiable solver has no model to draw the row from
+                s.add(claripy.ULT(x, 2))
+                s.add(claripy.UGT(x, 5))
+                exprs = [claripy.BVV(1, 8) + 2, claripy.BVV(5, 8) == 5]
+                self.assertEqual(s.batch_eval(exprs, 1), [(3, True)])
+
 
 SOLVERS = {
     "replacement": lambda: claripy.SolverReplacement(auto_replace=False),

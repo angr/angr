@@ -107,6 +107,24 @@ impl<'c, S: Solver<'c>> Solver<'c> for ConcreteEarlyResolutionMixin<'c, S> {
         exprs: &[AstRef<'c>],
         n: u32,
     ) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError> {
+        // A batch of concrete expressions has exactly one row, known without
+        // the solver when simplification folds every expression to a constant.
+        // Anything else (e.g. an op the simplifier cannot fold) needs the full
+        // solver.
+        if exprs.iter().all(|expr| expr.concrete()) {
+            let row = exprs
+                .iter()
+                .map(|expr| expr.simplify_ext(false, true))
+                .collect::<Result<Vec<_>, _>>()?;
+            if row.iter().all(|value| {
+                matches!(
+                    value.op(),
+                    AstOp::BoolV(..) | AstOp::BVV(..) | AstOp::FPV(..) | AstOp::StringV(..)
+                )
+            }) {
+                return Ok(if n == 0 { Vec::new() } else { vec![row] });
+            }
+        }
         if n != 1 || exprs.is_empty() {
             return batch_eval_n_packed(self, exprs, n);
         }
