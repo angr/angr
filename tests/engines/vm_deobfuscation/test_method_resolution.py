@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+# pylint:disable=missing-class-docstring,no-self-use
+from __future__ import annotations
+
+__package__ = __package__ or "tests.engines.vm_deobfuscation"  # pylint:disable=redefined-builtin
+
+import unittest
+
+from angr.analyses.cfg.cfg_vm_deobfuscation import DataSensitiveEngine
+from angr.analyses.cfg.emulated_stack_pointer_tracker import SpTrackerEngine
+from angr.analyses.propagator_emulated.propagator_emulated import PropagatorEmulatedEngine as PropagatorEngine
+from angr.analyses.symbolizer.symbolizer import PropagatorEmulatedEngine as SymbolizerEngine
+from angr.analyses.vm_deobfuscation.vm_deobfuscation import InputConcretizeEngine
+from angr.engines import UberEngine
+
+ENGINES = {
+    "UberEngine": UberEngine,
+    "InputConcretizeEngine": InputConcretizeEngine,
+    "DataSensitiveEngine": DataSensitiveEngine,
+    "SpTrackerEngine": SpTrackerEngine,
+    "SymbolizerEngine": SymbolizerEngine,
+    "PropagatorEngine": PropagatorEngine,
+}
+
+# the base classes of every engine follow this order
+CLASS_ORDER = [
+    "SimEngineFailure",
+    "SimEngineSyscall",
+    "HooksMixin",
+    "SimEngineUnicorn",
+    "SuperFastpathMixin",
+    "VEXSlicingMixin",
+    "TrackActionsMixin",
+    "SimInspectMixin",
+    "HeavyResilienceMixin",
+    "VEXResilienceMixin",
+    "SootMixin",
+    "AILMixin",
+    "DataSensitiveHeavyVEXMixin",
+    "HeavyVEXMixin",
+    "SuccessorsEngine",
+    "ClaripyDataMixin",
+    "SimStateStorageMixin",
+    "VEXMixin",
+    "VEXLifter",
+    "SimEngine",
+    "Generic",
+    "ProcedureMixin",
+    "object",
+]
+
+MISSING_CLASSES = {
+    "UberEngine": {"DataSensitiveHeavyVEXMixin"},
+    "InputConcretizeEngine": {"TrackActionsMixin", "AILMixin", "DataSensitiveHeavyVEXMixin"},
+    "DataSensitiveEngine": {"AILMixin"},
+    "SpTrackerEngine": {"AILMixin"},
+    "SymbolizerEngine": {"TrackActionsMixin", "AILMixin", "DataSensitiveHeavyVEXMixin"},
+    "PropagatorEngine": {"AILMixin", "DataSensitiveHeavyVEXMixin"},
+}
+
+# the engines that record actions take these methods from TrackActionsMixin
+TRACKS_ACTIONS = ("UberEngine", "DataSensitiveEngine", "SpTrackerEngine", "PropagatorEngine")
+
+
+def _providers(default, track_actions=None, **overrides):
+    providers = dict.fromkeys(ENGINES, default)
+    if track_actions is not None:
+        providers.update(dict.fromkeys(TRACKS_ACTIONS, track_actions))
+    providers.update(overrides)
+    return providers
+
+
+# method -> engine -> the class whose definition of the method the engine runs
+PROVIDERS = {
+    "__init__": _providers(
+        "SimEngineUnicorn",
+        InputConcretizeEngine="InputConcretizeEngine",
+        SymbolizerEngine="PropagatorEmulatedEngine",
+        PropagatorEngine="PropagatorEmulatedEngine",
+    ),
+    "process": _providers("VEXSlicingMixin"),
+    "process_successors": _providers("SimEngineFailure"),
+    "lift_vex": _providers("VEXLifter"),
+    "_load_bytes": _providers("VEXLifter"),
+    "_relift_around_nodecode": _providers("HeavyVEXMixin"),
+    "_block_for_disassembly": _providers("HeavyVEXMixin"),
+    "handle_vex_block": _providers("SuperFastpathMixin", SpTrackerEngine="SpTrackerEngine"),
+    "_handle_vex_stmt": _providers("VEXSlicingMixin"),
+    "_handle_vex_stmt_IMark": _providers("SimInspectMixin"),
+    "_handle_vex_stmt_Put": _providers("VEXMixin"),
+    "_handle_vex_stmt_Store": _providers("VEXMixin"),
+    "_handle_vex_stmt_Exit": _providers(
+        "VEXMixin",
+        DataSensitiveEngine="DataSensitiveHeavyVEXMixin",
+        SpTrackerEngine="DataSensitiveHeavyVEXMixin",
+        SymbolizerEngine="PropagatorEmulatedEngine",
+        PropagatorEngine="PropagatorEmulatedEngine",
+    ),
+    "_handle_vex_stmt_Dirty": _providers("VEXMixin"),
+    "_perform_vex_stmt_Put": _providers("ClaripyDataMixin", "TrackActionsMixin"),
+    "_perform_vex_stmt_Store": _providers("ClaripyDataMixin", "TrackActionsMixin"),
+    "_perform_vex_stmt_WrTmp": _providers("SimStateStorageMixin", "TrackActionsMixin"),
+    "_perform_vex_stmt_Exit": _providers("HeavyVEXMixin", "TrackActionsMixin"),
+    "_perform_vex_stmt_Dirty_call": _providers("SimInspectMixin", "TrackActionsMixin"),
+    "_concretize_store_addr": _providers("SimStateStorageMixin"),
+    "_handle_vex_expr": _providers(
+        "SimInspectMixin", SymbolizerEngine="PropagatorEmulatedEngine", PropagatorEngine="PropagatorEmulatedEngine"
+    ),
+    "_handle_vex_expr_RdTmp": _providers("VEXMixin"),
+    "_handle_vex_expr_DataSensitiveRdTmp": _providers(
+        "VEXMixin",
+        InputConcretizeEngine="InputConcretizeEngine",
+        DataSensitiveEngine="DataSensitiveHeavyVEXMixin",
+        SpTrackerEngine="DataSensitiveHeavyVEXMixin",
+        SymbolizerEngine="PropagatorEmulatedEngine",
+    ),
+    "_handle_vex_expr_Get": _providers("VEXMixin"),
+    "_handle_vex_expr_Load": _providers("VEXMixin", InputConcretizeEngine="InputConcretizeEngine"),
+    "_handle_vex_expr_Binop": _providers("VEXMixin", PropagatorEngine="PropagatorEmulatedEngine"),
+    "_handle_vex_expr_CCall": _providers("VEXMixin"),
+    "_handle_vex_const": _providers("ClaripyDataMixin", "TrackActionsMixin"),
+    "_perform_vex_expr_RdTmp": _providers("SuperFastpathMixin"),
+    "_perform_vex_expr_Get": _providers("ClaripyDataMixin", "TrackActionsMixin"),
+    "_perform_vex_expr_Load": _providers(
+        "TrackActionsMixin",
+        InputConcretizeEngine="InputConcretizeEngine",
+        SymbolizerEngine="PropagatorEmulatedEngine",
+        PropagatorEngine="PropagatorEmulatedEngine",
+    ),
+    "_perform_vex_expr_Op": _providers("VEXResilienceMixin", "TrackActionsMixin"),
+    "_perform_vex_expr_CCall": _providers("VEXResilienceMixin", "TrackActionsMixin"),
+    "_instrument_vex_expr": _providers("SimInspectMixin", "TrackActionsMixin"),
+    "_handle_vex_defaultexit": _providers(
+        "VEXSlicingMixin", SymbolizerEngine="PropagatorEmulatedEngine", PropagatorEngine="PropagatorEmulatedEngine"
+    ),
+    "_perform_vex_defaultexit": _providers("HeavyVEXMixin", "TrackActionsMixin"),
+    "find_vip": _providers("VEXMixin"),
+    "find_ctf_vpc": _providers("VEXMixin"),
+}
+
+
+def provider(engine, method):
+    return next(cls.__name__ for cls in engine.__mro__ if method in vars(cls))
+
+
+class TestMethodResolution(unittest.TestCase):
+    def test_class_order(self):
+        for name, engine in ENGINES.items():
+            expected = [cls for cls in CLASS_ORDER if cls not in MISSING_CLASSES[name]]
+            assert [cls.__name__ for cls in engine.__mro__[1:]] == expected, name
+
+    def test_providers(self):
+        for method, by_engine in PROVIDERS.items():
+            actual = {name: provider(engine, method) for name, engine in ENGINES.items()}
+            assert actual == by_engine, method
+
+
+if __name__ == "__main__":
+    unittest.main()
