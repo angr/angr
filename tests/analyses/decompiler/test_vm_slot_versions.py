@@ -2,6 +2,7 @@
 # pylint:disable=missing-class-docstring,no-self-use,protected-access
 from __future__ import annotations
 
+import re
 import unittest
 
 import networkx
@@ -330,8 +331,9 @@ class TestVMSlotVersions(unittest.TestCase):
         dec = proj.analyses.Decompiler(cfg.functions[0x400000], cfg=cfg, fail_fast=True, vm_deobfuscation=True)
         text = dec.codegen.text
         # the variable that the callee wrote is read as it is, and is not assigned from its own memory first
-        assert "sub_400059(&i);" in text, text
-        assert "&i;" not in text, text
+        call = re.search(r"sub_400059\(&(\w+)\);", text)
+        assert call is not None, text
+        assert f"&{call.group(1)};" not in text, text
 
     def test_the_ssa_variables_of_one_stack_array_share_one_array_type(self):
         proj = angr.load_shellcode(b"\xc3", "AMD64", load_address=0x400000)

@@ -80,6 +80,8 @@ class CompleteCallingConventionsAnalysis(Analysis):
         func_graphs: dict[int, networkx.DiGraph] | None = None,
         target_functions: set[int] | None = None,
         flavor: str | None = None,
+        *,
+        vm_deobfuscation: bool = False,
     ):
         """
 
@@ -98,8 +100,10 @@ class CompleteCallingConventionsAnalysis(Analysis):
         :param workers:             Number of multiprocessing workers.
         :param flavor:              The decompilation flavor whose prototypes the analysis reads and writes (None:
                                     the default flavor).
+        :param vm_deobfuscation:    The functions under analysis are devirtualized VM code.
         """
         self._flavor = flavor
+        self._vm_deobfuscation = vm_deobfuscation
 
         self.mode = mode
         self._recover_variables = recover_variables
@@ -463,6 +467,7 @@ class CompleteCallingConventionsAnalysis(Analysis):
             collect_facts_arg_uses=self.mode == CallingConventionAnalysisMode.FASTISH,
             collect_facts_arg_passthru=self.mode == CallingConventionAnalysisMode.FASTISH,
             flavor=self._flavor,
+            vm_deobfuscation=self._vm_deobfuscation,
         )
 
         if cc_analysis.cc is not None:

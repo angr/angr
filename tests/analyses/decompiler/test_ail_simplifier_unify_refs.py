@@ -23,7 +23,6 @@ class TestAILSimplifierUnifyRefs(unittest.TestCase):
         # a devirtualized VM body where rdi is live on entry
         #   s = rdi; f(&s) or f(); return s
         proj = angr.load_shellcode(b"\xc3", "AMD64")
-        proj.vm_deobfuscation = True
         rdi = VirtualVariable(5, 25, 64, VirtualVariableCategory.REGISTER, oident=proj.arch.registers["rdi"][0])
 
         def slot(idx: int) -> VirtualVariable:
@@ -43,7 +42,9 @@ class TestAILSimplifierUnifyRefs(unittest.TestCase):
         graph = networkx.DiGraph()
         graph.add_node(block)
         func = Function(proj.kb.functions, 0x401000)
-        simp = proj.analyses.AILSimplifier(func, func_graph=graph, ail_manager=ailment.Manager(), unify_variables=True)
+        simp = proj.analyses.AILSimplifier(
+            func, func_graph=graph, ail_manager=ailment.Manager(), unify_variables=True, vm_deobfuscation=True
+        )
         return next(iter(simp.func_graph)).statements
 
     def test_copy_of_entry_register_whose_address_is_taken_is_kept(self):

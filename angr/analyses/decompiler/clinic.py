@@ -2183,6 +2183,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                     target_func,
                     fail_fast=self._fail_fast,  # type: ignore
                     flavor=self.flavor,
+                    vm_deobfuscation=self.vm_deobfuscation,
                 )
                 if cc.cc is not None and cc.prototype is not None:
                     target_func.calling_convention = cc.cc
@@ -2202,6 +2203,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                     target_func,
                     fail_fast=self._fail_fast,  # type: ignore
                     flavor=self.flavor,
+                    vm_deobfuscation=self.vm_deobfuscation,
                 )
                 if cc.cc is not None and cc.prototype is not None:
                     target_func.calling_convention = cc.cc
@@ -2252,6 +2254,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                     flavor=self.flavor,
                     # only callees without a body need this, because a body shows what the callee reads
                     callsite_passthrough_args=target_func.is_simprocedure or target_func.is_plt,
+                    vm_deobfuscation=self.vm_deobfuscation,
                 )
 
                 if cc.cc is not None and cc.prototype is not None:
@@ -2307,6 +2310,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                 # it, and this is one function, so asking them is cheap
                 analyze_callsites=True,
                 flavor=self.flavor,
+                vm_deobfuscation=self.vm_deobfuscation,
             )
 
             new_proto = self.function.get_prototype(self.flavor)
@@ -2483,7 +2487,11 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                     or callee.get_prototype_source(self.flavor) >= PrototypeSource.SIMPROC
                 ):
                     continue
-                extra_pop = self.project.analyses[FactCollector].prep(kb=self.kb)(callee, flavor=self.flavor).extra_pop
+                extra_pop = (
+                    self.project.analyses[FactCollector]
+                    .prep(kb=self.kb)(callee, flavor=self.flavor, vm_deobfuscation=self.vm_deobfuscation)
+                    .extra_pop
+                )
                 if extra_pop is None or extra_pop != spt.callee_cleanup_size_at(node):
                     return False
         return True
@@ -3157,6 +3165,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             type_hints=type_hints,
             peephole_bundle=self._get_peephole_bundle(preserve_vvar_ids, type_hints),
             graph_defs=graph_defs,
+            propagate_stack_addresses=self.vm_deobfuscation,
         )
         # update the cache
         if cache is not None:
@@ -3265,6 +3274,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             vm_context_layout=self._vm_context_layout or None,
             call_sp_adjustments=self._spt.call_sp_adjustments if self._spt is not None else None,
             keep_referenced_arg_copies=self.flavor != Flavors.GO_FLAVOR,
+            vm_deobfuscation=self.vm_deobfuscation,
         )
         # cache the simplifier's RDA analysis
         self.reaching_definitions = simp._reaching_definitions
@@ -3348,6 +3358,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                 known_patterns=self._known_patterns,
                 recognize_known_patterns=self._recognize_known_patterns,
                 max_duplicated_branch_stmts=self._max_duplicated_branch_stmts,
+                vm_deobfuscation=self.vm_deobfuscation,
                 **kwargs,
             )
             if a.out_graph:
@@ -4365,6 +4376,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                     stack_pointer_tracker=stack_pointer_tracker,
                     preserve_vvar_ids=preserve_vvar_ids,
                     peephole_bundle=self._get_peephole_bundle(preserve_vvar_ids, None),
+                    propagate_stack_addresses=self.vm_deobfuscation,
                 )
                 return simp.result_block
             return None

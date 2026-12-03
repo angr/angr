@@ -76,6 +76,8 @@ class ReachingDefinitionsAnalysis(
         merge_into_tops: bool = True,
         variable_map=None,
         flavor: str | None = None,
+        *,
+        vm_deobfuscation: bool = False,
     ):
         """
         :param subject:                         The subject of the analysis: a function, or a single basic block
@@ -115,6 +117,7 @@ class ReachingDefinitionsAnalysis(
                                                 If False: {TOP} V {0xabc} = {TOP, 0xabc}
         :param flavor:                          The decompilation flavor whose prototypes of the function and its
                                                 callees are used (None: the default flavor).
+        :param vm_deobfuscation:                The subject is devirtualized VM code.
 
 
         """
@@ -131,6 +134,7 @@ class ReachingDefinitionsAnalysis(
             self, order_jobs=True, allow_merging=True, allow_widening=False, graph_visitor=self._graph_visitor
         )
 
+        self.vm_deobfuscation = vm_deobfuscation
         self._track_tmps = track_tmps
         self._track_consts = track_consts
         self._max_iterations = max_iterations
@@ -217,6 +221,7 @@ class ReachingDefinitionsAnalysis(
                 self.project,
                 functions=self.kb.functions,
                 function_handler=self._function_handler,
+                vm_deobfuscation=self.vm_deobfuscation,
             )
         return self._engine_vex_obj
 
@@ -231,6 +236,7 @@ class ReachingDefinitionsAnalysis(
                 use_callee_saved_regs_at_return=self._use_callee_saved_regs_at_return,
                 bp_as_gpr=bp_as_gpr,
                 variable_map=variable_map,
+                vm_deobfuscation=self.vm_deobfuscation,
             )
         return self._engine_ail_obj
 

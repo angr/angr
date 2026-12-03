@@ -209,7 +209,8 @@ class FunctionCallData:
             self.args_atoms is None
             and self.cc is not None
             and self.prototype is None
-            and getattr(state.analysis.project if state.analysis is not None else None, "vm_deobfuscation", False)
+            and state.analysis is not None
+            and state.analysis.vm_deobfuscation
         ):
             # The deobfuscated code calls imports whose prototypes are unknown. We record a use of every
             # argument register so that their values are not treated as dead. Stock angr leaves
@@ -470,9 +471,7 @@ class FunctionHandler:
                             # we should subtract this negative number from the current stack pointer to keep the stack
                             # balanced.
                             new_sp = MultiValues(one_sp_val - state.arch.call_sp_fix)
-                    if getattr(
-                        state.analysis.project if state.analysis is not None else None, "vm_deobfuscation", False
-                    ):
+                    if state.analysis is not None and state.analysis.vm_deobfuscation:
                         # the stack pointer is used as well as defined here
                         data.depends(sp_atom, sp_atom, value=new_sp)
                     else:
@@ -613,6 +612,7 @@ class FunctionHandler:
             function_handler=self,
             max_iterations=state.analysis._max_iterations,
             init_state=state,
+            vm_deobfuscation=state.analysis.vm_deobfuscation,
         )
         # migrate data from sub_rda to its parent
         state.analysis.function_calls.update(sub_rda.function_calls)

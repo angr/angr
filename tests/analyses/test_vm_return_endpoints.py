@@ -61,13 +61,13 @@ class TestVMReturnEndpoints(TestCase):
         for endpoints, size in ((False, None), (True, 4)):
             project, func = _vm_function(endpoints=endpoints)
             project.analyses.VariableRecoveryFast(func)
-            fc = project.analyses[FactCollector].prep()(func)
+            fc = project.analyses[FactCollector].prep()(func, vm_deobfuscation=True)
             assert fc.retval_size == size
 
     def test_ret_pops_of_synthetic_blocks(self):
         project, func = _vm_function()
         project.analyses.VariableRecoveryFast(func)
-        fc = project.analyses[FactCollector].prep()(func)
+        fc = project.analyses[FactCollector].prep()(func, vm_deobfuscation=True)
         # we measure the last instruction of the IRSB, and do not lift from memory at a synthetic address
         assert fc._ret_pops(func) == {0}
 

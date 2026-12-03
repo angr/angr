@@ -336,7 +336,6 @@ class TestPropagatorRules(unittest.TestCase):
         # We build `s_24 = <src>; call f(&s_24); return s_24` in a devirtualized VM body.
         # The call is `f()` when the address is not taken.
         proj = angr.load_shellcode(b"\xc3", "AMD64")
-        proj.vm_deobfuscation = True
 
         def slot(varid: int, offset: int, bits: int = 64) -> VirtualVariable:
             return VirtualVariable(varid, varid, bits, VirtualVariableCategory.STACK, oident=offset)
@@ -359,7 +358,13 @@ class TestPropagatorRules(unittest.TestCase):
         )
         graph = networkx.DiGraph()
         graph.add_node(block)
-        prop = SPropagator(proj, Function(proj.kb.functions, BLOCK_A), ail_manager=ailment.Manager(), func_graph=graph)
+        prop = SPropagator(
+            proj,
+            Function(proj.kb.functions, BLOCK_A),
+            ail_manager=ailment.Manager(),
+            func_graph=graph,
+            propagate_stack_addresses=True,
+        )
         return {
             (loc.stmt_idx, expr.varid): value
             for loc, reps in prop.replacements.items()

@@ -18,7 +18,7 @@ def _decompile(code: bytes):
     proj.hook(EXT, angr.SIM_PROCEDURES["stubs"]["ReturnUnconstrained"]())
     proj.vm_deobfuscation = True
     cfg = proj.analyses.CFGFast(normalize=True, function_starts=[0x400000], fail_fast=True, show_progressbar=False)
-    proj.analyses.CompleteCallingConventions(recover_variables=False)
+    proj.analyses.CompleteCallingConventions(recover_variables=False, vm_deobfuscation=True)
     dec = proj.analyses.Decompiler(cfg.functions[0x400000], cfg=cfg, fail_fast=True, vm_deobfuscation=True)
     assert dec.codegen is not None and dec.codegen.text is not None
     return dec

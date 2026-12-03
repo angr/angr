@@ -42,7 +42,6 @@ class TestVMStackConstPropagation(unittest.TestCase):
 
     def _simplify(self, vm: bool, take_address: bool = False, escape: bool = False):
         # the pushed encrypted VIP, read by two duplicated entry blocks
-        self.proj.vm_deobfuscation = vm
         entry = Block(
             0x401000,
             0x10,
@@ -84,7 +83,7 @@ class TestVMStackConstPropagation(unittest.TestCase):
         graph.add_edge(entry, reads[1])
         func = Function(self.proj.kb.functions, 0x401000)
         simp = self.proj.analyses.AILSimplifier(
-            func, func_graph=graph, ail_manager=ailment.Manager(), remove_dead_memdefs=False
+            func, func_graph=graph, ail_manager=ailment.Manager(), remove_dead_memdefs=False, vm_deobfuscation=vm
         )
         return [st for b in simp.func_graph for st in b.statements if isinstance(st, Store)]
 
@@ -106,7 +105,6 @@ class TestVMStackConstPropagation(unittest.TestCase):
     def test_slot_updated_in_a_loop_is_kept(self):
         # x = 0x100; loop: use(x); x += 1
         # The in-loop use reads the first definition directly, as stack SSA produces when it misses the loop update.
-        self.proj.vm_deobfuscation = True
         entry = Block(
             0x401000,
             0x10,
@@ -133,7 +131,7 @@ class TestVMStackConstPropagation(unittest.TestCase):
         graph.add_edge(loop, loop)
         func = Function(self.proj.kb.functions, 0x401000)
         simp = self.proj.analyses.AILSimplifier(
-            func, func_graph=graph, ail_manager=ailment.Manager(), remove_dead_memdefs=False
+            func, func_graph=graph, ail_manager=ailment.Manager(), remove_dead_memdefs=False, vm_deobfuscation=True
         )
         stores = [st for b in simp.func_graph for st in b.statements if isinstance(st, Store)]
         assert stores and str(0x100) not in str(stores[0]), stores
@@ -141,7 +139,6 @@ class TestVMStackConstPropagation(unittest.TestCase):
     def test_only_uses_before_a_frame_write_get_the_constant(self):
         # x = C; use(x); *(&y + 0x730) = 1; use(x)
         # The store writes the slot of x through the address of another slot.
-        self.proj.vm_deobfuscation = True
         other = VirtualVariable(next(self.idx), 20, 32, VirtualVariableCategory.STACK, oident=-0x10)
         through = BinaryOp(
             next(self.idx), "Sub", [UnaryOp(next(self.idx), "Reference", other, bits=64), self._const(0x730)], bits=64
@@ -162,7 +159,7 @@ class TestVMStackConstPropagation(unittest.TestCase):
         graph.add_node(block)
         func = Function(self.proj.kb.functions, 0x401000)
         simp = self.proj.analyses.AILSimplifier(
-            func, func_graph=graph, ail_manager=ailment.Manager(), remove_dead_memdefs=False
+            func, func_graph=graph, ail_manager=ailment.Manager(), remove_dead_memdefs=False, vm_deobfuscation=True
         )
         stores = [st for b in simp.func_graph for st in b.statements if isinstance(st, Store)]
         before = next(st for st in stores if isinstance(st.addr, Const) and st.addr.value == 0x500000)

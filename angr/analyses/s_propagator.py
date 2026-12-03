@@ -339,7 +339,11 @@ class SPropagator:
         func_addr: int | None = None,
         stack_arg_offsets: set[int] | None = None,
         call_sp_adjustments: Mapping[int, int | None] | None = None,
+        propagate_stack_addresses: bool = False,
     ):
+        """
+        :param propagate_stack_addresses:   Fold stack addresses that are stored in stack variables into their uses.
+        """
         self.project = project
         self.kb = project.kb
 
@@ -370,7 +374,7 @@ class SPropagator:
         self.stack_arg_offsets = stack_arg_offsets
         # A devirtualized VM body keeps its operand-stack pointer in a stack slot. We fold that pointer
         # into its uses so that later passes can see the slots that the pointer addresses.
-        self._propagate_stack_addresses = getattr(project, "vm_deobfuscation", False)
+        self._propagate_stack_addresses = propagate_stack_addresses
 
         bp_as_gpr = False
         the_func = None

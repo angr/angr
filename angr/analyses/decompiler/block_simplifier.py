@@ -160,6 +160,8 @@ class BlockSimplifier:
         cached_propagator=None,
         peephole_bundle: PeepholeOptimizationBundle | None = None,
         graph_defs: GraphVVarDefs | None = None,
+        *,
+        propagate_stack_addresses: bool = False,
     ):
         """
         :param block:   The AIL block to simplify. Setting it to None to skip calling self._analyze(), which is useful
@@ -169,6 +171,7 @@ class BlockSimplifier:
                         pass it to every BlockSimplifier they create.
         :param graph_defs:  Unique vvar definitions of the graph the block belongs to, for peephole optimizations that
                         see through definitions made in other blocks.
+        :param propagate_stack_addresses:   Fold stack addresses that are stored in stack variables into their uses.
         """
 
         self.project = project
@@ -181,6 +184,7 @@ class BlockSimplifier:
         self._type_hints = type_hints
         self._ail_manager = ail_manager
         self._graph_defs = graph_defs
+        self._propagate_stack_addresses = propagate_stack_addresses
 
         if peephole_bundle is None:
             peephole_bundle = PeepholeOptimizationBundle(
@@ -261,6 +265,7 @@ class BlockSimplifier:
                 stack_pointer_tracker=self._stack_pointer_tracker,
                 graph_defs=self._graph_defs,
                 ail_manager=self._ail_manager,
+                propagate_stack_addresses=self._propagate_stack_addresses,
             )
         return self._propagator
 

@@ -100,7 +100,9 @@ class ITEExprConverter(OptimizationPass):
                         block_walker.walk(block)
 
     def _convert_expr(self, block_addr: int, stmt_idx: int, ins_addr: int, atom: Expression) -> Expression | None:
-        rda = self.project.analyses[ReachingDefinitionsAnalysis].prep()(subject=self._func, func_graph=self._graph)
+        rda = self.project.analyses[ReachingDefinitionsAnalysis].prep()(
+            subject=self._func, func_graph=self._graph, vm_deobfuscation=self._vm_deobfuscation
+        )
 
         # find the corresponding definition
         defs = []

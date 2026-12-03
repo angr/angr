@@ -49,8 +49,11 @@ class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, N
         use_callee_saved_regs_at_return=True,
         bp_as_gpr: bool = False,
         variable_map=None,
+        *,
+        vm_deobfuscation: bool = False,
     ):
         super().__init__(project)
+        self._vm_deobfuscation = vm_deobfuscation
         self._function_handler = function_handler
         self._visited_blocks = None
         self._dep_graph = None
@@ -370,7 +373,7 @@ class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, N
 
         # base pointer
         # TODO: Check if the stack base pointer is used as a stack base pointer in this function or not
-        if not getattr(self.project, "vm_deobfuscation", False):
+        if not self._vm_deobfuscation:
             # PUSHAN does not add this use because the devirtualized body handles bp on its own
             self.state.add_register_use(self.project.arch.bp_offset, self.project.arch.bytes)
         # We don't add sp since stack pointers are supposed to be get rid of in AIL. this is definitely a hack though
@@ -475,7 +478,7 @@ class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, N
             # annotate it
             extloc = self._external_codeloc()
             # PUSHAN marks the synthesized definition as dummy so that it is not reported as a real definition
-            dummy = getattr(self.project, "vm_deobfuscation", False)
+            dummy = self._vm_deobfuscation
             top = self.state.annotate_with_def(top, Definition(reg_atom, extloc, dummy=dummy))
             value = MultiValues(top)
             # write it back

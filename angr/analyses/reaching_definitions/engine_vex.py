@@ -81,10 +81,18 @@ class SimEngineRDVEX(
         # The VM-deobfuscation CFGs inline callee bodies into the caller, so a call to a non-hooked
         # address has already been walked through. We do not run the function handler on this call
         # again.
-        return getattr(self.project, "vm_deobfuscation", False)
+        return self._vm_deobfuscation
 
-    def __init__(self, project, function_handler: FunctionHandler, functions: FunctionManager):
+    def __init__(
+        self,
+        project,
+        function_handler: FunctionHandler,
+        functions: FunctionManager,
+        *,
+        vm_deobfuscation: bool = False,
+    ):
         super().__init__(project)
+        self._vm_deobfuscation = vm_deobfuscation
         self.functions = functions
         self._function_handler = function_handler
         self._visited_blocks = None
@@ -271,7 +279,7 @@ class SimEngineRDVEX(
     def _handle_stmt_CAS(self, stmt):
         # Themida lowers xchg to a CAS. We do not model the comparison. We only model the swap, where
         # the value that is read goes to `oldLo` and `dataLo` is written back. Stock angr treats CAS as a no-op.
-        if not getattr(self.project, "vm_deobfuscation", False):
+        if not self._vm_deobfuscation:
             return None
         addr = self._expr(stmt.addr)
         data = self._expr(stmt.dataLo)

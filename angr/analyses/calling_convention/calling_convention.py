@@ -182,14 +182,18 @@ class CallingConventionAnalysis(Analysis):
         collect_facts_arg_passthru: bool = False,
         flavor: str | None = None,
         callsite_passthrough_args: bool = True,
+        *,
+        vm_deobfuscation: bool = False,
     ):
         """
         :param flavor:  The decompilation flavor whose callee prototypes are consulted (None: the default flavor).
+        :param vm_deobfuscation:    The functions under analysis are devirtualized VM code.
         """
         if func is not None and not isinstance(func, Function):
             func = self.kb.functions[func]
         self._function = func
         self._flavor = flavor
+        self._vm_deobfuscation = vm_deobfuscation
         self._variable_manager = self.kb.variables
         self._cfg = cfg
         self.analyze_callsites = analyze_callsites
@@ -356,6 +360,7 @@ class CallingConventionAnalysis(Analysis):
                 track_arg_uses=self._collect_facts_arg_uses,
                 track_arg_passthru=self._collect_facts_arg_passthru or self.project.arch.name == "X86",
                 flavor=self._flavor,
+                vm_deobfuscation=self._vm_deobfuscation,
             )
             self._input_args = facts.input_args
             self._retval_size = facts.retval_size
@@ -751,6 +756,7 @@ class CallingConventionAnalysis(Analysis):
             func_graph=subgraph,
             observation_points=observation_points,
             flavor=self._flavor,
+            vm_deobfuscation=self._vm_deobfuscation,
         )
         # rda_model: Optional[ReachingDefinitionsModel] = self.kb.defs.get_model(caller.addr)
         # we do not detect passed-through arguments when predecessors are included
@@ -2274,7 +2280,7 @@ class CallingConventionAnalysis(Analysis):
             self._retval_incidental = (
                 self._function is not None
                 and self.project.analyses[FactCollector]
-                .prep(kb=self.kb)(self._function, flavor=self._flavor)
+                .prep(kb=self.kb)(self._function, flavor=self._flavor, vm_deobfuscation=self._vm_deobfuscation)
                 .retval_incidental
             )
         return self._retval_incidental

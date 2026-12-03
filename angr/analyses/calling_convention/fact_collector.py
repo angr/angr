@@ -490,8 +490,14 @@ class FactCollector(Analysis):
         track_arg_uses: bool = False,
         track_arg_passthru: bool = False,
         flavor: str | None = None,
+        *,
+        vm_deobfuscation: bool = False,
     ):
+        """
+        :param vm_deobfuscation:    The function is a devirtualized VM body, which has hooked and synthesized nodes.
+        """
         self.function = func
+        self._vm_deobfuscation = vm_deobfuscation
         # the decompilation flavor whose callee prototypes are consulted
         self._flavor = flavor
         self._max_depth = max_depth
@@ -646,7 +652,7 @@ class FactCollector(Analysis):
                     queue.append((depth, new_state, retnode, None, False))
                 continue
 
-            if getattr(self.project, "vm_deobfuscation", False) and (
+            if self._vm_deobfuscation and (
                 not node.size or self.project.is_hooked(node.addr)
             ):
                 # we skip a hook or a synthesized node that has no body

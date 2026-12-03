@@ -38,7 +38,6 @@ class TestVMShallowDefDuplication(unittest.TestCase):
 
     def setUp(self):
         self.proj = angr.load_shellcode(b"\xc3", "AMD64")
-        self.proj.vm_deobfuscation = True
         self.idx = iter(range(100, 1_000_000))
         self.rdi = VirtualVariable(
             next(self.idx), 1, 64, VirtualVariableCategory.REGISTER, oident=self.proj.arch.registers["rdi"][0]
@@ -64,7 +63,7 @@ class TestVMShallowDefDuplication(unittest.TestCase):
         func = Function(self.proj.kb.functions, 0x401000)
         for _ in range(rounds):
             simp = self.proj.analyses.AILSimplifier(
-                func, func_graph=graph, ail_manager=ailment.Manager(), remove_dead_memdefs=False
+                func, func_graph=graph, ail_manager=ailment.Manager(), remove_dead_memdefs=False, vm_deobfuscation=True
             )
             graph = simp.func_graph
         return next(iter(graph)).statements
