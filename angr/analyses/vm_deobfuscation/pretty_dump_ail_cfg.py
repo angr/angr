@@ -162,6 +162,7 @@ class PrettyAilObj(PrettyBlockCodeObj):
             ailment.statement.Jump: PrettyAilJumpObj,
             ailment.statement.ConditionalJump: PrettyAilConditionalJumpObj,
             ailment.statement.Return: PrettyAilReturnObj,
+            ailment.statement.SideEffectStatement: PrettyAilSideEffectStatementObj,
             ailment.expression.Call: PrettyAilCallObj,
             ailment.expression.Const: PrettyAilConstObj,
             ailment.expression.Tmp: PrettyAilTmpObj,
@@ -250,15 +251,21 @@ class PrettyAilReturnObj(PrettyAilTextObj):
             self.add_ailobj(expr)
 
 
-class PrettyAilCallObj(PrettyAilTextObj):
+class PrettyAilSideEffectStatementObj(PrettyAilTextObj):
     """
-    Renders an ailment.statement.Call
+    Renders an ailment.statement.SideEffectStatement
     """
 
-    def create_subobjs(self, obj: ailment.statement.Call):
-        if obj.ret_expr is not None and self.stmt is self.obj:
-            self.add_ailobj(obj.ret_expr)
-            self.add_text(" = ")
+    def create_subobjs(self, obj: ailment.statement.SideEffectStatement):
+        self.add_ailobj(obj.expr)
+
+
+class PrettyAilCallObj(PrettyAilTextObj):
+    """
+    Renders an ailment.expression.Call
+    """
+
+    def create_subobjs(self, obj: ailment.expression.Call):
         self.add_ailobj(obj.target)
         self.add_text("(")
         if obj.args:

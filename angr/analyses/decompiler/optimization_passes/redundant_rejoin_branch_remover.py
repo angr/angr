@@ -1,7 +1,15 @@
 import logging
 
 from angr import ailment
-from angr.ailment.statement import Assignment, Call, ConditionalJump, DirtyStatement, Jump, Label, Store
+from angr.ailment.statement import (
+    Assignment,
+    ConditionalJump,
+    DirtyStatement,
+    Jump,
+    Label,
+    SideEffectStatement,
+    Store,
+)
 
 from .optimization_pass import OptimizationPass, OptimizationPassStage
 
@@ -106,7 +114,9 @@ class RedundantRejoinBranchRemover(OptimizationPass):
         for stmt in block.statements:
             if isinstance(stmt, (Jump, Label)):
                 continue
-            if isinstance(stmt, (ConditionalJump, Call, DirtyStatement)):
+            if isinstance(stmt, (ConditionalJump, SideEffectStatement, DirtyStatement)):
+                return None
+            if isinstance(stmt, Assignment) and isinstance(stmt.src, ailment.Expr.Call):
                 return None
             if not isinstance(stmt, (Assignment, Store)):
                 return None
