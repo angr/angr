@@ -16,6 +16,8 @@ only through a table of function pointers, and ``decode`` and every handler end 
 jumps through the table, so every handler is absorbed as a cold part of it, and the table is not relocated.
 ``computed_goto_label_table`` and ``computed_goto_stateless_labels`` are computed gotos whose label tables are encoded
 like tables of function pointers.
+``shared_cold_label`` is a stripped non-PIE build of tests_src/shared_cold_label.c: an unreachable case of the switch in
+``frame_context`` is an empty label at the end of its cold section, which the linker places at ``restack.cold``.
 """
 
 from __future__ import annotations
@@ -23,8 +25,10 @@ from __future__ import annotations
 import io
 import os
 import unittest
+from unittest import mock
 
 import angr
+from angr.analyses.cfg.cfg_base import CFGBase
 from tests.common import bin_location, load_project_with_scoped_cfg
 
 test_location = os.path.join(bin_location, "tests", "x86_64")
@@ -45,12 +49,26 @@ SINGLE_DISPATCH = 0x401210
 COMPUTED_GOTO_LABELS = {0x401160, 0x401190, 0x4011A0, 0x4011B0, 0x4011C0}
 # op1, op0: labels of dispatch() that only set the return value and return
 STATELESS_LABELS = {0x401150, 0x401160}
+# restack.cold, which case 22 of frame_context's jump table points at
+SHARED_COLD = 0x401060
 
 
 class TestCfgFastEhFrameBoundaries(unittest.TestCase):
     def _cfg(self, binary: str, **kwargs):
         proj = angr.Project(os.path.join(test_location, binary), auto_load_libs=False)
         return proj.analyses.CFGFast(normalize=True, **kwargs)
+
+    def _assert_tail_called(self, cfg, dispatcher: int, handlers: set[int]):
+        functions = cfg.kb.functions
+        # the dispatcher reaches each handler by a tail call, which the call graph records as a transition
+        for addr in handlers:
+            assert functions.callgraph.has_edge(dispatcher, addr)
+            assert {data["type"] for data in functions.callgraph.get_edge_data(dispatcher, addr).values()} == {
+                "transition"
+            }
+        # each block belongs to one of these functions only
+        blocks = [functions[addr].block_addrs_set for addr in (dispatcher, *handlers)]
+        assert sum(len(b) for b in blocks) == len(set().union(*blocks))
 
     def test_fde_boundaries_split_tail_calls(self):
         cfg = self._cfg("tailcall_dispatch_nocet")
@@ -108,6 +126,7 @@ class TestCfgFastEhFrameBoundaries(unittest.TestCase):
         assert set(cfg.kb.functions).issuperset(TABLE_HANDLERS)
         assert all(cfg.kb.functions[addr].returning for addr in TABLE_HANDLERS)
         assert not cfg.kb.functions[TABLE_DECODE].block_addrs_set & TABLE_HANDLERS
+        self._assert_tail_called(cfg, TABLE_DECODE, TABLE_HANDLERS)
 
     def test_functions_dispatched_through_a_table_without_unwind_data(self):
         # without trusted FDEs the handlers are still recovered: the table is an array of relocated pointers to
@@ -116,6 +135,25 @@ class TestCfgFastEhFrameBoundaries(unittest.TestCase):
             cfg = self._cfg("tailcall_table_dispatch", **kwargs)
             assert set(cfg.kb.functions).issuperset(TABLE_HANDLERS)
             assert not cfg.kb.functions[TABLE_DECODE].block_addrs_set & TABLE_HANDLERS
+            self._assert_tail_called(cfg, TABLE_DECODE, TABLE_HANDLERS)
+
+    def test_targets_that_continue_another_function_are_not_kept(self):
+        # a target with evidence that it continues another function (a cold part shared by two functions jumps into
+        # the body of one of them, or has blocks inside its FDE) is not kept, whatever the other targets of its table
+        # are; here one handler is made to look like that
+        op_size = 0x401290
+        continues_another_function = CFGBase._continues_another_function
+
+        def continues(cfg, functions, func_addr, owners):
+            return func_addr == op_size or continues_another_function(cfg, functions, func_addr, owners)
+
+        with mock.patch.object(CFGBase, "_continues_another_function", continues):
+            cfg = self._cfg("tailcall_table_dispatch")
+        # the other handlers make the table one of function pointers under .eh_frame, but op_size is left out; the
+        # table's encoding does not bring it back, since a table that holds a part of another function is not an array
+        # of function pointers
+        assert op_size not in cfg.kb.functions
+        assert set(cfg.kb.functions).issuperset(TABLE_HANDLERS - {op_size})
 
     def test_functions_dispatched_from_one_function_are_kept(self):
         # every jump to a handler comes from dispatch(), so each one is absorbed as a cold part of it; only .eh_frame
@@ -125,6 +163,7 @@ class TestCfgFastEhFrameBoundaries(unittest.TestCase):
         assert set(cfg.kb.functions).issuperset(SINGLE_DISPATCH_HANDLERS)
         assert all(cfg.kb.functions[addr].returning for addr in SINGLE_DISPATCH_HANDLERS)
         assert not cfg.kb.functions[SINGLE_DISPATCH].block_addrs_set & SINGLE_DISPATCH_HANDLERS
+        self._assert_tail_called(cfg, SINGLE_DISPATCH, SINGLE_DISPATCH_HANDLERS)
         # without trusted FDEs nothing tells them apart from the cases of a switch
         cfg = self._cfg("tailcall_single_dispatch", eh_frame_boundaries=False)
         assert not set(cfg.kb.functions) & SINGLE_DISPATCH_HANDLERS
@@ -141,23 +180,42 @@ class TestCfgFastEhFrameBoundaries(unittest.TestCase):
         cfg = self._cfg("computed_goto_stateless_labels")
         assert not set(cfg.kb.functions) & STATELESS_LABELS
 
+    def test_cold_part_of_another_function_is_not_kept(self):
+        # restack.cold returns and never jumps into frame_context, which owns the table that reaches it, but it jumps
+        # back into restack, inside the FDE of restack: it is part of restack, not a function
+        for kwargs in ({}, {"eh_frame": False}):
+            cfg = self._cfg("shared_cold_label", **kwargs)
+            assert SHARED_COLD not in cfg.kb.functions
+
+    def test_cold_part_that_never_returns_is_not_retaken(self):
+        # #2642: a case of the switch in 0x4048c0 is a cold part that calls abort(). It was absorbed before abort() was
+        # known not to return, so only "conditional_only" was recorded, and it is entered like a function; the finished
+        # CFG shows that it never returns, so it stays a part of 0x4048c0
+        proj = angr.Project(os.path.join(test_location, "true_ubuntu_2004"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, data_references=True)
+        cold = 0x402543
+        assert cfg._eh_frame_chunks[cold] == {"conditional_only"}
+        assert not cfg._eh_frame_chunk_returns(cold, cfg.kb.functions)
+        assert cold not in cfg.kb.functions
+        assert cold in cfg.kb.functions[0x4048C0].block_addrs_set
+
     def test_fde_denies_function_starts(self):
         cfg = self._cfg("tailcall_dispatch_nocet")
         # inside the FDE of key_verify.cold, after its start
-        assert cfg._eh_frame_denies_function_start(KEY_VERIFY_COLD + 1)
+        assert cfg._eh_frame_denies_function_start(KEY_VERIFY_COLD + 1, cfg.kb.functions)
         assert cfg._eh_frame_start_containing(KEY_VERIFY_COLD + 1) == KEY_VERIFY_COLD
         assert cfg._eh_frame_start_containing(KEY_VERIFY_COLD) is None
         # key_verify.cold was absorbed only because every jump to it is conditional, which a jump through a table
         # would explain too
         assert cfg._eh_frame_chunks[KEY_VERIFY_COLD] == {"conditional_only"}
-        assert not cfg._eh_frame_denies_function_start(KEY_VERIFY_COLD)
+        assert not cfg._eh_frame_denies_function_start(KEY_VERIFY_COLD, cfg.kb.functions)
         # a chunk that jumps back into its owner or never returns is not a function, whatever table reaches it
         for reasons in ({"jumps_back"}, {"conditional_only", "non_returning"}):
             cfg._eh_frame_chunks[KEY_VERIFY_COLD] = frozenset(reasons)
-            assert cfg._eh_frame_denies_function_start(KEY_VERIFY_COLD)
+            assert cfg._eh_frame_denies_function_start(KEY_VERIFY_COLD, cfg.kb.functions)
         # untrusted FDEs deny nothing
         cfg = self._cfg("tailcall_dispatch_nocet", eh_frame_boundaries=False)
-        assert not cfg._eh_frame_denies_function_start(KEY_VERIFY_COLD + 1)
+        assert not cfg._eh_frame_denies_function_start(KEY_VERIFY_COLD + 1, cfg.kb.functions)
         assert cfg._eh_frame_start_containing(KEY_VERIFY_COLD + 1) is None
 
 
@@ -191,6 +249,10 @@ class TestEnteredLikeAFunction(unittest.TestCase):
         assert self._entered(bytes.fromhex("535bc3"))  # push rbx; pop rbx; ret
         # the value loaded back is rbx at entry, so this returns it
         assert not self._entered(bytes.fromhex("5358c3"))  # push rbx; pop rax; ret
+        # half of the spill was overwritten, so what is loaded back is no longer rbx at entry
+        assert not self._entered(
+            bytes.fromhex("53c7442404000000005bc3")
+        )  # push rbx; mov dword [rsp+4], 0; pop rbx; ret
 
     def test_uses_a_register_it_did_not_write(self):
         assert not self._entered(bytes.fromhex("01d8c3"))  # add eax, ebx; ret
@@ -201,6 +263,8 @@ class TestEnteredLikeAFunction(unittest.TestCase):
         assert not self._entered(bytes.fromhex("48891fc3"))  # mov [rdi], rbx; ret
         assert not self._entered(bytes.fromhex("48895c2440c3"))  # mov [rsp+0x40], rbx; ret
         assert not self._entered(bytes.fromhex("4889fc48891c24c3"))  # mov rsp, rdi; mov [rsp], rbx; ret
+        # over the return address: a local at the stack pointer of the code that jumped here
+        assert not self._entered(bytes.fromhex("48891c24e9fb000000"))  # mov [rsp], rbx; jmp $+0x100
 
     def test_uses_the_flags(self):
         assert not self._entered(bytes.fromhex("0f95c0c3"))  # setnz al; ret
@@ -229,6 +293,13 @@ class TestEnteredLikeAFunction(unittest.TestCase):
         # a local at the stack pointer of the code that jumped here
         assert not self._entered(bytes.fromhex("488b0424c3"))  # mov rax, [rsp]; ret
         assert not self._entered(bytes.fromhex("8b442404c3"))  # mov eax, [rsp+4]; ret
+        # jumping or calling through it is not returning
+        assert not self._entered(bytes.fromhex("ff2424"))  # jmp qword [rsp]
+        assert not self._entered(bytes.fromhex("ff1424"))  # call qword [rsp]
+        assert self._entered(bytes.fromhex("c3"))  # ret
+
+    def test_undecodable_block(self):
+        assert not self._entered(bytes.fromhex("06"))  # push es, which is invalid in 64-bit mode
 
 
 if __name__ == "__main__":

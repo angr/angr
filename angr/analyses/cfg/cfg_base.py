@@ -2313,13 +2313,16 @@ class CFGBase(Analysis):
         are then kept as function starts, or created when tracing folded them into the dispatcher:
 
         - .eh_frame: once one target of a table is such a function, every target that .eh_frame records as a function
-          start is one too. Targets without an FDE are left alone: they are blocks, such as the cases of a switch. A
-          target that was absorbed as a cold part is such a function when a jump through the table explains why it was
-          absorbed, as it does when only one function dispatches through the table.
+          start is one too, even one that never returns, unless it evidently continues another function (it jumps
+          into the body of an owner of the table, or has blocks inside another function's FDE). Targets without an FDE
+          are left alone: they are blocks, such as the cases of a switch. A target that was absorbed as a cold part is
+          such a function when a jump through the table explains why it was absorbed, as it does when only one
+          function dispatches through the table.
         - The table itself, without unwind data: a compiler writes a switch table as offsets, or as pointers that are
           not relocated; an array of function pointers written by the program is a table of pointers that the loader
           relocates. Its targets must also start where functions start: aligned, entered the way a function is (see
-          _entered_like_a_function), and not inside a function that trusted .eh_frame records.
+          _entered_like_a_function), not inside a function that trusted .eh_frame records, and none of them may
+          evidently continue another function.
 
         The labels of a computed goto are a relocated pointer table too. Most of them use the state of their function
         and fail the entry check, and with trusted .eh_frame all of them lie inside their function's FDE. Without
@@ -2340,27 +2343,43 @@ class CFGBase(Analysis):
 
         dispatched_entries: set[int] = set()
         entered: dict[int, bool] = {}
+        continues_another: dict[int, bool] = {}
+
+        def continues_another_function(entry: int) -> bool:
+            # evidence against a target, which the other targets of its table do not outweigh
+            if entry not in continues_another:
+                # a target that is not a function (folded into its dispatcher, or an FDE start absorbed as a cold part
+                # and retaken only because the table explains why it was absorbed) has nothing recorded against it
+                continues_another[entry] = functions.contains_addr(entry) and self._continues_another_function(
+                    functions, entry, jumptable_owners[entry]
+                )
+            return continues_another[entry]
 
         # with unwind data: only .eh_frame function starts can be function pointers dispatched through a table
-        fde_starts = self._eh_frame_function_starts(jumptable_entries, entered)
+        fde_starts = self._eh_frame_function_starts(jumptable_entries, entered, functions)
         if fde_starts:
             is_tail_dispatched: dict[int, bool] = {}
+
+            def tail_dispatched(entry: int) -> bool:
+                if entry not in is_tail_dispatched:
+                    if functions.contains_addr(entry):
+                        # _is_tail_dispatched_function, sharing the cache of continues_another_function
+                        is_tail_dispatched[entry] = not (
+                            functions.is_func_nonreturning(entry) or continues_another_function(entry)
+                        )
+                    else:
+                        # when only one function jumps through the table, every target was absorbed as a cold part
+                        # of it; the reasons recorded then say whether it returns and stays out of its owner
+                        is_tail_dispatched[entry] = self._eh_frame_chunk_explained_by_table(entry, functions)
+                return is_tail_dispatched[entry]
+
             for jt in self.model.jump_tables.values():
                 assert jt.jumptable_entries is not None
                 entries = set(jt.jumptable_entries) & fde_starts
-                for entry in entries:
-                    if entry not in is_tail_dispatched:
-                        if functions.contains_addr(entry):
-                            is_tail_dispatched[entry] = self._is_tail_dispatched_function(
-                                functions, entry, jumptable_owners[entry]
-                            )
-                        else:
-                            # when only one function jumps through the table, every target was absorbed as a cold part
-                            # of it; the reasons recorded then say whether it returns and stays out of its owner
-                            is_tail_dispatched[entry] = self._eh_frame_chunk_explained_by_table(entry)
-                    if is_tail_dispatched[entry]:
-                        dispatched_entries |= entries
-                        break
+                if any(tail_dispatched(entry) for entry in entries):
+                    # the other targets are functions too, even those that never return, unless they continue
+                    # another function
+                    dispatched_entries |= {entry for entry in entries if not continues_another_function(entry)}
 
         # without unwind data: a relocated table of pointers to function entries is an array of function pointers
         relocated_addrs: dict[Any, set[int]] = {}
@@ -2380,7 +2399,8 @@ class CFGBase(Analysis):
                     and not entries <= dispatched_entries
                     and self._is_relocated_pointer_table(info, relocated_addrs)
                     and all(entry % self.FUNCTION_POINTER_TABLE_ALIGNMENT == 0 for entry in entries)
-                    and not any(self._eh_frame_denies_function_start(entry) for entry in entries)
+                    and not any(self._eh_frame_denies_function_start(entry, functions) for entry in entries)
+                    and not any(continues_another_function(entry) for entry in entries)
                     and all(self._entered_like_a_function(entry, entered) for entry in entries)
                 ):
                     dispatched_entries |= entries
@@ -2500,6 +2520,8 @@ class CFGBase(Analysis):
             irsb = self.project.factory.block(addr).vex
         except (SimEngineError, SimMemoryError, SimTranslationError):
             return False
+        if irsb.jumpkind == "Ijk_NoDecode":
+            return False
 
         live_at_entry = {arch.sp_offset, arch.ip_offset}
         live_at_entry |= {arch.registers[name][0] for name in cc.ARG_REGS if name in arch.registers}
@@ -2582,10 +2604,17 @@ class CFGBase(Analysis):
                             return_addresses.add(stmt.tmp)
                         spills = {spilled_stack[pos] for pos in read if pos in spilled_stack}
                         if spills:
-                            # loading a spilled register back gives its value at entry again
+                            # loading a spilled register back gives its value at entry again, but only a load of the
+                            # whole spill, with none of its bytes overwritten since, gives back the register itself
                             entry_values.add(stmt.tmp)
                             spill = next(iter(spills))
-                            if len(spills) == 1 and spill is not None and spill[2] == offset and spill[1] == len(read):
+                            if (
+                                len(spills) == 1
+                                and spill is not None
+                                and spill[2] == offset
+                                and spill[1] == len(read)
+                                and all(pos in spilled_stack for pos in read)
+                            ):
                                 origins[stmt.tmp] = (spill[0], spill[1])
                     continue
                 if (
@@ -2624,8 +2653,11 @@ class CFGBase(Analysis):
                 written = byte_range(offset, stmt.data.result_size(irsb.tyenv)) if offset is not None else range(0)
                 if uses_entry_value(stmt.data):
                     # spilling a register's value at entry into its own frame or the home area saves it (push rbx,
-                    # or push rax to align the stack); storing it anywhere else uses it
-                    if offset is None or written.stop > spill_limit:
+                    # or push rax to align the stack); storing it anywhere else, including over the return address,
+                    # uses it
+                    if offset is None or not (
+                        written.stop <= 0 or (written.start >= caller_stack and written.stop <= spill_limit)
+                    ):
                         return False
                     tmp = stmt.data.tmp if isinstance(stmt.data, pyvex.expr.RdTmp) else None
                     origin = origins.get(tmp)
@@ -2638,28 +2670,31 @@ class CFGBase(Analysis):
                         spilled_stack.pop(pos, None)
             elif isinstance(stmt, pyvex.stmt.Exit) and uses_entry_value(stmt.guard):
                 return False
-        return not uses_entry_value(irsb.next, allow_return_address=True)
+        # the return address may only be returned to
+        return not uses_entry_value(irsb.next, allow_return_address=irsb.jumpkind == "Ijk_Ret")
 
-    def _eh_frame_function_starts(self, candidates: set[int], entered: dict[int, bool]) -> set[int]:
+    def _eh_frame_function_starts(self, candidates: set[int], entered: dict[int, bool], functions) -> set[int]:
         """
         Function starts recorded in .eh_frame that this analysis trusts as function boundaries, among `candidates`.
         Nothing by default; CFGFast trusts ELF FDEs when eh_frame and eh_frame_boundaries are enabled.
 
         :param candidates:  Addresses to consider.
         :param entered:     A cache for _entered_like_a_function.
+        :param functions:   The function manager being rebuilt, which knows which functions never return.
         :return:            A set of function start addresses.
         """
 
         return set()
 
-    def _eh_frame_chunk_explained_by_table(self, addr: int) -> bool:
+    def _eh_frame_chunk_explained_by_table(self, addr: int, functions) -> bool:
         """
         Checks if `addr` is an FDE start that was absorbed as a cold part only for a reason that a jump through a table
         explains: it returns, and it does not jump back into the function it was absorbed into. Never by default;
         CFGFast trusts ELF FDEs when eh_frame and eh_frame_boundaries are enabled.
 
-        :param addr:    The address to check.
-        :return:        True if `addr` is such an absorbed FDE start.
+        :param addr:        The address to check.
+        :param functions:   The function manager being rebuilt, which knows which functions never return.
+        :return:            True if `addr` is such an absorbed FDE start.
         """
 
         return False
@@ -2675,15 +2710,16 @@ class CFGBase(Analysis):
 
         return None
 
-    def _eh_frame_denies_function_start(self, addr: int) -> bool:
+    def _eh_frame_denies_function_start(self, addr: int, functions) -> bool:
         """
         Checks if trusted .eh_frame says that `addr` is not a function start: it lies inside an FDE after its start, or
         it is an FDE start that was absorbed as a cold part for a reason that a table cannot explain. Unwind data that
         is missing, or says nothing about `addr`, denies nothing. Never by default; CFGFast trusts ELF FDEs when
         eh_frame and eh_frame_boundaries are enabled.
 
-        :param addr:    The address to check.
-        :return:        True if trusted unwind data says that `addr` is not a function start.
+        :param addr:        The address to check.
+        :param functions:   The function manager being rebuilt, which knows which functions never return.
+        :return:            True if trusted unwind data says that `addr` is not a function start.
         """
 
         return False
@@ -2702,24 +2738,53 @@ class CFGBase(Analysis):
 
         if functions.is_func_nonreturning(func_addr):
             return False
+        return not self._continues_another_function(functions, func_addr, owners)
+
+    def _continues_another_function(self, functions, func_addr: int, owners: set[int]) -> bool:
+        """
+        Checks if a jump-table-targeted function is evidently part of another function: one of its blocks jumps into
+        the body of a function that owns a table reaching it, or one of its blocks, or a block it jumps to, lies inside
+        the FDE of another function.
+
+        :param functions:   The function manager being rebuilt.
+        :param func_addr:   Address of the jump-table-targeted function.
+        :param owners:      Addresses of the functions that own the jump tables reaching it.
+        :return:            True if it continues another function.
+        """
+
         func = functions.get_by_addr(func_addr)
         owners = owners - {func_addr}
         for block_addr in func.block_addrs_set:
-            # a cold part may continue a function other than the owner of the table (identical cold parts of two
-            # functions merged into one), and tracing gives it the blocks of that function it jumps to
-            fde_start = self._eh_frame_start_containing(block_addr)
-            if fde_start is not None and fde_start != func_addr and functions.contains_addr(fde_start):
-                return False
+            if self._inside_another_fde(functions, func_addr, block_addr):
+                return True
             for node in self.model.nodes_by_addr(block_addr):
                 for succ, jumpkind in self.model.get_successors_and_jumpkinds(node):
+                    if jumpkind != "Ijk_Boring":
+                        continue
                     # jumping to another function's entry is a tail call, not a jump back into its body
-                    if (
-                        jumpkind == "Ijk_Boring"
-                        and succ.function_address in owners
-                        and not functions.contains_addr(succ.addr)
-                    ):
-                        return False
-        return True
+                    if succ.function_address in owners and not functions.contains_addr(succ.addr):
+                        return True
+                    if self._inside_another_fde(functions, func_addr, succ.addr):
+                        return True
+        return False
+
+    def _inside_another_fde(self, functions, func_addr: int, addr: int) -> bool:
+        """
+        Checks if `addr` lies inside the trusted FDE of a function other than `func_addr`, after that function's start.
+        Code that holds such a block, or jumps to one, continues that function: a cold part jumps back into the
+        function it was split from, and tracing may give it the blocks it jumps to. That function need not own the
+        table that reaches the cold part. Two functions may share one cold part, and a case label that one object
+        leaves empty at the end of its cold section has the address of the cold part that the next object starts its
+        cold section with.
+
+        :param functions:   The function manager.
+        :param func_addr:   The function `addr` belongs to or is jumped to from.
+        :param addr:        The address to check.
+        :return:            True if `addr` lies inside the FDE of another function.
+        """
+
+        fde_start = self._eh_frame_start_containing(addr)
+        return fde_start is not None and fde_start != func_addr and functions.contains_addr(fde_start)
 
     @overload
     def _addr_to_funcaddr(

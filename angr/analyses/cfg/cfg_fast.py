@@ -1048,6 +1048,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self._eh_frame_chunks: dict[int, frozenset[str]] = {}
         # (start, end) of every FDE, sorted, while FDEs are trusted as function boundaries
         self._eh_frame_ranges: list[tuple[int, int]] | None = None
+        # whether the code at an absorbed FDE start returns, by address
+        self._eh_frame_chunk_returns_cache: dict[int, bool] = {}
         self._remaining_function_prologue_addrs: list[int] | None = None
         # all prologue hits; direct unconditional jumps onto one are treated as tail calls
         self._function_prologue_addrs: set[int] = set()
@@ -2941,35 +2943,85 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         # PE exception records describe function chunks as well as functions, so only ELF FDEs are trusted
         return self._use_eh_frame and self._eh_frame_boundaries and isinstance(self._binary, cle.ELF)
 
-    def _eh_frame_function_starts(self, candidates: set[int], entered: dict[int, bool]) -> set[int]:
+    def _eh_frame_function_starts(self, candidates: set[int], entered: dict[int, bool], functions) -> set[int]:
         if not self._trusts_eh_frame_boundaries():
             return set()
+        # the CFG may have grown since an earlier pass
+        self._eh_frame_chunk_returns_cache.clear()
         trusted = self._eh_frame_boundary_addrs & candidates
         # _absorb_eh_frame_chunks takes an FDE start for a cold part when every jump to it comes from a block with more
         # than one successor. An indirect jump through a table is such a block, so a function dispatched through a
-        # table is absorbed for that reason alone; it is taken back if it is also entered like a function. A start
-        # absorbed for any other reason (it jumps back into its owner, or never returns) stays a chunk.
+        # table is absorbed for that reason alone; it is taken back if it also returns and is entered like a function. A
+        # start absorbed for any other reason (it jumps back into its owner, or never returns) stays a chunk.
         retaken = {
             addr
             for addr in candidates
-            if self._eh_frame_chunk_explained_by_table(addr) and self._entered_like_a_function(addr, entered)
+            if self._eh_frame_chunk_explained_by_table(addr, functions) and self._entered_like_a_function(addr, entered)
         }
         return trusted | retaken
 
     # the only reason for absorbing an FDE start that a jump through a table explains
     _TABLE_EXPLAINED_CHUNK_REASONS = frozenset({"conditional_only"})
 
-    def _eh_frame_chunk_explained_by_table(self, addr: int) -> bool:
+    # nodes visited before _eh_frame_chunk_returns gives up and assumes that a chunk returns
+    _CHUNK_RETURN_SEARCH_LIMIT = 256
+
+    def _eh_frame_chunk_explained_by_table(self, addr: int, functions) -> bool:
         return (
             self._trusts_eh_frame_boundaries()
             and self._eh_frame_chunks.get(addr) == self._TABLE_EXPLAINED_CHUNK_REASONS
+            and self._eh_frame_chunk_returns(addr, functions)
         )
 
-    def _eh_frame_denies_function_start(self, addr: int) -> bool:
+    def _eh_frame_chunk_returns(self, addr: int, functions) -> bool:
+        """
+        Checks if the code at an absorbed FDE start reaches a return, or a jump to the start of a function (a tail
+        call), in the finished CFG. _absorb_eh_frame_chunks runs before it is known which callees return, so it does not
+        record "non_returning" for a cold part that ends in a call to abort(); by now that call has no fake-return edge.
+
+        :param addr:        The absorbed FDE start.
+        :param functions:   The function manager being rebuilt, which knows which functions never return.
+        :return:            True if it returns, or if the search gives up.
+        """
+
+        if addr in self._eh_frame_chunk_returns_cache:
+            return self._eh_frame_chunk_returns_cache[addr]
+        result = False
+        start = self.model.get_any_node(addr)
+        if start is not None:
+            seen = {start.addr}
+            stack = [start]
+            while stack and not result:
+                if len(seen) > self._CHUNK_RETURN_SEARCH_LIMIT:
+                    result = True
+                    break
+                node = stack.pop()
+                if self.model.node_addr_has_return(node.addr):
+                    result = True
+                    break
+                nexts = []
+                for succ, jumpkind in self.model.get_successors_and_jumpkinds(node):
+                    if jumpkind == "Ijk_Boring":
+                        if succ.addr != addr and succ.addr == succ.function_address:
+                            result = True
+                            break
+                        nexts.append(succ)
+                    elif jumpkind == "Ijk_Call" and not functions.is_func_nonreturning(succ.addr):
+                        # the model keeps no fake-return edges: continue after a call unless the callee never returns
+                        after = self.model.get_any_node(node.addr + node.size)
+                        if after is not None:
+                            nexts.append(after)
+                for succ in nexts:
+                    if succ.addr not in seen:
+                        seen.add(succ.addr)
+                        stack.append(succ)
+        self._eh_frame_chunk_returns_cache[addr] = result
+        return result
+
+    def _eh_frame_denies_function_start(self, addr: int, functions) -> bool:
         if not self._trusts_eh_frame_boundaries():
             return False
-        reasons = self._eh_frame_chunks.get(addr)
-        if reasons is not None and reasons != self._TABLE_EXPLAINED_CHUNK_REASONS:
+        if addr in self._eh_frame_chunks and not self._eh_frame_chunk_explained_by_table(addr, functions):
             return True
         return self._eh_frame_start_containing(addr) is not None
 
@@ -3046,12 +3098,21 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 if found
             )
             if reasons:
-                # Recorded, not a reason to absorb: a chunk whose blocks lie inside the FDE of another function
-                # continues that function (identical cold parts of two functions merged into one), so it is not a
-                # function that a table dispatches to, whichever function owns the table.
+                # Recorded, not a reason to absorb: a chunk that holds, or jumps to, a block inside the FDE of another
+                # function continues that function, so it is not a function that a table dispatches to, whichever
+                # function owns the table.
                 if any(
-                    self._eh_frame_start_containing(block_addr) not in (None, addr)
+                    self._inside_another_fde(self.kb.functions, addr, target)
                     for block_addr in func.block_addrs_set
+                    for target in (
+                        block_addr,
+                        *(
+                            succ.addr
+                            for node in self.model.nodes_by_addr(block_addr)
+                            for succ, jumpkind in self.model.get_successors_and_jumpkinds(node)
+                            if jumpkind == "Ijk_Boring"
+                        ),
+                    )
                 ):
                     reasons |= {"inside_another_fde"}
                 l.debug("FDE start %#x is a chunk of function %#x; absorbing it.", addr, owner)
