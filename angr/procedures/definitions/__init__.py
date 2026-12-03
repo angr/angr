@@ -333,6 +333,7 @@ class SimLibrary:
             proc.cc = self.default_ccs[arch.name](arch)
         if (proc.cc is None or proc.cc.arch != arch) and arch.name in self.fallback_cc:
             proc.cc = self.fallback_cc[arch.name]["Linux"](arch)
+            proc.library_fallback_cc = proc.cc
         if self.has_prototype(proc.display_name):
             proc.prototype = self.get_prototype(proc.display_name, deref=True).with_arch(arch)  # type: ignore
             proc.guessed_prototype = False

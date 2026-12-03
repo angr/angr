@@ -3454,11 +3454,17 @@ class SimCCPowerPCLinuxSyscall(SimCCSyscall):
 class SimCCPowerPC64(SimCC):
     ARG_REGS = ["r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10"]
     FP_ARG_REGS = [f"fpr{i}" for i in range(1, 14)]
+    # ELFv1 §3.2.3 places the eight GPR slots at SP+48.
     STACKARG_SP_BUFF = 0x70
     RETURN_ADDR = SimRegArg("lr", 8)
     RETURN_VAL = SimRegArg("r3", 8)
     FP_RETURN_VAL = SimLyingRegArg("fpr1")  # single-precision values travel as doubles
     ARCH = archinfo.ArchPPC64
+
+
+class SimCCPowerPC64ELFv2(SimCCPowerPC64):
+    # ELFv2 §2.2.3.3 places the same eight GPR slots at SP+32.
+    STACKARG_SP_BUFF = 0x60
 
 
 class SimCCPowerPC64LinuxSyscall(SimCCSyscall):
@@ -3781,12 +3787,24 @@ for k, vs in ARCH_NAME_ALIASES.items():
         ALIAS_TO_ARCH_NAME[v] = k
 
 
+def _uses_ppc64_elfv2(project: angr.Project) -> bool:
+    main_object = project.loader.main_object
+    abiv2 = getattr(main_object, "is_ppc64_abiv2", None)
+    if abiv2 is not None:
+        return abiv2
+    # An archive has no ELF header. Only use a project-wide ABI when its PPC64 members agree.
+    members = [obj for obj in main_object.child_objects if isinstance(obj.arch, archinfo.ArchPPC64)]
+    return bool(members) and all(getattr(obj, "is_ppc64_abiv2", False) for obj in members)
+
+
 def default_cc(
     arch: str,
     platform: str | None = "Linux",
     language: str | None = None,
     syscall: bool = False,
     default: type[SimCC] | None = None,
+    *,
+    project: angr.Project | None = None,
 ) -> type[SimCC] | None:
     """
     Return the default calling convention for a given architecture, platform, and language combination.
@@ -3796,6 +3814,7 @@ def default_cc(
     :param language:    The programming language name (e.g., "go").
     :param syscall:     Return syscall convention (True), or normal calling convention (False, default).
     :param default:     The default calling convention to return if nothing fits.
+    :param project:     Optional source of ELF ABI information when the architecture has multiple calling conventions.
     :return:            A default calling convention class if we can find one for the architecture, platform, and
                         language combination, or the default if nothing fits.
     """
@@ -3810,20 +3829,19 @@ def default_cc(
 
     cc_map = SYSCALL_CC if syscall else DEFAULT_CC
 
-    if arch in cc_map:
-        if platform not in cc_map[arch]:
-            if default is not None:
-                return default
-            if "Linux" in cc_map[arch]:
-                return cc_map[arch]["Linux"]
-            if "default" in cc_map[arch]:
-                return cc_map[arch]["default"]
-        return cc_map[arch][platform]
+    if arch not in cc_map:
+        arch = unify_arch_name(arch)
+        if arch not in cc_map or platform not in cc_map[arch]:
+            return default
+    elif platform not in cc_map[arch]:
+        if default is not None:
+            return default
+        platform = "Linux" if "Linux" in cc_map[arch] else "default"
 
-    alias = unify_arch_name(arch)
-    if alias not in cc_map or platform not in cc_map[alias]:
-        return default
-    return cc_map[alias][platform]
+    cc_cls = cc_map[arch][platform]
+    if cc_cls is SimCCPowerPC64 and project is not None and _uses_ppc64_elfv2(project):
+        return SimCCPowerPC64ELFv2
+    return cc_cls
 
 
 def project_language(project) -> str | None:
@@ -3841,8 +3859,7 @@ def project_language(project) -> str | None:
 
 def default_cc_for_project(project, syscall: bool = False, default: type[SimCC] | None = None) -> type[SimCC] | None:
     """
-    Return the default calling convention for a project, taking its architecture, platform and detected source
-    language into account.
+    Return the project's default calling convention based on architecture, platform, source language and ELF ABI.
     """
     if project is None:
         return default
@@ -3857,6 +3874,7 @@ def default_cc_for_project(project, syscall: bool = False, default: type[SimCC] 
         language=language,
         syscall=syscall,
         default=default,
+        project=project,
     )
 
 

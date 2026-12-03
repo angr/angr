@@ -270,7 +270,10 @@ class CallFunctionGoal(BaseGoal):
         # TODO: add calling convention detection to individual functions, and use that instead of the
         # TODO: default calling convention of the platform
 
-        cc = default_cc(arch.name, platform=state.project.simos.name if state.project.simos is not None else None)(arch)
+        platform = state.project.simos.name if state.project.simos is not None else None
+        cc_cls = default_cc(arch.name, platform=platform, project=state.project)
+        assert cc_cls is not None
+        cc = cc_cls(arch)
         real_args = cc.get_args(state, cc.guess_prototype([0] * len(self.arguments)))
 
         for _i, (expected_arg, real_arg) in enumerate(zip(self.arguments, real_args)):

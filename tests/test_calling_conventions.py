@@ -6,11 +6,12 @@ __package__ = __package__ or "tests"  # pylint:disable=redefined-builtin
 
 import os
 import struct
+from types import SimpleNamespace
 from unittest import TestCase, main
 
 import archinfo
 
-from angr import Project, calling_conventions, claripy, load_shellcode, types
+from angr import Project, SimProcedure, calling_conventions, claripy, exploration_techniques, load_shellcode, types
 from angr.calling_conventions import (
     SimArrayArg,
     SimCC,
@@ -41,10 +42,12 @@ from angr.calling_conventions import (
     SimTypeFunction,
     SimTypeInt,
     default_cc,
+    default_cc_for_project,
 )
 from angr.engines.pcode.cc import SimCCPARISC
 from angr.errors import AngrTypeError
 from angr.procedures import SIM_LIBRARIES
+from angr.procedures.definitions import SimLibrary
 from angr.sim_type import (
     SimCppClass,
     SimStruct,
@@ -89,6 +92,75 @@ class TestCallingConvention(TestCase):
         cc = SimCCMicrosoftAMD64(archinfo.ArchAMD64())
         self.assertEqual(cc.stack_space([]), 40)
         self.assertEqual(cc.stack_space([SimStackArg(40, 8)]), 80)
+
+    def test_powerpc64_default_cc_uses_elf_abi(self):
+        for path, expected_cc, expected_stack_offset in (
+            ("ppc64/fauxware", calling_conventions.SimCCPowerPC64, 0x70),
+            ("ppc64el/fauxware_static", calling_conventions.SimCCPowerPC64ELFv2, 0x60),
+        ):
+            project = Project(os.path.join(test_location, path), auto_load_libs=False)
+            cc = project.factory.cc()
+            assert type(cc) is expected_cc
+            assert default_cc_for_project(project, syscall=True) is calling_conventions.SimCCPowerPC64LinuxSyscall
+
+            prototype = SimTypeFunction([SimTypeLongLong()] * 10, SimTypeInt()).with_arch(project.arch)
+            locations = cc.arg_locs(prototype)
+            assert locations[7:] == [
+                SimRegArg("r10", 8),
+                SimStackArg(expected_stack_offset, 8),
+                SimStackArg(expected_stack_offset + 8, 8),
+            ]
+
+    def test_powerpc64_elfv2_call_state(self):
+        class NinthArgument(SimProcedure):
+            def run(self, *args):
+                return args[8]
+
+        project = Project(os.path.join(test_location, "ppc64el", "fauxware_static"), auto_load_libs=False)
+        addr = 0x10007AC8
+        args = list(range(1, 12))
+        prototype = SimTypeFunction([SimTypeLongLong()] * len(args), SimTypeLongLong()).with_arch(project.arch)
+        state = project.factory.call_state(addr, *args, prototype=prototype)
+        recovered = project.factory.cc().get_args(state, prototype)
+        assert [state.solver.eval_one(value) for value in recovered] == args
+        func = project.kb.functions.function(addr=addr, create=True)
+        for value, expected in ((9, True), (11, False)):
+            goal = exploration_techniques.CallFunctionGoal(
+                func, [None] * 8 + [(prototype.args[8], claripy.BVV(value, 64))]
+            )
+            assert goal.check_state(state) is expected
+
+        proc = NinthArgument(prototype=prototype)
+        assert state.solver.eval_one(proc.execute(state).ret_expr) == 9
+        library = SimLibrary()
+        library.add("ninth", NinthArgument, prototype=prototype)
+        project.hook(addr, library.get("ninth", project.arch))
+        result = project.factory.callable(addr, prototype=prototype)(*args)
+        assert isinstance(result, claripy.ast.BV) and result.concrete_value == 9
+
+        override = calling_conventions.SimCCPowerPC64(project.arch)
+        proc = library.get("ninth", project.arch)
+        proc.cc = override
+        project.hook(addr, proc, replace=True)
+        result = project.factory.callable(addr, prototype=prototype, cc=override)(*args)
+        assert isinstance(result, claripy.ast.BV) and result.concrete_value == 9
+
+    def test_powerpc64_archive_default_cc_uses_children_elf_abi(self):
+        arch = archinfo.ArchPPC64()
+        child = SimpleNamespace(arch=arch, is_ppc64_abiv2=True)
+        archive = SimpleNamespace(child_objects=[child])
+        project = SimpleNamespace(
+            arch=arch,
+            language_is_certain=False,
+            loader=SimpleNamespace(main_object=archive),
+            simos=SimpleNamespace(name="Linux"),
+        )
+
+        assert default_cc_for_project(project) is calling_conventions.SimCCPowerPC64ELFv2
+        archive.child_objects.append(SimpleNamespace(arch=arch, is_ppc64_abiv2=False))
+        assert default_cc_for_project(project) is calling_conventions.SimCCPowerPC64
+        archive.child_objects.clear()
+        assert default_cc_for_project(project) is calling_conventions.SimCCPowerPC64
 
     def test_arm_empty_struct_argument_uses_an_integer_slot(self):
         for arch, cc_cls in ((archinfo.ArchARM(), SimCCARM), (archinfo.ArchARMHF(), SimCCARMHF)):
