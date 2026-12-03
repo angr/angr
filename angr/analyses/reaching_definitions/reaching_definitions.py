@@ -528,14 +528,12 @@ class ReachingDefinitionsAnalysis(
             block = node
             block_key = (node.addr, node.idx)
             engine = self._engine_ail
-        elif isinstance(node, Block) and node._vex is not None:
-            # The VM-deobfuscation analyses pass Blocks that wrap rewritten IRSBs. We do not lift the
-            # bytes at `node.addr` again because that would discard the rewrite. Any other Block is
-            # lifted again in the way of stock angr, with its own lifting options.
+        elif isinstance(node, Block) and node._vex_given:
+            # The VM deobfuscation analyses build Blocks from rewritten IRSBs, so we do not lift these Blocks again
             block = node
             engine = self._engine_vex
             block_key = node.addr
-        elif isinstance(node, CodeNode) and not isinstance(node, (FuncNode, HookNode)):
+        elif isinstance(node, (Block, CodeNode)) and not isinstance(node, (FuncNode, HookNode)):
             block = self.project.factory.block(node.addr, node.size, opt_level=1, cross_insn_opt=False)
             engine = self._engine_vex
             block_key = node.addr
@@ -566,11 +564,13 @@ class ReachingDefinitionsAnalysis(
 
         state = state.copy(discard_tmpdefs=True)
         if isinstance(node, CFGNode):
-            self.node_observe(node.addr, state.copy(), OP_BEFORE, node.block_id)
+            # only the nodes of a data-sensitive CFG slice are identified by their block IDs
+            block_id = node.block_id if self.subject.type == SubjectType.Tuple else None
+            self.node_observe(node.addr, state.copy(), OP_BEFORE, block_id)
         else:
+            block_id = getattr(node, "block_id", None)
             self.node_observe(node.addr, state.copy(), OP_BEFORE)
 
-        block_id = getattr(node, "block_id", None)
         irsb = getattr(node, "irsb", None)
 
         if self.subject.type == SubjectType.Function:
@@ -613,7 +613,7 @@ class ReachingDefinitionsAnalysis(
         self._node_iterations[block_key] += 1
 
         if isinstance(node, CFGNode):
-            self.node_observe(node.addr, state, OP_AFTER, node.block_id)
+            self.node_observe(node.addr, state, OP_AFTER, block_id)
         else:
             self.node_observe(node.addr, state, OP_AFTER)
 

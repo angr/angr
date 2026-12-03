@@ -31,8 +31,8 @@ def _summary(rd, block):
 class TestRDABlockFastPaths(TestCase):
     def _run(self):
         proj = angr.load_shellcode(CODE, "amd64", load_address=0x400000)
-        block = proj.factory.block(0x400000, len(CODE), opt_level=1)
-        _ = block.vex  # a Block with its IRSB is analysed as given
+        # a Block that is built from an IRSB is analysed as given
+        block = angr.Block(0x400000, project=proj, vex=proj.factory.block(0x400000, len(CODE), opt_level=1).vex)
         rd = proj.analyses.ReachingDefinitions(
             block, track_tmps=True, track_consts=False, observation_points=[("node", 0x400000, OP_AFTER)]
         )

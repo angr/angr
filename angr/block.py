@@ -200,6 +200,7 @@ class Block(Serializable):
         "_strict_block_end",
         "_traceflags",
         "_vex",
+        "_vex_given",
         "_vex_nostmt",
         "addr",
         "arch",
@@ -264,6 +265,7 @@ class Block(Serializable):
         # A caller may pass an IRSB that is already lifted in `vex`. The VM deobfuscation analyses rewrite
         # IRSBs in place and then build a Block around the result.
         self._vex = vex
+        self._vex_given = vex is not None
         self._vex_nostmt = None
         self._disassembly = None
         self._capstone = None
@@ -333,6 +335,7 @@ class Block(Serializable):
         }
 
     def __setstate__(self, data):
+        self._vex_given = False
         for k, v in data.items():
             setattr(self, k, v)
         self._capstone = None
