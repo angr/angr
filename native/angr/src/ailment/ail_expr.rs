@@ -2689,7 +2689,6 @@ impl Expression {
 
     #[staticmethod]
     #[pyo3(signature = (idx, varid, bits, category, oident=None, reg_vvars=None, **kwargs))]
-    #[allow(clippy::too_many_arguments)]
     fn _new_virtual_variable(
         idx: i64,
         varid: i64,
@@ -2793,7 +2792,7 @@ impl Expression {
 
     #[staticmethod]
     #[pyo3(signature = (idx, reg_offset, bits, *, array_base=0, array_bias=0, array_nElems=1, array_shift=0, **kwargs))]
-    #[allow(non_snake_case, clippy::too_many_arguments)]
+    #[expect(non_snake_case, clippy::too_many_arguments)]
     fn _new_iregister(
         idx: i64,
         reg_offset: AilExpression,
@@ -2852,7 +2851,7 @@ impl Expression {
         from_type=None, to_type=None, rounding_mode=None, vector_count=None,
         **kwargs
     ))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn _new_convert(
         idx: i64,
         from_bits: u32,
@@ -2884,7 +2883,6 @@ impl Expression {
 
     #[staticmethod]
     #[pyo3(signature = (idx, from_bits, from_type, to_bits, to_type, operand, **kwargs))]
-    #[allow(clippy::too_many_arguments)]
     fn _new_reinterpret(
         idx: i64,
         from_bits: u32,
@@ -2915,7 +2913,7 @@ impl Expression {
         rounding_mode=None,
         vector_count=None, vector_size=None, **kwargs
     ))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn _new_binary_op(
         idx: i64,
         op: String,
@@ -3075,7 +3073,6 @@ impl Expression {
 
     #[staticmethod]
     #[pyo3(signature = (idx, addr, size, endness, *, guard=None, alt=None, **kwargs))]
-    #[allow(clippy::too_many_arguments)]
     fn _new_load(
         idx: i64,
         addr: AilExpression,
@@ -3134,7 +3131,7 @@ impl Expression {
 
     #[staticmethod]
     #[pyo3(signature = (idx, callee, operands, *, guard=None, mfx=None, maddr=None, msize=None, bits, **kwargs))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn _new_dirty_expression(
         idx: i64,
         callee: String,
@@ -3602,7 +3599,7 @@ impl Expression {
     }
     /// IRegister.array_nElems
     #[getter]
-    #[allow(non_snake_case)]
+    #[expect(non_snake_case)]
     fn array_nElems(&self) -> PyResult<i64> {
         match &self.expr.inner {
             ExprInner::IRegister { array_n_elems, .. } => Ok(*array_n_elems),
@@ -4408,7 +4405,7 @@ impl Expression {
     }
 
     /// Convert.from_bits / Reinterpret.from_bits
-    #[allow(clippy::wrong_self_convention)]
+    #[expect(clippy::wrong_self_convention)]
     #[getter]
     fn from_bits(&self) -> PyResult<u32> {
         match &self.expr.inner {
@@ -4444,7 +4441,7 @@ impl Expression {
     }
 
     /// Convert.from_type / Reinterpret.from_type (different types -- Reinterpret is a String)
-    #[allow(clippy::wrong_self_convention)]
+    #[expect(clippy::wrong_self_convention)]
     #[getter]
     fn from_type<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         match &self.expr.inner {
@@ -4849,7 +4846,6 @@ impl Expression {
 
     /// Python ``pickle`` protocol. Routes through ``to_bytes`` /
     /// ``from_bytes`` to preserve the full ``AilExpression`` shape.
-    #[allow(clippy::type_complexity)]
     fn __reduce__<'py>(
         slf: Bound<'py, Self>,
     ) -> PyResult<(Bound<'py, PyAny>, (Bound<'py, PyBytes>,))> {

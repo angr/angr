@@ -1,5 +1,3 @@
-#![allow(clippy::declare_interior_mutable_const)]
-
 #[macro_use]
 mod macros;
 

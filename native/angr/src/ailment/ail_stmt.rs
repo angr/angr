@@ -1224,7 +1224,6 @@ impl Statement {
 
     #[staticmethod]
     #[pyo3(signature = (idx, addr, data, size, endness, guard=None, **kwargs))]
-    #[allow(clippy::too_many_arguments)]
     fn _new_store(
         idx: i64,
         addr: AilExpression,
@@ -1267,7 +1266,6 @@ impl Statement {
         idx, condition, true_target, false_target, *,
         true_target_idx=0, false_target_idx=0, **kwargs
     ))]
-    #[allow(clippy::too_many_arguments)]
     fn _new_conditional_jump(
         idx: i64,
         condition: AilExpression,
@@ -1330,7 +1328,7 @@ impl Statement {
     #[pyo3(signature = (
         idx, addr, data_lo, data_hi, expd_lo, expd_hi, old_lo, old_hi, endness, **kwargs
     ))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn _new_cas(
         idx: i64,
         addr: AilExpression,
@@ -1893,7 +1891,6 @@ impl Statement {
 
     /// Python ``pickle`` protocol via ``to_bytes`` / ``from_bytes``.
     /// Same lossy-field caveat as ``Expression.__reduce__``.
-    #[allow(clippy::type_complexity)]
     fn __reduce__<'py>(
         slf: Bound<'py, Self>,
     ) -> PyResult<(Bound<'py, PyAny>, (Bound<'py, PyBytes>,))> {

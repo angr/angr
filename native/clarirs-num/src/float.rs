@@ -1053,7 +1053,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::excessive_precision)]
     fn test_float_construct_f64_to_f32() -> Result<(), BitVecError> {
         let test_values: &[f64] = &[
             0.0,
