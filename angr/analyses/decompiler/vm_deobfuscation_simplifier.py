@@ -8,20 +8,17 @@ import networkx
 
 from angr import ailment
 from angr.ailment import Expr, Stmt
-from angr.ailment.block_walker import AILBlockWalker
 from angr.code_location import CodeLocation, ExternalCodeLocation
 from angr.knowledge_plugins.key_definitions import atoms
-from angr.knowledge_plugins.key_definitions.constants import OP_AFTER, OP_BEFORE
+from angr.knowledge_plugins.key_definitions.constants import OP_AFTER
 from angr.utils.ail import has_call
 from angr.utils.ssa import AILBlacklistExprTypeWalker
 
 from .ailgraph_walker import AILGraphWalker, RemoveNodeNotice
-from .block_simplifier import BlockSimplifier
 from .equal_value_reuse import EqualValueReuser
 from .vm_canonical_forms import CanonicalFormResolver
 from .vm_packed_slots import forward_packed_slot_reads
 from .format_calls import FormatCallModel, find_defs_overwritten_by_calls
-from .peephole_optimizations.base import PeepholeOptimizationExprBase
 from .peephole_optimizations.vm_variable_rotate import VariableRotateFromShifts, VariableRotateRewriter
 from angr.utils.debug_trap import debug_trap
 from .optimization_passes.code_motion import EquivalentDefinitionSinker
@@ -147,40 +144,6 @@ def _flag_check_folded_jump(graph, head, check, setter):
     )
 
 
-class ThemidaCondSimplify2(PeepholeOptimizationExprBase):
-    """
-    Remove the mask that a Themida flag check applies to `amd64g_calculate_rflags_all` with Or or And, when the
-    mask does not change the zero bit.
-    """
-
-    __slots__ = ()
-
-    NAME = "Themida flag check simplifications"
-    expr_classes = (ailment.expression.BinaryOp,)
-
-    def optimize(self, expr, **kwargs):
-        if not (
-            isinstance(expr.operands[0], ailment.expression.DirtyExpression)
-            and expr.operands[0].dirty_expr.cee_name == "amd64g_calculate_rflags_all"
-        ):
-            return None
-        if expr.op == "Or" and isinstance(expr.operands[1], ailment.expression.Const):
-            if (expr.operands[1].value & 0x40) >> 6 == 0:
-                return expr.operands[0]
-        elif (
-            expr.op == "Or"
-            and isinstance(expr.operands[1], ailment.expression.BinaryOp)
-            and expr.operands[1].op == "And"
-            and isinstance(expr.operands[1].operands[1], ailment.expression.Const)
-        ):
-            if (expr.operands[1].operands[1].value & 0x40) >> 6 == 0:
-                return expr.operands[0]
-        elif expr.op == "And" and isinstance(expr.operands[1], ailment.expression.Const):
-            if (expr.operands[1].value & 0x40) >> 6 == 1:
-                return expr.operands[0]
-        return None
-
-
 def _flag_check_copy(graph, head, check, setter) -> bool:
     """
     Check whether `setter` jumps to `check`, or to a copy of `check` that only `setter` reaches while only `head`
@@ -267,40 +230,6 @@ class VMDeobfuscationSimplifierMixin:
             stage=OptimizationPassStage.AFTER_GLOBAL_SIMPLIFICATION,
             arg_vvars=self.arg_vvars,
         )
-        return ail_graph
-
-    def simplify_mba_expressions(self, ail_graph):
-        """
-        Replace mixed boolean-arithmetic expressions with the operations that they compute. See MBATemplateSimplifier.
-        """
-        from angr.ailment import AILBlockRewriter
-        from angr.analyses.decompiler.mba_simplifier import MBATemplateSimplifier
-
-        simplifier = MBATemplateSimplifier(ail_manager=self._ail_manager)
-
-        class _Rewriter(AILBlockRewriter):
-            def _handle_expr(self, expr_idx, expr, stmt_idx, stmt, block):
-                # we try the largest subtree first because an obfuscated operation is one expression
-                rewritten = simplifier.simplify(expr)
-                if rewritten is not None:
-                    return rewritten
-                return super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
-
-        rewriter = _Rewriter(update_block=False)
-        changed_blocks = 0
-        for block in list(ail_graph):
-            new_block = rewriter.walk(block)
-            if new_block is not None and new_block is not block:
-                block.statements = list(new_block.statements)
-                changed_blocks += 1
-        self._mba_changed_blocks = changed_blocks
-
-        if simplifier.simplified:
-            l.debug(
-                "MBA simplification: %d of %d candidates rewritten (%d failed their proof)",
-                simplifier.simplified, simplifier.candidates, simplifier.verified_away,
-            )
-        self._mba_stats = (simplifier.candidates, simplifier.simplified, simplifier.verified_away)
         return ail_graph
 
     def _run_vm_deobfuscation_simplifications(self, ail_graph):
@@ -595,58 +524,6 @@ class VMDeobfuscationSimplifierMixin:
             ail_graph.remove_edge(block, other_succs[0])
             folded += 1
         return folded
-
-    def tmp_peephole_optimizations(self, ail_graph):
-        # tmp_426 = 32 - tmp_267;
-        # tmp_586 = tmp_426 + tmp_267;
-        new_blocks = {}
-
-        for node in ail_graph.nodes():
-            prev_stmt = None
-            new_stmts=[]
-            for stmt in node.statements:
-                new_stmt=stmt
-                if isinstance(stmt, Stmt.Assignment) and isinstance(stmt.dst, Expr.Tmp) and \
-                        isinstance(prev_stmt, Stmt.Assignment) and isinstance(prev_stmt.dst, Expr.Tmp) and \
-                        isinstance(stmt.src, Expr.BinaryOp) and stmt.src.op == "Add" and \
-                        prev_stmt.dst.likes(stmt.src.operands[0]):
-
-                    if isinstance(prev_stmt.src, Expr.BinaryOp) and prev_stmt.src.op == "Sub" and \
-                        isinstance(prev_stmt.src.operands[0], Expr.Const) and \
-                        prev_stmt.src.operands[1].likes(stmt.src.operands[1]):
-                        new_stmt = Stmt.Assignment(src=prev_stmt.src.operands[0], dst=stmt.dst, idx=stmt.idx, **stmt.tags)
-                        debug_trap("unexpected state (vm_deobfuscation_simplifier.py:286)")
-
-                elif isinstance(stmt, Stmt.Assignment) and isinstance(stmt.dst, Expr.Tmp) and \
-                        isinstance(prev_stmt, Stmt.Assignment) and isinstance(prev_stmt.dst, Expr.Tmp) and \
-                        isinstance(stmt.src, Expr.BinaryOp) and stmt.src.op == "Sub" and \
-                        prev_stmt.dst.likes(stmt.src.operands[0]):
-
-                    if isinstance(prev_stmt.src, Expr.BinaryOp) and prev_stmt.src.op == "Add" and \
-                        isinstance(prev_stmt.src.operands[0], Expr.Const) and \
-                        prev_stmt.src.operands[1].likes(stmt.src.operands[1]):
-                        new_stmt = Stmt.Assignment(src=prev_stmt.src.operands[0], dst=stmt.dst, idx=stmt.idx, **stmt.tags)
-                        debug_trap("unexpected state (vm_deobfuscation_simplifier.py:297)")
-
-                new_stmts.append(new_stmt)
-                if new_stmt != stmt:
-                    # we skip the modified statements
-                    prev_stmt=None
-                else:
-                    prev_stmt=stmt
-
-            if new_stmts != node.statements:
-                new_block = node.copy()
-                new_block.statements = new_stmts
-                new_blocks[node] = new_block
-        def _handler(node):
-            return new_blocks.get(node, None)
-
-        AILGraphWalker(ail_graph, _handler, replace_nodes=True).walk()
-
-        return ail_graph
-
-
 
     def and_multiple_conditions(self, ail_graph):
         """
@@ -1425,108 +1302,6 @@ class VMDeobfuscationSimplifierMixin:
 
         return ail_graph
 
-    def themida_cond_simplification(self, ail_graph):
-        # g_7ff6b5bfebf4 = [D]amd64g_calculate_rflags_all(0x8 < 64 >,
-        #                           Load(addr=(Load(addr=0x7ff6b5bfebe4 < 64 >, size=8, endness=Iend_LE) + 0x20 < 64 >),
-        #                                 size=8, endness=Iend_LE), 0xcdcfe0978055 < 64 >,
-        #                            0x1 < 64 >) | v6 & 0x400 | v7 * 0x200000 & 0x200000 | v20 * 0x40000 & 0x40000;
-        # if (!((char)g_7ff6b5bfebf4 & 64))
-        #
-        # simplify this to
-        #
-        # g_7ff6b5bfebf4 = [D]amd64g_calculate_rflags_all(0x8 < 64 >,
-        #                           Load(addr=(Load(addr=0x7ff6b5bfebe4 < 64 >, size=8, endness=Iend_LE) + 0x20 < 64 >),
-        #                                 size=8, endness=Iend_LE), 0xcdcfe0978055 < 64 >,
-        #                            0x1 < 64 >);
-        # if (!((char)g_7ff6b5bfebf4 & 64))
-
-        from . import BlockSimplifier
-
-        rd = self.project.analyses.ReachingDefinitions(
-            subject=self.function,
-            func_graph=ail_graph,
-            observe_all=False,
-            use_callee_saved_regs_at_return=True,
-        ).model
-
-        node_dict = {}
-        for node in ail_graph.nodes():
-            node_dict[node.addr] = node
-
-        simp_cls = ThemidaCondSimplify2(self.project, self.kb, self.function.addr)
-
-        new_blocks = {}
-        for node in ail_graph:
-            for stmt_idx, stmt in enumerate(node.statements):
-                if isinstance(stmt, ailment.statement.ConditionalJump) and \
-                        isinstance(stmt.condition, ailment.expression.BinaryOp) and\
-                        stmt.condition.op == "CmpEQ" and \
-                        isinstance(stmt.condition.operands[0], ailment.expression.BinaryOp) and \
-                        stmt.condition.operands[0].op == "And" and \
-                        isinstance(stmt.condition.operands[0].operands[0], ailment.expression.Load) and \
-                        isinstance(stmt.condition.operands[0].operands[0].addr, ailment.expression.Const) and \
-                        isinstance(stmt.condition.operands[0].operands[1], ailment.expression.Const) and \
-                        stmt.condition.operands[0].operands[1].value == 64:
-
-                    # The jump condition below only uses the zero bit, so we remove the arithmetic that affects the
-                    # other bits from the definition of g_7ff6b5bfebf4.
-                    # if (!((char)g_7ff6b5bfebf4 & 64))
-
-                    codeloc = CodeLocation(node.addr, stmt_idx, ins_addr=stmt.tags['ins_addr'])
-                    matom = atoms.MemoryLocation(addr=stmt.condition.operands[0].operands[0].addr.value,
-                                                 size=stmt.condition.operands[0].operands[0].size)
-                    cur_defs = list(rd.get_defs(matom, codeloc, OP_BEFORE))
-
-                    if len(cur_defs) == 1:
-                        cur_def = cur_defs[0]
-                        def_node = node_dict[cur_def.codeloc.block_addr]
-                        def_stmt = def_node.statements[cur_def.codeloc.stmt_idx]
-
-                        if isinstance(def_stmt, ailment.statement.Store) and \
-                            isinstance(def_stmt.addr, ailment.expression.Const):
-
-                            def _handle_expr(
-                                    expr_idx: int, expr, stmt_idx: int, stmt, block):
-                                old_expr = expr
-
-                                redo = True
-                                while redo:
-                                    redo = False
-                                    if isinstance(expr, simp_cls.expr_classes):
-                                        r = simp_cls.optimize(expr)
-                                        if r is not None and r is not expr:
-                                            expr = r
-                                            redo = True
-                                            break
-
-                                if expr is not old_expr:
-                                    # continue to process the expr
-                                    r = AILBlockWalker._handle_expr(walker, expr_idx, expr, stmt_idx, stmt, block)
-                                    return expr if r is None else r
-
-                                return AILBlockWalker._handle_expr(walker, expr_idx, expr, stmt_idx, stmt, block)
-
-                            # run expression optimizers
-                            walker = AILBlockWalker()
-                            walker._handle_expr = _handle_expr
-                            new_operand_calc_flag = walker.walk_expression(
-                                def_stmt.data)
-
-                            if new_operand_calc_flag:
-                                r, new_block = BlockSimplifier._replace_and_build(def_node,
-                                                                                  {cur_def.codeloc:
-                                                                                       {def_stmt.data: new_operand_calc_flag}}
-                                )
-                                new_blocks[def_node] = new_block
-
-        def _handler(node):
-            return new_blocks.get(node, None)
-
-        AILGraphWalker(ail_graph, _handler, replace_nodes=True).walk()
-
-        return ail_graph
-
-
     def remove_same_branches(self, ail_graph):
         """Collapse if/else constructs whose two arms compute the same thing.
 
@@ -1632,103 +1407,6 @@ class VMDeobfuscationSimplifierMixin:
 
         return ail_graph
 
-
-    def _remove_global_self_used_store(self, ail_graph):
-        # This is an experimental dead assignment elimination for constant-address stores in a loop.
-        # The regular dead assignment elimination cannot remove these stores, because the last definition is used
-        # at the beginning of the loop.
-        # We follow the def-use chain of each constant-address store and check if the chain ends up in a loop.
-        # We remove all these statements if the chain ends up in a loop.
-        # The dep graph does not have the use-def edges inside a SimProcedure, so we assume that a definition
-        # without further uses is used by a function or a sink.
-        addr_and_idx_to_block = {}
-        for block in ail_graph.nodes():
-            addr_and_idx_to_block[(block.addr, block.idx)] = block
-        rd = self.project.analyses.ReachingDefinitions(
-            subject=self.function,
-            func_graph=ail_graph,
-            track_tmps=True,
-            track_consts=False,
-            # init_context=(),    <-- in case of fire break glass
-            observe_all=False,
-            use_callee_saved_regs_at_return=False,
-            dep_graph=True
-        )
-
-        possible_global_stores_to_remove = {}
-        stmts_to_remove = defaultdict(set)
-
-        def check_use_chain(def_node, root_def_node, visiting_nodes, completed_nodes):
-            use_nodes = list(rd.dep_graph._graph.successors(def_node))
-
-            if len(use_nodes) == 0:
-                return False
-
-            if def_node in completed_nodes:
-                return completed_nodes[def_node]
-            elif def_node in visiting_nodes:
-                # the chain is in a loop, so we can remove the definition
-                return True
-            elif len(rd.all_uses.get_uses(def_node)) > len(use_nodes):
-                # there is a use that does not create a definition, for example a guard of a jump
-                return False
-
-            visiting_nodes[def_node] = True
-
-            to_remove = True
-            for use_node in use_nodes:
-                if (
-                        isinstance(use_node.atom, atoms.MemoryLocation) and isinstance(use_node.atom.addr, int)
-                        and use_node.atom.addr == root_def_node.atom.addr
-                ):
-                    to_remove = to_remove and True
-                else:
-                    to_remove = to_remove and check_use_chain(use_node, root_def_node, visiting_nodes, completed_nodes)
-
-            completed_nodes[def_node] = to_remove
-            visiting_nodes.pop(def_node)
-
-            return to_remove
-
-        for def_node in rd.dep_graph._graph.nodes():
-            if isinstance(def_node.atom, atoms.MemoryLocation) and isinstance(def_node.atom.addr, int):
-                visiting_nodes = {}
-                completed_nodes = {}
-                # we do not remove the constant-address stores that are already set to False
-                if def_node.atom.addr not in possible_global_stores_to_remove or possible_global_stores_to_remove[def_node.atom.addr]:
-                    if check_use_chain(def_node, def_node, visiting_nodes, completed_nodes):
-                        possible_global_stores_to_remove[def_node.atom.addr] = True
-                        for node in completed_nodes:
-                            stmts_to_remove[def_node.atom.addr].add(node.codeloc)
-                    else:
-                        possible_global_stores_to_remove[def_node.atom.addr] = False
-
-        all_stmts_to_remove = set()
-        for const_addr, loc in stmts_to_remove.items():
-            if possible_global_stores_to_remove[const_addr]:
-                all_stmts_to_remove.update(loc)
-
-        new_blocks = {}
-        for block in ail_graph.nodes():
-            new_statements = []
-            for idx, stmt in enumerate(block.statements):
-                codeloc = CodeLocation(block.addr, idx, ins_addr=stmt.tags.get("ins_addr"), block_idx=block.idx)
-                if codeloc in all_stmts_to_remove:
-                    continue
-
-                new_statements.append(stmt)
-
-            new_block = block.copy()
-            new_block.statements = new_statements
-            new_blocks[block] = new_block
-
-        # rebuild the graph
-        def _handler(node):
-            return new_blocks.get(node, None)
-
-        AILGraphWalker(ail_graph, _handler, replace_nodes=True).walk()
-
-        return ail_graph
 
     def simplify_vm_protect_mba_branching_condition(self, ail_graph, jump_addr_to_load_addr_map):
         for node in ail_graph.nodes():
