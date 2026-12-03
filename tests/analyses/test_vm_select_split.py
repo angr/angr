@@ -12,7 +12,7 @@ from angr import claripy
 from angr.analyses.cfg.cfg_vm_deobfuscation import CFGVMDeobfuscation
 from angr.analyses.symbolizer.symbolizer import Symbolizer
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import AndingSimSolver
-from angr.engines.vex.light.light import VEXMixin
+from angr.engines.vm_deobfuscation.vpc_labels import branch_arm_vpc, composite_vpc
 from angr.knowledge_plugins.cfg.block_id import BlockID
 
 A, B = 0x69EF991D, 0x69EF27D6  # the two values that a VMProtect branch selects between in CNIC sub_279f8
@@ -80,10 +80,10 @@ class TestSelectSplit(unittest.TestCase):
         assert self.cfgvm._branch_arm_vip(0x6116B) == 0x6116B
 
     def test_arm_labels_do_not_collide_with_composite_labels(self):
-        composite = VEXMixin.composite_vpc(self.proj, (0x6116B, 0x6AF64))
-        arm = VEXMixin.branch_arm_vpc(self.proj, (0x23431, 0x554B9), True, composite)
+        composite = composite_vpc(self.proj, (0x6116B, 0x6AF64))
+        arm = branch_arm_vpc(self.proj, (0x23431, 0x554B9), True, composite)
         assert arm not in (composite, 0x6116B, 0x6AF64)
-        assert VEXMixin.branch_arm_vpc(self.proj, (0x23431, 0x554B9), True, composite) == arm
+        assert branch_arm_vpc(self.proj, (0x23431, 0x554B9), True, composite) == arm
 
     def test_symbolizer_puts_each_target_under_its_value(self):
         rax = self.proj.arch.registers["rax"][0]

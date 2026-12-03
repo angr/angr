@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 import angr
+from angr.analyses.cfg.cfg_vm_deobfuscation import CFGVMDeobfuscation
 from angr.analyses.vm_deobfuscation import deobf_writer
 from angr.analyses.vm_deobfuscation.engine_selection import user_default_engine, vm_default_engine, vm_engine_class
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import InputConcretizeEngine, VMDeobfuscation
@@ -92,6 +93,31 @@ class TestDefaultEngineSwap(unittest.TestCase):
         with vm_default_engine(loaded):
             assert loaded.factory.default_engine_factory is PushanUberEngine
         assert loaded.factory.default_engine_factory is PushanUberEngine
+
+
+class TestCFGVMDeobfuscationEngine(unittest.TestCase):
+    def _engine_seen(self, proj):
+        seen = []
+
+        def record(globals_):
+            seen.append(type(proj.factory.default_engine))
+
+        with mock.patch.object(CFGVMDeobfuscation, "_reset_vip_finder", staticmethod(record)):
+            proj.analyses.CFGVMDeobfuscation(no_construct=True, initial_state=proj.factory.blank_state())
+        return seen
+
+    def test_standalone_run(self):
+        proj = angr.load_shellcode(b"\xc3", "amd64")
+        assert self._engine_seen(proj) == [PushanUberEngine]
+        assert type(proj.factory.default_engine) is UberEngine
+
+    def test_run_inside_the_swap(self):
+        proj = angr.load_shellcode(b"\xc3", "amd64")
+        with vm_default_engine(proj):
+            vm_engine = proj.factory.default_engine
+            assert self._engine_seen(proj) == [PushanUberEngine]
+            assert proj.factory.default_engine is vm_engine
+            assert user_default_engine(proj) is UberEngine
 
 
 class TestVMDeobfuscationEngine(unittest.TestCase):

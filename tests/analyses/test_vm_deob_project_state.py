@@ -15,7 +15,7 @@ import angr
 from angr.analyses.cfg import cfg_vm_deobfuscation
 from angr.analyses.vm_deobfuscation import vm_deobfuscation
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
-from angr.engines.vex.light import light
+from angr.engines.vm_deobfuscation import vip_finder
 from tests.common import bin_location
 
 
@@ -84,7 +84,7 @@ class TestVMDeobfuscationSampleWorkarounds(_FauxwareTestCase):
             cfg = mock.Mock(graph=networkx.DiGraph())
             analysis.remove_vmp_semantic_same_branches(cfg)
             seen["branch_points"] = set(proj.semantically_same_branch_points)
-            seen["vip_exclusions"] = [light.vip_candidate_exclusions(proj, regions) for regions in (True, False)]
+            seen["vip_exclusions"] = [vip_finder.vip_candidate_exclusions(proj, regions) for regions in (True, False)]
             raise _Stop
 
         with self.assertRaises(_Stop):
@@ -94,8 +94,8 @@ class TestVMDeobfuscationSampleWorkarounds(_FauxwareTestCase):
     def test_defaults(self):
         defaults = (
             vm_deobfuscation._DEFAULT_SEMANTICALLY_SAME_BRANCH_POINTS,
-            light._VIP_EXCLUSIONS_WITH_REGIONS,
-            light._VIP_EXCLUSIONS_WITHOUT_REGIONS,
+            vip_finder._VIP_EXCLUSIONS_WITH_REGIONS,
+            vip_finder._VIP_EXCLUSIONS_WITHOUT_REGIONS,
             cfg_vm_deobfuscation._DEFAULT_FRESH_VPC_BLOCK_ADDRS,
         )
         assert defaults == ({0x7FF74DB5F1EB}, {54231039}, {4995114}, {0x16B9BAB51A1})

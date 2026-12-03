@@ -1101,7 +1101,7 @@ class VMDeobfuscation(Analysis):
                                                 None uses `_DEFAULT_SEMANTICALLY_SAME_BRANCH_POINTS`.
         :param vip_candidate_exclusions:        A per-sample workaround. The VIP finder never accepts these addresses
                                                 as VIP candidates. None uses the exclusions in
-                                                `angr.engines.vex.light.light`.
+                                                `angr.engines.vm_deobfuscation.vip_finder`.
         :param virtualizer:                     The virtualizer that protects the function, which is one of
                                                 `VIRTUALIZERS`. The Themida cleanup passes only run for "themida".
         """

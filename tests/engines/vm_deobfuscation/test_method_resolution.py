@@ -86,7 +86,7 @@ def _providers(default, track_actions=None, **overrides):
     return providers
 
 
-# method -> engine -> the class whose definition of the method the engine runs
+# method -> engine -> the class whose definition of the method the engine runs, or None without a definition
 PROVIDERS = {
     "__init__": _providers(
         "SimEngineUnicorn",
@@ -151,12 +151,16 @@ PROVIDERS = {
     ),
     "_perform_vex_defaultexit": _providers("HeavyVEXMixin", "TrackActionsMixin"),
     "find_vip": _providers("VEXMixin"),
-    "find_ctf_vpc": _providers("VEXMixin"),
+    "_find_vip_inner": _providers("VMPointerTrackingMixin", UberEngine=None),
+    "find_ctf_vpc": _providers("VMPointerTrackingMixin", UberEngine=None),
+    "_ctf_finder_enabled": _providers("VMPointerTrackingMixin", UberEngine="VEXMixin"),
+    "_ctf_observe_put": _providers("VMPointerTrackingMixin", UberEngine="VEXMixin"),
+    "_ctf_observe_store": _providers("VMPointerTrackingMixin", UberEngine="VEXMixin"),
 }
 
 
 def provider(engine, method):
-    return next(cls.__name__ for cls in engine.__mro__ if method in vars(cls))
+    return next((cls.__name__ for cls in engine.__mro__ if method in vars(cls)), None)
 
 
 class TestMethodResolution(unittest.TestCase):

@@ -8,7 +8,7 @@ import types
 import unittest
 
 import angr
-from angr.engines.vex.light.light import VEXMixin
+from angr.engines.vm_deobfuscation import VMPointerTrackingMixin
 
 
 class _Eng:
@@ -16,7 +16,7 @@ class _Eng:
 
 
 for _name in ("_vip_popped_regs", "_vip_block_reg_writes", "_vip_canonical_reg_name", "_ctf_canonical_reg_name"):
-    setattr(_Eng, _name, getattr(VEXMixin, _name))
+    setattr(_Eng, _name, getattr(VMPointerTrackingMixin, _name))
 
 
 def _eng(arch, code, popped=()):

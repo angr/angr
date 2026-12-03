@@ -9,7 +9,7 @@ import unittest
 import archinfo
 import pyvex
 
-from angr.engines.vex.light.light import vip_value_discarded
+from angr.engines.vm_deobfuscation.vip_finder import vip_value_discarded
 
 INC_RDI = b"\x48\xff\xc7"
 XOR_R8_RDI = b"\x49\x31\xf8"

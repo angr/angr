@@ -10,7 +10,7 @@ import types
 import unittest
 
 import angr
-from angr.engines.vex.light.light import VEXMixin
+from angr.engines.vm_deobfuscation import VMPointerTrackingMixin
 
 from ..common import bin_location
 
@@ -115,7 +115,7 @@ for _name in (
     "_ctf_reg_name_from_tup",
     "_ctf_canonical_reg_name",
 ):
-    setattr(_Eng, _name, getattr(VEXMixin, _name))
+    setattr(_Eng, _name, getattr(VMPointerTrackingMixin, _name))
 
 
 class TestVipUseScores(unittest.TestCase):

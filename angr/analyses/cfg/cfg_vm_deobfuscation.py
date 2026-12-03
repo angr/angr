@@ -5,7 +5,7 @@ import logging
 import sys
 from collections import defaultdict
 from collections.abc import Iterable
-from functools import reduce
+from functools import reduce, wraps
 from typing import Dict
 
 import networkx
@@ -16,6 +16,7 @@ from angr import claripy, procedures
 from angr import sim_options as o
 from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.engines.vm_deobfuscation import VMHeavyMixin, VMPointerTrackingMixin, VMStateStorageMixin
+from angr.engines.vm_deobfuscation.vpc_labels import branch_arm_vpc, instance_vpc
 from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.procedures import SIM_PROCEDURES
 from angr.state_plugins.inspect import BP, BP_AFTER, BP_BEFORE
@@ -31,7 +32,6 @@ from ...engines.successors import SimSuccessors
 from ...engines.syscall import SimEngineSyscall
 from ...engines.unicorn import SimEngineUnicorn
 from ...engines.vex import HeavyResilienceMixin, SimInspectMixin, SuperFastpathMixin, TrackActionsMixin
-from ...engines.vex.light.light import VEXMixin
 from ...errors import (
     AngrCFGError,
     AngrError,
@@ -398,6 +398,23 @@ class PendingJob:
         )
 
 
+def _runs_on_vm_engine(init):
+    """
+    Run the constructor of an analysis on a default engine that includes the VM deobfuscation mixins.
+    """
+
+    @wraps(init)
+    def wrapper(self, *args, **kwargs):
+        from angr.analyses.vm_deobfuscation.engine_selection import (  # pylint:disable=import-outside-toplevel
+            vm_default_engine,
+        )
+
+        with vm_default_engine(self.project):
+            return init(self, *args, **kwargs)
+
+    return wrapper
+
+
 class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-method
     """
     This class represents a control-flow graph.
@@ -406,6 +423,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
     tag = "CFGVMDeobfuscation"
     addr_type = "block_id"
 
+    @_runs_on_vm_engine
     def __init__(
         self,
         context_sensitivity_level=3,
@@ -3070,7 +3088,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         traced = self._join_traced_targets.get(join_key)
         if traced is None or traced == succ_addrs:
             return None
-        return VEXMixin.instance_vpc(self.project, job.addr, succ_addrs, vpc)
+        return instance_vpc(self.project, job.addr, succ_addrs, vpc)
 
     def _entry_sp(self):
         state = self._initial_state
@@ -3166,7 +3184,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         composite = self.project.composite_vpc_values
         if vpc in composite:
             # the VIP had two values at the split, so the block is still under a stand-in label
-            return VEXMixin.branch_arm_vpc(self.project, site, arm, vpc)
+            return branch_arm_vpc(self.project, site, arm, vpc)
         center = self._branch_arm_vip(site[1])
         if (
             center is None
@@ -3179,7 +3197,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             return vpc
         if vpc not in seen:
             state.globals["vm_branch_arm"] = (site, arm, seen | {vpc})
-        return VEXMixin.branch_arm_vpc(self.project, site, arm, vpc)
+        return branch_arm_vpc(self.project, site, arm, vpc)
 
     def _branch_arm_vip(self, vpc):
         """Return the VIP that a branch-target label stands for. We return any other VPC unchanged."""

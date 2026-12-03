@@ -5,11 +5,15 @@ from __future__ import annotations
 __package__ = __package__ or "tests.engines.vm_deobfuscation"  # pylint:disable=redefined-builtin
 
 import unittest
+from unittest import mock
 
 import angr
 from angr import claripy
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import AndingSimSolver
-from angr.engines.vex.light.light import VEXMixin
+from angr.engines import UberEngine
+from angr.engines.vex.light import VEXMixin
+from angr.engines.vm_deobfuscation import PushanUberEngine
+from angr.engines.vm_deobfuscation.vpc_labels import branch_arm_vpc, instance_vpc
 
 BASE = 0x400000
 STRIDE = 1 << 48
@@ -19,7 +23,7 @@ RDI = (72, 8)
 
 class TestVipHelpers(unittest.TestCase):
     def test_entropy(self):
-        engine = angr.load_shellcode(b"\x90", "amd64").factory.default_engine
+        engine = angr.load_shellcode(b"\x90", "amd64", engine=PushanUberEngine).factory.default_engine
         assert engine._calc_entropy(b"") == 0
         assert engine._calc_entropy(b"\x00" * 16) == 0.0
         assert engine._calc_entropy(b"\x00\x01" * 8) == 1.0
@@ -29,7 +33,7 @@ class TestVipHelpers(unittest.TestCase):
         assert engine._calc_entropy(b"abcd", 8) == 1.5
 
     def test_register_names_amd64(self):
-        proj = angr.load_shellcode(b"\x90", "amd64")
+        proj = angr.load_shellcode(b"\x90", "amd64", engine=PushanUberEngine)
         engine = proj.factory.default_engine
         names = ["rsi", "esi", "si", "sil", "r11d", "ah", None]
         assert [engine._vip_canonical_reg_name(n) for n in names] == ["rsi", "rsi", "rsi", "rsi", "r11", "rax", None]
@@ -38,7 +42,7 @@ class TestVipHelpers(unittest.TestCase):
         assert engine._vip_reg_name_from_tup((9999, 8)) is None
 
     def test_register_names_x86(self):
-        proj = angr.load_shellcode(b"\x90", "x86")
+        proj = angr.load_shellcode(b"\x90", "x86", engine=PushanUberEngine)
         engine = proj.factory.default_engine
         names = ["si", "AH", "ebp", "bpl"]
         assert [engine._vip_canonical_reg_name(n) for n in names] == ["esi", "eax", "ebp", "ebp"]
@@ -46,29 +50,45 @@ class TestVipHelpers(unittest.TestCase):
 
     def test_branch_arm_vpc(self):
         proj = angr.load_shellcode(b"\x90", "amd64")
-        taken = VEXMixin.branch_arm_vpc(proj, 0x1000, True, 0x500)
+        taken = branch_arm_vpc(proj, 0x1000, True, 0x500)
         assert taken == STRIDE + 0x500
-        assert VEXMixin.branch_arm_vpc(proj, 0x1000, False, 0x500) == 2 * STRIDE + 0x500
-        assert VEXMixin.branch_arm_vpc(proj, 0x1000, True, 0x500) == taken
-        assert VEXMixin.branch_arm_vpc(proj, 0x1000, True, None) == STRIDE
+        assert branch_arm_vpc(proj, 0x1000, False, 0x500) == 2 * STRIDE + 0x500
+        assert branch_arm_vpc(proj, 0x1000, True, 0x500) == taken
+        assert branch_arm_vpc(proj, 0x1000, True, None) == STRIDE
         assert proj.composite_vpc_values == {STRIDE, STRIDE + 0x500, 2 * STRIDE + 0x500}
 
     def test_instance_vpc(self):
         proj = angr.load_shellcode(b"\x90", "amd64")
-        label = VEXMixin.instance_vpc(proj, 0x2000, {1, 2}, 0x500)
+        label = instance_vpc(proj, 0x2000, {1, 2}, 0x500)
         assert label == STRIDE + 0x500
         # the order of the successors does not matter
-        assert VEXMixin.instance_vpc(proj, 0x2000, [2, 1], 0x500) == label
-        assert VEXMixin.instance_vpc(proj, 0x2000, {3}, 0x500) == 2 * STRIDE + 0x500
-        assert VEXMixin.instance_vpc(proj, 0x2000, {3}, 0x600) == STRIDE + 0x600
+        assert instance_vpc(proj, 0x2000, [2, 1], 0x500) == label
+        assert instance_vpc(proj, 0x2000, {3}, 0x500) == 2 * STRIDE + 0x500
+        assert instance_vpc(proj, 0x2000, {3}, 0x600) == STRIDE + 0x600
         # the stand-in VPCs of all kinds share the labels
-        assert VEXMixin.branch_arm_vpc(proj, 0x1000, True, 0x500) == 3 * STRIDE + 0x500
+        assert branch_arm_vpc(proj, 0x1000, True, 0x500) == 3 * STRIDE + 0x500
+
+    def test_engine_without_the_mixin(self):
+        engine = angr.load_shellcode(b"\x90", "amd64").factory.default_engine
+        assert type(engine) is UberEngine
+        assert engine._ctf_finder_enabled() is False
+        assert not hasattr(engine, "find_ctf_vpc")
+
+    def test_replaced_find_vip(self):
+        # some evaluation scripts replace `VEXMixin.find_vip`
+        engine = angr.load_shellcode(b"\x90", "amd64", engine=PushanUberEngine).factory.default_engine
+        calls = []
+        with mock.patch.object(VEXMixin, "find_vip", lambda self, **kwargs: calls.append(kwargs)):
+            engine.find_vip(probe_stmt_idx=3)
+        assert calls == [{"probe_stmt_idx": 3}]
 
 
 class TestFindVip(unittest.TestCase):
     def setUp(self):
         bytecode = bytes((i * 167 + 13) % 256 for i in range(0x400))
-        self.proj = angr.load_shellcode(b"\x90" * 0x100 + bytecode + b"\x00" * 0x200, "amd64", load_address=BASE)
+        self.proj = angr.load_shellcode(
+            b"\x90" * 0x100 + bytecode + b"\x00" * 0x200, "amd64", load_address=BASE, engine=PushanUberEngine
+        )
         self.proj.byte_code_regions = [(BASE + 0x100, BASE + 0x4FF)]
         self.proj.min_entropy_threshold = 5.0
         self.state = self.proj.factory.blank_state()
