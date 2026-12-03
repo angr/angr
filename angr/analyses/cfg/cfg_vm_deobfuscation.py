@@ -29,7 +29,6 @@ from ...exploration_techniques.loop_seer import LoopSeer
 from ...exploration_techniques.slicecutor import Slicecutor
 from ...exploration_techniques.explorer import Explorer
 from ...exploration_techniques.lengthlimiter import LengthLimiter
-from angr.utils.debug_trap import debug_trap
 from ...errors import AngrCFGError, AngrError, AngrSkipJobNotice, SimError, SimValueError, SimSolverModeError, \
     SimFastPathError, SimIRSBError, AngrExitError, SimEmptyCallStackError, SimUnsatError
 from ...sim_state import SimState
@@ -1334,8 +1333,8 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
 
     def show_annotations(self, state):
         if len(state.inspect.expr_result.annotations) != 0:
-            print(str(state.inspect.expr) + " => " + str(state.inspect.expr_result) + " Annotations: " + str(
-                state.inspect.expr_result.annotations))
+            l.debug("%s => %s Annotations: %s", state.inspect.expr, state.inspect.expr_result,
+                    state.inspect.expr_result.annotations)
 
     def _intra_analysis(self):
         """
@@ -1451,7 +1450,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                      call_stack=pending_job_call_stack,
                      vm_vpc=pending_job.vm_vpc,
         )
-#        import ipdb;ipdb.set_trace()
         l.debug("Tracing a missing return exit %s", self._block_id_repr(pending_job_key))
 
         return job
@@ -2019,10 +2017,8 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
 
 
         # if addr in [0x484E04, 0x407c28, 0x4462EE, 0x484DFF, 0x42C074]:
-        #     import ipdb;ipdb.set_trace()
 
         # if block_id.vm_vpc in [4594391]:
-        #     import ipdb;ipdb.set_trace(())
         applied_symbolizations = self._apply_symbolizations(job, block_id)
 
         if not self.project.is_hooked(addr) and self.hook_other_functions:
@@ -2040,7 +2036,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                         with self.artifacts.open('runtime_hooked_addrs', 'a') as fp:
                             fp.write(hex(addr)+"\n")
         # if not (0x07FF74DB5F000 <= addr <= 0x07FF74DB5F000+0x4000) and addr != 0x7ff74daea200:
-        #     import ipdb;ipdb.set_trace()
 
         if job.state.globals.get('use_ctf_vpc_finder', False):
             job.state.globals["ctf_vpc_block_entry_vpc"] = job.state.globals.get("cur_vm_vpc", None)
@@ -2206,10 +2201,8 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
 
         # curl bp
         # if addr == 0x1400f5ae1 and job.block_id.vm_vpc == 5369227282:
-        #     import ipdb;ipdb.set_trace()
         #
         # if addr == 0x1800cfa28 and job.block_id.vm_vpc == 6442902574:
-        #     import ipdb;ipdb.set_trace()
 
         VMP_branch = False
         if self.data_sensitive:
@@ -2225,7 +2218,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                 if split_same_ip_state:
                     try:
                         sim_successors.all_successors[0].partial_symbolic_constraint_solver.eval_one(sim_successors.all_successors[0].regs.ip)
-                        debug_trap("unexpected state (cfg_vm_deobfuscation.py:1994)")
+                        l.warning("Unexpected state")
                         #check if it evaluates to one address only, if it does, we need to split the state
                     except:
                         # if evaluates to two address, the states are anyway going to split
@@ -2249,12 +2242,11 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                     try:
                         poss_target = uncon_succ.partial_symbolic_constraint_solver.eval_one(ip_expr)
                     except:
-                        print("more than one target?, possible going to split states now")
+                        l.debug("more than one target?, possible going to split states now")
 
                    # poss_target = uncon_succ.solver.simplify(uncon_succ.scratch.target).replace_dict(uncon_succ.solver._solver._replacement_cache)
 
                     if not uncon_succ.solver.symbolic(poss_target) and not split_same_ip_state:
-                        #import ipdb;ipdb.set_trace()
                         new_sim_successors = SimSuccessors(sim_successors.addr, sim_successors.initial_state)
                         new_sim_successors.artifacts = sim_successors.artifacts
                         new_sim_successors.engine = sim_successors.engine
@@ -2289,7 +2281,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
 
 
                         # if len(state_var_ast) != 1 and sim_successors.all_successors[0].regs.ip.depth>2:
-                        #     import ipdb;ipdb.set_trace()
 
                         if state_split_var is not None:
                             state_var_ast = [state_split_var]
@@ -2307,10 +2298,9 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                                 # This eval result is not added to repalcements even though unsafe replacements is turned on number of solns must be only one
                                 solns = uncon_succ.partial_symbolic_constraint_solver._solver.batch_eval([uncon_succ.regs.ip, state_var_ast], 5)
                             except:
-                                debug_trap("unexpected state (cfg_vm_deobfuscation.py:2065)")
+                                l.warning("Unexpected state")
 
                             # if len(solns) > 2:
-                            #     import ipdb;ipdb.set_trace()
                             cur_addr_mba=None
                             for addr_mba in self.project.load_addr_mba_to_jump_addr_mapping.keys():
                                 if addr_mba.args[0] is state_var_ast:
@@ -2370,7 +2360,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                                         new_state.globals['cur_vm_vpc'] = cur_addr_mba.args[2].args[0]
 
                                 new_states.append(new_state)
-                                # import ipdb;ipdb.set_trace()
 
                             if split_same_ip_state:
                                 self._record_same_ip_split_guard(block_id, uncon_succ, new_states)
@@ -2392,10 +2381,9 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                             # A VM exit back to native code is lost here, and we do not explore the native continuation.
                             l.warning("UNRESOLVED IP at %#x (vpc=%s): %s", addr, block_id.vm_vpc,
                                       sorted(sim_successors.all_successors[0].regs.ip.variables))
-                            print("The VIP/some reg has probably become symbolic, or we have reached last node")
+                            l.debug("The VIP/some reg has probably become symbolic, or we have reached last node")
 
                         if len(new_states) != 0:
-                            #import ipdb;ipdb.set_trace()
                             new_sim_successors = SimSuccessors(sim_successors.addr, sim_successors.initial_state)
                             new_sim_successors.artifacts = sim_successors.artifacts
                             new_sim_successors.engine = sim_successors.engine
@@ -2417,12 +2405,12 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                 len(sim_successors.unconstrained_successors) == 1
                 and len(sim_successors.all_successors) != len(sim_successors.unsat_successors) + 1
             ):
-                debug_trap(
-                    "more than one unconstrained successor",
-                    addr=hex(addr),
-                    unconstrained=len(sim_successors.unconstrained_successors),
-                    all_succ=len(sim_successors.all_successors),
-                    unsat=len(sim_successors.unsat_successors),
+                l.warning(
+                    "more than one unconstrained successor (addr=%s, unconstrained=%d, all_succ=%d, unsat=%d)",
+                    hex(addr),
+                    len(sim_successors.unconstrained_successors),
+                    len(sim_successors.all_successors),
+                    len(sim_successors.unsat_successors),
                 )
 
             #l.debug("All possible successors: " + str(sim_successors.all_successors))
@@ -2521,8 +2509,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                                                                               successor.scratch.exit_ins_addr,
                                                                               successor.scratch.source)
                                 except SimUnsatError:
-                                    print("Hmmmmmmmmmmm")
-                                    debug_trap("unexpected state (cfg_vm_deobfuscation.py:2258)")
+                                    l.warning("Unexpected state")
                             else:
                                 # we try to simplify the symbolic guard using asolver with no constraints to check if it's a constant.... like an mba obfuscated constant
                                 try:
@@ -4208,7 +4195,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):    # pylint: disable=abstrac
                         self.project.simos.is_syscall_addr(ip_int):
                     successors.append(suc)
                 else:
-                    debug_trap("unexpected state (cfg_vm_deobfuscation.py:3429)")
+                    l.warning("Unexpected state")
                     l.debug('An obviously incorrect successor %d/%d (%#x) is ditched',
                             i + 1,
                             len(old_successors),

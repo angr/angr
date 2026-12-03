@@ -34,7 +34,6 @@ from .values import TOP
 from ...storage import SimMemoryObject
 
 import time
-from angr.utils.debug_trap import debug_trap
 
 debug=False
 l = logging.getLogger(name=__name__)
@@ -121,7 +120,6 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
             return False
     def _handle_vex_expr(self, expr: pyvex.expr.IRExpr):
         # if self.state.scratch.ins_addr == 0x1400d2186 and self.state.scratch.stmt_idx == 5 and self.state.globals['cur_block_id'].vm_vpc == 5368832359:
-        #     import ipdb;ipdb.set_trace()
         result = super()._handle_vex_expr(expr)
         simp_result = result
         code_loc = CodeLocation(self.irsb.addr, self.stmt_idx, block_id=self.state.globals['cur_block_id'])
@@ -237,8 +235,7 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
                     return simp_result
                 const_class = pyvex.const.ty_to_const_class(expr_type)
                 if len(simp_result.args) > 2:
-                    print("Hmmm possible need to simplify the expr")
-                    debug_trap("unexpected state (symbolizer.py:243)")
+                    l.warning("Hmmm possible need to simplify the expr")
                 if isinstance(expr, DataSensitiveRdTmp):
                     if const_class == pyvex.const.U64:
                         const_class = DataSensitiveU64
@@ -324,7 +321,7 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
                     save = True
 
             if len(var_ast_list) > 1:
-                print("More than one variables? which one to save.... maybe both")
+                l.debug("More than one variables? which one to save.... maybe both")
 
 
         if save:
@@ -373,7 +370,7 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
                 for idx, loaded_value in enumerate(loaded_values[:-1]):
                     final_cond = claripy.If(switch_case_var == idx, loaded_value, final_cond)
 
-                debug_trap("unexpected state (symbolizer.py:378)")
+                l.warning("Unexpected state")
 
                 return final_cond
 
@@ -385,8 +382,6 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
             #     elif (sec.name.startswith('.rdata') or sec.name.startswith('.data')):
             #         return result
             #
-            #     import ipdb;
-            #     ipdb.set_trace()
             #
             #     print("possibly a switch case jump table?")
             #     conc_addrs = self.state.partial_symbolic_constraint_solver.eval_upto(simplified_addr, 12)
@@ -433,9 +428,7 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
                             break
 
                 if existing_state_split_var:
-                    print("experimental")
-                    # import ipdb;
-                    # ipdb.set_trace()
+                    l.debug("experimental")
                     state_split_cond = self.state.globals['last_added_state_split_cond']
                     solns = self.state.partial_symbolic_constraint_solver._solver.batch_eval([state_split_cond, simplified_addr], 2)
 
@@ -448,7 +441,6 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
                     else:
                         to_return = claripy.If(state_split_cond, loaded_value_1, loaded_value_0)
 
-                    # import ipdb;ipdb.set_trace()
                     return to_return
 
                 state_split_cond = claripy.BoolS('mba_state_split_cond')
@@ -478,7 +470,7 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
                                 self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[1], claripy.If(state_split_cond, conc_addrs[0] - addr.args[0], conc_addrs[1] - addr.args[0]))
 
                             elif addr.op == "__sub__":
-                                debug_trap("unexpected state (symbolizer.py:484)")
+                                l.warning("Unexpected state")
                                 self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[1], claripy.If(state_split_cond, addr.args[0] - conc_addrs[0], addr.args[0] - conc_addrs[1]))
 
                         else:
@@ -496,20 +488,17 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
                             if addr.op == "__add__":
                                 self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[1] + addr.args[2], claripy.If(state_split_cond, conc_addrs[0] - addr.args[0], conc_addrs[1] - addr.args[0]))
                             elif addr.op == "__sub__":
-                                print("Not implemented")
-                                debug_trap("unexpected state (symbolizer.py:503)")
+                                l.warning("Not implemented")
                         elif addr.args[1].depth == 1:
                             if addr.op == "__add__":
                                 self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[0] + addr.args[2],claripy.If(state_split_cond, conc_addrs[0] - addr.args[1], conc_addrs[1] - addr.args[1]))
                             elif addr.op == "__sub__":
-                                print("Not implemented")
-                                debug_trap("unexpected state (symbolizer.py:510)")
+                                l.warning("Not implemented")
                         elif addr.args[2].depth == 1:
                             if addr.op == "__add__":
                                 self.state.partial_symbolic_constraint_solver._solver.add_replacement(addr.args[0] + addr.args[1],claripy.If(state_split_cond, conc_addrs[0] - addr.args[2], conc_addrs[1] - addr.args[2]))
                             elif addr.op == "__sub__":
-                                print("Not implemented")
-                                debug_trap("unexpected state (symbolizer.py:517)")
+                                l.warning("Not implemented")
 
                 ## Do replacement for all registers and temps just to be safe....... although the mba can still be on stack...... will deal with it later.
                 ## That should not be a problem since we try to evaluate every address above, so it should be resolved
@@ -567,8 +556,7 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
 
                 return to_return
             else:
-                print("More than one possible addrs")
-                # import ipdb;ipdb.set_trace()
+                l.debug("More than one possible addrs")
 
         return result
 
@@ -590,7 +578,7 @@ class PropagatorEmulatedEngine(SimEngineFailure, SimEngineSyscall, HooksMixin, S
 
                 diff = solns[0][0] - solns[0][1]
 
-                debug_trap("unexpected state (symbolizer.py:599)")
+                l.warning("Unexpected state")
 
                 if diff > 0:
                     return True, mba_split_cond + diff
@@ -815,8 +803,6 @@ class PropagatorVEXState(PropagatorState):
             merged_concrete_states.append(merged_concrete_state)
 
         # if len(states_on_same_sp) != 1:
-        #     import ipdb;
-        #     ipdb.set_trace()
 
 
             # merged_concrete_states = self._merge_concrete_states(other, node.block_id)
@@ -829,7 +815,7 @@ class PropagatorVEXState(PropagatorState):
                 merged_replacements, _ = self._merge_replacements(merged_replacements, state._replacements)
 
         if merged_concrete_state is None:
-            print("Merged state is None")
+            l.debug("Merged state is None")
 
         return PropagatorVEXState(arch=self.arch, concrete_states=merged_concrete_states, replacements=merged_replacements), None
 
@@ -860,7 +846,7 @@ class PropagatorVEXState(PropagatorState):
 
         ## If it is not the same as the previous replacement then it is not a constant and should not be replaced
         elif self._replacements[codeloc][old].con.value != new.con.value:
-            debug_trap("unexpected state (symbolizer.py:846)")
+            l.warning("Unexpected state")
             self._replacements[codeloc][old] = self.top(new.size())
 
     def _merge_replacements(self, replacements_0, replacements_1):
@@ -1045,19 +1031,12 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
         #     if iter<2:
         #         if block_key.addr == 0x48139d and block_key.vm_vpc == 4306815:
         #             print(block_key)
-        #             import ipdb;ipdb.set_trace()
         #         if block_key.addr == 0x46b038 and block_key.vm_vpc == 4305884:
         #             print(block_key)
-        #             import ipdb;
-        #             ipdb.set_trace()
         #         if block_key.addr == 0x40a533 and block_key.vm_vpc == 4305884:
         #             print(block_key)
-        #             import ipdb;
-        #             ipdb.set_trace()
         #         if block_key.addr == 0x40a533 and block_key.vm_vpc == 4305884:
         #             print(block_key)
-        #             import ipdb;
-        #             ipdb.set_trace()
 
     #
     # Main analysis routines
@@ -1490,9 +1469,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
 
     def _run_on_node(self, node, abstract_state):
         l.debug(node)
-        print(node)
         # if str(node) == "<CFGENode 0x140061ee8 ()vm-vpc:5368833178 [2]>":
-        #     import ipdb;ipdb.set_trace()
         if node.is_simprocedure and len(self._graph_visitor.successors(node)) == 1 and \
                 self._graph_visitor.successors(node)[0] is node and \
                 node.name == "exit":
@@ -1501,7 +1478,6 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
         l.debug("Total concrete states: "+str(len(concrete_states)))
         if len(concrete_states) == 0:
             l.debug("No concrete state..... so no executing")
-            # import ipdb;ipdb.set_trace()
             # didn't find any state going here
             return False, abstract_state
 
@@ -1595,7 +1571,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
             for succ in sim_successors.all_successors:
                 for block_id, (same_ip, split_block_id) in self.project.split_same_ips_block_addrs.items():
                     if block_id == node.block_id:
-                        debug_trap("unexpected state (symbolizer.py:1331)")
+                        l.warning("Unexpected state")
                         if "skip_same_ip_constant_prop" in succ.globals:
                             del succ.globals["skip_same_ip_constant_prop"]
 
@@ -1621,26 +1597,20 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
             #     if my_succ.solver.symbolic(my_succ.scratch.guard):
             #         for ast in my_succ.scratch.guard.leaf_asts():
             #             if ast.args[0] == "unconstrained_ret_CopyFileA_65_32":
-            #                 import ipdb;ipdb.set_trace()
             # if PropagatorState.is_top(sim_successors.all_successors[0].regs.esp):
-            #     import ipdb;ipdb.set_trace()
             # profiler.disable()
             # stats = pstats.Stats(profiler).sort_stats('tottime')
             #
             # if stats.total_tt > (60*5):
             #     stats.print_stats()
-            #     import ipdb;
-            #     ipdb.set_trace()
 
             # for connie in sim_successors.all_successors[0].solver.constraints:
             #     if connie.depth > 15:
-            #         import ipdb;ipdb.set_trace()
 
             # for connie in sim_successors.all_successors[0].partial_symbolic_constraint_solver.constraints:
             #     if connie.depth > 15:
             #         for var in connie.variables:
             #             if var.startswith("mba") or var.startswith("TOP"):
-            #                 import ipdb;ipdb.set_trace()
             #                 break
 
             l.debug("The length of the constraints is: "+str(len(conc_state.solver.constraints)))
@@ -1648,8 +1618,6 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
             #     profiler.disable()
             #     stats = pstats.Stats(profiler).sort_stats('tottime')
             #     stats.print_stats()
-            #     import ipdb;
-            #     ipdb.set_trace()
             l.debug(sim_successors)
 
             if False:#node.is_simprocedure:
@@ -1703,7 +1671,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                     #         split_same_ip_state = False
 
                     if node.block_id in self.project.split_same_ips_block_addrs:
-                        debug_trap("unexpected state (symbolizer.py:1425)")
+                        l.warning("Unexpected state")
                         split_same_ip_state = True
                         new_states = []
                         cur_addr_mba = None
@@ -1730,7 +1698,6 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                                     new_states.append(new_state)
 
                             if len(new_states) != 0:
-                                # import ipdb;ipdb.set_trace()
                                 new_sim_successors = SimSuccessors(sim_successors.addr, sim_successors.initial_state)
                                 new_sim_successors.artifacts = sim_successors.artifacts
                                 new_sim_successors.engine = sim_successors.engine
@@ -1763,12 +1730,11 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                     # if the ip has become top then just replace with successor ip
                     if uncon_succ.solver.symbolic(poss_target) and PropagatorState.is_top(uncon_succ.regs.ip):
                         if len(list(self._graph.successors(node))) == 1:
-                            # import ipdb;ipdb.set_trace()
                             uncon_succ.regs.ip = list(self._graph.successors(node))[0].addr
                             uncon_succ.scratch.target = uncon_succ.regs.ip
                         else:
                             l.debug("TOP ip and more than one successor..... create more than once successors")
-                            debug_trap("unexpected state (symbolizer.py:1488)")
+                            l.warning("Unexpected state")
 
                     # if it's till symbolic try to eval with the partial constraint solver
                     #if uncon_succ.solver.symbolic(poss_target):
@@ -1776,7 +1742,6 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                    # poss_target = uncon_succ.solver.simplify(uncon_succ.scratch.target).replace_dict(uncon_succ.solver._solver._replacement_cache)
 
                     if not uncon_succ.solver.symbolic(poss_target):
-                        #import ipdb;ipdb.set_trace()
                         new_sim_successors = SimSuccessors(sim_successors.addr, sim_successors.initial_state)
                         new_sim_successors.artifacts = sim_successors.artifacts
                         new_sim_successors.engine = sim_successors.engine
@@ -1806,10 +1771,9 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                                 state_var_ast.append(ast)
                             elif isinstance(ast.args[0], str) and ast.args[0].startswith('switch_case_table') and ast.args[0] not in sim_successors.all_successors[0].globals['existing_mba_split_constraints']:
                                 state_var_ast.append(ast)
-                                debug_trap("unexpected state (symbolizer.py:1526)")
+                                l.warning("Unexpected state")
 
                         # if len(state_var_ast) != 1:
-                        #     import ipdb;ipdb.set_trace()
 
                         if len(state_var_ast) > 0:
                             # state_var_ast = state_var_ast[0]
@@ -1827,10 +1791,10 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                                 # possible jump targets due to the way the switch case variable is constructed with the if-else-then.
                                 # the default case ends up in too many of the batch eval solns
                             except:
-                                debug_trap("unexpected state (symbolizer.py:1547)")
+                                l.warning("Unexpected state")
 
                             if len(solns) > 2:
-                                debug_trap("unexpected state (symbolizer.py:1550)")
+                                l.warning("Unexpected state")
 
                             cur_addr_mba = None
                             for addr_mba in self.project.load_addr_mba_to_jump_addr_mapping.keys():
@@ -1885,10 +1849,9 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                                         new_state.globals['cur_block_id'] = target.block_id
                                 except:
                                     l.debug("failed to set cur block id")
-                                    debug_trap("unexpected state (symbolizer.py:1605)")
+                                    l.warning("Unexpected state")
 
                                 new_states.append(new_state)
-                                # import ipdb;ipdb.set_trace()
                         else:
                             new_sim_successors = SimSuccessors(sim_successors.addr, sim_successors.initial_state)
                             new_sim_successors.artifacts = sim_successors.artifacts
@@ -1917,7 +1880,6 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                         #         conc_addr_and_new_constraints = sim_successors.unconstrained_successors[0].globals['concretized_load_addr_dict'][ast][0]
                         #         if len(conc_addr_and_new_constraints) > 2:
                         #             print("More than two possible jumps? is this not a direct jump converted to an indirect jump?")
-                        #             import ipdb;ipdb.set_trace()
                         #         for conc_addr, input_constraints, loaded_value_constraint in conc_addr_and_new_constraints:
                         #             sym_addr = sim_successors.unconstrained_successors[0].globals['concretized_load_addr_dict'][ast][2]
                         #             size = sim_successors.unconstrained_successors[0].globals['concretized_load_addr_dict'][ast][1]
@@ -1932,15 +1894,11 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                         #                     new_state.regs.ip = new_state.partial_symbolic_constraint_solver.eval_one(
                         #                         new_state.regs.ip)
                         #                 except:
-                        #                     import ipdb;
-                        #                     ipdb.set_trace()
                         #             if new_state.solver.symbolic(new_state.scratch.target):
                         #                 try:
                         #                     new_state.scratch.target = new_state.partial_symbolic_constraint_solver.eval_one(
                         #                         new_state.scratch.target)
                         #                 except:
-                        #                     import ipdb;
-                        #                     ipdb.set_trace()
                         #
                         #
                         #             # Fill the block id
@@ -1950,13 +1908,10 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                         #                         new_state.globals['cur_block_id'] = node_succ.block_id
                         #                 except:
                         #                     print("failed to set cur block id")
-                        #                     import ipdb;
-                        #                     ipdb.set_trace()
                         #
                         #             new_states.append(new_state)
 
                         if len(new_states) != 0:
-                            #import ipdb;ipdb.set_trace()
                             new_sim_successors = SimSuccessors(sim_successors.addr, sim_successors.initial_state)
                             new_sim_successors.artifacts = sim_successors.artifacts
                             new_sim_successors.engine = sim_successors.engine
@@ -2023,7 +1978,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
 
                     if not handled_mixed_successors:
                         l.debug("More than one unconstrained successor?!")
-                        debug_trap("unexpected state (symbolizer.py:1744)")
+                        l.warning("Unexpected state")
 
                 # the exits of a same-ip branch already set the block IDs of its successors
                 if not split_same_ip_state and not same_ip_branch:
@@ -2062,8 +2017,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                                                                                   successor.scratch.exit_ins_addr,
                                                                                   successor.scratch.source)
                                     except SimUnsatError:
-                                        print("Hmmmmmmmmmmm")
-                                        debug_trap("unexpected state (symbolizer.py:1786)")
+                                        l.warning("Unexpected state")
                                 else:
                                     # this is so that we do not keep the newly discovered from previous iter of symbolizer, since in the first iteration it's still Unsat(for loops)
                                     # we will keep these branches once the guards become TOP after n iterations
@@ -2076,7 +2030,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                                                                                   successor.scratch.exit_ins_addr,
                                                                                   successor.scratch.source)
                                     except SimUnsatError:
-                                        print("Drop this for now, we'll get it later.... after some merging causes TOPs")
+                                        l.debug("Drop this for now, we'll get it later.... after some merging causes TOPs")
                                     except claripy.UnsatError:
                                         pass
                                     except SimSolverError:
@@ -2159,7 +2113,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
         merged_state_collection = []
         for addr, states in all_successors.items():
             if len(states) > 2:
-                debug_trap("unexpected state (symbolizer.py:1882)")
+                l.warning("Unexpected state")
 
             elif len(states) == 2:
                 if states[0].solver.eval_one(states[0].regs.sp) == states[1].solver.eval_one(states[1].regs.sp) and not split_same_ip_state:
@@ -2211,7 +2165,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
         if prev is None:
             return True
         if len(prev) > 1:
-            debug_trap("unexpected state (symbolizer.py:1241)")
+            l.warning("Unexpected state")
         # right now we assume only one concrete state
         return self.compare_concrete_states(state, prev[0])
 

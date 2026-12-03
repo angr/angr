@@ -127,8 +127,7 @@ class CFGJobBase:
     def save_data_offset(self, state):
         # Save the data offset
         self.data_offset = state.solver.eval_one(state.inspect.mem_write_expr)
-        print(self.data_offset)
-        print("The value of program counter is: " + str(self.data_offset))
+        l.debug("The value of program counter is: %s", self.data_offset)
 
     @property
     def func_addr(self):

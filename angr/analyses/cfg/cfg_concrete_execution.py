@@ -38,7 +38,6 @@ from angr.knowledge_plugins.cfg.block_id import BlockID
 from .cfg_job_base import CFGJobBase
 from .cfg_vm_deobfuscation import CFGVMDeobfuscation, StorageState, DataSensitiveEngine
 from .cfg_emulated import CFGEmulated
-from angr.utils.debug_trap import debug_trap
 
 
 l = logging.getLogger(name=__name__)
@@ -999,8 +998,9 @@ class CFGConcreteExecution(ForwardAnalysis, CFGBase):    # pylint: disable=abstr
             jumpkind=jumpkind,
             irsb=node.irsb)
 
-        print(sim_successors)
-        print(sim_successors.all_successors)
+        l.debug("Successors: %s", sim_successors)
+        _ = repr(sim_successors.all_successors)
+        l.debug("All successors: %s", sim_successors.all_successors)
         # if len(sim_successors.unconstrained_successors) == 1 :
         #     uncon_succ = sim_successors.unconstrained_successors[0]
         #
@@ -1026,17 +1026,16 @@ class CFGConcreteExecution(ForwardAnalysis, CFGBase):    # pylint: disable=abstr
         #     sim_successors.artifacts['irsb_direct_next'] = True
         # elif len(sim_successors.unconstrained_successors) !=0:
         #     print("More than one unconstrained successor")
-        #     import ipdb;ipdb.set_trace()
 
         # assign block_id's cause indirect jump block id assignments are sometimes wrong by DataSensistive engine
         for succ_node in self._graph.successors(node):
             if succ_node.addr == sim_successors.successors[0].addr:
                 sim_successors.successors[0].globals['cur_block_id'] = succ_node.block_id
 
-        print(sim_successors.successors[0].globals['cur_block_id'])
+        l.debug("Block ID of the first successor: %s", sim_successors.successors[0].globals['cur_block_id'])
 
         if len(sim_successors.successors) > 1:
-            debug_trap("unexpected state (cfg_concrete_execution.py:1037)")
+            l.warning("Unexpected state")
 
         node.final_states = sim_successors.successors
         #self._node_iterations[block_key] += 1

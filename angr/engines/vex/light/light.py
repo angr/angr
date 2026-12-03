@@ -3532,9 +3532,9 @@ class VEXMixin(SimEngine):
             bbl = self.state.globals.get("cur_bbl", None)
             bbl_addr = getattr(bbl, "addr", None)
             top_candidates = sorted(candidates, key=lambda cand: cand["score"], reverse=True)[:5]
-            print("ctf-vpc", hex(bbl_addr) if bbl_addr is not None else None,
-                  [(cand["kind"], cand["value"], round(cand["score"], 2), cand["source_id"])
-                   for cand in top_candidates])
+            l.debug("ctf-vpc %s %s", hex(bbl_addr) if bbl_addr is not None else None,
+                    [(cand["kind"], cand["value"], round(cand["score"], 2), cand["source_id"])
+                     for cand in top_candidates])
 
         self._ctf_commit_candidate(best_candidate)
 
@@ -3613,8 +3613,7 @@ class VEXMixin(SimEngine):
                                     data = self.project.loader.memory.load(addr - (data_chunk_size//2), data_chunk_size)
                                 entropy = self._calc_entropy(data, data_chunk_size)
                                 if entropy > self.project.min_entropy_threshold and poss_addrs[0] not in [54231039]:#, 55656928, 55002152, 54543638]:
-                                    print(entropy)
-                                    print(addr)
+                                    l.debug("VPC candidate %s has entropy %s", addr, entropy)
                                     candidate_vips[(reg_off, size)] = (poss_addrs[0],)
                                     break
                     else:
@@ -3631,11 +3630,8 @@ class VEXMixin(SimEngine):
                                 data = self.project.loader.memory.load(addr - (data_chunk_size//2), data_chunk_size)
                             entropy = self._calc_entropy(data, data_chunk_size)
 
-                            print(addr)
-                            print(entropy)
+                            l.debug("VPC candidate %s has entropy %s", addr, entropy)
                             if entropy > self.project.min_entropy_threshold and poss_addrs[0] not in [4995114]: # this vpc exception is for blaster_vmp_3.10
-                                print(entropy)
-                                print(addr)
                                 candidate_vips[(reg_off, size)] = (poss_addrs[0],)
                             elif (reg_off, size) == self.state.globals['cur_vm_reg'] and 1 < abs(addr- self.state.globals['vpc']) < 15:
                                 candidate_vips[(reg_off, size)] = (poss_addrs[0],)
@@ -3665,8 +3661,7 @@ class VEXMixin(SimEngine):
                                         data = self.project.loader.memory.load(poss_addr - (data_chunk_size//2), data_chunk_size)
                                     entropy = self._calc_entropy(data, data_chunk_size)
                                     if entropy > self.project.min_entropy_threshold:
-                                        print(entropy)
-                                        print(poss_addr)
+                                        l.debug("VPC candidate %s has entropy %s", poss_addr, entropy)
                                         is_vpc = True
                                         break
                             if not is_vpc:
@@ -3689,8 +3684,7 @@ class VEXMixin(SimEngine):
                                     data = self.project.loader.memory.load(poss_addr - (data_chunk_size//2), data_chunk_size)
                                 entropy = self._calc_entropy(data, data_chunk_size)
                                 if entropy > self.project.min_entropy_threshold:
-                                    print(entropy)
-                                    print(poss_addr)
+                                    l.debug("VPC candidate %s has entropy %s", poss_addr, entropy)
                                     is_vpc=True
 
                             if not is_vpc:
@@ -3790,7 +3784,6 @@ class VEXMixin(SimEngine):
             #             poss_vpc_val_0 = sum(self.state.globals['prev_candidate_vips'][reg_tup])
             #             poss_vpc_val_1 = sum(poss_addrs)
             #             if 0 < abs(poss_vpc_val_0 - poss_vpc_val_1) <=25:
-            #                 import ipdb;ipdb.set_trace()
             #                 self.state.globals['cur_vm_vpc'] = poss_vpc_val_1
             #                 self.state.globals['cur_vm_reg'] = reg_tup
             #                 found_vip = True
@@ -3877,7 +3870,7 @@ class VEXMixin(SimEngine):
                         self.state.globals['cur_vm_reg'] = list(candidate_vips.keys())[0]
 
         self.state.globals['prev_candidate_vips'] = candidate_vips
-        print(candidate_vips)
+        l.debug("Candidate VIPs: %s", candidate_vips)
 
     def handle_vex_block(self, irsb: pyvex.IRSB):
         self.irsb = irsb
@@ -3921,7 +3914,6 @@ class VEXMixin(SimEngine):
                 curr_imark = stmt
 
             if curr_ins_addr in ins_skip and isinstance(stmt, pyvex.stmt.Exit):
-               # import ipdb;ipdb.set_trace()
                 continue
             self.stmt_idx = stmt_idx
             handle_rep_movsb = getattr(self.project, "enable_rep_movsb_shortcut", False) and (
@@ -3933,13 +3925,13 @@ class VEXMixin(SimEngine):
                 )
             )
             if handle_rep_movsb:
-                print("experimental")
+                l.debug("experimental rep movsb handling")
                 self.project.rep_movsb_addr.add(curr_ins_addr)
                 if curr_ins_addr in ins_skip:
                     continue
 
                 if self.project.arch.bits == 64:
-                    print("ADD SUPPORT FOR DIRECTION FLAG")
+                    l.warning("ADD SUPPORT FOR DIRECTION FLAG")
                     count = self.state.partial_symbolic_constraint_solver.eval_one(self.state.regs.rcx)
                     buf = self.state.memory.load(self.state.partial_symbolic_constraint_solver.eval_one(self.state.regs.rsi), count, endness="Iend_BE")
                     self.state.memory.store(self.state.partial_symbolic_constraint_solver.eval_one(self.state.regs.rdi), buf, endness="Iend_BE")
