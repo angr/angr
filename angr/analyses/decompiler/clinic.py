@@ -674,6 +674,12 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         ail_propagator_init_values=None,
         vm_deobfuscation: bool = False,
         stack_dead_store_elimination: bool = False,
+        frame_store_reach: str | None = None,
+        dephi_sized_copies: bool = False,
+        propagate_stack_addresses: bool = False,
+        retarget_stale_jumps: bool = False,
+        entry_sp_alignment: tuple[int, int] | None = None,
+        sp_tracker_extra_regs: Iterable[str] = (),
     ):
         if not func.normalized and mode == ClinicMode.DECOMPILE:
             raise ValueError("Decompilation must work on normalized function graphs.")
@@ -738,13 +744,19 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         self._fold_callexprs_into_conditions = fold_callexprs_into_conditions
         self._fold_expressions = fold_expressions
         self._insert_labels = insert_labels
-        # A devirtualized VM body has many dead stack stores that the deobfuscator could not remove at the VEX
-        # level, so we always remove dead memory definitions for VM code.
-        self._remove_dead_memdefs = True if vm_deobfuscation else remove_dead_memdefs
-        # Frame slots that the VM accesses through its own stack pointer never become stack variables, so we enable
-        # the stack dead store elimination for VM code. This elimination assumes that a callee only reads the frame
-        # of its caller through pointers that the callee receives, so it is disabled by default.
-        self._stack_dead_store_elimination = True if vm_deobfuscation else stack_dead_store_elimination
+        self._remove_dead_memdefs = remove_dead_memdefs
+        # This elimination assumes that a callee only reads the frame of its caller through pointers that the callee
+        # receives, so it is disabled by default.
+        self._stack_dead_store_elimination = stack_dead_store_elimination
+        # How far a frame store reaches when we build stack variables. None for the bounds of its stack object.
+        self._frame_store_reach = frame_store_reach
+        self._dephi_sized_copies = dephi_sized_copies
+        self._propagate_stack_addresses = propagate_stack_addresses
+        self._retarget_stale_jumps = retarget_stale_jumps
+        # `(modulus, residue)` of sp at the function entry. None to ignore stack alignment masks.
+        self._entry_sp_alignment = entry_sp_alignment
+        # Names of the registers that stack pointer tracking also tracks, with unknown initial values
+        self._sp_tracker_extra_regs = tuple(sp_tracker_extra_regs)
         self._exception_edges = exception_edges
         self._sp_tracker_track_memory = sp_tracker_track_memory
         self._cfg: CFGModel | None = cfg
@@ -1486,7 +1498,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             self._ail_graph,
             sp_shift=self._sp_shift,
             ail_manager=self._ail_manager,
-            entry_sp_alignment=self._entry_sp_alignment(),
+            entry_sp_alignment=self._entry_sp_alignment,
             call_sp_adjustments=self._spt.call_sp_adjustments if self._spt is not None else None,
         )
         self._ail_graph, removed = eliminator.run()
@@ -2351,9 +2363,9 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
 
         regs |= self._find_regs_compared_against_sp(self._func_graph)
         regs |= self._find_regs_saving_sp(self._func_graph)
-        if self.vm_deobfuscation:
-            # scratch registers are unknown at the start, so we only track the stack addresses copied into them
-            for reg in self._vm_deobfuscation_spt_regs() - regs:
+        if self._sp_tracker_extra_regs:
+            # these registers are unknown at the start, so we only track the stack addresses copied into them
+            for reg in {self.project.arch.registers[name][0] for name in self._sp_tracker_extra_regs} - regs:
                 regs.add(reg)
                 initial_reg_values[reg] = TOP
 
@@ -2365,7 +2377,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                 cross_insn_opt_callback=_cross_insn_opt_callback,
                 initial_reg_values=initial_reg_values,
                 flavor=self.flavor,
-                entry_sp_alignment=self._entry_sp_alignment(),
+                entry_sp_alignment=self._entry_sp_alignment,
             )
 
         spt = _run_spt()
@@ -2831,7 +2843,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             else:
                 continue
 
-            if self.vm_deobfuscation and replace_last_stmt and ail_graph.out_degree[block] > 0:
+            if self._retarget_stale_jumps and replace_last_stmt and ail_graph.out_degree[block] > 0:
                 # The VM deobfuscator may leave a stale jump target in a block that has a successor, so we point the
                 # jump at the successor.
                 successor = next(iter(ail_graph.successors(block)))
@@ -3352,7 +3364,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             type_hints=type_hints,
             peephole_bundle=self._get_peephole_bundle(preserve_vvar_ids, type_hints),
             graph_defs=graph_defs,
-            propagate_stack_addresses=self.vm_deobfuscation,
+            propagate_stack_addresses=self._propagate_stack_addresses,
         )
         # update the cache
         if cache is not None:
@@ -3721,8 +3733,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             func_args=func_args,
             vvar_id_start=self.vvar_id_start,
             flavor=self.flavor,
-            # devirtualized VM code accesses its frame beyond the bounds of any C object
-            frame_store_reach="side" if self.vm_deobfuscation else None,
+            frame_store_reach=self._frame_store_reach,
         )
         self.vvar_id_start = ssailification.max_vvar_id + 1
         self._resize_function_arguments(ssailification.resized_func_args)
@@ -3768,10 +3779,17 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             vvar_id_start=self.vvar_id_start,
             arg_vvars=[arg_vvar for arg_vvar, _ in arg_vvars.values()],
             slot_bound_vvars=slot_bound,
-            sized_copies=self.vm_deobfuscation,
+            sized_copies=self._dephi_sized_copies,
         )
         self.vvar_id_start = dephication.vvar_id_start + 1
         return dephication.vvar_to_vvar_mapping, dephication.copied_vvar_ids
+
+    def _with_class_ids(self, vvar_ids: set[int] | None) -> set[int] | None:
+        # return the vvar IDs together with the IDs that out-of-SSA renames them to
+        if vvar_ids is None:
+            return None
+        mapping = self.vvar_to_vvar or {}
+        return vvar_ids | {mapping[v] for v in vvar_ids if v in mapping}
 
     @staticmethod
     def _expand_argloc(arg_loc: SimFunctionArgument) -> list[SimStackArg | SimRegArg | SimReferenceArgument]:
@@ -3953,7 +3971,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                     stack_pointer_tracker=stack_pointer_tracker,
                     preserve_vvar_ids=preserve_vvar_ids,
                     peephole_bundle=self._get_peephole_bundle(preserve_vvar_ids, None),
-                    propagate_stack_addresses=self.vm_deobfuscation,
+                    propagate_stack_addresses=self._propagate_stack_addresses,
                 )
                 return simp.result_block
             return None

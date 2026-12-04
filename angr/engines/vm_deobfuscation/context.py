@@ -160,6 +160,20 @@ def existing_vm_context(project) -> VMDeobfuscationContext | None:
     return project.kb._plugins.get(PLUGIN_NAME)
 
 
+def vm_entry_sp_alignment(project) -> tuple[int, int]:
+    """
+    Get `(modulus, residue)` of sp on entry to a devirtualized VM body.
+
+    VM deobfuscation explores the VM body from a state whose sp is preconstrained to one value. The value is
+    the `vm_sp_start_value` of the VM deobfuscation context, or `arch.initial_sp` of a blank state when it is not set.
+    """
+    ctx = existing_vm_context(project)
+    start = None if ctx is None else ctx.vm_sp_start_value
+    if start is None:
+        start = project.arch.initial_sp
+    return 1 << 16, start & 0xFFFF
+
+
 # the default of each tuning option that `knob` reads
 KNOB_DEFAULTS: dict[str, Any] = {
     # The reader of this tuning option passes its own default, which is derived from `ctf_entropy_delta_threshold`.

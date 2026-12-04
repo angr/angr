@@ -8,7 +8,6 @@ import networkx
 from angr import ailment
 from angr.ailment import Expr, Stmt
 from angr.ailment.block_walker import AILBlockViewer
-from angr.analyses.stack_pointer_tracker import vm_entry_sp_alignment
 from angr.code_location import CodeLocation, ExternalCodeLocation
 from angr.knowledge_plugins.key_definitions import atoms
 from angr.knowledge_plugins.key_definitions.constants import OP_AFTER
@@ -1574,19 +1573,6 @@ class VMDeobfuscationSimplifierMixin:
             self._ail_graph, self.arg_vvars, final=True
         )
 
-    def _entry_sp_alignment(self) -> tuple[int, int] | None:
-        """Get the `(modulus, residue)` of sp on entry for exact stack alignment, or None to keep ignoring masks."""
-        if not self.vm_deobfuscation:
-            return None
-        return vm_entry_sp_alignment(self.project)
-
-    def _with_class_ids(self, vvar_ids: set[int] | None) -> set[int] | None:
-        # return the vvar IDs together with the IDs that out-of-SSA renames them to
-        if vvar_ids is None:
-            return None
-        mapping = self.vvar_to_vvar or {}
-        return vvar_ids | {mapping[v] for v in vvar_ids if v in mapping}
-
     def _slot_bound_versions(self, ail_graph: networkx.DiGraph) -> set[int]:
         """
         Find the vvars of a devirtualized VM body that the decompiled text must keep in their own locations.
@@ -2335,13 +2321,3 @@ class VMDeobfuscationSimplifierMixin:
                 wide = not isinstance(ty, (SimStruct, SimTypeArray)) and var.size > 16
                 if ty is not chosen and (isinstance(ty, SimTypeArray) or wide):
                     variable_manager.variable_to_types[var] = chosen
-
-    VM_DEOBFUSCATION_SPT_REGS = {
-        "AMD64": ("rax", "rbx", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"),
-        "X86": ("eax", "ebx", "ecx", "edx", "esi", "edi"),
-    }
-
-    def _vm_deobfuscation_spt_regs(self) -> set[int]:
-        # VM handlers copy the stack pointer into scratch registers and compute the stack pointer from them again
-        names = self.VM_DEOBFUSCATION_SPT_REGS.get(self.project.arch.name, ())
-        return {self.project.arch.registers[name][0] for name in names}

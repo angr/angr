@@ -19,7 +19,7 @@ class TidyStackAddrExactAlignment(TidyStackAddr):
         return super().optimize(expr, **kwargs)
 
     def _align(self, expr: BinaryOp) -> Expression | None:
-        from angr.analyses.stack_pointer_tracker import vm_entry_sp_alignment
+        from angr.engines.vm_deobfuscation.context import vm_entry_sp_alignment
 
         op0, op1 = expr.operands
         if not (isinstance(op0, StackBaseOffset) and isinstance(op0.offset, int) and isinstance(op1, Const)):

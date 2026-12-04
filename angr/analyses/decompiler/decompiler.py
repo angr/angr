@@ -256,6 +256,10 @@ class Decompiler(Analysis):
         # `vm_deobfuscation` selects the VM preset that derives from the preset
         if vm_deobfuscation:
             self._preset = vm_preset(self._preset)
+        # the options of the preset apply under the options of the caller
+        for o, v in reversed(self._parse_options(self._preset.get_default_options(self.project))):
+            self.options_by_class[o.cls].insert(0, (o, v))
+        self.vm_deobfuscation = self.options_to_params(self.options_by_class["clinic"]).get("vm_deobfuscation", False)
         if not explicit_passes:
             self._optimization_passes = self._preset.get_optimization_passes(
                 self.project.arch, self.project.simos.name, disable_opts=disable_opts
@@ -549,8 +553,6 @@ class Decompiler(Analysis):
             self._recursive_structurer_params["use_multistmtexprs"] = MultiStmtExprMode.NEVER
         # is the algorithm based on Phoenix (a schema-based algorithm)?
         if issubclass(self._recursive_structurer_params["structurer_cls"], PhoenixStructurer):
-            if self.vm_deobfuscation:
-                self._recursive_structurer_params["flatten_guard_chains"] = True
             self._force_loop_single_exit = False
             # self._refine_loops_with_single_successor = True
             self._expose_loop_head_backedges = True
@@ -576,6 +578,10 @@ class Decompiler(Analysis):
         # convert function blocks to AIL blocks
         def progress_callback(p, **kwargs):
             return self._update_progress(p * (70 - 5) / 100.0 + 5, **kwargs)
+
+        clinic_params = self.options_to_params(self.options_by_class["clinic"])
+        if self.stack_dead_store_elimination:
+            clinic_params["stack_dead_store_elimination"] = True
 
         def run_clinic(cache: DecompilationCache, variable_map: VariableMap) -> Clinic:
             return self.project.analyses.Clinic(
@@ -614,9 +620,7 @@ class Decompiler(Analysis):
                 calls_as_rets=self.calls_as_rets,
                 allow_global_dead_ass_elim=self.allow_global_dead_ass_elim,
                 ail_propagator_init_values=self.ail_propagator_init_values,
-                vm_deobfuscation=self.vm_deobfuscation,
-                stack_dead_store_elimination=self.stack_dead_store_elimination,
-                **self.options_to_params(self.options_by_class["clinic"]),
+                **clinic_params,
             )
 
         # a deserialized clinic whose function has no dec_variables cannot drive codegen; re-run Clinic instead

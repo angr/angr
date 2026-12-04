@@ -9,6 +9,8 @@ import unittest
 import angr
 from angr.ailment.statement import Store
 from angr.analyses.decompiler.clinic import ClinicStage
+from angr.analyses.decompiler.decompilation_options import PARAM_TO_OPTION
+from angr.analyses.decompiler.presets import DECOMPILATION_PRESETS
 
 BASE = 0x400000
 
@@ -32,9 +34,10 @@ TAIL_ESCAPE = bytes.fromhex("488d442408")
 def _pre_ssa_stores(code: bytes) -> list[Store]:
     proj = angr.load_shellcode(code, "AMD64", load_address=BASE)
     cfg = proj.analyses.CFGFast(normalize=True)
+    options = DECOMPILATION_PRESETS["vm"].get_default_options(proj)
     clinic = proj.analyses.Clinic(
         proj.kb.functions[BASE],
-        vm_deobfuscation=True,
+        **{param: value for param, value in options if PARAM_TO_OPTION[param].cls == "clinic"},
         end_stage=ClinicStage.PRE_SSA_LEVEL1_SIMPLIFICATIONS,
         cfg=cfg.model,
     )

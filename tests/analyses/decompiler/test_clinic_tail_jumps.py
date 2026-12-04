@@ -33,7 +33,7 @@ class TestReplaceTailJumpsWithCalls(unittest.TestCase):
             project=proj,
             kb=proj.kb,
             function=proj.kb.functions[FUNC],
-            vm_deobfuscation=vm_deobfuscation,
+            _retarget_stale_jumps=vm_deobfuscation,
             _ail_manager=SimpleNamespace(next_atom=lambda: next(ids)),
             new_block_addr=lambda: next(block_addrs),
         )

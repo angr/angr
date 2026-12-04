@@ -493,6 +493,92 @@ options = [
         value_range=(0, 1000),
         clears_cache=True,
     ),
+    O(
+        "VM deobfuscation mode of the analyses",
+        "The function is a devirtualized VM body. Reaching definition analysis and calling convention analysis run "
+        "in their VM deobfuscation mode.",
+        bool,
+        "clinic",
+        "vm_deobfuscation",
+        category="Data flows",
+        default_value=False,
+    ),
+    O(
+        "Remove dead stack stores of unresolved frames",
+        "Remove the stores to frame slots that nothing reads. This elimination assumes that a callee only reads the "
+        "frame of its caller through pointers that the callee receives.",
+        bool,
+        "clinic",
+        "stack_dead_store_elimination",
+        category="Data flows",
+        default_value=False,
+    ),
+    O(
+        "Reach of frame stores during SSA construction",
+        'How far a store to the stack frame reaches when stack variables are built. "side" lets a store reach beyond '
+        "the bounds of the stack object that it starts in.",
+        str,
+        "clinic",
+        "frame_store_reach",
+        category="Data flows",
+        default_value=None,
+    ),
+    O(
+        "Size the copies that out-of-SSA inserts",
+        "Give each copy that out-of-SSA translation inserts the size of the copied variable.",
+        bool,
+        "clinic",
+        "dephi_sized_copies",
+        category="Data flows",
+        default_value=False,
+    ),
+    O(
+        "Propagate stack addresses within blocks",
+        "Propagate stack addresses to their uses during block simplification.",
+        bool,
+        "clinic",
+        "propagate_stack_addresses",
+        category="Data flows",
+        default_value=False,
+    ),
+    O(
+        "Retarget stale jumps",
+        "Point a jump whose target is not a successor of its block at the only successor of the block.",
+        bool,
+        "clinic",
+        "retarget_stale_jumps",
+        category="Graph",
+        default_value=False,
+    ),
+    O(
+        "Alignment of the stack pointer at the function entry",
+        "A (modulus, residue) tuple that describes the stack pointer at the function entry. With it, stack alignment "
+        "masks are applied exactly.",
+        tuple,
+        "clinic",
+        "entry_sp_alignment",
+        category="Stack",
+        default_value=None,
+    ),
+    O(
+        "Extra registers for stack pointer tracking",
+        "Names of the registers that stack pointer tracking also tracks. Their values at the function entry are "
+        "unknown.",
+        tuple,
+        "clinic",
+        "sp_tracker_extra_regs",
+        category="Stack",
+        default_value=(),
+    ),
+    O(
+        "Flatten guard chains",
+        "Structure a chain of guards that jump to the same target as consecutive if statements.",
+        bool,
+        "recursive_structurer",
+        "flatten_guard_chains",
+        category="Structuring",
+        default_value=False,
+    ),
 ]
 
 # NOTE: if you add a codegen option here, please add it to reapply_options

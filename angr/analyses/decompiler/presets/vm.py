@@ -4,6 +4,8 @@ The decompilation preset for devirtualized VM bodies.
 
 from __future__ import annotations
 
+from typing import Any
+
 from angr.analyses.decompiler.optimization_passes import (
     VM_FIRST_OPTIMIZATION_PASSES,
     VM_OPTIMIZATION_PASSES,
@@ -23,6 +25,7 @@ from angr.analyses.decompiler.peephole_optimizations.vm import (
     vm_pass_peephole_optimizations,
     vm_peephole_optimizations,
 )
+from angr.engines.vm_deobfuscation.context import vm_entry_sp_alignment
 
 from .fast import preset_fast
 from .preset import DecompilationPreset
@@ -44,6 +47,12 @@ VM_SKIPPED_OPTIMIZATION_PASSES = (
     InlinedWcscpySimplifier,
     InlinedWcscpySimplifierLate,
 )
+
+# VM handlers copy the stack pointer into scratch registers and compute the stack pointer from them again
+VM_SP_TRACKER_EXTRA_REGS = {
+    "AMD64": ("rax", "rbx", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"),
+    "X86": ("eax", "ebx", "ecx", "edx", "esi", "edi"),
+}
 
 
 class VMDecompilationPreset(DecompilationPreset):
@@ -67,6 +76,23 @@ class VMDecompilationPreset(DecompilationPreset):
         passes += [p for p in VM_OPTIMIZATION_PASSES if p not in passes]
         passes = [*VM_FIRST_OPTIMIZATION_PASSES, *(p for p in passes if p not in VM_FIRST_OPTIMIZATION_PASSES)]
         return passes
+
+    def get_default_options(self, project) -> list[tuple[str, Any]]:
+        return [
+            ("vm_deobfuscation", True),
+            # a devirtualized VM body has many dead stack stores that the deobfuscator could not remove at the VEX level
+            ("remove_dead_memdefs", True),
+            # frame slots that the VM accesses through its own stack pointer never become stack variables
+            ("stack_dead_store_elimination", True),
+            # devirtualized VM code accesses its frame beyond the bounds of any C object
+            ("frame_store_reach", "side"),
+            ("dephi_sized_copies", True),
+            ("propagate_stack_addresses", True),
+            ("retarget_stale_jumps", True),
+            ("entry_sp_alignment", vm_entry_sp_alignment(project)),
+            ("sp_tracker_extra_regs", VM_SP_TRACKER_EXTRA_REGS.get(project.arch.name, ())),
+            ("flatten_guard_chains", True),
+        ]
 
     def get_peephole_optimizations(self) -> list[type] | None:
         return vm_peephole_optimizations()

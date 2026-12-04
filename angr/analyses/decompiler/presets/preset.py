@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from archinfo import Arch
 
 from angr.analyses.decompiler.optimization_passes.optimization_pass import BaseOptimizationPass
@@ -13,6 +15,15 @@ class DecompilationPreset:
     def __init__(self, name: str, opt_passes: list[type[BaseOptimizationPass]]):
         self.name = name
         self.opt_passes = opt_passes
+
+    def get_default_options(self, project) -> list[tuple[str, Any]]:  # pylint:disable=unused-argument
+        """
+        Get the values that this preset gives to decompilation options. The options of the caller take precedence.
+
+        :param project: The project of the function to decompile.
+        :return:        A list of (option param, value) tuples.
+        """
+        return []
 
     def get_peephole_optimizations(self) -> list[type] | None:
         """
