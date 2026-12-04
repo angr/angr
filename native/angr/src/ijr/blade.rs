@@ -248,7 +248,19 @@ pub fn sim_slicer(
                 }
             }
             Stmt::Put { offset, data } => {
-                if regs.remove(&arch.base_register(*offset)) {
+                let (base, partial) = match arch.base_reg.get(offset) {
+                    Some(&(base, size)) => {
+                        let partial =
+                            *offset != base || ir.result_bits(*data) / arch.byte_width < size;
+                        (base, partial)
+                    }
+                    None => (*offset, false),
+                };
+                if regs.contains(&base) {
+                    // the remaining bytes of a partially written register still come from earlier definitions
+                    if !partial {
+                        regs.remove(&base);
+                    }
                     bwd(ir, *data, cx, &aliases, &mut tmps, &mut regs, &mut stack)?;
                     true
                 } else {

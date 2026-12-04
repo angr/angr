@@ -75,8 +75,8 @@ pub struct ArchConsts {
     pub initial_sp: u64,
     /// `memory_endness` is big-endian.
     pub memory_be: bool,
-    /// `subregister_map` restricted to offset keys: offset -> base register offset.
-    pub base_reg: HashMap<i32, i32>,
+    /// `subregister_map` restricted to offset keys: offset -> (base register offset, base register size).
+    pub base_reg: HashMap<i32, (i32, u32)>,
     /// `registers`: name -> (offset, size).
     pub registers: HashMap<String, (i32, u32)>,
     /// `register_names`: offset -> name.
@@ -112,7 +112,7 @@ impl ArchConsts {
 
     /// `arch.get_base_register(offset)[0]`, or the offset itself.
     pub fn base_register(&self, offset: i32) -> i32 {
-        self.base_reg.get(&offset).copied().unwrap_or(offset)
+        self.base_reg.get(&offset).map_or(offset, |b| b.0)
     }
 }
 
