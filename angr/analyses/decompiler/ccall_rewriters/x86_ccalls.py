@@ -85,7 +85,7 @@ class X86CCallRewriter(CCallRewriterBase):
         r = self._rewrite_livein_flags(ccall, callee, "x86g_", "x86g_calculate_eflags_all", "x86g_calculate_eflags_c")
         if r is not None:
             return r
-        if self.vm_deobfuscation and callee == "x86g_calculate_eflags_all":
+        if self.rewrite_flags_all and callee == "x86g_calculate_eflags_all":
             op = ccall.operands[0]
             if ccall.bits == 32 and len(ccall.operands) == 4 and all(isinstance(o, Expr.Const) for o in ccall.operands):
                 # We keep a whole flags word that is pushed or stored as the ccall. The ExpandMaskedFlagsWord peephole

@@ -446,7 +446,7 @@ def _rewrite(ccall):
 
 
 def _rewrite_vm(ccall):
-    return AMD64CCallRewriter(ccall, _PROJECT, Manager(), vm_deobfuscation=True).result
+    return AMD64CCallRewriter(ccall, _PROJECT, Manager(), rewrite_flags_all=True).result
 
 
 def _mask(v, bits):

@@ -46,6 +46,7 @@ from angr.analyses.decompiler.peephole_optimizations.vm import (
     vm_pass_peephole_optimizations,
     vm_peephole_optimizations,
 )
+from angr.analyses.decompiler.simplification_options import DEFAULT_SIMPLIFICATION_OPTIONS, SimplificationOptions
 from angr.analyses.decompiler.vm_deobfuscation_simplifier import VMDeobfuscationSimplifierMixin
 from angr.analyses.s_liveness import SLivenessAnalysis
 from angr.analyses.s_reaching_definitions import SRDAView, SReachingDefinitions, VVarLocator
@@ -676,10 +677,10 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         stack_dead_store_elimination: bool = False,
         frame_store_reach: str | None = None,
         dephi_sized_copies: bool = False,
-        propagate_stack_addresses: bool = False,
         retarget_stale_jumps: bool = False,
         entry_sp_alignment: tuple[int, int] | None = None,
         sp_tracker_extra_regs: Iterable[str] = (),
+        simplification_options: SimplificationOptions | None = None,
     ):
         if not func.normalized and mode == ClinicMode.DECOMPILE:
             raise ValueError("Decompilation must work on normalized function graphs.")
@@ -751,7 +752,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         # How far a frame store reaches when we build stack variables. None for the bounds of its stack object.
         self._frame_store_reach = frame_store_reach
         self._dephi_sized_copies = dephi_sized_copies
-        self._propagate_stack_addresses = propagate_stack_addresses
+        self._simplification_options = simplification_options or DEFAULT_SIMPLIFICATION_OPTIONS
         self._retarget_stale_jumps = retarget_stale_jumps
         # `(modulus, residue)` of sp at the function entry. None to ignore stack alignment masks.
         self._entry_sp_alignment = entry_sp_alignment
@@ -3364,7 +3365,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             type_hints=type_hints,
             peephole_bundle=self._get_peephole_bundle(preserve_vvar_ids, type_hints),
             graph_defs=graph_defs,
-            propagate_stack_addresses=self._propagate_stack_addresses,
+            propagate_stack_addresses=self._simplification_options.propagate_stack_addresses,
         )
         # update the cache
         if cache is not None:
@@ -3473,7 +3474,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             allow_global_dead_ass_elim=self.allow_global_dead_ass_elim,
             vm_context_layout=self._vm_context_layout or None,
             call_sp_adjustments=self._spt.call_sp_adjustments if self._spt is not None else None,
-            vm_deobfuscation=self.vm_deobfuscation,
+            simplification_options=self._simplification_options,
         )
         # cache the simplifier's RDA analysis
         self.reaching_definitions = simp._reaching_definitions
@@ -3566,6 +3567,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                 max_duplicated_branch_stmts=self._max_duplicated_branch_stmts,
                 peephole_optimizations=self._pass_peephole_optimizations,
                 vm_deobfuscation=self.vm_deobfuscation,
+                simplification_options=self._simplification_options,
                 **kwargs,
             )
             if a.out_graph:
@@ -3971,7 +3973,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                     stack_pointer_tracker=stack_pointer_tracker,
                     preserve_vvar_ids=preserve_vvar_ids,
                     peephole_bundle=self._get_peephole_bundle(preserve_vvar_ids, None),
-                    propagate_stack_addresses=self._propagate_stack_addresses,
+                    propagate_stack_addresses=self._simplification_options.propagate_stack_addresses,
                 )
                 return simp.result_block
             return None

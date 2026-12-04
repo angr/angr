@@ -25,6 +25,7 @@ from angr.analyses.decompiler.peephole_optimizations.vm import (
     vm_pass_peephole_optimizations,
     vm_peephole_optimizations,
 )
+from angr.analyses.decompiler.simplification_options import SimplificationOptions
 from angr.engines.vm_deobfuscation.context import vm_entry_sp_alignment
 
 from .fast import preset_fast
@@ -53,6 +54,16 @@ VM_SP_TRACKER_EXTRA_REGS = {
     "AMD64": ("rax", "rbx", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"),
     "X86": ("eax", "ebx", "ecx", "edx", "esi", "edi"),
 }
+
+VM_SIMPLIFICATION_OPTIONS = (
+    "propagate_stack_addresses",
+    "keep_referenced_arg_copies",
+    "propagate_flag_bits",
+    "computed_frame_reads",
+    "keep_flags_thunk_operands",
+    "returns_read_globals",
+    "rewrite_flags_all",
+)
 
 
 class VMDecompilationPreset(DecompilationPreset):
@@ -87,7 +98,7 @@ class VMDecompilationPreset(DecompilationPreset):
             # devirtualized VM code accesses its frame beyond the bounds of any C object
             ("frame_store_reach", "side"),
             ("dephi_sized_copies", True),
-            ("propagate_stack_addresses", True),
+            *((param, True) for param in VM_SIMPLIFICATION_OPTIONS),
             ("retarget_stale_jumps", True),
             ("entry_sp_alignment", vm_entry_sp_alignment(project)),
             ("sp_tracker_extra_regs", VM_SP_TRACKER_EXTRA_REGS.get(project.arch.name, ())),
@@ -113,4 +124,17 @@ def vm_preset(preset: DecompilationPreset) -> DecompilationPreset:
 preset_vm = VMDecompilationPreset("vm", preset_fast)
 
 
-__all__ = ("VM_PRESET_OPTIMIZATION_PASSES", "VMDecompilationPreset", "preset_vm", "vm_preset")
+def vm_simplification_options() -> SimplificationOptions:
+    """
+    Return the simplification options of VM deobfuscation runs.
+    """
+    return SimplificationOptions(**dict.fromkeys(VM_SIMPLIFICATION_OPTIONS, True), flatten_guard_chains=True)
+
+
+__all__ = (
+    "VM_PRESET_OPTIMIZATION_PASSES",
+    "VMDecompilationPreset",
+    "preset_vm",
+    "vm_preset",
+    "vm_simplification_options",
+)

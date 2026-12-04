@@ -29,6 +29,7 @@ from angr.ailment.expression import (
 from angr.ailment.statement import Assignment, Return, SideEffectStatement, Store
 from angr.analyses.decompiler import frame_may_reads
 from angr.analyses.decompiler.frame_may_reads import frame_read_vvars, frame_read_vvars_for
+from angr.analyses.decompiler.presets.vm import vm_simplification_options
 
 
 def _decompile(code: bytes) -> str:
@@ -457,7 +458,11 @@ class TestFrameReadNotMovedPastSlotDefinition(unittest.TestCase):
         graph = networkx.DiGraph()
         graph.add_node(Block(entry, 0x11, idx=0, statements=stmts))
         simp = proj.analyses.AILSimplifier(
-            proj.kb.functions[entry], func_graph=graph, ail_manager=m, remove_dead_memdefs=True, vm_deobfuscation=vm
+            proj.kb.functions[entry],
+            func_graph=graph,
+            ail_manager=m,
+            remove_dead_memdefs=True,
+            simplification_options=vm_simplification_options() if vm else None,
         )
         return next(iter(simp.func_graph)).statements
 

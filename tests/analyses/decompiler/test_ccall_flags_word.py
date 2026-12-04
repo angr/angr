@@ -167,11 +167,11 @@ class TestFlagsWord(unittest.TestCase):
         c = lambda v: Const(m.next_atom(), v, 32)
         # LOGICL on 64 gives ZF = 0, PF = 0 and SF = 0
         ccall = VEXCCallExpression(m.next_atom(), "x86g_calculate_eflags_all", (c(15), c(64), c(0), c(0)), 32)
-        out = CCALL_REWRITERS["X86"](ccall, proj, m, vm_deobfuscation=True).result
+        out = CCALL_REWRITERS["X86"](ccall, proj, m, rewrite_flags_all=True).result
         assert out is not None
         assert claripy.simplify(to_claripy(out)).concrete_value == 0
         ccall = VEXCCallExpression(m.next_atom(), "x86g_calculate_eflags_all", (c(6), c(5), c(5), c(0)), 32)
-        out = CCALL_REWRITERS["X86"](ccall, proj, m, vm_deobfuscation=True).result
+        out = CCALL_REWRITERS["X86"](ccall, proj, m, rewrite_flags_all=True).result
         # SUBL of 5 - 5 sets ZF and PF
         assert claripy.simplify(to_claripy(out)).concrete_value == 0x44
         # a stock run keeps the ccall

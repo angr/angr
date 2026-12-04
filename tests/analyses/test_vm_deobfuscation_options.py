@@ -16,6 +16,8 @@ from angr.analyses.calling_convention.calling_convention import CallingConventio
 from angr.analyses.calling_convention.fact_collector import FactCollector
 from angr.analyses.decompiler.ail_simplifier import AILSimplifier
 from angr.analyses.decompiler.block_simplifier import BlockSimplifier
+from angr.analyses.decompiler.presets.vm import vm_simplification_options
+from angr.analyses.decompiler.simplification_options import SimplificationOptions
 from angr.analyses.reaching_definitions.reaching_definitions import ReachingDefinitionsAnalysis
 from angr.analyses.s_propagator import SPropagator
 from angr.codenode import BlockNode
@@ -34,7 +36,12 @@ def _spy(cls, option: str, seen: list):
     init = cls.__init__
 
     def spy(self, *args, **kwargs):
-        seen.append((cls.__name__, kwargs.get(option, False)))
+        value = kwargs.get(option, False)
+        if option == "simplification_options":
+            # the Decompiler passes either the default options or the options of VM deobfuscation runs
+            assert value in (None, SimplificationOptions(), vm_simplification_options())
+            value = value == vm_simplification_options()
+        seen.append((cls.__name__, value))
         init(self, *args, **kwargs)
 
     return mock.patch.object(cls, "__init__", spy)
@@ -44,7 +51,7 @@ def _spies(seen: list):
     return (
         _spy(SPropagator, "propagate_stack_addresses", seen),
         _spy(BlockSimplifier, "propagate_stack_addresses", seen),
-        _spy(AILSimplifier, "vm_deobfuscation", seen),
+        _spy(AILSimplifier, "simplification_options", seen),
         _spy(ReachingDefinitionsAnalysis, "vm_deobfuscation", seen),
         _spy(FactCollector, "vm_deobfuscation", seen),
         _spy(CallingConventionAnalysis, "vm_deobfuscation", seen),
@@ -126,7 +133,7 @@ class TestVMDeobfuscationOptions(unittest.TestCase):
                     func_graph=graph,
                     ail_manager=ailment.Manager(),
                     unify_variables=True,
-                    vm_deobfuscation=option,
+                    simplification_options=vm_simplification_options() if option else None,
                 )
                 ret = next(iter(simp.func_graph)).statements[-1].ret_exprs[0]
                 assert ret.was_stack is option, (flag, option)

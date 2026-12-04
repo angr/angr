@@ -45,6 +45,7 @@ from angr.ailment.statement import (
 )
 from angr.ailment.utils import is_lsb_overwrite
 from angr.analyses.analysis import AnalysesHub, Analysis
+from angr.analyses.decompiler.simplification_options import DEFAULT_SIMPLIFICATION_OPTIONS, SimplificationOptions
 from angr.analyses.s_propagator import SPropagator
 from angr.analyses.s_reaching_definitions import SRDAModel, SReachingDefinitions, refresh_call_implicit_uses
 from angr.code_location import AILCodeLocation
@@ -590,11 +591,8 @@ class AILSimplifier(Analysis):
         vm_context_layout: VMContextLayout | None = None,
         call_sp_adjustments: dict[int, int | None] | None = None,
         *,
-        vm_deobfuscation: bool = False,
+        simplification_options: SimplificationOptions | None = None,
     ):
-        """
-        :param vm_deobfuscation:    The function is a devirtualized VM body.
-        """
         self.func = func
         self.func_graph = func_graph
         self._reaching_definitions: SRDAModel | None = None
@@ -603,12 +601,12 @@ class AILSimplifier(Analysis):
         self._remove_dead_memdefs = remove_dead_memdefs
         self._stackarg_offset_manager = stackarg_offset_manager
         self._should_remove_dead_assignments = remove_dead_assignments
-        # a stack copy of an argument register whose address is taken is not replaced by the register
-        self._keep_referenced_arg_copies = keep_referenced_arg_copies or vm_deobfuscation
         self._allow_global_dead_ass_elim = allow_global_dead_ass_elim
         self._vm_context_layout = vm_context_layout
         self._call_sp_adjustments = call_sp_adjustments
-        self._vm_deobfuscation = vm_deobfuscation
+        self._options = simplification_options or DEFAULT_SIMPLIFICATION_OPTIONS
+        # a stack copy of an argument register whose address is taken is not replaced by the register
+        self._keep_referenced_arg_copies = keep_referenced_arg_copies or self._options.keep_referenced_arg_copies
         self._unify_vars = unify_variables
         self._ail_manager = ail_manager
         self._gp = gp
@@ -715,7 +713,7 @@ class AILSimplifier(Analysis):
             self._rebuild_func_graph()
             self._clear_cache()
 
-        if self._vm_deobfuscation:
+        if self._options.propagate_flag_bits:
             _l.debug("Propagating flag bits into conditional jumps")
             flag_bits_propagated = self._propagate_flag_bits_into_conditions()
             self.simplified |= flag_bits_propagated
@@ -829,7 +827,7 @@ class AILSimplifier(Analysis):
             else None,
             ail_manager=self._ail_manager,
             call_sp_adjustments=self._call_sp_adjustments,
-            propagate_stack_addresses=self._vm_deobfuscation,
+            propagate_stack_addresses=self._options.propagate_stack_addresses,
         )
         self._propagator = prop
         self._propagator_dead_vvar_ids = prop.dead_vvar_ids
@@ -1479,7 +1477,7 @@ class AILSimplifier(Analysis):
         Stack SSA does not assign a version to a read through a frame address.
         We only do this for devirtualized VM code, which reads its frame through computed addresses.
         """
-        if not self._vm_deobfuscation:
+        if not self._options.computed_frame_reads:
             return replacements
         blocks = {(node.addr, node.idx): node for node in self.func_graph}
         rd = None
@@ -2567,7 +2565,7 @@ class AILSimplifier(Analysis):
             self.func_graph,
             deflocs,
             self._stackarg_offset_manager.get_stackarg_offsets() if self._stackarg_offset_manager is not None else None,
-            self._vm_deobfuscation,
+            self._options.propagate_stack_addresses,
         )
 
     def _block_idoms(
@@ -2756,7 +2754,7 @@ class AILSimplifier(Analysis):
 
                 # We keep a call result that a flags thunk reads as a variable. A single masked flag of the call
                 # result, e.g. ZF of a logic op, then expands without repeating the call.
-                if self._vm_deobfuscation and _is_flags_thunk_operand(
+                if self._options.keep_flags_thunk_operands and _is_flags_thunk_operand(
                     the_def.atom.varid, addr_and_idx_to_block[(u.block_addr, u.block_idx)].statements[u.stmt_idx]
                 ):
                     continue
@@ -3032,7 +3030,7 @@ class AILSimplifier(Analysis):
         variadic_reads = self._unresolved_variadic_call_reads(blocks) if self._remove_dead_memdefs else set()
         # stack variables that are read through frame pointers that stack SSA did not resolve
         self._frame_read_vvar_ids = (
-            self._frame_reads(blocks) if self._remove_dead_memdefs and self._vm_deobfuscation else set()
+            self._frame_reads(blocks) if self._remove_dead_memdefs and self._options.computed_frame_reads else set()
         )
         variadic_reads |= self._frame_read_vvar_ids
         # The versions of stack variables that a call may read before the call writes them through an escaped
@@ -3300,7 +3298,7 @@ class AILSimplifier(Analysis):
                 self.blocks,
                 call_reads,
                 vm_context,
-                returns_read_globals=self._vm_deobfuscation,
+                returns_read_globals=self._options.returns_read_globals,
                 frame_read_vvars=self._frame_read_vvar_ids,
             )
             for old_block in self.func_graph if dead_global_stores else ():
@@ -3735,7 +3733,7 @@ class AILSimplifier(Analysis):
                 self._ail_manager,
                 rename_ccalls=self._should_rename_ccalls,
                 livein_vvar_ids=livein_vvar_ids,
-                vm_deobfuscation=self._vm_deobfuscation,
+                rewrite_flags_all=self._options.rewrite_flags_all,
             )
             if rewriter.result is not None:
                 any_update = True

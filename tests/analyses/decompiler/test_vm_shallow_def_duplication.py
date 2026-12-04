@@ -14,6 +14,7 @@ from angr.ailment.block import Block
 from angr.ailment.block_walker import AILBlockViewer
 from angr.ailment.expression import BinaryOp, Const, UnaryOp, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, Return, Store
+from angr.analyses.decompiler.presets.vm import vm_simplification_options
 from angr.knowledge_plugins.functions import Function
 
 
@@ -63,7 +64,11 @@ class TestVMShallowDefDuplication(unittest.TestCase):
         func = Function(self.proj.kb.functions, 0x401000)
         for _ in range(rounds):
             simp = self.proj.analyses.AILSimplifier(
-                func, func_graph=graph, ail_manager=ailment.Manager(), remove_dead_memdefs=False, vm_deobfuscation=True
+                func,
+                func_graph=graph,
+                ail_manager=ailment.Manager(),
+                remove_dead_memdefs=False,
+                simplification_options=vm_simplification_options(),
             )
             graph = simp.func_graph
         return next(iter(graph)).statements

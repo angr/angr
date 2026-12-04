@@ -21,6 +21,7 @@ from angr.ailment.expression import (
     VirtualVariableCategory,
 )
 from angr.ailment.statement import Assignment, Jump, Return, SideEffectStatement, Store
+from angr.analyses.decompiler.presets.vm import vm_simplification_options
 from angr.knowledge_plugins.functions import Function
 
 
@@ -83,7 +84,11 @@ class TestVMStackConstPropagation(unittest.TestCase):
         graph.add_edge(entry, reads[1])
         func = Function(self.proj.kb.functions, 0x401000)
         simp = self.proj.analyses.AILSimplifier(
-            func, func_graph=graph, ail_manager=ailment.Manager(), remove_dead_memdefs=False, vm_deobfuscation=vm
+            func,
+            func_graph=graph,
+            ail_manager=ailment.Manager(),
+            remove_dead_memdefs=False,
+            simplification_options=vm_simplification_options() if vm else None,
         )
         return [st for b in simp.func_graph for st in b.statements if isinstance(st, Store)]
 
@@ -131,7 +136,11 @@ class TestVMStackConstPropagation(unittest.TestCase):
         graph.add_edge(loop, loop)
         func = Function(self.proj.kb.functions, 0x401000)
         simp = self.proj.analyses.AILSimplifier(
-            func, func_graph=graph, ail_manager=ailment.Manager(), remove_dead_memdefs=False, vm_deobfuscation=True
+            func,
+            func_graph=graph,
+            ail_manager=ailment.Manager(),
+            remove_dead_memdefs=False,
+            simplification_options=vm_simplification_options(),
         )
         stores = [st for b in simp.func_graph for st in b.statements if isinstance(st, Store)]
         assert stores and str(0x100) not in str(stores[0]), stores
@@ -159,7 +168,11 @@ class TestVMStackConstPropagation(unittest.TestCase):
         graph.add_node(block)
         func = Function(self.proj.kb.functions, 0x401000)
         simp = self.proj.analyses.AILSimplifier(
-            func, func_graph=graph, ail_manager=ailment.Manager(), remove_dead_memdefs=False, vm_deobfuscation=True
+            func,
+            func_graph=graph,
+            ail_manager=ailment.Manager(),
+            remove_dead_memdefs=False,
+            simplification_options=vm_simplification_options(),
         )
         stores = [st for b in simp.func_graph for st in b.statements if isinstance(st, Store)]
         before = next(st for st in stores if isinstance(st.addr, Const) and st.addr.value == 0x500000)

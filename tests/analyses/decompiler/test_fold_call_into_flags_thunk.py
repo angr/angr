@@ -13,6 +13,7 @@ from angr import ailment
 from angr.ailment.block import Block
 from angr.ailment.expression import Call, Const, VEXCCallExpression, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, Return, Store
+from angr.analyses.decompiler.presets.vm import vm_simplification_options
 from angr.knowledge_plugins.functions import Function
 
 
@@ -55,7 +56,7 @@ class TestFoldCallIntoFlagsThunk(unittest.TestCase):
             ail_manager=ailment.Manager(),
             remove_dead_memdefs=False,
             unify_variables=True,
-            vm_deobfuscation=vm_deobfuscation,
+            simplification_options=vm_simplification_options() if vm_deobfuscation else None,
         )
         return next(iter(simp.func_graph)).statements
 

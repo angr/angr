@@ -49,6 +49,7 @@ from .presets import DECOMPILATION_PRESETS, DecompilationPreset
 from .region_identifier import RegionIdentifier
 from .region_simplifiers.conditional_update import ConditionalUpdateUnfolder
 from .sequence_walker import SequenceWalker
+from .simplification_options import SimplificationOptions
 from .structured_codegen import DummyStructuredCodeGenerator
 from .structured_codegen.c import CStructuredCodeGenerator
 from .structured_codegen.go import GoStructuredCodeGenerator
@@ -260,6 +261,12 @@ class Decompiler(Analysis):
         for o, v in reversed(self._parse_options(self._preset.get_default_options(self.project))):
             self.options_by_class[o.cls].insert(0, (o, v))
         self.vm_deobfuscation = self.options_to_params(self.options_by_class["clinic"]).get("vm_deobfuscation", False)
+        self._simplification_options = SimplificationOptions(
+            **self.options_to_params(self.options_by_class["simplification"]),
+            flatten_guard_chains=self.options_to_params(self.options_by_class["recursive_structurer"]).get(
+                "flatten_guard_chains", False
+            ),
+        )
         if not explicit_passes:
             self._optimization_passes = self._preset.get_optimization_passes(
                 self.project.arch, self.project.simos.name, disable_opts=disable_opts
@@ -620,6 +627,7 @@ class Decompiler(Analysis):
                 calls_as_rets=self.calls_as_rets,
                 allow_global_dead_ass_elim=self.allow_global_dead_ass_elim,
                 ail_propagator_init_values=self.ail_propagator_init_values,
+                simplification_options=self._simplification_options,
                 **clinic_params,
             )
 
@@ -911,6 +919,7 @@ class Decompiler(Analysis):
                 expose_loop_head_backedges=self._expose_loop_head_backedges,
                 force_single_loop_entry=self._force_single_loop_entry,
                 vm_deobfuscation=self.vm_deobfuscation,
+                simplification_options=self._simplification_options,
                 **kwargs,
             )
 
@@ -985,6 +994,7 @@ class Decompiler(Analysis):
                 peephole_optimizations=self._peephole_optimizations,
                 avoid_vvar_ids=self._copied_var_ids,
                 vm_deobfuscation=self.vm_deobfuscation,
+                simplification_options=self._simplification_options,
                 **kwargs,
             )
 
@@ -1024,6 +1034,7 @@ class Decompiler(Analysis):
                 scratch=self._optimization_scratch,
                 peephole_optimizations=self._peephole_optimizations,
                 vm_deobfuscation=self.vm_deobfuscation,
+                simplification_options=self._simplification_options,
                 **kwargs,
             )
             if a.out_seq:

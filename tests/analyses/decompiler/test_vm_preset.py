@@ -5,10 +5,13 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import unittest
+from dataclasses import fields
 
 import angr
 from angr.analyses.decompiler.decompilation_options import PARAM_TO_OPTION
 from angr.analyses.decompiler.presets import DECOMPILATION_PRESETS
+from angr.analyses.decompiler.presets.vm import vm_simplification_options
+from angr.analyses.decompiler.simplification_options import SimplificationOptions
 from angr.engines.vm_deobfuscation.context import vm_context
 
 # Clinic options that the vm preset sets: param -> (Clinic attribute, stock value, value of the vm preset on AMD64)
@@ -18,7 +21,6 @@ CLINIC_OPTIONS = {
     "stack_dead_store_elimination": ("_stack_dead_store_elimination", False, True),
     "frame_store_reach": ("_frame_store_reach", None, "side"),
     "dephi_sized_copies": ("_dephi_sized_copies", False, True),
-    "propagate_stack_addresses": ("_propagate_stack_addresses", False, True),
     "retarget_stale_jumps": ("_retarget_stale_jumps", False, True),
     "entry_sp_alignment": ("_entry_sp_alignment", None, (0x10000, 0)),
     "sp_tracker_extra_regs": (
@@ -46,6 +48,7 @@ class TestVMPreset(unittest.TestCase):
             "pass_peepholes": dec.clinic._pass_peephole_optimizations,
             "options": {cls: opts for cls, opts in dec.options_by_class.items() if opts},
             "vm_deobfuscation": dec.vm_deobfuscation,
+            "simplification": (dec._simplification_options, dec.clinic._simplification_options),
             "structurer": {k: v for k, v in dec._recursive_structurer_params.items() if k != "structurer_cls"},
             "clinic": {attr: getattr(dec.clinic, attr) for attr, _, _ in CLINIC_OPTIONS.values()},
         }
@@ -76,6 +79,20 @@ class TestVMPreset(unittest.TestCase):
         project = angr.load_shellcode(b"\x31\xc0\xc3", "AMD64")
         vm_context(project).vm_sp_start_value = 0x7FFF1238
         assert dict(DECOMPILATION_PRESETS["vm"].get_default_options(project))["entry_sp_alignment"] == (0x10000, 0x1238)
+
+    def test_simplification_options(self):
+        stock, vm = self._decompiler(), self._decompiler(preset="vm")
+        assert stock._simplification_options == SimplificationOptions()
+        assert stock.clinic._simplification_options == SimplificationOptions()
+        assert vm._simplification_options == vm_simplification_options()
+        assert vm.clinic._simplification_options == vm_simplification_options()
+        for field in fields(SimplificationOptions):
+            assert field.default is False, field.name
+            assert getattr(vm_simplification_options(), field.name) is True, field.name
+            assert f":ivar {field.name}:" in SimplificationOptions.__doc__
+            if field.name != "flatten_guard_chains":
+                option = PARAM_TO_OPTION[field.name]
+                assert option.cls == "simplification" and option.default_value is False, field.name
 
     def test_structurer_options(self):
         option = PARAM_TO_OPTION["flatten_guard_chains"]

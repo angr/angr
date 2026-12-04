@@ -14,6 +14,7 @@ from angr.ailment.block import Block
 from angr.ailment.expression import BinaryOp, Const, Convert, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, ConditionalJump, Return, Store
 from angr.analyses.decompiler.ail_simplifier import _possible_bits
+from angr.analyses.decompiler.presets.vm import vm_simplification_options
 from angr.knowledge_plugins.functions import Function
 
 
@@ -85,7 +86,7 @@ class TestFlagBitsIntoConditions(unittest.TestCase):
             func_graph=graph,
             ail_manager=ailment.Manager(),
             remove_dead_memdefs=False,
-            vm_deobfuscation=vm_deobfuscation,
+            simplification_options=vm_simplification_options() if vm_deobfuscation else None,
         )
         return next(b for b in simp.func_graph if b.addr == 0x401000).statements[-1]
 
