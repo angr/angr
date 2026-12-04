@@ -15,7 +15,7 @@ use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyInt, PyString};
 
-use crate::function_core::{ChangeCursor, ChangeLog, NetChanges};
+use crate::function_core::{ChangeCursor, ChangeLog, FunctionIndex, NetChanges};
 use crate::function_graph::{
     EdgeKind, EndpointKind, FunctionGraph, NodeKind, PRESENT_CONFIRMED, PRESENT_INS_ADDR,
     PRESENT_OUTSIDE, PRESENT_STMT_IDX, PRESENT_TYPE, SiteKind,
@@ -191,8 +191,19 @@ pub struct RecoveryFunctions {
     pub callgraph: CallGraph,
     /// `factory(addr, syscall)` creates a missing function (and its record) on the Python side.
     pub factory: Option<Py<PyAny>>,
+    /// Lets the store create a missing function by itself when nothing but its address determines its record.
+    pub plain: Option<PlainFactory>,
     /// Opt-in log of function additions and removals.
     pub changes: ChangeLog,
+}
+
+/// What tells whether a missing function is plain: no label, no hook, not a syscall address, and in an object whose
+/// binary name and PLT stubs the index has cached.
+pub struct PlainFactory {
+    labels: Py<PyAny>,
+    hooks: Py<PyAny>,
+    is_syscall_addr: Py<PyAny>,
+    index: Py<FunctionIndex>,
 }
 
 fn missing(addr: u64) -> PyErr {
@@ -505,6 +516,9 @@ impl RecoveryFunctions {
                 None => return Err(missing(addr)),
             }
         };
+        if !syscall && Self::create_plain(slf, addr)? {
+            return Ok(());
+        }
         factory.call1(slf.py(), (addr, syscall))?;
         if slf.borrow().funcs.contains_key(&addr) {
             Ok(())
@@ -513,6 +527,54 @@ impl RecoveryFunctions {
                 "the factory did not create function {addr:#x}"
             )))
         }
+    }
+
+    /// Creates the record of a missing plain function the way `RecoveryFunction.__init__` and
+    /// `RecoveryFunctionManager._function_added` do. Returns false if the function is not plain.
+    fn create_plain(slf: &Bound<'_, Self>, addr: u64) -> PyResult<bool> {
+        let py = slf.py();
+        // no borrow is held while Python runs
+        let (labels, hooks, is_syscall_addr, index) = {
+            let this = slf.borrow();
+            let Some(plain) = &this.plain else {
+                return Ok(false);
+            };
+            (
+                plain.labels.clone_ref(py),
+                plain.hooks.clone_ref(py),
+                plain.is_syscall_addr.clone_ref(py),
+                plain.index.clone_ref(py),
+            )
+        };
+        if labels.bind(py).contains(addr)?
+            || hooks.bind(py).contains(addr)?
+            || is_syscall_addr.bind(py).call1((addr,))?.is_truthy()?
+        {
+            return Ok(false);
+        }
+        let mut index = index.bind(py).borrow_mut();
+        let Some(is_plt) = index.plt_cached(addr) else {
+            return Ok(false);
+        };
+        let (found, binary_name) = index.binary_name_cached(addr);
+        if !found {
+            return Ok(false);
+        }
+        let binary_name = binary_name.map(str::to_owned);
+        let name = format!("sub_{addr:x}");
+        {
+            let mut this = slf.borrow_mut();
+            this.create_record(py, addr)?;
+            let rec = this.rec_mut(addr)?;
+            rec.is_plt = is_plt;
+            rec.name = name.clone();
+            rec.is_default_name = true;
+            rec.binary_name = binary_name;
+            this.update_returning_sets(addr, None);
+        }
+        index.set_from_signature(addr, None);
+        index.name_changed(addr, None, &name);
+        Ok(true)
     }
 
     fn cg_edges_of(&self, u: u64, out: &mut Vec<(u64, u64, u8)>) {
@@ -536,6 +598,7 @@ impl RecoveryFunctions {
             unknown_returning: BTreeSet::new(),
             callgraph: CallGraph::default(),
             factory: None,
+            plain: None,
             changes: ChangeLog::default(),
         }
     }
@@ -544,16 +607,41 @@ impl RecoveryFunctions {
         if let Some(f) = &self.factory {
             visit.call(f)?;
         }
+        if let Some(p) = &self.plain {
+            visit.call(&p.labels)?;
+            visit.call(&p.hooks)?;
+            visit.call(&p.is_syscall_addr)?;
+            visit.call(&p.index)?;
+        }
         Ok(())
     }
 
     fn __clear__(&mut self) {
         self.factory = None;
+        self.plain = None;
     }
 
     /// Sets the callable that the recovery API uses to create missing functions: `factory(addr, syscall)`.
     pub fn set_factory(&mut self, factory: Py<PyAny>) {
         self.factory = Some(factory);
+    }
+
+    /// Lets the store create missing plain functions without the factory. `labels` and `hooks` are the containers of
+    /// labelled and hooked addresses, `is_syscall_addr(addr)` tells syscall addresses, and `index` is the index of
+    /// the function manager.
+    pub fn set_plain_factory(
+        &mut self,
+        labels: Py<PyAny>,
+        hooks: Py<PyAny>,
+        is_syscall_addr: Py<PyAny>,
+        index: Py<FunctionIndex>,
+    ) {
+        self.plain = Some(PlainFactory {
+            labels,
+            hooks,
+            is_syscall_addr,
+            index,
+        });
     }
 
     // --- records -------------------------------------------------------------------------------
