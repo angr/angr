@@ -13,6 +13,7 @@ from unittest import mock
 
 import angr
 from angr.analyses.cfg.cfg_fast import CFGFast
+from angr.knowledge_plugins.xrefs import XRefManager
 from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")
@@ -101,6 +102,15 @@ class TestCFGFastBlockScan(unittest.TestCase):
             "x86_64/windows/1817a5bf9c01035bcf8a975c9f1d94b0ce7f6a200339485d8f93859f8f6d730c.exe",
             data_references=True,
         )
+
+    def test_data_references_are_recorded_in_rust(self):
+        add_xref = XRefManager.add_xref
+        with mock.patch.object(XRefManager, "add_xref", autospec=True, side_effect=add_xref) as python_adds:
+            cfg, _, _ = self._run("x86_64/fauxware", True, data_references=True)
+        xref_count = sum(len(xrefs) for xrefs in cfg.kb.xrefs.xrefs_by_ins_addr.values())
+        # only blocks that the Rust scan hands to Python add their xrefs through the manager
+        assert python_adds.call_count * 4 < xref_count
+        assert len(cfg.model.insn_addr_to_memory_data) > python_adds.call_count
 
     def test_hooked_callee_calls_stay_in_rust(self):
         cfg, _, _ = self._run("x86_64/windows/cancel.sys", True)

@@ -1231,6 +1231,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             self._sweep = None
 
     def __getstate__(self):
+        self._drain_new_memory_data_addrs()
         d = dict(self.__dict__)
         d["_progress_callback"] = None
         d["_rust_lifter"] = None
@@ -1620,6 +1621,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         Set up the Rust per-block scan when this run can use it: the Rust scan state and lifter, a supported
         architecture, and none of the per-job hooks overridden by a subclass.
         """
+        self._drain_new_memory_data_addrs()
         self._block_scanner = None
         if not self._rust_block_scan or self._scan is None or self._rust_lifter is None or self._sweep is None:
             return
@@ -1779,50 +1781,27 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
     def _release_block_scanner(self) -> None:
         if self._block_scanner is not None:
+            self._drain_new_memory_data_addrs()
             self._block_scan_stats = dict(self._block_scanner.stats())
             self._lift_stats["rust"] += self._block_scan_stats.get("lift:rust", 0)
             self._block_scanner = None
 
-    def _apply_rust_data_refs(self, refs: list[tuple]) -> None:
+    def _drain_new_memory_data_addrs(self) -> None:
         """
-        Record the data references the Rust per-block scan collected, in order: what _add_data_reference does with
-        the model, the xref manager and insn_addr_to_memory_data (the segment list is already updated).
+        Move the addresses of the memory data that the Rust block scan recorded into _new_memory_data_addrs.
         """
-        model = self.model
-        insn_to_data = model._insn_to_data
-        xrefs = self.kb.xrefs
-        is_arm = is_arm_arch(self.project.arch)
-        for is_boundary, irsb_addr, stmt_idx, insn_addr, data_addr, data_size, data_type in refs:
-            if is_boundary:
-                model.add_memory_data(data_addr, MemoryDataSort.SegmentBoundary, data_size=0)
-                xrefs.add_xref(
-                    XRef(
-                        ins_addr=insn_addr,
-                        block_addr=irsb_addr,
-                        stmt_idx=stmt_idx,
-                        memory_data=model.memory_data[data_addr],
-                        xref_type=XRefType.Offset,
-                    )
-                )
-                continue
-            model.add_memory_data(data_addr, data_type, data_size=data_size)
-            self.record_memory_data_addr(data_addr)
-            md = model.memory_data[data_addr]
-            xrefs.add_xref(
-                XRef(
-                    ins_addr=insn_addr,
-                    block_addr=irsb_addr,
-                    stmt_idx=stmt_idx,
-                    memory_data=md,
-                    xref_type=XRefType.Offset,
-                )
-            )
-            if is_arm and (
-                ((irsb_addr & 1) == 1 and data_addr == (insn_addr & 0xFFFF_FFFF_FFFF_FFFE) + 4)
-                or data_addr == insn_addr + 8
-            ):
-                continue
-            insn_to_data.set(insn_addr, data_addr)
+        if self._block_scanner is not None:
+            self._new_memory_data_addrs.update(self._block_scanner.take_new_memory_data_addrs())
+
+    def record_memory_data_addr(self, addr: int) -> None:
+        # keep the order in which the addresses were found
+        self._drain_new_memory_data_addrs()
+        super().record_memory_data_addr(addr)
+
+    def reset_memory_data_addrs(self) -> None:
+        if self._block_scanner is not None:
+            self._block_scanner.take_new_memory_data_addrs()
+        super().reset_memory_data_addrs()
 
     def _syscall_check_spec(self) -> tuple:
         """
@@ -2951,6 +2930,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 return
 
         if self._force_complete_scan or self._force_smart_scan:
+            self._drain_new_memory_data_addrs()
             if self._new_memory_data_addrs:
                 new_mem_data_addrs = set()
                 self.model.tidy_data_references(

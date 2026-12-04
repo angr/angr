@@ -42,6 +42,9 @@ class BlockScanner:
         ``plt_all``/``reverse_plt`` say where ``_resolve_plt`` would run.
         """
 
+    def take_new_memory_data_addrs(self) -> list[int]:
+        """The addresses of the memory data that the scan recorded since the last call, in order."""
+
     def stats(self) -> dict[str, int]:
         """Counters of Rust-processed jobs and of escapes and callbacks by reason."""
 
