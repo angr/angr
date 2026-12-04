@@ -1747,14 +1747,24 @@ class CFGBase(Analysis):
         if not self.project.arch.capstone_support:
             return
 
-        candidates = []
-        for func_addr in self.kb.functions:
-            if self.kb.functions.get_func_block_count(func_addr) == 1:
-                func_meta = self.kb.functions.get_by_addr(func_addr, meta_only=True)
-                if func_meta.is_simprocedure or func_meta.is_syscall or func_meta.is_plt:
+        fm = self.kb.functions
+        single_block_funcs = [func_addr for func_addr in fm if fm.get_func_block_count(func_addr) == 1]
+        # We work in chunks that fit in the function cache, so that each function is loaded from the spill only once.
+        cache_limit = fm.cache_limit
+        chunk_size = max(1, len(single_block_funcs) if cache_limit is None else cache_limit // 4)
+        for start in range(0, len(single_block_funcs), chunk_size):
+            candidates = []
+            for func_addr in single_block_funcs[start : start + chunk_size]:
+                func = fm.get_by_addr(func_addr)
+                if func.is_simprocedure or func.is_syscall or func.is_plt:
                     continue
                 candidates.append(func_addr)
+            self._mark_function_alignments_in(candidates)
 
+    def _mark_function_alignments_in(self, candidates: list[int]) -> None:
+        """
+        Mark the alignments among the given single-block functions.
+        """
         verdicts = self._alignment_verdicts(candidates)
         for i, func_addr in enumerate(candidates):
             if verdicts is not None and verdicts[i] is not None:
