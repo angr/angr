@@ -156,7 +156,7 @@ class FactCollectorState:
     def stack_written(self, offset: int, size_int_bytes: int):
         self.stack_writes.update(range(offset, offset + size_int_bytes))
 
-    def copy(self, with_tmps: bool = True) -> FactCollectorState:
+    def copy(self) -> FactCollectorState:
         new_state = FactCollectorState()
         new_state.reg_reads = self.reg_reads.copy()
         new_state.stack_reads = self.stack_reads.copy()
@@ -173,8 +173,6 @@ class FactCollectorState:
         new_state.pointer_arg_derefs = self.pointer_arg_derefs.copy()
         new_state.pointer_arg_deref_sizes = self.pointer_arg_deref_sizes.copy()
         new_state.ins_addr = self.ins_addr
-        if with_tmps:
-            new_state.tmps = self.tmps.copy()
         return new_state
 
 
@@ -218,6 +216,8 @@ class SimEngineFactCollectorVEX(
     def process(self, state, *, block=None, whitelist=None, **kwargs):
         self._state_save_ins = None
         self._state_save_reads = {}
+        # a tmp is local to its block
+        state.tmps = {}
         return super().process(state, block=block, whitelist=whitelist, **kwargs)
 
     def _in_state_save(self) -> bool:
