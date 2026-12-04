@@ -20,6 +20,7 @@ pub mod ssa;
 pub mod stmt_list;
 pub mod tags;
 pub mod vex_ffi;
+pub mod vex_lift;
 pub mod vexop;
 pub mod vexop_names;
 
