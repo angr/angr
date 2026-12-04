@@ -9,10 +9,11 @@ use std::sync::OnceLock;
 use rustc_hash::FxHashMap;
 
 use super::fcp::{FcpTable, Var};
+use crate::ailment::vex_ffi::JumpKind;
 use crate::ailment::vex_ffi::{self, IEND_BE};
 use crate::cfg_scan::Snapshot;
 use crate::vexir::{Expr, ExprId, IrConst, NO_EXPR, Stmt, VexIrsb, op_name};
-use crate::vexlift::{IJK_BORING, jumpkind_name};
+use crate::vexlift::{IJK_BORING, jumpkind};
 
 pub type Id = u32;
 
@@ -1503,7 +1504,7 @@ impl<'a> PathState<'a> {
         let Some(nxt_addr) = next_addr else {
             return Some(Step::Next(nxt));
         };
-        if jumpkind_name(ir.jumpkind) == "Ijk_Call" && nxt_addr == ir.addr + ir.size as u64 {
+        if jumpkind(ir.jumpkind) == JumpKind::Call && nxt_addr == ir.addr + ir.size as u64 {
             if !self.clobber_call() {
                 self.why = "call";
                 return None;

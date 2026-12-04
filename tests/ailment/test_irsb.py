@@ -386,8 +386,7 @@ class TestVexEnumParity(unittest.TestCase):
     def test_hardcoded_vex_enum_values_match_libvex(self):
         ffi_path = os.path.join(self.RUST_SRC, "vex_ffi.rs")
         conv_path = os.path.join(self.RUST_SRC, "convert_vex.rs")
-        vexlift_path = os.path.join(self.RUST_SRC, "..", "vexlift.rs")
-        if not all(os.path.exists(p) for p in (ffi_path, conv_path, vexlift_path)):
+        if not (os.path.exists(ffi_path) and os.path.exists(conv_path)):
             self.skipTest("Rust sources not available")
 
         by_upper = {}
@@ -410,16 +409,6 @@ class TestVexEnumParity(unittest.TestCase):
                 r'#\[strum\(serialize = "(I[A-Za-z0-9_]+)"\)\]\s+\w+ = (0x1[0-9A-Fa-f]{3}),', src
             ):
                 checked[name.upper()] = int(value, 0)
-        # the direct lifter's IRJumpKind constants and its name table, indexed from Ijk_INVALID
-        with open(vexlift_path, encoding="utf-8") as f:
-            src = f.read()
-        for name, value in re.findall(r"pub const (I[A-Z0-9_]+): u32 = (0x[0-9A-Fa-f]+|\d+);", src):
-            checked[name] = int(value, 0)
-        table = re.search(r"pub const JUMPKIND_NAMES: \[&str; \d+\] = \[(.*?)\];", src, re.DOTALL)
-        assert table is not None
-        for i, name in enumerate(re.findall(r'"(Ijk_[A-Za-z0-9_]+)"', table.group(1))):
-            checked[name.upper()] = checked["IJK_INVALID"] + i
-
         for name, value in sorted(checked.items()):
             vex_values = by_upper.get(name)
             if vex_values is None:
@@ -429,7 +418,7 @@ class TestVexEnumParity(unittest.TestCase):
 
         assert not mismatches, "hardcoded VEX enum values are stale:\n  " + "\n  ".join(mismatches)
         # guard against the test going vacuous if the constants are renamed/moved
-        for must in ("ICO_U128", "ICO_V256", "ILGOP_16UTO32", "IJK_BORING", "ITY_V256"):
+        for must in ("ICO_U128", "ICO_V256", "ILGOP_16UTO32", "IJK_BORING", "IJK_EXTENSION", "ITY_V256"):
             assert must in checked and must in by_upper, must
 
     def test_lift_path_reads_wide_constants(self):

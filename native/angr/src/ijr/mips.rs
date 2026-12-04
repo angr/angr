@@ -5,8 +5,9 @@ use pyo3::prelude::*;
 use super::blade::{BladeParams, DEFAULT_STATEMENT, blade};
 use super::cx::IrSpec;
 use super::{Decision, Effects, JumpSite, Outcome, ResolveCx, Resolver};
+use crate::ailment::vex_ffi::JumpKind;
 use crate::vexir::{Expr, Stmt, VexIrsb};
-use crate::vexlift::{LiftOptions, VEX_IRSB_MAX_SIZE, VEX_MAX_INSTRUCTIONS, jumpkind_name};
+use crate::vexlift::{LiftOptions, VEX_IRSB_MAX_SIZE, VEX_MAX_INSTRUCTIONS, jumpkind};
 
 /// `MipsElfGotResolver`: the filter in Rust (GOT stubs are rare); resolving reads capstone operands, so it declines.
 pub struct MipsElfGotResolver;
@@ -28,7 +29,7 @@ impl Resolver for MipsElfGotResolver {
         j: &JumpSite,
     ) -> PyResult<Decision<bool>> {
         Ok(Decision::Done(
-            jumpkind_name(j.jumpkind) == "Ijk_Call" && j.addr == j.func_addr,
+            jumpkind(j.jumpkind) == JumpKind::Call && j.addr == j.func_addr,
         ))
     }
 
@@ -57,7 +58,7 @@ enum Case2 {
 
 /// `_get_jump_target_reg`
 fn jump_target_reg(ir: &VexIrsb) -> Option<i32> {
-    if jumpkind_name(ir.jumpkind) != "Ijk_Call" {
+    if jumpkind(ir.jumpkind) != JumpKind::Call {
         return None;
     }
     let next_tmp = ir.next_tmp()?;
