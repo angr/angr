@@ -1,15 +1,12 @@
 from __future__ import annotations
 
 import contextlib
-import itertools
 import logging
 import sys
 from collections import defaultdict
 from collections.abc import Iterable
-from functools import reduce, wraps
+from functools import wraps
 
-import networkx
-import pyvex
 from archinfo import ArchARM
 
 from angr import claripy, procedures
@@ -41,19 +38,13 @@ from angr.errors import (
     SimUnsatError,
     SimValueError,
 )
-from angr.exploration_techniques.explorer import Explorer
-from angr.exploration_techniques.lengthlimiter import LengthLimiter
-from angr.exploration_techniques.loop_seer import LoopSeer
-from angr.exploration_techniques.slicecutor import Slicecutor
-from angr.knowledge_plugins.cfg import CFGENode
 from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.procedures import SIM_PROCEDURES
 from angr.sim_state import SimState
 from angr.state_plugins.callstack import CallStack
-from angr.state_plugins.inspect import BP, BP_AFTER, BP_BEFORE
-from angr.state_plugins.sim_action import SimActionData
+from angr.state_plugins.inspect import BP_AFTER, BP_BEFORE
 from angr.utils.constants import DEFAULT_STATEMENT
-from angr.utils.graph import GraphUtils, as_networkx
+from angr.utils.graph import GraphUtils
 from angr.utils.pushan_artifacts import store_for as artifact_store_for
 from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
 
@@ -801,33 +792,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
     # CFG construction
     # The main loop and sub-methods
 
-    def is_annotation_touched(self, expr, annotation_type):
-        return any(isinstance(annotation, annotation_type) for annotation in expr.annotations)
-
-    def annotate_vm_instruction(self, state):
-        if (
-            not isinstance(state.inspect.mem_read_address, int)
-            and len(state.inspect.mem_read_address.annotations) != 0
-            and self.is_annotation_touched(state.inspect.mem_read_address, VMProgramCounterAnnotation)
-        ):
-            self.vm_instruction_addresses.append(state.inspect.mem_read_address)
-            state.inspect.mem_read_expr = annotate_with_new_replacements(
-                state, state.inspect.mem_read_expr, VMInstructionAnnotation(1)
-            )
-
-    def annotate_stack_read_value(self, state):
-        if (
-            not isinstance(state.inspect.mem_read_address, int)
-            and len(state.inspect.mem_read_address.annotations) != 0
-            and self.is_annotation_touched(state.inspect.mem_read_address, StackPointerAnnotation)
-        ):
-            state.inspect.mem_read_expr = annotate_with_new_replacements(
-                state, state.inspect.mem_read_expr, StackTouchedAnnotation(1)
-            )
-
-    def disable_indirect_jumps(self, state):
-        self.resolve_indirect_jumps = False
-
     def _initial_abstract_state(self, node):
         state = StorageState()
         node.input_state.globals["cur_block_id"] = node.block_id
@@ -916,15 +880,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
 
             self._insert_job(path_wrapper)
             self._register_analysis_job(path_wrapper.func_addr, path_wrapper)
-
-    def show_annotations(self, state):
-        if len(state.inspect.expr_result.annotations) != 0:
-            l.debug(
-                "%s => %s Annotations: %s",
-                state.inspect.expr,
-                state.inspect.expr_result,
-                state.inspect.expr_result.annotations,
-            )
 
     def _job_queue_empty(self):
         """
@@ -2856,41 +2811,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
         job._memo_hit = False
         return sim_successors, exception_info
 
-    def _merge_jobs(self, *jobs):
-
-        l.debug("Merging jobs %s", jobs)
-
-        # there should not be more than two jobs being merged at the same time
-        assert len(jobs) == 2
-
-        state_0 = jobs[0].state
-        state_1 = jobs[1].state
-
-        state_0.options.add(o.MERGE_SOLVER_REPLACEMENTS)
-        merged_state, _merge_conditions, _merging_occurred = state_0.merge(state_1)
-
-        new_job = CFGJob(
-            jobs[0].addr,
-            merged_state,
-            self._context_sensitivity_level,
-            vm_vpc=jobs[0].vm_vpc,
-            jumpkind=jobs[0].jumpkind,
-            block_id=jobs[0].block_id,
-            call_stack=jobs[0].call_stack,
-            src_block_id=jobs[0].src_block_id,
-            src_exit_stmt_idx=jobs[0].src_exit_stmt_idx,
-            src_ins_addr=jobs[0].src_ins_addr,
-            final_return_address=jobs[0]._call_stack.ret_addr,
-            is_narrowing=jobs[0].is_narrowing,
-        )
-        new_job.src_traced_gen = jobs[0].src_traced_gen
-
-        ### Unregistering the existing job, and registering the new one. Right now it removes the first job in jobs might need to change this
-        self._deregister_analysis_job(jobs[0].func_addr, jobs[0])
-        self._register_analysis_job(new_job.func_addr, new_job)
-
-        return new_job
-
     def _get_successors(self, job):
         """
         Get a collection of successors out of the current job.
@@ -4187,105 +4107,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
 
     # Private methods - function/procedure/subroutine analysis
     # Including calling convention, function arguments, etc.
-
-    def _refine_function_arguments(self, func, callsites):
-        """
-
-        :param func:
-        :param callsites:
-        :return:
-        """
-
-        for i, c in enumerate(callsites):
-            # Execute one block ahead of the callsite, and execute one basic block after the callsite
-            # In this process, the following tasks are performed:
-            # - Record registers/stack variables that are modified
-            # - Record the change of the stack pointer
-            # - Check if the return value is used immediately
-            # We assume that the stack is balanced before and after the call (you can have caller clean-up of course).
-            # Any abnormal behaviors will be logged.
-            # Hopefully this approach will allow us to have a better understanding of parameters of those function
-            # stubs and function proxies.
-
-            if c.simprocedure_name is not None:
-                # Skip all SimProcedures
-                continue
-
-            l.debug("Refining %s at 0x%x (%d/%d).", repr(func), c.addr, i, len(callsites))
-
-            # Get a basic block ahead of the callsite
-            blocks_ahead = [c]
-
-            # the block after
-            blocks_after = []
-            successors = self.get_successors_and_jumpkind(c, excluding_fakeret=False)
-            for s, jk in successors:
-                if jk == "Ijk_FakeRet":
-                    blocks_after = [s]
-                    break
-
-            regs_overwritten = set()
-            stack_overwritten = set()
-            regs_read = set()
-            regs_written = set()
-
-            try:
-                # Execute the predecessor
-                path = self.project.factory.path(
-                    self.project.factory.blank_state(mode="fastpath", addr=blocks_ahead[0].addr)
-                )
-                path.step()
-                all_successors = path.next_run.successors + path.next_run.unsat_successors
-                if not all_successors:
-                    continue
-
-                suc = all_successors[0]
-                se = suc.partial_symbolic_constraint_solver
-                # Examine the path log
-                actions = suc.history.recent_actions
-                sp = se.eval_one(suc.regs.sp, default=0) + self.project.arch.call_sp_fix
-                for ac in actions:
-                    if ac.type == "reg" and ac.action == "write":
-                        regs_overwritten.add(ac.offset)
-                    elif ac.type == "mem" and ac.action == "write":
-                        addr = se.eval_one(ac.addr.ast, default=0)
-                        if (self.project.arch.call_pushes_ret and addr >= sp + self.project.arch.bytes) or (
-                            not self.project.arch.call_pushes_ret and addr >= sp
-                        ):
-                            offset = addr - sp
-                            stack_overwritten.add(offset)
-
-                func.prepared_registers.add(tuple(regs_overwritten))
-                func.prepared_stack_variables.add(tuple(stack_overwritten))
-
-            except (SimError, AngrError):
-                pass
-
-            try:
-                if blocks_after:
-                    path = self.project.factory.path(
-                        self.project.factory.blank_state(mode="fastpath", addr=blocks_after[0].addr)
-                    )
-                    path.step()
-                    all_successors = path.next_run.successors + path.next_run.unsat_successors
-                    if not all_successors:
-                        continue
-
-                    suc = all_successors[0]
-                    actions = suc.history.recent_actions
-                    for ac in actions:
-                        if ac.type == "reg" and ac.action == "read" and ac.offset not in regs_written:
-                            regs_read.add(ac.offset)
-                        elif ac.type == "reg" and ac.action == "write":
-                            regs_written.add(ac.offset)
-
-                    # Filter registers, remove unnecessary registers from the set
-                    regs_read = self.project.arch.argument_registers.intersection(regs_read)
-
-                    func.registers_read_afterwards.add(tuple(regs_read))
-
-            except (SimError, AngrError):
-                pass
 
     # Private methods - dominators and post-dominators
 
