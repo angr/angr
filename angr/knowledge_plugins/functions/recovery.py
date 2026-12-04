@@ -38,7 +38,7 @@ from angr.rustylib.recovery_functions import (
 )
 
 from .function import Function, FunctionInfo, PrototypeSource, _node_key
-from .function_index import FLAG_ALIGNMENT, FLAG_SYSCALL, ChangeCursor
+from .function_index import FLAG_ALIGNMENT, FLAG_SYSCALL, ChangeCursor, FunctionIndex
 from .function_manager import FunctionManager, _missing
 
 if TYPE_CHECKING:
@@ -142,6 +142,21 @@ class RecoveryFunction(Function):
         store.set_binary_name(addr, self._get_initial_binary_name())
         store.set_returning(addr, self._get_initial_returning())
         self._init_prototype_and_calling_convention()
+
+    @classmethod
+    def _attach(cls, function_manager: RecoveryFunctionManager, addr: int) -> RecoveryFunction:
+        """
+        Make a view over a record that the store created by itself.
+        """
+        self = cls.__new__(cls)
+        store = function_manager._store
+        self._store = store
+        self._gen = 0
+        self._init_slots(
+            function_manager._self_proxy, addr, store.graph(addr), None, None, None, PrototypeSource.NONE, False
+        )
+        self._dirty = True
+        return self
 
     @classmethod
     def _adopt(cls, function_manager: RecoveryFunctionManager, func: Function) -> RecoveryFunction:
@@ -597,6 +612,9 @@ class RecoveryFunctionManager(FunctionManager[int]):
     views are created on demand and cached for the lifetime of the manager.
     """
 
+    # the store creates plain functions by itself, without a view
+    _lazy_views = True
+
     def __init__(self, kb: KnowledgeBase, existing: FunctionManager | None = None):
         KnowledgeBasePlugin.__init__(self, kb=kb)
         self.function_address_types = kb._project.arch.function_address_types
@@ -606,11 +624,13 @@ class RecoveryFunctionManager(FunctionManager[int]):
         self._self_proxy = weakref.proxy(self)
         self._store = RecoveryFunctions()
         self._store.set_factory(functools.partial(_call_store_factory, weakref.ref(self)))
+        # views of the functions that Python code created or asked for
         self._views: dict[int, RecoveryFunction] = {}
         self._function_map = RecoveryFunctionMap(self._self_proxy)  # type: ignore[assignment]
         self._callgraph = RecoveryCallGraph(self._store)
         self._arg_registers = kb._project.arch.argument_registers
         self._init_caches()
+        self._set_plain_factory()
         if existing is not None:
             self._import(existing)
 
@@ -656,12 +676,16 @@ class RecoveryFunctionManager(FunctionManager[int]):
         """
         fm: FunctionManager = FunctionManager(self._kb)
         addrs = self._store.addrs()
-        views = [self._get_or_create(addr) for addr in addrs]
+        views = self._views
         funcs, infos = Function._bulk_from_store(self._store, addrs)
-        for func, view, info in zip(funcs, views, infos):
-            func._init_py_slots(fm, view.calling_convention)
+        for func, addr, info in zip(funcs, addrs, infos):
+            view = views.get(addr)
+            func._init_py_slots(fm, None if view is None else view.calling_convention)
             if info:
                 func.info.data = info
+            if view is None:
+                # the store created this function and nothing has asked for a view of it
+                continue
             func._copy_prototypes_from(view)
             func._prototype_libname = view.prototype_libname
             func._from_signature = view.from_signature
@@ -680,11 +704,26 @@ class RecoveryFunctionManager(FunctionManager[int]):
     # Views
     #
 
+    def _set_plain_factory(self) -> None:
+        """
+        Let the store create functions that have no label and no hook and are not syscalls. They get a view when
+        Python code asks for one.
+        """
+        project = self._kb._project
+        if self._lazy_views and isinstance(self._index, FunctionIndex):
+            self._store.set_plain_factory(
+                self._kb.labels, project._sim_procedures, project.simos.is_syscall_addr, self._index
+            )
+
     def _view(self, addr) -> RecoveryFunction | None:
-        return self._views.get(addr)
+        view = self._views.get(addr)
+        if view is None and self._store.contains(addr):
+            view = RecoveryFunction._attach(self, addr)
+            self._views[addr] = view
+        return view
 
     def _get_or_create(self, addr: int) -> RecoveryFunction:
-        view = self._views.get(addr)
+        view = self._view(addr)
         if view is None:
             view = self._create(addr)
         return view
@@ -842,7 +881,7 @@ class RecoveryFunctionManager(FunctionManager[int]):
             yield self._get_or_create(addr)
 
     def get_by_addr(self, addr, meta_only: bool = False) -> Function:
-        view = self._views.get(addr)
+        view = self._view(addr)
         if view is None:
             raise KeyError(addr)
         return view
@@ -855,14 +894,14 @@ class RecoveryFunctionManager(FunctionManager[int]):
 
     def ceiling_func(self, addr) -> Function | None:
         next_addr = self._store.ceiling_addr(addr)
-        return None if next_addr is None else self._views[next_addr]
+        return None if next_addr is None else self._view(next_addr)
 
     def floor_addr(self, addr: int) -> int | None:
         return self._store.floor_addr(addr)
 
     def floor_func(self, addr):
         prev_addr = self._store.floor_addr(addr)
-        return None if prev_addr is None else self._views[prev_addr]
+        return None if prev_addr is None else self._view(prev_addr)
 
     def function(
         self,
@@ -884,7 +923,7 @@ class RecoveryFunctionManager(FunctionManager[int]):
                 pass
 
         if addr is not None:
-            f = self._views.get(addr)
+            f = self._view(addr)
             if f is not None:
                 if plt is None or f.is_plt == plt:
                     return f
@@ -964,6 +1003,7 @@ class RecoveryFunctionManager(FunctionManager[int]):
         self._views = {}
         self._callgraph = RecoveryCallGraph(self._store)
         self._init_caches()
+        self._set_plain_factory()
 
     def __getstate__(self):
         raise TypeError("RecoveryFunctionManager cannot be pickled; it only exists during CFG recovery")
