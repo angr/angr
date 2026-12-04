@@ -9,7 +9,7 @@ import unittest
 import archinfo
 
 import angr
-from angr.calling_conventions import SimCCN32LinuxSyscall, SimCCO32LinuxSyscall, SimRegArg
+from angr.calling_conventions import SimCCN32LinuxSyscall, SimCCO32LinuxSyscall, SimRegArg, SimStackArg
 from angr.procedures.definitions import SIM_LIBRARIES
 
 
@@ -29,9 +29,9 @@ class TestSyscallCC(unittest.TestCase):
         futex = cfg.kb.functions["futex"]
         assert isinstance(futex.calling_convention, SimCCO32LinuxSyscall)
         assert futex.prototype is not None and len(futex.prototype.args) == 6
-        for loc in futex.calling_convention.arg_locs(futex.prototype):
-            if isinstance(loc, SimRegArg):
-                assert loc.reg_name in proj.arch.registers
+        arg_locs = futex.calling_convention.arg_locs(futex.prototype)
+        assert [loc.reg_name for loc in arg_locs[:4] if isinstance(loc, SimRegArg)] == ["a0", "a1", "a2", "a3"]
+        assert [loc.stack_offset for loc in arg_locs[4:] if isinstance(loc, SimStackArg)] == [16, 20]
 
 
 if __name__ == "__main__":
