@@ -107,6 +107,11 @@ fn extract_dst(dst: Option<Bound<'_, PyAny>>) -> PyResult<Option<u64>> {
     }
 }
 
+/// The protobuf code of XRef lives in Python.
+fn proto_helpers(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    PyModule::import(py, "angr.knowledge_plugins.xrefs.xref")
+}
+
 #[pymethods]
 impl XRef {
     #[new]
@@ -259,6 +264,43 @@ impl XRef {
             xref.set_memory_data((!md.is_none()).then_some(md))?;
         }
         Ok(xref)
+    }
+
+    #[classmethod]
+    fn _get_cmsg<'py>(cls: &Bound<'py, PyType>) -> PyResult<Bound<'py, PyAny>> {
+        proto_helpers(cls.py())?.call_method0("xref_cmsg")
+    }
+
+    /// The `primitives_pb2.CodeReference` message of this XRef.
+    fn serialize_to_cmessage<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        proto_helpers(slf.py())?.call_method1("xref_to_cmessage", (slf,))
+    }
+
+    fn serialize<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        Self::serialize_to_cmessage(slf)?.call_method0("SerializeToString")
+    }
+
+    #[classmethod]
+    #[pyo3(signature = (cmsg, bits=None, **_kwargs))]
+    fn parse_from_cmessage<'py>(
+        cls: &Bound<'py, PyType>,
+        cmsg: &Bound<'py, PyAny>,
+        bits: Option<&Bound<'py, PyAny>>,
+        _kwargs: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        proto_helpers(cls.py())?.call_method1("xref_from_cmessage", (cmsg, bits))
+    }
+
+    #[classmethod]
+    #[pyo3(signature = (s, **kwargs))]
+    fn parse<'py>(
+        cls: &Bound<'py, PyType>,
+        s: &Bound<'py, PyAny>,
+        kwargs: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let cmsg = Self::_get_cmsg(cls)?;
+        cmsg.call_method1("ParseFromString", (s,))?;
+        cls.call_method("parse_from_cmessage", (cmsg,), kwargs)
     }
 
     #[expect(clippy::type_complexity)]
