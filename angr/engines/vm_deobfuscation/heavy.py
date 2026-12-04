@@ -113,6 +113,9 @@ class VMHeavyMixin(HeavyVEXMixin):
 
     # pylint:disable=arguments-differ
 
+    # VM handlers have long blocks
+    irsb_max_size = 700
+
     def process(self, state, *args, **kwargs):
         # The state code of angr selects the behaviours of VM deobfuscation with state options. We add the state
         # options here because the analyses also execute states that they did not create.

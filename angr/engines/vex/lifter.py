@@ -16,14 +16,18 @@ from angr.state_plugins.inspect import BP_AFTER, BP_BEFORE, NO_OVERRIDE
 
 l = logging.getLogger(__name__)
 
-VEX_IRSB_MAX_SIZE = 700
+VEX_IRSB_MAX_SIZE = 400
 VEX_IRSB_MAX_INST = 99
 
 
 class VEXLifter(SimEngine):
     """
     Implements the VEX lifter engine mixin.
+
+    :cvar irsb_max_size:    The maximum size of a lifted block in bytes.
     """
+
+    irsb_max_size = VEX_IRSB_MAX_SIZE
 
     def __init__(
         self,
@@ -142,9 +146,9 @@ class VEXLifter(SimEngine):
         if addr is None:
             addr = state.solver.eval(state._ip)
         if size is not None:
-            size = min(size, VEX_IRSB_MAX_SIZE)
+            size = min(size, self.irsb_max_size)
         if size is None:
-            size = VEX_IRSB_MAX_SIZE
+            size = self.irsb_max_size
         if num_inst is not None:
             num_inst = min(num_inst, VEX_IRSB_MAX_INST)
         if num_inst is None and self._single_step:

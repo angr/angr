@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 import angr
+from angr.analyses.vm_deobfuscation.engine_selection import vm_default_engine
 from angr.engines import UberEngine
 from angr.engines.vm_deobfuscation import PushanUberEngine
 from angr.engines.vm_deobfuscation.context import vm_context
@@ -23,6 +24,29 @@ def _step(code: bytes, vm_deobfuscation: bool, engine=PushanUberEngine):
     with mock.patch.object(engine, "lift_vex", wraps=engine.lift_vex) as lift_vex:
         succ = proj.factory.successors(state).all_successors[0]
     return succ, lift_vex.call_count
+
+
+class TestBlockSizeLimit(unittest.TestCase):
+    # 80 instructions of `mov rax, imm64`, 800 bytes
+    CODE = b"\x48\xb8" + b"\x11" * 8
+
+    def _block_size(self, engine, **kwargs):
+        proj = angr.load_shellcode(self.CODE * 80, arch="amd64", load_address=0x1000, engine=engine)
+        return proj.factory.block(0x1000, **kwargs).vex.size
+
+    def test_stock_engine_limits_blocks_to_400_bytes(self):
+        assert self._block_size(UberEngine) == 400
+        assert self._block_size(UberEngine, size=600) == 400
+
+    def test_vm_engine_limits_blocks_to_700_bytes(self):
+        assert self._block_size(PushanUberEngine) == 700
+        assert self._block_size(PushanUberEngine, size=600) == 600
+
+    def test_vm_analyses_lift_on_the_vm_engine(self):
+        proj = angr.load_shellcode(self.CODE * 80, arch="amd64", load_address=0x1000)
+        with vm_default_engine(proj):
+            assert proj.factory.block(0x1000).size == 700
+        assert proj.factory.block(0x1000).size == 400
 
 
 class TestVMDeobfuscationLift(unittest.TestCase):
