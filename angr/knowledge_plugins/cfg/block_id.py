@@ -29,7 +29,9 @@ class BlockID:
         return " -> ".join(s)
 
     def __repr__(self):
-        return f"<BlockID {self.addr:#08x} ({self.callsite_repr()}) VM-VPC:{self.vm_vpc} % Jump Type:{self.jump_type}>"
+        if self.vm_vpc is not None:
+            return vm_block_id_text(self)
+        return f"<BlockID {self.addr:#08x} ({self.callsite_repr()}) % {self.jump_type}>"
 
     def __hash__(self):
         if self._hash is None:
@@ -72,3 +74,15 @@ class BlockID:
         if self.callsite_tuples:
             return self.callsite_tuples[-1]
         return None
+
+
+def vm_block_id_text(block_id) -> str:
+    """
+    The text of a block ID in VM deobfuscation. Names of symbolic variables include this text.
+    """
+    if not isinstance(block_id, BlockID):
+        return str(block_id)
+    return (
+        f"<BlockID {block_id.addr:#08x} ({block_id.callsite_repr()}) "
+        f"VM-VPC:{block_id.vm_vpc} % Jump Type:{block_id.jump_type}>"
+    )

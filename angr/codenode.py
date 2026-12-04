@@ -177,7 +177,9 @@ class BlockNode[K: (int, SootMethodDescriptor)](CodeNode[K]):
     def __repr__(self):
         if self.block_id is None:
             return f"<BlockNode at {repr_addr(self.addr)} (size {self.size})>"
-        return f"<BlockNode at {repr_addr(self.addr)} (size {self.size}) VM-VPC is {self.block_id}>"
+        from angr.knowledge_plugins.cfg.block_id import vm_block_id_text  # pylint:disable=import-outside-toplevel
+
+        return f"<BlockNode at {repr_addr(self.addr)} (size {self.size}) VM-VPC is {vm_block_id_text(self.block_id)}>"
 
     def __getstate__(self) -> tuple:
         return self.addr, self.size, self._bytestr, self.thumb, self.delta, self.block_id

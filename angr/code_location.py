@@ -90,9 +90,11 @@ class CodeLocation[BlockAddr: int | None, StmtIdx: int | None, Context]:
             addr_str = (f"{self.ins_addr:#x} ") if self.ins_addr else ""
             s = f"<{addr_str}{self.block_addr:#x}(-)"
         else:
+            from angr.knowledge_plugins.cfg.block_id import vm_block_id_text  # pylint:disable=import-outside-toplevel
+
             s = (
                 f"<{(f'{self.ins_addr:#x} id=') if self.ins_addr else ''}"
-                f"{self.block_addr:#x}[{self.stmt_idx}]{self.block_id if self.block_id else ''}"
+                f"{self.block_addr:#x}[{self.stmt_idx}]{vm_block_id_text(self.block_id) if self.block_id else ''}"
             )
 
         if self.context is None:

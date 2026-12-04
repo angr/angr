@@ -620,10 +620,16 @@ def _symbolizes_flags(state, cc_op) -> bool:
     )
 
 
+def _symbolized_flags(state):
+    from angr.knowledge_plugins.cfg.block_id import vm_block_id_text  # pylint:disable=import-outside-toplevel
+
+    return state.solver.BVS("symbolized_flag_" + vm_block_id_text(state.globals["cur_block_id"]), state.arch.bits)
+
+
 def pc_calculate_rdata_all_WRK(state, cc_op, cc_dep1_formal, cc_dep2_formal, cc_ndep_formal, platform: Platform):
     # sanity check
     if _symbolizes_flags(state, cc_op):
-        return state.solver.BVS("symbolized_flag_" + str(state.globals["cur_block_id"]), state.arch.bits)
+        return _symbolized_flags(state)
     cc_op = op_concretize(cc_op)
 
     if cc_op == data[platform]["OpTypes"]["G_CC_OP_COPY"]:
@@ -1016,7 +1022,7 @@ def pc_calculate_condition_simple(state, cond, cc_op, cc_dep1, cc_dep2, cc_ndep,
 
 def pc_calculate_rdata_c(state, cc_op, cc_dep1, cc_dep2, cc_ndep, platform: Platform):
     if _symbolizes_flags(state, cc_op):
-        return state.solver.BVS("symbolized_flag_" + str(state.globals["cur_block_id"]), state.arch.bits)
+        return _symbolized_flags(state)
     cc_op = op_concretize(cc_op)
 
     if cc_op == data[platform]["OpTypes"]["G_CC_OP_COPY"]:
