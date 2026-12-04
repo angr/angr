@@ -89,7 +89,8 @@ class EmulatedCFGVisitor(GraphVisitor):
 
 
 class CFGJob(CFGJobBase):
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, vm_vpc=None, **kwargs):
+        self.vm_vpc = vm_vpc
         super(CFGJob, self).__init__(*args, **kwargs)
 
         #
@@ -393,6 +394,10 @@ class CFGConcreteExecution(ForwardAnalysis, CFGBase):  # pylint: disable=abstrac
         if not no_construct:
             # self._initialize_cfg() Removed this because we already have a cfg, also it was resetting the kb.functions which was causing issues with RDA's local function handling and manually inserted functions like scanf
             self._analyze()
+
+    @property
+    def _nodes_by_addr(self):
+        return self._model._nodes_by_addr
 
     #
     # Public methods
@@ -1075,7 +1080,9 @@ class CFGConcreteExecution(ForwardAnalysis, CFGBase):  # pylint: disable=abstrac
                 raise AngrCFGError("Unsupported CFG start type: %s." % str(type(item)))
 
             self._symbolic_function_initial_state[ip] = state
-            path_wrapper = CFGJob(ip, state, self._context_sensitivity_level, vm_vpc, None, None, call_stack=callstack)
+            path_wrapper = CFGJob(
+                ip, state, self._context_sensitivity_level, None, None, call_stack=callstack, vm_vpc=vm_vpc
+            )
             key = path_wrapper.block_id
             if key not in self._start_keys:
                 self._start_keys.append(key)

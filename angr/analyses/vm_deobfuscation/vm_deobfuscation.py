@@ -25,7 +25,7 @@ from pyvex.const import U32, U64
 import angr
 from angr import claripy
 from angr.analyses.cfg.vm_cfg_model import VMCFGModel
-from angr.analyses.cfg.vm_cfg_node import VMCFGENode
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode, _clone_ir
 from angr.analyses.cfg.vm_exploration_memo import ExplorationMemo
 from angr.analyses.reaching_definitions.subject import Subject
 from angr.analyses.vm_deobfuscation.data_references import collect_data_references
@@ -52,7 +52,6 @@ from angr.engines.vm_deobfuscation import VMHeavyMixin, VMPointerTrackingMixin, 
 from angr.engines.vm_deobfuscation.state_options import VM_RUN_STATE_OPTIONS, vm_deobfuscation_state_options
 from angr.errors import AngrAnalysisError, AngrRuntimeError, SimMemoryMissingError, SimSolverError, SimValueError
 from angr.knowledge_plugins.cfg.block_id import BlockID
-from angr.knowledge_plugins.cfg.cfg_node import _clone_ir
 from angr.knowledge_plugins.key_definitions.atoms import Tmp
 from angr.knowledge_plugins.key_definitions.constants import OP_AFTER
 from angr.procedures.definitions import msvcr as msvcr_defs

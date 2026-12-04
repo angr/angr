@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections import defaultdict
+
 import networkx
 
 from angr.knowledge_plugins.cfg.cfg_model import CFGModel
@@ -16,11 +18,13 @@ class VMCFGModel(CFGModel):
     This model keeps the plain graph and maintains the block-ID index.
     """
 
-    __slots__ = ("_vm_nodes",)
+    __slots__ = ("_nodes_by_addr", "_vm_nodes")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._vm_nodes: dict = {}
+        # A map from an address to the nodes at this address. The analyses maintain this map.
+        self._nodes_by_addr: defaultdict[int, list] = defaultdict(list)
         self.graph = networkx.DiGraph()
 
     @classmethod

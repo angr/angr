@@ -1,8 +1,6 @@
 # pylint:disable=no-member,protected-access
 from __future__ import annotations
 
-from collections import defaultdict
-
 import logging
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING
@@ -55,7 +53,6 @@ class CFGModel(Serializable):
         "_iropt_level",
         "_memory_data",
         "_node_addrs",
-        "_nodes_by_addr",
         "_node_function_addrs_complete",
         "_segment_budget",
         "edges_to_repair",
@@ -84,9 +81,6 @@ class CFGModel(Serializable):
         self._segment_budget = segment_budget
         self.graph: SpillingCFG = None  # type:ignore
         self._addr_type: CFG_ADDR_TYPES = addr_type
-        # A map from an address to a list of CFGNodes. The VM deobfuscation CFGs keep one node for each
-        # VM program counter context at an address, so they maintain this map themselves.
-        self._nodes_by_addr: defaultdict[int, list[CFGNode]] = defaultdict(list)
 
         # Necessary settings
         self._iropt_level = None

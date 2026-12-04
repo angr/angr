@@ -282,7 +282,8 @@ class StorageState:
 
 
 class CFGJob(CFGJobBase):
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, vm_vpc=None, **kwargs):
+        self.vm_vpc = vm_vpc
         super(CFGJob, self).__init__(*args, **kwargs)
 
         #
@@ -729,6 +730,10 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         if not no_construct:
             self._initialize_cfg()
             self._analyze()
+
+    @property
+    def _nodes_by_addr(self):
+        return self._model._nodes_by_addr
 
     #
     # Public methods
@@ -1424,7 +1429,9 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                 raise AngrCFGError("Unsupported CFG start type: %s." % str(type(item)))
 
             self._symbolic_function_initial_state[ip] = state
-            path_wrapper = CFGJob(ip, state, self._context_sensitivity_level, vm_vpc, None, None, call_stack=callstack)
+            path_wrapper = CFGJob(
+                ip, state, self._context_sensitivity_level, None, None, call_stack=callstack, vm_vpc=vm_vpc
+            )
             # the start state is the same in every pass, so we can always replay the root job
             path_wrapper._memo_id = ExplorationMemo.ROOT
             path_wrapper._memo_src_hit = True

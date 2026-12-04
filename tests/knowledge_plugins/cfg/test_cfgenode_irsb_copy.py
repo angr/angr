@@ -12,11 +12,11 @@ import archinfo
 import pyvex
 
 import angr
-from angr.analyses.cfg.vm_cfg_node import VMCFGENode
+from angr.analyses.cfg.vm_cfg_node import VMCFGENode, clone_irsb
 from angr.block import Block
 from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU64
 from angr.knowledge_plugins.cfg.block_id import BlockID
-from angr.knowledge_plugins.cfg.cfg_node import CFGENode, clone_irsb
+from angr.knowledge_plugins.cfg.cfg_node import CFGENode
 
 # mov rax, 1; add rax, rbx; ret
 STRAIGHT = b"\x48\xc7\xc0\x01\x00\x00\x00\x48\x01\xd8\xc3"
@@ -56,7 +56,7 @@ class TestCFGENodeIRSBCopy(unittest.TestCase):
 
     def test_stock_node_does_not_keep_the_irsb(self):
         irsb = _lift(STRAIGHT)
-        node = CFGENode(0x401000, irsb.size, None, irsb=irsb, vm_vpc=7)
+        node = CFGENode(0x401000, irsb.size, None, irsb=irsb)
 
         assert node.irsb is None
         assert list(node.instruction_addrs) == list(irsb.instruction_addresses)
@@ -64,7 +64,6 @@ class TestCFGENodeIRSBCopy(unittest.TestCase):
         loaded = pickle.loads(pickle.dumps(node))
         assert type(loaded) is CFGENode
         assert loaded.irsb is None
-        assert loaded.vm_vpc == 7
 
     def test_owned_irsb_is_not_cloned(self):
         irsb = _lift(STRAIGHT)
@@ -93,9 +92,9 @@ class TestCFGENodeIRSBCopy(unittest.TestCase):
             assert str(other.irsb) == str(irsb)
             assert other == node and hash(other) == hash(node)
 
-        # a node of the base class with the same key is the same graph node
-        stock = CFGENode(0x401000, irsb.size, None, block_id=bid, vm_vpc=7)
-        assert stock == node and node == stock and hash(stock) == hash(node)
+        # the VM program counter is a part of the identity
+        assert node != VMCFGENode(0x401000, irsb.size, None, irsb=irsb, block_id=bid, vm_vpc=8)
+        assert node != CFGENode(0x401000, irsb.size, None, block_id=bid)
 
     def test_clone_matches_deepcopy(self):
         irsb = _lift(BRANCH)
