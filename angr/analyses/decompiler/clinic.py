@@ -170,9 +170,6 @@ from .utils import (
 )
 from .variable_map import VariableMap
 from .variadic_call_reads import block_variadic_tags
-from .vm_context_globals import (
-    VMContextLayout,
-)
 
 if TYPE_CHECKING:
     from angr.knowledge_plugins.cfg import CFGModel
@@ -692,7 +689,6 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         self.allow_global_dead_ass_elim = allow_global_dead_ass_elim
         self.ail_propagator_init_values = ail_propagator_init_values
         self.vm_deobfuscation = vm_deobfuscation
-        self._vm_context_layout: VMContextLayout | None = None
 
         self.graph = None
         self.flavor = flavor
@@ -722,6 +718,8 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         self.externs: set[SimMemoryVariable] = set()
         self.data_refs: dict[int, list[DataRefDesc]] = {}  # data address to data reference description
         self.optimization_scratch = optimization_scratch if optimization_scratch is not None else {}
+        # the layout of the global variables that no callee can address, which a pass finds for this Clinic
+        self.optimization_scratch.pop("private_global_layout", None)
 
         self._func_graph: networkx.DiGraph | None = None
         self._init_ail_graph = ail_graph
@@ -788,8 +786,6 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         self._max_type_constraints = max_type_constraints
         self._type_constraint_set_degradation_threshold = type_constraint_set_degradation_threshold
         self.vvar_id_start = vvar_id_start
-        # variables that the VM context forwarder created to name stored values
-        self._vm_named_vvars: set[int] = set()
         self.vvar_to_vvar: dict[int, int] | None = None
         # vvars of VM code that the decompiled text keeps in their own locations
         self._slot_bound_vvars: set[int] | None = None
@@ -1507,9 +1503,9 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             l.debug("Dead stack store elimination removed %d stores.", removed)
 
     def _stage_transform_to_ssa_level1(self) -> None:
-        changed = self._forward_vm_context_globals()
-        # a VM stack pointer in the VM context must become a stack address before we build stack variables
-        changed |= self._promote_vm_context_slots(stack_addresses_only=True)
+        changed, self._ail_graph = self._run_simplification_passes(
+            self._ail_graph, stage=OptimizationPassStage.BEFORE_STACK_SSA, arg_vvars=self.arg_vvars
+        )
         if changed:
             self._simplify_function(
                 self._ail_graph,
@@ -3470,7 +3466,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             remove_dead_assignments=remove_dead_assignments,
             keep_referenced_arg_copies=self.flavor != Flavors.GO_FLAVOR,
             allow_global_dead_ass_elim=self.allow_global_dead_ass_elim,
-            vm_context_layout=self._vm_context_layout or None,
+            vm_context_layout=self.optimization_scratch.get("private_global_layout") or None,
             call_sp_adjustments=self._spt.call_sp_adjustments if self._spt is not None else None,
             simplification_options=self._simplification_options,
         )
@@ -3587,6 +3583,8 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                         addr_to_blocks.clear()
                         AILGraphWalker(ail_graph, _updatedict_handler).walk()
                     stmts_before = {(block.addr, block.idx): list(block.statements) for block in ail_graph}
+            elif a.KEEP_VVAR_IDS_WITHOUT_OUT_GRAPH:
+                self.vvar_id_start = a.vvar_id_start
             if stack_items is not None and a.stack_items:
                 stack_items.update(a.stack_items)
 

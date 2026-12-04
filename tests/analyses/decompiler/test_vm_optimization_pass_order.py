@@ -26,6 +26,8 @@ VM_PASSES = {
     "fast": [
         "StackSelectLoadFolder",
         "VMLockWordCollector",
+        "VMContextGlobalForwarder",
+        "VMContextStackSlotPromoter",
         "IRegReplacer",
         "InsertExtractReverter",
         "RegisterSaveAreaSimplifier",
@@ -71,6 +73,8 @@ VM_PASSES = {
     "full": [
         "StackSelectLoadFolder",
         "VMLockWordCollector",
+        "VMContextGlobalForwarder",
+        "VMContextStackSlotPromoter",
         "RegisterSaveAreaSimplifier",
         "StackCanarySimplifier",
         "WinStackCanarySimplifier",
@@ -119,6 +123,8 @@ VM_PASSES = {
     "malware": [
         "StackSelectLoadFolder",
         "VMLockWordCollector",
+        "VMContextGlobalForwarder",
+        "VMContextStackSlotPromoter",
         "RegisterSaveAreaSimplifier",
         "StackCanarySimplifier",
         "WinStackCanarySimplifier",
@@ -159,6 +165,8 @@ VM_PASSES = {
     "basic": [
         "StackSelectLoadFolder",
         "VMLockWordCollector",
+        "VMContextGlobalForwarder",
+        "VMContextStackSlotPromoter",
         "RegisterSaveAreaSimplifier",
         "StackCanarySimplifier",
         "WinStackCanarySimplifier",

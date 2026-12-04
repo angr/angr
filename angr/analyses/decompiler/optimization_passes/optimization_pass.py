@@ -70,6 +70,7 @@ class OptimizationPassStage(Enum):
     DURING_REGION_IDENTIFICATION = 10
     AFTER_STRUCTURING = 11
     AFTER_SSA_LEVEL0_TRANSFORMATION = 12
+    BEFORE_STACK_SSA = 13
 
 
 class BaseOptimizationPass:
@@ -133,6 +134,9 @@ class OptimizationPass(BaseOptimizationPass):
 
     # self._scratch[_STRUCTURABILITY_CACHE_KEY] = weakref(graph), params for applying the structurability result
     _STRUCTURABILITY_CACHE_KEY = "structurability_cache"
+
+    #: Whether Clinic takes `vvar_id_start` from this pass when the pass does not output a graph.
+    KEEP_VVAR_IDS_WITHOUT_OUT_GRAPH = False
 
     def __init__(
         self,

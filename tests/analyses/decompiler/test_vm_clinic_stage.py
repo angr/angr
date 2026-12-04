@@ -10,8 +10,12 @@ from unittest import mock
 
 import angr
 from angr.analyses.decompiler.clinic import Clinic, ClinicStage
-from angr.analyses.decompiler.optimization_passes import ALL_OPTIMIZATION_PASSES, VM_FIRST_OPTIMIZATION_PASSES
-from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPassStage
+from angr.analyses.decompiler.optimization_passes import (
+    ALL_OPTIMIZATION_PASSES,
+    VM_FIRST_OPTIMIZATION_PASSES,
+    vm_context_passes,
+)
+from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
 from angr.analyses.decompiler.presets import DECOMPILATION_PRESETS
 
 # the stages of upstream angr, whose values are saved in serialized Clinic objects
@@ -49,8 +53,17 @@ PASS_STAGES = {
     "DURING_REGION_IDENTIFICATION": 10,
     "AFTER_STRUCTURING": 11,
     "AFTER_SSA_LEVEL0_TRANSFORMATION": 12,
+    "BEFORE_STACK_SSA": 13,
 }
-NEW_PASS_STAGES = (OptimizationPassStage.AFTER_SSA_LEVEL0_TRANSFORMATION,)
+NEW_PASS_STAGES = (OptimizationPassStage.AFTER_SSA_LEVEL0_TRANSFORMATION, OptimizationPassStage.BEFORE_STACK_SSA)
+
+
+def _record_vvar_id(ids: list):
+    def record(clinic, *args, **kwargs):
+        ids.append(clinic.vvar_id_start)
+        raise ValueError("stop the decompilation")
+
+    return record
 
 
 class TestVMClinicStage(unittest.TestCase):
@@ -112,8 +125,9 @@ class TestVMClinicStage(unittest.TestCase):
             for pass_ in VM_FIRST_OPTIMIZATION_PASSES:
                 stack.enter_context(record(pass_, "_analyze", pass_.__name__))
             dec = proj.analyses.Decompiler(cfg.functions[0], cfg=cfg.model, **kwargs)
-        assert dec.codegen is not None
-        return calls, dec.clinic.optimization_scratch
+        if kwargs.get("fail_fast", True):
+            assert dec.codegen is not None
+        return calls, dec._optimization_scratch
 
     def test_lock_words_are_collected_right_after_register_ssa(self):
         steps = ("_transform_to_ssa_level0", "_stage_pre_ssa_level1_simplifications")
@@ -124,6 +138,55 @@ class TestVMClinicStage(unittest.TestCase):
         calls, scratch = self._steps(steps)
         assert calls == list(steps)
         assert "vm_lock_words" not in scratch
+
+    def test_vm_context_passes_run_right_before_stack_ssa(self):
+        steps = ("_eliminate_dead_stack_stores", "_simplify_function", "_transform_to_ssa_level1")
+        passes = ["VMContextGlobalForwarder", "VMContextStackSlotPromoter"]
+        for kwargs in ({"vm_deobfuscation": True}, {"preset": "vm"}):
+            calls, scratch = self._steps(steps, **kwargs)
+            at = calls.index("_transform_to_ssa_level1")
+            assert calls[at - 3 : at] == ["_eliminate_dead_stack_stores", *passes], kwargs
+            assert scratch["private_global_layout"] is not None and not scratch["private_global_layout"]
+        # Clinic simplifies the function again when a pass of this stage changes the graph
+        for changed in ((True, False), (False, True)):
+            with (
+                mock.patch.object(vm_context_passes, "forward_context_globals", return_value=changed[0]),
+                mock.patch.object(vm_context_passes, "promote_context_slots", return_value=changed[1]),
+            ):
+                calls, _ = self._steps(steps, preset="vm")
+            at = calls.index("_transform_to_ssa_level1")
+            assert calls[at - 4 : at] == ["_eliminate_dead_stack_stores", *passes, "_simplify_function"], changed
+        calls, scratch = self._steps(steps)
+        at = calls.index("_transform_to_ssa_level1")
+        assert calls[at - 1] == "_eliminate_dead_stack_stores"
+        assert "private_global_layout" not in scratch
+
+    def test_vm_context_passes_keep_their_vvar_ids(self):
+        ids = []
+
+        def forward(project, graph, manager, variable_map, scratch, func_addr, new_vvar_id, **kwargs):
+            ids.extend((new_vvar_id(), new_vvar_id()))
+            return False
+
+        def promote(graph, manager, scratch, func_addr, new_vvar_id, **kwargs):
+            ids.append(new_vvar_id())
+            return False
+
+        with (
+            mock.patch.object(vm_context_passes, "forward_context_globals", forward),
+            mock.patch.object(vm_context_passes, "promote_context_slots", promote),
+            mock.patch.object(Clinic, "_transform_to_ssa_level1", autospec=True, side_effect=_record_vvar_id(ids)),
+        ):
+            self._steps((), preset="vm", fail_fast=False)
+        assert ids[1:4] == [ids[0] + 1, ids[0] + 2, ids[0] + 3]
+        assert not OptimizationPass.KEEP_VVAR_IDS_WITHOUT_OUT_GRAPH
+
+    def test_clinic_drops_the_layout_of_an_earlier_run(self):
+        proj = angr.load_shellcode(b"\x31\xc0\xc3", "AMD64")
+        cfg = proj.analyses.CFGFast(normalize=True)
+        scratch = {"private_global_layout": object(), "other": 1}
+        proj.analyses.Clinic(cfg.functions[0], cfg=cfg.model, optimization_scratch=scratch, end_stage=ClinicStage(1))
+        assert scratch == {"other": 1}
 
     def test_vm_stage_runs_at_the_end_of_post_ssa_level1_simplifications(self):
         assert self._calls(True) == [

@@ -29,7 +29,6 @@ from angr.utils.ail import has_call
 from angr.utils.ssa import AILBlacklistExprTypeWalker
 
 from .ailgraph_walker import AILGraphWalker, RemoveNodeNotice
-from .dead_global_stores import CallGlobalReads
 from .equal_value_reuse import EqualValueReuser
 from .format_calls import FormatCallModel, find_defs_overwritten_by_calls
 from .frame_may_reads import frame_read_vvars
@@ -38,11 +37,10 @@ from .optimization_passes.duplicate_branch_merger import (
     merge_duplicate_branches,
 )
 from .optimization_passes.optimization_pass import OptimizationPassStage
-from .optimization_passes.vm_context_passes import LOCK_WORDS_KEY
+from .optimization_passes.vm_context_passes import forward_context_globals, promote_context_slots
 from .optimization_passes.vm_equivalent_definition_sinker import EquivalentDefinitionSinker
 from .peephole_optimizations.vm_variable_rotate import VariableRotateFromShifts, VariableRotateRewriter
 from .vm_canonical_forms import CanonicalFormResolver
-from .vm_context_globals import find_vm_context_layout, forward_vm_context_stores, promote_vm_context_slots
 from .vm_packed_slots import forward_packed_slot_reads
 
 l = logging.getLogger(name=__name__)
@@ -1491,51 +1489,30 @@ class VMDeobfuscationSimplifierMixin:
         return varid
 
     def _forward_vm_context_globals(self, merge_copies: bool = False) -> bool:
-        """
-        Forward the values stored into the global context of a devirtualized VM to the loads that read them.
-        See `vm_context_globals`.
-
-        :param merge_copies: Whether block copies that were specialized apart may join their predecessors. The
-                             Themida flag patterns expect the copies, so we only set it after the VM transforms.
-        """
         if not self.vm_deobfuscation or self._ail_graph is None:
             return False
-        if self._vm_context_layout is None:
-            # simplification removes the lock operations that identify the VM context, so we only find the layout once
-            self._vm_context_layout = find_vm_context_layout(
-                self.project, self._ail_graph, self.optimization_scratch.get(LOCK_WORDS_KEY, set())
-            )
-        if not self._vm_context_layout:
-            return False
-        call_reads = CallGlobalReads(self.project, self.variable_map)
-        forwarded = forward_vm_context_stores(
+        return forward_context_globals(
+            self.project,
             self._ail_graph,
-            self._vm_context_layout,
             self._ail_manager,
-            call_reads,
+            self.variable_map,
+            self.optimization_scratch,
             self.function.addr,
-            new_vvar_id=self._next_vvar_id,
-            named_vvars=self._vm_named_vvars,
+            self._next_vvar_id,
             merge_copies=merge_copies,
         )
-        return forwarded > 0
 
     def _promote_vm_context_slots(self, stack_addresses_only: bool = False) -> bool:
-        """
-        Turn the private VM context slots that forwarding cannot resolve into SSA variables. See `vm_context_globals`.
-        """
-        if not self.vm_deobfuscation or self._ail_graph is None or not self._vm_context_layout:
+        if not self.vm_deobfuscation or self._ail_graph is None:
             return False
-        promoted = promote_vm_context_slots(
+        return promote_context_slots(
             self._ail_graph,
-            self._vm_context_layout,
             self._ail_manager,
-            self._next_vvar_id,
+            self.optimization_scratch,
             self.function.addr,
-            named_vvars=self._vm_named_vvars,
+            self._next_vvar_id,
             stack_addresses_only=stack_addresses_only,
         )
-        return promoted > 0
 
     def _vm_deobfuscation_stage(self) -> None:
         """
