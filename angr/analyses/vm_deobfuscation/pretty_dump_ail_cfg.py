@@ -41,7 +41,7 @@ def filter_string_for_display(s):
     for ch in s.replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t"):
         char = ord(ch)
         if not is_printable(char):
-            ch = "\\x%0.2x" % char
+            ch = f"\\x{char:02x}"
         output += ch
     return output
 
@@ -359,7 +359,7 @@ class PrettyAilRegisterObj(PrettyAilTextObj):
     def create_subobjs(self, obj: ailment.expression.Register):
         size = obj.bits // 8
         reg_name = self.project.arch.register_size_names.get((obj.reg_offset, size))
-        self.add_text(reg_name if reg_name is not None else "reg_%d<%d>" % (obj.reg_offset, size))
+        self.add_text(reg_name if reg_name is not None else f"reg_{obj.reg_offset:d}<{size:d}>")
 
 
 class PrettyAilUnaryOpObj(PrettyAilTextObj):
@@ -396,7 +396,7 @@ class PrettyAilConvertObj(PrettyAilTextObj):
     """
 
     def create_subobjs(self, obj: ailment.expression.Convert):
-        self.add_text("Conv(%d->%d, " % (obj.from_bits, obj.to_bits))
+        self.add_text(f"Conv({obj.from_bits:d}->{obj.to_bits:d}, ")
         self.add_ailobj(obj.operand)
         self.add_text(")")
 

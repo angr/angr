@@ -9,6 +9,7 @@ tree together with :mod:`deobf_schema`.
 from __future__ import annotations
 
 import ast
+import contextlib
 import gzip
 import json
 import logging
@@ -338,7 +339,7 @@ class _Reader:
     def _node(self, enc, cfg_model):
         from angr.analyses.cfg.vm_cfg_node import VMCFGENode  # pylint:disable=import-outside-toplevel
 
-        node = VMCFGENode(
+        return VMCFGENode(
             self._addr(dec_int(enc["addr"])),
             enc["size"],
             cfg_model,
@@ -353,7 +354,6 @@ class _Reader:
             is_syscall=enc["is_syscall"],
             name=enc["name"],
         )
-        return node
 
     def _block_id(self, enc):
         if enc is None:
@@ -628,10 +628,8 @@ class _Reader:
                 enc["stmt_idx"],
                 self._block_id(enc["block_id"]),
             )
-        try:
+        with contextlib.suppress(AttributeError):
             _vm_state(self.project).enc_stmt_addr_to_original = enc_addr_map
-        except AttributeError:
-            pass
 
         if self._realigned_imarks:
             _l.info(
@@ -939,7 +937,7 @@ def _script_namespace(script):
             if not isinstance(stmt, keep):
                 continue
             try:
-                exec(compile(ast.Module([stmt], []), script, "exec"), ns)  # pylint:disable=exec-used
+                exec(compile(ast.Module([stmt], []), script, "exec"), ns)  # noqa: S102  # pylint:disable=exec-used
             except Exception as ex:  # pylint:disable=broad-except
                 _l.warning("%s:%d: skipped while loading script classes: %r", script, stmt.lineno, ex)
         _SCRIPT_NAMESPACES[key] = ns

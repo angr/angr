@@ -29,10 +29,7 @@ def _scan(obj, tmps, regs):
     if isinstance(obj, pyvex.expr.Get):
         regs.append((obj.offset, pyvex.get_type_size(obj.ty) // 8))
         return True
-    if isinstance(obj, pyvex.expr.GetI):
-        ok = False
-    else:
-        ok = True
+    ok = not isinstance(obj, pyvex.expr.GetI)
     for k in type(obj).__slots__:
         v = getattr(obj, k, None)
         if isinstance(v, pyvex.expr.IRExpr):
