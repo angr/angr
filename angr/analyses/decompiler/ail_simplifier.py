@@ -3031,7 +3031,9 @@ class AILSimplifier(Analysis):
         # when we do not remove dead memory definitions, only stores used as explicit call arguments are removable
         variadic_reads = self._unresolved_variadic_call_reads(blocks) if self._remove_dead_memdefs else set()
         # stack variables that are read through frame pointers that stack SSA did not resolve
-        self._frame_read_vvar_ids = self._frame_reads(blocks) if self._remove_dead_memdefs else set()
+        self._frame_read_vvar_ids = (
+            self._frame_reads(blocks) if self._remove_dead_memdefs and self._vm_deobfuscation else set()
+        )
         variadic_reads |= self._frame_read_vvar_ids
         # The versions of stack variables that a call may read before the call writes them through an escaped
         # address. No vvar use records these reads.

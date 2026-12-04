@@ -482,6 +482,17 @@ class TestFrameReadNotMovedPastSlotDefinition(unittest.TestCase):
         store = next(s for s in stmts if isinstance(s, Store))
         assert "Load" in str(store.data), stmts
 
+    @staticmethod
+    def _defines(stmts, varid: int) -> bool:
+        return any(isinstance(s, Assignment) and getattr(s.dst, "varid", None) == varid for s in stmts)
+
+    def test_a_dead_slot_that_a_frame_address_may_read_stays(self):
+        # nothing uses the version of s-0x20, and the load may read s-0x20
+        assert self._defines(self._fold(-0x60), 11)
+
+    def test_outside_a_devirtualized_vm_the_dead_slot_is_removed(self):
+        assert not self._defines(self._fold(-0x60, vm=False), 11)
+
 
 class TestFrameReadCaches(unittest.TestCase):
     @staticmethod
