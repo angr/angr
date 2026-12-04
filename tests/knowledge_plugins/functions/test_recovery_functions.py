@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import unittest
+from unittest import mock
 
 import networkx
 
@@ -177,6 +178,48 @@ class TestRecoveryFunctions(unittest.TestCase):
         rec._add_transition_to(0x1000, _spec(0x1004, 4), _spec(0x1008, 4))
         assert set(func.block_addrs_set) == {0x1000, 0x1004, 0x1008}
         assert set(func.graph.successors(b)) == {func.get_node(0x1008)}
+
+    def test_store_creates_plain_functions_without_views(self):
+        proj = angr.Project(FAUXWARE, auto_load_libs=False)
+        # neither address has a symbol
+        fa, fb = 0x4007E3, 0x400903
+
+        def describe(func):
+            return (
+                func.name,
+                func.is_default_name,
+                func.binary_name,
+                func.is_plt,
+                func.is_syscall,
+                func.is_simprocedure,
+                func.returning,
+                func.normalized,
+                func.calling_convention,
+                func.prototype,
+                func.from_signature,
+                func.tags,
+                _graph_state(func),
+            )
+
+        with mock.patch.object(RecoveryFunctionManager, "_lazy_views", False):
+            eager = RecoveryFunctionManager(proj.kb)
+        _drive(eager, fa, fb)
+        lazy = RecoveryFunctionManager(proj.kb)
+        _drive(lazy, fa, fb)
+
+        # the first function in an object fills the caches of the index, so Python creates it
+        assert set(eager._views) == {fa, fb}
+        assert set(lazy._views) == {fa}
+        assert list(lazy) == list(eager)
+
+        converted_lazy, converted_eager = lazy.to_function_manager(), eager.to_function_manager()
+        for addr in eager:
+            assert describe(converted_lazy.get_by_addr(addr)) == describe(converted_eager.get_by_addr(addr))
+        assert fb not in lazy._views
+        assert [func.addr for func in lazy.get_by_name(f"sub_{fb:x}")] == [fb]
+        assert fb in lazy._views
+        for addr in eager:
+            assert describe(lazy.get_by_addr(addr)) == describe(eager.get_by_addr(addr))
 
     def test_cfgfast_uses_and_drops_the_store(self):
         proj = angr.Project(FAUXWARE, auto_load_libs=False)

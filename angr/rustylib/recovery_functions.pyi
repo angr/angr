@@ -1,6 +1,7 @@
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from typing import Any
 
+from .function_core import FunctionIndex
 from .function_graph import FunctionGraph, NodeKind
 
 LOG_REGISTER: int
@@ -27,6 +28,13 @@ class RecoveryFunctions:
 
     def __init__(self) -> None: ...
     def set_factory(self, factory: Callable[[int, bool], None]) -> None: ...
+    def set_plain_factory(
+        self,
+        labels: Container[int],
+        hooks: Container[int],
+        is_syscall_addr: Callable[[int], bool],
+        index: FunctionIndex,
+    ) -> None: ...
     def create(self, addr: int) -> FunctionGraph: ...
     def import_record(
         self,
