@@ -256,7 +256,7 @@ def _arch_ctx(cfg: CFGFast) -> dict[str, Any]:
         "ftop": registers.get("ftop") if arch.name in ("X86", "AMD64") else None,
         "initial_sp": arch.initial_sp,
         "memory_be": arch.memory_endness == Endness.BE,
-        "base_reg": {k: v[0] for k, v in arch.subregister_map.items() if isinstance(k, int)},
+        "base_reg": {k: v for k, v in arch.subregister_map.items() if isinstance(k, int)},
         "registers": registers,
         "register_names": dict(arch.register_names),
         "default_clobbers": default_clobbers,
