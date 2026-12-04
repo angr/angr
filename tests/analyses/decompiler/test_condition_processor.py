@@ -121,6 +121,28 @@ class TestConditionProcessor(TestCase):
         back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(int_neg))
         assert isinstance(back, UnaryOp) and back.op == "Neg", back
 
+    def test_float_comparisons_are_claripy_float_operations(self):
+        arch = archinfo.ArchAMD64()
+        cp = ConditionProcessor(arch, ailment.Manager())
+        x, y = _vvar(1, 64, 16), _vvar(2, 64, 24)
+        for op in ("CmpEQF", "CmpNEF", "CmpLTF", "CmpLEF", "CmpGTF", "CmpGEF"):
+            for rhs in (y, Const(3, 1.5, 64), Const(None, 1.5, 64)):
+                cmp = BinaryOp(4, op, [x, rhs], False, bits=1)
+                ast = cp.claripy_ast_from_ail_condition(cmp)
+                assert "fp" in repr(ast), ast
+                back = cp.convert_claripy_bool_ast(ast)
+                assert back.likes(cmp), back
+        # the negation of an ordering is not the opposite ordering: both are false on a NaN
+        lt = cp.claripy_ast_from_ail_condition(BinaryOp(5, "CmpLTF", [x, y], False, bits=1))
+        ge = cp.claripy_ast_from_ail_condition(BinaryOp(6, "CmpGEF", [x, y], False, bits=1))
+        assert not claripy.is_true(claripy.Or(lt, ge))
+        assert claripy.is_false(claripy.And(lt, claripy.Not(lt)))
+        # x != x is the NaN test
+        nan = BinaryOp(7, "CmpNEF", [x, x], False, bits=1)
+        ast = cp.claripy_ast_from_ail_condition(nan)
+        assert not claripy.is_false(ast)
+        assert cp.convert_claripy_bool_ast(ast).likes(nan)
+
     def test_float_arithmetic_is_not_integer_arithmetic(self):
         # x < 3.0f * 0.5f: multiplying the bit patterns of the two constants as integers gives 0
         arch = archinfo.ArchAMD64()
