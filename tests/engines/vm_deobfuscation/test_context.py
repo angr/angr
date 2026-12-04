@@ -4,6 +4,8 @@ from __future__ import annotations
 
 __package__ = __package__ or "tests.engines.vm_deobfuscation"  # pylint:disable=redefined-builtin
 
+import ast
+import pathlib
 import pickle
 import unittest
 from collections import defaultdict
@@ -11,7 +13,7 @@ from collections import defaultdict
 import pyvex
 
 import angr
-from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
+from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation, _knob_bool, _knob_int
 from angr.engines.vm_deobfuscation.context import (
     CONTEXT_FIELDS,
     KNOB_DEFAULTS,
@@ -60,9 +62,56 @@ _PROJECT_DEFAULTS = {
     "synthetic_irsbs": {},
 }
 
+# file -> the attributes that the file reads from the project with `getattr` and that are not tuning options
+_NON_KNOB_PROJECT_READS = {
+    # `vm_context` reaches the knowledge base through the factory of the project
+    "engines/vm_deobfuscation/context.py": {"factory", "__dict__"},
+    # the dump writer saves these attributes of the stock Project
+    "analyses/vm_deobfuscation/deobf_writer.py": {"selfmodifying_code", "use_sim_procedures", "_sim_procedures"},
+}
+
 
 def _project():
     return angr.load_shellcode(b"\xc3", "amd64")
+
+
+def _is_project(expr) -> bool:
+    if isinstance(expr, ast.Name):
+        return expr.id in {"project", "proj", "_project"}
+    if isinstance(expr, ast.Attribute):
+        return expr.attr in {"project", "_project"}
+    # getattr(x, "project", None)
+    return (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Name)
+        and expr.func.id == "getattr"
+        and len(expr.args) >= 2
+        and isinstance(expr.args[1], ast.Constant)
+        and expr.args[1].value == "project"
+    )
+
+
+def _project_getattr_reads():
+    """
+    Yield the file, the line and the attribute name of each `getattr(project, "name", ...)` call in the files of angr
+    that mention VM deobfuscation.
+    """
+    root = pathlib.Path(angr.__file__).parent
+    for path in sorted(root.rglob("*.py")):
+        relative = path.relative_to(root).as_posix()
+        source = path.read_text()
+        if "vm_deob" not in relative and "symbolizer" not in relative and "vm_deob" not in source:
+            continue
+        for node in ast.walk(ast.parse(source)):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "getattr"
+                and len(node.args) >= 2
+                and isinstance(node.args[1], ast.Constant)
+                and _is_project(node.args[0])
+            ):
+                yield relative, node.lineno, node.args[1].value
 
 
 class TestVMDeobfuscationContext(unittest.TestCase):
@@ -149,6 +198,53 @@ class TestVMDeobfuscationContext(unittest.TestCase):
         proj.ctf_vpc_max_index = 5
         assert knob(proj, "ctf_vpc_max_index") == 5
         assert CONTEXT_FIELDS.isdisjoint(KNOB_DEFAULTS)
+
+    def test_every_knob_reads_the_project_attribute_or_the_default(self):
+        proj = _project()
+        assert len(KNOB_DEFAULTS) == 110
+        for name, default in KNOB_DEFAULTS.items():
+            assert not hasattr(proj, name), name
+            assert knob(proj, name) is default, name
+            value = object()
+            setattr(proj, name, value)
+            assert knob(proj, name) is value, name
+            assert knob(proj, name, default=1) is value, name
+
+    def test_knob_takes_the_default_of_the_caller(self):
+        proj = _project()
+        assert knob(proj, "ctf_dynamic_entropy_delta_threshold") is None
+        assert knob(proj, "ctf_dynamic_entropy_delta_threshold", default=0.1) == 0.1
+        with self.assertRaises(KeyError):
+            knob(proj, "not_a_knob", default=0)
+
+    def test_knob_coercions(self):
+        proj = _project()
+        assert _knob_bool(proj, "vm_deob_draw_graphs") is True
+        assert _knob_bool(proj, "vm_deob_draw_final_svg") is False
+        assert _knob_bool(None, "vm_deob_gc_freeze_passes") is True
+        for value, expected in (("0", False), ("off", False), ("No", False), ("", False), ("1", True), (0, False)):
+            proj.vm_deob_draw_graphs = value
+            assert _knob_bool(proj, "vm_deob_draw_graphs") is expected, value
+        assert _knob_int(proj, "vm_deobf_post_sp_cleanup_dae_iterations") == 25
+        assert _knob_int(None, "vm_deobf_post_store_load_dae_iterations") == 5
+        proj.vm_deobf_post_local_memory_dae_iterations = None
+        assert _knob_int(proj, "vm_deobf_post_local_memory_dae_iterations") == 15
+        proj.vm_deobf_post_local_memory_dae_iterations = "3"
+        assert _knob_int(proj, "vm_deobf_post_local_memory_dae_iterations") == 3
+
+    def test_project_attributes_are_read_as_declared_knobs(self):
+        reads = list(_project_getattr_reads())
+        undeclared = [
+            f"{path}:{lineno}: {name}"
+            for path, lineno, name in reads
+            if name not in KNOB_DEFAULTS and name not in _NON_KNOB_PROJECT_READS.get(path, ())
+        ]
+        assert not undeclared, undeclared
+        # every entry of the allow-list is still in use
+        seen = {(path, name) for path, _, name in reads}
+        for path, names in _NON_KNOB_PROJECT_READS.items():
+            for name in names:
+                assert (path, name) in seen, (path, name)
 
 
 if __name__ == "__main__":

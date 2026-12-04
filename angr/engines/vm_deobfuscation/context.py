@@ -162,6 +162,8 @@ def existing_vm_context(project) -> VMDeobfuscationContext | None:
 
 # the default of each tuning option that `knob` reads
 KNOB_DEFAULTS: dict[str, Any] = {
+    # The reader of this tuning option passes its own default, which is derived from `ctf_entropy_delta_threshold`.
+    "ctf_dynamic_entropy_delta_threshold": None,
     "ctf_dynamic_region_size": 0x1000,
     "ctf_entropy_delta_threshold": 0.75,
     "ctf_vpc_allow_codeptr": False,
@@ -229,6 +231,7 @@ KNOB_DEFAULTS: dict[str, Any] = {
     "ctf_vpc_sticky_stack_store_ptr_source": True,
     "ctf_vpc_use_locked_regions": True,
     "ctf_vpc_verify_eval_cache": False,
+    "enable_pre_decompilation_vex_simplifications": False,
     "enable_rep_movsb_shortcut": False,
     "symbolizer_cache_evals": True,
     "symbolizer_eval_cache_size": 200000,
@@ -238,19 +241,50 @@ KNOB_DEFAULTS: dict[str, Any] = {
     "vip_candidate_use_score_slack": 24,
     "vip_discarded_value_filter": True,
     "vip_popped_value_filter": True,
+    "vm_deob_bas_block_fixpoint": True,
+    "vm_deob_block_memo": True,
     "vm_deob_block_memo_passes": None,
     "vm_deob_clobber_volatile": False,
+    "vm_deob_concretize_cache": True,
+    "vm_deob_converge_loops": True,
+    "vm_deob_copy_irsbs_on_model_rebuild": False,
+    "vm_deob_dae_block_fixpoint": True,
+    "vm_deob_dae_first_overwrite": True,
+    "vm_deob_dae_syntactic_prepass": True,
+    "vm_deob_draw_final_svg": False,
+    "vm_deob_draw_graphs": True,
+    "vm_deob_dump_cfg_pickles": False,
     "vm_deob_dump_only": False,
     "vm_deob_dump_path": None,
     "vm_deob_entry_seeds": True,
+    "vm_deob_exploration_memo": True,
+    "vm_deob_exploration_memo_max_growth_gb": None,
+    "vm_deob_exploration_memo_max_records": None,
+    "vm_deob_exploration_memo_min_available_gb": None,
+    "vm_deob_exploration_memo_single_replay": False,
     "vm_deob_fold_concrete_tmps": True,
+    "vm_deob_gc_freeze_passes": True,
+    "vm_deob_join_whole_chains": True,
+    "vm_deob_skip_unchanged_nodes": True,
+    "vm_deob_skip_unchanged_passes": True,
+    "vm_deob_store_load_block_fixpoint": True,
     "vm_deob_symbolizer_skip_once_only_inputs": True,
+    "vm_deob_whole_dae_untracked_tmps": True,
+    "vm_deobf_post_local_memory_dae_iterations": 15,
+    "vm_deobf_post_sp_cleanup_dae_iterations": 25,
+    "vm_deobf_post_store_load_dae_iterations": 5,
 }
 
 
-def knob(project, name: str):
+_DECLARED_DEFAULT = object()
+
+
+def knob(project, name: str, default=_DECLARED_DEFAULT):
     """
     Get the value of a tuning option of VM deobfuscation, which is the attribute `name` of the project when the
     caller set this attribute, and the default of the tuning option otherwise.
+
+    :param default: The default to use instead of the default in `KNOB_DEFAULTS`.
     """
-    return getattr(project, name, KNOB_DEFAULTS[name])
+    declared = KNOB_DEFAULTS[name]
+    return getattr(project, name, declared if default is _DECLARED_DEFAULT else default)

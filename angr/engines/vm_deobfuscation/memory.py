@@ -39,6 +39,7 @@ from angr.storage.memory_mixins import (
 )
 from angr.storage.memory_object import SimLabeledMemoryObject, SimMemoryObject
 
+from .context import knob
 from .eval_top_merger_mixin import EvalTopMergerMixin
 
 l = logging.getLogger(name=__name__)
@@ -355,7 +356,7 @@ class VMPagedMemoryMixin(PagedMemoryMixin):
         """
         # We decide once per distinct AST.
         # Set `project.vm_deob_concretize_cache` to False to solve every page entry.
-        decisions = {} if getattr(getattr(state, "project", None), "vm_deob_concretize_cache", True) else None
+        decisions = {} if knob(getattr(state, "project", None), "vm_deob_concretize_cache") else None
         for pageno in pages._pages:
             page = pages._get_page(pageno, writing=True)
             for offset in sorted(page.stored_offset):

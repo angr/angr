@@ -2165,10 +2165,10 @@ class VMPointerTrackingMixin(VEXMixin):
             return cached
 
         text_entropy = self._ctf_text_entropy()
-        delta_threshold = getattr(
+        delta_threshold = knob(
             self.project,
             "ctf_dynamic_entropy_delta_threshold",
-            min(knob(self.project, "ctf_entropy_delta_threshold"), 0.10),
+            default=min(knob(self.project, "ctf_entropy_delta_threshold"), 0.10),
         )
         regions = []
 

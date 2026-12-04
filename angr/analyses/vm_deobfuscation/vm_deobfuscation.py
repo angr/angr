@@ -708,15 +708,15 @@ time_distribution = defaultdict(list)
 depth = 0
 
 
-def _project_int_attr(project, name, default):
-    value = getattr(project, name, default) if project is not None else default
+def _knob_int(project, name):
+    value = knob(project, name)
     if value is None:
-        return default
+        return KNOB_DEFAULTS[name]
     return int(value)
 
 
-def _project_bool_attr(project, name, default):
-    value = getattr(project, name, default) if project is not None else default
+def _knob_bool(project, name):
+    value = knob(project, name)
     if isinstance(value, str):
         return value.lower() not in {"", "0", "false", "no", "off"}
     return bool(value)
@@ -779,7 +779,7 @@ def skip_if_unchanged(func):
 
     @wraps(func)
     def wrapper(self, cfg, *args, **kwargs):
-        if not _project_bool_attr(self.project, "vm_deob_skip_unchanged_passes", True):
+        if not _knob_bool(self.project, "vm_deob_skip_unchanged_passes"):
             return func(self, cfg, *args, **kwargs)
 
         seen = self._pass_seen.get(func.__name__)
@@ -831,7 +831,7 @@ def _call_with_frozen_heap(func, args, kwargs):
     if (
         _gc_frozen
         or func.__name__ in _GC_COLLECTING_PASSES
-        or not _project_bool_attr(getattr(self, "project", None), "vm_deob_gc_freeze_passes", True)
+        or not _knob_bool(getattr(self, "project", None), "vm_deob_gc_freeze_passes")
     ):
         return func(*args, **kwargs)
     _gc_frozen = True
@@ -1174,9 +1174,8 @@ class VMDeobfuscation(Analysis):
         self.artifacts = artifact_store_for(self.project, artifacts_dir)
         self.hook_other_functions = hook_other_functions
         self.remove_vmp_semantically_same_branch = remove_vmp_semantically_same_branch
-        self.enable_pre_decompilation_vex_simplifications = (
-            enable_pre_decompilation_vex_simplifications
-            or _project_bool_attr(self.project, "enable_pre_decompilation_vex_simplifications", False)
+        self.enable_pre_decompilation_vex_simplifications = enable_pre_decompilation_vex_simplifications or _knob_bool(
+            self.project, "enable_pre_decompilation_vex_simplifications"
         )
 
         for state in (start_state, symbolizer_start_state, verification_state):
@@ -1335,9 +1334,6 @@ class VMDeobfuscation(Analysis):
         # defaults to 30000. `vm_deob_exploration_memo_max_growth_gb` limits the RSS growth of this process. It defaults
         # to 16, and 0 means unbounded. `vm_deob_exploration_memo_min_available_gb` is a machine-wide floor that
         # defaults to `min(32, MemTotal/4)`.
-        def _memo_option(attr, default=None):
-            return getattr(self.project, attr, default)
-
         def _gb(value):
             return int(float(value) * 2**30) if value not in (None, "") else None
 
@@ -1345,8 +1341,8 @@ class VMDeobfuscation(Analysis):
         # with `symbolize_loop_heads`, symbolizer passes run after the counted passes until no VM loop has an untried
         # head
         loop_head_mode = symbolize_loop_heads and _resume_full_cfg is None
-        memo_on = max_symbolizer_iterations > 1 and _project_bool_attr(self.project, "vm_deob_exploration_memo", True)
-        single_replay = _memo_option("vm_deob_exploration_memo_single_replay", False)
+        memo_on = max_symbolizer_iterations > 1 and _knob_bool(self.project, "vm_deob_exploration_memo")
+        single_replay = knob(self.project, "vm_deob_exploration_memo_single_replay")
         if isinstance(single_replay, str):
             single_replay = single_replay.lower() not in {"", "0", "false", "no", "off"}
         if memo_on and not ExplorationMemo.wanted(max_symbolizer_iterations, single_replay):
@@ -1354,11 +1350,11 @@ class VMDeobfuscation(Analysis):
                 "exploration memo off: only one replay pass (max_symbolizer_iterations=%d)", max_symbolizer_iterations
             )
         elif memo_on:
-            max_records = _memo_option("vm_deob_exploration_memo_max_records")
+            max_records = knob(self.project, "vm_deob_exploration_memo_max_records")
             self._exploration_memo = ExplorationMemo(
-                min_available=_gb(_memo_option("vm_deob_exploration_memo_min_available_gb")),
+                min_available=_gb(knob(self.project, "vm_deob_exploration_memo_min_available_gb")),
                 max_records=int(max_records) if max_records not in (None, "") else None,
-                max_growth=_gb(_memo_option("vm_deob_exploration_memo_max_growth_gb")),
+                max_growth=_gb(knob(self.project, "vm_deob_exploration_memo_max_growth_gb")),
             )
         # THe symbolizer should be run till all branches are explored.. Constant loops determine this
         tried_heads = set()  # all block ids that we have symbolized at so far
@@ -1857,7 +1853,7 @@ class VMDeobfuscation(Analysis):
 
         self.draw_graph_flag = True
 
-        if _project_bool_attr(self.project, "vm_deob_draw_final_svg", False):
+        if _knob_bool(self.project, "vm_deob_draw_final_svg"):
             self.draw_graph(
                 new_cfg, self.artifacts.path("final_result.svg"), without_insts=False, super_graph_only=False
             )
@@ -2008,7 +2004,7 @@ class VMDeobfuscation(Analysis):
         Check whether `pass_name` already examined this block without changing it, and nothing has changed the block
         since.
         """
-        if not _project_bool_attr(self.project, "vm_deob_skip_unchanged_nodes", True):
+        if not _knob_bool(self.project, "vm_deob_skip_unchanged_nodes"):
             return False
         seen = self._node_seen.get((pass_name, node))
         return seen is not None and seen[0] == self._coarse_epoch and seen[1] >= self._node_dirty.get(node, -1)
@@ -2041,7 +2037,7 @@ class VMDeobfuscation(Analysis):
         We return None when `project.vm_deob_block_memo` is False, when the pass is not in
         `project.vm_deob_block_memo_passes`, or when the block holds IR that the key cannot describe.
         """
-        if not _project_bool_attr(self.project, "vm_deob_block_memo", True):
+        if not _knob_bool(self.project, "vm_deob_block_memo"):
             return None
         passes = knob(self.project, "vm_deob_block_memo_passes") or self._BLOCK_MEMO_PASSES
         if pass_name not in passes:
@@ -2057,7 +2053,7 @@ class VMDeobfuscation(Analysis):
         Check whether the round that just ran changed nothing.
         Set `project.vm_deob_converge_loops` to False to keep running the full fixed counts.
         """
-        return not self._pass_changed and _project_bool_attr(self.project, "vm_deob_converge_loops", True)
+        return not self._pass_changed and _knob_bool(self.project, "vm_deob_converge_loops")
 
     def _note_round_cap(self, loop, cap):
         """Warn when a simplification loop ran all `cap` rounds and the last round still changed the CFG."""
@@ -2624,7 +2620,7 @@ class VMDeobfuscation(Analysis):
             # These pickles are debugging snapshots. Nothing in the pipeline or in PUSHAN-evaluation reads the
             # snapshots back. The commented-out LOAD call sites need the snapshots, so we keep an option to turn
             # the snapshots on.
-            if not _project_bool_attr(self.project, "vm_deob_dump_cfg_pickles", False):
+            if not _knob_bool(self.project, "vm_deob_dump_cfg_pickles"):
                 return cfg
             try:
                 with open(pickled_file_name, "wb") as final_cfg_pickle:
@@ -3859,7 +3855,7 @@ class VMDeobfuscation(Analysis):
         new_model = cfg
         # Joining a whole chain into its head joins blocks in a different order than joining one pair per round, so
         # the tmp numbers and the vvar ids of the output differ from `vm_deob_join_whole_chains=False`.
-        whole_chains = _project_bool_attr(self.project, "vm_deob_join_whole_chains", True)
+        whole_chains = _knob_bool(self.project, "vm_deob_join_whole_chains")
 
         for node in list(new_model.graph.nodes()):
             if whole_chains:
@@ -4839,21 +4835,21 @@ class VMDeobfuscation(Analysis):
             cfg,
             proj,
             keep_sp_changes_dae=keep_sp_changes_dae,
-            iterations=_project_int_attr(proj, "vm_deobf_post_sp_cleanup_dae_iterations", 25),
+            iterations=_knob_int(proj, "vm_deobf_post_sp_cleanup_dae_iterations"),
         )
         cfg = self.remove_redundant_store_load(cfg, proj, start_state=start_state)
         cfg = self.run_post_sp_cleanup_dae(
             cfg,
             proj,
             keep_sp_changes_dae=keep_sp_changes_dae,
-            iterations=_project_int_attr(proj, "vm_deobf_post_store_load_dae_iterations", 5),
+            iterations=_knob_int(proj, "vm_deobf_post_store_load_dae_iterations"),
         )
         cfg = self.remove_conservative_local_memory_redundancies(cfg)
         cfg = self.run_post_sp_cleanup_dae(
             cfg,
             proj,
             keep_sp_changes_dae=keep_sp_changes_dae,
-            iterations=_project_int_attr(proj, "vm_deobf_post_local_memory_dae_iterations", 15),
+            iterations=_knob_int(proj, "vm_deobf_post_local_memory_dae_iterations"),
         )
         return self.remove_segment_selector_vex_inst(cfg)
 
@@ -5564,7 +5560,7 @@ class VMDeobfuscation(Analysis):
 
             # Forwarding a load can resolve the address of a later load, for example a VM stack pointer that is kept in
             # a stack slot. We repeat on the rewritten block.
-            block_fixpoint = _project_bool_attr(self.project, "vm_deob_store_load_block_fixpoint", True)
+            block_fixpoint = _knob_bool(self.project, "vm_deob_store_load_block_fixpoint")
             cur_irsb = node.irsb
             changed = False
             for _ in range(_BLOCK_FIXPOINT_ROUNDS):
@@ -5641,7 +5637,7 @@ class VMDeobfuscation(Analysis):
         # only register and memory definitions are candidates below, so we do not track tmps by default
         rd = self.project.analyses.ReachingDefinitions(
             subject=Subject((dsa_new_model.graph, start_node)),
-            track_tmps=not _project_bool_attr(self.project, "vm_deob_whole_dae_untracked_tmps", True),
+            track_tmps=not _knob_bool(self.project, "vm_deob_whole_dae_untracked_tmps"),
             track_consts=False,
             max_iterations=3,
             observation_points=leaf_nodes_list,
@@ -5829,10 +5825,10 @@ class VMDeobfuscation(Analysis):
                 continue
             _clean_epoch, _clean_counter = self._coarse_epoch, self._change_counter
 
-            block_fixpoint = _project_bool_attr(self.project, "vm_deob_dae_block_fixpoint", True)
-            first_overwrite = _project_bool_attr(self.project, "vm_deob_dae_first_overwrite", True)
+            block_fixpoint = _knob_bool(self.project, "vm_deob_dae_block_fixpoint")
+            first_overwrite = _knob_bool(self.project, "vm_deob_dae_first_overwrite")
             cur_irsb = node.irsb
-            if block_fixpoint and _project_bool_attr(self.project, "vm_deob_dae_syntactic_prepass", True):
+            if block_fixpoint and _knob_bool(self.project, "vm_deob_dae_syntactic_prepass"):
                 pre_dead = syntactically_dead_statements(node.irsb, proj.arch.sp_offset, proj.arch.bytes)
                 if pre_dead:
                     cur_irsb = pyvex.IRSB.empty_block(
@@ -6297,7 +6293,7 @@ class VMDeobfuscation(Analysis):
                 # We fold each block to a fixpoint. A statement whose operand was rewritten in this round is folded
                 # against the rewritten operand in the next round.
                 cur_irsb = node.irsb
-                block_fixpoint = _project_bool_attr(self.project, "vm_deob_bas_block_fixpoint", True)
+                block_fixpoint = _knob_bool(self.project, "vm_deob_bas_block_fixpoint")
                 all_changed = set()
                 for _ in range(_BAS_BLOCK_ROUNDS):
                     cur_block = angr.Block(cur_irsb.addr, project=proj, vex=cur_irsb)
@@ -6804,7 +6800,7 @@ class VMDeobfuscation(Analysis):
 
         # All four call sites drop the source graph afterwards, so the new nodes take over the IRSBs of the source
         # graph by default. `irsb_owned` keeps VMCFGENode from cloning the IRSBs again.
-        copy_irsbs = _project_bool_attr(self.project, "vm_deob_copy_irsbs_on_model_rebuild", False)
+        copy_irsbs = _knob_bool(self.project, "vm_deob_copy_irsbs_on_model_rebuild")
         # an exploration-memo record keeps the IRSB of its node, which the next pass must see unedited
         memo = getattr(self, "_exploration_memo", None)
         memo_held = memo.irsb_clone_ids() if memo is not None else ()
@@ -6989,7 +6985,7 @@ class VMDeobfuscation(Analysis):
         if not self.draw_graph_flag:
             l.debug("skip graph drawing")
             return
-        if not _project_bool_attr(self.project, "vm_deob_draw_graphs", True):
+        if not _knob_bool(self.project, "vm_deob_draw_graphs"):
             return
         no_nodes = 0
         l.debug("saving graph %s", filename)
@@ -7049,6 +7045,6 @@ class VMDeobfuscation(Analysis):
 
 
 from angr.analyses import AnalysesHub
-from angr.engines.vm_deobfuscation.context import knob, vm_context
+from angr.engines.vm_deobfuscation.context import KNOB_DEFAULTS, knob, vm_context
 
 AnalysesHub.register_default("VMDeobfuscation", VMDeobfuscation)
