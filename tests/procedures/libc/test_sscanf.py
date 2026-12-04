@@ -196,6 +196,13 @@ class TestSscanf(unittest.TestCase):
         # simplifier cannot cancel must still be parsed, and not reported as a symbolic pointer.
         self._sscanf_through_replacements(lambda y: (y << 1) - y * 2, True)
 
+    def test_sscanf_replacement_solver_symbolic_fmt_ptr(self):
+        p = angr.load_shellcode(b"\x90", arch="amd64")
+        state = p.factory.blank_state(add_options={angr.sim_options.REPLACEMENT_SOLVER})
+        sscanf = angr.SIM_PROCEDURES["libc"]["sscanf"]()
+        with self.assertRaises(angr.errors.SimProcedureError):
+            sscanf.execute(state, arguments=[0x100000, angr.claripy.BVS("fmt", 64), 0x300000])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -762,9 +762,6 @@ class FormatParser(SimProcedure):
                     conc_fmtstr_ptr = claripy.BVV(values[0], conc_fmtstr_ptr.size())
             if not self.state.solver.symbolic(conc_fmtstr_ptr):
                 fmtstr_ptr = conc_fmtstr_ptr
-            else:
-                l.warning("Symbolic pointer to (format) string; continuing execution")
-                return "symbolic pointer"
 
         if self.state.solver.symbolic(fmtstr_ptr):
             raise SimProcedureError("Symbolic pointer to (format) string :(")
