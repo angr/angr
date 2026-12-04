@@ -715,13 +715,14 @@ class AILSimplifier(Analysis):
             self._rebuild_func_graph()
             self._clear_cache()
 
-        _l.debug("Propagating flag bits into conditional jumps")
-        flag_bits_propagated = self._propagate_flag_bits_into_conditions()
-        self.simplified |= flag_bits_propagated
-        if flag_bits_propagated:
-            _l.debug("... flag bits propagated")
-            self._rebuild_func_graph()
-            self._clear_cache()
+        if self._vm_deobfuscation:
+            _l.debug("Propagating flag bits into conditional jumps")
+            flag_bits_propagated = self._propagate_flag_bits_into_conditions()
+            self.simplified |= flag_bits_propagated
+            if flag_bits_propagated:
+                _l.debug("... flag bits propagated")
+                self._rebuild_func_graph()
+                self._clear_cache()
 
         _l.debug("Removing dead assignments")
         r = self._iteratively_remove_dead_assignments()

@@ -57,7 +57,7 @@ class TestFlagBitsIntoConditions(unittest.TestCase):
             value = self._op("Or", value, t, 64)
         return value
 
-    def _cond(self, mask):
+    def _cond(self, mask, vm_deobfuscation=True):
         flags = VirtualVariable(next(self.idx), 2, 64, VirtualVariableCategory.TMP, oident=2)
         use = lambda: VirtualVariable(next(self.idx), 2, 64, VirtualVariableCategory.TMP, oident=2)
         test = self._op(
@@ -85,6 +85,7 @@ class TestFlagBitsIntoConditions(unittest.TestCase):
             func_graph=graph,
             ail_manager=ailment.Manager(),
             remove_dead_memdefs=False,
+            vm_deobfuscation=vm_deobfuscation,
         )
         return next(b for b in simp.func_graph if b.addr == 0x401000).statements[-1]
 
@@ -97,6 +98,10 @@ class TestFlagBitsIntoConditions(unittest.TestCase):
         cond = str(self._cond(64).condition)
         assert "vvar_2" not in cond
         assert "CmpEQ 5" in cond and "CmpLT" not in cond and "38505" not in cond
+
+    def test_stock_flag_test_reads_the_flags_value(self):
+        cond = str(self._cond(64, vm_deobfuscation=False).condition)
+        assert "vvar_2" in cond and "CmpEQ 5" not in cond
 
     def test_sign_flag_test_reads_its_term(self):
         cond = str(self._cond(128).condition)
