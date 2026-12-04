@@ -4160,7 +4160,7 @@ class Clinic(Analysis, Serializable):
                 self._set_expr_variable(expr, var, offset)
             else:
                 for operand in expr.operands:
-                    if expr.floating_point and isinstance(operand, ailment.Expr.Const):
+                    if expr.op in ailment.Expr.FLOAT_OPS and isinstance(operand, ailment.Expr.Const):
                         # floating point constants aren't addresses
                         continue
                     self._link_variables_on_expr(variable_manager, global_variables, block, stmt_idx, stmt, operand)

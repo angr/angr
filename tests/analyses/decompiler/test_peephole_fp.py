@@ -168,18 +168,18 @@ class TestRemoveRedundantConversions(unittest.TestCase):
         x = VirtualVariable(1, 10, 32, category=VirtualVariableCategory.REGISTER, oident=224)
         widened = Convert(2, 32, 64, False, x, from_type=Convert.TYPE_FP, to_type=Convert.TYPE_FP)
         (zero_bits,) = struct.unpack("<Q", struct.pack("<d", 0.0))
-        result = self._opt(BinaryOp(3, "CmpEQ", [widened, Const(4, zero_bits, 64)], False, floating_point=True))
-        assert isinstance(result, BinaryOp) and result.op == "CmpEQ" and result.floating_point
+        result = self._opt(BinaryOp(3, "CmpEQF", [widened, Const(4, zero_bits, 64)], False))
+        assert isinstance(result, BinaryOp) and result.op == "CmpEQF"
         assert result.operands[0].likes(x) and result.operands[1].bits == 32 and result.operands[1].value == 0
         (tenth_bits,) = struct.unpack("<Q", struct.pack("<d", 0.1))
-        assert self._opt(BinaryOp(5, "CmpEQ", [widened, Const(6, tenth_bits, 64)], False, floating_point=True)) is None
+        assert self._opt(BinaryOp(5, "CmpEQF", [widened, Const(6, tenth_bits, 64)], False)) is None
         # an integer comparison of the double's bit pattern is not a float comparison
         assert self._opt(BinaryOp(7, "CmpEQ", [widened, Const(8, zero_bits, 64)], False)) is None
         # and a float comparison of a zero-extended integer is not an integer comparison
         extended = Convert(9, 32, 64, False, x)
-        assert self._opt(BinaryOp(10, "CmpEQ", [extended, Const(11, 5, 64)], False, floating_point=True)) is None
+        assert self._opt(BinaryOp(10, "CmpEQF", [extended, Const(11, 5, 64)], False)) is None
         narrowed = self._opt(BinaryOp(12, "CmpEQ", [extended, Const(13, 5, 64)], False))
-        assert isinstance(narrowed, BinaryOp) and narrowed.operands[0].likes(x) and not narrowed.floating_point
+        assert isinstance(narrowed, BinaryOp) and narrowed.op == "CmpEQ" and narrowed.operands[0].likes(x)
 
     def test_fp_narrowing_of_int_widening(self):
         """Conv(64F->32F, Conv(32I->64I, x)) should eliminate both Convs."""
@@ -268,39 +268,37 @@ class TestSSEScalarLowering(unittest.TestCase):
         b = Const(2, 43, 64)
         conv_a = Convert(3, 64, 128, False, a, from_type=Convert.TYPE_INT, to_type=Convert.TYPE_INT)
         conv_b = Convert(4, 64, 128, False, b, from_type=Convert.TYPE_INT, to_type=Convert.TYPE_INT)
-        mulv = BinaryOp(5, "MulV", [conv_a, conv_b], False, floating_point=True, bits=128)
+        mulv = BinaryOp(5, "MulFV", [conv_a, conv_b], False, bits=128)
         zero = Const(6, 0, 64)
         extract = Extract(7, 64, mulv, zero, "Iend_LE")
         result = self._opt(extract)
         assert result is not None
         assert isinstance(result, BinaryOp)
-        assert result.op == "Mul"
-        assert result.floating_point is True
+        assert result.op == "MulF"
         assert result.bits == 64
 
     def test_extract_neg_conv(self):
-        """Extract(Neg(Conv(64->128, x)), 64@0) -> Neg(x, fp=True)."""
+        """Extract(NegF(Conv(64->128, x)), 64@0) -> NegF(x)."""
         x = Const(1, 42, 64)
         conv = Convert(2, 64, 128, False, x, from_type=Convert.TYPE_INT, to_type=Convert.TYPE_INT)
-        neg = UnaryOp(3, "Neg", conv, bits=128, floating_point=True)
+        neg = UnaryOp(3, "NegF", conv, bits=128)
         zero = Const(4, 0, 64)
         extract = Extract(5, 64, neg, zero, "Iend_LE")
         result = self._opt(extract)
         assert result is not None
         assert isinstance(result, UnaryOp)
-        assert result.op == "Neg"
+        assert result.op == "NegF"
         assert result.operand == x
         assert result.bits == 64
-        assert result.floating_point is True
 
     def test_extract_fp_unary_op_conv(self):
         """Every float unary op is lowered: sqrtsd is Sqrt, rsqrtss is RSqrtEst, sqrtpd is SqrtV."""
         x = Const(1, 42, 64)
         conv = Convert(2, 64, 128, False, x, from_type=Convert.TYPE_INT, to_type=Convert.TYPE_INT)
-        for op in ("Sqrt", "RSqrtEst", "SqrtV", "Abs", "Neg"):
-            unop = UnaryOp(3, op, conv, bits=128, floating_point=True)
+        for op in ("Sqrt", "RSqrtEstF", "SqrtV", "AbsF", "NegF"):
+            unop = UnaryOp(3, op, conv, bits=128)
             result = self._opt(Extract(5, 64, unop, Const(4, 0, 64), "Iend_LE"))
-            assert isinstance(result, UnaryOp) and result.op == op and result.floating_point, op
+            assert isinstance(result, UnaryOp) and result.op == op, op
             assert result.operand == x and result.bits == 64
 
     def test_extract_lane_wise_convert(self):
@@ -383,19 +381,19 @@ class TestSSEBitwiseSelect(unittest.TestCase):
         return opt.optimize(expr)
 
     def test_select_branch_order(self):
-        """(~mask & A) | (B & mask) with mask = CmpLTV(0, x) -> ITE(0 < x, B, A)."""
+        """(~mask & A) | (B & mask) with mask = CmpLTFV(0, x) -> ITE(0 < x, B, A)."""
         x = Const(1, 42, 64)
         zero = Const(2, 0, 64)
         a = Const(3, 10, 64)
         b = Const(4, 20, 64)
-        mask = BinaryOp(5, "CmpLTV", [zero, x], False, floating_point=True, bits=64)
+        mask = BinaryOp(5, "CmpLTFV", [zero, x], False, bits=64)
         not_mask = UnaryOp(6, "BitwiseNeg", mask, bits=64)
         arm_a = BinaryOp(7, "And", [not_mask, a], False, bits=64)
         arm_b = BinaryOp(8, "And", [b, mask], False, bits=64)
         expr = BinaryOp(9, "Or", [arm_a, arm_b], False, bits=64)
         result = self._opt(expr)
         assert isinstance(result, ITE)
-        assert isinstance(result.cond, BinaryOp) and result.cond.op == "CmpLT"
+        assert isinstance(result.cond, BinaryOp) and result.cond.op == "CmpLTF"
         assert result.iftrue == b
         assert result.iffalse == a
 
@@ -428,7 +426,7 @@ class TestSSEBitwiseSelect(unittest.TestCase):
 
         a = VirtualVariable(1, 10, 64, category=VirtualVariableCategory.REGISTER, oident=72)
         b = VirtualVariable(2, 11, 64, category=VirtualVariableCategory.REGISTER, oident=88)
-        ne = BinaryOp(3, "CmpNE", [a, b], False, floating_point=True)
+        ne = BinaryOp(3, "CmpNEF", [a, b], False)
         ite = ITE(4, ne, Const(5, 0, 32), Const(6, 1, 32), bits=32)
         result = self._opt(Extract(7, 8, ite, Const(8, 0, 32), "Iend_LE"))
         assert isinstance(result, ITE) and result.bits == 8
@@ -556,16 +554,16 @@ class TestSSEVectorLaneLowering(unittest.TestCase):
         t = Tmp(3, 3, 64)
         sub = self._vec("SubV", Const(None, 0x3FF00000000000003FF0000000000000, 128), Convert(None, 64, 128, False, t))
         r = self.opt.optimize(Convert(None, 128, 64, False, sub))
-        assert isinstance(r, BinaryOp) and r.op == "Sub" and r.bits == 64 and not r.floating_point
+        assert isinstance(r, BinaryOp) and r.op == "Sub" and r.bits == 64
         assert isinstance(r.operands[0], Const) and r.operands[0].value == 0x3FF0000000000000
         assert r.operands[1] == t
 
     def test_cmpeqsd_mask_to_condition(self):
-        """Extract(CmpEQV(0, y), 16@0) -> ITE(0 == lane0(y), 0xffff, 0); the mask test folds to the condition."""
-        cmp = self._vec("CmpEQV", Const(None, 0, 128), self.y, floating_point=True)
+        """Extract(CmpEQFV(0, y), 16@0) -> ITE(0 == lane0(y), 0xffff, 0); the mask test folds to the condition."""
+        cmp = self._vec("CmpEQFV", Const(None, 0, 128), self.y)
         r = self.opt.optimize(self._lsb(16, cmp))
         assert isinstance(r, ITE) and r.bits == 16
-        assert isinstance(r.cond, BinaryOp) and r.cond.op == "CmpEQ" and r.cond.floating_point
+        assert isinstance(r.cond, BinaryOp) and r.cond.op == "CmpEQF"
         assert isinstance(r.iftrue, Const) and r.iftrue.value == 0xFFFF
         assert isinstance(r.iffalse, Const) and r.iffalse.value == 0
         # pextrw eax, xmm, 0 ; cmp eax, 0 ; ja  ->  the condition itself
@@ -577,12 +575,12 @@ class TestSSEVectorLaneLowering(unittest.TestCase):
         assert isinstance(masked, ITE) and isinstance(masked.iftrue, Const) and masked.iftrue.value == 0xFF
 
     def test_mulpd_lane0_is_scalar_fp_mul(self):
-        mul = self._vec("MulV", self.x, self.y, signed=True, floating_point=True)
+        mul = self._vec("MulFV", self.x, self.y, signed=True)
         r = self.opt.optimize(self._lsb(64, mul))
-        assert isinstance(r, BinaryOp) and r.op == "Mul" and r.bits == 64 and r.floating_point
+        assert isinstance(r, BinaryOp) and r.op == "MulF" and r.bits == 64
 
     def test_reads_above_lane0_are_left_alone(self):
-        mul = self._vec("MulV", self.x, self.y, signed=True, floating_point=True)
+        mul = self._vec("MulFV", self.x, self.y, signed=True)
         assert self.opt.optimize(self._lsb(128, mul)) is None
         assert self.opt.optimize(Extract(None, 64, mul, Const(None, 8, 64), "Iend_LE")) is None
 
@@ -638,7 +636,7 @@ if __name__ == "__main__":
 
 
 def _cmpf(a, b):
-    return BinaryOp(None, "CmpF", [a, b], False, bits=32, floating_point=True)
+    return BinaryOp(None, "CmpF", [a, b], False, bits=32)
 
 
 def _fsw_ah(cmpf, ftop):
@@ -788,35 +786,35 @@ class TestX87StatusWord(unittest.TestCase):
         self.eflags = Tmp(None, 4, 32)
 
     def _assert_cmp(self, result, op, a=None, b=None):
-        assert isinstance(result, BinaryOp) and result.op == op and result.floating_point, result
+        assert isinstance(result, BinaryOp) and result.op == op, result
         assert result.operands[0].likes(a or self.a) and result.operands[1].likes(b or self.b)
 
     def test_test_ah_0x41_je_is_gt(self):
         # test ah, 0x41; je  ->  a > b
         expr = _cmp_const("CmpEQ", _test_ah(_cmpf(self.a, self.b), self.ftop, 0x41), 0)
-        self._assert_cmp(self.opt.optimize(expr), "CmpGT")
+        self._assert_cmp(self.opt.optimize(expr), "CmpGTF")
 
     def test_test_ah_0x45_jne_is_le(self):
         expr = _cmp_const("CmpNE", _test_ah(_cmpf(self.a, self.b), self.ftop, 0x45), 0)
-        self._assert_cmp(self.opt.optimize(expr), "CmpLE")
+        self._assert_cmp(self.opt.optimize(expr), "CmpLEF")
 
     def test_test_ah_1_bit_is_lt(self):
         # (fsw >> 8) & 1 used as a value: C0 set -> a < b (or unordered)
         fsw = _fsw_ah(_cmpf(self.a, self.b), self.ftop)
         result = self.opt.optimize(_bit(Convert(None, 8, 32, False, fsw), 0))
         assert isinstance(result, Convert) and result.from_bits == 1 and result.to_bits == 32
-        self._assert_cmp(result.operand, "CmpLT")
+        self._assert_cmp(result.operand, "CmpLTF")
 
     def test_and_cmp_0x40_is_eq(self):
         # and ah, 0x45; cmp ah, 0x40; setne  ->  a != b
         masked = BinaryOp(None, "And", [_fsw_ah(_cmpf(self.a, self.b), self.ftop), Const(None, 0x45, 8)], False, bits=8)
-        self._assert_cmp(self.opt.optimize(_cmp_const("CmpNE", masked, 0x40)), "CmpNE")
-        self._assert_cmp(self.opt.optimize(_cmp_const("CmpEQ", masked, 0x40)), "CmpEQ")
+        self._assert_cmp(self.opt.optimize(_cmp_const("CmpNE", masked, 0x40)), "CmpNEF")
+        self._assert_cmp(self.opt.optimize(_cmp_const("CmpEQ", masked, 0x40)), "CmpEQF")
 
     def test_sahf_zf_is_eq(self):
         # sahf; je: bit 6 of the copied flags, OF from the previous eflags stays unknown and is masked away
         eflags = _sahf_eflags(_cmpf(self.a, self.b), self.ftop, self.eflags)
-        self._assert_cmp(self.opt.optimize(_cmp_const("CmpEQ", _bit(eflags, 6), 1)), "CmpEQ")
+        self._assert_cmp(self.opt.optimize(_cmp_const("CmpEQ", _bit(eflags, 6), 1)), "CmpEQF")
 
     def test_sahf_cf_or_zf_is_le(self):
         # sahf; jbe: (flags | flags >> 6) & 1
@@ -837,7 +835,7 @@ class TestX87StatusWord(unittest.TestCase):
             False,
             bits=32,
         )
-        self._assert_cmp(self.opt.optimize(_cmp_const("CmpEQ", cf_or_zf, 1)), "CmpLE")
+        self._assert_cmp(self.opt.optimize(_cmp_const("CmpEQ", cf_or_zf, 1)), "CmpLEF")
 
     def test_fcomi_pf_is_isnan(self):
         # fucomi/ucomisd; jp: (CmpF & 0x45) >> 2 & 1
@@ -845,7 +843,7 @@ class TestX87StatusWord(unittest.TestCase):
         result = self.opt.optimize(_bit(masked, 2))
         assert isinstance(result, Convert) and result.from_bits == 1
         pred = result.operand
-        assert isinstance(pred, BinaryOp) and pred.op == "CmpUN" and pred.floating_point
+        assert isinstance(pred, BinaryOp) and pred.op == "CmpUN"
         assert pred.operands[0].likes(self.a) and pred.operands[1].likes(self.b)
         # a constant operand cannot be NaN
         masked = BinaryOp(None, "And", [_cmpf(self.a, Const(None, 0.0, 64)), Const(None, 0x45, 32)], False, bits=32)
@@ -860,7 +858,7 @@ class TestX87StatusWord(unittest.TestCase):
         assert isinstance(result, Const) and result.value == 1
 
     def test_propagated_constant_into_unordered(self):
-        un = BinaryOp(None, "CmpUN", [Const(None, 0.0, 64), self.b], False, floating_point=True, bits=1)
+        un = BinaryOp(None, "CmpUN", [Const(None, 0.0, 64), self.b], False, bits=1)
         result = self.opt.optimize(un)
         assert isinstance(result, UnaryOp) and result.op == "IsNaN" and result.operand.likes(self.b)
         r = self.opt.optimize(UnaryOp(None, "IsNaN", Const(None, 1.5, 64), bits=1))
@@ -872,32 +870,32 @@ class TestX87StatusWord(unittest.TestCase):
         assert isinstance(r, Const) and r.value == 1
 
     def _fp(self, op, a, b):
-        return BinaryOp(None, op, [a, b], False, floating_point=True, bits=1)
+        return BinaryOp(None, op, [a, b], False, bits=1)
 
     def test_redundant_unordered_guard(self):
         # ucomisd; sete; setnp; and: (a == b) & !isunordered(a, b) is a == b
-        eq = self._fp("CmpEQ", self.a, self.b)
+        eq = self._fp("CmpEQF", self.a, self.b)
         ordered = UnaryOp(None, "Not", self._fp("CmpUN", self.a, self.b), bits=1)
         expr = BinaryOp(
             None, "And", [Convert(None, 1, 8, False, eq), Convert(None, 1, 8, False, ordered)], False, bits=8
         )
         result = self.opt.optimize(expr)
         assert isinstance(result, Convert) and result.from_bits == 1 and result.to_bits == 8
-        self._assert_cmp(result.operand, "CmpEQ")
+        self._assert_cmp(result.operand, "CmpEQF")
         # jne/jp: a != b || isnan(a) || isnan(b) is a != b
-        ne = self._fp("CmpNE", self.a, self.b)
+        ne = self._fp("CmpNEF", self.a, self.b)
         nan_a = UnaryOp(None, "IsNaN", self.a, bits=1)
         nan_b = UnaryOp(None, "IsNaN", self.b, bits=1)
         expr = BinaryOp(
             None, "LogicalOr", [BinaryOp(None, "LogicalOr", [ne, nan_a], False, bits=1), nan_b], False, bits=1
         )
-        self._assert_cmp(self.opt.optimize(expr), "CmpNE")
+        self._assert_cmp(self.opt.optimize(expr), "CmpNEF")
         # !isnan(a) alone guards a comparison against a constant
         zero = Const(None, 0.0, 64)
-        lt = self._fp("CmpLT", self.a, zero)
+        lt = self._fp("CmpLTF", self.a, zero)
         not_nan_a = UnaryOp(None, "Not", nan_a, bits=1)
         self._assert_cmp(
-            self.opt.optimize(BinaryOp(None, "LogicalAnd", [not_nan_a, lt], False, bits=1)), "CmpLT", b=zero
+            self.opt.optimize(BinaryOp(None, "LogicalAnd", [not_nan_a, lt], False, bits=1)), "CmpLTF", b=zero
         )
 
     def test_unordered_guards(self):
@@ -905,22 +903,22 @@ class TestX87StatusWord(unittest.TestCase):
         un = self._fp("CmpUN", self.a, self.b)
         # a NaN test of one operand folds away even when the other operand may be NaN (IDA-like)
         expr = BinaryOp(
-            None, "LogicalAnd", [self._fp("CmpLT", self.a, self.b), UnaryOp(None, "Not", nan_a, bits=1)], False, bits=1
+            None, "LogicalAnd", [self._fp("CmpLTF", self.a, self.b), UnaryOp(None, "Not", nan_a, bits=1)], False, bits=1
         )
         result = self.opt.optimize(expr)
-        assert isinstance(result, BinaryOp) and result.op == "CmpLT" and result.floating_point, result
+        assert isinstance(result, BinaryOp) and result.op == "CmpLTF", result
         result = self.opt.optimize(
-            BinaryOp(None, "LogicalOr", [nan_a, self._fp("CmpLT", self.a, self.b)], False, bits=1)
+            BinaryOp(None, "LogicalOr", [nan_a, self._fp("CmpLTF", self.a, self.b)], False, bits=1)
         )
-        assert isinstance(result, BinaryOp) and result.op == "CmpLT" and result.floating_point, result
+        assert isinstance(result, BinaryOp) and result.op == "CmpLTF", result
         # the unordered outcome of a comparison of the same operands is folded away (IDA-like, source-like)
-        result = self.opt.optimize(BinaryOp(None, "LogicalOr", [self._fp("CmpEQ", self.a, self.b), un], False, bits=1))
-        assert isinstance(result, BinaryOp) and result.op == "CmpEQ" and result.floating_point, result
-        not_lt = UnaryOp(None, "Not", self._fp("CmpLT", self.a, self.b), bits=1)
+        result = self.opt.optimize(BinaryOp(None, "LogicalOr", [self._fp("CmpEQF", self.a, self.b), un], False, bits=1))
+        assert isinstance(result, BinaryOp) and result.op == "CmpEQF", result
+        not_lt = UnaryOp(None, "Not", self._fp("CmpLTF", self.a, self.b), bits=1)
         result = self.opt.optimize(
             BinaryOp(None, "LogicalAnd", [not_lt, UnaryOp(None, "Not", un, bits=1)], False, bits=1)
         )
-        assert isinstance(result, BinaryOp) and result.op == "CmpGE" and result.floating_point, result
+        assert isinstance(result, BinaryOp) and result.op == "CmpGEF", result
 
     def test_ftop_bits_block_the_fold(self):
         # test ah, 0x08 reads the ftop bits: not a CmpF test
@@ -942,65 +940,65 @@ class TestFPLogicFold(unittest.TestCase):
         self.opt = _make_peephole(X87CmpF)
         self.a = Tmp(None, 1, 64)
         self.b = Tmp(None, 2, 64)
-        self.un = BinaryOp(None, "CmpUN", [self.a, self.b], False, bits=1, floating_point=True)
+        self.un = BinaryOp(None, "CmpUN", [self.a, self.b], False, bits=1)
         self.nan_a = UnaryOp(None, "IsNaN", self.a, bits=1)
         self.zero = Const(None, 0.0, 64)
 
     def _cmp(self, op, a=None, b=None):
-        return BinaryOp(None, op, [a or self.a, b or self.b], False, bits=1, floating_point=True)
+        return BinaryOp(None, op, [a or self.a, b or self.b], False, bits=1)
 
     def _assert_cmp(self, result, op, b=None):
-        assert isinstance(result, BinaryOp) and result.op == op and result.floating_point, result
+        assert isinstance(result, BinaryOp) and result.op == op, result
         assert result.operands[0].likes(self.a) and result.operands[1].likes(b or self.b), result
 
     def test_ite_ne_or_unordered(self):
         # setne; setp; or: a != b ? 1 : isunordered(a, b)
-        expr = ITE(None, self._cmp("CmpNE"), Const(None, 1, 1), self.un)
-        self._assert_cmp(self.opt.optimize(expr), "CmpNE")
+        expr = ITE(None, self._cmp("CmpNEF"), Const(None, 1, 1), self.un)
+        self._assert_cmp(self.opt.optimize(expr), "CmpNEF")
 
     def test_ite_eq_then_isnan(self):
         # a == 0.0 ? _INSERT(0, 0, isnan(a)) : 1, widened to 8 bits
         nan8 = Insert(None, Const(None, 0, 8), Const(None, 0, 64), Convert(None, 1, 8, False, self.nan_a), "Iend_LE")
-        expr = ITE(None, self._cmp("CmpEQ", b=self.zero), nan8, Const(None, 1, 8))
+        expr = ITE(None, self._cmp("CmpEQF", b=self.zero), nan8, Const(None, 1, 8))
         result = self.opt.optimize(expr)
         assert isinstance(result, Convert) and result.from_bits == 1 and result.to_bits == 8, result
-        self._assert_cmp(result.operand, "CmpNE", b=self.zero)
+        self._assert_cmp(result.operand, "CmpNEF", b=self.zero)
 
     def test_ite_isnan_guard_then_compare(self):
         # isnan(a) ? 1 : a == 0.0
-        expr = ITE(None, self.nan_a, Const(None, 1, 1), self._cmp("CmpEQ", b=self.zero))
-        self._assert_cmp(self.opt.optimize(expr), "CmpEQ", b=self.zero)
+        expr = ITE(None, self.nan_a, Const(None, 1, 1), self._cmp("CmpEQF", b=self.zero))
+        self._assert_cmp(self.opt.optimize(expr), "CmpEQF", b=self.zero)
 
     def test_logical_or_and_chains(self):
-        lt_or_un = BinaryOp(None, "LogicalOr", [self._cmp("CmpLT"), self.un], False, bits=1)
-        self._assert_cmp(self.opt.optimize(lt_or_un), "CmpLT")
+        lt_or_un = BinaryOp(None, "LogicalOr", [self._cmp("CmpLTF"), self.un], False, bits=1)
+        self._assert_cmp(self.opt.optimize(lt_or_un), "CmpLTF")
         ordered = UnaryOp(None, "Not", self.un, bits=1)
-        eq_and_ordered = BinaryOp(None, "LogicalAnd", [self._cmp("CmpEQ"), ordered], False, bits=1)
-        self._assert_cmp(self.opt.optimize(eq_and_ordered), "CmpEQ")
+        eq_and_ordered = BinaryOp(None, "LogicalAnd", [self._cmp("CmpEQF"), ordered], False, bits=1)
+        self._assert_cmp(self.opt.optimize(eq_and_ordered), "CmpEQF")
         # isnan(a) || a < 1.5: the constant cannot be NaN
         c = Const(None, 1.5, 64)
-        nan_or_lt = BinaryOp(None, "LogicalOr", [self.nan_a, self._cmp("CmpLT", b=c)], False, bits=1)
-        self._assert_cmp(self.opt.optimize(nan_or_lt), "CmpLT", b=c)
+        nan_or_lt = BinaryOp(None, "LogicalOr", [self.nan_a, self._cmp("CmpLTF", b=c)], False, bits=1)
+        self._assert_cmp(self.opt.optimize(nan_or_lt), "CmpLTF", b=c)
 
     def test_negated_chain(self):
-        lt_or_un = BinaryOp(None, "LogicalOr", [self._cmp("CmpLT"), self.un], False, bits=1)
-        self._assert_cmp(self.opt.optimize(UnaryOp(None, "Not", lt_or_un, bits=1)), "CmpGE")
-        self._assert_cmp(self.opt.optimize(UnaryOp(None, "Not", self._cmp("CmpLT"), bits=1)), "CmpGE")
+        lt_or_un = BinaryOp(None, "LogicalOr", [self._cmp("CmpLTF"), self.un], False, bits=1)
+        self._assert_cmp(self.opt.optimize(UnaryOp(None, "Not", lt_or_un, bits=1)), "CmpGEF")
+        self._assert_cmp(self.opt.optimize(UnaryOp(None, "Not", self._cmp("CmpLTF"), bits=1)), "CmpGEF")
 
     def test_widened_bitwise_chain(self):
         # (char)isnan(a) | (char)(a >= 0.0) & (char)(a != 0.0)
-        ge = Convert(None, 1, 8, False, self._cmp("CmpGE", b=self.zero))
-        ne = Convert(None, 1, 8, False, self._cmp("CmpNE", b=self.zero))
+        ge = Convert(None, 1, 8, False, self._cmp("CmpGEF", b=self.zero))
+        ne = Convert(None, 1, 8, False, self._cmp("CmpNEF", b=self.zero))
         nan8 = Convert(None, 1, 8, False, self.nan_a)
         expr = BinaryOp(None, "Or", [nan8, BinaryOp(None, "And", [ge, ne], False, bits=8)], False, bits=8)
         result = self.opt.optimize(expr)
         assert isinstance(result, Convert) and result.from_bits == 1 and result.to_bits == 8, result
-        self._assert_cmp(result.operand, "CmpGT", b=self.zero)
+        self._assert_cmp(result.operand, "CmpGTF", b=self.zero)
 
     def test_nan_tests_are_kept(self):
         # a NaN test by itself stays: !isunordered(a, b), a == b ? 0 : isunordered(a, b)
         assert self.opt.optimize(UnaryOp(None, "Not", self.un, bits=1)) is None
-        assert self.opt.optimize(ITE(None, self._cmp("CmpEQ"), Const(None, 0, 1), self.un)) is None
+        assert self.opt.optimize(ITE(None, self._cmp("CmpEQF"), Const(None, 0, 1), self.un)) is None
         # integer logic is not touched
         assert self.opt.optimize(BinaryOp(None, "Or", [Tmp(None, 7, 8), Tmp(None, 8, 8)], False, bits=8)) is None
 
@@ -1049,10 +1047,10 @@ class TestX87Fxam(unittest.TestCase):
         self._assert_unary(self._masked_cmp("CmpEQ", 0x45, 0x05), "IsInf")
         self._assert_unary(self._masked_cmp("CmpEQ", 0x45, 0x04), "IsNormal")
         zero = self._masked_cmp("CmpEQ", 0x45, 0x40)
-        assert isinstance(zero, BinaryOp) and zero.op == "CmpEQ" and zero.floating_point, zero
+        assert isinstance(zero, BinaryOp) and zero.op == "CmpEQF", zero
         assert zero.operands[0].likes(self.x) and zero.operands[1].value == 0.0
         nonzero = self._masked_cmp("CmpNE", 0x45, 0x40)
-        assert isinstance(nonzero, BinaryOp) and nonzero.op == "CmpNE" and nonzero.floating_point, nonzero
+        assert isinstance(nonzero, BinaryOp) and nonzero.op == "CmpNEF", nonzero
 
     def test_bit_tests(self):
         # test ah, 1 (C0): NaN or infinity; test ah, 2 (C1): the sign
@@ -1163,7 +1161,7 @@ class TestCmpFValueLowering(unittest.TestCase):
             if cond_op == "IsNaN":
                 assert isinstance(cond, UnaryOp) and cond.op == "IsNaN" and cond.operand.likes(operands[0]), cond
             else:
-                assert isinstance(cond, BinaryOp) and cond.op == cond_op and cond.floating_point, cond
+                assert isinstance(cond, BinaryOp) and cond.op == cond_op, cond
                 assert all(x.likes(y) for x, y in zip(cond.operands, operands, strict=True)), cond
             assert isinstance(expr.iftrue, Const) and expr.iftrue.value == value, expr
             expr = expr.iffalse
@@ -1186,13 +1184,15 @@ class TestCmpFValueLowering(unittest.TestCase):
         assert isinstance(result, BinaryOp) and result.op == "Or" and result.bits == 16, result
         assert isinstance(result.operands[0], Const) and result.operands[0].value == 0x3800
         a0 = (self.a, zero)
-        self._assert_chain(result.operands[1], [("IsNaN", a0, 0x4500), ("CmpEQ", a0, 0x4000), ("CmpLT", a0, 0x100), 0])
+        self._assert_chain(
+            result.operands[1], [("IsNaN", a0, 0x4500), ("CmpEQF", a0, 0x4000), ("CmpLTF", a0, 0x100), 0]
+        )
 
     def test_operand_order(self):
         # CmpF(b, a) & 0x45: LT means b < a
         masked = BinaryOp(None, "And", [_cmpf(self.b, self.a), Const(None, 0x45, 32)], False, bits=32)
         ba = (self.b, self.a)
-        self._assert_chain(self._lower(masked), [("CmpUN", ba, 0x45), ("CmpEQ", ba, 0x40), ("CmpLT", ba)])
+        self._assert_chain(self._lower(masked), [("CmpUN", ba, 0x45), ("CmpEQF", ba, 0x40), ("CmpLTF", ba)])
 
     def test_nan_operand(self):
         nan = Const(None, 0x7FF8000000000000, 64)
@@ -1208,7 +1208,7 @@ class TestCmpFValueLowering(unittest.TestCase):
         zero_a = Const(None, 0.0, 64)
         zero_b = Const(None, 0.0, 64)
         masked = BinaryOp(None, "And", [_cmpf(zero_a, zero_b), Const(None, 0x45, 32)], False, bits=32)
-        self._assert_chain(self._lower(masked), [("CmpEQ", (zero_a, zero_b), 0x40), ("CmpLT", (zero_a, zero_b))])
+        self._assert_chain(self._lower(masked), [("CmpEQF", (zero_a, zero_b), 0x40), ("CmpLTF", (zero_a, zero_b))])
 
     def test_unknown_bits_not_lowered(self):
         # the ftop bits are unknown: only the CmpF part can be lowered
@@ -1276,32 +1276,32 @@ class TestX86FPConditionCCall(unittest.TestCase):
     def _assert_cmp(self, result, op):
         assert isinstance(result, Convert) and result.from_bits == 1 and result.to_bits == 32, result
         pred = result.operand
-        assert isinstance(pred, BinaryOp) and pred.op == op and pred.floating_point, pred
+        assert isinstance(pred, BinaryOp) and pred.op == op, pred
         assert pred.operands[0].likes(self.a) and pred.operands[1].likes(self.b)
 
     def test_test_ah_5_jp_is_ge(self):
         # MSVC `if (a < b)`: test ah, 5; jp skip  ->  skip when a >= b
-        self._assert_cmp(self._rewrite(10, 13, _test_ah(_cmpf(self.a, self.b), self.ftop, 5)), "CmpGE")
+        self._assert_cmp(self._rewrite(10, 13, _test_ah(_cmpf(self.a, self.b), self.ftop, 5)), "CmpGEF")
 
     def test_test_ah_0x44_jnp_is_eq(self):
-        self._assert_cmp(self._rewrite(11, 13, _test_ah(_cmpf(self.a, self.b), self.ftop, 0x44)), "CmpEQ")
+        self._assert_cmp(self._rewrite(11, 13, _test_ah(_cmpf(self.a, self.b), self.ftop, 0x44)), "CmpEQF")
 
     def test_test_ah_0x41_jne_is_le(self):
-        self._assert_cmp(self._rewrite(5, 13, _test_ah(_cmpf(self.a, self.b), self.ftop, 0x41)), "CmpLE")
+        self._assert_cmp(self._rewrite(5, 13, _test_ah(_cmpf(self.a, self.b), self.ftop, 0x41)), "CmpLEF")
 
     def test_sahf_jbe_is_le(self):
         # CondBE over copied flags (sahf)
-        self._assert_cmp(self._rewrite(6, 0, _sahf_eflags(_cmpf(self.a, self.b), self.ftop, self.eflags)), "CmpLE")
+        self._assert_cmp(self._rewrite(6, 0, _sahf_eflags(_cmpf(self.a, self.b), self.ftop, self.eflags)), "CmpLEF")
 
     def test_fcomi_ja_is_gt(self):
         # fcomi: cc_dep1 = CmpF & 0x45; CondNBE
         masked = BinaryOp(None, "And", [_cmpf(self.a, self.b), Const(None, 0x45, 32)], False, bits=32)
-        self._assert_cmp(self._rewrite(7, 0, masked), "CmpGT")
+        self._assert_cmp(self._rewrite(7, 0, masked), "CmpGTF")
 
     def test_cmp_ah_0x40_je_is_eq(self):
         # and ah, 0x45; cmp ah, 0x40; je  (CondZ, SUBB)
         masked = BinaryOp(None, "And", [_fsw_ah(_cmpf(self.a, self.b), self.ftop), Const(None, 0x45, 8)], False, bits=8)
-        self._assert_cmp(self._rewrite(4, 4, Convert(None, 8, 32, False, masked), 0x40), "CmpEQ")
+        self._assert_cmp(self._rewrite(4, 4, Convert(None, 8, 32, False, masked), 0x40), "CmpEQF")
 
     def test_fxam_sahf_jb_is_not_finite(self):
         # fxam; fnstsw ax; sahf; jb: CF = C0, set for NaN and infinity
@@ -1357,7 +1357,7 @@ class TestX86FPConditionCCall(unittest.TestCase):
             result = X87CmpF(proj, proj.kb, ail_manager=mgr, func_addr=0x400000).optimize(carry)
             assert isinstance(result, Convert) and result.from_bits == 1 and result.to_bits == bits, result
             pred = result.operand
-            assert isinstance(pred, BinaryOp) and pred.op == "CmpLT" and pred.floating_point, pred
+            assert isinstance(pred, BinaryOp) and pred.op == "CmpLTF", pred
             assert pred.operands[0].likes(self.a) and pred.operands[1].likes(self.b)
 
 
@@ -1433,7 +1433,7 @@ class TestSimplifyMaskedInsert(unittest.TestCase):
         assert self.opt.optimize(self._and(self.base, 0xF)) is None
 
     def test_fp_value_is_not_converted(self):
-        fp = UnaryOp(None, "Neg", Tmp(None, 3, 32), bits=32, floating_point=True)
+        fp = UnaryOp(None, "NegF", Tmp(None, 3, 32), bits=32)
         ins = Insert(None, Tmp(None, 4, 64), Const(None, 0, 64), fp, "Iend_LE")
         assert self.opt.optimize(self._and(ins, 0xFF)) is None
 
@@ -1475,33 +1475,33 @@ class TestFPExactIdentities(unittest.TestCase):
 
     @staticmethod
     def _fp(idx, op, a, b, bits=64):
-        return BinaryOp(idx, op, [a, b], True, floating_point=True, bits=bits)
+        return BinaryOp(idx, op, [a, b], True, bits=bits)
 
     def test_mul_one(self):
         x = Tmp(1, 0, 64)
-        r = self._opt(self._fp(2, "Mul", Const(3, 1.0, 64), x))
+        r = self._opt(self._fp(2, "MulF", Const(3, 1.0, 64), x))
         assert r is not None and r.likes(x)
-        r = self._opt(self._fp(2, "Mul", x, Const(3, 1.0, 64)))
+        r = self._opt(self._fp(2, "MulF", x, Const(3, 1.0, 64)))
         assert r is not None and r.likes(x)
         # integer bit pattern of 1.0f
         x32 = Tmp(1, 0, 32)
-        r = self._opt(self._fp(2, "Mul", x32, Const(3, 0x3F800000, 32), bits=32))
+        r = self._opt(self._fp(2, "MulF", x32, Const(3, 0x3F800000, 32), bits=32))
         assert r is not None and r.likes(x32)
-        assert self._opt(self._fp(2, "Mul", x, Const(3, 2.0, 64))) is None
+        assert self._opt(self._fp(2, "MulF", x, Const(3, 2.0, 64))) is None
 
     def test_f2xm1_add_one(self):
         exp2 = UnaryOp(2, "Exp2", Tmp(1, 0, 64), bits=64)
-        f2xm1 = self._fp(3, "Sub", exp2, Const(4, 1.0, 64))
-        r = self._opt(self._fp(5, "Add", f2xm1, Const(6, 1.0, 64)))
+        f2xm1 = self._fp(3, "SubF", exp2, Const(4, 1.0, 64))
+        r = self._opt(self._fp(5, "AddF", f2xm1, Const(6, 1.0, 64)))
         assert r is not None and r.likes(exp2)
-        r = self._opt(self._fp(5, "Add", Const(6, 1.0, 64), f2xm1))
+        r = self._opt(self._fp(5, "AddF", Const(6, 1.0, 64), f2xm1))
         assert r is not None and r.likes(exp2)
 
     def test_inexact_shapes_not_folded(self):
         # (x - 1.0) + 1.0 absorbs a tiny x
         x = Tmp(1, 0, 64)
-        sub = self._fp(3, "Sub", x, Const(4, 1.0, 64))
-        assert self._opt(self._fp(5, "Add", sub, Const(6, 1.0, 64))) is None
+        sub = self._fp(3, "SubF", x, Const(4, 1.0, 64))
+        assert self._opt(self._fp(5, "AddF", sub, Const(6, 1.0, 64))) is None
         # integer arithmetic is left to the integer simplifiers
         imul = BinaryOp(7, "Mul", [x, Const(8, 1, 64)], False, bits=64)
         assert self._opt(imul) is None
@@ -1517,7 +1517,7 @@ class TestFswEvaluatorMemo(unittest.TestCase):
     def test_shared_definitions_evaluate_in_linear_time(self):
 
         a, b = self._vv(100, 64), self._vv(101, 64)
-        defs: dict[int, Expression] = {0: BinaryOp(None, "CmpF", [a, b], False, bits=32, floating_point=True)}
+        defs: dict[int, Expression] = {0: BinaryOp(None, "CmpF", [a, b], False, bits=32)}
         for i in range(1, 16):  # (x | x) | (x | x) keeps the value; 4^15 paths without memoization, depth 45
             half = BinaryOp(None, "Or", [self._vv(i - 1), self._vv(i - 1)], False, bits=32)
             defs[i] = BinaryOp(None, "Or", [half, half], False, bits=32)
@@ -1532,7 +1532,7 @@ class TestFswEvaluatorMemo(unittest.TestCase):
     def test_node_budget_gives_up_on_huge_expressions(self):
 
         a, b = self._vv(100, 64), self._vv(101, 64)
-        defs: dict[int, Expression] = {0: BinaryOp(None, "CmpF", [a, b], False, bits=32, floating_point=True)}
+        defs: dict[int, Expression] = {0: BinaryOp(None, "CmpF", [a, b], False, bits=32)}
         expr: Expression = self._vv(0)
         for i in range(1, 400):
             defs[i] = Const(None, i, 32)
@@ -1546,13 +1546,13 @@ class TestFswEvaluatorTmpCopies(unittest.TestCase):
     def test_fp_compare_through_tmp_copy(self):
         x = VirtualVariable(1, 10, 32, category=VirtualVariableCategory.REGISTER, oident=196)
         widened = Convert(2, 32, 64, False, x, from_type=Convert.TYPE_FP, to_type=Convert.TYPE_FP)
-        cmpf = BinaryOp(3, "CmpF", [widened, Const(4, 0.0, 64)], False, bits=32, floating_point=True)
+        cmpf = BinaryOp(3, "CmpF", [widened, Const(4, 0.0, 64)], False, bits=32)
         lt_bits = BinaryOp(
             5, "And", [BinaryOp(6, "Shr", [cmpf, Const(7, 5, 8)], False, bits=32), Const(8, 3, 32)], False, bits=32
         )
         # x < 0.0 with x read through a tmp copy
         t30 = Tmp(9, 30, 32)
-        lt = BinaryOp(10, "CmpLT", [t30, Const(11, 0, 32)], False, bits=1, floating_point=True)
+        lt = BinaryOp(10, "CmpLTF", [t30, Const(11, 0, 32)], False, bits=1)
         expr = BinaryOp(12, "Or", [lt_bits, Convert(13, 1, 32, False, lt)], False, bits=32)
 
         assert evaluate_over_fsw([expr], fp_compare_leaves=True) is None

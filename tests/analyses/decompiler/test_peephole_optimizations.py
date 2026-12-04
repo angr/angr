@@ -180,22 +180,20 @@ class TestPeepholeOptimizations(unittest.TestCase):
         opt = EagerEvaluation(proj, proj.kb, manager)
         x = Register(manager.next_atom(), 0, 32)
 
-        def mul_div(multiplier, divisor, *, mul_floating_point=False, div_floating_point=False):
+        def mul_div(multiplier, divisor, *, mul_op="Mul", div_op="Div"):
             mul = BinaryOp(
                 manager.next_atom(),
-                "Mul",
+                mul_op,
                 [x, Const(manager.next_atom(), multiplier, 32)],
                 False,
                 bits=32,
-                floating_point=mul_floating_point,
             )
             return BinaryOp(
                 manager.next_atom(),
-                "Div",
+                div_op,
                 [mul, Const(manager.next_atom(), divisor, 32)],
                 False,
                 bits=32,
-                floating_point=div_floating_point,
             )
 
         # (x * 6) / 8 -> (x * 3) / 4
@@ -211,22 +209,9 @@ class TestPeepholeOptimizations(unittest.TestCase):
                 assert opt.optimize(mul_div(multiplier, divisor)) is None
 
         # Integer-valued constants do not make floating-point Mul or Div cancellable by an integer GCD.
-        for mul_floating_point, div_floating_point in ((True, False), (False, True), (True, True)):
-            with self.subTest(
-                mul_floating_point=mul_floating_point,
-                div_floating_point=div_floating_point,
-            ):
-                assert (
-                    opt.optimize(
-                        mul_div(
-                            6,
-                            8,
-                            mul_floating_point=mul_floating_point,
-                            div_floating_point=div_floating_point,
-                        )
-                    )
-                    is None
-                )
+        for mul_op, div_op in (("MulF", "Div"), ("Mul", "DivF"), ("MulF", "DivF")):
+            with self.subTest(mul_op=mul_op, div_op=div_op):
+                assert opt.optimize(mul_div(6, 8, mul_op=mul_op, div_op=div_op)) is None
 
     def test_eager_eval_skips_floating_point_binary_operations(self):
         proj = angr.load_shellcode(b"\x90", "AMD64")
@@ -235,10 +220,10 @@ class TestPeepholeOptimizations(unittest.TestCase):
         x = Register(manager.next_atom(), 0, 32)
 
         for op, operands, bits in (
-            ("Mul", (x, Const(manager.next_atom(), 1, 32)), 32),
-            ("Add", (x, Const(manager.next_atom(), 0, 32)), 32),
-            ("Add", (x, Const(manager.next_atom(), -1, 32)), 32),
-            ("CmpEQ", (x, x), 1),
+            ("MulF", (x, Const(manager.next_atom(), 1, 32)), 32),
+            ("AddF", (x, Const(manager.next_atom(), 0, 32)), 32),
+            ("AddF", (x, Const(manager.next_atom(), -1, 32)), 32),
+            ("CmpEQF", (x, x), 1),
         ):
             with self.subTest(op=op, operands=operands):
                 expr = BinaryOp(
@@ -247,7 +232,6 @@ class TestPeepholeOptimizations(unittest.TestCase):
                     operands,
                     False,
                     bits=bits,
-                    floating_point=True,
                 )
                 assert opt.optimize(expr) is None
 
@@ -257,7 +241,7 @@ class TestPeepholeOptimizations(unittest.TestCase):
         manager = Manager()
         opt = EagerEvaluation(proj, proj.kb, manager)
         pi_4 = Const(manager.next_atom(), 0x3FFEC90FDAA22168C235, 80)
-        assert opt.optimize(UnaryOp(manager.next_atom(), "Neg", pi_4, bits=80, floating_point=True)) is None
+        assert opt.optimize(UnaryOp(manager.next_atom(), "NegF", pi_4, bits=80)) is None
         assert isinstance(opt.optimize(UnaryOp(manager.next_atom(), "Neg", pi_4, bits=80)), Const)
 
     def test_eager_eval_keeps_shift_of_floating_point_division(self):
@@ -268,21 +252,14 @@ class TestPeepholeOptimizations(unittest.TestCase):
         opt = EagerEvaluation(proj, proj.kb, manager)
         x = Register(manager.next_atom(), 0, 128)
 
-        def div_shr(floating_point):
-            div = BinaryOp(
-                manager.next_atom(),
-                "Div",
-                [x, Const(manager.next_atom(), 4, 128)],
-                False,
-                bits=128,
-                floating_point=floating_point,
-            )
+        def div_shr(div_op):
+            div = BinaryOp(manager.next_atom(), div_op, [x, Const(manager.next_atom(), 4, 128)], False, bits=128)
             return BinaryOp(manager.next_atom(), "Shr", [div, Const(manager.next_atom(), 64, 8)], False, bits=128)
 
-        folded = opt.optimize(div_shr(False))
+        folded = opt.optimize(div_shr("Div"))
         assert isinstance(folded, BinaryOp) and folded.op == "Div"
         assert folded.operands[1].value == 4 << 64
-        assert opt.optimize(div_shr(True)) is None
+        assert opt.optimize(div_shr("DivF")) is None
 
     def test_eager_eval_doubling_constant_has_its_own_idx(self):
         # x + x => x * 2: the Mul replaces the Add, but the new constant must not share its idx, because the
@@ -881,13 +858,13 @@ class TestPeepholeBlockContextFixpoint(unittest.TestCase):
         out = opt.optimize(BinaryOp(manager.next_atom(), "CmpEQ", [test, c(1)], False, bits=1))
         assert isinstance(out, UnaryOp) and out.op == "Not"
         inner = out.operand
-        assert isinstance(inner, BinaryOp) and inner.op == "CmpGT" and inner.floating_point
+        assert isinstance(inner, BinaryOp) and inner.op == "CmpGTF"
         assert inner.operands[0].likes(x)
 
         # ucomisd + jb: CmpF & 1 == 0 is "not (unordered or less)" -> a >= b
         bit0 = BinaryOp(manager.next_atom(), "And", [cmpf, c(1)], False, bits=32)
         out = opt.optimize(BinaryOp(manager.next_atom(), "CmpEQ", [bit0, c(0)], False, bits=1))
-        assert isinstance(out, BinaryOp) and out.op == "CmpGE" and out.floating_point
+        assert isinstance(out, BinaryOp) and out.op == "CmpGEF"
 
         # a test that is not a function of the CmpF outcome alone is left alone
         other = BinaryOp(manager.next_atom(), "And", [cmpf, Register(manager.next_atom(), 16, 32)], False, bits=32)
@@ -902,7 +879,7 @@ class TestPeepholeBlockContextFixpoint(unittest.TestCase):
             return Const(manager.next_atom(), v, bits)
 
         def fp_cmp(op, a, b):
-            return BinaryOp(manager.next_atom(), op, [a, b], False, floating_point=True, bits=1)
+            return BinaryOp(manager.next_atom(), op, [a, b], False, bits=1)
 
         x = Register(manager.next_atom(), 128, 32)
         y = Register(manager.next_atom(), 132, 32)
@@ -911,14 +888,14 @@ class TestPeepholeBlockContextFixpoint(unittest.TestCase):
             manager.next_atom(),
             "Or",
             [
-                fp_cmp("CmpEQ", x, y),
-                BinaryOp(manager.next_atom(), "Xor", [fp_cmp("CmpLT", x, y), fp_cmp("CmpUN", x, y)], False, bits=1),
+                fp_cmp("CmpEQF", x, y),
+                BinaryOp(manager.next_atom(), "Xor", [fp_cmp("CmpLTF", x, y), fp_cmp("CmpUN", x, y)], False, bits=1),
             ],
             False,
             bits=1,
         )
         out = opt.optimize(flags)
-        assert isinstance(out, BinaryOp) and out.op == "CmpLE" and out.floating_point
+        assert isinstance(out, BinaryOp) and out.op == "CmpLEF"
         assert out.operands[0].likes(x) and out.operands[1].likes(y)
 
         # the operands may be widened to double and the constant spelled as float bits (255.0f)
@@ -926,23 +903,23 @@ class TestPeepholeBlockContextFixpoint(unittest.TestCase):
         mixed = BinaryOp(
             manager.next_atom(),
             "Or",
-            [fp_cmp("CmpLT", x, c(0x437F0000)), fp_cmp("CmpEQ", x64, c(255.0, 64))],
+            [fp_cmp("CmpLTF", x, c(0x437F0000)), fp_cmp("CmpEQF", x64, c(255.0, 64))],
             False,
             bits=1,
         )
         out = opt.optimize(mixed)
-        assert isinstance(out, BinaryOp) and out.op == "CmpLE" and out.floating_point
+        assert isinstance(out, BinaryOp) and out.op == "CmpLEF"
 
         # bls: C clear or Z set, as rewritten from armg_calculate_condition(LS | COPY)
         lt_or_eq = BinaryOp(
-            manager.next_atom(), "LogicalOr", [fp_cmp("CmpLT", x, y), fp_cmp("CmpEQ", x, y)], False, bits=1
+            manager.next_atom(), "LogicalOr", [fp_cmp("CmpLTF", x, y), fp_cmp("CmpEQF", x, y)], False, bits=1
         )
         out = opt.optimize(lt_or_eq)
-        assert isinstance(out, BinaryOp) and out.op == "CmpLE" and out.floating_point
+        assert isinstance(out, BinaryOp) and out.op == "CmpLEF"
 
         # an explicit NaN test cannot be folded into an ordered comparison
         nan_or_lt = BinaryOp(
-            manager.next_atom(), "LogicalOr", [fp_cmp("CmpUN", x, y), fp_cmp("CmpLT", x, y)], False, bits=1
+            manager.next_atom(), "LogicalOr", [fp_cmp("CmpUN", x, y), fp_cmp("CmpLTF", x, y)], False, bits=1
         )
         assert opt.optimize(nan_or_lt) is None
 
@@ -1012,7 +989,7 @@ class TestPeepholeBlockContextFixpoint(unittest.TestCase):
         assert opt.optimize(ls, block=block_b, block_defs=BlockDefs(block_b.statements)) is None
         defs = BlockDefs(block_b.statements, all_defs=GraphVVarDefs(graph))
         out = opt.optimize(ls, block=block_b, block_defs=defs)
-        assert isinstance(out, BinaryOp) and out.op == "CmpLE" and out.floating_point
+        assert isinstance(out, BinaryOp) and out.op == "CmpLEF"
         assert out.operands[0].likes(x) and out.operands[1].likes(y)
 
         # a second definition of the FPSCR vvar (out of SSA) must not be looked through

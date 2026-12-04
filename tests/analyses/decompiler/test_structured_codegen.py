@@ -703,7 +703,8 @@ class TestCommonType(unittest.TestCase):
         sint = SimTypeInt().with_arch(arch)
         for op in ("Add", "Sub"):
             assert CBinaryOp.compute_common_type(op, ptr, sint) is ptr
-            assert not isinstance(CBinaryOp.compute_common_type(op, ptr, sint, floating_point=True), SimTypePointer)
+        for op in ("AddF", "SubF"):
+            assert not isinstance(CBinaryOp.compute_common_type(op, ptr, sint), SimTypePointer)
 
     def test_a_double_minus_an_integer_is_stored_as_a_double(self):
         # restore_fx subtracts an operand typed unsigned long long from the double g_acc and stores the difference

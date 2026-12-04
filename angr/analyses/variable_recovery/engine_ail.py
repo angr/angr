@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, TypeGuard, cast
 
 from angr import ailment, claripy
@@ -1035,7 +1036,7 @@ class SimEngineVRAIL(
             return True
         if isinstance(expr, ailment.Expr.Reinterpret) and expr.to_type == "F":
             return True
-        if isinstance(expr, (ailment.Expr.BinaryOp, ailment.Expr.UnaryOp)) and expr.floating_point:
+        if isinstance(expr, (ailment.Expr.BinaryOp, ailment.Expr.UnaryOp)) and expr.op in ailment.Expr.FLOAT_OPS:
             return True
         if isinstance(expr, ailment.Expr.Load) and (
             expr.tags.get("long_double_load") or expr.tags.get("data_type") in ("Ity_F32", "Ity_F64", "Ity_F128")
@@ -1155,94 +1156,105 @@ class SimEngineVRAIL(
     @ail_binop_handler
     def _handle_binop_Add(self, expr):
         arg0, arg1 = expr.operands
-        r0, r1 = self._expr_pair(arg0, arg1, non_pointer=expr.floating_point)
+        r0, r1 = self._expr_pair(arg0, arg1)
 
         result_size = expr.bits
         type_constraints = set()
-        if expr.floating_point:
-            compute = self.state.top(result_size)
-            typevar = self.tv_manager.new_tv()
-            ft = self._fp_type(result_size)
-            # Set the result's FP lower bound from the operation width.
-            # Do NOT create Subtype(operand_tv, result_tv) -- that causes
-            # the solver's quotient graph to merge them into one equivalence
-            # class, losing the distinction between operand types (e.g.
-            # double + long_double would make both long_double).  Instead,
-            # only propagate concrete Float bounds to the result.
-            if ft is not None:
-                type_constraints.add(typevars.Subtype(ft, typevar))
-                for operand_r in (r0, r1):
-                    self._constrain_richr_as_float(operand_r, ft)
-            # Propagate Float lower bounds from operands directly to the result typevar.
-            # The solver doesn't follow DTV->TV subtype chains, so Float80 bounds on a
-            # DTV operand (e.g. from a long_double_load) must be copied explicitly.
-            for operand_r in (r0, r1):
-                if operand_r.type_constraints:
-                    for tc in operand_r.type_constraints:
-                        if isinstance(tc, typevars.Subtype) and isinstance(tc.sub_type, typeconsts.Float):
-                            type_constraints.add(typevars.Subtype(tc.sub_type, typevar))
-            for c in type_constraints:
-                self.state.add_type_constraint(c)
-        else:
-            compute = r0.data + r1.data if r0.data.size() == r1.data.size() else self.state.top(result_size)  # type: ignore
-            # create a new type variable and add constraints accordingly
-            r0_typevar = r0.typevar if r0.typevar is not None else self.tv_manager.new_tv()
+        compute = r0.data + r1.data if r0.data.size() == r1.data.size() else self.state.top(result_size)  # type: ignore
+        # create a new type variable and add constraints accordingly
+        r0_typevar = r0.typevar if r0.typevar is not None else self.tv_manager.new_tv()
 
-            typevar = None
-            if r1.data.concrete:
-                # addition with constants. create a derived type variable
-                if isinstance(r0_typevar, typevars.TypeVariable):
-                    typevar = self.tv_manager.new_dtv_with_merged_labels(
-                        r0_typevar, label=typevars.add_label(r1.data.concrete_value, r1.data.size())
-                    )
-            elif r1.typevar is not None:
-                typevar = self.tv_manager.new_tv()
-                type_constraints.add(typevars.Add(r0_typevar, r1.typevar, typevar))
-            else:
-                typevar = None
+        typevar = None
+        if r1.data.concrete:
+            # addition with constants. create a derived type variable
+            if isinstance(r0_typevar, typevars.TypeVariable):
+                typevar = self.tv_manager.new_dtv_with_merged_labels(
+                    r0_typevar, label=typevars.add_label(r1.data.concrete_value, r1.data.size())
+                )
+        elif r1.typevar is not None:
+            typevar = self.tv_manager.new_tv()
+            type_constraints.add(typevars.Add(r0_typevar, r1.typevar, typevar))
 
         return RichR(compute, typevar=typevar, type_constraints=type_constraints)
 
     @ail_binop_handler
-    def _handle_binop_Sub(self, expr):
+    def _handle_binop_AddF(self, expr):
         arg0, arg1 = expr.operands
-        r0, r1 = self._expr_pair(arg0, arg1, non_pointer=expr.floating_point)
-        compute = r0.data - r1.data if r0.data.size() == r1.data.size() else self.state.top(expr.bits)  # type: ignore
+        r0, r1 = self._expr_pair(arg0, arg1, non_pointer=True)
 
         result_size = expr.bits
         type_constraints = set()
-        if expr.floating_point:
-            compute = self.state.top(result_size)
-            typevar = self.tv_manager.new_tv()
-            ft = self._fp_type(result_size)
-            if ft is not None:
-                type_constraints.add(typevars.Subtype(ft, typevar))
-            if r0.typevar is not None and ft is not None:
-                type_constraints.add(typevars.Subtype(ft, r0.typevar))
-            if r1.typevar is not None and ft is not None:
-                type_constraints.add(typevars.Subtype(ft, r1.typevar))
+        typevar = self.tv_manager.new_tv()
+        ft = self._fp_type(result_size)
+        # Set the result's FP lower bound from the operation width.
+        # Do NOT create Subtype(operand_tv, result_tv) -- that causes
+        # the solver's quotient graph to merge them into one equivalence
+        # class, losing the distinction between operand types (e.g.
+        # double + long_double would make both long_double).  Instead,
+        # only propagate concrete Float bounds to the result.
+        if ft is not None:
+            type_constraints.add(typevars.Subtype(ft, typevar))
             for operand_r in (r0, r1):
-                if operand_r.type_constraints:
-                    for tc in operand_r.type_constraints:
-                        if isinstance(tc, typevars.Subtype) and isinstance(tc.sub_type, typeconsts.Float):
-                            type_constraints.add(typevars.Subtype(tc.sub_type, typevar))
-            for c in type_constraints:
-                self.state.add_type_constraint(c)
-        else:
-            # widths can disagree on an ill-formed expression from an earlier pass; do not crash on it
-            compute = (
-                r0.data - r1.data if r0.data.size() == r1.data.size() else self.state.top(result_size)  # type: ignore
-            )
+                self._constrain_richr_as_float(operand_r, ft)
+        type_constraints |= self._float_bounds_of_operands((r0, r1), typevar)
+        for c in type_constraints:
+            self.state.add_type_constraint(c)
 
-            typevar = None
-            if r0.typevar is not None and r1.data.concrete and isinstance(r0.typevar, typevars.TypeVariable):
-                typevar = self.tv_manager.new_dtv_with_merged_labels(
-                    r0.typevar, label=typevars.sub_label(r1.data.concrete_value, r1.data.size())
-                )
-            else:
-                typevar = self.tv_manager.new_tv()
-                if r0.typevar is not None and r1.typevar is not None:
-                    type_constraints.add(typevars.Sub(r0.typevar, r1.typevar, typevar))
+        return RichR(self.state.top(result_size), typevar=typevar, type_constraints=type_constraints)
+
+    @staticmethod
+    def _float_bounds_of_operands(
+        operands: Iterable[RichR], typevar: typevars.TypeVariable
+    ) -> set[typevars.TypeConstraint]:
+        """
+        The Float lower bounds of the operands of an FP operation, as lower bounds of its result. The solver doesn't
+        follow DTV->TV subtype chains, so Float80 bounds on a DTV operand (e.g. from a long_double_load) must be
+        copied explicitly.
+        """
+        return {
+            typevars.Subtype(tc.sub_type, typevar)
+            for operand_r in operands
+            for tc in operand_r.type_constraints or ()
+            if isinstance(tc, typevars.Subtype) and isinstance(tc.sub_type, typeconsts.Float)
+        }
+
+    def _fp_arith_result(self, expr: ailment.expression.BinaryOp, r0: RichR, r1: RichR) -> RichR:
+        """The result of an FP subtraction or multiplication: the operands and the result are floats of its width."""
+        result_size = expr.bits
+        type_constraints = set()
+        typevar = self.tv_manager.new_tv()
+        ft = self._fp_type(result_size)
+        if ft is not None:
+            type_constraints.add(typevars.Subtype(ft, typevar))
+        if r0.typevar is not None and ft is not None:
+            type_constraints.add(typevars.Subtype(ft, r0.typevar))
+        if r1.typevar is not None and ft is not None:
+            type_constraints.add(typevars.Subtype(ft, r1.typevar))
+        type_constraints |= self._float_bounds_of_operands((r0, r1), typevar)
+        for c in type_constraints:
+            self.state.add_type_constraint(c)
+
+        return RichR(self.state.top(result_size), typevar=typevar, type_constraints=type_constraints)
+
+    @ail_binop_handler
+    def _handle_binop_Sub(self, expr):
+        arg0, arg1 = expr.operands
+        r0, r1 = self._expr_pair(arg0, arg1)
+
+        result_size = expr.bits
+        type_constraints = set()
+        # widths can disagree on an ill-formed expression from an earlier pass; do not crash on it
+        compute = r0.data - r1.data if r0.data.size() == r1.data.size() else self.state.top(result_size)  # type: ignore
+
+        typevar = None
+        if r0.typevar is not None and r1.data.concrete and isinstance(r0.typevar, typevars.TypeVariable):
+            typevar = self.tv_manager.new_dtv_with_merged_labels(
+                r0.typevar, label=typevars.sub_label(r1.data.concrete_value, r1.data.size())
+            )
+        else:
+            typevar = self.tv_manager.new_tv()
+            if r0.typevar is not None and r1.typevar is not None:
+                type_constraints.add(typevars.Sub(r0.typevar, r1.typevar, typevar))
 
         return RichR(
             compute,
@@ -1251,42 +1263,30 @@ class SimEngineVRAIL(
         )
 
     @ail_binop_handler
+    def _handle_binop_SubF(self, expr):
+        arg0, arg1 = expr.operands
+        r0, r1 = self._expr_pair(arg0, arg1, non_pointer=True)
+        return self._fp_arith_result(expr, r0, r1)
+
+    @ail_binop_handler
     def _handle_binop_Mul(self, expr):
         arg0, arg1 = expr.operands
         r0, r1 = self._expr_pair(arg0, arg1, non_pointer=True)
 
-        result_size = expr.bits
-        type_constraints = set()
+        if (r0.data.concrete or r1.data.concrete) and r0.data.size() == r1.data.size():
+            # constants
+            result_size = arg0.bits
+            compute = r0.data * r1.data  # type: ignore
+            return RichR(compute, typevar=typeconsts.int_type(result_size), type_constraints=None)
 
-        if expr.floating_point:
-            r = self.state.top(expr.bits)
-            typevar = self.tv_manager.new_tv()
-            ft = self._fp_type(result_size)
+        r = self.state.top(expr.bits)
+        return RichR(r, typevar=r0.typevar)
 
-            if ft is not None:
-                type_constraints.add(typevars.Subtype(ft, typevar))
-            if r0.typevar is not None and ft is not None:
-                type_constraints.add(typevars.Subtype(ft, r0.typevar))
-            if r1.typevar is not None and ft is not None:
-                type_constraints.add(typevars.Subtype(ft, r1.typevar))
-            for operand_r in (r0, r1):
-                if operand_r.type_constraints:
-                    for tc in operand_r.type_constraints:
-                        if isinstance(tc, typevars.Subtype) and isinstance(tc.sub_type, typeconsts.Float):
-                            type_constraints.add(typevars.Subtype(tc.sub_type, typevar))
-            for c in type_constraints:
-                self.state.add_type_constraint(c)
-        else:
-            if (r0.data.concrete or r1.data.concrete) and r0.data.size() == r1.data.size():
-                # constants
-                result_size = arg0.bits
-                compute = r0.data * r1.data  # type: ignore
-                return RichR(compute, typevar=typeconsts.int_type(result_size), type_constraints=None)
-
-            r = self.state.top(expr.bits)
-            return RichR(r, typevar=r0.typevar)
-
-        return RichR(r, typevar=typevar, type_constraints=type_constraints)
+    @ail_binop_handler
+    def _handle_binop_MulF(self, expr):
+        arg0, arg1 = expr.operands
+        r0, r1 = self._expr_pair(arg0, arg1, non_pointer=True)
+        return self._fp_arith_result(expr, r0, r1)
 
     @ail_binop_handler
     def _handle_binop_Mull(self, expr):
@@ -1335,27 +1335,17 @@ class SimEngineVRAIL(
         from_size = expr.bits
         to_size = r1.bits
 
-        if not expr.floating_point:
-            # emit signedness constraints
-            int_type_func = typeconsts.signed_int_type if expr.signed else typeconsts.unsigned_int_type
-            if isinstance(r0.typevar, typevars.TypeVariable):
-                tc = typevars.Subtype(r0.typevar, int_type_func(arg0.bits))
-                self.state.add_type_constraint(tc)
-            if isinstance(r1.typevar, typevars.TypeVariable):
-                tc = typevars.Subtype(r1.typevar, int_type_func(arg1.bits))
-                self.state.add_type_constraint(tc)
+        # emit signedness constraints
+        int_type_func = typeconsts.signed_int_type if expr.signed else typeconsts.unsigned_int_type
+        if isinstance(r0.typevar, typevars.TypeVariable):
+            tc = typevars.Subtype(r0.typevar, int_type_func(arg0.bits))
+            self.state.add_type_constraint(tc)
+        if isinstance(r1.typevar, typevars.TypeVariable):
+            tc = typevars.Subtype(r1.typevar, int_type_func(arg1.bits))
+            self.state.add_type_constraint(tc)
 
-        if expr.floating_point or to_size > from_size:
-            quotient = self.state.top(to_size)
-            typevar = self.tv_manager.new_tv()
-            ft = self._fp_type(from_size)
-            if ft is not None:
-                self.state.add_type_constraint(typevars.Subtype(ft, typevar))
-            if r0.typevar is not None and ft is not None:
-                self.state.add_type_constraint(typevars.Subtype(ft, r0.typevar))
-            if r1.typevar is not None and ft is not None:
-                self.state.add_type_constraint(typevars.Subtype(ft, r1.typevar))
-            return RichR(quotient, typevar=typevar)
+        if to_size > from_size:
+            return self._fp_div_result(expr, r0, r1)
         if (r1.data == 0).is_true():
             quotient = self.state.top(to_size)
         elif expr.signed:
@@ -1369,6 +1359,23 @@ class SimEngineVRAIL(
         )
 
     @ail_binop_handler
+    def _handle_binop_DivF(self, expr):
+        arg0, arg1 = expr.operands
+        r0, r1 = self._expr_pair(arg0, arg1, non_pointer=True)
+        return self._fp_div_result(expr, r0, r1)
+
+    def _fp_div_result(self, expr: ailment.expression.BinaryOp, r0: RichR, r1: RichR) -> RichR:
+        typevar = self.tv_manager.new_tv()
+        ft = self._fp_type(expr.bits)
+        if ft is not None:
+            self.state.add_type_constraint(typevars.Subtype(ft, typevar))
+        if r0.typevar is not None and ft is not None:
+            self.state.add_type_constraint(typevars.Subtype(ft, r0.typevar))
+        if r1.typevar is not None and ft is not None:
+            self.state.add_type_constraint(typevars.Subtype(ft, r1.typevar))
+        return RichR(self.state.top(r1.bits), typevar=typevar)
+
+    @ail_binop_handler
     def _handle_binop_Mod(self, expr):
         arg0, arg1 = expr.operands
 
@@ -1376,25 +1383,21 @@ class SimEngineVRAIL(
         r1 = self._expr_bv(arg1, non_pointer=True)
         result_size = expr.bits
 
-        if not expr.floating_point:
-            # emit signedness constraints
-            int_type_func = typeconsts.signed_int_type if expr.signed else typeconsts.unsigned_int_type
-            if isinstance(r0.typevar, typevars.TypeVariable):
-                tc = typevars.Subtype(r0.typevar, int_type_func(arg0.bits))
-                self.state.add_type_constraint(tc)
-            if isinstance(r1.typevar, typevars.TypeVariable):
-                tc = typevars.Subtype(r1.typevar, int_type_func(arg1.bits))
-                self.state.add_type_constraint(tc)
+        # emit signedness constraints
+        int_type_func = typeconsts.signed_int_type if expr.signed else typeconsts.unsigned_int_type
+        if isinstance(r0.typevar, typevars.TypeVariable):
+            tc = typevars.Subtype(r0.typevar, int_type_func(arg0.bits))
+            self.state.add_type_constraint(tc)
+        if isinstance(r1.typevar, typevars.TypeVariable):
+            tc = typevars.Subtype(r1.typevar, int_type_func(arg1.bits))
+            self.state.add_type_constraint(tc)
 
-        if expr.floating_point:
+        if (r1.data == 0).is_true():
             remainder = self.state.top(result_size)
+        elif expr.signed:
+            remainder = r0.data.SMod(r1.data)
         else:
-            if (r1.data == 0).is_true():
-                remainder = self.state.top(result_size)
-            elif expr.signed:
-                remainder = r0.data.SMod(r1.data)
-            else:
-                remainder = r0.data % r1.data
+            remainder = r0.data % r1.data
 
         # truncation if necessary
         if remainder.size() > result_size:
@@ -1638,8 +1641,8 @@ class SimEngineVRAIL(
     def _handle_binop_Cmp_Default(self, expr):
         arg0, arg1 = expr.operands
 
-        r0 = self._operand(arg0, expr.floating_point)
-        r1 = self._operand(arg1, expr.floating_point)
+        r0 = self._expr(arg0)
+        r1 = self._expr(arg1)
         if (
             r0.typevar is not None
             and r1.typevar is not None
@@ -1648,16 +1651,39 @@ class SimEngineVRAIL(
             tc = typevars.Equivalence(r0.typevar, r1.typevar)
             self.state.add_type_constraint(tc)
 
-        if expr.floating_point:
-            ft = self._fp_type(arg0.bits)
-            if ft is not None:
-                for r in (r0, r1):
-                    self._constrain_richr_as_float(r, ft)
-
         return RichR(self.state.top(expr.bits))
 
     _handle_binop_CmpEQ = _handle_binop_Cmp_Default
     _handle_binop_CmpNE = _handle_binop_Cmp_Default
+
+    @ail_binop_handler
+    def _handle_binop_Cmp_Float(self, expr):
+        """Handle floating-point comparisons: both operands are floats of the operand width."""
+        arg0, arg1 = expr.operands
+
+        r0 = self._operand(arg0, True)
+        r1 = self._operand(arg1, True)
+        if (
+            r0.typevar is not None
+            and r1.typevar is not None
+            and (isinstance(r0.typevar, typevars.TypeVariable) or isinstance(r1.typevar, typevars.TypeVariable))
+        ):
+            tc = typevars.Equivalence(r0.typevar, r1.typevar)
+            self.state.add_type_constraint(tc)
+
+        ft = self._fp_type(arg0.bits)
+        if ft is not None:
+            for r in (r0, r1):
+                self._constrain_richr_as_float(r, ft)
+
+        return RichR(self.state.top(expr.bits))
+
+    _handle_binop_CmpEQF = _handle_binop_Cmp_Float
+    _handle_binop_CmpNEF = _handle_binop_Cmp_Float
+    _handle_binop_CmpLTF = _handle_binop_Cmp_Float
+    _handle_binop_CmpLEF = _handle_binop_Cmp_Float
+    _handle_binop_CmpGTF = _handle_binop_Cmp_Float
+    _handle_binop_CmpGEF = _handle_binop_Cmp_Float
 
     def _handle_binop_Cmp_Signed(self, expr):
         """Handle signed comparisons: add equivalence constraint plus signed type constraint on operands."""
@@ -1685,25 +1711,25 @@ class SimEngineVRAIL(
 
     @ail_binop_handler
     def _handle_binop_CmpLT(self, expr):
-        if expr.signed and not expr.floating_point:
+        if expr.signed:
             return self._handle_binop_Cmp_Signed(expr)
         return self._handle_binop_Cmp_Default(expr)
 
     @ail_binop_handler
     def _handle_binop_CmpLE(self, expr):
-        if expr.signed and not expr.floating_point:
+        if expr.signed:
             return self._handle_binop_Cmp_Signed(expr)
         return self._handle_binop_Cmp_Default(expr)
 
     @ail_binop_handler
     def _handle_binop_CmpGT(self, expr):
-        if expr.signed and not expr.floating_point:
+        if expr.signed:
             return self._handle_binop_Cmp_Signed(expr)
         return self._handle_binop_Cmp_Default(expr)
 
     @ail_binop_handler
     def _handle_binop_CmpGE(self, expr):
-        if expr.signed and not expr.floating_point:
+        if expr.signed:
             return self._handle_binop_Cmp_Signed(expr)
         return self._handle_binop_Cmp_Default(expr)
 
@@ -1711,8 +1737,8 @@ class SimEngineVRAIL(
     def _handle_binop_Default(self, expr):
         arg0, arg1 = expr.operands
 
-        r0 = self._operand(arg0, expr.floating_point)
-        r1 = self._operand(arg1, expr.floating_point)
+        r0 = self._operand(arg0, expr.op in ailment.Expr.FLOAT_OPS)
+        r1 = self._operand(arg1, expr.op in ailment.Expr.FLOAT_OPS)
 
         if expr.op in _FP_MATH_BINOPS:
             return self._fp_math_result(expr, (r0, r1))
@@ -1735,11 +1761,7 @@ class SimEngineVRAIL(
         self.state.add_type_constraint(typevars.Subtype(ft, typevar))
         return RichR(self.state.top(expr.bits), typevar=typevar)
 
-    _handle_binop_AddF = _handle_binop_Default
-    _handle_binop_SubF = _handle_binop_Default
     _handle_binop_SubV = _handle_binop_Default
-    _handle_binop_MulF = _handle_binop_Default
-    _handle_binop_DivF = _handle_binop_Default
     _handle_binop_DivV = _handle_binop_Default
     _handle_binop_AddV = _handle_binop_Default
     _handle_binop_MulV = _handle_binop_Default
@@ -1766,8 +1788,8 @@ class SimEngineVRAIL(
         return cast(RichR[claripy.ast.BV | claripy.ast.FP], self._handle_binop_Default(expr))
 
     # scalar FP max/min (from SSEScalarLowering) behave like a float Add
-    _handle_binop_MaxF = _handle_binop_Add
-    _handle_binop_MinF = _handle_binop_Add
+    _handle_binop_MaxF = _handle_binop_AddF
+    _handle_binop_MinF = _handle_binop_AddF
     _handle_binop_QAddV = _handle_binop_Default
     _handle_binop_QSubV = _handle_binop_Default
     _handle_binop_QNarrowBinV = _handle_binop_Default
@@ -1805,12 +1827,22 @@ class SimEngineVRAIL(
 
         result_size = arg.bits
 
-        if r_inner.data.concrete and not unop.floating_point:
+        if r_inner.data.concrete:
             return RichR(
                 -r_inner.data,
                 typevar=typeconsts.signed_int_type(result_size),
                 type_constraints=None,
             )
+
+        r = self.state.top(result_size)
+        return RichR(r, typevar=r_inner.typevar)
+
+    @ail_unop_handler
+    def _handle_unop_NegF(self, expr):
+        arg = expr.operands[0]
+        r_inner = self._expr_bv(arg)
+
+        result_size = arg.bits
 
         # FP negation preserves precision.  Propagate the operand's typevar.
         # When the peephole has narrowed the Neg to the actual precision
@@ -1819,7 +1851,7 @@ class SimEngineVRAIL(
         # widening Conv fix handles that case.
         typevar = r_inner.typevar
         type_constraints: set[typevars.TypeConstraint] | None = None
-        if unop.floating_point and result_size != 64:
+        if result_size != 64:
             ft = self._fp_type(result_size)
             if ft is not None:
                 typevar = self.tv_manager.new_tv()
@@ -1854,6 +1886,8 @@ class SimEngineVRAIL(
             RichR[claripy.ast.BV | claripy.ast.FP],
             RichR(self.state.top(expr.bits), typevar=operand.typevar),
         )
+
+    _handle_unop_AbsF = _handle_unop_Abs
 
     @ail_unop_handler
     def _handle_unop_Default(self, expr: ailment.expression.UnaryOp) -> RichR[claripy.ast.BV | claripy.ast.FP]:
