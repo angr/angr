@@ -1152,16 +1152,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
     # Serialization
     #
 
-    def __setstate__(self, s):
-        self.project = s["project"]
-        self.indirect_jumps: dict[int, IndirectJump] = s["indirect_jumps"]
-        self._loop_back_edges = s["_loop_back_edges"]
-        self._thumb_addrs = s["_thumb_addrs"]
-        self._unresolvable_runs = s["_unresolvable_runs"]
-        self._executable_address_ranges = s["_executable_address_ranges"]
-        self._iropt_level = s["_iropt_level"]
-        self._model = s["_model"]
-
     def __getstate__(self):
         return {
             "project": self.project,
@@ -1208,102 +1198,8 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
 
     # Initialization related methods
 
-    def _sanitize_parameters(self):
-        """
-        Perform a sanity check on parameters passed in to CFG.__init__().
-        An AngrCFGError is raised if any parameter fails the sanity check.
-
-        :return: None
-        """
-
-        # Check additional_edges
-        if isinstance(self._additional_edges, (list, set, tuple)):
-            new_dict = defaultdict(list)
-            for s, d in self._additional_edges:
-                new_dict[s].append(d)
-            self._additional_edges = new_dict
-
-        elif isinstance(self._additional_edges, dict):
-            pass
-
-        else:
-            raise AngrCFGError("Additional edges can only be a list, set, tuple, or a dict.")
-
-        # Check _advanced_backward_slicing
-        if self._advanced_backward_slicing and self._enable_symbolic_back_traversal:
-            raise AngrCFGError("Advanced backward slicing and symbolic back traversal cannot both be enabled.")
-
-        if self._advanced_backward_slicing and not self._keep_state:
-            raise AngrCFGError("Keep state must be enabled if advanced backward slicing is enabled.")
-
-        # Sanitize avoid_runs
-        self._avoid_runs = [] if self._avoid_runs is None else self._avoid_runs
-        if not isinstance(self._avoid_runs, (list, set)):
-            raise AngrCFGError('"avoid_runs" must either be None, or a list or a set.')
-
-        self._sanitize_starts()
-
-    def _sanitize_starts(self):
-        # Sanitize starts
-        # Convert self._starts to a list of SimState instances or tuples of (ip, jumpkind)
-        if self._starts is None:
-            self._starts = ((self.project.entry, None),)
-
-        else:
-            new_starts = []
-            for item in self._starts:
-                if isinstance(item, tuple):
-                    if len(item) != 2:
-                        raise AngrCFGError(f'Unsupported item in "starts": {item!s}')
-
-                    new_starts.append(item)
-                elif isinstance(item, int):
-                    new_starts.append((item, None))
-
-                elif isinstance(item, SimState):
-                    new_starts.append(item)
-
-                else:
-                    raise AngrCFGError(f'Unsupported item type in "starts": {type(item)}')
-
-            self._starts = new_starts
-
-        if not self._starts:
-            raise AngrCFGError("At least one start must be provided")
-
     # CFG construction
     # The main loop and sub-methods
-
-    def _job_key(self, job):
-        """
-        Get the key for a specific CFG job. The key is a context-sensitive block ID.
-
-        :param CFGJob job: The CFGJob instance.
-        :return:             The block ID of the specific CFG job.
-        :rtype:              BlockID
-        """
-
-        return job.block_id
-
-    def _job_sorting_key(self, job):
-        """
-        Get the sorting key of a CFGJob instance.
-
-        :param CFGJob job: the CFGJob object.
-        :return: An integer that determines the order of this job in the queue.
-        :rtype: int
-        """
-
-        if self._base_graph is None:
-            # we don't do sorting if there is no base_graph
-            return 0
-
-        MAX_JOBS = 1000000
-
-        if job.addr not in self._node_addr_visiting_order:
-            return MAX_JOBS
-
-        return self._node_addr_visiting_order.index(job.addr)
 
     def is_annotation_touched(self, expr, annotation_type):
         return any(isinstance(annotation, annotation_type) for annotation in expr.annotations)
@@ -1429,17 +1325,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
                 state.inspect.expr_result,
                 state.inspect.expr_result.annotations,
             )
-
-    def _intra_analysis(self):
-        """
-        During the analysis. We process function hints here.
-
-        :return: None
-        """
-
-        # TODO: Why was the former two conditions there in the first place?
-        if self._pending_function_hints:
-            self._process_hints(self._analyzed_addrs)
 
     def _job_queue_empty(self):
         """
@@ -3655,48 +3540,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
         # SimInspect breakpoints support
         job.state._inspect("cfg_handle_job", BP_AFTER)
 
-    def _post_process_successors(self, input_state, sim_successors, successors):
-        """
-        Filter the list of successors
-
-        :param SimState      input_state:            Input state.
-        :param SimSuccessors sim_successors:         The SimSuccessors instance.
-        :param list successors:                      A list of successors generated after processing the current block.
-        :return:                                     A list of successors.
-        :rtype:                                      list
-        """
-
-        if sim_successors.sort == "IRSB" and input_state.thumb:
-            successors = self._arm_thumb_filter_jump_successors(
-                sim_successors.artifacts["irsb"],
-                successors,
-                lambda state: state.scratch.ins_addr,
-                lambda state: state.scratch.exit_stmt_idx,
-                lambda state: state.history.jumpkind,
-            )
-
-        # If there is a call exit, we shouldn't put the default exit (which
-        # is artificial) into the CFG. The exits will be Ijk_Call and
-        # Ijk_FakeRet, and Ijk_Call always goes first
-        extra_info = {
-            "is_call_jump": False,
-            "call_target": None,
-            "return_target": None,
-            "last_call_exit_target": None,
-            "skip_fakeret": False,
-        }
-
-        # Post-process jumpkind before touching all_successors
-        for (
-            suc
-        ) in sim_successors.all_successors:  # we process all successors here to include potential unsat successors
-            suc_jumpkind = suc.history.jumpkind
-            if self._is_call_jumpkind(suc_jumpkind):
-                extra_info["is_call_jump"] = True
-                break
-
-        return successors, extra_info
-
     def _post_handle_job_debug(self, job, successors):
         """
         Post job handling: print debugging information regarding the current job.
@@ -3843,22 +3686,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
         return bool(pending_exits_to_remove)
 
     # Successor handling
-
-    def _pre_handle_successor_state(self, extra_info, jumpkind, target_addr):
-        """
-
-        :return: None
-        """
-
-        # Fill up extra_info
-        if extra_info["is_call_jump"] and self._is_call_jumpkind(jumpkind):
-            extra_info["call_target"] = target_addr
-
-        if extra_info["is_call_jump"] and jumpkind == "Ijk_FakeRet":
-            extra_info["return_target"] = target_addr
-
-        if jumpkind == "Ijk_Call":
-            extra_info["last_call_exit_target"] = target_addr
 
     def _handle_successor(self, job, successor, successors):
         """
@@ -4089,44 +3916,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
         self._register_analysis_job(pw.func_addr, pw)
 
         return [pw]
-
-    def _handle_job_without_successors(self, job, irsb, insn_addrs):
-        """
-        A block without successors should still be handled so it can be added to the function graph correctly.
-
-        :param CFGJob job:  The current job that do not have any successor.
-        :param IRSB irsb:   The related IRSB.
-        :param insn_addrs:  A list of instruction addresses of this IRSB.
-        :return: None
-        """
-
-        # it's not an empty block
-
-        # handle all conditional exits
-        ins_addr = job.addr
-        for stmt_idx, stmt in enumerate(irsb.statements):
-            if type(stmt) is pyvex.IRStmt.IMark:
-                ins_addr = stmt.addr + stmt.delta
-            elif type(stmt) is pyvex.IRStmt.Exit:
-                successor_jumpkind = stmt.jk
-                self._update_function_transition_graph(
-                    job.block_id,
-                    None,
-                    jumpkind=successor_jumpkind,
-                    ins_addr=ins_addr,
-                    stmt_idx=stmt_idx,
-                )
-
-        # handle the default exit
-        successor_jumpkind = irsb.jumpkind
-        successor_last_ins_addr = insn_addrs[-1]
-        self._update_function_transition_graph(
-            job.block_id,
-            None,
-            jumpkind=successor_jumpkind,
-            ins_addr=successor_last_ins_addr,
-            stmt_idx=DEFAULT_STATEMENT,
-        )
 
     # SimAction handling
 
@@ -4480,33 +4269,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
                                 #        graph.remove_nodes_from(nodes)
 
     # Private methods - resolving indirect jumps
-
-    @staticmethod
-    def _convert_indirect_jump_targets_to_states(job, indirect_jump_targets):
-        """
-        Convert each concrete indirect jump target into a SimState. If there are non-zero successors and the original
-        jumpkind is a call, we also generate a fake-ret successor.
-
-        :param job:                     The CFGJob instance.
-        :param indirect_jump_targets:   A collection of concrete jump targets resolved from a indirect jump.
-        :return:                        A list of SimStates.
-        :rtype:                         list
-        """
-
-        first_successor = job.sim_successors.all_successors[0]
-        successors = []
-        for t in indirect_jump_targets:
-            # Insert new successors
-            a = first_successor.copy()
-            a.ip = t
-            successors.append(a)
-        # special case: if the indirect jump is in fact an indirect call, we should create a FakeRet successor
-        if successors and first_successor.history.jumpkind == "Ijk_Call":
-            a = first_successor.copy()
-            a.ip = job.cfg_node.addr + job.cfg_node.size
-            a.history.jumpkind = "Ijk_FakeRet"
-            successors.append(a)
-        return successors
 
     def _try_resolving_indirect_jumps(self, sim_successors, cfg_node, func_addr, successors, exception_info, artifacts):
         """
