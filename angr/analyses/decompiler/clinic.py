@@ -42,7 +42,10 @@ from angr.analyses.cfg.indirect_jump_resolvers.jumptable import has_niche_decode
 from angr.analyses.decompiler.block_simplifier import BlockSimplifier, PeepholeOptimizationBundle
 from angr.analyses.decompiler.callsite_maker import CallSiteMaker
 from angr.analyses.decompiler.optimization_pass_registry import name_to_pass, pass_to_name
-from angr.analyses.decompiler.peephole_optimizations.vm import vm_peephole_optimizations
+from angr.analyses.decompiler.peephole_optimizations.vm import (
+    vm_pass_peephole_optimizations,
+    vm_peephole_optimizations,
+)
 from angr.analyses.decompiler.vm_deobfuscation_simplifier import VMDeobfuscationSimplifierMixin
 from angr.analyses.s_liveness import SLivenessAnalysis
 from angr.analyses.s_reaching_definitions import SRDAView, SReachingDefinitions, VVarLocator
@@ -626,6 +629,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         cfg=None,
         peephole_optimizations: Iterable[type[PeepholeOptimizationStmtBase | PeepholeOptimizationExprBase]]
         | None = None,  # pylint:disable=line-too-long
+        pass_peephole_optimizations: Iterable[type] | None = None,
         must_struct: set[str] | None = None,
         reset_variable_names=False,
         rewrite_ites_to_diamonds=True,
@@ -747,6 +751,13 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         if peephole_optimizations is None and vm_deobfuscation:
             peephole_optimizations = vm_peephole_optimizations()
         self.peephole_optimizations = list(peephole_optimizations) if peephole_optimizations is not None else None
+        if pass_peephole_optimizations is None and vm_deobfuscation:
+            pass_peephole_optimizations = vm_pass_peephole_optimizations()
+        # The peephole optimizations of the optimization passes that this Clinic runs. None to use the default
+        # peephole optimizations.
+        self._pass_peephole_optimizations = (
+            list(pass_peephole_optimizations) if pass_peephole_optimizations is not None else None
+        )
         # cached PeepholeOptimizationBundle, shared by every BlockSimplifier this Clinic creates; rebuilt whenever
         # the construction parameters change (see _get_peephole_bundle)
         self._peephole_bundle: PeepholeOptimizationBundle | None = None
@@ -3292,7 +3303,6 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             preserve_vvar_ids,
             type_hints,
             self.peephole_optimizations,
-            self.vm_deobfuscation,
         ):
             bundle = PeepholeOptimizationBundle(
                 self.project,
@@ -3302,7 +3312,6 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                 preserve_vvar_ids=preserve_vvar_ids,
                 type_hints=type_hints,
                 peephole_optimizations=self.peephole_optimizations,
-                vm_deobfuscation=self.vm_deobfuscation,
             )
             self._peephole_bundle = bundle
         return bundle
@@ -3545,6 +3554,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                 known_patterns=self._known_patterns,
                 recognize_known_patterns=self._recognize_known_patterns,
                 max_duplicated_branch_stmts=self._max_duplicated_branch_stmts,
+                peephole_optimizations=self._pass_peephole_optimizations,
                 vm_deobfuscation=self.vm_deobfuscation,
                 **kwargs,
             )

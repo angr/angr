@@ -22,6 +22,14 @@ class DecompilationPreset:
         """
         return None
 
+    def get_pass_peephole_optimizations(self) -> list[type] | None:
+        """
+        Get the peephole optimizations of the optimization passes that Clinic runs.
+
+        :return: A list of peephole optimizations, or None to use the default peephole optimizations.
+        """
+        return None
+
     def get_optimization_passes(self, arch: Arch | str, platform: str | None, additional_opts=None, disable_opts=None):
         if isinstance(arch, Arch):
             arch = arch.name

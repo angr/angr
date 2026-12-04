@@ -44,7 +44,6 @@ class PostStructuringPeepholeOptimizationPass(SequenceOptimizationPass):
             self.manager,
             func_addr=self._func.addr,
             peephole_optimizations=self._peephole_optimizations,
-            vm_deobfuscation=self._vm_deobfuscation,
         )
         self._expr_peephole_opts = self._peephole_bundle.expr_opts
         self.analyze()

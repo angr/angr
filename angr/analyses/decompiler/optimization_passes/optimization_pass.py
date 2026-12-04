@@ -393,7 +393,6 @@ class OptimizationPass(BaseOptimizationPass):
             None,
             None,
             self._peephole_optimizations,
-            self._vm_deobfuscation,
         ):
             bundle = PeepholeOptimizationBundle(
                 self.project,
@@ -401,7 +400,6 @@ class OptimizationPass(BaseOptimizationPass):
                 self.manager,
                 func_addr=self._func.addr,
                 peephole_optimizations=self._peephole_optimizations,
-                vm_deobfuscation=self._vm_deobfuscation,
             )
             self._scratch["peephole_bundle"] = bundle
         return bundle

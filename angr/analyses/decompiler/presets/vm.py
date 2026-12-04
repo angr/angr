@@ -18,7 +18,10 @@ from angr.analyses.decompiler.optimization_passes import (
     ReturnDeduplicator,
 )
 from angr.analyses.decompiler.optimization_passes.optimization_pass import BaseOptimizationPass
-from angr.analyses.decompiler.peephole_optimizations.vm import vm_peephole_optimizations
+from angr.analyses.decompiler.peephole_optimizations.vm import (
+    vm_pass_peephole_optimizations,
+    vm_peephole_optimizations,
+)
 
 from .fast import preset_fast
 from .preset import DecompilationPreset
@@ -65,6 +68,9 @@ class VMDecompilationPreset(DecompilationPreset):
 
     def get_peephole_optimizations(self) -> list[type] | None:
         return vm_peephole_optimizations()
+
+    def get_pass_peephole_optimizations(self) -> list[type] | None:
+        return vm_pass_peephole_optimizations()
 
 
 def vm_preset(preset: DecompilationPreset) -> DecompilationPreset:

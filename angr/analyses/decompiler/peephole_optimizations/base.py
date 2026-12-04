@@ -154,7 +154,6 @@ class PeepholeOptimizationExprBase:
         "preserve_vvar_ids",
         "project",
         "type_hints",
-        "vm_deobfuscation",
     )
     project: Project | None
     kb: KnowledgeBase | None
@@ -176,12 +175,7 @@ class PeepholeOptimizationExprBase:
         func_addr: int | None = None,
         preserve_vvar_ids: set[int] | None = None,
         type_hints: list[tuple[atoms.VirtualVariable | atoms.MemoryLocation, str]] | None = None,
-        vm_deobfuscation: bool = False,
     ):
-        """
-        :param vm_deobfuscation:    The function is a devirtualized VM body.
-        """
-        self.vm_deobfuscation = vm_deobfuscation
         self.project = project
         self.kb = kb
         self.manager = ail_manager

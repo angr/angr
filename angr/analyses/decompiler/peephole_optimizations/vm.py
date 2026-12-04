@@ -25,6 +25,7 @@ from .neg_plus_const import NegPlusConstToSub
 from .remove_id_ac_d_flags import RemoveIdFlag
 from .remove_redundant_and import RemoveRedundantAnds
 from .remove_redundant_conditional_jump import RemoveRedunCondJump, RemoveRedunCondJumpKeepCalls
+from .remove_redundant_conversions import RemoveRedundantConversions
 from .remove_redundant_ite import RedundantITE
 from .remove_redundant_negations import RemoveRedundantNegations
 from .remove_unused_ndep import RemoveUnusedNdeps
@@ -56,6 +57,7 @@ from .vm_insert_simplifier import VMInsertSimplifier
 from .vm_low_bit_sum import LowBitOfSum
 from .vm_protect_sub_as_not import VMPSubAsNot
 from .vm_remainder_fixup import SignedRemainderFixup
+from .vm_remove_redundant_conversions import RemoveRedundantConversionsOfProvenWidths
 from .vm_tidy_stack_addr import TidyStackAddrExactAlignment
 from .xor_simplifications import XorSimplifications
 
@@ -140,6 +142,15 @@ def with_vm_peepholes(opts: Iterable[Any]) -> list[Any]:
     return r
 
 
+def vm_pass_peephole_optimizations() -> list[Any]:
+    """
+    Return the peepholes that the optimization passes of a Clinic use in the VM deobfuscation pipeline.
+    """
+    opts = [*with_vm_peepholes(EXPR_OPTS), *STMT_OPTS, *MULTI_STMT_OPTS]
+    opts[opts.index(RemoveRedundantConversions)] = RemoveRedundantConversionsOfProvenWidths
+    return opts
+
+
 def vm_peephole_optimizations() -> list[Any]:
     """
     Return the default peepholes and VM_PEEPHOLE_OPTS in the order that the VM deobfuscation pipeline uses.
@@ -150,10 +161,11 @@ def vm_peephole_optimizations() -> list[Any]:
     # we apply stack alignment masks exactly, using the sp that the body was explored with
     opts.remove(BasePointerOffsetAndMask)
     opts[opts.index(TidyStackAddr)] = TidyStackAddrExactAlignment
+    opts[opts.index(RemoveRedundantConversions)] = RemoveRedundantConversionsOfProvenWidths
     opts.insert(opts.index(ASubAShrConstShrConst) + 1, AndMaskPruning)
     opts += [v for v in VM_PEEPHOLE_OPTS if v not in opts]
     # optimizers that other modules appended to the default lists at import time
-    replaced = (ConstantDereferences, BasePointerOffsetAndMask, TidyStackAddr)
+    replaced = (ConstantDereferences, BasePointerOffsetAndMask, TidyStackAddr, RemoveRedundantConversions)
     opts += [v for v in (*MULTI_STMT_OPTS, *STMT_OPTS, *EXPR_OPTS) if v not in opts and v not in replaced]
     return opts
 
@@ -200,6 +212,7 @@ __all__ = (
     "RemoveRedunCondJump",
     "RemoveRedunCondJumpKeepCalls",
     "RemoveRedundantAnds",
+    "RemoveRedundantConversionsOfProvenWidths",
     "RemoveRedundantNegations",
     "RemoveUnusedNdeps",
     "ScaledBitTest",
@@ -218,6 +231,7 @@ __all__ = (
     "XorAllOnes",
     "XorFromAndOr",
     "XorSimplifications",
+    "vm_pass_peephole_optimizations",
     "vm_peephole_optimizations",
     "with_vm_peepholes",
 )

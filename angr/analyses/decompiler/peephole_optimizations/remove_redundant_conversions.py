@@ -53,6 +53,8 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
         BinaryOpKind.CmpGE,
         *_FP_CMP_OPS,
     )
+    #: Whether we fold a zero-extension of an operation on narrowed operands that are not known to be small.
+    FOLD_UNPROVEN_ZERO_EXTENSIONS = True
 
     def optimize(self, expr: BinaryOp | Convert, block_defs=None, **kwargs):
         self._resolver = block_defs_resolver(block_defs)
@@ -373,12 +375,11 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                     # We fold a narrowing of widened operands. `Conv(16->64, Conv(64->16, a) + Conv(64->16, b))` is not
                     # the 64-bit `a + b`, which carries out of bit 15, unless the operands are known to be small.
                     # C code keeps the fold of a zero-extension anyway because idiom recognition downstream depends
-                    # on the wide form. Devirtualized VM code does not keep it because handlers add 16-bit halves of
-                    # unrelated values. We never fold a sign-extension unless the operands are known to be small.
+                    # on the wide form unless `FOLD_UNPROVEN_ZERO_EXTENSIONS` is unset. We never fold a sign-extension unless the operands are known to be small.
                     and (
                         expr.to_bits < expr.from_bits
                         or self._wide_op_fits(operand_expr.op, op0, op1, expr)
-                        or not (expr.is_signed or self.vm_deobfuscation)
+                        or (self.FOLD_UNPROVEN_ZERO_EXTENSIONS and not expr.is_signed)
                     )
                     # an int->float operand beside a float->float one: the fold would be an integer operation
                     and op0.from_type == op1.from_type == expr.to_type

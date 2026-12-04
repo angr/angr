@@ -588,6 +588,7 @@ class Decompiler(Analysis):
                 fold_callexprs_into_conditions=fold_callexprs_into_conditions,
                 cfg=self._cfg,
                 peephole_optimizations=self._peephole_optimizations,
+                pass_peephole_optimizations=self._preset.get_pass_peephole_optimizations(),
                 must_struct=self._vars_must_struct,
                 cache=cache,
                 progress_callback=progress_callback,

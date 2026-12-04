@@ -18,6 +18,7 @@ from angr.analyses.decompiler.peephole_optimizations import (
     MaskedBoolOrCmpZero,
     ScaledCmpZero,
     ShiftedCmpZero,
+    vm_pass_peephole_optimizations,
     vm_peephole_optimizations,
 )
 from angr.analyses.decompiler.peephole_optimizations.base import (
@@ -71,7 +72,7 @@ VM_PEEPHOLES = [
     "SimplifyMaskedInsert",
     "SimplifyPcRelativeLoads",
     "BasePointerOffsetAddN",
-    "RemoveRedundantConversions",
+    "RemoveRedundantConversionsOfProvenWidths",
     "RemoveCascadingConversions",
     "ConvShlShr",
     "RewriteMipsGpLoads",
@@ -206,7 +207,7 @@ VM_DEFAULT_EXPR_PEEPHOLES = [
     "SimplifyPcRelativeLoads",
     "BasePointerOffsetAddN",
     "BasePointerOffsetAndMask",
-    "RemoveRedundantConversions",
+    "RemoveRedundantConversionsOfProvenWidths",
     "RemoveCascadingConversions",
     "ConvShlShr",
     "RewriteMipsGpLoads",
@@ -293,12 +294,23 @@ class TestVMPeepholeOrder(unittest.TestCase):
         assert _names(peepholes(vm_deobfuscation=True, optimization_passes=[ReturnDeduplicator])) == VM_PEEPHOLES
         assert peepholes(preset="vm", peephole_optimizations=[ShiftedCmpZero]) == [ShiftedCmpZero]
 
+    def test_vm_preset_provides_the_peepholes_of_passes(self):
+        cfg = self.project.analyses.CFGFast(normalize=True)
+        expected = [*VM_DEFAULT_EXPR_PEEPHOLES, *VM_DEFAULT_STMT_PEEPHOLES, *VM_DEFAULT_MULTI_STMT_PEEPHOLES]
+        assert _names(DECOMPILATION_PRESETS["vm"].get_pass_peephole_optimizations()) == expected
+        for kwargs in ({"vm_deobfuscation": True}, {"preset": "vm"}):
+            dec = self.project.analyses.Decompiler(cfg.functions[0], cfg=cfg.model, **kwargs)
+            assert _names(dec.clinic._pass_peephole_optimizations) == expected  # pylint:disable=protected-access
+        dec = self.project.analyses.Decompiler(cfg.functions[0], cfg=cfg.model)
+        assert dec.clinic._pass_peephole_optimizations is None  # pylint:disable=protected-access
+
     def test_stock_presets_use_the_default_peepholes(self):
         cfg = self.project.analyses.CFGFast(normalize=True)
         for name, preset in DECOMPILATION_PRESETS.items():
             if name == "vm":
                 continue
             assert preset.get_peephole_optimizations() is None, name
+            assert preset.get_pass_peephole_optimizations() is None, name
             dec = self.project.analyses.Decompiler(cfg.functions[0], cfg=cfg.model, decompile=False, preset=name)
             assert dec._peephole_optimizations is None, name  # pylint:disable=protected-access
         dec = self.project.analyses.Decompiler(
@@ -307,7 +319,7 @@ class TestVMPeepholeOrder(unittest.TestCase):
         assert dec._peephole_optimizations is None  # pylint:disable=protected-access
 
     def test_vm_runs_keep_their_peephole_order_of_each_kind(self):
-        bundle = self._bundle(peephole_optimizations=vm_peephole_optimizations(), vm_deobfuscation=True)
+        bundle = self._bundle(peephole_optimizations=vm_peephole_optimizations())
         opts = vm_peephole_optimizations()
         for kind, instances in (
             (PeepholeOptimizationExprBase, bundle.expr_opts),
@@ -318,7 +330,7 @@ class TestVMPeepholeOrder(unittest.TestCase):
             assert _names(instances) == expected, kind
 
     def test_vm_runs_keep_their_default_peephole_order(self):
-        bundle = self._bundle(vm_deobfuscation=True)
+        bundle = self._bundle(peephole_optimizations=vm_pass_peephole_optimizations())
         assert _names(bundle.expr_opts) == VM_DEFAULT_EXPR_PEEPHOLES
         assert _names(bundle.stmt_opts) == VM_DEFAULT_STMT_PEEPHOLES
         assert _names(bundle.multistmt_opts) == VM_DEFAULT_MULTI_STMT_PEEPHOLES
@@ -329,7 +341,8 @@ class TestVMPeepholeOrder(unittest.TestCase):
             assert opt not in ALL_PEEPHOLE_OPTS
             assert opt in VM_PEEPHOLE_OPTS
             assert opt.__name__ not in stock
-        assert stock == [name for name in VM_DEFAULT_EXPR_PEEPHOLES if name not in _names(FLAGS_WORD_PEEPHOLES)]
+        vm = [name.replace("OfProvenWidths", "") for name in VM_DEFAULT_EXPR_PEEPHOLES]
+        assert stock == [name for name in vm if name not in _names(FLAGS_WORD_PEEPHOLES)]
 
 
 if __name__ == "__main__":
