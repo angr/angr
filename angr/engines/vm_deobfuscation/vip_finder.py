@@ -1246,7 +1246,7 @@ class VMPointerTrackingMixin(VEXMixin):
                     byte_self_clobber=byte_self_clobber,
                 )
 
-                alias_reg = reg_aliases.get(index_reg, None)
+                alias_reg = reg_aliases.get(index_reg)
                 if alias_reg is not None:
                     add_indexed_operand(
                         (base_reg, alias_reg, scale),
@@ -1339,11 +1339,11 @@ class VMPointerTrackingMixin(VEXMixin):
             return getattr(operand, "size", None) or self.project.arch.bytes
 
         def region_for_reg(reg_name):
-            region_start = region_aliases.get(reg_name, None)
+            region_start = region_aliases.get(reg_name)
             if region_start is not None:
                 return region_start
 
-            reg_value = reg_values.get(reg_name, None)
+            reg_value = reg_values.get(reg_name)
             if reg_value is None:
                 return None
 
@@ -1367,8 +1367,8 @@ class VMPointerTrackingMixin(VEXMixin):
             if base_reg is None or index_reg is None:
                 return
 
-            mark_stack_index(stack_aliases.get(index_reg, None), region_for_reg(base_reg), score)
-            mark_stack_index(stack_aliases.get(base_reg, None), region_for_reg(index_reg), score)
+            mark_stack_index(stack_aliases.get(index_reg), region_for_reg(base_reg), score)
+            mark_stack_index(stack_aliases.get(base_reg), region_for_reg(index_reg), score)
 
         for ins in capstone_insns or getattr(disassembly, "insns", []):
             cap_insn = getattr(ins, "insn", ins)
@@ -1439,8 +1439,8 @@ class VMPointerTrackingMixin(VEXMixin):
 
                 dest_region = region_for_reg(dest_reg)
                 src_region = region_for_reg(src_reg)
-                dest_stack = stack_aliases.get(dest_reg, None)
-                src_stack = stack_aliases.get(src_reg, None)
+                dest_stack = stack_aliases.get(dest_reg)
+                src_stack = stack_aliases.get(src_reg)
 
                 mark_stack_index(src_stack, dest_region, 28)
                 mark_stack_index(dest_stack, src_region, 28)
@@ -1483,11 +1483,11 @@ class VMPointerTrackingMixin(VEXMixin):
             return getattr(operand, "size", None) or self.project.arch.bytes
 
         def region_for_reg(reg_name):
-            region_start = region_aliases.get(reg_name, None)
+            region_start = region_aliases.get(reg_name)
             if region_start is not None:
                 return region_start
 
-            reg_value = reg_values.get(reg_name, None)
+            reg_value = reg_values.get(reg_name)
             if reg_value is None:
                 return None
 
@@ -1510,7 +1510,7 @@ class VMPointerTrackingMixin(VEXMixin):
             if base_reg is None:
                 return
 
-            stack_slot = pointer_aliases.get(base_reg, None)
+            stack_slot = pointer_aliases.get(base_reg)
             region_start = region_for_reg(base_reg)
             if stack_slot is not None and region_start is not None:
                 mark_pointer_use(stack_slot, region_start, score)
@@ -1649,17 +1649,17 @@ class VMPointerTrackingMixin(VEXMixin):
             index_reg = self._ctf_canonical_reg_name(reg_name_func(mem.index)) if getattr(mem, "index", 0) else None
 
             if base_reg is not None and index_reg is not None:
-                mark_raw_index(stack_aliases.get(index_reg, None), reg_values.get(base_reg, None), score)
-                mark_raw_index(stack_aliases.get(base_reg, None), reg_values.get(index_reg, None), score)
+                mark_raw_index(stack_aliases.get(index_reg), reg_values.get(base_reg), score)
+                mark_raw_index(stack_aliases.get(base_reg), reg_values.get(index_reg), score)
                 if base_reg in pointer_aliases:
-                    mark_raw_index(stack_aliases.get(index_reg, None), pointer_aliases[base_reg], score + 4)
+                    mark_raw_index(stack_aliases.get(index_reg), pointer_aliases[base_reg], score + 4)
                 if index_reg in pointer_aliases:
-                    mark_raw_index(stack_aliases.get(base_reg, None), pointer_aliases[index_reg], score + 4)
+                    mark_raw_index(stack_aliases.get(base_reg), pointer_aliases[index_reg], score + 4)
 
             if base_reg in pointer_aliases:
-                mark_raw_index(stack_aliases.get(index_reg, None), pointer_aliases[base_reg], score)
+                mark_raw_index(stack_aliases.get(index_reg), pointer_aliases[base_reg], score)
             if index_reg in pointer_aliases:
-                mark_raw_index(stack_aliases.get(base_reg, None), pointer_aliases[index_reg], score)
+                mark_raw_index(stack_aliases.get(base_reg), pointer_aliases[index_reg], score)
 
         def clear_aliases(reg_name):
             stack_aliases.pop(reg_name, None)
@@ -1718,9 +1718,9 @@ class VMPointerTrackingMixin(VEXMixin):
                 src_reg = operand_reg(cap_insn, operands[1])
                 if src_reg is not None:
                     if dest_reg in pointer_aliases:
-                        mark_raw_index(stack_aliases.get(src_reg, None), pointer_aliases[dest_reg], 32)
+                        mark_raw_index(stack_aliases.get(src_reg), pointer_aliases[dest_reg], 32)
                     if src_reg in pointer_aliases:
-                        mark_raw_index(stack_aliases.get(dest_reg, None), pointer_aliases[src_reg], 32)
+                        mark_raw_index(stack_aliases.get(dest_reg), pointer_aliases[src_reg], 32)
                 clear_aliases(dest_reg)
                 continue
 
@@ -1764,7 +1764,7 @@ class VMPointerTrackingMixin(VEXMixin):
             if raw_info is None:
                 return None
             raw_info = dict(raw_info)
-            if self._ctf_is_likely_bytecode_base(pending_base) and raw_info.get("base", None) != pending_base:
+            if self._ctf_is_likely_bytecode_base(pending_base) and raw_info.get("base") != pending_base:
                 raw_info["base"] = pending_base
                 raw_info["score"] = raw_info.get("score", 0) + knob(
                     self.project, "ctf_vpc_stack_raw_pending_base_score"
@@ -2078,7 +2078,7 @@ class VMPointerTrackingMixin(VEXMixin):
         for (addr, size), raw_info in self.state.globals.get("ctf_stack_raw_source_by_slot", {}).items():
             if not isinstance(raw_info, dict):
                 raw_info = {"base": raw_info, "score": 0}
-            key = (addr, size, raw_info.get("base", None))
+            key = (addr, size, raw_info.get("base"))
             if key in seen or (addr, size) in seen_slots:
                 continue
             self._ctf_add_stack_raw_slot_candidate(
@@ -3200,13 +3200,13 @@ class VMPointerTrackingMixin(VEXMixin):
                             entropy = self._calc_entropy(data, data_chunk_size)
 
                             l.debug("VPC candidate %s has entropy %s", addr, entropy)
-                            if entropy > vm_context(self.project).min_entropy_threshold and poss_addrs[
-                                0
-                            ] not in vip_candidate_exclusions(self.project, False):
-                                candidate_vips[(reg_off, size)] = (poss_addrs[0],)
-                            elif (reg_off, size) == self.state.globals["cur_vm_reg"] and 1 < abs(
-                                addr - self.state.globals["vpc"]
-                            ) < 15:
+                            if (
+                                entropy > vm_context(self.project).min_entropy_threshold
+                                and poss_addrs[0] not in vip_candidate_exclusions(self.project, False)
+                            ) or (
+                                (reg_off, size) == self.state.globals["cur_vm_reg"]
+                                and 1 < abs(addr - self.state.globals["vpc"]) < 15
+                            ):
                                 candidate_vips[(reg_off, size)] = (poss_addrs[0],)
 
                 elif len(poss_addrs) == 2:
@@ -3489,7 +3489,7 @@ class VMPointerTrackingMixin(VEXMixin):
         curr_ins_addr = None
         ins_skip = []
 
-        if "vm_graph_exploration" in self.state.globals and self.state.globals["vm_graph_exploration"]:
+        if self.state.globals.get("vm_graph_exploration"):
             if self.state.globals.get("use_ctf_vpc_finder", False):
                 self.state.globals["ctf_vpc_observed_store_candidates"] = []
                 self.state.globals["ctf_vpc_observed_reg_candidates"] = []

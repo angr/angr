@@ -80,10 +80,8 @@ def string_at_addr(cfg, addr, project, max_size=50):
     if str_content is not None:
         if len(str_content) > max_size:
             return '"' + filter_string_for_display(str_content[:max_size]) + '..."'
-        else:
-            return '"' + filter_string_for_display(str_content) + '"'
-    else:
-        return None
+        return '"' + filter_string_for_display(str_content) + '"'
+    return None
 
 
 #
@@ -152,7 +150,7 @@ class PrettyBlockCodeObj:
         self.create_subobjs(obj)
 
     def create_subobjs(self, obj: Any):
-        raise NotImplementedError()
+        raise NotImplementedError
 
     def recreate_subobjs(self):
         self.subobjs.clear()
@@ -351,8 +349,6 @@ class PrettyAilTmpObj(PrettyAilTextObj):
     """
     Renders an ailment.expression.Tmp
     """
-
-    pass
 
 
 class PrettyAilRegisterObj(PrettyAilTextObj):

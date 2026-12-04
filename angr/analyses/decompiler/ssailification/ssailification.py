@@ -7,7 +7,7 @@ from typing import Literal
 
 import networkx
 
-from angr.ailment import AILBlockViewer, Address, Block, Manager
+from angr.ailment import Address, AILBlockViewer, Block, Manager
 from angr.ailment.expression import (
     IRegister,
     Phi,

@@ -7,6 +7,9 @@ Run this script in two trees on the same dump and diff the output to see where t
 
     python ailtrace.py <dump.json.gz> <binary>
 """
+
+from __future__ import annotations
+
 import sys
 
 import angr

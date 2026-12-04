@@ -76,23 +76,23 @@ def _isolated_copy(state):
 
 class MemoRecord:
     __slots__ = (
-        "entry_block_id",
-        "block_id",
-        "jumpkind",
-        "hook",
-        "symbolizations",
-        "states",
-        "membership",
         "addr",
-        "sort",
-        "engine",
-        "processed",
-        "description",
         "artifacts",
+        "block_id",
+        "description",
+        "engine",
+        "entry_block_id",
         "exception_info",
-        "swapped_state",
+        "hook",
         "irsb_clone",
+        "jumpkind",
+        "membership",
         "no_successors",
+        "processed",
+        "sort",
+        "states",
+        "swapped_state",
+        "symbolizations",
     )
 
     def __init__(self):
@@ -120,16 +120,16 @@ class MemoRecord:
 
 class PassStats:
     __slots__ = (
-        "jobs",
-        "hits",
-        "symb_misses",
-        "parent_misses",
-        "new",
-        "records",
-        "unrecorded",
         "capped",
         "final",
+        "hits",
+        "jobs",
+        "new",
         "over_budget",
+        "parent_misses",
+        "records",
+        "symb_misses",
+        "unrecorded",
     )
 
     def __init__(self):

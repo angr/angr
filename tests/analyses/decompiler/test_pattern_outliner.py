@@ -284,8 +284,9 @@ class TestDiscoveredPatternsAcrossProjects(unittest.TestCase):
             families = [
                 p
                 for p in families
-                if finder.stream.locs[min(p.outlinable_occurrences, key=lambda o: o.interval.start).interval.start]
-                .block_loc[0]
+                if finder.stream.locs[
+                    min(p.outlinable_occurrences, key=lambda o: o.interval.start).interval.start
+                ].block_loc[0]
                 == first_block
             ]
         assert families, "the function has a family with two outlinable copies"

@@ -478,8 +478,7 @@ class VMProtectedFunctionsAnalysis(Analysis):
                     break
             if a == site:
                 return out[::-1]
-            if site - anchor <= w:
-                w = site - anchor
+            w = min(site - anchor, w)
         data = self._mem(site - w, w)
         out = []
         for d in range(1, w + 1):

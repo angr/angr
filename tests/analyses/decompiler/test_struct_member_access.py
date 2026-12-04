@@ -8,10 +8,9 @@ import re
 import unittest
 
 import archinfo
-
-import angr
 import networkx
 
+import angr
 from angr import ailment, default_cc
 from angr.ailment import Block, Manager
 from angr.ailment.expression import (
@@ -318,9 +317,9 @@ class TestStructMemberSlotReuse(unittest.TestCase):
         proj.kb.functions[h_addr].name = "h"
         arch = proj.arch
         struct = SimStruct({"a": SimTypeLongLong(), "b": SimTypeLongLong()}, name="S").with_arch(arch)
-        proj.kb.functions[g_addr].prototype = SimTypeFunction(
-            [SimTypePointer(struct)], SimTypeLongLong()
-        ).with_arch(arch)
+        proj.kb.functions[g_addr].prototype = SimTypeFunction([SimTypePointer(struct)], SimTypeLongLong()).with_arch(
+            arch
+        )
         proj.kb.functions[h_addr].prototype = SimTypeFunction([SimTypeLongLong()], SimTypeBottom()).with_arch(arch)
 
         dec = proj.analyses.Decompiler(proj.kb.functions[f_addr], cfg=cfg.model, fail_fast=True)

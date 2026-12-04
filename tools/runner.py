@@ -3,11 +3,15 @@
 PUSHAN_OVERRIDES is a comma-separated list of name=0|1 that we apply to every Project
 that the script creates.
 """
+
+from __future__ import annotations
+
 import os
 import runpy
 import sys
 
 import angr
+
 
 def _coerce(value):
     # 0, 1, true and false become booleans. We keep any other value as a string, so that paths

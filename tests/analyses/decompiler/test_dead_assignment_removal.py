@@ -263,7 +263,6 @@ class TestDeadAssignmentRemoval(unittest.TestCase):
         assert to_keep == {0}
         assert dead_vvar_ids == {2}
 
-
     def test_dead_destination_with_a_live_extra_def(self):
         # We keep the statement because the statement also defines a stack variable. The statement used to keep its
         # whole source while we removed the definition of v1, which left a read of an undefined variable.

@@ -24,20 +24,20 @@ from angr.analyses.decompiler.structured_codegen.c import (
     CExpression,
     CGoto,
     CIfBreak,
-    CIndexedVariable,
     CIfElse,
+    CIndexedVariable,
     CReturn,
     CStatements,
-    CSwitchCase,
     CStructField,
     CStructuredCodeGenerator,
+    CSwitchCase,
     CTypeCast,
     CUnaryOp,
     CVariable,
     CVariableField,
     MakeTypecastsImplicit,
-    extract_terms,
     c_return_type,
+    extract_terms,
     int_operand_signedness,
     qualifies_for_simple_cast,
     type_layout_key,
@@ -118,7 +118,7 @@ class TestConvertRendering(unittest.TestCase):
     def test_widening_multiplication_does_not_widen_its_operand(self):
         # mov rax, rdi; movabs rdx, 0x2492492492492493; mul rdx; mov rax, rdx; ret
         # This code takes the high half of a 64 x 64 product, so the argument stays 64 bits wide.
-        code = bytes.fromhex("4889f8" "48ba9324499224499224" "48f7e2" "4889d0" "c3")
+        code = bytes.fromhex("4889f848ba932449922449922448f7e24889d0c3")
         proj = angr.load_shellcode(code, arch="AMD64", load_address=0x400000)
         cfg = proj.analyses.CFGFast(normalize=True)
         proj.analyses.CompleteCallingConventions()
@@ -198,8 +198,9 @@ class TestConvertRendering(unittest.TestCase):
     def test_sign_fixing_cast_under_a_widening_stays(self):
         # `(long long)(char)x` sign-extends an unsigned char `x`, and dropping `(char)` would zero-extend `x`
         arch = self.codegen.project.arch
-        x = CVariable(SimRegisterVariable(16, 1), variable_type=SimTypeChar(signed=False).with_arch(arch),
-                      codegen=self.codegen)
+        x = CVariable(
+            SimRegisterVariable(16, 1), variable_type=SimTypeChar(signed=False).with_arch(arch), codegen=self.codegen
+        )
         inner = CTypeCast(None, SimTypeChar(signed=True).with_arch(arch), x, codegen=self.codegen)
         outer = CTypeCast(None, SimTypeLongLong(signed=True).with_arch(arch), inner, codegen=self.codegen)
         out = MakeTypecastsImplicit().handle(outer)
@@ -210,10 +211,12 @@ class TestConvertRendering(unittest.TestCase):
     def test_sign_fixing_cast_under_an_implicit_widening_stays(self):
         # `x` is an unsigned char in `int v = (int)(char)x`, so we keep `(char)` when the assignment widens implicitly
         arch = self.codegen.project.arch
-        x = CVariable(SimRegisterVariable(16, 1), variable_type=SimTypeChar(signed=False).with_arch(arch),
-                      codegen=self.codegen)
-        v = CVariable(SimRegisterVariable(24, 4), variable_type=SimTypeInt(signed=True).with_arch(arch),
-                      codegen=self.codegen)
+        x = CVariable(
+            SimRegisterVariable(16, 1), variable_type=SimTypeChar(signed=False).with_arch(arch), codegen=self.codegen
+        )
+        v = CVariable(
+            SimRegisterVariable(24, 4), variable_type=SimTypeInt(signed=True).with_arch(arch), codegen=self.codegen
+        )
 
         def widened():
             inner = CTypeCast(None, SimTypeChar(signed=True).with_arch(arch), x, codegen=self.codegen)
@@ -233,8 +236,9 @@ class TestConvertRendering(unittest.TestCase):
     def test_sign_fixing_cast_on_a_promoted_operand_stays(self):
         # `g` is an unsigned char in `(char)g + 100`, and the int addition extends `g` with the signedness of the cast
         arch = self.codegen.project.arch
-        g = CVariable(SimRegisterVariable(40, 1), variable_type=SimTypeChar(signed=False).with_arch(arch),
-                      codegen=self.codegen)
+        g = CVariable(
+            SimRegisterVariable(40, 1), variable_type=SimTypeChar(signed=False).with_arch(arch), codegen=self.codegen
+        )
         schar = SimTypeChar(signed=True).with_arch(arch)
         hundred = CConstant(100, SimTypeInt().with_arch(arch), codegen=self.codegen)
         add = CBinaryOp("Add", CTypeCast(g.type, schar, g, codegen=self.codegen), hundred, codegen=self.codegen)
@@ -244,8 +248,9 @@ class TestConvertRendering(unittest.TestCase):
         eq = CBinaryOp("CmpEQ", CTypeCast(g.type, schar, g, codegen=self.codegen), hundred, codegen=self.codegen)
         assert MakeTypecastsImplicit().handle(eq).lhs is g
         # an index and a negation also promote their operands
-        arr = CVariable(SimRegisterVariable(16, 8), variable_type=SimTypePointer(SimTypeInt()).with_arch(arch),
-                        codegen=self.codegen)
+        arr = CVariable(
+            SimRegisterVariable(16, 8), variable_type=SimTypePointer(SimTypeInt()).with_arch(arch), codegen=self.codegen
+        )
         elem = CIndexedVariable(arr, CTypeCast(g.type, schar, g, codegen=self.codegen), codegen=self.codegen)
         assert isinstance(MakeTypecastsImplicit().handle(elem).index, CTypeCast)
         neg = CUnaryOp("Neg", CTypeCast(g.type, schar, g, codegen=self.codegen), codegen=self.codegen)
@@ -306,8 +311,9 @@ class TestConvertRendering(unittest.TestCase):
         cfunc = self.codegen.cfunc
         char_ty, uint_ty = SimTypeChar(signed=False).with_arch(arch), SimTypeInt(signed=False).with_arch(arch)
         var = SimRegisterVariable(80, 4)
-        narrow = CVariable(SimRegisterVariable(80, 1), unified_variable=var, variable_type=char_ty,
-                           codegen=self.codegen)
+        narrow = CVariable(
+            SimRegisterVariable(80, 1), unified_variable=var, variable_type=char_ty, codegen=self.codegen
+        )
         wide = CVariable(var, unified_variable=var, variable_type=uint_ty, codegen=self.codegen)
         x = CVariable(SimRegisterVariable(88, 4), variable_type=uint_ty, codegen=self.codegen)
         cfunc.unified_local_vars[var] = [(narrow, char_ty), (wide, uint_ty)]
@@ -330,12 +336,14 @@ class TestConvertRendering(unittest.TestCase):
             # indexing from the address of the occurrence steps by the width of the accessed element
             one = CConstant(1, SimTypeInt().with_arch(arch), codegen=self.codegen)
             short_ty = SimTypeShort(signed=False).with_arch(arch)
-            elem = CIndexedVariable(CUnaryOp("Reference", narrow, codegen=self.codegen), one,
-                                    variable_type=short_ty, codegen=self.codegen)
+            elem = CIndexedVariable(
+                CUnaryOp("Reference", narrow, codegen=self.codegen), one, variable_type=short_ty, codegen=self.codegen
+            )
             base = MakeTypecastsImplicit().handle(elem).variable
             assert isinstance(base, CTypeCast) and base.dst_type.pts_to.size == 16
-            elem = CIndexedVariable(CUnaryOp("Reference", wide, codegen=self.codegen), one,
-                                    variable_type=uint_ty, codegen=self.codegen)
+            elem = CIndexedVariable(
+                CUnaryOp("Reference", wide, codegen=self.codegen), one, variable_type=uint_ty, codegen=self.codegen
+            )
             assert isinstance(MakeTypecastsImplicit().handle(elem).variable, CUnaryOp)
             # a 4-byte variable that type inference types as a char is not a low part
             mistyped = CVariable(var, unified_variable=var, variable_type=char_ty, codegen=self.codegen)
@@ -453,8 +461,9 @@ class TestConvertRendering(unittest.TestCase):
         ints = CVariable(SimRegisterVariable(16, 8), variable_type=SimTypePointer(uint).with_arch(arch), codegen=cg)
         j = CVariable(SimRegisterVariable(24, 4), variable_type=uint, codegen=cg)
         four = CConstant(4, SimTypeLongLong().with_arch(arch), codegen=cg)
-        scaled = CBinaryOp("Mul", CTypeCast(None, SimTypeLongLong(signed=False).with_arch(arch), j, codegen=cg), four,
-                           codegen=cg)
+        scaled = CBinaryOp(
+            "Mul", CTypeCast(None, SimTypeLongLong(signed=False).with_arch(arch), j, codegen=cg), four, codegen=cg
+        )
         addr = CBinaryOp("Sub", CBinaryOp("Add", ints, scaled, codegen=cg), four, codegen=cg)
         access = MakeTypecastsImplicit().handle(cg._access(addr, uint, False))
         assert isinstance(access, CIndexedVariable), access.c_repr()
@@ -526,9 +535,7 @@ class TestConvertRendering(unittest.TestCase):
     def test_logical_shift_of_a_signed_product_stays_logical(self):
         # `movslq; imul; shr 33; add` shifts the high bits of a signed product logically as an operand of a sum
         x = Expr.Register(1, 16, 32)
-        prod = Expr.BinaryOp(
-            2, "Mul", [Expr.Convert(3, 32, 64, True, x), Expr.Const(4, 0x66666667, 64)], True, bits=64
-        )
+        prod = Expr.BinaryOp(2, "Mul", [Expr.Convert(3, 32, 64, True, x), Expr.Const(4, 0x66666667, 64)], True, bits=64)
         shr = Expr.BinaryOp(5, "Shr", [prod, Expr.Const(6, 33, 8)], False, bits=64)
         total = Expr.BinaryOp(7, "Add", [shr, Expr.Const(8, 1, 64)], False, bits=64)
         out = MakeTypecastsImplicit().handle(self.codegen._handle(total))
@@ -587,12 +594,16 @@ class TestConvertRendering(unittest.TestCase):
             return ((v << k) | (v >> (8 - k))) & 0xFF
 
         cases = [
-            (op("Rol", op("Sub", op("Ror", op("Xor", c(205), x), c(1)), c(1)), c(1)),
-             lambda a, b: rol((rol(205 ^ a, 7) - 1) & 0xFF, 1)),
+            (
+                op("Rol", op("Sub", op("Ror", op("Xor", c(205), x), c(1)), c(1)), c(1)),
+                lambda a, b: rol((rol(205 ^ a, 7) - 1) & 0xFF, 1),
+            ),
             (op("Shr", Expr.UnaryOp(next(ids), "BitwiseNeg", x, bits=8), c(4)), lambda a, b: (~a & 0xFF) >> 4),
             (op("Shr", op("Add", op("Or", x, y), c(1)), c(4)), lambda a, b: (((a | b) + 1) & 0xFF) >> 4),
-            (op("Sar", op("Sub", x, c(3)), c(2)),
-             lambda a, b: (((a - 3) & 0xFF) - (256 if (a - 3) & 0x80 else 0)) >> 2 & 0xFF),
+            (
+                op("Sar", op("Sub", x, c(3)), c(2)),
+                lambda a, b: (((a - 3) & 0xFF) - (256 if (a - 3) & 0x80 else 0)) >> 2 & 0xFF,
+            ),
             (op("Ror", op("Add", x, y), c(3)), lambda a, b: rol((a + b) & 0xFF, 5)),
         ]
         uchar = SimTypeChar(signed=False).with_arch(self.codegen.project.arch)
@@ -667,16 +678,21 @@ class TestConvertRendering(unittest.TestCase):
     def test_sign_fixing_cast_on_an_address_term_stays(self):
         # `g` is an unsigned char in `p - (char)g`, so the offset is sign-extended
         arch = self.codegen.project.arch
-        g = CVariable(SimRegisterVariable(40, 1), variable_type=SimTypeChar(signed=False).with_arch(arch),
-                      codegen=self.codegen)
-        p = CVariable(SimRegisterVariable(16, 8), variable_type=SimTypePointer(SimTypeChar()).with_arch(arch),
-                      codegen=self.codegen)
+        g = CVariable(
+            SimRegisterVariable(40, 1), variable_type=SimTypeChar(signed=False).with_arch(arch), codegen=self.codegen
+        )
+        p = CVariable(
+            SimRegisterVariable(16, 8),
+            variable_type=SimTypePointer(SimTypeChar()).with_arch(arch),
+            codegen=self.codegen,
+        )
         signed_g = CTypeCast(g.type, SimTypeChar(signed=True).with_arch(arch), g, codegen=self.codegen)
         const, terms = extract_terms(CBinaryOp("Sub", p, signed_g, codegen=self.codegen))
         assert const == 0 and terms == [(1, p), (-1, signed_g)]
         # `u` is unsigned in `(long long)(int)u` from `movzbl; movzbl; sub; movslq`. The term is the sign-fixing cast.
-        u = CVariable(SimRegisterVariable(48, 4), variable_type=SimTypeInt(signed=False).with_arch(arch),
-                      codegen=self.codegen)
+        u = CVariable(
+            SimRegisterVariable(48, 4), variable_type=SimTypeInt(signed=False).with_arch(arch), codegen=self.codegen
+        )
         fixed = CTypeCast(u.type, SimTypeInt(signed=True).with_arch(arch), u, codegen=self.codegen)
         wide = CTypeCast(fixed.type, SimTypeLongLong(signed=True).with_arch(arch), fixed, codegen=self.codegen)
         const, terms = extract_terms(CBinaryOp("Add", p, wide, codegen=self.codegen))
@@ -713,17 +729,20 @@ class TestConvertRendering(unittest.TestCase):
         declared = cfunc.functy.args[0]
         assert isinstance(declared, SimTypeInt) and declared.size == 32
         other = SimTypeInt(signed=not declared.signed).with_arch(arch)
-        occurrence = CVariable(param.variable, unified_variable=param.unified_variable, variable_type=other,
-                               codegen=self.codegen)
+        occurrence = CVariable(
+            param.variable, unified_variable=param.unified_variable, variable_type=other, codegen=self.codegen
+        )
         ten = CConstant(10, other, codegen=self.codegen)
         div = CBinaryOp("Div", occurrence, ten, signed=other.signed, codegen=self.codegen)
         div = MakeTypecastsImplicit().handle(div)
         assert isinstance(div.lhs, CTypeCast) and div.lhs.dst_type.signed == other.signed and div.lhs.expr is occurrence
         # the parameter is declared as it is divided, so we print the parameter without a cast
-        same = CVariable(param.variable, unified_variable=param.unified_variable, variable_type=declared,
-                         codegen=self.codegen)
-        div = CBinaryOp("Div", same, CConstant(10, declared, codegen=self.codegen), signed=declared.signed,
-                        codegen=self.codegen)
+        same = CVariable(
+            param.variable, unified_variable=param.unified_variable, variable_type=declared, codegen=self.codegen
+        )
+        div = CBinaryOp(
+            "Div", same, CConstant(10, declared, codegen=self.codegen), signed=declared.signed, codegen=self.codegen
+        )
         assert MakeTypecastsImplicit().handle(div).lhs is same
 
     def test_ordered_variable_declared_as_a_pointer_is_cast(self):
@@ -731,10 +750,12 @@ class TestConvertRendering(unittest.TestCase):
         arch = self.codegen.project.arch
         param = self.codegen.cfunc.arg_list[0]
         int_ty = SimTypeInt(signed=True).with_arch(arch)
-        occurrence = CVariable(param.variable, unified_variable=param.unified_variable, variable_type=int_ty,
-                               codegen=self.codegen)
-        cmp = CBinaryOp("CmpGT", CConstant(7, int_ty, codegen=self.codegen), occurrence, signed=True,
-                        codegen=self.codegen)
+        occurrence = CVariable(
+            param.variable, unified_variable=param.unified_variable, variable_type=int_ty, codegen=self.codegen
+        )
+        cmp = CBinaryOp(
+            "CmpGT", CConstant(7, int_ty, codegen=self.codegen), occurrence, signed=True, codegen=self.codegen
+        )
         walker = MakeTypecastsImplicit()
         var = param.unified_variable if param.unified_variable is not None else param.variable
         walker._declared[var] = SimTypePointer(SimTypeChar()).with_arch(arch)
@@ -746,12 +767,15 @@ class TestConvertRendering(unittest.TestCase):
         arch = self.codegen.project.arch
         var = SimRegisterVariable(48, 1)
         cfunc = self.codegen.cfunc
-        decl = CVariable(var, unified_variable=var, variable_type=SimTypeChar(signed=True).with_arch(arch),
-                         codegen=self.codegen)
-        v = CVariable(var, unified_variable=var, variable_type=SimTypeChar(signed=False).with_arch(arch),
-                      codegen=self.codegen)
-        other = CVariable(SimRegisterVariable(56, 1), variable_type=SimTypeChar(signed=False).with_arch(arch),
-                          codegen=self.codegen)
+        decl = CVariable(
+            var, unified_variable=var, variable_type=SimTypeChar(signed=True).with_arch(arch), codegen=self.codegen
+        )
+        v = CVariable(
+            var, unified_variable=var, variable_type=SimTypeChar(signed=False).with_arch(arch), codegen=self.codegen
+        )
+        other = CVariable(
+            SimRegisterVariable(56, 1), variable_type=SimTypeChar(signed=False).with_arch(arch), codegen=self.codegen
+        )
         cfunc.unified_local_vars[var] = [(decl, decl.type)]
         try:
             cmp = MakeTypecastsImplicit().handle(CBinaryOp("CmpEQ", v, other, signed=False, codegen=self.codegen))
@@ -768,10 +792,12 @@ class TestConvertRendering(unittest.TestCase):
         arch = self.codegen.project.arch
         var = SimRegisterVariable(64, 1)
         cfunc = self.codegen.cfunc
-        decl = CVariable(var, unified_variable=var, variable_type=SimTypeChar(signed=False).with_arch(arch),
-                         codegen=self.codegen)
-        v = CVariable(var, unified_variable=var, variable_type=SimTypeChar(signed=True).with_arch(arch),
-                      codegen=self.codegen)
+        decl = CVariable(
+            var, unified_variable=var, variable_type=SimTypeChar(signed=False).with_arch(arch), codegen=self.codegen
+        )
+        v = CVariable(
+            var, unified_variable=var, variable_type=SimTypeChar(signed=True).with_arch(arch), codegen=self.codegen
+        )
         int_ty = SimTypeInt().with_arch(arch)
         x = CVariable(SimRegisterVariable(72, 4), variable_type=int_ty, codegen=self.codegen)
         hundred = CConstant(100, int_ty, codegen=self.codegen)
@@ -794,8 +820,11 @@ class TestConvertRendering(unittest.TestCase):
     def test_pointer_cast_that_changes_the_signedness_of_a_read_stays(self):
         # `*(char *)p` with `unsigned char *p` reads a signed byte, and dropping the cast would read an unsigned byte
         arch = self.codegen.project.arch
-        p = CVariable(SimRegisterVariable(16, 8), codegen=self.codegen,
-                      variable_type=SimTypePointer(SimTypeChar(signed=False)).with_arch(arch))
+        p = CVariable(
+            SimRegisterVariable(16, 8),
+            codegen=self.codegen,
+            variable_type=SimTypePointer(SimTypeChar(signed=False)).with_arch(arch),
+        )
         signed_p = SimTypePointer(SimTypeChar(signed=True)).with_arch(arch)
         cast = CTypeCast(None, signed_p, p, codegen=self.codegen)
         read = MakeTypecastsImplicit().handle(CUnaryOp("Dereference", cast, codegen=self.codegen))
@@ -806,47 +835,75 @@ class TestConvertRendering(unittest.TestCase):
         read = MakeTypecastsImplicit().handle(CUnaryOp("Dereference", off, codegen=self.codegen))
         assert isinstance(read.operand, CTypeCast) and read.operand.dst_type.pts_to.signed
         # the element read as a char can also belong to an unsigned char object, as in `*&(&g)[i]`
-        g = CVariable(SimRegisterVariable(32, 1), variable_type=SimTypeChar(signed=False).with_arch(arch),
-                      codegen=self.codegen)
-        elem = CIndexedVariable(CUnaryOp("Reference", g, codegen=self.codegen), one,
-                                variable_type=SimTypeChar(signed=True).with_arch(arch), codegen=self.codegen)
+        g = CVariable(
+            SimRegisterVariable(32, 1), variable_type=SimTypeChar(signed=False).with_arch(arch), codegen=self.codegen
+        )
+        elem = CIndexedVariable(
+            CUnaryOp("Reference", g, codegen=self.codegen),
+            one,
+            variable_type=SimTypeChar(signed=True).with_arch(arch),
+            codegen=self.codegen,
+        )
         ll = SimTypeLongLong().with_arch(arch)
         addr = CTypeCast(None, ll, CUnaryOp("Reference", elem, codegen=self.codegen), codegen=self.codegen)
         read = CUnaryOp("Dereference", CTypeCast(None, signed_p, addr, codegen=self.codegen), codegen=self.codegen)
         read = MakeTypecastsImplicit().handle(read)
         assert isinstance(read.operand, CTypeCast) and read.operand.dst_type.pts_to.signed
         # a truth test or a store of the same width does not depend on the signedness, so the cast is implicit
-        test = CUnaryOp("Not", CUnaryOp("Dereference", CTypeCast(None, signed_p, p, codegen=self.codegen),
-                                        codegen=self.codegen), codegen=self.codegen)
+        test = CUnaryOp(
+            "Not",
+            CUnaryOp("Dereference", CTypeCast(None, signed_p, p, codegen=self.codegen), codegen=self.codegen),
+            codegen=self.codegen,
+        )
         cond = CIfBreak(test, codegen=self.codegen)
         assert MakeTypecastsImplicit().handle(cond).condition.operand.operand is p
         zero = CConstant(48, SimTypeChar().with_arch(arch), codegen=self.codegen)
-        test = CBinaryOp("CmpNE", CUnaryOp("Dereference", CTypeCast(None, signed_p, p, codegen=self.codegen),
-                                           codegen=self.codegen), zero, codegen=self.codegen)
+        test = CBinaryOp(
+            "CmpNE",
+            CUnaryOp("Dereference", CTypeCast(None, signed_p, p, codegen=self.codegen), codegen=self.codegen),
+            zero,
+            codegen=self.codegen,
+        )
         assert MakeTypecastsImplicit().handle(CIfBreak(test, codegen=self.codegen)).condition.lhs.operand is p
-        store = CAssignment(CUnaryOp("Dereference", p, codegen=self.codegen),
-                            CUnaryOp("Dereference", CTypeCast(None, signed_p, p, codegen=self.codegen),
-                                     codegen=self.codegen), codegen=self.codegen)
+        store = CAssignment(
+            CUnaryOp("Dereference", p, codegen=self.codegen),
+            CUnaryOp("Dereference", CTypeCast(None, signed_p, p, codegen=self.codegen), codegen=self.codegen),
+            codegen=self.codegen,
+        )
         assert MakeTypecastsImplicit().handle(store).rhs.operand is p
-        store = CAssignment(CUnaryOp("Dereference", CTypeCast(None, signed_p, p, codegen=self.codegen),
-                                     codegen=self.codegen), zero, codegen=self.codegen)
+        store = CAssignment(
+            CUnaryOp("Dereference", CTypeCast(None, signed_p, p, codegen=self.codegen), codegen=self.codegen),
+            zero,
+            codegen=self.codegen,
+        )
         assert MakeTypecastsImplicit().handle(store).lhs.operand is p
         # a constant that only one signedness can hold keeps the cast
         big = CConstant(200, SimTypeInt().with_arch(arch), codegen=self.codegen)
-        test = CBinaryOp("CmpEQ", CUnaryOp("Dereference", CTypeCast(None, signed_p, p, codegen=self.codegen),
-                                           codegen=self.codegen), big, codegen=self.codegen)
+        test = CBinaryOp(
+            "CmpEQ",
+            CUnaryOp("Dereference", CTypeCast(None, signed_p, p, codegen=self.codegen), codegen=self.codegen),
+            big,
+            codegen=self.codegen,
+        )
         assert isinstance(MakeTypecastsImplicit().handle(test).lhs.operand, CTypeCast)
         # a cast of the width of the read decides the signedness, and the read stays as declared
         uchar = SimTypeChar(signed=False).with_arch(arch)
-        val = CTypeCast(None, uchar, CUnaryOp("Dereference", CTypeCast(None, signed_p, p, codegen=self.codegen),
-                                              codegen=self.codegen), codegen=self.codegen)
+        val = CTypeCast(
+            None,
+            uchar,
+            CUnaryOp("Dereference", CTypeCast(None, signed_p, p, codegen=self.codegen), codegen=self.codegen),
+            codegen=self.codegen,
+        )
         shr = MakeTypecastsImplicit().handle(CBinaryOp("Shr", val, one, codegen=self.codegen))
         assert isinstance(shr.lhs, CUnaryOp) and shr.lhs.operand is p
         q = CVariable(SimRegisterVariable(24, 8), variable_type=signed_p, codegen=self.codegen)
         unsigned_p = SimTypePointer(uchar).with_arch(arch)
-        val = CTypeCast(None, SimTypeChar(signed=True).with_arch(arch),
-                        CUnaryOp("Dereference", CTypeCast(None, unsigned_p, q, codegen=self.codegen),
-                                 codegen=self.codegen), codegen=self.codegen)
+        val = CTypeCast(
+            None,
+            SimTypeChar(signed=True).with_arch(arch),
+            CUnaryOp("Dereference", CTypeCast(None, unsigned_p, q, codegen=self.codegen), codegen=self.codegen),
+            codegen=self.codegen,
+        )
         big = CConstant(200, SimTypeInt().with_arch(arch), codegen=self.codegen)
         cle = MakeTypecastsImplicit().handle(CBinaryOp("CmpLE", val, big, signed=True, codegen=self.codegen))
         assert isinstance(cle.lhs, CUnaryOp) and cle.lhs.operand is q
@@ -857,10 +914,12 @@ class TestConvertRendering(unittest.TestCase):
 
     def test_narrow_equality_reads_both_operands_alike(self):
         arch = self.codegen.project.arch
-        signed = CVariable(SimRegisterVariable(16, 1), variable_type=SimTypeChar(signed=True).with_arch(arch),
-                           codegen=self.codegen)
-        unsigned = CVariable(SimRegisterVariable(24, 1), variable_type=SimTypeChar(signed=False).with_arch(arch),
-                             codegen=self.codegen)
+        signed = CVariable(
+            SimRegisterVariable(16, 1), variable_type=SimTypeChar(signed=True).with_arch(arch), codegen=self.codegen
+        )
+        unsigned = CVariable(
+            SimRegisterVariable(24, 1), variable_type=SimTypeChar(signed=False).with_arch(arch), codegen=self.codegen
+        )
         # C promotes char and unsigned char differently, so we cast one of them
         assert self.codegen._equality_signedness(signed, unsigned, 8) is False
         assert self.codegen._equality_signedness(signed, signed, 8) is None
@@ -1229,7 +1288,9 @@ class TestDivisionRendering(unittest.TestCase):
         assert result.codegen is not None and result.codegen.text is not None
         assert "extern int divisor;" in result.codegen.text
         # the divisor is read before the call to sink, so it is kept in a variable
-        m = re.search(r"^    (\w+) = divisor;\n    sink\(.*\);\n    return a0 / \1;$", result.codegen.text, re.MULTILINE)
+        m = re.search(
+            r"^    (\w+) = divisor;\n    sink\(.*\);\n    return a0 / \1;$", result.codegen.text, re.MULTILINE
+        )
         assert m is not None, result.codegen.text
         assert re.search(rf"^    int {m.group(1)};", result.codegen.text, re.MULTILINE) is not None
         assert not result.structuring_failures

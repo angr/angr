@@ -700,9 +700,7 @@ class CallSiteMaker:
         # the call. A syscall does not push a return address onto the stack that holds the arguments.
         offset = arg_loc.stack_offset + self._callee_sp_diff(
             call_addr,
-            -self.project.arch.bytes
-            if self.project.arch.call_pushes_ret and not isinstance(cc, SimCCSyscall)
-            else 0,
+            -self.project.arch.bytes if self.project.arch.call_pushes_ret and not isinstance(cc, SimCCSyscall) else 0,
         )
         sp_base = self._sp_offset_at_call(call_stmt.tags)
         if sp_base is not None:

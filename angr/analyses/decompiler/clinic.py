@@ -3931,8 +3931,10 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             stackarg_offset_manager.merge(csm.stackarg_offset_manager)
             if csm.removed_vvar_ids:
                 removed_vvar_ids |= csm.removed_vvar_ids
-            if csm.result_block and csm.result_block == block and block_variadic_tags(csm.result_block) != (
-                block_variadic_tags(block)
+            if (
+                csm.result_block
+                and csm.result_block == block
+                and block_variadic_tags(csm.result_block) != (block_variadic_tags(block))
             ):
                 # block equality ignores tags, e.g., a variadic call that is now resolved to no variadic argument
                 return csm.result_block
@@ -3974,7 +3976,9 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             return expr if isinstance(expr, ailment.Expr.Call) else None
 
         candidates = {
-            block for block in self._ail_graph if (call := _call_of(block)) is not None and is_unresolved_variadic_call(call)
+            block
+            for block in self._ail_graph
+            if (call := _call_of(block)) is not None and is_unresolved_variadic_call(call)
         }
         if not candidates:
             return
@@ -4010,7 +4014,9 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
 
         AILGraphWalker(self._ail_graph, _handler, replace_nodes=True).walk()
         if changed:
-            self._stackarg_offset_manager.update_stackoff_vvars(self._compute_reaching_definitions(func_args=self.func_args))
+            self._stackarg_offset_manager.update_stackoff_vvars(
+                self._compute_reaching_definitions(func_args=self.func_args)
+            )
 
     def _fix_fp_call_return_values(self, ail_graph: networkx.DiGraph) -> None:
         """
@@ -5230,9 +5236,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         def conflicts(v: int, w: int, lo2: int, hi2: int) -> bool:
             lo = infos[v][1]
             return (
-                lo2 < lo + infos[v][2]
-                and lo < hi2
-                and (holds_older_live_value(w, v) or holds_older_live_value(v, w))
+                lo2 < lo + infos[v][2] and lo < hi2 and (holds_older_live_value(w, v) or holds_older_live_value(v, w))
             )
 
         for members in sorted((sorted(m) for m in groups.values()), key=lambda m: m[0]):
