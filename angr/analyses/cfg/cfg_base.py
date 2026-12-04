@@ -2072,7 +2072,10 @@ class CFGBase(Analysis):
         prenormalize = self._normalize and self.normalized
         project = self.project
         records = []
+        plt_addrs = set()
         for addr, graph, syscall, simproc, plt, ret in funcs:
+            if fm.is_plt_cached(addr) if plt is None else plt:
+                plt_addrs.add(addr)
             normalized = (
                 prenormalize
                 and graph.startpoint is not None
@@ -2095,19 +2098,22 @@ class CFGBase(Analysis):
             )
         fm.bulk_add_functions(records)
 
-        self._remove_stub_and_empty_functions(builder.empty_functions())
+        # the PLT addresses are complete only if every function comes from the records
+        self._remove_stub_and_empty_functions(builder.empty_functions(), plt_addrs if len(fm) == len(records) else None)
         builder.update_node_functions()
 
-    def _remove_stub_and_empty_functions(self, empty_functions: list[int] | None = None) -> None:
+    def _remove_stub_and_empty_functions(
+        self, empty_functions: list[int] | None = None, plt_addrs: set[int] | None = None
+    ) -> None:
         """
         Remove the dummy PLT stubs and the functions without a startpoint (``empty_functions`` when the caller knows
-        them).
+        them). ``plt_addrs`` are the addresses of all PLT functions when the caller knows them.
         """
         to_remove = set()
 
         # Remove all stubs after PLT entries
         if not is_arm_arch(self.project.arch):
-            to_remove |= self._remove_dummy_plt_stubs(self.kb.functions)
+            to_remove |= self._remove_dummy_plt_stubs(self.kb.functions, plt_addrs)
 
         # remove empty functions
         if empty_functions is not None:
@@ -2121,7 +2127,7 @@ class CFGBase(Analysis):
         for addr in to_remove:
             del self.kb.functions[addr]
 
-    def _remove_dummy_plt_stubs(self, functions):
+    def _remove_dummy_plt_stubs(self, functions, plt_addrs: set[int] | None = None):
         def _is_function_a_plt_stub(arch_, func):
             if len(func.block_addrs_set) != 1:
                 # multiple blocks? no idea what this is...
@@ -2147,6 +2153,12 @@ class CFGBase(Analysis):
                 # catch any exceptions that may raise during VEX block lifting
                 return False
 
+        def _is_plt(addr: int) -> bool:
+            # we do not load the function when the caller knows which functions are PLT functions
+            if plt_addrs is not None:
+                return addr in plt_addrs
+            return functions.get_by_addr(addr, meta_only=True).is_plt
+
         to_remove = set()
 
         met_plts = False
@@ -2157,24 +2169,24 @@ class CFGBase(Analysis):
         # we assume all PLT entries are all located at the same region. the moment we come across the end of it, we
         # stop looping.
         for fn_addr in sorted_func_addrs:
-            fn_meta = functions.get_by_addr(fn_addr, meta_only=True)
-            addr = fn_meta.addr - (fn_meta.addr % 16)
-            if addr != fn_meta.addr and addr in functions:
-                fn2_meta = functions.get_by_addr(addr, meta_only=True)
-                if (
-                    functions.get_func_block_count(fn_meta.addr) == 1
-                    and self.functions.callgraph.in_degree[fn_meta.addr] <= 1
-                    and fn2_meta.is_plt
-                ):
-                    fn = functions.get_by_addr(fn_addr, meta_only=False)
-                    if not _is_function_a_plt_stub(arch, fn):
-                        to_remove.add(fn.addr)
-                        continue
+            addr = fn_addr - (fn_addr % 16)
+            if (
+                addr != fn_addr
+                and addr in functions
+                and functions.get_func_block_count(fn_addr) == 1
+                and self.functions.callgraph.in_degree[fn_addr] <= 1
+                and _is_plt(addr)
+            ):
+                fn = functions.get_by_addr(fn_addr, meta_only=False)
+                if not _is_function_a_plt_stub(arch, fn):
+                    to_remove.add(fn.addr)
+                    continue
 
-            if fn_meta.is_plt:
+            fn_is_plt = _is_plt(fn_addr)
+            if fn_is_plt:
                 met_plts = True
                 non_plt_funcs = 0
-            if met_plts and not fn_meta.is_plt:
+            if met_plts and not fn_is_plt:
                 non_plt_funcs += 1
             if non_plt_funcs >= 2:
                 break
