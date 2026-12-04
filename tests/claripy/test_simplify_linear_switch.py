@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import operator
 import unittest
 
 from angr import claripy
@@ -38,7 +39,7 @@ CANCELLATION = [
     (lambda: a - (-a), "(mul a 0x2)", "(sub a (neg a))"),
     # nothing cancels
     (lambda: a + b - c, "(sub (add a b) c)", "(sub (add a b) c)"),
-    (lambda: -(-a), "a", "a"),
+    (lambda: operator.neg(-a), "a", "a"),
 ]
 
 NARROWING = [

@@ -86,9 +86,12 @@ class TestVMDeobfuscationResults(unittest.TestCase):
             raise _Stop
 
         state = proj.factory.blank_state(addr=proj.entry)
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(VMDeobfuscation, "data_sensitive_graph", stop):
-            with self.assertRaises(_Stop):
-                proj.analyses.VMDeobfuscation(None, start_addr=proj.entry, start_state=state, artifacts_dir=d)
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(VMDeobfuscation, "data_sensitive_graph", stop),
+            self.assertRaises(_Stop),
+        ):
+            proj.analyses.VMDeobfuscation(None, start_addr=proj.entry, start_state=state, artifacts_dir=d)
         assert all(getattr(seen["analysis"], attr) is None for attr in RESULT_ATTRS)
 
     def test_results_are_none_after_verification_only(self):

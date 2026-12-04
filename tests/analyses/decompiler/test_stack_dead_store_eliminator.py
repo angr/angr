@@ -413,7 +413,7 @@ class TestStackPointerAfterCall(unittest.TestCase):
     def test_post_call_frame_includes_callee_cleanup(self):
         # an x86 stdcall callee pops one argument
         self.setup(archinfo.ArchX86())
-        sdse, a, b = self.run_graph(8, 4, 0, {self.CALL: 4 + 4})
+        sdse, _a, b = self.run_graph(8, 4, 0, {self.CALL: 4 + 4})
         assert sdse.removed == 0
         addr = b.statements[0].src.addr
         assert isinstance(addr, StackBaseOffset) and addr.offset == -4, addr
@@ -421,7 +421,7 @@ class TestStackPointerAfterCall(unittest.TestCase):
     def test_unknown_adjustment_leaves_post_call_frame_unresolved(self):
         self.setup(archinfo.ArchAMD64())
         for adjustments in (None, {}, {self.CALL: None}):
-            sdse, a, b = self.run_graph(32, 8, 8, adjustments)
+            sdse, _a, b = self.run_graph(32, 8, 8, adjustments)
             assert sdse.removed == 0
             assert sdse.bailed_reason is not None
             assert not isinstance(b.statements[0].src.addr, StackBaseOffset)
@@ -431,7 +431,7 @@ class TestStackPointerAfterCall(unittest.TestCase):
         ret_store = Store(
             self.m.next_atom(), self.sp(3), self.const(0x100E), 8, self.arch.memory_endness, ins_addr=self.CALL
         )
-        sdse, a, b = self.run_graph(32, 8, 8, {self.CALL: 8}, extra=(ret_store,))
+        sdse, _a, b = self.run_graph(32, 8, 8, {self.CALL: 8}, extra=(ret_store,))
         assert sdse.removed == 0
         assert not isinstance(b.statements[0].src.addr, StackBaseOffset)
 

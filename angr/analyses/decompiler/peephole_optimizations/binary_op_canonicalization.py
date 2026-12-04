@@ -86,10 +86,9 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
         if isinstance(operand_0, UnaryOp) and operand_0.op == "BitwiseNeg" and operand_0.operand.likes(operand_1):
             return True
 
-        if isinstance(operand_1, UnaryOp) and operand_1.op == "BitwiseNeg" and operand_1.operand.likes(operand_0):
-            return True
-
-        return False
+        return bool(
+            isinstance(operand_1, UnaryOp) and operand_1.op == "BitwiseNeg" and operand_1.operand.likes(operand_0)
+        )
 
     def _optimize_xor(self, expr: BinaryOp):
         operands = []

@@ -1687,10 +1687,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
                 sp_base = self._spt.offset_before(ins_addr, arch.sp_offset)
                 if sp_base is TOP:
                     sp_base = None
-            if ins_addr in self.calls_as_rets:
-                sp_diff = arch.bytes
-            else:
-                sp_diff = -arch.bytes if arch.call_pushes_ret else 0
+            sp_diff = arch.bytes if ins_addr in self.calls_as_rets else -arch.bytes if arch.call_pushes_ret else 0
             offsets: set[int] = set()
             session = cc.arg_session(arg_ty)
             while True:

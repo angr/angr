@@ -125,7 +125,7 @@ class TestFoldConstantBranches(unittest.TestCase):
 
     def test_constant_condition_takes_its_target(self):
         for value, taken in ((1, 0x400010), (0, 0x400020)):
-            graph, head, a, b = self._graph(_c(value, 1))
+            graph, head, _a, _b = self._graph(_c(value, 1))
             assert VMDeobfuscationSimplifierMixin._vm_fold_constant_branches(graph) == 1
             assert isinstance(head.statements[-1], Jump) and head.statements[-1].target.value == taken
             assert [succ.addr for succ in graph.successors(head)] == [taken]

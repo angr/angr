@@ -654,7 +654,7 @@ class LiveDefinitions:
         if data is None:
             raise TypeError("kill_and_add_definition() does not take None as data.")
         count = 0
-        for _, vs in data.items():
+        for vs in data.values():
             count += len(vs)
         assert count != 0, "MV may not be empty, use TOP instead"
         if self.track_tmps:

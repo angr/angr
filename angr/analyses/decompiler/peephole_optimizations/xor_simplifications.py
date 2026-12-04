@@ -13,9 +13,14 @@ class XorSimplifications(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)  # all expressions are allowed
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op == "Xor" and isinstance(expr.operands[0], BinaryOp) and expr.operands[0].op == "Xor":
-            if expr.operands[1].likes(expr.operands[0].operands[1]) and is_side_effect_free(expr.operands[1]):
-                return expr.operands[0].operands[0]
+        if (
+            expr.op == "Xor"
+            and isinstance(expr.operands[0], BinaryOp)
+            and expr.operands[0].op == "Xor"
+            and expr.operands[1].likes(expr.operands[0].operands[1])
+            and is_side_effect_free(expr.operands[1])
+        ):
+            return expr.operands[0].operands[0]
         # (a | b) & (~a | ~b) ==> a ^ b
         # (a & ~b) | (~a & b) ==> a ^ b
         if expr.op in {"And", "Or"} and not expr.floating_point:

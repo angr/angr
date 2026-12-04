@@ -74,11 +74,14 @@ class TestClobberVolatile(unittest.TestCase):
         for asked in (False, True):
             proj = angr.Project(path, auto_load_libs=False)
             state = proj.factory.blank_state(addr=proj.entry)
-            with tempfile.TemporaryDirectory() as d, mock.patch.object(VMDeobfuscation, "data_sensitive_graph", stop):
-                with self.assertRaises(_Stop):
-                    proj.analyses.VMDeobfuscation(
-                        None, start_addr=proj.entry, start_state=state, artifacts_dir=d, clobber_volatile_regs=asked
-                    )
+            with (
+                tempfile.TemporaryDirectory() as d,
+                mock.patch.object(VMDeobfuscation, "data_sensitive_graph", stop),
+                self.assertRaises(_Stop),
+            ):
+                proj.analyses.VMDeobfuscation(
+                    None, start_addr=proj.entry, start_state=state, artifacts_dir=d, clobber_volatile_regs=asked
+                )
             assert getattr(proj, "vm_deob_clobber_volatile", False) is asked
 
 

@@ -1342,10 +1342,7 @@ class VMContextStoreForwarder:
                 # this predecessor is not reached yet
                 continue
             pred_out = out_states[pred]
-            if state is None:
-                state = dict(pred_out)
-            else:
-                state = {b: t for b, t in state.items() if pred_out.get(b) == t}
+            state = dict(pred_out) if state is None else {b: t for b, t in state.items() if pred_out.get(b) == t}
             if not state:
                 return {}
         return state or {}
@@ -1817,9 +1814,13 @@ class VMContextSlotPromoter:
                             return []
                     elif ctx.call_may_access(call, loc):
                         return []
-                if isinstance(stmt, (Store, CAS)) and _const_value(stmt.addr) is None:
-                    if not ctx.is_stack_address(stmt.addr, loc=loc) and ctx.tainted(stmt.addr, loc):
-                        return []
+                if (
+                    isinstance(stmt, (Store, CAS))
+                    and _const_value(stmt.addr) is None
+                    and not ctx.is_stack_address(stmt.addr, loc=loc)
+                    and ctx.tainted(stmt.addr, loc)
+                ):
+                    return []
                 scan.walk_statement(stmt, block=block)
         shapes: dict[int, set] = defaultdict(set)
         stored: set[tuple] = set()
@@ -1846,9 +1847,13 @@ class VMContextSlotPromoter:
         ctx = VMContext(self.layout)
         for block in self.graph:
             for stmt in block.statements:
-                if isinstance(stmt, Store) and (addr := _const_value(stmt.addr)) is not None:
-                    if self.layout.in_region(addr) and ctx.is_stack_address(stmt.data):
-                        return True
+                if (
+                    isinstance(stmt, Store)
+                    and (addr := _const_value(stmt.addr)) is not None
+                    and self.layout.in_region(addr)
+                    and ctx.is_stack_address(stmt.data)
+                ):
+                    return True
         return False
 
     def _holds_stack_address(self, ctx: VMContext, base: int, size: int) -> bool:

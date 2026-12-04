@@ -16,7 +16,7 @@ class TestInspectActionFastPath(TestCase):
     def _state(self):
         proj = angr.load_shellcode(b"\xc3", "amd64")
         s = proj.factory.blank_state()
-        s.inspect  # pylint:disable=pointless-statement
+        _ = s.inspect
         return s
 
     def test_no_breakpoint_publishes_attrs(self):

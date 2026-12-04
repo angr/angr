@@ -287,9 +287,8 @@ class StackCopyCoalescer:
     def _resolve(self, copies: dict[int, VirtualVariable]) -> dict[int, VirtualVariable]:
         """Follow each copy to the end of its chain."""
         resolved: dict[int, VirtualVariable] = {}
-        for varid in copies:
+        for varid, source in copies.items():
             seen = {varid}
-            source = copies[varid]
             while source.varid in copies and source.varid not in seen:
                 seen.add(source.varid)
                 source = copies[source.varid]

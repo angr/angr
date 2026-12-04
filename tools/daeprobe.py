@@ -104,7 +104,6 @@ def probe(self, cfg, proj, keep_sp_changes_dae=False):
     if obs:
         vals = list(obs.values())
         merged, _ = vals[0].merge(*vals[1:])
-        probed = 0
         for d in cc_defs[:5]:
             try:
                 vs = merged.registers.load(d.atom.reg_offset, size=d.atom.size)
@@ -117,7 +116,6 @@ def probe(self, cfg, proj, keep_sp_changes_dae=False):
                 )
             except Exception as e:  # pylint:disable=broad-except
                 print(f"[dae#{n}]   load({d.atom.reg_offset}) RAISED {type(e).__name__}: {e}", flush=True)
-            probed += 1
 
     return _orig(self, cfg, proj, keep_sp_changes_dae)
 

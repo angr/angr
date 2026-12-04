@@ -363,7 +363,7 @@ class StackDeadStoreEliminator:
                 if mask_expr is None or not isinstance(mask_expr.value, int):
                     return None
                 mask = mask_expr.value & ((1 << self.arch.bits) - 1)
-                if bin(mask).count("1") > 6:
+                if (mask).bit_count() > 6:
                     return None
                 bits = [1 << i for i in range(self.arch.bits) if mask & (1 << i)]
                 values = {0}

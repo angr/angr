@@ -7641,10 +7641,13 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         """
         if isinstance(expr, (CVariable, CIndexedVariable, CUnaryOp)) and expr.type is not None:
             printed = self._printed_type(expr)
-            if ordered and isinstance(unpack_typeref(printed), SimTypePointer):
+            if (
+                ordered
+                and isinstance(unpack_typeref(printed), SimTypePointer)
+                and int_width_and_signedness(unpack_typeref(expr.type)) is not None
+            ):
                 # the variable is declared as a pointer, so C would order or divide addresses without a cast
-                if int_width_and_signedness(unpack_typeref(expr.type)) is not None:
-                    return CTypeCast(printed, expr.type, expr, codegen=expr.codegen)
+                return CTypeCast(printed, expr.type, expr, codegen=expr.codegen)
             if any_width or isinstance(unpack_typeref(printed), SimTypeChar):
                 p = int_width_and_signedness(unpack_typeref(printed))
                 t = int_width_and_signedness(unpack_typeref(expr.type))
@@ -7666,10 +7669,15 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             self._use_low_bits(obj.lhs, bits)
             if obj.op != "Shl":
                 self._use_low_bits(obj.rhs, bits)
-        if obj.op in {"Shr", "Sar"} and isinstance(obj.rhs, CConstant) and isinstance(obj.rhs.value, int):
+        if (
+            obj.op in {"Shr", "Sar"}
+            and isinstance(obj.rhs, CConstant)
+            and isinstance(obj.rhs.value, int)
+            and bits is not None
+            and obj.rhs.value >= 0
+        ):
             # the low k bits of `x >> c` are bits c .. c+k of x
-            if bits is not None and obj.rhs.value >= 0:
-                self._use_low_bits(obj.lhs, bits + obj.rhs.value)
+            self._use_low_bits(obj.lhs, bits + obj.rhs.value)
         if obj.op in {"LogicalAnd", "LogicalOr"}:
             self._mark_sign_blind(obj.lhs)
             self._mark_sign_blind(obj.rhs)
@@ -7798,9 +7806,13 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             if old is not new and isinstance(old, CTypeCast):
                 cut = int_width_and_signedness(unpack_typeref(old.dst_type))
                 wide = self._c_type(new, promote=False)
-                if cut is not None and wide is not None and cut[0] < wide[0]:
-                    if not (op in _LOW_BITS_OPS and used is not None and used <= cut[0]):
-                        return False
+                if (
+                    cut is not None
+                    and wide is not None
+                    and cut[0] < wide[0]
+                    and not (op in _LOW_BITS_OPS and used is not None and used <= cut[0])
+                ):
+                    return False
         b, a = self._c_operation_type(op, *before), self._c_operation_type(op, *after)
         if b is None or a is None or a == b:
             return True

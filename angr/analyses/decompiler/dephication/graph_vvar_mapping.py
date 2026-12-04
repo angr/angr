@@ -442,7 +442,7 @@ class GraphDephicationVVarMapping(Analysis):  # pylint:disable=abstract-method
             assignment = Assignment(self.ail_manager.next_atom(), phi_vvar, new_vvar, ins_addr=ins_addr, dephi=True)
 
             phi_stmt = the_block.statements[phidef_stmt_idx]
-            replaced, phi_stmt = phi_stmt.replace(phi_vvar, new_vvar)
+            _replaced, phi_stmt = phi_stmt.replace(phi_vvar, new_vvar)
             the_block.statements[phidef_stmt_idx] = phi_stmt
 
             self._record_stmt_for_prepending(the_block, assignment)

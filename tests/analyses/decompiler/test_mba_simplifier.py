@@ -246,7 +246,7 @@ class TestComposedSynthesis(unittest.TestCase):
         def obf(x, b, c):
             return b("Add", b("Xor", b("Xor", x, c(0x33)), c(0x33)), c(5))
 
-        graph, m, target, src = self._chain(obf)
+        graph, m, target, _src = self._chain(obf)
         s = ComposedMBASimplifier(graph, ail_manager=m)
         out = s.simplify(target)
         assert out is not None
@@ -329,7 +329,7 @@ class TestComposedCaching(unittest.TestCase):
         s = ComposedMBASimplifier(graph, ail_manager=m)
         out = s.simplify(target)
         assert out is not None
-        names, table, space = s.characterize(target)
+        _names, table, space = s.characterize(target)
         assert space == 256
         for point, expected in zip(s._last_points, table):
             assert s.evaluate(out, point, {}) == expected, "accepted a candidate that is not equal"

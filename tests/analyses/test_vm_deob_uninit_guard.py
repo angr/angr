@@ -33,9 +33,12 @@ class TestExplorationUninitGuard(unittest.TestCase):
             raise _Stop
 
         state = proj.factory.blank_state(addr=proj.entry)
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(VMDeobfuscation, "data_sensitive_graph", capture):
-            with self.assertRaises(_Stop):
-                proj.analyses.VMDeobfuscation(None, start_addr=proj.entry, start_state=state, artifacts_dir=d)
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(VMDeobfuscation, "data_sensitive_graph", capture),
+            self.assertRaises(_Stop),
+        ):
+            proj.analyses.VMDeobfuscation(None, start_addr=proj.entry, start_state=state, artifacts_dir=d)
         st = captured["state"]
 
         # movabs rax, [bss]; test rax, rax; je +1; nop; ret

@@ -109,7 +109,7 @@ class TestStackCopyCoalescer(unittest.TestCase):
         # `Reference(v) + const` still names one slot, so it must not disable the pass.
         r0, s1, s2 = _reg(1), _slot(2, -0x10), _slot(3, -0x18)
         fixed = BinaryOp(20, "Add", [UnaryOp(21, "Reference", s1), Const(22, 8, 64)], False, bits=64)
-        graph, block = _graph(
+        graph, _block = _graph(
             Assignment(10, s1, r0),
             Assignment(11, s2, s1),
             Assignment(12, _slot(6, -0x28), Load(13, fixed, 8, ENDNESS)),

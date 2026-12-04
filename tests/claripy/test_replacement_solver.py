@@ -165,7 +165,7 @@ class TestReplacementSolverAnnotations(unittest.TestCase):
     def test_default_matches_exactly(self):
         s = claripy.SolverReplacement(auto_replace=False)
         self.assertFalse(s.ignore_annotations)
-        x, y = claripy.BVS("x", 8), claripy.BVS("y", 8)
+        x = claripy.BVS("x", 8)
         annotated = x.annotate(_Marker())
         s.add_replacement(x, claripy.BVV(5, 8))
         self.assertIsNone(s.get_replacement(annotated))

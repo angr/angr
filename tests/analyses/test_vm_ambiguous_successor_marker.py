@@ -89,7 +89,7 @@ class TestAmbiguousSuccessorMarker(unittest.TestCase):
         graph.add_edge(src, tag_b, type="transition")
         assert deob._mark_ambiguous_successors(graph) == [src]
         targets = [st.dst.value for st in src.irsb.statements if isinstance(st, pyvex.stmt.Exit)]
-        assert sorted(targets + [src.irsb.next.con.value]) == sorted([tag_a.addr, tag_b.addr])
+        assert sorted([*targets, src.irsb.next.con.value]) == sorted([tag_a.addr, tag_b.addr])
         assert {vm_context(project).enc_stmt_addr_to_original[t][2].vm_vpc for t in (tag_a.addr, tag_b.addr)} == {
             0x7E000000000003D9,
             0x7E000000000003DA,

@@ -54,11 +54,7 @@ class EvalTopMergerMixin(MemoryMixin):
         if self._state_global(self.state, "is_symbolizer", False):
             return True
 
-        for state in all_states or []:
-            if self._state_global(state, "is_symbolizer", False):
-                return True
-
-        return False
+        return any(self._state_global(state, "is_symbolizer", False) for state in all_states or [])
 
     def _merge_point_vpc_reg(self, all_states):
         block_id = self._current_block_id(all_states)
@@ -244,8 +240,7 @@ class EvalTopMergerMixin(MemoryMixin):
             # path constraint does not determine this value, so we keep the value that both paths agree on.
             has_split = any(v.startswith("mba_state_split_cond") for v in value0.variables | value1.variables)
             if not is_sp_addr1 or not is_sp_addr2 or has_split:
-                conc_ast = claripy.BVV(conc_addr1, value0.size())
-                return conc_ast
+                return claripy.BVV(conc_addr1, value0.size())
             # merged_val = self.state.solver.BVV(0, merged_size * self.state.arch.byte_width)
             # for tm, fv in values:
             #     merged_val = self.state.solver.If(fv, tm, merged_val)

@@ -19,7 +19,7 @@ def _reference_use_scores(self, candidate_vips):
     bbl = self.state.globals.get("cur_bbl", None)
     if bbl is None or not candidate_vips:
         return {}
-    scores = {reg_tup: 0 for reg_tup in candidate_vips}
+    scores = dict.fromkeys(candidate_vips, 0)
     reg_to_tups = {}
     for reg_tup in candidate_vips:
         reg_name = self._vip_reg_name_from_tup(reg_tup)
@@ -133,7 +133,7 @@ class TestVipUseScores(unittest.TestCase):
                 continue
             eng.state = types.SimpleNamespace(globals={"cur_bbl": bbl})
             for cands in subsets:
-                cvips = {t: (0,) for t in cands}
+                cvips = dict.fromkeys(cands, (0,))
                 expected = _reference_use_scores(eng, cvips)
                 assert eng._vip_candidate_use_scores(cvips) == expected
                 # a fresh Block object of the same code hits the cache

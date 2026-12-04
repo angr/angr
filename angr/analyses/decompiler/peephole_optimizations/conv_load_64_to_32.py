@@ -14,11 +14,15 @@ class ConvLoad(PeepholeOptimizationExprBase):
     def optimize(self, expr: Convert, **kwargs):
         # We only handle integer truncation. On little-endian, the low half is at the same address.
         if (
-            expr.from_bits == 64
-            and expr.to_bits == 32
-            and expr.from_type == Convert.TYPE_INT
-            and expr.to_type == Convert.TYPE_INT
+            (
+                expr.from_bits == 64
+                and expr.to_bits == 32
+                and expr.from_type == Convert.TYPE_INT
+                and expr.to_type == Convert.TYPE_INT
+            )
+            and isinstance(expr.operand, Load)
+            and expr.operand.size == 8
+            and expr.operand.endness == "Iend_LE"
         ):
-            if isinstance(expr.operand, Load) and expr.operand.size == 8 and expr.operand.endness == "Iend_LE":
-                return Load(expr.operand.idx, expr.operand.addr, 4, expr.operand.endness, **expr.tags)
+            return Load(expr.operand.idx, expr.operand.addr, 4, expr.operand.endness, **expr.tags)
         return None

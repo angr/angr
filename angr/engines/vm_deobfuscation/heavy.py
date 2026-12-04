@@ -41,9 +41,12 @@ class VMStateStorageMixin(SimStateStorageMixin):
             conc_addr = addr if isinstance(addr, int) else addr.concrete_value
             # Some protectors read back the bytes of an imported function to check for tampering.
             # A hooked address has no bytes, so we store one plausible byte at the hooked address.
-            if not self.state.project.loader.main_object.contains_addr(conc_addr) and self.project.is_hooked(conc_addr):
-                if self.state.solver.symbolic(self.state.memory.load(conc_addr, 1)):
-                    self.state.memory.store(conc_addr, b"\x48")
+            if (
+                not self.state.project.loader.main_object.contains_addr(conc_addr)
+                and self.project.is_hooked(conc_addr)
+                and self.state.solver.symbolic(self.state.memory.load(conc_addr, 1))
+            ):
+                self.state.memory.store(conc_addr, b"\x48")
         return super()._perform_vex_expr_Load(
             addr, ty, endness, action=action, inspect=inspect, condition=condition, **kwargs
         )
@@ -91,7 +94,7 @@ class VMStateStorageMixin(SimStateStorageMixin):
 
         # `solns[i]` is `(cond_value, addr_value)`. The address of the true condition takes the new data
         # when the condition holds. The other address takes the new data when the condition does not hold.
-        (cond0, addr0), (cond1, addr1) = solns[0], solns[1]
+        (cond0, addr0), (_cond1, addr1) = solns[0], solns[1]
         true_addr, false_addr = (addr0, addr1) if cond0 is True else (addr1, addr0)
         size_bytes = data.size() // 8
         endness = self.state.arch.memory_endness
@@ -185,13 +188,16 @@ class VMHeavyMixin(HeavyVEXMixin):
             return new_irsb
 
         try:
-            if self.state.block(addr + irsb.size).size == 0 and self.state.block(addr + irsb.size + 1).size != 0:
-                if self.state.block(addr + irsb.size + 1).disassembly.insns[0].mnemonic == "pushfq":
-                    saved_byte = self.state.memory.load(addr + irsb.size, 1)
-                    old_size = irsb.size
-                    self.state.memory.store(addr + irsb.size, b"\x90")
-                    irsb = _relift()
-                    self.state.memory.store(addr + old_size, saved_byte)
+            if (
+                self.state.block(addr + irsb.size).size == 0
+                and self.state.block(addr + irsb.size + 1).size != 0
+                and self.state.block(addr + irsb.size + 1).disassembly.insns[0].mnemonic == "pushfq"
+            ):
+                saved_byte = self.state.memory.load(addr + irsb.size, 1)
+                old_size = irsb.size
+                self.state.memory.store(addr + irsb.size, b"\x90")
+                irsb = _relift()
+                self.state.memory.store(addr + old_size, saved_byte)
         except (errors.SimError, IndexError):
             pass
 

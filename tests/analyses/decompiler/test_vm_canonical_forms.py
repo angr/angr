@@ -122,7 +122,7 @@ class TestCanonicalFormResolver(unittest.TestCase):
             _def(_tmp(5), _op("Add", _tmp(4), _c(0x800))),
         ]
         block = self._keyed_load(defs, _tmp(3), _tmp(5), _flag_term(x))
-        count, repl, resolver = _resolve(block)
+        _count, repl, resolver = _resolve(block)
         assert resolver.resolved == 1
         new_addr = repl[block].statements[4].src.addr
         assert isinstance(new_addr, UnaryOp) and new_addr.op == "Reference" and new_addr.operand.stack_offset == -904
@@ -317,7 +317,7 @@ class TestCanonicalFormResolver(unittest.TestCase):
             srcs = {d.dst.varid: d.src for d in defs}
             for perturb in (False, True):
                 block = self._keyed_load(list(defs), e, copy(e, perturb), _c(0))
-                _, repl, resolver = _resolve(block)
+                _, repl, _resolver = _resolve(block)
                 new_addr = repl[block].statements[len(defs)].src.addr if repl else None
                 if not perturb:
                     assert isinstance(new_addr, UnaryOp) and new_addr.op == "Reference"

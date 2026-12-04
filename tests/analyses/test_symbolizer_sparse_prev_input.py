@@ -62,7 +62,7 @@ class TestSymbolizerSparsePrevInput(unittest.TestCase):
         self.assertTrue(sym._input_changed(body, same))
 
     def test_once_only_takes_nothing(self):
-        sym, start, a, head, body, b = self._sym()
+        sym, _start, _a, head, _body, _b = self._sym()
         sym._once_only = {head}
         sym._keep_input(head, [self._state()])
         self.assertEqual(sym._input_taken, set())

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 import weakref
@@ -124,9 +125,7 @@ class PropagatorEmulatedEngine(
         return self._handle_vex_expr_RdTmp(expr)
 
     def is_symbolized(self, expr):
-        if "symbolified_expr" in expr.variables:
-            return True
-        return False
+        return "symbolified_expr" in expr.variables
 
     def _handle_vex_expr(self, expr: pyvex.expr.IRExpr):
         result = super()._handle_vex_expr(expr)
@@ -211,46 +210,42 @@ class PropagatorEmulatedEngine(
                         except (*SOLVER_EVAL_ERRORS, SimMemoryError, AttributeError, IndexError, TypeError):
                             self.state.globals["no_one_soln_cache"][simp_result] = True
 
-                elif self.state.globals["constant_prop_level"] == 0:
-                    if self.state.solver.symbolic(result):
-                        skip = False
-                        for var in result.variables:
-                            if var.startswith("precon_sp"):
-                                skip = True
+                elif self.state.globals["constant_prop_level"] == 0 and self.state.solver.symbolic(result):
+                    skip = False
+                    for var in result.variables:
+                        if var.startswith("precon_sp"):
+                            skip = True
 
-                        if skip:
-                            # do additional simplification and verify that it's not the stack pointer
-                            if self.state.globals["is_constant_propagation"]:
-                                #     # we use simplifier for vm protect because there are, mba replacements in the replacement solver, so we cannot use
-                                #     # a solver without those.
-                                tmp_simp_result = self.state.solver.simplify(result)
-                                if not self.state.solver.symbolic(tmp_simp_result):
-                                    simp_result = tmp_simp_result
-                                else:
-                                    simp_result = result
+                    if skip:
+                        # do additional simplification and verify that it's not the stack pointer
+                        if self.state.globals["is_constant_propagation"]:
+                            #     # we use simplifier for vm protect because there are, mba replacements in the replacement solver, so we cannot use
+                            #     # a solver without those.
+                            tmp_simp_result = self.state.solver.simplify(result)
+                            simp_result = tmp_simp_result if not self.state.solver.symbolic(tmp_simp_result) else result
 
-                            # additional check to see if the eval value is actually a stack pointer or not
-                            # only for 1 bit results specifically in a condition check
-                            # conditional jumps that aalways evaluate to the same jump, but somehow depend on sp
-                            # also make sure thats there's more than one variable other than sp
-                            if (
-                                isinstance(self.state.scratch.irsb.statements[self.stmt_idx], pyvex.stmt.Exit)
-                                and not len(list(simp_result.variables)) == 1
-                            ):
-                                try:
-                                    eval_result = self._eval_one_cached(simp_result)
-                                    if eval_result in [0, 1]:
-                                        simp_result = claripy.BVV(eval_result, simp_result.size())
-                                except SimValueError:
-                                    pass
-
-                        if (not skip) or (has_replacement and not (cur_replacement == "TOP")):
-                            # if it's already been added to constants once, it means precon_sp was not in that old expression, so we try to solve it again
+                        # additional check to see if the eval value is actually a stack pointer or not
+                        # only for 1 bit results specifically in a condition check
+                        # conditional jumps that aalways evaluate to the same jump, but somehow depend on sp
+                        # also make sure thats there's more than one variable other than sp
+                        if (
+                            isinstance(self.state.scratch.irsb.statements[self.stmt_idx], pyvex.stmt.Exit)
+                            and len(list(simp_result.variables)) != 1
+                        ):
                             try:
                                 eval_result = self._eval_one_cached(simp_result)
-                                simp_result = claripy.BVV(eval_result, simp_result.size())
+                                if eval_result in [0, 1]:
+                                    simp_result = claripy.BVV(eval_result, simp_result.size())
                             except SimValueError:
                                 pass
+
+                    if (not skip) or (has_replacement and cur_replacement != "TOP"):
+                        # if it's already been added to constants once, it means precon_sp was not in that old expression, so we try to solve it again
+                        try:
+                            eval_result = self._eval_one_cached(simp_result)
+                            simp_result = claripy.BVV(eval_result, simp_result.size())
+                        except SimValueError:
+                            pass
 
             # this is for the new constant propagation that doesn't merge states........... check if its a non constant
             # is this still needed? i think now we merge the states, and use TOP for merged values
@@ -258,7 +253,7 @@ class PropagatorEmulatedEngine(
             if (
                 not self.state.solver.symbolic(simp_result)
                 and has_replacement
-                and not (cur_replacement == "TOP")
+                and cur_replacement != "TOP"
                 and cur_replacement.con.value != simp_result.args[0]
             ):
                 cur_abstract_state._replacements[code_loc][expr] = "TOP"
@@ -288,7 +283,7 @@ class PropagatorEmulatedEngine(
                         code_loc, expr, pyvex.expr.Const(const_class(simp_result.args[0]))
                     )
             ### Check if the result is symbolic now, but was constant in some previous iteration and put in the replacements. If so then remove the replacement
-            elif self.state.solver.symbolic(simp_result) and has_replacement and not (cur_replacement == "TOP"):
+            elif self.state.solver.symbolic(simp_result) and has_replacement and cur_replacement != "TOP":
                 cur_abstract_state._replacements[code_loc][expr] = "TOP"
 
         return simp_result
@@ -300,12 +295,14 @@ class PropagatorEmulatedEngine(
         # the above expression is missed in the cache because of the three argument expr
         # we simplify the above to mba_part_a + mba_part_b
 
-        if old_ast.op == "__sub__":
-            if len(old_ast.args) == 2:
-                if old_ast.args[1].depth == 1:
-                    if old_ast.args[0].op == "__add__":
-                        if old_ast.args[0].args[0] is old_ast.args[1]:
-                            return old_ast.args[0].args[1] + old_ast.args[0].args[2]
+        if (
+            old_ast.op == "__sub__"
+            and len(old_ast.args) == 2
+            and old_ast.args[1].depth == 1
+            and old_ast.args[0].op == "__add__"
+            and old_ast.args[0].args[0] is old_ast.args[1]
+        ):
+            return old_ast.args[0].args[1] + old_ast.args[0].args[2]
         return old_ast
 
     def _perform_vex_expr_Load(self, addr, ty, endness, **kwargs):
@@ -338,20 +335,15 @@ class PropagatorEmulatedEngine(
                 merged_stack_address = False
                 break
 
-        if merged_stack_address is None and len(var_dict.keys()) == 2:
-            merged_stack_address = True
-        else:
-            merged_stack_address = False
+        merged_stack_address = bool(merged_stack_address is None and len(var_dict.keys()) == 2)
 
         save = False
         var_ast_list = []
         conc_addrs = None
 
         if self.state.solver.symbolic(simplified_addr):
-            try:
+            with contextlib.suppress(SOLVER_EVAL_ERRORS):
                 conc_addrs = self.state.partial_symbolic_constraint_solver.eval_upto(simplified_addr, 3)
-            except SOLVER_EVAL_ERRORS:
-                pass
 
         if conc_addrs:
             ast_addrs = []
@@ -360,15 +352,14 @@ class PropagatorEmulatedEngine(
 
             conc_addrs = ast_addrs
 
-            if len(conc_addrs) <= 3:
-                if (
-                    isinstance(result.args[0], str)
-                    and result.args[0].startswith("symbolic_read_unconstrained_")
-                    and not merged_stack_address
-                ):
-                    if not self.state.solver.symbolic(simplified_addr):
-                        return result
-                    save = True
+            if len(conc_addrs) <= 3 and (
+                isinstance(result.args[0], str)
+                and result.args[0].startswith("symbolic_read_unconstrained_")
+                and not merged_stack_address
+            ):
+                if not self.state.solver.symbolic(simplified_addr):
+                    return result
+                save = True
 
             if len(var_ast_list) > 1:
                 l.debug("More than one variables? which one to save.... maybe both")
@@ -377,7 +368,7 @@ class PropagatorEmulatedEngine(
             if (
                 len(conc_addrs) > 2
                 and len(simplified_addr.variables) == 1
-                and list(simplified_addr.variables)[0].startswith("switch_case_table")
+                and next(iter(simplified_addr.variables)).startswith("switch_case_table")
             ):
                 # loading different vip values based on the switch case jump table
                 switch_case_var = None
@@ -394,9 +385,9 @@ class PropagatorEmulatedEngine(
 
                 last_addr = None
                 conc_addrs_dict = {}
-                for k in solns_dict.keys():
+                for k in solns_dict:
                     if len(solns_dict[k]) == 1:
-                        var_val = list(solns_dict[k])[0]
+                        var_val = next(iter(solns_dict[k]))
                         conc_addrs_dict[var_val] = k
                     else:
                         last_addr = k
@@ -513,7 +504,7 @@ class PropagatorEmulatedEngine(
                         elif (
                             addr.args[0].depth == 2
                             and len(addr.args[0].variables) == 1
-                            and list(addr.args[0].variables)[0].startswith("precon_sp")
+                            and next(iter(addr.args[0].variables)).startswith("precon_sp")
                         ):
                             if addr.op == "__add__":
                                 self.state.partial_symbolic_constraint_solver._solver.add_replacement(
@@ -601,7 +592,7 @@ class PropagatorEmulatedEngine(
                             if to_replace:
                                 self.state.scratch.temps[ind] = new_mba_expr
 
-                for reg in self.state.arch.registers.keys():
+                for reg in self.state.arch.registers:
                     offset = self.state.arch.registers[reg][0]
                     size = self.state.arch.registers[reg][1]
                     old_val = self.state.registers.load(offset, size)
@@ -657,31 +648,30 @@ class PropagatorEmulatedEngine(
     def should_replace_with_mba_var(self, expr_to_check, orig_addr, mba_split_cond):
         # heuristically trying to make sure one expr is the subset of another
         # this is specifically for exprs which are dependent on the state_var
-        if expr_to_check.op == "If" and orig_addr.op == "If":
-            if expr_to_check.variables == orig_addr.variables:
-                # direct batch eval on orig_addr will cause issues due to the replacement thats already added
-                # so we check only one of the if else values
-                solns = self.state.partial_symbolic_constraint_solver._solver.batch_eval(
-                    [expr_to_check.args[1], orig_addr.args[1]], 3
-                )
-                if len(solns) == 2:
-                    for val1, val2 in solns:
-                        sec = self.project.loader.main_object.find_section_containing(val1)
-                        if not sec:
-                            return False, None
+        if expr_to_check.op == "If" and orig_addr.op == "If" and expr_to_check.variables == orig_addr.variables:
+            # direct batch eval on orig_addr will cause issues due to the replacement thats already added
+            # so we check only one of the if else values
+            solns = self.state.partial_symbolic_constraint_solver._solver.batch_eval(
+                [expr_to_check.args[1], orig_addr.args[1]], 3
+            )
+            if len(solns) == 2:
+                for val1, val2 in solns:
+                    sec = self.project.loader.main_object.find_section_containing(val1)
+                    if not sec:
+                        return False, None
 
-                assert solns[0][0] - solns[0][1] == solns[1][0] - solns[1][1]
+            assert solns[0][0] - solns[0][1] == solns[1][0] - solns[1][1]
 
-                diff = solns[0][0] - solns[0][1]
+            diff = solns[0][0] - solns[0][1]
 
-                l.warning("Unexpected state")
+            l.warning("Unexpected state")
 
-                if diff > 0:
-                    return True, mba_split_cond + diff
-                if diff < 0:
-                    return True, mba_split_cond - abs(diff)
-                if diff == 0:
-                    return True, mba_split_cond
+            if diff > 0:
+                return True, mba_split_cond + diff
+            if diff < 0:
+                return True, mba_split_cond - abs(diff)
+            if diff == 0:
+                return True, mba_split_cond
 
         return False, None
 
@@ -789,9 +779,7 @@ class PropagatorState:
         :param size:    Width of the TOP value (in bits).
         :return:        The TOP value.
         """
-        r = claripy.BVS("TOP", bits)
-
-        return r
+        return claripy.BVS("TOP", bits)
 
     @staticmethod
     def is_top(expr) -> bool:
@@ -803,10 +791,7 @@ class PropagatorState:
         """
         if isinstance(expr, str) and expr == "TOP":
             return True
-        for var in expr.variables:
-            if var.startswith("TOP"):
-                return True
-        return False
+        return any(var.startswith("TOP") for var in expr.variables)
 
     def _get_weakref(self):
         return weakref.proxy(self)
@@ -878,12 +863,12 @@ class PropagatorVEXState(PropagatorState):
         # We have states which don't have matching stack pointer, so we should not be merging now
 
         ## make sure they have the same stack pointer exactly other merging will result in TOP
-        for addr, states_to_merge_same_sp in states_on_same_sp.items():
+        for states_to_merge_same_sp in states_on_same_sp.values():
             for cur_conc_state in states_to_merge_same_sp[1:]:
                 cur_conc_state.regs.sp = states_to_merge_same_sp[0].regs.sp
 
         merged_concrete_states = []
-        for addr, states_to_merge_same_sp in states_on_same_sp.items():
+        for states_to_merge_same_sp in states_on_same_sp.values():
             merged_concrete_state = states_to_merge_same_sp[0]
             for cur_conc_state in states_to_merge_same_sp[1:]:
                 merged_concrete_state = self._merge_concrete_states(merged_concrete_state, cur_conc_state)
@@ -977,9 +962,7 @@ class PropagatorVEXState(PropagatorState):
         return merged_replacements, merge_occurred
 
     def is_top_str(self, repl):
-        if isinstance(repl, str) and repl == "TOP":
-            return True
-        return False
+        return bool(isinstance(repl, str) and repl == "TOP")
 
 
 # AIL state
@@ -1120,13 +1103,13 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                 self.replacements[node.block_id] = cur_abstract_state._replacements
 
         # Get all the symbolic locations
-        for block_id, repls in self.replacements.items():
+        for repls in self.replacements.values():
             for codeloc, exprs_repls in repls.items():
                 for expr, repl in exprs_repls.items():
                     if self.is_top_str(repl):
                         self.symbolic_expr_locations[(codeloc, expr)] = "TOP"
 
-        for key, value in self._states.items():
+        for key in self._states:
             self._states[key] = None
 
         l.debug(len(self.symbolic_expr_locations))
@@ -1156,8 +1139,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
             return candidates[0]
         if candidates:
             raise ValueError(
-                "Ambiguous Symbolizer start block_id %s: %s"
-                % (start, Symbolizer._format_graph_start_candidates(candidates))
+                f"Ambiguous Symbolizer start block_id {start}: {Symbolizer._format_graph_start_candidates(candidates)}"
             )
 
         start_block_id = getattr(start, "block_id", None)
@@ -1167,8 +1149,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                 return candidates[0]
             if candidates:
                 raise ValueError(
-                    "Ambiguous Symbolizer start block_id %s: %s"
-                    % (start_block_id, Symbolizer._format_graph_start_candidates(candidates))
+                    f"Ambiguous Symbolizer start block_id {start_block_id}: {Symbolizer._format_graph_start_candidates(candidates)}"
                 )
 
         start_addr = getattr(start, "addr", start)
@@ -1176,15 +1157,14 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
         if len(candidates) == 1:
             return candidates[0]
         if not candidates:
-            raise ValueError("Symbolizer start %r is not present in the graph" % (start,))
+            raise ValueError(f"Symbolizer start {start!r} is not present in the graph")
 
         initialized_candidates = [node for node in candidates if getattr(node, "input_state", None) is not None]
         if len(initialized_candidates) == 1:
             return initialized_candidates[0]
 
         raise ValueError(
-            "Ambiguous Symbolizer start addr %r: %s"
-            % (start_addr, Symbolizer._format_graph_start_candidates(candidates))
+            f"Ambiguous Symbolizer start addr {start_addr!r}: {Symbolizer._format_graph_start_candidates(candidates)}"
         )
 
     @staticmethod
@@ -1221,7 +1201,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
 
         start = self._resolve_graph_start_node(G, start)
 
-        color = {n: WHITE for n in G.nodes()}
+        color = dict.fromkeys(G.nodes(), WHITE)
         on_stack = set()
         backs = []
 
@@ -1415,13 +1395,16 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
             # in the sorted order. We insert the node right after the current node so that the traversal visits
             # it next.
             visitor = getattr(self, "_graph_visitor", None)
-            if visitor is not None and getattr(visitor, "_node_to_index", None) is not None:
-                if target not in visitor._node_to_index:
-                    idx = visitor._node_to_index.get(node)
-                    pos = len(visitor._sorted_nodes) if idx is None else idx + 1
-                    visitor._sorted_nodes.insert(pos, target)
-                    for _i, _n in enumerate(visitor._sorted_nodes):
-                        visitor._node_to_index[_n] = _i
+            if (
+                visitor is not None
+                and getattr(visitor, "_node_to_index", None) is not None
+                and target not in visitor._node_to_index
+            ):
+                idx = visitor._node_to_index.get(node)
+                pos = len(visitor._sorted_nodes) if idx is None else idx + 1
+                visitor._sorted_nodes.insert(pos, target)
+                for _i, _n in enumerate(visitor._sorted_nodes):
+                    visitor._node_to_index[_n] = _i
             added.append(target)
         if added:
             # the new edges may close a cycle
@@ -1478,12 +1461,9 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
         if PropagatorState.is_top(mo_self.object) and PropagatorState.is_top(mo_other.object):
             return True
 
-        if not PropagatorState.is_top(mo_self.object) and not PropagatorState.is_top(mo_other.object):
-            # we do not need to actually compare here because, in top_merger_mixin, if the values are actually different
-            # they are merged to TOP, so if they are not both TOP, we can assume they both evaluate to same concrete value
-            return True
-
-        return False
+        # we do not need to actually compare here because, in top_merger_mixin, if the values are actually different
+        # they are merged to TOP, so if they are not both TOP, we can assume they both evaluate to same concrete value
+        return bool(not PropagatorState.is_top(mo_self.object) and not PropagatorState.is_top(mo_other.object))
 
     def _initial_abstract_state(self, node):
         if not node.input_state:
@@ -1528,10 +1508,8 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
             solver.add(reg_val == value)
         var = succ.globals.get("last_added_state_split_cond")
         if var is not None:
-            try:
+            with contextlib.suppress(Exception):
                 solver.add(var == solver.eval_one(var))
-            except Exception:  # pylint:disable=broad-except
-                pass
         arch = self.project.arch
         for reg in arch.register_list:
             if not reg.general_purpose or reg.vex_offset in (arch.sp_offset, arch.ip_offset):
@@ -1602,7 +1580,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
             engine = self._engine
 
             if self._node_iterations[block_key] == 0 and block_key in vm_context(self.project).to_symbolize:
-                for k in vm_context(self.project).to_symbolize[block_key].keys():
+                for k in vm_context(self.project).to_symbolize[block_key]:
                     for page_no, offset, size in vm_context(self.project).to_symbolize[block_key][k]:
                         sym_result = PropagatorState.top(size * self.project.arch.byte_width)
                         vm_context(self.project).merger_top_dict_debug[sym_result.args[0]] = (
@@ -1651,11 +1629,17 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                         succ.globals["cur_block_id"] = node.irsb.statements[succ.scratch.exit_stmt_idx].dst.block_id
                     self._constrain_same_ip_arm(node, succ)
 
-            if node.is_simprocedure and node.name == "read":
-                if not sim_successors.all_successors[0].solver.symbolic(
-                    sim_successors.all_successors[0].memory.load(read_buf_addr, read_buf_size)
-                ) and not sim_successors.all_successors[0].solver.symbolic(sim_successors.all_successors[0].regs.rax):
-                    vm_context(self.project).simprocedures_to_remove.add(node)
+            if (
+                node.is_simprocedure
+                and node.name == "read"
+                and (
+                    not sim_successors.all_successors[0].solver.symbolic(
+                        sim_successors.all_successors[0].memory.load(read_buf_addr, read_buf_size)
+                    )
+                    and not sim_successors.all_successors[0].solver.symbolic(sim_successors.all_successors[0].regs.rax)
+                )
+            ):
+                vm_context(self.project).simprocedures_to_remove.add(node)
 
             l.debug("The length of the constraints is: " + str(len(conc_state.solver.constraints)))
             l.debug(sim_successors)
@@ -1696,54 +1680,56 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
 
             else:
                 split_same_ip_state = False
-                if len(sim_successors.all_successors) == 1:
-                    if node.block_id in vm_context(self.project).split_same_ips_block_addrs:
-                        l.warning("Unexpected state")
-                        split_same_ip_state = True
-                        new_states = []
-                        cur_addr_mba = None
-                        for addr_mba in vm_context(self.project).load_addr_mba_to_jump_addr_mapping.keys():
-                            cur_state_var = sim_successors.all_successors[0].globals["last_added_state_split_cond"]
-                            if cur_state_var is addr_mba.args[0]:
-                                cur_addr_mba = addr_mba
-                                break
+                if (
+                    len(sim_successors.all_successors) == 1
+                    and node.block_id in vm_context(self.project).split_same_ips_block_addrs
+                ):
+                    l.warning("Unexpected state")
+                    split_same_ip_state = True
+                    new_states = []
+                    cur_addr_mba = None
+                    for addr_mba in vm_context(self.project).load_addr_mba_to_jump_addr_mapping:
+                        cur_state_var = sim_successors.all_successors[0].globals["last_added_state_split_cond"]
+                        if cur_state_var is addr_mba.args[0]:
+                            cur_addr_mba = addr_mba
+                            break
 
-                        if cur_addr_mba is not None:
-                            for node_succ in self.graph.successors(node):
-                                new_state = None
-                                if node_succ.block_id.vm_vpc == cur_addr_mba.args[1].args[0]:
-                                    new_state = sim_successors.all_successors[0].copy()
-                                    new_state.partial_symbolic_constraint_solver.add(cur_state_var == True)
-                                    new_state.globals["cur_block_id"] = node_succ.block_id
+                    if cur_addr_mba is not None:
+                        for node_succ in self.graph.successors(node):
+                            new_state = None
+                            if node_succ.block_id.vm_vpc == cur_addr_mba.args[1].args[0]:
+                                new_state = sim_successors.all_successors[0].copy()
+                                new_state.partial_symbolic_constraint_solver.add(cur_state_var == True)
+                                new_state.globals["cur_block_id"] = node_succ.block_id
 
-                                elif node_succ.block_id.vm_vpc == cur_addr_mba.args[2].args[0]:
-                                    new_state = sim_successors.all_successors[0].copy()
-                                    new_state.partial_symbolic_constraint_solver.add(cur_state_var == False)
-                                    new_state.globals["cur_block_id"] = node_succ.block_id
+                            elif node_succ.block_id.vm_vpc == cur_addr_mba.args[2].args[0]:
+                                new_state = sim_successors.all_successors[0].copy()
+                                new_state.partial_symbolic_constraint_solver.add(cur_state_var == False)
+                                new_state.globals["cur_block_id"] = node_succ.block_id
 
-                                if new_state is not None:
-                                    new_states.append(new_state)
+                            if new_state is not None:
+                                new_states.append(new_state)
 
-                            if len(new_states) != 0:
-                                new_sim_successors = SimSuccessors(sim_successors.addr, sim_successors.initial_state)
-                                new_sim_successors.artifacts = sim_successors.artifacts
-                                new_sim_successors.engine = sim_successors.engine
-                                new_sim_successors.processed = sim_successors.processed
-                                new_sim_successors.description = sim_successors.description
-                                new_sim_successors.sort = sim_successors.sort
-                                for new_state in new_states:
-                                    new_sim_successors.add_successor(
-                                        new_state,
-                                        new_state.solver.eval(new_state.scratch.target),
-                                        new_state.scratch.guard,
-                                        new_state.history.jumpkind,
-                                        True,
-                                        new_state.scratch.exit_stmt_idx,
-                                        new_state.scratch.exit_ins_addr,
-                                        new_state.scratch.source,
-                                    )
-                                sim_successors = new_sim_successors
-                                sim_successors.artifacts["irsb_direct_next"] = True
+                        if len(new_states) != 0:
+                            new_sim_successors = SimSuccessors(sim_successors.addr, sim_successors.initial_state)
+                            new_sim_successors.artifacts = sim_successors.artifacts
+                            new_sim_successors.engine = sim_successors.engine
+                            new_sim_successors.processed = sim_successors.processed
+                            new_sim_successors.description = sim_successors.description
+                            new_sim_successors.sort = sim_successors.sort
+                            for new_state in new_states:
+                                new_sim_successors.add_successor(
+                                    new_state,
+                                    new_state.solver.eval(new_state.scratch.target),
+                                    new_state.scratch.guard,
+                                    new_state.history.jumpkind,
+                                    True,
+                                    new_state.scratch.exit_stmt_idx,
+                                    new_state.scratch.exit_ins_addr,
+                                    new_state.scratch.source,
+                                )
+                            sim_successors = new_sim_successors
+                            sim_successors.artifacts["irsb_direct_next"] = True
 
                 if (
                     len(sim_successors.unconstrained_successors) == 1
@@ -1762,7 +1748,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                     # if the ip has become top then just replace with successor ip
                     if uncon_succ.solver.symbolic(poss_target) and PropagatorState.is_top(uncon_succ.regs.ip):
                         if len(list(self._graph.successors(node))) == 1:
-                            uncon_succ.regs.ip = list(self._graph.successors(node))[0].addr
+                            uncon_succ.regs.ip = next(iter(self._graph.successors(node))).addr
                             uncon_succ.scratch.target = uncon_succ.regs.ip
                         else:
                             l.debug("TOP ip and more than one successor..... create more than once successors")
@@ -1843,7 +1829,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                                 l.warning("Unexpected state")
 
                             cur_addr_mba = None
-                            for addr_mba in vm_context(self.project).load_addr_mba_to_jump_addr_mapping.keys():
+                            for addr_mba in vm_context(self.project).load_addr_mba_to_jump_addr_mapping:
                                 if addr_mba.args[0] is state_var_ast:
                                     cur_addr_mba = addr_mba
                                     for soln in solns:
@@ -1863,7 +1849,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
 
                                 new_state.partial_symbolic_constraint_solver.add(state_var_ast == soln_pair[1])
 
-                                for reg in new_state.arch.registers.keys():
+                                for reg in new_state.arch.registers:
                                     offset = new_state.arch.registers[reg][0]
                                     size = new_state.arch.registers[reg][1]
                                     old_val = new_state.registers.load(offset, size)
@@ -1917,11 +1903,11 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
 
                             assert len(list(self.graph.successors(node))) == 1
 
-                            uncon_succ.regs.ip = list(self.graph.successors(node))[0].addr
+                            uncon_succ.regs.ip = next(iter(self.graph.successors(node))).addr
 
                             new_sim_successors.add_successor(
                                 uncon_succ,
-                                list(self.graph.successors(node))[0].addr,
+                                next(iter(self.graph.successors(node))).addr,
                                 uncon_succ.scratch.guard,
                                 uncon_succ.history.jumpkind,
                                 True,
@@ -2033,9 +2019,9 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
                         if keep:
                             if successor.solver.symbolic(successor.scratch.guard):
                                 # special case to deal with preconstrained sp related guards
-                                if len(list(successor.scratch.guard.variables)) == 1 and list(
-                                    successor.scratch.guard.variables
-                                )[0].startswith("precon_sp"):
+                                if len(list(successor.scratch.guard.variables)) == 1 and next(
+                                    iter(successor.scratch.guard.variables)
+                                ).startswith("precon_sp"):
                                     try:
                                         if successor.solver.eval(successor.scratch.guard):
                                             symbolic_sim_successors.add_successor(
@@ -2139,7 +2125,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
 
         # trying to merge same addr successors, this is part of the late mergning strategy
         merged_state_collection = []
-        for addr, states in all_successors.items():
+        for states in all_successors.values():
             if len(states) > 2:
                 l.warning("Unexpected state")
 
@@ -2239,7 +2225,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
         other_pages = set(plugin1._pages)
         intersection = my_pages.intersection(other_pages)
         difference = my_pages.symmetric_difference(other_pages)
-        changes = {d: None for d in difference}
+        changes = dict.fromkeys(difference)
 
         for pageno in intersection:
             my_page = plugin0._pages[pageno]
@@ -2256,7 +2242,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
 
         return changes
 
-    def changed_bytes(self, cur_page, other: ListPage, page_addr: int = None):
+    def changed_bytes(self, cur_page, other: ListPage, page_addr: int | None = None):
         candidates = None
         if candidates is None:
             candidates = set()
@@ -2311,7 +2297,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
         return differences
 
     def _changed(self, replacements_0, replacements_1):
-        return not (replacements_1 == replacements_0)
+        return replacements_1 != replacements_0
 
     def _merge_replacements(self, replacements_0, replacements_1):
         merge_occurred = False
@@ -2338,9 +2324,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
         return merge_occurred
 
     def is_top_str(self, repl):
-        if isinstance(repl, str) and repl == "TOP":
-            return True
-        return False
+        return bool(isinstance(repl, str) and repl == "TOP")
 
     def _intra_analysis(self):
         pass

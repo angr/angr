@@ -135,7 +135,7 @@ class VMProtectedFunction:
         return kw
 
     def __repr__(self):
-        f = "%#x" % self.function_addr if self.function_addr is not None else "?"
+        f = f"{self.function_addr:#x}" if self.function_addr is not None else "?"
         return (
             f"<VMProtectedFunction {self.protector}/{self.variant} func={f} stub={self.stub_start:#x} "
             f"vm_entry={self.vm_entry:#x} conf={self.confidence:.2f}>"
@@ -270,7 +270,7 @@ class VMProtectedFunctionsAnalysis(Analysis):
         )
 
     def _known_function_starts(self, native: list[PESection], cfg: bool = True) -> set[int]:
-        starts = {f for f in self.kb.functions} if cfg and len(self.kb.functions) else set()
+        starts = set(self.kb.functions) if cfg and len(self.kb.functions) else set()
         table = self._function_table()
         starts |= {b for b, _ in table}
         mo = self.project.loader.main_object

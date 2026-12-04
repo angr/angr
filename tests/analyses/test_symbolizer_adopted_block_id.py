@@ -63,7 +63,7 @@ class TestSymbolizerAdoptedBlockId(unittest.TestCase):
 
     def test_exit_without_block_id(self):
         # the exit carried no block id, so `cur_block_id` still names the predecessor
-        sym, pred, _ = self._setup()
+        _sym, pred, _ = self._setup()
         self._check(pred.block_id)
 
     def test_exit_with_stale_block_id(self):

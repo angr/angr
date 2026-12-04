@@ -39,7 +39,7 @@ def _t(i):
 
 
 def _block(proj, stmts, ntmps):
-    stmts = [pyvex.stmt.IMark(ADDR, 4, 0)] + stmts
+    stmts = [pyvex.stmt.IMark(ADDR, 4, 0), *stmts]
     return pyvex.IRSB.empty_block(
         proj.arch,
         ADDR,

@@ -132,8 +132,7 @@ class TestRemoveRedundantConditionalCheckIdx(unittest.TestCase):
         check = Block(0x400020, 4, statements=[_label(0x400020), check_jump])
         d1, d2 = _ret(0x400030, 1), _ret(0x400030, 2)
         head_edges = [(head, check), (head, set_g)] if check_first else [(head, set_g), (head, check)]
-        graph = networkx.DiGraph([*head_edges, (set_g, check), (check, d1), (check, d2)])
-        return graph
+        return networkx.DiGraph([*head_edges, (set_g, check), (check, d1), (check, d2)])
 
     def _run(self, check_first, head_true_is_setter):
         graph = _Host().remove_redundant_conditional_check(self._graph(check_first, head_true_is_setter))

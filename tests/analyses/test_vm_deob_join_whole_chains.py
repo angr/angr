@@ -89,7 +89,7 @@ def _canon(proj, irsb):
     out = []
     for s in [*irsb.statements, irsb.next]:
         text = s.pp_str(arch=proj.arch, tyenv=irsb.tyenv) if isinstance(s, pyvex.stmt.IRStmt) else str(s)
-        out.append(re.sub(r"\bt\d+\b", lambda m: "T%d" % names.setdefault(m.group(0), len(names)), text))
+        out.append(re.sub(r"\bt\d+\b", lambda m: f"T{names.setdefault(m.group(0), len(names)):d}", text))
     return out
 
 

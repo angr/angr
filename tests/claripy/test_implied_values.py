@@ -112,7 +112,7 @@ class TestImpliedValues(unittest.TestCase):
         # in merged states, every disjunct repeats `sp[31:0] == c` and the branch literal
         sp = claripy.BVS("sp", 64)
         cond = claripy.BoolS("cond")
-        flags = [claripy.BVS("merge_%d" % i, 16) for i in range(6)]
+        flags = [claripy.BVS(f"merge_{i:d}", 16) for i in range(6)]
         c = claripy.And(sp[31:0] == 0x7FFF0000, claripy.Not(cond))
         for f in flags:
             c = claripy.Or(claripy.And(f == 0, c), claripy.And(f == 1, c))

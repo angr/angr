@@ -234,7 +234,7 @@ class TestKnownBits(unittest.TestCase):
         b0 = Block(0x1000, 1, statements=stmts)
         graph = networkx.DiGraph()
         graph.add_node(b0)
-        work = b0.copy(statements=stmts[1:3] + [asg(self._vvar(3), self._r(24))])
+        work = b0.copy(statements=[*stmts[1:3], asg(self._vvar(3), self._r(24))])
         defs = BlockDefs(work.statements, all_defs=GraphVVarDefs(graph))
         test = lambda idx: opt.optimize(
             self._bin("And", self._svar(1), self._c(0x200)), block_defs=defs, block=work, stmt_idx=idx

@@ -34,7 +34,7 @@ class RemoveRedunCondJump(PeepholeOptimizationStmtBase):
     NAME = "Convert conditional jump with same targets to normal jump"
     stmt_classes = (ConditionalJump,)
 
-    def optimize(self, stmt: ConditionalJump, stmt_idx: int = None, block=None, **kwargs):
+    def optimize(self, stmt: ConditionalJump, stmt_idx: int | None = None, block=None, **kwargs):
         # RemoveRedunCondJumpKeepCalls handles a condition that contains calls
         if _same_targets(stmt) and not has_call(stmt.condition):
             return Jump(None, stmt.true_target, stmt.true_target_idx, **stmt.tags)

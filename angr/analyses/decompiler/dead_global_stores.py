@@ -673,10 +673,9 @@ def _find_soft_reads(
                         new = _HARD
                         break
                     new |= target_sinks
-            if new is _HARD or new != current_sinks:
-                if new != current_sinks:
-                    sinks[varid] = new
-                    changed = True
+            if (new is _HARD or new != current_sinks) and new != current_sinks:
+                sinks[varid] = new
+                changed = True
 
     by_id = {id(effect): effect for node_effects in effects.values() for effect in node_effects}
     for effect, read, (kind, target) in sites:

@@ -110,7 +110,8 @@ def main():
 
     from angr.analyses.vm_deobfuscation.deobf_reader import load_decompilation_input
 
-    doc = json.loads(gzip.open(args.dump, "rb").read().decode("utf-8"))
+    with gzip.open(args.dump, "rb") as fp:
+        doc = json.loads(fp.read().decode("utf-8"))
 
     proj = angr.Project(args.binary, auto_load_libs=False)
     func, kwargs = load_decompilation_input(proj, args.dump, rewrite_tmp_sentinel=args.rewrite_tmp_sentinel)
@@ -140,7 +141,8 @@ def main():
     print(f"decompiled {len(text)} chars -> {args.out}")
 
     if args.expect:
-        want = open(args.expect).read()
+        with open(args.expect) as fp:
+            want = fp.read()
         if want == text:
             print("BYTE-IDENTICAL to", args.expect)
             return 0

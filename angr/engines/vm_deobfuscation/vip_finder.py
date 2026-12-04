@@ -369,12 +369,11 @@ class VMPointerTrackingMixin(VEXMixin):
             "anchor": "store",
         }
         reg_vals = self._ctf_register_values()
-        stack_words = self._ctf_stack_words() + [word]
+        stack_words = [*self._ctf_stack_words(), word]
         entropy_regions = self._ctf_entropy_regions(reg_vals=reg_vals, stack_words=stack_words)
         region_biases = self._ctf_region_biases(entropy_regions)
         stack_index_uses = self._ctf_stack_index_uses(entropy_regions)
         stack_pointer_uses = self._ctf_stack_pointer_uses(entropy_regions)
-        has_stack_index_uses = bool(stack_index_uses)
         stack_index_regions = {key[2] for key in stack_index_uses}
         candidates = []
 
@@ -508,7 +507,7 @@ class VMPointerTrackingMixin(VEXMixin):
         for x in sorted(c for c in counts if isinstance(c, int) and 0 <= c < 256):
             p_x = float(counts[x]) / size
             if p_x > 0:
-                entropy += -p_x * math.log(p_x, 2)
+                entropy += -p_x * (math.log(p_x) / math.log(2))
         if key is not None and size <= 4096 and len(_ENTROPY_CACHE) < 1 << 15:
             _ENTROPY_CACHE[key] = entropy
         return entropy
@@ -576,7 +575,7 @@ class VMPointerTrackingMixin(VEXMixin):
         if bbl is None or not candidate_vips:
             return {}
 
-        scores = {reg_tup: 0 for reg_tup in candidate_vips}
+        scores = dict.fromkeys(candidate_vips, 0)
         reg_to_tups = {}
         for reg_tup in candidate_vips:
             reg_name = self._vip_reg_name_from_tup(reg_tup)
@@ -1908,12 +1907,10 @@ class VMPointerTrackingMixin(VEXMixin):
         if not self.state.globals.get("ctf_vpc_stack_store_ptr_updated_in_block", False):
             return False
 
-        if not self.state.globals.get(
-            "ctf_stack_store_ptr_source_confirmed", False
-        ) and not self._ctf_stack_store_ptr_mode_enabled("allow_unconfirmed_block_fast_path"):
-            return False
-
-        return True
+        return not (
+            not self.state.globals.get("ctf_stack_store_ptr_source_confirmed", False)
+            and not self._ctf_stack_store_ptr_mode_enabled("allow_unconfirmed_block_fast_path")
+        )
 
     def _ctf_try_stack_store_ptr_store_only_fast_path(self):
         if not self._ctf_stack_store_ptr_mode_enabled("store_only"):
@@ -1925,12 +1922,10 @@ class VMPointerTrackingMixin(VEXMixin):
         if self.state.globals.get("ctf_cur_vpc_source", None) is None:
             return False
 
-        if not self.state.globals.get(
-            "ctf_stack_store_ptr_source_confirmed", False
-        ) and not self._ctf_stack_store_ptr_mode_enabled("allow_unconfirmed_store_only"):
-            return False
-
-        return True
+        return not (
+            not self.state.globals.get("ctf_stack_store_ptr_source_confirmed", False)
+            and not self._ctf_stack_store_ptr_mode_enabled("allow_unconfirmed_store_only")
+        )
 
     def _ctf_add_stack_raw_slot_candidate(self, candidates, addr, size, raw_info, origin, base_score):
         if raw_info is None:
@@ -2403,7 +2398,7 @@ class VMPointerTrackingMixin(VEXMixin):
         return positions
 
     def _ctf_fd_position_map(self):
-        return {fd_no: pos for fd_no, pos in self._ctf_fd_positions()}
+        return dict(self._ctf_fd_positions())
 
     def _ctf_fd_read_pos_namespace_active(self, pos):
         stride = knob(self.project, "ctf_vpc_fd_read_pos_namespace_stride")
@@ -2422,11 +2417,7 @@ class VMPointerTrackingMixin(VEXMixin):
                 return False
 
         modulus = knob(self.project, "ctf_vpc_fd_read_pos_namespace_modulus")
-        if modulus is not None:
-            if modulus <= 0 or pos % modulus != 0:
-                return False
-
-        return True
+        return not (modulus is not None and (modulus <= 0 or pos % modulus != 0))
 
     def _ctf_fd_read_pos_value(self, pos):
         if self._ctf_fd_read_pos_namespace_active(pos):
@@ -2501,8 +2492,7 @@ class VMPointerTrackingMixin(VEXMixin):
         if self.state.globals.get("ctf_cur_vpc_kind", None) != "fd_read_pos" or cur_source is None:
             return fd_candidates
 
-        current_fd_candidates = [cand for cand in fd_candidates if cand.get("source_id", None) == cur_source]
-        return current_fd_candidates
+        return [cand for cand in fd_candidates if cand.get("source_id", None) == cur_source]
 
     def _ctf_try_fd_read_pos_fast_path(self):
         if not self._ctf_fd_read_pos_mode_enabled("fast_path"):
@@ -2864,7 +2854,6 @@ class VMPointerTrackingMixin(VEXMixin):
         indexed_memory_operands = self._ctf_indexed_memory_operands()
         stack_index_uses = self._ctf_stack_index_uses(entropy_regions)
         stack_pointer_uses = self._ctf_stack_pointer_uses(entropy_regions)
-        has_stack_index_uses = bool(stack_index_uses)
         stack_index_regions = {key[2] for key in stack_index_uses}
         candidates = []
         candidates.extend(self.state.globals.get("ctf_vpc_observed_reg_candidates", []))
@@ -3133,7 +3122,7 @@ class VMPointerTrackingMixin(VEXMixin):
 
         data_chunk_size = 256
         vip_sig = self._vip_solver_sig(self.state.partial_symbolic_constraint_solver)
-        for reg, off_size_tuple in self.project.arch.registers.items():
+        for reg in self.project.arch.registers:
             if reg in candidate_regs:
                 reg_off, size = self.project.arch.registers[reg]
                 reg_val = self.state.registers.load(reg_off, size)
@@ -3368,7 +3357,7 @@ class VMPointerTrackingMixin(VEXMixin):
                         if 0 < abs(poss_vpc_val_0 - poss_vpc_val_1) <= 15:
                             if switch_blocked(reg_tup):
                                 continue
-                            if not (self.state.globals["vpc"] == poss_vpc_val_1):
+                            if self.state.globals["vpc"] != poss_vpc_val_1:
                                 # we do not overwrite the loop unroll vpc values with the unchanged vpc
                                 self.state.globals["cur_vm_vpc"] = poss_vpc_val_1
                                 self.state.globals["vpc"] = poss_vpc_val_1
@@ -3431,9 +3420,9 @@ class VMPointerTrackingMixin(VEXMixin):
                             break
 
         elif len(candidate_vips) == 1:
-            reg_tup = list(candidate_vips.keys())[0]
-            poss_addrs = list(candidate_vips.values())[0]
-            if len(list(candidate_vips.values())[0]) > 1:
+            reg_tup = next(iter(candidate_vips.keys()))
+            poss_addrs = next(iter(candidate_vips.values()))
+            if len(next(iter(candidate_vips.values()))) > 1:
                 if (
                     reg_tup in self.state.globals["prev_candidate_vips"]
                     and len(poss_addrs) == 2
@@ -3445,14 +3434,14 @@ class VMPointerTrackingMixin(VEXMixin):
                     if 0 < abs(poss_vpc_val_0 - poss_vpc_val_1) <= 20:  # we use <= for VMProtect 3.5
                         self.state.globals["cur_vm_vpc"] = self.composite_vpc(self.project, poss_addrs)
                         self.state.globals["vpc"] = self.state.globals["cur_vm_vpc"]
-                        self.state.globals["cur_vm_reg"] = list(candidate_vips.keys())[0]
+                        self.state.globals["cur_vm_reg"] = next(iter(candidate_vips.keys()))
             elif not switch_blocked(reg_tup):
                 if reg_tup != self.state.globals["cur_vm_reg"] and len(poss_addrs) == 1:
                     # the previous vpc reg is no longer a candidate and only one new candidate exists, so we use
                     # the new candidate
-                    self.state.globals["cur_vm_vpc"] = list(candidate_vips.values())[0][0]
-                    self.state.globals["vpc"] = list(candidate_vips.values())[0][0]
-                    self.state.globals["cur_vm_reg"] = list(candidate_vips.keys())[0]
+                    self.state.globals["cur_vm_vpc"] = next(iter(candidate_vips.values()))[0]
+                    self.state.globals["vpc"] = next(iter(candidate_vips.values()))[0]
+                    self.state.globals["cur_vm_reg"] = next(iter(candidate_vips.keys()))
 
                 elif (
                     reg_tup in self.state.globals["prev_candidate_vips"]
@@ -3462,9 +3451,9 @@ class VMPointerTrackingMixin(VEXMixin):
                     poss_vpc_val_0 = self.state.globals["prev_candidate_vips"][reg_tup][0]
                     poss_vpc_val_1 = poss_addrs[0]
                     if 0 < abs(poss_vpc_val_0 - poss_vpc_val_1) <= 15:
-                        self.state.globals["cur_vm_vpc"] = list(candidate_vips.values())[0][0]
-                        self.state.globals["vpc"] = list(candidate_vips.values())[0][0]
-                        self.state.globals["cur_vm_reg"] = list(candidate_vips.keys())[0]
+                        self.state.globals["cur_vm_vpc"] = next(iter(candidate_vips.values()))[0]
+                        self.state.globals["vpc"] = next(iter(candidate_vips.values()))[0]
+                        self.state.globals["cur_vm_reg"] = next(iter(candidate_vips.keys()))
                 elif (
                     reg_tup in self.state.globals["prev_candidate_vips"]
                     and len(poss_addrs) == 1
@@ -3476,9 +3465,9 @@ class VMPointerTrackingMixin(VEXMixin):
                         if 0 < abs(prev_addr - poss_addrs[0]) <= 15:
                             assign_new_vpc = True
                     if assign_new_vpc:
-                        self.state.globals["cur_vm_vpc"] = list(candidate_vips.values())[0][0]
-                        self.state.globals["vpc"] = list(candidate_vips.values())[0][0]
-                        self.state.globals["cur_vm_reg"] = list(candidate_vips.keys())[0]
+                        self.state.globals["cur_vm_vpc"] = next(iter(candidate_vips.values()))[0]
+                        self.state.globals["vpc"] = next(iter(candidate_vips.values()))[0]
+                        self.state.globals["cur_vm_reg"] = next(iter(candidate_vips.keys()))
 
         self.state.globals["prev_candidate_vips"] = candidate_vips
         l.debug("Candidate VIPs: %s", candidate_vips)
@@ -3503,7 +3492,7 @@ class VMPointerTrackingMixin(VEXMixin):
                     ins_skip.append(ins.address)
                 if ins.mnemonic in ["btc", "bts", "bt", "btr"]:
                     vm_context(self.project).bt_ins_addrs.add(ins.address)
-                if ins.mnemonic in ["rdtsc"]:
+                if ins.mnemonic == "rdtsc":
                     vm_context(self.project).rdtsc_ins_addrs.add(ins.address)
 
         ins_addr = -1

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 __package__ = __package__ or "tests.analyses"  # pylint:disable=redefined-builtin
 
+import importlib.util
 import os
 import struct
 import tempfile
@@ -242,9 +243,7 @@ class TestVMProtectedFunctions(unittest.TestCase):
             assert a._follows_function_end(BASE + TEXT + off + len(code)) is expected, hex(off)
 
     def test_exits(self):
-        try:
-            import unicorn  # pylint:disable=import-outside-toplevel,unused-import
-        except ImportError:
+        if importlib.util.find_spec("unicorn") is None:
             self.skipTest("unicorn is not installed")
         proj = self._project()
         a = proj.analyses.VMProtectedFunctions()

@@ -66,7 +66,7 @@ class TestFlagsWordBitThroughVVar(unittest.TestCase):
         return UnaryOp(self.m.next_atom(), "BitwiseNeg", word, bits=64)
 
     def _defs(self, word):
-        a, b = self._v(1, 16), self._v(2, 24)
+        _a, _b = self._v(1, 16), self._v(2, 24)
         flags = self._v(3, 32)
         blk = Block(0x10, 1, statements=[Assignment(self.m.next_atom(), flags, word)])
         graph = networkx.DiGraph()

@@ -43,7 +43,9 @@ def _build(op, a):
 
 def _load_dag(path):
     built = []
-    for op, args in json.load(open(path, encoding="utf-8")):
+    with open(path, encoding="utf-8") as fp:
+        dag = json.load(fp)
+    for op, args in dag:
         built.append(_build(op, [built[x["ref"]] if isinstance(x, dict) else x for x in args]))
     return built[-1]
 

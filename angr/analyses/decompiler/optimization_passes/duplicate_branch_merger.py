@@ -292,8 +292,7 @@ def _twin_mapping(branch, kept, dropped, max_stmts):
         mapping[dd.varid] = kd.varid
     if not kept_rest and not dropped_rest:
         return mapping
-    rest = _equivalent_modulo_renaming(kept_rest, dropped_rest, mapping)
-    return rest
+    return _equivalent_modulo_renaming(kept_rest, dropped_rest, mapping)
 
 
 def _join_agrees(join_block, kept_block, dropped_block, mapping: dict[int, int]) -> bool:
@@ -355,7 +354,7 @@ def _redirect_to_twin(graph, branch, last, kept, dropped, max_stmts, readers, ma
     if not _join_agrees(join, kept, dropped, mapping):
         return False
 
-    branch.statements = branch.statements[:-1] + [_jump_to(kept, last, manager)]
+    branch.statements = [*branch.statements[:-1], _jump_to(kept, last, manager)]
     graph.remove_edge(branch, dropped)
     if graph.in_degree(dropped) == 0:
         _drop_phi_source(join, dropped, readers, True)
@@ -395,7 +394,7 @@ def _merge_round(graph, max_stmts, manager) -> int:
             # both arms are the same block, so the condition decides nothing
             if not _expr_is_pure(last.condition):
                 continue
-            branch.statements = branch.statements[:-1] + [_jump_to(succs[0], last, manager)]
+            branch.statements = [*branch.statements[:-1], _jump_to(succs[0], last, manager)]
             merged += 1
             _l.debug("dropped a conditional jump at %#x whose arms are both %#x", branch.addr, succs[0].addr)
             continue
@@ -427,7 +426,7 @@ def _merge_round(graph, max_stmts, manager) -> int:
                 continue  # a phi at the join block selects different values from the two arms
 
             # the condition is dead now, so we jump unconditionally to the kept arm
-            branch.statements = branch.statements[:-1] + [_jump_to(kept, last, manager)]
+            branch.statements = [*branch.statements[:-1], _jump_to(kept, last, manager)]
             join.statements = repaired
             graph.remove_node(dropped)
             merged += 1

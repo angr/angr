@@ -49,7 +49,7 @@ class TestLiveSymbolizations(unittest.TestCase):
 
     def test_new_location_is_live(self):
         base = [("reg", 0, 16, 8)]
-        assert live_symbolizations(base + [("reg", 0, 24, 8)]) != live_symbolizations(base)
+        assert live_symbolizations([*base, ("reg", 0, 24, 8)]) != live_symbolizations(base)
 
     def test_partial_overlap_keeps_both_and_order(self):
         a = [("reg", 0, 16, 8), ("reg", 0, 17, 7)]

@@ -279,7 +279,7 @@ class TestEscapedStackSlots(unittest.TestCase):
         # another slot must not be printed as the variable of the slot that holds 5.
         five = re.search(r"(\w+) = 5;", text)
         assert five is not None, text
-        assert "%s = 9;" % five.group(1) not in text, text
+        assert f"{five.group(1)} = 9;" not in text, text
 
     def test_register_value_on_entry_is_not_printed_as_a_slot(self):
         # push rbx; sub rsp, 0x40; mov [rsp+0x10], rbx; test edi, edi; jz join; mov qword [rsp+0x10], 9;
@@ -290,7 +290,7 @@ class TestEscapedStackSlots(unittest.TestCase):
         # stack variable that only the branch assigns.
         ret = re.search(r"return (\w+);", text)
         assert ret is not None, text
-        assert re.search(r"\n    %s = \w+;" % ret.group(1), text), text
+        assert re.search(rf"\n    {ret.group(1)} = \w+;", text), text
 
     def test_phi_of_a_store_defined_version_and_another_slot_is_one_variable(self):
         # sub rsp, 0x48; lea rax, [rsp+0x20]; mov [rsp+0x10], rax; test edi, edi; jz skip; mov [rsp+0x18], rax;
@@ -304,7 +304,7 @@ class TestEscapedStackSlots(unittest.TestCase):
         # definition before the branch in slot 0x10. The variable that the text reads is assigned on both paths.
         read = re.search(r"return \*(\w+);", text)
         if read is not None:
-            assert re.search(r"\n    %s = &" % read.group(1), text), text
+            assert re.search(rf"\n    {read.group(1)} = &", text), text
 
 
 def _store_defined(stmts, store) -> dict[int, int]:

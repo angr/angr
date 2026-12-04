@@ -58,7 +58,7 @@ class TestVexConcreteFold(unittest.TestCase):
         assert len(folded.statements) == len(irsb.statements)
 
     def test_keeps_inputs_and_stack_addresses_symbolic(self):
-        irsb, folded = self._fold(
+        _irsb, folded = self._fold(
             bytes.fromhex(
                 "4889e0"  # mov rax, rsp
                 "4801f8"  # add rax, rdi

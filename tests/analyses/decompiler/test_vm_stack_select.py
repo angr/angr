@@ -152,12 +152,12 @@ class TestStackSelectFold(unittest.TestCase):
 
     def test_store_in_between_stays(self):
         store = Store(self.m.next_atom(), Register(self.m.next_atom(), 24, 64), self._c(0), 8, "Iend_LE")
-        graph, block, _ = self._select(between=(store,))
+        graph, _block, _ = self._select(between=(store,))
         assert fold_stack_select_loads(graph, self.m) == 0
 
     def test_partial_redefinition_stays(self):
         partial = self._assign(self._svar(9, -76, 32), self._c(0, 32))
-        graph, block, _ = self._select(between=(partial,))
+        graph, _block, _ = self._select(between=(partial,))
         assert fold_stack_select_loads(graph, self.m) == 0
 
     def test_later_full_redefinition_is_used(self):

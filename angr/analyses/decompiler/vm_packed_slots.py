@@ -179,10 +179,9 @@ class _BitSlicer:
             finally:
                 self._whole = outer
             forwarded = self._forwards != before
-            if shift == 0 and width == expr.bits:
-                if not forwarded:
-                    # no part of the whole value reads through a definition, so we keep the original expression
-                    out, exact = expr, True
+            if shift == 0 and width == expr.bits and not forwarded:
+                # no part of the whole value reads through a definition, so we keep the original expression
+                out, exact = expr, True
             cached = self._memo[key] = (out, exact, forwarded)
         elif cached[2]:
             self._forwards += 1
