@@ -12,7 +12,7 @@
 //!   is made before the job has any side effect.
 //! - A successor whose job creation needs Python (indirect exits, syscalls, hooked or PLT callees, ...) is handed to
 //!   `CFGFast._create_jobs` in place, so the job order stays the same.
-//! - Data references are buffered and applied by `CFGFast._apply_rust_data_refs` (MemoryData, xrefs) before any
+//! - Data references are buffered and written to the memory data, xref and instruction stores before any
 //!   Python code runs; their SegmentList effects happen here, in order.
 
 use std::collections::BTreeMap;
@@ -35,6 +35,7 @@ use crate::cfg_jobs::{
 use crate::cfg_scan::{BackendKind, LinearSweep, LoaderSnapshot, addr_in_regions};
 use crate::function_graph::NodeKind;
 use crate::ijr::chain::{ResolverChain, TimelessScan};
+use crate::memory_data::{InsnDataMap, MemoryDataStore};
 use crate::recovery_functions::{NodeSpec, RecoveryFunctions};
 use crate::segmentlist::SegmentList;
 use crate::vexlift::{
@@ -42,6 +43,7 @@ use crate::vexlift::{
     jumpkind_from_name,
 };
 use crate::x86_frame;
+use crate::xrefs::{XRec, XRefStore};
 
 const DEFAULT_STATEMENT: i64 = -2;
 const VEX_IRSB_MAX_SIZE: i64 = 400;
@@ -51,6 +53,7 @@ const SORT_NODECODE: &str = "nodecode";
 const SORT_ALIGNMENT: &str = "alignment";
 const SORT_UNKNOWN: &str = "unknown";
 const SORT_INTEGER: &str = "integer";
+const SORT_SEGMENT_BOUNDARY: &str = "segment-boundary";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ArchKind {
@@ -110,7 +113,7 @@ struct Config {
     bp_as_gpr_shadow: bool,
 }
 
-/// A data reference to be recorded by `CFGFast._apply_rust_data_refs`.
+/// A data reference that `flush` records.
 enum DataRefRec {
     /// `_add_data_reference` of a loadable address: (irsb_addr, stmt_idx, ins_addr, data_addr, data_size, sort)
     Memory(u64, i64, u64, u64, Option<i64>, Option<String>),
@@ -132,6 +135,10 @@ struct Ctx<'py> {
     used_prologue_addrs: Bound<'py, PyAny>,
     known_thunks: Bound<'py, PyDict>,
     seg_list: Bound<'py, SegmentList>,
+    /// `model.memory_data`, `kb.xrefs` and `model.insn_addr_to_memory_data`
+    md_store: Bound<'py, MemoryDataStore>,
+    xref_store: Bound<'py, XRefStore>,
+    insn_to_data: Bound<'py, InsnDataMap>,
     /// `(time.perf_counter, PROGRESS_NOTIFY_INTERVAL)` when CFGFast reports progress.
     progress: Option<(Bound<'py, PyAny>, f64)>,
     /// ARM: `_decoding_assumptions`, `_decoding_assumption_relations`, `_function_prologue_addrs`
@@ -220,6 +227,8 @@ pub struct BlockScanner {
     arch_registers: Py<PyAny>,
     conf: Config,
     data_refs: Vec<DataRefRec>,
+    /// Addresses of the memory data of the recorded references, for `CFGFast._new_memory_data_addrs`.
+    new_memory_data_addrs: Vec<u64>,
     new_node_addrs: Vec<u64>,
     /// `(addr, lifted size)` of each new node in creation order, for the CFBlanket; None without a CFB.
     cfb_blocks: Option<Vec<(u64, u32)>>,
@@ -331,6 +340,18 @@ impl BlockScanner {
             seg_list: cfg
                 .getattr(intern!(py, "_seg_list"))?
                 .cast_into::<SegmentList>()?,
+            md_store: model
+                .getattr(intern!(py, "_memory_data"))?
+                .getattr(intern!(py, "_store"))?
+                .cast_into::<MemoryDataStore>()?,
+            xref_store: cfg
+                .getattr(intern!(py, "kb"))?
+                .getattr(intern!(py, "xrefs"))?
+                .getattr(intern!(py, "_store"))?
+                .cast_into::<XRefStore>()?,
+            insn_to_data: model
+                .getattr(intern!(py, "_insn_to_data"))?
+                .cast_into::<InsnDataMap>()?,
             progress,
             arm: if self.conf.arch == ArchKind::Arm {
                 Some(ArmCtx {
@@ -399,31 +420,48 @@ impl BlockScanner {
             }
         }
         if !self.data_refs.is_empty() {
-            let recs = std::mem::take(&mut self.data_refs);
-            let items = PyList::empty(py);
-            for r in recs {
-                let t = match r {
-                    DataRefRec::Memory(irsb_addr, stmt_idx, ins_addr, data_addr, size, sort) => {
-                        (false, irsb_addr, stmt_idx, ins_addr, data_addr, size, sort)
-                            .into_pyobject(py)?
-                    }
-                    DataRefRec::SegmentBoundary(irsb_addr, stmt_idx, ins_addr, data_addr) => (
-                        true,
-                        irsb_addr,
-                        stmt_idx,
-                        ins_addr,
-                        data_addr,
-                        Some(0i64),
-                        None::<String>,
-                    )
-                        .into_pyobject(py)?,
-                };
-                items.append(t)?;
-            }
-            ctx.cfg
-                .call_method1(intern!(py, "_apply_rust_data_refs"), (items,))?;
+            self.record_data_refs(ctx);
         }
         Ok(())
+    }
+
+    /// What `_add_data_reference` does with the model, the xref manager and `insn_addr_to_memory_data`. The segment
+    /// list is already updated.
+    fn record_data_refs(&mut self, ctx: &Ctx<'_>) {
+        let is_arm = self.conf.arch == ArchKind::Arm;
+        let mut mds = ctx.md_store.borrow_mut();
+        let mut xrefs = ctx.xref_store.borrow_mut();
+        let mut insn_to_data = ctx.insn_to_data.borrow_mut();
+        for r in std::mem::take(&mut self.data_refs) {
+            match r {
+                DataRefRec::SegmentBoundary(irsb_addr, stmt_idx, ins_addr, data_addr) => {
+                    mds.add_memory_data(data_addr, Some(SORT_SEGMENT_BOUNDARY), Some(0));
+                    xrefs.inner.add(XRec::offset(
+                        ins_addr,
+                        irsb_addr,
+                        stmt_idx as i32,
+                        data_addr,
+                    ));
+                }
+                DataRefRec::Memory(irsb_addr, stmt_idx, ins_addr, data_addr, size, sort) => {
+                    mds.add_memory_data(data_addr, sort.as_deref(), size.map(i128::from));
+                    self.new_memory_data_addrs.push(data_addr);
+                    xrefs.inner.add(XRec::offset(
+                        ins_addr,
+                        irsb_addr,
+                        stmt_idx as i32,
+                        data_addr,
+                    ));
+                    // an ARM literal pool load does not make its instruction a reference to the data
+                    let pool_load = is_arm
+                        && ((irsb_addr & 1 == 1 && data_addr == (ins_addr & !1).wrapping_add(4))
+                            || data_addr == ins_addr.wrapping_add(8));
+                    if !pool_load {
+                        insn_to_data.inner.insert(ins_addr, data_addr);
+                    }
+                }
+            }
+        }
     }
 
     fn py_set_contains(set: &Bound<'_, PyAny>, addr: u64) -> PyResult<bool> {
@@ -1548,7 +1586,7 @@ impl BlockScanner {
             .collect())
     }
 
-    /// `_add_data_reference`, minus the Python containers (buffered for `_apply_rust_data_refs`).
+    /// `_add_data_reference`, minus the stores that `flush` writes.
     #[expect(clippy::too_many_arguments)]
     fn add_data_reference(
         &mut self,
@@ -2423,6 +2461,7 @@ impl BlockScanner {
             arch_registers,
             conf,
             data_refs: Vec::new(),
+            new_memory_data_addrs: Vec::new(),
             new_node_addrs: Vec::new(),
             cfb_blocks: None,
             cfb_native: false,
@@ -2506,6 +2545,11 @@ impl BlockScanner {
         f?;
         let _ = py;
         Ok(r)
+    }
+
+    /// The addresses of the memory data that the scan recorded since the last call, in order.
+    fn take_new_memory_data_addrs(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.new_memory_data_addrs)
     }
 
     /// Counters of Rust-handled jobs and of escapes/callbacks by reason.
