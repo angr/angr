@@ -1993,7 +1993,7 @@ impl BlockScanner {
         {
             {
                 {
-                    if Self::is_hooked(ctx, t)? {
+                    if Self::is_hooked(ctx, t)? && !self.hooked_callee_known(ctx, t)? {
                         if call_py {
                             return self.create_job_call_py(
                                 ctx,
@@ -2050,6 +2050,19 @@ impl BlockScanner {
         Ok(())
     }
 
+    /// Whether a call to the hooked address `t` needs nothing from Python: the callee function exists and its
+    /// procedure does not decide at the call site whether it returns.
+    fn hooked_callee_known(&self, ctx: &Ctx<'_>, t: u64) -> PyResult<bool> {
+        let py = ctx.cfg.py();
+        if !self.store.bind(py).borrow().contains(t) {
+            return Ok(false);
+        }
+        match ctx.sim_procedures.get_item(t)? {
+            Some(hooker) => Ok(!hooker.getattr(intern!(py, "DYNAMIC_RET"))?.is_truthy()?),
+            None => Ok(false),
+        }
+    }
+
     /// `_resolve_const_folded_next`: the default-exit target constant-folded from a read-only region at lift time.
     fn const_folded_next(&self, ctx: &Ctx<'_>, b: &Block<'_>) -> PyResult<Option<u64>> {
         if !self.conf.fold_ro_const_loads {
@@ -2100,7 +2113,8 @@ impl BlockScanner {
         }
     }
 
-    /// `_create_job_call` for a direct, non-syscall call to a function that is not hooked and not a PLT stub.
+    /// `_create_job_call` for a direct, non-syscall call to a function that is not a PLT stub. A hooked callee
+    /// exists already.
     #[expect(clippy::too_many_arguments)]
     fn create_job_call(
         &mut self,
