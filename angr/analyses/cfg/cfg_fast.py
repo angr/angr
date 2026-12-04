@@ -2195,6 +2195,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         # Call _initialize_cfg() before self.functions is used.
         self._initialize_cfg()
+        self.kb.xrefs.bind_cfg_model(self._model)
 
         # Scan for __x86_return_thunk and friends
         self._known_thunks = self._find_thunks()

@@ -782,12 +782,8 @@ class CFGModel(Serializable):
             if not old_crs:
                 return
             new_md = self.memory_data[new_addr]
-            crs = []
-            for old_cr in old_crs:
-                cr = old_cr.copy()
-                cr.memory_data = new_md
-                crs.append(cr)
-            xrefs.add_xrefs(crs)
+            # the copies keep the old destination, so they are equal to the old xrefs and the manager drops them
+            xrefs.add_xrefs([old_cr.replace(memory_data=new_md) for old_cr in old_crs])
 
         return copy_xrefs
 
