@@ -26,6 +26,7 @@ pub mod vexir;
 pub mod vexlift;
 pub mod winemu;
 pub mod x86_frame;
+pub mod xrefs;
 
 use pyo3::prelude::*;
 
@@ -136,6 +137,7 @@ fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
         memory_data::memory_data,
     )?;
     import_submodule(m.py(), m, "angr.rustylib", "cfg_post", cfg_post::cfg_post)?;
+    import_submodule(m.py(), m, "angr.rustylib", "xrefs", xrefs::xrefs)?;
     import_submodule(
         m.py(),
         m,
