@@ -2953,10 +2953,11 @@ class VMDeobfuscation(Analysis):
         decomp_function_prototypes=None,
         semantic_verf_hooks=(),
         decomp_main_func_prototype=None,
-        calls_as_rets={},
+        calls_as_rets=None,
         allow_global_dead_ass_elim=False,
         ail_propagator_init_values=None,
     ):
+        calls_as_rets = calls_as_rets if calls_as_rets is not None else {}
         decomp_function_addresses = decomp_function_addresses if decomp_function_addresses is not None else {}
         decomp_function_prototypes = decomp_function_prototypes if decomp_function_prototypes is not None else {}
         visited_nodes = {}
@@ -3471,8 +3472,9 @@ class VMDeobfuscation(Analysis):
         new_block_id_embed_dict,
         end_node_block_ids,
         decomp_function_addresses=(),
-        calls_as_rets={},
+        calls_as_rets=None,
     ):
+        calls_as_rets = calls_as_rets if calls_as_rets is not None else {}
         if old_node.block_id in new_block_id_embed_dict:
             return new_block_id_embed_dict[old_node.block_id], calls_as_rets
 
