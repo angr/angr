@@ -60,6 +60,7 @@ from .structuring import DEFAULT_STRUCTURER, PhoenixStructurer, RecursiveStructu
 from .structuring.phoenix import MultiStmtExprMode
 from .utils import remove_edges_in_ailgraph, type_fits_variable
 from .variable_map import VariableMap
+from .vm_optimization_passes import vm_preset
 
 if TYPE_CHECKING:
     from angr.analyses.typehoon.typevars import TypeConstraint, TypeVariable
@@ -251,6 +252,8 @@ class Decompiler(Analysis):
                 preset = DECOMPILATION_PRESETS["default"]
             if not isinstance(preset, DecompilationPreset):
                 raise TypeError('"preset" must be a DecompilationPreset instance')
+            if vm_deobfuscation:
+                preset = vm_preset(preset)
             self._optimization_passes = preset.get_optimization_passes(
                 self.project.arch, self.project.simos.name, disable_opts=disable_opts
             )

@@ -109,7 +109,6 @@ ALL_OPTIMIZATION_PASSES = [
     ReturnDuplicatorLow,
     ReturnDeduplicator,
     CodeMotionOptimization,
-    DuplicateBranchMerger,
     CrossJumpReverter,
     FlipBooleanCmp,
     LoopConditionMSERewriter,
