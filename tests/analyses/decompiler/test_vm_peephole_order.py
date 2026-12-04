@@ -9,6 +9,7 @@ import unittest
 import angr
 from angr.ailment.manager import Manager
 from angr.analyses.decompiler.block_simplifier import PeepholeOptimizationBundle
+from angr.analyses.decompiler.optimization_passes import ReturnDeduplicator
 from angr.analyses.decompiler.peephole_optimizations import (
     ALL_PEEPHOLE_OPTS,
     VM_PEEPHOLE_OPTS,
@@ -24,6 +25,7 @@ from angr.analyses.decompiler.peephole_optimizations.base import (
     PeepholeOptimizationMultiStmtBase,
     PeepholeOptimizationStmtBase,
 )
+from angr.analyses.decompiler.presets import DECOMPILATION_PRESETS
 
 # the peepholes of a VM deobfuscation run, in order
 VM_PEEPHOLES = [
@@ -277,6 +279,32 @@ class TestVMPeepholeOrder(unittest.TestCase):
 
     def test_vm_runs_keep_their_peephole_order(self):
         assert _names(vm_peephole_optimizations()) == VM_PEEPHOLES
+
+    def test_vm_preset_provides_the_peepholes(self):
+        cfg = self.project.analyses.CFGFast(normalize=True)
+
+        def peepholes(**kwargs):
+            dec = self.project.analyses.Decompiler(cfg.functions[0], cfg=cfg.model, decompile=False, **kwargs)
+            return dec._peephole_optimizations  # pylint:disable=protected-access
+
+        assert _names(peepholes(vm_deobfuscation=True)) == VM_PEEPHOLES
+        assert _names(peepholes(preset="vm")) == VM_PEEPHOLES
+        assert _names(peepholes(vm_deobfuscation=True, preset="full")) == VM_PEEPHOLES
+        assert _names(peepholes(vm_deobfuscation=True, optimization_passes=[ReturnDeduplicator])) == VM_PEEPHOLES
+        assert peepholes(preset="vm", peephole_optimizations=[ShiftedCmpZero]) == [ShiftedCmpZero]
+
+    def test_stock_presets_use_the_default_peepholes(self):
+        cfg = self.project.analyses.CFGFast(normalize=True)
+        for name, preset in DECOMPILATION_PRESETS.items():
+            if name == "vm":
+                continue
+            assert preset.get_peephole_optimizations() is None, name
+            dec = self.project.analyses.Decompiler(cfg.functions[0], cfg=cfg.model, decompile=False, preset=name)
+            assert dec._peephole_optimizations is None, name  # pylint:disable=protected-access
+        dec = self.project.analyses.Decompiler(
+            cfg.functions[0], cfg=cfg.model, decompile=False, optimization_passes=[ReturnDeduplicator]
+        )
+        assert dec._peephole_optimizations is None  # pylint:disable=protected-access
 
     def test_vm_runs_keep_their_peephole_order_of_each_kind(self):
         bundle = self._bundle(peephole_optimizations=vm_peephole_optimizations(), vm_deobfuscation=True)

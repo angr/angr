@@ -14,6 +14,14 @@ class DecompilationPreset:
         self.name = name
         self.opt_passes = opt_passes
 
+    def get_peephole_optimizations(self) -> list[type] | None:
+        """
+        Get the peephole optimizations that the Decompiler uses when the caller does not specify any.
+
+        :return: A list of peephole optimizations, or None to use the default peephole optimizations.
+        """
+        return None
+
     def get_optimization_passes(self, arch: Arch | str, platform: str | None, additional_opts=None, disable_opts=None):
         if isinstance(arch, Arch):
             arch = arch.name

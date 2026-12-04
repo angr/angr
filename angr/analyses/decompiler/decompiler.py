@@ -45,7 +45,6 @@ from .edits import (
 from .known_patterns import resolve_pattern_selection
 from .notes import DecompilationNote
 from .optimization_passes.optimization_pass import OptimizationPassStage
-from .peephole_optimizations.vm import vm_peephole_optimizations
 from .presets import DECOMPILATION_PRESETS, DecompilationPreset
 from .region_identifier import RegionIdentifier
 from .region_simplifiers.conditional_update import ConditionalUpdateUnfolder
@@ -239,8 +238,10 @@ class Decompiler(Analysis):
             self.options_by_class[o.cls].append((o, v))
         self._validate_options()
 
-        if preset is None and optimization_passes:
+        explicit_passes = preset is None and optimization_passes
+        if explicit_passes:
             self._optimization_passes = optimization_passes
+            self._preset = DECOMPILATION_PRESETS["default"]
         else:
             # we use the preset
             if isinstance(preset, str):
@@ -251,8 +252,12 @@ class Decompiler(Analysis):
                 preset = DECOMPILATION_PRESETS["default"]
             if not isinstance(preset, DecompilationPreset):
                 raise TypeError('"preset" must be a DecompilationPreset instance')
-            # `vm_deobfuscation` selects the VM preset that derives from `preset`
-            self._optimization_passes = (vm_preset(preset) if vm_deobfuscation else preset).get_optimization_passes(
+            self._preset = preset
+        # `vm_deobfuscation` selects the VM preset that derives from the preset
+        if vm_deobfuscation:
+            self._preset = vm_preset(self._preset)
+        if not explicit_passes:
+            self._optimization_passes = self._preset.get_optimization_passes(
                 self.project.arch, self.project.simos.name, disable_opts=disable_opts
             )
 
@@ -263,8 +268,8 @@ class Decompiler(Analysis):
 
         l.debug("Get %d optimization passes for the current binary.", len(self._optimization_passes))
         self._sp_tracker_track_memory = sp_tracker_track_memory
-        if peephole_optimizations is None and vm_deobfuscation:
-            peephole_optimizations = vm_peephole_optimizations()
+        if peephole_optimizations is None:
+            peephole_optimizations = self._preset.get_peephole_optimizations()
         self._peephole_optimizations = peephole_optimizations
         self._vars_must_struct = vars_must_struct
         self._expr_comments = expr_comments
