@@ -4179,17 +4179,6 @@ class VMDeobfuscation(Analysis):
                 size=node.irsb.size,
             )
 
-        if not start_state:
-            proj.factory.blank_state(
-                addr=self.start_addr,
-                mode="fastpath",
-                add_options=angr.sim_options.refs
-                | {
-                    angr.sim_options.REPLACEMENT_SOLVER,
-                    angr.sim_options.DO_CCALLS,
-                }
-                | vm_deobfuscation_state_options(proj),
-            )
         l.debug("Done")
         return new_model
 
