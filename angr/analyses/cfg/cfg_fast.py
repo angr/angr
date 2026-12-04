@@ -1899,10 +1899,10 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         ret, noret = analyzer.analyze(list(self._updated_nonreturning_functions), all_funcs_completed)
         # the RecoveryFunction.returning setter marks the view dirty
         views = functions._views
-        for addr in ret:
-            views[addr].mark_dirty()
-        for addr in noret:
-            views[addr].mark_dirty()
+        for addr in itertools.chain(ret, noret):
+            view = views.get(addr)
+            if view is not None:
+                view.mark_dirty()
         return {"functions_return": ret, "functions_do_not_return": noret}
 
     def _completed_filter_mode(self) -> int | None:
