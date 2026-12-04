@@ -7885,66 +7885,6 @@ class VMDeobfuscation(Analysis):
         l.debug("Done")
         return new_model, prop.symbolic_expr_locations_blockwise
 
-    #### This method removes stuff like empty blocks, empty instructions(Imark, AbiHints etc)
-    def remove_junk(self, cfg, proj, start_addr, start_state=None):
-        l.debug("Doing junk removal")
-        if start_addr == None:
-            main = proj.loader.main_object.get_symbol("main")
-            start_addr = main.rebased_addr
-        ddg = proj.analyses.DDG(cfg, start_addr)
-
-        for node in list(cfg.graph.nodes()):
-            if not node.is_simprocedure:
-                old_stmts = node.irsb.statements
-                new_stmts = []
-                for ind, stmt in enumerate(old_stmts):
-                    if isinstance(stmt, (pyvex.stmt.IMark, pyvex.stmt.AbiHint, pyvex.stmt.Exit)):
-                        new_stmts.append(stmt)
-                        continue
-
-                    location = CodeLocation(node.irsb.addr, ind, node.block_id)
-                    if len(ddg._stmt_graph.out_edges([location])) != 0 or (
-                        isinstance(stmt, pyvex.stmt.Store) and type(stmt.addr) != pyvex.expr.Const
-                    ):
-                        new_stmts.append(stmt)
-
-                node.irsb = pyvex.IRSB.empty_block(
-                    node.irsb.arch,
-                    node.irsb.addr,
-                    statements=new_stmts,
-                    tyenv=node.irsb.tyenv,
-                    nxt=node.irsb.next,
-                    direct_next=node.irsb.direct_next,
-                    jumpkind=node.irsb.jumpkind,
-                    size=node.irsb.size,
-                )
-            else:
-                l.debug("This is a SimProcedure: %s", node)
-
-        ### Returning a new CFGVMDeobfuscation object with the updated graph
-        dce_new_model = self.new_model_graph(cfg.graph, proj, "dce")
-        if start_state:
-            initial_input_state = start_state
-        else:
-            initial_input_state = proj.factory.blank_state(
-                addr=start_addr,
-                mode="fastpath",
-                add_options=angr.sim_options.refs
-                | {
-                    angr.sim_options.REPLACEMENT_SOLVER,
-                    angr.sim_options.DO_CCALLS,
-                }
-                | vm_deobfuscation_state_options(proj),
-            )
-            if proj.arch.bits == 32:
-                initial_input_state.registers.store(initial_input_state.arch.registers["ss"][0], 0)
-        dce_new_model._nodes_by_addr[start_addr][0].input_state = initial_input_state
-        new_cfg = proj.analyses.CFGVMDeobfuscation(
-            model=dce_new_model, keep_state=True, iropt_level=1, resolve_indirect_jumps=True, max_iterations=1
-        )
-        l.debug("Done")
-        return new_cfg
-
     ####### Dead Cod Elimination
     def dead_code_elimination(self, cfg, proj, start_addr, start_state):
         l.debug("Performing dead code elimination")
