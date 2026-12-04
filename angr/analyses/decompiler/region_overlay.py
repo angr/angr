@@ -63,6 +63,7 @@ class OverlayManager[T: RegionBound]:
         "expose_loop_head_backedges",
         "graph",
         "root",
+        "touched_nodes",
     )
 
     def __init__(self, graph: networkx.DiGraph[T], expose_loop_head_backedges: bool = False):
@@ -78,6 +79,8 @@ class OverlayManager[T: RegionBound]:
         self._node_version: dict[Tx[T], int] = {}
         self._adj_epoch: int = 0
         self._undo_log: list[Callable[[], None]] | None = None
+        # Records every touched node. None to disable touched-node logging.
+        self.touched_nodes: set[Tx[T]] | None = None
 
         # NOTE: this is the only callsite w/ head=None. If we can add a head param to this constructor we can clean up
         self.root = RegionOverlay(self, None, cyclic=False)
@@ -88,6 +91,10 @@ class OverlayManager[T: RegionBound]:
     @property
     def version(self) -> int:
         return self._version
+
+    @property
+    def adj_epoch(self) -> int:
+        return self._adj_epoch
 
     def owner_of(self, node: Tx[T]) -> RegionOverlay[T] | None:
         return self._owner.get(node)
@@ -102,9 +109,14 @@ class OverlayManager[T: RegionBound]:
         which bumps _adj_epoch to clear everything instead."""
         nv = self._node_version
         nv[node] = nv.get(node, 0) + 1
+        touched_nodes = self.touched_nodes
+        if touched_nodes is not None:
+            touched_nodes.add(node)
         o = self._owner.get(node)
         while o is not None:
             nv[o] = nv.get(o, 0) + 1
+            if touched_nodes is not None:
+                touched_nodes.add(o)
             o = o.parent
 
     def _bump_epoch(self) -> None:

@@ -46,6 +46,7 @@ from angr.analyses.decompiler.utils import (
 )
 from angr.knowledge_plugins.cfg import IndirectJump, IndirectJumpType
 from angr.utils.ail import is_head_controlled_loop_block, is_phi_assignment
+from angr.utils.companionset import CompanionSet
 from angr.utils.constants import SWITCH_MISSING_DEFAULT_NODE_ADDR
 from angr.utils.graph import (
     DirectedGraphHelper,
@@ -64,6 +65,12 @@ if TYPE_CHECKING:
 
 l = logging.getLogger(__name__)
 _DEBUG = False
+# The maximum number of successor hops of a node that an acyclic schema can read edges from for matching purposes.
+# We use this value to determine when a node is updated, which of its predecessors should be removed from the acyclic
+# match skip-nodes set to allow a re-match of acyclic schemas.
+# Remember to update this number if you add new acyclic schemas that rely on successor edges that are more than
+# `_ACYCLIC_MEMO_RADIUS` hops away from the current node being matched.
+_ACYCLIC_MEMO_RADIUS = 3
 
 
 class GraphChangedNotification(Exception):
@@ -116,6 +123,14 @@ class PhoenixStructurer(StructurerBase):
             **kwargs,
         )
 
+        self.is_debug: bool = _DEBUG
+
+        # The nodes at which every acyclic schema failed on the current graph
+        self._acyclic_match_skip_nodes: set[Block | BaseNode] = set()
+        # The nodes that were updated since we last updated `_acyclic_match_skip_nodes`
+        self._updated_nodes: set[Block | BaseNode] = set()
+        self._memo_epoch: int = -1
+
         # whitelist certain edges. removing these edges will destroy critical schemas, which will impact future
         # structuring cycles.
         # the set is populated during the analysis. _last_resort_refinement() will ensure not to remove any edges
@@ -123,13 +138,13 @@ class PhoenixStructurer(StructurerBase):
         self.whitelist_edges: set[tuple[int, int]] = set()
         # also whitelist certain nodes that are definitely header for switch-case constructs. they should not be merged
         # into another node before we successfully structure the entire switch-case.
-        self.switch_case_known_heads: set[Block | BaseNode] = set()
+        self.switch_case_known_heads: set[Block | BaseNode] = CompanionSet(self._updated_nodes)
         # a cache of unstructured switch-case heads and dispatch nodes
         self._unstructured_switch_case_heads_and_dispatch_nodes: set[Block | BaseNode] | None = None
 
         # whitelist certain nodes that should be treated as a tail node for do-whiles. these nodes should not be
         # absorbed into other SequenceNodes
-        self.dowhile_known_tail_nodes: set = set()
+        self.dowhile_known_tail_nodes: set = CompanionSet(self._updated_nodes)
 
         # loop head address -> successor address of each refined loop that has not been structured yet
         self._committed_loop_successors: dict[int, int] = {}
@@ -156,9 +171,8 @@ class PhoenixStructurer(StructurerBase):
         self._multistmtexpr_stmt_threshold = multistmtexpr_stmt_threshold
         self._analyze()
 
-    @staticmethod
-    def _assert_graph_ok(g: RegionOverlayGraph, msg: str) -> None:
-        if _DEBUG:
+    def _assert_graph_ok(self, g: RegionOverlayGraph, msg: str) -> None:
+        if self.is_debug:
             if g is None:
                 return
             g = g.with_all_edges()
@@ -170,6 +184,16 @@ class PhoenixStructurer(StructurerBase):
             )
 
     def _analyze(self):
+        mgr = self._region.manager
+        # We do not support nested structurers on one overlay manager
+        assert mgr.touched_nodes is None
+        mgr.touched_nodes = self._updated_nodes
+        try:
+            self._analyze_region()
+        finally:
+            mgr.touched_nodes = None
+
+    def _analyze_region(self):
         # iterate until there is only one node in the region
 
         self._virtualize_abnormal_entries()
@@ -1593,40 +1617,76 @@ class PhoenixStructurer(StructurerBase):
 
         self._assert_graph_ok(self._region.graph, "Got a wrong graph to work on")
 
+        # We skip the nodes at which every acyclic schema failed until a nearby node is updated
+        nodes_to_skip = self._acyclic_match_skip_nodes
+        self._acyclic_match_update_skipping_nodes(full_graph)
         for node in self._graph_helper.dfs_postorder_nodes_deterministic(head):
+            should_skip = node in nodes_to_skip
+            if should_skip and not self.is_debug:
+                continue
             if node not in graph:
                 continue
             l.debug("... matching acyclic switch-case constructs at %r", node)
             matched = self._match_acyclic_switch_cases(graph, full_graph, node)
             l.debug("... matched: %s", matched)
-            any_matches |= matched
             if matched:
                 # clear the cached switch-case heads and dispatch nodes because we have created a switch-case
                 self._unstructured_switch_case_heads_and_dispatch_nodes = None
-                break
-            l.debug("... matching acyclic sequence at %r", node)
-            matched = self._match_acyclic_sequence(graph, full_graph, node, head)
-            l.debug("... matched: %s", matched)
-            any_matches |= matched
-            if matched:
-                break
-            l.debug("... matching acyclic ITE at %r", node)
-            matched = self._match_acyclic_ite(graph, full_graph, node, head)
-            l.debug("... matched: %s", matched)
-            any_matches |= matched
-            if matched:
-                break
-            if self._improve_algorithm:
+            if not matched:
+                l.debug("... matching acyclic sequence at %r", node)
+                matched = self._match_acyclic_sequence(graph, full_graph, node, head)
+                l.debug("... matched: %s", matched)
+            if not matched:
+                l.debug("... matching acyclic ITE at %r", node)
+                matched = self._match_acyclic_ite(graph, full_graph, node, head)
+                l.debug("... matched: %s", matched)
+            if not matched and self._improve_algorithm:
                 l.debug("... matching acyclic ITE with short-circuit conditions at %r", node)
                 matched = self._match_acyclic_short_circuit_conditions(graph, full_graph, node, head)
                 l.debug("... matched: %s", matched)
-                any_matches |= matched
-                if matched:
-                    break
+            if matched:
+                assert not should_skip, f"Acyclic schema matched at skipped node {node!r}; the memo radius is unsound"
+                any_matches = True
+                break
+            # A failed attempt may still register a switch head, so we only skip the node when nothing was updated
+            if not self._acyclic_match_update_skipping_nodes(full_graph):
+                nodes_to_skip.add(node)
 
         self._assert_graph_ok(self._region.graph, "Removed incorrect edges")
 
         return any_matches
+
+    def _acyclic_match_update_skipping_nodes(self, full_graph_raw) -> bool:
+        """
+        Remove nodes from `_acyclic_match_skip_nodes` so that these nodes can be re-matched against acyclic schemas.
+        These nodes are the updated nodes and their predecessors within `_ACYCLIC_MEMO_RADIUS` hops to the updated
+        nodes.
+
+        :return: True if any node was updated since the last call. False otherwise.
+        """
+        nodes_to_skip = self._acyclic_match_skip_nodes
+        mgr = self._region.manager
+        if mgr.adj_epoch != self._memo_epoch:
+            # The graph was changed without logging the updated nodes, so we clear `_acyclic_match_skip_nodes`
+            self._memo_epoch = mgr.adj_epoch
+            self._updated_nodes.clear()
+            nodes_to_skip.clear()
+            return True
+        if not self._updated_nodes:
+            return False
+        updated_nodes = set(self._updated_nodes)
+        self._updated_nodes.clear()
+        if nodes_to_skip:
+            g = full_graph_raw.with_all_edges()
+            frontier = {n for n in updated_nodes if n in g}
+            nodes_to_retry = set(updated_nodes)
+            for _ in range(_ACYCLIC_MEMO_RADIUS):
+                frontier = {pred for n in frontier for pred in g.predecessors(n)} - nodes_to_retry
+                if not frontier:
+                    break
+                nodes_to_retry |= frontier
+            nodes_to_skip -= nodes_to_retry
+        return True
 
     # switch cases
 
@@ -1634,9 +1694,11 @@ class PhoenixStructurer(StructurerBase):
         if isinstance(node, SwitchCaseNode):
             return False
 
-        r = self._match_acyclic_switch_cases_address_loaded_from_memory_no_default_node(node, graph, full_graph)
-        if r:
-            return r
+        has_jump_tables = bool(self.jump_tables)
+        if has_jump_tables:
+            r = self._match_acyclic_switch_cases_address_loaded_from_memory_no_default_node(node, graph, full_graph)
+            if r:
+                return r
 
         if isinstance(node, IncompleteSwitchCaseNode):
             return False
@@ -1644,6 +1706,9 @@ class PhoenixStructurer(StructurerBase):
         r = self._match_acyclic_switch_cases_incomplete_switch_head(node, graph, full_graph)
         if r:
             return r
+        if not has_jump_tables:
+            # Every remaining switch-case schema requires a jump table
+            return False
         r = self._match_acyclic_switch_cases_address_loaded_from_memory_no_ob_check(node, graph, full_graph)
         if r:
             return r
