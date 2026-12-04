@@ -1771,6 +1771,8 @@ class Clinic(Analysis, Serializable):
                 # it, and this is one function, so asking them is cheap
                 analyze_callsites=True,
                 flavor=self.flavor,
+                # Clinic still reads the graphs of this function, so we keep them
+                clear_func_graphs=False,
             )
 
             new_proto = self.function.get_prototype(self.flavor)
