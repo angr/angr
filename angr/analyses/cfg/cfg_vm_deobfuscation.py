@@ -1974,6 +1974,34 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             return ip_val
         return solver.eval_one(target)
 
+    def _is_start_addr(self, addr: int) -> bool:
+        for start in self._starts:
+            if isinstance(start, tuple):
+                start = start[0]
+            elif isinstance(start, SimState):
+                start = start.addr
+            if start == addr:
+                return True
+        return False
+
+    def _hook_other_function(self, state, addr: int) -> None:
+        """
+        Hook the unhooked block at `addr` with a stub when the block allocates a stack frame, so that we do not
+        explore the function. We do not hook the start blocks of the analysis.
+        """
+        if self.project.is_hooked(addr) or not self.hook_other_functions or self._is_start_addr(addr):
+            return
+        for ins in state.block(addr).capstone.insns:
+            if (
+                ins.mnemonic == "sub"
+                and ins.op_str.startswith("rsp, 0x")
+                and not ins.op_str.startswith("rsp, 0x140")
+                and addr != 0x16B9BAE6310
+            ):
+                self.project.hook(addr, SIM_PROCEDURES["stubs"]["ReturnUnconstrained"]())
+                with self.artifacts.open("runtime_hooked_addrs", "a") as fp:
+                    fp.write(hex(addr) + "\n")
+
     def _pre_job_handling(self, job):  # pylint:disable=arguments-differ
         """
         Before processing a CFGJob.
@@ -2117,24 +2145,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
 
         applied_symbolizations = self._apply_symbolizations(job, block_id)
 
-        if not self.project.is_hooked(addr) and self.hook_other_functions:
-            skip = False
-            for tmp_addr in self._starts:
-                if tmp_addr in self._starts:
-                    skip = True
-
-            if not skip:
-                # hook all unhooked functions with stubs, don't explore them
-                for ins in job.state.block(addr).capstone.insns:
-                    if (
-                        ins.mnemonic == "sub"
-                        and ins.op_str.startswith("rsp, 0x")
-                        and not ins.op_str.startswith("rsp, 0x140")
-                        and addr != 0x16B9BAE6310
-                    ):
-                        self.project.hook(addr, SIM_PROCEDURES["stubs"]["ReturnUnconstrained"]())
-                        with self.artifacts.open("runtime_hooked_addrs", "a") as fp:
-                            fp.write(hex(addr) + "\n")
+        self._hook_other_function(job.state, addr)
 
         if job.state.globals.get("use_ctf_vpc_finder", False):
             job.state.globals["ctf_vpc_block_entry_vpc"] = job.state.globals.get("cur_vm_vpc", None)
