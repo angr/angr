@@ -56,6 +56,34 @@ impl<'c, A: Solver<'c>, E: Solver<'c>> HybridSolver<'c, A, E> {
         self.approximate_first
     }
 
+    /// claripy's approximate-first heuristic: draw n + 1 rows from the
+    /// approximate backend; the extra row tells us whether the approximation
+    /// is exhaustive. If it is (<= n rows), or no constraint mentions the
+    /// expressions' variables (so the approximation cannot be refined by
+    /// solving), use it. Otherwise ask the exact backend too and use whichever
+    /// found fewer rows.
+    fn batch_eval_n_approximate_first(
+        &mut self,
+        exprs: &[AstRef<'c>],
+        n: u32,
+    ) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError> {
+        let mut approx = match self.approximate.batch_eval_n(exprs, n + 1) {
+            Ok(approx) if !approx.is_empty() => approx,
+            _ => return self.exact.batch_eval_n(exprs, n),
+        };
+
+        if approx.len() > n as usize
+            && self.constraints_mention(exprs)?
+            && let Ok(exact) = self.exact.batch_eval_n(exprs, n + 1)
+            && exact.len() < approx.len()
+        {
+            approx = exact;
+        }
+
+        approx.truncate(n as usize);
+        Ok(approx)
+    }
+
     /// The approximate-first heuristic for a single expression. We draw values with `eval_n`.
     fn eval_n_approximate_first(
         &mut self,
@@ -186,10 +214,63 @@ impl<'c, A: Solver<'c>, E: Solver<'c>> Solver<'c> for HybridSolver<'c, A, E> {
         exprs: &[AstRef<'c>],
         n: u32,
     ) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError> {
-        if n != 1 || exprs.is_empty() {
-            return batch_eval_n_packed(self, exprs, n);
+        if self.packed_evaluation() {
+            if n != 1 || exprs.is_empty() {
+                return batch_eval_n_packed(self, exprs, n);
+            }
+            return self.exact.batch_eval_n(exprs, 1);
         }
-        self.exact.batch_eval_n(exprs, 1)
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        if self.approximate_first && n > 2 {
+            return self.batch_eval_n_approximate_first(exprs, n);
+        }
+        // Try the approximate solver first; verify symbolic results against
+        // the exact solver, and fall back to it whenever the approximate
+        // solver fails or produces nothing.
+        if exprs.iter().all(|expr| !expr.symbolic()) {
+            if let Ok(result) = self.approximate.batch_eval_n(exprs, n)
+                && !result.is_empty()
+            {
+                return Ok(result);
+            }
+            return self.exact.batch_eval_n(exprs, n);
+        }
+        match self.approximate.batch_eval_n(exprs, n) {
+            Ok(approx_results) if !approx_results.is_empty() => {
+                match self.exact.batch_eval_n(exprs, n) {
+                    Ok(exact) => Ok(exact),
+                    Err(_) => Ok(approx_results),
+                }
+            }
+            _ => self.exact.batch_eval_n(exprs, n),
+        }
+    }
+
+    fn eval_unique(&mut self, expr: &AstRef<'c>) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+        if self.packed_evaluation() {
+            return self.eval_n(expr, 2);
+        }
+        if !expr.symbolic() {
+            if let Ok(result) = self.approximate.eval_n(expr, 2)
+                && !result.is_empty()
+            {
+                return Ok(result);
+            }
+            return self.exact.eval_unique(expr);
+        }
+        match self.approximate.eval_n(expr, 2) {
+            Ok(approx_results) if !approx_results.is_empty() => match self.exact.eval_unique(expr) {
+                Ok(exact) => Ok(exact),
+                Err(_) => Ok(approx_results),
+            },
+            _ => self.exact.eval_unique(expr),
+        }
+    }
+
+    fn packed_evaluation(&self) -> bool {
+        self.exact.packed_evaluation()
     }
 
     fn is_true(&mut self, expr: &AstRef<'c>) -> Result<bool, ClarirsError> {

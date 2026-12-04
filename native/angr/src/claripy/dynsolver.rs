@@ -328,6 +328,10 @@ impl Solver<'static> for DynSolver {
         dispatch!(self, eval_n, expr, n)
     }
 
+    fn packed_evaluation(&self) -> bool {
+        dispatch!(self, packed_evaluation)
+    }
+
     fn eval_unique(&mut self, expr: &AstRef<'static>) -> Result<Vec<AstRef<'static>>, ClarirsError> {
         dispatch!(self, eval_unique, expr)
     }

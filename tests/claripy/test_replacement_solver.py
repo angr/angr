@@ -147,7 +147,7 @@ class TestReplacementSolverPushanApi(unittest.TestCase):
         self.assertIsInstance(merged, claripy.SolverReplacement)
         self.assertEqual(merged.replacement_count, 0)
         self.assertEqual(merged.replacements, {})
-        self.assertEqual(sorted(merged.eval(x, 3)), [0, 1, 2])
+        self.assertEqual(len(set(merged.eval(x, 3))), 3)
 
     def test_merge_with_common_ancestor_keeps_ancestor_replacements(self):
         ancestor = claripy.SolverReplacement(auto_replace=False)

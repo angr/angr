@@ -2,9 +2,10 @@ use crate::astext::AstExtZ3;
 use crate::rc::{RcAst, RcModel, RcOptimize, RcParamSet, RcSolver};
 use clarirs_core::prelude::*;
 use clarirs_core::solver::batch_eval_n_packed;
+pub use clarirs_core::solver::{fresh_solver_for_single_eval, set_fresh_solver_for_single_eval};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use z3_sys::{Z3_L_FALSE, Z3_L_TRUE, Z3_L_UNDEF, Z3_lbool};
 
 /// A persistent z3 solver, incrementally extended as constraints are added.
@@ -40,21 +41,6 @@ fn next_solver_id() -> u64 {
 /// The work budget, in z3 resource units, of a check on a solver that is extended after the solver answered.
 /// The budget is below one second. We use a resource limit because a time limit depends on the machine load.
 const INCREMENTAL_RLIMIT: u32 = 5_000_000;
-
-static FRESH_SOLVER_FOR_SINGLE_EVAL: AtomicBool = AtomicBool::new(false);
-
-/// Whether the process-wide setting for single-value evaluation on a fresh z3 solver is on.
-pub fn fresh_solver_for_single_eval() -> bool {
-    FRESH_SOLVER_FOR_SINGLE_EVAL.load(Ordering::Relaxed)
-}
-
-/// Turn the process-wide setting on or off, and return the previous setting.
-///
-/// While the setting is on, `eval_n(expr, 1)` of every [`Z3Solver`] solves on a fresh z3 solver, and every
-/// `Z3Solver` that is created gets the flag of [`Z3Solver::set_fresh_solver_for_single_eval`].
-pub fn set_fresh_solver_for_single_eval(enabled: bool) -> bool {
-    FRESH_SOLVER_FOR_SINGLE_EVAL.swap(enabled, Ordering::Relaxed)
-}
 
 #[derive(Debug)]
 pub struct Z3Solver<'c> {
@@ -141,7 +127,8 @@ impl<'c> Z3Solver<'c> {
     /// Without the flag, the value comes from the model of the persistent incremental solver, like a row of
     /// `batch_eval_n`. With the flag, `eval_n` asserts the constraints into a fresh z3 solver and reads the
     /// model of this solver. The two models can give different values to an expression with several
-    /// solutions. Clones keep the flag.
+    /// solutions. The flag also selects the evaluation strategy of [`Solver::packed_evaluation`]. Clones
+    /// keep the flag.
     pub fn set_fresh_solver_for_single_eval(&mut self, enabled: bool) {
         self.fresh_solver_for_single_eval = enabled;
     }
@@ -454,34 +441,125 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
         exprs: &[AstRef<'c>],
         n: u32,
     ) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError> {
-        if n != 0 && exprs.is_empty() {
-            return Ok(if self.satisfiable()? {
-                vec![Vec::new()]
-            } else {
-                Vec::new()
-            });
+        if self.packed_evaluation() {
+            return self.batch_eval_n_packed_mode(exprs, n);
         }
-        if n != 1 {
-            return batch_eval_n_packed(self, exprs, n);
+        if n == 0 {
+            return Ok(Vec::new());
         }
-        // A single row needs no exclusion constraints, so we read it from the model of the persistent
-        // incremental solver.
-        let model = match self.make_model() {
-            Ok(model) => model,
-            Err(ClarirsError::Unsat) => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-        };
-        let row = exprs
+        let ctx = self.context();
+
+        let exprs: Vec<AstRef<'c>> = exprs
             .iter()
-            .map(|expr| {
-                let expr = expr.simplify()?.simplify_z3()?;
-                if expr.concrete() {
-                    return Ok(expr);
+            .map(|expr| expr.simplify_z3())
+            .collect::<Result<_, _>>()?;
+
+        // Values are read straight out of the model. `Z3_model_eval` is called
+        // with model completion, so bits left unconstrained by the assertions
+        // default to zero. Floats evaluate to float constants, NaN included,
+        // and so does any bit view of a NaN (rewriter.hi_fp_unspecified).
+        //
+        // Per expression: the term whose model value is read and excluded
+        // between rows. Concrete expressions have no target.
+        let targets: Vec<Option<AstRef<'c>>> = exprs
+            .iter()
+            .map(|expr| (!expr.concrete()).then(|| expr.clone()))
+            .collect();
+
+        // Read one row out of `model`: concrete expressions are their own
+        // value; the rest come from their target. Alongside, build the
+        // disequalities that exclude the row's values from later rows. Float
+        // disequality is IEEE (NaN != NaN always holds, +0.0 != -0.0 never
+        // does), so a float is excluded by its NaN-ness or its bit pattern.
+        let read_row =
+            |model: &RcModel| -> Result<(Vec<AstRef<'c>>, Vec<AstRef<'c>>), ClarirsError> {
+                let mut row = Vec::with_capacity(exprs.len());
+                let mut disequalities = Vec::new();
+                for (expr, target) in exprs.iter().zip(&targets) {
+                    let Some(target) = target else {
+                        row.push(expr.clone());
+                        continue;
+                    };
+                    let solution = AstRef::from_z3(ctx, model.eval(&target.to_z3()?)?)?;
+                    disequalities.push(match solution.op() {
+                        AstOp::FPV(f) if f.is_nan() => ctx.not(&ctx.fp_is_nan(target)?)?,
+                        AstOp::FPV(f) => {
+                            ctx.neq(&ctx.fp_to_ieeebv(target)?, &ctx.bvv(f.to_ieee_bits())?)?
+                        }
+                        _ => ctx.neq(target, &solution)?,
+                    });
+                    row.push(solution);
                 }
-                AstRef::from_z3(expr.context(), model.eval(&expr.to_z3()?)?)
-            })
-            .collect::<Result<Vec<_>, ClarirsError>>()?;
-        Ok(vec![row])
+                Ok((row, disequalities))
+            };
+
+        // A single row needs no exclusion constraints, so it can be read from
+        // the persistent incremental solver's model instead of a solver built
+        // from scratch.
+        if n == 1 {
+            return match self.make_model() {
+                Ok(model) => Ok(vec![read_row(&model)?.0]),
+                Err(ClarirsError::Unsat) => Ok(Vec::new()),
+                Err(e) => Err(e),
+            };
+        }
+
+        // Create and fill a Z3 solver once, applying this solver's params
+        // (timeout in particular) so evaluation cannot run unbounded.
+        let mut z3_solver = self.new_z3_solver()?;
+        for assertion in &self.assertions {
+            z3_solver.assert(&assertion.to_z3()?)?;
+        }
+
+        // The later checks run on the incremental core of z3, which can take tens of minutes to prove that
+        // no other row exists. So the later checks get a work budget, and we redo a check that exhausts the
+        // budget on a fresh solver.
+        let mut blocking_clauses: Vec<RcAst> = Vec::new();
+        let mut budgeted = false;
+
+        let mut rows = Vec::new();
+        for round in 0..n {
+            if round > 0 && !budgeted {
+                z3_solver.set_params(self.z3_params(Some(INCREMENTAL_RLIMIT))?)?;
+                budgeted = true;
+            }
+            let started = std::time::Instant::now();
+            let mut verdict = z3_solver.check()?;
+            if verdict == Z3_L_UNDEF && budgeted && !self.timed_out(started) {
+                z3_solver = self.new_z3_solver()?;
+                for assertion in &self.assertions {
+                    z3_solver.assert(&assertion.to_z3()?)?;
+                }
+                for clause in &blocking_clauses {
+                    z3_solver.assert(clause)?;
+                }
+                budgeted = false;
+                verdict = z3_solver.check()?;
+            }
+            match verdict {
+                Z3_L_TRUE => {}
+                Z3_L_FALSE => break,
+                _ => return Err(ClarirsError::SolverUnknown(z3_solver.reason_unknown())),
+            }
+
+            // `Z3_model_eval` is called with model completion, so bits left
+            // unconstrained by the assertions default to zero.
+            let model = z3_solver.model()?;
+            let (row, disequalities) = read_row(&model)?;
+            rows.push(row);
+
+            // Exclude this whole assignment: the next row must differ on at
+            // least one expression. With no symbolic column there is nothing
+            // to differ on, so that one row is the only one.
+            if disequalities.is_empty() {
+                break;
+            }
+            let blocking_clause = ctx.or(disequalities)?.to_z3()?;
+            z3_solver.assert(&blocking_clause)?;
+            blocking_clauses.push(blocking_clause);
+        }
+
+        Ok(rows)
     }
 
     fn is_true(&mut self, expr: &AstRef<'c>) -> Result<bool, ClarirsError> {
@@ -611,23 +689,65 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
     }
 
     fn eval_n(&mut self, expr: &AstRef<'c>, n: u32) -> Result<Vec<AstRef<'c>>, ClarirsError> {
-        if n != 1 || self.fresh_solver_for_single_eval || fresh_solver_for_single_eval() {
+        if self.packed_evaluation() {
             return self.eval_n_impl(expr, n, false);
         }
         Ok(self
-            .batch_eval_n(std::slice::from_ref(expr), 1)?
-            .pop()
-            .and_then(|mut row| row.pop())
+            .batch_eval_n(std::slice::from_ref(expr), n)?
             .into_iter()
+            .filter_map(|mut row| row.pop())
             .collect())
     }
 
     fn eval_unique(&mut self, expr: &AstRef<'c>) -> Result<Vec<AstRef<'c>>, ClarirsError> {
-        self.eval_n_impl(expr, 2, true)
+        if self.packed_evaluation() {
+            return self.eval_n_impl(expr, 2, true);
+        }
+        self.eval_n(expr, 2)
+    }
+
+    fn packed_evaluation(&self) -> bool {
+        self.fresh_solver_for_single_eval || fresh_solver_for_single_eval()
     }
 }
 
 impl<'c> Z3Solver<'c> {
+    /// Implement `batch_eval_n` with the `fresh_solver_for_single_eval` flag. See [`Solver::packed_evaluation`].
+    fn batch_eval_n_packed_mode(
+        &mut self,
+        exprs: &[AstRef<'c>],
+        n: u32,
+    ) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError> {
+        if n != 0 && exprs.is_empty() {
+            return Ok(if self.satisfiable()? {
+                vec![Vec::new()]
+            } else {
+                Vec::new()
+            });
+        }
+        if n != 1 {
+            return batch_eval_n_packed(self, exprs, n);
+        }
+        // A single row needs no exclusion constraints, so we read it from the model of the persistent
+        // incremental solver.
+        let model = match self.make_model() {
+            Ok(model) => model,
+            Err(ClarirsError::Unsat) => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let row = exprs
+            .iter()
+            .map(|expr| {
+                let expr = expr.simplify()?.simplify_z3()?;
+                if expr.concrete() {
+                    return Ok(expr);
+                }
+                AstRef::from_z3(expr.context(), model.eval(&expr.to_z3()?)?)
+            })
+            .collect::<Result<Vec<_>, ClarirsError>>()?;
+        Ok(vec![row])
+    }
+
     /// Implement `eval_n`. With `unique` and an expression that shares no variable with any assertion, the
     /// second check runs on a fresh solver that only holds the exclusion. See [`Solver::eval_unique`].
     fn eval_n_impl(&mut self, expr: &AstRef<'c>, n: u32, unique: bool) -> Result<Vec<AstRef<'c>>, ClarirsError> {
@@ -971,6 +1091,46 @@ mod tests {
         assert_eq!(xs.len(), 3);
         assert!(xs.iter().all(|v| v.concrete()));
         assert_eq!(solver.batch_eval(&[x.clone(), y.clone()])?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn test_batch_eval_n_with_and_without_fresh_solver_flag() -> Result<(), ClarirsError> {
+        let ctx = Context::new();
+        let k = |v: u64| ctx.bvv(BitVec::from((v, 8)));
+        let x = ctx.bvs("x", 8)?;
+        let y = ctx.bvs("y", 8)?;
+        let f = ctx.fps("f", FSort::f64())?;
+
+        for fresh in [false, true] {
+            let mut solver = Z3Solver::new(&ctx);
+            solver.set_fresh_solver_for_single_eval(fresh);
+            assert_eq!(solver.packed_evaluation(), fresh);
+            solver.add(&ctx.ult(&x, &k(3)?)?)?;
+            solver.add(&ctx.eq_(&y, &ctx.add(&x, &k(1)?)?)?)?;
+
+            for n in [1, 2, 10] {
+                let rows = solver.batch_eval_n(&[x.clone(), y.clone()], n)?;
+                assert_eq!(rows.len(), n.min(3) as usize);
+                let mut seen = std::collections::HashSet::new();
+                for row in &rows {
+                    assert_eq!(row[1], ctx.add(&row[0], &k(1)?)?.simplify()?);
+                    assert!(solver.satisfiable_with_extra(&[ctx.eq_(&x, &row[0])?])?);
+                    assert!(seen.insert(row[0].hash()));
+                }
+                assert_eq!(solver.eval_n(&x, n)?.len(), n.min(3) as usize);
+            }
+            assert_eq!(solver.batch_eval_n(&[], 3)?, vec![Vec::new()]);
+            assert_eq!(solver.eval_unique(&y)?.len(), 2);
+            assert_eq!(solver.eval_unique(&ctx.ult(&x, &k(9)?)?)?, vec![ctx.true_()?]);
+
+            // every NaN counts as the same value
+            solver.add(&ctx.fp_is_nan(&f)?)?;
+            solver.add(&ctx.eq_(&x, &k(0)?)?)?;
+            let rows = solver.batch_eval_n(&[f.clone(), x.clone()], 3)?;
+            assert!(rows.iter().all(|row| matches!(row[0].op(), AstOp::FPV(v) if v.is_nan())));
+            assert_eq!(rows.len(), 1);
+        }
         Ok(())
     }
 

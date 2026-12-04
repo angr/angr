@@ -171,9 +171,10 @@ fn get_fresh_solver_for_single_eval() -> bool {
 /// Turn the evaluation of single values on a fresh z3 solver on or off for the whole process, and return the
 /// previous setting. The setting is off by default.
 ///
-/// While the setting is on, `eval(expr, 1)` of every solver solves on a fresh z3 solver, whatever the
-/// `fresh_solver_for_single_eval` flag of the solver is. Every solver that is created or unpickled during this
-/// time gets the flag, so the solver keeps this behavior after the setting is turned off.
+/// While the setting is on, every solver evaluates as a solver with the `fresh_solver_for_single_eval` flag
+/// does, whatever the flag of the solver is. See `Solver.fresh_solver_for_single_eval`. Every solver that is
+/// created or unpickled during this time gets the flag, so the solver keeps this behavior after the setting is
+/// turned off.
 #[pyfunction]
 fn set_fresh_solver_for_single_eval(enabled: bool) -> bool {
     clarirs_z3::set_fresh_solver_for_single_eval(enabled)

@@ -125,10 +125,14 @@ impl<'c, S: Solver<'c>> Solver<'c> for ConcreteEarlyResolutionMixin<'c, S> {
                 return Ok(if n == 0 { Vec::new() } else { vec![row] });
             }
         }
-        if n != 1 || exprs.is_empty() {
+        if self.packed_evaluation() && (n != 1 || exprs.is_empty()) {
             return batch_eval_n_packed(self, exprs, n);
         }
-        self.inner.batch_eval_n(exprs, 1)
+        self.inner.batch_eval_n(exprs, n)
+    }
+
+    fn packed_evaluation(&self) -> bool {
+        self.inner.packed_evaluation()
     }
 
     fn is_true(&mut self, expr: &AstRef<'c>) -> Result<bool, ClarirsError> {

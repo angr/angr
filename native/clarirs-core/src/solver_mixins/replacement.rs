@@ -344,14 +344,18 @@ impl<'c, S: Solver<'c>> Solver<'c> for ReplacementSolver<'c, S> {
         exprs: &[AstRef<'c>],
         n: u32,
     ) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError> {
-        if n != 1 || exprs.is_empty() {
+        if self.packed_evaluation() && (n != 1 || exprs.is_empty()) {
             return batch_eval_n_packed(self, exprs, n);
         }
         let replaced = exprs
             .iter()
             .map(|e| self.apply_replacements(e))
             .collect::<Result<Vec<_>, _>>()?;
-        self.inner.batch_eval_n(&replaced, 1)
+        self.inner.batch_eval_n(&replaced, n)
+    }
+
+    fn packed_evaluation(&self) -> bool {
+        self.inner.packed_evaluation()
     }
 
     fn is_true(&mut self, expr: &AstRef<'c>) -> Result<bool, ClarirsError> {

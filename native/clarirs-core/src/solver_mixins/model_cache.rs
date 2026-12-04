@@ -758,17 +758,66 @@ impl<'c, S: Solver<'c>> Solver<'c> for ModelCacheMixin<'c, S> {
         exprs: &[AstRef<'c>],
         n: u32,
     ) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError> {
-        if n != 1 || exprs.is_empty() {
-            return batch_eval_n_packed(self, exprs, n);
+        if self.packed_evaluation() {
+            if n != 1 || exprs.is_empty() {
+                return batch_eval_n_packed(self, exprs, n);
+            }
+            if self.sat == Some(false) {
+                return Ok(Vec::new());
+            }
+            // We forward the row so that the backend draws every value from one model.
+            // We only update the satisfiability flag here.
+            let rows = self.inner.batch_eval_n(exprs, 1)?;
+            self.sat = Some(!rows.is_empty());
+            return Ok(rows);
         }
-        if self.sat == Some(false) {
+        if n == 0 || self.sat == Some(false) {
             return Ok(Vec::new());
         }
-        // We forward the row so that the backend draws every value from one model.
-        // We only update the satisfiability flag here.
-        let rows = self.inner.batch_eval_n(exprs, 1)?;
-        self.sat = Some(!rows.is_empty());
-        Ok(rows)
+
+        // Try to answer entirely from cached models. Each row comes from a
+        // model verified to satisfy the constraints, so it is a genuine,
+        // mutually consistent assignment; rows are deduplicated as tuples.
+        let constraints = self.inner.constraints()?;
+        let mut rows: Vec<Vec<AstRef<'c>>> = Vec::new();
+        let mut seen: HashSet<Vec<u64>> = HashSet::new();
+        let mut i = 0;
+        while i < self.models.len() {
+            match self.models[i].satisfies(&constraints) {
+                Ok(true) => {
+                    let row: Option<Vec<AstRef<'c>>> = exprs
+                        .iter()
+                        .map(|expr| self.models[i].eval(expr).ok().filter(|v| v.concrete()))
+                        .collect();
+                    if let Some(row) = row
+                        && seen.insert(row.iter().map(|v| v.hash()).collect())
+                    {
+                        rows.push(row);
+                        if rows.len() == n as usize {
+                            return Ok(rows);
+                        }
+                    }
+                    i += 1;
+                }
+                _ => {
+                    self.models.swap_remove(i);
+                }
+            }
+        }
+
+        // The cache could not fully answer the query; the inner solver is
+        // authoritative. Warm the cache with a fresh model for next time.
+        let results = self.inner.batch_eval_n(exprs, n)?;
+        if !results.is_empty() {
+            // A solution exists, so the constraints are satisfiable.
+            self.sat = Some(true);
+            self.cache_model();
+        }
+        Ok(results)
+    }
+
+    fn packed_evaluation(&self) -> bool {
+        self.inner.packed_evaluation()
     }
 
     fn is_true(&mut self, expr: &AstRef<'c>) -> Result<bool, ClarirsError> {
@@ -817,6 +866,7 @@ mod tests {
         inner: S,
         satisfiable_calls: Rc<Cell<usize>>,
         eval_calls: Rc<Cell<usize>>,
+        packed: bool,
         _marker: std::marker::PhantomData<&'c ()>,
     }
 
@@ -826,6 +876,7 @@ mod tests {
                 inner,
                 satisfiable_calls: Rc::new(Cell::new(0)),
                 eval_calls: Rc::new(Cell::new(0)),
+                packed: false,
                 _marker: std::marker::PhantomData,
             }
         }
@@ -886,6 +937,29 @@ mod tests {
             self.eval_calls.set(self.eval_calls.get() + 1);
             self.inner.batch_eval_n(exprs, n)
         }
+        fn packed_evaluation(&self) -> bool {
+            self.packed
+        }
+    }
+
+    #[test]
+    fn test_batch_eval_reuses_cached_model_without_packing() -> Result<(), ClarirsError> {
+        let ctx = Context::new();
+        let exprs = [ctx.add(&ctx.bvv(BitVec::from((1, 8)))?, &ctx.bvv(BitVec::from((2, 8)))?)?];
+        for packed in [false, true] {
+            let mut inner = CountingSolver::new(ConcreteSolver::new(&ctx));
+            inner.packed = packed;
+            let eval_calls = inner.eval_calls.clone();
+            let mut solver = ModelCacheMixin::new(inner);
+
+            let first = solver.batch_eval_n(&exprs, 1)?;
+            assert_eq!(first, vec![vec![ctx.bvv(BitVec::from((3, 8)))?]]);
+            let calls = eval_calls.get();
+            assert_eq!(solver.batch_eval_n(&exprs, 1)?, first);
+            // a packed solver always draws a row from the backend
+            assert_eq!(eval_calls.get() > calls, packed);
+        }
+        Ok(())
     }
 
     #[test]

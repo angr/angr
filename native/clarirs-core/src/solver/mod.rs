@@ -7,8 +7,24 @@ pub use concrete::ConcreteSolver;
 pub use hybrid::HybridSolver;
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::prelude::*;
+
+static FRESH_SOLVER_FOR_SINGLE_EVAL: AtomicBool = AtomicBool::new(false);
+
+/// Whether the process-wide `fresh_solver_for_single_eval` setting is on.
+pub fn fresh_solver_for_single_eval() -> bool {
+    FRESH_SOLVER_FOR_SINGLE_EVAL.load(Ordering::Relaxed)
+}
+
+/// Turn the process-wide setting on or off, and return the previous setting.
+///
+/// While the setting is on, every solver evaluates as [`Solver::packed_evaluation`] describes, and every z3
+/// solver that is created gets the `fresh_solver_for_single_eval` flag.
+pub fn set_fresh_solver_for_single_eval(enabled: bool) -> bool {
+    FRESH_SOLVER_FOR_SINGLE_EVAL.swap(enabled, Ordering::Relaxed)
+}
 
 pub trait Solver<'c>: Clone + HasContext<'c> {
     // Constraint management
@@ -80,6 +96,16 @@ pub trait Solver<'c>: Clone + HasContext<'c> {
     /// Two results only mean that `expr` has more than one value.
     fn eval_unique(&mut self, expr: &AstRef<'c>) -> Result<Vec<AstRef<'c>>, ClarirsError> {
         self.eval_n(expr, 2)
+    }
+
+    /// Whether this solver evaluates with the strategy of the `fresh_solver_for_single_eval` flag.
+    ///
+    /// By default, a solver enumerates rows on one z3 solver and blocks each row that it finds, and it answers
+    /// a row from its cached models when it can. With the flag, a solver packs the expressions of
+    /// `batch_eval_n` into one bitvector and enumerates the values of the bitvector with `eval_n`, see
+    /// [`batch_eval_n_packed`], and a single row always comes from the backend.
+    fn packed_evaluation(&self) -> bool {
+        fresh_solver_for_single_eval()
     }
 
     /// Evaluate several expressions against one shared model, returning one
@@ -271,11 +297,17 @@ mod tests {
         vars: Vec<AstRef<'c>>,
         constraints: Vec<AstRef<'c>>,
         cursor: Rc<Cell<usize>>,
+        packed: bool,
     }
 
     impl<'c> Brute<'c> {
         fn new(ctx: &'c Context<'c>, vars: &[AstRef<'c>]) -> Self {
-            Self { ctx, vars: vars.to_vec(), constraints: Vec::new(), cursor: Rc::new(Cell::new(0)) }
+            Self { ctx, vars: vars.to_vec(), constraints: Vec::new(), cursor: Rc::new(Cell::new(0)), packed: true }
+        }
+
+        /// A solver that enumerates rows of models itself, like a backend without the flag.
+        fn unpacked(ctx: &'c Context<'c>, vars: &[AstRef<'c>]) -> Self {
+            Self { packed: false, ..Self::new(ctx, vars) }
         }
 
         fn models(&self) -> Result<Vec<HashMap<u64, AstRef<'c>>>, ClarirsError> {
@@ -345,20 +377,26 @@ mod tests {
             exprs: &[AstRef<'c>],
             n: u32,
         ) -> Result<Vec<Vec<AstRef<'c>>>, ClarirsError> {
-            if n != 1 || exprs.is_empty() {
+            if self.packed && (n != 1 || exprs.is_empty()) {
                 return batch_eval_n_packed(self, exprs, n);
             }
-            let m = match self.rotated_models() {
-                Ok(mut models) => models.swap_remove(0),
+            let models = match self.rotated_models() {
+                Ok(models) => models,
                 Err(ClarirsError::Unsat) => return Ok(Vec::new()),
                 Err(e) => return Err(e),
             };
-            Ok(vec![
-                exprs
-                    .iter()
-                    .map(|e| e.replace_by_hash(&m)?.simplify())
-                    .collect::<Result<_, _>>()?,
-            ])
+            let mut rows: Vec<Vec<AstRef<'c>>> = Vec::new();
+            for m in models {
+                let row: Vec<AstRef<'c>> =
+                    exprs.iter().map(|e| e.replace_by_hash(&m)?.simplify()).collect::<Result<_, _>>()?;
+                if rows.len() < n as usize && !rows.contains(&row) {
+                    rows.push(row);
+                }
+            }
+            Ok(rows)
+        }
+        fn packed_evaluation(&self) -> bool {
+            self.packed
         }
         fn is_true(&mut self, _: &AstRef<'c>) -> Result<bool, ClarirsError> {
             unimplemented!()
@@ -478,6 +516,40 @@ mod tests {
             got.insert(row.iter().map(|v| v.hash()).collect::<Vec<_>>());
         }
         assert_eq!(got, expected);
+
+        solver.add(&ctx.eq_(&x, &bv(&ctx, 7, 3))?)?;
+        assert!(solver.batch_eval_n(&[x.clone(), sum], 4)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn test_batch_eval_n_rows_are_models_without_packing() -> Result<(), ClarirsError> {
+        use crate::solver_mixins::{ConcreteEarlyResolutionMixin, ModelCacheMixin, SimplificationMixin};
+
+        let ctx = Context::new();
+        let x = ctx.bvs("x", 3)?;
+        let y = ctx.bvs("y", 3)?;
+        let vars = [x.clone(), y.clone()];
+        let backend = Brute::unpacked(&ctx, &vars);
+        // the cursor counts the calls of the backend
+        let cursor = backend.cursor.clone();
+        let mut solver = ReplacementSolver::new_with_options(
+            SimplificationMixin::new(ConcreteEarlyResolutionMixin::new(ModelCacheMixin::new(backend))),
+            false,
+        );
+        assert!(!solver.packed_evaluation());
+        let mut reference = Brute::new(&ctx, &vars);
+        let c = ctx.ult(&x, &bv(&ctx, 3, 3))?;
+        solver.add(&c)?;
+        reference.add(&c)?;
+        let sum = ctx.add(&x, &y)?;
+
+        // The backend enumerates all rows of a query in one call. The model cache asks for one more model.
+        check_rows(&mut solver, &reference, &[x.clone(), sum.clone()], 100)?;
+        assert_eq!(cursor.get(), 2);
+        check_rows(&mut solver, &reference, &[x.clone(), sum.clone()], 3)?;
+        check_rows(&mut solver, &reference, &[x.clone(), sum.clone()], 1)?;
+        assert!(solver.batch_eval_n(&[x.clone()], 0)?.is_empty());
 
         solver.add(&ctx.eq_(&x, &bv(&ctx, 7, 3))?)?;
         assert!(solver.batch_eval_n(&[x.clone(), sum], 4)?.is_empty());

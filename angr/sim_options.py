@@ -233,7 +233,8 @@ REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS = "REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS"
 
 # The solver of the state evaluates a single value on a fresh z3 solver. By default, a single value comes from the
 # model of the persistent z3 solver of the state. The two solvers can select different values for an expression with
-# several solutions.
+# several solutions. The option also selects how the solver enumerates several values and several rows, see
+# `claripy.Solver.fresh_solver_for_single_eval`.
 FRESH_SOLVER_FOR_SINGLE_EVAL = "FRESH_SOLVER_FOR_SINGLE_EVAL"
 
 # When states are merged, the merged replacement solver gets the replacements of every merged state. The replacement

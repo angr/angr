@@ -9,9 +9,9 @@ deliberate.
 The values also depend on the queries that the process solved before.
 Each test therefore runs the scenarios of one solver kind in a new Python process.
 
-`PINS` holds the values of solvers that evaluate single values on a fresh z3 solver, which VM deobfuscation selects
+`PINS` holds the values of solvers with the `fresh_solver_for_single_eval` flag, which VM deobfuscation selects
 with the `FRESH_SOLVER_FOR_SINGLE_EVAL` state option. `DEFAULT_PINS` holds the values that differ on a default
-solver, which reads single values from the model of its persistent z3 solver.
+solver.
 
 The pinned values were recorded with the z3 version in `PINNED_Z3_VERSION`.
 With another z3 version, the tests only check that every returned value is a solution and that the values are
@@ -533,66 +533,86 @@ PINS = {
 }
 
 # The results that differ from `PINS` on a solver without `fresh_solver_for_single_eval`, by the index of the query
-# in its scenario. 10 of the queries ask for a single value. The other 12 queries enumerate values after a
-# single-value query ran on the other z3 solver.
+# in its scenario. This solver reads a single value from the model of its persistent z3 solver, and it enumerates
+# several values or rows on one z3 solver with a blocking clause for each row.
 DEFAULT_PINS = {
+    "unconstrained": {
+        9: [0x5A5A5A5A, 0x5A5A5A5D, 0x5A5A5A58],
+    },
     "ranges": {
+        1: [0x1800, 0x1001, 0x1003],
+        2: [0x1800, 0x1001, 0x1003, 0x1007, 0x100F],
         3: [70],
         4: [33],
-        7: [257, 0x8101, 0xC101, 0xC141, 0x8141],
+        5: [64, 33, 34, 2, 18],
+        7: [257, 273, 0x8111, 0x8151, 337],
     },
     "two_variables": {
         1: [0x127C],
+        2: [0x122014, 0x120034, 0x120236],
+        3: [[36, 0x1210], [52, 0x1200], [54, 0x1202], [50, 0x1206], [58, 0x120E]],
         4: [0x1210],
     },
     "ite_instruction_pointer": {
-        2: [0x401000, 0x400000, 0x401080, 0x401100, 0x401040, 0x4010C0, 0x401140],
+        5: [0x401000, 0x401040, 0x401080],
     },
     "ite_flags": {
-        1: [0x1000, 0x2000, 0x2001, 0x1001],
         2: [[0x1000, 1], [0x2000, 0], [0x2001, 0], [0x1001, 1]],
-        4: [0, 3, 2],
     },
     "incremental_adds": {
         3: [899],
-        4: [899, 143, 703],
+        4: [59, 899, 143],
         5: [899],
         6: [0],
     },
     "branches": {
-        7: [[49, 0], [51, 1], [55, 3], [87, 67], [87, 71]],
+        6: [[18, 19], [126, 127], [122, 123], [114, 115], [98, 99]],
+        7: [[24, 0], [49, 1], [51, 2049], [55, 0x4801], [119, 2113]],
+        8: [18, 50, 58],
     },
     "warmed": {
-        0: [0x100001],
-        1: [0x100000],
-        4: [0x100001],
-        6: [2, 8, 9],
+        0: [0x4000001],
+        1: [0x4000000],
+        3: [0x8000001, 3, 11],
+        4: [0x4000001],
+        5: [0x200001, 3, 11, 27, 59],
+        6: [0x8000, 2, 8],
     },
     "batches": {
+        0: [[0x401000, 0], [0x400000, 6], [0x400000, 134], [0x400000, 198], [0x400000, 194]],
         1: [
             [0x500000, 0],
-            [0x500010, 2],
-            [0x500030, 6],
+            [0x500008, 1],
+            [0x500018, 3],
             [0x500038, 7],
+            [0x500030, 6],
             [0x500020, 4],
             [0x500040, 8],
-            [0x500050, 10],
-            [0x500018, 3],
+            [0x500048, 9],
         ],
         2: [
             [0, 0, 0],
-            [1, 0, 1],
-            [1, 0x2000, 0x2001],
-            [1, 0x2080, 0x2081],
-            [1, 0x2880, 0x2881],
-            [1, 0xA880, 0xA881],
-            [1, 0xAA80, 0xAA81],
-            [1, 0xAA00, 0xAA01],
+            [2, 0xFFFF, 1],
+            [1, 0xFE00, 0xFE01],
+            [1, 0xFC00, 0xFC01],
+            [1, 0xFC80, 0xFC81],
+            [1, 0xFC40, 0xFC41],
+            [1, 0xFCC0, 0xFCC1],
+            [2, 0xFCDF, 0xFCE1],
         ],
-        3: [[0, 0], [0, 1], [0, 257], [0, 289], [0, 0x8121]],
-        5: [[False, 0], [True, 1], [True, 3], [True, 259], [True, 0x8103]],
+    },
+    "uniqueness": {
+        1: [5, 261],
+    },
+    "extra_constraints": {
+        1: [64, 1, 3],
+        3: [91, 95, 92],
     },
 }
+
+# The queries that we do not pin on a solver without `fresh_solver_for_single_eval`. The rows of these batches differ
+# from run to run.
+UNPINNED_DEFAULT = {"batches": {3, 5}}
 
 _project = None
 
@@ -679,6 +699,8 @@ class TestSolverModelPins(unittest.TestCase):
             self.assertEqual(len(results), len(PINS[name]), name)
             for i, (result, pin) in enumerate(zip(results, PINS[name], strict=True)):
                 expected = pin[kind] if isinstance(pin, dict) else pin
+                if mode == "default" and i in UNPINNED_DEFAULT.get(name, ()):
+                    continue
                 if mode == "default" and i in DEFAULT_PINS.get(name, {}):
                     self.assertNotEqual(DEFAULT_PINS[name][i], expected, f"query {i} of {name}")
                     expected = DEFAULT_PINS[name][i]
@@ -719,7 +741,7 @@ class TestSolverModelPins(unittest.TestCase):
         }
         differing = sum(len(set(DEFAULT_PINS[name]) & set(indices)) for name, indices in single.items())
         self.assertEqual(differing, 10)
-        self.assertEqual(sum(len(pins) for pins in DEFAULT_PINS.values()), 22)
+        self.assertEqual(sum(len(pins) for pins in DEFAULT_PINS.values()), 32)
 
 
 if __name__ == "__main__":

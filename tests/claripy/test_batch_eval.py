@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import math
 import unittest
+from functools import partial
 
 from angr import claripy
 
@@ -64,13 +66,18 @@ class TestBatchEval(unittest.TestCase):
 
 
 SOLVERS = {
-    "replacement": lambda: claripy.SolverReplacement(auto_replace=False),
+    "replacement": partial(claripy.SolverReplacement, auto_replace=False),
     "replacement_auto": lambda: claripy.SolverReplacement(),
     "solver": claripy.Solver,
     "z3": claripy.SolverZ3,
     "cacheless": claripy.SolverCacheless,
     "composite": claripy.SolverComposite,
     "hybrid": claripy.SolverHybrid,
+}
+# the solvers that enumerate rows as one packed bitvector
+SOLVERS |= {
+    f"{name}_packed": partial(SOLVERS[name], fresh_solver_for_single_eval=True)
+    for name in ("replacement", "solver", "cacheless", "composite", "hybrid")
 }
 
 
@@ -144,6 +151,19 @@ class TestBatchEvalRowsAreModels(unittest.TestCase):
         rows = s.batch_eval([st, self.x], 10)
         self.assertEqual(set(rows), {(sv, xv) for sv in ("hi", "yo") for xv in (0, 1)})
         self.assertEqual(len(rows), 4)
+
+    def test_rows_count_nan_once(self):
+        for name, mk in SOLVERS.items():
+            if name in ("z3", "vsa", "concrete"):
+                continue
+            with self.subTest(name):
+                s = mk()
+                f = claripy.FPS("f", claripy.FSORT_DOUBLE)
+                s.add(claripy.fpIsNaN(f))
+                s.add(claripy.ULT(self.x, 2))
+                rows = s.batch_eval([f, self.x], 5)
+                self.assertTrue(all(math.isnan(row[0]) for row in rows))
+                self.assertEqual(sorted(row[1] for row in rows), [0, 1])
 
     def test_unsat(self):
         for name, mk in SOLVERS.items():

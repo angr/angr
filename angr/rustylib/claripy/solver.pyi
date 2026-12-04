@@ -125,8 +125,16 @@ class Solver:
         """
         Whether `eval(expr, 1)` solves on a fresh z3 solver. By default, the value comes from the model of the
         persistent z3 solver, which also answers `satisfiable` and `batch_eval(exprs, 1)`. The two solvers can
-        select different values for an expression with several solutions. Branches, blank copies, splits, merges
-        and pickles of the solver keep the flag. Solvers without a z3 backend ignore the flag.
+        select different values for an expression with several solutions.
+
+        The flag also selects how the solver enumerates several values. By default, the solver enumerates the
+        values of `eval(expr, n)` and the rows of `batch_eval(exprs, n)` on one z3 solver with a blocking clause
+        for each row, and it answers a row from its cached models when it can. With the flag, `eval(expr, n)`
+        excludes the found values inside a `push` scope of a fresh z3 solver, and `batch_eval(exprs, n)` packs
+        the expressions into one bitvector and enumerates the values of the bitvector.
+
+        Branches, blank copies, splits, merges and pickles of the solver keep the flag. Solvers without a z3
+        backend ignore the flag.
         """
 
     @fresh_solver_for_single_eval.setter
