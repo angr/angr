@@ -1,87 +1,150 @@
 from __future__ import annotations
 
 import logging
-
-from sortedcontainers import SortedDict
+from collections.abc import Iterator
+from typing import TYPE_CHECKING
 
 from angr.knowledge_plugins.plugin import KnowledgeBasePlugin
 from angr.protos import xrefs_pb2
+from angr.rustylib.xrefs import XRefStore
 from angr.serializable import Serializable
 
-from .xref import XRef, XRefType
+from .xref import XRef
+
+if TYPE_CHECKING:
+    from angr.knowledge_plugins.cfg.cfg_model import CFGModel
+    from angr.knowledge_plugins.cfg.memory_data import MemoryDataDict
 
 l = logging.getLogger(name=__name__)
 
+_MAX_ADDR = 2**64 - 1
 
-class XrefDict(SortedDict):
+
+def _is_addr(addr) -> bool:
+    return isinstance(addr, int) and 0 <= addr <= _MAX_ADDR
+
+
+class XRefsView:
     """
-    A SortedDict that maps addresses to sets of XRefs.
-    It adds defaultdict-like behavior around SortedDict.
+    A read-only mapping from an address to the set of XRefs at that address, sorted by address. The sets are new
+    objects on every access.
     """
 
-    def __missing__(self, key):
-        value = set()
-        super().__setitem__(key, value)
-        return value
+    __slots__ = ("_by_dst", "_manager")
 
-    def get_xrefs_in_range(self, start, end):
+    def __init__(self, manager: XRefManager, by_dst: bool):
+        self._manager = manager
+        self._by_dst = by_dst
+
+    def __getitem__(self, key: int) -> set[XRef]:
+        # a missing key gives an empty set like XrefDict did, but we do not insert it
+        return self.get(key, set())
+
+    def get(self, key: int, default=None):
+        if not _is_addr(key) or not self._manager._store.contains(self._by_dst, key):
+            return default
+        return self._manager._store.get(self._by_dst, key, self._manager.memory_data_source)
+
+    def __contains__(self, key) -> bool:
+        return _is_addr(key) and self._manager._store.contains(self._by_dst, key)
+
+    def __len__(self) -> int:
+        return self._manager._store.num_keys(self._by_dst)
+
+    def __iter__(self) -> Iterator[int]:
+        return iter(self._manager._store.keys(self._by_dst))
+
+    def keys(self) -> list[int]:
+        return self._manager._store.keys(self._by_dst)
+
+    def values(self) -> list[set[XRef]]:
+        return self._manager._store.values(self._by_dst, self._manager.memory_data_source)
+
+    def items(self) -> list[tuple[int, set[XRef]]]:
+        return list(zip(self.keys(), self.values(), strict=True))
+
+    def irange(self, minimum=None, maximum=None, inclusive=(True, True), reverse=False) -> Iterator[int]:
+        return iter(self._manager._store.irange(self._by_dst, minimum, maximum, inclusive, reverse))
+
+    def get_xrefs_in_range(self, start: int, end: int) -> set[XRef]:
         """
         Get a set of XRef objects that point to addresses in the given range.
         """
-        result = set()
-        for k in self.islice(self.bisect_left(start), self.bisect_right(end) + 1):
-            result.update(self[k])
+        store = self._manager._store
+        source = self._manager.memory_data_source
+        start = max(start, 0)
+        result = store.in_range(self._by_dst, start, min(end, _MAX_ADDR), source) if end >= 0 else set()
+        # XrefDict also returned the first key after the range
+        if end < _MAX_ADDR:
+            after = store.next_key(self._by_dst, max(end + 1, 0))
+            if after is not None and after >= start:
+                result |= store.get(self._by_dst, after, source)
         return result
 
 
 class XRefManager(KnowledgeBasePlugin, Serializable):
+    """
+    The cross references of a knowledge base. They live in a Rust XRefStore; XRef objects are created on access and
+    read their memory_data from the CFG model that the manager is bound to.
+    """
+
     def __init__(self, kb):
         super().__init__(kb=kb)
 
-        self.xrefs_by_ins_addr = XrefDict()
-        self.xrefs_by_dst = XrefDict()
+        self._store = XRefStore()
+        self._cfg_model: CFGModel | None = None
+
+    @property
+    def xrefs_by_ins_addr(self) -> XRefsView:
+        return XRefsView(self, False)
+
+    @property
+    def xrefs_by_dst(self) -> XRefsView:
+        return XRefsView(self, True)
+
+    def bind_cfg_model(self, cfg_model: CFGModel | None) -> None:
+        """
+        Set the CFG model whose memory data the XRefs of this manager refer to.
+        """
+        self._cfg_model = cfg_model
+
+    @property
+    def memory_data_source(self) -> MemoryDataDict | None:
+        """
+        The memory data of the bound CFG model. An unbound manager uses the most accurate CFG model of its KB.
+        """
+        model = self._cfg_model
+        if model is None and self._kb is not None:
+            model = self._kb.cfgs.get_most_accurate()
+        return None if model is None else model.memory_data
 
     def copy(self):
         xm = XRefManager(self._kb)
-        xm.xrefs_by_ins_addr = self.xrefs_by_ins_addr.copy()
-        xm.xrefs_by_dst = self.xrefs_by_dst.copy()
+        xm._store = self._store.copy()
+        xm._cfg_model = self._cfg_model
         return xm
 
     def clear(self):
-        self.xrefs_by_ins_addr = XrefDict()
-        self.xrefs_by_dst = XrefDict()
+        self._store.clear()
 
-    def add_xref(self, xref):
-        to_remove = set()
-        # Overwrite existing "offset" refs
-        if xref.type != XRefType.Offset:
-            existing = self.get_xrefs_by_ins_addr(xref.ins_addr)
-            if existing:
-                for ex in existing:
-                    if ex.dst == xref.dst and ex.type == XRefType.Offset:
-                        # We want to remove this one and replace it with the new one
-                        to_remove.add(ex)
-
-        d0 = self.xrefs_by_ins_addr[xref.ins_addr]
-        d0.add(xref)
-        d1 = self.xrefs_by_dst[xref.dst]
-        d1.add(xref)
-
-        for ex in to_remove:
-            d0.discard(ex)
-            d1.discard(ex)
+    def add_xref(self, xref: XRef) -> None:
+        self._store.add(xref)
 
     def add_xrefs(self, xrefs):
         for xref in xrefs:
             self.add_xref(xref)
 
-    def get_xrefs_by_ins_addr(self, ins_addr):
-        return self.xrefs_by_ins_addr.get(ins_addr, set())
+    def get_xrefs_by_ins_addr(self, ins_addr) -> set[XRef]:
+        if not _is_addr(ins_addr):
+            return set()
+        return self._store.get(False, ins_addr, self.memory_data_source)
 
-    def get_xrefs_by_dst(self, dst):
-        return self.xrefs_by_dst.get(dst, set())
+    def get_xrefs_by_dst(self, dst) -> set[XRef]:
+        if not _is_addr(dst):
+            return set()
+        return self._store.get(True, dst, self.memory_data_source)
 
-    def get_xrefs_by_dst_region(self, start, end):
+    def get_xrefs_by_dst_region(self, start, end) -> set[XRef]:
         """
         Get a set of XRef objects that point to a given address region
         bounded by start and end.
@@ -94,10 +157,9 @@ class XRefManager(KnowledgeBasePlugin, Serializable):
         Get the next XRef object whose address is greater than or equal to the given address.
         Will only return absolute xrefs, not relative ones (like SP offsets)
         """
-        try:
-            return next(self.xrefs_by_dst.irange(minimum=addr))
-        except StopIteration:
+        if addr > _MAX_ADDR:
             return None
+        return self._store.next_key(True, max(addr, 0))
 
     def get_xrefs_by_ins_addr_region(self, start, end) -> set[XRef]:
         """
@@ -126,6 +188,7 @@ class XRefManager(KnowledgeBasePlugin, Serializable):
     @classmethod
     def parse_from_cmessage(cls, cmsg, cfg_model=None, kb=None, **kwargs):  # pylint:disable=arguments-differ
         model = XRefManager(kb)
+        model.bind_cfg_model(cfg_model)
         bits = kb._project.arch.bits
 
         # references
@@ -133,10 +196,7 @@ class XRefManager(KnowledgeBasePlugin, Serializable):
             if xref_pb2.data_ea == -1:
                 l.warning("Unknown address of the referenced data item. Ignore the reference at %#x.", xref_pb2.ea)
                 continue
-            xref = XRef.parse_from_cmessage(xref_pb2, bits=bits)
-            if cfg_model is not None and isinstance(xref.dst, int):
-                xref.memory_data = cfg_model.memory_data.get(xref.dst, None)
-            model.add_xref(xref)
+            model.add_xref(XRef.parse_from_cmessage(xref_pb2, bits=bits))
 
         return model
 
