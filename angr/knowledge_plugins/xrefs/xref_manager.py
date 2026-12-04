@@ -68,18 +68,13 @@ class XRefsView:
 
     def get_xrefs_in_range(self, start: int, end: int) -> set[XRef]:
         """
-        Get a set of XRef objects that point to addresses in the given range.
+        Get a set of XRef objects at the addresses in [start, end). The end is not included.
         """
-        store = self._manager._store
-        source = self._manager.memory_data_source
-        start = max(start, 0)
-        result = store.in_range(self._by_dst, start, min(end, _MAX_ADDR), source) if end >= 0 else set()
-        # XrefDict also returned the first key after the range
-        if end < _MAX_ADDR:
-            after = store.next_key(self._by_dst, max(end + 1, 0))
-            if after is not None and after >= start:
-                result |= store.get(self._by_dst, after, source)
-        return result
+        if end <= 0 or start >= end:
+            return set()
+        return self._manager._store.in_range(
+            self._by_dst, max(start, 0), min(end - 1, _MAX_ADDR), self._manager.memory_data_source
+        )
 
 
 class XRefManager(KnowledgeBasePlugin, Serializable):
@@ -146,8 +141,7 @@ class XRefManager(KnowledgeBasePlugin, Serializable):
 
     def get_xrefs_by_dst_region(self, start, end) -> set[XRef]:
         """
-        Get a set of XRef objects that point to a given address region
-        bounded by start and end.
+        Get a set of XRef objects that point to the address region [start, end). The end is not included.
         Will only return absolute xrefs, not relative ones (like SP offsets)
         """
         return self.xrefs_by_dst.get_xrefs_in_range(start, end)
@@ -163,8 +157,8 @@ class XRefManager(KnowledgeBasePlugin, Serializable):
 
     def get_xrefs_by_ins_addr_region(self, start, end) -> set[XRef]:
         """
-        Get a set of XRef objects that originate at a given address region
-        bounded by start and end.  Useful for finding references from a basic block or function.
+        Get a set of XRef objects that originate in the address region [start, end). The end is not included, so
+        the region of a block is (block.addr, block.addr + block.size).
         """
         return self.xrefs_by_ins_addr.get_xrefs_in_range(start, end)
 
