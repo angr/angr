@@ -33,6 +33,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::Instant;
 
+// Only its tests use it so far.
+#[cfg(test)]
+mod seg_graph;
+
 const FORMAT_VERSION: u8 = 3;
 /// Version 2 blobs (graph structure only, node fields kept elsewhere) are upgraded on load.
 const OLDEST_READABLE_VERSION: u8 = 2;
