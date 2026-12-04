@@ -58,6 +58,7 @@ from angr.utils.pushan_artifacts import store_for as artifact_store_for
 from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
 
 from .cfg_base import CFGBase
+from .cfg_emulated import CFGEmulated
 from .cfg_job_base import CFGJobBase
 from .data_sensitive_vex_engine.engine_vex import DataSensitiveHeavyVEXMixin
 from .vm_cfg_model import VMCFGModel
@@ -423,9 +424,11 @@ def _runs_on_vm_engine(init):
     return wrapper
 
 
-class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-method
+class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
     """
-    This class represents a control-flow graph.
+    This class represents the control-flow graph of a VM-protected function.
+
+    The constructor does not call `CFGEmulated.__init__`.
     """
 
     tag = "CFGVMDeobfuscation"

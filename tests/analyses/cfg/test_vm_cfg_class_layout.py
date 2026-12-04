@@ -15,7 +15,15 @@ from angr.analyses.cfg.cfg_vm_deobfuscation import CFGVMDeobfuscation
 CLASSES = ("CFGVMDeobfuscation", "CFGJob", "PendingJob", "EmulatedCFGVisitor", "StorageState")
 
 MRO = {
-    "CFGVMDeobfuscation": ("CFGVMDeobfuscation", "ForwardAnalysis", "Generic", "CFGBase", "Analysis", "object"),
+    "CFGVMDeobfuscation": (
+        "CFGVMDeobfuscation",
+        "CFGEmulated",
+        "ForwardAnalysis",
+        "Generic",
+        "CFGBase",
+        "Analysis",
+        "object",
+    ),
     "CFGJob": ("CFGJob", "CFGJobBase", "object"),
     "PendingJob": ("PendingJob", "object"),
     "EmulatedCFGVisitor": ("EmulatedCFGVisitor", "GraphVisitor", "Generic", "object"),
