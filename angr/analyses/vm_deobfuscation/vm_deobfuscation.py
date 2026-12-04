@@ -33,6 +33,7 @@ from angr.analyses.reaching_definitions.subject import Subject
 from angr.analyses.vm_deobfuscation.data_references import collect_data_references
 from angr.analyses.vm_deobfuscation.engine_selection import vm_default_engine
 from angr.analyses.vm_deobfuscation.entry_seeds import apply_seeded_fold, seeded_fold_enabled
+from angr.analyses.vm_deobfuscation.semantic_verification import walk_simplified_graph
 from angr.analyses.vm_deobfuscation.vex_block_key import block_content_key
 from angr.analyses.vm_deobfuscation.vex_concrete_fold import (
     bounded_load_offsets,
@@ -4152,12 +4153,10 @@ class VMDeobfuscation(Analysis):
                 )
 
         l.debug("Initial SP value: %s", hex(new_model._nodes_by_addr[self.start_addr][0].input_state.regs.sp.args[0]))
-        new_cfg = proj.analyses.CFGConcreteExecution(
-            model=new_model, keep_state=True, iropt_level=1, resolve_indirect_jumps=True
-        )
+        walk_simplified_graph(proj, new_model.graph, new_model._nodes_by_addr[self.start_addr][0], opt_level=1)
 
-        for node in new_cfg.graph.nodes():
-            succs = new_cfg.model.get_successors(node)
+        for node in new_model.graph.nodes():
+            succs = new_model.get_successors(node)
             if len(succs) == 0 and node.input_state is not None:
                 final_state = node.final_states[0]
                 self.final_state = final_state
