@@ -102,6 +102,22 @@ class TestCFGFastBlockScan(unittest.TestCase):
             data_references=True,
         )
 
+    def test_hooked_callee_calls_stay_in_rust(self):
+        cfg, _, _ = self._run("x86_64/windows/cancel.sys", True)
+        hooked = [func for func in cfg.kb.functions.values() if cfg.project.is_hooked(func.addr)]
+        calls = [
+            dst
+            for _, dst, data in cfg.graph.edges(data=True)
+            if data["jumpkind"] == "Ijk_Call" and cfg.project.is_hooked(dst.addr)
+        ]
+        stats = cfg._block_scan_stats
+        callbacks = stats.get("callback:hooked_callee", 0) + stats.get("callback:indirect_call:hooked_callee", 0)
+        # only the first call to a hooked callee goes to Python, which creates the function
+        assert 0 < callbacks <= len(hooked) < len(calls)
+
+    def test_x86_64_pe_driver(self):
+        self._check("x86_64/windows/cancel.sys", data_references=True)
+
     def test_i386(self):
         self._check("i386/fauxware", normalize=True, data_references=True)
 
