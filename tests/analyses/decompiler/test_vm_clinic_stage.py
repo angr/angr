@@ -4,11 +4,15 @@ from __future__ import annotations
 
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
+import contextlib
 import unittest
 from unittest import mock
 
 import angr
 from angr.analyses.decompiler.clinic import Clinic, ClinicStage
+from angr.analyses.decompiler.optimization_passes import ALL_OPTIMIZATION_PASSES, VM_FIRST_OPTIMIZATION_PASSES
+from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPassStage
+from angr.analyses.decompiler.presets import DECOMPILATION_PRESETS
 
 # the stages of upstream angr, whose values are saved in serialized Clinic objects
 STAGES = {
@@ -29,6 +33,24 @@ STAGES = {
     "SEMANTIC_VARIABLE_NAMING": 14,
     "COLLECT_EXTERNS": 15,
 }
+
+# the stages of upstream angr, followed by the stages that were added after AFTER_STRUCTURING
+PASS_STAGES = {
+    "AFTER_AIL_GRAPH_CREATION": 0,
+    "BEFORE_SSA_LEVEL0_TRANSFORMATION": 1,
+    "AFTER_SINGLE_BLOCK_SIMPLIFICATION": 2,
+    "BEFORE_SSA_LEVEL1_TRANSFORMATION": 3,
+    "AFTER_SSA_LEVEL1_TRANSFORMATION": 4,
+    "AFTER_MAKING_CALLSITES": 5,
+    "AFTER_GLOBAL_SIMPLIFICATION": 6,
+    "BEFORE_VARIABLE_RECOVERY": 7,
+    "AFTER_VARIABLE_RECOVERY": 8,
+    "BEFORE_REGION_IDENTIFICATION": 9,
+    "DURING_REGION_IDENTIFICATION": 10,
+    "AFTER_STRUCTURING": 11,
+    "AFTER_SSA_LEVEL0_TRANSFORMATION": 12,
+}
+NEW_PASS_STAGES = (OptimizationPassStage.AFTER_SSA_LEVEL0_TRANSFORMATION,)
 
 
 class TestVMClinicStage(unittest.TestCase):
@@ -59,6 +81,49 @@ class TestVMClinicStage(unittest.TestCase):
 
     def test_stage_values_match_upstream(self):
         assert {name: int(stage) for name, stage in ClinicStage.__members__.items()} == STAGES
+
+    def test_pass_stage_values_match_upstream(self):
+        assert {name: stage.value for name, stage in OptimizationPassStage.__members__.items()} == PASS_STAGES
+
+    def test_stock_presets_have_no_pass_at_the_new_stages(self):
+        for name, preset in DECOMPILATION_PRESETS.items():
+            if name != "vm":
+                assert not [p for p in preset.opt_passes if p.STAGE in NEW_PASS_STAGES], name
+        assert not [p for p in ALL_OPTIMIZATION_PASSES if p.STAGE in NEW_PASS_STAGES]
+
+    def _steps(self, steps, **kwargs) -> tuple[list[str], dict]:
+        """Decompile `xor eax, eax; ret` and return the given Clinic steps and the VM passes in the order they run."""
+        proj = angr.load_shellcode(b"\x31\xc0\xc3", "AMD64")
+        cfg = proj.analyses.CFGFast(normalize=True)
+        calls = []
+
+        def record(cls, name, label):
+            original = getattr(cls, name)
+
+            def wrapper(self, *args, **kwargs):
+                calls.append(label)
+                return original(self, *args, **kwargs)
+
+            return mock.patch.object(cls, name, wrapper)
+
+        with contextlib.ExitStack() as stack:
+            for step in steps:
+                stack.enter_context(record(Clinic, step, step))
+            for pass_ in VM_FIRST_OPTIMIZATION_PASSES:
+                stack.enter_context(record(pass_, "_analyze", pass_.__name__))
+            dec = proj.analyses.Decompiler(cfg.functions[0], cfg=cfg.model, **kwargs)
+        assert dec.codegen is not None
+        return calls, dec.clinic.optimization_scratch
+
+    def test_lock_words_are_collected_right_after_register_ssa(self):
+        steps = ("_transform_to_ssa_level0", "_stage_pre_ssa_level1_simplifications")
+        for kwargs in ({"vm_deobfuscation": True}, {"preset": "vm"}):
+            calls, scratch = self._steps(steps, **kwargs)
+            assert calls[:3] == ["_transform_to_ssa_level0", "VMLockWordCollector", steps[1]], kwargs
+            assert scratch["vm_lock_words"] == set()
+        calls, scratch = self._steps(steps)
+        assert calls == list(steps)
+        assert "vm_lock_words" not in scratch
 
     def test_vm_stage_runs_at_the_end_of_post_ssa_level1_simplifications(self):
         assert self._calls(True) == [

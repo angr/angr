@@ -172,7 +172,6 @@ from .variable_map import VariableMap
 from .variadic_call_reads import block_variadic_tags
 from .vm_context_globals import (
     VMContextLayout,
-    spin_lock_words,
 )
 
 if TYPE_CHECKING:
@@ -694,7 +693,6 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         self.ail_propagator_init_values = ail_propagator_init_values
         self.vm_deobfuscation = vm_deobfuscation
         self._vm_context_layout: VMContextLayout | None = None
-        self._vm_lock_words: set[int] = set()
 
         self.graph = None
         self.flavor = flavor
@@ -1460,9 +1458,9 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         self._update_progress(35.0, text="Transforming to partial-SSA form (registers)")
         assert self.func_args is not None
         self._ail_graph = self._transform_to_ssa_level0(self._ail_graph, self.func_args)
-        if self.vm_deobfuscation:
-            # the VM lock identifies the VM context, so we record it before simplification removes it
-            self._vm_lock_words |= spin_lock_words(self._ail_graph)
+        _, self._ail_graph = self._run_simplification_passes(
+            self._ail_graph, stage=OptimizationPassStage.AFTER_SSA_LEVEL0_TRANSFORMATION
+        )
 
     def _stage_constant_propagation(self) -> None:
         # full-function constant-only propagation

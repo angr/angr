@@ -65,6 +65,7 @@ from .static_vvar_rewriter import StaticVVarRewriter
 from .switch_default_case_duplicator import SwitchDefaultCaseDuplicator
 from .switch_reused_entry_rewriter import SwitchReusedEntryRewriter
 from .tag_slicer import TagSlicer
+from .vm_context_passes import VMLockWordCollector
 from .vm_equivalent_definition_sinker import EquivalenceAwareCodeMotionOptimization
 from .vm_inlined_global_string_simplifiers import InlinedGlobalStrcpySimplifier, InlinedGlobalWcscpySimplifier
 from .vm_stack_select_load_folder import StackSelectLoadFolder
@@ -152,6 +153,7 @@ VM_OPTIMIZATION_PASSES = [
 # VM passes that run before the other passes of their stages
 VM_FIRST_OPTIMIZATION_PASSES = [
     StackSelectLoadFolder,
+    VMLockWordCollector,
 ]
 
 # these passes may duplicate code to remove gotos or improve the structure of the graph
@@ -258,6 +260,7 @@ __all__ = (
     "SwitchDefaultCaseDuplicator",
     "SwitchReusedEntryRewriter",
     "TagSlicer",
+    "VMLockWordCollector",
     "WinStackCanarySimplifier",
     "X86GccGetPcSimplifier",
     "X87FpremLoopSimplifier",

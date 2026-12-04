@@ -69,6 +69,7 @@ class OptimizationPassStage(Enum):
     BEFORE_REGION_IDENTIFICATION = 9
     DURING_REGION_IDENTIFICATION = 10
     AFTER_STRUCTURING = 11
+    AFTER_SSA_LEVEL0_TRANSFORMATION = 12
 
 
 class BaseOptimizationPass:

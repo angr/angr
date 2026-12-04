@@ -11,6 +11,7 @@ import angr
 from angr.analyses.decompiler.clinic import Clinic
 from angr.analyses.decompiler.optimization_passes import (
     ALL_OPTIMIZATION_PASSES,
+    VM_FIRST_OPTIMIZATION_PASSES,
     VM_OPTIMIZATION_PASSES,
     DuplicateBranchMerger,
     InlinedStrlenSimplifier,
@@ -24,6 +25,7 @@ from angr.analyses.decompiler.presets.vm import vm_preset
 VM_PASSES = {
     "fast": [
         "StackSelectLoadFolder",
+        "VMLockWordCollector",
         "IRegReplacer",
         "InsertExtractReverter",
         "RegisterSaveAreaSimplifier",
@@ -68,6 +70,7 @@ VM_PASSES = {
     ],
     "full": [
         "StackSelectLoadFolder",
+        "VMLockWordCollector",
         "RegisterSaveAreaSimplifier",
         "StackCanarySimplifier",
         "WinStackCanarySimplifier",
@@ -115,6 +118,7 @@ VM_PASSES = {
     ],
     "malware": [
         "StackSelectLoadFolder",
+        "VMLockWordCollector",
         "RegisterSaveAreaSimplifier",
         "StackCanarySimplifier",
         "WinStackCanarySimplifier",
@@ -154,6 +158,7 @@ VM_PASSES = {
     ],
     "basic": [
         "StackSelectLoadFolder",
+        "VMLockWordCollector",
         "RegisterSaveAreaSimplifier",
         "StackCanarySimplifier",
         "WinStackCanarySimplifier",
@@ -203,7 +208,7 @@ class TestVMOptimizationPassOrder(unittest.TestCase):
         assert vm_preset(derived) is derived
         base.opt_passes.append(InlinedStrlenSimplifier)
         assert derived.opt_passes == [
-            StackSelectLoadFolder,
+            *VM_FIRST_OPTIMIZATION_PASSES,
             ReturnDeduplicator,
             DuplicateBranchMerger,
             InlinedStrlenSimplifier,
@@ -234,7 +239,7 @@ class TestVMOptimizationPassOrder(unittest.TestCase):
             dec = self.project.analyses.Decompiler(
                 self.cfg.functions[0], cfg=self.cfg.model, decompile=False, optimization_passes=explicit, **kwargs
             )
-            assert dec._preset.with_required_passes(explicit) == [StackSelectLoadFolder, ReturnDeduplicator]
+            assert dec._preset.with_required_passes(explicit) == [*VM_FIRST_OPTIMIZATION_PASSES, ReturnDeduplicator]
         dec = self.project.analyses.Decompiler(
             self.cfg.functions[0],
             cfg=self.cfg.model,
@@ -242,7 +247,7 @@ class TestVMOptimizationPassOrder(unittest.TestCase):
             vm_deobfuscation=True,
             optimization_passes=explicit,
         )
-        assert dec._optimization_passes == [StackSelectLoadFolder, ReturnDeduplicator]
+        assert dec._optimization_passes == [*VM_FIRST_OPTIMIZATION_PASSES, ReturnDeduplicator]
         dec = self.project.analyses.Decompiler(
             self.cfg.functions[0], cfg=self.cfg.model, decompile=False, optimization_passes=explicit
         )
@@ -266,7 +271,7 @@ class TestVMOptimizationPassOrder(unittest.TestCase):
         assert calls == ["StackSelectLoadFolder", "StackSelectLoadFolder"]
         assert dec.codegen is not None
         basic = DECOMPILATION_PRESETS["basic"].get_optimization_passes(self.project.arch, self.project.simos.name)
-        assert dec._optimization_passes == [StackSelectLoadFolder, *basic]
+        assert dec._optimization_passes == [*VM_FIRST_OPTIMIZATION_PASSES, *basic]
 
     def test_stock_runs_do_not_merge_duplicate_branches(self):
         assert DuplicateBranchMerger not in ALL_OPTIMIZATION_PASSES

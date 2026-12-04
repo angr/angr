@@ -38,6 +38,7 @@ from .optimization_passes.duplicate_branch_merger import (
     merge_duplicate_branches,
 )
 from .optimization_passes.optimization_pass import OptimizationPassStage
+from .optimization_passes.vm_context_passes import LOCK_WORDS_KEY
 from .optimization_passes.vm_equivalent_definition_sinker import EquivalentDefinitionSinker
 from .peephole_optimizations.vm_variable_rotate import VariableRotateFromShifts, VariableRotateRewriter
 from .vm_canonical_forms import CanonicalFormResolver
@@ -1501,7 +1502,9 @@ class VMDeobfuscationSimplifierMixin:
             return False
         if self._vm_context_layout is None:
             # simplification removes the lock operations that identify the VM context, so we only find the layout once
-            self._vm_context_layout = find_vm_context_layout(self.project, self._ail_graph, self._vm_lock_words)
+            self._vm_context_layout = find_vm_context_layout(
+                self.project, self._ail_graph, self.optimization_scratch.get(LOCK_WORDS_KEY, set())
+            )
         if not self._vm_context_layout:
             return False
         call_reads = CallGlobalReads(self.project, self.variable_map)
