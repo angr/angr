@@ -1549,7 +1549,7 @@ impl BlockScanner {
     }
 
     /// `_add_data_reference`, minus the Python containers (buffered for `_apply_rust_data_refs`).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn add_data_reference(
         &mut self,
         ctx: &Ctx<'_>,
@@ -1676,7 +1676,7 @@ impl BlockScanner {
     }
 
     /// `CFGFast._create_job_call` for one resolved target of an indirect call.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn create_job_call_py(
         &mut self,
         ctx: &Ctx<'_>,
@@ -1976,7 +1976,7 @@ impl BlockScanner {
 
     /// `_create_job_call` for a call with a known target, or Python when the callee needs it: `_create_jobs` for the
     /// successor, or (`call_py`, a resolved indirect call) `_create_job_call` for this target.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn direct_call(
         &mut self,
         ctx: &Ctx<'_>,
@@ -2101,7 +2101,7 @@ impl BlockScanner {
     }
 
     /// `_create_job_call` for a direct, non-syscall call to a function that is not hooked and not a PLT stub.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn create_job_call(
         &mut self,
         ctx: &Ctx<'_>,
@@ -2310,7 +2310,7 @@ impl BlockScanner {
     ///                     ("dict", handlers) or ("callback", is_syscall_addr).
     /// :param exc_by_end:  `_exception_handling_by_endaddr` as (end, handler_addr) pairs.
     #[new]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         cfg: &Bound<'_, PyAny>,
