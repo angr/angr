@@ -5,6 +5,27 @@ from .cfg_scan import LoaderSnapshot
 
 type Fields = tuple[int | None, int | None, str | None, int | None, int | None, bytes | None]
 
+class InsnDataMap:
+    """
+    `CFGModel.insn_addr_to_memory_data` as a sorted map from an instruction address to the address of the data it
+    references.
+    """
+
+    def __init__(self) -> None: ...
+    def __len__(self) -> int: ...
+    def __contains__(self, insn_addr: int) -> bool: ...
+    def copy(self) -> InsnDataMap: ...
+    def clear(self) -> None: ...
+    def get(self, insn_addr: int) -> int | None: ...
+    def set(self, insn_addr: int, data_addr: int) -> None: ...
+    def remove(self, insn_addr: int) -> int | None:
+        """Removes an instruction and returns the data address it had."""
+
+    def remove_range(self, start: int, end: int) -> int:
+        """Removes the instructions in `[start, end)` and returns how many there were."""
+
+    def items(self) -> list[tuple[int, int]]: ...
+
 class MemoryDataStore:
     """
     The MemoryData records of a CFGModel, keyed and sorted by address. Fields are (size, reference_size, sort,
