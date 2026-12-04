@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from collections.abc import Callable, Iterable
@@ -100,11 +101,9 @@ class EvalTopMergerMixin(MemoryMixin):
         states = list(all_states or [])
         for idx in range(len(values) - 1, -1, -1):
             state = states[idx] if idx < len(states) else self.state
-            try:
+            with contextlib.suppress(Exception):
                 state.partial_symbolic_constraint_solver.eval_one(values[idx][0])
                 return idx
-            except Exception:
-                pass
 
         return len(values) - 1
 

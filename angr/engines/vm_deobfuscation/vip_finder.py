@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import collections
+import contextlib
 import logging
 import math
 
@@ -864,13 +865,11 @@ class VMPointerTrackingMixin(VEXMixin):
         return val
 
     def _ctf_eval_one_uncached(self, expr):
-        try:
+        with contextlib.suppress(Exception):
             poss_vals = self.state.partial_symbolic_constraint_solver.eval_upto(expr, 2)
             if len(poss_vals) == 1:
                 return poss_vals[0]
             return None
-        except Exception:
-            pass
 
         try:
             poss_vals = self.state.solver.eval_upto(expr, 2)

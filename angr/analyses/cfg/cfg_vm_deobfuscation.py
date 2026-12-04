@@ -467,7 +467,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         deobfuscation_end_addr=None,
         vm_function_extent=None,
         vm_entry_sites=None,
-        nodes_to_prune=[],
+        nodes_to_prune=(),
         unroll_same_vpc_loop=False,
         hook_other_functions=False,
         remove_vmp_semantically_same_branch=False,
@@ -1778,13 +1778,11 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         if isinstance(expr, int):
             return expr
 
-        try:
+        with contextlib.suppress(Exception):
             poss_vals = state.partial_symbolic_constraint_solver.eval_upto(expr, 2)
             if len(poss_vals) == 1:
                 return poss_vals[0]
             return None
-        except Exception:
-            pass
 
         try:
             poss_vals = state.solver.eval_upto(expr, 2)

@@ -2075,14 +2075,16 @@ class VMContextSlotPromoter:
             del phis[varid]
 
             class _Replace(AILBlockRewriter):
-                def __init__(self):
+                def __init__(self, varid, replacement):
                     # other phis may read the folded phi
                     super().__init__(update_block=False, replace_phi_stmt=True)
+                    self._varid = varid
+                    self._replacement = replacement
 
                 def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
-                    return replacement if expr.varid == varid else expr
+                    return self._replacement if expr.varid == self._varid else expr
 
-            rewriter = _Replace()
+            rewriter = _Replace(varid, replacement)
             for block in self.graph:
                 block.statements = [
                     new if (new := rewriter.walk_statement(st, block=block)) is not None else st

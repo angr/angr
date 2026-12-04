@@ -2812,7 +2812,7 @@ class AILSimplifier(Analysis):
                         addr_and_idx_to_block,
                         the_def.codeloc,
                         u_inclusive,
-                        lambda stmt_: bool(_vvars_read(stmt_) & clobber_ids),
+                        lambda stmt_, clobber_ids=clobber_ids: bool(_vvars_read(stmt_) & clobber_ids),
                     ):
                         # a statement before the use reads a stack variable that the call writes, so we skip
                         continue

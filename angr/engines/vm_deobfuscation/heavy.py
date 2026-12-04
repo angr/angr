@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+
 from angr import claripy, errors
 from angr import sim_options as o
 from angr.claripy.errors import ClaripySolverInterruptError
@@ -69,10 +71,8 @@ class VMStateStorageMixin(SimStateStorageMixin):
         if solver is None:
             return addr
 
-        try:
+        with contextlib.suppress(Exception):
             return claripy.BVV(solver.eval_one(addr), addr.size())
-        except Exception:  # pylint:disable=broad-except
-            pass
 
         try:
             addrs = solver.eval_upto(addr, 3)

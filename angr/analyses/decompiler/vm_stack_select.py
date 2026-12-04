@@ -441,19 +441,20 @@ def fold_stack_select_loads(graph: networkx.DiGraph, ail_manager, frame_regs=Non
         block_defs = BlockDefs(block.statements, all_defs=folder.defs)
 
         class _Rewriter(AILBlockRewriter):
-            def __init__(self):
+            def __init__(self, block_defs):
                 super().__init__(update_block=False)
                 self.count = 0
+                self._block_defs = block_defs
 
             def _handle_Load(self, expr_idx, expr, stmt_idx, stmt, block):
                 rebuilt = super()._handle_Load(expr_idx, expr, stmt_idx, stmt, block)
-                repl = folder.fold(rebuilt if rebuilt is not None else expr, block, stmt_idx, block_defs)
+                repl = folder.fold(rebuilt if rebuilt is not None else expr, block, stmt_idx, self._block_defs)
                 if repl is None:
                     return rebuilt
                 self.count += 1
                 return repl
 
-        rewriter = _Rewriter()
+        rewriter = _Rewriter(block_defs)
         new_block = rewriter.walk(block)
         if rewriter.count and new_block is not None:
             block.statements = list(new_block.statements)

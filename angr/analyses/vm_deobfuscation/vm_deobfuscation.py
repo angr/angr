@@ -1068,7 +1068,7 @@ class VMDeobfuscation(Analysis):
         use_vip_finder=False,
         skip_call_ret=False,
         symbolizer_start_state=None,
-        nodes_to_prune=[],
+        nodes_to_prune=(),
         themida_split_branches=False,
         remove_dead_simprocedures=False,
         only_verification_test=False,
@@ -2184,7 +2184,7 @@ class VMDeobfuscation(Analysis):
             # Keep a growing set of removed statement indices for this block
             removed_stmt_idxs: set[int] = set()
 
-            def _filter_uses_excluding_removed(uses):
+            def _filter_uses_excluding_removed(uses, removed_stmt_idxs=removed_stmt_idxs):
                 """
                 'uses' can be a set/list of Use objects or CodeLocations depending on angr version.
                 We conservatively check for .codeloc or treat the object itself as a CodeLocation.
@@ -2199,7 +2199,7 @@ class VMDeobfuscation(Analysis):
                             filtered.append(u)
                 return filtered
 
-            def _defs_excluding_removed(defs_set):
+            def _defs_excluding_removed(defs_set, removed_stmt_idxs=removed_stmt_idxs):
                 """Filter a set of Definition objects so only keep those not already removed."""
                 out = set()
                 for d in defs_set:
@@ -2951,7 +2951,7 @@ class VMDeobfuscation(Analysis):
         decomp_start_end_node_str=None,
         decomp_function_addresses=None,
         decomp_function_prototypes=None,
-        semantic_verf_hooks=[],
+        semantic_verf_hooks=(),
         decomp_main_func_prototype=None,
         calls_as_rets={},
         allow_global_dead_ass_elim=False,
@@ -3470,7 +3470,7 @@ class VMDeobfuscation(Analysis):
         old_graph,
         new_block_id_embed_dict,
         end_node_block_ids,
-        decomp_function_addresses=[],
+        decomp_function_addresses=(),
         calls_as_rets={},
     ):
         if old_node.block_id in new_block_id_embed_dict:
@@ -6380,7 +6380,7 @@ class VMDeobfuscation(Analysis):
 
                 _liveout_cache = {}
 
-                def _liveout_defs(d):
+                def _liveout_defs(d, _liveout_cache=_liveout_cache, live_defs=live_defs, statements=statements):
                     """
                     Get the definitions that reach the block end for the location of `d` when `d` is not among these
                     definitions. None means that we keep `d`.
@@ -6435,7 +6435,7 @@ class VMDeobfuscation(Analysis):
                     _liveout_cache[d] = result
                     return result
 
-                def _first_overwrite(idx, dead):
+                def _first_overwrite(idx, dead, statements=statements, cur_irsb=cur_irsb):
                     """
                     Get the index of the first live statement after `idx` by which const-address stores cover every byte
                     that the const-address store at `idx` wrote. Return None if there is no such statement.
@@ -6453,7 +6453,16 @@ class VMDeobfuscation(Analysis):
                             return j
                     return None
 
-                def _dead_sets(dead):
+                def _dead_sets(
+                    dead,
+                    live_defs=live_defs,
+                    all_defs=all_defs,
+                    next_tmp=next_tmp,
+                    rd=rd,
+                    first_overwrite=first_overwrite,
+                    statements=statements,
+                    select_loads=select_loads,
+                ):
                     used = {tmp for tmp, uses in live_defs.tmp_uses.items() if _live_uses(uses, dead)}
                     dead_defs = defaultdict(int)
                     for d in all_defs:
@@ -6785,7 +6794,7 @@ class VMDeobfuscation(Analysis):
                     dep_graph = result.dep_graph
                     tmp_defs_index = None
 
-                    def find_tmp_definitions(tmp_idx):
+                    def find_tmp_definitions(tmp_idx, dep_graph=dep_graph):
                         nonlocal tmp_defs_index
                         if tmp_defs_index is None:
                             tmp_defs_index = defaultdict(list)

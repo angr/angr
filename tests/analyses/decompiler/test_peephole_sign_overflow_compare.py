@@ -189,12 +189,16 @@ class TestSignOverflowCompare(unittest.TestCase):
             zero = self._c(0, bits)
             for p, q in ((a, b), (b, a), (a, self._c(5, bits)), (self._c(0xEF, bits), a), (a, zero)):
                 eqs = [
-                    lambda op: self._bin(op, p, q, 1),
-                    lambda op: self._bin(op, q, p, 1),
-                    lambda op: self._bin(op, self._bin("Sub", p, q), zero, 1),
-                    lambda op: self._bin(op, self._bin("Xor", q, p), zero, 1),
-                    lambda op: self._bin(op, self._neg(self._bin("Add", self._neg(p), q)), zero, 1),
-                    lambda op: self._bin(op, self._neg(self._bin("Add", p, self._neg(q))), zero, 1),
+                    lambda op, p=p, q=q: self._bin(op, p, q, 1),
+                    lambda op, p=p, q=q: self._bin(op, q, p, 1),
+                    lambda op, p=p, q=q, zero=zero: self._bin(op, self._bin("Sub", p, q), zero, 1),
+                    lambda op, p=p, q=q, zero=zero: self._bin(op, self._bin("Xor", q, p), zero, 1),
+                    lambda op, p=p, q=q, zero=zero: self._bin(
+                        op, self._neg(self._bin("Add", self._neg(p), q)), zero, 1
+                    ),
+                    lambda op, p=p, q=q, zero=zero: self._bin(
+                        op, self._neg(self._bin("Add", p, self._neg(q))), zero, 1
+                    ),
                 ]
                 for signed, eq, flip in itertools.product((False, True), eqs, (False, True)):
                     for logic, eq_op, order, merged in (

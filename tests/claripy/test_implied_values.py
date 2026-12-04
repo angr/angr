@@ -96,7 +96,15 @@ class TestImpliedValues(unittest.TestCase):
             for _ in range(rng.randrange(1, 6)):
                 k = claripy.BVV(rng.randrange(256), 8)
                 o = hi if rng.random() < 0.3 else lo
-                e = rng.choice([lambda: e + k, lambda: e ^ o, lambda: e & k, lambda: e * o, lambda: e | k])()
+                e = rng.choice(
+                    [
+                        lambda e=e, k=k: e + k,
+                        lambda e=e, o=o: e ^ o,
+                        lambda e=e, k=k: e & k,
+                        lambda e=e, o=o: e * o,
+                        lambda e=e, k=k: e | k,
+                    ]
+                )()
             ref = claripy.SolverCacheless()
             ref.add(lo == c)
             s = claripy.Solver()

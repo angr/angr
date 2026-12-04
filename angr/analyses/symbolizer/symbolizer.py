@@ -5,6 +5,7 @@ import logging
 import time
 import weakref
 from collections import defaultdict
+from typing import TYPE_CHECKING
 
 import networkx
 import pyvex
@@ -34,6 +35,9 @@ from angr.utils.graph import GraphUtils, as_networkx
 from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
 
 from .values import TOP
+
+if TYPE_CHECKING:
+    from angr.storage.memory_mixins.paged_memory.pages.list_page import ListPage
 
 debug = False
 l = logging.getLogger(name=__name__)
