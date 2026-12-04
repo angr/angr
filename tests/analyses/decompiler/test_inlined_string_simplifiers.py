@@ -757,8 +757,11 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
 
 
 class TestGlobalDestinations(unittest.TestCase):
-    def _run(self, cls, statements):
+    def _run(self, cls, statements, vm_deobfuscation: bool = True):
         simplifier = _simplifier(cls)
+        if vm_deobfuscation:
+            # the passes set this attribute under VM deobfuscation
+            simplifier._fold_global_stores = True
         block = simplifier._process_block(Block(0, 0, statements=statements))
         return simplifier, block.statements if block is not None else statements
 
@@ -814,6 +817,15 @@ class TestGlobalDestinations(unittest.TestCase):
             for data in (b"eliF", b"eliF\x00\x00\x00\x00", "Ex".encode("utf-16le") + b"\x00" * 4):
                 _, out = self._run(cls, _global_stores(0, 0x1000, data, interleave=False))
                 assert not any(isinstance(s, SideEffectStatement) for s in out)
+
+    def test_stock_runs_do_not_fold_global_stores_across_stack_writes(self):
+        stmts = _global_stores(0, 0x56BB0, b"dispatchdrv.integrate.updrv.com\x00")
+        _, out = self._run(InlinedStrcpySimplifier, stmts, vm_deobfuscation=False)
+        assert not self._global_calls(out)
+        stmts = _global_stores(0, 0x68D98, "Explorer.exe".encode("utf-16le") + b"\x00" * 4)
+        _, out = self._run(InlinedWcscpySimplifier, stmts, vm_deobfuscation=False)
+        # each call copies the two characters of one store
+        assert all(call.expr.args[2].value_int == 2 for call in self._global_calls(out))
 
     def test_global_variants_fold_only_global_destinations(self):
         stmts = _global_stores(0, 0x56BB0, b"dispatchdrv.integrate.updrv.com\x00")

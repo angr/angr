@@ -103,10 +103,14 @@ class InlinedStringCopySimplifierBase(OptimizationPass):
 
     # we only fold writes to concrete global addresses
     ONLY_GLOBAL_DESTINATIONS = False
+    # we only fold writes to concrete global addresses in devirtualized code
+    _fold_global_stores = False
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._vvar_value_uses: dict[int, int] | None = None
+        if self._vm_deobfuscation:
+            self._fold_global_stores = True
 
     @staticmethod
     def _is_global_store(stmt) -> bool:
