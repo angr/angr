@@ -11,11 +11,12 @@ use rustc_hash::FxHashSet;
 use super::cx::{IrSpec, ResolveCx};
 use super::fcp::Decline;
 use super::u256::U256;
+use crate::ailment::vex_ffi::JumpKind;
 use crate::ailment::vex_ffi::{
     ICO_F32, ICO_F32I, ICO_F64, ICO_F64I, ICO_U128, ICO_V128, ICO_V256, ICO_V512,
 };
 use crate::vexir::{Expr, ExprId, Stmt, VexIrsb, op_name};
-use crate::vexlift::{IJK_NODECODE, VEX_IRSB_MAX_SIZE, jumpkind_name};
+use crate::vexlift::{IJK_NODECODE, VEX_IRSB_MAX_SIZE, jumpkind};
 
 /// `angr.utils.constants.DEFAULT_STATEMENT`.
 pub const DEFAULT_STATEMENT: i64 = -2;
@@ -516,7 +517,7 @@ impl Blade<'_> {
                 let Stmt::Exit { guard, jk, .. } = s else {
                     continue;
                 };
-                if jumpkind_name(*jk) != "Ijk_Boring" {
+                if jumpkind(*jk) != JumpKind::Boring {
                     continue;
                 }
                 if let Some(Expr::RdTmp(t)) = ir.expr(*guard) {
