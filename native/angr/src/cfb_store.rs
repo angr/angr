@@ -352,7 +352,6 @@ impl Inner {
     }
 
     /// `CFBlanket._mark_unknowns_core` for the region [min_addr, max_addr).
-    #[allow(clippy::too_many_arguments)]
     fn mark_unknowns(
         &mut self,
         py: Python<'_>,
@@ -1164,7 +1163,7 @@ impl CfbStore {
     }
 
     /// Restore `state()` output into an empty store.
-    #[allow(clippy::type_complexity)]
+    #[expect(clippy::type_complexity)]
     fn load_state(
         &self,
         py: Python<'_>,

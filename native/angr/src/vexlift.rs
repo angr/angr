@@ -1163,7 +1163,7 @@ impl VexLifter {
     /// statement-level [`crate::vexir::PyIrBlock`], or None when the Python path must be taken. `hooks` and
     /// `stop_points` are containers tested with `in` (`project._sim_procedures` and the extra stop points).
     #[pyo3(signature = (addr, max_size, opt_level=1, cross_insn_opt=false, strict_block_end=false, hooks=None, stop_points=None))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn lift_ir(
         &mut self,
         py: Python<'_>,

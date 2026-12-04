@@ -122,7 +122,6 @@ impl ResolverChain {
         Ok(out)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn record(
         mismatches: &mut Vec<Py<PyAny>>,
         py: Python<'_>,
@@ -154,7 +153,7 @@ impl ResolverChain {
 
     /// A shadow record of a resolver whose answers may legitimately differ (JumpTableResolver): both answers and
     /// Python's table records, classified offline.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn record_classified(
         mismatches: &mut Vec<Py<PyAny>>,
         cfg: &Bound<'_, PyAny>,
@@ -199,7 +198,6 @@ impl ResolverChain {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn py_filter<'py>(
         obj: &Bound<'py, PyAny>,
         cfg: &Bound<'py, PyAny>,
@@ -264,7 +262,7 @@ impl ResolverChain {
     }
 
     /// One Rust entry: its own answer, or the twin's when it declines. Shadow mode runs both and keeps the twin's.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn run_rust<'py>(
         cx: &mut ResolveCx,
         mismatches: &mut Vec<Py<PyAny>>,
@@ -474,7 +472,7 @@ impl ResolverChain {
     /// `_resolve_indirect_jump_timelessly` for the Rust block scan, without a Python block: the jump at `addr` ends
     /// the CFG node (`addr`, `size`, `ins_addrs`) that `_create_jobs` would re-lift with statements. Escapes when the
     /// statement lift differs from the node, or when any step would need Python (a Python entry or a decline).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn scan_timeless(
         &mut self,
         py: Python<'_>,
@@ -565,7 +563,7 @@ impl ResolverChain {
     /// :param deferred:   The same for ``cfg.indirect_jump_resolvers``.
     #[new]
     #[pyo3(signature = (lifter, snapshot, ctx, rust_precheck, timeless, deferred, shadow))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         lifter: Py<VexLifter>,
@@ -611,7 +609,7 @@ impl ResolverChain {
     }
 
     /// `_resolve_indirect_jump_timelessly`. `block_nstmts` is ``len(block.statements)``, or -1 without statements.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn resolve_timeless<'py>(
         &mut self,
         cfg: &Bound<'py, PyAny>,
@@ -1085,7 +1083,7 @@ impl ResolverChain {
     /// The Blade slice from `addr` with Blade's parameters (defaults: ConstantResolver's): `(nodes, edges)`, or the
     /// decline reason. For tests.
     #[pyo3(signature = (addr, dst_stmt_idx=-1, max_level=3, stop_at_calls=true, cross_insn_opt=true, control_dependence=false, ignore_sp=false, ignore_bp=false, ignored_regs=Vec::new(), include_imarks=true, max_predecessors=10))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn debug_blade<'py>(
         &mut self,
         py: Python<'py>,

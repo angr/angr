@@ -382,7 +382,7 @@ impl Blade<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn slicer(
         &mut self,
         ir: &VexIrsb,
@@ -481,7 +481,7 @@ impl Blade<'_> {
         Ok(Ok(()))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn recursive(
         &mut self,
         level: i32,

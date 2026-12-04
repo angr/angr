@@ -1731,7 +1731,7 @@ impl PyCFGJob {
 #[pymethods]
 impl PyCFGJob {
     #[new]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     #[pyo3(signature = (addr, func_addr, jumpkind, ret_target=None, last_addr=None, src_node=None, src_ins_addr=None, src_stmt_idx=None, returning_source=None, syscall=false, func_edges=None, job_type=JobType::Normal, gp=None))]
     fn py_new(
         py: Python<'_>,
@@ -2003,7 +2003,7 @@ pub struct PyTransitionEdge(EdgeInner);
 #[pymethods]
 impl PyTransitionEdge {
     #[new]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     #[pyo3(signature = (src_node, dst_addr, src_func_addr, to_outside=false, dst_func_addr=None, stmt_idx=None, ins_addr=None, is_exception=false))]
     fn py_new(
         py: Python<'_>,
@@ -2077,7 +2077,7 @@ pub struct PyCallEdge(EdgeInner);
 #[pymethods]
 impl PyCallEdge {
     #[new]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     #[pyo3(signature = (src_node, dst_addr, ret_addr, src_func_addr, syscall=false, stmt_idx=None, ins_addr=None))]
     fn py_new(
         py: Python<'_>,

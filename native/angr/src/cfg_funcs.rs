@@ -396,7 +396,7 @@ impl FunctionsBuilder {
     }
 
     /// `FunctionManager._add_call_to`
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn add_call_to(
         &mut self,
         py: Python<'_>,
@@ -434,7 +434,7 @@ impl FunctionsBuilder {
     }
 
     /// `FunctionManager._add_fakeret_to`
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn add_fakeret_to(
         &mut self,
         py: Python<'_>,
@@ -457,7 +457,7 @@ impl FunctionsBuilder {
     }
 
     /// `FunctionManager._add_transition_to`
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn add_transition_to(
         &mut self,
         py: Python<'_>,
@@ -477,7 +477,7 @@ impl FunctionsBuilder {
     }
 
     /// `FunctionManager._add_outside_transition_to`
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn add_outside_transition_to(
         &mut self,
         py: Python<'_>,
@@ -824,7 +824,7 @@ impl FunctionsBuilder {
     #[new]
     #[pyo3(signature = (graph, known, hooks, syscall_from, is_syscall_addr, new_function, snippet, snapshot,
                         same_section, is_arm, skip_unmapped_addrs))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         graph: Py<CfgGraph>,
@@ -1045,7 +1045,7 @@ impl FunctionsBuilder {
     /// The new functions in creation order:
     /// `[(addr, graph, is_syscall, is_simprocedure, is_plt or None, returning)]`, and the `info` copies in the
     /// order they were made: `[(addr, info dict)]`.
-    #[allow(clippy::type_complexity)]
+    #[expect(clippy::type_complexity)]
     fn functions<'py>(
         &self,
         py: Python<'py>,
