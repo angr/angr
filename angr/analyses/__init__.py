@@ -17,7 +17,6 @@ from .cfg import (
     CFGFast,
     CFGFastSoot,
     CFGVMDeobfuscation,
-    EmulatedStackPointerTracker,
 )
 from .class_identifier import ClassIdentifier
 from .code_tagging import CodeTagging
@@ -95,7 +94,6 @@ __all__ = (
     "Decompiler",
     "Disassembly",
     "DominanceFrontier",
-    "EmulatedStackPointerTracker",
     "FactCollector",
     "FastConstantPropagation",
     "FlirtAnalysis",

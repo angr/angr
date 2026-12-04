@@ -3063,25 +3063,6 @@ class VMDeobfuscation(Analysis):
 
         return cfg
 
-    def emulated_stack_pointer_tracker(self, cfg, proj, start_state=None, start_addr=None):
-        start_state = proj.factory.blank_state(
-            addr=start_addr,
-            add_options={
-                angr.sim_options.REPLACEMENT_SOLVER,
-                angr.sim_options.DO_CCALLS,
-            }
-            | vm_deobfuscation_state_options(proj),
-        )
-        actual_stack_end = start_state.solver.eval(start_state.regs.sp)
-        start_state.regs.sp = start_state.solver.BVS("precon_sp", proj.arch.bits)
-        start_state.preconstrainer.preconstrain(actual_stack_end, start_state.regs.sp)
-        l.debug("Preconstrained SP: %s", start_state.regs.sp)
-        new_model = self.new_model_graph(cfg.graph, proj, "stack_pointer_tracker")
-        new_model._nodes_by_addr[self.start_addr][0].input_state = start_state
-        return proj.analyses.EmulatedStackPointerTracker(
-            model=new_model, keep_state=True, iropt_level=1, resolve_indirect_jumps=True
-        )
-
     def find_exit_stmt(self, irsb):
 
         for stmt_idx, stmt in reversed(list(enumerate(irsb.statements))):

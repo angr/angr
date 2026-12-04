@@ -12,7 +12,6 @@ from .cfg_emulated import CFGEmulated
 from .cfg_fast import CFGFast
 from .cfg_fast_soot import CFGFastSoot
 from .cfg_vm_deobfuscation import CFGVMDeobfuscation
-from .emulated_stack_pointer_tracker import EmulatedStackPointerTracker
 
 __all__ = (
     "CFG",
@@ -24,5 +23,4 @@ __all__ = (
     "CFGFast",
     "CFGFastSoot",
     "CFGVMDeobfuscation",
-    "EmulatedStackPointerTracker",
 )
