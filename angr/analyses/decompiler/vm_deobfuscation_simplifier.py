@@ -167,7 +167,7 @@ def _flag_check_copy(graph, head, check, setter) -> bool:
 class VMDeobfuscationSimplifierMixin:
     """
     The AIL graph transforms that PUSHAN runs on a devirtualized function.
-    This mixin attaches the transforms to the stage-based Clinic of angr.
+    VMDeobfuscationSimplifier runs the transforms on a Clinic.
 
     Each transform takes the AIL graph and returns the AIL graph. Some transforms change the graph in place.
     The transforms only use `self.project`, `self.kb` and `self.function` of the Clinic.

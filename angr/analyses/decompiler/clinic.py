@@ -42,15 +42,7 @@ from angr.analyses.cfg.indirect_jump_resolvers.jumptable import has_niche_decode
 from angr.analyses.decompiler.block_simplifier import BlockSimplifier, PeepholeOptimizationBundle
 from angr.analyses.decompiler.callsite_maker import CallSiteMaker
 from angr.analyses.decompiler.optimization_pass_registry import name_to_pass, pass_to_name
-from angr.analyses.decompiler.peephole_optimizations.vm import (
-    vm_pass_peephole_optimizations,
-    vm_peephole_optimizations,
-)
 from angr.analyses.decompiler.simplification_options import DEFAULT_SIMPLIFICATION_OPTIONS, SimplificationOptions
-from angr.analyses.decompiler.vm_deobfuscation_simplifier import (
-    VMDeobfuscationSimplifierMixin,
-    vm_deobfuscation_stage,
-)
 from angr.analyses.s_liveness import SLivenessAnalysis
 from angr.analyses.s_reaching_definitions import SRDAView, SReachingDefinitions, VVarLocator
 from angr.analyses.s_reaching_definitions.s_rda_model import SRDAModel
@@ -587,7 +579,7 @@ class _StackReferenceCollector(AILBlockViewer):
         return super()._handle_Assignment(stmt_idx, stmt, block)
 
 
-class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
+class Clinic(Analysis, Serializable):
     """
     A Clinic deals with AILments: it lifts a function to AIL and runs the decompiler's simplification pipeline on it.
 
@@ -769,15 +761,9 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         self._exception_edges = exception_edges
         self._sp_tracker_track_memory = sp_tracker_track_memory
         self._cfg: CFGModel | None = cfg
-        if late_ssa_hook is None and vm_deobfuscation:
-            late_ssa_hook = vm_deobfuscation_stage
         # Clinic calls this function with itself at the end of the simplifications of the full SSA form
         self._late_ssa_hook = late_ssa_hook
-        if peephole_optimizations is None and vm_deobfuscation:
-            peephole_optimizations = vm_peephole_optimizations()
         self.peephole_optimizations = list(peephole_optimizations) if peephole_optimizations is not None else None
-        if pass_peephole_optimizations is None and vm_deobfuscation:
-            pass_peephole_optimizations = vm_pass_peephole_optimizations()
         # The peephole optimizations of the optimization passes that this Clinic runs. None to use the default
         # peephole optimizations.
         self._pass_peephole_optimizations = (

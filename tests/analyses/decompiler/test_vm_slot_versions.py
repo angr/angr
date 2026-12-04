@@ -25,6 +25,7 @@ from angr.ailment.statement import Assignment, ConditionalJump, Jump, Return, Si
 from angr.analyses.decompiler.clinic import Clinic
 from angr.analyses.decompiler.dephication.graph_vvar_mapping import GraphDephicationVVarMapping
 from angr.analyses.decompiler.structured_codegen.c import CBinaryOp, CConstant, CUnaryOp, CVariable
+from angr.analyses.decompiler.vm_deobfuscation_simplifier import VMDeobfuscationSimplifier
 from angr.code_location import CodeLocation
 from angr.sim_type import SimTypeChar, SimTypeFixedSizeArray, SimTypeInt, SimTypeLongLong
 from angr.sim_variable import SimRegisterVariable, SimStackVariable
@@ -38,7 +39,7 @@ def _ref(vvar: VirtualVariable) -> UnaryOp:
     return UnaryOp(None, "Reference", vvar, bits=64)
 
 
-def _clinic() -> Clinic:
+def _clinic() -> VMDeobfuscationSimplifier:
     # the out-of-SSA preparation steps of Clinic for devirtualized VM code, which we run on a hand-made graph
     clinic = object.__new__(Clinic)
     clinic.project = angr.load_shellcode(b"\xc3", "AMD64", load_address=0x400000)
@@ -47,7 +48,7 @@ def _clinic() -> Clinic:
     clinic.vvar_id_start = 100
     clinic._memory_vvars = None
     clinic.entry_node_addr = (0x400000, None)
-    return clinic
+    return VMDeobfuscationSimplifier(clinic)
 
 
 def _vvars(stmt) -> list[VirtualVariable]:

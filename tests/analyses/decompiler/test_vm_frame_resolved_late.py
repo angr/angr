@@ -34,9 +34,12 @@ TAIL_ESCAPE = bytes.fromhex("488d442408")
 def _pre_ssa_stores(code: bytes) -> list[Store]:
     proj = angr.load_shellcode(code, "AMD64", load_address=BASE)
     cfg = proj.analyses.CFGFast(normalize=True)
-    options = DECOMPILATION_PRESETS["vm"].get_default_options(proj)
+    preset = DECOMPILATION_PRESETS["vm"]
+    options = preset.get_default_options(proj)
     clinic = proj.analyses.Clinic(
         proj.kb.functions[BASE],
+        peephole_optimizations=preset.get_peephole_optimizations(),
+        pass_peephole_optimizations=preset.get_pass_peephole_optimizations(),
         **{param: value for param, value in options if PARAM_TO_OPTION[param].cls == "clinic"},
         end_stage=ClinicStage.PRE_SSA_LEVEL1_SIMPLIFICATIONS,
         cfg=cfg.model,

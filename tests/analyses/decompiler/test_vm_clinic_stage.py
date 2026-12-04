@@ -17,7 +17,11 @@ from angr.analyses.decompiler.optimization_passes import (
 )
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
 from angr.analyses.decompiler.presets import DECOMPILATION_PRESETS
-from angr.analyses.decompiler.vm_deobfuscation_simplifier import VMDeobfuscationSimplifier, vm_deobfuscation_stage
+from angr.analyses.decompiler.vm_deobfuscation_simplifier import (
+    VMDeobfuscationSimplifier,
+    VMDeobfuscationSimplifierMixin,
+    vm_deobfuscation_stage,
+)
 
 # the stages of upstream angr, whose values are saved in serialized Clinic objects
 STAGES = {
@@ -225,6 +229,17 @@ class TestVMClinicStage(unittest.TestCase):
         simplifier._ail_graph = "graph"
         assert clinic._ail_graph == "graph"
         assert "_ail_graph" not in vars(simplifier)
+
+    def test_clinic_has_no_vm_deobfuscation_base(self):
+        assert [cls.__module__ for cls in Clinic.__mro__ if "vm_deobfuscation" in cls.__module__] == []
+        assert not issubclass(Clinic, VMDeobfuscationSimplifierMixin)
+        for name in vars(VMDeobfuscationSimplifierMixin):
+            assert name.startswith("__") or not hasattr(Clinic, name), name
+        proj = angr.load_shellcode(b"\x31\xc0\xc3", "AMD64")
+        cfg = proj.analyses.CFGFast(normalize=True)
+        clinic = proj.analyses.Clinic(cfg.functions[0], cfg=cfg.model, vm_deobfuscation=True, end_stage=ClinicStage(1))
+        assert clinic._late_ssa_hook is None
+        assert clinic.peephole_optimizations is None and clinic._pass_peephole_optimizations is None
 
     def test_stock_runs_skip_the_vm_stage(self):
         assert self._calls() == [
