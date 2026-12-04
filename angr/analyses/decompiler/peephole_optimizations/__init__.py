@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from .a_div_const_add_a_mul_n_div_const import ADivConstAddAMulNDivConst
@@ -179,10 +180,6 @@ ALL_PEEPHOLE_OPTS: list[Any] = [
     RemoveRedundantITEComparisons,
     SignBitTest,
     SingleBitCondToBoolExpr,
-    BoolScaledMask,
-    MaskedBoolOrCmpZero,
-    FlagsWordBitThroughVVar,
-    ScaledCmpZero,
     SarToSignedDiv,
     TidyStackAddr,
     InvertNegatedLogicalConjunctionsAndDisjunctions,
@@ -190,7 +187,6 @@ ALL_PEEPHOLE_OPTS: list[Any] = [
     VectorRolRorRewriter,
     CmpFFlagTests,
     CmpORDRewriter,
-    ShiftedCmpZero,
     CmpMaskedShift,
     CmpSubConst,
     CoalesceAdjacentShiftRights,
@@ -278,21 +274,45 @@ VM_PEEPHOLE_OPTS: list[Any] = [
     SignOverflowCompare,
     OrderedOrEqual,
     ComplementCompare,
+    # tests of the bits of a flags word
+    BoolScaledMask,
+    MaskedBoolOrCmpZero,
+    FlagsWordBitThroughVVar,
+    ScaledCmpZero,
+    ShiftedCmpZero,
 ]
+
+# VM peepholes that run in the middle of the default peepholes. Each list runs right before the default peephole that
+# it is paired with.
+VM_PEEPHOLES_BEFORE: dict[Any, list[Any]] = {
+    SarToSignedDiv: [BoolScaledMask, MaskedBoolOrCmpZero, FlagsWordBitThroughVVar, ScaledCmpZero],
+    CmpMaskedShift: [ShiftedCmpZero],
+}
+
+
+def with_vm_peepholes(opts: Iterable[Any]) -> list[Any]:
+    """
+    Return default peepholes together with the VM peepholes of `VM_PEEPHOLES_BEFORE`.
+    """
+    r = []
+    for opt in opts:
+        r += VM_PEEPHOLES_BEFORE.get(opt, ())
+        r.append(opt)
+    return r
 
 
 def vm_peephole_optimizations() -> list[Any]:
     """
     Return the default peepholes and VM_PEEPHOLE_OPTS in the order that the VM deobfuscation pipeline uses.
     """
-    opts = [*ALL_PEEPHOLE_OPTS]
+    opts = with_vm_peepholes(ALL_PEEPHOLE_OPTS)
     # PUSHAN only dereferences read-only sections because the memory dump of the VM is a writable blob
     opts[opts.index(ConstantDereferences)] = ReadOnlyConstantDereferences
     # we apply stack alignment masks exactly, using the sp that the body was explored with
     opts.remove(BasePointerOffsetAndMask)
     opts[opts.index(TidyStackAddr)] = TidyStackAddrExactAlignment
     opts.insert(opts.index(ASubAShrConstShrConst) + 1, AndMaskPruning)
-    opts += [v for v in VM_PEEPHOLE_OPTS if v is not AndMaskPruning]
+    opts += [v for v in VM_PEEPHOLE_OPTS if v not in opts]
     # optimizers that other modules appended to the default lists at import time
     replaced = (ConstantDereferences, BasePointerOffsetAndMask, TidyStackAddr)
     opts += [v for v in (*MULTI_STMT_OPTS, *STMT_OPTS, *EXPR_OPTS) if v not in opts and v not in replaced]
@@ -304,4 +324,5 @@ __all__ = (
     "STMT_OPTS",
     "VM_PEEPHOLE_OPTS",
     "vm_peephole_optimizations",
+    "with_vm_peepholes",
 )

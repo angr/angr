@@ -85,7 +85,7 @@ class X86CCallRewriter(CCallRewriterBase):
         r = self._rewrite_livein_flags(ccall, callee, "x86g_", "x86g_calculate_eflags_all", "x86g_calculate_eflags_c")
         if r is not None:
             return r
-        if callee == "x86g_calculate_eflags_all":
+        if self.vm_deobfuscation and callee == "x86g_calculate_eflags_all":
             op = ccall.operands[0]
             if (
                 ccall.bits == 32

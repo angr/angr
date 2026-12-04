@@ -46,6 +46,7 @@ class CCallRewriterBase:
         "livein_vvar_ids",
         "project",
         "result",
+        "vm_deobfuscation",
     )
 
     def __init__(
@@ -55,8 +56,13 @@ class CCallRewriterBase:
         ail_manager: Manager,
         rename_ccalls: bool = False,
         livein_vvar_ids: set[int] | None = None,
+        vm_deobfuscation: bool = False,
     ):
+        """
+        :param vm_deobfuscation:    The function is a devirtualized VM body.
+        """
         self.project = project
+        self.vm_deobfuscation = vm_deobfuscation
         self.ail_manager = ail_manager
         # ids of vvars whose value is the one on function entry (no definition in the function)
         self.livein_vvar_ids = livein_vvar_ids

@@ -3730,6 +3730,7 @@ class AILSimplifier(Analysis):
                 self._ail_manager,
                 rename_ccalls=self._should_rename_ccalls,
                 livein_vvar_ids=livein_vvar_ids,
+                vm_deobfuscation=self._vm_deobfuscation,
             )
             if rewriter.result is not None:
                 any_update = True

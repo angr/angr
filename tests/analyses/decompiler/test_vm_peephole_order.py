@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+# pylint:disable=missing-class-docstring,no-self-use
+from __future__ import annotations
+
+__package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
+
+import unittest
+
+import angr
+from angr.ailment.manager import Manager
+from angr.analyses.decompiler.block_simplifier import PeepholeOptimizationBundle
+from angr.analyses.decompiler.peephole_optimizations import (
+    ALL_PEEPHOLE_OPTS,
+    VM_PEEPHOLE_OPTS,
+    BoolScaledMask,
+    FlagsWordBitThroughVVar,
+    MaskedBoolOrCmpZero,
+    ScaledCmpZero,
+    ShiftedCmpZero,
+    vm_peephole_optimizations,
+)
+from angr.analyses.decompiler.peephole_optimizations.base import (
+    PeepholeOptimizationExprBase,
+    PeepholeOptimizationMultiStmtBase,
+    PeepholeOptimizationStmtBase,
+)
+
+# the peepholes of a VM deobfuscation run, in order
+VM_PEEPHOLES = [
+    "RemoveFptagNanITE",
+    "ADivConstAddAMulNDivConst",
+    "AMulConstDivShrConst",
+    "AShlConstSubA",
+    "AMulConstSubA",
+    "ASubADiv",
+    "ModuloSimplifier",
+    "ASubAShrConstShrConst",
+    "AndMaskPruning",
+    "ARMCmpF",
+    "X87CmpF",
+    "Bswap",
+    "BTRflagsMergeBitExtraction",
+    "CASIntrinsics",
+    "CoalesceSameCascadingIfs",
+    "ConcatSimplifier",
+    "ReadOnlyConstantDereferences",
+    "MagicDivisionSimplifier",
+    "OptimizedDivisionSimplifier",
+    "ExtendedByteAndMask",
+    "RemoveEmptyIfBody",
+    "RemoveRedundantITEBranches",
+    "SingleBitXor",
+    "ASubASubN",
+    "ConvASub0ShrAnd",
+    "EagerEvaluation",
+    "OneSubBool",
+    "BoolExprXor1",
+    "BitwiseOrToLogicalOr",
+    "RemoveConstInsert",
+    "RemoveRedundantBitmasks",
+    "RemoveRedundantDerefs",
+    "RemoveRedundantNots",
+    "RemoveRedundantReinterprets",
+    "RemoveReinterpretsAtStores",
+    "FloatConstBits",
+    "RemoveRedundantShifts",
+    "RemoveRedundantShiftsAroundComparators",
+    "SimplifyBitwiseInserts",
+    "SimplifyMaskedInsert",
+    "SimplifyPcRelativeLoads",
+    "BasePointerOffsetAddN",
+    "RemoveRedundantConversions",
+    "RemoveCascadingConversions",
+    "ConvShlShr",
+    "RewriteMipsGpLoads",
+    "RemoveNoopConversions",
+    "RewriteBitExtractions",
+    "RemoveRedundantITEComparisons",
+    "SignBitTest",
+    "SingleBitCondToBoolExpr",
+    "BoolScaledMask",
+    "MaskedBoolOrCmpZero",
+    "FlagsWordBitThroughVVar",
+    "ScaledCmpZero",
+    "SarToSignedDiv",
+    "TidyStackAddrExactAlignment",
+    "InvertNegatedLogicalConjunctionsAndDisjunctions",
+    "RolRorRewriter",
+    "CmpFFlagTests",
+    "CmpORDRewriter",
+    "ShiftedCmpZero",
+    "CmpMaskedShift",
+    "CmpSubConst",
+    "CoalesceAdjacentShiftRights",
+    "ShlToMul",
+    "RecombineSplitHalves",
+    "RewriteCxxOperatorCalls",
+    "RemoveCxxDestructorCalls",
+    "KnownPatternCallInfo",
+    "RewriteConvMul",
+    "EvaluateConstConversions",
+    "RemoveRedundantInsert",
+    "RemoveIntFPIntRoundTrip",
+    "X87NarrowingStore",
+    "NarrowFPOperations",
+    "FPExactIdentities",
+    "SSEScalarLowering",
+    "SSEVectorConvertLowering",
+    "SSEVectorLaneLowering",
+    "SSEBitwiseSelect",
+    "SSEMoveMask",
+    "SbbMaskToITE",
+    "RemoveRedundantAnds",
+    "NegPlusConstToSub",
+    "BinaryOpCanonicalization",
+    "ConvLoad",
+    "DivModDivisorSize",
+    "RedundantITE",
+    "RemoveIdFlag",
+    "RemoveRedunCondJump",
+    "RemoveRedunCondJumpKeepCalls",
+    "RemoveRedundantNegations",
+    "RemoveUnusedNdeps",
+    "TwoSubToAdd",
+    "VMPSubAsNot",
+    "XorSimplifications",
+    "DisjointAddToOr",
+    "MulPow2ShrCancel",
+    "BoolMulXor",
+    "BoolPlusConstToITE",
+    "ITEConstArms",
+    "SingleBoolToITE",
+    "VMInsertSimplifier",
+    "KnownBitsAndMask",
+    "KnownBitsITECondition",
+    "ExpandMaskedFlagsWord",
+    "AffineVVarCancel",
+    "ConstBswap",
+    "ConstFlagHelper",
+    "CarryOfConstAdd",
+    "ConstRotate",
+    "ExpCmpNEToCmpNE",
+    "ConstBitwiseNeg",
+    "XorAllOnes",
+    "SingleBitZeroTest",
+    "ScaledBitTest",
+    "BitMinusOneToITE",
+    "OneLiveBitZeroTest",
+    "SignOverflowCompareOfCopies",
+    "BitTestOfRootVariable",
+    "XorFromAndOr",
+    "XorAbsorb",
+    "BorrowlessSub",
+    "LowBitOfSum",
+    "SignedRemainderFixup",
+    "BitToMask",
+    "InnerMaskUnderMask",
+    "OrOfMasks",
+    "SignOverflowCompare",
+    "OrderedOrEqual",
+    "ComplementCompare",
+    "APIObfType1PeepholeOptimizer",
+    "APIObfType3PeepholeOptimizer",
+    "StringObfType1PeepholeOptimizer",
+]
+
+# the peepholes that a VM deobfuscation run uses when a caller does not pass any, in order
+VM_DEFAULT_EXPR_PEEPHOLES = [
+    "RemoveFptagNanITE",
+    "ADivConstAddAMulNDivConst",
+    "AMulConstDivShrConst",
+    "AShlConstSubA",
+    "AMulConstSubA",
+    "ASubADiv",
+    "ModuloSimplifier",
+    "ASubAShrConstShrConst",
+    "ARMCmpF",
+    "X87CmpF",
+    "Bswap",
+    "BTRflagsMergeBitExtraction",
+    "ConcatSimplifier",
+    "ConstantDereferences",
+    "MagicDivisionSimplifier",
+    "OptimizedDivisionSimplifier",
+    "ExtendedByteAndMask",
+    "RemoveRedundantITEBranches",
+    "SingleBitXor",
+    "ASubASubN",
+    "ConvASub0ShrAnd",
+    "EagerEvaluation",
+    "OneSubBool",
+    "BoolExprXor1",
+    "BitwiseOrToLogicalOr",
+    "RemoveConstInsert",
+    "RemoveRedundantBitmasks",
+    "RemoveRedundantDerefs",
+    "RemoveRedundantNots",
+    "RemoveRedundantReinterprets",
+    "FloatConstBits",
+    "RemoveRedundantShifts",
+    "RemoveRedundantShiftsAroundComparators",
+    "SimplifyBitwiseInserts",
+    "SimplifyMaskedInsert",
+    "SimplifyPcRelativeLoads",
+    "BasePointerOffsetAddN",
+    "BasePointerOffsetAndMask",
+    "RemoveRedundantConversions",
+    "RemoveCascadingConversions",
+    "ConvShlShr",
+    "RewriteMipsGpLoads",
+    "RemoveNoopConversions",
+    "RewriteBitExtractions",
+    "RemoveRedundantITEComparisons",
+    "SignBitTest",
+    "SingleBitCondToBoolExpr",
+    "BoolScaledMask",
+    "MaskedBoolOrCmpZero",
+    "FlagsWordBitThroughVVar",
+    "ScaledCmpZero",
+    "SarToSignedDiv",
+    "TidyStackAddr",
+    "InvertNegatedLogicalConjunctionsAndDisjunctions",
+    "CmpFFlagTests",
+    "ShiftedCmpZero",
+    "CmpMaskedShift",
+    "CmpSubConst",
+    "CoalesceAdjacentShiftRights",
+    "ShlToMul",
+    "RecombineSplitHalves",
+    "KnownPatternCallInfo",
+    "RewriteConvMul",
+    "EvaluateConstConversions",
+    "RemoveRedundantInsert",
+    "RemoveIntFPIntRoundTrip",
+    "NarrowFPOperations",
+    "FPExactIdentities",
+    "SSEScalarLowering",
+    "SSEVectorConvertLowering",
+    "SSEVectorLaneLowering",
+    "SSEBitwiseSelect",
+    "SSEMoveMask",
+    "SbbMaskToITE",
+    "APIObfType1PeepholeOptimizer",
+    "APIObfType3PeepholeOptimizer",
+    "StringObfType1PeepholeOptimizer",
+]
+
+VM_DEFAULT_STMT_PEEPHOLES = [
+    "CoalesceSameCascadingIfs",
+    "RemoveEmptyIfBody",
+    "RemoveReinterpretsAtStores",
+    "RolRorRewriter",
+    "CmpORDRewriter",
+    "RewriteCxxOperatorCalls",
+    "RemoveCxxDestructorCalls",
+    "X87NarrowingStore",
+]
+
+VM_DEFAULT_MULTI_STMT_PEEPHOLES = [
+    "CASIntrinsics",
+]
+
+FLAGS_WORD_PEEPHOLES = (BoolScaledMask, MaskedBoolOrCmpZero, FlagsWordBitThroughVVar, ScaledCmpZero, ShiftedCmpZero)
+
+
+def _names(objs) -> list[str]:
+    return [obj.__name__ if isinstance(obj, type) else type(obj).__name__ for obj in objs]
+
+
+class TestVMPeepholeOrder(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.project = angr.load_shellcode(b"\xc3", "AMD64")
+
+    def _bundle(self, **kwargs) -> PeepholeOptimizationBundle:
+        return PeepholeOptimizationBundle(self.project, self.project.kb, Manager(), 0, **kwargs)
+
+    def test_vm_runs_keep_their_peephole_order(self):
+        assert _names(vm_peephole_optimizations()) == VM_PEEPHOLES
+
+    def test_vm_runs_keep_their_peephole_order_of_each_kind(self):
+        bundle = self._bundle(peephole_optimizations=vm_peephole_optimizations(), vm_deobfuscation=True)
+        opts = vm_peephole_optimizations()
+        for kind, instances in (
+            (PeepholeOptimizationExprBase, bundle.expr_opts),
+            (PeepholeOptimizationStmtBase, bundle.stmt_opts),
+            (PeepholeOptimizationMultiStmtBase, bundle.multistmt_opts),
+        ):
+            expected = [name for name, opt in zip(VM_PEEPHOLES, opts, strict=True) if issubclass(opt, kind)]
+            assert _names(instances) == expected, kind
+
+    def test_vm_runs_keep_their_default_peephole_order(self):
+        bundle = self._bundle(vm_deobfuscation=True)
+        assert _names(bundle.expr_opts) == VM_DEFAULT_EXPR_PEEPHOLES
+        assert _names(bundle.stmt_opts) == VM_DEFAULT_STMT_PEEPHOLES
+        assert _names(bundle.multistmt_opts) == VM_DEFAULT_MULTI_STMT_PEEPHOLES
+
+    def test_stock_runs_do_not_test_flags_word_bits(self):
+        stock = _names(self._bundle().expr_opts)
+        for opt in FLAGS_WORD_PEEPHOLES:
+            assert opt not in ALL_PEEPHOLE_OPTS
+            assert opt in VM_PEEPHOLE_OPTS
+            assert opt.__name__ not in stock
+        assert stock == [name for name in VM_DEFAULT_EXPR_PEEPHOLES if name not in _names(FLAGS_WORD_PEEPHOLES)]
+
+
+if __name__ == "__main__":
+    unittest.main()

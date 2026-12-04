@@ -999,7 +999,7 @@ class AMD64CCallRewriter(CCallRewriterBase):
                         **ccall.tags,
                     )
 
-        elif callee == "amd64g_calculate_rflags_all":
+        elif self.vm_deobfuscation and callee == "amd64g_calculate_rflags_all":
             op = ccall.operands[0]
             if isinstance(op, Expr.Const):
                 return self._rewrite_rflags_all(

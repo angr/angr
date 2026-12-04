@@ -445,6 +445,10 @@ def _rewrite(ccall):
     return AMD64CCallRewriter(ccall, _PROJECT, Manager()).result
 
 
+def _rewrite_vm(ccall):
+    return AMD64CCallRewriter(ccall, _PROJECT, Manager(), vm_deobfuscation=True).result
+
+
 def _mask(v, bits):
     return v & ((1 << bits) - 1)
 
@@ -1066,12 +1070,13 @@ def _to_claripy(expr):
 class TestAMD64RFlagsAll(unittest.TestCase):
     """
     `amd64g_calculate_rflags_all` returns the packed rflags word. The bits of C, P, A, Z, S, O are 0, 2, 4, 6, 7, 11.
+    The rewriter only rebuilds the packed rflags word under VM deobfuscation.
     """
 
     def test_every_supported_op_is_provably_equivalent(self):
         for name in _RFLAGS_ALL_SUPPORTED:
             op = AMD64_OpTypes[name]
-            result = _rewrite(_make_rflags_all_ccall(op))
+            result = _rewrite_vm(_make_rflags_all_ccall(op))
             assert result is not None, f"{name}: not rewritten"
             assert result.bits == 64, name
 
@@ -1089,13 +1094,13 @@ class TestAMD64RFlagsAll(unittest.TestCase):
             assert not solver.satisfiable(), f"{name}: rewritten flags word differs from ccall.py"
 
     def test_copy_masks_the_modelled_flag_bits(self):
-        result = _rewrite(_make_rflags_all_ccall(AMD64_OpTypes["G_CC_OP_COPY"]))
+        result = _rewrite_vm(_make_rflags_all_ccall(AMD64_OpTypes["G_CC_OP_COPY"]))
         assert isinstance(result, Expr.BinaryOp) and result.op == "And"
         assert result.operands[1].value_int == 0x8D5  # O | S | Z | A | P | C
 
     def test_logic_clears_carry_adjust_and_overflow(self):
         # and, or and xor only leave PF, ZF and SF, so the flags word is a disjunction of 3 terms
-        result = _rewrite(_make_rflags_all_ccall(AMD64_OpTypes["G_CC_OP_LOGICQ"]))
+        result = _rewrite_vm(_make_rflags_all_ccall(AMD64_OpTypes["G_CC_OP_LOGICQ"]))
         terms = []
         stack = [result]
         while stack:
@@ -1109,7 +1114,7 @@ class TestAMD64RFlagsAll(unittest.TestCase):
     def test_rewrite_stays_pure(self):
         # the rewritten flags word must not contain a call, so that dead flag computations can be removed
         for name in _RFLAGS_ALL_SUPPORTED:
-            result = _rewrite(_make_rflags_all_ccall(AMD64_OpTypes[name]))
+            result = _rewrite_vm(_make_rflags_all_ccall(AMD64_OpTypes[name]))
             stack = [result]
             while stack:
                 item = stack.pop()
@@ -1127,7 +1132,7 @@ class TestAMD64RFlagsAll(unittest.TestCase):
             "G_CC_OP_UMULQ",
             "G_CC_OP_SMULQ",
         ):
-            assert _rewrite(_make_rflags_all_ccall(AMD64_OpTypes[name])) is None, name
+            assert _rewrite_vm(_make_rflags_all_ccall(AMD64_OpTypes[name])) is None, name
 
     def test_symbolic_cc_op_is_left_alone(self):
         ccall = Expr.VEXCCallExpression(
@@ -1141,7 +1146,11 @@ class TestAMD64RFlagsAll(unittest.TestCase):
             ),
             bits=64,
         )
-        assert _rewrite(ccall) is None
+        assert _rewrite_vm(ccall) is None
+
+    def test_stock_runs_keep_the_ccall(self):
+        for name in _RFLAGS_ALL_SUPPORTED:
+            assert _rewrite(_make_rflags_all_ccall(AMD64_OpTypes[name])) is None, name
 
 
 X86_CondTypes = cast("dict[str, int]", data["X86"]["CondTypes"])

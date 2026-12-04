@@ -35,6 +35,7 @@ from .peephole_optimizations import (
     PeepholeOptimizationExprBase,
     PeepholeOptimizationMultiStmtBase,
     PeepholeOptimizationStmtBase,
+    with_vm_peepholes,
 )
 from .utils import (
     _PeepholeExprsWalker,
@@ -89,7 +90,7 @@ class PeepholeOptimizationBundle:
         :param vm_deobfuscation:    The function is a devirtualized VM body.
         """
         if peephole_optimizations is None:
-            expr_classes: Iterable = EXPR_OPTS
+            expr_classes: Iterable = with_vm_peepholes(EXPR_OPTS) if vm_deobfuscation else EXPR_OPTS
             stmt_classes: Iterable = STMT_OPTS
             multistmt_classes: Iterable = MULTI_STMT_OPTS
         else:
