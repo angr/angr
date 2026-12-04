@@ -79,7 +79,7 @@ class OverlayManager[T: RegionBound]:
         self._node_version: dict[Tx[T], int] = {}
         self._adj_epoch: int = 0
         self._undo_log: list[Callable[[], None]] | None = None
-        # When `touched_nodes` is set, we add every touched node to it
+        # Records every touched node. None to disable touched-node logging.
         self.touched_nodes: set[Tx[T]] | None = None
 
         # NOTE: this is the only callsite w/ head=None. If we can add a head param to this constructor we can clean up

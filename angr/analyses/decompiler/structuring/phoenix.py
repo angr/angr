@@ -64,34 +64,38 @@ if TYPE_CHECKING:
 
 l = logging.getLogger(__name__)
 _DEBUG = False
-# An acyclic schema at a node only reads the edges within this many hops downstream of the node
+# The maximum number of successor hops of a node that an acyclic schema can read edges from for matching purposes.
+# We use this value to determine when a node is updated, which of its predecessors should be removed from the acyclic
+# match skip-nodes set to allow a re-match of acyclic schemas.
+# Remember to update this number if you add new acyclic schemas that rely on successor edges that are more than
+# `_ACYCLIC_MEMO_RADIUS` hops away from the current node being matched.
 _ACYCLIC_MEMO_RADIUS = 3
 
 
-class LogUpdatingSet[T](set[T]):
+class CompanionSet[T](set[T]):
     """
-    A set that adds every added or removed element to another set.
+    A set that also updates another set when adding or removing elements.
     """
 
-    __slots__ = ("_updated",)
+    __slots__ = ("_companion",)
 
-    def __init__(self, updated: set[T]):
+    def __init__(self, companion: set[T]):
         super().__init__()
-        self._updated = updated
+        self._companion = companion
 
     def add(self, element: T, /) -> None:
         if element not in self:
             super().add(element)
-            self._updated.add(element)
+            self._companion.add(element)
 
     def discard(self, element: T, /) -> None:  # type: ignore[override]
         if element in self:
             super().discard(element)
-            self._updated.add(element)
+            self._companion.add(element)
 
     def remove(self, element: T, /) -> None:
         super().remove(element)
-        self._updated.add(element)
+        self._companion.add(element)
 
 
 class GraphChangedNotification(Exception):
@@ -159,13 +163,13 @@ class PhoenixStructurer(StructurerBase):
         self.whitelist_edges: set[tuple[int, int]] = set()
         # also whitelist certain nodes that are definitely header for switch-case constructs. they should not be merged
         # into another node before we successfully structure the entire switch-case.
-        self.switch_case_known_heads: set[Block | BaseNode] = LogUpdatingSet(self._updated_nodes)
+        self.switch_case_known_heads: set[Block | BaseNode] = CompanionSet(self._updated_nodes)
         # a cache of unstructured switch-case heads and dispatch nodes
         self._unstructured_switch_case_heads_and_dispatch_nodes: set[Block | BaseNode] | None = None
 
         # whitelist certain nodes that should be treated as a tail node for do-whiles. these nodes should not be
         # absorbed into other SequenceNodes
-        self.dowhile_known_tail_nodes: set = LogUpdatingSet(self._updated_nodes)
+        self.dowhile_known_tail_nodes: set = CompanionSet(self._updated_nodes)
 
         # loop head address -> successor address of each refined loop that has not been structured yet
         self._committed_loop_successors: dict[int, int] = {}
@@ -1640,7 +1644,7 @@ class PhoenixStructurer(StructurerBase):
 
         # We skip the nodes at which every acyclic schema failed until a nearby node is updated
         nodes_to_skip = self._acyclic_match_skip_nodes
-        self._update_acyclic_match_skip_nodes(full_graph)
+        self._acyclic_match_update_skipping_nodes(full_graph)
         for node in self._graph_helper.dfs_postorder_nodes_deterministic(head):
             should_skip = node in nodes_to_skip
             if should_skip and not self.is_debug:
@@ -1670,19 +1674,20 @@ class PhoenixStructurer(StructurerBase):
                 any_matches = True
                 break
             # A failed attempt may still register a switch head, so we only skip the node when nothing was updated
-            if not self._update_acyclic_match_skip_nodes(full_graph):
+            if not self._acyclic_match_update_skipping_nodes(full_graph):
                 nodes_to_skip.add(node)
 
         self._assert_graph_ok(self._region.graph, "Removed incorrect edges")
 
         return any_matches
 
-    def _update_acyclic_match_skip_nodes(self, full_graph_raw) -> bool:
+    def _acyclic_match_update_skipping_nodes(self, full_graph_raw) -> bool:
         """
-        Remove the nodes at which an acyclic schema may match again from `_acyclic_match_skip_nodes`. These nodes are
-        the updated nodes and their predecessors within `_ACYCLIC_MEMO_RADIUS` hops.
+        Remove nodes from `_acyclic_match_skip_nodes` so that these nodes can be re-matched against acyclic schemas.
+        These nodes are the updated nodes and their predecessors within `_ACYCLIC_MEMO_RADIUS` hops to the updated
+        nodes.
 
-        :return: True if any node was updated since the last call.
+        :return: True if any node was updated since the last call. False otherwise.
         """
         nodes_to_skip = self._acyclic_match_skip_nodes
         mgr = self._region.manager
