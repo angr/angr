@@ -1796,8 +1796,8 @@ impl BlockScanner {
                     }
                     let (to_outside, mut target_func_addr) =
                         self.branching_to_outside(ctx, b, t, jk, succs.len())?;
-                    if target_func_addr == b.func {
-                        // an indirect jump should be jumping to the start of a function instead of resuming the current one
+                    if jk == JK_BORING && target_func_addr == b.func && b.addr == b.func {
+                        // a function thunk is at the start of its function
                         target_func_addr = t;
                     }
                     let edge = FuncEdge::Transition {
@@ -1915,8 +1915,8 @@ impl BlockScanner {
                     }
                     let (to_outside, mut target_func_addr) =
                         self.branching_to_outside(ctx, b, t, jk, succs.len())?;
-                    if target_func_addr == b.func {
-                        // an indirect jump should be jumping to the start of a function instead of resuming the current one
+                    if jk == JK_BORING && target_func_addr == b.func && b.addr == b.func {
+                        // a function thunk is at the start of its function
                         target_func_addr = t;
                     }
                     let edge = FuncEdge::Transition {
