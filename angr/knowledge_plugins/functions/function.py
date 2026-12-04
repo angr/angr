@@ -2234,7 +2234,6 @@ class Function(Serializable):
     def has_cached_transition_graphs(self) -> bool:
         return self._transition_graph is not None or self._local_transition_graph is not None
 
-    @dirty_func
     def clear_cache(self) -> None:
         self._transition_graph = None
         self._local_transition_graph = None
