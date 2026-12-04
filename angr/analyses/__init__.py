@@ -12,7 +12,6 @@ from .cdg import CDG
 from .cfg import (
     CFG,
     CFGArchOptions,
-    CFGConcreteExecution,
     CFGEmulated,
     CFGFast,
     CFGFastSoot,
@@ -78,7 +77,6 @@ __all__ = (
     "BinaryOptimizer",
     "BoyScout",
     "CFGArchOptions",
-    "CFGConcreteExecution",
     "CFGEmulated",
     "CFGFast",
     "CFGFastSoot",
