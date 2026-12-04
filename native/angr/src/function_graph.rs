@@ -801,6 +801,13 @@ impl FunctionGraph {
             .collect()
     }
 
+    /// `(src, dst)` pairs of the edges of the local (intra-function) view.
+    pub fn local_edges(&self) -> Vec<(u32, u32)> {
+        self.edge_pairs()
+            .filter(|(u, v)| self.edges[&(*u, *v)].is_local())
+            .collect()
+    }
+
     pub fn edges_of_kind(&self, kind: EdgeKind) -> Vec<(u32, u32)> {
         self.edge_pairs()
             .filter(|(u, v)| {

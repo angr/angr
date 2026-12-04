@@ -2,6 +2,7 @@ pub mod ailment;
 pub mod automaton;
 pub mod cfg_graph;
 pub mod claripy;
+pub mod fact_collector;
 pub mod function_graph;
 pub mod fuzzer;
 pub mod graph_utils;
@@ -55,6 +56,13 @@ fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "angr.rustylib",
         "cfg_graph",
         cfg_graph::cfg_graph,
+    )?;
+    import_submodule(
+        m.py(),
+        m,
+        "angr.rustylib",
+        "fact_collector",
+        fact_collector::fact_collector,
     )?;
     import_submodule(
         m.py(),
