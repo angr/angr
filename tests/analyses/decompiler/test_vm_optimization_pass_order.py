@@ -7,8 +7,15 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 import unittest
 
 import angr
-from angr.analyses.decompiler.optimization_passes import ALL_OPTIMIZATION_PASSES, DuplicateBranchMerger
-from angr.analyses.decompiler.presets import DECOMPILATION_PRESETS
+from angr.analyses.decompiler.optimization_passes import (
+    ALL_OPTIMIZATION_PASSES,
+    VM_OPTIMIZATION_PASSES,
+    DuplicateBranchMerger,
+    InlinedStrlenSimplifier,
+    ReturnDeduplicator,
+)
+from angr.analyses.decompiler.presets import DECOMPILATION_PRESETS, DecompilationPreset
+from angr.analyses.decompiler.presets.vm import vm_preset
 
 # the optimization passes of a VM deobfuscation run on AMD64, in order
 VM_PASSES = {
@@ -166,7 +173,7 @@ class TestVMOptimizationPassOrder(unittest.TestCase):
         cls.project = angr.load_shellcode(b"\x31\xc0\xc3", "AMD64")
         cls.cfg = cls.project.analyses.CFGFast(normalize=True)
 
-    def _passes(self, preset: str, vm_deobfuscation: bool) -> list[str]:
+    def _passes(self, preset: str | DecompilationPreset, vm_deobfuscation: bool) -> list[str]:
         dec = self.project.analyses.Decompiler(
             self.cfg.functions[0], cfg=self.cfg.model, preset=preset, vm_deobfuscation=vm_deobfuscation, decompile=False
         )
@@ -177,9 +184,29 @@ class TestVMOptimizationPassOrder(unittest.TestCase):
             assert self._passes(preset, True) == expected, preset
         assert self._passes("default", True) == VM_PASSES["fast"]
 
+    def test_vm_preset_is_the_default_preset_of_vm_runs(self):
+        assert self._passes("vm", False) == VM_PASSES["fast"]
+        assert self._passes("vm", True) == VM_PASSES["fast"]
+        for preset, expected in VM_PASSES.items():
+            assert self._passes(vm_preset(DECOMPILATION_PRESETS[preset]), False) == expected, preset
+
+    def test_vm_preset_follows_passes_registered_later(self):
+        base = DecompilationPreset("base", [ReturnDeduplicator])
+        derived = vm_preset(base)
+        assert vm_preset(derived) is derived
+        base.opt_passes.append(InlinedStrlenSimplifier)
+        assert derived.opt_passes == [
+            ReturnDeduplicator,
+            DuplicateBranchMerger,
+            InlinedStrlenSimplifier,
+            *VM_OPTIMIZATION_PASSES,
+        ]
+
     def test_stock_runs_do_not_merge_duplicate_branches(self):
         assert DuplicateBranchMerger not in ALL_OPTIMIZATION_PASSES
         for name, preset in DECOMPILATION_PRESETS.items():
+            if name == "vm":
+                continue
             assert DuplicateBranchMerger not in preset.opt_passes, name
             assert "DuplicateBranchMerger" not in self._passes(name, False), name
 

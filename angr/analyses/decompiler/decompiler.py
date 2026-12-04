@@ -44,7 +44,6 @@ from .edits import (
 )
 from .known_patterns import resolve_pattern_selection
 from .notes import DecompilationNote
-from .optimization_passes import VM_OPTIMIZATION_PASSES
 from .optimization_passes.optimization_pass import OptimizationPassStage
 from .peephole_optimizations.vm import vm_peephole_optimizations
 from .presets import DECOMPILATION_PRESETS, DecompilationPreset
@@ -252,50 +251,15 @@ class Decompiler(Analysis):
                 preset = DECOMPILATION_PRESETS["default"]
             if not isinstance(preset, DecompilationPreset):
                 raise TypeError('"preset" must be a DecompilationPreset instance')
-            if vm_deobfuscation:
-                preset = vm_preset(preset)
-            self._optimization_passes = preset.get_optimization_passes(
+            # `vm_deobfuscation` selects the VM preset that derives from `preset`
+            self._optimization_passes = (vm_preset(preset) if vm_deobfuscation else preset).get_optimization_passes(
                 self.project.arch, self.project.simos.name, disable_opts=disable_opts
             )
-            if vm_deobfuscation:
-                # A devirtualized body stores VM constants to its frame. We do not turn these stores into string or
-                # memory calls, because the calls outlive stack dead-store elimination.
-                from .optimization_passes import (  # pylint:disable=import-outside-toplevel
-                    InlinedMemcpySimplifier,
-                    InlinedMemcpySimplifierLate,
-                    InlinedMemsetSimplifier,
-                    InlinedMemsetSimplifierLate,
-                    InlinedStrcpySimplifier,
-                    InlinedStrcpySimplifierLate,
-                    InlinedWcscpySimplifier,
-                    InlinedWcscpySimplifierLate,
-                )
-
-                vm_skipped = {
-                    InlinedMemcpySimplifier,
-                    InlinedMemcpySimplifierLate,
-                    InlinedMemsetSimplifier,
-                    InlinedMemsetSimplifierLate,
-                    InlinedStrcpySimplifier,
-                    InlinedStrcpySimplifierLate,
-                    InlinedWcscpySimplifier,
-                    InlinedWcscpySimplifierLate,
-                }
-                self._optimization_passes = [p for p in self._optimization_passes if p not in vm_skipped]
 
         if self._flavor == Flavors.RUST_FLAVOR:
             self._optimization_passes.extend(get_rust_optimization_passes())
         elif self._flavor == Flavors.GO_FLAVOR:
             self._optimization_passes.extend(get_go_optimization_passes())
-        if vm_deobfuscation:
-            self._optimization_passes = [
-                *self._optimization_passes,
-                *(
-                    p
-                    for p in VM_OPTIMIZATION_PASSES
-                    if p not in self._optimization_passes and p not in (disable_opts or ())
-                ),
-            ]
 
         l.debug("Get %d optimization passes for the current binary.", len(self._optimization_passes))
         self._sp_tracker_track_memory = sp_tracker_track_memory

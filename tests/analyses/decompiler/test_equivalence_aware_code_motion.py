@@ -255,8 +255,8 @@ class TestEquivalenceAwareCodeMotion(unittest.TestCase):
         assert not stmts[1].is_phi_assignment and stmts[1].dst.varid == 50
 
     def test_pass_only_runs_under_vm_deobfuscation(self):
-        for preset in DECOMPILATION_PRESETS.values():
-            assert EquivalenceAwareCodeMotionOptimization not in preset.opt_passes
+        for name, preset in DECOMPILATION_PRESETS.items():
+            assert (EquivalenceAwareCodeMotionOptimization in preset.opt_passes) == (name == "vm")
         assert EquivalenceAwareCodeMotionOptimization in VM_OPTIMIZATION_PASSES
         assert name_to_pass("EquivalenceAwareCodeMotionOptimization") is EquivalenceAwareCodeMotionOptimization
 
