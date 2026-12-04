@@ -673,7 +673,7 @@ def _find_soft_reads(
                         new = _HARD
                         break
                     new |= target_sinks
-            if (new is _HARD or new != current_sinks) and new != current_sinks:
+            if new != current_sinks:
                 sinks[varid] = new
                 changed = True
 
