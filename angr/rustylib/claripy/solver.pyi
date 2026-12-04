@@ -50,7 +50,7 @@ class Solver:
     def eval_unique(
         self,
         expr: Base,
-        extra_constraints: Sequence[_BoolLike] | None = None,
+        extra_constraints: Sequence[Bool | bool] | None = None,
         exact: bool | None = None,
     ) -> list[Any]: ...
     def batch_eval(
