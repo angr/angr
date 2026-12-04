@@ -46,6 +46,7 @@ from angr.analyses.decompiler.utils import (
 )
 from angr.knowledge_plugins.cfg import IndirectJump, IndirectJumpType
 from angr.utils.ail import is_head_controlled_loop_block, is_phi_assignment
+from angr.utils.companionset import CompanionSet
 from angr.utils.constants import SWITCH_MISSING_DEFAULT_NODE_ADDR
 from angr.utils.graph import (
     DirectedGraphHelper,
@@ -70,32 +71,6 @@ _DEBUG = False
 # Remember to update this number if you add new acyclic schemas that rely on successor edges that are more than
 # `_ACYCLIC_MEMO_RADIUS` hops away from the current node being matched.
 _ACYCLIC_MEMO_RADIUS = 3
-
-
-class CompanionSet[T](set[T]):
-    """
-    A set that also updates another set when adding or removing elements.
-    """
-
-    __slots__ = ("_companion",)
-
-    def __init__(self, companion: set[T]):
-        super().__init__()
-        self._companion = companion
-
-    def add(self, element: T, /) -> None:
-        if element not in self:
-            super().add(element)
-            self._companion.add(element)
-
-    def discard(self, element: T, /) -> None:  # type: ignore[override]
-        if element in self:
-            super().discard(element)
-            self._companion.add(element)
-
-    def remove(self, element: T, /) -> None:
-        super().remove(element)
-        self._companion.add(element)
 
 
 class GraphChangedNotification(Exception):
