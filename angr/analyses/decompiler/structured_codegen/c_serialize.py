@@ -54,6 +54,7 @@ from .c import (
     CIfElse,
     CIncompleteSwitchCase,
     CIndexedVariable,
+    CKeptCast,
     CLabel,
     CMultiStatementExpression,
     CRegister,
@@ -988,6 +989,7 @@ def _parse_cswitch(pb, ctx):
     obj.switch = ctx.resolve(body.switch_id)
     obj.cases = [(_parse_case_ids(e), ctx.resolve(e.statements_id)) for e in body.cases]
     obj.default = ctx.resolve(body.default_id) if body.HasField("default_id") else None
+    obj.switch_bits = None
     return obj
 
 
@@ -1484,6 +1486,10 @@ def register_all() -> None:
     _register(CUnaryOp, codegen_pb2.CCK_UNARY_OP, _ser_cunop, _parse_cunop)
     _register(CBinaryOp, codegen_pb2.CCK_BINARY_OP, _ser_cbinop, _parse_cbinop)
     _register(CTypeCast, codegen_pb2.CCK_TYPE_CAST, _ser_ctypecast, _parse_ctypecast)
+    # Only MakeTypecastsImplicit tells a CKeptCast from a CTypeCast, and it does not run on a parsed codegen, so we
+    # store a CKeptCast as a CTypeCast
+    _SERIALIZE_KIND_BY_CLASS[CKeptCast] = codegen_pb2.CCK_TYPE_CAST
+    _SERIALIZERS[CKeptCast] = _ser_ctypecast
     _register(CReinterpret, codegen_pb2.CCK_REINTERPRET, _ser_creinterpret, _parse_creinterpret)
     _register(CITE, codegen_pb2.CCK_ITE, _ser_cite, _parse_cite)
     _register(CMultiStatementExpression, codegen_pb2.CCK_MULTI_STATEMENT_EXPRESSION, _ser_cmulti, _parse_cmulti)
