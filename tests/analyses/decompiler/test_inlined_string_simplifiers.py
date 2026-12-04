@@ -23,14 +23,16 @@ from angr.ailment.expression import (
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, SideEffectStatement, Store
 from angr.analyses.decompiler.optimization_passes.inlined_strcpy_simplifier import (
-    InlinedGlobalStrcpySimplifier,
     InlinedStrcpySimplifier,
     InlinedStrcpySimplifierLate,
 )
 from angr.analyses.decompiler.optimization_passes.inlined_wcscpy_simplifier import (
-    InlinedGlobalWcscpySimplifier,
     InlinedWcscpySimplifier,
     InlinedWcscpySimplifierLate,
+)
+from angr.analyses.decompiler.optimization_passes.vm_inlined_global_string_simplifiers import (
+    InlinedGlobalStrcpySimplifier,
+    InlinedGlobalWcscpySimplifier,
 )
 from angr.analyses.decompiler.variable_map import variable_map_of
 

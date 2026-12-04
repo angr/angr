@@ -46,7 +46,7 @@ from .known_patterns import resolve_pattern_selection
 from .notes import DecompilationNote
 from .optimization_passes import VM_OPTIMIZATION_PASSES
 from .optimization_passes.optimization_pass import OptimizationPassStage
-from .peephole_optimizations import vm_peephole_optimizations
+from .peephole_optimizations.vm import vm_peephole_optimizations
 from .presets import DECOMPILATION_PRESETS, DecompilationPreset
 from .region_identifier import RegionIdentifier
 from .region_simplifiers.conditional_update import ConditionalUpdateUnfolder

@@ -428,17 +428,6 @@ class InlinedStrcpySimplifier(InlinedStringCopySimplifierBase):
         return None
 
 
-class InlinedGlobalStrcpySimplifier(InlinedStrcpySimplifier):
-    """
-    InlinedStrcpySimplifier that only handles concrete destination addresses.
-    We use it on devirtualized code, where frame stores hold VM constants.
-    """
-
-    ONLY_GLOBAL_DESTINATIONS = True
-    _fold_global_stores = True
-    NAME = "Simplify inlined strcpy to globals"
-
-
 class InlinedStrcpySimplifierLate(InlinedStrcpySimplifier):
     """
     Same as InlinedStrcpySimplifier but runs after SSA level 1 transformation.

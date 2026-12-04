@@ -16,9 +16,9 @@ from angr.utils.ail import is_side_effect_free
 
 from .and_mask_pruning import _bool_times_const, _pow2_operand, bit_support
 from .base import PeepholeOptimizationExprBase
-from .constant_derefs import ReadOnlyConstantDereferences
 from .flags_word_bit import VVarDefReader, _BitReader, _pure_vvars, frame_regs
 from .masked_insert import _extract_shift, _insert_shift, _visibly_fp
+from .vm_constant_derefs import ReadOnlyConstantDereferences
 
 
 def _mask(bits: int) -> int:

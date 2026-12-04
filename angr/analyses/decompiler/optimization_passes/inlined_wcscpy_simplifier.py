@@ -685,17 +685,6 @@ class InlinedWcscpySimplifier(InlinedStringCopySimplifierBase):
         return None
 
 
-class InlinedGlobalWcscpySimplifier(InlinedWcscpySimplifier):
-    """
-    InlinedWcscpySimplifier that only handles concrete destination addresses.
-    We use it on devirtualized code, where frame stores hold VM constants.
-    """
-
-    ONLY_GLOBAL_DESTINATIONS = True
-    _fold_global_stores = True
-    NAME = "Simplify inlined wcscpy to globals"
-
-
 class InlinedWcscpySimplifierLate(InlinedWcscpySimplifier):
     """
     Same as InlinedWcscpySimplifier but runs after SSA level 1 transformation.

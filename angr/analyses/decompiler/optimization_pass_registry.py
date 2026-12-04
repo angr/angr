@@ -13,7 +13,8 @@ def _known_passes() -> dict[str, type]:
     from angr.rust.optimization_passes import get_rust_optimization_passes
 
     from .optimization_passes import ALL_OPTIMIZATION_PASSES, VM_OPTIMIZATION_PASSES
-    from .peephole_optimizations import ALL_PEEPHOLE_OPTS, VM_PEEPHOLE_OPTS
+    from .peephole_optimizations import ALL_PEEPHOLE_OPTS
+    from .peephole_optimizations.vm import VM_PEEPHOLE_OPTS
     from .vm_optimization_passes import VM_PRESET_OPTIMIZATION_PASSES
 
     # the flavor-specific passes are not in ALL_OPTIMIZATION_PASSES: the decompiler appends them by binary language

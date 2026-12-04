@@ -24,7 +24,7 @@ from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, ConditionalJump, Jump
 from angr.analyses.decompiler.optimization_pass_registry import name_to_pass
 from angr.analyses.decompiler.optimization_passes import VM_OPTIMIZATION_PASSES
-from angr.analyses.decompiler.optimization_passes.code_motion import (
+from angr.analyses.decompiler.optimization_passes.vm_equivalent_definition_sinker import (
     EquivalenceAwareCodeMotionOptimization,
     EquivalentDefinitionSinker,
 )

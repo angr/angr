@@ -35,8 +35,8 @@ from .peephole_optimizations import (
     PeepholeOptimizationExprBase,
     PeepholeOptimizationMultiStmtBase,
     PeepholeOptimizationStmtBase,
-    with_vm_peepholes,
 )
+from .peephole_optimizations.vm import with_vm_peepholes
 from .utils import (
     _PeepholeExprsWalker,
     build_stmt_opts_by_kind,

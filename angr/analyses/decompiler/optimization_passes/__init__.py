@@ -10,7 +10,7 @@ from angr.analyses import decompiler
 from .base_ptr_save_simplifier import BasePointerSaveSimplifier
 from .call_stmt_rewriter import CallStatementRewriter
 from .cmpf_value_lowering import CmpFValueLowering
-from .code_motion import CodeMotionOptimization, EquivalenceAwareCodeMotionOptimization
+from .code_motion import CodeMotionOptimization
 from .condition_constprop import ConditionConstantPropagation
 from .const_derefs import ConstantDereferencesSimplifier
 from .const_prop_reverter import ConstPropOptReverter
@@ -34,18 +34,10 @@ from .float128_pair_coalescer import Float128PairCoalescer
 from .fp_negation import FpNegation
 from .inlined_memcpy_simplifier import InlinedMemcpySimplifier, InlinedMemcpySimplifierLate
 from .inlined_memset_simplifier import InlinedMemsetSimplifier, InlinedMemsetSimplifierLate
-from .inlined_strcpy_simplifier import (
-    InlinedGlobalStrcpySimplifier,
-    InlinedStrcpySimplifier,
-    InlinedStrcpySimplifierLate,
-)
+from .inlined_strcpy_simplifier import InlinedStrcpySimplifier, InlinedStrcpySimplifierLate
 from .inlined_string_transformation_simplifier import InlinedStringTransformationSimplifier
 from .inlined_strlen_simplifier import InlinedStrlenSimplifier
-from .inlined_wcscpy_simplifier import (
-    InlinedGlobalWcscpySimplifier,
-    InlinedWcscpySimplifier,
-    InlinedWcscpySimplifierLate,
-)
+from .inlined_wcscpy_simplifier import InlinedWcscpySimplifier, InlinedWcscpySimplifierLate
 from .insert_extract_reverter import InsertExtractReverter
 from .ireg_replacer import IRegReplacer
 from .ite_expr_converter import ITEExprConverter
@@ -73,6 +65,8 @@ from .static_vvar_rewriter import StaticVVarRewriter
 from .switch_default_case_duplicator import SwitchDefaultCaseDuplicator
 from .switch_reused_entry_rewriter import SwitchReusedEntryRewriter
 from .tag_slicer import TagSlicer
+from .vm_equivalent_definition_sinker import EquivalenceAwareCodeMotionOptimization
+from .vm_inlined_global_string_simplifiers import InlinedGlobalStrcpySimplifier, InlinedGlobalWcscpySimplifier
 from .win_stack_canary_simplifier import WinStackCanarySimplifier
 from .x86_gcc_getpc_simplifier import X86GccGetPcSimplifier
 from .x87_fprem_loop import X87FpremLoopSimplifier

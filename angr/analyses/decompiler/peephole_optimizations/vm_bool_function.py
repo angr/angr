@@ -17,10 +17,10 @@ from angr.analyses.decompiler.ccall_rewriters.flags_word import FlagsWordBuilder
 from angr.utils.ail import BlockDefs
 
 from .base import PeepholeOptimizationExprBase, skip_side_effects
-from .constant_derefs import ReadOnlyConstantDereferences
 from .known_bits import block_defs_resolver, known_bits
 from .masked_insert import _extract_shift
 from .vm_bool_select import _eval_binop, _mask, _signed, same_value
+from .vm_constant_derefs import ReadOnlyConstantDereferences
 
 _MAX_NODES = 4096
 _MAX_DEPTH = 64
