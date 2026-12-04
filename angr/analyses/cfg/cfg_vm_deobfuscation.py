@@ -795,42 +795,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
 
         self._analyze()
 
-    def remove_cycles(self):
-        """
-        Forces graph to become acyclic, removes all loop back edges and edges between overlapped loop headers and their
-        successors.
-        """
-        # loop detection
-        # only detect loops after potential graph normalization
-        if not self._loop_back_edges:
-            l.debug("Detecting loops...")
-            self._detect_loops()
-
-        l.debug("Removing cycles...")
-        l.debug("There are %d loop back edges.", len(self._loop_back_edges))
-        l.debug("And there are %d overlapping loop headers.", len(self._overlapped_loop_headers))
-        # First break all detected loops
-        for b1, b2 in self._loop_back_edges:
-            if self._graph.has_edge(b1, b2):
-                l.debug("Removing loop back edge %s -> %s", b1, b2)
-                self._graph.remove_edge(b1, b2)
-        # Then remove all outedges from overlapped loop headers
-        for b in self._overlapped_loop_headers:
-            successors = self._graph.successors(b)
-            for succ in successors:
-                self._graph.remove_edge(b, succ)
-                l.debug("Removing partial loop header edge %s -> %s", b, succ)
-
-    def downsize(self):
-        """
-        Remove saved states from all CFGNodes to reduce memory usage.
-
-        :return: None
-        """
-
-        for cfg_node in self._nodes.values():
-            cfg_node.downsize()
-
     def unroll_loops(self, max_loop_unrolling_times):
         """
         Unroll loops for each function. The resulting CFG may still contain loops due to recursion, function calls, etc.
@@ -1007,91 +971,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
 
         self.model.graph = graph_copy
 
-    def immediate_dominators(self, start, target_graph=None):
-        """
-        Get all immediate dominators of sub graph from given node upwards.
-
-        :param str start: id of the node to navigate forwards from.
-        :param networkx.classes.digraph.DiGraph target_graph: graph to analyse, default is self.graph.
-
-        :return: each node of graph as index values, with element as respective node's immediate dominator.
-        :rtype: dict
-        """
-        return self._immediate_dominators(start, target_graph=target_graph, reverse_graph=False)
-
-    def immediate_postdominators(self, end, target_graph=None):
-        """
-        Get all immediate postdominators of sub graph from given node upwards.
-
-        :param str start: id of the node to navigate forwards from.
-        :param networkx.classes.digraph.DiGraph target_graph: graph to analyse, default is self.graph.
-
-        :return: each node of graph as index values, with element as respective node's immediate dominator.
-        :rtype: dict
-        """
-        return self._immediate_dominators(end, target_graph=target_graph, reverse_graph=True)
-
-    def remove_fakerets(self):
-        """
-        Get rid of fake returns (i.e., Ijk_FakeRet edges) from this CFG
-
-        :return: None
-        """
-        fakeret_edges = [
-            (src, dst) for src, dst, data in self.graph.edges(data=True) if data["jumpkind"] == "Ijk_FakeRet"
-        ]
-        self.graph.remove_edges_from(fakeret_edges)
-
-    def get_topological_order(self, cfg_node):
-        """
-        Get the topological order of a CFG Node.
-
-        :param cfg_node: A CFGNode instance.
-        :return: An integer representing its order, or None if the CFGNode does not exist in the graph.
-        """
-
-        if not self._quasi_topological_order:
-            self._quasi_topological_sort()
-
-        return self._quasi_topological_order.get(cfg_node, None)
-
-    def get_subgraph(self, starting_node, block_addresses):
-        """
-        Get a sub-graph out of a bunch of basic block addresses.
-
-        :param CFGNode starting_node: The beginning of the subgraph
-        :param iterable block_addresses: A collection of block addresses that should be included in the subgraph if
-                                        there is a path between `starting_node` and a CFGNode with the specified
-                                        address, and all nodes on the path should also be included in the subgraph.
-        :return: A new CFG that only contain the specific subgraph.
-        :rtype: CFGVMDeobfuscation
-        """
-
-        graph = networkx.DiGraph()
-
-        if starting_node not in self.graph:
-            raise AngrCFGError(
-                f'get_subgraph(): the specified "starting_node" {starting_node} does not exist in the current CFG.'
-            )
-
-        addr_set = set(block_addresses)
-
-        graph.add_node(starting_node)
-        queue = [starting_node]
-
-        while queue:
-            node = queue.pop()
-            for _, dst, data in self.graph.out_edges([node], data=True):
-                if dst not in graph and dst.addr in addr_set:
-                    graph.add_edge(node, dst, **data)
-                    queue.append(dst)
-
-        cfg = self.copy()
-        cfg._graph = graph
-        cfg._starts = (starting_node.addr,)
-
-        return cfg
-
     def get_function_subgraph(self, start, max_call_depth=None):
         """
         Get a sub-graph of a certain function.
@@ -1168,29 +1047,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
     #
     # Properties
     #
-
-    @property
-    def unresolvables(self):
-        """
-        Get those SimRuns that have non-resolvable exits.
-
-        :return:    A set of SimRuns
-        :rtype:     set
-        """
-        return self._unresolvable_runs
-
-    @property
-    def deadends(self):
-        """
-        Get all CFGNodes that has an out-degree of 0
-
-        :return: A list of CFGNode instances
-        :rtype:  list
-        """
-        if self.graph is None:
-            raise AngrCFGError("CFG hasn't been generated yet.")
-
-        return [i for i in self.graph if self.graph.out_degree(i) == 0]
 
     #
     # Private methods
@@ -4010,25 +3866,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
 
         return self.model.get_node(node_key)
 
-    def _graph_add_edge(self, src_node_key, dst_node_key, **kwargs):
-        """
-
-        :param src_node_key:
-        :param dst_node_key:
-        :param jumpkind:
-        :param exit_stmt_idx:
-        :return:
-        """
-
-        dst_node = self._graph_get_node(dst_node_key, terminator_for_nonexistent_node=True)
-
-        if src_node_key is None:
-            self.graph.add_node(dst_node)
-
-        else:
-            src_node = self._graph_get_node(src_node_key, terminator_for_nonexistent_node=True)
-            self.graph.add_edge(src_node, dst_node, **kwargs)
-
     def _update_function_transition_graph(
         self, src_node_key, dst_node_key, jumpkind="Ijk_Boring", ins_addr=None, stmt_idx=None, confirmed=None
     ):
@@ -4168,31 +4005,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
                 callsites = caller.transition_graph.predecessors(callee_func)
                 for callsite in callsites:
                     caller.add_call_site(callsite.addr, callee_func.addr, None)
-
-    def _add_additional_edges(self, input_state, sim_successors, cfg_node, successors):
-        """
-
-        :return:
-        """
-
-        # If we have additional edges for this block, add them in
-        addr = cfg_node.addr
-
-        if addr in self._additional_edges:
-            dests = self._additional_edges[addr]
-            for dst in dests:
-                if sim_successors.sort == "IRSB":
-                    base_state = sim_successors.all_successors[0].copy()
-                else:
-                    # We try to use the first successor. If the SimProcedure doesn't have any successor (e.g. it's a
-                    # PathTerminator), we use its input state instead.
-                    base_state = successors[0].copy() if successors else input_state
-                base_state.ip = dst
-                # TODO: Allow for sp adjustments
-                successors.append(base_state)
-                l.debug("Additional jump target %#x for block %s is appended.", dst, sim_successors.description)
-
-        return successors
 
     def _filter_insane_successors(self, successors):
         """
