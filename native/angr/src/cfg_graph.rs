@@ -2,8 +2,8 @@
 //!
 //! Exposed as `angr.rustylib.cfg_graph.CfgGraph`. Nodes are `(addr, size)` keys; the owning Python `SpillingCFG`
 //! maps its block keys onto node ids. The graph is partitioned into address-window segments (`addr >> shift`);
-//! a node id packs `(segment slot, local index)` into one u64. Each segment is a self-contained petgraph
-//! `StableDiGraph`: an edge whose endpoints lie in two segments is stored in both, the foreign endpoint being
+//! a node id packs `(segment slot, local index)` into one u64. Each segment is a self-contained
+//! `SegGraph`: an edge whose endpoints lie in two segments is stored in both, the foreign endpoint being
 //! represented by a proxy node keyed by its id, so that every query needs only the node's own segment.
 //!
 //! Segments can be paged: with a backend attached, resident segments are kept under a byte budget (LRU), dirty
@@ -17,10 +17,6 @@
 //! strings and manually supplied block bytes live in per-segment side tables. The Python `CFGNode` is a view over
 //! the record.
 
-use petgraph::Direction::{Incoming, Outgoing};
-use petgraph::graph::{EdgeIndex, NodeIndex};
-use petgraph::stable_graph::StableDiGraph;
-use petgraph::visit::{EdgeIndexable, EdgeRef, NodeIndexable};
 use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::intern;
 use pyo3::prelude::*;
@@ -33,9 +29,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::Instant;
 
-// Only its tests use it so far.
-#[cfg(test)]
 mod seg_graph;
+
+use seg_graph::{IN, OUT, SegGraph};
 
 const FORMAT_VERSION: u8 = 3;
 /// Version 2 blobs (graph structure only, node fields kept elsewhere) are upgraded on load.
@@ -66,7 +62,7 @@ pub const DEFAULT_WINDOW_SHIFT: u32 = 20;
 
 // --- records -----------------------------------------------------------------------------------
 
-/// Presence bits as a fieldless enum so that `Option<EdgeRec>` (petgraph's slot type) gets a niche.
+/// Presence bits as a fieldless enum so that `Option<EdgeRec>` gets a niche.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Present {
@@ -313,11 +309,6 @@ fn split_id(id: u64) -> (u32, u32) {
     ((id >> 32) as u32, id as u32)
 }
 
-#[inline]
-fn nx(local: u32) -> NodeIndex<u32> {
-    NodeIndex::new(local as usize)
-}
-
 // --- errors ------------------------------------------------------------------------------------
 
 #[derive(Debug)]
@@ -482,7 +473,7 @@ impl SegmentBackend for PyBackend {
 
 #[derive(Clone, Default)]
 struct Segment {
-    g: StableDiGraph<NodeRec, EdgeRec, u32>,
+    g: SegGraph<NodeRec>,
     /// addr_lo -> first live node at that address (chained through `NodeRec::Live::next_at_addr`).
     by_addr: FxHashMap<u32, u32>,
     /// Foreign node id -> proxy local index.
@@ -522,6 +513,7 @@ impl Segment {
         let (nc, ec) = self.g.capacity();
         nc * 56
             + ec * 32
+            + self.g.wide_capacity() * 16
             + self.by_addr.capacity() * 12
             + self.proxy_of.capacity() * 16
             + self.ins_pool.capacity()
@@ -534,33 +526,33 @@ impl Segment {
     }
 
     fn flags(&self, local: u32) -> u16 {
-        match self.g.node_weight(nx(local)) {
+        match self.g.node(local) {
             Some(NodeRec::Live { flags, .. }) => *flags,
             _ => unreachable!("not a live node"),
         }
     }
 
     fn update_flags(&mut self, local: u32, f: impl FnOnce(u16) -> u16) {
-        if let Some(NodeRec::Live { flags, .. }) = self.g.node_weight_mut(nx(local)) {
+        if let Some(NodeRec::Live { flags, .. }) = self.g.node_mut(local) {
             *flags = f(*flags);
         }
     }
 
     fn func(&self, local: u32) -> Option<u64> {
-        match self.g.node_weight(nx(local)) {
+        match self.g.node(local) {
             Some(NodeRec::Live { func, .. }) if *func != NO_FUNC => Some(*func),
             _ => None,
         }
     }
 
     fn set_func(&mut self, local: u32, value: Option<u64>) {
-        if let Some(NodeRec::Live { func, .. }) = self.g.node_weight_mut(nx(local)) {
+        if let Some(NodeRec::Live { func, .. }) = self.g.node_mut(local) {
             *func = value.unwrap_or(NO_FUNC);
         }
     }
 
     fn ins(&self, local: u32) -> (u64, &[u8]) {
-        match self.g.node_weight(nx(local)) {
+        match self.g.node(local) {
             Some(NodeRec::Live {
                 ins_off,
                 ins_len,
@@ -581,7 +573,7 @@ impl Segment {
         }
         let off = if cur.len() >= sizes.len() {
             // reuse the slice in place
-            let off = match self.g.node_weight(nx(local)) {
+            let off = match self.g.node(local) {
                 Some(NodeRec::Live { ins_off, .. }) => *ins_off,
                 _ => unreachable!(),
             };
@@ -597,7 +589,7 @@ impl Segment {
             ins_len,
             ins_base,
             ..
-        }) = self.g.node_weight_mut(nx(local))
+        }) = self.g.node_mut(local)
         {
             *ins_off = off;
             *ins_len = sizes.len() as u32;
@@ -635,7 +627,7 @@ impl Segment {
         let flags = pack_flags(call_dst, f);
         if let Some(NodeRec::Live {
             func, flags: fl, ..
-        }) = self.g.node_weight_mut(nx(local))
+        }) = self.g.node_mut(local)
         {
             *func = f.func.unwrap_or(NO_FUNC);
             *fl = flags;
@@ -677,7 +669,7 @@ impl Segment {
     }
 
     fn live(&self, local: u32) -> Option<&NodeRec> {
-        match self.g.node_weight(nx(local)) {
+        match self.g.node(local) {
             Some(n @ NodeRec::Live { .. }) => Some(n),
             _ => None,
         }
@@ -688,7 +680,7 @@ impl Segment {
     }
 
     fn live_fields(&self, local: u32) -> (u32, i32, u32, bool) {
-        match self.g.node_weight(nx(local)) {
+        match self.g.node(local) {
             Some(NodeRec::Live {
                 addr_lo,
                 size,
@@ -711,14 +703,14 @@ impl Segment {
     }
 
     fn next_at_addr(&self, local: u32) -> u32 {
-        match self.g.node_weight(nx(local)) {
+        match self.g.node(local) {
             Some(NodeRec::Live { next_at_addr, .. }) => *next_at_addr,
             _ => NIL,
         }
     }
 
     fn set_next_at_addr(&mut self, local: u32, value: u32) {
-        if let Some(NodeRec::Live { next_at_addr, .. }) = self.g.node_weight_mut(nx(local)) {
+        if let Some(NodeRec::Live { next_at_addr, .. }) = self.g.node_mut(local) {
             *next_at_addr = value;
         }
     }
@@ -789,55 +781,51 @@ impl Segment {
             return p;
         }
         let (slot, local) = split_id(foreign);
-        let p = self.g.add_node(NodeRec::Proxy { slot, local }).index() as u32;
+        let p = self.g.add_node(NodeRec::Proxy { slot, local });
         self.proxy_of.insert(foreign, p);
         p
     }
 
     /// Drop a proxy that no edge uses any more.
     fn gc_proxy(&mut self, p: u32) {
-        if let Some(NodeRec::Proxy { slot, local }) = self.g.node_weight(nx(p)).copied()
-            && self.g.neighbors_undirected(nx(p)).next().is_none()
+        if let Some(NodeRec::Proxy { slot, local }) = self.g.node(p).copied()
+            && !self.g.has_edges(p)
         {
-            self.g.remove_node(nx(p));
+            self.g.remove_node(p);
             self.proxy_of.remove(&node_id(slot, local));
         }
     }
 
     /// Resolve a neighbour local index to a node id, given this segment's slot.
     fn id_of_local(&self, slot: u32, local: u32) -> u64 {
-        match self.g.node_weight(nx(local)) {
+        match self.g.node(local) {
             Some(NodeRec::Proxy { slot: s, local: l }) => node_id(*s, *l),
             _ => node_id(slot, local),
         }
     }
 
-    /// Successor locals in insertion order (petgraph lists are newest-first).
+    /// Successor locals in insertion order (the lists are newest-first).
     fn out_locals(&self, local: u32) -> Vec<u32> {
-        let mut v: Vec<u32> = self
-            .g
-            .edges_directed(nx(local), Outgoing)
-            .map(|e| e.target().index() as u32)
-            .collect();
+        let mut v: Vec<u32> = self.g.edges(local, OUT).map(|e| e.dst).collect();
         v.reverse();
         v
     }
 
     fn in_locals(&self, local: u32) -> Vec<u32> {
-        let mut v: Vec<u32> = self
-            .g
-            .edges_directed(nx(local), Incoming)
-            .map(|e| e.source().index() as u32)
-            .collect();
+        let mut v: Vec<u32> = self.g.edges(local, IN).map(|e| e.src).collect();
         v.reverse();
         v
+    }
+
+    fn edge_rec(&self, e: u32) -> EdgeRec {
+        self.g.rec(e).expect("live edge")
     }
 
     fn out_with_rec(&self, local: u32) -> Vec<(u32, EdgeRec)> {
         let mut v: Vec<(u32, EdgeRec)> = self
             .g
-            .edges_directed(nx(local), Outgoing)
-            .map(|e| (e.target().index() as u32, *e.weight()))
+            .edges(local, OUT)
+            .map(|e| (e.dst, self.edge_rec(e.id)))
             .collect();
         v.reverse();
         v
@@ -846,23 +834,22 @@ impl Segment {
     fn in_with_rec(&self, local: u32) -> Vec<(u32, EdgeRec)> {
         let mut v: Vec<(u32, EdgeRec)> = self
             .g
-            .edges_directed(nx(local), Incoming)
-            .map(|e| (e.source().index() as u32, *e.weight()))
+            .edges(local, IN)
+            .map(|e| (e.src, self.edge_rec(e.id)))
             .collect();
         v.reverse();
         v
     }
 
     /// The (src, dst) edge. Walks src's out-list and dst's in-list in lockstep; (src, dst) is unique, so
-    /// this finds what `find_edge` finds without walking a hub's whole out-list.
-    fn find(&self, src: u32, dst: u32) -> Option<EdgeIndex> {
-        let (s, d) = (nx(src), nx(dst));
-        let mut outs = self.g.edges_directed(s, Outgoing);
-        let mut ins = self.g.edges_directed(d, Incoming);
+    /// this does not walk a hub's whole out-list.
+    fn find(&self, src: u32, dst: u32) -> Option<u32> {
+        let mut outs = self.g.edges(src, OUT);
+        let mut ins = self.g.edges(dst, IN);
         loop {
             match (outs.next(), ins.next()) {
-                (Some(o), _) if o.target() == d => return Some(o.id()),
-                (_, Some(i)) if i.source() == s => return Some(i.id()),
+                (Some(o), _) if o.dst == dst => return Some(o.id),
+                (_, Some(i)) if i.src == src => return Some(i.id),
                 (Some(_), Some(_)) => {}
                 _ => return None,
             }
@@ -870,18 +857,20 @@ impl Segment {
     }
 
     fn rec(&self, src: u32, dst: u32) -> Option<EdgeRec> {
-        self.find(src, dst).map(|e| self.g[e])
+        self.find(src, dst).map(|e| self.edge_rec(e))
     }
 
     /// Insert or merge. Returns true if the edge is new.
     fn put_edge(&mut self, src: u32, dst: u32, rec: EdgeRec) -> bool {
         match self.find(src, dst) {
             Some(e) => {
-                self.g[e].merge(&rec);
+                let mut merged = self.edge_rec(e);
+                merged.merge(&rec);
+                self.g.set_rec(e, merged);
                 false
             }
             None => {
-                self.g.add_edge(nx(src), nx(dst), rec);
+                self.g.add_edge(src, dst, rec);
                 true
             }
         }
@@ -893,19 +882,19 @@ impl Segment {
     }
 
     /// Edges in an order that reproduces every node's out-list AND in-list when replayed: a topological
-    /// merge of the per-node insertion orders (petgraph lists are newest-first).
+    /// merge of the per-node insertion orders (the lists are newest-first).
     fn edges_in_replay_order(&self) -> Vec<(u32, u32, EdgeRec)> {
         let eb = self.g.edge_bound();
         let mut succ: Vec<[u32; 2]> = vec![[NIL; 2]; eb];
         let mut indeg: Vec<u8> = vec![0; eb];
         for n in self.g.node_indices() {
-            for dir in [Outgoing, Incoming] {
+            for dir in [OUT, IN] {
                 // newest-first: each edge must be replayed before the one listed previously
                 let mut prev = NIL;
-                for e in self.g.edges_directed(n, dir) {
-                    let cur = e.id().index() as u32;
+                for e in self.g.edges(n, dir) {
+                    let cur = e.id;
                     if prev != NIL {
-                        succ[cur as usize][dir.index()] = prev;
+                        succ[cur as usize][dir] = prev;
                         indeg[prev as usize] += 1;
                     }
                     prev = cur;
@@ -913,19 +902,14 @@ impl Segment {
             }
         }
         let mut ready: Vec<u32> = (0..eb as u32)
-            .filter(|&e| {
-                self.g
-                    .edge_weight(petgraph::graph::EdgeIndex::new(e as usize))
-                    .is_some()
-            })
+            .filter(|&e| self.g.endpoints(e).is_some())
             .filter(|&e| indeg[e as usize] == 0)
             .collect();
         ready.reverse();
         let mut out = Vec::with_capacity(self.g.edge_count());
         while let Some(e) = ready.pop() {
-            let ei = petgraph::graph::EdgeIndex::new(e as usize);
-            let (s, d) = self.g.edge_endpoints(ei).expect("live edge");
-            out.push((s.index() as u32, d.index() as u32, self.g[ei]));
+            let (s, d) = self.g.endpoints(e).expect("live edge");
+            out.push((s, d, self.edge_rec(e)));
             for &nxt in succ[e as usize].iter().rev() {
                 if nxt != NIL {
                     indeg[nxt as usize] -= 1;
@@ -945,7 +929,7 @@ impl Segment {
         let mut pool = Vec::with_capacity(self.ins_pool.len());
         let nodes = (0..n)
             .map(|i| {
-                let rec = self.g.node_weight(nx(i as u32)).copied()?;
+                let rec = self.g.node(i as u32).copied()?;
                 Some(match rec {
                     NodeRec::Live {
                         ins_off, ins_len, ..
@@ -977,7 +961,7 @@ impl Segment {
 
     fn from_payload(p: SegPayload) -> SResult<Segment> {
         let mut seg = Segment {
-            g: StableDiGraph::with_capacity(p.nodes.len(), p.edges.len()),
+            g: SegGraph::with_capacity(p.nodes.len(), p.edges.len()),
             ins_pool: p.ins_pool,
             names: p.names.into_iter().collect(),
             spnames: p.spnames.into_iter().collect(),
@@ -990,7 +974,7 @@ impl Segment {
         for (i, rec) in p.nodes.into_iter().enumerate() {
             match rec {
                 Some(rec) => {
-                    let idx = seg.g.add_node(rec).index() as u32;
+                    let idx = seg.g.add_node(rec);
                     match rec {
                         NodeRec::Live {
                             next_at_addr,
@@ -1027,21 +1011,18 @@ impl Segment {
             debug_assert_eq!(seg.g.node_bound(), i + 1);
         }
         for (i, &is_pointed) in pointed.iter().enumerate() {
-            if let Some(NodeRec::Live { addr_lo, .. }) = seg.g.node_weight(nx(i as u32))
+            if let Some(NodeRec::Live { addr_lo, .. }) = seg.g.node(i as u32)
                 && !is_pointed
             {
                 seg.by_addr.insert(*addr_lo, i as u32);
             }
         }
         for (src, dst, rec) in p.edges {
-            if seg.g.node_weight(nx(src)).is_none() || seg.g.node_weight(nx(dst)).is_none() {
+            if seg.g.node(src).is_none() || seg.g.node(dst).is_none() {
                 return Err(StoreError::Corrupt("edge endpoint is not a node".into()));
             }
-            debug_assert!(
-                seg.g.find_edge(nx(src), nx(dst)).is_none(),
-                "duplicate edge"
-            );
-            seg.g.add_edge(nx(src), nx(dst), rec);
+            debug_assert!(seg.find(src, dst).is_none(), "duplicate edge");
+            seg.g.add_edge(src, dst, rec);
         }
         for v in vacant.into_iter().rev() {
             seg.g.remove_node(v);
@@ -1563,20 +1544,17 @@ impl Store {
         }
         let seq = self.order.len() as u32;
         let seg = self.seg_mut(slot);
-        let local = seg
-            .g
-            .add_node(NodeRec::Live {
-                addr_lo,
-                size,
-                next_at_addr: NIL,
-                seq,
-                ins_off: 0,
-                ins_len: 0,
-                func: NO_FUNC,
-                ins_base: 0,
-                flags: 0,
-            })
-            .index() as u32;
+        let local = seg.g.add_node(NodeRec::Live {
+            addr_lo,
+            size,
+            next_at_addr: NIL,
+            seq,
+            ins_off: 0,
+            ins_len: 0,
+            func: NO_FUNC,
+            ins_base: 0,
+            flags: 0,
+        });
         seg.link_addr(local, addr_lo);
         if let Some(f) = fields {
             seg.apply_fields(local, f);
@@ -1806,8 +1784,8 @@ impl Store {
             self.ensure(&[slot])?;
             let seg = self.seg(slot);
             for n in seg.g.node_indices() {
-                if let Some(NodeRec::Live { seq, .. }) = seg.g.node_weight(n) {
-                    out.push((*seq, slot, n.index() as u32));
+                if let Some(NodeRec::Live { seq, .. }) = seg.g.node(n) {
+                    out.push((*seq, slot, n));
                 }
             }
         }
@@ -1903,7 +1881,7 @@ impl Store {
         for (dst, rec) in &outs {
             removed += 1;
             let is_call = self.rec_is_call(rec);
-            match self.seg(slot).g.node_weight(nx(*dst)) {
+            match self.seg(slot).g.node(*dst) {
                 Some(NodeRec::Proxy { slot: s, local: l }) => {
                     foreign.push((node_id(*s, *l), is_call))
                 }
@@ -1919,9 +1897,7 @@ impl Store {
                 continue; // self loop counted once
             }
             removed += 1;
-            if let Some(NodeRec::Proxy { slot: s, local: l }) =
-                self.seg(slot).g.node_weight(nx(*src))
-            {
+            if let Some(NodeRec::Proxy { slot: s, local: l }) = self.seg(slot).g.node(*src) {
                 foreign.push((node_id(*s, *l), false));
             }
         }
@@ -1929,7 +1905,7 @@ impl Store {
             let seg = self.seg_mut(slot);
             seg.unlink_addr(local, addr_lo);
             seg.drop_side(local);
-            seg.g.remove_node(nx(local));
+            seg.g.remove_node(local);
             let proxies: Vec<u32> = outs
                 .iter()
                 .map(|(d, _)| *d)
@@ -1955,7 +1931,7 @@ impl Store {
             self.ensure(&[fslot])?;
             let seg = self.seg_mut(fslot);
             if let Some(p) = seg.proxy_of.remove(&id) {
-                seg.g.remove_node(nx(p));
+                seg.g.remove_node(p);
             }
             if called {
                 self.recheck_call_dst(fslot, flocal);
@@ -1976,8 +1952,8 @@ impl Store {
         }
         let other = seg
             .g
-            .edges_directed(nx(local), Incoming)
-            .any(|e| self.rec_is_call(e.weight()));
+            .edges(local, IN)
+            .any(|e| self.rec_is_call(&seg.edge_rec(e.id)));
         if !other {
             self.seg_mut(slot).set_call_dst(local, false);
         }
@@ -2154,12 +2130,12 @@ impl Store {
 
     pub fn out_degree(&mut self, id: u64) -> SResult<usize> {
         let (slot, local) = self.check_live_loaded(id)?;
-        Ok(self.seg(slot).g.edges_directed(nx(local), Outgoing).count())
+        Ok(self.seg(slot).g.edges(local, OUT).count())
     }
 
     pub fn in_degree(&mut self, id: u64) -> SResult<usize> {
         let (slot, local) = self.check_live_loaded(id)?;
-        Ok(self.seg(slot).g.edges_directed(nx(local), Incoming).count())
+        Ok(self.seg(slot).g.edges(local, IN).count())
     }
 
     fn check_live_loaded(&mut self, id: u64) -> SResult<(u32, u32)> {
@@ -2214,10 +2190,10 @@ impl Store {
             self.ensure(&[slot])?;
             let seg = self.seg(slot);
             for n in seg.g.node_indices() {
-                if let Some(NodeRec::Live { seq, flags, .. }) = seg.g.node_weight(n)
+                if let Some(NodeRec::Live { seq, flags, .. }) = seg.g.node(n)
                     && *flags & FLAG_CALL_DST != 0
                 {
-                    out.push((*seq, node_id(slot, n.index() as u32)));
+                    out.push((*seq, node_id(slot, n)));
                 }
             }
         }
@@ -3602,21 +3578,22 @@ mod tests {
         assert_eq!(q.predecessors(a).unwrap(), r.predecessors(a).unwrap());
     }
 
-    /// `Segment::find` agrees with petgraph's `find_edge` under random mutations.
+    /// `Segment::find` agrees with a walk of the whole out-list under random mutations.
     #[test]
-    fn find_matches_find_edge() {
+    fn find_matches_out_list_walk() {
         fn check(g: &Store) {
             for slot in &g.slots {
                 let Slot::Resident(seg) = slot else { continue };
-                let mut locals: Vec<u32> = seg.g.node_indices().map(|n| n.index() as u32).collect();
+                let walk = |s: u32, d: u32| seg.g.edges(s, OUT).find(|e| e.dst == d).map(|e| e.id);
+                let degree = |l: u32| seg.g.edges(l, OUT).count() + seg.g.edges(l, IN).count();
+                let mut locals: Vec<u32> = seg.g.node_indices().collect();
                 // big segments: pair everything with the highest-degree nodes only
-                locals
-                    .sort_by_key(|&l| std::cmp::Reverse(seg.g.neighbors_undirected(nx(l)).count()));
+                locals.sort_by_key(|&l| std::cmp::Reverse(degree(l)));
                 let hubs = &locals[..locals.len().min(64)];
                 for &s in &locals {
                     for &d in hubs {
-                        assert_eq!(seg.find(s, d), seg.g.find_edge(nx(s), nx(d)));
-                        assert_eq!(seg.find(d, s), seg.g.find_edge(nx(d), nx(s)));
+                        assert_eq!(seg.find(s, d), walk(s, d));
+                        assert_eq!(seg.find(d, s), walk(d, s));
                     }
                 }
             }
