@@ -246,12 +246,9 @@ class ClinicStage(enum.IntEnum):
     PRE_SSA_LEVEL1_SIMPLIFICATIONS = 10
     SSA_LEVEL1_TRANSFORMATION = 11
     POST_SSA_LEVEL1_SIMPLIFICATIONS = 12
-    #: The devirtualization clean-up passes of PUSHAN.
-    #: Clinic only runs these passes on a devirtualized VM body.
-    VM_DEOBFUSCATION_SIMPLIFICATIONS = 13
-    RECOVER_VARIABLES = 14
-    SEMANTIC_VARIABLE_NAMING = 15
-    COLLECT_EXTERNS = 16
+    RECOVER_VARIABLES = 13
+    SEMANTIC_VARIABLE_NAMING = 14
+    COLLECT_EXTERNS = 15
 
 
 class ComboRegReferenceWalker(AILBlockRewriter):
@@ -1392,7 +1389,6 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             ClinicStage.RECOVER_VARIABLES: self._stage_recover_variables,
             ClinicStage.SEMANTIC_VARIABLE_NAMING: self._stage_semantic_variable_naming,
             ClinicStage.COLLECT_EXTERNS: self._stage_collect_externs,
-            ClinicStage.VM_DEOBFUSCATION_SIMPLIFICATIONS: self._stage_vm_deobfuscation_simplifications,
         }
 
         for stage in sorted(stages):
@@ -1979,6 +1975,9 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             self._ail_graph, self.arg_vvars
         )
 
+        if self.vm_deobfuscation:
+            self._vm_deobfuscation_stage()
+
     def _stage_post_callsite_simplifications(self) -> None:
         # the check calls have consumed their argument during callsite making; they can go now
         self._ail_graph = self._remove_guard_check_icall_calls(self._ail_graph)
@@ -2042,9 +2041,10 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         var_name_mapping = orchestrator.analyze()
         l.debug("Semantic naming renamed %d variables", len(var_name_mapping))
 
-    def _stage_vm_deobfuscation_simplifications(self) -> None:
-        if not self.vm_deobfuscation:
-            return
+    def _vm_deobfuscation_stage(self) -> None:
+        """
+        Run the devirtualization clean-up passes of PUSHAN.
+        """
         self._ail_graph = self._run_vm_deobfuscation_simplifications(self._ail_graph)
         # The transforms move statements between blocks and change edges, which breaks SSA. Phi statements may
         # refer to blocks that are no longer predecessors. We rebuild SSA and then repair what the final
