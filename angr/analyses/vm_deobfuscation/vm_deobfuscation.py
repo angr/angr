@@ -7902,6 +7902,7 @@ class VMDeobfuscation(Analysis):
         if start_addr == None:
             main = proj.loader.main_object.get_symbol("main")
             start_addr = main.rebased_addr
+        ddg = proj.analyses.DDG(cfg, start_addr)
 
         for node in list(cfg.graph.nodes()):
             if not node.is_simprocedure:
