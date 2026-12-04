@@ -16,6 +16,8 @@ from angr.calling_conventions import (
     SimCCMicrosoftCdecl,
     SimCCStdcall,
     SimCCSystemVAMD64,
+    SimRegArg,
+    SimStackArg,
     default_cc,
 )
 from angr.knowledge_plugins.functions.function import PrototypeSource
@@ -277,6 +279,26 @@ class TestFactCollector(unittest.TestCase):
         assert len(facts.input_args) == 1
         arch = facts.project.arch
         assert get_reg_offset_base(arch.registers[facts.input_args[0].reg_name][0], arch) == arch.registers["rcx"][0]
+
+    def test_tmps_do_not_carry_over_between_blocks(self):
+        # cmp r0, #0; push {r4, r5}; beq x
+        # x: adds r4, #1; mov r5, r6; eors r6, r7; lsls r4, r4, #1; adds r5, #2; it ne; ldrne r1, [r1];
+        # ldr r2, [r1, #0x40]; bx lr
+        # The conditional load defines a tmp whose number holds a stack pointer in the first block.
+        code = bytes.fromhex("002830b4ffd0013435467e406400023518bf09680a6c7047")
+        base_addr = 0x400000
+        project = angr.load_shellcode(code, arch="armel", load_address=base_addr, thumb=True)
+        cfg = project.analyses.CFGFast(
+            normalize=True,
+            regions=[(base_addr, base_addr + len(code))],
+            function_starts=[base_addr + 1],
+            start_at_entry=False,
+            symbols=False,
+            force_smart_scan=False,
+        )
+        facts = project.analyses.FunctionFactCollector(cfg.kb.functions[base_addr + 1])
+        assert [arg.reg_name for arg in facts.input_args if isinstance(arg, SimRegArg)] == ["r0", "r1"]
+        assert not [arg for arg in facts.input_args if isinstance(arg, SimStackArg)]
 
     def _run_fauxware(self, arch, function_and_cc_list):
         binary_path = os.path.join(test_location, arch, "fauxware")
