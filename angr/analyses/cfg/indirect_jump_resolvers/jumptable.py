@@ -128,10 +128,7 @@ class ExternalLoadHook:
     def hook(self, state):
         addr = state.inspect.attrs.mem_read_address
         if not isinstance(addr, int):
-            if addr.symbolic or addr.cardinality != 1:
-                addr = None
-            else:
-                addr = state.solver.eval(addr)
+            addr = None if addr.symbolic or addr.cardinality != 1 else state.solver.eval(addr)
         if addr is not None:
             section = self.project.loader.find_section_containing(addr)
             if section is not None:

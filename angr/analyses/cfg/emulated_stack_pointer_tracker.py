@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import itertools
 import logging
 import sys
@@ -231,6 +232,7 @@ class EmulatedCFGVisitor(GraphVisitor):
         for succ in succs:
             if succ.block_id == node.final_states[0].globals["cur_block_id"]:
                 return succ
+        return None
 
     def predecessors(self, node):
         return list(self.graph.predecessors(node))
@@ -312,7 +314,7 @@ class PendingJob:
         self.call_stack = call_stack
 
     def __repr__(self):
-        return "<PendingJob to %s, from function %s>" % (
+        return "<PendingJob to {}, from function {}>".format(
             self.state.ip,
             hex(self.returning_source) if self.returning_source is not None else "Unknown",
         )
@@ -428,7 +430,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
             graph_visitor = EmulatedCFGVisitor(model.graph, self.project.entry if start is None else start)
             self._model = model
         ForwardAnalysis.__init__(
-            self, order_jobs=True if base_graph is not None else False, graph_visitor=graph_visitor, allow_merging=False
+            self, order_jobs=base_graph is not None, graph_visitor=graph_visitor, allow_merging=False
         )
         if model is not None:
             self._graph = model.graph
@@ -741,10 +743,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
             for n in networkx.dfs_preorder_nodes(graph_copy, source=start_node):
                 if n in cycle:
                     idx = cycle.index(n)
-                    if idx == 0:
-                        loop_backedge = (cycle[-1], cycle[idx])
-                    else:
-                        loop_backedge = (cycle[idx - 1], cycle[idx])
+                    loop_backedge = (cycle[-1], cycle[idx]) if idx == 0 else (cycle[idx - 1], cycle[idx])
                     break
 
             if loop_backedge not in loop_backedges:
@@ -888,7 +887,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
 
         if starting_node not in self.graph:
             raise AngrCFGError(
-                'get_subgraph(): the specified "starting_node" %s does not exist in the current CFG.' % starting_node
+                f'get_subgraph(): the specified "starting_node" {starting_node} does not exist in the current CFG.'
             )
 
         addr_set = set(block_addresses)
@@ -926,7 +925,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
         node_wrapper = (start_node, 0)
         stack = [node_wrapper]
         traversed_nodes = {start_node}
-        subgraph_nodes = set([start_node])
+        subgraph_nodes = {start_node}
 
         while stack:
             nw = stack.pop()
@@ -1015,7 +1014,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
         self._model = s["_model"]
 
     def __getstate__(self):
-        s = {
+        return {
             "project": self.project,
             "indirect_jumps": self.indirect_jumps,
             "_loop_back_edges": self._loop_back_edges,
@@ -1026,8 +1025,6 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
             "_iropt_level": self._iropt_level,
             "_model": self._model,
         }
-
-        return s
 
     #
     # Properties
@@ -1058,9 +1055,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
         if self.graph is None:
             raise AngrCFGError("CFG hasn't been generated yet.")
 
-        deadends = [i for i in self.graph if self.graph.out_degree(i) == 0]
-
-        return deadends
+        return [i for i in self.graph if self.graph.out_degree(i) == 0]
 
     #
     # Private methods
@@ -1114,7 +1109,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
             for item in self._starts:
                 if isinstance(item, tuple):
                     if len(item) != 2:
-                        raise AngrCFGError('Unsupported item in "starts": %s' % str(item))
+                        raise AngrCFGError(f'Unsupported item in "starts": {item!s}')
 
                     new_starts.append(item)
                 elif isinstance(item, int):
@@ -1124,7 +1119,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
                     new_starts.append(item)
 
                 else:
-                    raise AngrCFGError('Unsupported item type in "starts": %s' % type(item))
+                    raise AngrCFGError(f'Unsupported item type in "starts": {type(item)}')
 
             self._starts = new_starts
 
@@ -1210,10 +1205,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
         else:
             abstract_state = StorageState()
 
-        if node.irsb:
-            jumpkind = node.irsb.jumpkind
-        else:
-            jumpkind = "Ijk_Boring"
+        jumpkind = node.irsb.jumpkind if node.irsb else "Ijk_Boring"
 
         input_state.globals["cur_abstract_state"] = abstract_state
 
@@ -1264,7 +1256,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
                 self._reset_state_mode(state, "fastpath")
 
             else:
-                raise AngrCFGError("Unsupported CFG start type: %s." % str(type(item)))
+                raise AngrCFGError(f"Unsupported CFG start type: {type(item)!s}.")
 
             self._symbolic_function_initial_state[ip] = state
             path_wrapper = CFGJob(
@@ -1441,7 +1433,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
         self._update_function_callsites(functions_do_not_return)
 
         # Create all pending edges
-        for _, edges in self._pending_edges.items():
+        for edges in self._pending_edges.values():
             for src_node, dst_node, data in edges:
                 self._graph_add_edge(src_node, dst_node, **data)
 
@@ -1601,17 +1593,16 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
             )
 
             # We are good. Raise the exception and leave
-            raise AngrSkipJobNotice()
+            raise AngrSkipJobNotice
 
         self._update_thumb_addrs(sim_successors, job.state)
 
         # We store the function hints first. Function hints will be checked at the end of the analysis to avoid
         # any duplication with existing jumping targets
-        if self._enable_function_hints:
-            if sim_successors.sort == "IRSB" and sim_successors.all_successors:
-                function_hints = self._search_for_function_hints(sim_successors.all_successors[0])
-                for f in function_hints:
-                    self._pending_function_hints.add(f)
+        if self._enable_function_hints and sim_successors.sort == "IRSB" and sim_successors.all_successors:
+            function_hints = self._search_for_function_hints(sim_successors.all_successors[0])
+            for f in function_hints:
+                self._pending_function_hints.add(f)
 
         self._graph_add_edge(
             src_block_id, block_id, jumpkind=job.jumpkind, stmt_idx=src_exit_stmt_idx, ins_addr=src_ins_addr
@@ -1827,9 +1818,8 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
         """
 
         # Finally, post-process CFG Node and log the return target
-        if job.extra_info:
-            if job.extra_info["is_call_jump"] and job.extra_info["return_target"] is not None:
-                job.cfg_node.return_target = job.extra_info["return_target"]
+        if job.extra_info and job.extra_info["is_call_jump"] and job.extra_info["return_target"] is not None:
+            job.cfg_node.return_target = job.extra_info["return_target"]
 
         # Debugging output if needed
         if l.level == logging.DEBUG:
@@ -1901,7 +1891,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
         module_name = obj.provides if obj is not None else None
 
         node = self.model.get_node(job.block_id)
-        depth_str = "(D:%s)" % node.depth if node.depth is not None else ""
+        depth_str = f"(D:{node.depth})" if node.depth is not None else ""
 
         l.debug(
             "%s [%#x%s | %s]",
@@ -1915,10 +1905,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
 
         for suc in successors:
             jumpkind = suc.history.jumpkind
-            if jumpkind == "Ijk_FakeRet":
-                exit_type_str = "Simulated Ret"
-            else:
-                exit_type_str = "-"
+            exit_type_str = "Simulated Ret" if jumpkind == "Ijk_FakeRet" else "-"
             try:
                 l.debug(
                     "|    target: %#x %s [%s] %s",
@@ -2027,9 +2014,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
 
             del self._pending_jobs[block_id]
 
-        if pending_exits_to_remove:
-            return True
-        return False
+        return bool(pending_exits_to_remove)
 
     # Successor handling
 
@@ -2085,12 +2070,11 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
             return []
 
         call_target = job.extra_info["call_target"]
-        if suc_jumpkind == "Ijk_FakeRet" and call_target is not None:
+        if suc_jumpkind == "Ijk_FakeRet" and call_target is not None and self.project.is_hooked(call_target):
             # if the call points to a SimProcedure that doesn't return, we don't follow the fakeret anymore
-            if self.project.is_hooked(call_target):
-                sim_proc = self.project._sim_procedures[call_target]
-                if sim_proc.NO_RET:
-                    return []
+            sim_proc = self.project._sim_procedures[call_target]
+            if sim_proc.NO_RET:
+                return []
 
         # Get target address
         try:
@@ -2113,10 +2097,9 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
             target_addr |= 1
 
         # see if the target successor is in our whitelist
-        if self._address_whitelist is not None:
-            if target_addr not in self._address_whitelist:
-                l.debug("Successor %#x is not in the address whitelist. Skip.", target_addr)
-                return []
+        if self._address_whitelist is not None and target_addr not in self._address_whitelist:
+            l.debug("Successor %#x is not in the address whitelist. Skip.", target_addr)
+            return []
 
         # see if this edge is in the base graph
         if self._base_graph is not None:
@@ -2145,7 +2128,9 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
 
             if job.extra_info["skip_fakeret"]:
                 l.debug("... skipping a fake return exit since the function it's calling doesn't return")
-                job.successor_status[state] = "Skipped - non-returning function 0x%x" % job.extra_info["call_target"]
+                job.successor_status[state] = "Skipped - non-returning function 0x{:x}".format(
+                    job.extra_info["call_target"]
+                )
                 return []
 
         # TODO: Make it optional
@@ -2231,11 +2216,10 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
         if not pw:
             return []
 
-        if self._base_graph is not None:
-            # remove all existing jobs that has the same block ID
-            if next((en for en in self.jobs if en.block_id == pw.block_id), None):
-                # TODO: this is very hackish. Reimplement this logic later
-                self._job_info_queue = [entry for entry in self._job_info_queue if entry.job.block_id != pw.block_id]
+        # remove all existing jobs that has the same block ID
+        if self._base_graph is not None and next((en for en in self.jobs if en.block_id == pw.block_id), None):
+            # TODO: this is very hackish. Reimplement this logic later
+            self._job_info_queue = [entry for entry in self._job_info_queue if entry.job.block_id != pw.block_id]
 
         # register the job
         self._register_analysis_job(pw.func_addr, pw)
@@ -2485,12 +2469,9 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
             src_obj = self.project.loader.find_object_containing(src_node.addr)
             dest_obj = self.project.loader.find_object_containing(dst_node.addr) if dst_node is not None else None
 
-            if src_obj is dest_obj:
-                # Jump/branch within the same object. Might be an outside jump.
-                to_outside = src_node.function_address != dst_node_func_addr
-            else:
-                # Jump/branch between different objects. Must be an outside jump.
-                to_outside = True
+            # if true: Jump/branch within the same object. Might be an outside jump.
+            # if false: Jump/branch between different objects. Must be an outside jump.
+            to_outside = src_node.function_address != dst_node_func_addr if src_obj is dest_obj else True
 
             if not to_outside:
                 self.kb.functions._add_transition_to(
@@ -2550,13 +2531,9 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
                 if sim_successors.sort == "IRSB":
                     base_state = sim_successors.all_successors[0].copy()
                 else:
-                    if successors:
-                        # We try to use the first successor.
-                        base_state = successors[0].copy()
-                    else:
-                        # The SimProcedure doesn't have any successor (e.g. it's a PathTerminator)
-                        # We'll use its input state instead
-                        base_state = input_state
+                    # We try to use the first successor. If the SimProcedure doesn't have any successor (e.g. it's a
+                    # PathTerminator), we use its input state instead.
+                    base_state = successors[0].copy() if successors else input_state
                 base_state.ip = dst
                 # TODO: Allow for sp adjustments
                 successors.append(base_state)
@@ -2698,7 +2675,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
                 if legit_successors:
                     legit_successor = legit_successors[0]
                     if legit_successor.ip.symbolic:
-                        if not legit_successor.history.jumpkind == "Ijk_Call":
+                        if legit_successor.history.jumpkind != "Ijk_Call":
                             should_resolve = False
                     else:
                         if legit_successor.history.jumpkind == "Ijk_Call":
@@ -2762,7 +2739,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
                 ]
             symbolic_successors = [suc_state for suc_state in successors if suc_state.solver.symbolic(suc_state.ip)]
 
-            resolved = True if not symbolic_successors else False
+            resolved = bool(not symbolic_successors)
             if symbolic_successors:
                 for suc in symbolic_successors:
                     if o.SYMBOLIC in suc.options:
@@ -2802,7 +2779,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
                         # keep fake_rets
                         successors = [s for s in successors if s.history.jumpkind == "Ijk_FakeRet"]
 
-                elif sim_successors.sort == "IRSB" and any([ex.history.jumpkind != "Ijk_Ret" for ex in successors]):
+                elif sim_successors.sort == "IRSB" and any(ex.history.jumpkind != "Ijk_Ret" for ex in successors):
                     # We cannot properly handle Return as that requires us start execution from the caller...
                     l.debug("Try traversal backwards in symbolic mode on %s.", cfg_node)
                     if self._enable_symbolic_back_traversal:
@@ -2824,7 +2801,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
                         self.kb.unresolved_indirect_jumps.add(cfg_node.addr)
                         successors = []
 
-                elif successors and all([ex.history.jumpkind == "Ijk_Ret" for ex in successors]):
+                elif successors and all(ex.history.jumpkind == "Ijk_Ret" for ex in successors):
                     l.debug("All exits are returns (Ijk_Ret). It will be handled by pending exits.")
 
                 else:
@@ -2845,9 +2822,9 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
 
         # Let's slice backwards from the end of this exit
         next_tmp = irsb.next.tmp
-        stmt_id = [i for i, s in enumerate(irsb.statements) if isinstance(s, pyvex.IRStmt.WrTmp) and s.tmp == next_tmp][
-            0
-        ]
+        stmt_id = next(
+            i for i, s in enumerate(irsb.statements) if isinstance(s, pyvex.IRStmt.WrTmp) and s.tmp == next_tmp
+        )
 
         cdg = self.project.analyses.CDG(cfg=self, fail_fast=self._fail_fast)
         ddg = self.project.analyses.DDG(cfg=self, start=current_function_addr, call_depth=0, fail_fast=self._fail_fast)
@@ -3084,7 +3061,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
         for c in concrete_exits:
             unsat_state = current_block.unsat_successors[0].copy()
             unsat_state.history.jumpkind = c.history.jumpkind
-            for reg in unsat_state.arch.persistent_regs + ["ip"]:
+            for reg in [*unsat_state.arch.persistent_regs, "ip"]:
                 unsat_state.registers.store(reg, c.registers.load(reg))
             new_concrete_successors.append(unsat_state)
 
@@ -3195,7 +3172,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
                         function_hints.append(const)
 
         l.debug(
-            "Got %d possible exits, including: %s", len(function_hints), ", ".join(["0x%x" % f for f in function_hints])
+            "Got %d possible exits, including: %s", len(function_hints), ", ".join([f"0x{f:x}" for f in function_hints])
         )
 
         return function_hints
@@ -3306,12 +3283,10 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
                 old_solver = new_state.solver._solver
                 new_solver = old_solver.blank_copy()
                 new_solver.add(preserved_constraints)
-                try:
-                    # blank_copy drops the replacements that the old solver collected, so we import them.
-                    # A solver that is not a replacement solver raises ClaripyError.
+                # blank_copy drops the replacements that the old solver collected, so we import them.
+                # A solver that is not a replacement solver raises ClaripyError.
+                with contextlib.suppress(claripy.errors.ClaripyError):
                     new_solver.import_replacements(old_solver)
-                except claripy.errors.ClaripyError:
-                    pass
                 new_state.solver._stored_solver = new_solver
                 # Swap them
                 saved_state, job.state = job.state, new_state
@@ -3357,10 +3332,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
         except AngrError:
             exception_info = sys.exc_info()
             section = self.project.loader.main_object.find_section_containing(addr)
-            if section is None:
-                sec_name = "No section"
-            else:
-                sec_name = section.name
+            sec_name = "No section" if section is None else section.name
             # AngrError shouldn't really happen though
             l.debug("Caught an AngrError during CFG recovery at %#x (%s)", addr, sec_name, exc_info=True)
             # We might be on a wrong branch, and is likely to encounter the
@@ -3417,10 +3389,8 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
         elif jumpkind == "Ijk_Ret":
             # Normal return
             new_call_stack = job.call_stack_copy()
-            try:
+            with contextlib.suppress(SimEmptyCallStackError):
                 new_call_stack = new_call_stack.ret(exit_target)
-            except SimEmptyCallStackError:
-                pass
 
             se = all_jobs[-1].solver
             sp = se.eval_one(all_jobs[-1].regs.sp, default=0)
@@ -3682,7 +3652,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
             target_graph = self.graph
 
         if node not in target_graph:
-            raise AngrCFGError("Target node %s is not in graph." % node)
+            raise AngrCFGError(f"Target node {node} is not in graph.")
 
         graph = networkx.DiGraph(target_graph)
         if reverse_graph:
@@ -3741,11 +3711,8 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
             return False
 
         default_jumpkind = sim_successors.artifacts["irsb_default_jumpkind"]
-        if default_jumpkind not in ("Ijk_Call", "Ijk_Boring", "Ijk_InvalICache"):
-            # It's something else, like a ret of a syscall... we don't care about it
-            return False
-
-        return True
+        # If false, it's something else, like a ret of a syscall... we don't care about it
+        return default_jumpkind in ("Ijk_Call", "Ijk_Boring", "Ijk_InvalICache")
 
     @staticmethod
     def _generate_block_id(call_stack_suffix, block_addr, is_syscall):
@@ -3785,9 +3752,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
 
     @staticmethod
     def _is_call_jumpkind(jumpkind):
-        if jumpkind == "Ijk_Call" or jumpkind.startswith("Ijk_Sys_"):
-            return True
-        return False
+        return bool(jumpkind == "Ijk_Call" or jumpkind.startswith("Ijk_Sys_"))
 
     def _push_unresolvable_run(self, block_address):
         """
@@ -3805,10 +3770,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
         :return: True if it's in an executable range, False otherwise
         """
 
-        for r in self._executable_address_ranges:
-            if r[0] <= address < r[1]:
-                return True
-        return False
+        return any(r[0] <= address < r[1] for r in self._executable_address_ranges)
 
     def _update_thumb_addrs(self, simsuccessors, state):
         """
@@ -3820,7 +3782,7 @@ class EmulatedStackPointerTracker(ForwardAnalysis, CFGBase):  # pylint: disable=
         if simsuccessors.sort == "IRSB" and state.thumb:
             insn_addrs = simsuccessors.artifacts["insn_addrs"]
             self._thumb_addrs.update(insn_addrs)
-            self._thumb_addrs.update(map(lambda x: x + 1, insn_addrs))
+            self._thumb_addrs.update(x + 1 for x in insn_addrs)
 
     def _get_callsites(self, function_address):
         """

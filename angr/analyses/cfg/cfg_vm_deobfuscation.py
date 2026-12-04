@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import itertools
 import logging
 import sys
@@ -371,7 +372,7 @@ class PendingJob:
         self.context_sensitivity_level = context_sensitivity_level  # Ashwin added this
 
     def __repr__(self):
-        return "<PendingJob to %s, from function %s>" % (
+        return "<PendingJob to {}, from function {}>".format(
             self.state.ip,
             hex(self.returning_source) if self.returning_source is not None else "Unknown",
         )
@@ -601,7 +602,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             graph_visitor = EmulatedCFGVisitor(model.graph, self.project.entry if starts is None else starts[0])
             self._model = model
         ForwardAnalysis.__init__(
-            self, order_jobs=True if base_graph is not None else False, graph_visitor=graph_visitor, allow_merging=False
+            self, order_jobs=base_graph is not None, graph_visitor=graph_visitor, allow_merging=False
         )
         if model is not None:
             self._graph = model.graph
@@ -923,10 +924,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             for n in networkx.dfs_preorder_nodes(graph_copy, source=start_node):
                 if n in cycle:
                     idx = cycle.index(n)
-                    if idx == 0:
-                        loop_backedge = (cycle[-1], cycle[idx])
-                    else:
-                        loop_backedge = (cycle[idx - 1], cycle[idx])
+                    loop_backedge = (cycle[-1], cycle[idx]) if idx == 0 else (cycle[idx - 1], cycle[idx])
                     break
 
             if loop_backedge not in loop_backedges:
@@ -1070,7 +1068,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
 
         if starting_node not in self.graph:
             raise AngrCFGError(
-                'get_subgraph(): the specified "starting_node" %s does not exist in the current CFG.' % starting_node
+                f'get_subgraph(): the specified "starting_node" {starting_node} does not exist in the current CFG.'
             )
 
         addr_set = set(block_addresses)
@@ -1108,7 +1106,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         node_wrapper = (start_node, 0)
         stack = [node_wrapper]
         traversed_nodes = {start_node}
-        subgraph_nodes = set([start_node])
+        subgraph_nodes = {start_node}
 
         while stack:
             nw = stack.pop()
@@ -1166,7 +1164,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         self._model = s["_model"]
 
     def __getstate__(self):
-        s = {
+        return {
             "project": self.project,
             "indirect_jumps": self.indirect_jumps,
             "_loop_back_edges": self._loop_back_edges,
@@ -1177,8 +1175,6 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             "_iropt_level": self._iropt_level,
             "_model": self._model,
         }
-
-        return s
 
     #
     # Properties
@@ -1209,9 +1205,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         if self.graph is None:
             raise AngrCFGError("CFG hasn't been generated yet.")
 
-        deadends = [i for i in self.graph if self.graph.out_degree(i) == 0]
-
-        return deadends
+        return [i for i in self.graph if self.graph.out_degree(i) == 0]
 
     #
     # Private methods
@@ -1265,7 +1259,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             for item in self._starts:
                 if isinstance(item, tuple):
                     if len(item) != 2:
-                        raise AngrCFGError('Unsupported item in "starts": %s' % str(item))
+                        raise AngrCFGError(f'Unsupported item in "starts": {item!s}')
 
                     new_starts.append(item)
                 elif isinstance(item, int):
@@ -1275,7 +1269,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                     new_starts.append(item)
 
                 else:
-                    raise AngrCFGError('Unsupported item type in "starts": %s' % type(item))
+                    raise AngrCFGError(f'Unsupported item type in "starts": {type(item)}')
 
             self._starts = new_starts
 
@@ -1317,10 +1311,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         return self._node_addr_visiting_order.index(job.addr)
 
     def is_annotation_touched(self, expr, annotation_type):
-        for annotation in expr.annotations:
-            if isinstance(annotation, annotation_type):
-                return True
-        return False
+        return any(isinstance(annotation, annotation_type) for annotation in expr.annotations)
 
     def annotate_vm_instruction(self, state):
         if (
@@ -1364,10 +1355,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         else:
             abstract_state = StorageState()
 
-        if node.irsb:
-            jumpkind = node.irsb.jumpkind
-        else:
-            jumpkind = "Ijk_Boring"
+        jumpkind = node.irsb.jumpkind if node.irsb else "Ijk_Boring"
 
         sim_successors = self._graph_engine.process(
             input_state, opt_level=self._iropt_level, jumpkind=jumpkind, irsb=node.irsb
@@ -1376,7 +1364,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         if node.is_simprocedure:
             if len(sim_successors.all_successors) > 1 or len(list(self._graph.successors(node))) > 1:
                 raise Exception("Sim Procedure has more than one successor")
-            sim_successors.all_successors[0].globals["cur_block_id"] = list(self._graph.successors(node))[0].block_id
+            sim_successors.all_successors[0].globals["cur_block_id"] = next(iter(self._graph.successors(node))).block_id
 
         self._node_iterations[block_key] += 1
 
@@ -1422,7 +1410,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                 self._reset_state_mode(state, "fastpath")
 
             else:
-                raise AngrCFGError("Unsupported CFG start type: %s." % str(type(item)))
+                raise AngrCFGError(f"Unsupported CFG start type: {type(item)!s}.")
 
             self._symbolic_function_initial_state[ip] = state
             path_wrapper = CFGJob(
@@ -1740,7 +1728,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         self._update_function_callsites(functions_do_not_return)
 
         # Create all pending edges
-        for _, edges in self._pending_edges.items():
+        for edges in self._pending_edges.values():
             for src_node, dst_node, data in edges:
                 self._graph_add_edge(src_node, dst_node, **data)
 
@@ -2031,49 +2019,46 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         # SimInspect breakpoints support
         job.state._inspect("cfg_handle_job", BP_BEFORE)
 
-        if self.unroll_same_vpc_loop:
-            if self.model.has_node_id(block_id) and block_id.vm_vpc == src_block_id.vm_vpc:
-                # do DFS from current node to see if we can reach the source node and all VPS are the same till there, if so then unroll this loop
-                finished = set()
+        if self.unroll_same_vpc_loop and self.model.has_node_id(block_id) and block_id.vm_vpc == src_block_id.vm_vpc:
+            # do DFS from current node to see if we can reach the source node and all VPS are the same till there, if so then unroll this loop
+            finished = set()
 
-                def dfs_find_source_with_same_vpc(node, vpc_val):
-                    for child in iter(self.graph[node]):
-                        vpc_same = False
-                        if child not in finished:
-                            if child.block_id.vm_vpc == vpc_val:
-                                vpc_same = True
+            def dfs_find_source_with_same_vpc(node, vpc_val):
+                for child in iter(self.graph[node]):
+                    vpc_same = False
+                    if child not in finished:
+                        if child.block_id.vm_vpc == vpc_val:
+                            vpc_same = True
 
-                            if not vpc_same:
-                                continue
+                        if not vpc_same:
+                            continue
 
-                            if child is self.model.get_node(src_block_id) or dfs_find_source_with_same_vpc(
-                                child, vpc_val
-                            ):
-                                return True
+                        if child is self.model.get_node(src_block_id) or dfs_find_source_with_same_vpc(child, vpc_val):
+                            return True
 
-                    finished.add(node)
-                    return False
+                finished.add(node)
+                return False
 
-                same_vpc_loop = dfs_find_source_with_same_vpc(
-                    self.model.get_node(block_id), self.model.get_node(block_id).block_id.vm_vpc
+            same_vpc_loop = dfs_find_source_with_same_vpc(
+                self.model.get_node(block_id), self.model.get_node(block_id).block_id.vm_vpc
+            )
+
+            if src_block_id == block_id:
+                # loop with one node
+                same_vpc_loop = True
+
+            if same_vpc_loop:
+                # there is a loop within the same vpc we need to unroll it
+                new_vpc = (job.state.globals["vpc"] << 24) + self.loop_counter
+                vm_context(self.project).composite_vpc_values.add(new_vpc)
+                job._block_id = BlockID.new(
+                    job.addr, job.call_stack.stack_suffix(self._context_sensitivity_level), "normal", new_vpc
                 )
+                job.vm_vpc = new_vpc
+                block_id = job.block_id
+                self.loop_counter += 1
 
-                if src_block_id == block_id:
-                    # loop with one node
-                    same_vpc_loop = True
-
-                if same_vpc_loop:
-                    # there is a loop within the same vpc we need to unroll it
-                    new_vpc = (job.state.globals["vpc"] << 24) + self.loop_counter
-                    vm_context(self.project).composite_vpc_values.add(new_vpc)
-                    job._block_id = BlockID.new(
-                        job.addr, job.call_stack.stack_suffix(self._context_sensitivity_level), "normal", new_vpc
-                    )
-                    job.vm_vpc = new_vpc
-                    block_id = job.block_id
-                    self.loop_counter += 1
-
-                    job.state.globals["cur_vm_vpc"] = new_vpc
+                job.state.globals["cur_vm_vpc"] = new_vpc
 
         l.debug("\n\n")
         l.debug("Job: " + str(job))
@@ -2096,7 +2081,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                         "interpret byte code there, add that range to byte_code_regions.",
                         block_id.vm_vpc,
                     )
-                raise AngrSkipJobNotice()
+                raise AngrSkipJobNotice
 
         self._merge_at_native_join(job, addr)
 
@@ -2147,7 +2132,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                         ins.mnemonic == "sub"
                         and ins.op_str.startswith("rsp, 0x")
                         and not ins.op_str.startswith("rsp, 0x140")
-                        and addr not in [0x16B9BAE6310]
+                        and addr != 0x16B9BAE6310
                     ):
                         self.project.hook(addr, SIM_PROCEDURES["stubs"]["ReturnUnconstrained"]())
                         with self.artifacts.open("runtime_hooked_addrs", "a") as fp:
@@ -2325,10 +2310,8 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             for succ in sim_successors.all_successors:
                 native = set()
                 for reg in native_regs:
-                    try:
+                    with contextlib.suppress(Exception):
                         native.add(succ.partial_symbolic_constraint_solver.eval_one(succ.registers.load(reg)))
-                    except Exception:  # pylint:disable=broad-except
-                        pass
                 self._reset_vip_finder(succ.globals)
                 succ.globals["vm_entry_native_values"] = native
                 succ.globals["vm_reentry_pending"] = True
@@ -2459,7 +2442,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                             l.warning("Unexpected state")
 
                         cur_addr_mba = None
-                        for addr_mba in vm_context(self.project).load_addr_mba_to_jump_addr_mapping.keys():
+                        for addr_mba in vm_context(self.project).load_addr_mba_to_jump_addr_mapping:
                             if addr_mba.args[0] is state_var_ast:
                                 cur_addr_mba = addr_mba
                                 for soln in solns:
@@ -2479,7 +2462,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
 
                             new_state.partial_symbolic_constraint_solver.add(state_var_ast == soln_pair[1])
 
-                            for reg in new_state.arch.registers.keys():
+                            for reg in new_state.arch.registers:
                                 offset = new_state.arch.registers[reg][0]
                                 size = new_state.arch.registers[reg][1]
                                 old_val = new_state.registers.load(offset, size)
@@ -2679,9 +2662,9 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                     if is_stack_tainted is False and is_data_region_tainted is False:
                         if successor.solver.symbolic(successor.scratch.guard):
                             # special case to deal with preconstrained sp related guards
-                            if len(list(successor.scratch.guard.variables)) == 1 and list(
-                                successor.scratch.guard.variables
-                            )[0].startswith("precon_sp"):
+                            if len(list(successor.scratch.guard.variables)) == 1 and next(
+                                iter(successor.scratch.guard.variables)
+                            ).startswith("precon_sp"):
                                 try:
                                     if successor.solver.eval(successor.scratch.guard):
                                         symbolic_sim_successors.add_successor(
@@ -2744,7 +2727,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         # Should we skip tracing this block?
         if "stop_analysis" in job.state.globals and job.state.globals["stop_analysis"] is True:
             l.debug("Trying to STOP the analysis!")
-            raise AngrSkipJobNotice()
+            raise AngrSkipJobNotice
 
         join_gen = job.state.globals.get("join_gen", 0)
         superseded = self._job_superseded(job)
@@ -2767,9 +2750,9 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             self._record_block_entry_vip(
                 block_id, job.state, irsb=(getattr(sim_successors, "artifacts", None) or {}).get("irsb", None)
             )
-        join_key = (job.call_stack_suffix + (job.vm_vpc,), addr)
+        join_key = ((*job.call_stack_suffix, job.vm_vpc), addr)
         if (
-            self._traced_addrs[job.call_stack_suffix + (job.vm_vpc,)][addr] >= self._max_iterations
+            self._traced_addrs[(*job.call_stack_suffix, job.vm_vpc)][addr] >= self._max_iterations
             and addr not in self.project._sim_procedures
             and not (join_gen and self._join_traced_gen.get(join_key, 0) < join_gen)
         ):
@@ -2842,9 +2825,9 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         retrace = (
             bool(join_gen)
             and not should_skip
-            and self._traced_addrs[job.call_stack_suffix + (job.vm_vpc,)][addr] >= self._max_iterations
+            and self._traced_addrs[(*job.call_stack_suffix, job.vm_vpc)][addr] >= self._max_iterations
         )
-        self._traced_addrs[job.call_stack_suffix + (job.vm_vpc,)][addr] += 1
+        self._traced_addrs[(*job.call_stack_suffix, job.vm_vpc)][addr] += 1
         if not should_skip:
             job.traced_gen = self._block_traced_gen[block_id] = join_gen
             self._join_traced_targets[join_key] = succ_addrs
@@ -2863,7 +2846,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         self._record_vpc_reg_for_merge_point(
             block_id,
             block_previously_seen,
-            list(sim_successors.all_successors) + [sim_successors.initial_state, job.state],
+            [*list(sim_successors.all_successors), sim_successors.initial_state, job.state],
         )
 
         # See if this job cancels another FakeRet
@@ -2903,7 +2886,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             # But we create the edge anyway. If the sim_successors does not exist, it will be an edge from the previous
             # node to a PathTerminator
             # We add no edge for a job that a superseded trace of the source block queued.
-            if not job.jumpkind == "Ijk_FakeRet" and not superseded:
+            if job.jumpkind != "Ijk_FakeRet" and not superseded:
                 self._graph_add_edge(
                     src_block_id, block_id, jumpkind=job.jumpkind, stmt_idx=src_exit_stmt_idx, ins_addr=src_ins_addr
                 )
@@ -2912,19 +2895,18 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                 )
 
             # We are good. Raise the exception and leave
-            raise AngrSkipJobNotice()
+            raise AngrSkipJobNotice
 
         self._update_thumb_addrs(sim_successors, job.state)
 
         # We store the function hints first. Function hints will be checked at the end of the analysis to avoid
         # any duplication with existing jumping targets
-        if self._enable_function_hints:
-            if sim_successors.sort == "IRSB" and sim_successors.all_successors:
-                function_hints = self._search_for_function_hints(sim_successors.all_successors[0])
-                for f in function_hints:
-                    self._pending_function_hints.add(f)
+        if self._enable_function_hints and sim_successors.sort == "IRSB" and sim_successors.all_successors:
+            function_hints = self._search_for_function_hints(sim_successors.all_successors[0])
+            for f in function_hints:
+                self._pending_function_hints.add(f)
 
-        if not job.jumpkind == "Ijk_FakeRet":
+        if job.jumpkind != "Ijk_FakeRet":
             self._graph_add_edge(
                 src_block_id, block_id, jumpkind=job.jumpkind, stmt_idx=src_exit_stmt_idx, ins_addr=src_ins_addr
             )
@@ -2981,7 +2963,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             if prevm is None:
                 return
             joined = self._join_states[key]
-        elif self._traced_addrs[job.call_stack_suffix + (job.vm_vpc,)][addr] < self._max_iterations:
+        elif self._traced_addrs[(*job.call_stack_suffix, job.vm_vpc)][addr] < self._max_iterations:
             return
         self._join_stats["arrivals"] += 1
         # the caller frame from the return address upwards is the same on every path, so we do not widen it
@@ -3023,10 +3005,9 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                 )
                 # we keep the frontend, its replacements like the preconstrained sp, and only the shared constraints
                 frontend = ours._solver.blank_copy()
-                try:
+                # the frontend may not be a replacement solver
+                with contextlib.suppress(claripy.ClaripyError):
                     frontend.import_replacements(ours._solver)
-                except claripy.ClaripyError:
-                    pass  # the frontend is not a replacement solver
                 frontend.add([c for c in ours.constraints if c.hash() in theirs])
                 ours._stored_solver = frontend
         self._join_version += 1
@@ -3074,7 +3055,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         vpc = block_id.vm_vpc
         if succ_addrs is None or vpc is None or vpc >= self._VM_REGION_TAG_BASE:
             return None
-        join_key = (job.call_stack_suffix + (vpc,), job.addr)
+        join_key = ((*job.call_stack_suffix, vpc), job.addr)
         traced_gen = self._join_traced_gen.get(join_key, 0)
         if not traced_gen or traced_gen < join_gen:
             return None
@@ -3114,7 +3095,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         for reg in arch.register_list:
             if reg.artificial and not reg.name.startswith("cc_"):
                 continue
-            if reg.vex_offset in (arch.ip_offset,):
+            if reg.vex_offset == arch.ip_offset:
                 continue
             if not same(
                 a.registers.load(reg.vex_offset, reg.size, inspect=False),
@@ -3144,7 +3125,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             return []
         applied = []
         name = "symbolified_expr" + str(hex(key.addr)) + str(key.vm_vpc)
-        for k in to_symbolize[key].keys():
+        for k in to_symbolize[key]:
             for page_no, offset, size in to_symbolize[key][k]:
                 sym_result = job.state.solver.BVS(name, size * self.project.arch.byte_width)
                 if k == "mem":
@@ -3451,7 +3432,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         state_1 = jobs[1].state
 
         state_0.options.add(o.MERGE_SOLVER_REPLACEMENTS)
-        merged_state, merge_conditions, merging_occurred = state_0.merge(state_1)
+        merged_state, _merge_conditions, _merging_occurred = state_0.merge(state_1)
 
         new_job = CFGJob(
             jobs[0].addr,
@@ -3593,10 +3574,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                 # Just create an edge in the graph.
                 return_target = job.call_stack.current_return_target
                 if return_target is not None:
-                    if job.vm_vpc is None:
-                        new_vm_vpc = None
-                    else:
-                        new_vm_vpc = job.vm_vpc
+                    new_vm_vpc = None if job.vm_vpc is None else job.vm_vpc
 
                     new_call_stack = job.call_stack_copy()
                     return_target_key = self._generate_block_id(
@@ -3662,9 +3640,8 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         """
 
         # Finally, post-process CFG Node and log the return target
-        if job.extra_info:
-            if job.extra_info["is_call_jump"] and job.extra_info["return_target"] is not None:
-                job.cfg_node.return_target = job.extra_info["return_target"]
+        if job.extra_info and job.extra_info["is_call_jump"] and job.extra_info["return_target"] is not None:
+            job.cfg_node.return_target = job.extra_info["return_target"]
 
         # Debugging output if needed
         if l.level == logging.DEBUG:
@@ -3736,7 +3713,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         module_name = obj.provides if obj is not None else None
 
         node = self.model.get_node(job.block_id)
-        depth_str = "(D:%s)" % node.depth if node.depth is not None else ""
+        depth_str = f"(D:{node.depth})" if node.depth is not None else ""
 
         l.debug(
             "%s [%#x%s | %s]",
@@ -3750,10 +3727,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
 
         for suc in successors:
             jumpkind = suc.history.jumpkind
-            if jumpkind == "Ijk_FakeRet":
-                exit_type_str = "Simulated Ret"
-            else:
-                exit_type_str = "-"
+            exit_type_str = "Simulated Ret" if jumpkind == "Ijk_FakeRet" else "-"
             try:
                 l.debug(
                     "|    target: %#x %s [%s] %s",
@@ -3862,9 +3836,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
 
             del self._pending_jobs[block_id]
 
-        if pending_exits_to_remove:
-            return True
-        return False
+        return bool(pending_exits_to_remove)
 
     # Successor handling
 
@@ -3920,12 +3892,11 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             return []
 
         call_target = job.extra_info["call_target"]
-        if suc_jumpkind == "Ijk_FakeRet" and call_target is not None:
+        if suc_jumpkind == "Ijk_FakeRet" and call_target is not None and self.project.is_hooked(call_target):
             # if the call points to a SimProcedure that doesn't return, we don't follow the fakeret anymore
-            if self.project.is_hooked(call_target):
-                sim_proc = self.project._sim_procedures[call_target]
-                if sim_proc.NO_RET:
-                    return []
+            sim_proc = self.project._sim_procedures[call_target]
+            if sim_proc.NO_RET:
+                return []
 
         # Get target address
         try:
@@ -3948,10 +3919,9 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             target_addr |= 1
 
         # see if the target successor is in our whitelist
-        if self._address_whitelist is not None:
-            if target_addr not in self._address_whitelist:
-                l.debug("Successor %#x is not in the address whitelist. Skip.", target_addr)
-                return []
+        if self._address_whitelist is not None and target_addr not in self._address_whitelist:
+            l.debug("Successor %#x is not in the address whitelist. Skip.", target_addr)
+            return []
 
         # see if this edge is in the base graph
         if self._base_graph is not None:
@@ -3997,7 +3967,9 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
 
             if job.extra_info["skip_fakeret"]:
                 l.debug("... skipping a fake return exit since the function it's calling doesn't return")
-                job.successor_status[state] = "Skipped - non-returning function 0x%x" % job.extra_info["call_target"]
+                job.successor_status[state] = "Skipped - non-returning function 0x{:x}".format(
+                    job.extra_info["call_target"]
+                )
                 return []
 
         # TODO: Make it optional
@@ -4015,7 +3987,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         new_vm_vpc = None
         # Copy the data offset from the previous job
         if self.data_sensitive:
-            if "cur_vm_vpc" in successor.globals.keys():
+            if "cur_vm_vpc" in successor.globals:
                 new_vm_vpc = self._branch_arm_label(successor, successor.globals.get("cur_vm_vpc"))
             else:
                 new_vm_vpc = job.vm_vpc
@@ -4085,7 +4057,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             self._register_analysis_job(pe.caller_func_addr, pe)
             job.successor_status[state] = "Pended"
 
-        elif self._traced_addrs[new_call_stack_suffix + (new_vm_vpc,)][target_addr] >= 1 and suc_jumpkind == "Ijk_Ret":
+        elif self._traced_addrs[(*new_call_stack_suffix, new_vm_vpc)][target_addr] >= 1 and suc_jumpkind == "Ijk_Ret":
             # This is a corner case for the f****** ARM instruction
             # like
             # BLEQ <address>
@@ -4104,11 +4076,10 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         if not pw:
             return []
 
-        if self._base_graph is not None:
-            # remove all existing jobs that has the same block ID
-            if next((en for en in self.jobs if en.block_id == pw.block_id), None):
-                # TODO: this is very hackish. Reimplement this logic later
-                self._job_info_queue = [entry for entry in self._job_info_queue if entry.job.block_id != pw.block_id]
+        # remove all existing jobs that has the same block ID
+        if self._base_graph is not None and next((en for en in self.jobs if en.block_id == pw.block_id), None):
+            # TODO: this is very hackish. Reimplement this logic later
+            self._job_info_queue = [entry for entry in self._job_info_queue if entry.job.block_id != pw.block_id]
 
         # register the job
         self._register_analysis_job(pw.func_addr, pw)
@@ -4358,12 +4329,9 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             src_obj = self.project.loader.find_object_containing(src_node.addr)
             dest_obj = self.project.loader.find_object_containing(dst_node.addr) if dst_node is not None else None
 
-            if src_obj is dest_obj:
-                # Jump/branch within the same object. Might be an outside jump.
-                to_outside = src_node.function_address != dst_node_func_addr
-            else:
-                # Jump/branch between different objects. Must be an outside jump.
-                to_outside = True
+            # if true: Jump/branch within the same object. Might be an outside jump.
+            # if false: Jump/branch between different objects. Must be an outside jump.
+            to_outside = src_node.function_address != dst_node_func_addr if src_obj is dest_obj else True
 
             if not to_outside:
                 self.kb.functions._add_transition_to(
@@ -4423,13 +4391,9 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                 if sim_successors.sort == "IRSB":
                     base_state = sim_successors.all_successors[0].copy()
                 else:
-                    if successors:
-                        # We try to use the first successor.
-                        base_state = successors[0].copy()
-                    else:
-                        # The SimProcedure doesn't have any successor (e.g. it's a PathTerminator)
-                        # We'll use its input state instead
-                        base_state = input_state
+                    # We try to use the first successor. If the SimProcedure doesn't have any successor (e.g. it's a
+                    # PathTerminator), we use its input state instead.
+                    base_state = successors[0].copy() if successors else input_state
                 base_state.ip = dst
                 # TODO: Allow for sp adjustments
                 successors.append(base_state)
@@ -4572,7 +4536,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                 if legit_successors:
                     legit_successor = legit_successors[0]
                     if legit_successor.ip.symbolic:
-                        if not legit_successor.history.jumpkind == "Ijk_Call":
+                        if legit_successor.history.jumpkind != "Ijk_Call":
                             should_resolve = False
                     else:
                         if legit_successor.history.jumpkind == "Ijk_Call":
@@ -4638,7 +4602,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                 ]
             symbolic_successors = [suc_state for suc_state in successors if suc_state.solver.symbolic(suc_state.ip)]
 
-            resolved = True if not symbolic_successors else False
+            resolved = bool(not symbolic_successors)
             if symbolic_successors:
                 for suc in symbolic_successors:
                     if o.SYMBOLIC in suc.options:
@@ -4678,7 +4642,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                         # keep fake_rets
                         successors = [s for s in successors if s.history.jumpkind == "Ijk_FakeRet"]
 
-                elif sim_successors.sort == "IRSB" and any([ex.history.jumpkind != "Ijk_Ret" for ex in successors]):
+                elif sim_successors.sort == "IRSB" and any(ex.history.jumpkind != "Ijk_Ret" for ex in successors):
                     # We cannot properly handle Return as that requires us start execution from the caller...
                     l.debug("Try traversal backwards in symbolic mode on %s.", cfg_node)
                     if self._enable_symbolic_back_traversal:
@@ -4702,7 +4666,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                         self.kb.unresolved_indirect_jumps.add(cfg_node.addr)
                         successors = []
 
-                elif successors and all([ex.history.jumpkind == "Ijk_Ret" for ex in successors]):
+                elif successors and all(ex.history.jumpkind == "Ijk_Ret" for ex in successors):
                     l.debug("All exits are returns (Ijk_Ret). It will be handled by pending exits.")
 
                 else:
@@ -4723,9 +4687,9 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
 
         # Let's slice backwards from the end of this exit
         next_tmp = irsb.next.tmp
-        stmt_id = [i for i, s in enumerate(irsb.statements) if isinstance(s, pyvex.IRStmt.WrTmp) and s.tmp == next_tmp][
-            0
-        ]
+        stmt_id = next(
+            i for i, s in enumerate(irsb.statements) if isinstance(s, pyvex.IRStmt.WrTmp) and s.tmp == next_tmp
+        )
 
         cdg = self.project.analyses.CDG(cfg=self, fail_fast=self._fail_fast)
         ddg = self.project.analyses.DDG(cfg=self, start=current_function_addr, call_depth=0, fail_fast=self._fail_fast)
@@ -4962,7 +4926,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         for c in concrete_exits:
             unsat_state = current_block.unsat_successors[0].copy()
             unsat_state.history.jumpkind = c.history.jumpkind
-            for reg in unsat_state.arch.persistent_regs + ["ip"]:
+            for reg in [*unsat_state.arch.persistent_regs, "ip"]:
                 unsat_state.registers.store(reg, c.registers.load(reg))
             new_concrete_successors.append(unsat_state)
 
@@ -5073,7 +5037,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                         function_hints.append(const)
 
         l.debug(
-            "Got %d possible exits, including: %s", len(function_hints), ", ".join(["0x%x" % f for f in function_hints])
+            "Got %d possible exits, including: %s", len(function_hints), ", ".join([f"0x{f:x}" for f in function_hints])
         )
 
         return function_hints
@@ -5086,10 +5050,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         CFGFast graph.
         """
         if self._block_size_hints is None:
-            if self._base_graph is not None:
-                nodes = self._base_graph.nodes()
-            else:
-                nodes = self.cfg_fast_graph.model.nodes()
+            nodes = self._base_graph.nodes() if self._base_graph is not None else self.cfg_fast_graph.model.nodes()
             hints = {}
             for n in nodes:
                 hints.setdefault(n.addr, n.size)
@@ -5160,12 +5121,10 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
                 old_solver = new_state.solver._solver
                 new_solver = old_solver.blank_copy()
                 new_solver.add(preserved_constraints)
-                try:
-                    # blank_copy drops the replacements that the old solver collected, so we import them.
-                    # A solver that is not a replacement solver raises ClaripyError.
+                # blank_copy drops the replacements that the old solver collected, so we import them.
+                # A solver that is not a replacement solver raises ClaripyError.
+                with contextlib.suppress(claripy.errors.ClaripyError):
                     new_solver.import_replacements(old_solver)
-                except claripy.errors.ClaripyError:
-                    pass
                 new_state.solver._stored_solver = new_solver
                 # Swap them
                 saved_state, job.state = job.state, new_state
@@ -5211,10 +5170,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         except AngrError:
             exception_info = sys.exc_info()
             section = self.project.loader.main_object.find_section_containing(addr)
-            if section is None:
-                sec_name = "No section"
-            else:
-                sec_name = section.name
+            sec_name = "No section" if section is None else section.name
             # AngrError shouldn't really happen though
             l.debug("Caught an AngrError during CFG recovery at %#x (%s)", addr, sec_name, exc_info=True)
             # We might be on a wrong branch, and is likely to encounter the
@@ -5271,10 +5227,8 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         elif jumpkind == "Ijk_Ret":
             # Normal return
             new_call_stack = job.call_stack_copy()
-            try:
+            with contextlib.suppress(SimEmptyCallStackError):
                 new_call_stack = new_call_stack.ret(exit_target)
-            except SimEmptyCallStackError:
-                pass
 
             se = all_jobs[-1].partial_symbolic_constraint_solver
             sp = se.eval_one(all_jobs[-1].regs.sp, default=0)
@@ -5550,7 +5504,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             target_graph = self.graph
 
         if node not in target_graph:
-            raise AngrCFGError("Target node %s is not in graph." % node)
+            raise AngrCFGError(f"Target node {node} is not in graph.")
 
         graph = networkx.DiGraph(target_graph)
         if reverse_graph:
@@ -5609,11 +5563,8 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             return False
 
         default_jumpkind = sim_successors.artifacts["irsb_default_jumpkind"]
-        if default_jumpkind not in ("Ijk_Call", "Ijk_Boring", "Ijk_InvalICache"):
-            # It's something else, like a ret of a syscall... we don't care about it
-            return False
-
-        return True
+        # If false, it's something else, like a ret of a syscall... we don't care about it
+        return default_jumpkind in ("Ijk_Call", "Ijk_Boring", "Ijk_InvalICache")
 
     @staticmethod
     def _generate_block_id(call_stack_suffix, vm_vpc, block_addr, is_syscall):
@@ -5653,9 +5604,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
 
     @staticmethod
     def _is_call_jumpkind(jumpkind):
-        if jumpkind == "Ijk_Call" or jumpkind.startswith("Ijk_Sys_"):
-            return True
-        return False
+        return bool(jumpkind == "Ijk_Call" or jumpkind.startswith("Ijk_Sys_"))
 
     def _push_unresolvable_run(self, block_address):
         """
@@ -5762,10 +5711,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         :return: True if it's in an executable range, False otherwise
         """
 
-        for r in self._executable_address_ranges:
-            if r[0] <= address < r[1]:
-                return True
-        return False
+        return any(r[0] <= address < r[1] for r in self._executable_address_ranges)
 
     def _update_thumb_addrs(self, simsuccessors, state):
         """
@@ -5777,7 +5723,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         if simsuccessors.sort == "IRSB" and state.thumb:
             insn_addrs = simsuccessors.artifacts["insn_addrs"]
             self._thumb_addrs.update(insn_addrs)
-            self._thumb_addrs.update(map(lambda x: x + 1, insn_addrs))
+            self._thumb_addrs.update(x + 1 for x in insn_addrs)
 
     def _get_callsites(self, function_address):
         """
