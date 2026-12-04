@@ -10,6 +10,7 @@ import pyvex
 from angr import claripy
 from angr.engines.vex.light import VEXMixin
 from angr.utils.constants import DEFAULT_STATEMENT
+from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
 
 from .context import knob, vm_context
 from .vpc_labels import branch_arm_vpc, composite_vpc, instance_vpc
@@ -865,7 +866,7 @@ class VMPointerTrackingMixin(VEXMixin):
         return val
 
     def _ctf_eval_one_uncached(self, expr):
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(SOLVER_EVAL_ERRORS):
             poss_vals = self.state.partial_symbolic_constraint_solver.eval_upto(expr, 2)
             if len(poss_vals) == 1:
                 return poss_vals[0]

@@ -6,6 +6,7 @@ from angr import claripy, errors
 from angr import sim_options as o
 from angr.claripy.errors import ClaripySolverInterruptError
 from angr.engines.vex.heavy.heavy import HeavyVEXMixin, SimStateStorageMixin
+from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
 
 from .context import existing_vm_context, knob
 from .dirty import VM_DIRTY_HELPERS
@@ -71,7 +72,7 @@ class VMStateStorageMixin(SimStateStorageMixin):
         if solver is None:
             return addr
 
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(SOLVER_EVAL_ERRORS):
             return claripy.BVV(solver.eval_one(addr), addr.size())
 
         try:

@@ -101,7 +101,7 @@ class EvalTopMergerMixin(MemoryMixin):
         states = list(all_states or [])
         for idx in range(len(values) - 1, -1, -1):
             state = states[idx] if idx < len(states) else self.state
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(SOLVER_EVAL_ERRORS):
                 state.partial_symbolic_constraint_solver.eval_one(values[idx][0])
                 return idx
 

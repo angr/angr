@@ -1512,7 +1512,7 @@ class Symbolizer(ForwardAnalysis, Analysis):  # pylint:disable=abstract-method
             solver.add(reg_val == value)
         var = succ.globals.get("last_added_state_split_cond")
         if var is not None:
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(SOLVER_EVAL_ERRORS):
                 solver.add(var == solver.eval_one(var))
         arch = self.project.arch
         for reg in arch.register_list:

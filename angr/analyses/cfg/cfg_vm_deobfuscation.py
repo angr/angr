@@ -1778,7 +1778,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
         if isinstance(expr, int):
             return expr
 
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(SOLVER_EVAL_ERRORS):
             poss_vals = state.partial_symbolic_constraint_solver.eval_upto(expr, 2)
             if len(poss_vals) == 1:
                 return poss_vals[0]
@@ -2308,7 +2308,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
             for succ in sim_successors.all_successors:
                 native = set()
                 for reg in native_regs:
-                    with contextlib.suppress(Exception):
+                    with contextlib.suppress(SOLVER_EVAL_ERRORS):
                         native.add(succ.partial_symbolic_constraint_solver.eval_one(succ.registers.load(reg)))
                 self._reset_vip_finder(succ.globals)
                 succ.globals["vm_entry_native_values"] = native
