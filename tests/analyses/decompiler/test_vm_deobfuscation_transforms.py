@@ -15,6 +15,7 @@ from angr.ailment import Manager
 from angr.ailment.block import Block
 from angr.ailment.expression import BinaryOp, Call, Const, Load, Register, VEXCCallExpression
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label, Return, SideEffectStatement, Store
+from angr.analyses.decompiler.clinic import Clinic
 from angr.analyses.decompiler.peephole_optimizations import (
     ConstantDereferences,
     ReadOnlyConstantDereferences,
@@ -215,7 +216,7 @@ class TestStaleAILUses(unittest.TestCase):
         entry = Block(0x400000, 1, statements=[_label(0x400000), Return(next(_ids), [], ins_addr=0x400000)])
         graph = networkx.DiGraph()
         graph.add_node(entry)
-        host._vm_seed_initial_values(graph)
+        Clinic._seed_entry_block_with_initial_values(host, graph)
         seeded = entry.statements[1]
         assert isinstance(seeded, Assignment) and isinstance(seeded.dst, Register)
         assert (seeded.dst.reg_offset, seeded.dst.bits, seeded.src.value) == (16, 64, 0x1234)

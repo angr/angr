@@ -598,6 +598,16 @@ options = [
         default_value=False,
     ),
     O(
+        "Seed initial values",
+        "Add the initial values of registers and stack slots that the caller specified as statements at the top of "
+        "the entry block.",
+        bool,
+        "clinic",
+        "seed_initial_values",
+        category="Graph",
+        default_value=False,
+    ),
+    O(
         "Retarget stale jumps",
         "Point a jump whose target is not a successor of its block at the only successor of the block.",
         bool,

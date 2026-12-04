@@ -22,6 +22,7 @@ CLINIC_OPTIONS = {
     "frame_store_reach": ("_frame_store_reach", None, "side"),
     "dephi_sized_copies": ("_dephi_sized_copies", False, True),
     "retarget_stale_jumps": ("_retarget_stale_jumps", False, True),
+    "seed_initial_values": ("_seed_initial_values", False, True),
     "widen_narrow_stack_types": ("_widen_narrow_stack_types_enabled", False, True),
     "one_array_type_per_stack_variable": ("_one_array_type_per_stack_variable", False, True),
     "entry_sp_alignment": ("_entry_sp_alignment", None, (0x10000, 0)),

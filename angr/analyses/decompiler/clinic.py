@@ -677,6 +677,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         retarget_stale_jumps: bool = False,
         entry_sp_alignment: tuple[int, int] | None = None,
         sp_tracker_extra_regs: Iterable[str] = (),
+        seed_initial_values: bool = False,
         widen_narrow_stack_types: bool = False,
         one_array_type_per_stack_variable: bool = False,
         simplification_options: SimplificationOptions | None = None,
@@ -753,6 +754,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         self._dephi_sized_copies = dephi_sized_copies
         self._simplification_options = simplification_options or DEFAULT_SIMPLIFICATION_OPTIONS
         self._retarget_stale_jumps = retarget_stale_jumps
+        self._seed_initial_values = seed_initial_values
         # The two type fix-ups below apply to functions with slot-bound vvars
         self._widen_narrow_stack_types_enabled = widen_narrow_stack_types
         self._one_array_type_per_stack_variable = one_array_type_per_stack_variable
@@ -1388,8 +1390,8 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         # recovered variable-length arrays: (buffer virtual-variable ids, size/dimension Load) per alloca
         self._vla_allocas: list[tuple[frozenset[int], ailment.Expr.Load]] = []
 
-        if self.vm_deobfuscation:
-            self._ail_graph = self._vm_seed_initial_values(self._ail_graph)
+        if self._seed_initial_values:
+            self._ail_graph = self._seed_entry_block_with_initial_values(self._ail_graph)
 
         stages = {
             ClinicStage.MAKE_RETURN_SITES: self._stage_make_return_sites,
@@ -1423,6 +1425,62 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
 
         self.cc_graph = self.copy_graph(self._ail_graph)
         return self._ail_graph
+
+    def _seed_entry_block_with_initial_values(self, ail_graph):
+        """
+        Add `ail_propagator_init_values` as statements at the top of the entry block.
+
+        A caller that starts the decompilation in the middle of a function sets these values, because the graph reads
+        them before any statement writes them.
+        """
+        init = self.ail_propagator_init_values
+        if not init:
+            return ail_graph
+        entry = next((bb for bb in ail_graph if (bb.addr, bb.idx) == self.entry_node_addr), None)
+        if entry is None:
+            return ail_graph
+
+        arch = self.project.arch
+        ins_addr = next(
+            (stmt.tags.get("ins_addr") for stmt in entry.statements if stmt.tags.get("ins_addr")), entry.addr
+        )
+
+        def _fresh(expr):
+            # the caller built these expressions, so we give them ids from our manager
+            if isinstance(expr, ailment.Expr.StackBaseOffset):
+                return ailment.Expr.StackBaseOffset(self._ail_manager.next_atom(), expr.bits, expr.offset)
+            return expr
+
+        seeded = []
+        for stack_offset, propvalue in init.get("stack", []):
+            value = propvalue.one_expr
+            if value is None:
+                continue
+            addr = ailment.Expr.StackBaseOffset(self._ail_manager.next_atom(), arch.bits, stack_offset)
+            seeded.append(
+                ailment.Stmt.Store(
+                    self._ail_manager.next_atom(),
+                    addr,
+                    _fresh(value),
+                    value.bits // arch.byte_width,
+                    arch.memory_endness,
+                    ins_addr=ins_addr,
+                )
+            )
+        for reg_offset, propvalue in init.get("reg", []):
+            value = propvalue.one_expr
+            if value is None or reg_offset in (arch.sp_offset, arch.bp_offset):
+                # the stack pointer tracker already seeds sp and bp with the frame base
+                continue
+            dst = ailment.Expr.Register(self._ail_manager.next_atom(), reg_offset, value.bits)
+            seeded.append(ailment.Stmt.Assignment(self._ail_manager.next_atom(), dst, _fresh(value), ins_addr=ins_addr))
+
+        if not seeded:
+            return ail_graph
+        at = 1 if entry.statements and isinstance(entry.statements[0], ailment.Stmt.Label) else 0
+        entry.statements = entry.statements[:at] + seeded + entry.statements[at:]
+        l.info("Seeded %d initial value(s) at the devirtualized entry block", len(seeded))
+        return ail_graph
 
     def _stage_make_return_sites(self) -> None:
         self._update_progress(30.0, text="Making return sites")

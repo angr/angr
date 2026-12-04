@@ -103,6 +103,7 @@ class VMDecompilationPreset(DecompilationPreset):
             ("dephi_sized_copies", True),
             *((param, True) for param in VM_SIMPLIFICATION_OPTIONS),
             ("retarget_stale_jumps", True),
+            ("seed_initial_values", True),
             ("widen_narrow_stack_types", True),
             ("one_array_type_per_stack_variable", True),
             ("entry_sp_alignment", vm_entry_sp_alignment(project)),
