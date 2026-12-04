@@ -129,6 +129,28 @@ class TestMemoryDataSerialization(unittest.TestCase):
         assert _fields(md2) == (0x1000, 6, 12, "string", 32, None, b"string")
         assert _fields(model2.memory_data[0x2000]) == (0x2000, None, None, None, None, 0x1000, None)
 
+    def test_insn_addr_to_memory_data_view(self):
+        model = self._model()
+        view = model.insn_addr_to_memory_data
+        view[0x400020] = model.memory_data[0x2000]
+        assert list(view) == [0x400010, 0x400020] and len(view) == 2 and 0x400010 in view and 0x400011 not in view
+        assert view[0x400020] is model.memory_data[0x2000] and view.get(0x400011) is None
+        assert [(k, v.addr) for k, v in view.items()] == [(0x400010, 0x1000), (0x400020, 0x2000)]
+        with self.assertRaises(ValueError):
+            view[0x400030] = MemoryData(0x3000, 1, MemoryDataSort.Integer)
+        # the copy resolves against its own records
+        clone = model.copy()
+        assert clone.insn_addr_to_memory_data[0x400010] is clone.memory_data[0x1000]
+        del clone.insn_addr_to_memory_data[0x400010]
+        assert 0x400010 in view and 0x400010 not in clone.insn_addr_to_memory_data
+        # an instruction whose record is gone is not in the mapping
+        del model.memory_data[0x2000]
+        assert list(view) == [0x400010] and 0x400020 not in view and len(view) == 1
+        model.insn_addr_to_memory_data = {0x400040: model.memory_data[0x1000]}
+        assert list(view) == [0x400040]
+        model.clear_region_for_reflow(0x400000, 0x100)
+        assert len(view) == 0
+
     def test_copies(self):
         model = self._model()
         md = model.memory_data[0x1000]
