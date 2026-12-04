@@ -11,6 +11,7 @@ import pefile
 
 from angr.analyses.analysis import AnalysesHub, Analysis
 
+from .binary_data import get_binary_data
 from .vmprotect_static import VMProtectStaticUnpacker
 
 IMAGE_SCN_CNT_CODE = 0x20
@@ -279,11 +280,7 @@ class PackerIdentifier(Analysis):
     """
 
     def __init__(self):
-        binary = self.project.loader.main_object.binary
-        if binary is None:
-            raise ValueError("PackerIdentifier requires a file-backed main object")
-        with open(binary, "rb") as f:
-            self.info = identify_packer(f.read())
+        self.info = identify_packer(get_binary_data(self.project.loader.main_object))
         self.protector = self.info.protector
         self.packed = self.info.packed
 

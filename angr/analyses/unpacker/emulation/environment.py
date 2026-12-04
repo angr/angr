@@ -20,6 +20,7 @@ import cle
 import pefile
 
 from angr import sim_options as o
+from angr.analyses.unpacker.binary_data import get_binary_data
 from angr.engines.unicorn import SimEngineUnicorn
 from angr.errors import (
     AngrError,
@@ -298,8 +299,7 @@ class WindowsEmulator:
         self.image_base: int = main.mapped_base
         name = ntpath.basename(project.filename or "sample.exe")
         self.image_path = image_path or ("C:\\Users\\admin\\Desktop\\" + (name if "." in name else "sample.exe"))
-        with open(main.binary, "rb") as f:
-            self.image_file: bytes = f.read()
+        self.image_file: bytes = get_binary_data(main)
         self.pe = pefile.PE(data=self.image_file, fast_load=True)
         self.pe.parse_data_directories(
             directories=[
