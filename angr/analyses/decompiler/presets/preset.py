@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from archinfo import Arch
@@ -26,6 +27,15 @@ class DecompilationPreset:
         :return:        The optimization passes to run.
         """
         return passes
+
+    def get_late_ssa_hook(self) -> Callable[[Any], None] | None:
+        """
+        Get the function that Clinic calls with itself at the end of the simplifications of the full SSA form, right
+        after Clinic collects the first dephi mapping.
+
+        :return: The function, or None if this preset does not have one.
+        """
+        return None
 
     def get_default_options(self, project) -> list[tuple[str, Any]]:  # pylint:disable=unused-argument
         """

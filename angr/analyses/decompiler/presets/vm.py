@@ -4,6 +4,7 @@ The decompilation preset for devirtualized VM bodies.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from angr.analyses.decompiler.optimization_passes import (
@@ -90,6 +91,13 @@ class VMDecompilationPreset(DecompilationPreset):
 
     def with_required_passes(self, passes: list[type[BaseOptimizationPass]]) -> list[type[BaseOptimizationPass]]:
         return [*VM_FIRST_OPTIMIZATION_PASSES, *(p for p in passes if p not in VM_FIRST_OPTIMIZATION_PASSES)]
+
+    def get_late_ssa_hook(self) -> Callable[[Any], None] | None:
+        from angr.analyses.decompiler.vm_deobfuscation_simplifier import (  # pylint:disable=import-outside-toplevel
+            vm_deobfuscation_stage,
+        )
+
+        return vm_deobfuscation_stage
 
     def get_default_options(self, project) -> list[tuple[str, Any]]:
         return [

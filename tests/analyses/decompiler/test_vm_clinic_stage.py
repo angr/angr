@@ -17,6 +17,7 @@ from angr.analyses.decompiler.optimization_passes import (
 )
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
 from angr.analyses.decompiler.presets import DECOMPILATION_PRESETS
+from angr.analyses.decompiler.vm_deobfuscation_simplifier import VMDeobfuscationSimplifier, vm_deobfuscation_stage
 
 # the stages of upstream angr, whose values are saved in serialized Clinic objects
 STAGES = {
@@ -67,28 +68,28 @@ def _record_vvar_id(ids: list):
 
 
 class TestVMClinicStage(unittest.TestCase):
-    def _calls(self, vm_deobfuscation: bool) -> list[str]:
+    def _calls(self, **kwargs) -> list[str]:
         """Decompile `xor eax, eax; ret` and return the Clinic steps around the VM deobfuscation stage in order."""
         proj = angr.load_shellcode(b"\x31\xc0\xc3", "AMD64")
         cfg = proj.analyses.CFGFast(normalize=True)
         calls = []
 
-        def record(name):
-            original = getattr(Clinic, name)
+        def record(name, cls=Clinic):
+            original = getattr(cls, name)
 
             def wrapper(self, *args, **kwargs):
                 calls.append(name)
                 return original(self, *args, **kwargs)
 
-            return mock.patch.object(Clinic, name, wrapper)
+            return mock.patch.object(cls, name, wrapper)
 
         with (
             record("_stage_post_ssa_level1_simplifications"),
             record("_collect_dephi_vvar_mapping_and_rewrite_blocks"),
-            record("_vm_deobfuscation_stage"),
+            record("_vm_deobfuscation_stage", VMDeobfuscationSimplifier),
             record("_stage_recover_variables"),
         ):
-            dec = proj.analyses.Decompiler(cfg.functions[0], cfg=cfg.model, vm_deobfuscation=vm_deobfuscation)
+            dec = proj.analyses.Decompiler(cfg.functions[0], cfg=cfg.model, use_cache=False, **kwargs)
         assert dec.codegen is not None
         return calls
 
@@ -189,17 +190,44 @@ class TestVMClinicStage(unittest.TestCase):
         assert scratch == {"other": 1}
 
     def test_vm_stage_runs_at_the_end_of_post_ssa_level1_simplifications(self):
-        assert self._calls(True) == [
-            "_stage_post_ssa_level1_simplifications",
-            "_collect_dephi_vvar_mapping_and_rewrite_blocks",
-            "_vm_deobfuscation_stage",
-            # the VM deobfuscation stage collects the dephi mapping again
-            "_collect_dephi_vvar_mapping_and_rewrite_blocks",
-            "_stage_recover_variables",
-        ]
+        for kwargs in ({"vm_deobfuscation": True}, {"preset": "vm"}):
+            assert self._calls(**kwargs) == [
+                "_stage_post_ssa_level1_simplifications",
+                "_collect_dephi_vvar_mapping_and_rewrite_blocks",
+                "_vm_deobfuscation_stage",
+                # the VM deobfuscation stage collects the dephi mapping again
+                "_collect_dephi_vvar_mapping_and_rewrite_blocks",
+                "_stage_recover_variables",
+            ], kwargs
+
+    def test_late_ssa_hook_comes_from_the_preset(self):
+        for name, preset in DECOMPILATION_PRESETS.items():
+            assert (preset.get_late_ssa_hook() is vm_deobfuscation_stage) == (name == "vm"), name
+        proj = angr.load_shellcode(b"\x31\xc0\xc3", "AMD64")
+        cfg = proj.analyses.CFGFast(normalize=True)
+        calls = []
+        clinic = proj.analyses.Clinic(cfg.functions[0], cfg=cfg.model, late_ssa_hook=calls.append)
+        assert calls == [clinic]
+        assert proj.analyses.Clinic(cfg.functions[0], cfg=cfg.model)._late_ssa_hook is None
+
+    def test_vm_stage_hook_needs_the_vm_option(self):
+        with mock.patch.object(VMDeobfuscationSimplifier, "_vm_deobfuscation_stage") as stage:
+            vm_deobfuscation_stage(mock.Mock(vm_deobfuscation=False))
+            assert not stage.called
+            vm_deobfuscation_stage(mock.Mock(vm_deobfuscation=True))
+            assert stage.call_count == 1
+
+    def test_simplifier_reads_and_writes_the_attributes_of_its_clinic(self):
+        clinic = mock.Mock(vvar_id_start=7)
+        simplifier = VMDeobfuscationSimplifier(clinic)
+        assert simplifier._next_vvar_id() == 7
+        assert clinic.vvar_id_start == 8
+        simplifier._ail_graph = "graph"
+        assert clinic._ail_graph == "graph"
+        assert "_ail_graph" not in vars(simplifier)
 
     def test_stock_runs_skip_the_vm_stage(self):
-        assert self._calls(False) == [
+        assert self._calls() == [
             "_stage_post_ssa_level1_simplifications",
             "_collect_dephi_vvar_mapping_and_rewrite_blocks",
             "_stage_recover_variables",

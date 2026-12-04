@@ -606,6 +606,7 @@ class Decompiler(Analysis):
                 cfg=self._cfg,
                 peephole_optimizations=self._peephole_optimizations,
                 pass_peephole_optimizations=self._preset.get_pass_peephole_optimizations(),
+                late_ssa_hook=self._preset.get_late_ssa_hook(),
                 must_struct=self._vars_must_struct,
                 cache=cache,
                 progress_callback=progress_callback,

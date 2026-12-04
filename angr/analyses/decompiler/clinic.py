@@ -9,7 +9,7 @@ import itertools
 import logging
 import math
 from collections import defaultdict, namedtuple
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeGuard, cast
 
@@ -47,7 +47,10 @@ from angr.analyses.decompiler.peephole_optimizations.vm import (
     vm_peephole_optimizations,
 )
 from angr.analyses.decompiler.simplification_options import DEFAULT_SIMPLIFICATION_OPTIONS, SimplificationOptions
-from angr.analyses.decompiler.vm_deobfuscation_simplifier import VMDeobfuscationSimplifierMixin
+from angr.analyses.decompiler.vm_deobfuscation_simplifier import (
+    VMDeobfuscationSimplifierMixin,
+    vm_deobfuscation_stage,
+)
 from angr.analyses.s_liveness import SLivenessAnalysis
 from angr.analyses.s_reaching_definitions import SRDAView, SReachingDefinitions, VVarLocator
 from angr.analyses.s_reaching_definitions.s_rda_model import SRDAModel
@@ -678,6 +681,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         entry_sp_alignment: tuple[int, int] | None = None,
         sp_tracker_extra_regs: Iterable[str] = (),
         seed_initial_values: bool = False,
+        late_ssa_hook: Callable[[Clinic], None] | None = None,
         widen_narrow_stack_types: bool = False,
         one_array_type_per_stack_variable: bool = False,
         simplification_options: SimplificationOptions | None = None,
@@ -765,6 +769,10 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         self._exception_edges = exception_edges
         self._sp_tracker_track_memory = sp_tracker_track_memory
         self._cfg: CFGModel | None = cfg
+        if late_ssa_hook is None and vm_deobfuscation:
+            late_ssa_hook = vm_deobfuscation_stage
+        # Clinic calls this function with itself at the end of the simplifications of the full SSA form
+        self._late_ssa_hook = late_ssa_hook
         if peephole_optimizations is None and vm_deobfuscation:
             peephole_optimizations = vm_peephole_optimizations()
         self.peephole_optimizations = list(peephole_optimizations) if peephole_optimizations is not None else None
@@ -1992,8 +2000,8 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             self._ail_graph, self.arg_vvars
         )
 
-        if self.vm_deobfuscation:
-            self._vm_deobfuscation_stage()
+        if self._late_ssa_hook is not None:
+            self._late_ssa_hook(self)
 
     def _stage_post_callsite_simplifications(self) -> None:
         # the check calls have consumed their argument during callsite making; they can go now
@@ -3821,17 +3829,14 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         self,
         ail_graph: networkx.DiGraph,
         arg_vvars: dict[int, tuple[ailment.Expr.VirtualVariable, SimVariable]],
-        final: bool = False,
+        slot_bound_vvars: set[int] | None = None,
     ) -> tuple[dict[int, int], set[int]]:
-        # for VM code, we only do this on the graph that out-of-SSA sees, or the VM stage simplifies the copies away
-        slot_bound = None
-        if final and self.vm_deobfuscation:
-            self._materialize_store_defined_versions(ail_graph)
-            slot_bound = self._slot_bound_versions(ail_graph)
-            self._split_stale_slot_reads(ail_graph, slot_bound)
-        else:
+        """
+        :param slot_bound_vvars: The IDs of the vvars that out-of-SSA must keep bound to their stack slots.
+        """
+        if slot_bound_vvars is None:
             self._memory_vvars = None
-        self._slot_bound_vvars = slot_bound
+        self._slot_bound_vvars = slot_bound_vvars
         dephication = self.project.analyses.GraphDephicationVVarMapping(
             self.function,
             ail_graph,
@@ -3840,7 +3845,7 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
             entry=self._entry_block(ail_graph),
             vvar_id_start=self.vvar_id_start,
             arg_vvars=[arg_vvar for arg_vvar, _ in arg_vvars.values()],
-            slot_bound_vvars=slot_bound,
+            slot_bound_vvars=slot_bound_vvars,
             sized_copies=self._dephi_sized_copies,
         )
         self.vvar_id_start = dephication.vvar_id_start + 1

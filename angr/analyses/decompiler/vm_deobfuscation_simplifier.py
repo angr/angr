@@ -1478,8 +1478,12 @@ class VMDeobfuscationSimplifierMixin:
         self._ail_graph = self._vm_drop_defs_overwritten_by_calls(self._ail_graph)
         self._ail_graph = self._vm_recognize_variable_rotates(self._ail_graph)
         # the graph has been simplified since we made the dephi mapping, so we collect the dephi mapping again
+        # we only do this on the graph that out-of-SSA sees, or the VM stage simplifies the copies away
+        self._materialize_store_defined_versions(self._ail_graph)
+        slot_bound = self._slot_bound_versions(self._ail_graph)
+        self._split_stale_slot_reads(self._ail_graph, slot_bound)
         self.vvar_to_vvar, self.copied_var_ids = self._collect_dephi_vvar_mapping_and_rewrite_blocks(
-            self._ail_graph, self.arg_vvars, final=True
+            self._ail_graph, self.arg_vvars, slot_bound_vvars=slot_bound
         )
 
     def _slot_bound_versions(self, ail_graph: networkx.DiGraph) -> set[int]:
@@ -2150,3 +2154,27 @@ class VMDeobfuscationSimplifierMixin:
             stmt = new_stmt
             hoisted.append(ailment.Stmt.Assignment(self._ail_manager.next_atom(), tmp, call, **call.tags))
         return hoisted, stmt
+
+
+class VMDeobfuscationSimplifier(VMDeobfuscationSimplifierMixin):
+    """
+    Run the transforms of PUSHAN on a Clinic. Every attribute that is not a transform is an attribute of the Clinic.
+    """
+
+    def __init__(self, clinic):
+        object.__setattr__(self, "_clinic", clinic)
+
+    def __getattr__(self, name):
+        return getattr(self._clinic, name)
+
+    def __setattr__(self, name, value):
+        setattr(self._clinic, name, value)
+
+
+def vm_deobfuscation_stage(clinic) -> None:
+    """
+    Run the devirtualization clean-up passes of PUSHAN on a Clinic. The vm preset gives this function to Clinic as
+    its late SSA hook.
+    """
+    if clinic.vm_deobfuscation:
+        VMDeobfuscationSimplifier(clinic)._vm_deobfuscation_stage()
