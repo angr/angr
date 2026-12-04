@@ -45,7 +45,7 @@ from angr.exploration_techniques.explorer import Explorer
 from angr.exploration_techniques.lengthlimiter import LengthLimiter
 from angr.exploration_techniques.loop_seer import LoopSeer
 from angr.exploration_techniques.slicecutor import Slicecutor
-from angr.knowledge_plugins.cfg import CFGENode, IndirectJump
+from angr.knowledge_plugins.cfg import CFGENode
 from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.procedures import SIM_PROCEDURES
 from angr.sim_state import SimState
