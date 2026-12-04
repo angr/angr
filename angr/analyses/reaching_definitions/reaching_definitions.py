@@ -629,10 +629,11 @@ class ReachingDefinitionsAnalysis(
         for use in [state.stack_uses, state.heap_uses, state.register_uses, state.memory_uses]:
             self.all_uses.merge(use)
 
-        self.all_uses_by_code_loc.update(state.uses_by_codeloc)
-        self.store_defs_dict.update(state.store_defs_dict)
-        self.uses_of_store_def_dict.update(state.uses_of_store_def_dict)
-        self.unresolved_load_codelocs.update(state.unresolved_load_codelocs)
+        if self.vm_deobfuscation:
+            self.all_uses_by_code_loc.update(state.uses_by_codeloc)
+            self.store_defs_dict.update(state.store_defs_dict)
+            self.uses_of_store_def_dict.update(state.uses_of_store_def_dict)
+            self.unresolved_load_codelocs.update(state.unresolved_load_codelocs)
 
         if self._track_tmps:
             # merge tmp uses to all_uses

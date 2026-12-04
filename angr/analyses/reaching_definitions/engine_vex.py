@@ -330,7 +330,7 @@ class SimEngineRDVEX(
 
         for a in addr:
             # for non-stack and non-heap memory, we remember where this address expression was defined
-            if not isinstance(a, int):
+            if self._vm_deobfuscation and not isinstance(a, int):
                 for leaf in a.leaf_asts():
                     if leaf.symbolic:
                         self.state.store_defs_dict[leaf] = self.state.codeloc
@@ -563,6 +563,8 @@ class SimEngineRDVEX(
         Record a load from an undefined address.
         For `stack_base + c + <unknown terms>`, we also record the stack offset `c`.
         """
+        if not self._vm_deobfuscation:
+            return
         self.state.unresolved_load_codelocs[self.state.codeloc] = (
             size,
             stack_base_offset(addr) if addr is not None else None,
@@ -576,7 +578,7 @@ class SimEngineRDVEX(
 
         for addr in addrs:
             # for non-stack and non-heap memory, we record this load as a use of the store that defined the address
-            if not isinstance(addr, int):
+            if self._vm_deobfuscation and not isinstance(addr, int):
                 for leaf in addr.leaf_asts():
                     if leaf.symbolic and leaf in self.state.store_defs_dict:
                         store_loc = self.state.store_defs_dict[leaf]

@@ -106,6 +106,15 @@ class TestSelectLoadDae(unittest.TestCase):
         assert loads == {9: (8, -16)}
         assert {c.ins_addr for c in rd.unresolved_load_codelocs} == {0x1000}
 
+    def test_stock_rda_does_not_record_loads_and_stores(self):
+        irsb = _select_block(self.proj, 0x1000)
+        rd = self.proj.analyses.ReachingDefinitions(angr.Block(0x1000, project=self.proj, vex=irsb), track_tmps=True)
+        assert rd.all_uses
+        assert not rd.unresolved_load_codelocs
+        assert not rd.all_uses_by_code_loc
+        assert not rd.store_defs_dict
+        assert not rd.uses_of_store_def_dict
+
     def test_selected_slots_survive(self):
         self._proved_select()
         assert self._dae(_select_block(self.proj, 0x1000)) == [
