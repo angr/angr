@@ -243,7 +243,7 @@ impl FuncOps<'_> {
     }
 
     /// `Function._add_edge`
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn add_edge(
         &mut self,
         src: u32,
@@ -313,7 +313,7 @@ impl FuncOps<'_> {
     }
 
     /// `Function.call_to`
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn call_to(
         &mut self,
         from: NodeSpec,
@@ -564,7 +564,7 @@ impl RecoveryFunctions {
     }
 
     /// Imports an existing function (its graph is shared, not copied).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     #[pyo3(signature = (addr, graph, name, is_default_name, previous_names, binary_name, is_syscall, is_simprocedure, is_plt, is_alignment, returning, info))]
     pub fn import_record(
         &mut self,
@@ -1054,7 +1054,7 @@ impl RecoveryFunctions {
     }
 
     /// `FunctionManager._add_call_to`; the callee is created before the caller.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     #[pyo3(signature = (function_addr, from_node, to_addr, retn_node=None, syscall=false, stmt_idx=None, ins_addr=None, return_to_outside=false))]
     pub fn add_call_to(
         slf: &Bound<'_, Self>,
@@ -1099,7 +1099,7 @@ impl RecoveryFunctions {
     }
 
     /// `FunctionManager._add_fakeret_to`
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     #[pyo3(signature = (function_addr, from_node, to_node, confirmed=None, syscall=None, to_outside=false, to_function_addr=None))]
     pub fn add_fakeret_to(
         slf: &Bound<'_, Self>,
@@ -1179,7 +1179,7 @@ impl RecoveryFunctions {
 
     /// `FunctionManager._add_outside_transition_to`. `to_node=None` is the "snippet could not be lifted"
     /// fallback that only records a jump-out site.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     #[pyo3(signature = (function_addr, from_node, to_node, to_function_addr=None, ins_addr=None, stmt_idx=None, is_exception=false))]
     pub fn add_outside_transition_to(
         slf: &Bound<'_, Self>,

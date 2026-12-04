@@ -310,7 +310,7 @@ impl OverlapScan {
     #[new]
     #[pyo3(signature = (graph, hooked, plt_stubs, syscall_from, is_syscall_addr, is_arm, function_alignment=16,
                         x86_snapshot=None, x86_64=false))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn new(
         graph: &CfgGraph,
         hooked: HashSet<u64>,
