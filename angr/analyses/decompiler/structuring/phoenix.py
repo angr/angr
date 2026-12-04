@@ -111,6 +111,7 @@ class PhoenixStructurer(StructurerBase):
         improve_algorithm=False,
         use_multistmtexprs: MultiStmtExprMode = MultiStmtExprMode.MAX_ONE_CALL,
         multistmtexpr_stmt_threshold: int = 5,
+        is_debug: bool | None = None,
         **kwargs,
     ):
         super().__init__(
@@ -123,13 +124,19 @@ class PhoenixStructurer(StructurerBase):
             **kwargs,
         )
 
-        self.is_debug: bool = _DEBUG
+        self.is_debug: bool = _DEBUG if is_debug is None else is_debug
 
         # The nodes at which every acyclic schema failed on the current graph
         self._acyclic_match_skip_nodes: set[Block | BaseNode] = set()
         # The nodes that were updated since we last updated `_acyclic_match_skip_nodes`
         self._updated_nodes: set[Block | BaseNode] = set()
         self._memo_epoch: int = -1
+        # Whether a switch-case schema may match at each node. We remove a node when the node is updated.
+        self._switch_candidates: dict[Block | BaseNode, bool] = {}
+        # The nodes at which a switch-case schema may match
+        self._switch_candidate_nodes: set[Block | BaseNode] = set()
+        # The jump-table dispatch nodes and incomplete switch-case nodes in the region. None to rebuild the set.
+        self._dispatch_nodes: set[Block | BaseNode] | None = None
 
         # whitelist certain edges. removing these edges will destroy critical schemas, which will impact future
         # structuring cycles.
@@ -1611,7 +1618,7 @@ class PhoenixStructurer(StructurerBase):
 
         return any_matches
 
-    def _match_acyclic_schemas(self, graph: networkx.DiGraph, full_graph: networkx.DiGraph, head) -> bool:
+    def _match_acyclic_schemas(self, graph: RegionOverlayGraph, full_graph: RegionOverlayGraph, head) -> bool:
         # traverse the graph in reverse topological order
         any_matches = False
 
@@ -1620,36 +1627,58 @@ class PhoenixStructurer(StructurerBase):
         # We skip the nodes at which every acyclic schema failed until a nearby node is updated
         nodes_to_skip = self._acyclic_match_skip_nodes
         self._acyclic_match_update_skipping_nodes(full_graph)
+        graph_f = graph.filtered()
+        full_graph_f = full_graph.filtered()
         for node in self._graph_helper.dfs_postorder_nodes_deterministic(head):
             should_skip = node in nodes_to_skip
             if should_skip and not self.is_debug:
                 continue
             if node not in graph:
                 continue
-            l.debug("... matching acyclic switch-case constructs at %r", node)
-            matched = self._match_acyclic_switch_cases(graph, full_graph, node)
-            l.debug("... matched: %s", matched)
-            if matched:
-                # clear the cached switch-case heads and dispatch nodes because we have created a switch-case
-                self._unstructured_switch_case_heads_and_dispatch_nodes = None
+            # We only try the acyclic schemas whose first requirement holds at the node.
+            # Switch-case schemas require a jump table or an incomplete switch head.
+            # Sequence schemas require one successor, and ITE schemas require two successors.
+            matched = False
+            if self._is_switch_candidate(node, graph_f):
+                l.debug("... matching acyclic switch-case constructs at %r", node)
+                matched = self._match_acyclic_switch_cases(graph, full_graph, node)
+                l.debug("... matched: %s", matched)
+                if matched:
+                    # clear the cached switch-case heads and dispatch nodes because we have created a switch-case
+                    self._unstructured_switch_case_heads_and_dispatch_nodes = None
+                    # The new cache may mark any node in the region as a switch head, so we re-match every node
+                    nodes_to_skip.clear()
+            elif self.is_debug:
+                assert not self._match_acyclic_switch_cases(graph, full_graph, node), node
             if not matched:
-                l.debug("... matching acyclic sequence at %r", node)
-                matched = self._match_acyclic_sequence(graph, full_graph, node, head)
-                l.debug("... matched: %s", matched)
-            if not matched:
-                l.debug("... matching acyclic ITE at %r", node)
-                matched = self._match_acyclic_ite(graph, full_graph, node, head)
-                l.debug("... matched: %s", matched)
-            if not matched and self._improve_algorithm:
-                l.debug("... matching acyclic ITE with short-circuit conditions at %r", node)
-                matched = self._match_acyclic_short_circuit_conditions(graph, full_graph, node, head)
-                l.debug("... matched: %s", matched)
+                out_degree = full_graph_f.out_degree[node]
+                if out_degree == 1:
+                    l.debug("... matching acyclic sequence at %r", node)
+                    matched = self._match_acyclic_sequence(graph, full_graph, node, head)
+                    l.debug("... matched: %s", matched)
+                elif self.is_debug:
+                    assert not self._match_acyclic_sequence(graph, full_graph, node, head), node
+                if not matched and out_degree == 2:
+                    l.debug("... matching acyclic ITE at %r", node)
+                    matched = self._match_acyclic_ite(graph, full_graph, node, head)
+                    l.debug("... matched: %s", matched)
+                    if not matched and self._improve_algorithm:
+                        l.debug("... matching acyclic ITE with short-circuit conditions at %r", node)
+                        matched = self._match_acyclic_short_circuit_conditions(graph, full_graph, node, head)
+                        l.debug("... matched: %s", matched)
+                elif not matched and self.is_debug:
+                    assert not self._match_acyclic_ite(graph, full_graph, node, head), node
+                    if self._improve_algorithm:
+                        assert not self._match_acyclic_short_circuit_conditions(graph, full_graph, node, head), node
             if matched:
                 assert not should_skip, f"Acyclic schema matched at skipped node {node!r}; the memo radius is unsound"
                 any_matches = True
                 break
-            # A failed attempt may still register a switch head, so we only skip the node when nothing was updated
-            if not self._acyclic_match_update_skipping_nodes(full_graph):
+            # A failed attempt may still register a switch head, so we only skip the node when nothing was updated.
+            # An IncompleteSwitchCaseNode reads the out-degree of its predecessor, so we never skip it.
+            if not self._acyclic_match_update_skipping_nodes(full_graph) and not isinstance(
+                node, IncompleteSwitchCaseNode
+            ):
                 nodes_to_skip.add(node)
 
         self._assert_graph_ok(self._region.graph, "Removed incorrect edges")
@@ -1659,8 +1688,7 @@ class PhoenixStructurer(StructurerBase):
     def _acyclic_match_update_skipping_nodes(self, full_graph_raw) -> bool:
         """
         Remove nodes from `_acyclic_match_skip_nodes` so that these nodes can be re-matched against acyclic schemas.
-        These nodes are the updated nodes and their predecessors within `_ACYCLIC_MEMO_RADIUS` hops to the updated
-        nodes.
+        These nodes are the updated nodes and the predecessors that `_acyclic_match_affected_predecessors` returns.
 
         :return: True if any node was updated since the last call. False otherwise.
         """
@@ -1671,26 +1699,173 @@ class PhoenixStructurer(StructurerBase):
             self._memo_epoch = mgr.adj_epoch
             self._updated_nodes.clear()
             nodes_to_skip.clear()
+            self._switch_candidates.clear()
+            self._switch_candidate_nodes.clear()
+            self._dispatch_nodes = None
             return True
         if not self._updated_nodes:
             return False
         updated_nodes = set(self._updated_nodes)
         self._updated_nodes.clear()
+        switch_candidates = self._switch_candidates
+        switch_candidate_nodes = self._switch_candidate_nodes
+        for n in updated_nodes:
+            if switch_candidates.pop(n, None):
+                switch_candidate_nodes.discard(n)
         if nodes_to_skip:
-            g = full_graph_raw.with_all_edges()
-            frontier = {n for n in updated_nodes if n in g}
+            nodes_to_skip -= updated_nodes
+            full_graph = full_graph_raw.filtered()
+            nodes_in_view = [n for n in updated_nodes if n in full_graph]
+            if nodes_in_view:
+                nodes_to_skip -= self._acyclic_match_affected_predecessors(
+                    full_graph, full_graph_raw.member_view, updated_nodes, nodes_in_view
+                )
+        return True
+
+    def _is_dispatch_node(self, node) -> bool:
+        return node.addr in self.jump_tables or isinstance(node, IncompleteSwitchCaseNode)
+
+    def _acyclic_match_affected_predecessors(self, full_graph, graph, updated_nodes: set, nodes_in_view: list) -> set:
+        """
+        Find the predecessors of the updated nodes that must be re-matched against acyclic schemas. We select the
+        predecessors by what each acyclic schema reads.
+
+        - One hop. Sequence, ITE, and short-circuit schemas read the degrees, successors, content, and flags of a
+          successor. Switch-case schemas read their dispatch node. A predecessor can only match when its out-degree is
+          1 or 2, or when it is a switch candidate.
+        - Two hops. Type-C short-circuit schemas read the out-degree of a two-hop successor and its edge to the common
+          successor. Switch-case schemas read the successors of case nodes.
+        - Three hops. Only switch-case schemas read nodes that are three hops away, and only below a dispatch node.
+        - The switch-head flag of a node depends on the dispatch nodes within two hops. When an updated node is a
+          dispatch node or a predecessor of a dispatch node, we return every predecessor within
+          `_ACYCLIC_MEMO_RADIUS` hops.
+
+        Remember to update this method if you add new acyclic schemas or change what an acyclic schema reads.
+
+        :param full_graph:      The filtered full graph.
+        :param graph:           The member view of the full graph.
+        :param updated_nodes:   The updated nodes.
+        :param nodes_in_view:   The updated nodes that are in the full graph.
+        :return:                The nodes to remove from `_acyclic_match_skip_nodes`.
+        """
+        dispatch_nodes = self._dispatch_nodes
+        if dispatch_nodes is None:
+            dispatch_nodes = {n for n in full_graph if self._is_dispatch_node(n)}
+        else:
+            dispatch_nodes = {d for d in dispatch_nodes if d in full_graph}
+            dispatch_nodes.update(t for t in nodes_in_view if self._is_dispatch_node(t))
+        self._dispatch_nodes = dispatch_nodes
+        pred = full_graph.pred
+        succ = full_graph.succ
+        if any(t in dispatch_nodes for t in nodes_in_view) or any(
+            t in pred[d] for d in dispatch_nodes for t in nodes_in_view
+        ):
+            frontier = set(nodes_in_view)
             nodes_to_retry = set(updated_nodes)
             for _ in range(_ACYCLIC_MEMO_RADIUS):
-                frontier = {pred for n in frontier for pred in g.predecessors(n)} - nodes_to_retry
+                frontier = {p for n in frontier for p in full_graph.predecessors(n)} - nodes_to_retry
                 if not frontier:
                     break
                 nodes_to_retry |= frontier
-            nodes_to_skip -= nodes_to_retry
-        return True
+            return nodes_to_retry
+
+        out_degree = full_graph.out_degree
+        affected: set = set()
+        # one-hop predecessor -> the updated node that it reaches
+        one_hop_preds: dict = {}
+        for t in nodes_in_view:
+            for x in pred[t]:
+                if x not in updated_nodes and x not in one_hop_preds:
+                    one_hop_preds[x] = t
+                    if out_degree[x] in (1, 2) or self._is_switch_candidate(x, graph):
+                        affected.add(x)
+        # Type-C short-circuit schemas match X -> L -> T -> S with X -> S and L -> S
+        for lnode, t in one_hop_preds.items():
+            if out_degree[lnode] != 2 or out_degree[t] != 1:
+                continue
+            common = next(iter(succ[t]))
+            if common not in succ[lnode]:
+                continue
+            for x in pred[lnode]:
+                if x not in updated_nodes and x not in one_hop_preds and out_degree[x] == 2 and common in succ[x]:
+                    affected.add(x)
+        # A switch candidate is affected when it is two hops above an updated node, or three hops above an updated
+        # node through a dispatch node
+        for c in self._switch_candidate_nodes:
+            if c in updated_nodes or c in one_hop_preds:
+                continue
+            c_succ = succ[c]
+            if any(lnode in c_succ for lnode in one_hop_preds):
+                affected.add(c)
+                continue
+            for d in dispatch_nodes:
+                if d in c_succ and d not in updated_nodes and d not in one_hop_preds:
+                    d_succ = succ[d]
+                    if any(lnode in d_succ for lnode in one_hop_preds):
+                        affected.add(c)
+                        break
+        return affected
 
     # switch cases
 
+    def _is_switch_candidate(self, node, graph: networkx.DiGraph) -> bool:
+        """
+        Check if a switch-case schema may match at a node. We cache the result until the node is updated.
+
+        :return: False if no switch-case schema can match at the node. True otherwise.
+        """
+        self.perf_counters["phoenix_is_switch_candidate_attempts"] += 1
+
+        switch_candidates = self._switch_candidates
+        r = switch_candidates.get(node)
+        if r is None:
+            r = self._compute_switch_candidate(node, graph)
+            switch_candidates[node] = r
+            if r:
+                self._switch_candidate_nodes.add(node)
+        return r
+
+    def _compute_switch_candidate(self, node, graph: networkx.DiGraph) -> bool:
+        if isinstance(node, SwitchCaseNode):
+            return False
+        jump_tables = self.jump_tables
+        if isinstance(node, IncompleteSwitchCaseNode):
+            return node.addr in jump_tables
+        try:
+            last_stmts = self.cond_proc.get_last_statements(node)
+        except EmptyBlockNotice:
+            last_stmts = []
+        if len(last_stmts) == 1 and isinstance(last_stmts[0], IncompleteSwitchCaseHeadStatement):
+            return True
+        if not jump_tables:
+            return False
+        if node.addr in jump_tables:
+            return True
+        last_block = last_node(node)
+        if isinstance(last_block, MultiNode):
+            last_block = last_block.nodes[-1]
+        if isinstance(last_block, Block) and last_block.addr in jump_tables:
+            return True
+        # The dispatch node can be a jump target of the last condition node, a jump target of the last statement, or
+        # a successor of the node
+        if isinstance(node, SequenceNode) and node.nodes and isinstance(node.nodes[-1], ConditionNode):
+            cond_node = node.nodes[-1]
+            for branch in (cond_node.true_node, cond_node.false_node):
+                if isinstance(branch, Block) and branch.statements:
+                    if any(t in jump_tables for t in extract_jump_targets(branch.statements[-1])):
+                        return True
+        try:
+            last_stmt = self.cond_proc.get_last_statement(node)
+        except EmptyBlockNotice:
+            last_stmt = None
+        if last_stmt is not None and any(t in jump_tables for t in extract_jump_targets(last_stmt)):
+            return True
+        # A predecessor in the full graph may not be in the member view
+        return node in graph and any(succ.addr in jump_tables for succ in graph.successors(node))
+
     def _match_acyclic_switch_cases(self, graph: networkx.DiGraph, full_graph: networkx.DiGraph, node) -> bool:
+        self.perf_counters["phoenix_match_acyclic_switch_cases_attempts"] += 1
+
         if isinstance(node, SwitchCaseNode):
             return False
 
