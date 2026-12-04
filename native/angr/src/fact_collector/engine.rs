@@ -183,6 +183,8 @@ impl BlockRun {
 impl Engine<'_> {
     pub fn process(&mut self, state: &mut State) {
         let block = self.block;
+        // A tmp is local to its block
+        state.tmps.clear();
         let mut run = BlockRun {
             ins_addr: None,
             state_save_ins: None,
