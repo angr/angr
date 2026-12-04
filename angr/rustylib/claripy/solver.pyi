@@ -10,7 +10,11 @@ from angr.rustylib.claripy.ast.bv import BV
 class Solver:
     timeout: int | None
     def __init__(
-        self, timeout: int | None = None, track: bool = False, fresh_solver_for_single_eval: bool = False
+        self,
+        timeout: int | None = None,
+        track: bool = False,
+        fresh_solver_for_single_eval: bool = False,
+        packed_batch_eval: bool = False,
     ) -> None: ...
     def blank_copy(self) -> Solver: ...
     @property
@@ -127,11 +131,7 @@ class Solver:
         persistent z3 solver, which also answers `satisfiable` and `batch_eval(exprs, 1)`. The two solvers can
         select different values for an expression with several solutions.
 
-        The flag also selects how the solver enumerates several values. By default, the solver enumerates the
-        values of `eval(expr, n)` and the rows of `batch_eval(exprs, n)` on one z3 solver with a blocking clause
-        for each row, and it answers a row from its cached models when it can. With the flag, `eval(expr, n)`
-        excludes the found values inside a `push` scope of a fresh z3 solver, and `batch_eval(exprs, n)` packs
-        the expressions into one bitvector and enumerates the values of the bitvector.
+        The flag only applies to `eval(expr, 1)`. See `packed_batch_eval` for the other evaluations.
 
         Branches, blank copies, splits, merges and pickles of the solver keep the flag. Solvers without a z3
         backend ignore the flag.
@@ -139,6 +139,23 @@ class Solver:
 
     @fresh_solver_for_single_eval.setter
     def fresh_solver_for_single_eval(self, value: bool) -> None: ...
+    @property
+    def packed_batch_eval(self) -> bool:
+        """
+        Whether the solver enumerates several values on a packed bitvector. By default, the solver enumerates the
+        values of `eval(expr, n)` and the rows of `batch_eval(exprs, n)` on one z3 solver with a blocking clause
+        for each row, and it answers a row from its cached models when it can. With the flag, `eval(expr, n)` with
+        `n != 1` excludes the found values inside a `push` scope of a fresh z3 solver, and `batch_eval(exprs, n)`
+        packs the expressions into one bitvector and enumerates the values of the bitvector.
+
+        The flag does not apply to `eval(expr, 1)`. See `fresh_solver_for_single_eval`.
+
+        Branches, blank copies, splits, merges and pickles of the solver keep the flag. Solvers without a z3
+        backend ignore the flag.
+        """
+
+    @packed_batch_eval.setter
+    def packed_batch_eval(self, value: bool) -> None: ...
     def __getstate__(self) -> tuple[Any, ...]: ...
     def __setstate__(self, state: tuple[Any, ...]) -> None: ...
 
@@ -150,7 +167,11 @@ class SolverZ3(Solver):
 
 class SolverCacheless(Solver):
     def __init__(
-        self, timeout: int | None = None, track: bool = False, fresh_solver_for_single_eval: bool = False
+        self,
+        timeout: int | None = None,
+        track: bool = False,
+        fresh_solver_for_single_eval: bool = False,
+        packed_batch_eval: bool = False,
     ) -> None: ...
 
 class SolverVSA(Solver):
@@ -163,6 +184,7 @@ class SolverHybrid(Solver):
         track: bool = False,
         approximate_first: bool = False,
         fresh_solver_for_single_eval: bool = False,
+        packed_batch_eval: bool = False,
     ) -> None: ...
 
 class SolverReplacement(Solver):
@@ -172,11 +194,16 @@ class SolverReplacement(Solver):
         timeout: int | None = None,
         ignore_annotations: bool = False,
         fresh_solver_for_single_eval: bool = False,
+        packed_batch_eval: bool = False,
     ) -> None: ...
 
 class SolverComposite(Solver):
     def __init__(
-        self, timeout: int | None = None, track: bool = False, fresh_solver_for_single_eval: bool = False
+        self,
+        timeout: int | None = None,
+        track: bool = False,
+        fresh_solver_for_single_eval: bool = False,
+        packed_batch_eval: bool = False,
     ) -> None: ...
 
 __all__ = [

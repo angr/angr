@@ -271,6 +271,47 @@ impl DynSolver {
             DynSolver::Concrete(..) | DynSolver::Vsa(..) => {}
         }
     }
+
+    /// Whether the z3 solver has the `packed_batch_eval` flag. See [`Z3Solver::set_packed_batch_eval`].
+    /// Solvers without a z3 backend report `false`.
+    pub(crate) fn packed_batch_eval(&self) -> bool {
+        let of =
+            |solver: &WrappedZ3Solver<'static>| solver.inner().inner().inner().packed_batch_eval();
+        match self {
+            DynSolver::Z3(solver) => of(solver),
+            DynSolver::Z3Cacheless(solver) => solver.inner().inner().packed_batch_eval(),
+            DynSolver::Hybrid(solver) => of(solver.inner().inner().exact()),
+            DynSolver::Replacement(solver) => of(solver.inner()),
+            DynSolver::Composite(solver) => of(solver.template()),
+            DynSolver::Concrete(..) | DynSolver::Vsa(..) => false,
+        }
+    }
+
+    /// Set the flag on every z3 solver of this solver, including the children of a Composite solver and the
+    /// template of its later children. Solvers without a z3 backend ignore the flag.
+    pub(crate) fn set_packed_batch_eval(&mut self, enabled: bool) {
+        let set = |solver: &mut WrappedZ3Solver<'static>| {
+            solver
+                .inner_mut()
+                .inner_mut()
+                .inner_mut()
+                .set_packed_batch_eval(enabled)
+        };
+        match self {
+            DynSolver::Z3(solver) => set(solver),
+            DynSolver::Z3Cacheless(solver) => solver
+                .inner_mut()
+                .inner_mut()
+                .set_packed_batch_eval(enabled),
+            DynSolver::Hybrid(solver) => set(solver.inner_mut().inner_mut().exact_mut()),
+            DynSolver::Replacement(solver) => set(solver.inner_mut()),
+            DynSolver::Composite(solver) => {
+                set(solver.template_mut());
+                solver.children_mut().for_each(set);
+            }
+            DynSolver::Concrete(..) | DynSolver::Vsa(..) => {}
+        }
+    }
 }
 
 macro_rules! dispatch {

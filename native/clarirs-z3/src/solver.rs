@@ -2,7 +2,10 @@ use crate::astext::AstExtZ3;
 use crate::rc::{RcAst, RcModel, RcOptimize, RcParamSet, RcSolver};
 use clarirs_core::prelude::*;
 use clarirs_core::solver::batch_eval_n_packed;
-pub use clarirs_core::solver::{fresh_solver_for_single_eval, set_fresh_solver_for_single_eval};
+pub use clarirs_core::solver::{
+    fresh_solver_for_single_eval, packed_batch_eval, set_fresh_solver_for_single_eval,
+    set_packed_batch_eval,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -54,6 +57,8 @@ pub struct Z3Solver<'c> {
     cache_id: u64,
     /// See [`Z3Solver::set_fresh_solver_for_single_eval`].
     fresh_solver_for_single_eval: bool,
+    /// See [`Z3Solver::set_packed_batch_eval`].
+    packed_batch_eval: bool,
 }
 
 impl<'c> Clone for Z3Solver<'c> {
@@ -66,6 +71,7 @@ impl<'c> Clone for Z3Solver<'c> {
             tracking_vars: self.tracking_vars.clone(),
             cache_id: next_solver_id(),
             fresh_solver_for_single_eval: self.fresh_solver_for_single_eval,
+            packed_batch_eval: self.packed_batch_eval,
         }
     }
 }
@@ -90,6 +96,7 @@ impl<'c> Z3Solver<'c> {
             tracking_vars: HashMap::new(),
             cache_id: next_solver_id(),
             fresh_solver_for_single_eval: fresh_solver_for_single_eval(),
+            packed_batch_eval: packed_batch_eval(),
         }
     }
 
@@ -102,6 +109,7 @@ impl<'c> Z3Solver<'c> {
             tracking_vars: HashMap::new(),
             cache_id: next_solver_id(),
             fresh_solver_for_single_eval: fresh_solver_for_single_eval(),
+            packed_batch_eval: packed_batch_eval(),
         }
     }
 
@@ -114,6 +122,7 @@ impl<'c> Z3Solver<'c> {
             tracking_vars: HashMap::new(),
             cache_id: next_solver_id(),
             fresh_solver_for_single_eval: fresh_solver_for_single_eval(),
+            packed_batch_eval: packed_batch_eval(),
         }
     }
 
@@ -127,10 +136,23 @@ impl<'c> Z3Solver<'c> {
     /// Without the flag, the value comes from the model of the persistent incremental solver, like a row of
     /// `batch_eval_n`. With the flag, `eval_n` asserts the constraints into a fresh z3 solver and reads the
     /// model of this solver. The two models can give different values to an expression with several
-    /// solutions. The flag also selects the evaluation strategy of [`Solver::packed_evaluation`]. Clones
-    /// keep the flag.
+    /// solutions. Clones keep the flag.
+    ///
+    /// The flag only applies to `eval_n(expr, 1)`. See [`Z3Solver::set_packed_batch_eval`] for the other
+    /// evaluations.
     pub fn set_fresh_solver_for_single_eval(&mut self, enabled: bool) {
         self.fresh_solver_for_single_eval = enabled;
+    }
+
+    /// Whether the solver evaluates as [`Solver::packed_evaluation`] describes.
+    pub fn packed_batch_eval(&self) -> bool {
+        self.packed_batch_eval
+    }
+
+    /// Select the evaluation strategy of [`Solver::packed_evaluation`] for `batch_eval_n`, `eval_unique`, and
+    /// `eval_n` with `n != 1`. Clones keep the flag.
+    pub fn set_packed_batch_eval(&mut self, enabled: bool) {
+        self.packed_batch_eval = enabled;
     }
 
     /// Get the unsat core from the last unsatisfiable check.
@@ -689,7 +711,16 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
     }
 
     fn eval_n(&mut self, expr: &AstRef<'c>, n: u32) -> Result<Vec<AstRef<'c>>, ClarirsError> {
-        if self.packed_evaluation() {
+        // `fresh_solver_for_single_eval` selects the z3 solver of a single value, and `packed_batch_eval`
+        // selects the enumeration of several values.
+        // With only `fresh_solver_for_single_eval`, we enumerate several values with blocking clauses.
+        // With only `packed_batch_eval`, we read a single value from the model of the persistent solver.
+        let scoped = if n == 1 {
+            self.fresh_solver_for_single_eval || fresh_solver_for_single_eval()
+        } else {
+            self.packed_evaluation()
+        };
+        if scoped {
             return self.eval_n_impl(expr, n, false);
         }
         Ok(self
@@ -707,12 +738,12 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
     }
 
     fn packed_evaluation(&self) -> bool {
-        self.fresh_solver_for_single_eval || fresh_solver_for_single_eval()
+        self.packed_batch_eval || packed_batch_eval()
     }
 }
 
 impl<'c> Z3Solver<'c> {
-    /// Implement `batch_eval_n` with the `fresh_solver_for_single_eval` flag. See [`Solver::packed_evaluation`].
+    /// Implement `batch_eval_n` with the `packed_batch_eval` flag. See [`Solver::packed_evaluation`].
     fn batch_eval_n_packed_mode(
         &mut self,
         exprs: &[AstRef<'c>],
@@ -1095,17 +1126,20 @@ mod tests {
     }
 
     #[test]
-    fn test_batch_eval_n_with_and_without_fresh_solver_flag() -> Result<(), ClarirsError> {
+    fn test_batch_eval_n_with_each_combination_of_flags() -> Result<(), ClarirsError> {
         let ctx = Context::new();
         let k = |v: u64| ctx.bvv(BitVec::from((v, 8)));
         let x = ctx.bvs("x", 8)?;
         let y = ctx.bvs("y", 8)?;
         let f = ctx.fps("f", FSort::f64())?;
 
-        for fresh in [false, true] {
+        for (fresh, packed) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut solver = Z3Solver::new(&ctx);
             solver.set_fresh_solver_for_single_eval(fresh);
-            assert_eq!(solver.packed_evaluation(), fresh);
+            solver.set_packed_batch_eval(packed);
+            assert_eq!(solver.packed_evaluation(), packed);
+            assert_eq!(solver.clone().packed_batch_eval(), packed);
+            assert_eq!(solver.clone().fresh_solver_for_single_eval(), fresh);
             solver.add(&ctx.ult(&x, &k(3)?)?)?;
             solver.add(&ctx.eq_(&y, &ctx.add(&x, &k(1)?)?)?)?;
 

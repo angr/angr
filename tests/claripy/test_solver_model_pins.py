@@ -9,9 +9,9 @@ deliberate.
 The values also depend on the queries that the process solved before.
 Each test therefore runs the scenarios of one solver kind in a new Python process.
 
-`PINS` holds the values of solvers with the `fresh_solver_for_single_eval` flag, which VM deobfuscation selects
-with the `FRESH_SOLVER_FOR_SINGLE_EVAL` state option. `DEFAULT_PINS` holds the values that differ on a default
-solver.
+`PINS` holds the values of solvers with the `fresh_solver_for_single_eval` and `packed_batch_eval` flags, which VM
+deobfuscation selects with the `FRESH_SOLVER_FOR_SINGLE_EVAL` and `PACKED_BATCH_EVAL` state options. `DEFAULT_PINS`
+holds the values that differ on a default solver.
 
 The pinned values were recorded with the z3 version in `PINNED_Z3_VERSION`.
 With another z3 version, the tests only check that every returned value is a solution and that the values are
@@ -532,7 +532,7 @@ PINS = {
     ],
 }
 
-# The results that differ from `PINS` on a solver without `fresh_solver_for_single_eval`, by the index of the query
+# The results that differ from `PINS` on a solver without the two flags, by the index of the query
 # in its scenario. This solver reads a single value from the model of its persistent z3 solver, and it enumerates
 # several values or rows on one z3 solver with a blocking clause for each row.
 DEFAULT_PINS = {
@@ -610,25 +610,23 @@ DEFAULT_PINS = {
     },
 }
 
-# The queries that we do not pin on a solver without `fresh_solver_for_single_eval`. The rows of these batches differ
-# from run to run.
+# The queries that we do not pin on a solver without the two flags. The rows of these batches differ from run to run.
 UNPINNED_DEFAULT = {"batches": {3, 5}}
 
 _project = None
 
 
-def _recorder(kind: str, log: list, fresh: bool) -> _Recorder:
+def _recorder(kind: str, log: list, fresh: bool, packed: bool) -> _Recorder:
     global _project  # pylint:disable=global-statement
+    flags = {"fresh_solver_for_single_eval": fresh, "packed_batch_eval": packed}
     if kind == "solver":
-        return _ClaripyRecorder(claripy.Solver(fresh_solver_for_single_eval=fresh), log)
+        return _ClaripyRecorder(claripy.Solver(**flags), log)
     if kind == "replacement":
-        return _ClaripyRecorder(claripy.SolverReplacement(auto_replace=False, fresh_solver_for_single_eval=fresh), log)
+        return _ClaripyRecorder(claripy.SolverReplacement(auto_replace=False, **flags), log)
     if kind == "replacement_ignore_annotations":
-        solver = claripy.SolverReplacement(
-            auto_replace=False, ignore_annotations=True, fresh_solver_for_single_eval=fresh
-        )
+        solver = claripy.SolverReplacement(auto_replace=False, ignore_annotations=True, **flags)
         return _ClaripyRecorder(solver, log)
-    assert fresh
+    assert fresh and packed
     # the state that VM deobfuscation creates
     if _project is None:
         _project = angr.load_shellcode(b"\xc3", arch="amd64")
@@ -641,13 +639,15 @@ def run_scenario(name: str, kind: str, mode: str = "fresh") -> list:
     """
     Run a scenario on a new solver. Returns the recorded queries.
 
-    :param mode: "fresh" for a solver with `fresh_solver_for_single_eval`, "default" for a solver without this flag,
-                 and "scoped" for a solver without this flag that runs under `claripy.fresh_solver_for_single_eval`.
+    :param mode: "fresh" for a solver with the `fresh_solver_for_single_eval` and `packed_batch_eval` flags,
+                 "default" for a solver without the two flags, "scoped" for a solver without the two flags that
+                 runs under `claripy.fresh_solver_for_single_eval` and `claripy.packed_batch_eval`, and
+                 "fresh_only" and "packed_only" for a solver with one of the two flags.
     """
     log: list = []
-    recorder = _recorder(kind, log, mode == "fresh")
+    recorder = _recorder(kind, log, mode in ("fresh", "fresh_only"), mode in ("fresh", "packed_only"))
     if mode == "scoped":
-        with claripy.fresh_solver_for_single_eval():
+        with claripy.fresh_solver_for_single_eval(), claripy.packed_batch_eval():
             SCENARIOS[name](recorder)
     else:
         SCENARIOS[name](recorder)
@@ -692,7 +692,9 @@ class TestSolverModelPins(unittest.TestCase):
         )
         recorded = json.loads(proc.stdout.splitlines()[-1])
         self.assertEqual(recorded["invalid"], [])
-        if z3.get_version_string() != PINNED_Z3_VERSION:
+        self.assertEqual(set(recorded["results"]), set(PINS))
+        # we only pin the values of solvers with both flags and of solvers without the two flags
+        if z3.get_version_string() != PINNED_Z3_VERSION or mode in ("fresh_only", "packed_only"):
             return
         self.assertEqual(set(recorded["results"]), set(PINS))
         for name, results in recorded["results"].items():
@@ -729,6 +731,18 @@ class TestSolverModelPins(unittest.TestCase):
 
     def test_solver_scoped(self):
         self._check_kind("solver", "scoped")
+
+    def test_solver_fresh_only(self):
+        self._check_kind("solver", "fresh_only")
+
+    def test_solver_packed_only(self):
+        self._check_kind("solver", "packed_only")
+
+    def test_replacement_fresh_only(self):
+        self._check_kind("replacement", "fresh_only")
+
+    def test_replacement_packed_only(self):
+        self._check_kind("replacement", "packed_only")
 
     def test_default_pins_of_single_values(self):
         single = {

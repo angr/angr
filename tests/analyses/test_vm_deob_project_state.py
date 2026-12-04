@@ -66,9 +66,11 @@ class TestVMDeobfuscationProjectState(_FauxwareTestCase):
         seen = {}
         foreign = claripy.Solver()
         assert claripy.get_fresh_solver_for_single_eval() is False
+        assert claripy.get_packed_batch_eval() is False
 
         def stop(analysis, *args, **kwargs):
             seen["enabled"] = claripy.get_fresh_solver_for_single_eval()
+            seen["packed"] = claripy.get_packed_batch_eval()
             seen["created"] = claripy.Solver()
             seen["state"] = proj.factory.blank_state()
             seen["state"].solver.add(claripy.BVS("x", 8) > 1)
@@ -93,6 +95,16 @@ class TestVMDeobfuscationProjectState(_FauxwareTestCase):
         assert seen["state"].solver._solver.fresh_solver_for_single_eval
         assert not foreign.fresh_solver_for_single_eval
         assert not claripy.Solver().fresh_solver_for_single_eval
+
+        # the analysis turns the packed enumeration on together with the fresh solver
+        assert seen["packed"] is True
+        assert claripy.get_packed_batch_eval() is False
+        assert state.solver._solver.packed_batch_eval
+        assert o.PACKED_BATCH_EVAL in state.options
+        assert seen["created"].packed_batch_eval
+        assert seen["state"].solver._solver.packed_batch_eval
+        assert not foreign.packed_batch_eval
+        assert not claripy.Solver().packed_batch_eval
 
     def test_linear_simplification_is_only_on_during_the_analysis(self):
         proj = self._project()
@@ -128,6 +140,7 @@ class TestVMDeobfuscationProjectState(_FauxwareTestCase):
         def stop(cfg, *args, **kwargs):
             seen["enabled"] = claripy.get_linear_simplification()
             seen["fresh_solver"] = claripy.get_fresh_solver_for_single_eval()
+            seen["packed"] = claripy.get_packed_batch_eval()
             raise _Stop
 
         with mock.patch.object(cfg_vm_deobfuscation.CFGBase, "__init__", stop), self.assertRaises(_Stop):
@@ -137,6 +150,8 @@ class TestVMDeobfuscationProjectState(_FauxwareTestCase):
         assert claripy.get_linear_simplification() is False
         assert seen["fresh_solver"] is True
         assert claripy.get_fresh_solver_for_single_eval() is False
+        assert seen["packed"] is True
+        assert claripy.get_packed_batch_eval() is False
 
     def test_caller_states_only_keep_the_run_options_during_the_analysis(self):
         proj = self._project()

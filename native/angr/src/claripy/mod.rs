@@ -171,10 +171,9 @@ fn get_fresh_solver_for_single_eval() -> bool {
 /// Turn the evaluation of single values on a fresh z3 solver on or off for the whole process, and return the
 /// previous setting. The setting is off by default.
 ///
-/// While the setting is on, every solver evaluates as a solver with the `fresh_solver_for_single_eval` flag
-/// does, whatever the flag of the solver is. See `Solver.fresh_solver_for_single_eval`. Every solver that is
-/// created or unpickled during this time gets the flag, so the solver keeps this behavior after the setting is
-/// turned off.
+/// While the setting is on, `eval(expr, 1)` of every solver solves on a fresh z3 solver, whatever the
+/// `fresh_solver_for_single_eval` flag of the solver is. Every solver that is created or unpickled during this
+/// time gets the flag, so the solver keeps this behavior after the setting is turned off.
 #[pyfunction]
 fn set_fresh_solver_for_single_eval(enabled: bool) -> bool {
     clarirs_z3::set_fresh_solver_for_single_eval(enabled)
@@ -211,6 +210,56 @@ impl FreshSolverForSingleEval {
     fn __exit__(&mut self, _args: &Bound<'_, pyo3::types::PyTuple>) -> bool {
         if let Some(previous) = self.previous.pop() {
             clarirs_z3::set_fresh_solver_for_single_eval(previous);
+        }
+        false
+    }
+}
+
+/// Whether every solver of the process enumerates several values on a packed bitvector.
+#[pyfunction]
+fn get_packed_batch_eval() -> bool {
+    clarirs_z3::packed_batch_eval()
+}
+
+/// Turn the packed enumeration of several values on or off for the whole process, and return the previous
+/// setting. The setting is off by default.
+///
+/// While the setting is on, every solver evaluates as a solver with the `packed_batch_eval` flag does, whatever
+/// the flag of the solver is. See `Solver.packed_batch_eval`. Every solver that is created or unpickled during
+/// this time gets the flag, so the solver keeps this behavior after the setting is turned off.
+#[pyfunction]
+fn set_packed_batch_eval(enabled: bool) -> bool {
+    clarirs_z3::set_packed_batch_eval(enabled)
+}
+
+/// A context manager that sets the process-wide packed enumeration of several values to `enabled`, and
+/// restores the previous setting on exit. See `set_packed_batch_eval`.
+#[pyclass(name = "packed_batch_eval", module = "angr.rustylib.claripy")]
+struct PackedBatchEval {
+    enabled: bool,
+    previous: Vec<bool>,
+}
+
+#[pymethods]
+impl PackedBatchEval {
+    #[new]
+    #[pyo3(signature = (enabled = true))]
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            previous: Vec::new(),
+        }
+    }
+
+    fn __enter__(&mut self) {
+        self.previous
+            .push(clarirs_z3::set_packed_batch_eval(self.enabled));
+    }
+
+    #[pyo3(signature = (*_args))]
+    fn __exit__(&mut self, _args: &Bound<'_, pyo3::types::PyTuple>) -> bool {
+        if let Some(previous) = self.previous.pop() {
+            clarirs_z3::set_packed_batch_eval(previous);
         }
         false
     }
@@ -390,6 +439,9 @@ pub fn claripy(py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(get_fresh_solver_for_single_eval, m)?)?;
     m.add_function(wrap_pyfunction!(set_fresh_solver_for_single_eval, m)?)?;
     m.add_class::<FreshSolverForSingleEval>()?;
+    m.add_function(wrap_pyfunction!(get_packed_batch_eval, m)?)?;
+    m.add_function(wrap_pyfunction!(set_packed_batch_eval, m)?)?;
+    m.add_class::<PackedBatchEval>()?;
     m.add_function(wrap_pyfunction!(ast::bool::ite_cases, m)?)?;
     m.add_function(wrap_pyfunction!(ast::bool::reverse_ite_cases, m)?)?;
     m.add_function(wrap_pyfunction!(ast::bool::ite_dict, m)?)?;

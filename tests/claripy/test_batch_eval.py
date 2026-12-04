@@ -76,8 +76,14 @@ SOLVERS = {
 }
 # the solvers that enumerate rows as one packed bitvector
 SOLVERS |= {
-    f"{name}_packed": partial(SOLVERS[name], fresh_solver_for_single_eval=True)
+    f"{name}_packed": partial(SOLVERS[name], fresh_solver_for_single_eval=True, packed_batch_eval=True)
     for name in ("replacement", "solver", "cacheless", "composite", "hybrid")
+}
+# the solvers with only one of the two flags
+SOLVERS |= {
+    f"{name}_{flag}_only": partial(SOLVERS[name], **{flag: True})
+    for name in ("replacement", "solver", "cacheless", "composite", "hybrid")
+    for flag in ("fresh_solver_for_single_eval", "packed_batch_eval")
 }
 
 

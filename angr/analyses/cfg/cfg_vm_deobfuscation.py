@@ -415,6 +415,7 @@ def _runs_on_vm_engine(init):
         with (
             claripy.linear_simplification(True),
             claripy.fresh_solver_for_single_eval(True),
+            claripy.packed_batch_eval(True),
             vm_default_engine(self.project),
         ):
             return init(self, *args, **kwargs)

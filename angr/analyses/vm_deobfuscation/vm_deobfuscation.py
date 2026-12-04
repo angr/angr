@@ -105,6 +105,7 @@ def prepare_state_for_vm_deobfuscation(state):
             solver.ignore_annotations = True
         if isinstance(solver, claripy.Solver):
             solver.fresh_solver_for_single_eval = True
+            solver.packed_batch_eval = True
     return added
 
 
@@ -1019,6 +1020,7 @@ def _restores_project_state(init):
             with (
                 claripy.linear_simplification(True),
                 claripy.fresh_solver_for_single_eval(True),
+                claripy.packed_batch_eval(True),
                 vm_default_engine(project),
             ):
                 return init(self, *args, **kwargs)

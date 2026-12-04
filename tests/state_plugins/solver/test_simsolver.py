@@ -188,6 +188,8 @@ class TestFreshSolverForSingleEval(unittest.TestCase):
             assert type(state.solver._solver) is cls
             assert not state.solver._solver.fresh_solver_for_single_eval
             assert not state.copy().solver._solver.fresh_solver_for_single_eval
+            assert not state.solver._solver.packed_batch_eval
+            assert not state.copy().solver._solver.packed_batch_eval
 
     def test_option_reaches_every_solver_of_the_state(self):
         proj = minimal_project()
@@ -203,6 +205,23 @@ class TestFreshSolverForSingleEval(unittest.TestCase):
             assert state.solver._solver.fresh_solver_for_single_eval
             state.solver._reload_frontend_preserve_replacements()
             assert state.solver._solver.fresh_solver_for_single_eval
+            assert not state.solver._solver.packed_batch_eval
+
+    def test_packed_batch_eval_option_reaches_every_solver_of_the_state(self):
+        proj = minimal_project()
+        assert angr.options.PACKED_BATCH_EVAL not in proj.factory.blank_state().options
+        for options, cls in self.SOLVERS:
+            state = self._state(proj, angr.options.PACKED_BATCH_EVAL, *options)
+            assert type(state.solver._solver) is cls
+            assert state.solver._solver.packed_batch_eval
+            assert not state.solver._solver.fresh_solver_for_single_eval
+            assert state.copy().solver._solver.packed_batch_eval
+            merged, _, _ = state.copy().merge(state.copy(), plugin_whitelist=["solver"])
+            assert merged.solver._solver.packed_batch_eval
+            state.solver.reload_solver()
+            assert state.solver._solver.packed_batch_eval
+            state.solver._reload_frontend_preserve_replacements()
+            assert state.solver._solver.packed_batch_eval
 
     def test_vm_deobfuscation_adopts_existing_solvers(self):
         from angr.analyses.vm_deobfuscation.vm_deobfuscation import (  # pylint:disable=import-outside-toplevel
@@ -223,13 +242,16 @@ class TestFreshSolverForSingleEval(unittest.TestCase):
 
             prepare_state_for_vm_deobfuscation(state)
             assert angr.options.FRESH_SOLVER_FOR_SINGLE_EVAL in state.options
+            assert angr.options.PACKED_BATCH_EVAL in state.options
             child = state.copy()
             for s in (state, child):
-                assert s.solver._solver.fresh_solver_for_single_eval
-                assert s.partial_symbolic_constraint_solver._solver.fresh_solver_for_single_eval
-                assert s.globals["no_constraints_solver"].fresh_solver_for_single_eval
+                for flag in ("fresh_solver_for_single_eval", "packed_batch_eval"):
+                    assert getattr(s.solver._solver, flag)
+                    assert getattr(s.partial_symbolic_constraint_solver._solver, flag)
+                    assert getattr(s.globals["no_constraints_solver"], flag)
             state.solver.reload_solver()
             assert state.solver._solver.fresh_solver_for_single_eval
+            assert state.solver._solver.packed_batch_eval
 
 
 class TestReplacementSolverIgnoreAnnotations(unittest.TestCase):

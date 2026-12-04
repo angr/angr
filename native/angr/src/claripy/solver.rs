@@ -118,19 +118,26 @@ impl PySolver {
         if self.inner.fresh_solver_for_single_eval() {
             copy.inner.set_fresh_solver_for_single_eval(true);
         }
+        if self.inner.packed_batch_eval() {
+            copy.inner.set_packed_batch_eval(true);
+        }
         Ok(copy)
     }
 
-    /// Build the Python object of a new solver. `fresh_solver_for_single_eval` turns the flag on, and the
-    /// solver also has the flag when the process-wide setting is on.
+    /// Build the Python object of a new solver. `fresh_solver_for_single_eval` and `packed_batch_eval` turn
+    /// their flags on, and the solver also has a flag when the process-wide setting of this flag is on.
     fn init(
         mut inner: DynSolver,
         timeout: Option<u32>,
         unsat_core: bool,
         fresh_solver_for_single_eval: bool,
+        packed_batch_eval: bool,
     ) -> PyClassInitializer<Self> {
         if fresh_solver_for_single_eval {
             inner.set_fresh_solver_for_single_eval(true);
+        }
+        if packed_batch_eval {
+            inner.set_packed_batch_eval(true);
         }
         PyClassInitializer::from(PySolver {
             inner,
@@ -270,11 +277,12 @@ impl PySolver {
 #[pymethods]
 impl PySolver {
     #[new]
-    #[pyo3(signature = (timeout = None, track = false, fresh_solver_for_single_eval = false))]
+    #[pyo3(signature = (timeout = None, track = false, fresh_solver_for_single_eval = false, packed_batch_eval = false))]
     fn new(
         timeout: Option<u32>,
         track: bool,
         fresh_solver_for_single_eval: bool,
+        packed_batch_eval: bool,
     ) -> Result<PyClassInitializer<Self>, ClaripyError> {
         Ok(Self::init(
             DynSolver::Z3(wrap_z3_cached(Z3Solver::new_with_options(
@@ -285,6 +293,7 @@ impl PySolver {
             timeout,
             track,
             fresh_solver_for_single_eval,
+            packed_batch_eval,
         ))
     }
 
@@ -933,12 +942,7 @@ impl PySolver {
     /// persistent z3 solver, which also answers `satisfiable` and `batch_eval(exprs, 1)`. The two solvers can
     /// select different values for an expression with several solutions.
     ///
-    /// The flag also selects how the solver enumerates several values. By default, the solver enumerates the
-    /// values of `eval(expr, n)` and the rows of `batch_eval(exprs, n)` on one z3 solver with a blocking
-    /// clause for each row, and it answers a row from its cached models when it can. With the flag,
-    /// `eval(expr, n)` excludes the found values inside a `push` scope of a fresh z3 solver, and
-    /// `batch_eval(exprs, n)` packs the expressions into one bitvector and enumerates the values of the
-    /// bitvector.
+    /// The flag only applies to `eval(expr, 1)`. See `packed_batch_eval` for the other evaluations.
     ///
     /// Branches, blank copies, splits, merges and pickles of the solver keep the flag. Solvers without a z3
     /// backend ignore the flag.
@@ -950,6 +954,27 @@ impl PySolver {
     #[setter]
     fn set_fresh_solver_for_single_eval(&mut self, enabled: bool) {
         self.inner.set_fresh_solver_for_single_eval(enabled);
+    }
+
+    /// Whether the solver enumerates several values on a packed bitvector. By default, the solver enumerates
+    /// the values of `eval(expr, n)` and the rows of `batch_eval(exprs, n)` on one z3 solver with a blocking
+    /// clause for each row, and it answers a row from its cached models when it can. With the flag,
+    /// `eval(expr, n)` with `n != 1` excludes the found values inside a `push` scope of a fresh z3 solver,
+    /// and `batch_eval(exprs, n)` packs the expressions into one bitvector and enumerates the values of the
+    /// bitvector.
+    ///
+    /// The flag does not apply to `eval(expr, 1)`. See `fresh_solver_for_single_eval`.
+    ///
+    /// Branches, blank copies, splits, merges and pickles of the solver keep the flag. Solvers without a z3
+    /// backend ignore the flag.
+    #[getter]
+    fn packed_batch_eval(&self) -> bool {
+        self.inner.packed_batch_eval()
+    }
+
+    #[setter]
+    fn set_packed_batch_eval(&mut self, enabled: bool) {
+        self.inner.set_packed_batch_eval(enabled);
     }
 
     fn __getstate__<'py>(&self, py: Python<'py>) -> Result<Bound<'py, PyTuple>, ClaripyError> {
@@ -967,7 +992,8 @@ impl PySolver {
         // Get the constraints
         let constraints = self.constraints(py)?;
 
-        // Return a tuple of (solver_type, constraints, flag, ignore_annotations, fresh_solver_for_single_eval).
+        // Return a tuple of (solver_type, constraints, flag, ignore_annotations, fresh_solver_for_single_eval,
+        // packed_batch_eval).
         // The flag is per-type: auto_replace for the Replacement solver,
         // approximate_first for the Hybrid solver, unused otherwise.
         let flag = match &self.inner {
@@ -984,6 +1010,7 @@ impl PySolver {
                 self.inner
                     .fresh_solver_for_single_eval()
                     .into_bound_py_any(py)?,
+                self.inner.packed_batch_eval().into_bound_py_any(py)?,
             ],
         )?)
     }
@@ -1012,6 +1039,13 @@ impl PySolver {
             .ok()
             .and_then(|v| v.extract().ok())
             .unwrap_or(false);
+        // `fresh_solver_for_single_eval` used to select the packed evaluation too, so a state tuple without
+        // `packed_batch_eval` takes the value of `fresh_solver_for_single_eval`
+        let packed_batch_eval: bool = state
+            .get_item(5)
+            .ok()
+            .and_then(|v| v.extract().ok())
+            .unwrap_or(fresh_solver_for_single_eval);
 
         // Create a new solver based on the type
         self.inner = match solver_type.as_str() {
@@ -1051,6 +1085,9 @@ impl PySolver {
         };
         if fresh_solver_for_single_eval {
             self.inner.set_fresh_solver_for_single_eval(true);
+        }
+        if packed_batch_eval {
+            self.inner.set_packed_batch_eval(true);
         }
 
         // Add the constraints to the solver
@@ -1104,11 +1141,12 @@ pub struct PyCachelessSolver;
 #[pymethods]
 impl PyCachelessSolver {
     #[new]
-    #[pyo3(signature = (timeout = None, track = false, fresh_solver_for_single_eval = false))]
+    #[pyo3(signature = (timeout = None, track = false, fresh_solver_for_single_eval = false, packed_batch_eval = false))]
     fn new(
         timeout: Option<u32>,
         track: bool,
         fresh_solver_for_single_eval: bool,
+        packed_batch_eval: bool,
     ) -> Result<PyClassInitializer<Self>, ClaripyError> {
         Ok(PySolver::init(
             DynSolver::Z3Cacheless(wrap_solver(Z3Solver::new_with_options(
@@ -1119,6 +1157,7 @@ impl PyCachelessSolver {
             timeout,
             track,
             fresh_solver_for_single_eval,
+            packed_batch_eval,
         )
         .add_subclass(Self {}))
     }
@@ -1146,12 +1185,13 @@ pub struct PyHybridSolver;
 #[pymethods]
 impl PyHybridSolver {
     #[new]
-    #[pyo3(signature = (timeout = None, track = false, approximate_first = false, fresh_solver_for_single_eval = false))]
+    #[pyo3(signature = (timeout = None, track = false, approximate_first = false, fresh_solver_for_single_eval = false, packed_batch_eval = false))]
     fn new(
         timeout: Option<u32>,
         track: bool,
         approximate_first: bool,
         fresh_solver_for_single_eval: bool,
+        packed_batch_eval: bool,
     ) -> Result<PyClassInitializer<Self>, ClaripyError> {
         Ok(PySolver::init(
             DynSolver::Hybrid(wrap_solver(HybridSolver::new_with_options(
@@ -1163,6 +1203,7 @@ impl PyHybridSolver {
             timeout,
             track,
             fresh_solver_for_single_eval,
+            packed_batch_eval,
         )
         .add_subclass(Self {}))
     }
@@ -1174,12 +1215,13 @@ pub struct PyReplacementSolver;
 #[pymethods]
 impl PyReplacementSolver {
     #[new]
-    #[pyo3(signature = (auto_replace = true, timeout = None, ignore_annotations = false, fresh_solver_for_single_eval = false))]
+    #[pyo3(signature = (auto_replace = true, timeout = None, ignore_annotations = false, fresh_solver_for_single_eval = false, packed_batch_eval = false))]
     fn new(
         auto_replace: bool,
         timeout: Option<u32>,
         ignore_annotations: bool,
         fresh_solver_for_single_eval: bool,
+        packed_batch_eval: bool,
     ) -> Result<PyClassInitializer<Self>, ClaripyError> {
         let mut solver = ReplacementSolver::new_with_options(
             wrap_z3_cached(Z3Solver::new_with_options(&GLOBAL_CONTEXT, timeout, false)),
@@ -1191,6 +1233,7 @@ impl PyReplacementSolver {
             timeout,
             false,
             fresh_solver_for_single_eval,
+            packed_batch_eval,
         )
         .add_subclass(Self {}))
     }
@@ -1202,11 +1245,12 @@ pub struct PyCompositeSolver;
 #[pymethods]
 impl PyCompositeSolver {
     #[new]
-    #[pyo3(signature = (timeout = None, track = false, fresh_solver_for_single_eval = false))]
+    #[pyo3(signature = (timeout = None, track = false, fresh_solver_for_single_eval = false, packed_batch_eval = false))]
     fn new(
         timeout: Option<u32>,
         track: bool,
         fresh_solver_for_single_eval: bool,
+        packed_batch_eval: bool,
     ) -> Result<PyClassInitializer<Self>, ClaripyError> {
         Ok(PySolver::init(
             DynSolver::Composite(CompositeSolver::new(
@@ -1216,6 +1260,7 @@ impl PyCompositeSolver {
             timeout,
             track,
             fresh_solver_for_single_eval,
+            packed_batch_eval,
         )
         .add_subclass(Self {}))
     }

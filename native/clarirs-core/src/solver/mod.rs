@@ -20,10 +20,25 @@ pub fn fresh_solver_for_single_eval() -> bool {
 
 /// Turn the process-wide setting on or off, and return the previous setting.
 ///
-/// While the setting is on, every solver evaluates as [`Solver::packed_evaluation`] describes, and every z3
-/// solver that is created gets the `fresh_solver_for_single_eval` flag.
+/// While the setting is on, every z3 solver evaluates a single value on a fresh z3 solver, and every z3 solver
+/// that is created gets the `fresh_solver_for_single_eval` flag.
 pub fn set_fresh_solver_for_single_eval(enabled: bool) -> bool {
     FRESH_SOLVER_FOR_SINGLE_EVAL.swap(enabled, Ordering::Relaxed)
+}
+
+static PACKED_BATCH_EVAL: AtomicBool = AtomicBool::new(false);
+
+/// Whether the process-wide `packed_batch_eval` setting is on.
+pub fn packed_batch_eval() -> bool {
+    PACKED_BATCH_EVAL.load(Ordering::Relaxed)
+}
+
+/// Turn the process-wide setting on or off, and return the previous setting.
+///
+/// While the setting is on, every solver evaluates as [`Solver::packed_evaluation`] describes, and every z3
+/// solver that is created gets the `packed_batch_eval` flag.
+pub fn set_packed_batch_eval(enabled: bool) -> bool {
+    PACKED_BATCH_EVAL.swap(enabled, Ordering::Relaxed)
 }
 
 pub trait Solver<'c>: Clone + HasContext<'c> {
@@ -98,14 +113,17 @@ pub trait Solver<'c>: Clone + HasContext<'c> {
         self.eval_n(expr, 2)
     }
 
-    /// Whether this solver evaluates with the strategy of the `fresh_solver_for_single_eval` flag.
+    /// Whether this solver evaluates with the strategy of the `packed_batch_eval` flag.
     ///
     /// By default, a solver enumerates rows on one z3 solver and blocks each row that it finds, and it answers
     /// a row from its cached models when it can. With the flag, a solver packs the expressions of
     /// `batch_eval_n` into one bitvector and enumerates the values of the bitvector with `eval_n`, see
     /// [`batch_eval_n_packed`], and a single row always comes from the backend.
+    ///
+    /// The `fresh_solver_for_single_eval` flag is independent of this flag. It only selects the z3 solver of
+    /// `eval_n(expr, 1)`.
     fn packed_evaluation(&self) -> bool {
-        fresh_solver_for_single_eval()
+        packed_batch_eval()
     }
 
     /// Evaluate several expressions against one shared model, returning one

@@ -174,15 +174,36 @@ def set_fresh_solver_for_single_eval(enabled: bool) -> bool:
     Turn the evaluation of single values on a fresh z3 solver on or off for the whole process, and return the
     previous setting. The setting is off by default.
 
-    While the setting is on, every solver evaluates as a solver with the `fresh_solver_for_single_eval` flag does,
-    whatever the flag of the solver is. See `Solver.fresh_solver_for_single_eval`. Every solver that is created or
-    unpickled during this time gets the flag, so the solver keeps this behavior after the setting is turned off.
+    While the setting is on, `eval(expr, 1)` of every solver solves on a fresh z3 solver, whatever the
+    `fresh_solver_for_single_eval` flag of the solver is. Every solver that is created or unpickled during this
+    time gets the flag, so the solver keeps this behavior after the setting is turned off.
     """
 
 class fresh_solver_for_single_eval:
     """
     A context manager that sets the process-wide evaluation of single values on a fresh z3 solver to `enabled`,
     and restores the previous setting on exit. See `set_fresh_solver_for_single_eval`.
+    """
+
+    def __init__(self, enabled: bool = True) -> None: ...
+    def __enter__(self) -> None: ...
+    def __exit__(self, *args: object) -> bool: ...
+
+def get_packed_batch_eval() -> bool: ...
+def set_packed_batch_eval(enabled: bool) -> bool:
+    """
+    Turn the packed enumeration of several values on or off for the whole process, and return the previous
+    setting. The setting is off by default.
+
+    While the setting is on, every solver evaluates as a solver with the `packed_batch_eval` flag does, whatever
+    the flag of the solver is. See `Solver.packed_batch_eval`. Every solver that is created or unpickled during
+    this time gets the flag, so the solver keeps this behavior after the setting is turned off.
+    """
+
+class packed_batch_eval:
+    """
+    A context manager that sets the process-wide packed enumeration of several values to `enabled`, and restores
+    the previous setting on exit. See `set_packed_batch_eval`.
     """
 
     def __init__(self, enabled: bool = True) -> None: ...
@@ -307,6 +328,7 @@ __all__ = [
     "fresh_solver_for_single_eval",
     "get_fresh_solver_for_single_eval",
     "get_linear_simplification",
+    "get_packed_batch_eval",
     "intersection",
     "is_false",
     "is_true",
@@ -314,10 +336,12 @@ __all__ = [
     "ite_dict",
     "linear_simplification",
     "minimize_boolean",
+    "packed_batch_eval",
     "replace",
     "reverse_ite_cases",
     "set_fresh_solver_for_single_eval",
     "set_linear_simplification",
+    "set_packed_batch_eval",
     "simplify",
     "solver",
     "true",
