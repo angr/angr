@@ -277,7 +277,7 @@ impl MemoryDataStore {
 
     /// Inserts or overwrites the record at `addr`.
     #[pyo3(signature = (addr, size, reference_size, sort, max_size, pointer_addr, content))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn set(
         &mut self,
         addr: u64,
@@ -385,7 +385,7 @@ impl MemoryDataStore {
     }
 
     /// `(addr, size, reference_size, sort, max_size, pointer_addr)` of every record, by address.
-    #[allow(clippy::type_complexity)]
+    #[expect(clippy::type_complexity)]
     pub fn records<'py>(
         &mut self,
         py: Python<'py>,
@@ -740,7 +740,7 @@ fn to_u64(v: i128) -> PyResult<u64> {
 #[pyfunction]
 #[pyo3(signature = (store, snapshot, memory_data_addrs=None, exec_mem_regions=None, seg_list=None,
                     has_xrefs=false, plt_xref=None, copy_xrefs=None, guess_fallback=None, fill_gaps=true))]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn tidy_data_references<'py>(
     store: &Bound<'py, MemoryDataStore>,
     snapshot: &Bound<'py, LoaderSnapshot>,
@@ -1022,7 +1022,7 @@ pub fn tidy_data_references<'py>(
 #[pyfunction]
 #[pyo3(signature = (store, snapshot, data_addr, max_size, seg_list=None, has_xrefs=false, plt_xref=None,
                     guess_fallback=None))]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn guess_data_type<'py>(
     py: Python<'py>,
     store: &Bound<'py, MemoryDataStore>,

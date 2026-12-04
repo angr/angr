@@ -2573,7 +2573,7 @@ fn fields_tuple<'py>(py: Python<'py>, f: NodeFields) -> FieldsTuple<'py> {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn fields_of(
     func: Option<u64>,
     ins_base: u64,
@@ -2813,7 +2813,7 @@ impl CfgGraph {
 
     /// Insert `(addr, size)` with its CFGNode fields; an existing node's fields are overwritten (its edges and
     /// call-destination flag are kept). Returns `(id, created)`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn add_node_rec(
         &self,
         addr: u64,
@@ -2846,7 +2846,7 @@ impl CfgGraph {
     }
 
     /// Overwrite every field of a live node.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn set_node_fields(
         &self,
         idx: u64,
@@ -3543,7 +3543,7 @@ mod tests {
             seq: u32,
             call_dst: bool,
         },
-        #[allow(dead_code)]
+        #[expect(dead_code)]
         Proxy { slot: u32, local: u32 },
     }
 
