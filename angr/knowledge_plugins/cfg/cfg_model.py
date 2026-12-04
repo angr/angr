@@ -13,13 +13,13 @@ from angr.engines.vex.lifter import VEX_IRSB_MAX_SIZE
 from angr.errors import AngrCFGError
 from angr.protos import cfg_pb2, primitives_pb2
 from angr.rustylib.cfg_graph import CfgGraph
-from angr.rustylib.memory_data import guess_data_type, tidy_data_references
+from angr.rustylib.memory_data import InsnDataMap, guess_data_type, tidy_data_references
 from angr.serializable import Serializable
 from angr.utils.enums_conv import cfg_jumpkind_to_pb
 
 from .cfg_node import CFGNode
 from .indirect_jump import IndirectJump
-from .memory_data import MemoryData, MemoryDataDict, MemoryDataSort
+from .memory_data import InsnMemoryDataView, MemoryData, MemoryDataDict, MemoryDataSort
 from .spilling_cfg import SpillingCFG, get_block_key
 
 if TYPE_CHECKING:
@@ -49,6 +49,7 @@ class CFGModel(Serializable):
         "_cache_limit",
         "_cfg_manager",
         "_db_batch_size",
+        "_insn_to_data",
         "_iropt_level",
         "_memory_data",
         "_node_addrs",
@@ -57,7 +58,6 @@ class CFGModel(Serializable):
         "edges_to_repair",
         "graph",
         "ident",
-        "insn_addr_to_memory_data",
         "is_arm",
         "jump_tables",
         "normalized",
@@ -106,8 +106,8 @@ class CFGModel(Serializable):
         # Memory references
         # A mapping between address and the actual data in memory
         self._memory_data: MemoryDataDict = MemoryDataDict()
-        # A mapping between address of the instruction that's referencing the memory data and the memory data itself
-        self.insn_addr_to_memory_data: dict[int, MemoryData] = {}
+        # The address of the memory data that each instruction references
+        self._insn_to_data = InsnDataMap()
 
         # addresses of CFGNodes to speed up get_any_node(..., anyaddr=True). Don't serialize
         self._node_addrs: SortedList[int] | None = None
@@ -136,6 +136,21 @@ class CFGModel(Serializable):
     @memory_data.setter
     def memory_data(self, value: MemoryDataDict | Mapping[int, MemoryData]) -> None:
         self._memory_data = value if isinstance(value, MemoryDataDict) else MemoryDataDict(value)
+
+    @property
+    def insn_addr_to_memory_data(self) -> InsnMemoryDataView:
+        """
+        A mapping between address of the instruction that's referencing the memory data and the memory data itself.
+        """
+        return InsnMemoryDataView(self)
+
+    @insn_addr_to_memory_data.setter
+    def insn_addr_to_memory_data(self, value: Mapping[int, MemoryData]) -> None:
+        items = list(value.items())
+        view = InsnMemoryDataView(self)
+        view.clear()
+        for insn_addr, md in items:
+            view[insn_addr] = md
 
     @property
     def addr_type(self) -> CFG_ADDR_TYPES:
@@ -192,9 +207,14 @@ class CFGModel(Serializable):
     def __setstate__(self, state):
         # defaults for attributes that may be missing from states pickled by older versions of angr
         self._node_function_addrs_complete = False
+        self._insn_to_data = InsnDataMap()
 
         for attribute, value in state.items():
-            self.__setattr__(attribute, value)
+            # older versions pickled insn_addr_to_memory_data as a dict, which needs the memory data first
+            if attribute != "insn_addr_to_memory_data":
+                self.__setattr__(attribute, value)
+        if "insn_addr_to_memory_data" in state:
+            self.insn_addr_to_memory_data = state["insn_addr_to_memory_data"]
 
         # Restore cfg_model reference in the graph; nodes are views created by the graph
         self.graph._cfg_model = self
@@ -319,12 +339,7 @@ class CFGModel(Serializable):
         model.graph._cfg_model = model
         model.jump_tables = self.jump_tables.copy()
         model.memory_data = self.memory_data.copy()
-        # keep the instruction map pointing at the copy's records
-        old_store = self._memory_data.store
-        model.insn_addr_to_memory_data = {
-            k: model.memory_data[v._key] if v._store is old_store else v
-            for k, v in self.insn_addr_to_memory_data.items()
-        }
+        model._insn_to_data = self._insn_to_data.copy()
         model.edges_to_repair = self.edges_to_repair.copy()
         model._node_function_addrs_complete = self._node_function_addrs_complete
 
@@ -957,9 +972,7 @@ class CFGModel(Serializable):
         if kb is None and self.project is not None:
             kb = self.project.kb
 
-        to_remove = {a for a in self.insn_addr_to_memory_data if addr <= a < (addr + size)}
-        for a in to_remove:
-            del self.insn_addr_to_memory_data[a]
+        self._insn_to_data.remove_range(addr, addr + size)
 
         if kb:
             for func in self.get_intersecting_functions(addr, size, kb):
@@ -968,7 +981,7 @@ class CFGModel(Serializable):
 
                 for block in func.blocks:
                     for ins_addr in block.instruction_addrs:
-                        self.insn_addr_to_memory_data.pop(ins_addr, None)
+                        self._insn_to_data.remove(ins_addr)
 
                     for node in self.get_all_nodes(block.addr):
                         self.remove_node_and_graph_node(node)

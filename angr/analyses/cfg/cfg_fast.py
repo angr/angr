@@ -1789,6 +1789,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         the model, the xref manager and insn_addr_to_memory_data (the segment list is already updated).
         """
         model = self.model
+        insn_to_data = model._insn_to_data
         xrefs = self.kb.xrefs
         is_arm = is_arm_arch(self.project.arch)
         for is_boundary, irsb_addr, stmt_idx, insn_addr, data_addr, data_size, data_type in refs:
@@ -1821,7 +1822,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 or data_addr == insn_addr + 8
             ):
                 continue
-            self.insn_addr_to_memory_data[insn_addr] = md
+            insn_to_data.set(insn_addr, data_addr)
 
     def _syscall_check_spec(self) -> tuple:
         """
@@ -4950,7 +4951,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             or data_addr == insn_addr + 8
         ):
             return
-        self.insn_addr_to_memory_data[insn_addr] = self.model.memory_data[data_addr]
+        self.model._insn_to_data.set(insn_addr, data_addr)
 
     def _process_metadata_regions(self):
         # Mark metadata regions (PE import/export tables, IAT, etc.) as data
