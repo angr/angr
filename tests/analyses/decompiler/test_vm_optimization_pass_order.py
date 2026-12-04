@@ -228,6 +228,46 @@ class TestVMOptimizationPassOrder(unittest.TestCase):
                 assert (stage[:1] == [StackSelectLoadFolder]) == bool(kwargs)
         assert not hasattr(Clinic, "_vm_fold_stack_select_loads")
 
+    def test_required_passes_join_lists_that_do_not_come_from_the_preset(self):
+        explicit = [ReturnDeduplicator]
+        for kwargs in ({"vm_deobfuscation": True}, {"preset": DECOMPILATION_PRESETS["vm"]}):
+            dec = self.project.analyses.Decompiler(
+                self.cfg.functions[0], cfg=self.cfg.model, decompile=False, optimization_passes=explicit, **kwargs
+            )
+            assert dec._preset.with_required_passes(explicit) == [StackSelectLoadFolder, ReturnDeduplicator]
+        dec = self.project.analyses.Decompiler(
+            self.cfg.functions[0],
+            cfg=self.cfg.model,
+            decompile=False,
+            vm_deobfuscation=True,
+            optimization_passes=explicit,
+        )
+        assert dec._optimization_passes == [StackSelectLoadFolder, ReturnDeduplicator]
+        dec = self.project.analyses.Decompiler(
+            self.cfg.functions[0], cfg=self.cfg.model, decompile=False, optimization_passes=explicit
+        )
+        assert dec._optimization_passes is explicit
+        for name, preset in DECOMPILATION_PRESETS.items():
+            if name != "vm":
+                assert preset.with_required_passes(explicit) is explicit, name
+
+    def test_basic_preset_retry_keeps_the_required_passes(self):
+        calls = []
+
+        def analyze(pass_, cache=None):  # pylint:disable=unused-argument
+            calls.append(type(pass_).__name__)
+            if len(calls) == 1:
+                raise ValueError("fail the first decompilation")
+
+        with mock.patch.object(StackSelectLoadFolder, "_analyze", analyze):
+            dec = self.project.analyses.Decompiler(
+                self.cfg.functions[0], cfg=self.cfg.model, use_cache=False, vm_deobfuscation=True, fail_fast=False
+            )
+        assert calls == ["StackSelectLoadFolder", "StackSelectLoadFolder"]
+        assert dec.codegen is not None
+        basic = DECOMPILATION_PRESETS["basic"].get_optimization_passes(self.project.arch, self.project.simos.name)
+        assert dec._optimization_passes == [StackSelectLoadFolder, *basic]
+
     def test_stock_runs_do_not_merge_duplicate_branches(self):
         assert DuplicateBranchMerger not in ALL_OPTIMIZATION_PASSES
         for name, preset in DECOMPILATION_PRESETS.items():

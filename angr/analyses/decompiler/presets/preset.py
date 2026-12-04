@@ -16,6 +16,17 @@ class DecompilationPreset:
         self.name = name
         self.opt_passes = opt_passes
 
+    def with_required_passes(self, passes: list[type[BaseOptimizationPass]]) -> list[type[BaseOptimizationPass]]:
+        """
+        Add the optimization passes that this preset requires to a list of optimization passes that does not come
+        from this preset.
+
+        :param passes:  The optimization passes that the caller specified, or the ones of the basic preset when the
+                        Decompiler retries a failed decompilation.
+        :return:        The optimization passes to run.
+        """
+        return passes
+
     def get_default_options(self, project) -> list[tuple[str, Any]]:  # pylint:disable=unused-argument
         """
         Get the values that this preset gives to decompilation options. The options of the caller take precedence.

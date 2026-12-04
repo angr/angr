@@ -88,6 +88,9 @@ class VMDecompilationPreset(DecompilationPreset):
         passes = [*VM_FIRST_OPTIMIZATION_PASSES, *(p for p in passes if p not in VM_FIRST_OPTIMIZATION_PASSES)]
         return passes
 
+    def with_required_passes(self, passes: list[type[BaseOptimizationPass]]) -> list[type[BaseOptimizationPass]]:
+        return [*VM_FIRST_OPTIMIZATION_PASSES, *(p for p in passes if p not in VM_FIRST_OPTIMIZATION_PASSES)]
+
     def get_default_options(self, project) -> list[tuple[str, Any]]:
         return [
             ("vm_deobfuscation", True),

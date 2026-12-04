@@ -267,7 +267,9 @@ class Decompiler(Analysis):
                 "flatten_guard_chains", False
             ),
         )
-        if not explicit_passes:
+        if explicit_passes:
+            self._optimization_passes = self._preset.with_required_passes(self._optimization_passes)
+        else:
             self._optimization_passes = self._preset.get_optimization_passes(
                 self.project.arch, self.project.simos.name, disable_opts=disable_opts
             )
@@ -391,8 +393,10 @@ class Decompiler(Analysis):
                     with self._resilience():
                         l.info("Decompilation failed for %s. Switching to basic preset and trying again.", self.func)
                         if preset != DECOMPILATION_PRESETS["basic"]:
-                            self._optimization_passes = DECOMPILATION_PRESETS["basic"].get_optimization_passes(
-                                self.project.arch, self.project.simos.name
+                            self._optimization_passes = self._preset.with_required_passes(
+                                DECOMPILATION_PRESETS["basic"].get_optimization_passes(
+                                    self.project.arch, self.project.simos.name
+                                )
                             )
                             self._decompile_with_cache()
                             if self.update_cache:
