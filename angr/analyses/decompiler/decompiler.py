@@ -580,6 +580,8 @@ class Decompiler(Analysis):
             self._recursive_structurer_params["use_multistmtexprs"] = MultiStmtExprMode.NEVER
         # is the algorithm based on Phoenix (a schema-based algorithm)?
         if issubclass(self._recursive_structurer_params["structurer_cls"], PhoenixStructurer):
+            if self.vm_deobfuscation:
+                self._recursive_structurer_params["flatten_guard_chains"] = True
             self._force_loop_single_exit = False
             # self._refine_loops_with_single_successor = True
             self._expose_loop_head_backedges = True

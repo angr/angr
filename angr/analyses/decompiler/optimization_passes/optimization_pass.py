@@ -732,6 +732,7 @@ class StructuringOptimizationPass(OptimizationPass):
                 ail_manager=self.manager,
                 func=self._func,
                 structurer_cls=SAILRStructurer,
+                flatten_guard_chains=self._vm_deobfuscation,
             )
         # pylint:disable=broad-except
         except Exception:

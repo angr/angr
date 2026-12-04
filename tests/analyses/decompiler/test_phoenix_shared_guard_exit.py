@@ -28,10 +28,10 @@ CHECK2 = bytes.fromhex(
 )
 
 
-def _decompile(code: bytes) -> str:
+def _decompile(code: bytes, vm_deobfuscation: bool = True) -> str:
     proj = angr.load_shellcode(code, arch="AMD64", load_address=0x401139)
     cfg = proj.analyses.CFGFast(normalize=True)
-    dec = proj.analyses.Decompiler(proj.kb.functions[0x401139], cfg=cfg.model)
+    dec = proj.analyses.Decompiler(proj.kb.functions[0x401139], cfg=cfg.model, vm_deobfuscation=vm_deobfuscation)
     assert dec.codegen is not None
     return dec.codegen.text
 
@@ -42,7 +42,7 @@ def _max_indent(text: str) -> int:
 
 class TestPhoenixSharedGuardExit(unittest.TestCase):
     def test_guard_chain_to_a_shared_exit_is_flat(self):
-        # an if-then over the dead-end branch of each guard used to nest the chain one level per guard
+        # an if-then over the dead-end branch of each guard nests the chain one level per guard in a stock run
         text = _decompile(CHECK)
         assert _max_indent(text) == 8, text
         assert text.count("return 1;") == 4, text
@@ -50,6 +50,12 @@ class TestPhoenixSharedGuardExit(unittest.TestCase):
     def test_two_guards_still_nest(self):
         text = _decompile(CHECK2)
         assert _max_indent(text) == 12, text
+        assert "goto" not in text, text
+
+    def test_stock_runs_nest_the_guard_chain(self):
+        text = _decompile(CHECK, vm_deobfuscation=False)
+        assert _max_indent(text) == 20, text
+        assert text.count("return 1;") == 1, text
         assert "goto" not in text, text
 
 

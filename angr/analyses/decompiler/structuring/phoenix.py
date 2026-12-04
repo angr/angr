@@ -143,6 +143,7 @@ class PhoenixStructurer(StructurerBase):
         use_multistmtexprs: MultiStmtExprMode = MultiStmtExprMode.MAX_ONE_CALL,
         multistmtexpr_stmt_threshold: int = 5,
         is_debug: bool | None = None,
+        flatten_guard_chains: bool = False,
         **kwargs,
     ):
         super().__init__(
@@ -200,6 +201,7 @@ class PhoenixStructurer(StructurerBase):
         # to be as close to the original algorithm as possible. for best results, enable this flag.
         self._improve_algorithm = improve_algorithm
         self._edge_virtualization_hints = []
+        self._flatten_guard_chains = flatten_guard_chains
         # shared exits of guard chains that `_match_acyclic_ite` flattens into gotos
         self._flat_guard_exits: set = set()
 
@@ -3607,8 +3609,10 @@ class PhoenixStructurer(StructurerBase):
                     full_graph, left
                 ) and not self._is_node_unstructured_switch_case_head_or_dispatch_node(full_graph, right):
                     if self.cond_proc.have_opposite_edge_conditions(full_graph, start_node, left, right):
-                        if self._is_flat_guard_exit(full_graph, start_node, right) and self._virtualize_edge(
-                            start_node, right
+                        if (
+                            self._flatten_guard_chains
+                            and self._is_flat_guard_exit(full_graph, start_node, right)
+                            and self._virtualize_edge(start_node, right)
                         ):
                             # we emit `if (c) goto right;` and put left in sequence
                             return True
