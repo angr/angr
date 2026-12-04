@@ -158,6 +158,26 @@ class TestResolverChain(unittest.TestCase):
             for addr, rust, python in cmp.cvm:
                 assert list(rust) == python, (name, hex(addr))
 
+    def test_blade_keeps_base_register_live_after_partial_write(self):
+        # xor ecx, ecx; cmp esi, eax; setb cl; jmp [ecx*4+0x441a70]
+        # `setb cl` only writes the lowest byte of ecx, so the slice includes `xor ecx, ecx`
+        code = bytes.fromhex("31c939c60f92c1ff248d701a4400")
+        proj = angr.load_shellcode(code, arch="x86", load_address=0x400000)
+        irsb = proj.factory.block(0x400000).vex
+        ecx = proj.arch.registers["ecx"][0]
+        xor_stmt_idx = next(
+            idx
+            for idx, stmt in enumerate(irsb.statements)
+            if isinstance(stmt, pyvex.IRStmt.Put) and stmt.offset == ecx and isinstance(stmt.data, pyvex.IRExpr.Const)
+        )
+        cmp = _Compare()
+        with mock.patch.object(CFGBase, "_process_unresolved_indirect_jumps", cmp.method()):
+            _cfg(proj, function_starts=[0x400000])
+        assert cmp.blade
+        for addr, rust, python in cmp.blade:
+            assert rust == python, hex(addr)
+            assert (0x400000, xor_stmt_idx) in rust[0]
+
     def test_constant_resolver_publishes_propagations(self):
         name = os.path.join(
             test_location, "x86_64/windows/1817a5bf9c01035bcf8a975c9f1d94b0ce7f6a200339485d8f93859f8f6d730c.exe"
