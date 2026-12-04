@@ -231,6 +231,23 @@ class TestBinaryDecompiler(unittest.TestCase):
         assert bd.roots == [funcs["serve"].addr]
         assert not bd.failed
 
+    def test_clear_func_graphs(self):
+        names = ["serve", "handle_io", "read_side", "write_side"]
+        texts = {}
+        for clear_func_graphs in (True, False):
+            proj = angr.Project(os.path.join(test_location, "x86_64", "decompiler", BINARIES[0]), auto_load_libs=False)
+            bd = proj.analyses[BinaryDecompiler].prep(fail_fast=True)(
+                functions=names, clear_func_graphs=clear_func_graphs
+            )
+            assert not bd.failed
+            texts[clear_func_graphs] = {proj.kb.functions[a].name: rec.text for a, rec in bd.records.items()}
+            with_graphs = [f.name for f in proj.kb.functions.values() if f.has_cached_transition_graphs]
+            if clear_func_graphs:
+                assert not with_graphs
+            else:
+                assert set(names) <= set(with_graphs)
+        assert texts[True] == texts[False]
+
     #
     # Propagation
     #

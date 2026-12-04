@@ -128,6 +128,7 @@ class BinaryDecompiler(Analysis):
         keep_text: bool = True,
         function_callback: Callable[[int, FunctionDecompilationRecord, Decompiler | None], None] | None = None,
         decompiler_kwargs: dict[str, Any] | None = None,
+        clear_func_graphs: bool = True,
     ):
         """
         :param cfg:               The CFG to use. By default we use the most accurate CFG in the knowledge base, and we
@@ -144,6 +145,8 @@ class BinaryDecompiler(Analysis):
         :param function_callback: A callback that we call after each Decompiler run with the function address, the
                                   record, and the Decompiler. The Decompiler is None if the run raised an exception.
         :param decompiler_kwargs: Additional keyword arguments for each Decompiler run.
+        :param clear_func_graphs: Clear the function graphs after calling convention analysis and after each Decompiler
+                                  run to reduce memory usage.
         """
         self._flavor = flavor
         self._preset = preset
@@ -151,6 +154,7 @@ class BinaryDecompiler(Analysis):
         self._keep_text = keep_text
         self._function_callback = function_callback
         self._decompiler_kwargs = dict(decompiler_kwargs) if decompiler_kwargs else {}
+        self._clear_func_graphs = clear_func_graphs
         for reserved in ("func", "cfg", "flavor", "preset", "regen_clinic"):
             if reserved in self._decompiler_kwargs:
                 raise TypeError(f"BinaryDecompiler sets the Decompiler argument {reserved!r} itself.")
@@ -159,7 +163,7 @@ class BinaryDecompiler(Analysis):
         self._cfg: CFGModel = self._get_cfg(cfg)
         if complete_calling_conventions:
             self.project.analyses[CompleteCallingConventionsAnalysis].prep(kb=self.kb, fail_fast=self._fail_fast)(
-                cfg=self._cfg, flavor=flavor
+                cfg=self._cfg, flavor=flavor, clear_func_graphs=clear_func_graphs
             )
 
         self.records: dict[int, FunctionDecompilationRecord] = {}
@@ -377,6 +381,24 @@ class BinaryDecompiler(Analysis):
 
         if self._function_callback is not None:
             self._function_callback(addr, rec, dec)
+
+        if self._clear_func_graphs:
+            self._clear_function_graphs(addr)
+
+    def _clear_function_graphs(self, addr: int) -> None:
+        """
+        Clear the graphs of a function and the graphs of its callers. Each Decompiler run builds the graphs of the
+        function and may build the graphs of its callers. We do not load spilled functions.
+        """
+        functions = self.kb.functions
+        callgraph = functions.callgraph
+        addrs = {addr}
+        if addr in callgraph:
+            addrs.update(callgraph.predecessors(addr))
+        for func_addr in addrs:
+            func = functions.cached_function(func_addr)
+            if func is not None and func.has_cached_transition_graphs:
+                func.clear_cache()
 
     @contextlib.contextmanager
     def _time_budget(self):
