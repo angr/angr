@@ -1428,7 +1428,7 @@ class TestSSEM128Intrinsics:
 def test_sse_phi_insert_narrowing():
     text = _decompile_asm_func("sse_phi_insert_i386.o", "lane_cmp_phi")
     assert "CmpEQV" not in text and "_INSERT" not in text and "uint128_t" not in text, text
-    assert "a0 != 0.0" in text or "a0 == 0.0" in text, text
+    assert re.search(r"a0 [!=]= 0\.0|0\.0 [!=]= a0", text), text
     assert "a0 * a0" in text, text
 
 
