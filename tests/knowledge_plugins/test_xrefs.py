@@ -95,11 +95,15 @@ class TestXRefManager(unittest.TestCase):
         for start in (0, 0x100, 0x101, 0x300, 0x400, 0x401):
             for end in (-1, 0, 0x100, 0x250, 0x300, 0x400, 0x500):
                 expected = set()
-                # what XrefDict.get_xrefs_in_range did
-                for k in ref.islice(ref.bisect_left(start), ref.bisect_right(end) + 1):
+                for k in ref.irange(start, end, inclusive=(True, False)):
                     expected |= ref[k]
                 assert xrefs.get_xrefs_by_dst_region(start, end) == expected, (start, end)
-        assert {x.ins_addr for x in xrefs.get_xrefs_by_ins_addr_region(0x11, 0x14)} == {0x14, 0x20}
+        # the end and the first address with an xref after it are not part of the result
+        assert {x.ins_addr for x in xrefs.get_xrefs_by_ins_addr_region(0x10, 0x14)} == {0x10}
+        assert {x.ins_addr for x in xrefs.get_xrefs_by_ins_addr_region(0x11, 0x15)} == {0x14}
+        assert {x.ins_addr for x in xrefs.get_xrefs_by_ins_addr_region(0x11, 0x21)} == {0x14, 0x20}
+        assert xrefs.get_xrefs_by_ins_addr_region(0x15, 0x20) == set()
+        assert xrefs.get_xrefs_by_ins_addr_region(0x14, 0x14) == set()
 
     def test_copy_and_clear(self):
         xrefs, model = self._manager()
