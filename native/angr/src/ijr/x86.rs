@@ -6,8 +6,9 @@ use pyo3::prelude::*;
 use super::amd64_got::{IndirectOperand, decode_indirect_operand};
 use super::cx::IrSpec;
 use super::{Decision, Effects, JumpSite, Outcome, ResolveCx, Resolver};
+use crate::ailment::vex_ffi::JumpKind;
 use crate::vexir::{Stmt, VexIrsb};
-use crate::vexlift::{VEX_IRSB_MAX_SIZE, jumpkind_name};
+use crate::vexlift::{VEX_IRSB_MAX_SIZE, jumpkind};
 
 /// The last instruction of a lifted block, from its last IMark.
 fn last_insn(ir: &VexIrsb) -> Option<(u64, u32)> {
@@ -118,7 +119,7 @@ impl Resolver for X86PeIatResolver {
         _cfg: &Bound<'_, PyAny>,
         j: &JumpSite,
     ) -> PyResult<Decision<bool>> {
-        if !matches!(jumpkind_name(j.jumpkind), "Ijk_Call" | "Ijk_Boring") {
+        if !matches!(jumpkind(j.jumpkind), JumpKind::Call | JumpKind::Boring) {
             return Ok(Decision::Done(false));
         }
         Ok(match Self::operand(py, cx, j.addr)? {
@@ -201,7 +202,7 @@ impl Resolver for Amd64PeIatResolver {
         _cfg: &Bound<'_, PyAny>,
         j: &JumpSite,
     ) -> PyResult<Decision<bool>> {
-        if !self.windows || !matches!(jumpkind_name(j.jumpkind), "Ijk_Call" | "Ijk_Boring") {
+        if !self.windows || !matches!(jumpkind(j.jumpkind), JumpKind::Call | JumpKind::Boring) {
             return Ok(Decision::Done(false));
         }
         Ok(match Self::slot(py, cx, j)? {

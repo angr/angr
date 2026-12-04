@@ -104,7 +104,17 @@ pub const IEND_BE: u32 = 0x1201;
 /// pyvex names, so `from_repr`, `parse` and `Display` convert to and from both. A value or
 /// name this enum does not list reads as `Invalid` via `unwrap_or_default()`.
 #[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, strum::FromRepr, strum::EnumString, strum::Display,
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    strum::FromRepr,
+    strum::EnumString,
+    strum::Display,
+    strum::IntoStaticStr,
+    strum::VariantNames,
 )]
 #[repr(u32)]
 pub enum JumpKind {
@@ -169,6 +179,8 @@ pub enum JumpKind {
     SysInt210 = 0x1A1C,
     #[strum(serialize = "Ijk_Sys_sysenter")]
     SysSysenter = 0x1A1D,
+    #[strum(serialize = "Ijk_Extension")]
+    Extension = 0x1A1E,
 }
 
 /// Extracts a jump kind from its libVEX / pyvex name (a Python `str` such as `"Ijk_Boring"`).

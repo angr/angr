@@ -12,7 +12,9 @@ use crate::cfg_jobs::{
     FuncEdge, JobRec, ScanState, SrcNode, cpython_set_order, jk_intern, py_hash_u64,
 };
 use crate::cfg_scan::LoaderSnapshot;
-use crate::vexlift::{NextExpr, VEX_IRSB_MAX_SIZE, VexLifter, jumpkind_from_name, jumpkind_name};
+use crate::vexlift::{
+    NextExpr, VEX_IRSB_MAX_SIZE, VexLifter, jumpkind, jumpkind_from_name, jumpkind_name,
+};
 
 enum Entry {
     Rust {
@@ -461,7 +463,7 @@ impl ResolverChain {
             Ok(s) => s,
             Err(fb) => return Ok(Err(fb.name())),
         };
-        if !jumpkind_name(s.jumpkind).starts_with("Ijk_Sys")
+        if !jumpkind(s.jumpkind).is_syscall()
             && let NextExpr::Const(v) = s.next
         {
             return Ok(Ok(Some(v)));

@@ -7,8 +7,9 @@ use super::blade::{BladeParams, DEFAULT_STATEMENT, SliceLoc, blade};
 use super::effects::Effect;
 use super::{Decision, Effects, JumpSite, Outcome, ResolveCx, Resolver};
 use crate::ailment::vex_ffi::IEND_BE;
+use crate::ailment::vex_ffi::JumpKind;
 use crate::vexir::{Expr, Stmt, VexIrsb, op_name};
-use crate::vexlift::jumpkind_name;
+use crate::vexlift::jumpkind;
 
 pub struct ArmElfFastResolver {
     /// `isinstance(project.arch, ArchARM)`
@@ -164,7 +165,7 @@ impl Resolver for ArmElfFastResolver {
         j: &JumpSite,
     ) -> PyResult<Decision<bool>> {
         Ok(Decision::Done(
-            self.is_arm && matches!(jumpkind_name(j.jumpkind), "Ijk_Boring" | "Ijk_Call"),
+            self.is_arm && matches!(jumpkind(j.jumpkind), JumpKind::Boring | JumpKind::Call),
         ))
     }
 

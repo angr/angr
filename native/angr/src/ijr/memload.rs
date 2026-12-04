@@ -3,13 +3,14 @@
 use pyo3::prelude::*;
 
 use super::{Decision, Effects, JumpSite, Outcome, ResolveCx, Resolver};
+use crate::ailment::vex_ffi::JumpKind;
 use crate::vexir::{Expr, Stmt};
-use crate::vexlift::jumpkind_name;
+use crate::vexlift::jumpkind;
 
 pub struct MemoryLoadResolver;
 
 pub(crate) fn is_boring_or_call(jk: u32) -> bool {
-    matches!(jumpkind_name(jk), "Ijk_Boring" | "Ijk_Call")
+    matches!(jumpkind(jk), JumpKind::Boring | JumpKind::Call)
 }
 
 /// `vex_block.statements[tmp_stmt_idx]` is `WrTmp(Load(Const))` of a full word: the load address.
