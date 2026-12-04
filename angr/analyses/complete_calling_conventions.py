@@ -455,6 +455,7 @@ class CompleteCallingConventionsAnalysis(Analysis):
                 return None, None, None, None, None
 
         # determine the calling convention of each function
+        func_has_graph = func.has_cached_transition_graphs
         cc_analysis = self.project.analyses[CallingConventionAnalysis].prep(kb=self.kb)(
             func,
             cfg=self._cfg,
@@ -464,6 +465,9 @@ class CompleteCallingConventionsAnalysis(Analysis):
             collect_facts_arg_passthru=self.mode == CallingConventionAnalysisMode.FASTISH,
             flavor=self._flavor,
         )
+        if not func_has_graph:
+            # drop transition graphs that are just generated to reduce GC pressure
+            func.clear_cache()
 
         if cc_analysis.cc is not None:
             _l.info("Determined calling convention and prototype for %r.", func)
