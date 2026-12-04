@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, MutableMapping
+from typing import TYPE_CHECKING
 
 from angr.protos import cfg_pb2
-from angr.rustylib.memory_data import MemoryDataStore
+from angr.rustylib.memory_data import InsnDataMap, MemoryDataStore
 from angr.serializable import Serializable
+
+if TYPE_CHECKING:
+    from .cfg_model import CFGModel
 
 
 class MemoryDataSort:
@@ -529,3 +533,58 @@ class MemoryDataDict:
             cmsg.type = _SORT_TO_IDX[sort]
             msgs.append(cmsg)
         return msgs
+
+
+class InsnMemoryDataView(MutableMapping[int, MemoryData]):
+    """
+    `CFGModel.insn_addr_to_memory_data`: the MemoryData that each instruction references. The model keeps the
+    address of the data in a Rust `InsnDataMap` and we look the record up in `CFGModel.memory_data`. An instruction
+    whose record was removed from the memory data is not in the mapping.
+    """
+
+    __slots__ = ("_model",)
+
+    def __init__(self, model: CFGModel):
+        self._model = model
+
+    @property
+    def map(self) -> InsnDataMap:
+        return self._model._insn_to_data
+
+    def __getitem__(self, insn_addr: int) -> MemoryData:
+        if _is_addr(insn_addr):
+            data_addr = self._model._insn_to_data.get(insn_addr)
+            if data_addr is not None:
+                md = self._model.memory_data.get(data_addr)
+                if md is not None:
+                    return md
+        raise KeyError(insn_addr)
+
+    def __setitem__(self, insn_addr: int, md: MemoryData) -> None:
+        if not isinstance(md, MemoryData):
+            raise TypeError("insn_addr_to_memory_data values must be MemoryData instances")
+        if md.addr not in self._model.memory_data:
+            raise ValueError(f"MemoryData at {md.addr:#x} is not in the memory data of the model")
+        self._model._insn_to_data.set(insn_addr, md.addr)
+
+    def __delitem__(self, insn_addr: int) -> None:
+        if not _is_addr(insn_addr) or self._model._insn_to_data.remove(insn_addr) is None:
+            raise KeyError(insn_addr)
+
+    def __iter__(self) -> Iterator[int]:
+        memory_data = self._model.memory_data
+        return iter([insn for insn, data in self._model._insn_to_data.items() if data in memory_data])
+
+    def __len__(self) -> int:
+        memory_data = self._model.memory_data
+        return sum(1 for _, data in self._model._insn_to_data.items() if data in memory_data)
+
+    def items(self) -> list[tuple[int, MemoryData]]:  # type:ignore[override]
+        memory_data = self._model.memory_data
+        return [(insn, memory_data[data]) for insn, data in self._model._insn_to_data.items() if data in memory_data]
+
+    def clear(self) -> None:
+        self._model._insn_to_data.clear()
+
+    def __repr__(self) -> str:
+        return f"<InsnMemoryDataView of {len(self._model._insn_to_data)} instructions>"

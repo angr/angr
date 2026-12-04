@@ -1048,8 +1048,81 @@ pub fn guess_data_type<'py>(
     Ok((sort, size, content.map(|c| PyBytes::new(py, &c))))
 }
 
+/// `CFGModel.insn_addr_to_memory_data` as a map from an instruction address to the address of the data it
+/// references.
+#[pyclass(module = "angr.rustylib.memory_data")]
+#[derive(Default)]
+pub struct InsnDataMap {
+    pub inner: BTreeMap<u64, u64>,
+}
+
+#[pymethods]
+impl InsnDataMap {
+    #[new]
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn __len__(&self) -> usize {
+        self.inner.len()
+    }
+
+    fn __contains__(&self, insn_addr: u64) -> bool {
+        self.inner.contains_key(&insn_addr)
+    }
+
+    fn copy(&self) -> Self {
+        InsnDataMap {
+            inner: self.inner.clone(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.inner.clear();
+    }
+
+    fn get(&self, insn_addr: u64) -> Option<u64> {
+        self.inner.get(&insn_addr).copied()
+    }
+
+    fn set(&mut self, insn_addr: u64, data_addr: u64) {
+        self.inner.insert(insn_addr, data_addr);
+    }
+
+    /// Removes an instruction. Returns the data address it had.
+    fn remove(&mut self, insn_addr: u64) -> Option<u64> {
+        self.inner.remove(&insn_addr)
+    }
+
+    /// Removes the instructions in `[start, end)`. Returns how many there were.
+    fn remove_range(&mut self, start: u64, end: u64) -> usize {
+        if start >= end {
+            return 0;
+        }
+        let keys: Vec<u64> = self.inner.range(start..end).map(|(&k, _)| k).collect();
+        for k in &keys {
+            self.inner.remove(k);
+        }
+        keys.len()
+    }
+
+    /// All (instruction address, data address) pairs in ascending order.
+    fn items(&self) -> Vec<(u64, u64)> {
+        self.inner.iter().map(|(&k, &v)| (k, v)).collect()
+    }
+
+    fn __getstate__(&self) -> Vec<(u64, u64)> {
+        self.items()
+    }
+
+    fn __setstate__(&mut self, state: Vec<(u64, u64)>) {
+        self.inner = state.into_iter().collect();
+    }
+}
+
 pub fn memory_data(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<MemoryDataStore>()?;
+    m.add_class::<InsnDataMap>()?;
     m.add_function(wrap_pyfunction!(tidy_data_references, m)?)?;
     m.add_function(wrap_pyfunction!(guess_data_type, m)?)?;
     Ok(())
