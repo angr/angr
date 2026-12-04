@@ -80,6 +80,20 @@ class TestFunctionBlockIdDisc(unittest.TestCase):
         func2.register(True, BlockNode(0x1000, 4))
         assert func2.transition_graph.number_of_nodes() == 1
 
+    def test_startpoint_of_a_second_node_at_the_function_address(self):
+        # a node without a block ID becomes the startpoint
+        func = _func()
+        first = func.register_node(True, BlockNode(0x1000, 2))
+        assert func.startpoint is first
+        second = func.register_node(True, BlockNode(0x1000, 4))
+        assert func.startpoint is second
+
+        # a node with a block ID does not replace the startpoint
+        func2 = _func()
+        first = func2.register_node(True, BlockNode(0x1000, 2))
+        func2.register_node(True, BlockNode(0x1000, 4, block_id=BlockID(0x1000, None, "normal", vm_vpc=1)))
+        assert func2.startpoint is first
+
     def test_cfgenode_is_canonical(self):
         func = _func()
         bid = BlockID(0x1000, None, "normal", vm_vpc=7)

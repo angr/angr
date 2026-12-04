@@ -2320,7 +2320,7 @@ class Function(FunctionCore, Serializable):
         if created and disc:
             # In VM deobfuscation each context of a block is a node of the graph
             graph.add_node(kind, addr, size, thumb, delta, disc)
-        if prev_startpoint is not None and graph.startpoint != prev_startpoint:
+        if disc and prev_startpoint is not None and graph.startpoint != prev_startpoint:
             # in VM deobfuscation the entry block may be a hook, so we keep the chosen startpoint
             graph.startpoint = prev_startpoint
         if isinstance(node, CodeNode):
