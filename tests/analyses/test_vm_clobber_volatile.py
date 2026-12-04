@@ -47,6 +47,10 @@ class TestClobberVolatile(unittest.TestCase):
         assert state.solver.eval_one(state.regs.rdi) == 9  # rdi is callee-saved in the Microsoft x64 convention
         assert state.regs.rax.symbolic  # the return value
 
+    def test_caller_saved_register_order(self):
+        # the registers are clobbered and enumerated in this order
+        assert SimCCMicrosoftAMD64.CALLER_SAVED_REGS == ["rdx", "rcx", "r8", "r9", "r10", "r11", "rax"]
+
     def test_off_by_default(self):
         # the state option alone selects the behaviour
         state = self._after_call(flag=True)

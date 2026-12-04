@@ -1712,7 +1712,7 @@ class SimCCMicrosoftAMD64(SimCC):
     FP_RET_WHOLE_FUNCTION_SCAN = True
     ARG_REGS = ["rcx", "rdx", "r8", "r9"]
     FP_ARG_REGS = ["xmm0", "xmm1", "xmm2", "xmm3"]
-    CALLER_SAVED_REGS = ["rax", "rcx", "rdx", "r8", "r9", "r10", "r11"]
+    CALLER_SAVED_REGS = ["rdx", "rcx", "r8", "r9", "r10", "r11", "rax"]
     STACKARG_SP_DIFF = 8  # Return address is pushed on to stack by call
     STACKARG_SP_BUFF = 32  # 32 bytes of shadow stack space
     RETURN_VAL = SimRegArg("rax", 8)
@@ -1722,15 +1722,6 @@ class SimCCMicrosoftAMD64(SimCC):
     ARCH = archinfo.ArchAMD64
     STACK_ALIGNMENT = 16
     SHARED_ARG_SLOTS = True
-    CALLER_SAVED_REGS = [
-        "rdx",
-        "rcx",
-        "r8",
-        "r9",
-        "r10",
-        "r11",
-        "rax",
-    ]
 
     ArgSession = MicrosoftAMD64ArgSession
 
