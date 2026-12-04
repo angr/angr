@@ -19,7 +19,7 @@ use pyo3::types::{PyByteArray, PyBytes, PyDict, PyTuple};
 
 use crate::ailment::vex_ffi::{
     self, ICO_U1, ICO_U8, ICO_U16, ICO_U32, ICO_U64, IEX_CONST, IEX_RDTMP, IRConst, IRSB, IST_EXIT,
-    VexArchInfo, VexCacheInfo,
+    JumpKind, VexArchInfo, VexCacheInfo,
 };
 
 pub const MAX_EXITS: usize = 400;
@@ -32,9 +32,11 @@ pub const VEX_IRSB_MAX_SIZE: u32 = 400;
 pub const VEX_MAX_INSTRUCTIONS: u32 = 99;
 pub const VEX_MAX_BYTES: u32 = 5000;
 
-pub const IJK_INVALID: u32 = 0x1A00;
-pub const IJK_BORING: u32 = 0x1A01;
-pub const IJK_NODECODE: u32 = 0x1A08;
+pub const IJK_INVALID: u32 = JumpKind::Invalid as u32;
+pub const IJK_BORING: u32 = JumpKind::Boring as u32;
+pub const IJK_CALL: u32 = JumpKind::Call as u32;
+pub const IJK_RET: u32 = JumpKind::Ret as u32;
+pub const IJK_NODECODE: u32 = JumpKind::NoDecode as u32;
 
 /// `VexRegisterUpdates` values (pyvex.lifting.libvex.VexRegisterUpdates).
 pub const PX_UNWINDREGS_AT_MEM_ACCESS: u32 = 0x702;
@@ -94,54 +96,22 @@ const _: () = assert!(std::mem::offset_of!(VEXLiftResult, const_vals) == 75264);
 // Enum tables
 // ---------------------------------------------------------------------------
 
-pub const JUMPKIND_NAMES: [&str; 31] = [
-    "Ijk_INVALID",
-    "Ijk_Boring",
-    "Ijk_Call",
-    "Ijk_Ret",
-    "Ijk_ClientReq",
-    "Ijk_Yield",
-    "Ijk_EmWarn",
-    "Ijk_EmFail",
-    "Ijk_NoDecode",
-    "Ijk_MapFail",
-    "Ijk_InvalICache",
-    "Ijk_FlushDCache",
-    "Ijk_NoRedir",
-    "Ijk_SigILL",
-    "Ijk_SigTRAP",
-    "Ijk_SigSEGV",
-    "Ijk_SigBUS",
-    "Ijk_SigFPE",
-    "Ijk_SigFPE_IntDiv",
-    "Ijk_SigFPE_IntOvf",
-    "Ijk_Privileged",
-    "Ijk_Sys_syscall",
-    "Ijk_Sys_int",
-    "Ijk_Sys_int32",
-    "Ijk_Sys_int128",
-    "Ijk_Sys_int129",
-    "Ijk_Sys_int130",
-    "Ijk_Sys_int145",
-    "Ijk_Sys_int210",
-    "Ijk_Sys_sysenter",
-    "Ijk_Extension",
-];
+/// The pyvex enum strings in `IRJumpKind` order.
+pub const JUMPKIND_NAMES: &[&str] = <JumpKind as strum::VariantNames>::VARIANTS;
+
+/// `IRJumpKind` int -> JumpKind (`Invalid` for unknown values).
+pub fn jumpkind(jk: u32) -> JumpKind {
+    JumpKind::from_repr(jk).unwrap_or_default()
+}
 
 /// `IRJumpKind` int -> the pyvex enum string ("Ijk_INVALID" for unknown values).
 pub fn jumpkind_name(jk: u32) -> &'static str {
-    match jk.checked_sub(IJK_INVALID) {
-        Some(i) if (i as usize) < JUMPKIND_NAMES.len() => JUMPKIND_NAMES[i as usize],
-        _ => "Ijk_INVALID",
-    }
+    jumpkind(jk).into()
 }
 
 /// The pyvex enum string -> `IRJumpKind` int.
 pub fn jumpkind_from_name(name: &str) -> Option<u32> {
-    JUMPKIND_NAMES
-        .iter()
-        .position(|&n| n == name)
-        .map(|i| IJK_INVALID + i as u32)
+    name.parse::<JumpKind>().ok().map(|k| k as u32)
 }
 
 /// `pyvex.data_ref.data_ref_type_str`.

@@ -22,7 +22,7 @@ use super::{Decision, Effects, IrSpec, JumpSite, Outcome, Phase, ResolveCx, Reso
 use crate::cfg_scan::Snapshot;
 use crate::function_graph::FunctionGraph;
 use crate::vexir::{Expr, ExprId, Stmt, VexIrsb, op_name};
-use crate::vexlift::{IJK_BORING, IJK_NODECODE, VEX_IRSB_MAX_SIZE, jumpkind_name};
+use crate::vexlift::{IJK_BORING, IJK_CALL, IJK_NODECODE, IJK_RET, VEX_IRSB_MAX_SIZE};
 
 const MAX_DEPTH: usize = 4;
 const MAX_PATHS: usize = 8;
@@ -771,7 +771,7 @@ impl JumpTableResolver {
         let Some(callee) = entry.next_const() else {
             return Ok(None);
         };
-        if jumpkind_name(entry.jumpkind) != "Ijk_Call" || !self.is_thunk(py, store, callee)? {
+        if entry.jumpkind != IJK_CALL || !self.is_thunk(py, store, callee)? {
             return Ok(None);
         }
         let add_block = func + entry_size as u64;
@@ -830,7 +830,7 @@ impl JumpTableResolver {
                 .stmts
                 .iter()
                 .any(|s| matches!(s, Stmt::Put { offset, .. } if (ebx..ebx + 4).contains(offset)));
-            if writes && jumpkind_name(ir.jumpkind) != "Ijk_Ret" {
+            if writes && ir.jumpkind != IJK_RET {
                 return Ok(None);
             }
         }
@@ -1729,7 +1729,7 @@ impl JumpTableResolver {
             }
             _ => false,
         };
-        let is_call = jumpkind_name(j.jumpkind) == "Ijk_Call";
+        let is_call = j.jumpkind == IJK_CALL;
         let pct = is_call || sp_up || block_count <= 5;
         let blade_spec = IrSpec {
             addr: j.addr,
@@ -1941,8 +1941,7 @@ impl Resolver for JumpTableResolver {
         j: &JumpSite,
     ) -> PyResult<Decision<bool>> {
         Ok(Decision::Done(
-            j.jumpkind == IJK_BORING
-                || (self.resolve_calls && jumpkind_name(j.jumpkind) == "Ijk_Call"),
+            j.jumpkind == IJK_BORING || (self.resolve_calls && j.jumpkind == IJK_CALL),
         ))
     }
 

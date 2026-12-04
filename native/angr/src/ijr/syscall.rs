@@ -9,7 +9,7 @@ use pyo3::prelude::*;
 use super::{Decision, Effects, IrSpec, JumpSite, Outcome, ResolveCx, Resolver};
 use crate::ailment::vexop_names::IROP_NAMES;
 use crate::vexir::{Expr, ExprId, Stmt, VexIrsb};
-use crate::vexlift::{VEX_IRSB_MAX_SIZE, jumpkind_from_name, jumpkind_name};
+use crate::vexlift::{VEX_IRSB_MAX_SIZE, jumpkind, jumpkind_from_name};
 
 /// The SimLinux half of `SyscallResolver.rust_fast_path`: how `SimUserland.syscall` reads the number and maps it to
 /// a stub.
@@ -306,7 +306,7 @@ impl Resolver for SyscallResolver {
         j: &JumpSite,
     ) -> PyResult<Decision<bool>> {
         Ok(Decision::Done(
-            self.os_resolves_syscalls && jumpkind_name(j.jumpkind).starts_with("Ijk_Sys"),
+            self.os_resolves_syscalls && jumpkind(j.jumpkind).is_syscall(),
         ))
     }
 
