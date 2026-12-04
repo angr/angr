@@ -4,6 +4,7 @@ from __future__ import annotations
 
 __package__ = __package__ or "tests.analyses.cfg"  # pylint:disable=redefined-builtin
 
+import json
 import os
 import pickle
 import unittest
@@ -20,6 +21,7 @@ from angr.analyses.cfg.indirect_jump_resolvers.default_resolvers import default_
 from angr.analyses.cfg.indirect_jump_resolvers.propagator_utils import PropagatorLoadCallback
 from angr.analyses.propagator.vex_vars import VEXTmp
 from angr.blade import Blade
+from angr.rustylib import ijr
 from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")
@@ -177,6 +179,34 @@ class TestResolverChain(unittest.TestCase):
         for addr, rust, python in cmp.blade:
             assert rust == python, hex(addr)
             assert (0x400000, xor_stmt_idx) in rust[0]
+
+    def test_jumptable_block_local_bound(self):
+        # the block of a setcc-indexed jump bounds the index itself
+        path = os.path.join(
+            test_location, "x86_64", "windows", "50e5f670700243535f8ff558831dbbc314b215092f523355aa7a1c26205ece37"
+        )
+        proj = angr.Project(path, auto_load_libs=False)
+        ijr.jt_trace_addr(0x414247, 0x4144B0)
+        try:
+            cfg = _cfg(
+                proj,
+                function_starts=[0x40ED70],
+                regions=[(0x40ED70, 0x415000)],
+                symbols=False,
+                function_prologues=False,
+                start_at_entry=False,
+                force_smart_scan=False,
+                force_complete_scan=False,
+            )
+        finally:
+            lines = ijr.jt_trace_take()
+        verdicts = [json.loads(line.removeprefix("verdict ")) for line in lines if line.startswith("verdict ")]
+        assert [(v["cls"], v["depth"], v["n"]) for v in verdicts] == [("resolved", 1, 1), ("resolved", 1, 2)]
+        # xor ecx, ecx; cmp esi, eax; setb cl; jmp [ecx*4+0x441a70] with a comparison that always holds
+        assert set(cfg.indirect_jumps[0x414247].resolved_targets) == {0x4144C1}
+        assert not cfg.indirect_jumps[0x414247].jumptable
+        # inc esi; xor eax, eax; cmp esi, [esp+0xc]; setb al; jmp [eax*4+0x441a70]
+        assert set(cfg.indirect_jumps[0x4144B0].resolved_targets) == {0x414265, 0x4144C1}
 
     def test_constant_resolver_publishes_propagations(self):
         name = os.path.join(
