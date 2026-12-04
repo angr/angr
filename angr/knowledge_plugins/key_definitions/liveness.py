@@ -15,13 +15,24 @@ if TYPE_CHECKING:
     from .definition import Definition
 
 
-# block addr, block index, data-sensitive block ID, stmt ID
-LocationType = tuple[int, int | None, object | None, int | None]
+LocationType = tuple[int, int | None, int | None]  # block addr, block ID, stmt ID
 LocationWithPosType = tuple[
     int, int | None, int | None, ObservationPointType
 ]  # block addr, block ID, stmt ID, before/after
-# block addr, block index, data-sensitive block ID
-BlockAddrType = tuple[int, int | None, object | None]
+BlockAddrType = tuple[int, int | None]  # block addr, block ID
+
+
+def _block_key(block_addr: int, block_idx: int | None, block_id) -> BlockAddrType:
+    # VM deobfuscation has several blocks at one address, and the block ID tells these blocks apart
+    if block_id is None:
+        return block_addr, block_idx
+    return block_addr, block_idx, block_id  # type: ignore[return-value]
+
+
+def _loc_key(code_loc: CodeLocation) -> LocationType:
+    if code_loc.block_id is None:
+        return code_loc.block_addr, code_loc.block_idx, code_loc.stmt_idx
+    return code_loc.block_addr, code_loc.block_idx, code_loc.stmt_idx, code_loc.block_id  # type: ignore[return-value]
 
 
 class Liveness:
@@ -60,14 +71,11 @@ class Liveness:
         """
         Only support moving from a statement to the next statement within one basic block.
         """
-        self.curr_loc = code_loc.block_addr, code_loc.block_idx, code_loc.block_id, code_loc.stmt_idx
-        self.curr_block = code_loc.block_addr, code_loc.block_idx, code_loc.block_id
+        self.curr_loc = _loc_key(code_loc)
+        self.curr_block = _block_key(code_loc.block_addr, code_loc.block_idx, code_loc.block_id)
         self.curr_stmt_idx = code_loc.stmt_idx
-        if (
-            code_loc.stmt_idx is not None
-            and code_loc.stmt_idx > self._node_max_stmt_id[(code_loc.block_addr, code_loc.block_idx, code_loc.block_id)]
-        ):
-            self._node_max_stmt_id[(code_loc.block_addr, code_loc.block_idx, code_loc.block_id)] = code_loc.stmt_idx
+        if code_loc.stmt_idx is not None and code_loc.stmt_idx > self._node_max_stmt_id[self.curr_block]:
+            self._node_max_stmt_id[self.curr_block] = code_loc.stmt_idx
 
     def at_new_block(self, code_loc: CodeLocation, pred_codelocs: list[CodeLocation]) -> None:
         """
@@ -75,10 +83,12 @@ class Liveness:
         """
         self.make_liveness_snapshot()
 
-        loc = code_loc.block_addr, code_loc.block_idx, code_loc.block_id, code_loc.stmt_idx
-        key = code_loc.block_addr, code_loc.block_idx, code_loc.block_id
+        loc = _loc_key(code_loc)
+        key = _block_key(code_loc.block_addr, code_loc.block_idx, code_loc.block_id)
         for pred_codeloc in pred_codelocs:
-            all_pred_defs = self.blockend_to_defs[pred_codeloc.block_addr, pred_codeloc.block_idx, pred_codeloc.block_id]
+            all_pred_defs = self.blockend_to_defs[
+                _block_key(pred_codeloc.block_addr, pred_codeloc.block_idx, pred_codeloc.block_id)
+            ]
 
             # remove tmp defs
             pred_defs = set()
@@ -105,7 +115,7 @@ class Liveness:
         *,
         block_id=None,
     ) -> set[Definition]:
-        block: BlockAddrType = block_addr, block_idx, block_id
+        block = _block_key(block_addr, block_idx, block_id)
         defs = set() if block not in self.blockstart_to_defs else self.blockstart_to_defs[block].copy()
 
         if stmt_idx is None:

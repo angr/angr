@@ -1,4 +1,4 @@
-# pylint:disable=missing-class-docstring,no-self-use
+# pylint:disable=missing-class-docstring,no-self-use,protected-access
 from __future__ import annotations
 
 import inspect
@@ -46,6 +46,26 @@ class TestLiveness(TestCase):
         assert liveness.find_defs_at_raw(0x1000, None, 2, block_id="a") == set(defs[:2])
         assert liveness.find_defs_at_raw(0x1000, None, 2) == set()
         assert liveness.find_defs_at(CodeLocation(0x1000, 2, block_id="a")) == set(defs[:2])
+
+    def test_keys_without_block_id_are_upstream_keys(self):
+        liveness, _ = _liveness()
+        liveness.at_new_block(CodeLocation(0x2000, 0), [CodeLocation(0x1000, 2)])
+        assert liveness.curr_loc == (0x2000, None, 0)
+        assert liveness.curr_block == (0x1000, None)
+        for keys in (
+            liveness.blockstart_to_defs,
+            liveness.blockend_to_defs,
+            liveness.loc_to_added_defs,
+            liveness._node_max_stmt_id,
+        ):
+            assert set(keys) <= {(0x1000, None), (0x2000, None)}
+
+    def test_keys_with_block_id(self):
+        liveness, defs = _liveness(block_id="a")
+        assert liveness.curr_loc == (0x1000, None, 2, "a")
+        assert list(liveness.loc_to_added_defs) == [(0x1000, None, "a")]
+        liveness.at_new_block(CodeLocation(0x2000, 0, block_id="b"), [CodeLocation(0x1000, 2, block_id="a")])
+        assert liveness.blockstart_to_defs[(0x2000, None, "b")] == set(defs)
 
 
 if __name__ == "__main__":
