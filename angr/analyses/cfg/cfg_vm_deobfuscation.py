@@ -780,14 +780,8 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
         }
 
     #
-    # Properties
-    #
-
-    #
     # Private methods
     #
-
-    # Initialization related methods
 
     # CFG construction
     # The main loop and sub-methods
@@ -3286,8 +3280,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
 
         return [pw]
 
-    # SimAction handling
-
     # Private utils - DiGraph construction and manipulation
 
     def _graph_get_node(self, node_key, terminator_for_nonexistent_node=False):
@@ -3781,8 +3773,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
 
         return final_st
 
-    # Private methods - function hints
-
     # Private methods - creation of stuff (SimSuccessors, CFGNode, call-stack, etc.)
 
     def _get_block_size_hints(self):
@@ -4102,13 +4092,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
             )
 
         return cfg_node
-
-    # Private methods - loops and graph normalization
-
-    # Private methods - function/procedure/subroutine analysis
-    # Including calling convention, function arguments, etc.
-
-    # Private methods - dominators and post-dominators
 
     #
     # Static private utility methods
