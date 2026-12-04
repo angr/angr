@@ -11,8 +11,7 @@ import unittest
 
 import angr
 from angr.engines.vm_deobfuscation import VMPointerTrackingMixin
-
-from ..common import bin_location
+from tests.common import bin_location
 
 
 def _reference_use_scores(self, candidate_vips):

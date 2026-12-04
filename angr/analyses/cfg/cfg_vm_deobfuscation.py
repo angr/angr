@@ -14,25 +14,20 @@ from archinfo import ArchARM
 from angr import claripy, procedures
 from angr import sim_options as o
 from angr.analyses.cfg.vm_cfg_node import VMCFGENode
+from angr.analyses.forward_analysis import ForwardAnalysis
+from angr.analyses.forward_analysis.visitors.graph import GraphVisitor
+from angr.engines.failure import SimEngineFailure
+from angr.engines.hook import HooksMixin
+from angr.engines.procedure import ProcedureEngine
+from angr.engines.soot import SootMixin
+from angr.engines.successors import SimSuccessors
+from angr.engines.syscall import SimEngineSyscall
+from angr.engines.unicorn import SimEngineUnicorn
+from angr.engines.vex import HeavyResilienceMixin, SimInspectMixin, SuperFastpathMixin, TrackActionsMixin
 from angr.engines.vm_deobfuscation import VMHeavyMixin, VMPointerTrackingMixin, VMStateStorageMixin
 from angr.engines.vm_deobfuscation.state_options import set_state_mode
 from angr.engines.vm_deobfuscation.vpc_labels import branch_arm_vpc, instance_vpc
-from angr.knowledge_plugins.cfg.block_id import BlockID
-from angr.procedures import SIM_PROCEDURES
-from angr.state_plugins.inspect import BP, BP_AFTER, BP_BEFORE
-from angr.utils.graph import GraphUtils, as_networkx
-from angr.utils.pushan_artifacts import store_for as artifact_store_for
-from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
-
-from ...engines.failure import SimEngineFailure
-from ...engines.hook import HooksMixin
-from ...engines.procedure import ProcedureEngine
-from ...engines.soot import SootMixin
-from ...engines.successors import SimSuccessors
-from ...engines.syscall import SimEngineSyscall
-from ...engines.unicorn import SimEngineUnicorn
-from ...engines.vex import HeavyResilienceMixin, SimInspectMixin, SuperFastpathMixin, TrackActionsMixin
-from ...errors import (
+from angr.errors import (
     AngrCFGError,
     AngrError,
     AngrExitError,
@@ -45,17 +40,22 @@ from ...errors import (
     SimUnsatError,
     SimValueError,
 )
-from ...exploration_techniques.explorer import Explorer
-from ...exploration_techniques.lengthlimiter import LengthLimiter
-from ...exploration_techniques.loop_seer import LoopSeer
-from ...exploration_techniques.slicecutor import Slicecutor
-from ...knowledge_plugins.cfg import CFGENode, IndirectJump
-from ...sim_state import SimState
-from ...state_plugins.callstack import CallStack
-from ...state_plugins.sim_action import SimActionData
-from ...utils.constants import DEFAULT_STATEMENT
-from ..forward_analysis import ForwardAnalysis
-from ..forward_analysis.visitors.graph import GraphVisitor
+from angr.exploration_techniques.explorer import Explorer
+from angr.exploration_techniques.lengthlimiter import LengthLimiter
+from angr.exploration_techniques.loop_seer import LoopSeer
+from angr.exploration_techniques.slicecutor import Slicecutor
+from angr.knowledge_plugins.cfg import CFGENode, IndirectJump
+from angr.knowledge_plugins.cfg.block_id import BlockID
+from angr.procedures import SIM_PROCEDURES
+from angr.sim_state import SimState
+from angr.state_plugins.callstack import CallStack
+from angr.state_plugins.inspect import BP, BP_AFTER, BP_BEFORE
+from angr.state_plugins.sim_action import SimActionData
+from angr.utils.constants import DEFAULT_STATEMENT
+from angr.utils.graph import GraphUtils, as_networkx
+from angr.utils.pushan_artifacts import store_for as artifact_store_for
+from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
+
 from .cfg_base import CFGBase
 from .cfg_job_base import CFGJobBase
 from .data_sensitive_vex_engine.engine_vex import DataSensitiveHeavyVEXMixin
@@ -573,7 +573,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
 
         # create a new solver which holds partial constriants, this is essentially used as simplification solver
         if not hasattr(initial_state, "partial_symbolic_constraint_solver"):
-            from ..vm_deobfuscation.vm_deobfuscation import AndingSimSolver
+            from angr.analyses.vm_deobfuscation.vm_deobfuscation import AndingSimSolver
 
             initial_state.register_plugin(
                 "partial_symbolic_constraint_solver",
@@ -3267,7 +3267,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
 
     def _seed_scan(self, irsb, vip_off, state):
         """Return the cached `entry_seeds.seed_scan` of `irsb` for the operand registers that `state` arrives with."""
-        from ..vm_deobfuscation import entry_seeds  # pylint:disable=import-outside-toplevel
+        from angr.analyses.vm_deobfuscation import entry_seeds  # pylint:disable=import-outside-toplevel
 
         ops = state.globals.get("vm_operand_regs", None) or frozenset()
         ckey = (irsb.addr, vip_off, len(irsb.statements), ops)
@@ -3286,7 +3286,7 @@ class CFGVMDeobfuscation(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-
 
     def _record_entry_seeds(self, block_id, state, irsb):
         """Intersect the VM bookkeeping values of this arrival at `block_id` with the values of the earlier arrivals."""
-        from ..vm_deobfuscation import entry_seeds  # pylint:disable=import-outside-toplevel
+        from angr.analyses.vm_deobfuscation import entry_seeds  # pylint:disable=import-outside-toplevel
 
         table = vm_context(self.project).vm_entry_seeds
         if block_id in table and table[block_id] is None:

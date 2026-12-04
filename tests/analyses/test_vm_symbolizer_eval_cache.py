@@ -13,8 +13,7 @@ from angr.analyses.cfg.cfg_vm_deobfuscation import CFGVMDeobfuscation
 from angr.analyses.symbolizer.symbolizer import PropagatorEmulatedEngine
 from angr.errors import SimValueError
 from angr.state_plugins.solver import SimSolver
-
-from ..common import bin_location
+from tests.common import bin_location
 
 
 def _state(proj, *constraints):

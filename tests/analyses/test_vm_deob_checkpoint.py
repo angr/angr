@@ -15,8 +15,7 @@ import angr
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
 from angr.engines.vm_deobfuscation.context import vm_context
 from angr.knowledge_plugins.cfg.block_id import BlockID
-
-from ..common import bin_location
+from tests.common import bin_location
 
 
 class _Node:

@@ -24,9 +24,12 @@ from pyvex.const import U32, U64
 
 import angr
 from angr import claripy
+from angr.analyses.analysis import Analysis
+from angr.analyses.cfg.cfg_vm_deobfuscation import StackTouchedAnnotation, annotate_with_new_replacements
 from angr.analyses.cfg.vm_cfg_model import VMCFGModel
 from angr.analyses.cfg.vm_cfg_node import VMCFGENode, _clone_ir
 from angr.analyses.cfg.vm_exploration_memo import ExplorationMemo
+from angr.analyses.reaching_definitions.dep_graph import DepGraph
 from angr.analyses.reaching_definitions.subject import Subject
 from angr.analyses.vm_deobfuscation.data_references import collect_data_references
 from angr.analyses.vm_deobfuscation.engine_selection import vm_default_engine
@@ -47,38 +50,32 @@ from angr.analyses.vm_deobfuscation.vex_tmps import (
     join_irsbs,
 )
 from angr.code_location import CodeLocation, ExternalCodeLocation
+from angr.engines.failure import SimEngineFailure
+from angr.engines.hook import HooksMixin
+from angr.engines.light.data import SpOffset
+from angr.engines.soot import SootMixin
+from angr.engines.syscall import SimEngineSyscall
+from angr.engines.unicorn import SimEngineUnicorn
+from angr.engines.vex import HeavyResilienceMixin, SimInspectMixin, SuperFastpathMixin
 from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU32, DataSensitiveU64, is_same_ip_branch
 from angr.engines.vm_deobfuscation import VMHeavyMixin, VMPointerTrackingMixin, VMStateStorageMixin
 from angr.engines.vm_deobfuscation.state_options import VM_RUN_STATE_OPTIONS, vm_deobfuscation_state_options
 from angr.errors import AngrAnalysisError, AngrRuntimeError, SimMemoryMissingError, SimSolverError, SimValueError
+from angr.knowledge_plugins import Function
 from angr.knowledge_plugins.cfg.block_id import BlockID
+from angr.knowledge_plugins.key_definitions import atoms
 from angr.knowledge_plugins.key_definitions.atoms import Tmp
 from angr.knowledge_plugins.key_definitions.constants import OP_AFTER
 from angr.procedures.definitions import msvcr as msvcr_defs
+from angr.state_plugins import SimSolver
 from angr.state_plugins.inspect import BP, BP_AFTER, BP_BEFORE
+from angr.state_plugins.solver import error_converter as _solver_error_converter
+from angr.storage.memory_mixins.paged_memory.pages.multi_values import MultiValues
+from angr.utils.constants import DEFAULT_STATEMENT
 from angr.utils.graph import as_networkx
 from angr.utils.pushan_artifacts import store_for as artifact_store_for
 from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
 
-from ...engines.failure import SimEngineFailure
-from ...engines.hook import HooksMixin
-from ...engines.light.data import SpOffset
-from ...engines.soot import SootMixin
-from ...engines.syscall import SimEngineSyscall
-from ...engines.unicorn import SimEngineUnicorn
-from ...engines.vex import HeavyResilienceMixin, SimInspectMixin, SuperFastpathMixin
-from ...knowledge_plugins import Function
-from ...knowledge_plugins.key_definitions import atoms
-from ...state_plugins import SimSolver
-from ...state_plugins.solver import error_converter as _solver_error_converter
-from ...storage.memory_mixins.paged_memory.pages.multi_values import MultiValues
-from ...utils.constants import DEFAULT_STATEMENT
-from ..analysis import Analysis
-from ..cfg.cfg_vm_deobfuscation import (
-    StackTouchedAnnotation,
-    annotate_with_new_replacements,
-)
-from ..reaching_definitions.dep_graph import DepGraph
 from .pretty_dump_ail_cfg import pretty_dump_ail_cfg
 
 to_break = False

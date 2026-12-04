@@ -7,24 +7,24 @@ from collections import defaultdict
 import pyvex
 
 from angr import ailment, claripy, sim_options
+from angr.analyses import register_analysis
+from angr.analyses.analysis import Analysis
+from angr.analyses.forward_analysis import ForwardAnalysis
+from angr.analyses.forward_analysis.visitors.graph import GraphVisitor
+from angr.code_location import CodeLocation
+from angr.engines.failure import SimEngineFailure
+from angr.engines.hook import HooksMixin
+from angr.engines.soot import SootMixin
+from angr.engines.successors import SimSuccessors
+from angr.engines.syscall import SimEngineSyscall
+from angr.engines.unicorn import SimEngineUnicorn
+from angr.engines.vex import HeavyResilienceMixin, SimInspectMixin, SuperFastpathMixin, TrackActionsMixin
 from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU32, DataSensitiveU64
 from angr.engines.vm_deobfuscation import VMHeavyMixin, VMPointerTrackingMixin, VMStateStorageMixin
+from angr.errors import SimUnsatError, SimValueError
 from angr.utils.graph import GraphUtils
 from angr.utils.solver_errors import SOLVER_EVAL_ERRORS
 
-from ...code_location import CodeLocation
-from ...engines.failure import SimEngineFailure
-from ...engines.hook import HooksMixin
-from ...engines.soot import SootMixin
-from ...engines.successors import SimSuccessors
-from ...engines.syscall import SimEngineSyscall
-from ...engines.unicorn import SimEngineUnicorn
-from ...engines.vex import HeavyResilienceMixin, SimInspectMixin, SuperFastpathMixin, TrackActionsMixin
-from ...errors import SimUnsatError, SimValueError
-from .. import register_analysis
-from ..analysis import Analysis
-from ..forward_analysis import ForwardAnalysis
-from ..forward_analysis.visitors.graph import GraphVisitor
 from .values import TOP
 
 l = logging.getLogger(name=__name__)
