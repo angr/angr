@@ -1148,10 +1148,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
 
         return subcfg
 
-    @property
-    def context_sensitivity_level(self):
-        return self._context_sensitivity_level
-
     #
     # Serialization
     #
@@ -1182,10 +1178,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
     #
     # Properties
     #
-
-    @property
-    def graph(self):
-        return self._model.graph
 
     @property
     def unresolvables(self):
@@ -5584,47 +5576,9 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
             return BlockID.new(block_addr, call_stack_suffix, "normal", vm_vpc)
         return BlockID.new(block_addr, call_stack_suffix, "syscall", vm_vpc)
 
-    @staticmethod
-    def _block_id_repr(block_id):
-        return repr(block_id)
-
-    @staticmethod
-    def _block_id_callstack_key(block_id):
-        return block_id.callsite_tuples
-
-    @staticmethod
-    def _block_id_addr(block_id):
-        return block_id.addr
-
-    @staticmethod
-    def _block_id_current_func_addr(block_id):
-        """
-        If we don't have any information about the caller, we have no way to get the address of the current function.
-
-        :param BlockID block_id: The block ID.
-        :return:                 The function address if there is one, or None if it's not possible to get.
-        :rtype:                  int or None
-        """
-
-        if block_id.callsite_tuples:
-            return block_id.callsite_tuples[-1]
-        return None
-
     #
     # Other private utility methods
     #
-
-    @staticmethod
-    def _is_call_jumpkind(jumpkind):
-        return bool(jumpkind == "Ijk_Call" or jumpkind.startswith("Ijk_Sys_"))
-
-    def _push_unresolvable_run(self, block_address):
-        """
-        Adds this block to the list of unresolvable runs.
-
-        :param dict block_address: container of IRSB data from run.
-        """
-        self._unresolvable_runs.add(block_address)
 
     def _call_by_ret_callee(self, state, addr):
         """
@@ -5714,28 +5668,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
         if data.symbolic:
             return True
         return probe.solver.eval(data) == 0
-
-    def _is_address_executable(self, address):
-        """
-        Check if the specific address is in one of the executable ranges.
-
-        :param int address: The address
-        :return: True if it's in an executable range, False otherwise
-        """
-
-        return any(r[0] <= address < r[1] for r in self._executable_address_ranges)
-
-    def _update_thumb_addrs(self, simsuccessors, state):
-        """
-
-        :return:
-        """
-
-        # For ARM THUMB mode
-        if simsuccessors.sort == "IRSB" and state.thumb:
-            insn_addrs = simsuccessors.artifacts["insn_addrs"]
-            self._thumb_addrs.update(insn_addrs)
-            self._thumb_addrs.update(x + 1 for x in insn_addrs)
 
     def _get_callsites(self, function_address):
         """
