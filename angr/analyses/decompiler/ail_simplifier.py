@@ -2756,7 +2756,7 @@ class AILSimplifier(Analysis):
 
                 # We keep a call result that a flags thunk reads as a variable. A single masked flag of the call
                 # result, e.g. ZF of a logic op, then expands without repeating the call.
-                if _is_flags_thunk_operand(
+                if self._vm_deobfuscation and _is_flags_thunk_operand(
                     the_def.atom.varid, addr_and_idx_to_block[(u.block_addr, u.block_idx)].statements[u.stmt_idx]
                 ):
                     continue

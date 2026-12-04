@@ -19,7 +19,7 @@ from angr.knowledge_plugins.functions import Function
 class TestFoldCallIntoFlagsThunk(unittest.TestCase):
     """In newstar_infect_vmp, `eax = FindNextFileW(); flags = eflags_all(LOGICL, eax, 0, 0)` keeps eax a variable."""
 
-    def _simplify(self, callee):
+    def _simplify(self, callee, vm_deobfuscation=True):
         proj = angr.load_shellcode(b"\xc3", "X86")
         eax = proj.arch.registers["eax"][0]
         ret = VirtualVariable(1, 1, 32, VirtualVariableCategory.REGISTER, oident=eax)
@@ -55,6 +55,7 @@ class TestFoldCallIntoFlagsThunk(unittest.TestCase):
             ail_manager=ailment.Manager(),
             remove_dead_memdefs=False,
             unify_variables=True,
+            vm_deobfuscation=vm_deobfuscation,
         )
         return next(iter(simp.func_graph)).statements
 
@@ -65,6 +66,13 @@ class TestFoldCallIntoFlagsThunk(unittest.TestCase):
             assert thunks, stmts
             assert not any(isinstance(op, Call) for op in thunks[0].src.operands), (callee, thunks[0])
             assert any(isinstance(s, Assignment) and isinstance(s.src, Call) for s in stmts), stmts
+
+    def test_stock_call_result_folds_into_the_flags_thunk(self):
+        for callee in ("x86g_calculate_eflags_all", "x86g_calculate_condition"):
+            stmts = self._simplify(callee, vm_deobfuscation=False)
+            thunks = [s for s in stmts if isinstance(s, Assignment) and isinstance(s.src, VEXCCallExpression)]
+            assert thunks, stmts
+            assert any(isinstance(op, Call) for op in thunks[0].src.operands), (callee, thunks[0])
 
 
 if __name__ == "__main__":
