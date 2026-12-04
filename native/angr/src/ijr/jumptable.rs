@@ -18,8 +18,9 @@ use super::effects::{Effect, JtInfo};
 use super::fcp::FcpTable;
 use super::si::{MAX_ENTRIES, Ranges, Si, SiEval, gcd, path_ranges};
 use super::symex::{Arena, BinOp, ConvKind, Id, Node, PathState, Step, SymArch};
-use super::{Decision, Effects, IrSpec, JumpSite, Outcome, ResolveCx, Resolver};
+use super::{Decision, Effects, IrSpec, JumpSite, Outcome, Phase, ResolveCx, Resolver};
 use crate::cfg_scan::Snapshot;
+use crate::function_graph::FunctionGraph;
 use crate::vexir::{Expr, ExprId, Stmt, VexIrsb, op_name};
 use crate::vexlift::{IJK_BORING, IJK_NODECODE, VEX_IRSB_MAX_SIZE, jumpkind_name};
 
@@ -93,6 +94,8 @@ pub struct Answer {
     pub base: Option<u64>,
     /// The lower bound came from deeper paths (`raise_lower_bound`).
     pub raised: bool,
+    /// The table address has an `And` with a low-bit mask, which passes jumptable.py's precheck.
+    pub masked: bool,
 }
 
 /// What a set of paths gives.
@@ -189,6 +192,27 @@ fn find_table_loads(ar: &Arena, e: Id, out: &mut Vec<Id>) {
         Node::Bin { a, b, .. } => {
             find_table_loads(ar, a, out);
             find_table_loads(ar, b, out);
+        }
+    }
+}
+
+/// Whether an expression has an `And` with one of the masks jumptable.py's precheck takes as a bounds check.
+fn has_low_mask(ar: &Arena, e: Id) -> bool {
+    match ar.get(e) {
+        Node::C { .. } | Node::R { .. } | Node::U { .. } => false,
+        Node::Ld { addr, .. } => has_low_mask(ar, addr),
+        Node::Not1 { a } | Node::Conv { a, .. } | Node::Un { a, .. } => has_low_mask(ar, a),
+        Node::Cmp { a, b, .. } => has_low_mask(ar, a) || has_low_mask(ar, b),
+        Node::Ite { c, a, b, .. } => {
+            has_low_mask(ar, c) || has_low_mask(ar, a) || has_low_mask(ar, b)
+        }
+        Node::Bin { op, a, b, .. } => {
+            (op == BinOp::And
+                && [a, b]
+                    .into_iter()
+                    .any(|x| matches!(ar.const_val(x), Some(1 | 3 | 7 | 15 | 31 | 63 | 127 | 255))))
+                || has_low_mask(ar, a)
+                || has_low_mask(ar, b)
         }
     }
 }
@@ -474,6 +498,64 @@ struct Job<'a> {
     /// i386 PIC: (ebx offset, block after the thunk call, GOT, function), and the thunks.
     pic: Option<(i32, u64, u64, u64)>,
     thunks: Rc<FxHashSet<u64>>,
+    /// Accept a table address with a single value when the paths are the jump block alone.
+    single_ok: bool,
+}
+
+/// Whether the predecessors of the jump block lack the shape of a bounds check (jumptable.py
+/// `needs_block_local_bound`): one predecessor with two successors, or two predecessors that form a diamond.
+fn needs_block_local_bound(g: &FunctionGraph, fnode: u32) -> PyResult<bool> {
+    let preds = g.predecessors(fnode)?;
+    let mut ends: Vec<u64> = Vec::new();
+    for &p in &preds {
+        let (_, addr, size, _) = g.node(p)?;
+        let end = addr + size as u64;
+        if !ends.contains(&end) {
+            ends.push(end);
+        }
+    }
+    let others = |p: u32, succs: Vec<u32>| -> PyResult<Vec<u32>> {
+        let addr = g.node(p)?.1;
+        let mut out = Vec::new();
+        for s in succs {
+            if g.node(s)?.1 != addr {
+                out.push(s);
+            }
+        }
+        Ok(out)
+    };
+    if ends.len() == 1 {
+        return Ok(others(preds[0], g.successors(preds[0])?)?.len() != 2);
+    }
+    if ends.len() != 2 || preds.len() != 2 || !preds.iter().all(|&p| g.in_local_view(p)) {
+        return Ok(true);
+    }
+    let mut succs: Vec<u32> = Vec::new();
+    for &p in &preds {
+        for s in others(p, g.local_successors(p)?)? {
+            if !succs.contains(&s) {
+                succs.push(s);
+            }
+        }
+    }
+    if succs.len() != 2 {
+        return Ok(true);
+    }
+    let Some(mut n) = succs.iter().copied().find(|&s| s != fnode) else {
+        return Ok(true);
+    };
+    // the other successor must fall through to the jump block
+    for _ in 0..g.number_of_nodes() {
+        let next = g.local_successors(n)?;
+        if next.len() != 1 {
+            break;
+        }
+        n = next[0];
+        if n == fnode {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 impl JumpTableResolver {
@@ -528,6 +610,7 @@ impl JumpTableResolver {
             full_regs,
             caller_saved,
             amd64: cx.snap.arch.name == "AMD64",
+            x86: matches!(cx.snap.arch.name.as_str(), "AMD64" | "X86"),
         });
         self.sym = Some(s.clone());
         s
@@ -1091,13 +1174,15 @@ impl Job<'_> {
             return Ok(Try::Shape(Shape::Const));
         };
         let size = (lw / 8) as u128;
-        if a.st == 0 {
+        // the block of the jump bounds the index to a single value
+        let single = a.st == 0 && self.single_ok && paths.iter().all(|p| p.len() == 1);
+        if a.st == 0 && !single {
             return Ok(Try::Fail {
                 why: "single",
                 stop: true,
             });
         }
-        if a.st < size {
+        if !single && a.st < size {
             return Ok(Try::Fail {
                 why: "stride_lt_size",
                 stop: true,
@@ -1161,6 +1246,7 @@ impl Job<'_> {
             index_at_zero,
             base,
             raised: false,
+            masked: has_low_mask(&self.ar, laddr),
         }))
     }
 
@@ -1276,6 +1362,7 @@ impl Job<'_> {
             index_at_zero: false,
             base: None,
             raised: false,
+            masked: false,
         })))
     }
 }
@@ -1380,7 +1467,7 @@ impl JumpTableResolver {
             match out {
                 Try::Resolved(mut a) => {
                     a.depth = depth;
-                    if a.index_at_zero && a.table2.is_none() {
+                    if a.index_at_zero && a.table2.is_none() && a.n > 1 {
                         a = self.raise_lower_bound(cx, job, entries, a)?;
                     }
                     return Ok(Try::Resolved(a));
@@ -1549,6 +1636,7 @@ impl JumpTableResolver {
             index_at_zero: false,
             base: Some(base),
             raised: false,
+            masked: false,
         }))
     }
 
@@ -1563,7 +1651,7 @@ impl JumpTableResolver {
         let Some(store) = cx.functions(py, cfg)? else {
             return decline("no_store");
         };
-        let (block_count, has_preds) = {
+        let (block_count, has_preds, shape_missing) = {
             let st = store.bind(py).borrow();
             let Ok(rec) = st.rec(j.func_addr) else {
                 return decline("no_function");
@@ -1572,7 +1660,12 @@ impl JumpTableResolver {
             let Some(fnode) = g.block_node_at(j.addr) else {
                 return decline("no_fnode");
             };
-            (g.local_count(), !g.predecessors(fnode)?.is_empty())
+            let has_preds = !g.predecessors(fnode)?.is_empty();
+            (
+                g.local_count(),
+                has_preds,
+                has_preds && needs_block_local_bound(&g, fnode)?,
+            )
         };
         let Some(node) = Self::graph_node(py, cx, j.addr)? else {
             return decline("no_node");
@@ -1615,6 +1708,7 @@ impl JumpTableResolver {
             gp,
             pic,
             thunks: self.thunks.clone(),
+            single_ok: false,
         };
         let Some(r0) = job.run_path(cx, &[node], None)? else {
             return decline("lift");
@@ -1649,6 +1743,15 @@ impl JumpTableResolver {
             Err(_) => return decline("niche_lift"),
         };
         let unbounded = !self.is_arm && (!has_preds || niche);
+        let fgc = !matches!(
+            j.phase,
+            Phase::Deferred {
+                func_graph_complete: false
+            }
+        );
+        // jumptable.py: without a bounds check in the predecessors, the block of the jump must bound the index
+        let block_local = fgc && !self.is_arm && has_preds && !niche;
+        job.single_ok = block_local;
         let final_pass: bool = cfg
             .getattr(intern!(py, "_unbounded_jumptable_final_pass"))?
             .is_truthy()?;
@@ -1691,6 +1794,20 @@ impl JumpTableResolver {
             });
         }
         Ok(match bounded {
+            Try::Resolved(a) if block_local && a.depth == 1 && !a.unbounded => {
+                let mut distinct = a.targets.clone();
+                distinct.sort_unstable();
+                distinct.dedup();
+                if shape_missing && distinct.len() > 2 {
+                    // Python rejects more than two targets
+                    Verdict::Decline("block_local_gt2".into())
+                } else if !shape_missing && !a.masked && distinct.len() != 2 {
+                    // Python's precheck fails on the block alone, and it then requires two targets
+                    Verdict::Decline("block_local_precheck".into())
+                } else {
+                    Verdict::Resolved(a)
+                }
+            }
             Try::Resolved(a) => Verdict::Resolved(a),
             Try::Fail { why, .. } => Verdict::Decline(why.into()),
             // where Python would defer, whether it does depends on its slice; let it decide

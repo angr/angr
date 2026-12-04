@@ -483,7 +483,9 @@ impl Arena {
                 return a;
             }
         }
-        if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Sar) && self.const_val(b) == Some(0) {
+        if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Sar | BinOp::Or)
+            && self.const_val(b) == Some(0)
+        {
             return a;
         }
         self.intern(Node::Bin {
@@ -918,6 +920,8 @@ pub struct SymArch {
     /// The default calling convention's caller-saved offsets; None: calls cannot be crossed.
     pub caller_saved: Option<rustc_hash::FxHashSet<i32>>,
     pub amd64: bool,
+    /// X86 or AMD64: a narrower register at the same offset is the low bits of the full register.
+    pub x86: bool,
 }
 
 /// How a block on a path ended.
@@ -1069,6 +1073,19 @@ impl<'a> PathState<'a> {
         }
         for (o, bw) in killed {
             self.regs.insert(o, (bw, None));
+        }
+        // a write to the low bits keeps the other bits of a known value (`xor ecx, ecx; setb cl`)
+        if self.arch.x86
+            && let Some(lo) = v
+            && let Some(&(bw, Some(old))) = self.regs.get(&off)
+            && bw > bits
+        {
+            let keep = self.ar.konst(mask(bw) & !mask(bits), bw);
+            let hi = self.ar.bin(BinOp::And, bw, old, keep);
+            let lo = self.ar.conv(ConvKind::Zext, bits, bw, lo);
+            let merged = self.ar.bin(BinOp::Or, bw, hi, lo);
+            self.regs.insert(off, (bw, Some(merged)));
+            return;
         }
         self.regs.insert(off, (bits, v));
     }

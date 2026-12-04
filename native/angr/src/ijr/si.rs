@@ -649,17 +649,75 @@ impl<'a> SiEval<'a> {
         }
     }
 
+    /// Whether a value cannot be zero: its range excludes zero, or a nonzero constant is or'ed into it.
+    fn nonzero(&mut self, e: Id, depth: u32) -> bool {
+        if self.eval(e, depth + 1).is_some_and(|s| s.lo > 0) {
+            return true;
+        }
+        match self.ar.get(e) {
+            Node::Bin {
+                op: BinOp::Or,
+                a,
+                b,
+                ..
+            } => [a, b]
+                .into_iter()
+                .any(|x| self.ar.const_val(x).is_some_and(|c| c != 0)),
+            _ => false,
+        }
+    }
+
+    /// The value of an unsigned comparison that holds, or fails, for every value of its operands.
+    fn decide_cmp(&mut self, k: CmpKind, a: Id, b: Id, depth: u32) -> Option<bool> {
+        let zero = |ar: &Arena, x: Id| ar.const_val(x) == Some(0);
+        let ar = self.ar;
+        match k {
+            CmpKind::Ltu if zero(ar, a) && self.nonzero(b, depth) => return Some(true),
+            CmpKind::Ne
+                if (zero(ar, a) && self.nonzero(b, depth))
+                    || (zero(ar, b) && self.nonzero(a, depth)) =>
+            {
+                return Some(true);
+            }
+            CmpKind::Eq
+                if (zero(ar, a) && self.nonzero(b, depth))
+                    || (zero(ar, b) && self.nonzero(a, depth)) =>
+            {
+                return Some(false);
+            }
+            _ => {}
+        }
+        let (sa, sb) = (self.eval(a, depth + 1)?, self.eval(b, depth + 1)?);
+        match k {
+            CmpKind::Ltu if sa.hi < sb.lo => Some(true),
+            CmpKind::Ltu if sa.lo >= sb.hi => Some(false),
+            CmpKind::Leu if sa.hi <= sb.lo => Some(true),
+            CmpKind::Leu if sa.lo > sb.hi => Some(false),
+            _ => None,
+        }
+    }
+
     fn eval_inner(&mut self, e: Id, depth: u32) -> Option<Si> {
         let ar = self.ar;
         let w = ar.width(e);
         let m = mask(w) as u128;
         match ar.get(e) {
             Node::C { v, .. } => Some(Si::konst(v as u128)),
-            Node::R { .. }
-            | Node::U { .. }
-            | Node::Cmp { .. }
-            | Node::Not1 { .. }
-            | Node::Ite { .. } => None,
+            Node::R { .. } | Node::U { .. } | Node::Ite { .. } => None,
+            // a condition is 0 or 1
+            Node::Cmp { k, a, b, .. } => Some(match self.decide_cmp(k, a, b, depth) {
+                Some(v) => Si::konst(v as u128),
+                None => Si {
+                    lo: 0,
+                    hi: 1,
+                    st: 1,
+                },
+            }),
+            Node::Not1 { .. } => Some(Si {
+                lo: 0,
+                hi: 1,
+                st: 1,
+            }),
             // a bit count of a nonzero value below 2^bits, bits < w (a count up to w bounds nothing useful)
             Node::Un { op, w, a } => {
                 let w = w as u32;
