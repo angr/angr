@@ -13,8 +13,8 @@ from angr.analyses.propagator_emulated.propagator_emulated import PropagatorStat
 from angr.analyses.symbolizer.symbolizer import PropagatorState as SymbolizerState
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import AndingSimSolver
 from angr.engines.vm_deobfuscation.context import vm_context
+from angr.engines.vm_deobfuscation.fast_register_store import _chain_ok, _load_chain_ok
 from angr.storage.memory_mixins import DefaultListPagesMemory, DefaultMemory, FastMemory
-from angr.storage.memory_mixins.fast_register_store import _chain_ok, _load_chain_ok
 
 ADDR = 0x500000
 SP = 0x7FFF0000

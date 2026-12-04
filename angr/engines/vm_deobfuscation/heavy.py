@@ -7,6 +7,7 @@ from angr.engines.vex.heavy.heavy import HeavyVEXMixin, SimStateStorageMixin
 
 from .context import existing_vm_context, knob
 from .dirty import VM_DIRTY_HELPERS
+from .fast_register_store import NO_FAST_LOAD, fast_register_load, fast_register_store
 from .state_options import VM_RUN_STATE_OPTIONS
 
 
@@ -18,9 +19,22 @@ def _vm_deobfuscation_active(project) -> bool:
 class VMStateStorageMixin(SimStateStorageMixin):
     """
     An engine mixin that adjusts the memory loads and stores of the state for VM deobfuscation.
+    This mixin also reads and writes the registers of list-page memory through a shortcut.
     """
 
     # pylint:disable=arguments-differ
+
+    def _perform_vex_expr_Get(self, offset, ty, action=None, inspect=True):
+        if action is None:
+            r = fast_register_load(self.state, offset, self._ty_to_bytes(ty), inspect)
+            if r is not NO_FAST_LOAD:
+                return r
+        return super()._perform_vex_expr_Get(offset, ty, action=action, inspect=inspect)
+
+    def _perform_vex_stmt_Put(self, offset, data, action=None, inspect=True):
+        if action is None and fast_register_store(self.state, offset, data, inspect):
+            return
+        super()._perform_vex_stmt_Put(offset, data, action=action, inspect=inspect)
 
     def _perform_vex_expr_Load(self, addr, ty, endness, action=None, inspect=True, condition=None, **kwargs):
         if _vm_deobfuscation_active(self.project) and not self.state.solver.symbolic(addr):

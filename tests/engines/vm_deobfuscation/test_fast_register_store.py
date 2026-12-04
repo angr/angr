@@ -2,15 +2,26 @@
 # pylint:disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
+__package__ = __package__ or "tests.engines.vm_deobfuscation"  # pylint:disable=redefined-builtin
+
+import inspect
 import random
 import re
 import unittest
+from unittest import mock
 
 import angr
 from angr import claripy
+from angr.engines import UberEngine
+from angr.engines.vex.heavy import heavy as generic_heavy
+from angr.engines.vm_deobfuscation import PushanUberEngine
+from angr.engines.vm_deobfuscation import heavy as vm_heavy
+from angr.engines.vm_deobfuscation.fast_register_store import NO_FAST_LOAD, fast_register_load, fast_register_store
 from angr.state_plugins.inspect import BP_AFTER, BP_BEFORE
 from angr.storage.memory_mixins import DefaultListPagesMemory
-from angr.storage.memory_mixins.fast_register_store import NO_FAST_LOAD, fast_register_load, fast_register_store
+
+# mov rax, rdi; add rax, 5; mov ecx, eax; xor bh, bh; push rax; pop rdx; jmp +0
+BLOCK = b"\x48\x89\xf8\x48\x83\xc0\x05\x89\xc1\x30\xff\x50\x5a\xeb\x00"
 
 
 def _state():
@@ -62,6 +73,47 @@ class TestFastRegisterStore(unittest.TestCase):
         assert not fast_register_store(_state(), claripy.BVS("o", 32), claripy.BVV(1, 64), True)
         proj = angr.load_shellcode(b"\x90" * 16, arch="amd64")
         assert not fast_register_store(proj.factory.blank_state(), 16, claripy.BVV(1, 64), True)
+
+
+class TestEngines(unittest.TestCase):
+    def _step(self, engine_cls):
+        proj = angr.load_shellcode(BLOCK, "amd64", load_address=0x1000)
+        plugins = {"registers": DefaultListPagesMemory(memory_id="reg", endness=proj.arch.register_endness)}
+        state = proj.factory.blank_state(addr=0x1000, plugins=plugins)
+        assert type(state.registers) is DefaultListPagesMemory
+        state.regs.rdi = claripy.BVS("arg", 64, explicit_name=True)
+        state.regs.rbx = claripy.BVS("rbx", 64, explicit_name=True)
+        loads, stores = [], []
+
+        def load(*args):
+            r = fast_register_load(*args)
+            loads.append(r is not NO_FAST_LOAD)
+            return r
+
+        def store(*args):
+            r = fast_register_store(*args)
+            stores.append(r)
+            return r
+
+        with (
+            mock.patch.object(vm_heavy, "fast_register_load", load),
+            mock.patch.object(vm_heavy, "fast_register_store", store),
+        ):
+            (succ,) = engine_cls(proj).process(state).flat_successors
+        regs = {name: str(succ.registers.load(name)) for name in ("rax", "rbx", "rcx", "rdx", "rsp", "rip", "cc_op")}
+        return regs, loads, stores
+
+    def test_uber_engine_gives_the_same_registers(self):
+        slow, slow_loads, slow_stores = self._step(UberEngine)
+        fast, fast_loads, fast_stores = self._step(PushanUberEngine)
+        assert slow == fast
+        assert slow["rdx"] == "<BV64 arg + 0x5>"
+        assert not slow_loads and not slow_stores
+        assert fast_loads and all(fast_loads)
+        assert fast_stores and all(fast_stores)
+
+    def test_generic_engine_does_not_know_the_shortcut(self):
+        assert "fast_register" not in inspect.getsource(generic_heavy)
 
 
 if __name__ == "__main__":

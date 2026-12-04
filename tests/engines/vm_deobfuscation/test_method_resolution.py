@@ -164,6 +164,8 @@ BLOCK_HANDLER_BASES = ("VMPointerTrackingMixin", "VEXMixin")
 
 # method -> the VM mixin that overrides the method and the class that the override calls with `super()`
 VM_OVERRIDES = {
+    "_perform_vex_expr_Get": ("VMStateStorageMixin", "SimStateStorageMixin"),
+    "_perform_vex_stmt_Put": ("VMStateStorageMixin", "SimStateStorageMixin"),
     "_perform_vex_expr_Load": ("VMStateStorageMixin", "SimStateStorageMixin"),
     "_perform_vex_stmt_Store": ("VMStateStorageMixin", "SimStateStorageMixin"),
     "_perform_vex_stmt_Dirty_call": ("VMHeavyMixin", "HeavyVEXMixin"),
