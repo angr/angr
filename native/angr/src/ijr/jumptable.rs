@@ -1174,7 +1174,9 @@ impl Job<'_> {
             return Ok(Try::Shape(Shape::Const));
         };
         let size = (lw / 8) as u128;
-        // the block of the jump bounds the index to a single value
+        // The block of the jump bounds the index to a single value. We do not accept a single value that comes
+        // from constants propagated over predecessors that may be incomplete, e.g., 0x46faa8 in mips busybox.
+        // The Python JumpTableResolver accepts it, which is an open item there.
         let single = a.st == 0 && self.single_ok && paths.iter().all(|p| p.len() == 1);
         if a.st == 0 && !single {
             return Ok(Try::Fail {
