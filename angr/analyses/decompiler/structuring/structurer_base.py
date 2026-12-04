@@ -82,6 +82,9 @@ class StructurerBase(Analysis):
             else ConditionProcessor(self.project.arch, self.ail_manager)
         )
 
+        # A dict of performance counter names -> counts
+        self.perf_counters: defaultdict[str, int] = defaultdict(int)
+
         # intermediate states
         self._new_sequences = []
 

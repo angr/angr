@@ -111,6 +111,7 @@ class PhoenixStructurer(StructurerBase):
         improve_algorithm=False,
         use_multistmtexprs: MultiStmtExprMode = MultiStmtExprMode.MAX_ONE_CALL,
         multistmtexpr_stmt_threshold: int = 5,
+        is_debug: bool | None = None,
         **kwargs,
     ):
         super().__init__(
@@ -123,7 +124,7 @@ class PhoenixStructurer(StructurerBase):
             **kwargs,
         )
 
-        self.is_debug: bool = _DEBUG
+        self.is_debug: bool = _DEBUG if is_debug is None else is_debug
 
         # The nodes at which every acyclic schema failed on the current graph
         self._acyclic_match_skip_nodes: set[Block | BaseNode] = set()
@@ -1691,6 +1692,8 @@ class PhoenixStructurer(StructurerBase):
     # switch cases
 
     def _match_acyclic_switch_cases(self, graph: networkx.DiGraph, full_graph: networkx.DiGraph, node) -> bool:
+        self.perf_counters["phoenix_match_acyclic_switch_cases_attempts"] += 1
+
         if isinstance(node, SwitchCaseNode):
             return False
 

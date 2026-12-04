@@ -293,6 +293,8 @@ class Decompiler(Analysis):
         self.seq_node: SequenceNode | None = None
         # addresses of the regions whose final structuring failed (see RecursiveStructurer.structuring_failures)
         self.structuring_failures: list[int] = []
+        # The performance counters of the last structuring
+        self.perf_counters: defaultdict[str, int] = defaultdict(int)
         self.unoptimized_ail_graph: networkx.DiGraph | None = None
         self.ail_graph: networkx.DiGraph | None = None
         self.vvar_id_start = None
@@ -688,6 +690,7 @@ class Decompiler(Analysis):
                 **self._recursive_structurer_params,
             )
             self.structuring_failures = rs.structuring_failures
+            self.perf_counters.update(rs.perf_counters)
             self._update_progress(80.0, text="Simplifying regions")
 
             if rs.result is None:
