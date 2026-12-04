@@ -1030,6 +1030,9 @@ class VMDeobfuscation(Analysis):
     :ivar codegen:          The code generator of the decompiler, or None when decompilation failed.
     :ivar decompiled_text:  The decompiled code of the devirtualized function, or None when decompilation failed.
     :ivar virtualizer:      The virtualizer that protects the function, which is one of `VIRTUALIZERS`.
+    :ivar final_state:      The state at the end of the semantic verification run, or None when verification did not
+                            run or did not reach a node without successors. The last node wins when the run reaches
+                            several nodes without successors.
     """
 
     @_restores_project_state
@@ -1119,6 +1122,7 @@ class VMDeobfuscation(Analysis):
         self.decompilation = None
         self.codegen = None
         self.decompiled_text = None
+        self.final_state = None
         self._write_result_files = write_result_files
         self._semantically_same_branch_points = (
             _DEFAULT_SEMANTICALLY_SAME_BRANCH_POINTS
@@ -1186,7 +1190,12 @@ class VMDeobfuscation(Analysis):
         LOAD = "load"
 
         if only_verification_test:
+            # Only the Themida pipeline writes `themida_simplification_cfg`. The other pipelines end at
+            # `pickled_final_cfg`. A deobfuscation run only writes these files when the `vm_deob_dump_cfg_pickles`
+            # option is on.
             pickled_file_name = self.artifacts.path("themida_simplification_cfg")
+            if not os.path.exists(pickled_file_name):
+                pickled_file_name = self.artifacts.path("pickled_final_cfg")
             new_cfg = self.pickle_dump_load_cfg(None, pickled_file_name, LOAD)
 
             verification_state_copy = verification_state.copy()
@@ -4148,9 +4157,10 @@ class VMDeobfuscation(Analysis):
         )
 
         for node in new_cfg.graph.nodes():
-            succs = new_cfg.get_successors(node)
+            succs = new_cfg.model.get_successors(node)
             if len(succs) == 0 and node.input_state is not None:
                 final_state = node.final_states[0]
+                self.final_state = final_state
                 l.debug("Output of %s: %s", node, final_state.posix.dumps(1))
         l.debug("Done")
         l.warning("Unexpected state")
