@@ -627,6 +627,26 @@ options = [
         default_value=(),
     ),
     O(
+        "Widen narrow types of stack variables",
+        "In a function with slot-bound variables, change a scalar type that is narrower than its stack variable or "
+        "temporary to an unsigned integer of the size of the variable.",
+        bool,
+        "clinic",
+        "widen_narrow_stack_types",
+        category="Types",
+        default_value=False,
+    ),
+    O(
+        "One array type per stack variable",
+        "In a function with slot-bound variables, give the array-typed SSA variables of one stack variable the array "
+        "type with the smallest element.",
+        bool,
+        "clinic",
+        "one_array_type_per_stack_variable",
+        category="Types",
+        default_value=False,
+    ),
+    O(
         "Flatten guard chains",
         "Structure a chain of guards that jump to the same target as consecutive if statements.",
         bool,

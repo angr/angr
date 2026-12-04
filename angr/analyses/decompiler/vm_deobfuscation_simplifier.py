@@ -11,20 +11,6 @@ from angr.ailment.block_walker import AILBlockViewer
 from angr.code_location import CodeLocation, ExternalCodeLocation
 from angr.knowledge_plugins.key_definitions import atoms
 from angr.knowledge_plugins.key_definitions.constants import OP_AFTER
-from angr.knowledge_plugins.variables.variable_manager import VariableManagerInternal
-from angr.sim_type import (
-    SimCppClass,
-    SimStruct,
-    SimTypeArray,
-    SimTypeBottom,
-    SimTypeChar,
-    SimTypeInt,
-    SimTypeLong,
-    SimTypeLongLong,
-    SimTypeNum,
-    SimTypeShort,
-)
-from angr.sim_variable import SimRegisterVariable, SimVariable
 from angr.utils.ail import has_call
 from angr.utils.ssa import AILBlacklistExprTypeWalker
 
@@ -2221,83 +2207,3 @@ class VMDeobfuscationSimplifierMixin:
             stmt = new_stmt
             hoisted.append(ailment.Stmt.Assignment(self._ail_manager.next_atom(), tmp, call, **call.tags))
         return hoisted, stmt
-
-    def _mixed_vvar_sizes(self, ail_graph: networkx.DiGraph, vvar2vvar: dict[int, int]) -> dict[int, int] | None:
-        """
-        For VM code, out-of-SSA may give one variable to register vvars and temporary vvars of different sizes, e.g.,
-        a phi over a narrower version of a stack slot.
-        Return the widest size of each of these variables, keyed by the mapped vvar ID.
-        """
-        if not (self.vm_deobfuscation and self._slot_bound_vvars is not None):
-            return None
-        sizes: defaultdict[int, set[int]] = defaultdict(set)
-
-        class _Sizes(AILBlockViewer):
-            def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
-                if expr.was_reg or expr.was_tmp:
-                    sizes[vvar2vvar.get(expr.varid, expr.varid)].add(expr.size)
-
-        viewer = _Sizes()
-        for block in ail_graph:
-            viewer.walk(block)
-            for stmt in block.statements:
-                for dst in (getattr(stmt, "dst", None), getattr(stmt, "ret_expr", None)):
-                    if isinstance(dst, ailment.Expr.VirtualVariable):
-                        viewer._handle_VirtualVariable(0, dst, 0, stmt, block)
-        return {varid: max(s) for varid, s in sizes.items() if len(s) > 1}
-
-    def _widen_narrow_stack_types(self, variable_manager: VariableManagerInternal) -> None:
-        """
-        For VM code, a stack variable or a temporary is printed by name for every access of its full size.
-        A scalar type that is narrower than the variable would declare fewer bytes than these accesses use, so we
-        change the type to an unsigned integer of the size of the variable.
-        """
-        arch = self.project.arch
-        by_size = {
-            1: SimTypeChar,
-            2: SimTypeShort,
-            4: SimTypeInt,
-            8: SimTypeLong if arch.sizeof["long"] == 64 else SimTypeLongLong,
-        }
-        # temporaries are register variables whose offsets are above the registers of the architecture
-        temporaries = [
-            var
-            for var in variable_manager.get_variables(sort="reg")
-            if isinstance(var, SimRegisterVariable) and var.reg >= 4096
-        ]
-        for var in [*variable_manager.get_variables(sort="stack"), *temporaries]:
-            ty = variable_manager.get_variable_type(var)
-            if ty is None or not var.size or isinstance(ty, (SimStruct, SimTypeArray, SimCppClass, SimTypeBottom)):
-                continue
-            if ty.size is None or ty.size >= var.size * arch.byte_width:
-                continue
-            if var.size in by_size:
-                wide = by_size[var.size](signed=False).with_arch(arch)
-            else:
-                wide = SimTypeNum(var.size * arch.byte_width, signed=False).with_arch(arch)
-            variable_manager.variable_to_types[var] = wide
-
-    @staticmethod
-    def _one_array_type_per_variable(variable_manager: VariableManagerInternal) -> None:
-        """
-        For VM code, the SSA variables of one stack variable are typed one by one, while the declaration shows only one
-        of the types.
-        When some of the SSA variables are arrays, the arrays and the SSA variables that are read as one wide integer
-        all take the array type with the smallest element.
-        """
-        groups: defaultdict[SimVariable, list[SimVariable]] = defaultdict(list)
-        for var in variable_manager.get_variables(sort="stack"):
-            unified = variable_manager.unified_variable(var)
-            if unified is not None:
-                groups[unified].append(var)
-        for unified, members in groups.items():
-            types = {var: variable_manager.get_variable_type(var) for var in {unified, *members}}
-            arrays = [ty for ty in types.values() if isinstance(ty, SimTypeArray) and ty.elem_type.size and ty.size]
-            if not arrays:
-                continue
-            chosen = min(arrays, key=lambda ty: (ty.elem_type.size, -(ty.length or 0), repr(ty)))
-            for var, ty in types.items():
-                # an integer that is wider than any register is the whole array read at once
-                wide = not isinstance(ty, (SimStruct, SimTypeArray)) and var.size > 16
-                if ty is not chosen and (isinstance(ty, SimTypeArray) or wide):
-                    variable_manager.variable_to_types[var] = chosen
