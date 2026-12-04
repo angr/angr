@@ -5,14 +5,17 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import unittest
+from unittest import mock
 
 import angr
+from angr.analyses.decompiler.clinic import Clinic
 from angr.analyses.decompiler.optimization_passes import (
     ALL_OPTIMIZATION_PASSES,
     VM_OPTIMIZATION_PASSES,
     DuplicateBranchMerger,
     InlinedStrlenSimplifier,
     ReturnDeduplicator,
+    StackSelectLoadFolder,
 )
 from angr.analyses.decompiler.presets import DECOMPILATION_PRESETS, DecompilationPreset
 from angr.analyses.decompiler.presets.vm import vm_preset
@@ -20,6 +23,7 @@ from angr.analyses.decompiler.presets.vm import vm_preset
 # the optimization passes of a VM deobfuscation run on AMD64, in order
 VM_PASSES = {
     "fast": [
+        "StackSelectLoadFolder",
         "IRegReplacer",
         "InsertExtractReverter",
         "RegisterSaveAreaSimplifier",
@@ -63,6 +67,7 @@ VM_PASSES = {
         "InlinedGlobalWcscpySimplifier",
     ],
     "full": [
+        "StackSelectLoadFolder",
         "RegisterSaveAreaSimplifier",
         "StackCanarySimplifier",
         "WinStackCanarySimplifier",
@@ -109,6 +114,7 @@ VM_PASSES = {
         "InlinedGlobalWcscpySimplifier",
     ],
     "malware": [
+        "StackSelectLoadFolder",
         "RegisterSaveAreaSimplifier",
         "StackCanarySimplifier",
         "WinStackCanarySimplifier",
@@ -147,6 +153,7 @@ VM_PASSES = {
         "InlinedGlobalWcscpySimplifier",
     ],
     "basic": [
+        "StackSelectLoadFolder",
         "RegisterSaveAreaSimplifier",
         "StackCanarySimplifier",
         "WinStackCanarySimplifier",
@@ -196,11 +203,30 @@ class TestVMOptimizationPassOrder(unittest.TestCase):
         assert vm_preset(derived) is derived
         base.opt_passes.append(InlinedStrlenSimplifier)
         assert derived.opt_passes == [
+            StackSelectLoadFolder,
             ReturnDeduplicator,
             DuplicateBranchMerger,
             InlinedStrlenSimplifier,
             *VM_OPTIMIZATION_PASSES,
         ]
+
+    def test_stack_select_loads_are_folded_first_after_stack_ssa(self):
+        calls = []
+
+        def analyze(pass_, cache=None):  # pylint:disable=unused-argument
+            calls.append(type(pass_).__name__)
+
+        with mock.patch.object(StackSelectLoadFolder, "_analyze", analyze):
+            for kwargs in ({"vm_deobfuscation": True}, {"preset": "vm"}, {}):
+                del calls[:]
+                dec = self.project.analyses.Decompiler(
+                    self.cfg.functions[0], cfg=self.cfg.model, use_cache=False, **kwargs
+                )
+                assert dec.codegen is not None
+                assert calls == (["StackSelectLoadFolder"] if kwargs else []), kwargs
+                stage = [p for p in dec._optimization_passes if p.STAGE == StackSelectLoadFolder.STAGE]
+                assert (stage[:1] == [StackSelectLoadFolder]) == bool(kwargs)
+        assert not hasattr(Clinic, "_vm_fold_stack_select_loads")
 
     def test_stock_runs_do_not_merge_duplicate_branches(self):
         assert DuplicateBranchMerger not in ALL_OPTIMIZATION_PASSES

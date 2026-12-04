@@ -67,6 +67,7 @@ from .switch_reused_entry_rewriter import SwitchReusedEntryRewriter
 from .tag_slicer import TagSlicer
 from .vm_equivalent_definition_sinker import EquivalenceAwareCodeMotionOptimization
 from .vm_inlined_global_string_simplifiers import InlinedGlobalStrcpySimplifier, InlinedGlobalWcscpySimplifier
+from .vm_stack_select_load_folder import StackSelectLoadFolder
 from .win_stack_canary_simplifier import WinStackCanarySimplifier
 from .x86_gcc_getpc_simplifier import X86GccGetPcSimplifier
 from .x87_fprem_loop import X87FpremLoopSimplifier
@@ -148,6 +149,11 @@ VM_OPTIMIZATION_PASSES = [
     InlinedGlobalWcscpySimplifier,
 ]
 
+# VM passes that run before the other passes of their stages
+VM_FIRST_OPTIMIZATION_PASSES = [
+    StackSelectLoadFolder,
+]
+
 # these passes may duplicate code to remove gotos or improve the structure of the graph
 DUPLICATING_OPTS = [ReturnDuplicatorLow, ReturnDuplicatorHigh, CrossJumpReverter]
 # these passes may destroy blocks by merging them into semantically equivalent blocks
@@ -191,6 +197,7 @@ __all__ = (
     "CONDENSING_OPTS",
     "DEFAULT_MAX_DUPLICATED_BRANCH_STMTS",
     "DUPLICATING_OPTS",
+    "VM_FIRST_OPTIMIZATION_PASSES",
     "VM_OPTIMIZATION_PASSES",
     "BasePointerSaveSimplifier",
     "CallStatementRewriter",
@@ -246,6 +253,7 @@ __all__ = (
     "ReturnDuplicatorHigh",
     "ReturnDuplicatorLow",
     "StackCanarySimplifier",
+    "StackSelectLoadFolder",
     "StaticVVarRewriter",
     "SwitchDefaultCaseDuplicator",
     "SwitchReusedEntryRewriter",

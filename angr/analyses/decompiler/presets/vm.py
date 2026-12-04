@@ -5,6 +5,7 @@ The decompilation preset for devirtualized VM bodies.
 from __future__ import annotations
 
 from angr.analyses.decompiler.optimization_passes import (
+    VM_FIRST_OPTIMIZATION_PASSES,
     VM_OPTIMIZATION_PASSES,
     DuplicateBranchMerger,
     InlinedMemcpySimplifier,
@@ -64,6 +65,7 @@ class VMDecompilationPreset(DecompilationPreset):
                 passes.insert(passes.index(after) + 1, vm_pass)
         passes = [p for p in passes if p not in VM_SKIPPED_OPTIMIZATION_PASSES]
         passes += [p for p in VM_OPTIMIZATION_PASSES if p not in passes]
+        passes = [*VM_FIRST_OPTIMIZATION_PASSES, *(p for p in passes if p not in VM_FIRST_OPTIMIZATION_PASSES)]
         return passes
 
     def get_peephole_optimizations(self) -> list[type] | None:

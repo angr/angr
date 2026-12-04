@@ -44,7 +44,6 @@ from .peephole_optimizations.vm_variable_rotate import VariableRotateFromShifts,
 from .vm_canonical_forms import CanonicalFormResolver
 from .vm_context_globals import find_vm_context_layout, forward_vm_context_stores, promote_vm_context_slots
 from .vm_packed_slots import forward_packed_slot_reads
-from .vm_stack_select import fold_stack_select_loads
 
 l = logging.getLogger(name=__name__)
 
@@ -1485,12 +1484,6 @@ class VMDeobfuscationSimplifierMixin:
         AILGraphWalker(ail_graph, _handler, replace_nodes=True).walk()
 
         return ail_graph
-
-    def _vm_fold_stack_select_loads(self) -> None:
-        arch = self.project.arch
-        bp = None if self.function.info.get("bp_as_gpr", False) else arch.bp_offset
-        frame_regs = tuple(off for off in (arch.sp_offset, bp) if off is not None)
-        fold_stack_select_loads(self._ail_graph, self._ail_manager, frame_regs)
 
     def _next_vvar_id(self) -> int:
         varid = self.vvar_id_start

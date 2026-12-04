@@ -1512,8 +1512,6 @@ class Clinic(VMDeobfuscationSimplifierMixin, Analysis, Serializable):
         # rewrite (qualified) stack variables into SSA form
         assert self.func_args is not None
         self._ail_graph = self._transform_to_ssa_level1(self._ail_graph, self.func_args)
-        if self.vm_deobfuscation:
-            self._vm_fold_stack_select_loads()
 
         # Run simplification passes
         self._update_progress(49.0, text="Running simplifications 1.5")
