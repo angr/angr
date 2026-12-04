@@ -1053,6 +1053,7 @@ class DDG(Analysis):
 
     def _handle_mem_read(self, action, code_location, state, statement):  # pylint:disable=unused-argument
         addrs = self._get_actual_addrs(action, state)
+
         for addr in addrs:
             variable = self._create_memory_variable(action, addr, addrs)
 
@@ -1106,7 +1107,6 @@ class DDG(Analysis):
                         if isinstance(s.variable, SimTemporaryVariable) and s.variable.tmp_id == src_tmp_idx
                     )
                     self._ast_graph.add_edge(src_tmp_def, pv)
-
                 elif isinstance(statement.data, pyvex.IRExpr.Const):
                     # assignment
                     const = statement.data.con.value
@@ -1596,6 +1596,7 @@ class DDG(Analysis):
         consumers = []
         srcs = [var_def]
         traversed = set()
+
         while srcs:
             src = srcs.pop()
             out_edges = graph.out_edges(src, data=True)

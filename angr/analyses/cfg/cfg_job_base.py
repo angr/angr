@@ -84,7 +84,6 @@ class CFGJobBase:
         self.src_ins_addr = src_ins_addr
         self.skip = skip
         self._block_id = block_id
-        self._block_id_without_vpc = None
 
         # Other parameters
         self._context_sensitivity_level = context_sensitivity_level
@@ -123,11 +122,6 @@ class CFGJobBase:
 
     def get_call_stack_suffix(self):
         return self._call_stack.stack_suffix(self._context_sensitivity_level)
-
-    def save_data_offset(self, state):
-        # Save the data offset
-        self.data_offset = state.solver.eval_one(state.inspect.mem_write_expr)
-        l.debug("The value of program counter is: %s", self.data_offset)
 
     @property
     def func_addr(self):
