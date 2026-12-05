@@ -3844,55 +3844,12 @@ impl Expression {
         Err(PyTypeError::new_err("Is not a combo register"))
     }
 
-    /// UnaryOp.op / BinaryOp.op / Call.op (== "call") /
-    /// DirtyExpression.op / VEXCCallExpression.op (== callee) /
-    /// Let.op (== "let") / Macro.op + FunctionLikeMacro.op (== "call")
+    /// UnaryOp.op / BinaryOp.op
     #[getter]
     fn op(&self) -> PyResult<String> {
         match &self.expr.inner {
             ExprInner::UnaryOp { op, .. } | ExprInner::BinaryOp { op, .. } => Ok(op.clone()),
-            ExprInner::Convert { .. } => Ok("Convert".to_string()),
-            ExprInner::Reinterpret { .. } => Ok("Reinterpret".to_string()),
-            ExprInner::Call { .. } => Ok("call".to_string()),
-            ExprInner::Macro { .. } | ExprInner::FunctionLikeMacro { .. } => {
-                Ok("macro_call".to_string())
-            }
-            ExprInner::DirtyExpression(d) => Ok(d.callee.clone()),
-            ExprInner::VEXCCallExpression { callee, .. } => Ok(callee.clone()),
-            ExprInner::Let { .. } => Ok("let".to_string()),
             _ => Err(PyAttributeError::new_err("no 'op' on this Expression")),
-        }
-    }
-
-    /// ``verbose_op`` -- defaults to ``op`` for the regular operator
-    /// variants (UnaryOp / BinaryOp / Convert / Reinterpret) so
-    /// callers that look up an op-handler via
-    /// ``mapping[expr.verbose_op]`` find a match regardless of variant.
-    /// A signed (non-floating-point) BinaryOp carries an ``s`` suffix
-    /// (``CmpLEs``), as the Python classes did before the port.
-    #[getter]
-    fn verbose_op(&self) -> PyResult<String> {
-        match &self.expr.inner {
-            ExprInner::Call { .. } => Ok("call".to_string()),
-            ExprInner::Macro { .. } | ExprInner::FunctionLikeMacro { .. } => {
-                Ok("macro_call".to_string())
-            }
-            ExprInner::DirtyExpression(d) => Ok(d.callee.clone()),
-            ExprInner::VEXCCallExpression { callee, .. } => Ok(callee.clone()),
-            ExprInner::Let { .. } => Ok("let".to_string()),
-            ExprInner::UnaryOp { op, .. } => Ok(op.clone()),
-            ExprInner::BinaryOp { op, signed, .. } => {
-                if *signed {
-                    Ok(format!("{op}s"))
-                } else {
-                    Ok(op.clone())
-                }
-            }
-            ExprInner::Convert { .. } => Ok("Convert".to_string()),
-            ExprInner::Reinterpret { .. } => Ok("Reinterpret".to_string()),
-            _ => Err(PyAttributeError::new_err(
-                "no 'verbose_op' on this Expression",
-            )),
         }
     }
 
