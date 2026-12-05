@@ -1172,7 +1172,6 @@ class VMDeobfuscation(Analysis):
         self._node_seen = {}
         self.allow_global_mem_simplifications = allow_global_mem_simplifications
         self.nodes_to_prune = nodes_to_prune
-        calls_as_rets = {}
         vm_context(self.project).byte_code_regions = byte_code_regions
         vm_context(self.project).vip_candidate_exclusions = (
             None if vip_candidate_exclusions is None else frozenset(vip_candidate_exclusions)
@@ -1607,6 +1606,51 @@ class VMDeobfuscation(Analysis):
         new_cfg = self.pickle_dump_load_cfg(new_cfg, pickled_file_name, DUMP)
         self.inst_count(new_cfg)
 
+        new_cfg = self._phase_vex_cleanup(
+            new_cfg=new_cfg,
+            proj=proj,
+            start_addr=start_addr,
+            remove_dead_simprocedures=remove_dead_simprocedures,
+            decomp_function_addresses=decomp_function_addresses,
+            keep_sp_changes_dae=keep_sp_changes_dae,
+        )
+        new_cfg = self._phase_vex_simplification(
+            new_cfg=new_cfg,
+            proj=proj,
+            start_addr=start_addr,
+            start_state=start_state,
+            keep_sp_changes_dae=keep_sp_changes_dae,
+            skip_call_ret=skip_call_ret,
+        )
+        new_cfg = self._phase_themida_cleanup(
+            new_cfg=new_cfg,
+            proj=proj,
+            start_addr=start_addr,
+            start_state=start_state,
+            decomp_function_addresses=decomp_function_addresses,
+            keep_sp_changes_dae=keep_sp_changes_dae,
+            skip_call_ret=skip_call_ret,
+        )
+        new_cfg = self._phase_pre_decompilation_simplification(
+            new_cfg=new_cfg, proj=proj, start_state=start_state, keep_sp_changes_dae=keep_sp_changes_dae
+        )
+        self._phase_decompilation(
+            new_cfg=new_cfg,
+            decomp_start_end_node_str=decomp_start_end_node_str,
+            decomp_function_addresses=decomp_function_addresses,
+            decomp_function_prototypes=decomp_function_prototypes,
+            semantic_verf_hooks=semantic_verf_hooks,
+            decomp_main_func_prototype=decomp_main_func_prototype,
+            allow_global_dead_ass_elim=allow_global_dead_ass_elim,
+            ail_propagator_init_values=ail_propagator_init_values,
+        )
+
+    def _phase_vex_cleanup(
+        self, new_cfg, proj, start_addr, remove_dead_simprocedures, decomp_function_addresses, keep_sp_changes_dae
+    ):
+        """
+        Run the VEX cleanup passes that precede the simplification rounds.
+        """
         new_cfg = self.vmp_remove_bt_rdtsc_insts(
             new_cfg, vm_context(self.project).bt_ins_addrs, vm_context(self.project).rdtsc_ins_addrs
         )
@@ -1638,8 +1682,12 @@ class VMDeobfuscation(Analysis):
         self.draw_graph(new_cfg, self.artifacts.path("remove_useless_jump.svg"))
 
         pickled_file_name = self.artifacts.path("mid_way_cfg")
-        new_cfg = self.pickle_dump_load_cfg(new_cfg, pickled_file_name, DUMP)
+        return self.pickle_dump_load_cfg(new_cfg, pickled_file_name, DUMP)
 
+    def _phase_vex_simplification(self, new_cfg, proj, start_addr, start_state, keep_sp_changes_dae, skip_call_ret):
+        """
+        Run the rounds of VEX simplification passes.
+        """
         l.debug("start")
         for i in range(4):
             self._pass_changed = False
@@ -1765,8 +1813,14 @@ class VMDeobfuscation(Analysis):
             self._note_round_cap("get_put_2", 3)
 
         pickled_file_name = self.artifacts.path("pickled_final_cfg")
-        new_cfg = self.pickle_dump_load_cfg(new_cfg, pickled_file_name, DUMP)
+        return self.pickle_dump_load_cfg(new_cfg, pickled_file_name, DUMP)
 
+    def _phase_themida_cleanup(
+        self, new_cfg, proj, start_addr, start_state, decomp_function_addresses, keep_sp_changes_dae, skip_call_ret
+    ):
+        """
+        Run the simplification rounds that only apply to Themida.
+        """
         if self.virtualizer == "themida":
             new_cfg = self.remove_call_to_next_addr(new_cfg)
 
@@ -1847,20 +1901,7 @@ class VMDeobfuscation(Analysis):
 
             pickled_file_name = self.artifacts.path("themida_simplification_cfg")
             new_cfg = self.pickle_dump_load_cfg(new_cfg, pickled_file_name, DUMP)
-
-        new_cfg = self._phase_pre_decompilation_simplification(
-            new_cfg=new_cfg, proj=proj, start_state=start_state, keep_sp_changes_dae=keep_sp_changes_dae
-        )
-        self._phase_decompilation(
-            new_cfg=new_cfg,
-            decomp_start_end_node_str=decomp_start_end_node_str,
-            decomp_function_addresses=decomp_function_addresses,
-            decomp_function_prototypes=decomp_function_prototypes,
-            semantic_verf_hooks=semantic_verf_hooks,
-            decomp_main_func_prototype=decomp_main_func_prototype,
-            allow_global_dead_ass_elim=allow_global_dead_ass_elim,
-            ail_propagator_init_values=ail_propagator_init_values,
-        )
+        return new_cfg
 
     def _phase_pre_decompilation_simplification(self, new_cfg, proj, start_state, keep_sp_changes_dae):
         """
