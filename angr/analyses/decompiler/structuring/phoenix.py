@@ -2747,6 +2747,19 @@ class PhoenixStructurer(StructurerBase):
             self._switch_handle_gotos(cases, node_default, switch_end_addr)
             full_graph = self._region.graph_with_successors
             end_nodes = [nn for nn in self._region.graph if nn.addr == switch_end_addr]
+            scnode = next(
+                (succ for succ in self._region.graph.successors(head) if isinstance(succ, SwitchCaseNode)), None
+            )
+            if (
+                scnode is not None
+                and len(end_nodes) == 1
+                and end_nodes[0] is not self._region.head
+                and full_graph.out_degree(scnode) == 0
+                and not self._reachable_without_edges(self._region.graph, end_nodes[0], scnode, set())
+            ):
+                # a break reaches the switch end only if the switch is followed by it. a switch whose end was voted
+                # from the gotos in its cases has no successor, so make the end its successor, as an out-edge would
+                self._region.add_edge(scnode, end_nodes[0])
             if switch_end_addr != self._region.head.addr and (
                 not end_nodes or any(full_graph.in_degree(nn) > 1 for nn in end_nodes)
             ):
@@ -2754,9 +2767,6 @@ class PhoenixStructurer(StructurerBase):
                 # sequenced right after the switch-case node when it lies outside the region (the successor of the
                 # enclosing loop) or has other predecessors (the end of an enclosing switch or if-else), so control
                 # must still be shown leaving for it: a break of the enclosing construct or a goto later.
-                scnode = next(
-                    (succ for succ in self._region.graph.successors(head) if isinstance(succ, SwitchCaseNode)), None
-                )
                 if scnode is not None:
                     jump = Jump(
                         self.ail_manager.next_atom(),
