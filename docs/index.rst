@@ -3,6 +3,7 @@ Welcome to angr's documentation!
 
 Welcome to angr's documentation! This documentation is intended to be a guide
 for learning angr, as well as a reference for the API. If you're new to angr,
+start with the :doc:`quickstart`.
 
 The angr team maintains a number of libraries that are used as part of angr.
 These libraries are:
