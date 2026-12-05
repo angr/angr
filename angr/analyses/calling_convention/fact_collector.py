@@ -60,7 +60,7 @@ _RET_FLOAT = 3
 _RET_OTHER = 4
 
 # project -> (the default calling convention class, FactCollectorConfig)
-_CONFIGS: WeakKeyDictionary[Project, tuple[type[SimCC] | None, FactCollectorConfig]] = WeakKeyDictionary()
+CACHED_CONFIGS: WeakKeyDictionary[Project, tuple[type[SimCC] | None, FactCollectorConfig]] = WeakKeyDictionary()
 
 
 def _clobbered_reg_spans(arch: archinfo.Arch, cc: SimCC) -> list[tuple[int, int]]:
@@ -92,9 +92,9 @@ def _caller_saved_offsets(arch: archinfo.Arch, cc: SimCC) -> set[int]:
     return offsets
 
 
-def _core_config(project: Project) -> FactCollectorConfig:
+def get_fact_collector_config(project: Project) -> FactCollectorConfig:
     cc_cls = default_cc_for_project(project)
-    entry = _CONFIGS.get(project)
+    entry = CACHED_CONFIGS.get(project)
     if entry is not None and entry[0] is cc_cls:
         return entry[1]
 
@@ -136,7 +136,7 @@ def _core_config(project: Project) -> FactCollectorConfig:
         first_arg_offset=first_arg_offset,
         canary_tls=canary_tls,
     )
-    _CONFIGS[project] = cc_cls, config
+    CACHED_CONFIGS[project] = cc_cls, config
     return config
 
 
@@ -152,9 +152,12 @@ def _callee_proto_deref(func: Function, flavor: str | None) -> SimTypeFunction |
     return dereference_simtype_by_lib(proto, func.prototype_libname)
 
 
-class _CoreCallbacks:
+class FactCollectorCallbacks:
     """
     The callbacks that FactCollectorCore calls to lift blocks and to query callees.
+
+    We move them to a separate class so that FactCollectorCore does not have a reference to FactCollector, which would
+    create a reference cycle and impacts GC performance.
     """
 
     def __init__(self, project: Project, functions: FunctionManager, flavor: str | None):
@@ -305,26 +308,22 @@ class FactCollector(Analysis):
 
         self._analyze()
 
-    def _callee_proto(self, func: Function) -> SimTypeFunction | None:
-        return _callee_proto(func, self._flavor)
-
-    def _callee_proto_deref(self, func: Function) -> SimTypeFunction | None:
-        return _callee_proto_deref(func, self._flavor)
-
     def _can_lift_directly(self) -> bool:
         """
         :return: True if FactCollectorCore can lift blocks from the loader memory without pyvex. False otherwise.
         """
         engine = self.project.factory.default_engine
-        return isinstance(engine, VEXLifter) and not engine.selfmodifying_code and not self.project.kb.patches.values()
+        return (
+            isinstance(engine, VEXLifter)
+            and not engine.selfmodifying_code
+            and not self.project.kb.patches.has_patches()
+        )
 
     def _analyze(self):
-        # The callbacks must not refer to this FactCollector because Python cannot collect a reference cycle through
-        # FactCollectorCore.
-        callbacks = _CoreCallbacks(self.project, self.kb.functions, self._flavor)
-        core = self._core = FactCollectorCore(
+        callbacks = FactCollectorCallbacks(self.project, self.kb.functions, self._flavor)
+        self._core = FactCollectorCore(
             self.function._graph,
-            _core_config(self.project),
+            get_fact_collector_config(self.project),
             callbacks.callee_query,
             callbacks.get_backer,
             callbacks.lift_with_pyvex,
@@ -334,16 +333,16 @@ class FactCollector(Analysis):
             bp_as_gpr=self.function.info.get("bp_as_gpr", False),
             direct_lift=self._can_lift_directly(),
         )
-        core.run()
+        self._core.run()
 
         get_func = self.kb.functions.get_by_addr
-        self.callsites = {ins_addr: (get_func(callee), vals) for ins_addr, callee, vals in core.callsites}
+        self.callsites = {ins_addr: (get_func(callee), vals) for ins_addr, callee, vals in self._core.callsites}
         self.pushed_arg_callsites = {
-            ins_addr: (get_func(callee), vals) for ins_addr, callee, vals in core.pushed_arg_callsites
+            ins_addr: (get_func(callee), vals) for ins_addr, callee, vals in self._core.pushed_arg_callsites
         }
-        for sp_value, callee in core.tail_calls:
+        for sp_value, callee in self._core.tail_calls:
             self._tailcall_pops |= self._tailcall_callee_pops(sp_value, get_func(callee))
-        self._ret_values = core.ret_values
+        self._ret_values = self._core.ret_values
 
         self._determine_retval_size()
         self._determine_input_args()
@@ -361,10 +360,10 @@ class FactCollector(Analysis):
         if not self.project.arch.call_pushes_ret:
             return set()
         cc = func.calling_convention
-        if sp_value == self.project.arch.bytes and cc is not None and self._callee_proto(func) is not None:
+        if sp_value == self.project.arch.bytes and cc is not None and _callee_proto(func, self._flavor) is not None:
             if not cc.CALLEE_CLEANUP:
                 return {0}
-            proto = self._callee_proto_deref(func)
+            proto = _callee_proto_deref(func, self._flavor)
             try:
                 arg_locs = cc.arg_locs(proto)
             except (TypeError, ValueError):

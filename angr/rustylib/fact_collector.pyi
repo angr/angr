@@ -39,7 +39,8 @@ class FactCollectorConfig:
 
 class FactCollectorCore:
     """
-    Collect facts of one function. `FactCollector` wraps this class.
+    Collect facts of one function. `FactCollector` is the Python wrapper of this class. We can move more logic from
+    `FactCollector` to the Rust side in the future.
     """
 
     def __init__(
