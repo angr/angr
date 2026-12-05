@@ -25,8 +25,10 @@ attribute is dispatched on the variant tag and raises
 ``AttributeError`` when called on the wrong variant.
 """
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, ClassVar, Self
+
+from angr.code_location import AILCodeLocation
 
 # ---------------------------------------------------------------------------
 # Tags
@@ -131,6 +133,7 @@ class StatementKind:
     CAS: ClassVar[StatementKind]
     DirtyStatement: ClassVar[StatementKind]
     NoOp: ClassVar[StatementKind]
+    IncompleteSwitchCaseHeadStatement: ClassVar[StatementKind]
     @property
     def value(self) -> int: ...
     @property
@@ -145,6 +148,7 @@ class RoundingMode:
     RM_TowardsNegativeInf: ClassVar[RoundingMode]
     RM_TowardsPositiveInf: ClassVar[RoundingMode]
     RM_TowardsZero: ClassVar[RoundingMode]
+    RM_NearestTiesAwayFromZero: ClassVar[RoundingMode]
     @property
     def value(self) -> int: ...
     @property
@@ -238,9 +242,7 @@ class Expression:
         **tags: Any,
     ) -> Expression: ...
     @staticmethod
-    def _new_unary_op(
-        idx: int, op: str, operand: Expression, bits: int | None = ..., floating_point: bool = ..., **tags: Any
-    ) -> Expression: ...
+    def _new_unary_op(idx: int, op: str, operand: Expression, bits: int | None = ..., **tags: Any) -> Expression: ...
     @staticmethod
     def _new_convert(
         idx: int,
@@ -271,7 +273,6 @@ class Expression:
         signed: bool = ...,
         *,
         bits: int | None = ...,
-        floating_point: bool = ...,
         rounding_mode: RoundingMode | Expression | None = ...,
         vector_count: int | None = ...,
         vector_size: int | None = ...,
@@ -393,8 +394,6 @@ class Statement:
     idx: int
     @property
     def tags(self) -> TagsView: ...
-    @tags.setter
-    def tags(self, value: Any) -> None: ...
     @property
     def kind(self) -> StatementKind:
         """Variant discriminator. Python-side metaclass uses this for ``isinstance(x, Assignment)`` dispatch."""
@@ -411,6 +410,9 @@ class Statement:
     """True once a peephole-optimization pass has run this statement to fixpoint, letting later passes skip it.
     Runtime-only: never serialized, ignored by ``__eq__``/``__hash__``/``likes()``, and reset on clone."""
     def clear_hash(self) -> None: ...
+    def copy_with(self, *, idx: int = ..., tags: Mapping[str, Any] = ...) -> Self:
+        """A copy with the given fields replaced: ``idx``, ``tags`` (all of them) or any constructor field of the
+        variant. Statements are immutable; this is how a changed statement is made."""
     # Utility query available on any statement (true only for Assignments
     # whose source is a ``Phi``); kept on the base.
     @property
@@ -509,11 +511,23 @@ class Statement:
 # Block
 # ---------------------------------------------------------------------------
 
+class StatementList(list[Statement]):
+    """The list type of ``Block.statements``: a ``list`` that takes a new version whenever it is mutated, so what is
+    derived from a block's statements can tell that they changed. Slices and copies are plain lists."""
+
 class Block:
     addr: int
     original_size: int | None
     idx: int
+    # a StatementList at runtime; assigning any other iterable stores its items in a new one. Declared as a plain
+    # attribute so that type checkers keep narrowing ``block.statements[i]``.
     statements: list[Statement]
+    @property
+    def phi_stmt_count(self) -> int:
+        """The number of phi assignments. They sit together at the start of a block, after any leading labels."""
+    @property
+    def non_phi_stmt_count(self) -> int:
+        """The number of statements that are not phi assignments."""
     def __init__(
         self,
         addr: int,
@@ -764,16 +778,12 @@ class UnaryOp(Op):
     """UnaryOp.operand"""
     operands: Any
     """UnaryOp.operands (single-element list, legacy quirk)"""
-    @property
-    def floating_point(self) -> bool:
-        """UnaryOp.floating_point"""
     def __init__(
         self,
         idx: int | None,
         op: str,
         operand: Expression,
         bits: int | None = ...,
-        floating_point: bool = ...,
         **tags: Any,
     ) -> None: ...
 
@@ -784,9 +794,6 @@ class BinaryOp(Op):
     @property
     def signed(self) -> bool:
         """BinaryOp.signed"""
-    @property
-    def floating_point(self) -> bool:
-        """BinaryOp.floating_point"""
     @property
     def rounding_mode(self) -> RoundingMode | Expression | None:
         """BinaryOp.rounding_mode"""
@@ -804,7 +811,6 @@ class BinaryOp(Op):
         signed: bool = ...,
         *,
         bits: int | None = ...,
-        floating_point: bool = ...,
         rounding_mode: RoundingMode | Expression | None = ...,
         vector_count: int | None = ...,
         vector_size: int | None = ...,
@@ -1135,22 +1141,42 @@ class VEXCCallExpression(Expression):
 class Assignment(Statement):
     """Assignment statement: expr_a = expr_b"""
 
-    dst: Expression
-    """Assignment.dst"""
-    src: Expression
-    """Assignment.src"""
+    @property
+    def dst(self) -> Expression:
+        """Assignment.dst"""
+    @property
+    def src(self) -> Expression:
+        """Assignment.src"""
     def __init__(self, idx: int | None, dst: Expression, src: Expression, **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        dst: Expression = ...,
+        src: Expression = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class WeakAssignment(Statement):
     """An assignment statement that does not create a new variable at its destination; It should be seen as
     operator=(&dst, &src) in C++-like syntax.
     """
 
-    dst: Expression
-    """WeakAssignment.dst (operand subtree)"""
-    src: Expression
-    """WeakAssignment.src"""
+    @property
+    def dst(self) -> Expression:
+        """WeakAssignment.dst (operand subtree)"""
+    @property
+    def src(self) -> Expression:
+        """WeakAssignment.src"""
     def __init__(self, idx: int | None, dst: Expression, src: Expression, **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        dst: Expression = ...,
+        src: Expression = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class Label(Statement):
     """A dummy statement that indicates a label with a name."""
@@ -1158,6 +1184,13 @@ class Label(Statement):
     def name(self) -> str:
         """Label.name"""
     def __init__(self, idx: int | None, name: str, **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        name: str = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class Store(Statement):
     """Store statement: ``*addr = data``"""
@@ -1186,29 +1219,55 @@ class Store(Statement):
         guard: Expression | None = ...,
         **tags: Any,
     ) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        addr: Expression = ...,
+        data: Expression = ...,
+        size: int = ...,
+        endness: str = ...,
+        guard: Expression | None = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class Jump(Statement):
     """Jump statement: goto target"""
 
-    target: Any
-    """Jump.target / ConditionalJump callers reach for true_target/false_target (distinct getters below)"""
-    target_idx: int
-    """Jump.target_idx"""
+    @property
+    def target(self) -> Any:
+        """Jump.target / ConditionalJump callers reach for true_target/false_target (distinct getters below)"""
+    @property
+    def target_idx(self) -> int:
+        """Jump.target_idx"""
     def __init__(self, idx: int | None, target: Any, target_idx: int = ..., **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        target: Any = ...,
+        target_idx: int = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class ConditionalJump(Statement):
     """if (cond) {true_target} else {false_target}"""
 
-    condition: Expression
-    """ConditionalJump.condition"""
-    true_target: Any
-    """ConditionalJump.true_target"""
-    false_target: Any
-    """ConditionalJump.false_target"""
-    true_target_idx: int
-    """ConditionalJump.true_target_idx"""
-    false_target_idx: int
-    """ConditionalJump.false_target_idx"""
+    @property
+    def condition(self) -> Expression:
+        """ConditionalJump.condition"""
+    @property
+    def true_target(self) -> Any:
+        """ConditionalJump.true_target"""
+    @property
+    def false_target(self) -> Any:
+        """ConditionalJump.false_target"""
+    @property
+    def true_target_idx(self) -> int:
+        """ConditionalJump.true_target_idx"""
+    @property
+    def false_target_idx(self) -> int:
+        """ConditionalJump.false_target_idx"""
     def __init__(
         self,
         idx: int | None,
@@ -1220,6 +1279,17 @@ class ConditionalJump(Statement):
         false_target_idx: int = ...,
         **tags: Any,
     ) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        condition: Expression = ...,
+        true_target: Any = ...,
+        false_target: Any = ...,
+        true_target_idx: int = ...,
+        false_target_idx: int = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class SideEffectStatement(Statement):
     """A statement wrapping an expression that has side effects (e.g., a function call).
@@ -1227,12 +1297,15 @@ class SideEffectStatement(Statement):
     When wrapping a Call expression, ret_expr and fp_ret_expr hold the return value destinations.
     """
 
-    expr: Expression
-    """SideEffectStatement.expr"""
-    ret_expr: Expression | None
-    """SideEffectStatement.ret_expr"""
-    fp_ret_expr: Expression | None
-    """SideEffectStatement.fp_ret_expr"""
+    @property
+    def expr(self) -> Expression:
+        """SideEffectStatement.expr"""
+    @property
+    def ret_expr(self) -> Expression | None:
+        """SideEffectStatement.ret_expr"""
+    @property
+    def fp_ret_expr(self) -> Expression | None:
+        """SideEffectStatement.fp_ret_expr"""
     @property
     def size(self) -> int: ...
     def __init__(
@@ -1243,13 +1316,30 @@ class SideEffectStatement(Statement):
         fp_ret_expr: Expression | None = ...,
         **tags: Any,
     ) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        expr: Expression = ...,
+        ret_expr: Expression | None = ...,
+        fp_ret_expr: Expression | None = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class Return(Statement):
     """Return statement: (return expr_a), (return)"""
 
-    ret_exprs: Any
-    """Return.ret_exprs"""
+    @property
+    def ret_exprs(self) -> Any:
+        """Return.ret_exprs"""
     def __init__(self, idx: int | None, ret_exprs: Any, **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        ret_exprs: Sequence[Expression] = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class CAS(Statement):
     """Atomic compare-and-swap.
@@ -1296,6 +1386,20 @@ class CAS(Statement):
         endness: str,
         **tags: Any,
     ) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        addr: Expression = ...,
+        data_lo: Expression = ...,
+        data_hi: Expression | None = ...,
+        expd_lo: Expression = ...,
+        expd_hi: Expression | None = ...,
+        old_lo: Expression = ...,
+        old_hi: Expression | None = ...,
+        endness: str = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class DirtyStatement(Statement):
     """Wrapper around the original statement, which is usually not convertible (temporarily)."""
@@ -1303,6 +1407,13 @@ class DirtyStatement(Statement):
     def dirty(self) -> Expression:
         """DirtyStatement.dirty"""
     def __init__(self, idx: int | None, dirty: Expression, **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        dirty: Expression = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class NoOp(Statement):
     """A statement that does nothing. It defines and uses no atoms. It is primarily used as an in-place placeholder for a
@@ -1310,3 +1421,108 @@ class NoOp(Statement):
     stable until the block is compacted.
     """
     def __init__(self, idx: int | None, **tags: Any) -> None: ...
+
+# (cmp_node, value, target_addr, target_idx, next_addr)
+type SwitchCase = tuple[Block | None, int | str, int, int | None, int | None]
+
+class IncompleteSwitchCaseHeadStatement(Statement):
+    """Describes a switch-case head. This is only created by LoweredSwitchSimplifier."""
+
+    @property
+    def switch_variable(self) -> Expression: ...
+    @property
+    def case_addrs(self) -> list[SwitchCase]: ...
+    def __init__(
+        self, idx: int | None, switch_variable: Expression, case_addrs: Sequence[SwitchCase], **tags: Any
+    ) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        switch_variable: Expression = ...,
+        case_addrs: Sequence[SwitchCase] = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
+
+# ---------------------------------------------------------------------------
+# Block-level SSA def/use lists (see native/angr/src/ailment/ssa.rs)
+# ---------------------------------------------------------------------------
+
+def collect_uses_defs(
+    blocks: Iterable[Block],
+    vvar_deflocs: dict | None = ...,
+    phi_vvars: dict | None = ...,
+    vvar_uselocs: dict | None = ...,
+    tmp_deflocs: dict | None = ...,
+    tmp_uselocs: dict | None = ...,
+    tmp_mode: int = ...,
+) -> None:
+    """
+    Merge the memoized per-block def/use sites of ``blocks`` into whichever containers are given, reproducing the
+    insertion order and overwrite semantics of the original whole-graph scan in ``angr.utils.ssa``.
+    """
+
+def block_defuse_is_cached(block: Block) -> bool:
+    """Whether the block's memoized def/use lists are present and still valid."""
+
+def block_tmp_defs_uses(block: Block) -> tuple[dict[int, int], dict[int, set[int]]] | None:
+    """
+    ``({tmp_idx: statement index of its definition}, {tmp_idx: statement indices of its uses})`` of a block, from
+    its memoized def/use sites; None when the block defines no tmp.
+    """
+
+class UsesDefs:
+    """
+    The def/use sites of a sequence of blocks (with distinct ``(addr, idx)``), taken from the sites memoized on
+    each block. A later definition of a vvar replaces an earlier one. Python values are built only for what a
+    method returns. It is a snapshot: editing the blocks afterwards does not change it.
+    """
+
+    def __init__(self, blocks: Iterable[Block]) -> None: ...
+    def vvar_defs(
+        self, phi_vvars: dict[int, set[int | None]] | None = ...
+    ) -> dict[int, tuple[VirtualVariable, AILCodeLocation]]:
+        """Every vvar definition. ``phi_vvars`` is filled with the source varids of each phi vvar."""
+
+    def fill_model(
+        self,
+        varid_to_vvar: dict[int, VirtualVariable],
+        definitions: dict[int, AILCodeLocation],
+        uses: dict[int, list[tuple[VirtualVariable | None, AILCodeLocation]]],
+        func_args: Iterable[VirtualVariable] | None = ...,
+    ) -> dict[int, set[int | None]]:
+        """
+        Fill the dicts of a new ``SRDAModel`` with every definition, the function arguments that are not defined
+        in the blocks (at an extern location), and the uses of both. Returns the source varids of each phi vvar.
+        """
+
+    def argless_call_stmts(self) -> list[tuple[tuple[int, int], int]]:
+        """``((addr, idx), stmt_idx)`` of the call statements, call assignments and call returns without ``args``."""
+
+    def block_reg_defs(self, base_of: Callable[[int, int], int]) -> dict[tuple[int, int], dict[tuple[int, int], int]]:
+        """
+        ``{(addr, idx): {(base register offset, size): varid}}``: the last definition of each register in each
+        block. ``base_of(reg_offset, size)`` gives the base register offset.
+        """
+
+    def vvar_use_ids(self) -> list[int]:
+        """The varids that are used, in first-use order."""
+
+    def has_vvar_uses(self, varid: int) -> bool: ...
+    def vvar_uses(self, varid: int) -> list[tuple[VirtualVariable, AILCodeLocation]]:
+        """The uses of one vvar; the same list on every call."""
+
+    def all_vvar_uses(self) -> dict[int, list[tuple[VirtualVariable, AILCodeLocation]]]:
+        """The uses of every used vvar, in first-use order."""
+
+    def register_use_ids(self, reg_offsets: list[int], also: set[int]) -> list[int]:
+        """
+        The used varids, in first-use order, that are in ``also`` or whose definition or first use is a register
+        vvar of one of ``reg_offsets``.
+        """
+
+    def tmp_defs_uses(self) -> list[tuple[tuple[int, int], int, set[tuple[Tmp, int]]]]:
+        """
+        ``((addr, idx), statement index of the definition, {(Tmp, statement index of a use)})`` of every tmp that
+        is defined and used in the same block.
+        """

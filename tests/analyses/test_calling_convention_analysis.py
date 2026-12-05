@@ -702,19 +702,19 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         )
         project = angr.Project(binary, auto_load_libs=False)
         project.analyses.CFGFast(normalize=True, force_smart_scan=False)
-        func = project.kb.functions["sub_25659"]
+        func = project.kb.functions[0x25622]
 
         # the lifter may model the reads as ch/cx or as narrowed rcx reads; either way, one argument per register
         arch = project.arch
         facts = project.analyses.FunctionFactCollector(func)
         base_regs = [get_reg_offset_base(arch.registers[arg.reg_name][0], arch) for arg in facts.input_args]
-        assert base_regs == [arch.registers["rcx"][0], arch.registers["rdx"][0], arch.registers["rsi"][0]]
+        assert base_regs == [arch.registers[reg][0] for reg in ("rcx", "rdx", "rsi", "rdi")]
 
         dec = project.analyses.Decompiler(func)
         assert func.prototype is not None
         assert len(func.prototype.args) == 2
         assert dec.codegen is not None
-        assert re.search(r"sub_25659\([^,()]+, [^,()]+\)", dec.codegen.text) is not None
+        assert re.search(r"sub_25622\([^,()]+, [^,()]+\)", dec.codegen.text) is not None
 
     def test_amd64_va_start_xmm_save_area_is_not_fp_args(self):
         """version_etc(FILE*, cmd, pkg, ver, ...) spills xmm0-xmm7 into the va_start register save area; those reads
@@ -1025,6 +1025,36 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         assert func.prototype is not None
         assert _reg_names(func.calling_convention.arg_locs(func.prototype)) == ["rcx", "rdx"]
         assert isinstance(func.prototype.returnty, SimTypePointer)
+
+    def test_callsite_register_used_in_arithmetic_is_not_an_argument(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "d_net.o"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        # TryRunTics divides by edi and then calls NetUpdate(void)
+        cc = proj.analyses.CallingConvention(
+            None,
+            cfg=cfg.model,
+            analyze_callsites=True,
+            caller_func_addr=cfg.functions["TryRunTics"].addr,
+            callsite_block_addr=0x401481,
+            callsite_insn_addr=0x4014A4,
+        )
+        assert cc.prototype is not None
+        assert len(cc.prototype.args) == 0
+
+    def test_callsite_register_used_as_address_is_an_argument(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fmt_0"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        # get_line reads and writes memory through rdi and then calls check_punctuation(rdi)
+        cc = proj.analyses.CallingConvention(
+            None,
+            cfg=cfg.model,
+            analyze_callsites=True,
+            caller_func_addr=cfg.functions["get_line"].addr,
+            callsite_block_addr=0x4029D7,
+            callsite_insn_addr=0x4029F5,
+        )
+        assert cc.prototype is not None
+        assert len(cc.prototype.args) == 1
 
 
 if __name__ == "__main__":

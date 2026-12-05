@@ -13,6 +13,7 @@ import networkx
 from angr.ailment import Address, AILBlockRewriter, AILBlockViewer
 from angr.ailment.block import Block
 from angr.ailment.expression import (
+    FLOAT_OPS,
     ITE,
     BinaryOp,
     Call,
@@ -55,8 +56,14 @@ from angr.knowledge_plugins.key_definitions.constants import OP_BEFORE
 from angr.knowledge_plugins.key_definitions.definition import Definition
 from angr.knowledge_plugins.propagations.states import Equivalence
 from angr.sim_variable import SimMemoryVariable, SimStackVariable, SimVariable
-from angr.utils.ail import HasExprWalker, dirty_has_side_effects, is_expr_used_as_reg_base_value, is_phi_assignment
-from angr.utils.graph import dominates
+from angr.utils.ail import (
+    HasExprWalker,
+    dirty_has_side_effects,
+    is_expr_used_as_reg_base_value,
+    is_phi_assignment,
+    same_statements,
+)
+from angr.utils.graph import dominates, immediate_dominators
 from angr.utils.ssa import (
     has_call_in_between_stmts,
     has_load_expr_in_between_stmts,
@@ -185,7 +192,6 @@ class AILBlockTempCollector(AILBlockViewer):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.temps = set()
-        self.expr_handlers[Tmp] = self._handle_Tmp
 
     # pylint:disable=unused-argument
     def _handle_Tmp(self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement | None, block):
@@ -304,7 +310,7 @@ class _FPOpOriginFinder(AILBlockViewer):
     def _handle_expr(
         self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement | None, block: Block | None
     ) -> None:
-        if isinstance(expr, BinaryOp) and expr.floating_point:
+        if isinstance(expr, BinaryOp) and expr.op in FLOAT_OPS:
             origin = (expr.tags.get("ins_addr"), expr.tags.get("vex_stmt_idx"))
             if origin in self.origins:
                 self.found.add(origin)
@@ -1949,7 +1955,7 @@ class AILSimplifier(Analysis):
         entry = addr_and_idx_to_block.get((self.func.addr, 0))
         if entry is None or entry not in self.func_graph:
             return {}
-        idoms = networkx.immediate_dominators(self.func_graph, entry)
+        idoms = immediate_dominators(self.func_graph, entry)
         return {(n.addr, n.idx): (d.addr, d.idx) for n, d in idoms.items()}
 
     @staticmethod
@@ -2278,7 +2284,6 @@ class AILSimplifier(Analysis):
         replaced, new_stmt = stmt.replace(src_expr, dst_expr)
         if replaced:
             new_block = block.copy()
-            new_block.statements = block.statements[::]
             new_block.statements[stmt_idx] = new_stmt
             return True, new_block
 
@@ -2653,7 +2658,8 @@ class AILSimplifier(Analysis):
                 new_statements.append(stmt)
 
             new_block = block.copy()
-            new_block.statements = new_statements
+            if not same_statements(new_statements, block.statements):
+                new_block.statements = new_statements
             self.blocks[old_block] = new_block
             changed_block_keys.add((new_block.addr, new_block.idx))
 
@@ -2677,8 +2683,7 @@ class AILSimplifier(Analysis):
         src = stmt.src
         return (
             isinstance(src, BinaryOp)
-            and src.floating_point
-            and src.op in {"Add", "Sub", "Mul", "Div"}
+            and src.op in {"AddF", "SubF", "MulF", "DivF"}
             and all(isinstance(op, Const) and isinstance(op.value, float) for op in src.operands)
             # a copy propagated from another instruction is not the original op
             and src.tags.get("ins_addr") == stmt.tags.get("ins_addr")

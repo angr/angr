@@ -37,6 +37,7 @@ from .ite_expr_converter import ITEExprConverter
 from .ite_region_converter import ITERegionConverter
 from .ite_simplifier import ITESimplifier
 from .known_pattern_outliner import KnownPatternOutliner
+from .loop_condition_mse_rewriter import LoopConditionMSERewriter
 from .lowered_switch_simplifier import LoweredSwitchSimplifier
 from .mips_gp_setting_simplifier import MipsGpSettingSimplifier
 from .mod_simplifier import ModSimplifier
@@ -92,6 +93,7 @@ ALL_OPTIMIZATION_PASSES = [
     CodeMotionOptimization,
     CrossJumpReverter,
     FlipBooleanCmp,
+    LoopConditionMSERewriter,
     # Simplify string transformation loops before other inlined string/memory operations use simplified output
     InlinedStringTransformationSimplifier,
     InlinedMemcpySimplifier,
@@ -196,6 +198,7 @@ __all__ = (
     "InlinedWcscpySimplifierLate",
     "InsertExtractReverter",
     "KnownPatternOutliner",
+    "LoopConditionMSERewriter",
     "LoweredSwitchSimplifier",
     "MipsGpSettingSimplifier",
     "ModSimplifier",

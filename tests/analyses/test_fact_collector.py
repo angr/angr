@@ -7,15 +7,19 @@ __package__ = __package__ or "tests.analyses"  # pylint:disable=redefined-builti
 
 import os
 import unittest
+from unittest import mock
 
 import archinfo
 
 import angr
+from angr.analyses.calling_convention.fact_collector import KIND_CONST, FactCollector
 from angr.calling_conventions import (
     SimCCCdecl,
     SimCCMicrosoftCdecl,
     SimCCStdcall,
     SimCCSystemVAMD64,
+    SimRegArg,
+    SimStackArg,
     default_cc,
 )
 from angr.knowledge_plugins.functions.function import PrototypeSource
@@ -277,6 +281,72 @@ class TestFactCollector(unittest.TestCase):
         assert len(facts.input_args) == 1
         arch = facts.project.arch
         assert get_reg_offset_base(arch.registers[facts.input_args[0].reg_name][0], arch) == arch.registers["rcx"][0]
+
+    @staticmethod
+    def _facts_snapshot(facts: FactCollector):
+        return (
+            repr(facts.input_args),
+            facts.retval_size,
+            facts.retval_incidental,
+            repr(facts.retval_arg),
+            facts.extra_pop,
+            sorted(facts.pointer_arg_derefs.items()),
+            [(ins_addr, callee.addr, vals) for ins_addr, (callee, vals) in facts.callsites.items()],
+            [(ins_addr, callee.addr, vals) for ins_addr, (callee, vals) in facts.pushed_arg_callsites.items()],
+            sorted(facts._analyze_endpoints_for_restored_regs()),
+        )
+
+    def test_pyvex_blocks_give_the_same_facts(self):
+        for arch in ("x86_64", "i386", "armel"):
+            with self.subTest(arch=arch):
+                proj = angr.Project(os.path.join(test_location, arch, "fauxware"), auto_load_libs=False)
+                cfg = proj.analyses.CFGFast(normalize=True)
+                funcs = [f for f in cfg.kb.functions.values() if not f.is_simprocedure and not f.is_plt]
+                assert funcs
+                for func in funcs:
+                    direct = proj.analyses.FunctionFactCollector(func, track_arg_uses=True, track_arg_passthru=True)
+                    with mock.patch.object(FactCollector, "_can_lift_directly", return_value=False):
+                        lifted = proj.analyses.FunctionFactCollector(func, track_arg_uses=True, track_arg_passthru=True)
+                    assert self._facts_snapshot(direct) == self._facts_snapshot(lifted), func.name
+
+    def test_vector_constant_on_the_outgoing_stack(self):
+        # pcmpeqd xmm0, xmm0; movdqu [rsp], xmm0; call f; ret; f: ret
+        code = bytes.fromhex("660f76c0f30f7f0424e801000000c3c3")
+        base_addr = 0x400000
+        project = angr.load_shellcode(code, arch="amd64", load_address=base_addr)
+        cfg = project.analyses.CFGFast(
+            normalize=True,
+            regions=[(base_addr, base_addr + len(code))],
+            function_starts=[base_addr],
+            start_at_entry=False,
+            symbols=False,
+            force_smart_scan=False,
+        )
+        facts = project.analyses.FunctionFactCollector(cfg.kb.functions[base_addr], track_arg_passthru=True)
+        assert len(facts.pushed_arg_callsites) == 1
+        callee, vals = next(iter(facts.pushed_arg_callsites.values()))
+        assert callee.addr == base_addr + 15
+        assert (KIND_CONST, 0, (1 << 128) - 1) in vals
+
+    def test_tmps_do_not_carry_over_between_blocks(self):
+        # cmp r0, #0; push {r4, r5}; beq x
+        # x: adds r4, #1; mov r5, r6; eors r6, r7; lsls r4, r4, #1; adds r5, #2; it ne; ldrne r1, [r1];
+        # ldr r2, [r1, #0x40]; bx lr
+        # The conditional load defines a tmp whose number holds a stack pointer in the first block.
+        code = bytes.fromhex("002830b4ffd0013435467e406400023518bf09680a6c7047")
+        base_addr = 0x400000
+        project = angr.load_shellcode(code, arch="armel", load_address=base_addr, thumb=True)
+        cfg = project.analyses.CFGFast(
+            normalize=True,
+            regions=[(base_addr, base_addr + len(code))],
+            function_starts=[base_addr + 1],
+            start_at_entry=False,
+            symbols=False,
+            force_smart_scan=False,
+        )
+        facts = project.analyses.FunctionFactCollector(cfg.kb.functions[base_addr + 1])
+        assert [arg.reg_name for arg in facts.input_args if isinstance(arg, SimRegArg)] == ["r0", "r1"]
+        assert not [arg for arg in facts.input_args if isinstance(arg, SimStackArg)]
 
     def _run_fauxware(self, arch, function_and_cc_list):
         binary_path = os.path.join(test_location, arch, "fauxware")

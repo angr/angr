@@ -1428,7 +1428,7 @@ class TestSSEM128Intrinsics:
 def test_sse_phi_insert_narrowing():
     text = _decompile_asm_func("sse_phi_insert_i386.o", "lane_cmp_phi")
     assert "CmpEQV" not in text and "_INSERT" not in text and "uint128_t" not in text, text
-    assert "a0 != 0.0" in text or "a0 == 0.0" in text, text
+    assert re.search(r"a0 [!=]= 0\.0|0\.0 [!=]= a0", text), text
     assert "a0 * a0" in text, text
 
 
@@ -1528,6 +1528,13 @@ class TestFloat128Arg(unittest.TestCase):
         # scale has a C name, so recovering its calling convention analyzes its call site in accumulate
         text = _decompile_asm_func("float128_arg_amd64.o", "scale", cca=True)
         assert "return a0 * 3.0;" in text, text
+
+
+def test_float_constant_that_looks_like_an_address_is_not_a_symbol_reference():
+    # FLT_MIN + 1.0f: the bit pattern of FLT_MIN is 0x800000, where the loader maps a symbol
+    text = _decompile_scoped(os.path.join(bin_location, "tests", "x86_64", "libm.so.6"), 0x475150)
+    assert "1.1754943508222875e-38f + 1.0f" in text, text
+    assert "_rtld_global_ro" not in text, text
 
 
 if __name__ == "__main__":
@@ -2435,3 +2442,23 @@ def test_double_above_flt_max_narrowed_to_float():
     dec = proj.analyses[Decompiler].prep(fail_fast=True)(cfg.functions[0], cfg=cfg.model)
     assert dec.codegen is not None and dec.codegen.text is not None
     assert "return (float)1e+300;" in dec.codegen.text, dec.codegen.text
+
+
+def test_negated_float_constant_is_not_a_signed_integer():
+    # fldz; fchs under a branch: the negation of a constant was typed as a signed integer, which made the x87
+    # register a long long holding __double_as_longlong(-(0.0))
+    text = _decompile_scoped(os.path.join(bin_location, "tests", "i386", "test_arrays.exe"), 0x40A8EB)
+    assert "double v1;" in text and "long long" not in text, text
+    assert "v1 = -(0.0);" in text and "__double_as_longlong" not in text, text
+
+
+def test_float_accumulator_is_not_named_as_a_pointer_iterator():
+    # node += (double)x in a loop is a sum, not a pointer walking a list
+    path = os.path.join(bin_location, "tests", "x86_64", "decompiler", "decbench_gnutls_cli_O2_noinline")
+    proj = angr.Project(path, auto_load_libs=False)
+    cfg = proj.analyses[CFGFast].prep()(normalize=True)
+    dec = proj.analyses[Decompiler].prep(fail_fast=True)(cfg.functions[0x4130B0], cfg=cfg.model)
+    assert dec.codegen is not None and dec.codegen.text is not None
+    text = dec.codegen.text
+    assert "+= (double)" in text, text
+    assert "double node;" not in text and "double iter;" not in text, text

@@ -33,6 +33,7 @@ from angr.analyses.decompiler.optimization_passes import (
     ITERegionConverter,
     ITESimplifier,
     KnownPatternOutliner,
+    LoopConditionMSERewriter,
     LoweredSwitchSimplifier,
     MipsGpSettingSimplifier,
     ModSimplifier,
@@ -84,6 +85,7 @@ preset_full = DecompilationPreset(
         ReturnDeduplicator,
         CrossJumpReverter,
         FlipBooleanCmp,
+        LoopConditionMSERewriter,
         # Simplify string transformation loops before other inlined string/memory operations use simplified output
         InlinedStringTransformationSimplifier,
         InlinedMemcpySimplifier,

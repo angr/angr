@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import angr
 import angr.ailment.utils
@@ -408,63 +408,3 @@ class IncompleteSwitchCaseNode(BaseNode):
 
     def __repr__(self):
         return f"<IncompleteSwitchCase {self.addr:#x} with {len(self.cases)} cases>"
-
-
-#
-# The following classes are custom AIL statements (not nodes, unfortunately)
-#
-
-if TYPE_CHECKING:
-    from angr.ailment.tagged_object import TaggedObject as _IncompleteSwitchCaseHeadStatementBase
-else:
-    _IncompleteSwitchCaseHeadStatementBase = ailment.statement.Statement
-
-
-class IncompleteSwitchCaseHeadStatement(_IncompleteSwitchCaseHeadStatementBase):
-    """
-    Describes a switch-case head. This is only created by LoweredSwitchSimplifier.
-    """
-
-    __slots__ = ("_case_addrs_str", "addr", "case_addrs", "peephole_optimized", "switch_variable")
-
-    # Mirror the rustlib ``Statement.kind`` slot so downstream code that
-    # dispatches on ``stmt.kind`` doesn't have to fall back to
-    # ``getattr(stmt, "kind", None)``. The chosen tag is distinct from
-    # every rustlib variant so the kind-keyed dispatch sites land in
-    # their default branch.
-    kind = "IncompleteSwitchCaseHead"
-    pykind = "IncompleteSwitchCaseHead"
-
-    def __init__(self, idx, switch_variable, case_addrs, peephole_optimized: bool = False, **kwargs):
-        super().__init__(idx, **kwargs)
-        self.switch_variable = switch_variable
-        # original cmp node, case value | "default", address of the case node, idx of the case node,
-        # address of the next cmp node
-        self.case_addrs: list[tuple[ailment.Block, int | str, int, int, int]] = case_addrs
-        # a string representation of the addresses of all cases, used for hashing
-        self._case_addrs_str = str(sorted([c[0].addr for c in self.case_addrs if c[0] is not None]))
-        self.peephole_optimized = peephole_optimized
-
-    def __repr__(self):
-        return f"SwitchCaseHead: switch {self.switch_variable} with {len(self.case_addrs)} cases"
-
-    def __str__(self):
-        return f"switch ({self.switch_variable!s}): {len(self.case_addrs)} cases"
-
-    __hash__ = ailment.statement.TaggedObject.__hash__
-
-    def _hash_core(self):
-        return stable_hash((IncompleteSwitchCaseHeadStatement, self.idx, self.switch_variable, self._case_addrs_str))
-
-    def replace(self, old_expr, new_expr):  # pylint:disable=unused-argument
-        return self
-
-    @property
-    def depth(self) -> int:
-        return 1
-
-    def likes(self, other):
-        return self == other
-
-    def matches(self, other):
-        return self == other

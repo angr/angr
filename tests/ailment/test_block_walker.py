@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import gc
+import weakref
 from collections import OrderedDict
 
-from angr.ailment import AILBlockRewriter, AILBlockWalker, Block
+from angr.ailment import AILBlockRewriter, AILBlockViewer, AILBlockWalker, Block
 from angr.ailment.expression import (
     Array,
+    BinaryOp,
     ComboRegister,
     Const,
     Expression,
@@ -100,3 +103,45 @@ def test_block_rewriter_rebuilds_rust_ail_expression_containers():
     assert not new_enum.likes(enum)
     assert not new_struct.likes(struct)
     assert new_struct.fields[0].value == 2
+
+
+def _add_block() -> Block:
+    dst = VirtualVariable(3, 1, 32, VirtualVariableCategory.REGISTER, 16)
+    src = BinaryOp(2, "Add", [Const(0, 1, 32), Const(1, 2, 32)])
+    return Block(0x400020, 0, statements=[Assignment(4, dst, src)])
+
+
+def test_block_walker_handler_overrides_keep_defaults():
+    seen = []
+    viewer = AILBlockViewer()
+    viewer.expr_handlers[Const] = lambda expr_idx, expr, stmt_idx, stmt, block: seen.append(expr.value)
+
+    viewer.walk(_add_block())
+
+    # the default BinaryOp handler still recurses into the operands
+    assert seen == [1, 2]
+
+
+def test_block_walker_handler_table_replaces_defaults():
+    seen = []
+    viewer = AILBlockViewer(expr_handlers={Const: lambda expr_idx, expr, stmt_idx, stmt, block: seen.append(expr)})
+
+    viewer.walk(_add_block())
+
+    # BinaryOp has no handler in the passed table, so its operands are not visited
+    assert not seen
+
+
+def test_block_walker_with_overrides_is_freed_without_gc():
+    gc_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        viewer = AILBlockViewer()
+        viewer.expr_handlers[Const] = lambda expr_idx, expr, stmt_idx, stmt, block: None
+        viewer.walk(_add_block())
+        ref = weakref.ref(viewer)
+        del viewer
+        assert ref() is None
+    finally:
+        if gc_enabled:
+            gc.enable()

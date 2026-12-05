@@ -8,16 +8,15 @@ import networkx
 
 from angr.ailment import AILBlockViewer, Block
 from angr.ailment.expression import BinaryOp, Const, Expression, Load, VirtualVariable
-from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label
+from angr.ailment.statement import Assignment, ConditionalJump, IncompleteSwitchCaseHeadStatement, Jump, Label
 from angr.analyses.decompiler.region_simplifiers.switch_cluster_simplifier import SwitchClusterFinder
 from angr.analyses.decompiler.structurer_nodes import (
-    IncompleteSwitchCaseHeadStatement,
     MultiNode,
     SequenceNode,
 )
 from angr.analyses.decompiler.utils import first_nonlabel_nonphi_statement, remove_last_statement
 from angr.analyses.decompiler.variable_map import variable_map_of
-from angr.utils.graph import GraphUtils
+from angr.utils.graph import GraphUtils, immediate_dominators
 from angr.utils.ssa import get_vvar_uselocs
 
 from .optimization_pass import MultipleBlocksException, StructuringOptimizationPass
@@ -159,6 +158,7 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
 
     # TODO: this needs to be updated to support Windows, but detect and disable on MSVC
     PLATFORMS = ["linux"]
+    PROBE_STRUCTURE_ONLY = False
     NAME = "Convert lowered switch-cases (if-else) to switch-cases"
     DESCRIPTION = (
         "Convert lowered switch-cases (if-else) to switch-cases. Only works when the Phoenix structuring "
@@ -458,11 +458,13 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
 
                     # update the block ID in case_addrs
                     last_stmt: IncompleteSwitchCaseHeadStatement = head.statements[-1]
-                    for idx, items in list(enumerate(last_stmt.case_addrs)):
+                    case_addrs = last_stmt.case_addrs
+                    for idx, items in enumerate(case_addrs):
                         cmp_node, case_value, target_addr, target_idx, next_addr = items
                         if target_addr == succ_node.addr and target_idx == succ_node.idx:
                             # update the block ID
-                            last_stmt.case_addrs[idx] = cmp_node, case_value, target_addr, node_copy.idx, next_addr
+                            case_addrs[idx] = cmp_node, case_value, target_addr, node_copy.idx, next_addr
+                    head.statements[-1] = last_stmt.copy_with(case_addrs=case_addrs)
 
                     # update the graph
                     graph_copy.add_edge(head, node_copy)
@@ -904,7 +906,7 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
             entry = next((nn for nn in self._graph if (nn.addr, nn.idx) == self.entry_node_addr), None)
             children: dict[Block, list[Block]] = defaultdict(list)
             if entry is not None:
-                for node, idom in networkx.immediate_dominators(self._graph, entry).items():
+                for node, idom in immediate_dominators(self._graph, entry).items():
                     if node is not idom:
                         children[idom].append(node)
             self._dominator_children_cache = children
@@ -997,7 +999,6 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
                 cond = stmt.condition
                 if (
                     isinstance(cond, BinaryOp)
-                    and not cond.floating_point
                     and isinstance(cond.operands[0], VirtualVariable)
                     and isinstance(cond.operands[1], Const)
                     and cond.operands[1].is_int
@@ -1052,7 +1053,6 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
                 cond = stmt.condition
                 if (
                     isinstance(cond, BinaryOp)
-                    and not cond.floating_point
                     and isinstance(cond.operands[0], VirtualVariable)
                     and isinstance(cond.operands[1], Const)
                     and cond.operands[1].is_int
@@ -1107,7 +1107,6 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
                 cond = stmt.condition
                 if (
                     isinstance(cond, BinaryOp)
-                    and not cond.floating_point
                     and isinstance(cond.operands[0], VirtualVariable)
                     and isinstance(cond.operands[1], Const)
                     and cond.operands[1].is_int
@@ -1182,7 +1181,6 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
                 if (
                     isinstance(cond, BinaryOp)
                     and not cond.signed
-                    and not cond.floating_point
                     and isinstance(cond.operands[0], BinaryOp)
                     and isinstance(cond.operands[1], Const)
                     and cond.operands[1].is_int
@@ -1254,7 +1252,7 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
         ]
 
         # non-default nodes
-        ca_others = {ca[0].addr: ca for ca in ca_others}
+        ca_others = {ca[0].addr: ca for ca in ca_others if ca[0] is not None}
         # extract the AIL block from last_node
         last_block = last_node
         if isinstance(last_block, SequenceNode):
@@ -1266,7 +1264,7 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
 
         while next_node_addr is not None and next_node_addr in ca_others:
             onode, _value, target, target_idx, next_node_addr = ca_others[next_node_addr]
-            onode: Block
+            assert onode is not None
 
             if first_nonlabel_nonphi_statement(onode) is not onode.statements[-1]:
                 onode = onode.copy(statements=[onode.statements[-1]])

@@ -519,7 +519,10 @@ class Balancer:
         old_lhs = cast(BV, truism.args[0])
         new_lhs = cast(BV, old_lhs.args[0])
         old_rhs = cast(BV, truism.args[1])
-        other_adds = old_lhs.args[1:]
+        other_adds = cast(tuple[BV, ...], old_lhs.args[1:])
+        if any(a.cardinality > 1 for a in other_adds):
+            # we bound the difference when a subtrahend has more than one value
+            return truism
         new_rhs = claripy.Add(old_rhs, *other_adds)
         return Bool(truism.op, (new_lhs, new_rhs))
 

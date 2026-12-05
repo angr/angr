@@ -293,6 +293,8 @@ class Decompiler(Analysis):
         self.seq_node: SequenceNode | None = None
         # addresses of the regions whose final structuring failed (see RecursiveStructurer.structuring_failures)
         self.structuring_failures: list[int] = []
+        # The performance counters of the last structuring
+        self.perf_counters: defaultdict[str, int] = defaultdict(int)
         self.unoptimized_ail_graph: networkx.DiGraph | None = None
         self.ail_graph: networkx.DiGraph | None = None
         self.vvar_id_start = None
@@ -688,6 +690,7 @@ class Decompiler(Analysis):
                 **self._recursive_structurer_params,
             )
             self.structuring_failures = rs.structuring_failures
+            self.perf_counters.update(rs.perf_counters)
             self._update_progress(80.0, text="Simplifying regions")
 
             if rs.result is None:
@@ -778,6 +781,9 @@ class Decompiler(Analysis):
                     l.error("LLM refinement failed", exc_info=True)
 
         self._update_progress(95.0, text="Finishing up")
+        # We do not cache the progress callback, which references this Decompiler, or the per-run optimization scratch
+        self.clinic._progress_callback = None
+        self.clinic.optimization_scratch = {}
         if self.update_cache:
             self.kb.decompilations[(self.func.addr, self._flavor)] = self.cache
         self._finish_progress()
@@ -966,6 +972,10 @@ class Decompiler(Analysis):
         global_variables = self.kb.variables["global"]
         for symbol in self.project.loader.main_object.symbols:
             if symbol.type == SymbolType.TYPE_OBJECT:
+                # we do not recreate a global variable that already exists, because we would lose the types that earlier
+                # decompilations inferred for the global variable
+                if global_variables.get_global_variables(symbol.rebased_addr):
+                    continue
                 ident = global_variables.next_variable_ident("global")
                 variable = SimMemoryVariable(symbol.rebased_addr, symbol.size or 1, name=symbol.name, ident=ident)
                 variable.renamed = True

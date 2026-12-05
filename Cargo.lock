@@ -35,13 +35,14 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "ahash"
-version = "0.8.12"
+version = "0.8.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75"
+checksum = "54dae3d1d7b8956f3506c4e999a74e77f932a59153ccf38ab8cf96db74bb9dc0"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
+ "getrandom",
  "once_cell",
+ "serde",
  "version_check",
  "zerocopy",
 ]
@@ -88,6 +89,7 @@ dependencies = [
  "rustc-hash",
  "send_wrapper",
  "serde",
+ "strum",
  "target-lexicon",
  "tempfile",
  "thiserror",
@@ -765,25 +767,15 @@ dependencies = [
 
 [[package]]
 name = "getrandom"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
-dependencies = [
- "cfg-if",
- "libc",
- "r-efi 5.3.0",
- "wasip2",
-]
-
-[[package]]
-name = "getrandom"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
- "r-efi 6.0.0",
+ "r-efi",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -879,7 +871,7 @@ dependencies = [
 [[package]]
 name = "icicle-cpu"
 version = "0.2.0"
-source = "git+https://github.com/icicle-emu/icicle-emu.git?rev=03175e898f2a81be4c13cc2bdc023f487b77a0e0#03175e898f2a81be4c13cc2bdc023f487b77a0e0"
+source = "git+https://github.com/angr/icicle-emu.git?rev=be05dfe5ee5a4f725c504931dcecc84c299d741c#be05dfe5ee5a4f725c504931dcecc84c299d741c"
 dependencies = [
  "addr2line 0.27.1",
  "ahash",
@@ -899,7 +891,7 @@ dependencies = [
 [[package]]
 name = "icicle-fuzzing"
 version = "0.1.0"
-source = "git+https://github.com/icicle-emu/icicle-emu.git?rev=03175e898f2a81be4c13cc2bdc023f487b77a0e0#03175e898f2a81be4c13cc2bdc023f487b77a0e0"
+source = "git+https://github.com/angr/icicle-emu.git?rev=be05dfe5ee5a4f725c504931dcecc84c299d741c#be05dfe5ee5a4f725c504931dcecc84c299d741c"
 dependencies = [
  "ahash",
  "anyhow",
@@ -919,7 +911,7 @@ dependencies = [
 [[package]]
 name = "icicle-jit"
 version = "0.3.0"
-source = "git+https://github.com/icicle-emu/icicle-emu.git?rev=03175e898f2a81be4c13cc2bdc023f487b77a0e0#03175e898f2a81be4c13cc2bdc023f487b77a0e0"
+source = "git+https://github.com/angr/icicle-emu.git?rev=be05dfe5ee5a4f725c504931dcecc84c299d741c#be05dfe5ee5a4f725c504931dcecc84c299d741c"
 dependencies = [
  "ahash",
  "bitflags 2.13.2",
@@ -939,7 +931,7 @@ dependencies = [
 [[package]]
 name = "icicle-linux"
 version = "0.1.0"
-source = "git+https://github.com/icicle-emu/icicle-emu.git?rev=03175e898f2a81be4c13cc2bdc023f487b77a0e0#03175e898f2a81be4c13cc2bdc023f487b77a0e0"
+source = "git+https://github.com/angr/icicle-emu.git?rev=be05dfe5ee5a4f725c504931dcecc84c299d741c#be05dfe5ee5a4f725c504931dcecc84c299d741c"
 dependencies = [
  "bitflags 2.13.2",
  "bstr",
@@ -955,7 +947,7 @@ dependencies = [
 [[package]]
 name = "icicle-mem"
 version = "0.3.0"
-source = "git+https://github.com/icicle-emu/icicle-emu.git?rev=03175e898f2a81be4c13cc2bdc023f487b77a0e0#03175e898f2a81be4c13cc2bdc023f487b77a0e0"
+source = "git+https://github.com/angr/icicle-emu.git?rev=be05dfe5ee5a4f725c504931dcecc84c299d741c#be05dfe5ee5a4f725c504931dcecc84c299d741c"
 dependencies = [
  "ahash",
  "tracing",
@@ -964,7 +956,7 @@ dependencies = [
 [[package]]
 name = "icicle-vm"
 version = "0.3.0"
-source = "git+https://github.com/icicle-emu/icicle-emu.git?rev=03175e898f2a81be4c13cc2bdc023f487b77a0e0#03175e898f2a81be4c13cc2bdc023f487b77a0e0"
+source = "git+https://github.com/angr/icicle-emu.git?rev=be05dfe5ee5a4f725c504931dcecc84c299d741c#be05dfe5ee5a4f725c504931dcecc84c299d741c"
 dependencies = [
  "anyhow",
  "icicle-cpu",
@@ -1443,7 +1435,7 @@ dependencies = [
 [[package]]
 name = "pcode"
 version = "0.2.0"
-source = "git+https://github.com/icicle-emu/icicle-emu.git?rev=03175e898f2a81be4c13cc2bdc023f487b77a0e0#03175e898f2a81be4c13cc2bdc023f487b77a0e0"
+source = "git+https://github.com/angr/icicle-emu.git?rev=be05dfe5ee5a4f725c504931dcecc84c299d741c#be05dfe5ee5a4f725c504931dcecc84c299d741c"
 
 [[package]]
 name = "petgraph"
@@ -1487,9 +1479,9 @@ checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
 
 [[package]]
 name = "postcard"
-version = "1.1.3"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6764c3b5dd454e283a30e6dfe78e9b31096d9e32036b5d1eaac7a6119ccb9a24"
+checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
 dependencies = [
  "cobs",
  "embedded-io 0.4.0",
@@ -1601,12 +1593,6 @@ dependencies = [
 
 [[package]]
 name = "r-efi"
-version = "5.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
-
-[[package]]
-name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
@@ -1619,9 +1605,9 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "rangemap"
-version = "1.8.0"
+version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a611d15b50743feb4c76b7d03edcb0e64f399c26961e4efe6975bc398be6aa3d"
+checksum = "f2d43a8c8c74056248124068fde0df374d1ddf9039e747d190f01c36faeaab08"
 
 [[package]]
 name = "redox_syscall"
@@ -1903,7 +1889,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 [[package]]
 name = "sleigh-compile"
 version = "0.3.0"
-source = "git+https://github.com/icicle-emu/icicle-emu.git?rev=03175e898f2a81be4c13cc2bdc023f487b77a0e0#03175e898f2a81be4c13cc2bdc023f487b77a0e0"
+source = "git+https://github.com/angr/icicle-emu.git?rev=be05dfe5ee5a4f725c504931dcecc84c299d741c#be05dfe5ee5a4f725c504931dcecc84c299d741c"
 dependencies = [
  "pcode",
  "serde",
@@ -1916,12 +1902,12 @@ dependencies = [
 [[package]]
 name = "sleigh-parse"
 version = "0.3.0"
-source = "git+https://github.com/icicle-emu/icicle-emu.git?rev=03175e898f2a81be4c13cc2bdc023f487b77a0e0#03175e898f2a81be4c13cc2bdc023f487b77a0e0"
+source = "git+https://github.com/angr/icicle-emu.git?rev=be05dfe5ee5a4f725c504931dcecc84c299d741c#be05dfe5ee5a4f725c504931dcecc84c299d741c"
 
 [[package]]
 name = "sleigh-runtime"
 version = "0.1.0"
-source = "git+https://github.com/icicle-emu/icicle-emu.git?rev=03175e898f2a81be4c13cc2bdc023f487b77a0e0#03175e898f2a81be4c13cc2bdc023f487b77a0e0"
+source = "git+https://github.com/angr/icicle-emu.git?rev=be05dfe5ee5a4f725c504931dcecc84c299d741c#be05dfe5ee5a4f725c504931dcecc84c299d741c"
 dependencies = [
  "ahash",
  "pcode",
@@ -1948,6 +1934,27 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "strum"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9628de9b8791db39ceda2b119bbe13134770b56c138ec1d3af810d045c04f9bd"
+dependencies = [
+ "strum_macros",
+]
+
+[[package]]
+name = "strum_macros"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab85eea0270ee17587ed4156089e10b9e6880ee688791d45a905f5b1ca36f664"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "syn"
@@ -1994,7 +2001,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -2133,7 +2140,7 @@ version = "1.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cefc03fd367c0c6d4305de1b312cf00248c4114f4a0418ce6a6af769e3b0bd9"
 dependencies = [
- "getrandom 0.4.3",
+ "getrandom",
  "js-sys",
  "serde_core",
  "wasm-bindgen",
@@ -2158,15 +2165,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09ac3b126d3914f9849036f826e054cbabdc8519970b8998ddaf3b5bd3c65f11"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "wasip2"
-version = "1.0.4+wasi-0.2.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b67efb37e106e55ce722a510d6b5f9c17f083e5fc79afc2badeb12cc313d9487"
-dependencies = [
- "wit-bindgen",
 ]
 
 [[package]]
@@ -2481,12 +2479,6 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
-
-[[package]]
-name = "wit-bindgen"
-version = "0.57.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "xml"

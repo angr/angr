@@ -272,7 +272,7 @@ fn op_repr(
 }
 
 /// Renders `ast` and, unless `inner`, wraps it in `<SORT ...>`.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn render(
     ast: &AstRef<'static>,
     max_depth: Option<usize>,

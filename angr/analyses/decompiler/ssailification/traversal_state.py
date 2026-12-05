@@ -51,7 +51,7 @@ class TraversalState:
         stackvar_bases: IntervalMapCOW[tuple[int, int]] | None = None,
         register_bases: MutableMapping[int, tuple[int, int]] | None = None,
         stackvar_defs: IntervalMapCOW[set[Def]] | None = None,
-        register_defs: MutableMapping[int, set[Def]] | None = None,
+        register_defs: MutableMapping[int, frozenset[Def]] | None = None,
         pending_ptr_defines_nonlocal_live: set[int] | None = None,
     ):
         self.arch = arch
@@ -86,7 +86,10 @@ class TraversalState:
         self.stackvar_defs: IntervalMapCOW[set[Def]] = (
             IntervalMapCOW() if stackvar_defs is None else stackvar_defs.copy()
         )
-        self.register_defs = defaultdict(set, {} if register_defs is None else register_defs)
+        # A dict of register byte offsets -> reaching defs. Copies of a state share the frozensets, so we never mutate them.
+        self.register_defs: defaultdict[int, frozenset[Def]] = defaultdict(
+            frozenset, {} if register_defs is None else register_defs
+        )
 
     def stackvar_unify(self, offset: int, size: int) -> tuple[int, int, set[int]]:
         lo, hi = offset, offset + size
@@ -134,20 +137,28 @@ class TraversalState:
         return (final_offset, final_size, popped)
 
     def copy(self) -> TraversalState:
-        return TraversalState(
-            self.arch,
-            self.func,
-            # these get copied
-            live_registers=self.live_registers,
-            live_stackvars=self.live_stackvars,
-            register_blackout=self.register_blackout,
-            live_vvars=self.live_vvars,
-            pending_ptr_defines_nonlocal_live=set(self.pending_ptr_defines_nonlocal_live),
-            stackvar_bases=self.stackvar_bases,
-            stackvar_defs=self.stackvar_defs,
-            register_bases=dict(self.register_bases),
-            register_defs={k: set(v) for k, v in self.register_defs.items()},
-        )
+        o = TraversalState.__new__(TraversalState)
+        o.arch = self.arch
+        o.func = self.func
+        o.register_blackout = self.register_blackout.copy()
+        o.live_registers = self.live_registers.copy()
+        o.live_stackvars = self.live_stackvars.copy()
+        o.live_vvars = self.live_vvars.copy()
+        o.live_tmps = defaultdict(set)
+        o.stackvar_bases = self.stackvar_bases.copy()
+        o.register_bases = dict(self.register_bases)
+        o.pending_ptr_defines = {}
+        o.pending_ptr_defines_nonlocal_live = set(self.pending_ptr_defines_nonlocal_live)
+        o.stackvar_defs = self.stackvar_defs.copy()
+        o.register_defs = self.register_defs.copy()
+        return o
+
+    def reset_block_locals(self) -> None:
+        """
+        Clear the per-block data of the state so that we can process the state in place.
+        """
+        self.live_tmps = defaultdict(set)
+        self.pending_ptr_defines = {}
 
     def merge(self, *others: TraversalState) -> bool:
         merge_occurred = False
@@ -229,11 +240,12 @@ class TraversalState:
                     self.stackvar_defs.assign(glo, ghi, set(d))
                     merge_occurred |= bool(d)
 
+            register_defs = self.register_defs
             for k, d in o.register_defs.items():
-                dst = self.register_defs[k]
-                old_len = len(dst)
-                dst.update(d)
-                merge_occurred |= len(dst) > old_len
+                dst = register_defs[k]
+                if not d <= dst:
+                    register_defs[k] = dst | d
+                    merge_occurred = True
 
             old_len = len(self.pending_ptr_defines_nonlocal_live)
             self.pending_ptr_defines_nonlocal_live.update(o.pending_ptr_defines_nonlocal_live)

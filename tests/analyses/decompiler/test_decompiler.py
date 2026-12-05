@@ -40,6 +40,7 @@ from angr.analyses.decompiler.optimization_passes import (
     DuplicationReverter,
     InlinedStringTransformationSimplifier,
     ITERegionConverter,
+    LoopConditionMSERewriter,
     LoweredSwitchSimplifier,
     ReturnDuplicatorHigh,
     ReturnDuplicatorLow,
@@ -4627,8 +4628,10 @@ class TestDecompiler(unittest.TestCase):
         f = cfg.functions["read_char"]
 
         # disable eager returns simplifier
+        # we also disable LoopConditionMSERewriter because this test checks the loop condition that the structurer
+        # creates
         all_optimization_passes = DECOMPILATION_PRESETS["full"].get_optimization_passes(
-            "AMD64", "linux", disable_opts=DUPLICATING_OPTS
+            "AMD64", "linux", disable_opts=[*DUPLICATING_OPTS, LoopConditionMSERewriter]
         )
         return p, cfg, f, all_optimization_passes
 
@@ -4931,7 +4934,7 @@ class TestDecompiler(unittest.TestCase):
             assert second_good_if.start() == all_if_stmts[1].start()
 
             # ensure the memory read exists
-            mem_read = re.search(r"\*\(int \*\)&\w+ == 1", text)
+            mem_read = re.search(r"\bg_[0-9a-f]+ == 1", text)
             assert mem_read is not None
 
     def _setup_ifelseflatten_certtool_common(self):
@@ -7045,6 +7048,29 @@ class TestDecompiler(unittest.TestCase):
         assert the_line is not None
         assert the_line.count(",") == 2
 
+    def test_decompiling_security_cookie_preserves_return_value(self):
+        bin_path = os.path.join(
+            test_location, "i386", "windows", "48460c9633d06cad3e3b41c87de04177d129906610c5bbdebc7507a211100e98_altered"
+        )
+        proj, cfg = load_project_with_scoped_cfg(
+            bin_path,
+            0x4113F0,
+            extra_func_addrs=(0x411DB8,),
+            window=0x100,
+            expand_call_tree=False,
+            project_kwargs={"auto_load_libs": False},
+            cfg_kwargs={"data_references": True},
+        )
+        func = proj.kb.functions[0x4113F0]
+        dec = proj.analyses.Decompiler(func, cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+
+        assert not dec.errors
+        assert "security_check_cookie" not in dec.codegen.text
+        return_expressions = set(re.findall(r"\breturn\s+([^;]+);", dec.codegen.text))
+        assert return_expressions == {"0", "1"}
+
     def test_regs_preserved_across_syscalls(self, decompiler_options=None):
         bin_path = os.path.join(test_location, "x86_64", "decompiler", "regs_preserved_across_syscalls")
         proj = angr.Project(bin_path, auto_load_libs=False)
@@ -7352,10 +7378,12 @@ class TestDecompiler(unittest.TestCase):
         # mrs/msr basepri are lifted by pyvex's ARM gym lifter, not libVEX
         bin_path = os.path.join(test_location, "armel", "nuttx_cortexm_stripped")
 
-        def _decompile():
+        def _decompile(disable_opts=None):
             proj = angr.Project(bin_path, auto_load_libs=False)
             cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x8003134, 0x80031B0)], function_starts=[0x8003135])
-            dec = proj.analyses.Decompiler(proj.kb.functions[0x8003135], cfg=cfg.model, options=decompiler_options)
+            dec = proj.analyses.Decompiler(
+                proj.kb.functions[0x8003135], cfg=cfg.model, options=decompiler_options, disable_opts=disable_opts
+            )
             assert dec.codegen is not None and dec.codegen.text is not None
             print_decompilation_result(dec)
             return dec.codegen.text
@@ -7367,14 +7395,14 @@ class TestDecompiler(unittest.TestCase):
         assert "field_20c" in text
 
         # with the raw libVEX lift, a dirty statement lands in a loop-condition comma expression; it must render
-        # without a statement terminator
+        # without a statement terminator. we disable LoopConditionMSERewriter to keep the comma expression
         orig_convert_vex = Clinic._convert_vex  # pylint: disable=protected-access
 
         def _raw_convert_vex(self, block):
             return self._convert_vex_fast(block) or orig_convert_vex(self, block)
 
         with mock.patch.object(Clinic, "_convert_vex", _raw_convert_vex):
-            text = _decompile()
+            text = _decompile(disable_opts=[LoopConditionMSERewriter])
         assert "__unsupported_jumpkind_Ijk_NoDecode(), " in text
         assert "__unsupported_jumpkind_Ijk_NoDecode();\n," not in text
 

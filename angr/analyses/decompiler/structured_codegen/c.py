@@ -18,6 +18,7 @@ from angr.ailment import Block, Expr, Stmt, Tmp
 from angr.ailment.block_walker import _dispatch_key
 from angr.ailment.constant import UNDETERMINED_SIZE
 from angr.ailment.expression import BinaryOp, StackBaseOffset
+from angr.ailment.statement import IncompleteSwitchCaseHeadStatement
 from angr.ailment.utils import is_lsb_extract
 from angr.analyses.analysis import Analysis, register_analysis
 from angr.analyses.decompiler.notes.deobfuscated_strings import DeobfuscatedStringsNote
@@ -32,7 +33,6 @@ from angr.analyses.decompiler.structurer_nodes import (
     ConditionalBreakNode,
     ConditionNode,
     ContinueNode,
-    IncompleteSwitchCaseHeadStatement,
     IncompleteSwitchCaseNode,
     LoopNode,
     SequenceNode,
@@ -142,7 +142,7 @@ type RenderResult = tuple[str, PositionMapping, PositionMapping, InstructionMapp
 
 INDENT_DELTA = 4
 
-_ORDER_CMP_OPS = frozenset({"CmpLT", "CmpLE", "CmpGT", "CmpGE"})
+_SIGNED_INT_OPS = frozenset({"CmpLT", "CmpLE", "CmpGT", "CmpGE", "Div", "Mod"})
 _INT_TYPES = (SimTypeInt, SimTypeChar, SimTypeNum)
 _FP_TYPES_BY_BITS: dict[int, type[SimTypeFloat]] = {
     32: SimTypeFloat,
@@ -226,7 +226,7 @@ def int_operand_signedness(expr: CExpression) -> bool | None:
     """
     if isinstance(expr, CConstant):
         return None
-    if isinstance(expr, CBinaryOp) and expr.op in {"Add", "Sub", "Mul", "And", "Or", "Xor", "Shl"}:
+    if isinstance(expr, CBinaryOp) and expr.op in {"Add", "Sub", "Mul", "Div", "Mod", "And", "Or", "Xor", "Shl"}:
         lhs = int_operand_signedness(expr.lhs)
         rhs = int_operand_signedness(expr.rhs)
         if lhs is None:
@@ -999,6 +999,15 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
             for v in self.codegen.cexterns:
                 if v.variable in self.variables_in_use and v.type is not None:
                     _recursively_collect_referenced_structs(v.type, referenced)
+
+        # Remaining types:
+        # - Type casts
+        # - Typed constants (e.g. the NULL stored in a pointer-to-struct field)
+        if self.statements is not None:
+            collector = ExpressionTypeCollector()
+            collector.handle(self.statements)
+            for ty in collector.types:
+                _recursively_collect_referenced_structs(ty, referenced)
 
         return referenced
 
@@ -1800,6 +1809,10 @@ class CAssignment(CStatement):
             "Sub": "-",
             "Mul": "*",
             "Div": "/",
+            "AddF": "+",
+            "SubF": "-",
+            "MulF": "*",
+            "DivF": "/",
             "And": "&",
             "Xor": "^",
             "Or": "|",
@@ -1807,7 +1820,7 @@ class CAssignment(CStatement):
             "Shl": "<<",
             "Sar": ">>",
         }
-        commutative_ops = {"Add", "Mul", "And", "Xor", "Or"}
+        commutative_ops = {"Add", "Mul", "AddF", "MulF", "And", "Xor", "Or"}
 
         compound_expr_rhs = None
         if (
@@ -2377,12 +2390,14 @@ class CUnaryOp(CExpression, UnaryOpNode):
         OP_MAP = {
             "Not": self._c_repr_chunks_not,
             "Neg": self._c_repr_chunks_neg,
+            "NegF": self._c_repr_chunks_neg,
             "BitwiseNeg": self._c_repr_chunks_bitwiseneg,
             "Reference": self._c_repr_chunks_reference,
             "Dereference": self._c_repr_chunks_dereference,
             "Clz": self._c_repr_chunks_clz,
             "ClzNat": self._c_repr_chunks_clz,  # libVEX 3.27+ name for the zero-defined scalar Clz
             "Abs": self._c_repr_chunks_libm,
+            "AbsF": self._c_repr_chunks_libm,
             "Sqrt": self._c_repr_chunks_libm,
             "Sin": self._c_repr_chunks_libm,
             "Cos": self._c_repr_chunks_libm,
@@ -2411,6 +2426,7 @@ class CUnaryOp(CExpression, UnaryOpNode):
     # libm function per AIL op; the "f" variant is picked for float-typed operands
     _LIBM_FUNCS = {
         "Abs": "fabs",
+        "AbsF": "fabs",
         "Sqrt": "sqrt",
         "Sin": "sin",
         "Cos": "cos",
@@ -2505,7 +2521,27 @@ class CUnaryOp(CExpression, UnaryOpNode):
 
 
 _NON_ASSOCIATIVE_OPS = frozenset(
-    {"Sub", "Div", "Shl", "Shr", "Sar", "CmpEQ", "CmpNE", "CmpLE", "CmpLT", "CmpGT", "CmpGE"}
+    {
+        "Sub",
+        "Div",
+        "Shl",
+        "Shr",
+        "Sar",
+        "CmpEQ",
+        "CmpNE",
+        "CmpLE",
+        "CmpLT",
+        "CmpGT",
+        "CmpGE",
+        "SubF",
+        "DivF",
+        "CmpEQF",
+        "CmpNEF",
+        "CmpLEF",
+        "CmpLTF",
+        "CmpGTF",
+        "CmpGEF",
+    }
 )
 
 
@@ -2522,7 +2558,7 @@ class CBinaryOp(CExpression, BinaryOpNode):
         self.op = op
         self.lhs = lhs
         self.rhs = rhs
-        # signedness of an integer ordering compare; None when unknown
+        # signedness of an integer ordering compare, division, or remainder; None when unknown
         self.signed = signed
         self._cstyle_null_cmp = self.codegen.cstyle_null_cmp
 
@@ -2614,11 +2650,11 @@ class CBinaryOp(CExpression, BinaryOpNode):
             ["Or"],
             ["Xor"],
             ["And"],
-            ["CmpEQ", "CmpNE"],
-            ["CmpLE", "CmpLT", "CmpGT", "CmpGE"],
+            ["CmpEQ", "CmpNE", "CmpEQF", "CmpNEF"],
+            ["CmpLE", "CmpLT", "CmpGT", "CmpGE", "CmpLEF", "CmpLTF", "CmpGTF", "CmpGEF"],
             ["Shl", "Shr", "Sar"],
-            ["Add", "Sub"],
-            ["Mul", "Div"],
+            ["Add", "Sub", "AddF", "SubF"],
+            ["Mul", "Div", "MulF", "DivF"],
             ["SBorrow", "SCarry", "Carry"],
             # highest precedence
         ]
@@ -2658,6 +2694,16 @@ class CBinaryOp(CExpression, BinaryOpNode):
             "CmpGEs": self._c_repr_chunks_cmpge,
             "CmpEQ": self._c_repr_chunks_cmpeq,
             "CmpNE": self._c_repr_chunks_cmpne,
+            "AddF": self._c_repr_chunks_add,
+            "SubF": self._c_repr_chunks_sub,
+            "MulF": self._c_repr_chunks_mul,
+            "DivF": self._c_repr_chunks_div,
+            "CmpLEF": self._c_repr_chunks_cmple,
+            "CmpLTF": self._c_repr_chunks_cmplt,
+            "CmpGTF": self._c_repr_chunks_cmpgt,
+            "CmpGEF": self._c_repr_chunks_cmpge,
+            "CmpEQF": self._c_repr_chunks_cmpeq,
+            "CmpNEF": self._c_repr_chunks_cmpne,
             "Concat": self._c_repr_chunks_concat,
             "Rol": self._c_repr_chunks_rol,
             "Ror": self._c_repr_chunks_ror,
@@ -2930,9 +2976,9 @@ def prefix_unary_operand_needs_parens(operand: CExpression, op: str) -> bool:
     -(-x) and ~(~x) keep their parentheses.
     Everything else (binops or an expression class with no known precedence) keeps parentheses.
     """
-    if isinstance(operand, CUnaryOp) and operand.op == op and op in {"Neg", "BitwiseNeg"}:
+    if isinstance(operand, CUnaryOp) and operand.op == op and op in {"Neg", "NegF", "BitwiseNeg"}:
         return True
-    if op == "Neg" and isinstance(operand, CConstant):
+    if op in {"Neg", "NegF"} and isinstance(operand, CConstant):
         return True
     return not isinstance(
         operand,
@@ -4382,6 +4428,22 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
 
         base_expr = expr.operand if isinstance(expr, CUnaryOp) and expr.op == "Reference" else None
 
+        if isinstance(base_type, SimTypeArray) and base_type.length is None and base_type.elem_type.size:
+            # An unknown-length array does not have a size, so we index it using its element size
+            elem_bytes = base_type.elem_type.size // self.project.arch.byte_width or 1
+            index, remainder = divmod(offset, elem_bytes)
+            result = CUnaryOp(
+                "Reference",
+                CIndexedVariable(
+                    base_expr or expr,
+                    CConstant(index, SimTypeInt(), codegen=self),
+                    variable_type=base_type.elem_type,
+                    codegen=self,
+                ),
+                codegen=self,
+            )
+            return self._access_constant_offset(result, remainder, data_type, lvalue, renegotiate_type)
+
         if offset == 0:
             data_type = renegotiate_type(data_type, base_type)
             if type_equals(base_type, data_type) or (
@@ -5478,9 +5540,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                 offset = self._variable_map.variable_offset(expr) or 0
 
             assert type(offset) is int  # I refuse to deal with the alternative
-            result = self._access_constant_offset(
-                CUnaryOp("Reference", cvar, codegen=self), offset, ty, False, negotiate
-            )
+            result = self._access_constant_offset(self._get_variable_reference(cvar), offset, ty, False, negotiate)
         else:
             addr_expr = self._handle(expr.addr)
             result = self._access(addr_expr, ty, False, negotiate)
@@ -5639,7 +5699,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         if expr.op == "Reference" and isinstance(operand, CUnaryOp) and operand.op == "Dereference":
             # cancel out
             return operand.operand
-        if expr.op in {"Neg", "Not"} and not expr.floating_point:
+        if expr.op in {"Neg", "Not"}:
             operand = self._fp_operand_bits(operand, expr.operand.bits)
         return CUnaryOp(
             expr.op,
@@ -5707,10 +5767,10 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         if sse is not None:
             return sse
 
-        if expr.floating_point and expr.op in {"CmpEQ", "CmpNE"} and expr.operands[0].likes(expr.operands[1]):
+        if expr.op in {"CmpEQF", "CmpNEF"} and expr.operands[0].likes(expr.operands[1]):
             # the self-compare is the NaN test
             isnan = self._handle(Expr.Call(expr.idx, "isnan", args=[expr.operands[0]], bits=expr.bits, **expr.tags))
-            if expr.op == "CmpNE":
+            if expr.op == "CmpNEF":
                 return isnan
             return CUnaryOp("Not", isnan, tags=expr.tags, codegen=self)
 
@@ -5719,7 +5779,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             if round_op is not None:
                 return CUnaryOp(round_op, self._handle(expr.operands[1]), tags=expr.tags, codegen=self)
 
-        if expr.floating_point and expr.vector_count is None:
+        if expr.op in Expr.FLOAT_OPS and expr.vector_count is None:
             # an FP operation reads its operands as FP values of their own width; constants keep _fp_constant
             lhs = self._handle(expr.operands[0], type_=self._fp_operand_type(expr.operands[0]))
             rhs_type = None if expr.op == "Scale" else self._fp_operand_type(expr.operands[1])
@@ -5728,7 +5788,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             lhs = self._handle(expr.operands[0])
             rhs = self._handle(expr.operands[1], likely_signed=expr.op not in {"And", "Or"})
 
-        if expr.floating_point:
+        if expr.op in Expr.FLOAT_OPS:
             scalar = expr.vector_count is None
             lhs = self._fp_view_of_int_lvalue(self._fp_constant(lhs, expr.operands[0], scalar), expr.operands[0].bits)
             if expr.op != "Scale":  # ldexp's exponent operand is an integer
@@ -5740,27 +5800,26 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             lhs = self._fp_operand_bits(lhs, expr.operands[0].bits)
             rhs = self._fp_operand_bits(rhs, expr.operands[1].bits)
 
-        cmp_signed = None
-        if expr.op in _ORDER_CMP_OPS and not expr.floating_point:
-            cmp_signed = expr.signed
+        op_signed = None
+        if expr.op in _SIGNED_INT_OPS:
+            op_signed = expr.signed
             bits = expr.operands[0].bits
-            lhs = self._compare_operand(lhs, bits, cmp_signed)
-            rhs = self._compare_operand(rhs, bits, cmp_signed)
+            lhs = self._signed_operand(lhs, bits, op_signed)
+            rhs = self._signed_operand(rhs, bits, op_signed)
 
         return CBinaryOp(
             expr.op,
             lhs,
             rhs,
-            signed=cmp_signed,
+            signed=op_signed,
             tags=expr.tags,
             codegen=self,
             collapsed=expr.depth > self.binop_depth_cutoff,
         )
 
-    def _compare_operand(self, operand: CExpression, bits: int, signed: bool) -> CExpression:
+    def _signed_operand(self, operand: CExpression, bits: int, signed: bool) -> CExpression:
         """
-        Make an operand of an integer ordering compare read with the compare's signedness: retype constants (so
-        0x80000058 prints as -2147483560 under a signed compare) and cast same-width variables of the other signedness.
+        Retype constants and cast same-width variables to preserve an integer operation's signedness.
         """
         ws = int_width_and_signedness(unpack_typeref(operand.type))
         if ws is None or ws[0] != bits:
@@ -5784,7 +5843,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         if isinstance(operand, CTypeCast):
             inner_ws = int_width_and_signedness(unpack_typeref(operand.src_type))
             if inner_ws is not None and inner_ws[0] == bits and int_operand_signedness(operand.expr) == signed:
-                # (unsigned int)x with int x under a signed compare: drop the cast
+                # (unsigned int)x with int x under a signed operation: drop the cast
                 return operand.expr
         return CTypeCast(None, self.default_simtype_from_bits(bits, signed=signed), operand, codegen=self)
 
@@ -5799,7 +5858,12 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         child = self._handle(expr.operand)
         if expr.from_type == Expr.ConvertType.TYPE_FP:
             child = self._fp_view_of_int_lvalue(child, expr.operand.bits)
-        if expr.from_bits == 1 and expr.to_bits > 1 and isinstance(child, CBinaryOp) and child.op == "CmpNE":
+        if (
+            expr.from_bits == 1
+            and expr.to_bits > 1
+            and isinstance(child, CBinaryOp)
+            and child.op in {"CmpNE", "CmpNEF"}
+        ):
             # a bool used as an integer value: `x != 0` must not be shortened to `x`
             child._cstyle_null_cmp = False
 
@@ -6277,6 +6341,23 @@ class CStructuredCodeWalker:
         return obj
 
 
+class ExpressionTypeCollector(CStructuredCodeWalker):
+    """Collect types from C expressions."""
+
+    def __init__(self):
+        self.types: list = []
+
+    def handle_CTypeCast(self, obj: CTypeCast):
+        self.types.append(obj.dst_type)
+        return super().handle_CTypeCast(obj)
+
+    def handle_CConstant(self, obj: CConstant):
+        ty = obj.type
+        if ty is not None:
+            self.types.append(ty)
+        return obj
+
+
 class MakeTypecastsImplicit(CStructuredCodeWalker):
     @classmethod
     def collapse(cls, dst_ty: SimType, child: CExpression) -> CExpression:
@@ -6325,28 +6406,28 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         return super().handle_CReturn(obj)
 
     @staticmethod
-    def _is_compare_sign_cast(obj: CBinaryOp, operand: CExpression) -> bool:
-        # a cast that makes an ordering-compare operand read with the compare's signedness
+    def _is_operand_sign_cast(obj: CBinaryOp, operand: CExpression) -> bool:
+        # a cast that makes an operand read with the operation's signedness
         if obj.signed is None or not isinstance(operand, CTypeCast) or not is_sign_fixing_cast(operand):
             return False
         d = int_width_and_signedness(operand.dst_type)
         return d is not None and d[1] == obj.signed
 
-    def _handle_compare_operand(self, obj: CBinaryOp, operand: CExpression) -> CExpression:
-        if self._is_compare_sign_cast(obj, operand):
+    def _handle_signed_operand(self, obj: CBinaryOp, operand: CExpression) -> CExpression:
+        if self._is_operand_sign_cast(obj, operand):
             assert isinstance(operand, CTypeCast)
             operand.expr = self.collapse(operand.dst_type, self.handle(operand.expr))
             if operand.expr.type is not None:
                 operand.src_type = operand.expr.type
-            if self._is_compare_sign_cast(obj, operand):
+            if self._is_operand_sign_cast(obj, operand):
                 return operand
             return self._collapse_cast(operand, under_fp_cast=False)
         return self.handle(operand)
 
     def handle_CBinaryOp(self, obj: CBinaryOp):
         if obj.signed is not None:
-            obj.lhs = self._handle_compare_operand(obj, obj.lhs)
-            obj.rhs = self._handle_compare_operand(obj, obj.rhs)
+            obj.lhs = self._handle_signed_operand(obj, obj.lhs)
+            obj.rhs = self._handle_signed_operand(obj, obj.rhs)
         else:
             obj = super().handle_CBinaryOp(obj)
         while True:
@@ -6354,7 +6435,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             assert obj.rhs.type is not None and new_lhs.type is not None
             if (
                 new_lhs is not obj.lhs
-                and not self._is_compare_sign_cast(obj, obj.lhs)
+                and not self._is_operand_sign_cast(obj, obj.lhs)
                 and CBinaryOp.compute_common_type(obj.op, new_lhs.type, obj.rhs.type) == obj.common_type
             ):
                 obj.lhs = new_lhs
@@ -6363,7 +6444,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
                 assert new_rhs.type is not None and obj.lhs.type is not None
                 if (
                     new_rhs is not obj.rhs
-                    and not self._is_compare_sign_cast(obj, obj.rhs)
+                    and not self._is_operand_sign_cast(obj, obj.rhs)
                     and CBinaryOp.compute_common_type(obj.op, obj.lhs.type, new_rhs.type) == obj.common_type
                 ):
                     obj.rhs = new_rhs

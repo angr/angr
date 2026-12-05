@@ -108,6 +108,16 @@ class VariableRecoveryBase(Analysis):
         self._instates: dict[Any, VariableRecoveryStateBase] = {}
         self._dominance_frontiers = None
         self.vvar_to_vvar = vvar_to_vvar
+        # The pointer arguments that are observed at call sites. The key is the type variable of the argument expression
+        # in the caller. Each entry has the address of the callee, the argument index, the argument type in the
+        # prototype of the callee, and the SSA ID of the argument value. The SSA ID is None when the argument is not a
+        # virtual variable. Cross-function type inference uses these observations.
+        self.arg_struct_observations: defaultdict[TypeVariable, list[tuple[int, int, Any, int | None]]] = defaultdict(
+            list
+        )
+        # The type variables of values that are passed to a typed pointer parameter of a callee with a fixed prototype.
+        # A `void *` parameter is not a typed pointer parameter.
+        self.arg_typed_sink_typevars: set[TypeVariable] = set()
 
     #
     # Public methods

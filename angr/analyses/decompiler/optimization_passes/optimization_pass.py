@@ -497,6 +497,7 @@ class StructuringOptimizationPass(OptimizationPass):
     PLATFORMS = None
     STRUCTURING = [SAILRStructurer.NAME]
     STAGE = OptimizationPassStage.DURING_REGION_IDENTIFICATION
+    PROBE_STRUCTURE_ONLY = True
 
     _initial_gotos: set[Goto]
     _goto_manager: GotoManager | None
@@ -595,11 +596,6 @@ class StructuringOptimizationPass(OptimizationPass):
             self.out_graph = None
             return
 
-        # simplify the AIL graph
-        if self._simplify_ail:
-            # this should not (TM) change the structure of the graph but is needed for later optimizations
-            self.out_graph = self._simplify_graph(self.out_graph)
-
         if self._prevent_new_gotos:
             prev_gotos = len(self._initial_gotos)
             new_gotos = len(self._get_new_gotos())
@@ -612,6 +608,11 @@ class StructuringOptimizationPass(OptimizationPass):
         if self._must_improve_rel_quality and not self._improves_relative_quality():
             self.out_graph = None
             return
+
+        # simplify the AIL graph
+        if self._simplify_ail:
+            # this should not (TM) change the structure of the graph but is needed for later optimizations
+            self.out_graph = self._simplify_graph(self.out_graph)
 
     def _get_new_gotos(self):
         assert self._goto_manager is not None
@@ -728,7 +729,12 @@ class StructuringOptimizationPass(OptimizationPass):
             return False, ri, None, None
 
         rs = self.project.analyses.RegionSimplifier(
-            self._func, rs.result, self.manager, arg_vvars=self._arg_vvars, kb=self.kb
+            self._func,
+            rs.result,
+            self.manager,
+            arg_vvars=self._arg_vvars,
+            structure_only=self.PROBE_STRUCTURE_ONLY,
+            kb=self.kb,
         )
         if not rs or rs.goto_manager is None or rs.result is None:
             return False, ri, None, None

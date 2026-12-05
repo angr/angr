@@ -34,3 +34,4 @@ repository = "https://github.com/angr/angr.git"
 [workspace.lints.clippy]
 all = "warn"
 cargo = "warn"
+allow_attributes = {level = "deny", priority = 1}

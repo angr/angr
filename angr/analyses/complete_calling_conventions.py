@@ -80,6 +80,7 @@ class CompleteCallingConventionsAnalysis(Analysis):
         func_graphs: dict[int, networkx.DiGraph] | None = None,
         target_functions: set[int] | None = None,
         flavor: str | None = None,
+        clear_func_graphs: bool = True,
     ):
         """
 
@@ -98,6 +99,7 @@ class CompleteCallingConventionsAnalysis(Analysis):
         :param workers:             Number of multiprocessing workers.
         :param flavor:              The decompilation flavor whose prototypes the analysis reads and writes (None:
                                     the default flavor).
+        :param clear_func_graphs:   Clear the function graphs after calling convention analysis to reduce memory usage.
         """
         self._flavor = flavor
 
@@ -119,6 +121,7 @@ class CompleteCallingConventionsAnalysis(Analysis):
         self._func_graphs = func_graphs or {}
         self._target_functions = target_functions
         self.prototype_libnames: set[str] = set()
+        self._clear_func_graphs = clear_func_graphs
 
         # sanity check
         if self.mode not in {
@@ -464,6 +467,9 @@ class CompleteCallingConventionsAnalysis(Analysis):
             collect_facts_arg_passthru=self.mode == CallingConventionAnalysisMode.FASTISH,
             flavor=self._flavor,
         )
+        if self._clear_func_graphs:
+            # drop transition graphs that are just generated to reduce GC pressure
+            func.clear_cache()
 
         if cc_analysis.cc is not None:
             _l.info("Determined calling convention and prototype for %r.", func)

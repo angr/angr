@@ -8,9 +8,11 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import archinfo
+import networkx
 
 import angr
 from angr import ailment, claripy
+from angr.ailment.block import Block
 from angr.ailment.expression import (
     BinaryOp,
     Const,
@@ -18,9 +20,11 @@ from angr.ailment.expression import (
     Extract,
     Load,
     StackBaseOffset,
+    UnaryOp,
     VirtualVariable,
     VirtualVariableCategory,
 )
+from angr.ailment.statement import ConditionalJump, Jump, Return
 from angr.analyses.decompiler import condition_processor as cp_mod
 from angr.analyses.decompiler.condition_processor import ConditionProcessor
 from angr.analyses.decompiler.structurer_nodes import ConditionNode, SequenceNode
@@ -71,10 +75,23 @@ class TestConditionProcessor(TestCase):
         # a float-valued Const must go through the bit-pattern conversion instead of being handed to claripy as-is
         arch = archinfo.ArchAMD64()
         cp = ConditionProcessor(arch, ailment.Manager())
-        for op in ("Add", "Mul"):
-            expr = BinaryOp(0, op, [_vvar(1, 64, 16), Const(2, 1.0, 64)], False, bits=64, floating_point=True)
+        for op in ("AddF", "MulF"):
+            expr = BinaryOp(0, op, [_vvar(1, 64, 16), Const(2, 1.0, 64)], False, bits=64)
             ast = cp.claripy_ast_from_ail_condition(expr)
             assert isinstance(ast, claripy.ast.BV) and ast.size() == 64
+
+    def test_float_comparison_of_mismatched_widths_stays_as_written(self):
+        # 0.0 <= x with a 64-bit constant and an 80-bit long double: bringing the operands to one width would
+        # truncate the long double's bit pattern to 64 bits
+        arch = archinfo.ArchAMD64()
+        cp = ConditionProcessor(arch, ailment.Manager())
+        x = _vvar(1, 80, 16)
+        cmp = BinaryOp(2, "CmpLEF", [Const(3, 0.0, 64), x], False, bits=1)
+        back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(cmp))
+        assert back.likes(cmp), back
+        # the integer comparison is still brought to one width
+        int_cmp = BinaryOp(4, "CmpLE", [Const(5, 0, 64), x], False, bits=1)
+        assert cp.claripy_ast_from_ail_condition(int_cmp).op != "BoolS"
 
     def test_bitwise_op_on_one_bit_operands_round_trips(self):
         # a 1-bit operand of a bitwise op must stay a bit-vector; as a Bool, claripy coerces it into If(b, 1, 0),
@@ -89,6 +106,57 @@ class TestConditionProcessor(TestCase):
             ast = cp.claripy_ast_from_ail_condition(cond)
             assert "If" not in repr(ast), ast
             assert cp.convert_claripy_bool_ast(ast) is not None
+
+    def test_float_negation_stays_a_float_negation(self):
+        arch = archinfo.ArchAMD64()
+        cp = ConditionProcessor(arch, ailment.Manager())
+        x, y = _vvar(1, 64, 16), _vvar(2, 64, 24)
+        neg = UnaryOp(3, "NegF", x, bits=64)
+        cmp = BinaryOp(4, "CmpLTF", [y, neg], False, bits=1)
+        back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(cmp))
+        assert isinstance(back, BinaryOp) and back.op == "CmpLTF", back
+        assert back.operands[1].likes(neg), back
+        # an integer negation stays an integer one
+        int_neg = UnaryOp(5, "Neg", y, bits=64)
+        back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(int_neg))
+        assert isinstance(back, UnaryOp) and back.op == "Neg", back
+
+    def test_float_comparisons_are_claripy_float_operations(self):
+        arch = archinfo.ArchAMD64()
+        cp = ConditionProcessor(arch, ailment.Manager())
+        x, y = _vvar(1, 64, 16), _vvar(2, 64, 24)
+        for op in ("CmpEQF", "CmpNEF", "CmpLTF", "CmpLEF", "CmpGTF", "CmpGEF"):
+            for rhs in (y, Const(3, 1.5, 64), Const(None, 1.5, 64)):
+                cmp = BinaryOp(4, op, [x, rhs], False, bits=1)
+                ast = cp.claripy_ast_from_ail_condition(cmp)
+                assert "fp" in repr(ast), ast
+                back = cp.convert_claripy_bool_ast(ast)
+                assert back.likes(cmp), back
+        # the negation of an ordering is not the opposite ordering: both are false on a NaN
+        lt = cp.claripy_ast_from_ail_condition(BinaryOp(5, "CmpLTF", [x, y], False, bits=1))
+        ge = cp.claripy_ast_from_ail_condition(BinaryOp(6, "CmpGEF", [x, y], False, bits=1))
+        assert not claripy.is_true(claripy.Or(lt, ge))
+        assert claripy.is_false(claripy.And(lt, claripy.Not(lt)))
+        # x != x is the NaN test
+        nan = BinaryOp(7, "CmpNEF", [x, x], False, bits=1)
+        ast = cp.claripy_ast_from_ail_condition(nan)
+        assert not claripy.is_false(ast)
+        assert cp.convert_claripy_bool_ast(ast).likes(nan)
+
+    def test_float_arithmetic_is_not_integer_arithmetic(self):
+        # x < 3.0f * 0.5f: multiplying the bit patterns of the two constants as integers gives 0
+        arch = archinfo.ArchAMD64()
+        cp = ConditionProcessor(arch, ailment.Manager())
+        x = _vvar(1, 32, 16)
+        for op in ("AddF", "SubF", "MulF", "DivF"):
+            arith = BinaryOp(4, op, [Const(2, 3.0, 32), Const(3, 0.5, 32)], False, bits=32)
+            cmp = BinaryOp(5, "CmpLTF", [x, arith], False, bits=1)
+            back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(cmp))
+            assert back.likes(cmp), back
+        # integer arithmetic is still evaluated
+        int_sum = BinaryOp(8, "Add", [Const(6, 3, 32), Const(7, 5, 32)], False, bits=32)
+        back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(int_sum))
+        assert isinstance(back, Const) and back.value == 8, back
 
     def test_signed_comparisons_map_to_signed_claripy_operations(self):
         arch = archinfo.ArchAMD64()
@@ -210,6 +278,63 @@ class TestConditionProcessor(TestCase):
         assert dec.codegen is not None and "authenticate" in dec.codegen.text
         assert core.call_count > 0
         assert full.call_count < core.call_count
+
+    def test_simplify_condition_cached_memoizes_by_ast(self):
+        cp = ConditionProcessor(archinfo.ArchAMD64(), ailment.Manager())
+        a, b = claripy.BoolS("a"), claripy.BoolS("b")
+        cond = claripy.Or(claripy.And(a, b), claripy.And(a, claripy.Not(b)))
+        expected = ConditionProcessor.simplify_condition(cond)
+
+        calls = []
+        orig = ConditionProcessor.simplify_condition
+
+        def simplify(c, *args, **kwargs):
+            calls.append(c)
+            return orig(c, *args, **kwargs)
+
+        with patch.object(ConditionProcessor, "simplify_condition", staticmethod(simplify)):
+            first = cp.simplify_condition_cached(cond)
+            second = cp.simplify_condition_cached(claripy.Or(claripy.And(a, b), claripy.And(a, claripy.Not(b))))
+            assert first is second
+            assert len(calls) == 1
+            assert str(first) == str(expected)
+            cp.clear()
+            cp.simplify_condition_cached(cond)
+            assert len(calls) == 2
+
+    def test_reaching_conditions_of_targets_only(self):
+        arch = archinfo.ArchAMD64()
+        cp = ConditionProcessor(arch, ailment.Manager())
+
+        def _cmp(idx, vvar_idx):
+            return BinaryOp(idx, "CmpEQ", [_vvar(vvar_idx, 64, 16), Const(idx + 1, 0, 64)], False, bits=1)
+
+        head = Block(
+            0x1000, 4, [ConditionalJump(0, _cmp(10, 1), Const(1, 0x1010, 64), Const(2, 0x1020, 64), ins_addr=0x1000)]
+        )
+        left = Block(0x1010, 4, [Jump(3, Const(4, 0x1030, 64), ins_addr=0x1010)])
+        right = Block(
+            0x1020, 4, [ConditionalJump(5, _cmp(20, 2), Const(6, 0x1030, 64), Const(7, 0x1040, 64), ins_addr=0x1020)]
+        )
+        join = Block(0x1030, 4, [Return(8, [], ins_addr=0x1030)])
+        exit_ = Block(0x1040, 4, [Return(9, [], ins_addr=0x1040)])
+        graph = networkx.DiGraph()
+        graph.add_edges_from([(head, left), (head, right), (left, join), (right, join), (right, exit_)])
+
+        cp.recover_reaching_conditions(None, graph=graph)
+        full_reaching = dict(cp.reaching_conditions)
+        full_guarding = dict(cp.guarding_conditions)
+        assert set(full_reaching) == {head, left, right, join, exit_}
+        assert set(full_guarding) == {join}
+
+        cp.recover_reaching_conditions(None, graph=graph, targets=[exit_])
+        assert set(cp.reaching_conditions) == {head, right, exit_}
+        assert all(str(cp.reaching_conditions[n]) == str(full_reaching[n]) for n in cp.reaching_conditions)
+        assert str(cp.guarding_conditions[join]) == str(full_guarding[join])
+
+        cp.recover_reaching_conditions(None, graph=graph, targets=[left])
+        assert set(cp.reaching_conditions) == {head, left}
+        assert str(cp.reaching_conditions[left]) == str(full_reaching[left])
 
 
 if __name__ == "__main__":

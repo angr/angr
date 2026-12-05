@@ -5,7 +5,7 @@ import logging
 
 from angr import ailment
 from angr.engines.light import SimEngineLightAIL, ail_binop_handler, ail_unop_handler
-from angr.utils.ail import is_scalar_int_convert
+from angr.utils.ail import is_scalar_int_convert, same_statements
 
 _l = logging.getLogger(name=__name__)
 
@@ -52,7 +52,8 @@ class SimplifierAILEngine(
 
     def _process_block_end(self, block, stmt_data, whitelist):
         if whitelist is None:
-            block.statements = stmt_data
+            if not same_statements(stmt_data, block.statements):
+                block.statements = stmt_data
         else:
             for stmt_idx, stmt in zip(sorted(whitelist), stmt_data):
                 block.statements[stmt_idx] = stmt
@@ -160,9 +161,7 @@ class SimplifierAILEngine(
                 new_retexprs.append(new_retexpr)
 
             if new_retexprs != stmt.ret_exprs:
-                new_stmt = stmt.copy()
-                new_stmt.ret_exprs = new_retexprs
-                return new_stmt
+                return stmt.copy_with(ret_exprs=new_retexprs)
         return stmt
 
     def _handle_stmt_DirtyStatement(self, stmt):
@@ -441,7 +440,6 @@ class SimplifierAILEngine(
                 (lhs, rhs),
                 expr.signed,
                 bits=expr.bits,
-                floating_point=expr.floating_point,
                 rounding_mode=expr.rounding_mode,
                 vector_count=expr.vector_count,
                 vector_size=expr.vector_size,

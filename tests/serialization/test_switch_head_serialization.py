@@ -5,9 +5,9 @@ import os
 from unittest import TestCase, main
 
 import angr
+from angr.ailment.statement import IncompleteSwitchCaseHeadStatement
 from angr.analyses.decompiler.clinic import Clinic
 from angr.analyses.decompiler.decompilation_cache import DecompilationCache
-from angr.analyses.decompiler.structurer_nodes import IncompleteSwitchCaseHeadStatement
 from angr.utils.ail_serialization import pack_graph, parse_graph
 from tests.common import bin_location, load_project_with_scoped_cfg
 
@@ -30,7 +30,8 @@ def _switch_heads(graph):
             block.idx,
             i,
             str(stmt.switch_variable),
-            [(c[0].addr if c[0] is not None else None, c[1], c[2], c[3], c[4]) for c in stmt.case_addrs],
+            # the comparison nodes keep their statements, which restoring the graph relies on
+            [((c[0].addr, c[0].statements) if c[0] is not None else None, *c[1:]) for c in stmt.case_addrs],
             stmt.tags.get("ins_addr"),
             hash(stmt),
         )
@@ -43,7 +44,7 @@ def _switch_heads(graph):
 class TestSwitchHeadSerialization(TestCase):
     def test_cache_with_incomplete_switch_head_round_trips(self):
         # LoweredSwitchSimplifier rewrites the if-else cascade in du's process_file into a switch head whose last
-        # statement is the Python-only IncompleteSwitchCaseHeadStatement; cc_graph keeps it, so the cache must
+        # statement is an IncompleteSwitchCaseHeadStatement; cc_graph keeps it, so the cache must
         # serialize it.
         proj = angr.Project(os.path.join(test_location, "x86_64", "decompiler", "du.o"), auto_load_libs=False)
         cfg = proj.analyses.CFGFast(normalize=True, data_references=True)
@@ -119,14 +120,16 @@ class TestSwitchHeadLabelWidth(TestCase):
         # so every label the simplifier can record round-trips. Substituting the label on the real graph keeps
         # the rest of the statement exactly as the decompiler built it.
         *_rest, graph = self._chunker_switch_head()
-        _block, _i, stmt = _heads(graph)[0]
+        block, i, stmt = _heads(graph)[0]
         original = list(stmt.case_addrs)
         try:
             for value in (-(2**63), -2, 0, 1, 2**63 - 1, 2**63, 2**64 - 1):
-                stmt.case_addrs = [
-                    case if isinstance(case[1], str) else (case[0], value, case[2], case[3], case[4])
-                    for case in original
-                ]
+                block.statements[i] = stmt.copy_with(
+                    case_addrs=[
+                        case if isinstance(case[1], str) else (case[0], value, case[2], case[3], case[4])
+                        for case in original
+                    ]
+                )
                 msg = pack_graph(graph)
                 back = parse_graph(type(msg).FromString(msg.SerializeToString()))
                 labels = {
@@ -137,7 +140,7 @@ class TestSwitchHeadLabelWidth(TestCase):
                 }
                 assert labels == {value}, f"label {value} came back as {labels}"
         finally:
-            stmt.case_addrs = original
+            block.statements[i] = stmt
 
 
 if __name__ == "__main__":

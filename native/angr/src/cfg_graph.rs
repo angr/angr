@@ -1993,7 +1993,7 @@ impl CfgGraph {
     /// networkx `add_edge`: attributes whose `present` bit is set overwrite, the others are kept.
     /// Both endpoints must be live nodes. Returns True if the edge is new.
     #[pyo3(signature = (src, dst, present=0, jumpkind=None, ins_addr=None, stmt_idx=None))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn add_edge(
         &self,
         py: Python<'_>,

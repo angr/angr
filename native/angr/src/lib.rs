@@ -2,10 +2,13 @@ pub mod ailment;
 pub mod automaton;
 pub mod cfg_graph;
 pub mod claripy;
+pub mod fact_collector;
 pub mod function_graph;
 pub mod fuzzer;
+pub mod graph_utils;
 pub mod icicle;
 pub mod segmentlist;
+pub mod winemu;
 
 use pyo3::prelude::*;
 
@@ -31,6 +34,7 @@ fn import_submodule<'py>(
 fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
     import_submodule(m.py(), m, "angr.rustylib", "fuzzer", fuzzer::fuzzer)?;
     import_submodule(m.py(), m, "angr.rustylib", "icicle", icicle::icicle)?;
+    import_submodule(m.py(), m, "angr.rustylib", "winemu", winemu::winemu)?;
     import_submodule(
         m.py(),
         m,
@@ -57,8 +61,22 @@ fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.py(),
         m,
         "angr.rustylib",
+        "fact_collector",
+        fact_collector::fact_collector,
+    )?;
+    import_submodule(
+        m.py(),
+        m,
+        "angr.rustylib",
         "function_graph",
         function_graph::function_graph,
+    )?;
+    import_submodule(
+        m.py(),
+        m,
+        "angr.rustylib",
+        "graph_utils",
+        graph_utils::graph_utils,
     )?;
 
     let py = m.py();

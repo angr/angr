@@ -3390,6 +3390,33 @@ class TestJumpTableResolver(unittest.TestCase):
             assert block_addr in func.block_addrs_set
             assert block_addr not in cfg.kb.functions
 
+    def test_x86_setcc_indexed_jumptable_after_setcc_indexed_jumptable(self):
+        bin_path = os.path.join(
+            test_location, "i386", "windows", "82ce4d6615793fec42a57571f6161794de24362be69a5103cf3c1192aa4b6ecb"
+        )
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            function_starts=[0x44408B],
+            regions=[(0x44408B, 0x444182)],
+            symbols=False,
+            function_prologues=False,
+            start_at_entry=False,
+            force_smart_scan=False,
+            force_complete_scan=False,
+        )
+        # the block at 0x4440f5 uses setb to select between two targets
+        assert set(cfg.indirect_jumps[0x4440F5].resolved_targets) == {0x44416C, 0x444110}
+        # the block at 0x444110 uses sete to select between two targets
+        # the only predecessor of this block is the block at 0x4440f5, which has two successors
+        assert set(cfg.indirect_jumps[0x444110].resolved_targets) == {0x444125, 0x444140}
+        jt = cfg.model.jump_tables[0x444110]
+        assert jt.jumptable_addr == 0x4516C4
+        assert jt.jumptable_entries == [0x444125, 0x444140]
+        node = cfg.model.get_any_node(0x444110)
+        assert node is not None
+        assert {succ.addr for succ in cfg.model.get_successors(node)} == {0x444125, 0x444140}
+
 
 class TestJumpTableResolverCallTables(unittest.TestCase):
     """

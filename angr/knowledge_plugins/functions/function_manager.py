@@ -1640,6 +1640,15 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
             # Now trigger eviction if needed
             self._function_map._evict_lru()
 
+    def cached_function(self, addr: K) -> Function | None:
+        """
+        Get a function only if the function is in memory. We do not load spilled functions.
+        """
+        function_map = self._function_map
+        if isinstance(function_map, SpillingFunctionDict):
+            return function_map.data.get(addr)
+        return function_map[addr] if addr in function_map else None  # noqa:SIM401
+
     @property
     def cached_function_count(self) -> int:
         """

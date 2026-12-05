@@ -138,7 +138,8 @@ class TestPhoenixSwitchEndOutSuccessor(unittest.TestCase):
         assert len(switches) == 1
 
         blocks = sequence_to_blocks(result.result)
-        missing = [hex(b.addr) for b in region_members if b is not dispatch and b not in blocks]
+        block_addrs = {b.addr for b in blocks}
+        missing = [hex(b.addr) for b in region_members if b is not dispatch and b.addr not in block_addrs]
         assert not missing, missing
 
         # breaks leave the switch for END; a goto to OUT must never have become a break

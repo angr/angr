@@ -298,6 +298,40 @@ class AggressiveConcretizationAnnotation(claripy.SimplificationAvoidanceAnnotati
 
 _unicounter = itertools.count()
 
+# `Uniwrapper.reset` replaces the Unicorn instance when the instance has more mapped regions than this number
+_MAX_REGIONS_TO_UNMAP = 64
+
+
+# bit 31 of ecx in CPUID leaf 1
+_CPUID_HYPERVISOR_PRESENT = 1 << 31
+_cpuid_cache: dict[tuple[int, int, int, int, int], tuple[int, int, int, int]] = {}
+
+
+def _unicorn_cpuid(uc_arch: int, uc_mode: int, cr4: int, leaf: int, subleaf: int) -> tuple[int, int, int, int]:
+    """
+    Return the values of eax, ebx, ecx and edx that Unicorn gives for a CPUID leaf.
+
+    An instruction hook cannot ask Unicorn to execute the hooked instruction, so we execute `cpuid` in another
+    Unicorn instance. Some CPUID bits mirror bits of cr4, so the other instance gets the same cr4.
+    """
+    key = (uc_arch, uc_mode, cr4, leaf, subleaf)
+    if key not in _cpuid_cache:
+        const = unicorn.x86_const
+        uc = unicorn.Uc(uc_arch, uc_mode)
+        uc.mem_map(0x1000, 0x1000)
+        uc.mem_write(0x1000, b"\x0f\xa2")
+        uc.reg_write(const.UC_X86_REG_CR4, cr4)
+        uc.reg_write(const.UC_X86_REG_EAX, leaf)
+        uc.reg_write(const.UC_X86_REG_ECX, subleaf)
+        uc.emu_start(0x1000, 0x1002)
+        _cpuid_cache[key] = (
+            uc.reg_read(const.UC_X86_REG_EAX),
+            uc.reg_read(const.UC_X86_REG_EBX),
+            uc.reg_read(const.UC_X86_REG_ECX),
+            uc.reg_read(const.UC_X86_REG_EDX),
+        )
+    return _cpuid_cache[key]
+
 
 class Uniwrapper:
     """Wrapper around unicorn.Uc that tracks mapped memory and hooks."""
@@ -310,8 +344,8 @@ class Uniwrapper:
         self.wrapped_mapped = set()
         self.wrapped_hooks = set()
         self.id = next(_unicounter)
-        uc_mode = arch.uc_mode_thumb if thumb else arch.uc_mode
-        self._uc = unicorn.Uc(arch.uc_arch, uc_mode)
+        self._uc_mode = arch.uc_mode_thumb if thumb else arch.uc_mode
+        self._uc = unicorn.Uc(arch.uc_arch, self._uc_mode)
 
     def __getattr__(self, name):
         # Delegate attribute access to the underlying Uc instance
@@ -361,7 +395,14 @@ class Uniwrapper:
         self.wrapped_hooks.clear()
 
     def reset(self):
-        self.mem_reset()
+        if len(self.wrapped_mapped) <= _MAX_REGIONS_TO_UNMAP or self.wrapped_hooks:
+            self.mem_reset()
+            return
+        # angr does not keep every register in the state, so the new instance takes the CPU context of the old one
+        context = self._uc.context_save()
+        self._uc = unicorn.Uc(self.arch.uc_arch, self._uc_mode)
+        self._uc.context_restore(context)
+        self.wrapped_mapped.clear()
 
 
 _unicorn_tls = threading.local()
@@ -656,10 +697,13 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         cooldown_nonunicorn_blocks=100,
         cooldown_stop_point=1,
         max_steps=1000000,
+        hide_hypervisor=False,
     ):
         """
         Initializes the Unicorn plugin for angr. This plugin handles communication with
         UnicornEngine.
+
+        :param hide_hypervisor: Whether the x86 `cpuid` instruction reports that no hypervisor is present.
         """
 
         SimStatePlugin.__init__(self)
@@ -669,6 +713,8 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         self.error = None
         self.errno = 0
         self.trap_ip = None
+        # The VEX state has no x86 trap flag, so we record whether the last native run ended with the trap flag set.
+        self.trap_flag = False
 
         self.cache_key = hash(self) if cache_key is None else cache_key
 
@@ -688,6 +734,8 @@ class Unicorn(SimStatePlugin, SupportsMerge):
 
         # the default step limit
         self.max_steps = max_steps
+
+        self.hide_hypervisor = hide_hypervisor
 
         self.steps = 0
         self._mapped = 0
@@ -769,6 +817,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             cooldown_symbolic_stop=self.cooldown_symbolic_stop,
             cooldown_unsupported_stop=self.cooldown_unsupported_stop,
             max_steps=self.max_steps,
+            hide_hypervisor=self.hide_hypervisor,
         )
         u.countdown_nonunicorn_blocks = self.countdown_nonunicorn_blocks
         u.countdown_symbolic_stop = self.countdown_symbolic_stop
@@ -929,6 +978,8 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         self.uc.hook_add(unicorn.UC_HOOK_MEM_UNMAPPED, self._hook_mem_unmapped, None, 1)
 
         arch = self.state.arch.qemu_name
+        if self.hide_hypervisor and arch in ("x86_64", "i386"):
+            self.uc.hook_add(unicorn.UC_HOOK_INSN, self._hook_cpuid_x86, None, aux1=self._uc_const.UC_X86_INS_CPUID)
         if arch == "x86_64":
             self.uc.hook_add(unicorn.UC_HOOK_INTR, self._hook_intr_x86, None, 1, 0)
             self.uc.hook_add(
@@ -982,6 +1033,9 @@ class Unicorn(SimStatePlugin, SupportsMerge):
                 self._hook_syscall_i386(uc, user_data)
             else:
                 self._hook_syscall_x86_64(uc, user_data)
+        elif intno == 1:
+            # Interrupt 1 is the debug exception of a single step. We stop and let the caller handle the exception.
+            _UC_NATIVE.stop(self._uc_state, STOP.STOP_ERROR)
         else:
             l.warning("unhandled interrupt %d", intno)
             _UC_NATIVE.stop(self._uc_state, STOP.STOP_ERROR)
@@ -1007,6 +1061,25 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         self._syscall_pc = pc + 2  # skip the sysenter instruction
         self.jumpkind = "Ijk_Sys_sysenter"
         _UC_NATIVE.stop(self._uc_state, STOP.STOP_SYSCALL)
+
+    def _hook_cpuid_x86(self, uc, user_data) -> int:  # pylint:disable=unused-argument
+        """
+        Execute a `cpuid` instruction with the values of Unicorn, but report that no hypervisor is present.
+
+        :return: 1, which tells Unicorn to skip its own implementation of the instruction.
+        """
+        const = self._uc_const
+        leaf = uc.reg_read(const.UC_X86_REG_EAX)
+        subleaf = uc.reg_read(const.UC_X86_REG_ECX)
+        cr4 = uc.reg_read(const.UC_X86_REG_CR4)
+        eax, ebx, ecx, edx = _unicorn_cpuid(self.state.arch.uc_arch, self.state.arch.uc_mode, cr4, leaf, subleaf)
+        if leaf == 1:
+            ecx &= ~_CPUID_HYPERVISOR_PRESENT
+        uc.reg_write(const.UC_X86_REG_EAX, eax)
+        uc.reg_write(const.UC_X86_REG_EBX, ebx)
+        uc.reg_write(const.UC_X86_REG_ECX, ecx)
+        uc.reg_write(const.UC_X86_REG_EDX, edx)
+        return 1
 
     def _quick_syscall(self, sysno):
         if sysno in self.syscall_hooks:
@@ -1101,18 +1174,14 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         start = address & ~0xFFF
         needed_pages = 2 if address - start + size > 0x1000 else 1
 
-        attempt_pages = 10
-        for pageno in range(attempt_pages):
+        for pageno in range(needed_pages):
             page_addr = (start + pageno * 0x1000) & ((1 << self.state.arch.bits) - 1)
-            if page_addr == 0:
-                if pageno >= needed_pages:
-                    break
-                if options.UNICORN_ZEROPAGE_GUARD in self.state.options:
-                    self.error = f"accessing zero page ({access:#x})"
-                    l.warning(self.error)
+            if page_addr == 0 and options.UNICORN_ZEROPAGE_GUARD in self.state.options:
+                self.error = f"accessing zero page ({access:#x})"
+                l.warning(self.error)
 
-                    _UC_NATIVE.stop(self._uc_state, STOP.STOP_ZEROPAGE)
-                    return False
+                _UC_NATIVE.stop(self._uc_state, STOP.STOP_ZEROPAGE)
+                return False
 
             l.info("mmap [%#x, %#x] because %d", page_addr, page_addr + 0xFFF, access)
             try:
@@ -1129,13 +1198,10 @@ class Unicorn(SimStatePlugin, SupportsMerge):
                     self.error = str(e)
                     _UC_NATIVE.stop(self._uc_state, STOP.STOP_ERROR)
                     return False
+                # The second page of an access that crosses a page boundary may still be unmapped
                 l.info("...already mapped :)")
-                break
+                continue
             except SimMemoryError as e:
-                if pageno >= needed_pages:
-                    l.info("...never mind")
-                    break
-
                 self.error = str(e)
                 _UC_NATIVE.stop(self._uc_state, STOP.STOP_ERROR)
                 return False
@@ -1789,34 +1855,11 @@ class Unicorn(SimStatePlugin, SupportsMerge):
 
         self.gdt = gdt
 
-    # do NOT call either of these functions in a callback, lmao
     def read_msr(self, msr=0xC0000100):
-        setup_code = b"\x0f\x32"
-        BASE = 0x100B000000
-
-        uc = self.uc
-        uc.mem_map(BASE, 0x1000)
-        uc.mem_write(BASE, setup_code)
-        uc.reg_write(self._uc_const.UC_X86_REG_RCX, msr)
-        uc.emu_start(BASE, BASE + len(setup_code))
-        uc.mem_unmap(BASE, 0x1000)
-
-        a = uc.reg_read(self._uc_const.UC_X86_REG_RAX)
-        d = uc.reg_read(self._uc_const.UC_X86_REG_RDX)
-        return (d << 32) + a
+        return self.uc.msr_read(msr)
 
     def write_msr(self, val, msr=0xC0000100):
-        setup_code = b"\x0f\x30"
-        BASE = 0x100B000000
-
-        uc = self.uc
-        uc.mem_map(BASE, 0x1000)
-        uc.mem_write(BASE, setup_code)
-        uc.reg_write(self._uc_const.UC_X86_REG_RCX, msr)
-        uc.reg_write(self._uc_const.UC_X86_REG_RAX, val & 0xFFFFFFFF)
-        uc.reg_write(self._uc_const.UC_X86_REG_RDX, val >> 32)
-        uc.emu_start(BASE, BASE + len(setup_code))
-        uc.mem_unmap(BASE, 0x1000)
+        self.uc.msr_write(msr, val)
 
     def get_regs(self, succ_state):
         """
@@ -1874,7 +1917,9 @@ class Unicorn(SimStatePlugin, SupportsMerge):
 
         if state.arch.name in {"X86", "AMD64"}:
             # update the eflags
-            state.regs.eflags = claripy.BVV(self.uc.reg_read(self._uc_const.UC_X86_REG_EFLAGS), state.arch.bits)
+            eflags = self.uc.reg_read(self._uc_const.UC_X86_REG_EFLAGS)
+            state.regs.eflags = claripy.BVV(eflags, state.arch.bits)
+            state.unicorn.trap_flag = bool(eflags & 0x100)
 
             # sync the fp clerical data
             status = self.uc.reg_read(unicorn.x86_const.UC_X86_REG_FPSW)

@@ -11,10 +11,13 @@ import networkx
 
 import angr
 import angr.analyses.decompiler
-from angr.ailment import Manager
+from angr.ailment import Block, Manager
+from angr.ailment.expression import Const
+from angr.ailment.statement import Jump, Label
 from angr.analyses import Decompiler
 from angr.analyses.decompiler.decompilation_options import get_structurer_option
-from angr.analyses.decompiler.structuring import DreamStructurer
+from angr.analyses.decompiler.structurer_nodes import IncompleteSwitchCaseNode, SequenceNode
+from angr.analyses.decompiler.structuring import DreamStructurer, PhoenixStructurer
 from tests.common import bin_location, load_project_with_scoped_cfg, print_decompilation_result
 
 test_location = os.path.join(bin_location, "tests")
@@ -400,6 +403,33 @@ class TestStructurer(unittest.TestCase):
         dec = proj.analyses[Decompiler].prep(fail_fast=True)(0x4055A5, cfg=cfg.model, preset="full")
         # it should not raise any exceptions
         assert dec.codegen is not None and dec.codegen.text is not None
+
+    def test_phoenix_goto_inside_incomplete_switch_case_in_loop(self):
+        # the case of an incomplete switch-case construct inside a loop jumps to the successor of the loop
+        bin_path = os.path.join(
+            test_location, "i386", "windows", "50e5f670700243535f8ff558831dbbc314b215092f523355aa7a1c26205ece37"
+        )
+        proj, cfg = load_project_with_scoped_cfg(
+            bin_path, 0x43A8F0, window=0x310, expand_call_tree=False, run_ccc=False
+        )
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(0x43A8F0, cfg=cfg.model)
+        # it should not raise any exceptions
+        assert dec.codegen is not None and dec.codegen.text is not None
+
+    def test_loop_breaks_not_created_inside_incomplete_switch_cases(self):
+        manager = Manager()
+        goto = Jump(manager.next_atom(), Const(manager.next_atom(), 0x30, 32), ins_addr=0x21)
+        case_block = Block(0x20, 2, statements=[Label(manager.next_atom(), "LABEL_20", ins_addr=0x20), goto])
+        switch_node = IncompleteSwitchCaseNode(0x10, Block(0x10, 2, statements=[]), [case_block])
+        loop_body = SequenceNode(0x10, nodes=[switch_node])
+
+        PhoenixStructurer._rewrite_conditional_jumps_to_breaks(
+            PhoenixStructurer.__new__(PhoenixStructurer), loop_body, [0x30]
+        )
+
+        # the goto stays because a break would leave the switch-case construct
+        assert switch_node.cases == [case_block]
+        assert case_block.statements[-1] is goto
 
 
 if __name__ == "__main__":

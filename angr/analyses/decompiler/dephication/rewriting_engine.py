@@ -53,6 +53,10 @@ class SimEngineDephiRewriting(SimEngineNostmtAIL[None, Expression | None, Statem
     """
 
     state: None
+    _stmt_handler_names = {
+        **SimEngineNostmtAIL._stmt_handler_names,
+        "IncompleteSwitchCaseHeadStatement": "_handle_stmt_IncompleteSwitchCaseHeadStatement",
+    }
 
     def __init__(
         self,
@@ -69,8 +73,6 @@ class SimEngineDephiRewriting(SimEngineNostmtAIL[None, Expression | None, Statem
         self.func_addr = func_addr
         self._dvars_kb = kb
         self.variable_map = variable_map
-
-        self._stmt_handlers["IncompleteSwitchCaseHeadStatement"] = self._handle_stmt_IncompleteSwitchCaseHeadStatement
 
     def _top(self, bits):
         assert False, "Unreachable"
@@ -416,7 +418,6 @@ class SimEngineDephiRewriting(SimEngineNostmtAIL[None, Expression | None, Statem
                 ],
                 expr.signed,
                 bits=expr.bits,
-                floating_point=expr.floating_point,
                 rounding_mode=expr.rounding_mode,
                 vector_count=expr.vector_count,
                 vector_size=expr.vector_size,
@@ -433,7 +434,6 @@ class SimEngineDephiRewriting(SimEngineNostmtAIL[None, Expression | None, Statem
                 expr.op,
                 expr.operands[0] if new_op0 is None else new_op0,
                 bits=expr.bits,
-                floating_point=expr.floating_point,
                 **expr.tags,
             )
         return None

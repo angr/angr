@@ -7,7 +7,7 @@ from itertools import combinations
 
 import networkx as nx
 
-from angr import ailment
+from angr import ailment, claripy
 from angr.ailment.block import Block
 from angr.ailment.expression import Const, Convert, Expression, Register, VirtualVariable
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label, Return
@@ -22,7 +22,7 @@ from angr.analyses.decompiler.utils import (
     to_ail_supergraph,
 )
 from angr.knowledge_plugins.key_definitions.atoms import MemoryLocation
-from angr.utils.graph import dominates
+from angr.utils.graph import dominates, immediate_dominators
 
 from .ail_merge_graph import AILBlockSplit, AILMergeGraph
 from .errors import SAILRSemanticError
@@ -298,7 +298,7 @@ class DuplicationReverter(StructuringOptimizationPass):
                     self.write_graph.add_edge(orig_pred, new_target)
 
                 new_pred = orig_pred.copy()
-                new_pred.statements[-1] = correct_jump_targets(new_pred.statements[-1], replacement_map, new_stmt=True)
+                new_pred.statements[-1] = correct_jump_targets(new_pred.statements[-1], replacement_map)
                 if new_pred != orig_pred:
                     replace_node_in_graph(self.write_graph, orig_pred, new_pred)
             else:
@@ -368,9 +368,10 @@ class DuplicationReverter(StructuringOptimizationPass):
                 new_node.addr = new_addr
                 for i, stmt in enumerate(new_node.statements):
                     if stmt.tags and "ins_addr" in stmt.tags:
-                        if "orig_ins_addr" not in stmt.tags:
-                            stmt.tags["orig_ins_addr"] = stmt.tags["ins_addr"]
-                        stmt.tags["ins_addr"] = new_addr + i + 1
+                        tags = dict(stmt.tags)
+                        tags.setdefault("orig_ins_addr", tags["ins_addr"])
+                        tags["ins_addr"] = new_addr + i + 1
+                        new_node.statements[i] = stmt.copy_with(tags=tags)
 
                 new_nodes[duplicate_node] = new_node
 
@@ -379,7 +380,7 @@ class DuplicationReverter(StructuringOptimizationPass):
             new_node = new_nodes[node] if node in new_nodes else node.copy()
             new_node.idx = 0
             if new_node.statements and isinstance(new_node.statements[-1], Jump):
-                new_node.statements[-1].target_idx = 0
+                new_node.statements[-1] = new_node.statements[-1].copy_with(target_idx=0)
 
             new_nodes[node] = new_node
 
@@ -389,7 +390,9 @@ class DuplicationReverter(StructuringOptimizationPass):
             new_dst = new_nodes[dst]
             if new_dst is not dst:
                 new_new_src = new_src.copy()
-                new_new_src.statements[-1] = correct_jump_targets(new_new_src.statements[-1], {dst.addr: new_dst.addr})
+                last_stmt = correct_jump_targets(new_new_src.statements[-1], {dst.addr: new_dst.addr})
+                if last_stmt is not new_new_src.statements[-1]:
+                    new_new_src.statements[-1] = last_stmt
                 new_nodes[src] = new_new_src
 
         # add all the nodes in the same order back to the graph
@@ -411,21 +414,22 @@ class DuplicationReverter(StructuringOptimizationPass):
                 successor = next(iter(graph.successors(node)))
                 if isinstance(last_stmt, Jump):
                     if last_stmt.target.value != successor.addr:
-                        new_last_stmt = deepcopy_ail_anyjump(last_stmt, idx=last_stmt.idx)
-                        last_stmt.target_idx = successor.idx
-                        new_last_stmt.target = Const(self.manager.next_atom(), successor.addr, self.project.arch.bits)
+                        new_last_stmt = deepcopy_ail_anyjump(last_stmt, idx=last_stmt.idx).copy_with(
+                            target=Const(self.manager.next_atom(), successor.addr, self.project.arch.bits)
+                        )
+                        node.statements[-1] = last_stmt.copy_with(target_idx=successor.idx)
                         new_node = node.copy()
                         new_node.statements[-1] = new_last_stmt
                 # the last statement is not a jump, but this node should have one, so add it
                 else:
                     new_node = node.copy()
+                    # TODO: improve addressing here
                     new_last_stmt = Jump(
                         self.manager.next_atom(),
                         Const(self.manager.next_atom(), successor.addr, self.project.arch.bits),
                         target_idx=successor.idx,
+                        ins_addr=new_node.addr + 1,
                     )
-                    # TODO: improve addressing here
-                    new_last_stmt.tags["ins_addr"] = new_node.addr + 1
                     new_node.statements.append(new_last_stmt)
 
             elif graph.out_degree(node) == 2:
@@ -444,7 +448,7 @@ class DuplicationReverter(StructuringOptimizationPass):
                     # right now we can only correct cases where one edge is incorrect
                     if len(real_successor_addrs) == 1 and len(unmapped_addrs) == 1:
                         addr_map[unmapped_addrs[0]] = real_successor_addrs[0]
-                        new_last_stmt = correct_jump_targets(last_stmt, addr_map, new_stmt=True)
+                        new_last_stmt = correct_jump_targets(last_stmt, addr_map)
                         new_node = node.copy()
                         new_node.statements[-1] = new_last_stmt
 
@@ -728,9 +732,10 @@ class DuplicationReverter(StructuringOptimizationPass):
             cond_jump = conditional_block.statements[-1]
             assert isinstance(cond_jump, ConditionalJump)
             if true_target == blocks[0]:
-                set_conditional_jump_targets(cond_jump, base_successor.addr, other_successor.addr)
+                cond_jump = set_conditional_jump_targets(cond_jump, base_successor.addr, other_successor.addr)
             else:
-                set_conditional_jump_targets(cond_jump, other_successor.addr, base_successor.addr)
+                cond_jump = set_conditional_jump_targets(cond_jump, other_successor.addr, base_successor.addr)
+            conditional_block.statements[-1] = cond_jump
 
             ail_merge_graph.graph.add_edge(new_node, conditional_block)
             return ail_merge_graph
@@ -814,10 +819,7 @@ class DuplicationReverter(StructuringOptimizationPass):
                 assert isinstance(src_jump, ConditionalJump)
                 target = src_jump.true_target if target_type == "true_target" else src_jump.false_target
                 assert isinstance(target, Const)
-                if target_type == "true_target":
-                    src_jump.true_target = const_with_value(target, nop_blk.addr)
-                else:
-                    src_jump.false_target = const_with_value(target, nop_blk.addr)
+                src.statements[-1] = src_jump.copy_with(**{target_type: const_with_value(target, nop_blk.addr)})
 
         return True
 
@@ -956,15 +958,19 @@ class DuplicationReverter(StructuringOptimizationPass):
 
         # now that we have a full target graph, we want to know the condensed conditions that allow
         # control flow to get to that target end. We get the reaching conditions to construct a guarding
-        # node later
-        self._ri.cond_proc.recover_reaching_conditions(None, graph=full_condition_graph)
-        conditions_by_start = {}
+        # node later.
+        # Guarding conditions only depend on edge conditions, so they are recovered without the per-node
+        # simplification of reaching conditions; that simplification is then done only along the ancestors of the
+        # sinks that read their reaching condition.
+        cond_proc = self._ri.cond_proc
+        cond_proc.recover_reaching_conditions(None, graph=full_condition_graph, simplify_conditions=False)
+        conditions: dict[Block, claripy.ast.Bool] = {}
         for sink in sinks:
-            if sink in self._ri.cond_proc.guarding_conditions:
-                condition = self._ri.cond_proc.guarding_conditions[sink]
-            elif sink in self._ri.cond_proc.reaching_conditions:
-                condition = self._ri.cond_proc.reaching_conditions[sink]
-            else:
+            if sink in cond_proc.guarding_conditions:
+                condition = cond_proc.simplify_condition_cached(cond_proc.guarding_conditions[sink])
+                if not (condition.is_true() or condition.is_false()):
+                    conditions[sink] = condition
+            elif sink not in cond_proc.reaching_conditions:
                 # TODO: this should be better fixed
                 self.candidate_blacklist.add(tuple(sinks))
                 raise SAILRSemanticError(
@@ -972,13 +978,13 @@ class DuplicationReverter(StructuringOptimizationPass):
                     f"This is likely caused by unsupported statements, like Switches, being in the graph."
                 )
 
-            condition = self._ri.cond_proc.simplify_condition(condition)
-            if condition.is_true() or condition.is_false():
-                condition = self._ri.cond_proc.simplify_condition(self._ri.cond_proc.reaching_conditions[sink])
+        unresolved = [sink for sink in sinks if sink not in conditions]
+        if unresolved:
+            cond_proc.recover_reaching_conditions(None, graph=full_condition_graph, targets=unresolved)
+            for sink in unresolved:
+                conditions[sink] = cond_proc.simplify_condition_cached(cond_proc.reaching_conditions[sink])
 
-            conditions_by_start[sink] = self._ri.cond_proc.convert_claripy_bool_ast(condition)
-
-        return conditions_by_start
+        return {sink: cond_proc.convert_claripy_bool_ast(conditions[sink]) for sink in sinks}
 
     #
     # Search Stages
@@ -1241,7 +1247,7 @@ class DuplicationReverter(StructuringOptimizationPass):
         entry_blk = self._entry_node_cache[graph]
 
         if graph not in self._idom_cache:
-            self._idom_cache[graph] = nx.algorithms.immediate_dominators(graph, entry_blk)
+            self._idom_cache[graph] = immediate_dominators(graph, entry_blk)
 
         idoms = self._idom_cache[graph]
 

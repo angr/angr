@@ -229,8 +229,8 @@ impl Base {
     /// `counter` may be an int (the value clarirs returns) or any iterator of
     /// ints such as `itertools.count` (which claripy returns); when an
     /// iterator is passed it is advanced in place and returned as-is.
-    #[allow(clippy::type_complexity)]
-    #[allow(clippy::mutable_key_type)]
+    #[expect(clippy::type_complexity)]
+    #[expect(clippy::mutable_key_type)]
     #[pyo3(signature = (var_map = None, counter = None))]
     pub fn canonicalize<'py>(
         &self,

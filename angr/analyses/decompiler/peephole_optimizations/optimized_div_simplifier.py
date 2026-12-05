@@ -193,12 +193,14 @@ class OptimizedDivisionSimplifier(PeepholeOptimizationExprBase):
                 divisor = self._check_divisor(pow(2, V), C, ndigits)
                 if divisor is not None:
                     new_const = Const(self.manager.next_atom(), divisor, X.bits)
+                    # A signed division subtracts the sign bit of the dividend from the quotient
+                    sign_corrected = expr1_op.operands[1].value == a1.bits - 1
                     # we cannot drop the convert in this case
                     return BinaryOp(
                         expr0.operands[0].idx,
                         "Div",
                         [X, new_const],
-                        expr0.operands[0].signed,
+                        expr0.operands[0].signed or sign_corrected,
                         **expr0.operands[0].tags,
                     )
 

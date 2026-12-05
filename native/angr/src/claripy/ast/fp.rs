@@ -8,9 +8,16 @@ use crate::claripy::prelude::*;
 
 static FPS_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-#[pyclass(name = "RM", module = "angr.rustylib.claripy.fp", eq, from_py_object)]
-#[derive(Clone, PartialEq, Eq, Default)]
-#[allow(non_camel_case_types)]
+#[pyclass(
+    name = "RM",
+    module = "angr.rustylib.claripy.fp",
+    frozen,
+    eq,
+    hash,
+    from_py_object
+)]
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
+#[expect(non_camel_case_types)]
 pub enum PyRM {
     #[default]
     RM_NearestTiesEven,
@@ -23,7 +30,7 @@ pub enum PyRM {
 #[pymethods]
 impl PyRM {
     #[staticmethod]
-    #[allow(clippy::should_implement_trait)]
+    #[expect(clippy::should_implement_trait)]
     pub fn default() -> PyRM {
         <PyRM as Default>::default()
     }
@@ -296,26 +303,6 @@ impl FP {
         // `__new__` reconstructs a node from (op, args, annotations) verbatim,
         // without simplifying (e.g. when unpickling).
         Ok(FP::new(py, &inner_with_annotations)?.unbind())
-    }
-
-    pub fn is_true(&self) -> bool {
-        // A FP is "true" if it's a concrete non-zero value
-        if let Ok(simplified) = self.inner.simplify()
-            && let AstOp::FPV(fp) = simplified.op()
-        {
-            return !fp.is_zero();
-        }
-        false
-    }
-
-    pub fn is_false(&self) -> bool {
-        // A FP is "false" if it's a concrete zero value
-        if let Ok(simplified) = self.inner.simplify()
-            && let AstOp::FPV(fp) = simplified.op()
-        {
-            return fp.is_zero();
-        }
-        false
     }
 
     pub fn size(&self) -> usize {

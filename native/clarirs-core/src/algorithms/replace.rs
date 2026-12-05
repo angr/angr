@@ -1,5 +1,3 @@
-#![allow(clippy::mutable_key_type)]
-
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::iter;

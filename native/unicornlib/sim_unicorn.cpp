@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <queue>
 #include <memory>
 #include <map>
@@ -127,6 +128,8 @@ uc_err State::start(address_t pc, uint64_t step) {
 		return UC_ERR_MAP;
 	}
 
+	// a stop in front of the first block rolls back to these registers
+	uc_context_save(uc, saved_regs);
 	uc_err out = uc_emu_start(uc, unicorn_next_instr_addr, 0, 0, 0);
 	if (stop_details.stop_reason != STOP_NOSTART) {
         rollback();
@@ -275,9 +278,12 @@ void State::commit() {
 	// Remove instructions whose effects are overwritten by subsequent instructions from the re-execute list
 	for (auto &stmts_to_erase_entry: symbolic_stmts_to_erase) {
 		auto block_it = blocks_with_symbolic_stmts.begin() + stmts_to_erase_entry.first;
-		auto first_stmt_it = block_it->symbolic_stmts.begin();
-		for (auto &stmt_offset: stmts_to_erase_entry.second) {
-			auto stmt_to_erase = first_stmt_it + stmt_offset;
+		std::unordered_set<address_t> erased_write_addrs;
+		// Erase from the last position to the first so that the remaining positions stay valid
+		std::vector<uint32_t> stmt_offsets(stmts_to_erase_entry.second.begin(), stmts_to_erase_entry.second.end());
+		std::sort(stmt_offsets.begin(), stmt_offsets.end(), std::greater<uint32_t>());
+		for (auto &stmt_offset: stmt_offsets) {
+			auto stmt_to_erase = block_it->symbolic_stmts.begin() + stmt_offset;
 			for (auto &sym_mem_dep: stmt_to_erase->symbolic_mem_deps) {
 				auto elem = symbolic_mem_deps.find(sym_mem_dep);
 				elem->second--;
@@ -291,15 +297,31 @@ void State::commit() {
 				auto write_start_addr = stmt_to_erase->mem_write_addr;
 				auto write_end_addr = stmt_to_erase->mem_write_addr + stmt_to_erase->mem_write_size;
 				for (auto byte_addr = write_start_addr; byte_addr < write_end_addr; byte_addr++) {
-					auto elem = symbolic_mem_writes.find(byte_addr);
-					elem->second--;
-					if (elem->second == 0) {
-						// No more statements to be re-executed write symbolic to this address.
-						symbolic_mem_writes.erase(elem);
-					}
+					erased_write_addrs.emplace(byte_addr);
 				}
 			}
 			block_it->symbolic_stmts.erase(stmt_to_erase);
+		}
+		// symbolic_mem_writes counts the blocks that write to an address, so we only update the count of an address
+		// that no remaining statement of this block writes to
+		for (auto &symbolic_stmt: block_it->symbolic_stmts) {
+			if (symbolic_stmt.has_memory_write && (symbolic_stmt.mem_write_addr != -1)) {
+				auto write_end_addr = symbolic_stmt.mem_write_addr + symbolic_stmt.mem_write_size;
+				for (auto byte_addr = symbolic_stmt.mem_write_addr; byte_addr < write_end_addr; byte_addr++) {
+					erased_write_addrs.erase(byte_addr);
+				}
+			}
+		}
+		for (auto &byte_addr: erased_write_addrs) {
+			auto elem = symbolic_mem_writes.find(byte_addr);
+			if (elem == symbolic_mem_writes.end()) {
+				continue;
+			}
+			elem->second--;
+			if (elem->second == 0) {
+				// No more statements to be re-executed write symbolic to this address.
+				symbolic_mem_writes.erase(elem);
+			}
 		}
 	}
 	// Save details of symbolic instructions in current block
@@ -698,7 +720,8 @@ void State::handle_write(address_t address, int size, bool is_interrupt = false,
 	uc_err err = uc_mem_read(uc, address, record.value.data(), size);
 	if (err == UC_ERR_READ_UNMAPPED) {
 		if (py_mem_callback(uc, UC_MEM_WRITE_UNMAPPED, address, size, 0, (void*)0)) {
-			err = UC_ERR_OK;
+			// the callback mapped the page, so we can now read the bytes that a rollback restores
+			err = uc_mem_read(uc, address, record.value.data(), size);
 		}
 	}
 	if (err) {
@@ -840,7 +863,7 @@ void State::handle_write(address_t address, int size, bool is_interrupt = false,
 						// Instruction does not write a symbolic write to memory. No need to check this.
 						continue;
 					}
-					int64_t symbolic_write_end_addr = sym_stmt_it->mem_write_addr + sym_stmt_it->mem_write_size;
+					int64_t symbolic_write_end_addr = sym_stmt_it->mem_write_addr + sym_stmt_it->mem_write_size - 1;
 					if ((curr_write_start_addr <= symbolic_write_start_addr) && (symbolic_write_end_addr <= curr_write_end_addr)) {
 						// Current write fully overwrites the previous written symbolic value and so the symbolic write
 						// instruction need not be re-executed
@@ -849,7 +872,7 @@ void State::handle_write(address_t address, int size, bool is_interrupt = false,
 					}
 				}
 				if (stmts_to_erase.size() > 0) {
-					symbolic_stmts_to_erase.emplace(block_it - first_block_it, stmts_to_erase);
+					symbolic_stmts_to_erase[block_it - first_block_it].insert(stmts_to_erase.begin(), stmts_to_erase.end());
 				}
 			}
 		}
@@ -1252,46 +1275,48 @@ std::set<vex_stmt_details_t> State::get_list_of_dep_stmts(const vex_stmt_details
 }
 
 void State::get_register_value(uint64_t vex_reg_offset, uint8_t *out_reg_value, bool from_saved_context) const {
+	memset(out_reg_value, 0, MAX_REGISTER_BYTE_SIZE);
 	// Check if VEX register is actually a CPU flag
 	auto cpu_flags_entry = cpu_flags.find(vex_reg_offset);
 	if (cpu_flags_entry != cpu_flags.end()) {
-		uint64_t reg_value;
+		uint64_t reg_value = 0;
 		if (from_saved_context) {
 			uc_context_reg_read(saved_regs, cpu_flags_entry->second.first, &reg_value);
 		}
 		else {
 			uc_reg_read(uc, cpu_flags_entry->second.first, &reg_value);
 		}
-		reg_value &= cpu_flags_entry->second.second;
-		if (reg_value == 0) {
-			memset(out_reg_value, 0, MAX_REGISTER_BYTE_SIZE);
+		uint64_t bitmask = cpu_flags_entry->second.second;
+		reg_value &= bitmask;
+		// Move the lowest bit of the flag to bit 0, so that the flag register gets the value of the flag when
+		// re-executing
+		while ((bitmask != 0) && ((bitmask & 1) == 0)) {
+			bitmask >>= 1;
+			reg_value >>= 1;
 		}
-		else {
-			// The flag is not 0 so we shift right until first non-zero bit is in LSB so that value of flag register
-			// will be set correctly when re-executing
-			for (int i = 1; i < MAX_REGISTER_BYTE_SIZE && ((reg_value & 1) == 0); i++) {
-				reg_value >>= i;
-			}
-			memcpy(out_reg_value, (uint8_t *)&reg_value, MAX_REGISTER_BYTE_SIZE);
-		}
+		memcpy(out_reg_value, (uint8_t *)&reg_value, sizeof(reg_value));
 	}
 	else {
-		uint8_t reg_val[MAX_REGISTER_BYTE_SIZE];
-		uint32_t val_offset = 0;
-		auto closest_reg_offset = vex_to_unicorn_map.lower_bound(vex_reg_offset);
+		// Find the register that contains the offset. The offset of a sub-register can be in the middle of the
+		// register.
+		auto reg_entry = vex_to_unicorn_map.upper_bound(vex_reg_offset);
+		if (reg_entry == vex_to_unicorn_map.begin()) {
+			return;
+		}
+		reg_entry--;
+		uint64_t val_offset = vex_reg_offset - reg_entry->first;
+		uint64_t reg_size = reg_entry->second.second;
+		if ((val_offset >= reg_size) || (reg_size > MAX_REGISTER_BYTE_SIZE)) {
+			return;
+		}
+		uint8_t reg_val[MAX_REGISTER_BYTE_SIZE] = {0};
 		if (from_saved_context) {
-			uc_context_reg_read(saved_regs, vex_to_unicorn_map.at(closest_reg_offset->first).first, reg_val);
+			uc_context_reg_read(saved_regs, reg_entry->second.first, reg_val);
 		}
 		else {
-			uc_reg_read(uc, vex_to_unicorn_map.at(closest_reg_offset->first).first, reg_val);
+			uc_reg_read(uc, reg_entry->second.first, reg_val);
 		}
-		if (closest_reg_offset->first != vex_reg_offset) {
-			// Dependency is a sub-register that starts in middle of larger register. Adjust offset to start copying
-			// from
-			closest_reg_offset--;
-			val_offset = vex_reg_offset - closest_reg_offset->first;
-		}
-		memcpy(out_reg_value, reg_val + val_offset, MAX_REGISTER_BYTE_SIZE - val_offset);
+		memcpy(out_reg_value, reg_val + val_offset, reg_size - val_offset);
 	}
 	return;
 }
@@ -2264,14 +2289,15 @@ void State::propagate_taint_of_one_stmt(const vex_stmt_taint_entry_t &vex_stmt_t
 			}
 			else {
 				for (auto &stmt_detail: curr_block_details.vex_cc_reg_setter_details) {
+					// Insert in front of the first later statement, or at the end when there is none
 					auto sym_stmt_it = curr_block_details.symbolic_stmts.begin();
 					auto sym_stmt_it_end = curr_block_details.symbolic_stmts.end();
 					for (; sym_stmt_it != sym_stmt_it_end; sym_stmt_it++) {
 						if (stmt_detail.stmt_idx < sym_stmt_it->stmt_idx) {
-							curr_block_details.symbolic_stmts.insert(sym_stmt_it - 1, stmt_detail);
 							break;
 						}
 					}
+					curr_block_details.symbolic_stmts.insert(sym_stmt_it, stmt_detail);
 				}
 			}
 			curr_block_details.symbolic_stmts.emplace_back(vex_stmt_details);

@@ -10,6 +10,7 @@ import networkx
 
 from angr import ailment, claripy
 from angr.ailment.manager import Manager
+from angr.ailment.statement import IncompleteSwitchCaseHeadStatement
 from angr.analyses.analysis import Analysis
 from angr.analyses.decompiler.condition_processor import ConditionProcessor
 from angr.analyses.decompiler.label_collector import LabelCollector
@@ -23,7 +24,6 @@ from angr.analyses.decompiler.structurer_nodes import (
     ConditionNode,
     ContinueNode,
     EmptyBlockNotice,
-    IncompleteSwitchCaseHeadStatement,
     IncompleteSwitchCaseNode,
     LoopNode,
     MultiNode,
@@ -82,6 +82,9 @@ class StructurerBase(Analysis):
             else ConditionProcessor(self.project.arch, self.ail_manager)
         )
 
+        # A dict of performance counter names -> counts
+        self.perf_counters: defaultdict[str, int] = defaultdict(int)
+
         # intermediate states
         self._new_sequences = []
 
@@ -116,7 +119,9 @@ class StructurerBase(Analysis):
 
     @staticmethod
     def _remove_conditional_jumps_from_block(block, parent=None, index=0, label=None):
-        block.statements = [stmt for stmt in block.statements if not isinstance(stmt, ailment.Stmt.ConditionalJump)]
+        stmts = [stmt for stmt in block.statements if not isinstance(stmt, ailment.Stmt.ConditionalJump)]
+        if len(stmts) != len(block.statements):
+            block.statements = stmts
 
     @staticmethod
     def _remove_conditional_jumps(seq, follow_seq=True):
@@ -529,10 +534,12 @@ class StructurerBase(Analysis):
         def _dummy(node, parent=None, index=None, label=None, **kwargs):
             return
 
+        # a break inside a switch-case construct leaves the switch-case construct instead of the loop
         handlers = {
             ailment.Block: _rewrite_conditional_jump_to_break,
             LoopNode: _dummy,
             SwitchCaseNode: _dummy,
+            IncompleteSwitchCaseNode: _dummy,
         }
 
         walker = SequenceWalker(handlers=handlers)

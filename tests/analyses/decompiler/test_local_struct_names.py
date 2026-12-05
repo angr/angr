@@ -58,7 +58,7 @@ class TestLocalStructNames(unittest.TestCase):
         assert dec.codegen is not None and dec.codegen.text is not None
         print_decompilation_result(dec)
         own_defs = self._struct_defs(dec.codegen.text)
-        assert set(own_defs) == {f"st_{caller_addr:x}_{i}" for i in range(3)}, sorted(own_defs)
+        assert set(own_defs) == {f"st_{caller_addr:x}_{i}" for i in range(2)}, sorted(own_defs)
 
         # decompiling the callees rewrites their prototypes with Typehoon-inferred types; one of them takes a pointer
         # to a struct inferred inside the callee

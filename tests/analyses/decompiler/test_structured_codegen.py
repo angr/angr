@@ -15,6 +15,7 @@ import archinfo
 
 import angr
 from angr.ailment import Expr, Stmt
+from angr.analyses.decompiler.optimization_passes import LoopConditionMSERewriter
 from angr.analyses.decompiler.structured_codegen.c import (
     CITE,
     CAssignment,
@@ -30,11 +31,13 @@ from angr.analyses.decompiler.structured_codegen.c import (
     CVariable,
     CVariableField,
     c_return_type,
+    int_operand_signedness,
     qualifies_for_simple_cast,
     type_layout_key,
     type_to_c_repr_chunks,
 )
 from angr.calling_conventions import SimComboArg
+from angr.knowledge_plugins.functions.function import PrototypeSource
 from angr.sim_type import (
     SimCppClass,
     SimStruct,
@@ -231,7 +234,7 @@ class TestDereferenceRendering(unittest.TestCase):
         assert dec.codegen is not None and dec.codegen.text is not None
         print_decompilation_result(dec)
         t = dec.codegen.text
-        assert re.search(r"\(v\d+ -= 1, v\d+ = v\d+ \+ 1, \*v\d+\)\);", t) is not None
+        assert re.search(r"v\d+ -= 1;\s*v\d+ = v\d+ \+ 1;\s*\} while \(\*v\d+\);", t) is not None
         assert "*(char *)g_407728" in t
         assert "*(int *)" in t
         assert "*((" not in t
@@ -316,6 +319,88 @@ class TestRightShiftRendering(unittest.TestCase):
                 assert text.count(f"signed_status{width}(") == 1
                 assert source.prototype == prototype
                 assert not result.structuring_failures
+
+
+class TestDivisionRendering(unittest.TestCase):
+    def test_division_by_constant_keeps_the_operand_signedness(self):
+        arch = archinfo.ArchAMD64()
+        codegen = SimpleNamespace(
+            project=SimpleNamespace(arch=arch),
+            cstyle_null_cmp=False,
+            next_ident=lambda name: name,
+            next_node_idx=lambda: 0,
+        )
+        for op, signed in itertools.product(("Div", "Mod"), (False, True)):
+            with self.subTest(op=op, signed=signed):
+                operand = _RenderedExpression("value", SimTypeInt(signed=signed).with_arch(arch), codegen=codegen)
+                constant = CConstant(3, SimTypeInt(signed=False).with_arch(arch), codegen=codegen)
+                expression = CBinaryOp(op, operand, constant, codegen=codegen)
+                assert int_operand_signedness(expression) == signed
+
+    def test_division_signedness_is_local_to_the_operands(self):
+        for type_class, signed, code in (
+            (SimTypeInt, True, "89f899f7fe"),
+            (SimTypeInt, False, "89f831d2f7f6"),
+            (SimTypeLongLong, True, "4889f8489948f7fe"),
+            (SimTypeLongLong, False, "4889f831d248f7f6"),
+        ):
+            for op in ("/", "%"):
+                with self.subTest(type_class=type_class, signed=signed, op=op):
+                    tail = "" if op == "/" else "89d0" if type_class is SimTypeInt else "4889d0"
+                    project = angr.load_shellcode(bytes.fromhex(code + tail + "c3"), arch="amd64")
+                    cfg = project.analyses.CFGFast(normalize=True)
+                    func = cfg.functions[0]
+                    ty = type_class(signed=not signed)
+                    prototype = SimTypeFunction([ty, ty], ty).with_arch(project.arch)
+                    func.prototype = prototype
+                    func.prototype_source = PrototypeSource.USER
+                    func.calling_convention = project.factory.cc()
+                    result = project.analyses[angr.analyses.Decompiler].prep(fail_fast=True)(func, cfg=cfg.model)
+                    assert result.codegen is not None and result.codegen.text is not None
+                    cast = type_class(signed=signed).c_repr()
+                    assert f"return ({cast})a0 {op} ({cast})a1;" in result.codegen.text
+                    assert func.prototype == prototype
+                    assert not result.structuring_failures
+
+    def test_signed_division_with_computed_divisor(self):
+        # issue 7826: mov ecx, [rsi]; mov eax, edi; cdq; and ecx, 127; sub ecx, 350606; idiv ecx
+        for op, tail in (("/", "c3"), ("%", "89d0c3")):
+            with self.subTest(op=op):
+                code = bytes.fromhex("8b0e89f89983e17f81e98e590500f7f9" + tail)
+                project = angr.load_shellcode(code, arch="amd64")
+                cfg = project.analyses.CFGFast(normalize=True)
+                result = project.analyses[angr.analyses.Decompiler].prep(fail_fast=True)(0, cfg=cfg.model)
+                assert result.codegen is not None and result.codegen.text is not None
+                assert "_start(int a0, unsigned int *a1)" in result.codegen.text
+                assert f"return a0 {op} (int)((*a1 & 127) - 350606);" in result.codegen.text
+                assert not result.structuring_failures
+
+    def test_signed_division_in_loop_condition(self):
+        project = angr.Project(
+            os.path.join(test_location, "x86_64", "decompiler", "division_signedness_sites"), auto_load_libs=False
+        )
+        cfg = project.analyses.CFGFast(normalize=True)
+        result = project.analyses[angr.analyses.Decompiler].prep(fail_fast=True)(
+            cfg.functions["sdiv_in_condition"], cfg=cfg.model
+        )
+        assert result.codegen is not None and result.codegen.text is not None
+        assert "sdiv_in_condition(int a0, int a1)" in result.codegen.text
+        assert "i < a0 / a1;" in result.codegen.text
+        assert not result.structuring_failures
+
+    def test_zero_extended_argument_keeps_signed_divisor(self):
+        # the divisor is still in edi at the call to sink, so it is also passed as a 64-bit argument
+        project = angr.Project(
+            os.path.join(test_location, "x86_64", "decompiler", "division_signedness_sites"), auto_load_libs=False
+        )
+        cfg = project.analyses.CFGFast(normalize=True)
+        result = project.analyses[angr.analyses.Decompiler].prep(fail_fast=True)(
+            cfg.functions["sdiv_global_divisor"], cfg=cfg.model
+        )
+        assert result.codegen is not None and result.codegen.text is not None
+        assert "extern int divisor;" in result.codegen.text
+        assert "return a0 / divisor;" in result.codegen.text
+        assert not result.structuring_failures
 
 
 class TestStoreWidth(unittest.TestCase):
@@ -612,6 +697,15 @@ class TestCommonType(unittest.TestCase):
             assert common is expected, (lhs, rhs, common)
         assert CBinaryOp.compute_common_type("Mul", uint, sint) is uint
 
+    def test_floating_point_addition_is_not_pointer_arithmetic(self):
+        arch = archinfo.ArchX86()
+        ptr = SimTypePointer(SimTypeInt().with_arch(arch)).with_arch(arch)
+        sint = SimTypeInt().with_arch(arch)
+        for op in ("Add", "Sub"):
+            assert CBinaryOp.compute_common_type(op, ptr, sint) is ptr
+        for op in ("AddF", "SubF"):
+            assert not isinstance(CBinaryOp.compute_common_type(op, ptr, sint), SimTypePointer)
+
     def test_a_double_minus_an_integer_is_stored_as_a_double(self):
         # restore_fx subtracts an operand typed unsigned long long from the double g_acc and stores the difference
         # back; an integer type for the difference would write the store through *(unsigned long long *)&g_acc
@@ -757,9 +851,12 @@ class TestPointerStepInCommaExpression(unittest.TestCase):
         # arm_mat_trans_f32: the same `p = p + 4` (bytes) on an `unsigned int *` printed as `p + 1` as a statement
         # but as `p + 4` once it was folded into a loop condition's comma expression, because the C AST walkers
         # (PointerArithmeticFixer) never descended into CMultiStatementExpression.
+        # We disable LoopConditionMSERewriter to keep the comma expression in the loop condition.
         bin_path = os.path.join(test_location, "armel", "decompiler", "cf2.elf")
         proj, cfg = load_project_with_scoped_cfg(bin_path, 0x803AC99, window=0x400)
-        dec = proj.analyses[angr.analyses.Decompiler].prep(fail_fast=True)(cfg.functions[0x803AC99], cfg=cfg.model)
+        dec = proj.analyses[angr.analyses.Decompiler].prep(fail_fast=True)(
+            cfg.functions[0x803AC99], cfg=cfg.model, disable_opts=[LoopConditionMSERewriter]
+        )
         assert dec.codegen is not None and dec.codegen.text is not None
         print_decompilation_result(dec)
         text = dec.codegen.text

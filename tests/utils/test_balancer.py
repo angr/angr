@@ -529,6 +529,23 @@ class TestConstraintToSI(unittest.TestCase):
         assert len(reps) == 1
         assert reps[0][0] is e
 
+    def test_sub_multivalued_subtrahend(self):
+        x = claripy.BVS("x", 32)
+        y = claripy.BVS("y", 32)
+        e = x - y
+        sat, reps = constraint_to_si(claripy.ULE(e, 11))
+        assert sat
+        assert len(reps) == 1
+        assert reps[0][0] is e
+        assert claripy.vsa.min(reps[0][1]) == 0
+        assert claripy.vsa.max(reps[0][1]) == 11
+
+        sat, reps = constraint_to_si(claripy.ULE(x - 5, 11))
+        assert sat
+        assert len(reps) == 1
+        assert reps[0][0] is x
+        assert claripy.vsa.max(reps[0][1]) == 16
+
     #     # TODO: Add some more insane test cases
 
 

@@ -669,6 +669,26 @@ class Function(Serializable):
             and self.get_prototype_source(flavor) > PrototypeSource.CCA_DECOMPILER
         )
 
+    def is_prototype_refinable_for(self, flavor: str | None) -> bool:
+        """
+        Check if the decompiler may refine the prototype of this function with the type evidence from its call sites.
+
+        Only functions in the main binary are refinable. PLT stubs, SimProcedures, and syscalls are not refinable. A
+        prototype that comes from a library definition, a signature match, or the user is not refinable either.
+
+        :param flavor: The decompilation flavor of the prototype.
+        """
+        if self.is_plt or self.is_simprocedure or self.is_syscall:
+            return False
+        if self.get_prototype_source(flavor) >= PrototypeSource.SIMPROC:
+            return False
+        project = self.project
+        if project is not None:
+            main_object = project.loader.main_object
+            if main_object is not None and not main_object.contains_addr(self.addr):
+                return False
+        return True
+
     @property
     def prototype_source(self) -> PrototypeSource:
         return self._prototype_sources[Flavors.DEFAULT_FLAVOR]
@@ -1257,7 +1277,7 @@ class Function(Serializable):
         return False
 
     def __str__(self):
-        return (
+        summary = (
             f"Function {self.name} [{self.addr:#x}]\n"
             f"  Syscall: {self.is_syscall}\n"
             f"  SP difference: {self.sp_delta}\n"
@@ -1269,6 +1289,9 @@ class Function(Serializable):
             f"  Cyclomatic Complexity: {self.cyclomatic_complexity}\n"
             f"  Calling convention: {self.calling_convention}"
         )
+        if (prototype := self.prototype) is not None:
+            summary += f"\n  Prototype: {prototype.c_repr(self.name, name_parens=False)}"
+        return summary
 
     def __repr__(self):
         if self.is_syscall:
@@ -2207,6 +2230,15 @@ class Function(Serializable):
         assert self.project is not None
         return self.project.factory.callable(self.addr)
 
+    @property
+    def has_cached_transition_graphs(self) -> bool:
+        return self._transition_graph is not None or self._local_transition_graph is not None
+
+    def clear_cache(self) -> None:
+        self._transition_graph = None
+        self._local_transition_graph = None
+        self._block_addrs_cache = None
+
     @dirty_func
     def normalize(self):
         """
@@ -2233,10 +2265,8 @@ class Function(Serializable):
 
         self._graph.normalize(is_arm_arch(project.arch), branch_ins_addr)
 
-        # Clear the caches
-        self._transition_graph = None
-        self._local_transition_graph = None
-        self._block_addrs_cache = None
+        # Clear the cache
+        self.clear_cache()
 
         self.normalized = True
 
@@ -2256,7 +2286,7 @@ class Function(Serializable):
                                     self.prototype or self.calling_convention will be kept untouched.
         """
 
-        libraries: set[SimLibrary]
+        libraries: dict[SimLibrary, None]
 
         if not ignore_binary_name:
             # determine the library name
@@ -2283,13 +2313,13 @@ class Function(Serializable):
                 return False
 
             lib = SIM_LIBRARIES.get(binary_name, None)
-            libraries = set()
+            libraries = {}
             if lib is not None:
-                libraries.update(lib)
+                libraries.update(dict.fromkeys(lib))
 
         else:
             # try all libraries or all libraries that match the given library name hint
-            libraries = set()
+            libraries = {}
             for lib_name, libs in SIM_LIBRARIES.items():
                 # TODO: Add support for syscall libraries. Note that syscall libraries have different function
                 #  prototypes for .has_prototype() and .get_prototype()...
@@ -2297,9 +2327,9 @@ class Function(Serializable):
                     if not isinstance(lib, SimSyscallLibrary):
                         if binary_name_hint:
                             if binary_name_hint.lower() in lib_name.lower():
-                                libraries.add(lib)
+                                libraries[lib] = None
                         else:
-                            libraries.add(lib)
+                            libraries[lib] = None
 
         if not libraries:
             return False
