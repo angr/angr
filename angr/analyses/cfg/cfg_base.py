@@ -2305,20 +2305,115 @@ class CFGBase(Analysis):
         The temporary solution is identifying functions that (a) have no call predecessors, and (b) are used as
         jump targets for identified jump tables. Remove these functions so that they can be treated as part of the
         source function where the corresponding jump table belongs.
+
+        A jump table may also be a table of function pointers that is dispatched with a tail call, such as a decoder
+        that ends every handler in `return table[byte](d)`. Its targets are ordinary functions: they return on their
+        own and never jump back into the body of the function that owns the table, while a cold part either does not
+        return or jumps back into that body. Two kinds of evidence say a table holds such functions, and its targets
+        are then kept as function starts, or created when tracing folded them into the dispatcher:
+
+        - .eh_frame: once one target of a table is such a function, every target that .eh_frame records as a function
+          start is one too, even one that never returns, unless it evidently continues another function (it jumps
+          into the body of an owner of the table, or has blocks inside another function's FDE). Targets without an FDE
+          are left alone: they are blocks, such as the cases of a switch. A target that was absorbed as a cold part is
+          such a function when a jump through the table explains why it was absorbed, as it does when only one
+          function dispatches through the table.
+        - The table itself, without unwind data: a compiler writes a switch table as offsets, or as pointers that are
+          not relocated; an array of function pointers written by the program is a table of pointers that the loader
+          relocates. Its targets must also start where functions start: aligned, entered the way a function is (see
+          _entered_like_a_function), not inside a function that trusted .eh_frame records, and none of them may
+          evidently continue another function.
+
+        The labels of a computed goto are a relocated pointer table too. Most of them use the state of their function
+        and fail the entry check, and with trusted .eh_frame all of them lie inside their function's FDE. Without
+        unwind data, a label that is aligned like a function and uses no state of its function (`op: return 10;`) is
+        indistinguishable from a function, and is made one.
         """
 
         jumptable_entries: set[int] = set()
+        jumptable_owners: dict[int, set[int]] = defaultdict(set)
         for jt in self.model.jump_tables.values():
             assert jt.jumptable_entries is not None
             jumptable_entries |= set(jt.jumptable_entries)
+            for entry in jt.jumptable_entries:
+                jumptable_owners[entry].add(jt.func_addr)
 
         if not jumptable_entries:
             return set()
 
+        dispatched_entries: set[int] = set()
+        entered: dict[int, bool] = {}
+        continues_another: dict[int, bool] = {}
+
+        def continues_another_function(entry: int) -> bool:
+            # evidence against a target, which the other targets of its table do not outweigh
+            if entry not in continues_another:
+                # a target that is not a function (folded into its dispatcher, or an FDE start absorbed as a cold part
+                # and retaken only because the table explains why it was absorbed) has nothing recorded against it
+                continues_another[entry] = functions.contains_addr(entry) and self._continues_another_function(
+                    functions, entry, jumptable_owners[entry]
+                )
+            return continues_another[entry]
+
+        # with unwind data: only .eh_frame function starts can be function pointers dispatched through a table
+        fde_starts = self._eh_frame_function_starts(jumptable_entries, entered, functions)
+        if fde_starts:
+            is_tail_dispatched: dict[int, bool] = {}
+
+            def tail_dispatched(entry: int) -> bool:
+                if entry not in is_tail_dispatched:
+                    if functions.contains_addr(entry):
+                        # _is_tail_dispatched_function, sharing the cache of continues_another_function
+                        is_tail_dispatched[entry] = not (
+                            functions.is_func_nonreturning(entry) or continues_another_function(entry)
+                        )
+                    else:
+                        # when only one function jumps through the table, every target was absorbed as a cold part
+                        # of it; the reasons recorded then say whether it returns and stays out of its owner
+                        is_tail_dispatched[entry] = self._eh_frame_chunk_explained_by_table(entry, functions)
+                return is_tail_dispatched[entry]
+
+            for jt in self.model.jump_tables.values():
+                assert jt.jumptable_entries is not None
+                entries = set(jt.jumptable_entries) & fde_starts
+                if any(tail_dispatched(entry) for entry in entries):
+                    # the other targets are functions too, even those that never return, unless they continue
+                    # another function
+                    dispatched_entries |= {entry for entry in entries if not continues_another_function(entry)}
+
+        # without unwind data: a relocated table of pointers to function entries is an array of function pointers
+        relocated_addrs: dict[Any, set[int]] = {}
+        checked_tables: set[tuple] = set()
+        for ij in self.model.jump_tables.values():
+            for info in ij.jumptables:
+                if info.addr is None or info.entries_guessed:
+                    continue
+                entries = frozenset(info.entries)
+                # the same table may be resolved with different bounds at different jump sites
+                table_key = (info.addr, info.size, info.entry_size, entries)
+                if table_key in checked_tables:
+                    continue
+                checked_tables.add(table_key)
+                if (
+                    len(entries) >= 2
+                    and not entries <= dispatched_entries
+                    and self._is_relocated_pointer_table(info, relocated_addrs)
+                    and all(entry % self.FUNCTION_POINTER_TABLE_ALIGNMENT == 0 for entry in entries)
+                    and not any(self._eh_frame_denies_function_start(entry, functions) for entry in entries)
+                    and not any(continues_another_function(entry) for entry in entries)
+                    and all(self._entered_like_a_function(entry, entered) for entry in entries)
+                ):
+                    dispatched_entries |= entries
+
+        # a target that tracing folded into its dispatcher becomes a function start
+        for entry in dispatched_entries:
+            if not functions.contains_addr(entry) and self.model.get_any_node(entry, force_fastpath=True):
+                functions.function(addr=entry, create=True)
+
         functions_to_remove = set()
 
         for func_addr in functions:
-            if func_addr in predetermined_function_addrs:
+            if func_addr in predetermined_function_addrs or func_addr in dispatched_entries:
                 continue
             if func_addr in jumptable_entries:
                 # is there any call edge pointing to it?
@@ -2343,6 +2438,353 @@ class CFGBase(Analysis):
                 del blockaddr_to_funcaddr[to_remove]
 
         return functions_to_remove
+
+    # Function starts in an array of function pointers are at least this aligned; GCC and Clang align functions to 16
+    # bytes by default. This requirement only removes candidates, costing some recall (e.g., -Os); it does not make the
+    # rule exact, since labels can be aligned too (-falign-labels).
+    FUNCTION_POINTER_TABLE_ALIGNMENT = 16
+
+    def _is_relocated_pointer_table(self, info, relocated_addrs: dict) -> bool:
+        """
+        Checks if a jump table is a table of pointers that the loader relocates. A compiler writes a switch table as
+        offsets, or, in code that is not position-independent, as pointers that are not relocated; a relocated table of
+        pointers is an array written by the program.
+
+        :param info:            The JumptableInfo to check.
+        :param relocated_addrs: A cache of relocated addresses per loaded object.
+        :return:                True if the table holds pointer-sized entries and every entry is relocated.
+        """
+
+        if info.addr is None or info.entry_size != self.project.arch.bytes:
+            return False
+        slots = info.size // info.entry_size
+        if slots < 1:
+            return False
+        obj = self.project.loader.find_object_containing(info.addr)
+        if obj is None or not obj.pic:
+            return False
+        if obj not in relocated_addrs:
+            relocated_addrs[obj] = {reloc.rebased_addr for reloc in obj.relocs}
+        addrs = relocated_addrs[obj]
+        return all(info.addr + i * info.entry_size in addrs for i in range(slots))
+
+    def _entered_like_a_function(self, addr: int, cache: dict[int, bool] | None = None) -> bool:
+        """
+        Checks if the block at `addr` is entered the way a function is, rather than continuing the code that jumped to
+        it. At its entry a function holds meaningful values only in its argument registers, the stack pointer and the
+        return address. Before writing all of it, it uses no other general-purpose register and no condition flags,
+        except to spill a register into its own frame or the register home area of the calling convention (saving a
+        callee-saved register, or pushing a scratch register to align the stack). It reads nothing from its caller's
+        stack, or from below the stack pointer it was entered with, that it did not write itself, and it uses the
+        return address only to return. A switch case or the label of a computed goto continues its function, so it
+        typically uses values that its function left in registers, in the flags or on the stack (including the red
+        zone below the stack pointer, and the slot at the stack pointer where a function finds its return address).
+
+        Stack arguments are part of the caller's stack, so a function that loads one in its first block is rejected
+        too, as is one that reads a register the calling convention does not list as an argument (the vector count in
+        `al` of a variadic AMD64 function, `t9` of MIPS PIC code). These rejections cost recall. The check cannot
+        reject a block that uses no state of the code that jumped to it, such as a label that only sets the return
+        value and returns. Only the first block is checked, so state that is first used in a later block is not seen,
+        and vector registers and statements other than register and memory accesses are not checked.
+
+        The check is only made on architectures where it has been measured (_ENTRY_CHECK_ARCHS); elsewhere it answers
+        no, which turns off the rules that rely on it.
+
+        :param addr:    Address of the block.
+        :param cache:   Results of earlier checks, by address.
+        :return:        True if the block is entered like a function.
+        """
+
+        if cache is not None and addr in cache:
+            return cache[addr]
+        result = self._check_entered_like_a_function(addr)
+        if cache is not None:
+            cache[addr] = result
+        return result
+
+    # VEX keeps the condition flags of these architectures as a lazily evaluated thunk in these registers
+    _VEX_FLAG_THUNK_REGS = ("cc_op", "cc_dep1", "cc_dep2", "cc_ndep")
+    # architectures on which the entry check, and the 16-byte alignment of function starts, have been measured
+    _ENTRY_CHECK_ARCHS = frozenset({"AMD64"})
+
+    def _check_entered_like_a_function(self, addr: int) -> bool:
+        from angr.calling_conventions import SimRegArg, default_cc_for_project  # pylint:disable=import-outside-toplevel
+
+        arch = self.project.arch
+        if arch.name not in self._ENTRY_CHECK_ARCHS:
+            return False
+        cc = default_cc_for_project(self.project)
+        if cc is None:
+            return False
+        try:
+            irsb = self.project.factory.block(addr).vex
+        except (SimEngineError, SimMemoryError, SimTranslationError):
+            return False
+        if irsb.jumpkind == "Ijk_NoDecode":
+            return False
+
+        live_at_entry = {arch.sp_offset, arch.ip_offset}
+        live_at_entry |= {arch.registers[name][0] for name in cc.ARG_REGS if name in arch.registers}
+        if isinstance(cc.RETURN_ADDR, SimRegArg) and cc.RETURN_ADDR.reg_name in arch.registers:
+            live_at_entry.add(arch.registers[cc.RETURN_ADDR.reg_name][0])
+        tracked_bytes = {
+            offset
+            for reg in arch.register_list
+            if reg.general_purpose and reg.vex_offset not in live_at_entry
+            for offset in range(reg.vex_offset, reg.vex_offset + reg.size)
+        }
+        flag_bytes = {
+            offset
+            for name in self._VEX_FLAG_THUNK_REGS
+            if name in arch.registers
+            for offset in range(arch.registers[name][0], arch.registers[name][0] + arch.registers[name][1])
+        }
+        # the stack pointer's offset from its value at entry: the caller's stack starts at the stack arguments, and
+        # the register home area (if any) above the return address may be used by the callee
+        caller_stack = cc.STACKARG_SP_DIFF
+        spill_limit = cc.STACKARG_SP_DIFF + getattr(cc, "STACKARG_SP_BUFF", 0)
+
+        # Every register byte and stack byte either holds a value independent of the state at entry ("clean"), or
+        # still depends on it. Values that depend on it are tracked through temporaries, registers and stack slots:
+        # a register spilled to the stack and loaded back is the same value, and so are flags carried in the thunk.
+        clean_regs: set[int] = set()  # register bytes written with values independent of the state at entry
+        entry_values: set[int] = set()  # tmps that depend on a tracked register's value at entry
+        flag_values: set[int] = set()  # tmps that depend only on the condition flags at entry
+        origins: dict[int, tuple[int, int]] = {}  # tmp -> (offset, size) of the register whose entry value it is
+        sp_offsets: dict[int, int] = {}  # tmp -> its offset from the stack pointer at entry
+        sp_offset: int | None = 0  # the current stack pointer's offset from its value at entry, if known
+        clean_stack: set[int] = set()  # stack bytes this block stored values independent of the state at entry to
+        spilled_stack: dict[int, tuple[int, int, int] | None] = {}  # stack byte -> (register, size, base) spilled there
+        return_addresses: set[int] = set()  # tmps loaded from the return address slot before this block wrote it
+
+        def uses(expr) -> list[int]:
+            return [e.tmp for e in expr.child_expressions if isinstance(e, pyvex.expr.RdTmp)] + (
+                [expr.tmp] if isinstance(expr, pyvex.expr.RdTmp) else []
+            )
+
+        def uses_entry_value(expr, allow_return_address: bool = False) -> bool:
+            return any(
+                tmp in entry_values or tmp in flag_values or (tmp in return_addresses and not allow_return_address)
+                for tmp in uses(expr)
+            )
+
+        def byte_range(offset: int, ty_bits: int) -> range:
+            return range(offset, offset + ty_bits // 8)
+
+        def stack_offset(expr) -> int | None:
+            return sp_offsets.get(expr.tmp) if isinstance(expr, pyvex.expr.RdTmp) else None
+
+        for stmt in irsb.statements:
+            if isinstance(stmt, pyvex.stmt.WrTmp):
+                data = stmt.data
+                if isinstance(data, pyvex.expr.Get):
+                    read = byte_range(data.offset, pyvex.get_type_size(data.ty))
+                    if data.offset == arch.sp_offset:
+                        if sp_offset is not None:
+                            sp_offsets[stmt.tmp] = sp_offset
+                    elif any(offset in tracked_bytes and offset not in clean_regs for offset in read):
+                        entry_values.add(stmt.tmp)
+                        origins[stmt.tmp] = (data.offset, len(read))
+                    elif any(offset in flag_bytes and offset not in clean_regs for offset in read):
+                        flag_values.add(stmt.tmp)
+                    continue
+                if isinstance(data, pyvex.expr.Load):
+                    if uses_entry_value(data.addr):
+                        return False
+                    offset = stack_offset(data.addr)
+                    if offset is not None:
+                        read = byte_range(offset, pyvex.get_type_size(data.ty))
+                        unwritten = [pos for pos in read if pos not in clean_stack and pos not in spilled_stack]
+                        if any(pos < 0 or pos >= caller_stack for pos in unwritten):
+                            # at or above the stack arguments: the caller's stack; below the stack pointer at entry:
+                            # the frame or red zone of the code that jumped here
+                            return False
+                        if unwritten:
+                            # the return address, which may only be returned to
+                            return_addresses.add(stmt.tmp)
+                        spills = {spilled_stack[pos] for pos in read if pos in spilled_stack}
+                        if spills:
+                            # loading a spilled register back gives its value at entry again, but only a load of the
+                            # whole spill, with none of its bytes overwritten since, gives back the register itself
+                            entry_values.add(stmt.tmp)
+                            spill = next(iter(spills))
+                            if (
+                                len(spills) == 1
+                                and spill is not None
+                                and spill[2] == offset
+                                and spill[1] == len(read)
+                                and all(pos in spilled_stack for pos in read)
+                            ):
+                                origins[stmt.tmp] = (spill[0], spill[1])
+                    continue
+                if (
+                    isinstance(data, pyvex.expr.Binop)
+                    and data.op.startswith(("Iop_Add", "Iop_Sub"))
+                    and stack_offset(data.args[0]) is not None
+                    and isinstance(data.args[1], pyvex.expr.Const)
+                ):
+                    # VEX writes a negative displacement as an unsigned constant: rsp - 8 is Add64(rsp, 0xff..f8)
+                    con = data.args[1].con
+                    delta = con.value - (1 << con.size) if con.value >> (con.size - 1) else con.value
+                    sp_offsets[stmt.tmp] = stack_offset(data.args[0]) + (delta if "Add" in data.op else -delta)
+                if any(tmp in entry_values or tmp in return_addresses for tmp in uses(data)):
+                    return False
+                if any(tmp in flag_values for tmp in uses(data)):
+                    flag_values.add(stmt.tmp)
+            elif isinstance(stmt, pyvex.stmt.Put):
+                target = byte_range(stmt.offset, stmt.data.result_size(irsb.tyenv))
+                if uses_entry_value(stmt.data):
+                    tmp = stmt.data.tmp if isinstance(stmt.data, pyvex.expr.RdTmp) else None
+                    carried_flags = tmp in flag_values and all(offset in flag_bytes for offset in target)
+                    # putting a register's value at entry back into it restores it (pop rbx after push rbx)
+                    restored = tmp in origins and origins[tmp] == (stmt.offset, len(target))
+                    if not (carried_flags or restored):
+                        return False
+                    # the register still holds the state at entry
+                    clean_regs.difference_update(target)
+                else:
+                    clean_regs.update(target)
+                if stmt.offset == arch.sp_offset:
+                    sp_offset = stack_offset(stmt.data)
+            elif isinstance(stmt, pyvex.stmt.Store):
+                if uses_entry_value(stmt.addr):
+                    return False
+                offset = stack_offset(stmt.addr)
+                written = byte_range(offset, stmt.data.result_size(irsb.tyenv)) if offset is not None else range(0)
+                if uses_entry_value(stmt.data):
+                    # spilling a register's value at entry into its own frame or the home area saves it (push rbx,
+                    # or push rax to align the stack); storing it anywhere else, including over the return address,
+                    # uses it
+                    if offset is None or not (
+                        written.stop <= 0 or (written.start >= caller_stack and written.stop <= spill_limit)
+                    ):
+                        return False
+                    tmp = stmt.data.tmp if isinstance(stmt.data, pyvex.expr.RdTmp) else None
+                    origin = origins.get(tmp)
+                    for pos in written:
+                        clean_stack.discard(pos)
+                        spilled_stack[pos] = (*origin, offset) if origin is not None else None
+                else:
+                    for pos in written:
+                        clean_stack.add(pos)
+                        spilled_stack.pop(pos, None)
+            elif isinstance(stmt, pyvex.stmt.Exit) and uses_entry_value(stmt.guard):
+                return False
+        # the return address may only be returned to
+        return not uses_entry_value(irsb.next, allow_return_address=irsb.jumpkind == "Ijk_Ret")
+
+    def _eh_frame_function_starts(self, candidates: set[int], entered: dict[int, bool], functions) -> set[int]:
+        """
+        Function starts recorded in .eh_frame that this analysis trusts as function boundaries, among `candidates`.
+        Nothing by default; CFGFast trusts ELF FDEs when eh_frame and eh_frame_boundaries are enabled.
+
+        :param candidates:  Addresses to consider.
+        :param entered:     A cache for _entered_like_a_function.
+        :param functions:   The function manager being rebuilt, which knows which functions never return.
+        :return:            A set of function start addresses.
+        """
+
+        return set()
+
+    def _eh_frame_chunk_explained_by_table(self, addr: int, functions) -> bool:
+        """
+        Checks if `addr` is an FDE start that was absorbed as a cold part only for a reason that a jump through a table
+        explains: it returns, and it does not jump back into the function it was absorbed into. Never by default;
+        CFGFast trusts ELF FDEs when eh_frame and eh_frame_boundaries are enabled.
+
+        :param addr:        The address to check.
+        :param functions:   The function manager being rebuilt, which knows which functions never return.
+        :return:            True if `addr` is such an absorbed FDE start.
+        """
+
+        return False
+
+    def _eh_frame_start_containing(self, addr: int) -> int | None:
+        """
+        The start of the trusted FDE that contains `addr` after its start, if any. None by default; CFGFast trusts ELF
+        FDEs when eh_frame and eh_frame_boundaries are enabled.
+
+        :param addr:    The address to look up.
+        :return:        The FDE start, or None.
+        """
+
+        return None
+
+    def _eh_frame_denies_function_start(self, addr: int, functions) -> bool:
+        """
+        Checks if trusted .eh_frame says that `addr` is not a function start: it lies inside an FDE after its start, or
+        it is an FDE start that was absorbed as a cold part for a reason that a table cannot explain. Unwind data that
+        is missing, or says nothing about `addr`, denies nothing. Never by default; CFGFast trusts ELF FDEs when
+        eh_frame and eh_frame_boundaries are enabled.
+
+        :param addr:        The address to check.
+        :param functions:   The function manager being rebuilt, which knows which functions never return.
+        :return:            True if trusted unwind data says that `addr` is not a function start.
+        """
+
+        return False
+
+    def _is_tail_dispatched_function(self, functions, func_addr: int, owners: set[int]) -> bool:
+        """
+        Checks if a function, who is a jump table target, is dispatched by a tail-call. Such functions should not be
+        treated as a "cold" function thunk and merged into its caller.
+
+        :param functions:   The function manager being rebuilt.
+        :param func_addr:   Address of the jump-table-targeted function.
+        :param owners:      Addresses of the functions that own the jump tables reaching it.
+        :return:            True if the function returns, none of its blocks jumps into the body of an owner, and none
+                            of its blocks lies inside the FDE of another function.
+        """
+
+        if functions.is_func_nonreturning(func_addr):
+            return False
+        return not self._continues_another_function(functions, func_addr, owners)
+
+    def _continues_another_function(self, functions, func_addr: int, owners: set[int]) -> bool:
+        """
+        Checks if a jump-table-targeted function is evidently part of another function: one of its blocks jumps into
+        the body of a function that owns a table reaching it, or one of its blocks, or a block it jumps to, lies inside
+        the FDE of another function.
+
+        :param functions:   The function manager being rebuilt.
+        :param func_addr:   Address of the jump-table-targeted function.
+        :param owners:      Addresses of the functions that own the jump tables reaching it.
+        :return:            True if it continues another function.
+        """
+
+        func = functions.get_by_addr(func_addr)
+        owners = owners - {func_addr}
+        for block_addr in func.block_addrs_set:
+            if self._inside_another_fde(functions, func_addr, block_addr):
+                return True
+            for node in self.model.nodes_by_addr(block_addr):
+                for succ, jumpkind in self.model.get_successors_and_jumpkinds(node):
+                    if jumpkind != "Ijk_Boring":
+                        continue
+                    # jumping to another function's entry is a tail call, not a jump back into its body
+                    if succ.function_address in owners and not functions.contains_addr(succ.addr):
+                        return True
+                    if self._inside_another_fde(functions, func_addr, succ.addr):
+                        return True
+        return False
+
+    def _inside_another_fde(self, functions, func_addr: int, addr: int) -> bool:
+        """
+        Checks if `addr` lies inside the trusted FDE of a function other than `func_addr`, after that function's start.
+        Code that holds such a block, or jumps to one, continues that function: a cold part jumps back into the
+        function it was split from, and tracing may give it the blocks it jumps to. That function need not own the
+        table that reaches the cold part. Two functions may share one cold part, and a case label that one object
+        leaves empty at the end of its cold section has the address of the cold part that the next object starts its
+        cold section with.
+
+        :param functions:   The function manager.
+        :param func_addr:   The function `addr` belongs to or is jumped to from.
+        :param addr:        The address to check.
+        :return:            True if `addr` lies inside the FDE of another function.
+        """
+
+        fde_start = self._eh_frame_start_containing(addr)
+        return fde_start is not None and fde_start != func_addr and functions.contains_addr(fde_start)
 
     @overload
     def _addr_to_funcaddr(
