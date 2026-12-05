@@ -4,7 +4,7 @@ from __future__ import annotations
 from abc import abstractmethod
 from collections import OrderedDict
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
 from angr.rustylib.ailment import Expression as _RustExpression  # pylint:disable=import-error
 from angr.rustylib.ailment import Statement as _RustStatement  # pylint:disable=import-error
@@ -182,9 +182,10 @@ class AILBlockWalker[ExprType, StmtType, BlockType]:
     """
     Walks all statements and expressions of an AIL node and construct arbitrary values based on them.
 
-    Note that we lazily initialize self._stmt_handlers and self._expr_handlers when they are accessed. This is to
-    support the existing pattern of updating stmt/expr handlers in-place after creating a block walker, and is slightly
-    slower. Overridding handler methods in a new class is the fastest approach.
+    Handlers that are passed to the constructor or assigned to `stmt_handlers` and `expr_handlers` replace the default
+    handler tables. Otherwise, `stmt_handlers` and `expr_handlers` hold per-instance overrides of the `_handle_*`
+    methods of the class.
+    Overriding handler methods in a new class is the fastest approach.
     """
 
     _default_stmt_funcs: dict[type, Callable]
@@ -193,11 +194,18 @@ class AILBlockWalker[ExprType, StmtType, BlockType]:
     # single-lookup dispatch of Rust nodes that use the default handler set.
     _default_stmt_funcs_by_pykind: dict
     _default_expr_funcs_by_pykind: dict
+    # Expression types that a subclass handles in addition to `_DEFAULT_EXPR_HANDLER_TYPES`
+    _extra_expr_handler_types: ClassVar[tuple[type, ...]] = ()
 
     def __init__(self, stmt_handlers=None, expr_handlers=None):
         self._stmt_handlers: dict[type, Callable[[int, Any, Block | None], StmtType]] | None = stmt_handlers or None
         self._expr_handlers: dict[type, Callable[[int, Any, int, Statement | None, Block | None], ExprType]] | None = (
             expr_handlers or None
+        )
+        # Handlers added through `stmt_handlers` and `expr_handlers`. The methods of the class handle all other types.
+        self._stmt_overrides: dict[type, Callable[[int, Any, Block | None], StmtType]] | None = None
+        self._expr_overrides: dict[type, Callable[[int, Any, int, Statement | None, Block | None], ExprType]] | None = (
+            None
         )
 
     def __init_subclass__(cls, **kwargs):
@@ -207,7 +215,10 @@ class AILBlockWalker[ExprType, StmtType, BlockType]:
     @classmethod
     def rebuild_default_handler_funcs(cls) -> None:
         cls._default_stmt_funcs = {t: getattr(cls, f"_handle_{t.__name__}") for t in _DEFAULT_STMT_HANDLER_TYPES}
-        cls._default_expr_funcs = {t: getattr(cls, f"_handle_{t.__name__}") for t in _DEFAULT_EXPR_HANDLER_TYPES}
+        cls._default_expr_funcs = {
+            t: getattr(cls, f"_handle_{t.__name__}")
+            for t in (*_DEFAULT_EXPR_HANDLER_TYPES, *cls._extra_expr_handler_types)
+        }
         cls._default_stmt_funcs_by_pykind = {
             k: f for t, f in cls._default_stmt_funcs.items() if (k := t.__dict__.get("_kind")) is not None
         }
@@ -217,9 +228,11 @@ class AILBlockWalker[ExprType, StmtType, BlockType]:
 
     @property
     def stmt_handlers(self) -> dict[type, Callable[[int, Any, Block | None], StmtType]]:
-        if self._stmt_handlers is None:
-            self._stmt_handlers = {t: getattr(self, f"_handle_{t.__name__}") for t in _DEFAULT_STMT_HANDLER_TYPES}
-        return self._stmt_handlers
+        if self._stmt_handlers is not None:
+            return self._stmt_handlers
+        if self._stmt_overrides is None:
+            self._stmt_overrides = {}
+        return self._stmt_overrides
 
     @stmt_handlers.setter
     def stmt_handlers(self, value) -> None:
@@ -227,9 +240,11 @@ class AILBlockWalker[ExprType, StmtType, BlockType]:
 
     @property
     def expr_handlers(self) -> dict[type, Callable[[int, Any, int, Statement | None, Block | None], ExprType]]:
-        if self._expr_handlers is None:
-            self._expr_handlers = {t: getattr(self, f"_handle_{t.__name__}") for t in _DEFAULT_EXPR_HANDLER_TYPES}
-        return self._expr_handlers
+        if self._expr_handlers is not None:
+            return self._expr_handlers
+        if self._expr_overrides is None:
+            self._expr_overrides = {}
+        return self._expr_overrides
 
     @expr_handlers.setter
     def expr_handlers(self, value) -> None:
@@ -271,6 +286,11 @@ class AILBlockWalker[ExprType, StmtType, BlockType]:
         # ``pykind`` int directly.
         handlers = self._stmt_handlers
         if handlers is None:
+            overrides = self._stmt_overrides
+            if overrides:
+                handler = overrides.get(_STMT_KIND_TO_MARKER.get(stmt.pykind, _RustStatement))
+                if handler is not None:
+                    return handler(stmt_idx, stmt, block)
             func = self._default_stmt_funcs_by_pykind.get(stmt.pykind)
             if func is None:
                 return self._stmt_top(stmt_idx, stmt, block)
@@ -287,6 +307,15 @@ class AILBlockWalker[ExprType, StmtType, BlockType]:
         # with no ``_dispatch_key`` frame and no redundant stmt-side check.
         handlers = self._expr_handlers
         if handlers is None:
+            overrides = self._expr_overrides
+            if overrides:
+                handler = overrides.get(
+                    _EXPR_KIND_TO_MARKER.get(expr.pykind, _RustExpression)
+                    if type(expr) is _RustExpression
+                    else _dispatch_key(expr)
+                )
+                if handler is not None:
+                    return handler(expr_idx, expr, stmt_idx, stmt, block)
             if type(expr) is _RustExpression:
                 func = self._default_expr_funcs_by_pykind.get(expr.pykind)
             else:

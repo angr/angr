@@ -36,9 +36,10 @@ class BlockIOFinder(AILBlockViewer):
     I/O locations can be a Register, MemoryLocation, or SpOffset (wrapped in a Memory Location).
     """
 
+    _extra_expr_handler_types = (StackBaseOffset,)
+
     def __init__(self, ail_obj: Block | list[Statement], project, as_atom=True):
         super().__init__()
-        self.expr_handlers[StackBaseOffset] = self._handle_StackBaseOffset
         self._as_atom = as_atom
         self._project = project
 
@@ -184,9 +185,9 @@ class BlockIOFinder(AILBlockViewer):
         block: Block | None,
         is_memory=False,
     ) -> Any:
-        handler = self.expr_handlers.get(_dispatch_key(expr))
+        handler = self._default_expr_funcs.get(_dispatch_key(expr))
         if handler:
-            return handler(expr_idx, expr, stmt_idx, stmt, block, is_memory=is_memory)
+            return handler(self, expr_idx, expr, stmt_idx, stmt, block, is_memory=is_memory)
         return None
 
     # pylint: disable=unused-argument
