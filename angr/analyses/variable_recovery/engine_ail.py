@@ -7,7 +7,16 @@ from typing import TYPE_CHECKING, TypeGuard, cast
 
 from angr import ailment, claripy
 from angr.ailment.constant import UNDETERMINED_SIZE
-from angr.ailment.expression import Array, FunctionLikeMacro, Let, RustEnum, StringLiteral, Struct
+from angr.ailment.expression import (
+    Array,
+    BinaryOpKind,
+    FunctionLikeMacro,
+    Let,
+    RustEnum,
+    StringLiteral,
+    Struct,
+    UnaryOpKind,
+)
 from angr.ailment.utils import is_lsb_extract, is_lsb_overwrite
 from angr.analyses.typehoon import typeconsts, typevars
 from angr.analyses.typehoon.translator import TypeTranslator
@@ -29,8 +38,10 @@ if TYPE_CHECKING:
 l = logging.getLogger(name=__name__)
 
 # libm-style FP ops the VEX converter emits for x87 math instructions (convert_vex.rs convert_math_*)
-_FP_MATH_UNOPS = frozenset({"Sqrt", "Sin", "Cos", "Tan", "Exp2", "Log2"})
-_FP_MATH_BINOPS = frozenset({"Atan2", "PRem", "PRem1"})
+_FP_MATH_UNOPS = frozenset(
+    {UnaryOpKind.Sqrt, UnaryOpKind.Sin, UnaryOpKind.Cos, UnaryOpKind.Tan, UnaryOpKind.Exp2, UnaryOpKind.Log2}
+)
+_FP_MATH_BINOPS = frozenset({BinaryOpKind.Atan2, BinaryOpKind.PRem, BinaryOpKind.PRem1})
 
 # architectures whose 128-bit scalar FP operations (VEX F128 ops) are common; elsewhere a 128-bit FP op is far more
 # likely a vector op, and the AIL of a unary vector op does not say so
@@ -1758,10 +1769,10 @@ class SimEngineVRAIL(
 
         if expr.op in _FP_MATH_BINOPS:
             return self._fp_math_result(expr, (r0, r1))
-        if expr.op == "Scale":
+        if expr.op == BinaryOpKind.Scale:
             # ldexp(x, n): only x is a float
             return self._fp_math_result(expr, (r0,))
-        if expr.op == "Round":
+        if expr.op == BinaryOpKind.Round:
             # Round(rm, x): x and the result are floats
             return self._fp_math_result(expr, (r1,))
         return RichR(self.state.top(expr.bits))

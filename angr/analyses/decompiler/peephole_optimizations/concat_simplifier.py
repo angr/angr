@@ -1,7 +1,7 @@
 # pylint:disable=too-many-boolean-expressions
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Convert, Expression
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert, Expression
 
 from .base import PeepholeOptimizationExprBase
 
@@ -23,11 +23,11 @@ class ConcatSimplifier(PeepholeOptimizationExprBase):
 
     def optimize(self, expr: BinaryOp | Convert, stmt_idx: int | None = None, block=None, **kwargs):
         if isinstance(expr, BinaryOp):
-            if expr.op == "Concat":
+            if expr.op == BinaryOpKind.Concat:
                 return self._optimize_concat(expr, stmt_idx, block)
-            if expr.op in {"Shr", "Sar"}:
+            if expr.op in {BinaryOpKind.Shr, BinaryOpKind.Sar}:
                 return self._optimize_shr_concat(expr)
-            if expr.op == "And":
+            if expr.op == BinaryOpKind.And:
                 return self._optimize_and_concat(expr)
         elif isinstance(expr, Convert):
             return self._optimize_convert_concat(expr)
@@ -47,7 +47,7 @@ class ConcatSimplifier(PeepholeOptimizationExprBase):
             and high.to_bits == low.to_bits == expr.bits // 2
             and Convert.TYPE_FP not in (high.from_type, high.to_type, low.from_type, low.to_type)
             and isinstance(high.operand, BinaryOp)
-            and high.operand.op == "Shr"
+            and high.operand.op == BinaryOpKind.Shr
             and isinstance(high.operand.operands[1], Const)
             and high.operand.operands[1].value == low.to_bits
             and high.operand.operands[0].likes(low.operand)
@@ -68,7 +68,7 @@ class ConcatSimplifier(PeepholeOptimizationExprBase):
         # Pattern: (a >> (bits-1)) CONCAT a  =>  Convert(a, signed, 2*bits)
         if (
             isinstance(high, BinaryOp)
-            and high.op == "Sar"
+            and high.op == BinaryOpKind.Sar
             and isinstance(high.operands[1], Const)
             and high.operands[1].value == low.bits - 1
             and high.operands[0].likes(low)
@@ -86,7 +86,7 @@ class ConcatSimplifier(PeepholeOptimizationExprBase):
         # This handles cases where the sign bit extraction uses a converted value
         if (
             isinstance(high, BinaryOp)
-            and high.op == "Sar"
+            and high.op == BinaryOpKind.Sar
             and isinstance(high.operands[1], Const)
             and isinstance(high.operands[0], Convert)
         ):
@@ -108,7 +108,7 @@ class ConcatSimplifier(PeepholeOptimizationExprBase):
             high_def = self.find_definition(high, stmt_idx, block)
             if (
                 isinstance(high_def, BinaryOp)
-                and high_def.op == "Sar"
+                and high_def.op == BinaryOpKind.Sar
                 and isinstance(high_def.operands[1], Const)
                 and high_def.operands[1].value == low.bits - 1
                 and high_def.operands[0].likes(low)
@@ -143,7 +143,7 @@ class ConcatSimplifier(PeepholeOptimizationExprBase):
             outer_convert = inner
             inner = inner.operand
 
-        if not isinstance(inner, BinaryOp) or inner.op != "Concat":
+        if not isinstance(inner, BinaryOp) or inner.op != BinaryOpKind.Concat:
             return None
 
         high, low = inner.operands
@@ -184,7 +184,7 @@ class ConcatSimplifier(PeepholeOptimizationExprBase):
             outer_convert = inner
             inner = inner.operand
 
-        if not isinstance(inner, BinaryOp) or inner.op != "Concat":
+        if not isinstance(inner, BinaryOp) or inner.op != BinaryOpKind.Concat:
             return None
 
         _high, low = inner.operands
@@ -228,7 +228,7 @@ class ConcatSimplifier(PeepholeOptimizationExprBase):
             return None
 
         inner = expr.operand
-        if not isinstance(inner, BinaryOp) or inner.op != "Concat":
+        if not isinstance(inner, BinaryOp) or inner.op != BinaryOpKind.Concat:
             return None
 
         _high, low = inner.operands

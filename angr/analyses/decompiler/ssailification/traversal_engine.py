@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, cast
 
 from angr.ailment.expression import (
     ITE,
+    BinaryOpKind,
     ComboRegister,
     Const,
     Convert,
@@ -796,9 +797,9 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         a0 = self._expr(expr.operands[0])
         a1 = self._expr(expr.operands[1])
 
-        if expr.op == "Add":
+        if expr.op == BinaryOpKind.Add:
             sign = 1
-        elif expr.op == "Sub":
+        elif expr.op == BinaryOpKind.Sub:
             sign = -1
         else:
             return set()

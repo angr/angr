@@ -16,7 +16,7 @@ import re
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
-from angr.ailment.expression import BinaryOp, Call, Const, Load, Register, Tmp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, Load, Register, Tmp
 from angr.ailment.statement import Assignment, SideEffectStatement, Store
 from angr.calling_conventions import default_cc_for_project
 from angr.go.analyses.block_scan import (
@@ -205,7 +205,7 @@ class _Scan:
 
     @staticmethod
     def _base_and_offset(env: RegisterEnv, expr) -> tuple[tuple | None, int]:
-        if isinstance(expr, BinaryOp) and expr.op == "Add":
+        if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Add:
             a, b = expr.operands
             if isinstance(b, Const) and isinstance(b.value, int):
                 return env.eval(a), b.value

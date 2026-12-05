@@ -10,7 +10,7 @@ import networkx
 
 import angr
 from angr.ailment import Block, Manager
-from angr.ailment.expression import BinaryOp, Const, Register
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Register
 from angr.ailment.statement import Assignment, ConditionalJump, Return
 from angr.analyses.decompiler.structuring import SAILRStructurer
 from angr.analyses.decompiler.utils import sequence_to_blocks
@@ -66,13 +66,13 @@ class TestPhoenixShortCircuitSuccessor(unittest.TestCase):
         # test. The short-circuit schema folded C into "if (!r1 || r2 <= 100) continue; else break;" although C
         # was not a member: the loop region lost its only entry into C and could not be structured.
         head = self._cond_block(
-            0x400000, self._cmp("CmpEQ", 8, 0), 0x400050, 0x400010, before=[self._assign(0x400000, 8, 1)]
+            0x400000, self._cmp(BinaryOpKind.CmpEQ, 8, 0), 0x400050, 0x400010, before=[self._assign(0x400000, 8, 1)]
         )
-        bound = self._cond_block(0x400010, self._cmp("CmpGT", 8, 0xFFFE), 0x400050, 0x400020)
+        bound = self._cond_block(0x400010, self._cmp(BinaryOpKind.CmpGT, 8, 0xFFFE), 0x400050, 0x400020)
         body = self._cond_block(
-            0x400020, self._cmp("CmpNE", 16, 0), 0x400000, 0x400030, before=[self._assign(0x400020, 16, 2)]
+            0x400020, self._cmp(BinaryOpKind.CmpNE, 16, 0), 0x400000, 0x400030, before=[self._assign(0x400020, 16, 2)]
         )
-        tail = self._cond_block(0x400030, self._cmp("CmpGT", 24, 100), 0x400050, 0x400000)
+        tail = self._cond_block(0x400030, self._cmp(BinaryOpKind.CmpGT, 24, 100), 0x400050, 0x400000)
         exit_block = self._ret(0x400050, 0)
         graph = networkx.DiGraph(
             [

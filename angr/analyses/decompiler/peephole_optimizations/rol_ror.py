@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, Tmp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Tmp
 from angr.ailment.statement import Assignment
 
 from .base import PeepholeOptimizationStmtBase
@@ -31,7 +31,7 @@ class RolRorRewriter(PeepholeOptimizationStmtBase):
         #
         # Another Ror example (fully propagated):
         #        | tXXX = ((t301 << 0x7<8>) | (t301 >> 0x19<8>))
-        if not (isinstance(stmt.src, BinaryOp) and stmt.src.op == "Or"):
+        if not (isinstance(stmt.src, BinaryOp) and stmt.src.op == BinaryOpKind.Or):
             return None
 
         op0, op1 = stmt.src.operands
@@ -73,8 +73,8 @@ class RolRorRewriter(PeepholeOptimizationStmtBase):
                 return None
 
             if (
-                stmt_1.src.op in {"Shl", "Mul"}
-                and stmt_2.src.op == "Shr"
+                stmt_1.src.op in {BinaryOpKind.Shl, BinaryOpKind.Mul}
+                and stmt_2.src.op == BinaryOpKind.Shr
                 and (shiftleft_amount := get_expr_shift_left_amount(stmt_1.src)) is not None
                 and shiftleft_amount + stmt2_op1.value == stmt.dst.bits
             ):
@@ -85,7 +85,7 @@ class RolRorRewriter(PeepholeOptimizationStmtBase):
                     stmt.dst,
                     BinaryOp(
                         self.manager.next_atom(),
-                        "Rol",
+                        BinaryOpKind.Rol,
                         [stmt1_op0, rol_amount],
                         False,
                         bits=stmt.dst.bits,
@@ -94,8 +94,8 @@ class RolRorRewriter(PeepholeOptimizationStmtBase):
                     **stmt.tags,
                 )
             if (
-                stmt_1.src.op == "Shr"
-                and stmt_2.src.op in {"Shl", "Mul"}
+                stmt_1.src.op == BinaryOpKind.Shr
+                and stmt_2.src.op in {BinaryOpKind.Shl, BinaryOpKind.Mul}
                 and (shiftleft_amount := get_expr_shift_left_amount(stmt_2.src)) is not None
                 and stmt1_op1.value + shiftleft_amount == stmt.dst.bits
             ):
@@ -105,7 +105,7 @@ class RolRorRewriter(PeepholeOptimizationStmtBase):
                     stmt.dst,
                     BinaryOp(
                         self.manager.next_atom(),
-                        "Ror",
+                        BinaryOpKind.Ror,
                         [stmt1_op0, stmt1_op1],
                         False,
                         bits=stmt.dst.bits,
@@ -116,7 +116,7 @@ class RolRorRewriter(PeepholeOptimizationStmtBase):
         elif (
             isinstance(op0, BinaryOp)
             and isinstance(op1, BinaryOp)
-            and {op0.op, op1.op} in [{"Shl", "Shr"}, {"Mul", "Shr"}]
+            and {op0.op, op1.op} in [{BinaryOpKind.Shl, BinaryOpKind.Shr}, {BinaryOpKind.Mul, BinaryOpKind.Shr}]
         ):
             if not op0.operands[0].likes(op1.operands[0]):
                 return None
@@ -127,8 +127,8 @@ class RolRorRewriter(PeepholeOptimizationStmtBase):
             op1_v = op1.operands[1].value
 
             if (
-                op0.op in {"Shl", "Mul"}
-                and op1.op == "Shr"
+                op0.op in {BinaryOpKind.Shl, BinaryOpKind.Mul}
+                and op1.op == BinaryOpKind.Shr
                 and (op0_shiftamount := get_expr_shift_left_amount(op0)) is not None
                 and op0_shiftamount + op1_v == stmt.dst.bits
             ):
@@ -138,7 +138,7 @@ class RolRorRewriter(PeepholeOptimizationStmtBase):
                     stmt.dst,
                     BinaryOp(
                         self.manager.next_atom(),
-                        "Rol",
+                        BinaryOpKind.Rol,
                         [op0.operands[0], shiftamount],
                         False,
                         bits=stmt.dst.bits,
@@ -147,8 +147,8 @@ class RolRorRewriter(PeepholeOptimizationStmtBase):
                     **stmt.tags,
                 )
             if (
-                op0.op == "Shr"
-                and op1.op in {"Shl", "Mul"}
+                op0.op == BinaryOpKind.Shr
+                and op1.op in {BinaryOpKind.Shl, BinaryOpKind.Mul}
                 and (op1_shiftamount := get_expr_shift_left_amount(op1)) is not None
                 and op0_v + op1_shiftamount == stmt.dst.bits
             ):
@@ -158,7 +158,7 @@ class RolRorRewriter(PeepholeOptimizationStmtBase):
                     stmt.dst,
                     BinaryOp(
                         self.manager.next_atom(),
-                        "Ror",
+                        BinaryOpKind.Ror,
                         [op0.operands[0], shiftamount],
                         False,
                         bits=stmt.dst.bits,

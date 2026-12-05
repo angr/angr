@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Expression, VirtualVariable
+from angr.ailment.expression import ITE, BinaryOp, BinaryOpKind, Const, Convert, Expression, VirtualVariable
 
 from .base import PeepholeOptimizationExprBase
 
@@ -16,7 +16,11 @@ class SarToSignedDiv(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, stmt_idx: int | None = None, block=None, **kwargs):
-        if expr.op == "Sar" and isinstance(expr.operands[1], Const) and isinstance(expr.operands[1].value, int):
+        if (
+            expr.op == BinaryOpKind.Sar
+            and isinstance(expr.operands[1], Const)
+            and isinstance(expr.operands[1].value, int)
+        ):
             op0, const = expr.operands
 
             if isinstance(op0, VirtualVariable) and op0.was_reg:
@@ -51,7 +55,7 @@ class SarToSignedDiv(PeepholeOptimizationExprBase):
                     if (
                         (
                             isinstance(signed_result, BinaryOp)
-                            and signed_result.op == "Add"
+                            and signed_result.op == BinaryOpKind.Add
                             and isinstance(signed_result.operands[1], Const)
                             and signed_result.operands[1].value == 2**const_value - 1
                         )
@@ -67,7 +71,7 @@ class SarToSignedDiv(PeepholeOptimizationExprBase):
                             converted_innerexpr = inner_expr
                         r = BinaryOp(
                             op0.idx,
-                            "Div",
+                            BinaryOpKind.Div,
                             [
                                 converted_innerexpr,
                                 Const(self.manager.next_atom(), 2**const_value, converted_innerexpr.bits),
@@ -89,18 +93,18 @@ class SarToSignedDiv(PeepholeOptimizationExprBase):
         # return a tuple of ( is_signed (False for is_unsigned), bits of the expression to test for signedness, and the
         # expression itself ).
         if isinstance(expr, BinaryOp):
-            if expr.op == "CmpGE" and isinstance(expr.operands[1], Const) and expr.operands[1].value == 0:
+            if expr.op == BinaryOpKind.CmpGE and isinstance(expr.operands[1], Const) and expr.operands[1].value == 0:
                 # >= 0
                 return False, expr.operands[1].bits, expr.operands[0]
 
             eq0, eq1 = False, False
             if isinstance(expr.operands[1], Const):
-                if expr.op == "CmpEQ":
+                if expr.op == BinaryOpKind.CmpEQ:
                     if expr.operands[1].value == 0:
                         eq0 = True
                     elif expr.operands[1].value == 1:
                         eq1 = True
-                elif expr.op == "CmpNE":
+                elif expr.op == BinaryOpKind.CmpNE:
                     if expr.operands[1].value == 1:
                         eq0 = True
                     elif expr.operands[1].value == 0:
@@ -119,14 +123,14 @@ class SarToSignedDiv(PeepholeOptimizationExprBase):
                 the_expr = expr.operands[0]
 
             if isinstance(the_expr, BinaryOp):
-                if the_expr.op == "And":
+                if the_expr.op == BinaryOpKind.And:
                     and_expr = the_expr
                     if (
                         isinstance(and_expr.operands[1], Const)
                         and and_expr.operands[1].value == 1
                         # continue to match the shift
                         and isinstance(and_expr.operands[0], BinaryOp)
-                        and and_expr.operands[0].op == "Shr"
+                        and and_expr.operands[0].op == BinaryOpKind.Shr
                     ):
                         rshift_expr = and_expr.operands[0]
                         inner, right = rshift_expr.operands
@@ -136,7 +140,7 @@ class SarToSignedDiv(PeepholeOptimizationExprBase):
                             and right.value in {0xF, 0x1F, 0x3F}
                         ):
                             return eq1, right.value + 1, inner
-                elif the_expr.op == "Shr":
+                elif the_expr.op == BinaryOpKind.Shr:
                     rshift_expr = the_expr
                     inner, right = rshift_expr.operands
                     right_shift_amounts = {

@@ -14,6 +14,7 @@ from angr.ailment.expression import (
     Array,
     BasePointerOffset,
     BinaryOp,
+    BinaryOpKind,
     Call,
     ComboRegister,
     Const,
@@ -35,6 +36,7 @@ from angr.ailment.expression import (
     Struct,
     Tmp,
     UnaryOp,
+    UnaryOpKind,
     VEXCCallExpression,
     VirtualVariable,
     VirtualVariableCategory,
@@ -137,38 +139,38 @@ class TestSerialize(unittest.TestCase):
     # --- ops ----------------------------------------------------------------
 
     def test_unary_op(self):
-        u = UnaryOp(1, "Not", Const(0, 5, 32))
+        u = UnaryOp(1, UnaryOpKind.Not, Const(0, 5, 32))
         u2 = roundtrip(u)
         assert isinstance(u2, UnaryOp)
-        assert u2.op == "Not"
+        assert u2.op == UnaryOpKind.Not
         assert isinstance(u2.operand, Const)
         assert u2.operand.value == 5
         assert u.likes(u2)
 
     def test_binary_op(self):
-        b = BinaryOp(2, "Add", [Const(0, 5, 32), Const(0, 3, 32)], False)
+        b = BinaryOp(2, BinaryOpKind.Add, [Const(0, 5, 32), Const(0, 3, 32)], False)
         b2 = roundtrip(b)
         assert isinstance(b2, BinaryOp)
-        assert b2.op == "Add"
+        assert b2.op == BinaryOpKind.Add
         assert b2.operands[0].value == 5 and b2.operands[1].value == 3
         assert b.likes(b2)
 
     def test_binary_op_floating_point_rounding_mode(self):
         b = BinaryOp(
             3,
-            "AddF",
+            BinaryOpKind.AddF,
             [Const(0, 1.0, 64), Const(0, 2.0, 64)],
             False,
             rounding_mode=RoundingMode.RM_NearestTiesEven,
         )
         b2 = roundtrip(b)
-        assert b2.op == "AddF"
+        assert b2.op == BinaryOpKind.AddF
         assert b2.rounding_mode == RoundingMode.RM_NearestTiesEven
 
     def test_binary_op_non_default_rounding_mode(self):
         b = BinaryOp(
             4,
-            "AddF",
+            BinaryOpKind.AddF,
             [Const(0, 1.0, 64), Const(0, 2.0, 64)],
             False,
             rounding_mode=RoundingMode.RM_TowardsZero,
@@ -192,8 +194,8 @@ class TestSerialize(unittest.TestCase):
     def test_nested_binary_unary(self):
         nested = BinaryOp(
             10,
-            "Add",
-            [UnaryOp(0, "Not", Const(0, 5, 32)), Const(0, 1, 32)],
+            BinaryOpKind.Add,
+            [UnaryOp(0, UnaryOpKind.Not, Const(0, 5, 32)), Const(0, 1, 32)],
             False,
         )
         nested2 = roundtrip(nested)

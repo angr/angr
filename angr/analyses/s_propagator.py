@@ -12,6 +12,7 @@ from angr.ailment.block import Block
 from angr.ailment.expression import (
     FLOAT_OPS,
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -695,13 +696,13 @@ class SPropagator:
         while True:
             if isinstance(expr, Convert) and expr.from_type == Convert.TYPE_INT and expr.to_type == Convert.TYPE_INT:
                 expr = expr.operand
-            elif isinstance(expr, BinaryOp) and expr.op == "And" and isinstance(expr.operands[1], Const):
+            elif isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.And and isinstance(expr.operands[1], Const):
                 expr = expr.operands[0]
             else:
                 break
         return (
             isinstance(expr, BinaryOp)
-            and expr.op == "CmpF"
+            and expr.op == BinaryOpKind.CmpF
             and all(isinstance(op, (Const, VirtualVariable)) for op in expr.operands)
         )
 

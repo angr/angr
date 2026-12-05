@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass
 
-from angr.ailment import Assignment, Block, Expression, Statement, UnaryOp
+from angr.ailment import Assignment, BinaryOpKind, Block, Expression, Statement, UnaryOp, UnaryOpKind
 from angr.ailment.expression import BasePointerOffset, BinaryOp, Const, Load, Phi, StackBaseOffset, VirtualVariable
 from angr.ailment.statement import Store
 from angr.utils.ail import CallFinder, unwrap_stack_vvar_reference
@@ -29,7 +29,7 @@ class DFAMixin:
 
     @staticmethod
     def _extract_operands(expr):
-        if isinstance(expr, BinaryOp) and expr.op == "Add" and isinstance(expr.operands[1], Const):
+        if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Add and isinstance(expr.operands[1], Const):
             return expr.operands[0], expr.operands[1].value
         return expr, 0
 
@@ -108,7 +108,11 @@ class DFAMixin:
                 return stmt.dst, stmt.src
             # Workaround for this weird case:
             # Load(addr=(Reference vvar_1485{stack -4456}), size=8, endness=Iend_LE) = (Reference vvar_142{reg 72})
-            if isinstance(stmt.dst, Load) and isinstance(stmt.dst.addr, UnaryOp) and stmt.dst.addr.op == "Reference":
+            if (
+                isinstance(stmt.dst, Load)
+                and isinstance(stmt.dst.addr, UnaryOp)
+                and stmt.dst.addr.op == UnaryOpKind.Reference
+            ):
                 real_dst = stmt.dst.addr.operand
                 if isinstance(real_dst, VirtualVariable) and real_dst.was_stack:
                     return real_dst, stmt.src

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Convert
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert
 
 from .base import PeepholeOptimizationExprBase
 
@@ -38,7 +38,7 @@ class CmpMaskedShift(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op not in ("CmpEQ", "CmpNE"):
+        if expr.op not in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE):
             return None
 
         op0, op1 = expr.operands
@@ -58,7 +58,7 @@ class CmpMaskedShift(PeepholeOptimizationExprBase):
             shifted = shifted.operand
 
         # The inner expression must be a logical right shift by a constant.
-        if not (isinstance(shifted, BinaryOp) and shifted.op == "Shr"):
+        if not (isinstance(shifted, BinaryOp) and shifted.op == BinaryOpKind.Shr):
             return None
         x, shift = shifted.operands
         if not (isinstance(shift, Const) and shift.is_int):
@@ -82,7 +82,7 @@ class CmpMaskedShift(PeepholeOptimizationExprBase):
             # all bits above n are compared against 0: this is the unsigned bound check x <=u 2**n - 1
             return BinaryOp(
                 expr.idx,
-                "CmpLE" if expr.op == "CmpEQ" else "CmpGT",
+                BinaryOpKind.CmpLE if expr.op == BinaryOpKind.CmpEQ else BinaryOpKind.CmpGT,
                 (
                     x,
                     Const(self.manager.next_atom(), (1 << n) - 1, bits),
@@ -98,7 +98,7 @@ class CmpMaskedShift(PeepholeOptimizationExprBase):
 
         and_expr = BinaryOp(
             self.manager.next_atom(),
-            "And",
+            BinaryOpKind.And,
             (
                 x,
                 Const(self.manager.next_atom(), mask, bits),

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import random
 
-from angr.ailment.expression import BinaryOp, Const, Convert, Expression
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert, Expression
 
 from .base import PeepholeOptimizationExprBase
 
@@ -58,17 +58,22 @@ class MagicDivisionSimplifier(PeepholeOptimizationExprBase):
     def optimize(self, expr: BinaryOp | Convert, **kwargs):
         if isinstance(expr, Convert):
             return self._match_unsigned(expr, 0)
-        if expr.op == "Sar" and _is_const(expr.operands[1]):
+        if expr.op == BinaryOpKind.Sar and _is_const(expr.operands[1]):
             return self._match_signed_pow2(expr)
-        if expr.op == "Sub":
+        if expr.op == BinaryOpKind.Sub:
             return self._match_signed_pow2_mod(expr) or self._match_signed_magic(expr)
-        if expr.op == "Shr" and _is_const(expr.operands[1]):
+        if expr.op == BinaryOpKind.Shr and _is_const(expr.operands[1]):
             return self._match_unsigned(expr.operands[0], expr.operands[1].value_int, expr)
         return None
 
     def _div(self, expr: Expression, x: Expression, divisor: int, signed: bool) -> Expression:
         r = BinaryOp(
-            expr.idx, "Div", [x, Const(self.manager.next_atom(), divisor, x.bits)], signed, bits=x.bits, **expr.tags
+            expr.idx,
+            BinaryOpKind.Div,
+            [x, Const(self.manager.next_atom(), divisor, x.bits)],
+            signed,
+            bits=x.bits,
+            **expr.tags,
         )
         if r.bits != expr.bits:
             r = Convert(self.manager.next_atom(), r.bits, expr.bits, False, r, **expr.tags)
@@ -79,7 +84,7 @@ class MagicDivisionSimplifier(PeepholeOptimizationExprBase):
     def _match_signed_pow2(self, expr: BinaryOp):
         k = expr.operands[1].value_int
         add = expr.operands[0]
-        if not (isinstance(add, BinaryOp) and add.op == "Add") or k <= 0:
+        if not (isinstance(add, BinaryOp) and add.op == BinaryOpKind.Add) or k <= 0:
             return None
         n = add.bits
         for x, bias in (add.operands, add.operands[::-1]):
@@ -93,7 +98,7 @@ class MagicDivisionSimplifier(PeepholeOptimizationExprBase):
     def _is_sign_bias(bias, x: Expression, k: int) -> bool:
         # (x >> (n-1)) for k == 1, ((x >>a (n-1)) >> (n-k)) otherwise
         n = x.bits
-        if not (isinstance(bias, BinaryOp) and bias.op == "Shr" and _is_const(bias.operands[1])):
+        if not (isinstance(bias, BinaryOp) and bias.op == BinaryOpKind.Shr and _is_const(bias.operands[1])):
             return False
         shift = bias.operands[1].value_int
         inner = bias.operands[0]
@@ -102,7 +107,7 @@ class MagicDivisionSimplifier(PeepholeOptimizationExprBase):
         return (
             shift == n - k
             and isinstance(inner, BinaryOp)
-            and inner.op == "Sar"
+            and inner.op == BinaryOpKind.Sar
             and _is_const(inner.operands[1], n - 1)
             and inner.operands[0].likes(x)
         )
@@ -113,10 +118,10 @@ class MagicDivisionSimplifier(PeepholeOptimizationExprBase):
         n = expr.bits
         if not (
             isinstance(masked, BinaryOp)
-            and masked.op == "And"
+            and masked.op == BinaryOpKind.And
             and _is_const(masked.operands[1])
             and isinstance(masked.operands[0], BinaryOp)
-            and masked.operands[0].op == "Add"
+            and masked.operands[0].op == BinaryOpKind.Add
         ):
             return None
         neg = -masked.operands[1].value_int & ((1 << n) - 1)
@@ -129,7 +134,12 @@ class MagicDivisionSimplifier(PeepholeOptimizationExprBase):
         for a, bias in (add.operands, add.operands[::-1]):
             if a.likes(x) and self._is_sign_bias(bias, x, k):
                 return BinaryOp(
-                    expr.idx, "Mod", [x, Const(self.manager.next_atom(), 1 << k, n)], True, bits=n, **expr.tags
+                    expr.idx,
+                    BinaryOpKind.Mod,
+                    [x, Const(self.manager.next_atom(), 1 << k, n)],
+                    True,
+                    bits=n,
+                    **expr.tags,
                 )
         return None
 
@@ -144,13 +154,15 @@ class MagicDivisionSimplifier(PeepholeOptimizationExprBase):
             return None
         n = e.to_bits
         sh = e.operand
-        if not (isinstance(sh, BinaryOp) and sh.op in {"Shr", "Sar"} and _is_const(sh.operands[1])):
+        if not (
+            isinstance(sh, BinaryOp) and sh.op in {BinaryOpKind.Shr, BinaryOpKind.Sar} and _is_const(sh.operands[1])
+        ):
             return None
         extra = sh.operands[1].value_int - n
         if extra < 0:
             return None
         mul = sh.operands[0]
-        if not (isinstance(mul, BinaryOp) and mul.op == "Mull" and mul.bits == 2 * n):
+        if not (isinstance(mul, BinaryOp) and mul.op == BinaryOpKind.Mull and mul.bits == 2 * n):
             return None
         a, b = mul.operands
         if _is_const(a) and not _is_const(b):
@@ -170,7 +182,7 @@ class MagicDivisionSimplifier(PeepholeOptimizationExprBase):
         n = expr.bits
         if not (
             isinstance(rhs, BinaryOp)
-            and rhs.op == "Sar"
+            and rhs.op == BinaryOpKind.Sar
             and _is_const(rhs.operands[1], n - 1)
             and rhs.operands[0].bits == n
         ):
@@ -178,12 +190,12 @@ class MagicDivisionSimplifier(PeepholeOptimizationExprBase):
         x = rhs.operands[0]
 
         s = 0
-        if isinstance(lhs, BinaryOp) and lhs.op == "Sar" and _is_const(lhs.operands[1]):
+        if isinstance(lhs, BinaryOp) and lhs.op == BinaryOpKind.Sar and _is_const(lhs.operands[1]):
             s = lhs.operands[1].value_int
             lhs = lhs.operands[0]
         add_x = False
         hi = self._match_hi_mul(lhs)
-        if hi is None and isinstance(lhs, BinaryOp) and lhs.op == "Add":
+        if hi is None and isinstance(lhs, BinaryOp) and lhs.op == BinaryOpKind.Add:
             for a, b in (lhs.operands, lhs.operands[::-1]):
                 if a.likes(x):
                     hi = self._match_hi_mul(b)

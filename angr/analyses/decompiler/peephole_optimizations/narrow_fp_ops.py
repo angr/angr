@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import FLOAT_OPS, BinaryOp, Convert
+from angr.ailment.expression import COMPARISON_OPS, FLOAT_OPS, BinaryOp, Convert
 
 from .base import PeepholeOptimizationExprBase
 
@@ -50,7 +50,7 @@ class NarrowFPOperations(PeepholeOptimizationExprBase):
         # For comparisons (CmpLE etc.), the result is boolean -- keep the
         # original result width.  For arithmetic (Add, Mul etc.), compute at
         # the operand width and widen the result back to the original width.
-        is_cmp = expr.op.startswith("Cmp")
+        is_cmp = expr.op in COMPARISON_OPS
         narrowed = BinaryOp(
             expr.idx if is_cmp else self.manager.next_atom(),
             expr.op,

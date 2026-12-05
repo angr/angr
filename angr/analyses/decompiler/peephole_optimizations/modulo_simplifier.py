@@ -1,7 +1,7 @@
 # pylint:disable=too-many-boolean-expressions
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Convert
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert
 
 from .base import PeepholeOptimizationExprBase
 
@@ -19,7 +19,7 @@ class ModuloSimplifier(PeepholeOptimizationExprBase):
     def optimize(  # pylint:disable=unused-argument
         self, expr: BinaryOp, stmt_idx: int | None = None, block=None, **kwargs
     ):
-        if expr.op == "Sub" and len(expr.operands) == 2:
+        if expr.op == BinaryOpKind.Sub and len(expr.operands) == 2:
             sub0, sub1 = expr.operands
             # unpack Conversions
             outer_conv_expr = None
@@ -36,7 +36,7 @@ class ModuloSimplifier(PeepholeOptimizationExprBase):
                 sub0 = sub0.operand
                 sub1 = sub1.operand
 
-            if isinstance(sub1, BinaryOp) and sub1.op == "Mul" and isinstance(sub1.operands[1], Const):
+            if isinstance(sub1, BinaryOp) and sub1.op == BinaryOpKind.Mul and isinstance(sub1.operands[1], Const):
                 a0, op1 = sub0, sub1
                 op1_left = op1.operands[0]
                 mul_const = sub1.operands[1]
@@ -54,14 +54,18 @@ class ModuloSimplifier(PeepholeOptimizationExprBase):
                 else:
                     inner_conv_expr = None
 
-                if isinstance(op1_left, BinaryOp) and op1_left.op == "Div" and isinstance(op1_left.operands[1], Const):
+                if (
+                    isinstance(op1_left, BinaryOp)
+                    and op1_left.op == BinaryOpKind.Div
+                    and isinstance(op1_left.operands[1], Const)
+                ):
                     # a - (a / N) * N  ==>  a % N
                     a1 = op1_left.operands[0]
                     div_const = op1_left.operands[1]
 
                     if a0.likes(a1) and mul_const.value == div_const.value:
                         operands = [a0, div_const]
-                        mod = BinaryOp(expr.idx, "Mod", operands, op1_left.signed, bits=a0.bits, **expr.tags)
+                        mod = BinaryOp(expr.idx, BinaryOpKind.Mod, operands, op1_left.signed, bits=a0.bits, **expr.tags)
                         if inner_conv_expr is not None:
                             conv_from_bits = inner_conv_expr.from_bits
                             conv_to_bits = (

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, Convert
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert
 from angr.ailment.statement import ConditionalJump
 
 from .base import PeepholeOptimizationStmtBase
@@ -24,22 +24,25 @@ class CmpORDRewriter(PeepholeOptimizationStmtBase):
         # 02 | 0x401260 | if (((((gpr3<4> CmpORD 0x0<32>) & 0x2<32>) ^ 0x2<32>) != 0x0<32>)) { Goto ... } else
         #                   { Goto ... }
 
-        if not isinstance(stmt.condition, BinaryOp) or stmt.condition.op not in {"CmpNE", "CmpEQ"}:
+        if not isinstance(stmt.condition, BinaryOp) or stmt.condition.op not in {
+            BinaryOpKind.CmpNE,
+            BinaryOpKind.CmpEQ,
+        }:
             return None
         cmp_rhs = stmt.condition.operands[1]
         if not isinstance(cmp_rhs, Const) or cmp_rhs.value != 0:
             return None
-        negated = stmt.condition.op == "CmpEQ"
+        negated = stmt.condition.op == BinaryOpKind.CmpEQ
 
         cmp_lhs = stmt.condition.operands[0]
         xor_value = None
-        if isinstance(cmp_lhs, BinaryOp) and cmp_lhs.op == "Xor" and isinstance(cmp_lhs.operands[1], Const):
+        if isinstance(cmp_lhs, BinaryOp) and cmp_lhs.op == BinaryOpKind.Xor and isinstance(cmp_lhs.operands[1], Const):
             negated = not negated
             xor_value = cmp_lhs.operands[1].value
             # unpack
             cmp_lhs = cmp_lhs.operands[0]
 
-        if not isinstance(cmp_lhs, BinaryOp) or cmp_lhs.op != "And":
+        if not isinstance(cmp_lhs, BinaryOp) or cmp_lhs.op != BinaryOpKind.And:
             return None
 
         if not isinstance(cmp_lhs.operands[1], Const) or cmp_lhs.operands[1].value not in {2, 4, 8}:
@@ -58,24 +61,24 @@ class CmpORDRewriter(PeepholeOptimizationStmtBase):
                 real_cmp = real_cmp.operand
             elif (
                 isinstance(real_cmp, BinaryOp)
-                and real_cmp.op == "And"
+                and real_cmp.op == BinaryOpKind.And
                 and isinstance(real_cmp.operands[1], Const)
                 and real_cmp.operands[1].value & mask == mask
             ):
                 real_cmp = real_cmp.operands[0]
             else:
                 break
-        if not isinstance(real_cmp, BinaryOp) or real_cmp.op != "CmpORD":
+        if not isinstance(real_cmp, BinaryOp) or real_cmp.op != BinaryOpKind.CmpORD:
             return None
 
         # determine the real comparison operator
         match mask:
             case 2:
-                cmp_op = "CmpEQ" if not negated else "CmpNE"
+                cmp_op = BinaryOpKind.CmpEQ if not negated else BinaryOpKind.CmpNE
             case 4:
-                cmp_op = "CmpGT" if not negated else "CmpLE"
+                cmp_op = BinaryOpKind.CmpGT if not negated else BinaryOpKind.CmpLE
             case _:  # case 8
-                cmp_op = "CmpLT" if not negated else "CmpGE"
+                cmp_op = BinaryOpKind.CmpLT if not negated else BinaryOpKind.CmpGE
 
         # generate the new comparison
         new_cond = BinaryOp(stmt.condition.idx, cmp_op, real_cmp.operands[::], real_cmp.signed, bits=1, **real_cmp.tags)

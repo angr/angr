@@ -12,7 +12,7 @@ import networkx
 
 from angr import claripy
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, MultiStatementExpression, UnaryOp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, MultiStatementExpression, UnaryOp, UnaryOpKind
 from angr.ailment.statement import ConditionalJump, IncompleteSwitchCaseHeadStatement, Jump, Label, Return, Statement
 from angr.analyses.decompiler.counters.call_counter import AILCallCounter
 from angr.analyses.decompiler.node_replacer import NodeReplacer
@@ -3608,7 +3608,9 @@ class PhoenixStructurer(StructurerBase):
             left, left_cond, right, left_right_cond, succ = r
             # create the condition node
             left_cond_expr = self.cond_proc.convert_claripy_bool_ast(left_cond)
-            left_cond_expr_neg = UnaryOp(self.ail_manager.next_atom(), "Not", left_cond_expr, ins_addr=start_node.addr)
+            left_cond_expr_neg = UnaryOp(
+                self.ail_manager.next_atom(), UnaryOpKind.Not, left_cond_expr, ins_addr=start_node.addr
+            )
             left_right_cond_expr = self.cond_proc.convert_claripy_bool_ast(left_right_cond)
             if self._has_phi_assignments(left):
                 # left is absorbed into the condition, which would drop its phi assignments
@@ -3625,7 +3627,7 @@ class PhoenixStructurer(StructurerBase):
                 )
             cond = BinaryOp(
                 self.ail_manager.next_atom(),
-                "LogicalOr",
+                BinaryOpKind.LogicalOr,
                 [left_cond_expr_neg, left_right_cond_expr],
                 ins_addr=start_node.addr,
             )
@@ -3669,7 +3671,7 @@ class PhoenixStructurer(StructurerBase):
                 )
             cond = BinaryOp(
                 self.ail_manager.next_atom(),
-                "LogicalOr",
+                BinaryOpKind.LogicalOr,
                 [left_cond_expr, right_left_cond_expr],
                 ins_addr=start_node.addr,
             )
@@ -3712,11 +3714,11 @@ class PhoenixStructurer(StructurerBase):
                     self.ail_manager.next_atom(), stmts, left_succ_cond_expr, ins_addr=left.addr
                 )
             left_succ_cond_expr_neg = UnaryOp(
-                self.ail_manager.next_atom(), "Not", left_succ_cond_expr, ins_addr=start_node.addr
+                self.ail_manager.next_atom(), UnaryOpKind.Not, left_succ_cond_expr, ins_addr=start_node.addr
             )
             cond = BinaryOp(
                 self.ail_manager.next_atom(),
-                "LogicalAnd",
+                BinaryOpKind.LogicalAnd,
                 [left_cond_expr, left_succ_cond_expr_neg],
                 ins_addr=start_node.addr,
             )
@@ -3759,7 +3761,7 @@ class PhoenixStructurer(StructurerBase):
                 )
             cond = BinaryOp(
                 self.ail_manager.next_atom(),
-                "LogicalAnd",
+                BinaryOpKind.LogicalAnd,
                 [left_cond_expr, left_right_cond_expr],
                 ins_addr=start_node.addr,
             )

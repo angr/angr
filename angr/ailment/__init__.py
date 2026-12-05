@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from angr.rustylib.ailment import ExpressionKind
+from angr.rustylib.ailment import BinaryOpKind, ExpressionKind, UnaryOpKind
 
 from . import expression, statement
 from .block import Block
@@ -67,6 +67,7 @@ __all__ = [
     "AILBlockWalker",
     "Assignment",
     "BinaryOp",
+    "BinaryOpKind",
     "Block",
     "Const",
     "Expr",
@@ -82,6 +83,7 @@ __all__ = [
     "Stmt",
     "Tmp",
     "UnaryOp",
+    "UnaryOpKind",
     "VEXIRSBConverter",
     "available_converters",
     "expression",

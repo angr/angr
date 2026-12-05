@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp
+from angr.ailment.expression import BinaryOp, BinaryOpKind
 
 from .base import PeepholeOptimizationExprBase
 
@@ -14,9 +14,9 @@ class ASubASubN(PeepholeOptimizationExprBase):
     def optimize(self, expr: BinaryOp, **kwargs):
         # Sub(A, Sub(A, N)) ==> N
         if (
-            expr.op == "Sub"
+            expr.op == BinaryOpKind.Sub
             and isinstance(expr.operands[1], BinaryOp)
-            and expr.operands[1].op == "Sub"
+            and expr.operands[1].op == BinaryOpKind.Sub
             and expr.operands[0] == expr.operands[1].operands[0]
         ):
             return expr.operands[1].operands[1]

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const
 
 from .base import PeepholeOptimizationExprBase
 
@@ -20,13 +20,20 @@ class RemoveRedundantShiftsAroundComparators(PeepholeOptimizationExprBase):
     def optimize(self, expr: BinaryOp, stmt_idx: int | None = None, block=None, **kwargs):  # pylint:disable=unused-argument
         # (expr_0 << N) < (expr_1 << N)  ==> expr_0 << expr_1
         # FIXME: This optimization is unsafe but seems to work for all existing case
-        if expr.op in {"CmpLE", "CmpLT", "CmpEQ", "CmpNE", "CmpGE", "CmpGT"}:
+        if expr.op in {
+            BinaryOpKind.CmpLE,
+            BinaryOpKind.CmpLT,
+            BinaryOpKind.CmpEQ,
+            BinaryOpKind.CmpNE,
+            BinaryOpKind.CmpGE,
+            BinaryOpKind.CmpGT,
+        }:
             op0, op1 = expr.operands
             if (
                 isinstance(op0, BinaryOp)
-                and op0.op == "Shl"
+                and op0.op == BinaryOpKind.Shl
                 and isinstance(op1, BinaryOp)
-                and op1.op == "Shl"
+                and op1.op == BinaryOpKind.Shl
                 and isinstance(op0.operands[1], Const)
                 and isinstance(op1.operands[1], Const)
                 and op0.operands[1].value == op1.operands[1].value
@@ -44,7 +51,7 @@ class RemoveRedundantShiftsAroundComparators(PeepholeOptimizationExprBase):
             # might have been rewritten to multiplications
             if (
                 isinstance(op0, BinaryOp)
-                and op0.op == "Mul"
+                and op0.op == BinaryOpKind.Mul
                 and isinstance(op0.operands[1], Const)
                 and op0.operands[1].is_int
             ):
@@ -54,7 +61,7 @@ class RemoveRedundantShiftsAroundComparators(PeepholeOptimizationExprBase):
                 op1_op = None
                 if (
                     isinstance(op1, BinaryOp)
-                    and op1.op == "Mul"
+                    and op1.op == BinaryOpKind.Mul
                     and isinstance(op1.operands[1], Const)
                     and op1.operands[1].is_int
                 ):
@@ -70,9 +77,13 @@ class RemoveRedundantShiftsAroundComparators(PeepholeOptimizationExprBase):
                         op_bits = op0_op.bits
                         new_mul_0 = Const(self.manager.next_atom(), mul_0 >> common_shift_amount, op_bits)
                         new_mul_1 = Const(self.manager.next_atom(), mul_1 >> common_shift_amount, op_bits)
-                        new_cmp_0 = BinaryOp(op0.idx, "Mul", [op0_op, new_mul_0], op0.signed, bits=op0.bits, **op0.tags)
+                        new_cmp_0 = BinaryOp(
+                            op0.idx, BinaryOpKind.Mul, [op0_op, new_mul_0], op0.signed, bits=op0.bits, **op0.tags
+                        )
                         new_cmp_1 = (
-                            BinaryOp(op1.idx, "Mul", [op1_op, new_mul_1], op1.signed, bits=op1.bits, **op1.tags)
+                            BinaryOp(
+                                op1.idx, BinaryOpKind.Mul, [op1_op, new_mul_1], op1.signed, bits=op1.bits, **op1.tags
+                            )
                             if op1_op is not None
                             else new_mul_1
                         )

@@ -5,7 +5,7 @@ import string
 
 from archinfo import Endness
 
-from angr.ailment import BinaryOp
+from angr.ailment import BinaryOp, BinaryOpKind, UnaryOpKind
 from angr.ailment.expression import (
     Call,
     Const,
@@ -460,7 +460,7 @@ class InlinedWcscpySimplifier(InlinedStringCopySimplifierBase):
                 expected_store_varid = starting_stmt.addr.varid
             elif (
                 isinstance(starting_stmt.addr, BinaryOp)
-                and starting_stmt.addr.op == "Add"
+                and starting_stmt.addr.op == BinaryOpKind.Add
                 and isinstance(starting_stmt.addr.operands[0], VirtualVariable)
                 and isinstance(starting_stmt.addr.operands[1], Const)
                 and starting_stmt.addr.operands[1].is_int
@@ -501,7 +501,7 @@ class InlinedWcscpySimplifier(InlinedStringCopySimplifierBase):
                     offset = 0
                 elif (
                     isinstance(stmt.addr, BinaryOp)
-                    and stmt.addr.op == "Add"
+                    and stmt.addr.op == BinaryOpKind.Add
                     and isinstance(stmt.addr.operands[0], VirtualVariable)
                     and isinstance(stmt.addr.operands[1], Const)
                     and stmt.addr.operands[1].is_int
@@ -626,16 +626,16 @@ class InlinedWcscpySimplifier(InlinedStringCopySimplifierBase):
             return StackBaseOffset(-1, 64, 0), addr.offset
         if (
             isinstance(addr, UnaryOp)
-            and addr.op == "Reference"
+            and addr.op == UnaryOpKind.Reference
             and isinstance(addr.operand, VirtualVariable)
             and addr.operand.was_stack
         ):
             return StackBaseOffset(-1, 64, 0), addr.operand.stack_offset
         if isinstance(addr, BinaryOp):
-            if addr.op == "Add" and isinstance(addr.operands[1], Const) and addr.operands[1].is_int:
+            if addr.op == BinaryOpKind.Add and isinstance(addr.operands[1], Const) and addr.operands[1].is_int:
                 base_0, offset_0 = InlinedWcscpySimplifier._parse_addr(addr.operands[0])
                 return base_0, offset_0 + addr.operands[1].value_int
-            if addr.op == "Sub" and isinstance(addr.operands[1], Const) and addr.operands[1].is_int:
+            if addr.op == BinaryOpKind.Sub and isinstance(addr.operands[1], Const) and addr.operands[1].is_int:
                 base_0, offset_0 = InlinedWcscpySimplifier._parse_addr(addr.operands[0])
                 return base_0, offset_0 - addr.operands[1].value_int
         return addr, 0

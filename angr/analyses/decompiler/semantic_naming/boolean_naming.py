@@ -12,7 +12,7 @@ import logging
 from collections import defaultdict
 
 from angr import ailment
-from angr.ailment.expression import BinaryOp, Const, UnaryOp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, UnaryOp, UnaryOpKind
 from angr.ailment.statement import Assignment, ConditionalJump
 from angr.sim_variable import SimVariable
 
@@ -97,11 +97,14 @@ class BooleanNaming(ClinicNamingBase):
                     var_assignments[dst_var].append(1)  # Comparison results are boolean
 
                 # Check if assigned a logical operation result
-                elif isinstance(stmt.src, BinaryOp) and stmt.src.op in ("LogicalAnd", "LogicalOr"):
+                elif isinstance(stmt.src, BinaryOp) and stmt.src.op in (
+                    BinaryOpKind.LogicalAnd,
+                    BinaryOpKind.LogicalOr,
+                ):
                     var_assignments[dst_var].append(1)  # Logical ops are boolean
 
                 # Check for negation of another variable
-                elif isinstance(stmt.src, UnaryOp) and stmt.src.op == "Not":
+                elif isinstance(stmt.src, UnaryOp) and stmt.src.op == UnaryOpKind.Not:
                     var_assignments[dst_var].append(1)  # Negation suggests boolean
 
                 else:
@@ -147,7 +150,7 @@ class BooleanNaming(ClinicNamingBase):
                     continue
 
                 # Check for negation: if (!var)
-                if isinstance(cond, UnaryOp) and cond.op == "Not":
+                if isinstance(cond, UnaryOp) and cond.op == UnaryOpKind.Not:
                     var = self._get_linked_variable(cond.operand)
                     if var is not None:
                         self._init_candidate(var)
@@ -156,7 +159,7 @@ class BooleanNaming(ClinicNamingBase):
                         continue
 
                 # Check for comparison to 1: if (var != 0)
-                if isinstance(cond, BinaryOp) and cond.op in ("CmpEQ", "CmpNE"):
+                if isinstance(cond, BinaryOp) and cond.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE):
                     op0, op1 = cond.operands
                     var = None
 
@@ -191,21 +194,21 @@ class BooleanNaming(ClinicNamingBase):
                     self._bool_candidates[dst_var]["comparison_result"] = True
 
     @staticmethod
-    def _is_comparison_op(op: str) -> bool:
+    def _is_comparison_op(op: BinaryOpKind) -> bool:
         """Check if an operation is a comparison."""
         comparison_ops = {
-            "CmpEQ",
-            "CmpNE",
-            "CmpLT",
-            "CmpLE",
-            "CmpGT",
-            "CmpGE",
-            "CmpEQF",
-            "CmpNEF",
-            "CmpLTF",
-            "CmpLEF",
-            "CmpGTF",
-            "CmpGEF",
+            BinaryOpKind.CmpEQ,
+            BinaryOpKind.CmpNE,
+            BinaryOpKind.CmpLT,
+            BinaryOpKind.CmpLE,
+            BinaryOpKind.CmpGT,
+            BinaryOpKind.CmpGE,
+            BinaryOpKind.CmpEQF,
+            BinaryOpKind.CmpNEF,
+            BinaryOpKind.CmpLTF,
+            BinaryOpKind.CmpLEF,
+            BinaryOpKind.CmpGTF,
+            BinaryOpKind.CmpGEF,
         }
         return op in comparison_ops
 

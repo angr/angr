@@ -10,7 +10,7 @@ import random
 import re
 import unittest
 
-from angr.ailment import Block, Manager
+from angr.ailment import BinaryOpKind, Block, Manager, UnaryOpKind
 from angr.ailment.expression import (
     BinaryOp,
     Const,
@@ -75,21 +75,21 @@ class _Interpreter:
                 self.exec(stmt)
             return self.eval(expr.expr)
         if isinstance(expr, UnaryOp):
-            assert expr.op == "Not"
+            assert expr.op == UnaryOpKind.Not
             return int(not self.eval(expr.operand))
         assert isinstance(expr, BinaryOp)
-        if expr.op == "LogicalAnd":
+        if expr.op == BinaryOpKind.LogicalAnd:
             return int(bool(self.eval(expr.operands[0]) and self.eval(expr.operands[1])))
-        if expr.op == "LogicalOr":
+        if expr.op == BinaryOpKind.LogicalOr:
             return int(bool(self.eval(expr.operands[0]) or self.eval(expr.operands[1])))
         lhs, rhs = self.eval(expr.operands[0]), self.eval(expr.operands[1])
         return {
-            "Add": lhs + rhs,
-            "Sub": lhs - rhs,
-            "CmpLT": int(lhs < rhs),
-            "CmpGE": int(lhs >= rhs),
-            "CmpEQ": int(lhs == rhs),
-            "CmpNE": int(lhs != rhs),
+            BinaryOpKind.Add: lhs + rhs,
+            BinaryOpKind.Sub: lhs - rhs,
+            BinaryOpKind.CmpLT: int(lhs < rhs),
+            BinaryOpKind.CmpGE: int(lhs >= rhs),
+            BinaryOpKind.CmpEQ: int(lhs == rhs),
+            BinaryOpKind.CmpNE: int(lhs != rhs),
         }[expr.op]
 
     def exec(self, stmt):
@@ -180,23 +180,23 @@ class _Builder:
     def const(self, value: int) -> Expression:
         return Const(self.m.next_atom(), value, 32)
 
-    def binop(self, op: str, lhs: Expression, rhs: Expression) -> Expression:
+    def binop(self, op: BinaryOpKind, lhs: Expression, rhs: Expression) -> Expression:
         return BinaryOp(self.m.next_atom(), op, [lhs, rhs], False, bits=32)
 
-    def cmp(self, op: str, varid: int, value: int) -> Expression:
+    def cmp(self, op: BinaryOpKind, varid: int, value: int) -> Expression:
         return BinaryOp(self.m.next_atom(), op, [self.var(varid), self.const(value)], False, bits=1)
 
     def and_(self, lhs: Expression, rhs: Expression) -> Expression:
-        return BinaryOp(self.m.next_atom(), "LogicalAnd", [lhs, rhs], False, bits=1)
+        return BinaryOp(self.m.next_atom(), BinaryOpKind.LogicalAnd, [lhs, rhs], False, bits=1)
 
     def or_(self, lhs: Expression, rhs: Expression) -> Expression:
-        return BinaryOp(self.m.next_atom(), "LogicalOr", [lhs, rhs], False, bits=1)
+        return BinaryOp(self.m.next_atom(), BinaryOpKind.LogicalOr, [lhs, rhs], False, bits=1)
 
     def not_(self, operand: Expression) -> Expression:
-        return UnaryOp(self.m.next_atom(), "Not", operand, bits=1)
+        return UnaryOp(self.m.next_atom(), UnaryOpKind.Not, operand, bits=1)
 
     def add(self, varid: int, delta: int):
-        src = self.binop("Add", self.var(varid), self.const(delta))
+        src = self.binop(BinaryOpKind.Add, self.var(varid), self.const(delta))
         return Assignment(self.m.next_atom(), self.var(varid), src, ins_addr=0x1000 + self.m.next_atom())
 
     def mse(self, stmts: list, expr: Expression) -> Expression:
@@ -208,7 +208,7 @@ class _Builder:
     def body(self, with_continue: bool) -> SequenceNode:
         nodes: list = [self.block(self.add(N, 1))]
         if with_continue:
-            nodes.append(ConditionNode(0x400, None, self.cmp("CmpLT", X, 3), ContinueNode(0x404, 0x500)))
+            nodes.append(ConditionNode(0x400, None, self.cmp(BinaryOpKind.CmpLT, X, 3), ContinueNode(0x404, 0x500)))
         nodes.append(self.block(self.add(K, 2)))
         return SequenceNode(0x100, nodes=nodes)
 
@@ -265,21 +265,23 @@ class TestLoopConditionMSERewriter(unittest.TestCase):
     def test_dowhile_and_chain(self):
         # do { ... } while (y != 0 && (y -= 1, x += 1, x < 5))
         def make(b: _Builder):
-            cond = b.and_(b.cmp("CmpNE", Y, 0), b.mse([b.add(Y, -1), b.add(X, 1)], b.cmp("CmpLT", X, 5)))
+            cond = b.and_(
+                b.cmp(BinaryOpKind.CmpNE, Y, 0), b.mse([b.add(Y, -1), b.add(X, 1)], b.cmp(BinaryOpKind.CmpLT, X, 5))
+            )
             return b.loop("do-while", cond)
 
         loop = _check_equivalent(make)
         assert loop.sort == "do-while"
-        assert isinstance(loop.condition, BinaryOp) and loop.condition.op == "CmpLT"
+        assert isinstance(loop.condition, BinaryOp) and loop.condition.op == BinaryOpKind.CmpLT
         tail = loop.sequence_node.nodes[-2:]
         assert isinstance(tail[0], ConditionalBreakNode)
-        assert isinstance(tail[0].condition, BinaryOp) and tail[0].condition.op == "CmpEQ"
+        assert isinstance(tail[0].condition, BinaryOp) and tail[0].condition.op == BinaryOpKind.CmpEQ
         assert isinstance(tail[1], Block) and len(tail[1].statements) == 2
 
     def test_dowhile_bare_mse(self):
         # do { ... } while ((x += 1, x < 5))
         def make(b: _Builder):
-            return b.loop("do-while", b.mse([b.add(X, 1)], b.cmp("CmpLT", X, 5)))
+            return b.loop("do-while", b.mse([b.add(X, 1)], b.cmp(BinaryOpKind.CmpLT, X, 5)))
 
         loop = _check_equivalent(make)
         assert loop.sort == "do-while"
@@ -289,7 +291,7 @@ class TestLoopConditionMSERewriter(unittest.TestCase):
     def test_dowhile_empty_body(self):
         # do { } while ((x += 1, x < 5))
         def make(b: _Builder):
-            loop = LoopNode("do-while", b.mse([b.add(X, 1)], b.cmp("CmpLT", X, 5)), None, addr=0x100)
+            loop = LoopNode("do-while", b.mse([b.add(X, 1)], b.cmp(BinaryOpKind.CmpLT, X, 5)), None, addr=0x100)
             return SequenceNode(0x50, nodes=[loop]), loop
 
         loop = _check_equivalent(make)
@@ -298,7 +300,9 @@ class TestLoopConditionMSERewriter(unittest.TestCase):
     def test_dowhile_or_chain(self):
         # do { ... } while (y < 1 || (x += 1, x < 5))
         def make(b: _Builder):
-            cond = b.or_(b.cmp("CmpLT", Y, 1), b.mse([b.add(X, 1), b.add(Y, 1)], b.cmp("CmpLT", X, 5)))
+            cond = b.or_(
+                b.cmp(BinaryOpKind.CmpLT, Y, 1), b.mse([b.add(X, 1), b.add(Y, 1)], b.cmp(BinaryOpKind.CmpLT, X, 5))
+            )
             return b.loop("do-while", cond)
 
         loop = _check_equivalent(make)
@@ -306,11 +310,13 @@ class TestLoopConditionMSERewriter(unittest.TestCase):
         assert loop.sort == "while" and loop.condition is None
         guard = loop.sequence_node.nodes[-1]
         assert isinstance(guard, ConditionNode) and guard.false_node is None
-        assert isinstance(guard.condition, BinaryOp) and guard.condition.op == "CmpGE"
+        assert isinstance(guard.condition, BinaryOp) and guard.condition.op == BinaryOpKind.CmpGE
 
     def test_dowhile_with_continue_is_untouched(self):
         def make(b: _Builder):
-            cond = b.and_(b.cmp("CmpNE", Y, 0), b.mse([b.add(Y, -1), b.add(X, 1)], b.cmp("CmpLT", X, 5)))
+            cond = b.and_(
+                b.cmp(BinaryOpKind.CmpNE, Y, 0), b.mse([b.add(Y, -1), b.add(X, 1)], b.cmp(BinaryOpKind.CmpLT, X, 5))
+            )
             return b.loop("do-while", cond, with_continue=True)
 
         loop = _check_equivalent(make, expect_rewritten=False)
@@ -323,12 +329,12 @@ class TestLoopConditionMSERewriter(unittest.TestCase):
                 0x600,
                 nodes=[
                     b.block(b.add(N, 1)),
-                    ConditionNode(0x604, None, b.cmp("CmpLT", N, 4), ContinueNode(0x608, 0x600)),
+                    ConditionNode(0x604, None, b.cmp(BinaryOpKind.CmpLT, N, 4), ContinueNode(0x608, 0x600)),
                     b.block(b.add(K, 1)),
                 ],
             )
-            inner = LoopNode("while", b.cmp("CmpLT", N, 6), inner_body, addr=0x600)
-            cond = b.mse([b.add(X, 1), b.add(N, -5)], b.cmp("CmpLT", X, 5))
+            inner = LoopNode("while", b.cmp(BinaryOpKind.CmpLT, N, 6), inner_body, addr=0x600)
+            cond = b.mse([b.add(X, 1), b.add(N, -5)], b.cmp(BinaryOpKind.CmpLT, X, 5))
             loop = LoopNode("do-while", cond, SequenceNode(0x100, nodes=[inner]), addr=0x100)
             return SequenceNode(0x50, nodes=[loop]), loop
 
@@ -337,19 +343,21 @@ class TestLoopConditionMSERewriter(unittest.TestCase):
     def test_while_and_chain_with_continue(self):
         # while (y != 0 && (y -= 1, x += 1, x < 5)) { ...; if (x < 3) continue; ... }
         def make(b: _Builder):
-            cond = b.and_(b.cmp("CmpNE", Y, 0), b.mse([b.add(Y, -1), b.add(X, 1)], b.cmp("CmpLT", X, 5)))
+            cond = b.and_(
+                b.cmp(BinaryOpKind.CmpNE, Y, 0), b.mse([b.add(Y, -1), b.add(X, 1)], b.cmp(BinaryOpKind.CmpLT, X, 5))
+            )
             return b.loop("while", cond, with_continue=True)
 
         loop = _check_equivalent(make)
         assert loop.sort == "while"
-        assert isinstance(loop.condition, BinaryOp) and loop.condition.op == "CmpNE"
+        assert isinstance(loop.condition, BinaryOp) and loop.condition.op == BinaryOpKind.CmpNE
         head = loop.sequence_node.nodes[:2]
         assert isinstance(head[0], Block) and len(head[0].statements) == 2
         assert isinstance(head[1], ConditionalBreakNode)
 
     def test_while_bare_mse(self):
         def make(b: _Builder):
-            return b.loop("while", b.mse([b.add(X, 1)], b.cmp("CmpLT", X, 5)), with_continue=True)
+            return b.loop("while", b.mse([b.add(X, 1)], b.cmp(BinaryOpKind.CmpLT, X, 5)), with_continue=True)
 
         loop = _check_equivalent(make)
         assert loop.sort == "while" and loop.condition is None
@@ -357,16 +365,18 @@ class TestLoopConditionMSERewriter(unittest.TestCase):
     def test_for_loop_with_continue(self):
         # for (; y != 0 && (y -= 1, x < 5); k += 1) { ...; if (x < 3) continue; ... }
         def make(b: _Builder):
-            cond = b.and_(b.cmp("CmpNE", Y, 0), b.mse([b.add(Y, -1), b.add(X, 1)], b.cmp("CmpLT", X, 5)))
+            cond = b.and_(
+                b.cmp(BinaryOpKind.CmpNE, Y, 0), b.mse([b.add(Y, -1), b.add(X, 1)], b.cmp(BinaryOpKind.CmpLT, X, 5))
+            )
             return b.loop("for", cond, with_continue=True)
 
         loop = _check_equivalent(make)
         assert loop.sort == "for" and loop.iterator is not None
-        assert isinstance(loop.condition, BinaryOp) and loop.condition.op == "CmpNE"
+        assert isinstance(loop.condition, BinaryOp) and loop.condition.op == BinaryOpKind.CmpNE
 
     def test_for_loop_bare_mse(self):
         def make(b: _Builder):
-            return b.loop("for", b.mse([b.add(X, 1)], b.cmp("CmpLT", X, 5)), with_continue=True)
+            return b.loop("for", b.mse([b.add(X, 1)], b.cmp(BinaryOpKind.CmpLT, X, 5)), with_continue=True)
 
         loop = _check_equivalent(make)
         assert loop.sort == "for" and loop.condition is None and loop.iterator is not None
@@ -376,7 +386,12 @@ class TestLoopConditionMSERewriter(unittest.TestCase):
         for sort in ("do-while", "while", "for"):
 
             def make(b: _Builder, sort=sort):
-                cond = b.not_(b.or_(b.cmp("CmpLT", Y, 1), b.mse([b.add(X, 1), b.add(Y, -1)], b.cmp("CmpGE", X, 5))))
+                cond = b.not_(
+                    b.or_(
+                        b.cmp(BinaryOpKind.CmpLT, Y, 1),
+                        b.mse([b.add(X, 1), b.add(Y, -1)], b.cmp(BinaryOpKind.CmpGE, X, 5)),
+                    )
+                )
                 return b.loop(sort, cond)
 
             loop = _check_equivalent(make)
@@ -387,8 +402,10 @@ class TestLoopConditionMSERewriter(unittest.TestCase):
         for sort in ("do-while", "while", "for"):
 
             def make(b: _Builder, sort=sort):
-                inner = b.and_(b.mse([b.add(Y, -1)], b.cmp("CmpNE", Y, 1)), b.cmp("CmpLT", X, 6))
-                cond = b.and_(b.cmp("CmpNE", Y, 0), b.or_(b.cmp("CmpLT", X, 2), b.mse([b.add(X, 1)], inner)))
+                inner = b.and_(b.mse([b.add(Y, -1)], b.cmp(BinaryOpKind.CmpNE, Y, 1)), b.cmp(BinaryOpKind.CmpLT, X, 6))
+                cond = b.and_(
+                    b.cmp(BinaryOpKind.CmpNE, Y, 0), b.or_(b.cmp(BinaryOpKind.CmpLT, X, 2), b.mse([b.add(X, 1)], inner))
+                )
                 return b.loop(sort, cond)
 
             _check_equivalent(make)
@@ -396,14 +413,16 @@ class TestLoopConditionMSERewriter(unittest.TestCase):
     def test_unsupported_conditions_are_untouched(self):
         # (y != 0 && (x += 1, x < 5)) || y < -1 needs the value of the left operand after its statements ran
         def make_or(b: _Builder):
-            lhs = b.and_(b.cmp("CmpNE", Y, 0), b.mse([b.add(X, 1), b.add(Y, -1)], b.cmp("CmpLT", X, 5)))
-            return b.loop("do-while", b.or_(lhs, b.cmp("CmpLT", Y, -1)))
+            lhs = b.and_(
+                b.cmp(BinaryOpKind.CmpNE, Y, 0), b.mse([b.add(X, 1), b.add(Y, -1)], b.cmp(BinaryOpKind.CmpLT, X, 5))
+            )
+            return b.loop("do-while", b.or_(lhs, b.cmp(BinaryOpKind.CmpLT, Y, -1)))
 
         _check_equivalent(make_or, expect_rewritten=False)
 
         # 5 != (x += 1, x)
         def make_operand(b: _Builder):
-            cond = b.binop("CmpNE", b.const(5), b.mse([b.add(X, 1)], b.var(X)))
+            cond = b.binop(BinaryOpKind.CmpNE, b.const(5), b.mse([b.add(X, 1)], b.var(X)))
             return b.loop("while", cond)
 
         _check_equivalent(make_operand, expect_rewritten=False)
@@ -412,7 +431,11 @@ class TestLoopConditionMSERewriter(unittest.TestCase):
         rng = random.Random(0)
 
         def leaf(b: _Builder, r: random.Random) -> Expression:
-            return b.cmp(r.choice(["CmpLT", "CmpNE", "CmpGE"]), r.choice([X, Y]), r.randrange(0, 6))
+            return b.cmp(
+                r.choice([BinaryOpKind.CmpLT, BinaryOpKind.CmpNE, BinaryOpKind.CmpGE]),
+                r.choice([X, Y]),
+                r.randrange(0, 6),
+            )
 
         def gen(b: _Builder, r: random.Random, depth: int) -> Expression:
             kind = r.randrange(6) if depth else 5

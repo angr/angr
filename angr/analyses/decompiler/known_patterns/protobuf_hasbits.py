@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from angr.ailment.expression import BinaryOpKind
+
 from .dsl import PBinOp, PConst, PLoad, PStore, PVVar
 from .pattern import KnownPattern, PatternParam
 from .templates import make_template
@@ -29,7 +31,7 @@ def _build_has_field(_ctx: PatternContext) -> KnownPattern:
         name="protobuf_has_field",
         display_name="_pb_has_field",
         call_name="_pb_has_field",
-        pattern=PBinOp("And", (PLoad(PVVar("msg"), size=_WORD), PConst(name="mask"))),
+        pattern=PBinOp(BinaryOpKind.And, (PLoad(PVVar("msg"), size=_WORD), PConst(name="mask"))),
         params=(PatternParam("msg"),),
         extra_args=("mask",),
         returnty="int",
@@ -41,7 +43,9 @@ def _build_set_has_field(_ctx: PatternContext) -> KnownPattern:
         name="protobuf_set_has_field",
         display_name="_pb_set_has_field",
         call_name="_pb_set_has_field",
-        pattern=PStore(PVVar("msg"), PBinOp("Or", (PLoad(PVVar("msg"), size=_WORD), PConst(name="mask"))), size=_WORD),
+        pattern=PStore(
+            PVVar("msg"), PBinOp(BinaryOpKind.Or, (PLoad(PVVar("msg"), size=_WORD), PConst(name="mask"))), size=_WORD
+        ),
         params=(PatternParam("msg"),),
         extra_args=("mask",),
         returnty=None,
@@ -54,7 +58,9 @@ def _build_clear_has_field(_ctx: PatternContext) -> KnownPattern:
         display_name="_pb_clear_has_field",
         call_name="_pb_clear_has_field",
         pattern=PStore(
-            PVVar("msg"), PBinOp("And", (PLoad(PVVar("msg"), size=_WORD), PConst(name="notmask"))), size=_WORD
+            PVVar("msg"),
+            PBinOp(BinaryOpKind.And, (PLoad(PVVar("msg"), size=_WORD), PConst(name="notmask"))),
+            size=_WORD,
         ),
         params=(PatternParam("msg"),),
         extra_args=("notmask",),

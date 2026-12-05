@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from angr.ailment.block import Block
-from angr.ailment.expression import ITE, UnaryOp
+from angr.ailment.expression import ITE, UnaryOp, UnaryOpKind
 from angr.ailment.statement import ConditionalJump
 
 from .base import PeepholeOptimizationStmtBase
@@ -20,7 +20,7 @@ class RemoveEmptyIfBody(PeepholeOptimizationStmtBase):
         cond = cond_in
 
         # if (!cond) {} else { ITE(cond, true_branch, false_branch } ==> if (cond) { ITE(...) } else {}
-        if isinstance(false_target_in, ITE) and isinstance(cond, UnaryOp) and cond.op == "Not":
+        if isinstance(false_target_in, ITE) and isinstance(cond, UnaryOp) and cond.op == UnaryOpKind.Not:
             new_true_target = false_target_in
             new_true_idx = stmt.false_target_idx
             new_false_target = true_target_in

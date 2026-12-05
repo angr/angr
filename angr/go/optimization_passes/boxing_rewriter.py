@@ -11,6 +11,7 @@ from angr.ailment import AILBlockRewriter, Block, Statement
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -22,6 +23,7 @@ from angr.ailment.expression import (
     StringLiteral,
     Struct,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
 )
 from angr.ailment.expression import VirtualVariableCategory as VVC
@@ -242,7 +244,7 @@ class GoBoxingRewriter(OptimizationPass, CFGTransformationMixin):
 
     def _match_assertion(self, cond, args: list):
         """(holder, its data word, concrete type, interface type) for ``x.tab == T`` guarding a panicdottype* sink."""
-        if not (isinstance(cond, BinaryOp) and cond.op in ("CmpEQ", "CmpNE")):
+        if not (isinstance(cond, BinaryOp) and cond.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)):
             return None
         iface = (
             go_type_name_at(self.project, args[2].value_int) if len(args) == 3 and isinstance(args[2], Const) else None
@@ -275,7 +277,10 @@ class GoBoxingRewriter(OptimizationPass, CFGTransformationMixin):
             base = self._resolve_copies(resolved.addr)
             holder = Load(self.manager.next_atom(), base, 2 * self._ws, resolved.endness, **resolved.tags)
             data_addr = BinaryOp(
-                self.manager.next_atom(), "Add", [base, Const(self.manager.next_atom(), self._ws, base.bits)], False
+                self.manager.next_atom(),
+                BinaryOpKind.Add,
+                [base, Const(self.manager.next_atom(), self._ws, base.bits)],
+                False,
             )
             return holder, Load(self.manager.next_atom(), data_addr, self._ws, resolved.endness, **resolved.tags)
         return None
@@ -344,7 +349,7 @@ class GoBoxingRewriter(OptimizationPass, CFGTransformationMixin):
 
     def _same_data_addr(self, addr: Expression, data: Load) -> bool:
         """``addr`` is the data word's address ``base + ws`` of a memory holder."""
-        if not (isinstance(addr, BinaryOp) and addr.op == "Add"):
+        if not (isinstance(addr, BinaryOp) and addr.op == BinaryOpKind.Add):
             return False
         a, b = addr.operands
         want = cast(BinaryOp, data.addr).operands[0]  # data-word loads are base + ws (_holder_of)
@@ -380,7 +385,7 @@ class GoBoxingRewriter(OptimizationPass, CFGTransformationMixin):
             return None
         if not (
             isinstance(ref, UnaryOp)
-            and ref.op == "Reference"
+            and ref.op == UnaryOpKind.Reference
             and isinstance(ref.operand, VirtualVariable)
             and ref.operand.was_stack
         ):
@@ -487,7 +492,7 @@ class GoBoxingRewriter(OptimizationPass, CFGTransformationMixin):
             return None
         if not (
             isinstance(ref, UnaryOp)
-            and ref.op == "Reference"
+            and ref.op == UnaryOpKind.Reference
             and isinstance(ref.operand, VirtualVariable)
             and ref.operand.was_stack
         ):
@@ -626,7 +631,7 @@ class GoBoxingRewriter(OptimizationPass, CFGTransformationMixin):
         addr = expr.addr
         if (
             isinstance(addr, BinaryOp)
-            and addr.op == "Add"
+            and addr.op == BinaryOpKind.Add
             and isinstance(addr.operands[1], Const)
             and addr.operands[1].value == self._ws
         ):
@@ -647,8 +652,10 @@ class GoBoxingRewriter(OptimizationPass, CFGTransformationMixin):
         expr = definition.src if definition is not None else resolved
         if isinstance(expr, ITE):
             cond = expr.cond
-            if isinstance(cond, BinaryOp) and cond.op in ("CmpEQ", "CmpNE"):
-                nil_side, load_side = (expr.iftrue, expr.iffalse) if cond.op == "CmpEQ" else (expr.iffalse, expr.iftrue)
+            if isinstance(cond, BinaryOp) and cond.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE):
+                nil_side, load_side = (
+                    (expr.iftrue, expr.iffalse) if cond.op == BinaryOpKind.CmpEQ else (expr.iffalse, expr.iftrue)
+                )
                 tab = self._itab_type_load(load_side)
                 if tab is not None and isinstance(nil_side, Const) and nil_side.is_int and nil_side.value_int == 0:
                     return tab
@@ -787,7 +794,7 @@ class GoBoxingRewriter(OptimizationPass, CFGTransformationMixin):
         if ty is not None and ty.size:
             size = ty.size // self.project.arch.byte_width
             # the value sits in memory: its address is the data word
-            if isinstance(data_word, UnaryOp) and data_word.op == "Reference":
+            if isinstance(data_word, UnaryOp) and data_word.op == UnaryOpKind.Reference:
                 operand = data_word.operand
                 if isinstance(operand, VirtualVariable) and operand.size == size:
                     return operand
@@ -836,7 +843,7 @@ class GoBoxingRewriter(OptimizationPass, CFGTransformationMixin):
             if definition is None:
                 return None
             vvar, expr = expr, definition.src
-        if not (isinstance(expr, BinaryOp) and expr.op == "Add"):
+        if not (isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Add):
             return None
         for base, offset in (expr.operands, expr.operands[::-1]):
             if not (isinstance(base, Const) and isinstance(base.value, int) and self._static_int(base.value) == 0):
@@ -844,7 +851,7 @@ class GoBoxingRewriter(OptimizationPass, CFGTransformationMixin):
             if not (isinstance(offset, BinaryOp) and isinstance(offset.operands[1], Const)):
                 return None
             scale = offset.operands[1].value
-            if not ((offset.op == "Mul" and scale == 8) or (offset.op == "Shl" and scale == 3)):
+            if not ((offset.op == BinaryOpKind.Mul and scale == 8) or (offset.op == BinaryOpKind.Shl and scale == 3)):
                 return None
             index = offset.operands[0]
             if vvar is not None:
@@ -955,7 +962,9 @@ class _AssertionSubstituter(AILBlockRewriter):
         self.count += 1
         if self._pointer:
             return self._val
-        return UnaryOp(self._pass.manager.next_atom(), "Reference", self._val, bits=self._pass.project.arch.bits)
+        return UnaryOp(
+            self._pass.manager.next_atom(), UnaryOpKind.Reference, self._val, bits=self._pass.project.arch.bits
+        )
 
     def _handle_VirtualVariable(self, expr_idx, expr: VirtualVariable, stmt_idx, stmt, block):
         if self.guarded and expr.varid in self._data_ids:
@@ -1010,12 +1019,12 @@ class _AssertionSubstituter(AILBlockRewriter):
 def _low_byte(expr: Expression) -> Expression:
     """The value whose low byte ``expr`` holds, without the masks and zero extensions around it."""
     while True:
-        if isinstance(expr, BinaryOp) and expr.op == "And":
+        if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.And:
             mask = expr.operands[1]
             if isinstance(mask, Const) and mask.value == 0xFF:
                 expr = expr.operands[0]
                 # setcc into a register still holding another value: only its (zero) low byte survives the mask
-                if isinstance(expr, BinaryOp) and expr.op == "Or":
+                if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Or:
                     a, b = expr.operands
                     if isinstance(b, Const) and isinstance(b.value, int) and b.value & 0xFF == 0:
                         expr = a

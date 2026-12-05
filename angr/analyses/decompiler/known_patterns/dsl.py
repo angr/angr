@@ -23,6 +23,7 @@ from dataclasses import dataclass, field, replace
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -33,13 +34,28 @@ from angr.ailment.expression import (
     Reinterpret,
     StackBaseOffset,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
 from angr.ailment.statement import Assignment, ConditionalJump, Return, SideEffectStatement, Statement, Store
 
 # ops for which operand order is irrelevant; commutative matching tries both orders
-COMMUTATIVE_OPS = frozenset({"Add", "Mul", "And", "Or", "Xor", "CmpEQ", "CmpNE", "AddF", "MulF", "CmpEQF", "CmpNEF"})
+COMMUTATIVE_OPS = frozenset(
+    {
+        BinaryOpKind.Add,
+        BinaryOpKind.Mul,
+        BinaryOpKind.And,
+        BinaryOpKind.Or,
+        BinaryOpKind.Xor,
+        BinaryOpKind.CmpEQ,
+        BinaryOpKind.CmpNE,
+        BinaryOpKind.AddF,
+        BinaryOpKind.MulF,
+        BinaryOpKind.CmpEQF,
+        BinaryOpKind.CmpNEF,
+    }
+)
 
 
 #: Indices for expressions synthesized without a finder. Starts high enough that
@@ -290,23 +306,23 @@ class PConst(PatternExpr):
 
 @dataclass(frozen=True)
 class PBinOp(PatternExpr):
-    """Matches a BinaryOp. ``op`` may be a single op string or a set of
-    acceptable ops. Commutative ops try both operand orders unless
+    """Matches a BinaryOp. ``op`` may be a single operator or a set of
+    acceptable operators. Commutative ops try both operand orders unless
     ``commutative`` is explicitly False."""
 
-    op: str | frozenset[str]
+    op: BinaryOpKind | frozenset[BinaryOpKind]
     operands: tuple[PatternExpr, PatternExpr]
     commutative: bool | None = None
     name: str | None = None
 
     def __post_init__(self):
-        if not isinstance(self.op, (str, frozenset)):
+        if not isinstance(self.op, (BinaryOpKind, frozenset)):
             object.__setattr__(self, "op", frozenset(self.op))
         if not isinstance(self.operands, tuple):
             object.__setattr__(self, "operands", tuple(self.operands))
 
-    def _op_matches(self, op: str) -> bool:
-        return op == self.op if isinstance(self.op, str) else op in self.op
+    def _op_matches(self, op: BinaryOpKind) -> bool:
+        return op in self.op if isinstance(self.op, frozenset) else op == self.op
 
     def match(self, expr: Expression, state: MatchState, ctx: MatchCtx) -> MatchState | None:
         prepared = self._prepare(expr, state, ctx)
@@ -334,7 +350,7 @@ class PBinOp(PatternExpr):
 class PUnaryOp(PatternExpr):
     """Matches a UnaryOp."""
 
-    op: str | frozenset[str]
+    op: UnaryOpKind | frozenset[UnaryOpKind]
     operand: PatternExpr
     name: str | None = None
 
@@ -345,7 +361,7 @@ class PUnaryOp(PatternExpr):
         expr, state = prepared
         if not isinstance(expr, UnaryOp):
             return None
-        if not (expr.op == self.op if isinstance(self.op, str) else expr.op in self.op):
+        if not (expr.op in self.op if isinstance(self.op, frozenset) else expr.op == self.op):
             return None
         st = self.operand.match(expr.operand, state, ctx)
         if st is None:
@@ -626,7 +642,7 @@ class PField(PatternExpr):
     @staticmethod
     def _decompose(expr: Expression) -> tuple[Expression, int] | None:
         """``expr`` -> ``(root, displacement)``."""
-        if isinstance(expr, BinaryOp) and expr.op == "Add":
+        if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Add:
             a, b = expr.operands
             for root, off in ((a, b), (b, a)):
                 if isinstance(off, Const) and isinstance(off.value, int):
@@ -652,7 +668,7 @@ class PField(PatternExpr):
             if obj_off == 0
             else BinaryOp(
                 ctx.next_idx(),
-                "Add",
+                BinaryOpKind.Add,
                 [root, Const(ctx.next_idx(), obj_off, root.bits)],
                 False,
                 bits=root.bits,
@@ -764,7 +780,7 @@ class PStackField(PatternExpr):
         while ctx.skip_conversions and isinstance(expr, (Convert, Reinterpret)):
             expr = expr.operand
         if self.as_address:
-            if not (isinstance(expr, UnaryOp) and expr.op == "Reference"):
+            if not (isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Reference):
                 return None
             slot = expr.operand
         else:
@@ -1106,7 +1122,11 @@ def has_fuzzy_nodes(node: PatternNode) -> bool:
     return any(stmt.optional for stmt in iter_stmt_patterns(node))
 
 
-def pattern_anchor_key(node: PatternNode) -> tuple[str, str | None] | None:
+#: ``(ail kind, discriminator)``: the operator of a unary or binary operation, the size of a load
+AnchorKey = tuple[str, str | UnaryOpKind | BinaryOpKind | None]
+
+
+def pattern_anchor_key(node: PatternNode) -> AnchorKey | None:
     """A cheap discriminator of the pattern root, used to prune candidate
     patterns at each expression position: ``(ail kind, op or None)``.
 
@@ -1119,9 +1139,9 @@ def pattern_anchor_key(node: PatternNode) -> tuple[str, str | None] | None:
         # at one
         return ("Load", None if node.size is None else str(node.size))
     if isinstance(node, PBinOp):
-        return ("BinaryOp", node.op if isinstance(node.op, str) else None)
+        return ("BinaryOp", None if isinstance(node.op, frozenset) else node.op)
     if isinstance(node, PUnaryOp):
-        return ("UnaryOp", node.op if isinstance(node.op, str) else None)
+        return ("UnaryOp", None if isinstance(node.op, frozenset) else node.op)
     if isinstance(node, PConv):
         return ("Convert", None)
     if isinstance(node, PReinterpret):
@@ -1169,7 +1189,7 @@ def pattern_anchor_key(node: PatternNode) -> tuple[str, str | None] | None:
     return None
 
 
-IndexKey = tuple[str, str | None, int | None]
+IndexKey = tuple[str, str | UnaryOpKind | BinaryOpKind | None, int | None]
 
 
 def _const_values(node: PatternExpr) -> frozenset[int] | None:
@@ -1205,7 +1225,7 @@ def pattern_index_keys(node: PatternNode) -> list[IndexKey] | None:
         return out
     if isinstance(node, (PBinOp, PUnaryOp)):
         kind = "BinaryOp" if isinstance(node, PBinOp) else "UnaryOp"
-        ops: list[str | None] = [node.op] if isinstance(node.op, str) else sorted(node.op)
+        ops = sorted(node.op, key=str) if isinstance(node.op, frozenset) else [node.op]
         consts: frozenset[int] | None = None
         if isinstance(node, PBinOp):
             for operand in node.operands:
@@ -1236,7 +1256,7 @@ def expr_const_operands(expr: Expression) -> tuple[int, ...]:
     return tuple(out)
 
 
-StmtKey = tuple[str, tuple[str, str | None] | None]
+StmtKey = tuple[str, AnchorKey | None]
 
 
 def stmt_pattern_anchor_key(node: PatternNode) -> StmtKey | None:
@@ -1275,7 +1295,7 @@ def stmt_anchor_key(stmt: Statement) -> StmtKey:
     return ("", None)
 
 
-def expr_anchor_key(expr: Expression) -> tuple[str, str | None]:
+def expr_anchor_key(expr: Expression) -> AnchorKey:
     """The anchor key of a concrete AIL expression, for pruning."""
     if isinstance(expr, Load):
         return ("Load", str(expr.size))

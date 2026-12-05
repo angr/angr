@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from angr.ailment.block import Block as AILBlock
-from angr.ailment.expression import BinaryOp, Expression
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Expression
 from angr.ailment.statement import Statement
 from angr.analyses.decompiler.ail_simplifier import AILBlockRewriter
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
@@ -27,7 +27,7 @@ class OuterWalker(SequenceWalker):
 
     def __init__(self, desc):
         super().__init__()
-        self.desc: dict[OpDescriptor, str] = desc
+        self.desc: dict[OpDescriptor, BinaryOpKind] = desc
 
     def _handle_Condition(self, node: ConditionNode, **kwargs):
         for desc, new_op in self.desc.items():
@@ -63,7 +63,7 @@ class OuterWalker(SequenceWalker):
         return super()._handle_ConditionalBreak(node, **kwargs)
 
     @staticmethod
-    def _swap_expr_op(new_op: str, atom: BinaryOp) -> Expression:
+    def _swap_expr_op(new_op: BinaryOpKind, atom: BinaryOp) -> Expression:
         # swap
         return BinaryOp(
             atom.idx, new_op, (atom.operands[1], atom.operands[0]), atom.signed, bits=atom.bits, **atom.tags
@@ -91,10 +91,10 @@ class ExpressionReplacer(AILBlockRewriter):
 
 class OpDescriptor:
     """
-    Describes a specific operator. Serializes to JSON.
+    Describes a specific operator. Serializes to JSON, where the operator is spelled by its name.
     """
 
-    def __init__(self, block_addr: int, stmt_idx: int, ins_addr: int, op: str):
+    def __init__(self, block_addr: int, stmt_idx: int, ins_addr: int, op: BinaryOpKind):
         self.block_addr = block_addr
         self.stmt_idx = stmt_idx
         self.ins_addr = ins_addr
@@ -121,7 +121,7 @@ class OpDescriptor:
             "block_addr": self.block_addr,
             "stmt_idx": self.stmt_idx,
             "ins_addr": self.ins_addr,
-            "op": self.op,
+            "op": self.op.name,
         }
 
     def to_json(self) -> str:
@@ -129,7 +129,7 @@ class OpDescriptor:
 
     @classmethod
     def from_jsonable(cls, d: dict[str, Any]) -> OpDescriptor:
-        return cls(d["block_addr"], d["stmt_idx"], d["ins_addr"], d["op"])
+        return cls(d["block_addr"], d["stmt_idx"], d["ins_addr"], BinaryOpKind.from_name(d["op"]))
 
     @classmethod
     def from_json(cls, s: str) -> OpDescriptor:
@@ -147,7 +147,7 @@ class ExprOpSwapper(SequenceOptimizationPass):
     NAME = "Swap operands of expressions as requested"
     DESCRIPTION = (__doc__ or "").strip()
 
-    def __init__(self, *args, binop_operators: dict[OpDescriptor, str] | None = None, **kwargs):
+    def __init__(self, *args, binop_operators: dict[OpDescriptor, BinaryOpKind] | None = None, **kwargs):
         super().__init__(*args, **kwargs)
         self._expr_operators = {} if binop_operators is None else binop_operators
 

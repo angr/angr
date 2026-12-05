@@ -14,56 +14,62 @@ use crate::ailment::ail_expr::{AilExpression, CFGTarget, ExprInner};
 use crate::ailment::ail_stmt::{AilStatement, StmtInner};
 use crate::ailment::const_value::ConstValue;
 use crate::ailment::enums::ConvertType;
+use crate::ailment::ops::{AilBinaryOp, AilUnaryOp};
 use crate::ailment::tags::{TagExtra, TagKey, Tags};
 use crate::claripy::prelude::*;
 
-const FLOAT_OPS: &[&str] = &[
-    "AbsF",
-    "AddF",
-    "AddFV",
-    "Atan2",
-    "CmpEQF",
-    "CmpEQFV",
-    "CmpGEF",
-    "CmpGEFV",
-    "CmpGTF",
-    "CmpGTFV",
-    "CmpLEF",
-    "CmpLEFV",
-    "CmpLTF",
-    "CmpLTFV",
-    "CmpNEF",
-    "CmpNEFV",
-    "CmpUN",
-    "CmpUNV",
-    "Cos",
-    "DivF",
-    "DivFV",
-    "Exp2",
-    "Log2",
-    "MaxF",
-    "MaxFV",
-    "MinF",
-    "MinFV",
-    "MulF",
-    "MulFV",
-    "NegF",
-    "PRem",
-    "PRem1",
-    "RSqrtEstF",
-    "RoundF",
-    "Scale",
-    "SignBit",
-    "Sin",
-    "Sqrt",
-    "SqrtV",
-    "SubF",
-    "SubFV",
-    "Tan",
-];
+fn is_float_unop(op: AilUnaryOp) -> bool {
+    matches!(
+        op,
+        AilUnaryOp::AbsF
+            | AilUnaryOp::Cos
+            | AilUnaryOp::Exp2
+            | AilUnaryOp::Log2
+            | AilUnaryOp::NegF
+            | AilUnaryOp::RSqrtEstF
+            | AilUnaryOp::RoundF
+            | AilUnaryOp::SignBit
+            | AilUnaryOp::Sin
+            | AilUnaryOp::Sqrt
+            | AilUnaryOp::SqrtV
+            | AilUnaryOp::Tan
+    )
+}
 
-fn is_float_op(op: &str) -> bool {
-    FLOAT_OPS.contains(&op)
+fn is_float_binop(op: AilBinaryOp) -> bool {
+    matches!(
+        op,
+        AilBinaryOp::AddF
+            | AilBinaryOp::AddFV
+            | AilBinaryOp::Atan2
+            | AilBinaryOp::CmpEQF
+            | AilBinaryOp::CmpEQFV
+            | AilBinaryOp::CmpGEF
+            | AilBinaryOp::CmpGEFV
+            | AilBinaryOp::CmpGTF
+            | AilBinaryOp::CmpGTFV
+            | AilBinaryOp::CmpLEF
+            | AilBinaryOp::CmpLEFV
+            | AilBinaryOp::CmpLTF
+            | AilBinaryOp::CmpLTFV
+            | AilBinaryOp::CmpNEF
+            | AilBinaryOp::CmpNEFV
+            | AilBinaryOp::CmpUN
+            | AilBinaryOp::CmpUNV
+            | AilBinaryOp::DivF
+            | AilBinaryOp::DivFV
+            | AilBinaryOp::MaxF
+            | AilBinaryOp::MaxFV
+            | AilBinaryOp::MinF
+            | AilBinaryOp::MinFV
+            | AilBinaryOp::MulF
+            | AilBinaryOp::MulFV
+            | AilBinaryOp::PRem
+            | AilBinaryOp::PRem1
+            | AilBinaryOp::Scale
+            | AilBinaryOp::SubF
+            | AilBinaryOp::SubFV
+    )
 }
 
 fn tag<'a>(tags: &'a Tags, key: &str) -> Option<&'a TagExtra> {
@@ -1034,13 +1040,13 @@ impl<'py> Engine<'py> {
                 }
                 Ok(R::typed(self.top(bits)?, Some(tv)))
             }
-            ExprInner::UnaryOp { op, operand } => self.unop(e, op, operand),
+            ExprInner::UnaryOp { op, operand } => self.unop(e, *op, operand),
             ExprInner::BinaryOp {
                 op,
                 operands,
                 signed,
                 ..
-            } => self.binop(e, op, &operands[0], &operands[1], *signed),
+            } => self.binop(e, *op, &operands[0], &operands[1], *signed),
             ExprInner::Convert { .. } => self.convert(e),
             ExprInner::Reinterpret {
                 operand,
@@ -1328,9 +1334,8 @@ impl<'py> Engine<'py> {
                 ..
             } => return true,
             ExprInner::Reinterpret { to_type, .. } if to_type == "F" => return true,
-            ExprInner::BinaryOp { op, .. } | ExprInner::UnaryOp { op, .. } if is_float_op(op) => {
-                return true;
-            }
+            ExprInner::BinaryOp { op, .. } if is_float_binop(*op) => return true,
+            ExprInner::UnaryOp { op, .. } if is_float_unop(*op) => return true,
             ExprInner::Load { .. }
                 if tag_truthy(&e.header.tags, "long_double_load")
                     || is_fp_data_type(&e.header.tags) =>
@@ -1351,19 +1356,19 @@ impl<'py> Engine<'py> {
 
     // Unary operations
 
-    fn unop(&mut self, e: &AilExpression, op: &str, operand: &AilExpression) -> PyResult<R> {
+    fn unop(&mut self, e: &AilExpression, op: AilUnaryOp, operand: &AilExpression) -> PyResult<R> {
         let bits = e.header.bits;
         let arg_bits = operand.header.bits;
         match op {
-            "Abs" | "AbsF" => {
+            AilUnaryOp::Abs | AilUnaryOp::AbsF => {
                 let r = self.expr(operand)?;
                 Ok(R::typed(self.top(bits)?, r.tv))
             }
-            "Not" | "BitwiseNeg" => {
+            AilUnaryOp::Not | AilUnaryOp::BitwiseNeg => {
                 let r = self.expr(operand)?;
                 if r.concrete() {
                     let v = ce(ce(GLOBAL_CONTEXT.not(&r.data))?.simplify_ext(true, true))?;
-                    let ty = if op == "Not" {
+                    let ty = if op == AilUnaryOp::Not {
                         Self::int_ty(arg_bits)
                     } else {
                         Self::unsigned_ty(arg_bits)
@@ -1372,7 +1377,7 @@ impl<'py> Engine<'py> {
                 }
                 Ok(R::typed(self.top(arg_bits)?, r.tv))
             }
-            "Neg" => {
+            AilUnaryOp::Neg => {
                 let r = self.expr(operand)?;
                 if r.concrete() {
                     let v = ce(ce(GLOBAL_CONTEXT.neg(&r.data))?.simplify_ext(true, true))?;
@@ -1380,7 +1385,7 @@ impl<'py> Engine<'py> {
                 }
                 Ok(R::typed(self.top(arg_bits)?, r.tv))
             }
-            "NegF" => {
+            AilUnaryOp::NegF => {
                 let r = self.expr(operand)?;
                 let mut typevar = r.tv;
                 let mut tcs = None;
@@ -1400,10 +1405,18 @@ impl<'py> Engine<'py> {
                     tcs,
                 })
             }
-            "Reference" => self.unop_reference(e, operand),
+            AilUnaryOp::Reference => self.unop_reference(e, operand),
             _ => {
                 let r = self.expr(operand)?;
-                if matches!(op, "Sqrt" | "Sin" | "Cos" | "Tan" | "Exp2" | "Log2") {
+                if matches!(
+                    op,
+                    AilUnaryOp::Sqrt
+                        | AilUnaryOp::Sin
+                        | AilUnaryOp::Cos
+                        | AilUnaryOp::Tan
+                        | AilUnaryOp::Exp2
+                        | AilUnaryOp::Log2
+                ) {
                     return self.fp_math_result(bits, &[r]);
                 }
                 self.top_r(bits)
@@ -1569,7 +1582,7 @@ impl<'py> Engine<'py> {
     fn binop(
         &mut self,
         e: &AilExpression,
-        op: &str,
+        op: AilBinaryOp,
         arg0: &AilExpression,
         arg1: &AilExpression,
         signed: bool,
@@ -1577,7 +1590,7 @@ impl<'py> Engine<'py> {
         let bits = e.header.bits;
         let (bits0, bits1) = (arg0.header.bits, arg1.header.bits);
         match op {
-            "Add" => {
+            AilBinaryOp::Add => {
                 let r0 = self.expr(arg0)?;
                 let r1 = self.expr(arg1)?;
                 let compute = if r0.bits() == r1.bits() {
@@ -1613,7 +1626,7 @@ impl<'py> Engine<'py> {
                     tcs: Some(tcs),
                 })
             }
-            "AddF" | "MinF" | "MaxF" => {
+            AilBinaryOp::AddF | AilBinaryOp::MinF | AilBinaryOp::MaxF => {
                 let r0 = self.operand(arg0, true)?;
                 let r1 = self.operand(arg1, true)?;
                 let tv = self.tvs.new_tv();
@@ -1634,7 +1647,7 @@ impl<'py> Engine<'py> {
                     tcs: Some(tcs),
                 })
             }
-            "Sub" => {
+            AilBinaryOp::Sub => {
                 let r0 = self.expr(arg0)?;
                 let r1 = self.expr(arg1)?;
                 let compute = if r0.bits() == r1.bits() {
@@ -1668,12 +1681,12 @@ impl<'py> Engine<'py> {
                     tcs: Some(tcs),
                 })
             }
-            "SubF" | "MulF" => {
+            AilBinaryOp::SubF | AilBinaryOp::MulF => {
                 let r0 = self.operand(arg0, true)?;
                 let r1 = self.operand(arg1, true)?;
                 self.fp_arith_result(bits, &r0, &r1)
             }
-            "Mul" => {
+            AilBinaryOp::Mul => {
                 let r0 = self.operand(arg0, true)?;
                 let r1 = self.operand(arg1, true)?;
                 if (r0.concrete() || r1.concrete()) && r0.bits() == r1.bits() {
@@ -1682,7 +1695,7 @@ impl<'py> Engine<'py> {
                 }
                 Ok(R::typed(self.top(bits)?, r0.tv))
             }
-            "Mull" => {
+            AilBinaryOp::Mull => {
                 let r0 = self.operand(arg0, true)?;
                 let r1 = self.operand(arg1, true)?;
                 self.signedness(&r0, signed, bits0);
@@ -1713,7 +1726,7 @@ impl<'py> Engine<'py> {
                 }
                 Ok(R::typed(self.top(bits)?, r0.tv))
             }
-            "Div" => {
+            AilBinaryOp::Div => {
                 let r0 = self.operand(arg0, true)?;
                 let r1 = self.operand(arg1, true)?;
                 let from_size = bits;
@@ -1736,12 +1749,12 @@ impl<'py> Engine<'py> {
                 };
                 Ok(R::new(quotient))
             }
-            "DivF" => {
+            AilBinaryOp::DivF => {
                 let r0 = self.operand(arg0, true)?;
                 let r1 = self.operand(arg1, true)?;
                 self.fp_div_result(bits, &r0, &r1)
             }
-            "Mod" => {
+            AilBinaryOp::Mod => {
                 let r0 = self.operand(arg0, true)?;
                 let r1 = self.operand(arg1, true)?;
                 self.signedness(&r0, signed, bits0);
@@ -1759,7 +1772,7 @@ impl<'py> Engine<'py> {
                 }
                 Ok(R::new(remainder))
             }
-            "Xor" => {
+            AilBinaryOp::Xor => {
                 let r0 = self.operand(arg0, true)?;
                 let r1 = self.operand(arg1, true)?;
                 if r0.concrete() && r1.concrete() {
@@ -1772,7 +1785,7 @@ impl<'py> Engine<'py> {
                 self.signedness(&r1, false, b1);
                 self.top_r(bits)
             }
-            "Shl" => {
+            AilBinaryOp::Shl => {
                 let r0 = self.operand(arg0, true)?;
                 let r1 = self.operand(arg1, true)?;
                 if !r1.concrete() {
@@ -1782,7 +1795,7 @@ impl<'py> Engine<'py> {
                 let compute = self.op2(|a, b| GLOBAL_CONTEXT.shl(a, b), &r0.data, &amount)?;
                 Ok(R::typed(compute, Some(Self::int_ty(bits0))))
             }
-            "Shr" => {
+            AilBinaryOp::Shr => {
                 let r0 = self.operand(arg0, true)?;
                 let r1 = self.operand(arg1, true)?;
                 // A logical right shift implies an unsigned operand, unless the shift extracts the sign bit
@@ -1800,7 +1813,7 @@ impl<'py> Engine<'py> {
                 let compute = self.op2(|a, b| GLOBAL_CONTEXT.lshr(a, b), &r0.data, &amount)?;
                 Ok(R::typed(compute, Some(Self::unsigned_ty(bits0))))
             }
-            "Sar" => {
+            AilBinaryOp::Sar => {
                 let r0 = self.operand(arg0, true)?;
                 let r1 = self.operand(arg1, true)?;
                 self.signedness(&r0, true, bits0);
@@ -1811,11 +1824,11 @@ impl<'py> Engine<'py> {
                 let compute = self.op2(|a, b| GLOBAL_CONTEXT.ashr(a, b), &r0.data, &amount)?;
                 Ok(R::typed(compute, Some(Self::signed_ty(bits0))))
             }
-            "And" | "Or" => {
+            AilBinaryOp::And | AilBinaryOp::Or => {
                 let r0 = self.operand(arg0, true)?;
                 let r1 = self.operand(arg1, true)?;
                 if r0.concrete() && r1.concrete() {
-                    let compute = if op == "And" {
+                    let compute = if op == AilBinaryOp::And {
                         self.op2(|a, b| GLOBAL_CONTEXT.and2(a, b), &r0.data, &r1.data)?
                     } else {
                         self.op2(|a, b| GLOBAL_CONTEXT.or2(a, b), &r0.data, &r1.data)?
@@ -1824,28 +1837,28 @@ impl<'py> Engine<'py> {
                 }
                 Ok(R::typed(self.top(bits)?, Some(Self::unsigned_ty(bits0))))
             }
-            "LogicalAnd" | "LogicalOr" => {
+            AilBinaryOp::LogicalAnd | AilBinaryOp::LogicalOr => {
                 let r0 = self.expr(arg0)?;
                 self.expr(arg1)?;
                 Ok(R::typed(self.top(bits)?, r0.tv))
             }
-            "Rol" | "Ror" => {
+            AilBinaryOp::Rol | AilBinaryOp::Ror => {
                 self.operand(arg0, true)?;
                 self.operand(arg1, true)?;
                 self.top_r(bits0)
             }
-            "Concat" => {
+            AilBinaryOp::Concat => {
                 self.expr(arg0)?;
                 self.expr(arg1)?;
                 self.top_r(bits)
             }
-            "CmpEQ" | "CmpNE" => {
+            AilBinaryOp::CmpEQ | AilBinaryOp::CmpNE => {
                 let r0 = self.expr(arg0)?;
                 let r1 = self.expr(arg1)?;
                 self.cmp_equivalence(&r0, &r1);
                 self.top_r(bits)
             }
-            "CmpLT" | "CmpLE" | "CmpGT" | "CmpGE" => {
+            AilBinaryOp::CmpLT | AilBinaryOp::CmpLE | AilBinaryOp::CmpGT | AilBinaryOp::CmpGE => {
                 let r0 = self.expr(arg0)?;
                 let r1 = self.expr(arg1)?;
                 self.cmp_equivalence(&r0, &r1);
@@ -1855,7 +1868,12 @@ impl<'py> Engine<'py> {
                 }
                 self.top_r(bits)
             }
-            "CmpEQF" | "CmpNEF" | "CmpLTF" | "CmpLEF" | "CmpGTF" | "CmpGEF" => {
+            AilBinaryOp::CmpEQF
+            | AilBinaryOp::CmpNEF
+            | AilBinaryOp::CmpLTF
+            | AilBinaryOp::CmpLEF
+            | AilBinaryOp::CmpGTF
+            | AilBinaryOp::CmpGEF => {
                 let r0 = self.operand(arg0, true)?;
                 let r1 = self.operand(arg1, true)?;
                 self.cmp_equivalence(&r0, &r1);
@@ -1866,13 +1884,15 @@ impl<'py> Engine<'py> {
                 self.top_r(bits)
             }
             _ => {
-                let float_op = is_float_op(op);
+                let float_op = is_float_binop(op);
                 let r0 = self.operand(arg0, float_op)?;
                 let r1 = self.operand(arg1, float_op)?;
                 match op {
-                    "Atan2" | "PRem" | "PRem1" => self.fp_math_result(bits, &[r0, r1]),
-                    "Scale" => self.fp_math_result(bits, &[r0]),
-                    "Round" => self.fp_math_result(bits, &[r1]),
+                    AilBinaryOp::Atan2 | AilBinaryOp::PRem | AilBinaryOp::PRem1 => {
+                        self.fp_math_result(bits, &[r0, r1])
+                    }
+                    AilBinaryOp::Scale => self.fp_math_result(bits, &[r0]),
+                    AilBinaryOp::Round => self.fp_math_result(bits, &[r1]),
                     _ => self.top_r(bits),
                 }
             }

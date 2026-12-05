@@ -8,7 +8,7 @@ import networkx
 
 from angr import claripy, sim_options
 from angr.ail_callable import AILCallable
-from angr.ailment import Block
+from angr.ailment import Block, UnaryOpKind
 from angr.ailment.expression import Call, Const, UnaryOp, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, SideEffectStatement
 from angr.analyses.analysis import Analysis
@@ -130,7 +130,11 @@ class DataTransformationEmbedder(Analysis):
                         if md.sort in {MemoryDataSort.String, MemoryDataSort.Unknown}:
                             has_constant_string_arg = True
                     arg_sort.append("const")
-                elif isinstance(arg, UnaryOp) and arg.op == "Reference" and isinstance(arg.operand, VirtualVariable):
+                elif (
+                    isinstance(arg, UnaryOp)
+                    and arg.op == UnaryOpKind.Reference
+                    and isinstance(arg.operand, VirtualVariable)
+                ):
                     arg_sort.append("varptr")
                 else:
                     arg_sort.append("unknown")
@@ -307,7 +311,11 @@ class DataTransformationEmbedder(Analysis):
             arg = trans_desc["args"][arg_idx]
             concrete_arg = concrete_args[arg_idx]
             if arg_sort == "varptr":
-                if isinstance(arg, UnaryOp) and arg.op == "Reference" and isinstance(arg.operand, VirtualVariable):
+                if (
+                    isinstance(arg, UnaryOp)
+                    and arg.op == UnaryOpKind.Reference
+                    and isinstance(arg.operand, VirtualVariable)
+                ):
                     # write back the buffer
                     value = final_state.memory.load(
                         concrete_arg, arg.operand.size, endness=self.project.arch.memory_endness

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Expression, Extract
+from angr.ailment.expression import ITE, BinaryOp, BinaryOpKind, Const, Convert, Expression, Extract
 from angr.ailment.manager import Manager
 from angr.ailment.utils import is_lsb_extract
 
@@ -15,25 +15,40 @@ from .base import PeepholeOptimizationExprBase
 #   Extract(CmpEQV(a, b), 64@0)        ->  ITE(lane0(a) == lane0(b), -1, 0)      (pcmpeqq / cmpeqsd)
 #   Extract(ConvV(32->s32Fx4, x), 32@0) ->  Conv(32->s32F, lane0(x))             (movd + cvtdq2ps)
 
-_SHIFT_OPS: dict[str, str] = {"ShlN": "Shl", "ShrN": "Shr", "SarN": "Sar"}
-_ARITH_OPS: frozenset[str] = frozenset({"Add", "Sub", "Mul", "Div", "AddF", "SubF", "MulF", "DivF"})
-_FP_MINMAX_OPS: frozenset[str] = frozenset({"MaxF", "MinF"})
-_CMP_OPS: frozenset[str] = frozenset(
-    {
-        "CmpEQ",
-        "CmpNE",
-        "CmpLT",
-        "CmpLE",
-        "CmpGT",
-        "CmpGE",
-        "CmpEQF",
-        "CmpNEF",
-        "CmpLTF",
-        "CmpLEF",
-        "CmpGTF",
-        "CmpGEF",
-    }
-)
+# the scalar operation of a lane-wise one, by the form of its lowering
+_SHIFT_OPS: dict[BinaryOpKind, BinaryOpKind] = {
+    BinaryOpKind.ShlNV: BinaryOpKind.Shl,
+    BinaryOpKind.ShrNV: BinaryOpKind.Shr,
+    BinaryOpKind.SarNV: BinaryOpKind.Sar,
+}
+_ARITH_OPS: dict[BinaryOpKind, BinaryOpKind] = {
+    BinaryOpKind.AddV: BinaryOpKind.Add,
+    BinaryOpKind.SubV: BinaryOpKind.Sub,
+    BinaryOpKind.MulV: BinaryOpKind.Mul,
+    BinaryOpKind.DivV: BinaryOpKind.Div,
+    BinaryOpKind.AddFV: BinaryOpKind.AddF,
+    BinaryOpKind.SubFV: BinaryOpKind.SubF,
+    BinaryOpKind.MulFV: BinaryOpKind.MulF,
+    BinaryOpKind.DivFV: BinaryOpKind.DivF,
+}
+_FP_MINMAX_OPS: dict[BinaryOpKind, BinaryOpKind] = {
+    BinaryOpKind.MaxFV: BinaryOpKind.MaxF,
+    BinaryOpKind.MinFV: BinaryOpKind.MinF,
+}
+_CMP_OPS: dict[BinaryOpKind, BinaryOpKind] = {
+    BinaryOpKind.CmpEQV: BinaryOpKind.CmpEQ,
+    BinaryOpKind.CmpNEV: BinaryOpKind.CmpNE,
+    BinaryOpKind.CmpLTV: BinaryOpKind.CmpLT,
+    BinaryOpKind.CmpLEV: BinaryOpKind.CmpLE,
+    BinaryOpKind.CmpGTV: BinaryOpKind.CmpGT,
+    BinaryOpKind.CmpGEV: BinaryOpKind.CmpGE,
+    BinaryOpKind.CmpEQFV: BinaryOpKind.CmpEQF,
+    BinaryOpKind.CmpNEFV: BinaryOpKind.CmpNEF,
+    BinaryOpKind.CmpLTFV: BinaryOpKind.CmpLTF,
+    BinaryOpKind.CmpLEFV: BinaryOpKind.CmpLEF,
+    BinaryOpKind.CmpGTFV: BinaryOpKind.CmpGTF,
+    BinaryOpKind.CmpGEFV: BinaryOpKind.CmpGEF,
+}
 
 
 def lane0(expr: Expression, lane_bits: int, manager: Manager) -> Expression:
@@ -49,7 +64,7 @@ def lane0(expr: Expression, lane_bits: int, manager: Manager) -> Expression:
         and expr.to_bits > expr.from_bits
     ):
         return lane0(expr.operand, lane_bits, manager)
-    if isinstance(expr, BinaryOp) and expr.op == "Concat" and expr.operands[1].bits >= lane_bits:
+    if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Concat and expr.operands[1].bits >= lane_bits:
         return lane0(expr.operands[1], lane_bits, manager)
     if isinstance(expr, Extract) and is_lsb_extract(expr) and expr.bits >= lane_bits:
         return lane0(expr.base, lane_bits, manager)
@@ -69,7 +84,7 @@ def upper_lanes_zero(expr: Expression, lane_bits: int) -> bool:
     if isinstance(expr, Convert) and expr.vector_count is not None:
         # int<->fp conversions map 0 to 0 in every lane
         return upper_lanes_zero(expr.operand, expr.from_bits // expr.vector_count)
-    if isinstance(expr, BinaryOp) and expr.vector_size is not None and expr.op[:-1] in _SHIFT_OPS:
+    if isinstance(expr, BinaryOp) and expr.vector_size is not None and expr.op in _SHIFT_OPS:
         return upper_lanes_zero(expr.operands[0], expr.vector_size)
     return False
 
@@ -94,23 +109,23 @@ def lower_lane0(expr: BinaryOp | Convert, manager: Manager) -> Expression | None
         )
 
     lane = expr.vector_size
-    if lane is None or expr.vector_count is None or not expr.op.endswith("V") or len(expr.operands) != 2:
+    if lane is None or expr.vector_count is None or len(expr.operands) != 2:
         return None
-    generic = expr.op[:-1]
+    op = expr.op
     lhs, rhs = expr.operands
 
-    if generic in _SHIFT_OPS:
+    if op in _SHIFT_OPS:
         # the shift amount is a single 8-bit immediate shared by all lanes
         if rhs.bits > lane:
             return None
         return BinaryOp(
-            expr.idx, _SHIFT_OPS[generic], [lane0(lhs, lane, manager), rhs], generic == "SarN", bits=lane, **expr.tags
+            expr.idx, _SHIFT_OPS[op], [lane0(lhs, lane, manager), rhs], op == BinaryOpKind.SarNV, bits=lane, **expr.tags
         )
 
-    if generic in _ARITH_OPS:
+    if op in _ARITH_OPS:
         return BinaryOp(
             expr.idx,
-            generic,
+            _ARITH_OPS[op],
             [lane0(lhs, lane, manager), lane0(rhs, lane, manager)],
             expr.signed,
             bits=lane,
@@ -118,21 +133,21 @@ def lower_lane0(expr: BinaryOp | Convert, manager: Manager) -> Expression | None
             **expr.tags,
         )
 
-    if generic in _FP_MINMAX_OPS:
+    if op in _FP_MINMAX_OPS:
         return BinaryOp(
             expr.idx,
-            generic,
+            _FP_MINMAX_OPS[op],
             [lane0(lhs, lane, manager), lane0(rhs, lane, manager)],
             False,
             bits=lane,
             **expr.tags,
         )
 
-    if generic in _CMP_OPS:
+    if op in _CMP_OPS:
         # a lane-wise compare fills the lane with all-ones when the condition holds
         cond = BinaryOp(
             manager.next_atom(),
-            generic,
+            _CMP_OPS[op],
             [lane0(lhs, lane, manager), lane0(rhs, lane, manager)],
             expr.signed,
             bits=1,

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BasePointerOffset, BinaryOp, Const
+from angr.ailment.expression import BasePointerOffset, BinaryOp, BinaryOpKind, Const
 
 from .base import PeepholeOptimizationExprBase
 
@@ -13,12 +13,12 @@ class BasePointerOffsetAddN(PeepholeOptimizationExprBase):
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if (
-            expr.op in ("Add", "Sub")
+            expr.op in (BinaryOpKind.Add, BinaryOpKind.Sub)
             and isinstance(expr.operands[0], BasePointerOffset)
             and isinstance(expr.operands[1], Const)
         ):
             offset = expr.operands[0].offset
-            if expr.op == "Add":
+            if expr.op == BinaryOpKind.Add:
                 offset += expr.operands[1].value
             else:  # expr.op == "Sub"
                 offset -= expr.operands[1].value

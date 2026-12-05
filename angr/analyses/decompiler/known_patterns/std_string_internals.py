@@ -30,6 +30,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from angr.ailment.expression import BinaryOpKind
+
 from .context import CPP, INTEL, LIBSTDCXX
 from .dsl import PBinOp, PConst, PDefOf, PField, PLoad, PStmtSeq, PStore, PVVar
 from .layouts import string_capacity_offset, string_data_offset, string_size_offset
@@ -59,7 +61,7 @@ def _build_set_length(ctx: PatternContext) -> KnownPattern:
         pattern=PStmtSeq(
             (
                 PStore(PField("s", string_size_offset(ctx)), PVVar("n"), size=ctx.word_size),
-                PStore(PBinOp("Add", (_data(ctx), PVVar("n"))), PConst(0), size=1),
+                PStore(PBinOp(BinaryOpKind.Add, (_data(ctx), PVVar("n"))), PConst(0), size=1),
             ),
             ordered=False,
         ),
@@ -90,7 +92,7 @@ def _build_is_local(ctx: PatternContext) -> KnownPattern:
         name="std_string_is_local",
         display_name="std::string::_M_is_local",
         call_name="std::string::_M_is_local",
-        pattern=PBinOp("CmpEQ", (_data(ctx), PField("s", string_capacity_offset(ctx)))),
+        pattern=PBinOp(BinaryOpKind.CmpEQ, (_data(ctx), PField("s", string_capacity_offset(ctx)))),
         params=(PatternParam("s", type=CppRef(STD_BASIC_STRING)),),
         returnty="int",
     )

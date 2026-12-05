@@ -13,7 +13,7 @@ from collections import defaultdict
 from typing import TYPE_CHECKING
 
 from angr import ailment
-from angr.ailment.expression import BinaryOp, Call, Const, Load, UnaryOp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, Load, UnaryOp
 from angr.ailment.statement import Assignment, SideEffectStatement, Store
 from angr.sim_variable import SimVariable
 
@@ -164,7 +164,7 @@ class PointerNaming(ClinicNamingBase):
             return
 
         # Pointer arithmetic: ptr + offset or ptr - offset
-        if isinstance(addr_expr, BinaryOp) and addr_expr.op in ("Add", "Sub"):
+        if isinstance(addr_expr, BinaryOp) and addr_expr.op in (BinaryOpKind.Add, BinaryOpKind.Sub):
             op0, op1 = addr_expr.operands
 
             # Check if one operand is a variable (the pointer)
@@ -181,7 +181,7 @@ class PointerNaming(ClinicNamingBase):
         """
         Check if expression looks like an index (e.g., i * 4).
         """
-        if isinstance(expr, BinaryOp) and expr.op == "Mul":
+        if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Mul:
             op0, op1 = expr.operands
             return isinstance(op0, Const) or isinstance(op1, Const)
         return False
@@ -205,7 +205,7 @@ class PointerNaming(ClinicNamingBase):
                 src = stmt.src
 
                 # Pattern: ptr = ptr + offset (pointer increment)
-                if isinstance(src, BinaryOp) and src.op in ("Add", "Sub"):
+                if isinstance(src, BinaryOp) and src.op in (BinaryOpKind.Add, BinaryOpKind.Sub):
                     op0, _ = src.operands
                     src_var = self._get_linked_variable(op0)
 
@@ -274,7 +274,7 @@ class PointerNaming(ClinicNamingBase):
                 # This shows up as: cur = *(cur + offset)
                 if isinstance(stmt.src, Load):
                     addr = stmt.src.addr
-                    if isinstance(addr, BinaryOp) and addr.op == "Add":
+                    if isinstance(addr, BinaryOp) and addr.op == BinaryOpKind.Add:
                         op0, op1 = addr.operands
                         src_var = self._get_linked_variable(op0)
 

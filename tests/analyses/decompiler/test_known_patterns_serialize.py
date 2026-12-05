@@ -6,7 +6,7 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 
 import unittest
 
-from angr.ailment.expression import VirtualVariableCategory
+from angr.ailment.expression import BinaryOpKind, UnaryOpKind, VirtualVariableCategory
 from angr.analyses.decompiler.known_patterns import (
     PITE,
     CppRef,
@@ -51,9 +51,12 @@ def _every_expression_kind():
     """One tree that exercises every expression node and every field type."""
     base = PVVar(name="a0", bits=64, categories=frozenset({VirtualVariableCategory.REGISTER}))
     return PITE(
-        PBinOp(frozenset({"CmpEQ", "CmpNE"}), (PLoad(PField("a0", 8, name="f"), size=4), PConst(value=0, bits=32))),
+        PBinOp(
+            frozenset({BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE}),
+            (PLoad(PField("a0", 8, name="f"), size=4), PConst(value=0, bits=32)),
+        ),
         PChoice(
-            PUnaryOp("Not", PConv(PExtract(base, bits=8, offset=0), from_bits=8, to_bits=32)),
+            PUnaryOp(UnaryOpKind.Not, PConv(PExtract(base, bits=8, offset=0), from_bits=8, to_bits=32)),
             PCall(frozenset({"strlen"}), args=(PAny(bits=64), None), name="len"),
             PCallResult(frozenset({"malloc"})),
         ),
@@ -94,7 +97,7 @@ class TestPatternSerialization(unittest.TestCase):
         assert back.stmts[1].optional is True
 
     def test_operator_sets_come_back_as_frozensets(self):
-        op = PBinOp(frozenset({"Add", "Sub"}), (PAny(), PAny()))
+        op = PBinOp(frozenset({BinaryOpKind.Add, BinaryOpKind.Sub}), (PAny(), PAny()))
         back = loads(dumps(op))
         assert isinstance(back.op, frozenset)
         assert back == op

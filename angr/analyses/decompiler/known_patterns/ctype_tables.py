@@ -36,6 +36,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from angr.ailment.expression import BinaryOpKind
+
 from .context import CPP, INTEL, C
 from .dsl import PAny, PBinOp, PCallResult, PChoice, PConst, PDefOf, PExtract, PLoad
 from .pattern import KnownPattern, PatternParam
@@ -74,13 +76,13 @@ def _index_addr(names: frozenset[str], elem_size: int) -> PBinOp:
     felt; ``lea (%rcx,%rbx,2)`` lifts to either.
     """
     scaled = PChoice(
-        PBinOp("Mul", (PAny(name="c"), PConst(elem_size))),
-        PBinOp("Shl", (PAny(name="c"), PConst(elem_size.bit_length() - 1))),
+        PBinOp(BinaryOpKind.Mul, (PAny(name="c"), PConst(elem_size))),
+        PBinOp(BinaryOpKind.Shl, (PAny(name="c"), PConst(elem_size.bit_length() - 1))),
     )
     # the table pointer itself is loaded once and kept in a register across every
     # predicate in the function, so it too is reached through its definition
     table = PDefOf(PLoad(PCallResult(names)))
-    return PBinOp("Add", (table, scaled))
+    return PBinOp(BinaryOpKind.Add, (table, scaled))
 
 
 def _indexed_load(names: frozenset[str], elem_size: int) -> PDefOf:
@@ -99,17 +101,17 @@ def _build_predicate(macro: str, mask: int):
         # The whole 16-bit entry masked with the mask as written. A low-byte
         # mask also arrives this way: the compiler narrows the entry to a byte,
         # and structural matching skips the Convert.
-        alternatives = [PBinOp("And", (entry, PConst(mask)))]
+        alternatives = [PBinOp(BinaryOpKind.And, (entry, PConst(mask)))]
         if mask >= 0x100:
             # gcc's `test $0x20,%ah`: an 8-bit slice at byte 1, masked with the
             # mask's high byte. Not a Convert, since a Convert takes the low end.
-            alternatives.append(PBinOp("And", (PExtract(entry, bits=8, offset=1), PConst(mask >> 8))))
+            alternatives.append(PBinOp(BinaryOpKind.And, (PExtract(entry, bits=8, offset=1), PConst(mask >> 8))))
             # ...and the same byte reached as its own load rather than a slice
             alternatives.append(
                 PBinOp(
-                    "And",
+                    BinaryOpKind.And,
                     (
-                        PDefOf(PLoad(PBinOp("Add", (_index_addr(CTYPE_B_LOC, 2), PConst(1))), size=1)),
+                        PDefOf(PLoad(PBinOp(BinaryOpKind.Add, (_index_addr(CTYPE_B_LOC, 2), PConst(1))), size=1)),
                         PConst(mask >> 8),
                     ),
                 )
@@ -119,7 +121,7 @@ def _build_predicate(macro: str, mask: int):
             # an Extract at offset 0 as often as it does as a Convert. The two
             # are not interchangeable for the matcher: structural matching skips
             # a Convert and does not skip an Extract.
-            alternatives.append(PBinOp("And", (PExtract(entry, bits=8, offset=0), PConst(mask))))
+            alternatives.append(PBinOp(BinaryOpKind.And, (PExtract(entry, bits=8, offset=0), PConst(mask))))
         return KnownPattern(
             name=f"ctype_{macro}",
             display_name=macro,

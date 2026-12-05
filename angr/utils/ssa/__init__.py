@@ -7,7 +7,7 @@ from typing import Any, Literal, overload
 import archinfo
 import networkx
 
-from angr.ailment import Address, Block, Expression
+from angr.ailment import Address, Block, Expression, UnaryOpKind
 from angr.ailment.block_walker import AILBlockViewer
 from angr.ailment.expression import (
     ITE,
@@ -375,7 +375,11 @@ class AILReferenceFinder(AILBlockViewer):
     def _handle_UnaryOp(
         self, expr_idx: int, expr: UnaryOp, stmt_idx: int, stmt: Statement | None, block: Block | None
     ) -> Any:
-        if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable) and expr.operand.varid == self.vvar_id:
+        if (
+            expr.op == UnaryOpKind.Reference
+            and isinstance(expr.operand, VirtualVariable)
+            and expr.operand.varid == self.vvar_id
+        ):
             self.has_references_to_vvar = True
             return None
         return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)

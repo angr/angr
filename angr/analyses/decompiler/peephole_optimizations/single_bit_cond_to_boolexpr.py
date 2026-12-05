@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, UnaryOp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, UnaryOp, UnaryOpKind
 
 from .base import PeepholeOptimizationExprBase
 
@@ -19,11 +19,15 @@ class SingleBitCondToBoolExpr(PeepholeOptimizationExprBase):
         if expr.bits != 1:
             return None
 
-        if expr.op == "Xor" and isinstance(expr.operands[1], Const) and expr.operands[1].value == 1:
-            return UnaryOp(self.manager.next_atom(), "Not", expr.operands[0], **expr.tags)
-        if expr.op in ("CmpEQ", "CmpNE") and isinstance(expr.operands[1], Const) and expr.operands[0].bits == 1:
-            if (expr.operands[1].value == 0) ^ (expr.op == "CmpEQ"):
+        if expr.op == BinaryOpKind.Xor and isinstance(expr.operands[1], Const) and expr.operands[1].value == 1:
+            return UnaryOp(self.manager.next_atom(), UnaryOpKind.Not, expr.operands[0], **expr.tags)
+        if (
+            expr.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)
+            and isinstance(expr.operands[1], Const)
+            and expr.operands[0].bits == 1
+        ):
+            if (expr.operands[1].value == 0) ^ (expr.op == BinaryOpKind.CmpEQ):
                 return expr.operands[0]
-            return UnaryOp(self.manager.next_atom(), "Not", expr.operands[0], **expr.tags)
+            return UnaryOp(self.manager.next_atom(), UnaryOpKind.Not, expr.operands[0], **expr.tags)
 
         return None

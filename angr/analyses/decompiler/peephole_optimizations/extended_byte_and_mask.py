@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Convert
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert
 
 from .base import PeepholeOptimizationExprBase
 
@@ -18,7 +18,7 @@ class ExtendedByteAndMask(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)  # all expressions are allowed
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op == "And" and isinstance(expr.operands[1], Const):
+        if expr.op == BinaryOpKind.And and isinstance(expr.operands[1], Const):
             mask = expr.operands[1].value
             to_bits = _MASK_TO_BITS.get(mask)
             if to_bits is None:
@@ -35,7 +35,7 @@ class ExtendedByteAndMask(PeepholeOptimizationExprBase):
 
             elif (
                 isinstance(expr.operands[0], BinaryOp)
-                and expr.operands[0].op in {"Shl", "Shr", "Sar"}
+                and expr.operands[0].op in {BinaryOpKind.Shl, BinaryOpKind.Shr, BinaryOpKind.Sar}
                 and isinstance(expr.operands[0].operands[0], Convert)
             ):
                 binop_expr = expr.operands[0]

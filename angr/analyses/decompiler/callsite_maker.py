@@ -238,7 +238,7 @@ class CallSiteMaker:
                             # we need to shift the value
                             vvar_use = Expr.BinaryOp(
                                 self._ail_manager.next_atom(),
-                                "Shr",
+                                Expr.BinaryOpKind.Shr,
                                 [
                                     vvar_use,
                                     Expr.Const(

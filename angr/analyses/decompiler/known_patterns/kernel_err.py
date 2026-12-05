@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from angr.ailment.expression import BinaryOp
+from angr.ailment.expression import BinaryOp, BinaryOpKind
 
 from .dsl import PBinOp, PChoice, PConst, PVVar
 from .gating import LINUX_KERNEL
@@ -46,10 +46,10 @@ def _is_err_value(cap: str, ctx: PatternContext) -> PChoice:
     compiler emits it."""
     thr = ((1 << ctx.bits) - MAX_ERRNO) & ((1 << ctx.bits) - 1)
     return PChoice(
-        PBinOp("CmpGE", (PVVar(cap), PConst(thr)), commutative=False, name="err_cmp"),
-        PBinOp("CmpGT", (PVVar(cap), PConst(thr - 1)), commutative=False, name="err_cmp"),
-        PBinOp("CmpLE", (PConst(thr), PVVar(cap)), commutative=False, name="err_cmp"),
-        PBinOp("CmpLT", (PConst(thr - 1), PVVar(cap)), commutative=False, name="err_cmp"),
+        PBinOp(BinaryOpKind.CmpGE, (PVVar(cap), PConst(thr)), commutative=False, name="err_cmp"),
+        PBinOp(BinaryOpKind.CmpGT, (PVVar(cap), PConst(thr - 1)), commutative=False, name="err_cmp"),
+        PBinOp(BinaryOpKind.CmpLE, (PConst(thr), PVVar(cap)), commutative=False, name="err_cmp"),
+        PBinOp(BinaryOpKind.CmpLT, (PConst(thr - 1), PVVar(cap)), commutative=False, name="err_cmp"),
     )
 
 
@@ -78,8 +78,8 @@ def _build_is_err_or_null(ctx: PatternContext) -> KnownPattern:
         display_name="IS_ERR_OR_NULL",
         call_name="IS_ERR_OR_NULL",
         pattern=PBinOp(
-            frozenset({"Or", "LogicalOr"}),
-            (PBinOp("CmpEQ", (PVVar("ptr"), PConst(0))), _is_err_value("ptr", ctx)),
+            frozenset({BinaryOpKind.Or, BinaryOpKind.LogicalOr}),
+            (PBinOp(BinaryOpKind.CmpEQ, (PVVar("ptr"), PConst(0))), _is_err_value("ptr", ctx)),
             commutative=True,
         ),
         params=(PatternParam("ptr", "void *"),),

@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from angr.ailment.expression import BinaryOpKind
+
 from .context import INTEL
 from .dsl import PBinOp, PConst, PLoad, PVVar
 from .pattern import KnownPattern, PatternParam
@@ -25,16 +27,16 @@ _OPS = ("m0", "m1", "m2", "s0", "s1")
 
 
 def _f(cap: str, off: int) -> PLoad:
-    addr = PVVar(cap) if off == 0 else PBinOp("Add", (PVVar(cap), PConst(off)))
+    addr = PVVar(cap) if off == 0 else PBinOp(BinaryOpKind.Add, (PVVar(cap), PConst(off)))
     return PLoad(addr, size=4)
 
 
 def _mul(name: str, x: PLoad, y: PLoad) -> PBinOp:
-    return PBinOp("MulF", (x, y), commutative=True, name=name)
+    return PBinOp(BinaryOpKind.MulF, (x, y), commutative=True, name=name)
 
 
 def _add(name: str, x: PBinOp, y: PBinOp) -> PBinOp:
-    return PBinOp("AddF", (x, y), commutative=True, name=name)
+    return PBinOp(BinaryOpKind.AddF, (x, y), commutative=True, name=name)
 
 
 def _build_dot3(_ctx: PatternContext) -> KnownPattern:

@@ -14,7 +14,7 @@ import dataclasses
 import json
 from typing import Any
 
-from angr.ailment.expression import VirtualVariableCategory
+from angr.ailment.expression import BinaryOpKind, UnaryOpKind, VirtualVariableCategory
 
 from . import dsl
 from .pattern import CppRef, KnownPattern, PatternParam
@@ -52,6 +52,12 @@ NODE_CLASSES: dict[str, type[dsl.PatternNode]] = {
     )
 }
 
+# the nodes whose ``op`` field holds operators, which JSON spells by name
+_OP_KINDS: dict[type[dsl.PatternNode], type[UnaryOpKind | BinaryOpKind]] = {
+    dsl.PBinOp: BinaryOpKind,
+    dsl.PUnaryOp: UnaryOpKind,
+}
+
 # fields whose sequences are lists rather than tuples on the Python side
 _LIST_FIELDS = frozenset({"edges"})
 
@@ -65,6 +71,9 @@ def _encode(value: Any, where: str) -> Any:
         return value
     if isinstance(value, dsl.PatternNode):
         return node_to_dict(value)
+    if isinstance(value, (UnaryOpKind, BinaryOpKind)):
+        # an operator is spelled by its name
+        return value.name
     if isinstance(value, VirtualVariableCategory):
         return {"category": value.name}
     if isinstance(value, CppRef):
@@ -122,6 +131,12 @@ def node_from_dict(data: dict[str, Any]) -> dsl.PatternNode:
     except KeyError:
         raise NotSerializableError(f"unknown pattern node kind {kind!r}") from None
     kwargs = {k: _decode(v, k) for k, v in data.items() if k != "kind"}
+    op_kind = _OP_KINDS.get(cls)
+    if op_kind is not None:
+        op = kwargs["op"]
+        kwargs["op"] = (
+            frozenset(op_kind.from_name(o) for o in op) if isinstance(op, frozenset) else op_kind.from_name(op)
+        )
     if cls is dsl.PChoice:
         # the one node with a varargs constructor
         return dsl.PChoice(*kwargs["alternatives"])

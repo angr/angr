@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import cast
 
-from angr.ailment import AILBlockRewriter, AILBlockViewer
+from angr.ailment import AILBlockRewriter, AILBlockViewer, BinaryOpKind
 from angr.ailment.expression import BinaryOp, Call, Const, Register, StackBaseOffset
 from angr.ailment.statement import Assignment, Store
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
@@ -175,7 +175,7 @@ class GoWideZeroStoreSplitter(OptimizationPass):
     def _stack_offset(addr) -> int | None:
         if isinstance(addr, StackBaseOffset):
             return addr.offset
-        if isinstance(addr, BinaryOp) and addr.op == "Add" and isinstance(addr.operands[0], StackBaseOffset):
+        if isinstance(addr, BinaryOp) and addr.op == BinaryOpKind.Add and isinstance(addr.operands[0], StackBaseOffset):
             k = addr.operands[1]
             if isinstance(k, Const) and k.is_int:
                 return addr.operands[0].offset + k.value_int
