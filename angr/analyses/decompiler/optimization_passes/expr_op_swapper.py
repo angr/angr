@@ -32,7 +32,7 @@ class OuterWalker(SequenceWalker):
     def _handle_Condition(self, node: ConditionNode, **kwargs):
         for desc, new_op in self.desc.items():
             if (
-                node.condition is not None
+                isinstance(node.condition, BinaryOp)
                 and "ins_addr" in node.condition.tags
                 and node.condition.tags["ins_addr"] == desc.ins_addr
                 and node.condition.op == desc.op
@@ -43,7 +43,7 @@ class OuterWalker(SequenceWalker):
     def _handle_Loop(self, node: LoopNode, **kwargs):
         for desc, new_op in self.desc.items():
             if (
-                node.condition is not None
+                isinstance(node.condition, BinaryOp)
                 and "ins_addr" in node.condition.tags
                 and node.condition.tags["ins_addr"] == desc.ins_addr
                 and node.condition.op == desc.op
@@ -54,7 +54,7 @@ class OuterWalker(SequenceWalker):
     def _handle_ConditionalBreak(self, node: ConditionalBreakNode, **kwargs):
         for desc, new_op in self.desc.items():
             if (
-                node.condition is not None
+                isinstance(node.condition, BinaryOp)
                 and "ins_addr" in node.condition.tags
                 and node.condition.tags["ins_addr"] == desc.ins_addr
                 and node.condition.op == desc.op
@@ -63,7 +63,7 @@ class OuterWalker(SequenceWalker):
         return super()._handle_ConditionalBreak(node, **kwargs)
 
     @staticmethod
-    def _swap_expr_op(new_op: str, atom: Expression) -> Expression | None:
+    def _swap_expr_op(new_op: str, atom: BinaryOp) -> Expression:
         # swap
         return BinaryOp(
             atom.idx, new_op, (atom.operands[1], atom.operands[0]), atom.signed, bits=atom.bits, **atom.tags

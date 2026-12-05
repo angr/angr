@@ -122,12 +122,7 @@ class RemoveRedundantBitmasks(PeepholeOptimizationExprBase):
     def _optimize_Convert(self, expr: Convert):
         # Conv(64->32, (expr & bitmask) + expr)
         # => Conv(64->32, (expr + expr))
-        if (
-            expr.op == "Convert"
-            and expr.from_bits > expr.to_bits
-            and isinstance(expr.operand, BinaryOp)
-            and expr.operand.op == "Add"
-        ):
+        if expr.from_bits > expr.to_bits and isinstance(expr.operand, BinaryOp) and expr.operand.op == "Add":
             operand_expr = expr.operand
             op0, op1 = operand_expr.operands
             if (
@@ -152,12 +147,7 @@ class RemoveRedundantBitmasks(PeepholeOptimizationExprBase):
                     )
         # Conv(64->32, (expr) - (expr) & 0xffffffff<64>)))
         # => Conv(64->32, (expr - expr))
-        elif (
-            expr.op == "Convert"
-            and expr.from_bits > expr.to_bits
-            and isinstance(expr.operand, BinaryOp)
-            and expr.operand.op == "Sub"
-        ):
+        elif expr.from_bits > expr.to_bits and isinstance(expr.operand, BinaryOp) and expr.operand.op == "Sub":
             operand_expr = expr.operand
             op0, op1 = operand_expr.operands
             if (

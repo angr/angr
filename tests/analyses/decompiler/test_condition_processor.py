@@ -163,12 +163,11 @@ class TestConditionProcessor(TestCase):
         cp = ConditionProcessor(arch, ailment.Manager())
         for ail_op, claripy_op in (("CmpLE", "SLE"), ("CmpLT", "SLT"), ("CmpGE", "SGE"), ("CmpGT", "SGT")):
             cmp = BinaryOp(0, ail_op, [_vvar(1, 32, 16), _vvar(2, 32, 24)], True, bits=1)
-            assert cmp.verbose_op == ail_op + "s"
             assert cp.claripy_ast_from_ail_condition(cmp).op == claripy_op
 
     def test_stack_base_offset_operand_is_abstracted_instead_of_raising(self):
         # A comparison against a raw stack address -- (sp+0 == 0) in a 32-bit ARM ELF of a
-        # corpus sweep -- reached the op-handler lookup, which reads .verbose_op. A
+        # corpus sweep -- reached the op-handler lookup, which reads .op. A
         # StackBaseOffset has no operation, so the lookup raised AttributeError instead of
         # falling through to the catch-all, and the whole function decompiled to nothing.
         arch = archinfo.ArchARMEL()
