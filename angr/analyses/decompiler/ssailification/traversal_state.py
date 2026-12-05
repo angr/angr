@@ -153,6 +153,13 @@ class TraversalState:
         o.register_defs = self.register_defs.copy()
         return o
 
+    def reset_block_locals(self) -> None:
+        """
+        Clear the per-block data of the state so that we can process the state in place.
+        """
+        self.live_tmps = defaultdict(set)
+        self.pending_ptr_defines = {}
+
     def merge(self, *others: TraversalState) -> bool:
         merge_occurred = False
 
