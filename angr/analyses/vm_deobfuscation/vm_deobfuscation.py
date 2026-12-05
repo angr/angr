@@ -1191,75 +1191,22 @@ class VMDeobfuscation(Analysis):
                 self._caller_state_options.append((state, prepare_state_for_vm_deobfuscation(state)))
 
         if only_verification_test:
-            # Only the Themida pipeline writes `themida_simplification_cfg`. The other pipelines end at
-            # `pickled_final_cfg`. A deobfuscation run only writes these files when the `vm_deob_dump_cfg_pickles`
-            # option is on.
-            pickled_file_name = self.artifacts.path("themida_simplification_cfg")
-            if not os.path.exists(pickled_file_name):
-                pickled_file_name = self.artifacts.path("pickled_final_cfg")
-            new_cfg = self.pickle_dump_load_cfg(None, pickled_file_name, LOAD)
-
-            verification_state_copy = verification_state.copy()
-            self.perform_semantic_verification(
-                new_cfg,
-                self.project,
-                start_state=verification_state_copy,
-                start_addr=start_addr,
-                semantic_verf_hooks=semantic_verf_hooks,
+            self._phase_verification_only(
+                start_addr=start_addr, verification_state=verification_state, semantic_verf_hooks=semantic_verf_hooks
             )
             return
 
-        if self.project.arch.bits == 32:
-            start_state.registers.store(start_state.arch.registers["ss"][0], 0)
-
-        start_state.copy()
-
-        # unroll the loops for the previous VM's
-        start_state.globals["vm_vip_regs"] = {}
-        start_state.globals["vm_end_addrs"] = {}
-        start_state.globals["cur_rm_bps"] = []
-
-        if start_deobfuscation_immediately:
-            # if we are starting the deobfuscation immediately then no need to have call stack sensitivity since it doesn't make sense for obfuscated code
-            start_state.globals["call_stack_context_sensitivity_on"] = False
-        else:
-            start_state.globals["call_stack_context_sensitivity_on"] = True
-
-        start_state.globals["start_deobfuscation"] = False
-
-        # add breakpoints to activate and remove bps for each vm region
-        if prev_unroll_vm_addrs:
-            for vm_tuple in prev_unroll_vm_addrs:
-                vm_start_addr = vm_tuple[0]
-                vm_end_addrs = vm_tuple[1]
-                cur_vip_reg = vm_tuple[2]
-                start_state.globals["vm_vip_regs"][vm_start_addr] = cur_vip_reg
-                start_state.globals["vm_end_addrs"][vm_start_addr] = vm_end_addrs
-                start_state.inspect.add_breakpoint(
-                    "instruction", BP(BP_BEFORE, instruction=vm_start_addr, action=activate_save_vm_vpc)
-                )
-        elif vpc_loc:
-            start_state.inspect.add_breakpoint(
-                "instruction", BP(BP_BEFORE, instruction=vpc_loc, action=save_vpc_at_loc)
-            )
-
-        elif vpc_mem_loc:
-            start_state.inspect.add_breakpoint(
-                "mem_write", BP(BP_AFTER, mem_write_address=vpc_mem_loc, action=save_vpc_at_mem_loc)
-            )
-        elif use_vip_finder:
-            start_state.globals["use_vip_finder"] = True
-        elif use_ctf_vpc_finder:
-            start_state.globals["use_ctf_vpc_finder"] = True
-            if symbolizer_start_state is not None:
-                symbolizer_start_state.globals["use_ctf_vpc_finder"] = True
-        elif use_mem_vpc_finder:
-            start_state.globals["use_mem_vpc_finder"] = True
-            start_state.globals["mem_vpc_bp_set"] = False
-
-        # exploration must not decide a VM branch on the load-time zero of a runtime global
-        symbolize_uninitialized_data(start_state, self.project)
-
+        self._phase_prepare_start_state(
+            start_state=start_state,
+            prev_unroll_vm_addrs=prev_unroll_vm_addrs,
+            start_deobfuscation_immediately=start_deobfuscation_immediately,
+            vpc_loc=vpc_loc,
+            vpc_mem_loc=vpc_mem_loc,
+            use_vip_finder=use_vip_finder,
+            symbolizer_start_state=symbolizer_start_state,
+            use_mem_vpc_finder=use_mem_vpc_finder,
+            use_ctf_vpc_finder=use_ctf_vpc_finder,
+        )
         new_cfg, proj, _resume_full_cfg = self._phase_exploration(
             start_addr=start_addr,
             start_state=start_state,
@@ -1323,6 +1270,93 @@ class VMDeobfuscation(Analysis):
             allow_global_dead_ass_elim=allow_global_dead_ass_elim,
             ail_propagator_init_values=ail_propagator_init_values,
         )
+
+    def _phase_verification_only(self, start_addr, verification_state, semantic_verf_hooks):
+        """
+        Run the semantic verification on the CFG that an earlier run saved.
+        """
+        # Only the Themida pipeline writes `themida_simplification_cfg`. The other pipelines end at
+        # `pickled_final_cfg`. A deobfuscation run only writes these files when the `vm_deob_dump_cfg_pickles`
+        # option is on.
+        pickled_file_name = self.artifacts.path("themida_simplification_cfg")
+        if not os.path.exists(pickled_file_name):
+            pickled_file_name = self.artifacts.path("pickled_final_cfg")
+        new_cfg = self.pickle_dump_load_cfg(None, pickled_file_name, LOAD)
+
+        verification_state_copy = verification_state.copy()
+        self.perform_semantic_verification(
+            new_cfg,
+            self.project,
+            start_state=verification_state_copy,
+            start_addr=start_addr,
+            semantic_verf_hooks=semantic_verf_hooks,
+        )
+
+    def _phase_prepare_start_state(
+        self,
+        start_state,
+        prev_unroll_vm_addrs,
+        start_deobfuscation_immediately,
+        vpc_loc,
+        vpc_mem_loc,
+        use_vip_finder,
+        symbolizer_start_state,
+        use_mem_vpc_finder,
+        use_ctf_vpc_finder,
+    ):
+        """
+        Set up the globals and the breakpoints of the start state, which select the VPC finder.
+        """
+        if self.project.arch.bits == 32:
+            start_state.registers.store(start_state.arch.registers["ss"][0], 0)
+
+        start_state.copy()
+
+        # unroll the loops for the previous VM's
+        start_state.globals["vm_vip_regs"] = {}
+        start_state.globals["vm_end_addrs"] = {}
+        start_state.globals["cur_rm_bps"] = []
+
+        if start_deobfuscation_immediately:
+            # if we are starting the deobfuscation immediately then no need to have call stack sensitivity since it doesn't make sense for obfuscated code
+            start_state.globals["call_stack_context_sensitivity_on"] = False
+        else:
+            start_state.globals["call_stack_context_sensitivity_on"] = True
+
+        start_state.globals["start_deobfuscation"] = False
+
+        # add breakpoints to activate and remove bps for each vm region
+        if prev_unroll_vm_addrs:
+            for vm_tuple in prev_unroll_vm_addrs:
+                vm_start_addr = vm_tuple[0]
+                vm_end_addrs = vm_tuple[1]
+                cur_vip_reg = vm_tuple[2]
+                start_state.globals["vm_vip_regs"][vm_start_addr] = cur_vip_reg
+                start_state.globals["vm_end_addrs"][vm_start_addr] = vm_end_addrs
+                start_state.inspect.add_breakpoint(
+                    "instruction", BP(BP_BEFORE, instruction=vm_start_addr, action=activate_save_vm_vpc)
+                )
+        elif vpc_loc:
+            start_state.inspect.add_breakpoint(
+                "instruction", BP(BP_BEFORE, instruction=vpc_loc, action=save_vpc_at_loc)
+            )
+
+        elif vpc_mem_loc:
+            start_state.inspect.add_breakpoint(
+                "mem_write", BP(BP_AFTER, mem_write_address=vpc_mem_loc, action=save_vpc_at_mem_loc)
+            )
+        elif use_vip_finder:
+            start_state.globals["use_vip_finder"] = True
+        elif use_ctf_vpc_finder:
+            start_state.globals["use_ctf_vpc_finder"] = True
+            if symbolizer_start_state is not None:
+                symbolizer_start_state.globals["use_ctf_vpc_finder"] = True
+        elif use_mem_vpc_finder:
+            start_state.globals["use_mem_vpc_finder"] = True
+            start_state.globals["mem_vpc_bp_set"] = False
+
+        # exploration must not decide a VM branch on the load-time zero of a runtime global
+        symbolize_uninitialized_data(start_state, self.project)
 
     def _phase_exploration(
         self,
