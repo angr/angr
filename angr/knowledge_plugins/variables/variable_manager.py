@@ -752,11 +752,30 @@ class VariableManagerInternal(Serializable):
         atom: ailment.expression.Atom | None = None,
     ):
         atom_hash = (hash(atom) & 0xFFFF_FFFF) if atom is not None else None
+        vvar_id = atom.varid if isinstance(atom, ailment.Expr.VirtualVariable) else None
+        self.record_variable_access_by_hash(sort, variable, offset, location, atom_hash, vvar_id, overwrite=overwrite)
+
+    def record_variable_access_by_hash(
+        self,
+        sort: int,
+        variable,
+        offset,
+        location: CodeLocation,
+        atom_hash: int | None,
+        vvar_id: int | None,
+        overwrite=False,
+    ):
+        """
+        Record an access to a variable.
+
+        :param atom_hash:   The lower 32 bits of the hash of the atom that accesses the variable.
+        :param vvar_id:     The ID of the atom if the atom is a virtual variable.
+        """
         if overwrite:
             self._variable_accesses[variable] = {VariableAccess(variable, sort, location, offset, atom_hash=atom_hash)}
         else:
             self._variable_accesses[variable].add(VariableAccess(variable, sort, location, offset, atom_hash=atom_hash))
-        self.record_variable(location, variable, offset, overwrite=overwrite, atom=atom)
+        self.record_variable_by_hash(location, variable, offset, atom_hash, vvar_id, overwrite=overwrite)
         if sort == VariableAccessSort.WRITE and variable in self._variables_without_writes:
             self._variables_without_writes.discard(variable)
 
@@ -768,6 +787,25 @@ class VariableManagerInternal(Serializable):
         overwrite=False,
         atom: ailment.expression.Atom | None = None,
     ):
+        atom_hash = (hash(atom) & 0xFFFF_FFFF) if atom is not None else None
+        vvar_id = atom.varid if isinstance(atom, ailment.Expr.VirtualVariable) else None
+        self.record_variable_by_hash(location, variable, offset, atom_hash, vvar_id, overwrite=overwrite)
+
+    def record_variable_by_hash(
+        self,
+        location: CodeLocation,
+        variable,
+        offset: int | None,
+        atom_hash: int | None,
+        vvar_id: int | None,
+        overwrite=False,
+    ):
+        """
+        Record a variable at a location.
+
+        :param atom_hash:   The lower 32 bits of the hash of the atom that the variable is recorded for.
+        :param vvar_id:     The ID of the atom if the atom is a virtual variable.
+        """
         existing = self._ident_to_variable.get(variable.ident)
         if existing is None or existing != variable:
             if existing is not None:
@@ -775,7 +813,6 @@ class VariableManagerInternal(Serializable):
             self._ident_to_variable[variable.ident] = variable
             self._variables.add(variable)
         var_and_offset = variable, offset
-        atom_hash = (hash(atom) & 0xFFFF_FFFF) if atom is not None else None
         key = (
             (
                 (location.block_addr, location.stmt_idx)
@@ -794,9 +831,9 @@ class VariableManagerInternal(Serializable):
                 self._variable_to_stmt[variable].add(key)
                 if atom_hash is not None:
                     self._atom_to_variable[key][atom_hash] = {var_and_offset}
-            if isinstance(atom, ailment.Expr.VirtualVariable):
-                self._vvarid_to_variable[atom.varid] = variable
-                self._variable_to_vvarids[variable] = {atom.varid}
+            if vvar_id is not None:
+                self._vvarid_to_variable[vvar_id] = variable
+                self._variable_to_vvarids[variable] = {vvar_id}
         else:
             if location.ins_addr is not None:
                 self._insn_to_variable[location.ins_addr].add(var_and_offset)
@@ -805,11 +842,15 @@ class VariableManagerInternal(Serializable):
                 self._variable_to_stmt[variable].add(key)
                 if atom_hash is not None:
                     self._atom_to_variable[key][atom_hash].add(var_and_offset)
-            if isinstance(atom, ailment.Expr.VirtualVariable):
-                self._vvarid_to_variable[atom.varid] = variable
-                self._variable_to_vvarids[variable].add(atom.varid)
+            if vvar_id is not None:
+                self._vvarid_to_variable[vvar_id] = variable
+                self._variable_to_vvarids[variable].add(vvar_id)
 
     def remove_variable_by_atom(self, location: CodeLocation, variable: SimVariable, atom):
+        atom_hash = (hash(atom) & 0xFFFF_FFFF) if atom is not None else None
+        self.remove_variable_by_atom_hash(location, variable, atom_hash)
+
+    def remove_variable_by_atom_hash(self, location: CodeLocation, variable: SimVariable, atom_hash: int | None):
         assert location.block_addr is not None and location.stmt_idx is not None
         key = (
             (location.block_addr, location.stmt_idx)
@@ -823,7 +864,6 @@ class VariableManagerInternal(Serializable):
             if not self._stmt_to_variable[key]:
                 del self._stmt_to_variable[key]
 
-        atom_hash = (hash(atom) & 0xFFFF_FFFF) if atom is not None else None
         if key in self._atom_to_variable and atom_hash is not None and atom_hash in self._atom_to_variable[key]:
             for var_and_offset in list(self._atom_to_variable[key][atom_hash]):
                 if var_and_offset[0] == variable:
