@@ -23,6 +23,7 @@ from dataclasses import dataclass, field, replace
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -33,6 +34,7 @@ from angr.ailment.expression import (
     Reinterpret,
     StackBaseOffset,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -313,9 +315,9 @@ class PBinOp(PatternExpr):
         if prepared is None:
             return None
         expr, state = prepared
-        if not isinstance(expr, BinaryOp) or not self._op_matches(expr.op):
+        if not isinstance(expr, BinaryOp) or not self._op_matches(expr.op.name):
             return None
-        commutative = self.commutative if self.commutative is not None else expr.op in COMMUTATIVE_OPS
+        commutative = self.commutative if self.commutative is not None else expr.op.name in COMMUTATIVE_OPS
         orders = ((0, 1), (1, 0)) if commutative else ((0, 1),)
         for i, j in orders:
             st = self.operands[0].match(expr.operands[i], state, ctx)
@@ -345,7 +347,7 @@ class PUnaryOp(PatternExpr):
         expr, state = prepared
         if not isinstance(expr, UnaryOp):
             return None
-        if not (expr.op == self.op if isinstance(self.op, str) else expr.op in self.op):
+        if not (expr.op.name == self.op if isinstance(self.op, str) else expr.op.name in self.op):
             return None
         st = self.operand.match(expr.operand, state, ctx)
         if st is None:
@@ -626,7 +628,7 @@ class PField(PatternExpr):
     @staticmethod
     def _decompose(expr: Expression) -> tuple[Expression, int] | None:
         """``expr`` -> ``(root, displacement)``."""
-        if isinstance(expr, BinaryOp) and expr.op == "Add":
+        if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Add:
             a, b = expr.operands
             for root, off in ((a, b), (b, a)):
                 if isinstance(off, Const) and isinstance(off.value, int):
@@ -652,7 +654,7 @@ class PField(PatternExpr):
             if obj_off == 0
             else BinaryOp(
                 ctx.next_idx(),
-                "Add",
+                BinaryOpKind.Add,
                 [root, Const(ctx.next_idx(), obj_off, root.bits)],
                 False,
                 bits=root.bits,
@@ -764,7 +766,7 @@ class PStackField(PatternExpr):
         while ctx.skip_conversions and isinstance(expr, (Convert, Reinterpret)):
             expr = expr.operand
         if self.as_address:
-            if not (isinstance(expr, UnaryOp) and expr.op == "Reference"):
+            if not (isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Reference):
                 return None
             slot = expr.operand
         else:
@@ -1280,9 +1282,9 @@ def expr_anchor_key(expr: Expression) -> tuple[str, str | None]:
     if isinstance(expr, Load):
         return ("Load", str(expr.size))
     if isinstance(expr, BinaryOp):
-        return ("BinaryOp", expr.op)
+        return ("BinaryOp", expr.op.name)
     if isinstance(expr, UnaryOp):
-        return ("UnaryOp", expr.op)
+        return ("UnaryOp", expr.op.name)
     if isinstance(expr, Convert):
         return ("Convert", None)
     if isinstance(expr, Extract):

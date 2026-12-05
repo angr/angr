@@ -5,8 +5,8 @@ from collections import OrderedDict, defaultdict
 from archinfo import Endness
 
 from angr import claripy
-from angr.ailment import UnaryOp
-from angr.ailment.expression import Array, BinaryOp, Call, Const, Load, Struct, VirtualVariable
+from angr.ailment import UnaryOp, UnaryOpKind
+from angr.ailment.expression import Array, BinaryOp, BinaryOpKind, Call, Const, Load, Struct, VirtualVariable
 from angr.ailment.statement import Assignment
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
 from angr.analyses.decompiler.variable_map import variable_map_of
@@ -59,13 +59,13 @@ class StructBuilder:
                     data.value = bv[bv.size() - 1 : bv.size() - bits].concrete_value
                     leftover.value = bv[bv.size() - bits - 1 : 0].concrete_value
                 return data, leftover
-            if isinstance(data, Load) and isinstance(data.addr, UnaryOp) and data.addr.op == "Reference":
+            if isinstance(data, Load) and isinstance(data.addr, UnaryOp) and data.addr.op == UnaryOpKind.Reference:
                 size = bits // self.context.project.arch.byte_width
                 leftover_size = (data.bits - bits) // self.context.project.arch.byte_width
                 size_expr = Const(self.context.manager.next_atom(), size, data.addr.bits)
                 leftover_addr = BinaryOp(
                     self.context.manager.next_atom(),
-                    "Add",
+                    BinaryOpKind.Add,
                     (data.addr, size_expr),
                     signed=False,
                     bits=data.addr.bits,
@@ -216,7 +216,7 @@ class StructInstantiationSimplifier(OptimizationPass, SRDAMixin, CFAMixin, DFAMi
             elif (
                 isinstance(field, Load)
                 and isinstance(field.addr, BinaryOp)
-                and field.addr.op == "Add"
+                and field.addr.op == BinaryOpKind.Add
                 and (
                     (vvar := unwrap_stack_vvar_reference(field.addr.operands[0]))
                     and isinstance(vvar, VirtualVariable)

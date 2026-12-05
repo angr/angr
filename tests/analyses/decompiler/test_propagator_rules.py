@@ -12,7 +12,7 @@ import networkx
 import angr
 from angr import ailment
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, Load, Tmp, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Load, Tmp, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, Jump, Return
 from angr.analyses.s_propagator import SPropagator
 from angr.knowledge_plugins.functions import Function
@@ -104,7 +104,10 @@ class TestPropagatorRules(unittest.TestCase):
             statements=[
                 # tmp 0 holds the address, and is defined in this block only
                 Assignment(
-                    0, Tmp(91, 0, bits), BinaryOp(92, "Add", [vvar(10, bits), vvar(11, bits)]), ins_addr=BLOCK_A
+                    0,
+                    Tmp(91, 0, bits),
+                    BinaryOp(92, BinaryOpKind.Add, [vvar(10, bits), vvar(11, bits)]),
+                    ins_addr=BLOCK_A,
                 ),
                 Assignment(
                     1,
@@ -120,7 +123,7 @@ class TestPropagatorRules(unittest.TestCase):
             BLOCK_B,
             8,
             statements=[
-                Assignment(0, vvar(2), BinaryOp(95, "Add", [vvar(1), Const(96, 1, 32)]), ins_addr=BLOCK_B),
+                Assignment(0, vvar(2), BinaryOp(95, BinaryOpKind.Add, [vvar(1), Const(96, 1, 32)]), ins_addr=BLOCK_B),
                 Return(1, [vvar(2)], ins_addr=BLOCK_B + 4),
             ],
             idx=0,

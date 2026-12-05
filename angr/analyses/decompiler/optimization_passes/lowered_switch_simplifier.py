@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import networkx
 
-from angr.ailment import AILBlockViewer, Block
+from angr.ailment import AILBlockViewer, BinaryOpKind, Block
 from angr.ailment.expression import BinaryOp, Const, Expression, Load, VirtualVariable
 from angr.ailment.statement import Assignment, ConditionalJump, IncompleteSwitchCaseHeadStatement, Jump, Label
 from angr.analyses.decompiler.region_simplifiers.switch_cluster_simplifier import SwitchClusterFinder
@@ -1005,12 +1005,12 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
                 ):
                     variable_hash = StableVarExprHasher(cond.operands[0], variable_map).hash
                     value = cond.operands[1].value
-                    if cond.op == "CmpEQ":
+                    if cond.op == BinaryOpKind.CmpEQ:
                         target = stmt.true_target.value
                         target_idx = stmt.true_target_idx
                         next_node_addr = stmt.false_target.value
                         next_node_idx = stmt.false_target_idx
-                    elif cond.op == "CmpNE":
+                    elif cond.op == BinaryOpKind.CmpNE:
                         target = stmt.false_target.value
                         target_idx = stmt.false_target_idx
                         next_node_addr = stmt.true_target.value
@@ -1059,12 +1059,12 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
                 ):
                     variable_hash = StableVarExprHasher(cond.operands[0], variable_map).hash
                     value = cond.operands[1].value
-                    if cond.op == "CmpEQ":
+                    if cond.op == BinaryOpKind.CmpEQ:
                         target = stmt.true_target.value
                         target_idx = stmt.true_target_idx
                         next_node_addr = stmt.false_target.value
                         next_node_idx = stmt.false_target_idx
-                    elif cond.op == "CmpNE":
+                    elif cond.op == BinaryOpKind.CmpNE:
                         target = stmt.false_target.value
                         target_idx = stmt.false_target_idx
                         next_node_addr = stmt.true_target.value
@@ -1116,27 +1116,27 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
                     op = cond.op
                     if stmt.true_target.value == stmt.false_target.value:
                         return None
-                    if op == "CmpGT":
+                    if op == BinaryOpKind.CmpGT:
                         op_str = "gt"
                         gt_node_addr = stmt.true_target.value
                         gt_node_idx = stmt.true_target_idx
                         le_node_addr = stmt.false_target.value
                         le_node_idx = stmt.false_target_idx
-                    elif op == "CmpGE":
+                    elif op == BinaryOpKind.CmpGE:
                         op_str = "gt"
                         value += 1
                         gt_node_addr = stmt.true_target.value
                         gt_node_idx = stmt.true_target_idx
                         le_node_addr = stmt.false_target.value
                         le_node_idx = stmt.false_target_idx
-                    elif op == "CmpLT":
+                    elif op == BinaryOpKind.CmpLT:
                         op_str = "gt"
                         value -= 1
                         gt_node_addr = stmt.false_target.value
                         gt_node_idx = stmt.false_target_idx
                         le_node_addr = stmt.true_target.value
                         le_node_idx = stmt.true_target_idx
-                    elif op == "CmpLE":
+                    elif op == BinaryOpKind.CmpLE:
                         op_str = "gt"
                         gt_node_addr = stmt.false_target.value
                         gt_node_idx = stmt.false_target_idx
@@ -1187,7 +1187,7 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
                 ):
                     range_expr = cond.operands[0]
                     if (
-                        range_expr.op in {"Sub", "Add"}
+                        range_expr.op in {BinaryOpKind.Sub, BinaryOpKind.Add}
                         and isinstance(range_expr.operands[0], VirtualVariable)
                         and isinstance(range_expr.operands[1], Const)
                         and range_expr.operands[1].is_int
@@ -1195,24 +1195,24 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
                         if stmt.true_target.value == stmt.false_target.value:
                             return None
                         lo = range_expr.operands[1].value
-                        if range_expr.op == "Add":
+                        if range_expr.op == BinaryOpKind.Add:
                             # (var + k) is (var - (-k)): negative case labels are checked this way
                             lo = (-lo) & ((1 << range_expr.operands[0].bits) - 1)
                         width = cond.operands[1].value
                         op = cond.op
-                        if op in {"CmpLE", "CmpLT"}:
+                        if op in {BinaryOpKind.CmpLE, BinaryOpKind.CmpLT}:
                             in_node_addr = stmt.true_target.value
                             in_node_idx = stmt.true_target_idx
                             out_node_addr = stmt.false_target.value
                             out_node_idx = stmt.false_target_idx
-                        elif op in {"CmpGT", "CmpGE"}:
+                        elif op in {BinaryOpKind.CmpGT, BinaryOpKind.CmpGE}:
                             in_node_addr = stmt.false_target.value
                             in_node_idx = stmt.false_target_idx
                             out_node_addr = stmt.true_target.value
                             out_node_idx = stmt.true_target_idx
                         else:
                             return None
-                        if op in {"CmpLT", "CmpGE"}:
+                        if op in {BinaryOpKind.CmpLT, BinaryOpKind.CmpGE}:
                             # < instead of <=, so the last value is not included
                             width -= 1
                         if width < 0:

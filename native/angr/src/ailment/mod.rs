@@ -16,6 +16,7 @@ pub mod const_value;
 pub mod convert_vex;
 pub mod enums;
 pub mod manager;
+pub mod ops;
 pub mod ssa;
 pub mod stmt_list;
 pub mod tags;
@@ -70,6 +71,8 @@ pub fn ailment(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<enums::RoundingMode>()?;
     m.add_class::<enums::ExpressionKind>()?;
     m.add_class::<enums::StatementKind>()?;
+    m.add_class::<ops::AilUnaryOp>()?;
+    m.add_class::<ops::AilBinaryOp>()?;
 
     // Fat-enum pyclasses. ``Expression`` wraps the ``AilExpression``
     // sum, ``Statement`` wraps the ``AilStatement`` sum. Per-variant

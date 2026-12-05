@@ -350,14 +350,14 @@ class PatternGenerator:
             return PLoad(addr=self._gen_expr(expr.addr, capture_of, const_promote, fuzzy=fuzzy), size=expr.size)
         if isinstance(expr, BinaryOp):
             return PBinOp(
-                expr.op,
+                expr.op.name,
                 (
                     self._gen_expr(expr.operands[0], capture_of, const_promote, fuzzy=fuzzy),
                     self._gen_expr(expr.operands[1], capture_of, const_promote, fuzzy=fuzzy),
                 ),
             )
         if isinstance(expr, UnaryOp):
-            return PUnaryOp(expr.op, self._gen_expr(expr.operand, capture_of, const_promote, fuzzy=fuzzy))
+            return PUnaryOp(expr.op.name, self._gen_expr(expr.operand, capture_of, const_promote, fuzzy=fuzzy))
         if isinstance(expr, Call):
             call = self._gen_call(expr, capture_of, const_promote, fuzzy=fuzzy)
             return call if call is not None else PAny()

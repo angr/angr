@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 from archinfo import Endness
 
 from angr import claripy
-from angr.ailment.expression import Array, BinaryOp, Const, Load, Struct, UnaryOp
+from angr.ailment.expression import Array, BinaryOp, BinaryOpKind, Const, Load, Struct, UnaryOp, UnaryOpKind
 from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.rust.sim_type import RustSimStruct, RustSimTypeReference, RustSimTypeSlice
 from angr.rust.utils.ail import unwrap_stack_vvar_reference
@@ -48,13 +48,13 @@ class StructBuilder(Analysis):
                     data.value = bv[bv.size() - 1 : bv.size() - bits].concrete_value
                     leftover.value = bv[bv.size() - bits - 1 : 0].concrete_value
                 return data, leftover
-            if isinstance(data, Load) and isinstance(data.addr, UnaryOp) and data.addr.op == "Reference":
+            if isinstance(data, Load) and isinstance(data.addr, UnaryOp) and data.addr.op == UnaryOpKind.Reference:
                 size = bits // self.project.arch.byte_width
                 leftover_size = (data.bits - bits) // self.project.arch.byte_width
                 size_expr = Const(self.context.manager.next_atom(), size, data.addr.bits)
                 leftover_addr = BinaryOp(
                     self.context.manager.next_atom(),
-                    "Add",
+                    BinaryOpKind.Add,
                     (data.addr, size_expr),
                     signed=False,
                     bits=data.addr.bits,

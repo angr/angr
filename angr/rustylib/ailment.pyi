@@ -15,7 +15,7 @@ The rustlib surface is intentionally minimal:
 * ``Block`` -- the AIL Block container
 * ``Manager`` -- atom-index allocation + per-conversion scratch state
 * ``VEXIRSBConverter`` -- the VEX -> AIL converter
-* ``VirtualVariableCategory`` / ``ConvertType`` -- the AIL enums
+* ``VirtualVariableCategory`` / ``ConvertType`` / ``UnaryOpKind`` / ``BinaryOpKind`` -- the AIL enums
 * ``TagsView`` / ``TagsKeyIter`` -- the tag plumbing
 
 Variant-specific properties (``Const.value``, ``BinaryOp.op``, ...)
@@ -83,6 +83,167 @@ class ConvertType:
     def name(self) -> str: ...
     @staticmethod
     def _from_int_py(v: int) -> ConvertType: ...
+
+class UnaryOpKind:
+    """Operator of a ``UnaryOp`` expression. A member compares and hashes equal to its name."""
+
+    Not: ClassVar[UnaryOpKind]
+    BitwiseNeg: ClassVar[UnaryOpKind]
+    Neg: ClassVar[UnaryOpKind]
+    Abs: ClassVar[UnaryOpKind]
+    NegF: ClassVar[UnaryOpKind]
+    AbsF: ClassVar[UnaryOpKind]
+    Reference: ClassVar[UnaryOpKind]
+    Dereference: ClassVar[UnaryOpKind]
+    Clz: ClassVar[UnaryOpKind]
+    ClzNat: ClassVar[UnaryOpKind]
+    Ctz: ClassVar[UnaryOpKind]
+    CtzNat: ClassVar[UnaryOpKind]
+    PopCount: ClassVar[UnaryOpKind]
+    CmpNEZ: ClassVar[UnaryOpKind]
+    Sqrt: ClassVar[UnaryOpKind]
+    RSqrtEst: ClassVar[UnaryOpKind]
+    RSqrtEstF: ClassVar[UnaryOpKind]
+    RoundF: ClassVar[UnaryOpKind]
+    Sin: ClassVar[UnaryOpKind]
+    Cos: ClassVar[UnaryOpKind]
+    Tan: ClassVar[UnaryOpKind]
+    Exp2: ClassVar[UnaryOpKind]
+    Log2: ClassVar[UnaryOpKind]
+    IsNaN: ClassVar[UnaryOpKind]
+    IsInf: ClassVar[UnaryOpKind]
+    IsFinite: ClassVar[UnaryOpKind]
+    IsNormal: ClassVar[UnaryOpKind]
+    SignBit: ClassVar[UnaryOpKind]
+    SqrtV: ClassVar[UnaryOpKind]
+    Dup: ClassVar[UnaryOpKind]
+    GetMSBs: ClassVar[UnaryOpKind]
+    MovMskPS: ClassVar[UnaryOpKind]
+    MovMskPD: ClassVar[UnaryOpKind]
+    Reverse: ClassVar[UnaryOpKind]
+    Unpack: ClassVar[UnaryOpKind]
+    @staticmethod
+    def from_name(name: str) -> UnaryOpKind:
+        """The member with this name."""
+    @property
+    def name(self) -> str: ...
+    def __hash__(self) -> int: ...
+
+class BinaryOpKind:
+    """Operator of a ``BinaryOp`` expression. A member compares and hashes equal to its name."""
+
+    Add: ClassVar[BinaryOpKind]
+    Sub: ClassVar[BinaryOpKind]
+    Mul: ClassVar[BinaryOpKind]
+    Mull: ClassVar[BinaryOpKind]
+    Div: ClassVar[BinaryOpKind]
+    Mod: ClassVar[BinaryOpKind]
+    DivMod: ClassVar[BinaryOpKind]
+    Max: ClassVar[BinaryOpKind]
+    QAdd: ClassVar[BinaryOpKind]
+    QSub: ClassVar[BinaryOpKind]
+    And: ClassVar[BinaryOpKind]
+    Or: ClassVar[BinaryOpKind]
+    Xor: ClassVar[BinaryOpKind]
+    Shl: ClassVar[BinaryOpKind]
+    Shr: ClassVar[BinaryOpKind]
+    Sar: ClassVar[BinaryOpKind]
+    Rol: ClassVar[BinaryOpKind]
+    Ror: ClassVar[BinaryOpKind]
+    Concat: ClassVar[BinaryOpKind]
+    LogicalAnd: ClassVar[BinaryOpKind]
+    LogicalOr: ClassVar[BinaryOpKind]
+    LogicalXor: ClassVar[BinaryOpKind]
+    CmpEQ: ClassVar[BinaryOpKind]
+    CmpNE: ClassVar[BinaryOpKind]
+    CmpLT: ClassVar[BinaryOpKind]
+    CmpLE: ClassVar[BinaryOpKind]
+    CmpGT: ClassVar[BinaryOpKind]
+    CmpGE: ClassVar[BinaryOpKind]
+    CmpORD: ClassVar[BinaryOpKind]
+    CmpF: ClassVar[BinaryOpKind]
+    CasCmpEQ: ClassVar[BinaryOpKind]
+    CasCmpNE: ClassVar[BinaryOpKind]
+    CasCmpLT: ClassVar[BinaryOpKind]
+    CasCmpLE: ClassVar[BinaryOpKind]
+    CasCmpGT: ClassVar[BinaryOpKind]
+    CasCmpGE: ClassVar[BinaryOpKind]
+    ExpCmpNE: ClassVar[BinaryOpKind]
+    Carry: ClassVar[BinaryOpKind]
+    SCarry: ClassVar[BinaryOpKind]
+    SBorrow: ClassVar[BinaryOpKind]
+    AddF: ClassVar[BinaryOpKind]
+    SubF: ClassVar[BinaryOpKind]
+    MulF: ClassVar[BinaryOpKind]
+    DivF: ClassVar[BinaryOpKind]
+    MaxF: ClassVar[BinaryOpKind]
+    MinF: ClassVar[BinaryOpKind]
+    CmpEQF: ClassVar[BinaryOpKind]
+    CmpNEF: ClassVar[BinaryOpKind]
+    CmpLTF: ClassVar[BinaryOpKind]
+    CmpLEF: ClassVar[BinaryOpKind]
+    CmpGTF: ClassVar[BinaryOpKind]
+    CmpGEF: ClassVar[BinaryOpKind]
+    CmpUN: ClassVar[BinaryOpKind]
+    Round: ClassVar[BinaryOpKind]
+    Atan2: ClassVar[BinaryOpKind]
+    PRem: ClassVar[BinaryOpKind]
+    PRem1: ClassVar[BinaryOpKind]
+    Scale: ClassVar[BinaryOpKind]
+    AddV: ClassVar[BinaryOpKind]
+    SubV: ClassVar[BinaryOpKind]
+    MulV: ClassVar[BinaryOpKind]
+    MullV: ClassVar[BinaryOpKind]
+    MulHiV: ClassVar[BinaryOpKind]
+    DivV: ClassVar[BinaryOpKind]
+    MaxV: ClassVar[BinaryOpKind]
+    MinV: ClassVar[BinaryOpKind]
+    QAddV: ClassVar[BinaryOpKind]
+    QSubV: ClassVar[BinaryOpKind]
+    HAddV: ClassVar[BinaryOpKind]
+    HSubV: ClassVar[BinaryOpKind]
+    ShlV: ClassVar[BinaryOpKind]
+    ShrV: ClassVar[BinaryOpKind]
+    SarV: ClassVar[BinaryOpKind]
+    ShlNV: ClassVar[BinaryOpKind]
+    ShrNV: ClassVar[BinaryOpKind]
+    SarNV: ClassVar[BinaryOpKind]
+    CmpEQV: ClassVar[BinaryOpKind]
+    CmpNEV: ClassVar[BinaryOpKind]
+    CmpLTV: ClassVar[BinaryOpKind]
+    CmpLEV: ClassVar[BinaryOpKind]
+    CmpGTV: ClassVar[BinaryOpKind]
+    CmpGEV: ClassVar[BinaryOpKind]
+    CmpUNV: ClassVar[BinaryOpKind]
+    AddFV: ClassVar[BinaryOpKind]
+    SubFV: ClassVar[BinaryOpKind]
+    MulFV: ClassVar[BinaryOpKind]
+    DivFV: ClassVar[BinaryOpKind]
+    MaxFV: ClassVar[BinaryOpKind]
+    MinFV: ClassVar[BinaryOpKind]
+    CmpEQFV: ClassVar[BinaryOpKind]
+    CmpNEFV: ClassVar[BinaryOpKind]
+    CmpLTFV: ClassVar[BinaryOpKind]
+    CmpLEFV: ClassVar[BinaryOpKind]
+    CmpGTFV: ClassVar[BinaryOpKind]
+    CmpGEFV: ClassVar[BinaryOpKind]
+    InterleaveLOV: ClassVar[BinaryOpKind]
+    InterleaveHIV: ClassVar[BinaryOpKind]
+    CatEvenLanesV: ClassVar[BinaryOpKind]
+    CatOddLanesV: ClassVar[BinaryOpKind]
+    PermV: ClassVar[BinaryOpKind]
+    PermOrZeroV: ClassVar[BinaryOpKind]
+    GetElemV: ClassVar[BinaryOpKind]
+    QNarrowBinV: ClassVar[BinaryOpKind]
+    Set: ClassVar[BinaryOpKind]
+    ExpandBitsTo: ClassVar[BinaryOpKind]
+    ExpandBitsToInt: ClassVar[BinaryOpKind]
+    @staticmethod
+    def from_name(name: str) -> BinaryOpKind:
+        """The member with this name."""
+    @property
+    def name(self) -> str: ...
+    def __hash__(self) -> int: ...
 
 class ExpressionKind:
     Const: ClassVar[ExpressionKind]
@@ -242,7 +403,9 @@ class Expression:
         **tags: Any,
     ) -> Expression: ...
     @staticmethod
-    def _new_unary_op(idx: int, op: str, operand: Expression, bits: int | None = ..., **tags: Any) -> Expression: ...
+    def _new_unary_op(
+        idx: int, op: UnaryOpKind, operand: Expression, bits: int | None = ..., **tags: Any
+    ) -> Expression: ...
     @staticmethod
     def _new_convert(
         idx: int,
@@ -268,7 +431,7 @@ class Expression:
     @staticmethod
     def _new_binary_op(
         idx: int,
-        op: str,
+        op: BinaryOpKind,
         operands: Any,
         signed: bool = ...,
         *,
@@ -622,8 +785,8 @@ class Op(Expression):
     """isinstance-only union marker for op-shaped expressions."""
 
     @property
-    def op(self) -> str:
-        """UnaryOp.op / BinaryOp.op / Call.op (== "call") / DirtyExpression.op / VEXCCallExpression.op (== callee) / Let.op (== "let") / Macro.op + FunctionLikeMacro.op (== "call")"""
+    def op(self) -> UnaryOpKind | BinaryOpKind | str:
+        """UnaryOp.op / BinaryOp.op (a ``UnaryOpKind`` / ``BinaryOpKind``) / Call.op (== "call") / DirtyExpression.op / VEXCCallExpression.op (== callee) / Let.op (== "let") / Macro.op + FunctionLikeMacro.op (== "call")"""
     @property
     def verbose_op(self) -> str:
         """``verbose_op`` -- defaults to ``op`` for the regular operator variants (UnaryOp / BinaryOp / Convert / Reinterpret) so callers that look up an op-handler via ``mapping[expr.verbose_op]`` find a match regardless of variant. A signed (non-floating-point) BinaryOp carries an ``s`` suffix (``CmpLEs``), as the Python classes did before the port."""
@@ -778,19 +941,25 @@ class UnaryOp(Op):
     """UnaryOp.operand"""
     operands: Any
     """UnaryOp.operands (single-element list, legacy quirk)"""
+    @property
+    def op(self) -> UnaryOpKind:
+        """UnaryOp.op"""
     def __init__(
         self,
         idx: int | None,
-        op: str,
+        op: UnaryOpKind,
         operand: Expression,
         bits: int | None = ...,
         **tags: Any,
     ) -> None: ...
 
 class BinaryOp(Op):
-    COMPARISON_NEGATION: ClassVar[dict[str, str]]
+    COMPARISON_NEGATION: ClassVar[dict[BinaryOpKind, BinaryOpKind]]
     operands: Any
     """BinaryOp.operands"""
+    @property
+    def op(self) -> BinaryOpKind:
+        """BinaryOp.op"""
     @property
     def signed(self) -> bool:
         """BinaryOp.signed"""
@@ -806,7 +975,7 @@ class BinaryOp(Op):
     def __init__(
         self,
         idx: int | None,
-        op: str,
+        op: BinaryOpKind,
         operands: Any,
         signed: bool = ...,
         *,

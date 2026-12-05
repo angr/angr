@@ -7,9 +7,10 @@ import networkx
 from archinfo import Endness
 
 import angr
-from angr.ailment import Block
+from angr.ailment import Block, UnaryOpKind
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Insert,
@@ -287,7 +288,7 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
 
     def test_strcpy_address_parser_rejects_float_offset(self):
         base = _register_vvar(0)
-        addr = BinaryOp(1, "Add", [base, _float_const(2, 4.0, 64)])
+        addr = BinaryOp(1, BinaryOpKind.Add, [base, _float_const(2, 4.0, 64)])
 
         assert InlinedStrcpySimplifier._get_delta(base, addr) is None
 
@@ -309,7 +310,7 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
             Store(0, base, Const(0, 0x41004200, 32), 4, "Iend_LE"),
             Store(
                 1,
-                BinaryOp(1, "Add", [base, Const(1, 4, 64)]),
+                BinaryOp(1, BinaryOpKind.Add, [base, Const(1, 4, 64)]),
                 _float_const(1),
                 4,
                 "Iend_LE",
@@ -320,7 +321,7 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
 
         statements[1] = Store(
             1,
-            BinaryOp(1, "Add", [base, _float_const(1, 4.0, 64)]),
+            BinaryOp(1, BinaryOpKind.Add, [base, _float_const(1, 4.0, 64)]),
             Const(1, 0x43004400, 32),
             4,
             "Iend_LE",
@@ -335,7 +336,7 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
             Store(0, base, Const(0, 0x41004200, 32), 4, "Iend_LE"),
             Store(
                 1,
-                BinaryOp(1, "Add", [base, Const(1, 4, 64)]),
+                BinaryOp(1, BinaryOpKind.Add, [base, Const(1, 4, 64)]),
                 Const(2, 0x43004400, 32),
                 4,
                 "Iend_LE",
@@ -404,7 +405,7 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
         builder = _StackWriteBlockBuilder()
         data = "abcd".encode("utf-16le")
         vvars = builder.write_bytes(-108, data[:4])
-        builder.call("consume", UnaryOp(builder.manager.next_atom(), "Reference", vvars[0], bits=64))
+        builder.call("consume", UnaryOp(builder.manager.next_atom(), UnaryOpKind.Reference, vvars[0], bits=64))
         builder.write_bytes(-104, data[4:])
         simplifier, statements = builder.run()
 
@@ -503,7 +504,7 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
         (stmt,) = statements
         dst = stmt.expr.args[0]
         # the call now defines the variable whose assignment it replaced
-        assert isinstance(dst, UnaryOp) and dst.op == "Reference" and dst.tags.get("extra_def", False)
+        assert isinstance(dst, UnaryOp) and dst.op == UnaryOpKind.Reference and dst.tags.get("extra_def", False)
         assert dst.operand.varid == vvars[0].varid
         assert stmt.tags["extra_defs"] == [vvars[0].varid]
 
@@ -589,7 +590,7 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
         assert isinstance(stmt, SideEffectStatement) and stmt.expr.target == "strncpy"
         dst = stmt.expr.args[0]
         # a raw stack offset created after SSA is never turned into a stack variable
-        assert isinstance(dst, UnaryOp) and dst.op == "Reference" and dst.tags.get("extra_def", False)
+        assert isinstance(dst, UnaryOp) and dst.op == UnaryOpKind.Reference and dst.tags.get("extra_def", False)
         assert dst.operand.varid == vvars[0].varid
         assert stmt.tags["extra_defs"] == [vvars[0].varid]
 

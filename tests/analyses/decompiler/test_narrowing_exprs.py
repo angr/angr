@@ -9,7 +9,16 @@ import os
 import unittest
 
 import angr
-from angr.ailment.expression import BinaryOp, Const, Convert, Extract, Insert, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import (
+    BinaryOp,
+    BinaryOpKind,
+    Const,
+    Convert,
+    Extract,
+    Insert,
+    VirtualVariable,
+    VirtualVariableCategory,
+)
 from angr.ailment.statement import Assignment
 from angr.analyses.decompiler.expression_narrower import EffectiveSizeExtractor
 from tests.common import WORKER, bin_location, print_decompilation_result
@@ -30,7 +39,7 @@ class TestNarrowingExpressions(unittest.TestCase):
         base = VirtualVariable(1, 44, 64, VirtualVariableCategory.REGISTER, oident=16)
         ah_vvar = VirtualVariable(4, 44, 64, VirtualVariableCategory.REGISTER, oident=16)
         ah_read = Extract(3, 8, ah_vvar, Const(5, 1, 64), "Iend_LE")
-        value = BinaryOp(2, "And", [ah_read, Const(6, 239, 8)], False, bits=8)
+        value = BinaryOp(2, BinaryOpKind.And, [ah_read, Const(6, 239, 8)], False, bits=8)
         dst = VirtualVariable(7, 48, 64, VirtualVariableCategory.REGISTER, oident=16)
         stmt = Assignment(9, dst, Insert(8, base, Const(10, 1, 64), value, "Iend_LE"))
 
@@ -50,7 +59,7 @@ class TestNarrowingExpressions(unittest.TestCase):
         v = VirtualVariable(1, 44, 32, VirtualVariableCategory.REGISTER, oident=16)
         low_byte = Convert(3, 8, 32, False, Convert(2, 32, 8, False, v))
         dst = VirtualVariable(5, 48, 32, VirtualVariableCategory.REGISTER, oident=16)
-        stmt = Assignment(6, dst, BinaryOp(4, "Add", [low_byte, v], False, bits=32))
+        stmt = Assignment(6, dst, BinaryOp(4, BinaryOpKind.Add, [low_byte, v], False, bits=32))
 
         walker = EffectiveSizeExtractor()
         walker.walk_statement(stmt)
@@ -62,7 +71,7 @@ class TestNarrowingExpressions(unittest.TestCase):
         for op, expected in (("Mul", (0, 32)), ("MulF", (0, 64))):
             v = VirtualVariable(1, 44, 64, VirtualVariableCategory.REGISTER, oident=16)
             w = VirtualVariable(2, 45, 64, VirtualVariableCategory.REGISTER, oident=24)
-            product = BinaryOp(3, op, [v, w], False, bits=64)
+            product = BinaryOp(3, BinaryOpKind.from_name(op), [v, w], False, bits=64)
             dst = VirtualVariable(5, 48, 32, VirtualVariableCategory.REGISTER, oident=32)
             stmt = Assignment(7, dst, Extract(4, 32, product, Const(6, 0, 64), "Iend_LE"))
 

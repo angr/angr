@@ -26,6 +26,7 @@ use crate::ailment::block::Block;
 use crate::ailment::const_value::ConstValue;
 use crate::ailment::enums::{ConvertType, RoundingMode};
 use crate::ailment::manager::Manager;
+use crate::ailment::ops::{AilBinaryOp, AilUnaryOp};
 use crate::ailment::tags::{TagExtra, TagKey, Tags};
 use crate::ailment::vex_ffi::{self, IRExpr, IRSB, JumpKind, LoadGCvt};
 use crate::ailment::vex_lift::{LiftOptions, LiftTarget};
@@ -650,7 +651,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         if matches!(op.label().as_str(), "Iop_Sqrt32Fx8" | "Iop_Sqrt64Fx4") {
             // AVX vsqrtps/vsqrtpd ymm: unary, no rounding-mode operand
             let x = self.convert_expr(arg)?;
-            return Ok(self.fp_unop("SqrtV", x, bits));
+            return Ok(self.fp_unop(AilUnaryOp::SqrtV, x, bits));
         }
         if op.label() == "Iop_TruncF64asF32" {
             // PPC stfs: the F64 narrowed to single precision, without a rounding-mode operand
@@ -712,7 +713,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     let shift_const = self.make_const(ConstValue::Int(to_size as i128), 8)?;
                     new_binop(
                         idx,
-                        "Shr".to_string(),
+                        AilBinaryOp::Shr,
                         inner,
                         shift_const,
                         false,
@@ -780,15 +781,20 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
             ));
         }
 
-        let mut name = op_name.unwrap();
-        if name == "Not" && op.label() != "Iop_Not1" {
-            name = "BitwiseNeg".to_string();
-        }
-        if simop.float {
-            name = float_op_name(&name)
-                .ok_or(ConvErr::Unsupported)?
-                .to_string();
-        }
+        let name = op_name.unwrap();
+        let name = if simop.float {
+            float_op_name(&name).ok_or(ConvErr::Unsupported)?
+        } else {
+            name.as_str()
+        };
+        let ail_op = match name {
+            "Not" if op.label() != "Iop_Not1" => AilUnaryOp::BitwiseNeg,
+            // the two generic names the symbolic engine spells in lower case
+            "reverse" => AilUnaryOp::Reverse,
+            "unpack" => AilUnaryOp::Unpack,
+            // a generic name that is not a unary AIL operator
+            name => name.parse().map_err(|_| ConvErr::Unsupported)?,
+        };
         // Python arg eval order: UnaryOp(next_atom(), name, convert(arg), bits=...).
         let idx = self.next_atom();
         let operand = self.convert_expr(arg)?;
@@ -796,7 +802,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         Ok(AilExpression {
             header: ExprHeader::new(idx, depth, bits, self.tags()),
             inner: ExprInner::UnaryOp {
-                op: name,
+                op: ail_op,
                 operand: Arc::new(operand),
             },
         })
@@ -848,8 +854,8 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         }
         let minmax_num = match op.label().as_str() {
             // AArch64 fmaxnm/fminnm: IEEE maxNum/minNum, i.e. C fmax/fmin
-            "Iop_MaxNumF32" | "Iop_MaxNumF64" => Some("MaxF"),
-            "Iop_MinNumF32" | "Iop_MinNumF64" => Some("MinF"),
+            "Iop_MaxNumF32" | "Iop_MaxNumF64" => Some(AilBinaryOp::MaxF),
+            "Iop_MinNumF32" | "Iop_MinNumF64" => Some(AilBinaryOp::MinF),
             _ => None,
         };
         if let Some(ail_op) = minmax_num {
@@ -1033,7 +1039,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 let idx = self.next_atom();
                 new_binop(
                     idx,
-                    "Div".to_string(),
+                    AilBinaryOp::Div,
                     operands[0].clone(),
                     operands[1].clone(),
                     signed,
@@ -1062,7 +1068,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 let idx = self.next_atom();
                 new_binop(
                     idx,
-                    "Mod".to_string(),
+                    AilBinaryOp::Mod,
                     operands[0].clone(),
                     operands[1].clone(),
                     signed,
@@ -1090,7 +1096,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
             let idx = self.next_atom();
             return Ok(new_binop(
                 idx,
-                "Concat".to_string(),
+                AilBinaryOp::Concat,
                 truncated_mod,
                 truncated_div,
                 false,
@@ -1103,7 +1109,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         }
 
         // a conversion none of the branches above understood; never emit a nameless BinaryOp
-        let Some(op_name) = op_name else {
+        let Some(ail_op) = op_name.and_then(|name| name.parse::<AilBinaryOp>().ok()) else {
             return Err(ConvErr::Unsupported);
         };
         let idx = self.next_atom();
@@ -1111,7 +1117,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         let lhs = operands.pop().unwrap();
         Ok(new_binop(
             idx,
-            op_name,
+            ail_op,
             lhs,
             rhs,
             signed,
@@ -1127,7 +1133,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
     /// Emit Conv(N->128I, scalar_op) so Extract(Conv(N->128I, x), N@0) later recovers the scalar value.
     fn scalar_in_vector_op(
         &mut self,
-        scalar_op: &str,
+        scalar_op: AilBinaryOp,
         lhs: AilExpression,
         rhs: AilExpression,
         scalar_bits: u32,
@@ -1139,7 +1145,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         let conv_idx = self.next_atom();
         let binop = new_binop(
             binop_idx,
-            scalar_op.to_string(),
+            scalar_op,
             lhs,
             rhs,
             false,
@@ -1253,10 +1259,13 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 } else {
                     (op_name, None, None)
                 };
+            let Ok(ail_op) = op_name.parse::<AilBinaryOp>() else {
+                return Err(ConvErr::Unsupported);
+            };
             let idx = self.next_atom();
             return Ok(new_binop(
                 idx,
-                op_name,
+                ail_op,
                 lhs,
                 rhs,
                 true, // all floating-point operations are signed
@@ -1287,11 +1296,11 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         bits: u32,
     ) -> Result<Option<AilExpression>, ConvErr> {
         let unary = match label {
-            "Iop_SqrtF32" | "Iop_SqrtF64" | "Iop_SqrtF128" => Some("Sqrt"),
-            "Iop_Sqrt32Fx4" | "Iop_Sqrt64Fx2" => Some("SqrtV"),
-            "Iop_SinF64" => Some("Sin"),
-            "Iop_CosF64" => Some("Cos"),
-            "Iop_TanF64" => Some("Tan"),
+            "Iop_SqrtF32" | "Iop_SqrtF64" | "Iop_SqrtF128" => Some(AilUnaryOp::Sqrt),
+            "Iop_Sqrt32Fx4" | "Iop_Sqrt64Fx2" => Some(AilUnaryOp::SqrtV),
+            "Iop_SinF64" => Some(AilUnaryOp::Sin),
+            "Iop_CosF64" => Some(AilUnaryOp::Cos),
+            "Iop_TanF64" => Some(AilUnaryOp::Tan),
             _ => None,
         };
         if let Some(ail_op) = unary {
@@ -1312,7 +1321,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
             let idx = self.next_atom();
             return Ok(Some(new_binop(
                 idx,
-                "Round".to_string(),
+                AilBinaryOp::Round,
                 rm,
                 x,
                 false,
@@ -1326,9 +1335,9 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         if label == "Iop_2xm1F64" {
             // f2xm1: 2^x - 1
             let x = self.convert_expr(a2)?;
-            let exp2 = self.fp_unop("Exp2", x, bits);
+            let exp2 = self.fp_unop(AilUnaryOp::Exp2, x, bits);
             let one = self.make_const(ConstValue::Float(1.0), bits)?;
-            return Ok(Some(self.fp_binop("SubF", exp2, one, bits)));
+            return Ok(Some(self.fp_binop(AilBinaryOp::SubF, exp2, one, bits)));
         }
         if let Some((count, size)) = cmpun_vector_shape(label) {
             let lhs = self.convert_expr(a1)?;
@@ -1336,7 +1345,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
             let idx = self.next_atom();
             return Ok(Some(new_binop(
                 idx,
-                "CmpUNV".to_string(),
+                AilBinaryOp::CmpUNV,
                 lhs,
                 rhs,
                 false,
@@ -1359,9 +1368,9 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         bits: u32,
     ) -> Result<Option<AilExpression>, ConvErr> {
         let binary = match label {
-            "Iop_AtanF64" => Some("Atan2"),  // fpatan: atan2(ST1, ST0)
-            "Iop_PRemF64" => Some("PRem"),   // fprem: fmod(ST0, ST1)
-            "Iop_PRem1F64" => Some("PRem1"), // fprem1: remainder(ST0, ST1)
+            "Iop_AtanF64" => Some(AilBinaryOp::Atan2), // fpatan: atan2(ST1, ST0)
+            "Iop_PRemF64" => Some(AilBinaryOp::PRem),  // fprem: fmod(ST0, ST1)
+            "Iop_PRem1F64" => Some(AilBinaryOp::PRem1), // fprem1: remainder(ST0, ST1)
             _ => None,
         };
         if let Some(ail_op) = binary {
@@ -1386,7 +1395,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     Some(RoundingModeOrExpr::Mode(RoundingMode::RmTowardsZero)),
                     self.tags(),
                 );
-                Ok(Some(self.fp_binop("Scale", lhs, exp, bits)))
+                Ok(Some(self.fp_binop(AilBinaryOp::Scale, lhs, exp, bits)))
             }
             "Iop_Yl2xF64" | "Iop_Yl2xp1F64" => {
                 // fyl2x: ST1 * log2(ST0); fyl2xp1: ST1 * log2(ST0 + 1)
@@ -1394,10 +1403,10 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 let mut x = self.convert_expr(b)?;
                 if label == "Iop_Yl2xp1F64" {
                     let one = self.make_const(ConstValue::Float(1.0), bits)?;
-                    x = self.fp_binop("AddF", x, one, bits);
+                    x = self.fp_binop(AilBinaryOp::AddF, x, one, bits);
                 }
-                let log2 = self.fp_unop("Log2", x, bits);
-                Ok(Some(self.fp_binop("MulF", y, log2, bits)))
+                let log2 = self.fp_unop(AilUnaryOp::Log2, x, bits);
+                Ok(Some(self.fp_binop(AilBinaryOp::MulF, y, log2, bits)))
             }
             "Iop_PRemC3210F64" | "Iop_PRem1C3210F64" => {
                 // the C3/C2/C0 status bits of fprem/fprem1, in FPU status-word layout: an intrinsic
@@ -1424,13 +1433,13 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         }
     }
 
-    fn fp_unop(&mut self, op: &str, operand: AilExpression, bits: u32) -> AilExpression {
+    fn fp_unop(&mut self, op: AilUnaryOp, operand: AilExpression, bits: u32) -> AilExpression {
         let idx = self.next_atom();
         let depth = operand.header.depth + 1;
         AilExpression {
             header: ExprHeader::new(idx, depth, bits, self.tags()),
             inner: ExprInner::UnaryOp {
-                op: op.to_string(),
+                op,
                 operand: Arc::new(operand),
             },
         }
@@ -1438,7 +1447,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
 
     fn fp_binop(
         &mut self,
-        op: &str,
+        op: AilBinaryOp,
         lhs: AilExpression,
         rhs: AilExpression,
         bits: u32,
@@ -1446,7 +1455,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         let idx = self.next_atom();
         new_binop(
             idx,
-            op.to_string(),
+            op,
             lhs,
             rhs,
             true, // all floating-point operations are signed
@@ -1460,7 +1469,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
 
     fn fp_binop_rm(
         &mut self,
-        op: &str,
+        op: AilBinaryOp,
         lhs: AilExpression,
         rhs: AilExpression,
         bits: u32,
@@ -1469,7 +1478,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         let idx = self.next_atom();
         new_binop(
             idx,
-            op.to_string(),
+            op,
             lhs,
             rhs,
             true,
@@ -1535,10 +1544,20 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         let a = self.convert_expr(&args[1])?;
         let b = self.convert_expr(&args[2])?;
         let c = self.convert_expr(&args[3])?;
-        let mul = self.fp_binop_rm("MulF", a, b, bits, rm.clone());
-        let mut e = self.fp_binop_rm(if sub { "SubF" } else { "AddF" }, mul, c, bits, rm.clone());
+        let mul = self.fp_binop_rm(AilBinaryOp::MulF, a, b, bits, rm.clone());
+        let mut e = self.fp_binop_rm(
+            if sub {
+                AilBinaryOp::SubF
+            } else {
+                AilBinaryOp::AddF
+            },
+            mul,
+            c,
+            bits,
+            rm.clone(),
+        );
         if neg {
-            e = self.fp_unop("NegF", e, bits);
+            e = self.fp_unop(AilUnaryOp::NegF, e, bits);
         }
         if round32 {
             e = self.round_f64_to_f32(e, rm);
@@ -2174,14 +2193,14 @@ fn new_stmt(idx: i64, tags: Tags, inner: StmtInner) -> AilStatement {
 
 /// `_new_binary_op`: depth = max(lhs, rhs) + 1; bits defaults to lhs bits.
 /// The scalar AIL op name for a VEX scalar-in-vector ("F0x") generic name, if it is one we lower.
-fn scalar_in_vector_op_name(generic: Option<&str>) -> Option<&'static str> {
+fn scalar_in_vector_op_name(generic: Option<&str>) -> Option<AilBinaryOp> {
     match generic {
-        Some("Add") => Some("AddF"),
-        Some("Sub") => Some("SubF"),
-        Some("Mul") => Some("MulF"),
-        Some("Div") => Some("DivF"),
-        Some("Max") => Some("MaxF"),
-        Some("Min") => Some("MinF"),
+        Some("Add") => Some(AilBinaryOp::AddF),
+        Some("Sub") => Some(AilBinaryOp::SubF),
+        Some("Mul") => Some(AilBinaryOp::MulF),
+        Some("Div") => Some(AilBinaryOp::DivF),
+        Some("Max") => Some(AilBinaryOp::MaxF),
+        Some("Min") => Some(AilBinaryOp::MinF),
         _ => None,
     }
 }
@@ -2189,7 +2208,7 @@ fn scalar_in_vector_op_name(generic: Option<&str>) -> Option<&'static str> {
 #[expect(clippy::too_many_arguments)]
 fn new_binop(
     idx: i64,
-    op: String,
+    op: AilBinaryOp,
     lhs: AilExpression,
     rhs: AilExpression,
     signed: bool,
@@ -2348,12 +2367,12 @@ fn float_op_name(generic: &str) -> Option<&'static str> {
     })
 }
 
-fn f64r32_op_name(label: &str) -> Option<&'static str> {
+fn f64r32_op_name(label: &str) -> Option<AilBinaryOp> {
     Some(match label {
-        "Iop_AddF64r32" => "AddF",
-        "Iop_SubF64r32" => "SubF",
-        "Iop_MulF64r32" => "MulF",
-        "Iop_DivF64r32" => "DivF",
+        "Iop_AddF64r32" => AilBinaryOp::AddF,
+        "Iop_SubF64r32" => AilBinaryOp::SubF,
+        "Iop_MulF64r32" => AilBinaryOp::MulF,
+        "Iop_DivF64r32" => AilBinaryOp::DivF,
         _ => return None,
     })
 }

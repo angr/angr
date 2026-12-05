@@ -18,7 +18,9 @@ from angr import ailment
 from angr.engines.pcode.lifter import IRSB as PCodeIRSB
 from angr.engines.vex.claripy import irop
 from angr.rustylib.ailment import (  # pylint:disable=import-error,no-name-in-module
+    BinaryOpKind,
     RoundingMode,
+    UnaryOpKind,
     VEXIRSBConverter,
     _vexop_debug,
 )
@@ -197,7 +199,7 @@ class TestNonConstRoundingMode(unittest.TestCase):
         binop = next(
             src
             for s in blk.statements
-            if isinstance(src := getattr(s, "src", None), ailment.Expr.BinaryOp) and src.op == "AddF"
+            if isinstance(src := getattr(s, "src", None), ailment.Expr.BinaryOp) and src.op == BinaryOpKind.AddF
         )
         assert isinstance(binop.rounding_mode, RoundingMode)
 
@@ -208,7 +210,7 @@ class TestVectorSignedness(unittest.TestCase):
         return next(
             stmt.src
             for stmt in block.statements
-            if isinstance(getattr(stmt, "src", None), ailment.Expr.BinaryOp) and stmt.src.op == "HAddV"
+            if isinstance(getattr(stmt, "src", None), ailment.Expr.BinaryOp) and stmt.src.op == BinaryOpKind.HAddV
         )
 
     def test_haddv_signedness(self):
@@ -574,31 +576,33 @@ class TestX87MathOps(unittest.TestCase):
     def test_unary_x87_ops(self):
         # Iop_XxxF64(rm, x) -> UnaryOp(Xxx, x): fsqrt, fsin, fcos, fptan
         for insn, op in (("d9fa", "Sqrt"), ("d9fe", "Sin"), ("d9ff", "Cos"), ("d9f2", "Tan")):
-            unop = self._only(self._x87(insn), ailment.Expr.UnaryOp, lambda e, op=op: e.op == op)
+            unop = self._only(
+                self._x87(insn), ailment.Expr.UnaryOp, lambda e, op=op: e.op == ailment.Expr.UnaryOpKind.from_name(op)
+            )
             assert unop.bits == 64
             assert isinstance(unop.operand, ailment.Expr.Expression)
 
     def test_fprem_and_status_bits(self):
         # fprem: ST0 = fmod(ST0, ST1); C3210 = x87_fprem_c3210(ST0, ST1)
         srcs = self._x87("d9f8")
-        prem = self._only(srcs, ailment.Expr.BinaryOp, lambda e: e.op == "PRem")
+        prem = self._only(srcs, ailment.Expr.BinaryOp, lambda e: e.op == BinaryOpKind.PRem)
         assert prem.bits == 64
         flags = self._only(srcs, ailment.Expr.DirtyExpression, lambda e: e.callee == "x87_fprem_c3210")
         assert flags.bits == 32
         assert [str(o) for o in flags.operands] == [str(o) for o in prem.operands]
         # fprem1 is the IEEE remainder
         srcs = self._x87("d9f5")
-        self._only(srcs, ailment.Expr.BinaryOp, lambda e: e.op == "PRem1")
+        self._only(srcs, ailment.Expr.BinaryOp, lambda e: e.op == BinaryOpKind.PRem1)
         self._only(srcs, ailment.Expr.DirtyExpression, lambda e: e.callee == "x87_fprem1_c3210")
 
     def test_fpatan(self):
         # fpatan: atan2(ST1, ST0)
-        binop = self._only(self._x87("d9f3"), ailment.Expr.BinaryOp, lambda e: e.op == "Atan2")
+        binop = self._only(self._x87("d9f3"), ailment.Expr.BinaryOp, lambda e: e.op == BinaryOpKind.Atan2)
         assert binop.bits == 64
 
     def test_fscale(self):
         # fscale: ST0 * 2^trunc(ST1) == Scale(ST0, Conv(64F->s32 RZ, ST1))
-        binop = self._only(self._x87("d9fd"), ailment.Expr.BinaryOp, lambda e: e.op == "Scale")
+        binop = self._only(self._x87("d9fd"), ailment.Expr.BinaryOp, lambda e: e.op == BinaryOpKind.Scale)
         exp = binop.operands[1]
         assert isinstance(exp, ailment.Expr.Convert)
         assert exp.from_type == ailment.Expr.Convert.TYPE_FP and exp.to_type == ailment.Expr.Convert.TYPE_INT
@@ -607,24 +611,28 @@ class TestX87MathOps(unittest.TestCase):
 
     def test_f2xm1_and_fyl2x(self):
         # f2xm1: 2^x - 1
-        sub = self._only(self._x87("d9f0"), ailment.Expr.BinaryOp, lambda e: e.op == "SubF")
-        assert isinstance(sub.operands[0], ailment.Expr.UnaryOp) and sub.operands[0].op == "Exp2"
+        sub = self._only(self._x87("d9f0"), ailment.Expr.BinaryOp, lambda e: e.op == BinaryOpKind.SubF)
+        assert isinstance(sub.operands[0], ailment.Expr.UnaryOp) and sub.operands[0].op == UnaryOpKind.Exp2
         assert isinstance(sub.operands[1], ailment.Expr.Const) and sub.operands[1].value == 1.0
         # fyl2x: y * log2(x); fyl2xp1: y * log2(x + 1)
-        mul = self._only(self._x87("d9f1"), ailment.Expr.BinaryOp, lambda e: e.op == "MulF")
-        assert mul.op == "MulF"
-        assert isinstance(mul.operands[1], ailment.Expr.UnaryOp) and mul.operands[1].op == "Log2"
-        mul = self._only(self._x87("d9f9"), ailment.Expr.BinaryOp, lambda e: e.op == "MulF")
+        mul = self._only(self._x87("d9f1"), ailment.Expr.BinaryOp, lambda e: e.op == BinaryOpKind.MulF)
+        assert mul.op == BinaryOpKind.MulF
+        assert isinstance(mul.operands[1], ailment.Expr.UnaryOp) and mul.operands[1].op == UnaryOpKind.Log2
+        mul = self._only(self._x87("d9f9"), ailment.Expr.BinaryOp, lambda e: e.op == BinaryOpKind.MulF)
         log2 = mul.operands[1]
-        assert isinstance(log2, ailment.Expr.UnaryOp) and log2.op == "Log2"
-        assert isinstance(log2.operand, ailment.Expr.BinaryOp) and log2.operand.op == "AddF"
+        assert isinstance(log2, ailment.Expr.UnaryOp) and log2.op == UnaryOpKind.Log2
+        assert isinstance(log2.operand, ailment.Expr.BinaryOp) and log2.operand.op == BinaryOpKind.AddF
 
     def test_sse_sqrt_and_unordered_compare(self):
         # sqrtpd xmm0, xmm0 ; ret -> Iop_Sqrt64Fx2(rm, x)
-        unop = self._only(self._assignments("AMD64", "660f51c0c3"), ailment.Expr.UnaryOp, lambda e: e.op == "SqrtV")
+        unop = self._only(
+            self._assignments("AMD64", "660f51c0c3"), ailment.Expr.UnaryOp, lambda e: e.op == UnaryOpKind.SqrtV
+        )
         assert unop.bits == 128
         # cmpunordps xmm0, xmm1 ; ret -> Iop_CmpUN32Fx4(a, b)
-        binop = self._only(self._assignments("AMD64", "0fc2c103c3"), ailment.Expr.BinaryOp, lambda e: e.op == "CmpUNV")
+        binop = self._only(
+            self._assignments("AMD64", "0fc2c103c3"), ailment.Expr.BinaryOp, lambda e: e.op == BinaryOpKind.CmpUNV
+        )
         assert (binop.bits, binop.vector_count, binop.vector_size) == (128, 4, 32)
 
 
@@ -648,10 +656,10 @@ class TestPackedFPOps(unittest.TestCase):
             if isinstance(stmt, ailment.Stmt.Assignment) and isinstance(stmt.src, ailment.Expr.BinaryOp)
         ]
         mul, cmp, sub = binops[:3]
-        assert mul.op == "MulFV" and (mul.vector_count, mul.vector_size) == (2, 64)
+        assert mul.op == BinaryOpKind.MulFV and (mul.vector_count, mul.vector_size) == (2, 64)
         assert mul.rounding_mode == RoundingMode.RM_NearestTiesEven
-        assert cmp.op == "CmpEQFV" and (cmp.vector_count, cmp.vector_size) == (2, 64)
-        assert sub.op == "SubV" and (sub.vector_count, sub.vector_size) == (2, 64)
+        assert cmp.op == BinaryOpKind.CmpEQFV and (cmp.vector_count, cmp.vector_size) == (2, 64)
+        assert sub.op == BinaryOpKind.SubV and (sub.vector_count, sub.vector_size) == (2, 64)
 
 
 class TestFusedMultiplyAdd(unittest.TestCase):
@@ -664,10 +672,12 @@ class TestFusedMultiplyAdd(unittest.TestCase):
     @staticmethod
     def _fma(arch_name: str, block_hex: str, op: str, bits: int) -> ailment.Expr.BinaryOp:
         srcs = TestX87MathOps._assignments(arch_name, block_hex)
-        outer = TestX87MathOps._only(srcs, ailment.Expr.BinaryOp, lambda e: e.op == op)
+        outer = TestX87MathOps._only(
+            srcs, ailment.Expr.BinaryOp, lambda e: e.op == ailment.Expr.BinaryOpKind.from_name(op)
+        )
         assert outer.bits == bits
         mul = outer.operands[0]
-        assert isinstance(mul, ailment.Expr.BinaryOp) and mul.op == "MulF"
+        assert isinstance(mul, ailment.Expr.BinaryOp) and mul.op == BinaryOpKind.MulF
         assert mul.bits == bits
         assert mul.rounding_mode == outer.rounding_mode
         assert len({str(e) for e in (*mul.operands, outer.operands[1])}) == 3
@@ -725,7 +735,7 @@ class TestPPCSinglePrecisionOps(unittest.TestCase):
         # fmuls f1, f1, f2 ; stfs f1, -0x10(r1) ; blr
         srcs = TestX87MathOps._assignments("PPC64", "ec2100b2d021fff04e800020")
         (mul,) = self._f32_rounded(srcs)
-        assert isinstance(mul, ailment.Expr.BinaryOp) and mul.op == "MulF" and mul.bits == 64
+        assert isinstance(mul, ailment.Expr.BinaryOp) and mul.op == BinaryOpKind.MulF and mul.bits == 64
         trunc = TestX87MathOps._only(
             srcs, ailment.Expr.Convert, lambda e: (e.from_bits, e.to_bits) == (64, 32) and e.rounding_mode is None
         )
@@ -736,13 +746,17 @@ class TestPPCSinglePrecisionOps(unittest.TestCase):
         srcs = TestX87MathOps._assignments("PPC64", "ec21102aec211028ec2110244e800020")
         ops = self._f32_rounded(srcs)
         assert all(isinstance(e, ailment.Expr.BinaryOp) and e.bits == 64 for e in ops)
-        assert [e.op for e in ops if isinstance(e, ailment.Expr.BinaryOp)] == ["AddF", "SubF", "DivF"]
+        assert [e.op for e in ops if isinstance(e, ailment.Expr.BinaryOp)] == [
+            BinaryOpKind.AddF,
+            BinaryOpKind.SubF,
+            BinaryOpKind.DivF,
+        ]
 
     def test_fmadds_frsp(self):
         # fmadds f1, f1, f12, f0 ; blr
         (add,) = self._f32_rounded(TestX87MathOps._assignments("PPC64", "ec21033a4e800020"))
-        assert isinstance(add, ailment.Expr.BinaryOp) and add.op == "AddF"
-        assert isinstance(add.operands[0], ailment.Expr.BinaryOp) and add.operands[0].op == "MulF"
+        assert isinstance(add, ailment.Expr.BinaryOp) and add.op == BinaryOpKind.AddF
+        assert isinstance(add.operands[0], ailment.Expr.BinaryOp) and add.operands[0].op == BinaryOpKind.MulF
         # frsp f1, f1 ; blr
         (x,) = self._f32_rounded(TestX87MathOps._assignments("PPC64", "fc2008184e800020"))
         assert isinstance(x, ailment.Expr.Tmp) and x.bits == 64
@@ -752,7 +766,7 @@ class TestF128Ops(unittest.TestCase):
     def test_s390x_sqxbr(self):
         # sqxbr %f0, %f0 ; br %r14 -> Iop_SqrtF128(rm, F64HLtoF128(f0, f2))
         srcs = TestX87MathOps._assignments("S390X", "b316000007fe")
-        sqrt = TestX87MathOps._only(srcs, ailment.Expr.UnaryOp, lambda e: e.op == "Sqrt")
+        sqrt = TestX87MathOps._only(srcs, ailment.Expr.UnaryOp, lambda e: e.op == UnaryOpKind.Sqrt)
         assert sqrt.bits == 128
         assert isinstance(sqrt.operand, ailment.Expr.Tmp) and sqrt.operand.bits == 128
 
@@ -762,13 +776,15 @@ class TestMiscFPOps(unittest.TestCase):
         # vmaxnm.f64 d0, d0, d1 ; vminnm.f64 d0, d0, d1 ; bx lr -> Iop_MaxNumF64 / Iop_MinNumF64 = fmax / fmin
         srcs = TestX87MathOps._assignments("ARMEL", "010b80fe410b80fe1eff2fe1")
         for op in ("MaxF", "MinF"):
-            e = TestX87MathOps._only(srcs, ailment.Expr.BinaryOp, lambda e, op=op: e.op == op)
+            e = TestX87MathOps._only(
+                srcs, ailment.Expr.BinaryOp, lambda e, op=op: e.op == ailment.Expr.BinaryOpKind.from_name(op)
+            )
             assert e.bits == 64
 
     def test_amd64_vsqrtpd_ymm(self):
         # vsqrtpd ymm0, ymm1 ; ret -> Iop_Sqrt64Fx4 (a unop)
         srcs = TestX87MathOps._assignments("AMD64", "c5fd51c1c3")
-        e = TestX87MathOps._only(srcs, ailment.Expr.UnaryOp, lambda e: e.op == "SqrtV")
+        e = TestX87MathOps._only(srcs, ailment.Expr.UnaryOp, lambda e: e.op == UnaryOpKind.SqrtV)
         assert e.bits == 256
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from angr.ailment import Block, Statement
+from angr.ailment import Block, Statement, UnaryOpKind
 from angr.ailment.block_walker import AILBlockRewriter
 from angr.ailment.expression import Call, Const, Load, UnaryOp, VirtualVariable
 from angr.ailment.statement import WeakAssignment
@@ -35,7 +35,7 @@ class RewriteStdStringCallWalker(AILBlockRewriter):
                     func.short_name == "size"
                     and len(expr.args) == 1
                     and isinstance(expr.args[0], UnaryOp)
-                    and expr.args[0].op == "Reference"
+                    and expr.args[0].op == UnaryOpKind.Reference
                     and isinstance(expr.args[0].operand, VirtualVariable)
                 ):
                     varid = expr.args[0].operand.varid
@@ -47,7 +47,7 @@ class RewriteStdStringCallWalker(AILBlockRewriter):
                     func.short_name == "c_str"
                     and len(expr.args) == 1
                     and isinstance(expr.args[0], UnaryOp)
-                    and expr.args[0].op == "Reference"
+                    and expr.args[0].op == UnaryOpKind.Reference
                     and isinstance(expr.args[0].operand, VirtualVariable)
                 ):
                     varid = expr.args[0].operand.varid

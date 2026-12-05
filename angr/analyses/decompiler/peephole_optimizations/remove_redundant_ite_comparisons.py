@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Expression, UnaryOp
+from angr.ailment.expression import ITE, BinaryOp, BinaryOpKind, Const, Convert, Expression, UnaryOp, UnaryOpKind
 
 from .base import PeepholeOptimizationExprBase
 
@@ -20,7 +20,7 @@ class RemoveRedundantITEComparisons(PeepholeOptimizationExprBase):
         #   ITE(cond, m, 0) & 1  ==>  cond        ITE(cond, m, 0) & k  ==>  ITE(cond, m & k, 0)
         #   ITE(cond, m, 0) >u 0 ==>  cond        ITE(cond, m, 0) <=u 0 ==>  !cond
         # (also through a truncating Conv of the mask, as long as the truncated mask is nonzero)
-        if expr.op in {"And", "CmpGT", "CmpLE"} and not expr.signed:
+        if expr.op in {BinaryOpKind.And, BinaryOpKind.CmpGT, BinaryOpKind.CmpLE} and not expr.signed:
             ite, const = expr.operands
             ite = self._truncated_ite(ite)
             if (
@@ -33,11 +33,11 @@ class RemoveRedundantITEComparisons(PeepholeOptimizationExprBase):
                 and ite.iftrue.value != 0
                 and ite.iffalse.value == 0
             ):
-                if expr.op == "CmpGT" and const.value == 0:
+                if expr.op == BinaryOpKind.CmpGT and const.value == 0:
                     return ite.cond
-                if expr.op == "CmpLE" and const.value == 0:
-                    return UnaryOp(self.manager.next_atom(), "Not", ite.cond, **expr.tags)
-                if expr.op == "And":
+                if expr.op == BinaryOpKind.CmpLE and const.value == 0:
+                    return UnaryOp(self.manager.next_atom(), UnaryOpKind.Not, ite.cond, **expr.tags)
+                if expr.op == BinaryOpKind.And:
                     masked = ite.iftrue.value & const.value
                     if masked == 1:
                         return ite.cond
@@ -49,15 +49,15 @@ class RemoveRedundantITEComparisons(PeepholeOptimizationExprBase):
         # ITE(cond, a, b) == b  ==>  !cond
         # ITE(cond, a, b) != a  ==>  !cond
         # ITE(cond, a, b) != b  ==>  cond
-        if expr.op == "CmpEQ":
-            if isinstance(expr.operands[0], UnaryOp) and expr.operands[0].op == "Not":
+        if expr.op == BinaryOpKind.CmpEQ:
+            if isinstance(expr.operands[0], UnaryOp) and expr.operands[0].op == UnaryOpKind.Not:
                 negate = True
                 inner_expr = expr.operands[0].operand
             else:
                 negate = False
                 inner_expr = expr.operands[0]
-        elif expr.op == "CmpNE":
-            if isinstance(expr.operands[0], UnaryOp) and expr.operands[0].op == "Not":
+        elif expr.op == BinaryOpKind.CmpNE:
+            if isinstance(expr.operands[0], UnaryOp) and expr.operands[0].op == UnaryOpKind.Not:
                 negate = False
                 inner_expr = expr.operands[0].operand
             else:
@@ -79,7 +79,7 @@ class RemoveRedundantITEComparisons(PeepholeOptimizationExprBase):
 
                 if not negate:
                     return inner_expr.cond
-                return UnaryOp(self.manager.next_atom(), "Not", inner_expr.cond, **expr.tags)
+                return UnaryOp(self.manager.next_atom(), UnaryOpKind.Not, inner_expr.cond, **expr.tags)
 
         return None
 

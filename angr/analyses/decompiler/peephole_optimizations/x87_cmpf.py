@@ -5,12 +5,14 @@ from typing import NamedTuple
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Const,
     Convert,
     Expression,
     Extract,
     Insert,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
 )
 from angr.ailment.utils import is_lsb_extract, is_lsb_overwrite
@@ -26,8 +28,17 @@ from angr.utils.ail import BlockDefs
 
 from .base import PeepholeOptimizationExprBase
 
-_GUARD_CHAIN_OPS = frozenset({"And", "Or", "LogicalAnd", "LogicalOr"})
-_FP_COMPARISONS = frozenset({"CmpEQF", "CmpNEF", "CmpLTF", "CmpLEF", "CmpGTF", "CmpGEF"})
+_GUARD_CHAIN_OPS = frozenset({BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.LogicalAnd, BinaryOpKind.LogicalOr})
+_FP_COMPARISONS = frozenset(
+    {
+        BinaryOpKind.CmpEQF,
+        BinaryOpKind.CmpNEF,
+        BinaryOpKind.CmpLTF,
+        BinaryOpKind.CmpLEF,
+        BinaryOpKind.CmpGTF,
+        BinaryOpKind.CmpGEF,
+    }
+)
 
 
 class _FswContext(NamedTuple):
@@ -66,9 +77,9 @@ class X87CmpF(PeepholeOptimizationExprBase):
         defs = BlockDefs.of(block, block_defs)
         if isinstance(expr, UnaryOp):
             # IsNaN(const) once a constant operand has been propagated in
-            if expr.op == "IsNaN" and isinstance(expr.operand, Const):
+            if expr.op == UnaryOpKind.IsNaN and isinstance(expr.operand, Const):
                 return Const(expr.idx, 1 if const_is_nan(expr.operand) else 0, expr.bits, **expr.tags)
-            if expr.op == "Not":
+            if expr.op == UnaryOpKind.Not:
                 return fold_fp_logic(expr, self.manager, defs.vvars, defs.tmps)
             return None
         load_resolver = None
@@ -94,15 +105,15 @@ class X87CmpF(PeepholeOptimizationExprBase):
         cond = expr.cond
         if not (isinstance(expr.iftrue, Const) and expr.iftrue.value == 0):
             return None
-        if isinstance(cond, BinaryOp) and cond.op == "CmpNEF":
+        if isinstance(cond, BinaryOp) and cond.op == BinaryOpKind.CmpNEF:
             # the two bit tests were already folded: ITE(a != b, 0, !(isnan(a) || isnan(b)))
             a, b = cond.operands
             if self._is_ordered_check(expr.iffalse, a, b, vvar_defs or {}):
-                return BinaryOp(expr.idx, "CmpEQF", [a, b], False, bits=8, **expr.tags)
+                return BinaryOp(expr.idx, BinaryOpKind.CmpEQF, [a, b], False, bits=8, **expr.tags)
             return None
         if not (
             isinstance(cond, BinaryOp)
-            and cond.op == "CmpEQ"
+            and cond.op == BinaryOpKind.CmpEQ
             and isinstance(cond.operands[1], Const)
             and cond.operands[1].value == 0
         ):
@@ -136,7 +147,7 @@ class X87CmpF(PeepholeOptimizationExprBase):
         # iffalse should be: ((CmpF & 0x45) >> 2 & 1) == 0
         if not (
             isinstance(iffalse, BinaryOp)
-            and iffalse.op == "CmpEQ"
+            and iffalse.op == BinaryOpKind.CmpEQ
             and isinstance(iffalse.operands[1], Const)
             and iffalse.operands[1].value == 0
         ):
@@ -155,7 +166,7 @@ class X87CmpF(PeepholeOptimizationExprBase):
 
         # Match! Replace with CmpEQ
         # Use 8 bits to match the Extract(8bits@0) that typically wraps this.
-        return BinaryOp(expr.idx, "CmpEQF", list(bit6_cmpf), False, bits=8, **expr.tags)
+        return BinaryOp(expr.idx, BinaryOpKind.CmpEQF, list(bit6_cmpf), False, bits=8, **expr.tags)
 
     @staticmethod
     def _is_ordered_check(expr, a, b, vvar_defs: dict) -> bool:
@@ -170,19 +181,19 @@ class X87CmpF(PeepholeOptimizationExprBase):
                 expr = expr.base
             elif (
                 isinstance(expr, BinaryOp)
-                and expr.op == "And"
+                and expr.op == BinaryOpKind.And
                 and isinstance(expr.operands[1], Const)
                 and expr.operands[1].value == 1
             ):
                 expr = expr.operands[0]
             else:
                 break
-        if not (isinstance(expr, UnaryOp) and expr.op == "Not"):
+        if not (isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Not):
             return False
         inner = X87CmpF._resolve(expr.operand, vvar_defs)
-        if isinstance(inner, BinaryOp) and inner.op == "CmpUN":
+        if isinstance(inner, BinaryOp) and inner.op == BinaryOpKind.CmpUN:
             return inner.operands[0].likes(a) and inner.operands[1].likes(b)
-        if isinstance(inner, UnaryOp) and inner.op == "IsNaN":
+        if isinstance(inner, UnaryOp) and inner.op == UnaryOpKind.IsNaN:
             return inner.operand.likes(a) or inner.operand.likes(b)
         return False
 
@@ -193,48 +204,60 @@ class X87CmpF(PeepholeOptimizationExprBase):
                 return r
             if (r := fold_fp_logic(expr, self.manager, vd, ctx.tmp_defs if ctx is not None else None)) is not None:
                 return r
-        if expr.op == "CmpUN":
+        if expr.op == BinaryOpKind.CmpUN:
             if expr.operands[0].likes(expr.operands[1]):
                 # isunordered(x, x) -> isnan(x) once both operands resolved to the same value
-                return UnaryOp(expr.idx, "IsNaN", expr.operands[0], bits=expr.bits, **expr.tags)
+                return UnaryOp(expr.idx, UnaryOpKind.IsNaN, expr.operands[0], bits=expr.bits, **expr.tags)
             # isunordered(const, x) -> isnan(x) once a constant operand has been propagated in
             consts = [isinstance(op, Const) and not const_is_nan(op) for op in expr.operands]
             if all(consts):
                 return Const(expr.idx, 0, expr.bits, **expr.tags)
             if any(consts):
                 other = expr.operands[0] if consts[1] else expr.operands[1]
-                return UnaryOp(expr.idx, "IsNaN", other, bits=expr.bits, **expr.tags)
+                return UnaryOp(expr.idx, UnaryOpKind.IsNaN, other, bits=expr.bits, **expr.tags)
             return None
         # Pattern 1: ((CmpF(a,b) & 0x45 | (CmpF(a,b) & 0x45) >> 6) & 1) == 1
         #   This tests "NOT GT" (i.e., LE including unordered).
         #   == 1 -> CmpLE,  == 0 / != 1 -> CmpGT
-        if expr.op in ("CmpEQ", "CmpNE") and isinstance(expr.operands[1], Const):
+        if expr.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE) and isinstance(expr.operands[1], Const):
             const_val = expr.operands[1].value
             inner = expr.operands[0]
             cmpf_operands = self._match_not_gt_pattern(inner, vd)
             if cmpf_operands is not None and all(hasattr(op, "bits") and op.bits for op in cmpf_operands):
-                is_le = (expr.op == "CmpEQ" and const_val == 1) or (expr.op == "CmpNE" and const_val == 0)
-                is_gt = (expr.op == "CmpEQ" and const_val == 0) or (expr.op == "CmpNE" and const_val == 1)
+                is_le = (expr.op == BinaryOpKind.CmpEQ and const_val == 1) or (
+                    expr.op == BinaryOpKind.CmpNE and const_val == 0
+                )
+                is_gt = (expr.op == BinaryOpKind.CmpEQ and const_val == 0) or (
+                    expr.op == BinaryOpKind.CmpNE and const_val == 1
+                )
                 if is_le:
-                    return BinaryOp(expr.idx, "CmpLEF", list(cmpf_operands), False, **expr.tags)
+                    return BinaryOp(expr.idx, BinaryOpKind.CmpLEF, list(cmpf_operands), False, **expr.tags)
                 if is_gt:
-                    return BinaryOp(expr.idx, "CmpGTF", list(cmpf_operands), False, **expr.tags)
+                    return BinaryOp(expr.idx, BinaryOpKind.CmpGTF, list(cmpf_operands), False, **expr.tags)
 
         # Pattern 2: (CmpF(a,b) & 0x45) == 0  ->  CmpGT
         # Pattern 3: (CmpF(a,b) & 0x45) != 0  ->  CmpLE
-        if expr.op in ("CmpEQ", "CmpNE") and isinstance(expr.operands[1], Const) and expr.operands[1].value == 0:
+        if (
+            expr.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)
+            and isinstance(expr.operands[1], Const)
+            and expr.operands[1].value == 0
+        ):
             cmpf_operands = self._match_masked_cmpf(expr.operands[0], 0x45, vd)
             if cmpf_operands is not None:
-                if expr.op == "CmpEQ":
-                    return BinaryOp(expr.idx, "CmpGTF", list(cmpf_operands), False, **expr.tags)
-                return BinaryOp(expr.idx, "CmpLEF", list(cmpf_operands), False, **expr.tags)
+                if expr.op == BinaryOpKind.CmpEQ:
+                    return BinaryOp(expr.idx, BinaryOpKind.CmpGTF, list(cmpf_operands), False, **expr.tags)
+                return BinaryOp(expr.idx, BinaryOpKind.CmpLEF, list(cmpf_operands), False, **expr.tags)
 
         # Pattern 4: (CmpF(a,b) & 0x45) == 0x40  ->  CmpEQ
         # Pattern 5: (CmpF(a,b) & 0x45) != 0x40  ->  CmpNE
-        if expr.op in ("CmpEQ", "CmpNE") and isinstance(expr.operands[1], Const) and expr.operands[1].value == 0x40:
+        if (
+            expr.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)
+            and isinstance(expr.operands[1], Const)
+            and expr.operands[1].value == 0x40
+        ):
             cmpf_operands = self._match_masked_cmpf(expr.operands[0], 0x45, vd)
             if cmpf_operands is not None:
-                op = "CmpEQF" if expr.op == "CmpEQ" else "CmpNEF"
+                op = BinaryOpKind.CmpEQF if expr.op == BinaryOpKind.CmpEQ else BinaryOpKind.CmpNEF
                 return BinaryOp(expr.idx, op, list(cmpf_operands), False, **expr.tags)
 
         return self._optimize_by_evaluation(expr, vd, ctx or _FswContext({}, None))
@@ -244,17 +267,21 @@ class X87CmpF(PeepholeOptimizationExprBase):
         Evaluate the expression for each CmpF or fxam outcome (sees through fnstsw/sahf bit shuffling) and rebuild it
         as a comparison or classification test when it is a test against a constant or a 0/1-valued bit test.
         """
-        if expr.op in ("CmpEQ", "CmpNE"):
+        if expr.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE):
             if not (isinstance(expr.operands[1], Const) and isinstance(expr.operands[1].value, int)):
                 return None
             table = evaluate_over_fsw([expr.operands[0]], vvar_defs, ctx.load_resolver, ctx.tmp_defs)
             if table is None:
                 return None
             const_val = expr.operands[1].value
-            true_set = table.true_set(lambda vals: (vals[0] == const_val) == (expr.op == "CmpEQ"))
+            true_set = table.true_set(lambda vals: (vals[0] == const_val) == (expr.op == BinaryOpKind.CmpEQ))
             return fsw_predicate(table, true_set, expr.idx, self.manager, expr.bits, expr.tags.copy())
 
-        if expr.op == "And" and isinstance(expr.operands[1], Const) and expr.operands[1].value in (1, 4, 0x40):
+        if (
+            expr.op == BinaryOpKind.And
+            and isinstance(expr.operands[1], Const)
+            and expr.operands[1].value in (1, 4, 0x40)
+        ):
             table = evaluate_over_fsw([expr], vvar_defs, ctx.load_resolver, ctx.tmp_defs)
             if table is None or any(vals[0] not in (0, 1) for vals in table.values.values()):
                 return None
@@ -273,31 +300,33 @@ class X87CmpF(PeepholeOptimizationExprBase):
         A comparison is already false (==, <, <=, >, >=) or true (!=) when unordered, so an ordered/unordered guard on
         the same operands is redundant: (a == b) & !isunordered(a, b) -> a == b, (a != b) | isunordered(a, b) -> a != b.
         """
-        is_and = expr.op in ("And", "LogicalAnd")
+        is_and = expr.op in (BinaryOpKind.And, BinaryOpKind.LogicalAnd)
         terms = self._flatten(expr)
         cmp_pairs: list[tuple[Expression, Expression]] = []
         # (term index, x, y); y is None for a single-operand NaN test
         guards: list[tuple[int, Expression, Expression | None]] = []
         for i, term in enumerate(terms):
             core = self._peel_bool_convert(term)
-            negated = isinstance(core, UnaryOp) and core.op == "Not"
+            negated = isinstance(core, UnaryOp) and core.op == UnaryOpKind.Not
             inner = core.operand if isinstance(core, UnaryOp) and negated else core
-            if isinstance(inner, UnaryOp) and inner.op == "IsNaN":
+            if isinstance(inner, UnaryOp) and inner.op == UnaryOpKind.IsNaN:
                 if negated == is_and:
                     guards.append((i, inner.operand, None))
                 continue
             if not isinstance(inner, BinaryOp):
                 continue
             a, b = inner.operands
-            if inner.op == "CmpUN" or (inner.op in ("CmpEQF", "CmpNEF") and a.likes(b)):
+            if inner.op == BinaryOpKind.CmpUN or (
+                inner.op in (BinaryOpKind.CmpEQF, BinaryOpKind.CmpNEF) and a.likes(b)
+            ):
                 # isunordered(a, b); a != a is isnan(a), a == a is !isnan(a)
-                tests_nan = (inner.op != "CmpEQF") != negated
+                tests_nan = (inner.op != BinaryOpKind.CmpEQF) != negated
                 if tests_nan != is_and:
                     guards.append((i, a, None if a.likes(b) else b))
                 continue
             if inner.op not in _FP_COMPARISONS:
                 continue
-            true_if_unordered = (inner.op == "CmpNEF") != negated
+            true_if_unordered = (inner.op == BinaryOpKind.CmpNEF) != negated
             if true_if_unordered != is_and:
                 cmp_pairs.append((a, b))
         if not cmp_pairs or not guards:
@@ -359,7 +388,7 @@ class X87CmpF(PeepholeOptimizationExprBase):
         # Outer: And(..., 1)
         if not (
             isinstance(expr, BinaryOp)
-            and expr.op == "And"
+            and expr.op == BinaryOpKind.And
             and isinstance(expr.operands[1], Const)
             and expr.operands[1].value == 1
         ):
@@ -367,7 +396,7 @@ class X87CmpF(PeepholeOptimizationExprBase):
 
         or_expr = _r(expr.operands[0], vd)
         # Or(masked, Shr(masked, 6))
-        if not (isinstance(or_expr, BinaryOp) and or_expr.op == "Or"):
+        if not (isinstance(or_expr, BinaryOp) and or_expr.op == BinaryOpKind.Or):
             return None
 
         masked = _r(or_expr.operands[0], vd)
@@ -405,7 +434,7 @@ class X87CmpF(PeepholeOptimizationExprBase):
             shifted = X87CmpF._resolve(shifted.operand, vd)
         if not (
             isinstance(shifted, BinaryOp)
-            and shifted.op == "Shr"
+            and shifted.op == BinaryOpKind.Shr
             and isinstance(shifted.operands[1], Const)
             and shifted.operands[1].value == 6
         ):
@@ -433,14 +462,14 @@ class X87CmpF(PeepholeOptimizationExprBase):
             expr = X87CmpF._resolve(expr.operand, vd)
         if not (
             isinstance(expr, BinaryOp)
-            and expr.op == "And"
+            and expr.op == BinaryOpKind.And
             and isinstance(expr.operands[1], Const)
             and expr.operands[1].value == mask
         ):
             return None
 
         cmpf = X87CmpF._resolve(expr.operands[0], vd)
-        if isinstance(cmpf, BinaryOp) and cmpf.op == "CmpF":
+        if isinstance(cmpf, BinaryOp) and cmpf.op == BinaryOpKind.CmpF:
             return cmpf.operands
 
         return None
@@ -455,7 +484,7 @@ class X87CmpF(PeepholeOptimizationExprBase):
         # Outer: And(..., 1)
         if not (
             isinstance(expr, BinaryOp)
-            and expr.op == "And"
+            and expr.op == BinaryOpKind.And
             and isinstance(expr.operands[1], Const)
             and expr.operands[1].value == 1
         ):
@@ -465,7 +494,7 @@ class X87CmpF(PeepholeOptimizationExprBase):
         # Shr(CmpF & mask, shift)
         if not (
             isinstance(shifted, BinaryOp)
-            and shifted.op == "Shr"
+            and shifted.op == BinaryOpKind.Shr
             and isinstance(shifted.operands[1], Const)
             and shifted.operands[1].value == shift
         ):
@@ -484,7 +513,7 @@ class X87CmpF(PeepholeOptimizationExprBase):
         """
         if not (
             isinstance(expr, BinaryOp)
-            and expr.op == "And"
+            and expr.op == BinaryOpKind.And
             and isinstance(expr.operands[1], Const)
             and expr.operands[1].value == outer_mask
         ):

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import FLOAT_OPS, BinaryOp, Const, Convert, Extract, UnaryOp
+from angr.ailment.expression import FLOAT_OPS, BinaryOp, BinaryOpKind, Const, Convert, Extract, UnaryOp
 from angr.ailment.utils import is_lsb_extract
 
 from .base import PeepholeOptimizationExprBase
@@ -36,13 +36,13 @@ from .base import PeepholeOptimizationExprBase
 # The second form is bit-exact because every supported conversion maps an
 # all-zero lane to an all-zero lane.
 
-_V_TO_SCALAR: dict[str, str] = {
-    "AddFV": "AddF",
-    "SubFV": "SubF",
-    "MulFV": "MulF",
-    "DivFV": "DivF",
-    "MaxFV": "MaxF",
-    "MinFV": "MinF",
+_V_TO_SCALAR: dict[BinaryOpKind, BinaryOpKind] = {
+    BinaryOpKind.AddFV: BinaryOpKind.AddF,
+    BinaryOpKind.SubFV: BinaryOpKind.SubF,
+    BinaryOpKind.MulFV: BinaryOpKind.MulF,
+    BinaryOpKind.DivFV: BinaryOpKind.DivF,
+    BinaryOpKind.MaxFV: BinaryOpKind.MaxF,
+    BinaryOpKind.MinFV: BinaryOpKind.MinF,
 }
 
 
@@ -246,14 +246,14 @@ def _strip_lane0(expr, n_bits: int):
             changed = True
         elif (
             isinstance(expr, BinaryOp)
-            and expr.op == "Or"
+            and expr.op == BinaryOpKind.Or
             and isinstance(expr.operands[1], Const)
             and isinstance(expr.operands[1].value, int)
             and (expr.operands[1].value & ((1 << n_bits) - 1)) == 0
         ):
             expr = expr.operands[0]
             changed = True
-        elif isinstance(expr, BinaryOp) and expr.op == "Concat" and expr.operands[1].bits >= n_bits:
+        elif isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Concat and expr.operands[1].bits >= n_bits:
             # the low lanes of a Concat (unpckhpd/unpcklpd lane duplication) are its second operand
             expr = expr.operands[1]
             changed = True

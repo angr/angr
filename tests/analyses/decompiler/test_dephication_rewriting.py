@@ -9,7 +9,7 @@ import unittest
 
 import angr
 from angr.ailment import Manager
-from angr.ailment.expression import ITE, Const, UnaryOp, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import ITE, Const, UnaryOp, UnaryOpKind, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment
 from angr.analyses.decompiler.dephication.rewriting_engine import SimEngineDephiRewriting
 from tests.common import bin_location, load_project_with_scoped_cfg, print_decompilation_result
@@ -39,7 +39,7 @@ class TestDephicationRewriting(unittest.TestCase):
             # a source that is not a bare vvar; this is what used to discard the remapped destination
             UnaryOp(
                 m.next_atom(),
-                "Reference",
+                UnaryOpKind.Reference,
                 VirtualVariable(m.next_atom(), 4575, 128, VirtualVariableCategory.STACK),
                 bits=64,
             ),

@@ -1,7 +1,7 @@
 # pylint:disable=no-self-use,too-many-boolean-expressions
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Convert
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert
 
 from .base import PeepholeOptimizationExprBase
 from .utils import get_expr_shift_left_amount
@@ -26,18 +26,22 @@ class RemoveRedundantShifts(PeepholeOptimizationExprBase):
         # (M-N) is a standard integer width (8/16/32/64). For non-standard widths we leave the Sar/Shl pair intact
         # (which renders as a signed `(expr << N) >> N`) rather than emit a bogus zero-extend mask that silently
         # drops the sign bit.
-        if expr.op in ("Shr", "Sar") and isinstance(expr.operands[1], Const):
+        if expr.op in (BinaryOpKind.Shr, BinaryOpKind.Sar) and isinstance(expr.operands[1], Const):
             expr_a = expr.operands[0]
             n0 = expr.operands[1].value
-            if isinstance(expr_a, BinaryOp) and expr_a.op in {"Shl", "Mul"} and isinstance(expr_a.operands[1], Const):
+            if (
+                isinstance(expr_a, BinaryOp)
+                and expr_a.op in {BinaryOpKind.Shl, BinaryOpKind.Mul}
+                and isinstance(expr_a.operands[1], Const)
+            ):
                 n1 = get_expr_shift_left_amount(expr_a)
-                if n0 == n1 and (expr.op == "Shr" or (expr_a.bits - n0) in (8, 16, 32, 64)):
+                if n0 == n1 and (expr.op == BinaryOpKind.Shr or (expr_a.bits - n0) in (8, 16, 32, 64)):
                     inner_expr = expr_a.operands[0]
                     conv_inner_expr = Convert(
                         self.manager.next_atom(),
                         expr_a.bits,
                         expr_a.bits - n0,
-                        expr.op == "Sar",  # is_signed
+                        expr.op == BinaryOpKind.Sar,  # is_signed
                         inner_expr,
                         **expr.tags,
                     )
@@ -45,24 +49,28 @@ class RemoveRedundantShifts(PeepholeOptimizationExprBase):
                         self.manager.next_atom(),
                         expr_a.bits - n0,
                         expr.bits,
-                        expr.op == "Sar",  # sign-extend for arithmetic shift, zero-extend for logical shift
+                        expr.op == BinaryOpKind.Sar,  # sign-extend for arithmetic shift, zero-extend for logical shift
                         conv_inner_expr,
                         **expr.tags,
                     )
 
         # expr << 0  ==>  expr
         # expr >> 0  ==>  expr
-        if expr.op in {"Shl", "Shr", "Sar"} and isinstance(expr.operands[1], Const) and expr.operands[1].value == 0:
+        if (
+            expr.op in {BinaryOpKind.Shl, BinaryOpKind.Shr, BinaryOpKind.Sar}
+            and isinstance(expr.operands[1], Const)
+            and expr.operands[1].value == 0
+        ):
             return expr.operands[0]
 
         mask_hi32bits = 0xFFFFFFFF_00000000
         exp_32bits = 0x1_00000000
         if (
-            expr.op == "Shr"
+            expr.op == BinaryOpKind.Shr
             and isinstance(expr.operands[1], Const)
             and expr.operands[1].value == 32
             and isinstance(expr.operands[0], BinaryOp)
-            and expr.operands[0].op == "Or"
+            and expr.operands[0].op == BinaryOpKind.Or
         ):
             for op0, op1 in [expr.operands[0].operands, expr.operands[0].operands[::-1]]:
                 if (
@@ -72,7 +80,7 @@ class RemoveRedundantShifts(PeepholeOptimizationExprBase):
                     and op1.from_type == Convert.TYPE_INT
                     and op1.to_type == Convert.TYPE_INT
                     and isinstance(op0, BinaryOp)
-                    and op0.op == "And"
+                    and op0.op == BinaryOpKind.And
                 ):
                     # (expr<64-bits> & 0xffffffff_00000000) | Conv(32->64, expr<32-bits>)) >> 32  ==>
                     #     expr<64-bits> >> 32
@@ -84,20 +92,22 @@ class RemoveRedundantShifts(PeepholeOptimizationExprBase):
                             and inner_op0.operands[1].value == exp_32bits
                         ):
                             return inner_op0.operands[0]
-                        return BinaryOp(expr.idx, "Shr", [inner_op0, expr.operands[1]], expr.signed, **expr.tags)
-                    return BinaryOp(expr.idx, "Shr", [op0, expr.operands[1]], expr.signed, **expr.tags)
+                        return BinaryOp(
+                            expr.idx, BinaryOpKind.Shr, [inner_op0, expr.operands[1]], expr.signed, **expr.tags
+                        )
+                    return BinaryOp(expr.idx, BinaryOpKind.Shr, [op0, expr.operands[1]], expr.signed, **expr.tags)
 
             for op0, op1 in [expr.operands[0].operands, expr.operands[0].operands[::-1]]:
                 # ((v11 & 0xffff_ffff | 10.0 * 0x1_00000000) >> 32)   ==>   10.0
                 if (
                     isinstance(op1, BinaryOp)
-                    and op1.op == "Mul"
+                    and op1.op == BinaryOpKind.Mul
                     and isinstance(op1.operands[1], Const)
                     and op1.operands[1].value == 0x1_0000_0000
                 ):
                     if (
                         isinstance(op0, BinaryOp)
-                        and op0.op == "And"
+                        and op0.op == BinaryOpKind.And
                         and isinstance(op0.operands[1], Const)
                         and op0.operands[1].value == 0xFFFF_FFFF
                     ):
