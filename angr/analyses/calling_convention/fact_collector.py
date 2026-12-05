@@ -3,18 +3,30 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from collections.abc import Callable
 from weakref import WeakKeyDictionary
 
 import archinfo
 import pyvex
 from archinfo.types import RegisterOffset
+from cle.address_translator import AT
+from cle.backends.gopclntab import GO_FUNC_FLAG_ASM
 
 from angr.analyses.analysis import AnalysesHub, Analysis
-from angr.calling_conventions import SimCC, SimRegArg, SimStackArg, default_cc_for_project, is_x87_stack_arg
+from angr.calling_conventions import (
+    SimCC,
+    SimCCGoAMD64,
+    SimRegArg,
+    SimStackArg,
+    default_cc_for_project,
+    is_x87_stack_arg,
+)
 from angr.codenode import BlockNode
 from angr.engines.vex.lifter import VEXLifter
+from angr.go.sim_type import GoSimTypeTuple
 from angr.knowledge_plugins.functions import Function, FunctionManager
 from angr.knowledge_plugins.functions.function import PrototypeSource
+from angr.procedures import SIM_PROCEDURES
 from angr.project import Project
 from angr.rustylib.fact_collector import FactCollectorConfig, FactCollectorCore
 from angr.sim_type import SimTypeBottom, SimTypeFloat, SimTypeFunction
@@ -181,6 +193,25 @@ class FactCollectorCallbacks:
             return self._project.factory.block(addr, size=size, opt_level=0).vex
         return self._project.factory.block(addr, size=size).vex
 
+    def _definitely_never_returns(self, func: Function) -> bool:
+        """Whether a call or jump to ``func`` definitely never comes back.
+
+        ``Function.returning`` is also false for unresolved jumps, which may still reach a returning function. Exclude
+        those from the stronger fact consumed by the endpoint result analysis.
+        """
+        if func.returning is not False:
+            return False
+        if self._project.is_hooked(func.addr):
+            return not isinstance(self._project.hooked_by(func.addr), SIM_PROCEDURES["stubs"]["UnresolvableJumpTarget"])
+        for block_addr in func.block_addrs_set:
+            node = func.get_node(block_addr)
+            if node is None or node.size == 0 or func.transition_out_edges(node):
+                continue
+            irsb = self._project.factory.block(node.addr, size=node.size).vex
+            if irsb.jumpkind == "Ijk_Boring" and not isinstance(irsb.next, pyvex.IRExpr.Const):
+                return False
+        return True
+
     def callee_query(self, addr: int, query: int):
         """
         Answer a query of FactCollectorCore about the function at an address. Returns None if no function exists at
@@ -206,6 +237,7 @@ class FactCollectorCallbacks:
                 func.get_prototype_source(self._flavor) >= PrototypeSource.SIMPROC,
                 func.is_syscall,
                 func.returning is False,
+                self._definitely_never_returns(func),
                 ret_kind,
                 func.is_prototype_guessed_for(self._flavor),
                 func.name == "_security_check_cookie",
@@ -414,8 +446,15 @@ class FactCollector(Analysis):
         if cc_cls is None or not isinstance(cc_cls.RETURN_VAL, SimRegArg):
             # don't know what the calling convention may be... give up
             return
+        retreg_offset = cc_cls.RETURN_VAL.check_offset(self.project.arch)
+        cc = cc_cls(self.project.arch)
 
         retval_size, propagated_retval_size, overflow_retval_size = self._core.retval_sizes
+        overflow_retreg_offset = (
+            cc.OVERFLOW_RETURN_VAL.check_offset(self.project.arch)
+            if isinstance(cc.OVERFLOW_RETURN_VAL, SimRegArg)
+            else None
+        )
         if (
             retval_size is not None
             and not (self.project.is_rust_binary or self.project.is_go_binary)
@@ -427,8 +466,65 @@ class FactCollector(Analysis):
             edx_offset = cc_cls.OVERFLOW_RETURN_VAL.check_offset(self.project.arch)
             if self._callers_read_reg_after_call(edx_offset) and self._reg_defined_at_all_rets(edx_offset):
                 overflow_retval_size = self.project.arch.bytes
+        if (
+            retval_size is not None
+            and not overflow_retval_size
+            and overflow_retreg_offset is not None
+            and self.project.is_go_binary
+            and self._is_compiled_go(self.function)
+        ):
+            if self._callers_read_reg_after_call(
+                overflow_retreg_offset,
+                other_results=frozenset(cc.ARG_REGS),
+                skip_caller=lambda caller: not self._is_compiled_go(caller),
+            ):
+                # Go returns its results in its argument registers, and a call clobbers all of them. When the core
+                # finds no second word, a compiled-Go caller that reads it immediately after the call shows it is a
+                # result. Cgo and Go assembly do not necessarily follow this convention.
+                overflow_retval_size = self.project.arch.bytes
+        elif (
+            retval_size is None
+            and propagated_retval_size is None
+            and overflow_retreg_offset is not None
+            and self.project.is_go_binary
+            and self.function.ret_sites
+            and self._is_compiled_go(self.function)
+        ):
+            # A Go result may be the unchanged first argument, or be written too far from the return for the endpoint
+            # scan. A compiled-Go caller that reads a result register immediately after the call proves the result:
+            # the second register means two words, while the first alone means one.
+            go_callers = {
+                "other_results": frozenset(cc.ARG_REGS),
+                "skip_caller": lambda caller: not self._is_compiled_go(caller),
+            }
+            if self._callers_read_reg_after_call(overflow_retreg_offset, **go_callers):
+                retval_size = self.project.arch.bytes
+                overflow_retval_size = self.project.arch.bytes
+            elif self._callers_read_reg_after_call(retreg_offset, **go_callers):
+                retval_size = self.project.arch.bytes
+                overflow_retval_size = 0
 
         self.retval_incidental = self._core.retval_incidental
+        if (
+            self.retval_incidental
+            and overflow_retreg_offset is not None
+            and self.project.is_go_binary
+            and self._is_compiled_go(self.function)
+        ):
+            # An incidental result, such as one left by `call f; ret`, is settled by call-site facts. A compiled-Go
+            # caller that reads either result register immediately after the call is consuming a result.
+            go_callers = {
+                "other_results": frozenset(cc.ARG_REGS),
+                "skip_caller": lambda caller: not self._is_compiled_go(caller),
+            }
+            if (
+                self._callers_read_reg_after_call(retreg_offset, **go_callers)
+                or self._callers_read_reg_after_call(overflow_retreg_offset, **go_callers)
+                # A method wrapper is often reached only through a method table, with no caller to ask.
+                or self._wraps_go_value_method()
+                or self._go_declares_int_result(cc)
+            ):
+                self.retval_incidental = False
         retval_sizes = []
         if retval_size is not None:
             retval_sizes.append(retval_size + overflow_retval_size)
@@ -442,9 +538,16 @@ class FactCollector(Analysis):
 
     MAX_CALLER_SITES = 16
 
-    def _callers_read_reg_after_call(self, reg_offset: int) -> bool:
+    def _callers_read_reg_after_call(
+        self,
+        reg_offset: int,
+        other_results: frozenset[str] = frozenset(),
+        skip_caller: Callable[[Function], bool] | None = None,
+    ) -> bool:
         """Does any caller read the register after a call to this function before redefining it? Callers of stubs
-        that tail-jump here count."""
+        that tail-jump here count, as do callers of a caller that returns right after the call without touching the
+        result registers, and callers for which ``skip_caller`` is true do not. ``other_results`` names the registers
+        that may hold further results, as in :meth:`_reg_read_after`."""
         funcs = self.kb.functions
         seen_targets: set[int] = set()
         worklist: list[tuple[int, int]] = [(self.function.addr, 0)]
@@ -458,6 +561,8 @@ class FactCollector(Analysis):
                 if not funcs.contains_addr(caller_addr):
                     continue
                 caller = funcs.get_by_addr(caller_addr)
+                if skip_caller is not None and skip_caller(caller):
+                    continue
                 if caller_addr != target:
                     for callsite in caller.get_call_sites():
                         if caller.get_call_target(callsite) != target:
@@ -466,10 +571,19 @@ class FactCollector(Analysis):
                         if ret_addr is None:
                             continue
                         sites += 1
-                        if self._reg_read_after(caller, ret_addr, reg_offset):
+                        if self._reg_read_after(caller, ret_addr, reg_offset, other_results=other_results):
                             return True
                         if sites >= self.MAX_CALLER_SITES:
                             return False
+                        if (
+                            depth == 0
+                            and self.function.returning is not False
+                            and caller.returning is not False
+                            and self._returns_without_touching_results(caller, ret_addr)
+                        ):
+                            # the caller hands the result on to its own callers. Code after a call to a function that
+                            # never returns is not a return site
+                            worklist.append((caller_addr, depth + 1))
                 if depth == 0:
                     tg = caller.transition_graph
                     for site in caller.jumpout_sites:
@@ -487,9 +601,112 @@ class FactCollector(Analysis):
                             break
         return False
 
-    def _reg_read_after(self, func: Function, addr: int, reg_offset: int, max_blocks: int = 4) -> bool:
+    def _returns_without_touching_results(self, func: Function, addr: int) -> bool:
+        """Whether the block of ``func`` at ``addr`` returns without reading or writing the first two result
+        registers."""
+        cc_cls = default_cc_for_project(self.project)
+        if cc_cls is None:
+            return False
+        node = func.get_node(addr)
+        if node is None or node.size == 0 or node not in func.ret_sites:
+            return False
+        result_regs = []
+        for reg in (cc_cls.RETURN_VAL, cc_cls.OVERFLOW_RETURN_VAL):
+            if isinstance(reg, SimRegArg) and reg.reg_name in self.project.arch.registers:
+                result_regs.append(self.project.arch.registers[reg.reg_name])
+        block = self.project.factory.block(node.addr, size=node.size)
+        if block.vex.jumpkind != "Ijk_Ret" or block.vex.tyenv is None:
+            return False
+        for stmt in block.vex.statements:
+            if isinstance(stmt, pyvex.IRStmt.PutI):
+                return False
+            # (offset, bits) of each register the statement reads or writes
+            spans = [
+                (expr.offset, expr.result_size(block.vex.tyenv))
+                for expr in stmt.expressions
+                if isinstance(expr, pyvex.IRExpr.Get)
+            ]
+            if isinstance(stmt, pyvex.IRStmt.Put):
+                spans.append((stmt.offset, stmt.data.result_size(block.vex.tyenv)))
+            for offset, bits in spans:
+                size = bits // self.project.arch.byte_width
+                if any(offset < off + rsize and off < offset + size for off, rsize in result_regs):
+                    return False
+        return True
+
+    def _wraps_go_value_method(self) -> bool:
+        """Whether the function is ``pkg.(*T).M`` and calls ``pkg.T.M``. A type cannot have both methods, so this is
+        the wrapper the compiler generates for a value method, and it returns what the method returns."""
+        head, sep, method = self.function.name.rpartition(").")
+        if not sep or not method or "." in method or "(" in method:
+            return False
+        pkg, sep, recv = head.rpartition(".(*")
+        if not sep or not pkg or not recv:
+            return False
+        value_method = f"{pkg}.{recv}.{method}"
+        for site in self.function.get_call_sites():
+            target = self.function.get_call_target(site)
+            if (
+                target is not None
+                and self.kb.functions.contains_addr(target)
+                and self.kb.functions.get_by_addr(target).name == value_method
+            ):
+                return True
+        return False
+
+    def _go_declares_int_result(self, cc: SimCC) -> bool:
+        """Whether Go's own record of the function declares a result passed in integer registers. The record is the
+        binary's DWARF, angr's standard-library signature database for the closest Go release, or the method table of a
+        runtime type descriptor, so a function reached only through an interface or a function value still has one.
+        Results are assigned to registers in order; one that does not fit in the registers left goes on the stack."""
+        if not isinstance(cc, SimCCGoAMD64):
+            return False
+        arch = self.project.arch
+        sigs = self.kb.go_signatures
+        try:
+            sigs.load_sources()
+            proto = sigs.prototype(self.function.name) or sigs.prototype_at(self.function.addr)
+            if proto is None or proto.returnty is None:
+                return False
+            returnty = proto.returnty.with_arch(arch)
+            results = list(returnty.elems) if isinstance(returnty, GoSimTypeTuple) else [returnty]
+            # Use the convention's own classifier; it returns None for a value passed on the stack.
+            classes = [cc._go_classify(result.with_arch(arch)) for result in results]  # pylint:disable=protected-access
+        except Exception:  # pylint:disable=broad-exception-caught
+            l.debug("No Go signature for %r", self.function, exc_info=True)
+            return False
+        used_fp = 0
+        for result_classes in classes:
+            if result_classes is None:
+                continue
+            ints, fps = result_classes.count("INTEGER"), result_classes.count("SSE")
+            if ints > len(cc.ARG_REGS) or used_fp + fps > len(cc.FP_ARG_REGS):
+                continue
+            if ints:
+                return True
+            used_fp += fps
+        return False
+
+    def _is_compiled_go(self, func: Function) -> bool:
+        """Whether the Go pclntab lists ``func`` and does not mark it as written in assembly."""
+        obj = self.project.loader.main_object
+        tab = getattr(obj, "gopclntab", None)
+        if tab is None or not obj.contains_addr(func.addr):
+            return False
+        record = tab.function_at(AT.from_mva(func.addr, obj).to_lva())
+        return record is not None and not record.flag & GO_FUNC_FLAG_ASM
+
+    def _reg_read_after(
+        self,
+        func: Function,
+        addr: int,
+        reg_offset: int,
+        max_blocks: int = 4,
+        other_results: frozenset[str] = frozenset(),
+    ) -> bool:
         """Is the register read after the call returning to ``addr`` before being written? A caller that also reads
-        another clobbered register (ecx) is capturing the register state, not consuming a return value."""
+        another clobbered register (ecx) is capturing the register state, not consuming a return value, unless that
+        register is in ``other_results``, the registers a convention returns further results in."""
         arch = self.project.arch
         reg_size = arch.bytes
         lo_offset = arch.ret_offset
@@ -497,7 +714,11 @@ class FactCollector(Analysis):
         lo_name = arch.register_names[lo_offset]
         cc_cls = default_cc_for_project(self.project)
         scratch_names = (
-            [r for r in cc_cls.CALLER_SAVED_REGS if r in arch.registers and arch.registers[r][0] != lo_offset]
+            [
+                r
+                for r in cc_cls.CALLER_SAVED_REGS
+                if r in arch.registers and arch.registers[r][0] != lo_offset and r not in other_results
+            ]
             if cc_cls is not None
             else []
         )
@@ -518,10 +739,23 @@ class FactCollector(Analysis):
             visited.add(node)
             block = self.project.factory.block(node.addr, size=node.size)
             # reads that do not consume a value: `sbb edx, edx` and friends, bit scans that VEX models as keeping the
-            # destination, and pushes used to pad the stack (unless pushing the high half of a register pair, as in
-            # `push edx; push eax`)
+            # destination, pushes used to pad the stack (unless pushing the high half of a register pair, as in
+            # `push edx; push eax`), and the al of Go's nil check `test byte ptr [reg], al`, which loads only to fault
+            # on nil (VEX reads all of rax for it, so it is skipped only when rax is not in the address)
             insns = block.capstone.insns
             ignored = set()
+            nil_checks = (
+                {
+                    insn.address
+                    for insn in insns
+                    if insn.mnemonic == "test"
+                    and insn.op_str.startswith("byte ptr [")
+                    and insn.op_str.endswith("], al")
+                    and "ax" not in insn.op_str.split("]", 1)[0]
+                }
+                if self.project.is_go_binary
+                else set()
+            )
             for i, insn in enumerate(insns):
                 for name in tracked.values():
                     if (insn.mnemonic in {"sbb", "sub", "xor"} and insn.op_str == f"{name}, {name}") or (
@@ -548,6 +782,8 @@ class FactCollector(Analysis):
                 if ins_addr not in ignored:
                     for expr in stmt.expressions:
                         if not isinstance(expr, pyvex.IRExpr.Get):
+                            continue
+                        if ins_addr in nil_checks and expr.offset == lo_offset:
                             continue
                         for off in tracked:
                             if (
