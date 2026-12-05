@@ -11,7 +11,7 @@ import time
 from collections import OrderedDict, defaultdict
 from collections.abc import Iterator
 from enum import Enum, unique
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import capstone
 import cle
@@ -5454,28 +5454,69 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             ):
                 continue
 
-            if self.kb.functions.get_func_block_count(func_addr) >= BAD_FUNC_MAX_BLOCKS:
+            block_count = self.kb.functions.get_func_block_count(func_addr)
+            if block_count is None:
+                continue
+            if block_count > BAD_FUNC_MAX_BLOCKS:
+                continue
+            if block_count == BAD_FUNC_MAX_BLOCKS and func_addr in self._used_function_prologue_addrs:
                 continue
 
             func = self.kb.functions.get_by_addr(func_addr)
+            block_addrs = func.block_addrs_set
+            inspected_blocks = 0
+            has_external_data_reference = False
+            has_external_predecessor = False
+            terminal_blocks = 0
+            terminal_noncode_blocks = 0
+            terminal_nodecode_blocks = 0
+            terminal_data_block = False
             for block_addr in sorted(func.block_addrs, reverse=True):
                 cfg_node = self.model.get_any_node(block_addr)
                 if cfg_node is not None and cfg_node.size > 0:
+                    cfg_node_addr = cast(int, cfg_node.addr)
+                    inspected_blocks += 1
+                    if block_count == BAD_FUNC_MAX_BLOCKS and any(
+                        predecessor.addr not in block_addrs for predecessor in self.model.graph.predecessors(cfg_node)
+                    ):
+                        has_external_predecessor = True
+                    if block_count == BAD_FUNC_MAX_BLOCKS:
+                        for xref in self.kb.xrefs.get_xrefs_by_dst_region(
+                            cfg_node_addr, cfg_node_addr + cfg_node.size - 1
+                        ):
+                            if (
+                                xref.dst is not None
+                                and cfg_node_addr <= xref.dst < cfg_node_addr + cfg_node.size
+                                and xref.block_addr is not None
+                                and xref.block_addr not in block_addrs
+                            ):
+                                has_external_data_reference = True
+                                break
                     out_degree = self.model.graph.out_degree[cfg_node]
                     # is it jumping to data?
                     if out_degree == 0:
+                        terminal_blocks += 1
+                        terminal_is_noncode = False
                         # might be size-limited during CFGNode generation; check the location after the end of the block
-                        block_end = cfg_node.addr + cfg_node.size
+                        block_end = cfg_node_addr + cfg_node.size
                         if block_end in self.memory_data:
                             md = self.memory_data[block_end]
                             if md.size and md.sort not in {MemoryDataSort.Unknown, MemoryDataSort.Unspecified, None}:
-                                full_funcs_to_remove.append(func_addr)
-                                break
+                                terminal_is_noncode = True
+                                terminal_data_block = True
                         if self._seg_list.occupied_by_sort(block_end) == "nodecode":
+                            terminal_is_noncode = True
+                        if terminal_is_noncode:
+                            terminal_noncode_blocks += 1
+                        if block_count == BAD_FUNC_MAX_BLOCKS:
+                            block = self._lift(block_addr)
+                            if block.vex.jumpkind == "Ijk_NoDecode":
+                                terminal_nodecode_blocks += 1
+                        if block_count < BAD_FUNC_MAX_BLOCKS and terminal_is_noncode:
                             full_funcs_to_remove.append(func_addr)
                             break
 
-                    if out_degree < 2:
+                    if block_count < BAD_FUNC_MAX_BLOCKS and out_degree < 2:
                         block = self._lift(block_addr)
                         if block.vex.jumpkind == "Ijk_NoDecode":
                             l.debug(
@@ -5485,6 +5526,20 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                             break
                 # TODO: Handle Ijk_Privileged in user-space binaries
                 # TODO: Include conditional jumps that jump to data
+            else:
+                # Four blocks are large enough that decode failures alone are ambiguous. Require an outside data
+                # reference, no outside control-flow predecessor, and corroborating non-code boundaries at every exit.
+                if (
+                    block_count == BAD_FUNC_MAX_BLOCKS
+                    and inspected_blocks == block_count
+                    and has_external_data_reference
+                    and not has_external_predecessor
+                    and terminal_blocks >= 2
+                    and terminal_noncode_blocks == terminal_blocks
+                    and terminal_nodecode_blocks == terminal_blocks
+                    and terminal_data_block
+                ):
+                    full_funcs_to_remove.append(func_addr)
 
         for func_addr in full_funcs_to_remove:
             func = self.kb.functions.get_by_addr(func_addr, meta_only=True)
