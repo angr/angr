@@ -111,7 +111,8 @@ class TestVMDeobfuscationStateOptions(unittest.TestCase):
                 assert "add_options" in keywords, f"line {node.lineno}"
                 option_sets.append(keywords["add_options"])
             option_sets.extend(kw.value for kw in node.keywords if kw.arg == "state_add_options")
-        assert option_sets
+        # four `blank_state` calls and two `state_add_options` arguments
+        assert len(option_sets) == 6
         for option_set in option_sets:
             assert "vm_deobfuscation_state_options(proj)" in ast.unparse(option_set), f"line {option_set.lineno}"
 
