@@ -847,6 +847,18 @@ class Function(Serializable):
         objs = self._node_obj
         return [(objs(dst), g.edge_data(idx, dst) or {}) for dst in g.successors(idx)]
 
+    def local_successors(self) -> dict[CodeNode, list[CodeNode]]:
+        """
+        Get the successors of each node in the local transition graph without building the local transition graph.
+
+        :return: A dict of nodes -> successors. A node without successors is not in the dict.
+        """
+        objs = self._node_obj
+        successors: dict[CodeNode, list[CodeNode]] = {}
+        for src, dst, _ in self._graph.local_edges_with_data():
+            successors.setdefault(objs(src), []).append(objs(dst))
+        return successors
+
     def transition_in_edges(self, node: CodeNode) -> list[tuple[CodeNode, Mapping[str, Any]]]:
         """
         (predecessor, edge data) pairs of a node, in the order of ``transition_graph.in_edges(node, data=True)``,
