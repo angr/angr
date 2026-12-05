@@ -1647,7 +1647,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         function_map = self._function_map
         if isinstance(function_map, SpillingFunctionDict):
             return function_map.data.get(addr)
-        return function_map[addr] if addr in function_map else None
+        return function_map[addr] if addr in function_map else None  # noqa:SIM401
 
     @property
     def cached_function_count(self) -> int:
