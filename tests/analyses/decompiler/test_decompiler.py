@@ -7273,7 +7273,11 @@ class TestDecompiler(unittest.TestCase):
             if m is not None:
                 var_ids.append(m.group(1))
         assert len(var_ids) == 2, f"Expected two comparisons with [1] and 7, found {len(var_ids)}: {var_ids}"
-        assert len(set(var_ids)) == 1, f"Expected the same variable in both comparisons, found {var_ids}"
+        # cgc_receive() takes the pointer before the increment
+        m = re.search(r"v(\d+) = v(\d+) \+ 1;\s+if \(cgc_receive\(a0, v(\d+), 1, &v\d+\)\)", dec.codegen.text)
+        assert m is not None
+        assert m.group(2) == m.group(3)
+        assert m.group(1) != m.group(2)
 
     def test_decompiling_fauxware_wide_scrt_release_startup_lock(self, decompiler_options=None):
         bin_path = os.path.join(test_location, "x86_64", "windows", "fauxware-wide.exe")

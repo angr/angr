@@ -1397,9 +1397,7 @@ class Clinic(Analysis, Serializable):
 
         # Recover variables on AIL blocks
         self._update_progress(80.0, text="Recovering variables")
-        self._recover_and_link_variables(
-            self._ail_graph, self.arg_list, self.arg_vvars, self.vvar_to_vvar, self._type_hints
-        )
+        self._recover_and_link_variables(self._ail_graph, self.arg_vvars, self.vvar_to_vvar, self._type_hints)
 
         self._ail_graph = self._fix_combo_reg_references(self._ail_graph)
 
@@ -3667,7 +3665,6 @@ class Clinic(Analysis, Serializable):
     def _recover_and_link_variables(
         self,
         ail_graph,
-        arg_list: list,
         arg_vvars: dict[int, tuple[ailment.Expr.VirtualVariable, SimVariable]],
         vvar2vvar: dict[int, int],
         type_hints: list[tuple[atoms.VirtualVariable | atoms.MemoryLocation, str]],
@@ -3683,14 +3680,12 @@ class Clinic(Analysis, Serializable):
         stack_region_vars = self._seed_stack_regions(vvar2vvar, ail_graph, arg_vvars)
         cfti = CrossFunctionTypeInference(self.project, self.kb, self.function, self.flavor)
         cfti.populate_global_variables(tmp_kb.variables.get_global_manager(self.flavor))
-        vr = self.project.analyses.VariableRecoveryFast(
+        vr = self.project.analyses.VariableRecoverySSA(
             self.function,  # pylint:disable=unused-variable
             fail_fast=self._fail_fast,  # type: ignore
             func_graph=ail_graph,
             entry_node_addr=self.entry_node_addr,
             kb=tmp_kb,  # type: ignore
-            track_sp=False,
-            func_args=arg_list,
             func_ret_var=self.func_ret_var,
             unify_variables=False,
             func_arg_vvars=arg_vvars,

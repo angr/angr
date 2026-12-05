@@ -5,6 +5,7 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses"  # pylint:disable=redefined-builtin
 
 import unittest
+import warnings
 
 import networkx
 
@@ -239,6 +240,15 @@ class TestVariableRecoverySSA(unittest.TestCase):
         ]
         _, manager = recover(blocks, [])
         assert len(manager.get_variables(sort="reg")) == 2
+
+    def test_variable_recovery_fast_warns_on_ail_graphs(self):
+        blocks = [Block(BASE, 1, statements=[Assignment(0, reg_vvar(0), const(0)), Return(1, [])])]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            recover(blocks, [], legacy=True)
+        assert any(
+            issubclass(w.category, DeprecationWarning) and "VariableRecoverySSA" in str(w.message) for w in caught
+        )
 
 
 class TestVariableIntervals(unittest.TestCase):

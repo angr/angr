@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import warnings
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
@@ -258,6 +259,8 @@ class VariableRecoveryFast(ForwardAnalysis, VariableRecoveryBase):  # pylint:dis
     indicating the call-out sites inside the analyzed function. These graph edges must be annotated with either
     ``"type": "call"`` or ``"outside": True``.
 
+    Running this analysis on AIL graphs is deprecated. Use VariableRecoverySSA instead.
+
     :param flavor:  The decompilation flavor on whose behalf variables are recovered. Only ``"rust"`` lifts types
                     through the Rust type translator; ``None`` (the default) recovers C types.
     """
@@ -300,6 +303,13 @@ class VariableRecoveryFast(ForwardAnalysis, VariableRecoveryBase):  # pylint:dis
         # Make sure the function is not empty
         if (not func.block_addrs_set or func.startpoint is None) and not func_graph:
             raise AngrVariableRecoveryError(f"Function {func!r} is empty.")
+
+        if func_graph is not None and any(isinstance(node, ailment.Block) for node in func_graph):
+            warnings.warn(
+                "VariableRecoveryFast on AIL graphs is deprecated and will be removed. Use VariableRecoverySSA instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
 
         VariableRecoveryBase.__init__(
             self,
