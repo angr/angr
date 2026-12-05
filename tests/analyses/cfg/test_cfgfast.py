@@ -9,13 +9,17 @@ import logging
 import os
 import random
 import unittest
+from unittest import mock
 
 import archinfo
 
 import angr
+from angr.analyses.cfg.cfg_base import CFGBase
 from angr.analyses.cfg.indirect_jump_resolvers import mips_elf_fast
 from angr.codenode import FuncNode
 from angr.knowledge_plugins.cfg import CFGModel, CFGNode
+from angr.knowledge_plugins.functions import FunctionManager
+from angr.knowledge_plugins.functions.function_manager import SpillingFunctionDict
 from tests.common import bin_location, broken
 
 l = logging.getLogger("angr.tests.test_cfgfast")
@@ -969,6 +973,73 @@ class TestCfgfast(unittest.TestCase):
         # 0x1001b5ec is *not* a dummy PLT function stub
         assert 0x1001B5EC in proj.kb.functions
         assert proj.kb.functions[0x1001B5EC].name == "_security_check_cookie"
+
+    def test_dummy_plt_function_stub_removal_loads_few_functions(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        remove_dummy_plt_stubs = CFGBase._remove_dummy_plt_stubs
+        get_by_addr = FunctionManager.get_by_addr
+        loads: list[list[int]] = []
+        runs = []
+
+        def counting_get_by_addr(functions, addr, meta_only=False):
+            if len(loads) > len(runs):
+                loads[-1].append(addr)
+            return get_by_addr(functions, addr, meta_only=meta_only)
+
+        def recording_remove(cfg, functions, plt_addrs=None):
+            assert plt_addrs is not None
+            for known in (plt_addrs, None):
+                loads.append([])
+                runs.append(remove_dummy_plt_stubs(cfg, functions, known))
+            return runs[0]
+
+        with (
+            mock.patch.object(CFGBase, "_remove_dummy_plt_stubs", recording_remove),
+            mock.patch.object(FunctionManager, "get_by_addr", counting_get_by_addr),
+        ):
+            proj.analyses.CFGFast()
+        removed, removed_without_plt_addrs = runs
+        assert removed and removed == removed_without_plt_addrs
+        # only the candidates are loaded when the caller knows the PLT functions
+        assert len(loads[0]) == len(removed) < len(loads[1])
+
+    def test_alignment_marking_loads_each_spilled_function_once(self):
+        mark_function_alignments = CFGBase.mark_function_alignments
+        load = SpillingFunctionDict._load_from_lmdb_core
+
+        def run(cache_limits: dict[str, int] | None) -> tuple[list[int], list[int], list[int]]:
+            proj = angr.Project(
+                os.path.join(test_location, "x86_64", "true"), auto_load_libs=False, cache_limits=cache_limits
+            )
+            loads: list[int] = []
+            marking = []
+
+            def counting_load(function_dict, addr, meta_only=False):
+                if marking:
+                    loads.append(addr)
+                return load(function_dict, addr, meta_only=meta_only)
+
+            def recording_mark(cfg):
+                marking.append(True)
+                mark_function_alignments(cfg)
+                marking.clear()
+
+            with (
+                mock.patch.object(CFGBase, "mark_function_alignments", recording_mark),
+                mock.patch.object(SpillingFunctionDict, "_load_from_lmdb_core", counting_load),
+            ):
+                proj.analyses.CFGFast(normalize=True)
+            fm = proj.kb.functions
+            single_block = [addr for addr in fm if fm.get_func_block_count(addr) == 1]
+            return loads, single_block, [addr for addr in fm if fm.is_alignment_cached(addr)]
+
+        # with room for 16 functions nearly every function is spilled when the marking starts
+        loads, single_block, alignments = run({"functions": 16})
+        assert len(single_block) > 200 and len(alignments) > 100
+        assert len(loads) <= len(single_block) and len(set(loads)) == len(loads)
+        loads_unlimited, _, alignments_unlimited = run(None)
+        assert not loads_unlimited
+        assert alignments == alignments_unlimited
 
     def test_universal_binary_amd64(self):
         path = os.path.join(test_location, "multi_arch", "fauxware_macho_multiarch")
