@@ -413,6 +413,11 @@ class TestVMDeobfuscationDriverPhases(unittest.TestCase):
         calls, _, _ = self._phases(only_verification_test=True)
         assert calls == ["_phase_setup", "_phase_verification_only"]
 
+    def test_class_docstring_lists_the_phases(self):
+        doc = inspect.getdoc(VMDeobfuscation)
+        listed = [line.split("`")[1] for line in doc.splitlines() if line.startswith("- `_phase_")]
+        assert listed == ["_phase_setup", "_phase_verification_only", *PHASES.split()[1:]]
+
     def test_run_false_does_nothing(self):
         calls, analysis, _ = self._phases(run=False)
         assert calls == []

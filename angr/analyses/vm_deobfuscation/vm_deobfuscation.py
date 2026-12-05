@@ -1029,6 +1029,19 @@ class VMDeobfuscation(Analysis):
     """
     Devirtualize a virtualized function and decompile the devirtualized function.
 
+    `run()` calls these phases in order:
+
+    - `_phase_setup`
+    - `_phase_verification_only`, which ends the run when `only_verification_test` is set
+    - `_phase_prepare_start_state`
+    - `_phase_exploration`
+    - `_phase_finish_exploration`
+    - `_phase_vex_cleanup`
+    - `_phase_vex_simplification`
+    - `_phase_themida_cleanup`
+    - `_phase_pre_decompilation_simplification`
+    - `_phase_decompilation`
+
     :ivar function:         The devirtualized function, or None when the analysis did not build the function.
     :ivar decompilation:    The Decompiler analysis of the devirtualized function, or None when the decompiler did
                             not run.
