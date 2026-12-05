@@ -816,6 +816,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             cooldown_nonunicorn_blocks=self.cooldown_nonunicorn_blocks,
             cooldown_symbolic_stop=self.cooldown_symbolic_stop,
             cooldown_unsupported_stop=self.cooldown_unsupported_stop,
+            cooldown_stop_point=self.cooldown_stop_point,
             max_steps=self.max_steps,
             hide_hypervisor=self.hide_hypervisor,
         )
@@ -838,6 +839,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         self.cooldown_unsupported_stop = max(
             self.cooldown_unsupported_stop, max(o.cooldown_unsupported_stop for o in others)
         )
+        self.cooldown_stop_point = max(self.cooldown_stop_point, max(o.cooldown_stop_point for o in others))
         self.countdown_nonunicorn_blocks = max(
             self.countdown_nonunicorn_blocks, max(o.countdown_nonunicorn_blocks for o in others)
         )
@@ -846,7 +848,6 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             self.countdown_unsupported_stop, max(o.countdown_unsupported_stop for o in others)
         )
         self.countdown_stop_point = max(self.countdown_stop_point, max(o.countdown_stop_point for o in others))
-
         # get a fresh unicount, just in case
         self._unicount = next(_unicounter)
 
