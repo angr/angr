@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Callable
+from types import MethodType
+from typing import Any
 
 from angr import ailment
 from angr.errors import UnsupportedNodeTypeError
@@ -18,6 +21,39 @@ from .structurer_nodes import (
     SequenceNode,
     SwitchCaseNode,
 )
+
+_DEFAULT_HANDLER_NAMES: dict[type, str] = {
+    # Structurer nodes
+    CodeNode: "_handle_Code",
+    SequenceNode: "_handle_Sequence",
+    ConditionNode: "_handle_Condition",
+    CascadingConditionNode: "_handle_CascadingCondition",
+    SwitchCaseNode: "_handle_SwitchCase",
+    PatternMatchNode: "_handle_PatternMatch",
+    IfLetNode: "_handle_IfLet",
+    IncompleteSwitchCaseNode: "_handle_IncompleteSwitchCase",
+    LoopNode: "_handle_Loop",
+    MultiNode: "_handle_MultiNode",
+    ConditionalBreakNode: "_handle_ConditionalBreak",
+    ailment.Block: "_handle_Noop",
+}
+_default_handler_cache: dict[type, dict[type, Callable[..., Any]]] = {}
+
+
+def _default_handlers(cls: type) -> dict[type, Callable[..., Any]]:
+    """
+    Return the default handler table of a SequenceWalker subclass. Each handler is a plain function that takes the
+    walker as the first argument.
+    """
+    handlers = _default_handler_cache.get(cls)
+    if handlers is None:
+        handlers = {node_type: getattr(cls, name) for node_type, name in _DEFAULT_HANDLER_NAMES.items()}
+        _default_handler_cache[cls] = handlers
+    return handlers
+
+
+def _call_without_walker(handler: Callable[..., Any]) -> Callable[..., Any]:
+    return lambda _walker, node, **kwargs: handler(node, **kwargs)
 
 
 class SequenceWalker:
@@ -39,25 +75,15 @@ class SequenceWalker:
         if self._force_forward_scan and self._update_seqnode_in_place:
             raise TypeError("force_forward_scan and update_seqnode_in_place cannot be enabled at the same time")
 
-        default_handlers = {
-            # Structurer nodes
-            CodeNode: self._handle_Code,
-            SequenceNode: self._handle_Sequence,
-            ConditionNode: self._handle_Condition,
-            CascadingConditionNode: self._handle_CascadingCondition,
-            SwitchCaseNode: self._handle_SwitchCase,
-            PatternMatchNode: self._handle_PatternMatch,
-            IfLetNode: self._handle_IfLet,
-            IncompleteSwitchCaseNode: self._handle_IncompleteSwitchCase,
-            LoopNode: self._handle_Loop,
-            MultiNode: self._handle_MultiNode,
-            ConditionalBreakNode: self._handle_ConditionalBreak,
-            ailment.Block: self._handle_Noop,
-        }
-
-        self._handlers = default_handlers
+        self._handlers: dict[type, Callable[..., Any]] = _default_handlers(type(self))
         if handlers:
-            self._handlers.update(handlers)
+            self._handlers = dict(self._handlers)
+            for node_type, handler in handlers.items():
+                if isinstance(handler, MethodType) and handler.__self__ is self:
+                    # A bound method of this walker would make the walker a reference cycle
+                    self._handlers[node_type] = handler.__func__
+                else:
+                    self._handlers[node_type] = _call_without_walker(handler)
 
     def walk(self, sequence):
         return self._handle(sequence)
@@ -69,7 +95,7 @@ class SequenceWalker:
     def _handle(self, node, **kwargs):
         handler = self._handlers.get(node.__class__, None)
         if handler is not None:
-            return handler(node, **kwargs)
+            return handler(self, node, **kwargs)
         if self._exception_on_unsupported:
             raise UnsupportedNodeTypeError(f"Node type {type(node)} is not supported yet.")
         return None
