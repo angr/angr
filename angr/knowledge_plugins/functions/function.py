@@ -2230,6 +2230,15 @@ class Function(Serializable):
         assert self.project is not None
         return self.project.factory.callable(self.addr)
 
+    @property
+    def has_cached_transition_graphs(self) -> bool:
+        return self._transition_graph is not None or self._local_transition_graph is not None
+
+    def clear_cache(self) -> None:
+        self._transition_graph = None
+        self._local_transition_graph = None
+        self._block_addrs_cache = None
+
     @dirty_func
     def normalize(self):
         """
@@ -2256,10 +2265,8 @@ class Function(Serializable):
 
         self._graph.normalize(is_arm_arch(project.arch), branch_ins_addr)
 
-        # Clear the caches
-        self._transition_graph = None
-        self._local_transition_graph = None
-        self._block_addrs_cache = None
+        # Clear the cache
+        self.clear_cache()
 
         self.normalized = True
 
