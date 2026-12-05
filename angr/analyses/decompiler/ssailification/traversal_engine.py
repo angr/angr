@@ -395,7 +395,7 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
             for popped_offset in popped:
                 secret_stash[popped_offset].update(self.state.register_defs.pop(popped_offset, set()))
                 for def2 in secret_stash[popped_offset]:
-                    self.state.register_defs[full_offset].add(def2)
+                    self.state.register_defs[full_offset] |= {def2}
                     definfo = self.def_info[def2]
                     if definfo.variable_offset < full_offset or definfo.variable_endoffset > full_offset + full_size:
                         # UH OH. We have information from a parallel timeline about how big this var actually is...
@@ -436,8 +436,9 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
             def_as = defs
 
         if def_as is not None:
+            frozen_def_as = frozenset(def_as)
             for suboff in range(full_offset, full_offset + full_size):
-                self.state.register_defs[suboff] = def_as
+                self.state.register_defs[suboff] = frozen_def_as
 
         return (
             self.state.live_registers[offset]
@@ -473,8 +474,9 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
 
         self.perform_def("reg", def_, offset, size, offset, size)
 
+        defs = frozenset((def_,))
         for suboff in range(offset, offset + size):
-            self.state.register_defs[suboff] = {def_}
+            self.state.register_defs[suboff] = defs
 
     def _handle_stmt_Assignment(self, stmt):
         src = self._expr(stmt.src)
