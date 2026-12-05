@@ -53,7 +53,7 @@ if TYPE_CHECKING:
     from .s_liveness import SLivenessAnalysis
     from .s_reaching_definitions import SReachingDefinitionsAnalysis
     from .static_hooker import StaticHooker
-    from .variable_recovery import VariableRecovery, VariableRecoveryFast
+    from .variable_recovery import VariableRecovery, VariableRecoveryFast, VariableRecoverySSA
     from .veritesting import Veritesting
     from .vfg import VFG
     from .vsa_ddg import VSA_DDG
@@ -162,6 +162,7 @@ class KnownAnalysesPlugin(typing.Protocol):
     CodeTagging: type[CodeTagging]
     BoyScout: type[BoyScout]
     VariableRecoveryFast: type[VariableRecoveryFast]
+    VariableRecoverySSA: type[VariableRecoverySSA]
     VariableRecovery: type[VariableRecovery]
     ReachingDefinitions: type[ReachingDefinitionsAnalysis]
     CompleteCallingConventions: type[CompleteCallingConventionsAnalysis]

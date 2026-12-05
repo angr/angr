@@ -45,7 +45,7 @@ from .stack_pointer_tracker import StackPointerTracker
 from .static_hooker import StaticHooker
 from .typehoon import Typehoon
 from .unpacker import PackingDetector
-from .variable_recovery import VariableRecovery, VariableRecoveryFast
+from .variable_recovery import VariableRecovery, VariableRecoveryFast, VariableRecoverySSA
 from .veritesting import Veritesting
 from .vfg import VFG
 from .vsa_ddg import VSA_DDG
@@ -110,6 +110,7 @@ __all__ = (
     "Typehoon",
     "VariableRecovery",
     "VariableRecoveryFast",
+    "VariableRecoverySSA",
     "Veritesting",
     "VtableFinder",
     "XRefsAnalysis",
