@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 import networkx
 
-from angr.ailment import Address, AILBlockRewriter, AILBlockViewer
+from angr.ailment import Address, AILBlockRewriter, AILBlockViewer, BinaryOpKind, UnaryOpKind
 from angr.ailment.block import Block
 from angr.ailment.expression import (
     FLOAT_OPS,
@@ -225,7 +225,7 @@ class PartialConstantExprRewriter(AILBlockRewriter):
         self, expr_idx: int, expr: BinaryOp, stmt_idx: int, stmt: Statement, block: Block | None
     ):
         if (
-            expr.op == "And"
+            expr.op == BinaryOpKind.And
             and isinstance(expr.operands[0], VirtualVariable)
             and expr.operands[0].varid == self.varid
             and isinstance(expr.operands[1], Const)
@@ -2055,7 +2055,7 @@ class AILSimplifier(Analysis):
                 elif (
                     isinstance(eq.atom1, Convert)
                     and isinstance(eq.atom1.operand, UnaryOp)
-                    and eq.atom1.operand.op == "Reference"
+                    and eq.atom1.operand.op == UnaryOpKind.Reference
                     and isinstance(eq.atom1.operand.operand, Call)
                 ):
                     # register variable = Convert(&Call())
@@ -2683,7 +2683,7 @@ class AILSimplifier(Analysis):
         src = stmt.src
         return (
             isinstance(src, BinaryOp)
-            and src.op in {"AddF", "SubF", "MulF", "DivF"}
+            and src.op in {BinaryOpKind.AddF, BinaryOpKind.SubF, BinaryOpKind.MulF, BinaryOpKind.DivF}
             and all(isinstance(op, Const) and isinstance(op.value, float) for op in src.operands)
             # a copy propagated from another instruction is not the original op
             and src.tags.get("ins_addr") == stmt.tags.get("ins_addr")
@@ -3086,7 +3086,11 @@ class AILSimplifier(Analysis):
     @staticmethod
     def _statement_uses_ref_vvar(stmt: Statement, vvar_id: int) -> bool:
         def _handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block):  # pylint:disable=unused-argument
-            if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable) and expr.operand.varid == vvar_id:
+            if (
+                expr.op == UnaryOpKind.Reference
+                and isinstance(expr.operand, VirtualVariable)
+                and expr.operand.varid == vvar_id
+            ):
                 raise HasRefVVarNotification
 
         walker = AILBlockViewer()

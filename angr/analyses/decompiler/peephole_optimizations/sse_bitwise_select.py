@@ -12,7 +12,17 @@ This peephole recognizes the pattern and collapses it to an ITE.
 
 from __future__ import annotations
 
-from angr.ailment.expression import ITE, BinaryOp, Const, Expression, Extract, UnaryOp, VirtualVariable
+from angr.ailment.expression import (
+    ITE,
+    BinaryOp,
+    BinaryOpKind,
+    Const,
+    Expression,
+    Extract,
+    UnaryOp,
+    UnaryOpKind,
+    VirtualVariable,
+)
 from angr.ailment.statement import Assignment
 from angr.ailment.utils import is_lsb_extract
 
@@ -38,7 +48,7 @@ class SSEBitwiseSelect(PeepholeOptimizationExprBase):
         if isinstance(inner, ITE) and isinstance(expr, Extract) and inner.bits > expr.bits:
             return self._narrow_ite(inner, expr.bits, expr)
 
-        if not isinstance(inner, BinaryOp) or inner.op != "Or":
+        if not isinstance(inner, BinaryOp) or inner.op != BinaryOpKind.Or:
             return None
 
         lhs, rhs = inner.operands
@@ -110,7 +120,7 @@ class SSEBitwiseSelect(PeepholeOptimizationExprBase):
             return None
 
         # arm_b: And(X, Y) -- one of X, Y should be the same mask
-        if not isinstance(arm_b, BinaryOp) or arm_b.op != "And":
+        if not isinstance(arm_b, BinaryOp) or arm_b.op != BinaryOpKind.And:
             return None
 
         op0, op1 = arm_b.operands
@@ -135,23 +145,23 @@ class SSEBitwiseSelect(PeepholeOptimizationExprBase):
     @staticmethod
     def _match_negated_and(expr) -> tuple[Expression | None, Expression | None]:
         """Match (~X & Y) or (BitwiseNeg(X) & Y). Returns (negated_X_expr, Y)."""
-        if not isinstance(expr, BinaryOp) or expr.op != "And":
+        if not isinstance(expr, BinaryOp) or expr.op != BinaryOpKind.And:
             return None, None
 
         lhs, rhs = expr.operands
 
         # Try lhs = ~X
-        if isinstance(lhs, UnaryOp) and lhs.op == "BitwiseNeg":
+        if isinstance(lhs, UnaryOp) and lhs.op == UnaryOpKind.BitwiseNeg:
             return lhs, rhs
-        if isinstance(lhs, BinaryOp) and lhs.op == "Xor" and isinstance(lhs.operands[1], Const):
+        if isinstance(lhs, BinaryOp) and lhs.op == BinaryOpKind.Xor and isinstance(lhs.operands[1], Const):
             mask_val = lhs.operands[1].value
             if mask_val == (1 << lhs.bits) - 1:
                 return lhs, rhs
 
         # Try rhs = ~X
-        if isinstance(rhs, UnaryOp) and rhs.op == "BitwiseNeg":
+        if isinstance(rhs, UnaryOp) and rhs.op == UnaryOpKind.BitwiseNeg:
             return rhs, lhs
-        if isinstance(rhs, BinaryOp) and rhs.op == "Xor" and isinstance(rhs.operands[1], Const):
+        if isinstance(rhs, BinaryOp) and rhs.op == BinaryOpKind.Xor and isinstance(rhs.operands[1], Const):
             mask_val = rhs.operands[1].value
             if mask_val == (1 << rhs.bits) - 1:
                 return rhs, lhs
@@ -161,9 +171,9 @@ class SSEBitwiseSelect(PeepholeOptimizationExprBase):
     @staticmethod
     def _unwrap_negation(expr):
         """Given ~X or X ^ 0xFFFF..., return X."""
-        if isinstance(expr, UnaryOp) and expr.op == "BitwiseNeg":
+        if isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.BitwiseNeg:
             return expr.operand
-        if isinstance(expr, BinaryOp) and expr.op == "Xor" and isinstance(expr.operands[1], Const):
+        if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Xor and isinstance(expr.operands[1], Const):
             mask_val = expr.operands[1].value
             if mask_val == (1 << expr.bits) - 1:
                 return expr.operands[0]
@@ -183,7 +193,7 @@ class SSEBitwiseSelect(PeepholeOptimizationExprBase):
         expr = mask_expr
         negated = False
         # Peel Xor with all-ones or partial all-ones (negation)
-        if isinstance(expr, BinaryOp) and expr.op == "Xor" and isinstance(expr.operands[1], Const):
+        if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Xor and isinstance(expr.operands[1], Const):
             val = expr.operands[1].value
             # Accept full all-ones or 64-bit all-ones in wider field
             if val in ((1 << expr.bits) - 1, (1 << 64) - 1, (1 << 32) - 1):
@@ -194,24 +204,24 @@ class SSEBitwiseSelect(PeepholeOptimizationExprBase):
         # (CmpLTFV, CmpGEFV, etc.) to scalar (CmpLTF, CmpGEF) since we're
         # extracting a scalar boolean condition for the ITE.
         vector_to_scalar = {
-            "CmpLTFV": "CmpLTF",
-            "CmpLEFV": "CmpLEF",
-            "CmpGTFV": "CmpGTF",
-            "CmpGEFV": "CmpGEF",
-            "CmpEQFV": "CmpEQF",
-            "CmpNEFV": "CmpNEF",
+            BinaryOpKind.CmpLTFV: BinaryOpKind.CmpLTF,
+            BinaryOpKind.CmpLEFV: BinaryOpKind.CmpLEF,
+            BinaryOpKind.CmpGTFV: BinaryOpKind.CmpGTF,
+            BinaryOpKind.CmpGEFV: BinaryOpKind.CmpGEF,
+            BinaryOpKind.CmpEQFV: BinaryOpKind.CmpEQF,
+            BinaryOpKind.CmpNEFV: BinaryOpKind.CmpNEF,
         }
         cmp_ops = set(vector_to_scalar.keys())
         if isinstance(expr, BinaryOp) and expr.op in cmp_ops:
             op = expr.op
             if negated:
                 negate_map = {
-                    "CmpLTFV": "CmpGEFV",
-                    "CmpGEFV": "CmpLTFV",
-                    "CmpLEFV": "CmpGTFV",
-                    "CmpGTFV": "CmpLEFV",
-                    "CmpEQFV": "CmpNEFV",
-                    "CmpNEFV": "CmpEQFV",
+                    BinaryOpKind.CmpLTFV: BinaryOpKind.CmpGEFV,
+                    BinaryOpKind.CmpGEFV: BinaryOpKind.CmpLTFV,
+                    BinaryOpKind.CmpLEFV: BinaryOpKind.CmpGTFV,
+                    BinaryOpKind.CmpGTFV: BinaryOpKind.CmpLEFV,
+                    BinaryOpKind.CmpEQFV: BinaryOpKind.CmpNEFV,
+                    BinaryOpKind.CmpNEFV: BinaryOpKind.CmpEQFV,
                 }
                 op = negate_map.get(op, op)
             # Lower to scalar

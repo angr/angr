@@ -7,6 +7,7 @@ from collections import defaultdict
 from angr.ailment import AILBlockViewer
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     DirtyExpression,
@@ -17,6 +18,7 @@ from angr.ailment.expression import (
     Register,
     StackBaseOffset,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
 )
 from angr.ailment.statement import Assignment, Statement, Store
@@ -64,7 +66,7 @@ class VVarValueUseCounter(AILBlockViewer):
         self._handle_expr(1, stmt.src, stmt_idx, stmt, block)
 
     def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-        if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable):
+        if expr.op == UnaryOpKind.Reference and isinstance(expr.operand, VirtualVariable):
             return None
         return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
@@ -205,21 +207,21 @@ class InlinedStringCopySimplifierBase(OptimizationPass):
 
     def _stack_vvar_ref(self, vvar: VirtualVariable, offset: int) -> Expression:
         bits = self.project.arch.bits
-        ref = UnaryOp(self.manager.next_atom(), "Reference", vvar, bits=bits, extra_def=True)
+        ref = UnaryOp(self.manager.next_atom(), UnaryOpKind.Reference, vvar, bits=bits, extra_def=True)
         if offset == vvar.stack_offset:
             return ref
         delta = Const(self.manager.next_atom(), offset - vvar.stack_offset, bits)
-        return BinaryOp(self.manager.next_atom(), "Add", [ref, delta], bits=bits)
+        return BinaryOp(self.manager.next_atom(), BinaryOpKind.Add, [ref, delta], bits=bits)
 
     @staticmethod
     def _extra_def_vvar(dst: Expression) -> VirtualVariable | None:
         """
         The stack variable that a string copy to `dst` defines, if any.
         """
-        if isinstance(dst, BinaryOp) and dst.op == "Add" and isinstance(dst.operands[1], Const):
+        if isinstance(dst, BinaryOp) and dst.op == BinaryOpKind.Add and isinstance(dst.operands[1], Const):
             dst = dst.operands[0]
         if dst.tags.get("extra_def", False):
-            assert isinstance(dst, UnaryOp) and dst.op == "Reference"
+            assert isinstance(dst, UnaryOp) and dst.op == UnaryOpKind.Reference
             assert isinstance(dst.operand, VirtualVariable)
             return dst.operand
         return None

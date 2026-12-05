@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from archinfo import Endness
 
-from angr.ailment import Block, Expr, Stmt, Tmp
+from angr.ailment import BinaryOpKind, Block, Expr, Stmt, Tmp, UnaryOpKind
 from angr.ailment.block_walker import _dispatch_key
 from angr.ailment.constant import UNDETERMINED_SIZE
 from angr.ailment.expression import BinaryOp, StackBaseOffset
@@ -115,6 +115,7 @@ from .base import (
 )
 from .sse_intrinsics import (
     BITWISE_SUFFIX,
+    SSE_BITWISE_OPS,
     VECTOR_BITS,
     LaneKind,
     SSEVectorTyping,
@@ -142,7 +143,9 @@ type RenderResult = tuple[str, PositionMapping, PositionMapping, InstructionMapp
 
 INDENT_DELTA = 4
 
-_SIGNED_INT_OPS = frozenset({"CmpLT", "CmpLE", "CmpGT", "CmpGE", "Div", "Mod"})
+_SIGNED_INT_OPS = frozenset(
+    {BinaryOpKind.CmpLT, BinaryOpKind.CmpLE, BinaryOpKind.CmpGT, BinaryOpKind.CmpGE, BinaryOpKind.Div, BinaryOpKind.Mod}
+)
 _INT_TYPES = (SimTypeInt, SimTypeChar, SimTypeNum)
 _FP_TYPES_BY_BITS: dict[int, type[SimTypeFloat]] = {
     32: SimTypeFloat,
@@ -2357,12 +2360,13 @@ class CUnaryOp(CExpression, UnaryOpNode):
         "operand",
     )
 
-    def __init__(self, op: str, operand: CExpression, **kwargs):
+    def __init__(self, op: str | UnaryOpKind, operand: CExpression, **kwargs):
         super().__init__(**kwargs)
 
-        self.op = op
+        self.op = str(op)
         self.operand = operand
 
+        op = self.op
         if op in {"IsNaN", "IsInf", "IsFinite", "IsNormal", "SignBit"}:
             # the classification macros return int whatever the operand type
             self._type = SimTypeInt().with_arch(self.codegen.project.arch)
@@ -2552,10 +2556,12 @@ class CBinaryOp(CExpression, BinaryOpNode):
 
     __slots__ = ("_cstyle_null_cmp", "common_type", "lhs", "op", "rhs", "signed")
 
-    def __init__(self, op: str, lhs: CExpression, rhs: CExpression, signed: bool | None = None, **kwargs):
+    def __init__(
+        self, op: str | BinaryOpKind, lhs: CExpression, rhs: CExpression, signed: bool | None = None, **kwargs
+    ):
         super().__init__(**kwargs)
 
-        self.op = op
+        self.op = str(op)
         self.lhs = lhs
         self.rhs = rhs
         # signedness of an integer ordering compare, division, or remainder; None when unknown
@@ -3994,21 +4000,25 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         """A 128-bit operand used as a vector of *kind*."""
         if isinstance(expr, Expr.Const) and isinstance(expr.value, int) and expr.bits == VECTOR_BITS:
             return self._sse_const(expr.value, kind, lane, expr.tags)
-        if isinstance(expr, BinaryOp) and expr.op == "Concat" and expr.bits == VECTOR_BITS:
+        if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Concat and expr.bits == VECTOR_BITS:
             value = concat_constant(expr)
             if value is not None:
                 return self._sse_const(value, kind, lane, expr.tags)
-        if isinstance(expr, BinaryOp) and expr.op in {"And", "Or", "Xor"} and expr.bits == VECTOR_BITS:
+        if (
+            isinstance(expr, BinaryOp)
+            and expr.op in {BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.Xor}
+            and expr.bits == VECTOR_BITS
+        ):
             return self._sse_bitwise(expr, kind)
         return self._handle(expr)
 
     def _sse_bitwise(self, expr: BinaryOp, kind: LaneKind) -> CExpression:
         lhs, rhs = expr.operands
-        op = expr.op.lower()
-        if expr.op == "And":
-            if isinstance(lhs, Expr.UnaryOp) and lhs.op == "Not":
+        op = SSE_BITWISE_OPS[expr.op]
+        if expr.op == BinaryOpKind.And:
+            if isinstance(lhs, Expr.UnaryOp) and lhs.op == UnaryOpKind.Not:
                 op, lhs = "andnot", lhs.operand
-            elif isinstance(rhs, Expr.UnaryOp) and rhs.op == "Not":
+            elif isinstance(rhs, Expr.UnaryOp) and rhs.op == UnaryOpKind.Not:
                 op, lhs, rhs = "andnot", rhs.operand, lhs
         args = [self._sse_operand(lhs, kind), self._sse_operand(rhs, kind)]
         return self._sse_call(f"_mm_{op}_{BITWISE_SUFFIX[kind]}", args, self._m128_type(kind), expr.tags)
@@ -4020,7 +4030,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             info = vector_op_intrinsic(expr)
             assert expr.vector_size is not None
             # no exact intrinsic: keep the AIL op name, e.g. CmpGTV(a, b) for an unsigned compare
-            name, swap, lane = info if info is not None else (expr.op, False, expr.vector_size)
+            name, swap, lane = info if info is not None else (expr.op.name, False, expr.vector_size)
             operands = expr.operands[::-1] if swap else expr.operands
             args = [
                 self._sse_operand(op, kind, lane) if op.bits == VECTOR_BITS else self._handle(op) for op in operands
@@ -4030,12 +4040,12 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         if expr.bits != VECTOR_BITS or self._sse_typing is None:
             return None
 
-        if expr.op in {"And", "Or", "Xor"}:
+        if expr.op in {BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.Xor}:
             kind = self._sse_vector_kind(expr)
             return self._sse_bitwise(expr, kind) if kind is not None else None
 
         if (
-            expr.op in {"Shl", "Shr"}
+            expr.op in {BinaryOpKind.Shl, BinaryOpKind.Shr}
             and isinstance(expr.operands[1], Expr.Const)
             and isinstance(expr.operands[1].value, int)
             and expr.operands[1].value % 8 == 0
@@ -4043,11 +4053,11 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             and self._sse_vector_kind(expr.operands[0]) == "int"
         ):
             # whole-register byte shift (pslldq / psrldq)
-            name = "_mm_slli_si128" if expr.op == "Shl" else "_mm_srli_si128"
+            name = "_mm_slli_si128" if expr.op == BinaryOpKind.Shl else "_mm_srli_si128"
             nbytes = CConstant(expr.operands[1].value // 8, SimTypeInt(), tags=expr.tags, codegen=self)
             return self._sse_call(name, [self._handle(expr.operands[0]), nbytes], self._m128_type("int"), expr.tags)
 
-        if expr.op == "Concat":
+        if expr.op == BinaryOpKind.Concat:
             shuffle = match_shuffle_epi32(expr)
             if shuffle is None:
                 return None
@@ -5683,23 +5693,23 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
 
         return CConstant(expr.value, type_, reference_values=reference_values, tags=expr.tags, codegen=self)
 
-    def _handle_Expr_UnaryOp(self, expr, type_: SimType | None = None, **kwargs):
+    def _handle_Expr_UnaryOp(self, expr: Expr.UnaryOp, type_: SimType | None = None, **kwargs):
         data_type = None
         ref = False
-        if expr.op == "Reference":
+        if expr.op == UnaryOpKind.Reference:
             ref = True
             if isinstance(type_, SimTypePointer) and not isinstance(type_.pts_to, SimTypeBottom):
                 data_type = type_.pts_to
 
-        if expr.op in {"SignBit", "MovMskPD", "MovMskPS"}:
+        if expr.op in {UnaryOpKind.SignBit, UnaryOpKind.MovMskPD, UnaryOpKind.MovMskPS}:
             return self._handle_sign_mask(expr)
 
-        operand = self._handle(expr.operand, lvalue=expr.op == "Reference", type_=data_type, ref=ref)
+        operand = self._handle(expr.operand, lvalue=expr.op == UnaryOpKind.Reference, type_=data_type, ref=ref)
 
-        if expr.op == "Reference" and isinstance(operand, CUnaryOp) and operand.op == "Dereference":
+        if expr.op == UnaryOpKind.Reference and isinstance(operand, CUnaryOp) and operand.op == "Dereference":
             # cancel out
             return operand.operand
-        if expr.op in {"Neg", "Not"}:
+        if expr.op in {UnaryOpKind.Neg, UnaryOpKind.Not}:
             operand = self._fp_operand_bits(operand, expr.operand.bits)
         return CUnaryOp(
             expr.op,
@@ -5712,11 +5722,11 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         """SignBit(x) -> signbit(x); MovMskPD/PS(v) -> _mm[256]_movemask_pd/ps(v), or signbit(v) when v is a scalar
         float variable (its upper lanes carry nothing in a scalar context)."""
         name = "signbit"
-        if expr.op != "SignBit":
+        if expr.op != UnaryOpKind.SignBit:
             operand = self._handle(expr.operand)
             if not isinstance(operand.type, SimTypeFloat):
                 prefix = "_mm256" if expr.operand.bits == 256 else "_mm"
-                name = f"{prefix}_movemask_{expr.op[-2:].lower()}"
+                name = f"{prefix}_movemask_{'ps' if expr.op == Expr.UnaryOpKind.MovMskPS else 'pd'}"
         call = Expr.Call(expr.idx, name, args=[expr.operand], bits=max(expr.bits, 32), **expr.tags)
         return self._handle(call)
 
@@ -5767,14 +5777,14 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         if sse is not None:
             return sse
 
-        if expr.op in {"CmpEQF", "CmpNEF"} and expr.operands[0].likes(expr.operands[1]):
+        if expr.op in {BinaryOpKind.CmpEQF, BinaryOpKind.CmpNEF} and expr.operands[0].likes(expr.operands[1]):
             # the self-compare is the NaN test
             isnan = self._handle(Expr.Call(expr.idx, "isnan", args=[expr.operands[0]], bits=expr.bits, **expr.tags))
-            if expr.op == "CmpNEF":
+            if expr.op == BinaryOpKind.CmpNEF:
                 return isnan
             return CUnaryOp("Not", isnan, tags=expr.tags, codegen=self)
 
-        if expr.op == "Round":
+        if expr.op == BinaryOpKind.Round:
             round_op = self._round_unop(expr.operands[0])
             if round_op is not None:
                 return CUnaryOp(round_op, self._handle(expr.operands[1]), tags=expr.tags, codegen=self)
@@ -5782,16 +5792,16 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         if expr.op in Expr.FLOAT_OPS and expr.vector_count is None:
             # an FP operation reads its operands as FP values of their own width; constants keep _fp_constant
             lhs = self._handle(expr.operands[0], type_=self._fp_operand_type(expr.operands[0]))
-            rhs_type = None if expr.op == "Scale" else self._fp_operand_type(expr.operands[1])
+            rhs_type = None if expr.op == BinaryOpKind.Scale else self._fp_operand_type(expr.operands[1])
             rhs = self._handle(expr.operands[1], type_=rhs_type)
         else:
             lhs = self._handle(expr.operands[0])
-            rhs = self._handle(expr.operands[1], likely_signed=expr.op not in {"And", "Or"})
+            rhs = self._handle(expr.operands[1], likely_signed=expr.op not in {BinaryOpKind.And, BinaryOpKind.Or})
 
         if expr.op in Expr.FLOAT_OPS:
             scalar = expr.vector_count is None
             lhs = self._fp_view_of_int_lvalue(self._fp_constant(lhs, expr.operands[0], scalar), expr.operands[0].bits)
-            if expr.op != "Scale":  # ldexp's exponent operand is an integer
+            if expr.op != BinaryOpKind.Scale:  # ldexp's exponent operand is an integer
                 rhs = self._fp_view_of_int_lvalue(
                     self._fp_constant(rhs, expr.operands[1], scalar), expr.operands[1].bits
                 )

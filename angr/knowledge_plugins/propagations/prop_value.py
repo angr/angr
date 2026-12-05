@@ -182,7 +182,9 @@ class PropValue:
 
         if start == 0:
             return ailment.Expr.Convert(None, expr.bits, bits, False, expr, **expr.tags)
-        a = ailment.Expr.BinaryOp(None, "Shr", (expr, ailment.Expr.Const(None, bits, expr.bits)), False, **expr.tags)
+        a = ailment.Expr.BinaryOp(
+            None, ailment.Expr.BinaryOpKind.Shr, (expr, ailment.Expr.Const(None, bits, expr.bits)), False, **expr.tags
+        )
         return ailment.Expr.Convert(None, a.bits, bits, False, a, **expr.tags)
 
     @staticmethod

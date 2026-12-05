@@ -20,10 +20,12 @@ import angr
 from angr.ailment import Block
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Const,
     Convert,
     Load,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -88,7 +90,7 @@ def test_string_cmp_extract_cmp_recognizes_load_eq_const_pattern():
     outliner = _string_cmp_outliner()
     # ((Load(addr=str_var)) == 0x64636261) ⇒ str_var, offset 0, "abcd".
     str_var = _stack_vvar()
-    cmp_expr = BinaryOp(0, "CmpEQ", [_load(str_var, bits=32), _const(0x64636261, bits=32)])
+    cmp_expr = BinaryOp(0, BinaryOpKind.CmpEQ, [_load(str_var, bits=32), _const(0x64636261, bits=32)])
     result = outliner._extract_cmp(cmp_expr)
     assert result is not None
     extracted_var, offset, decoded = result
@@ -100,8 +102,8 @@ def test_string_cmp_extract_cmp_recognizes_load_eq_const_pattern():
 def test_string_cmp_extract_cmp_extracts_offset_from_load_with_constant_addend():
     outliner = _string_cmp_outliner()
     str_var = _stack_vvar()
-    addr = BinaryOp(0, "Add", [str_var, _const(8)])
-    cmp_expr = BinaryOp(0, "CmpEQ", [_load(addr, bits=32), _const(0x64636261, bits=32)])
+    addr = BinaryOp(0, BinaryOpKind.Add, [str_var, _const(8)])
+    cmp_expr = BinaryOp(0, BinaryOpKind.CmpEQ, [_load(addr, bits=32), _const(0x64636261, bits=32)])
     result = outliner._extract_cmp(cmp_expr)
     assert result is not None
     _, offset, decoded = result
@@ -112,7 +114,7 @@ def test_string_cmp_extract_cmp_extracts_offset_from_load_with_constant_addend()
 def test_string_cmp_extract_cmp_returns_none_for_non_cmpeq_op():
     outliner = _string_cmp_outliner()
     str_var = _stack_vvar()
-    bogus = BinaryOp(0, "Add", [_load(str_var, bits=32), _const(1, bits=32)])
+    bogus = BinaryOp(0, BinaryOpKind.Add, [_load(str_var, bits=32), _const(1, bits=32)])
     assert outliner._extract_cmp(bogus) is None
 
 
@@ -120,10 +122,10 @@ def test_string_cmp_extract_cmps_collapses_logical_and_chain():
     outliner = _string_cmp_outliner()
     str_var = _stack_vvar()
     # Two adjacent four-byte compares AND-ed together: "abcd" then "efgh".
-    cmp_a = BinaryOp(0, "CmpEQ", [_load(str_var, bits=32), _const(0x64636261, bits=32)])
-    addr_b = BinaryOp(0, "Add", [str_var, _const(4)])
-    cmp_b = BinaryOp(0, "CmpEQ", [_load(addr_b, bits=32), _const(0x68676665, bits=32)])
-    chain = BinaryOp(0, "LogicalAnd", [cmp_a, cmp_b])
+    cmp_a = BinaryOp(0, BinaryOpKind.CmpEQ, [_load(str_var, bits=32), _const(0x64636261, bits=32)])
+    addr_b = BinaryOp(0, BinaryOpKind.Add, [str_var, _const(4)])
+    cmp_b = BinaryOp(0, BinaryOpKind.CmpEQ, [_load(addr_b, bits=32), _const(0x68676665, bits=32)])
+    chain = BinaryOp(0, BinaryOpKind.LogicalAnd, [cmp_a, cmp_b])
 
     result = outliner._extract_cmps(chain)
     assert result is not None
@@ -135,17 +137,17 @@ def test_string_cmp_extract_cmps_collapses_logical_and_chain():
 def test_string_cmp_extract_cmps_returns_none_when_any_arm_unrecognized():
     outliner = _string_cmp_outliner()
     str_var = _stack_vvar()
-    cmp_ok = BinaryOp(0, "CmpEQ", [_load(str_var, bits=32), _const(0x64636261, bits=32)])
-    bogus = BinaryOp(0, "Sub", [_load(str_var, bits=32), _const(1, bits=32)])
-    chain = BinaryOp(0, "LogicalAnd", [cmp_ok, bogus])
+    cmp_ok = BinaryOp(0, BinaryOpKind.CmpEQ, [_load(str_var, bits=32), _const(0x64636261, bits=32)])
+    bogus = BinaryOp(0, BinaryOpKind.Sub, [_load(str_var, bits=32), _const(1, bits=32)])
+    chain = BinaryOp(0, BinaryOpKind.LogicalAnd, [cmp_ok, bogus])
     assert outliner._extract_cmps(chain) is None
 
 
 def test_string_cmp_extract_cmp_handles_xor_against_zero_intermediate():
     outliner = _string_cmp_outliner()
     str_var = _stack_vvar()
-    inner_xor = BinaryOp(0, "Xor", [_load(str_var, bits=32), _const(0x64636261, bits=32)])
-    cmp_expr = BinaryOp(0, "CmpEQ", [inner_xor, _const(0, bits=32)])
+    inner_xor = BinaryOp(0, BinaryOpKind.Xor, [_load(str_var, bits=32), _const(0x64636261, bits=32)])
+    cmp_expr = BinaryOp(0, BinaryOpKind.CmpEQ, [inner_xor, _const(0, bits=32)])
     result = outliner._extract_cmp(cmp_expr)
     assert result is not None
     _, _, decoded = result
@@ -156,7 +158,7 @@ def test_string_cmp_extract_cmp_unwraps_convert_node():
     outliner = _string_cmp_outliner()
     str_var = _stack_vvar()
     converted = Convert(0, 32, 32, False, _load(str_var, bits=32))
-    cmp_expr = BinaryOp(0, "CmpEQ", [converted, _const(0x64636261, bits=32)])
+    cmp_expr = BinaryOp(0, BinaryOpKind.CmpEQ, [converted, _const(0x64636261, bits=32)])
     result = outliner._extract_cmp(cmp_expr)
     assert result is not None
 
@@ -176,7 +178,7 @@ def test_unwrap_outliner_constants_are_distinct_and_paired():
 
 def test_unwrap_extract_vvar_from_cond_returns_vvar_for_direct_operand():
     vvar = _stack_vvar()
-    cond = BinaryOp(0, "CmpEQ", [vvar, _const(0)])
+    cond = BinaryOp(0, BinaryOpKind.CmpEQ, [vvar, _const(0)])
     extracted = UnwrapOutliner._extract_vvar_from_cond(cond)
     assert extracted is not None and extracted.likes(vvar)
 
@@ -184,20 +186,20 @@ def test_unwrap_extract_vvar_from_cond_returns_vvar_for_direct_operand():
 def test_unwrap_extract_vvar_from_cond_unwraps_load_of_stack_reference():
     # Load(addr=&stack_vvar) ⇒ underlying stack vvar.
     vvar = _stack_vvar()
-    cond = BinaryOp(0, "CmpEQ", [_load(UnaryOp(0, "Reference", vvar)), _const(0)])
+    cond = BinaryOp(0, BinaryOpKind.CmpEQ, [_load(UnaryOp(0, UnaryOpKind.Reference, vvar)), _const(0)])
     extracted = UnwrapOutliner._extract_vvar_from_cond(cond)
     assert extracted is not None and extracted.likes(vvar)
 
 
 def test_unwrap_extract_vvar_from_cond_returns_none_for_unrecognized_operand():
-    cond = BinaryOp(0, "CmpEQ", [_const(0), _const(1)])
+    cond = BinaryOp(0, BinaryOpKind.CmpEQ, [_const(0), _const(1)])
     assert UnwrapOutliner._extract_vvar_from_cond(cond) is None
 
 
 def test_unwrap_state_decides_eq_discriminant_when_true_target_matches_failed_block():
     # ConditionalJump: cond == discriminant ⇒ jump-to-failed-block.
     vvar = _stack_vvar()
-    cond = BinaryOp(0, "CmpEQ", [vvar, _const(7)])
+    cond = BinaryOp(0, BinaryOpKind.CmpEQ, [vvar, _const(7)])
     failed_block = Block(0x4000, 0, statements=[], idx=0)
     jump = ConditionalJump(
         0,
@@ -221,7 +223,7 @@ def test_unwrap_state_decides_eq_discriminant_when_true_target_matches_failed_bl
 
 def test_unwrap_state_decides_ne_discriminant_when_false_target_matches_failed_block():
     vvar = _stack_vvar()
-    cond = BinaryOp(0, "CmpNE", [vvar, _const(0)])
+    cond = BinaryOp(0, BinaryOpKind.CmpNE, [vvar, _const(0)])
     failed_block = Block(0x4000, 0, statements=[], idx=0)
     jump = ConditionalJump(
         0,

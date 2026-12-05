@@ -6,7 +6,7 @@ from collections import OrderedDict, defaultdict
 from typing import TYPE_CHECKING, Any
 
 from angr import ailment
-from angr.ailment import UnaryOp
+from angr.ailment import BinaryOpKind, UnaryOp, UnaryOpKind
 from angr.ailment.expression import negate
 from angr.analyses.decompiler.condition_processor import ConditionProcessor, EmptyBlockNotice
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
@@ -118,16 +118,16 @@ class SwitchClusterFinder(SequenceWalker):
 
     def _process_condition(self, cond: ailment.Expr.Expression, node: ConditionNode | ailment.Block, parent):
         negated = False
-        if isinstance(cond, ailment.Expr.UnaryOp) and cond.op == "Not":
+        if isinstance(cond, ailment.Expr.UnaryOp) and cond.op == UnaryOpKind.Not:
             negated = True
             cond = cond.operand
         if isinstance(cond, ailment.Expr.BinaryOp) and cond.op in {
-            "CmpLE",
-            "CmpLT",
-            "CmpGE",
-            "CmpGT",
-            "CmpEQ",
-            "CmpNE",
+            BinaryOpKind.CmpLE,
+            BinaryOpKind.CmpLT,
+            BinaryOpKind.CmpGE,
+            BinaryOpKind.CmpGT,
+            BinaryOpKind.CmpEQ,
+            BinaryOpKind.CmpNE,
         }:
             v = None
             variable = None
@@ -140,19 +140,19 @@ class SwitchClusterFinder(SequenceWalker):
             if v is not None and variable is not None:
                 real_op = ailment.Expr.BinaryOp.COMPARISON_NEGATION[cond.op] if negated else cond.op
                 # eliminate equal
-                if real_op == "CmpLE":
+                if real_op == BinaryOpKind.CmpLE:
                     real_op = CmpOp.LT
                     v += 1
-                elif real_op == "CmpGE":
+                elif real_op == BinaryOpKind.CmpGE:
                     real_op = CmpOp.GT
                     v -= 1
-                elif real_op == "CmpLT":
+                elif real_op == BinaryOpKind.CmpLT:
                     real_op = CmpOp.LT
-                elif real_op == "CmpGT":
+                elif real_op == BinaryOpKind.CmpGT:
                     real_op = CmpOp.GT
-                elif real_op == "CmpEQ":
+                elif real_op == BinaryOpKind.CmpEQ:
                     real_op = CmpOp.EQ
-                elif real_op == "CmpNE":
+                elif real_op == BinaryOpKind.CmpNE:
                     real_op = CmpOp.NE
                 else:
                     raise TypeError(f"Unsupported real_op value {real_op}")
@@ -544,7 +544,7 @@ def simplify_lowered_switches_core(
         return False
     if not isinstance(outermost_node, ConditionNode):
         return False
-    if isinstance(outermost_node.condition, UnaryOp) and outermost_node.condition.op == "Not":
+    if isinstance(outermost_node.condition, UnaryOp) and outermost_node.condition.op == UnaryOpKind.Not:
         # attempt to flip any simple negated comparison for normalized operations
         outermost_node.condition = negate(outermost_node.condition.operand, ail_manager)
 

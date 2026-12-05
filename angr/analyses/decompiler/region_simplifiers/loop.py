@@ -16,6 +16,7 @@ from angr.analyses.decompiler.structurer_nodes import (
     SequenceNode,
 )
 from angr.analyses.decompiler.utils import has_nonlabel_nonphi_statements, is_statement_terminating
+from angr.rustylib.ailment import BinaryOpKind
 from angr.utils.ail import is_phi_assignment
 
 
@@ -146,7 +147,7 @@ class LoopSimplifier(SequenceWalker):
         *result*, but VEX compares the pre-decrement value.
         """
         cond = node.condition
-        if not (isinstance(cond, ailment.Expr.BinaryOp) and cond.op in ("CmpNE", "CmpEQ")):
+        if not (isinstance(cond, ailment.Expr.BinaryOp) and cond.op in (BinaryOpKind.CmpNE, BinaryOpKind.CmpEQ)):
             return cond
 
         cond_var, cond_const = cond.operands
@@ -173,7 +174,7 @@ class LoopSimplifier(SequenceWalker):
                         copies[s.dst.varid] = s.src.varid
                     elif (
                         isinstance(s.src, ailment.Expr.BinaryOp)
-                        and s.src.op in ("Sub", "Add")
+                        and s.src.op in (BinaryOpKind.Sub, BinaryOpKind.Add)
                         and isinstance(s.src.operands[0], ailment.Expr.VirtualVariable)
                         and isinstance(s.src.operands[1], ailment.Expr.Const)
                     ):
@@ -224,7 +225,7 @@ class LoopSimplifier(SequenceWalker):
         # Adjust the comparison constant
         mod_const = mod_src.operands[1].value
         old_k = cond_const.value
-        if mod_src.op == "Sub":
+        if mod_src.op == BinaryOpKind.Sub:
             new_k = (old_k - mod_const) & ((1 << cond_const.bits) - 1)
         else:
             new_k = (old_k + mod_const) & ((1 << cond_const.bits) - 1)

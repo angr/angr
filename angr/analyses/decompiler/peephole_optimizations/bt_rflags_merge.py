@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const
 
 from .base import PeepholeOptimizationExprBase
 
@@ -26,11 +26,11 @@ class BTRflagsMergeBitExtraction(PeepholeOptimizationExprBase):
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if not (
-            expr.op == "And"
+            expr.op == BinaryOpKind.And
             and isinstance(expr.operands[1], Const)
             and expr.operands[1].value == 1
             and isinstance(expr.operands[0], BinaryOp)
-            and expr.operands[0].op == "Or"
+            and expr.operands[0].op == BinaryOpKind.Or
         ):
             return None
 
@@ -38,7 +38,7 @@ class BTRflagsMergeBitExtraction(PeepholeOptimizationExprBase):
         for masked, bit in (or_expr.operands, or_expr.operands[::-1]):
             if (
                 isinstance(masked, BinaryOp)
-                and masked.op == "And"
+                and masked.op == BinaryOpKind.And
                 and isinstance(masked.operands[1], Const)
                 and masked.operands[1].is_int
                 and masked.operands[1].value_int == _BT_PRESERVED_FLAGS_MASK & ((1 << masked.bits) - 1)
@@ -46,7 +46,7 @@ class BTRflagsMergeBitExtraction(PeepholeOptimizationExprBase):
             ):
                 if (
                     isinstance(bit, BinaryOp)
-                    and bit.op == "And"
+                    and bit.op == BinaryOpKind.And
                     and isinstance(bit.operands[1], Const)
                     and bit.operands[1].value == 1
                 ):
@@ -54,7 +54,7 @@ class BTRflagsMergeBitExtraction(PeepholeOptimizationExprBase):
                     return bit
                 return BinaryOp(
                     expr.idx,
-                    "And",
+                    BinaryOpKind.And,
                     (bit, expr.operands[1]),
                     False,
                     bits=expr.bits,

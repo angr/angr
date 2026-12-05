@@ -14,10 +14,12 @@ import angr
 from angr.ailment import Manager
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Const,
     DirtyExpression,
     Register,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -156,7 +158,9 @@ class TestGoCodegenHandlers(unittest.TestCase):
         names = {_render(self.codegen._handle(r, is_expr=True)): n for n, r in regs.items()}
 
         def bop(op, lhs, rhs):
-            return BinaryOp(m.next_atom(), op, [lhs, rhs], False, bits=1 if op.startswith("Cmp") else 64)
+            return BinaryOp(
+                m.next_atom(), BinaryOpKind.from_name(op), [lhs, rhs], False, bits=1 if op.startswith("Cmp") else 64
+            )
 
         def render(expr):
             out = _render(self.codegen._handle(expr, is_expr=True))
@@ -189,8 +193,11 @@ class TestGoCodegenHandlers(unittest.TestCase):
             (bop("LogicalAnd", bop("CmpLT", a, b), bop("CmpLT", b, c)), "a < b && b < c"),
             (bop("CmpEQ", a, bop("CmpEQ", b, c)), "a == (b == c)"),
             # unary operators must not fuse into `--`
-            (UnaryOp(m.next_atom(), "Neg", UnaryOp(m.next_atom(), "Neg", a, bits=64), bits=64), "-(-a)"),
-            (UnaryOp(m.next_atom(), "Neg", bop("Add", a, b), bits=64), "-(a + b)"),
+            (
+                UnaryOp(m.next_atom(), UnaryOpKind.Neg, UnaryOp(m.next_atom(), UnaryOpKind.Neg, a, bits=64), bits=64),
+                "-(-a)",
+            ),
+            (UnaryOp(m.next_atom(), UnaryOpKind.Neg, bop("Add", a, b), bits=64), "-(a + b)"),
         ]
         for expr, expected in cases:
             assert render(expr) == expected

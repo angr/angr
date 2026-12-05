@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment import Block
+from angr.ailment import BinaryOpKind, Block, UnaryOpKind
 from angr.ailment.expression import BinaryOp, Const, Convert, Expression, Extract, UnaryOp, VirtualVariable
 from angr.ailment.statement import ConditionalJump, Jump
 from angr.analyses.decompiler.x87_fsw import const_is_nan
@@ -8,7 +8,9 @@ from angr.analyses.decompiler.x87_fsw import const_is_nan
 from .optimization_pass import OptimizationPass, OptimizationPassStage
 
 # float comparisons that are false when the operands are unordered
-_ORDERED_CMPS = frozenset({"CmpEQF", "CmpLTF", "CmpLEF", "CmpGTF", "CmpGEF"})
+_ORDERED_CMPS = frozenset(
+    {BinaryOpKind.CmpEQF, BinaryOpKind.CmpLTF, BinaryOpKind.CmpLEF, BinaryOpKind.CmpGTF, BinaryOpKind.CmpGEF}
+)
 
 
 class NaNGuardRemover(OptimizationPass):
@@ -63,18 +65,20 @@ class NaNGuardRemover(OptimizationPass):
     def _nan_test(cond: Expression) -> tuple[list[Expression], bool] | None:
         """(the values whose NaN-ness is tested, negated) for isnan(x), isunordered(a, b), x != x, or a negation."""
         negated = False
-        while isinstance(cond, UnaryOp) and cond.op == "Not":
+        while isinstance(cond, UnaryOp) and cond.op == UnaryOpKind.Not:
             cond = cond.operand
             negated = not negated
-        if isinstance(cond, UnaryOp) and cond.op == "IsNaN":
+        if isinstance(cond, UnaryOp) and cond.op == UnaryOpKind.IsNaN:
             terms = [cond.operand]
-        elif isinstance(cond, BinaryOp) and cond.op == "CmpUN":
+        elif isinstance(cond, BinaryOp) and cond.op == BinaryOpKind.CmpUN:
             terms = list(cond.operands)
         elif (
-            isinstance(cond, BinaryOp) and cond.op in {"CmpEQF", "CmpNEF"} and cond.operands[0].likes(cond.operands[1])
+            isinstance(cond, BinaryOp)
+            and cond.op in {BinaryOpKind.CmpEQF, BinaryOpKind.CmpNEF}
+            and cond.operands[0].likes(cond.operands[1])
         ):
             terms = [cond.operands[0]]
-            if cond.op == "CmpEQF":
+            if cond.op == BinaryOpKind.CmpEQF:
                 negated = not negated
         else:
             return None
@@ -114,14 +118,14 @@ class NaNGuardRemover(OptimizationPass):
         if not (isinstance(other, Const) and other.value == nan_target[0].value and other_idx == nan_target[1]):
             return False
         cond = jump.condition
-        while isinstance(cond, UnaryOp) and cond.op == "Not":
+        while isinstance(cond, UnaryOp) and cond.op == UnaryOpKind.Not:
             cond = cond.operand
             on_true = not on_true
         if not isinstance(cond, BinaryOp):
             return False
         if cond.op in _ORDERED_CMPS:
             ordered = on_true
-        elif cond.op == "CmpNEF":
+        elif cond.op == BinaryOpKind.CmpNEF:
             ordered = not on_true
         else:
             return False

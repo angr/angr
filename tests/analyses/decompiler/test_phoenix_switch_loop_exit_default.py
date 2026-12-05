@@ -10,7 +10,7 @@ import networkx
 
 import angr
 from angr.ailment import Block, Manager
-from angr.ailment.expression import BinaryOp, Const, Register
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Register
 from angr.ailment.statement import Assignment, ConditionalJump, IncompleteSwitchCaseHeadStatement, Jump, Return
 from angr.analyses.decompiler.structuring import SAILRStructurer
 from angr.analyses.decompiler.utils import sequence_to_blocks
@@ -30,7 +30,9 @@ class TestPhoenixSwitchLoopExitDefault(unittest.TestCase):
         return Register(self.manager.next_atom(), offset, 32)
 
     def _cmp(self, op, reg, value):
-        return BinaryOp(self.manager.next_atom(), op, [self._reg(reg), self._const(value)], False, bits=1)
+        return BinaryOp(
+            self.manager.next_atom(), BinaryOpKind.from_name(op), [self._reg(reg), self._const(value)], False, bits=1
+        )
 
     def _cond_block(self, addr, cond, true_addr, false_addr, *, before=()):
         jump = ConditionalJump(

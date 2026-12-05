@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import OrderedDict
 
 from angr import ailment
-from angr.ailment.expression import Convert, Expression, Load, VirtualVariable
+from angr.ailment.expression import BinaryOpKind, Convert, Expression, Load, VirtualVariable
 from angr.ailment.statement import Assignment, Label, Return
 from angr.analyses.decompiler.optimization_passes.optimization_pass import (
     OptimizationPassStage,
@@ -225,7 +225,7 @@ class PatternMatchWalker(SequenceWalker, DFAMixin):
         false_variant = PrePatternMatchSimplifier.inverse_variant(enum_ty, discriminant)
 
         # Swap variants if comparison is "not equal"
-        if cmp_op == "CmpNE":
+        if cmp_op == BinaryOpKind.CmpNE:
             true_variant, false_variant = false_variant, true_variant
 
         # Case 1: Both variants exist and we have a false node - can build PatternMatch or IfLet

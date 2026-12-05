@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from angr.rustylib.ailment import ConvertType, VirtualVariableCategory
+from angr.rustylib.ailment import BinaryOpKind, ConvertType, UnaryOpKind, VirtualVariableCategory
 
 if TYPE_CHECKING:
     # Static typing story: at runtime every marker below produces (and
@@ -303,24 +303,24 @@ else:
             return _Expression._new_reinterpret(idx, from_bits, from_type, to_bits, to_type, operand, **tags)
 
     _BINOP_FIXED_BITS = {
-        "CmpF": 32,
-        "CmpEQ": 1,
-        "CmpNE": 1,
-        "CmpLT": 1,
-        "CmpGE": 1,
-        "CmpLE": 1,
-        "CmpGT": 1,
-        "CmpEQF": 1,
-        "CmpNEF": 1,
-        "CmpLTF": 1,
-        "CmpGEF": 1,
-        "CmpLEF": 1,
-        "CmpGTF": 1,
-        "CmpUN": 1,
-        "ExpCmpNE": 1,
-        "Carry": 8,
-        "SCarry": 8,
-        "SBorrow": 8,
+        BinaryOpKind.CmpF: 32,
+        BinaryOpKind.CmpEQ: 1,
+        BinaryOpKind.CmpNE: 1,
+        BinaryOpKind.CmpLT: 1,
+        BinaryOpKind.CmpGE: 1,
+        BinaryOpKind.CmpLE: 1,
+        BinaryOpKind.CmpGT: 1,
+        BinaryOpKind.CmpEQF: 1,
+        BinaryOpKind.CmpNEF: 1,
+        BinaryOpKind.CmpLTF: 1,
+        BinaryOpKind.CmpGEF: 1,
+        BinaryOpKind.CmpLEF: 1,
+        BinaryOpKind.CmpGTF: 1,
+        BinaryOpKind.CmpUN: 1,
+        BinaryOpKind.ExpCmpNE: 1,
+        BinaryOpKind.Carry: 8,
+        BinaryOpKind.SCarry: 8,
+        BinaryOpKind.SBorrow: 8,
     }
 
     def _binop_bits_for(op, operands):
@@ -328,9 +328,9 @@ else:
         if fixed is not None:
             return fixed
         op0_bits = operands[0].bits if not isinstance(operands[0], int) else operands[1].bits
-        if op == "Concat":
+        if op == BinaryOpKind.Concat:
             return op0_bits + operands[1].bits
-        if op == "Mull":
+        if op == BinaryOpKind.Mull:
             return op0_bits * 2
         return op0_bits
 
@@ -341,18 +341,18 @@ else:
 
         # Analyses (notably ``negate``) consult this to flip comparison ops.
         COMPARISON_NEGATION = {
-            "CmpEQ": "CmpNE",
-            "CmpNE": "CmpEQ",
-            "CmpLT": "CmpGE",
-            "CmpGE": "CmpLT",
-            "CmpLE": "CmpGT",
-            "CmpGT": "CmpLE",
-            "CmpEQF": "CmpNEF",
-            "CmpNEF": "CmpEQF",
-            "CmpLTF": "CmpGEF",
-            "CmpGEF": "CmpLTF",
-            "CmpLEF": "CmpGTF",
-            "CmpGTF": "CmpLEF",
+            BinaryOpKind.CmpEQ: BinaryOpKind.CmpNE,
+            BinaryOpKind.CmpNE: BinaryOpKind.CmpEQ,
+            BinaryOpKind.CmpLT: BinaryOpKind.CmpGE,
+            BinaryOpKind.CmpGE: BinaryOpKind.CmpLT,
+            BinaryOpKind.CmpLE: BinaryOpKind.CmpGT,
+            BinaryOpKind.CmpGT: BinaryOpKind.CmpLE,
+            BinaryOpKind.CmpEQF: BinaryOpKind.CmpNEF,
+            BinaryOpKind.CmpNEF: BinaryOpKind.CmpEQF,
+            BinaryOpKind.CmpLTF: BinaryOpKind.CmpGEF,
+            BinaryOpKind.CmpGEF: BinaryOpKind.CmpLTF,
+            BinaryOpKind.CmpLEF: BinaryOpKind.CmpGTF,
+            BinaryOpKind.CmpGTF: BinaryOpKind.CmpLEF,
         }
 
         def __new__(  # type: ignore[misc]
@@ -704,64 +704,149 @@ if not TYPE_CHECKING:
 
 # The operations on floating-point values. CmpF, the three-way comparison, is not one of them: it yields an integer
 # condition code and is handled as an integer op.
-FLOAT_OPS: frozenset[str] = frozenset(
+FLOAT_OPS: frozenset[UnaryOpKind | BinaryOpKind] = frozenset(
     {
         # arithmetic
-        "AddF",
-        "SubF",
-        "MulF",
-        "DivF",
-        "NegF",
-        "AbsF",
-        "MaxF",
-        "MinF",
-        "Sqrt",
-        "RSqrtEstF",
-        "RoundF",
-        "Scale",
-        "PRem",
-        "PRem1",
+        BinaryOpKind.AddF,
+        BinaryOpKind.SubF,
+        BinaryOpKind.MulF,
+        BinaryOpKind.DivF,
+        UnaryOpKind.NegF,
+        UnaryOpKind.AbsF,
+        BinaryOpKind.MaxF,
+        BinaryOpKind.MinF,
+        UnaryOpKind.Sqrt,
+        UnaryOpKind.RSqrtEstF,
+        UnaryOpKind.RoundF,
+        BinaryOpKind.Scale,
+        BinaryOpKind.PRem,
+        BinaryOpKind.PRem1,
         # comparisons and classification
-        "CmpEQF",
-        "CmpNEF",
-        "CmpLTF",
-        "CmpLEF",
-        "CmpGTF",
-        "CmpGEF",
-        "CmpUN",
-        "SignBit",
+        BinaryOpKind.CmpEQF,
+        BinaryOpKind.CmpNEF,
+        BinaryOpKind.CmpLTF,
+        BinaryOpKind.CmpLEF,
+        BinaryOpKind.CmpGTF,
+        BinaryOpKind.CmpGEF,
+        BinaryOpKind.CmpUN,
+        UnaryOpKind.SignBit,
         # trigonometric, exponential and logarithmic functions
-        "Sin",
-        "Cos",
-        "Tan",
-        "Atan2",
-        "Exp2",
-        "Log2",
+        UnaryOpKind.Sin,
+        UnaryOpKind.Cos,
+        UnaryOpKind.Tan,
+        BinaryOpKind.Atan2,
+        UnaryOpKind.Exp2,
+        UnaryOpKind.Log2,
         # lane-wise vector operations
-        "AddFV",
-        "SubFV",
-        "MulFV",
-        "DivFV",
-        "MaxFV",
-        "MinFV",
-        "SqrtV",
-        "CmpEQFV",
-        "CmpNEFV",
-        "CmpLTFV",
-        "CmpLEFV",
-        "CmpGTFV",
-        "CmpGEFV",
-        "CmpUNV",
+        BinaryOpKind.AddFV,
+        BinaryOpKind.SubFV,
+        BinaryOpKind.MulFV,
+        BinaryOpKind.DivFV,
+        BinaryOpKind.MaxFV,
+        BinaryOpKind.MinFV,
+        UnaryOpKind.SqrtV,
+        BinaryOpKind.CmpEQFV,
+        BinaryOpKind.CmpNEFV,
+        BinaryOpKind.CmpLTFV,
+        BinaryOpKind.CmpLEFV,
+        BinaryOpKind.CmpGTFV,
+        BinaryOpKind.CmpGEFV,
+        BinaryOpKind.CmpUNV,
     }
 )
 
-_LOGICAL_DUAL = {"LogicalAnd": "LogicalOr", "LogicalOr": "LogicalAnd"}
+# The comparisons: integer, floating-point and lane-wise.
+COMPARISON_OPS: frozenset[BinaryOpKind] = frozenset(
+    {
+        BinaryOpKind.CmpEQ,
+        BinaryOpKind.CmpNE,
+        BinaryOpKind.CmpLT,
+        BinaryOpKind.CmpLE,
+        BinaryOpKind.CmpGT,
+        BinaryOpKind.CmpGE,
+        BinaryOpKind.CmpORD,
+        BinaryOpKind.CmpF,
+        BinaryOpKind.CmpEQF,
+        BinaryOpKind.CmpNEF,
+        BinaryOpKind.CmpLTF,
+        BinaryOpKind.CmpLEF,
+        BinaryOpKind.CmpGTF,
+        BinaryOpKind.CmpGEF,
+        BinaryOpKind.CmpUN,
+        BinaryOpKind.CmpEQV,
+        BinaryOpKind.CmpNEV,
+        BinaryOpKind.CmpLTV,
+        BinaryOpKind.CmpLEV,
+        BinaryOpKind.CmpGTV,
+        BinaryOpKind.CmpGEV,
+        BinaryOpKind.CmpUNV,
+        BinaryOpKind.CmpEQFV,
+        BinaryOpKind.CmpNEFV,
+        BinaryOpKind.CmpLTFV,
+        BinaryOpKind.CmpLEFV,
+        BinaryOpKind.CmpGTFV,
+        BinaryOpKind.CmpGEFV,
+    }
+)
+
+# The lane-wise vector operations.
+VECTOR_OPS: frozenset[BinaryOpKind] = frozenset(
+    {
+        BinaryOpKind.AddV,
+        BinaryOpKind.SubV,
+        BinaryOpKind.MulV,
+        BinaryOpKind.MullV,
+        BinaryOpKind.MulHiV,
+        BinaryOpKind.DivV,
+        BinaryOpKind.MaxV,
+        BinaryOpKind.MinV,
+        BinaryOpKind.QAddV,
+        BinaryOpKind.QSubV,
+        BinaryOpKind.HAddV,
+        BinaryOpKind.HSubV,
+        BinaryOpKind.ShlV,
+        BinaryOpKind.ShrV,
+        BinaryOpKind.SarV,
+        BinaryOpKind.ShlNV,
+        BinaryOpKind.ShrNV,
+        BinaryOpKind.SarNV,
+        BinaryOpKind.CmpEQV,
+        BinaryOpKind.CmpNEV,
+        BinaryOpKind.CmpLTV,
+        BinaryOpKind.CmpLEV,
+        BinaryOpKind.CmpGTV,
+        BinaryOpKind.CmpGEV,
+        BinaryOpKind.CmpUNV,
+        BinaryOpKind.AddFV,
+        BinaryOpKind.SubFV,
+        BinaryOpKind.MulFV,
+        BinaryOpKind.DivFV,
+        BinaryOpKind.MaxFV,
+        BinaryOpKind.MinFV,
+        BinaryOpKind.CmpEQFV,
+        BinaryOpKind.CmpNEFV,
+        BinaryOpKind.CmpLTFV,
+        BinaryOpKind.CmpLEFV,
+        BinaryOpKind.CmpGTFV,
+        BinaryOpKind.CmpGEFV,
+        BinaryOpKind.InterleaveLOV,
+        BinaryOpKind.InterleaveHIV,
+        BinaryOpKind.CatEvenLanesV,
+        BinaryOpKind.CatOddLanesV,
+        BinaryOpKind.PermV,
+        BinaryOpKind.PermOrZeroV,
+        BinaryOpKind.GetElemV,
+        BinaryOpKind.QNarrowBinV,
+    }
+)
+
+_LOGICAL_DUAL = {BinaryOpKind.LogicalAnd: BinaryOpKind.LogicalOr, BinaryOpKind.LogicalOr: BinaryOpKind.LogicalAnd}
 
 
 def _negates_without_not(expr: Expression) -> bool:
     """True when negate() can rewrite expr without wrapping any leaf in a Not."""
     if isinstance(expr, UnaryOp):
-        return expr.op == "Not"
+        return expr.op == UnaryOpKind.Not
     if isinstance(expr, BinaryOp):
         if expr.op in BinaryOp.COMPARISON_NEGATION:
             return True
@@ -772,7 +857,7 @@ def _negates_without_not(expr: Expression) -> bool:
 
 def negate(expr: Expression, manager) -> Expression:
     """Negate a comparison or boolean expression."""
-    if isinstance(expr, UnaryOp) and expr.op == "Not":
+    if isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Not:
         return expr.operand
     if isinstance(expr, BinaryOp):
         if expr.op in BinaryOp.COMPARISON_NEGATION:
@@ -795,16 +880,19 @@ def negate(expr: Expression, manager) -> Expression:
                 bits=expr.bits,
                 **dict(expr.tags),
             )
-    return UnaryOp(manager.next_atom(), "Not", expr, **dict(expr.tags))
+    return UnaryOp(manager.next_atom(), UnaryOpKind.Not, expr, **dict(expr.tags))
 
 
 __all__ = [
+    "COMPARISON_OPS",
     "FLOAT_OPS",
     "ITE",
+    "VECTOR_OPS",
     "Array",
     "Atom",
     "BasePointerOffset",
     "BinaryOp",
+    "BinaryOpKind",
     "Call",
     "ComboRegister",
     "Const",
@@ -830,6 +918,7 @@ __all__ = [
     "Struct",
     "Tmp",
     "UnaryOp",
+    "UnaryOpKind",
     "VEXCCallExpression",
     "VirtualVariable",
     "VirtualVariableCategory",

@@ -19,10 +19,12 @@ from angr.ailment import Block
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Load,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
 )
 from angr.ailment.expression import VirtualVariableCategory as VVC
@@ -771,13 +773,19 @@ class TestResultPairEvidence(unittest.TestCase):
             VVC.COMBO_REGISTER,
             reg_vvars=[r0, r1],  # pyright: ignore[reportArgumentType]  # the stub types reg_vvars as a dict
         )
-        word = Load(3, UnaryOp(4, "Reference", combo), 8, "Iend_LE")
+        word = Load(3, UnaryOp(4, UnaryOpKind.Reference, combo), 8, "Iend_LE")
         nil_check = ConditionalJump(
-            1, BinaryOp(5, "CmpEQ", [word, Const(6, 0, 64)]), Const(7, 0x20, 64), Const(8, 0x30, 64), ins_addr=0x10
+            1,
+            BinaryOp(5, BinaryOpKind.CmpEQ, [word, Const(6, 0, 64)]),
+            Const(7, 0x20, 64),
+            Const(8, 0x30, 64),
+            ins_addr=0x10,
         )
-        deref8 = Load(9, BinaryOp(10, "Add", [word, Const(11, 8, 64)]), 8, "Iend_LE")
+        deref8 = Load(9, BinaryOp(10, BinaryOpKind.Add, [word, Const(11, 8, 64)]), 8, "Iend_LE")
         if guarded:
-            deref8 = ITE(14, BinaryOp(15, "CmpEQ", [word, Const(16, 0, 64)]), Const(17, 0, 64), deref8, bits=64)
+            deref8 = ITE(
+                14, BinaryOp(15, BinaryOpKind.CmpEQ, [word, Const(16, 0, 64)]), Const(17, 0, 64), deref8, bits=64
+            )
         x = VirtualVariable(12, 4, 64, VVC.REGISTER, oident=24)
         block = Block(
             0x10,

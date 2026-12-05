@@ -11,6 +11,7 @@ from angr.ailment.block import Block
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -22,6 +23,7 @@ from angr.ailment.expression import (
     StringLiteral,
     Struct,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
 )
 from angr.ailment.expression import VirtualVariableCategory as VVC
@@ -62,7 +64,16 @@ from .string_compares import LengthFacts, StringCompareFolder, StringSwitchFlatt
 
 l = logging.getLogger(__name__)
 
-_COMPARISONS = frozenset({"CmpEQ", "CmpNE", "CmpLT", "CmpLE", "CmpGT", "CmpGE"})
+_COMPARISONS = frozenset(
+    {
+        BinaryOpKind.CmpEQ,
+        BinaryOpKind.CmpNE,
+        BinaryOpKind.CmpLT,
+        BinaryOpKind.CmpLE,
+        BinaryOpKind.CmpGT,
+        BinaryOpKind.CmpGE,
+    }
+)
 _PTR = 0
 
 
@@ -70,7 +81,7 @@ def _addr_and_offset(addr: Expression) -> tuple[Expression | None, int]:
     """``base + k`` -> (base, k); ``Const c`` -> (None, c)."""
     if isinstance(addr, Const):
         return None, addr.value_int
-    if isinstance(addr, BinaryOp) and addr.op == "Add":
+    if isinstance(addr, BinaryOp) and addr.op == BinaryOpKind.Add:
         lhs, rhs = addr.operands
         if isinstance(rhs, Const):
             return lhs, rhs.value_int
@@ -148,7 +159,9 @@ class _Base:
             return None
         if not self.off:
             return self.addr
-        return BinaryOp(manager.next_atom(), "Add", [self.addr, Const(manager.next_atom(), self.off, arch.bits)], False)
+        return BinaryOp(
+            manager.next_atom(), BinaryOpKind.Add, [self.addr, Const(manager.next_atom(), self.off, arch.bits)], False
+        )
 
     def value(self, manager, arch, size: int | None, tags, name: str | None = None) -> Expression | None:
         if self.conv is not None:
@@ -492,7 +505,11 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
                         isinstance(stmt, Assignment)
                         and isinstance(stmt.dst, VirtualVariable)
                         # an address parked in a stack slot is read through memory (a closure capturing &s)
-                        and not (stmt.dst.was_stack and isinstance(stmt.src, UnaryOp) and stmt.src.op == "Reference")
+                        and not (
+                            stmt.dst.was_stack
+                            and isinstance(stmt.src, UnaryOp)
+                            and stmt.src.op == UnaryOpKind.Reference
+                        )
                         and not isinstance(stmt.src, (Call, Phi))
                         and counts[stmt.dst.varid] <= 1
                     ):
@@ -540,7 +557,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
                 continue
             src = last.src
             if not isinstance(src, Call) and not (
-                isinstance(src, BinaryOp) and src.op == "Add" and src.bits == self._string_bits
+                isinstance(src, BinaryOp) and src.op == BinaryOpKind.Add and src.bits == self._string_bits
             ):
                 continue
             chain = []
@@ -780,7 +797,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
             return expr
         return Convert(self.manager.next_atom(), expr.bits, bits, False, expr, **expr.tags)
 
-    def compare(self, op: str, lhs: Expression, rhs: Expression, bits: int | None, tags) -> Expression:
+    def compare(self, op: BinaryOpKind, lhs: Expression, rhs: Expression, bits: int | None, tags) -> Expression:
         cmp = BinaryOp(self.manager.next_atom(), op, [lhs, rhs], False, bits=1, **tags)
         return self.to_bits(cmp, bits)
 
@@ -848,7 +865,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
         if len(args) < 2:
             return None
         key = args[1]
-        slot = key.operand if isinstance(key, UnaryOp) and key.op == "Reference" else None
+        slot = key.operand if isinstance(key, UnaryOp) and key.op == UnaryOpKind.Reference else None
         if not isinstance(slot, VirtualVariable):
             return None
         map_name = self._map_type_name_of(args[0])
@@ -1010,7 +1027,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
             ok = ok or lhs is not None
         if lhs is None or rhs is None or not ok:
             return self._memequal_fallback(call, args, a is None, b is None)
-        return self.compare("CmpEQ", lhs, rhs, call.bits, call.tags)
+        return self.compare(BinaryOpKind.CmpEQ, lhs, rhs, call.bits, call.tags)
 
     def _guarded_memequal(self, call: Call, args: list, block: Block | None) -> Expression | None:
         """
@@ -1032,7 +1049,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
             if s is None:
                 return None
             if pinned:
-                return self.compare("CmpEQ", s, lit, call.bits, call.tags)
+                return self.compare(BinaryOpKind.CmpEQ, s, lit, call.bits, call.tags)
             return self.builtin(
                 call,
                 "strings.HasPrefix",
@@ -1060,7 +1077,9 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
                 lit.data.encode("utf-8"), "little" if self.project.arch.memory_endness == "Iend_LE" else "big"
             )
             load = Load(self.manager.next_atom(), other, n, self.project.arch.memory_endness, **other.tags)
-            return self.compare("CmpEQ", load, Const(self.manager.next_atom(), value, n * 8), call.bits, call.tags)
+            return self.compare(
+                BinaryOpKind.CmpEQ, load, Const(self.manager.next_atom(), value, n * 8), call.bits, call.tags
+            )
         return self.builtin(call, "runtime.memequal", [lit_a or args[0], lit_b or args[1], size], bits=call.bits)
 
     def _rw_memequal_n(self, call: Call, args: list, size: int) -> Expression | None:
@@ -1069,7 +1088,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
         endness = self.project.arch.memory_endness
         lhs = Load(self.manager.next_atom(), args[0], size, endness, **args[0].tags)
         rhs = Load(self.manager.next_atom(), args[1], size, endness, **args[1].tags)
-        return self.compare("CmpEQ", lhs, rhs, call.bits, call.tags)
+        return self.compare(BinaryOpKind.CmpEQ, lhs, rhs, call.bits, call.tags)
 
     def _rw_rename(self, call: Call, args: list, name: str) -> Expression | None:
         return self.builtin(call, name, args)
@@ -1161,7 +1180,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
         if value is not None:
             return value
         p = self.values.expand(ptr) if isinstance(ptr, VirtualVariable) else ptr
-        if isinstance(p, BinaryOp) and p.op == "Add":
+        if isinstance(p, BinaryOp) and p.op == BinaryOpKind.Add:
             for base_word, advance in (p.operands, p.operands[::-1]):
                 base = self.values.base_of(base_word, _PTR)
                 if base is None:
@@ -1171,7 +1190,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
                 if (
                     low is not None
                     and isinstance(l_expr, BinaryOp)
-                    and l_expr.op == "Sub"
+                    and l_expr.op == BinaryOpKind.Sub
                     and self.values.is_len_of(l_expr.operands[0], base)
                     and self.values.same(l_expr.operands[1], low)
                 ):
@@ -1185,7 +1204,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
                             go_slice="[i:]",
                             **ptr.tags,
                         )
-        if isinstance(ptr, UnaryOp) and ptr.op == "Reference" and _const(length) is not None:
+        if isinstance(ptr, UnaryOp) and ptr.op == UnaryOpKind.Reference and _const(length) is not None:
             return Call(
                 self.manager.next_atom(),
                 "[:]",
@@ -1199,19 +1218,19 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
     def _advance_index(self, advance: Expression) -> Expression | None:
         """``i*w & ((i - cap) >> 63)`` / ``i*w`` / ``i`` -> ``i``."""
         e = self.values.expand(advance) if isinstance(advance, VirtualVariable) else advance
-        if isinstance(e, BinaryOp) and e.op == "And":
+        if isinstance(e, BinaryOp) and e.op == BinaryOpKind.And:
             a, b = e.operands
             for x, y in ((a, b), (b, a)):
-                if _has_node(y, lambda n: isinstance(n, BinaryOp) and n.op == "Sar"):
+                if _has_node(y, lambda n: isinstance(n, BinaryOp) and n.op == BinaryOpKind.Sar):
                     e = self.values.expand(x) if isinstance(x, VirtualVariable) else x
                     break
-        if isinstance(e, BinaryOp) and e.op == "Mul":
+        if isinstance(e, BinaryOp) and e.op == BinaryOpKind.Mul:
             a, b = e.operands
             if _const(b) is not None:
                 return a
             if _const(a) is not None:
                 return b
-        if isinstance(e, BinaryOp) and e.op == "Shl" and _const(e.operands[1]) is not None:
+        if isinstance(e, BinaryOp) and e.op == BinaryOpKind.Shl and _const(e.operands[1]) is not None:
             return e.operands[0]
         return e if isinstance(e, (VirtualVariable, Const)) else None
 
@@ -1252,7 +1271,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
         y = y_base.value(self.manager, self.project.arch, size, args[-1].tags) if y_base is not None else None
         if x is None or y is None:
             return None
-        return self.compare("CmpEQ", x, y, call.bits, call.tags)
+        return self.compare(BinaryOpKind.CmpEQ, x, y, call.bits, call.tags)
 
     def _rw_conversion(self, call: Call, args: list, name: str, bits: int, result: str) -> Expression | None:
         if len(args) != 2:
@@ -1283,7 +1302,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
         if dst is None or src is None:
             return None
         count = args[2]
-        if isinstance(count, BinaryOp) and count.op == "Mul" and isinstance(count.operands[1], Const):
+        if isinstance(count, BinaryOp) and count.op == BinaryOpKind.Mul and isinstance(count.operands[1], Const):
             count = count.operands[0]
         if not self._is_min_len(count, dst, src):
             return None
@@ -1356,10 +1375,10 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
 
     def rewrite_binop(self, expr: BinaryOp) -> Expression | None:
         lhs, rhs = expr.operands
-        if expr.op == "Xor" and _const(rhs) == 1:
+        if expr.op == BinaryOpKind.Xor and _const(rhs) == 1:
             # !(a == b) as the compiler spells it
             inner = _strip_converts(lhs)
-            if isinstance(inner, BinaryOp) and inner.op in ("CmpEQ", "CmpNE") and inner.bits == 1:
+            if isinstance(inner, BinaryOp) and inner.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE) and inner.bits == 1:
                 return self.compare(_NEGATED[inner.op], inner.operands[0], inner.operands[1], expr.bits, expr.tags)
             return None
         # cmpstring(a, b) <op> 0  ->  a <op> b
@@ -1379,9 +1398,9 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
             return None
         return self.compare(op, args[0], args[1], expr.bits, expr.tags)
 
-    def _contains(self, call: Call, op: str, expr: BinaryOp) -> Expression | None:
+    def _contains(self, call: Call, op: BinaryOpKind, expr: BinaryOp) -> Expression | None:
         """``strings.Index(s, sub) >= 0`` is ``strings.Contains(s, sub)`` (``< 0``: its negation)."""
-        if op not in ("CmpGE", "CmpLT") or not expr.signed or len(call.args or ()) != 2:
+        if op not in (BinaryOpKind.CmpGE, BinaryOpKind.CmpLT) or not expr.signed or len(call.args or ()) != 2:
             return None
         contains = self.builtin(
             call, "strings.Contains", list(call.args), bits=1, arg_types=["string", "string"], go_result_type="bool"
@@ -1392,8 +1411,8 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
                 [self.kb.go_signatures.type("string")] * 2, self.kb.go_signatures.type("bool")
             ).with_arch(self.project.arch)
             variable_map_of(self.manager).set_prototype(contains, proto)
-        if op == "CmpLT":
-            contains = UnaryOp(self.manager.next_atom(), "Not", contains, bits=1, **expr.tags)
+        if op == BinaryOpKind.CmpLT:
+            contains = UnaryOp(self.manager.next_atom(), UnaryOpKind.Not, contains, bits=1, **expr.tags)
         return self.to_bits(contains, expr.bits)
 
     def rewrite_ite(self, expr: ITE) -> Expression | None:
@@ -1401,14 +1420,14 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
         cond = _strip_converts(expr.cond)
         eq = _strip_converts(expr.iftrue)
         iffalse = _strip_converts(expr.iffalse)
-        if not (isinstance(cond, BinaryOp) and cond.op == "CmpEQ"):
+        if not (isinstance(cond, BinaryOp) and cond.op == BinaryOpKind.CmpEQ):
             return None
         if not (_const(iffalse) == 0 or iffalse.likes(cond)):
             return None
         if isinstance(eq, Call) and self.callee_name(eq) == "runtime.memequal":
             eq = self._loose_memequal(cond, eq)
             return self.to_bits(eq, expr.bits) if eq is not None else None
-        if not (isinstance(eq, BinaryOp) and eq.op == "CmpEQ"):
+        if not (isinstance(eq, BinaryOp) and eq.op == BinaryOpKind.CmpEQ):
             return None
         a, b = eq.operands
         if a.bits != self._string_bits or b.bits != self._string_bits:
@@ -1441,7 +1460,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
             return None
         a = self.values.string(pa, la) or self._struct_of("string", [(0, pa), (self.project.arch.bytes, la)])
         b = self.values.string(pb, lb) or self._struct_of("string", [(0, pb), (self.project.arch.bytes, lb)])
-        return self.compare("CmpEQ", a, b, call.bits, call.tags)
+        return self.compare(BinaryOpKind.CmpEQ, a, b, call.bits, call.tags)
 
     def _is_len_check(self, operand: Expression, a: Expression, b: Expression) -> bool:
         for value in (a, b):
@@ -1479,7 +1498,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
         ptr, length, cap = fields
         base = None
         low = None
-        if isinstance(cap, BinaryOp) and cap.op == "Sub":
+        if isinstance(cap, BinaryOp) and cap.op == BinaryOpKind.Sub:
             base = self.values.base_of(cap.operands[0], self._cap_off)
             low = cap.operands[1]
         else:
@@ -1492,7 +1511,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
                 return None
             high = length
         else:
-            if not (isinstance(ptr, BinaryOp) and ptr.op == "Add"):
+            if not (isinstance(ptr, BinaryOp) and ptr.op == BinaryOpKind.Add):
                 return None
             p, advance = ptr.operands
             if self.values.piece(p, base) != _PTR:
@@ -1501,7 +1520,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
                 advance = p
             if not self._is_guarded_advance(advance, low):
                 return None
-            if not (isinstance(length, BinaryOp) and length.op == "Sub" and length.operands[1].likes(low)):
+            if not (isinstance(length, BinaryOp) and length.op == BinaryOpKind.Sub and length.operands[1].likes(low)):
                 return None
             high = None if self.values.is_len_of(length.operands[0], base) else length.operands[0]
         s = base.value(self.manager, self.project.arch, self._slice_bits // 8, expr.tags)
@@ -1520,10 +1539,10 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
         sign_shift = self.project.arch.bits - 1
 
         def is_guard(e):
-            return isinstance(e, BinaryOp) and e.op == "Sar" and _const(e.operands[1]) == sign_shift
+            return isinstance(e, BinaryOp) and e.op == BinaryOpKind.Sar and _const(e.operands[1]) == sign_shift
 
         def is_offset(e):
-            if isinstance(e, BinaryOp) and e.op == "Mul":
+            if isinstance(e, BinaryOp) and e.op == BinaryOpKind.Mul:
                 return any(o.likes(low) for o in e.operands)
             k = _const(low)
             return k is not None and isinstance(e, Const) and e.value_int in {k * w for w in (1, 2, 4, 8, 16)}
@@ -1649,7 +1668,11 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
             var = hit[0] if hit is not None else None
             if var is None and isinstance(src, Load):
                 base, _ = _addr_and_offset(src.addr)
-                if isinstance(base, UnaryOp) and base.op == "Reference" and isinstance(base.operand, VirtualVariable):
+                if (
+                    isinstance(base, UnaryOp)
+                    and base.op == UnaryOpKind.Reference
+                    and isinstance(base.operand, VirtualVariable)
+                ):
                     var = base.operand
             if (
                 var is None
@@ -1697,7 +1720,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
             base, at = _addr_and_offset(expr.addr)
             if (
                 isinstance(base, UnaryOp)
-                and base.op == "Reference"
+                and base.op == UnaryOpKind.Reference
                 and isinstance(base.operand, VirtualVariable)
                 and base.operand.varid == dst.varid
             ):
@@ -1718,7 +1741,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
     def _old_length(self, new_len, num, count: int | None) -> Expression | None:
         """The old length word: ``new_len`` is ``old_len + num``."""
         grown = self.values.expand(new_len)
-        if isinstance(grown, BinaryOp) and grown.op == "Add":
+        if isinstance(grown, BinaryOp) and grown.op == BinaryOpKind.Add:
             x, y = grown.operands
             for a, b in ((x, y), (y, x)):
                 if (count is not None and _const(b) == count) or (count is None and self.values.same(b, num)):
@@ -1729,7 +1752,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
             return Const(self.manager.next_atom(), n - count, bits)
         if self.values.same(new_len, num):
             return Const(self.manager.next_atom(), 0, bits)
-        return BinaryOp(self.manager.next_atom(), "Sub", [new_len, num], False, bits=bits, **new_len.tags)
+        return BinaryOp(self.manager.next_atom(), BinaryOpKind.Sub, [new_len, num], False, bits=bits, **new_len.tags)
 
     def _match_diamond(self, g: _Growth, base: _Base, old_cap, new_len) -> None:
         """
@@ -1841,10 +1864,17 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
         ) and not any(find_call(st) is not None for st in block.statements)
 
     def _is_grow_check(self, cond, base: _Base, old_cap, new_len) -> bool:
-        if not isinstance(cond, BinaryOp) or cond.op not in ("CmpLT", "CmpLE", "CmpGT", "CmpGE", "CmpEQ", "CmpNE"):
+        if not isinstance(cond, BinaryOp) or cond.op not in (
+            BinaryOpKind.CmpLT,
+            BinaryOpKind.CmpLE,
+            BinaryOpKind.CmpGT,
+            BinaryOpKind.CmpGE,
+            BinaryOpKind.CmpEQ,
+            BinaryOpKind.CmpNE,
+        ):
             return False
         a, b = cond.operands
-        if cond.op in ("CmpEQ", "CmpNE"):
+        if cond.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE):
             # a nil slice grows unless the new length is zero
             return _const(old_cap) == 0 and (
                 (_const(b) == 0 and self.values.same(a, new_len)) or (_const(a) == 0 and self.values.same(b, new_len))
@@ -1871,7 +1901,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
         if not (block.statements and isinstance(block.statements[-1], ConditionalJump)):
             return None
         cond = _strip_converts(block.statements[-1].condition)
-        if not (isinstance(cond, BinaryOp) and cond.op in ("CmpEQ", "CmpNE")):
+        if not (isinstance(cond, BinaryOp) and cond.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)):
             return None
         flag = next((o for o in cond.operands if isinstance(o, Load) and isinstance(o.addr, Const)), None)
         if flag is None:
@@ -2189,7 +2219,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
     def _is_tail(self, dst, dst_len, g: _Growth) -> bool:
         """``copy(s[x:newLen], t)``: ``x`` is the old length when ``newLen`` was computed as ``x + n`` by other means."""
         e = self.values.expand(dst_len)
-        if not (isinstance(e, BinaryOp) and e.op == "Sub" and self._is_alias(e.operands[0], g.len_new)):
+        if not (isinstance(e, BinaryOp) and e.op == BinaryOpKind.Sub and self._is_alias(e.operands[0], g.len_new)):
             return False
         old = self.values.resolve(e.operands[1])
         g.len_old.append(old)
@@ -2230,9 +2260,9 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
         if g.count is not None and _const(expr) == g.count * g.width:
             return True
         e = self.values.expand(expr)
-        if isinstance(e, BinaryOp) and e.op == "Mul" and _const(e.operands[1]) == g.width:
+        if isinstance(e, BinaryOp) and e.op == BinaryOpKind.Mul and _const(e.operands[1]) == g.width:
             return self._is_num(e.operands[0], g)
-        if isinstance(e, BinaryOp) and e.op == "Shl" and (1 << (_const(e.operands[1]) or 0)) == g.width:
+        if isinstance(e, BinaryOp) and e.op == BinaryOpKind.Shl and (1 << (_const(e.operands[1]) or 0)) == g.width:
             return self._is_num(e.operands[0], g)
         return False
 
@@ -2269,9 +2299,9 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
         if self._is_alias(expr, g.ptrs) or self._is_alias(expr, g.len_new) or self._is_alias(expr, g.len_old):
             return [(sign, expr)]
         e = self.values.expand(expr) if isinstance(expr, VirtualVariable) else expr
-        if isinstance(e, BinaryOp) and e.op == "Add":
+        if isinstance(e, BinaryOp) and e.op == BinaryOpKind.Add:
             return self._terms(e.operands[0], g, sign) + self._terms(e.operands[1], g, sign)
-        if isinstance(e, BinaryOp) and e.op == "Sub":
+        if isinstance(e, BinaryOp) and e.op == BinaryOpKind.Sub:
             return self._terms(e.operands[0], g, sign) + self._terms(e.operands[1], g, -sign)
         return [(sign, expr)]
 
@@ -2318,8 +2348,12 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
         if self._is_alias(inner, g.len_old):
             return "old", const
         e = self._expand_non_alias(inner, g)
-        if isinstance(e, BinaryOp) and e.op in ("Add", "Sub") and (k := _const(e.operands[1])) is not None:
-            delta = k * (1 if e.op == "Add" else -1)
+        if (
+            isinstance(e, BinaryOp)
+            and e.op in (BinaryOpKind.Add, BinaryOpKind.Sub)
+            and (k := _const(e.operands[1])) is not None
+        ):
+            delta = k * (1 if e.op == BinaryOpKind.Add else -1)
             if self._is_alias(e.operands[0], g.len_new):
                 return "new", delta * g.width + const
             if self._is_alias(e.operands[0], g.len_old):
@@ -2331,11 +2365,11 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
         factor = 1
         while True:
             e = self._expand_non_alias(expr, g)
-            if isinstance(e, BinaryOp) and e.op == "Mul" and (k := _const(e.operands[1])) is not None:
+            if isinstance(e, BinaryOp) and e.op == BinaryOpKind.Mul and (k := _const(e.operands[1])) is not None:
                 factor, expr = factor * k, e.operands[0]
-            elif isinstance(e, BinaryOp) and e.op == "Mul" and (k := _const(e.operands[0])) is not None:
+            elif isinstance(e, BinaryOp) and e.op == BinaryOpKind.Mul and (k := _const(e.operands[0])) is not None:
                 factor, expr = factor * k, e.operands[1]
-            elif isinstance(e, BinaryOp) and e.op == "Shl" and (k := _const(e.operands[1])) is not None:
+            elif isinstance(e, BinaryOp) and e.op == BinaryOpKind.Shl and (k := _const(e.operands[1])) is not None:
                 factor, expr = factor << k, e.operands[0]
             else:
                 return factor, expr
@@ -2348,10 +2382,12 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
     def _strip_guard(self, expr, g: _Growth) -> Expression:
         """``x & ((a - b) >> 63)`` (the mask that keeps an empty result inside the array) -> ``x``."""
         e = self._expand_non_alias(expr, g)
-        if isinstance(e, BinaryOp) and e.op == "And":
+        if isinstance(e, BinaryOp) and e.op == BinaryOpKind.And:
             a, b = e.operands
             for x, y in ((a, b), (b, a)):
-                if _has_node(self._expand_non_alias(y, g), lambda n: isinstance(n, BinaryOp) and n.op == "Sar"):
+                if _has_node(
+                    self._expand_non_alias(y, g), lambda n: isinstance(n, BinaryOp) and n.op == BinaryOpKind.Sar
+                ):
                     return x
         return expr
 
@@ -2509,7 +2545,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
             return Struct(self.manager.next_atom(), s.name, OrderedDict(), OrderedDict(), s.bits, **s.tags)
         if _const(ptr) is not None or n is None or c is None:
             return s
-        array = ptr.operand if isinstance(ptr, UnaryOp) and ptr.op == "Reference" else ptr
+        array = ptr.operand if isinstance(ptr, UnaryOp) and ptr.op == UnaryOpKind.Reference else ptr
         high = Const(self.manager.next_atom(), n, self.project.arch.bits)
         return Call(self.manager.next_atom(), "[:]", [array, high], bits=self._slice_bits, go_slice="[:j]", **s.tags)
 
@@ -2784,7 +2820,7 @@ class GoBuiltinRewriter(OptimizationPass, CFGTransformationMixin):
 
     def _key_behind(self, key: Expression, size: int, key_name: str, block: Block, stmt: Statement) -> Expression:
         """The value a pointer argument points at: a whole stack-resident value, its pieces, or a load."""
-        slot = key.operand if isinstance(key, UnaryOp) and key.op == "Reference" else None
+        slot = key.operand if isinstance(key, UnaryOp) and key.op == UnaryOpKind.Reference else None
         if isinstance(slot, VirtualVariable):
             # the spilled home of a register-passed value: the value itself
             hit = self.values.combo_of.get(slot.varid)
@@ -3230,8 +3266,15 @@ _DESCRIPTOR_CALLS = (
 )
 
 
-_SWAPPED = {"CmpEQ": "CmpEQ", "CmpNE": "CmpNE", "CmpLT": "CmpGT", "CmpGT": "CmpLT", "CmpLE": "CmpGE", "CmpGE": "CmpLE"}
-_NEGATED = {"CmpEQ": "CmpNE", "CmpNE": "CmpEQ"}
+_SWAPPED = {
+    BinaryOpKind.CmpEQ: BinaryOpKind.CmpEQ,
+    BinaryOpKind.CmpNE: BinaryOpKind.CmpNE,
+    BinaryOpKind.CmpLT: BinaryOpKind.CmpGT,
+    BinaryOpKind.CmpGT: BinaryOpKind.CmpLT,
+    BinaryOpKind.CmpLE: BinaryOpKind.CmpGE,
+    BinaryOpKind.CmpGE: BinaryOpKind.CmpLE,
+}
+_NEGATED = {BinaryOpKind.CmpEQ: BinaryOpKind.CmpNE, BinaryOpKind.CmpNE: BinaryOpKind.CmpEQ}
 
 _CALL_RULES = {
     "runtime.newobject": GoBuiltinRewriter._rw_newobject,

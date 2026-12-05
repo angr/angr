@@ -27,6 +27,7 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyNone, PyString, PyTuple};
 use crate::ailment::ail_stmt::{AilStatement, Statement};
 use crate::ailment::const_value::ConstValue;
 use crate::ailment::enums::{ConvertType, ExpressionKind, RoundingMode, VirtualVariableCategory};
+use crate::ailment::ops::{AilBinaryOp, AilUnaryOp};
 use crate::ailment::tags::{Tags, TagsView};
 use crate::ailment::{CachedHash, CmpMode, hash_of};
 use indexmap::IndexMap;
@@ -227,7 +228,7 @@ pub enum ExprInner {
         reg_vvars: Option<Vec<Arc<AilExpression>>>,
     },
     UnaryOp {
-        op: String,
+        op: AilUnaryOp,
         operand: Arc<AilExpression>,
     },
     Convert {
@@ -249,7 +250,7 @@ pub enum ExprInner {
         to_type: String,
     },
     BinaryOp {
-        op: String,
+        op: AilBinaryOp,
         operands: [Arc<AilExpression>; 2],
         signed: bool,
         rounding_mode: Option<RoundingModeOrExpr>,
@@ -1193,7 +1194,7 @@ impl AilExpression {
                 (
                     true,
                     self.rebuilt(ExprInner::UnaryOp {
-                        op: op.clone(),
+                        op: *op,
                         operand: r,
                     }),
                 )
@@ -1264,7 +1265,7 @@ impl AilExpression {
                 (
                     true,
                     self.rebuilt(ExprInner::BinaryOp {
-                        op: op.clone(),
+                        op: *op,
                         operands: [rl, rr],
                         signed: *signed,
                         rounding_mode: rounding_mode.clone(),
@@ -1789,7 +1790,7 @@ impl AilExpression {
                     .transpose()?,
             },
             ExprInner::UnaryOp { op, operand } => ExprInner::UnaryOp {
-                op: op.clone(),
+                op: *op,
                 operand: recurse(operand)?,
             },
             ExprInner::Convert {
@@ -1832,7 +1833,7 @@ impl AilExpression {
                 vector_count,
                 vector_size,
             } => ExprInner::BinaryOp {
-                op: op.clone(),
+                op: *op,
                 operands: [recurse(&operands[0])?, recurse(&operands[1])?],
                 signed: *signed,
                 rounding_mode: rounding_mode.clone(),
@@ -2796,7 +2797,7 @@ impl Expression {
     #[pyo3(signature = (idx, op, operand, *, bits=None, **kwargs))]
     fn _new_unary_op(
         idx: i64,
-        op: String,
+        op: AilUnaryOp,
         operand: AilExpression,
         bits: Option<u32>,
         kwargs: Option<Tags>,
@@ -2883,7 +2884,7 @@ impl Expression {
     #[expect(clippy::too_many_arguments)]
     fn _new_binary_op(
         idx: i64,
-        op: String,
+        op: AilBinaryOp,
         operands: [AilExpression; 2],
         signed: bool,
         bits: Option<u32>,
@@ -3844,24 +3845,24 @@ impl Expression {
         Err(PyTypeError::new_err("Is not a combo register"))
     }
 
-    /// UnaryOp.op / BinaryOp.op / Call.op (== "call") /
+    /// UnaryOp.op / BinaryOp.op (a ``UnaryOpKind`` / ``BinaryOpKind``) / Call.op (== "call") /
     /// DirtyExpression.op / VEXCCallExpression.op (== callee) /
     /// Let.op (== "let") / Macro.op + FunctionLikeMacro.op (== "call")
     #[getter]
-    fn op(&self) -> PyResult<String> {
-        match &self.expr.inner {
-            ExprInner::UnaryOp { op, .. } | ExprInner::BinaryOp { op, .. } => Ok(op.clone()),
-            ExprInner::Convert { .. } => Ok("Convert".to_string()),
-            ExprInner::Reinterpret { .. } => Ok("Reinterpret".to_string()),
-            ExprInner::Call { .. } => Ok("call".to_string()),
-            ExprInner::Macro { .. } | ExprInner::FunctionLikeMacro { .. } => {
-                Ok("macro_call".to_string())
-            }
-            ExprInner::DirtyExpression(d) => Ok(d.callee.clone()),
-            ExprInner::VEXCCallExpression { callee, .. } => Ok(callee.clone()),
-            ExprInner::Let { .. } => Ok("let".to_string()),
-            _ => Err(PyAttributeError::new_err("no 'op' on this Expression")),
-        }
+    fn op(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let name = match &self.expr.inner {
+            ExprInner::UnaryOp { op, .. } => return Ok(op.into_pyobject(py)?.into_any().unbind()),
+            ExprInner::BinaryOp { op, .. } => return Ok(op.into_pyobject(py)?.into_any().unbind()),
+            ExprInner::Convert { .. } => "Convert",
+            ExprInner::Reinterpret { .. } => "Reinterpret",
+            ExprInner::Call { .. } => "call",
+            ExprInner::Macro { .. } | ExprInner::FunctionLikeMacro { .. } => "macro_call",
+            ExprInner::DirtyExpression(d) => d.callee.as_str(),
+            ExprInner::VEXCCallExpression { callee, .. } => callee.as_str(),
+            ExprInner::Let { .. } => "let",
+            _ => return Err(PyAttributeError::new_err("no 'op' on this Expression")),
+        };
+        Ok(PyString::new(py, name).into_any().unbind())
     }
 
     /// ``verbose_op`` -- defaults to ``op`` for the regular operator
@@ -3880,12 +3881,12 @@ impl Expression {
             ExprInner::DirtyExpression(d) => Ok(d.callee.clone()),
             ExprInner::VEXCCallExpression { callee, .. } => Ok(callee.clone()),
             ExprInner::Let { .. } => Ok("let".to_string()),
-            ExprInner::UnaryOp { op, .. } => Ok(op.clone()),
+            ExprInner::UnaryOp { op, .. } => Ok(op.to_string()),
             ExprInner::BinaryOp { op, signed, .. } => {
                 if *signed {
                     Ok(format!("{op}s"))
                 } else {
-                    Ok(op.clone())
+                    Ok(op.to_string())
                 }
             }
             ExprInner::Convert { .. } => Ok("Convert".to_string()),

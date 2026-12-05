@@ -5,7 +5,7 @@ import logging
 from collections import OrderedDict
 from typing import cast
 
-from angr.ailment import AILBlockRewriter, AILBlockViewer
+from angr.ailment import AILBlockRewriter, AILBlockViewer, BinaryOpKind
 from angr.ailment.block import Block
 from angr.ailment.expression import ITE, BinaryOp, Call, Const, Expression, Load, Phi, Struct, VirtualVariable
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label, SideEffectStatement, Statement, Store
@@ -106,7 +106,7 @@ class GoStdlibFolder(OptimizationPass, CFGTransformationMixin):
 
     @staticmethod
     def _addr_off(addr: Expression) -> tuple[Expression, int]:
-        if isinstance(addr, BinaryOp) and addr.op == "Add" and isinstance(addr.operands[1], Const):
+        if isinstance(addr, BinaryOp) and addr.op == BinaryOpKind.Add and isinstance(addr.operands[1], Const):
             return addr.operands[0], addr.operands[1].value_int
         return addr, 0
 
@@ -293,7 +293,7 @@ class GoStdlibFolder(OptimizationPass, CFGTransformationMixin):
                 and off == 5 * ws
                 and self._same(base, lst)
                 and isinstance(st.data, BinaryOp)
-                and st.data.op == "Add"
+                and st.data.op == BinaryOpKind.Add
                 and self._is_load(st.data.operands[0], lst, 5 * ws)
                 and isinstance(st.data.operands[1], Const)
                 and st.data.operands[1].value == 1
@@ -394,7 +394,7 @@ class GoStdlibFolder(OptimizationPass, CFGTransformationMixin):
         cond = cast(ConditionalJump, cond_block.statements[-1]).condition
         if not (
             isinstance(cond, BinaryOp)
-            and cond.op == "CmpEQ"
+            and cond.op == BinaryOpKind.CmpEQ
             and self._is_load(cond.operands[0], lst, 0)
             and isinstance(cond.operands[1], Const)
             and cond.operands[1].value == 0
@@ -467,7 +467,7 @@ class GoStdlibFolder(OptimizationPass, CFGTransformationMixin):
             return None
         jump = block.statements[-1]
         cond = jump.condition
-        if not (isinstance(cond, BinaryOp) and cond.op in ("CmpEQ", "CmpNE")):
+        if not (isinstance(cond, BinaryOp) and cond.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)):
             return None
         lhs, rhs = cond.operands
         if not (isinstance(rhs, Const) and rhs.value == 0 and isinstance(lhs, Load) and lhs.size == self._ws):
@@ -478,7 +478,7 @@ class GoStdlibFolder(OptimizationPass, CFGTransformationMixin):
         targets = self._targets(block, jump)
         if targets is None:
             return None
-        nil_t, other = targets if cond.op == "CmpEQ" else targets[::-1]
+        nil_t, other = targets if cond.op == BinaryOpKind.CmpEQ else targets[::-1]
         return e, nil_t, other
 
     def _targets(self, block: Block, jump: ConditionalJump) -> tuple[Block, Block] | None:
@@ -517,7 +517,7 @@ class GoStdlibFolder(OptimizationPass, CFGTransformationMixin):
         else:
             return False
         cond = jump.condition
-        if not (isinstance(cond, BinaryOp) and cond.op in ("CmpEQ", "CmpNE")):
+        if not (isinstance(cond, BinaryOp) and cond.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)):
             return False
         a, b = cond.operands
         if not self._is_load(a, e, 2 * self._ws):
@@ -529,7 +529,7 @@ class GoStdlibFolder(OptimizationPass, CFGTransformationMixin):
         targets = self._targets(y, jump)
         if targets is None:
             return False
-        eq_t, join = targets if cond.op == "CmpEQ" else targets[::-1]
+        eq_t, join = targets if cond.op == BinaryOpKind.CmpEQ else targets[::-1]
         if eq_t is not z:
             return False
         # the nil arm: r_z = 0, then the join
@@ -581,9 +581,9 @@ class GoStdlibFolder(OptimizationPass, CFGTransformationMixin):
     def rewrite_ite(self, expr: ITE) -> Expression | None:
         """``l.len == 0 ? nil : l.root.next`` -> ``l.Front()`` (``root.prev``: ``l.Back()``)."""
         cond, t, f = expr.cond, expr.iftrue, expr.iffalse
-        if not (isinstance(cond, BinaryOp) and cond.op in ("CmpEQ", "CmpNE")):
+        if not (isinstance(cond, BinaryOp) and cond.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)):
             return None
-        if cond.op == "CmpNE":
+        if cond.op == BinaryOpKind.CmpNE:
             t, f = f, t
         lhs, rhs = cond.operands
         if not (isinstance(rhs, Const) and rhs.value == 0 and isinstance(t, Const) and t.value == 0):

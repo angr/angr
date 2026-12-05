@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from angr.ailment import Block
+from angr.ailment import BinaryOpKind, Block, UnaryOpKind
 from angr.ailment.expression import BinaryOp, Expression, UnaryOp
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, Statement
@@ -178,22 +178,18 @@ class PeepholeOptimizationExprBase:
     @staticmethod
     def is_bool_expr(ail_expr):
         if isinstance(ail_expr, BinaryOp) and ail_expr.op in {
-            "CmpEQ",
-            "CmpNE",
-            "CmpLT",
-            "CmpLE",
-            "CmpGT",
-            "CmpGE",
-            "CmpLTs",
-            "CmpLEs",
-            "CmpGTs",
-            "CmpGEs",
-            "CmpEQF",
-            "CmpNEF",
-            "CmpLTF",
-            "CmpLEF",
-            "CmpGTF",
-            "CmpGEF",
+            BinaryOpKind.CmpEQ,
+            BinaryOpKind.CmpNE,
+            BinaryOpKind.CmpLT,
+            BinaryOpKind.CmpLE,
+            BinaryOpKind.CmpGT,
+            BinaryOpKind.CmpGE,
+            BinaryOpKind.CmpEQF,
+            BinaryOpKind.CmpNEF,
+            BinaryOpKind.CmpLTF,
+            BinaryOpKind.CmpLEF,
+            BinaryOpKind.CmpGTF,
+            BinaryOpKind.CmpGEF,
         }:
             return True
-        return bool(isinstance(ail_expr, UnaryOp) and ail_expr.op == "Not")
+        return bool(isinstance(ail_expr, UnaryOp) and ail_expr.op == UnaryOpKind.Not)

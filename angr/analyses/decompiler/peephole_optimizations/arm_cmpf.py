@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from archinfo.arch_arm import is_arm_arch
 
-from angr.ailment.expression import BinaryOp, Const, Convert, Expression, UnaryOp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert, Expression, UnaryOp, UnaryOpKind
 from angr.analyses.decompiler.x87_fsw import SOURCE_CMPF, evaluate_over_fsw, fsw_predicate
 from angr.utils.ail import BlockDefs
 
@@ -10,10 +10,32 @@ from .base import PeepholeOptimizationExprBase
 
 # 1-bit integer operators that test or combine flag bits
 _BOOL_OPS = frozenset(
-    {"And", "Or", "Xor", "LogicalAnd", "LogicalOr", "CmpEQ", "CmpNE", "CmpLT", "CmpLE", "CmpGT", "CmpGE"}
+    {
+        BinaryOpKind.And,
+        BinaryOpKind.Or,
+        BinaryOpKind.Xor,
+        BinaryOpKind.LogicalAnd,
+        BinaryOpKind.LogicalOr,
+        BinaryOpKind.CmpEQ,
+        BinaryOpKind.CmpNE,
+        BinaryOpKind.CmpLT,
+        BinaryOpKind.CmpLE,
+        BinaryOpKind.CmpGT,
+        BinaryOpKind.CmpGE,
+    }
 )
-_SOURCE_LOGIC_OPS = frozenset({"And", "Or", "LogicalAnd", "LogicalOr"})
-_FP_CMP_OPS = frozenset({"CmpEQF", "CmpNEF", "CmpLTF", "CmpLEF", "CmpGTF", "CmpGEF", "CmpUN"})
+_SOURCE_LOGIC_OPS = frozenset({BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.LogicalAnd, BinaryOpKind.LogicalOr})
+_FP_CMP_OPS = frozenset(
+    {
+        BinaryOpKind.CmpEQF,
+        BinaryOpKind.CmpNEF,
+        BinaryOpKind.CmpLTF,
+        BinaryOpKind.CmpLEF,
+        BinaryOpKind.CmpGTF,
+        BinaryOpKind.CmpGEF,
+        BinaryOpKind.CmpUN,
+    }
+)
 
 
 class ARMCmpF(PeepholeOptimizationExprBase):
@@ -88,5 +110,5 @@ class ARMCmpF(PeepholeOptimizationExprBase):
                 return True
             return expr.op in _SOURCE_LOGIC_OPS and all(ARMCmpF._is_fp_logic(o) for o in expr.operands)
         if isinstance(expr, UnaryOp):
-            return expr.op == "IsNaN" or (expr.op == "Not" and ARMCmpF._is_fp_logic(expr.operand))
+            return expr.op == UnaryOpKind.IsNaN or (expr.op == UnaryOpKind.Not and ARMCmpF._is_fp_logic(expr.operand))
         return isinstance(expr, Const)

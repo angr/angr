@@ -13,14 +13,14 @@ from angr.analyses.decompiler.condition_processor import ConditionProcessor
 _PROBE = """
 import archinfo
 from angr import ailment, claripy
-from angr.ailment.expression import BinaryOp, Call, Const, Convert, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, Convert, VirtualVariable, VirtualVariableCategory
 from angr.analyses.decompiler.condition_processor import ConditionProcessor
 
 arch = archinfo.ArchAMD64()
 cp = ConditionProcessor(arch, ailment.Manager())
 vvar = VirtualVariable(1, 315, 64, VirtualVariableCategory.REGISTER, oident=56)
 call = Call(2, Const(3, 0x401000, 64), args=[vvar], bits=64, ins_addr=0x404309)
-cond = BinaryOp(4, "CmpEQ", [Convert(5, 64, 32, False, call), Const(6, 0, 32)], False, bits=1)
+cond = BinaryOp(4, BinaryOpKind.CmpEQ, [Convert(5, 64, 32, False, call), Const(6, 0, 32)], False, bits=1)
 ast = cp.claripy_ast_from_ail_condition(cond)
 terms = [claripy.BoolS(f"ailexpr_t{i}", explicit_name=True) for i in range(6)]
 print(ast)

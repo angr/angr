@@ -13,6 +13,7 @@ from angr.ailment.constant import UNDETERMINED_SIZE
 from angr.ailment.expression import (
     Array,
     BasePointerOffset,
+    BinaryOpKind,
     ComboRegister,
     Const,
     FunctionLikeMacro,
@@ -23,6 +24,7 @@ from angr.ailment.expression import (
     StackBaseOffset,
     StringLiteral,
     Struct,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -492,30 +494,30 @@ class TestBinaryOpFloatingPoint(unittest.TestCase):
         a = Register(0, 0, 32)
         b = Register(1, 8, 32)
         c = Const(2, 0, 32)
-        le = ailment.expression.BinaryOp(3, "CmpLEF", [a, c], False, bits=1)
-        ge = ailment.expression.BinaryOp(4, "CmpGE", [a, b], True, bits=1)
-        disj = ailment.expression.BinaryOp(5, "LogicalOr", [le, ge], False, bits=1)
+        le = ailment.expression.BinaryOp(3, ailment.expression.BinaryOpKind.CmpLEF, [a, c], False, bits=1)
+        ge = ailment.expression.BinaryOp(4, ailment.expression.BinaryOpKind.CmpGE, [a, b], True, bits=1)
+        disj = ailment.expression.BinaryOp(5, ailment.expression.BinaryOpKind.LogicalOr, [le, ge], False, bits=1)
 
         # !(a <= c || a >= b) => a > c && a < b
         neg = ailment.expression.negate(disj, mgr)
         assert isinstance(neg, ailment.expression.BinaryOp)
-        assert neg.op == "LogicalAnd"
+        assert neg.op == BinaryOpKind.LogicalAnd
         gt, lt = neg.operands
-        assert gt.op == "CmpGTF" and gt.operands[0] == a and gt.operands[1] == c
-        assert lt.op == "CmpLT" and lt.signed is True and lt.operands[0] == a and lt.operands[1] == b
+        assert gt.op == BinaryOpKind.CmpGTF and gt.operands[0] == a and gt.operands[1] == c
+        assert lt.op == BinaryOpKind.CmpLT and lt.signed is True and lt.operands[0] == a and lt.operands[1] == b
 
         # nested: !((a <= c || a >= b) && !a) => (a > c && a < b) || a
-        not_a = ailment.expression.UnaryOp(6, "Not", a)
-        conj = ailment.expression.BinaryOp(7, "LogicalAnd", [disj, not_a], False, bits=1)
+        not_a = ailment.expression.UnaryOp(6, ailment.expression.UnaryOpKind.Not, a)
+        conj = ailment.expression.BinaryOp(7, ailment.expression.BinaryOpKind.LogicalAnd, [disj, not_a], False, bits=1)
         neg = ailment.expression.negate(conj, mgr)
-        assert neg.op == "LogicalOr"
-        assert neg.operands[0].op == "LogicalAnd" and neg.operands[1] == a
+        assert neg.op == BinaryOpKind.LogicalOr
+        assert neg.operands[0].op == BinaryOpKind.LogicalAnd and neg.operands[1] == a
 
         # a leaf that would need a raw Not keeps the whole negation outside
         call = ailment.expression.Call(8, "f", bits=32)
-        disj = ailment.expression.BinaryOp(9, "LogicalOr", [le, call], False, bits=1)
+        disj = ailment.expression.BinaryOp(9, ailment.expression.BinaryOpKind.LogicalOr, [le, call], False, bits=1)
         neg = ailment.expression.negate(disj, mgr)
-        assert isinstance(neg, ailment.expression.UnaryOp) and neg.op == "Not" and neg.operand == disj
+        assert isinstance(neg, ailment.expression.UnaryOp) and neg.op == UnaryOpKind.Not and neg.operand == disj
 
 
 if __name__ == "__main__":

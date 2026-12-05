@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from angr.ailment import AILBlockViewer, Block
+from angr.ailment import AILBlockViewer, BinaryOpKind, Block
 from angr.ailment.expression import BinaryOp, Const, Expression, Insert, Phi, VirtualVariable
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label
 from angr.analyses.decompiler.block_walkers import HasCallExprWalker, HasCallNotification
@@ -13,7 +13,7 @@ from angr.utils.ssa import get_vvar_uselocs
 
 from .optimization_pass import OptimizationPass, OptimizationPassStage
 
-_PREM_SOURCES = {"PRem": SOURCE_FPREM, "PRem1": SOURCE_FPREM1}
+_PREM_SOURCES = {BinaryOpKind.PRem: SOURCE_FPREM, BinaryOpKind.PRem1: SOURCE_FPREM1}
 
 
 class _FpremLoop(NamedTuple):

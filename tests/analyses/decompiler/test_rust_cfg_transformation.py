@@ -10,7 +10,7 @@ import networkx
 
 from angr.ailment import Manager
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, Register
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Register
 from angr.ailment.statement import ConditionalJump, Jump
 from angr.rust.mixins.cfg_transformation_mixin import CFGTransformationMixin
 
@@ -43,7 +43,9 @@ class TestRustCFGTransformation(unittest.TestCase):
     @staticmethod
     def _graph_with_condjump():
         m = Manager()
-        cond = BinaryOp(m.next_atom(), "CmpEQ", [Register(m.next_atom(), 16, 64), Const(m.next_atom(), 0, 64)], False)
+        cond = BinaryOp(
+            m.next_atom(), BinaryOpKind.CmpEQ, [Register(m.next_atom(), 16, 64), Const(m.next_atom(), 0, 64)], False
+        )
         head = Block(
             0x100,
             1,

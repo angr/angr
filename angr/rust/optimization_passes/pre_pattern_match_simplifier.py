@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from angr.ailment import BinaryOp
+from angr.ailment import BinaryOp, BinaryOpKind, UnaryOpKind
 from angr.ailment.expression import Call, Const, Convert, Load, RustEnum, UnaryOp, VirtualVariable
 from angr.ailment.statement import ConditionalJump, Return
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
@@ -124,7 +124,7 @@ class PrePatternMatchSimplifier(OptimizationPass, ReturnDuplicatorBase, DFAMixin
     @staticmethod
     def _unwrap_zero_xor(expr):
         expr = PrePatternMatchSimplifier._strip_conversions(expr)
-        if isinstance(expr, BinaryOp) and expr.op == "Xor":
+        if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Xor:
             op0, op1 = expr.operands
             if PrePatternMatchSimplifier._is_zero(op0):
                 return PrePatternMatchSimplifier._strip_conversions(op1)
@@ -135,9 +135,13 @@ class PrePatternMatchSimplifier(OptimizationPass, ReturnDuplicatorBase, DFAMixin
     @staticmethod
     def _unwrap_neg(expr):
         expr = PrePatternMatchSimplifier._unwrap_zero_xor(expr)
-        if isinstance(expr, UnaryOp) and expr.op == "Neg":
+        if isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Neg:
             return PrePatternMatchSimplifier._strip_conversions(expr.operand)
-        if isinstance(expr, BinaryOp) and expr.op == "Sub" and PrePatternMatchSimplifier._is_zero(expr.operands[0]):
+        if (
+            isinstance(expr, BinaryOp)
+            and expr.op == BinaryOpKind.Sub
+            and PrePatternMatchSimplifier._is_zero(expr.operands[0])
+        ):
             return PrePatternMatchSimplifier._strip_conversions(expr.operands[1])
         return None
 
@@ -153,7 +157,7 @@ class PrePatternMatchSimplifier(OptimizationPass, ReturnDuplicatorBase, DFAMixin
     @staticmethod
     def _extract_sign_bit_discriminant(condition):
         condition = PrePatternMatchSimplifier._strip_conversions(condition)
-        if not isinstance(condition, BinaryOp) or condition.op not in {"Shr", "Sar"}:
+        if not isinstance(condition, BinaryOp) or condition.op not in {BinaryOpKind.Shr, BinaryOpKind.Sar}:
             return None, None
 
         value, shift = condition.operands
@@ -162,7 +166,7 @@ class PrePatternMatchSimplifier(OptimizationPass, ReturnDuplicatorBase, DFAMixin
             return None, None
 
         value = PrePatternMatchSimplifier._strip_conversions(value)
-        if not isinstance(value, BinaryOp) or value.op != "And":
+        if not isinstance(value, BinaryOp) or value.op != BinaryOpKind.And:
             return None, None
 
         lhs = PrePatternMatchSimplifier._unwrap_zero_xor(value.operands[0])
@@ -190,16 +194,16 @@ class PrePatternMatchSimplifier(OptimizationPass, ReturnDuplicatorBase, DFAMixin
     @staticmethod
     def extract_scrutinee_and_discriminant(condition):
         leftover = None
-        if isinstance(condition, BinaryOp) and condition.op == "LogicalAnd":
+        if isinstance(condition, BinaryOp) and condition.op == BinaryOpKind.LogicalAnd:
             leftover = condition.operands[1]
             condition = condition.operands[0]
 
         scrutinee, discriminant = PrePatternMatchSimplifier._extract_sign_bit_discriminant(condition)
         if scrutinee is not None and discriminant is not None:
-            return scrutinee, discriminant, "CmpEQ", leftover
+            return scrutinee, discriminant, BinaryOpKind.CmpEQ, leftover
 
         scrutinee, discriminant, cmp_op = None, None, None
-        if isinstance(condition, BinaryOp) and condition.op in ("CmpEQ", "CmpNE"):
+        if isinstance(condition, BinaryOp) and condition.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE):
             op0, op1 = condition.operands
             cmp_op = condition.op
             # CmpEQ((Load(addr=(Reference vvar_247{stack -216}), size=1, endness=Iend_LE) & 0x1<8>), 0x0<8>)
@@ -207,13 +211,13 @@ class PrePatternMatchSimplifier(OptimizationPass, ReturnDuplicatorBase, DFAMixin
                 isinstance(op1, Const)
                 and op1.value == 0
                 and isinstance(op0, BinaryOp)
-                and op0.op == "And"
+                and op0.op == BinaryOpKind.And
                 and isinstance(op0.operands[1], Const)
             ):
                 op1 = op1.copy()
                 op1.value = op0.operands[1].value
                 op0 = op0.operands[0]
-                cmp_op = "CmpNE" if cmp_op == "CmpEQ" else "CmpEQ"
+                cmp_op = BinaryOpKind.CmpNE if cmp_op == BinaryOpKind.CmpEQ else BinaryOpKind.CmpEQ
             scrutinee = PrePatternMatchSimplifier._match_scrutinee(op0)
             discriminant = PrePatternMatchSimplifier._const_value(op1)
         if scrutinee is not None and discriminant is not None and cmp_op:
@@ -224,10 +228,10 @@ class PrePatternMatchSimplifier(OptimizationPass, ReturnDuplicatorBase, DFAMixin
         # Compilers emit these for enum discriminant tests rendered as
         # `if result as i8 { ... }` / `if !(result as i8) { ... }`.
         truth_cond = condition
-        truth_cmp = "CmpNE"
-        if isinstance(truth_cond, UnaryOp) and truth_cond.op == "Not":
+        truth_cmp = BinaryOpKind.CmpNE
+        if isinstance(truth_cond, UnaryOp) and truth_cond.op == UnaryOpKind.Not:
             truth_cond = truth_cond.operand
-            truth_cmp = "CmpEQ"
+            truth_cmp = BinaryOpKind.CmpEQ
         if isinstance(truth_cond, Convert) and truth_cond.to_bits == 1:
             truth_scrutinee = PrePatternMatchSimplifier._match_scrutinee(truth_cond)
             if truth_scrutinee is not None:
@@ -297,7 +301,7 @@ class PrePatternMatchSimplifier(OptimizationPass, ReturnDuplicatorBase, DFAMixin
                     )
                     true_variant = enum_ty.get_variant(discriminant)
                     false_variant = self.inverse_variant(enum_ty, discriminant)
-                    if cmp_op == "CmpNE":
+                    if cmp_op == BinaryOpKind.CmpNE:
                         true_variant, false_variant = false_variant, true_variant
                     if isinstance(scrutinee, VirtualVariable):
                         if true_block and true_variant:

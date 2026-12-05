@@ -7,7 +7,7 @@ import unittest
 
 import angr
 from angr import ailment, claripy
-from angr.ailment.expression import BinaryOp, Const, Convert
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert
 from angr.ailment.manager import Manager
 from angr.ailment.statement import ConditionalJump
 from angr.analyses.decompiler.condition_processor import ConditionProcessor
@@ -32,7 +32,7 @@ class TestCmpORDRewriter(unittest.TestCase):
             with self.subTest(mask=mask, signed=signed, wrapper=wrapper, outer=outer, xor=xor, value=value):
                 compare = BinaryOp(
                     manager.next_atom(),
-                    "CmpORD",
+                    BinaryOpKind.CmpORD,
                     [Const(manager.next_atom(), value & 0xFFFFFFFF, 32), Const(manager.next_atom(), 10, 32)],
                     signed,
                     ins_addr=0x1000,
@@ -43,16 +43,23 @@ class TestCmpORDRewriter(unittest.TestCase):
                 if wrapper == "nested":
                     operand = Convert(manager.next_atom(), 8, 32, False, operand)
                 if wrapper in {"mask", "nested"}:
-                    operand = BinaryOp(manager.next_atom(), "And", [operand, Const(manager.next_atom(), 255, 32)])
+                    operand = BinaryOp(
+                        manager.next_atom(), BinaryOpKind.And, [operand, Const(manager.next_atom(), 255, 32)]
+                    )
                 condition = BinaryOp(
-                    manager.next_atom(), "And", [operand, Const(manager.next_atom(), mask, operand.bits)]
+                    manager.next_atom(), BinaryOpKind.And, [operand, Const(manager.next_atom(), mask, operand.bits)]
                 )
                 if xor:
                     condition = BinaryOp(
-                        manager.next_atom(), "Xor", [condition, Const(manager.next_atom(), mask, condition.bits)]
+                        manager.next_atom(),
+                        BinaryOpKind.Xor,
+                        [condition, Const(manager.next_atom(), mask, condition.bits)],
                     )
                 condition = BinaryOp(
-                    manager.next_atom(), outer, [condition, Const(manager.next_atom(), 0, condition.bits)], bits=1
+                    manager.next_atom(),
+                    BinaryOpKind.from_name(outer),
+                    [condition, Const(manager.next_atom(), 0, condition.bits)],
+                    bits=1,
                 )
                 stmt = ConditionalJump(
                     0,
@@ -81,16 +88,16 @@ class TestCmpORDRewriter(unittest.TestCase):
     def test_destructive_wrappers_are_not_removed(self):
         manager = Manager()
         opt = CmpORDRewriter(None, None, manager)
-        compare = BinaryOp(None, "CmpORD", [Const(None, 11, 32), Const(None, 10, 32)], True)
+        compare = BinaryOp(None, BinaryOpKind.CmpORD, [Const(None, 11, 32), Const(None, 10, 32)], True)
         for operand, mask in (
             (Convert(None, 32, 2, False, compare), 4),
             (Convert(None, 3, 32, True, Convert(None, 32, 3, False, compare)), 8),
-            (BinaryOp(None, "And", [compare, Const(None, 2, 32)]), 4),
+            (BinaryOp(None, BinaryOpKind.And, [compare, Const(None, 2, 32)]), 4),
             (Convert(None, 32, 32, False, compare, from_type=Convert.TYPE_FP), 4),
         ):
             with self.subTest(operand=operand, mask=mask):
-                condition = BinaryOp(None, "And", [operand, Const(None, mask, operand.bits)])
-                condition = BinaryOp(None, "CmpNE", [condition, Const(None, 0, condition.bits)])
+                condition = BinaryOp(None, BinaryOpKind.And, [operand, Const(None, mask, operand.bits)])
+                condition = BinaryOp(None, BinaryOpKind.CmpNE, [condition, Const(None, 0, condition.bits)])
                 stmt = ConditionalJump(0, condition, Const(None, 0x1010, 32), Const(None, 0x1020, 32))
                 assert opt.optimize(stmt, 0, None) is None
 
@@ -113,7 +120,7 @@ class TestCmpORDRewriter(unittest.TestCase):
                     for stmt in from_py.statements
                     if isinstance(stmt, ailment.Stmt.Assignment)
                     and isinstance(stmt.src, BinaryOp)
-                    and stmt.src.op == "CmpORD"
+                    and stmt.src.op == BinaryOpKind.CmpORD
                 )
                 assert compare.signed == signed
                 assert compare.operands[0].bits == bits

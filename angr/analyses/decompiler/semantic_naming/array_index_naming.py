@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from angr.ailment import Block
+from angr.ailment import BinaryOpKind, Block
 from angr.ailment.expression import BinaryOp, Const, Load
 from angr.ailment.statement import Store
 from angr.sim_type import SimTypePointer
@@ -128,15 +128,15 @@ class ArrayIndexNaming(ClinicNamingBase):
         if not isinstance(addr_expr, BinaryOp):
             return
 
-        if addr_expr.op != "Add":
+        if addr_expr.op != BinaryOpKind.Add:
             return
 
         op0, op1 = addr_expr.operands
 
         # Pattern: base + idx * scale
-        if isinstance(op1, BinaryOp) and op1.op == "Mul":
+        if isinstance(op1, BinaryOp) and op1.op == BinaryOpKind.Mul:
             self._check_mul_for_index(op1)
-        elif isinstance(op0, BinaryOp) and op0.op == "Mul":
+        elif isinstance(op0, BinaryOp) and op0.op == BinaryOpKind.Mul:
             self._check_mul_for_index(op0)
 
         # Pattern: base + idx (could be byte array or already scaled)
