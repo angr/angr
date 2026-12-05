@@ -14,25 +14,8 @@ from angr.ailment.expression import VirtualVariable
 from angr.analyses.analysis import AnalysesHub
 from angr.analyses.forward_analysis import ForwardAnalysis, visitors
 from angr.analyses.typehoon.translator import TypeTranslator
-from angr.analyses.typehoon.typeconsts import (
-    BottomType,
-    Float,
-    Int,
-    SInt8,
-    SInt16,
-    SInt32,
-    SInt64,
-    TopType,
-    TypeConstant,
-    UInt8,
-    UInt16,
-    UInt32,
-    UInt64,
-)
 from angr.analyses.typehoon.typevars import (
-    DerivedTypeVariable,
     Equivalence,
-    Subtype,
     TypeVariable,
     TypeVariableManager,
     TypeVariables,
@@ -42,20 +25,15 @@ from angr.codenode import FuncNode
 from angr.engines.vex.claripy.irop import vexop_to_simop
 from angr.enums import Flavors
 from angr.errors import (
-    AngrMissingTypeError,
     AngrVariableRecoveryError,
     SimEngineError,
     SimOperationError,
     UnsupportedIROpError,
 )
-from angr.go.typehoon.hints import collect_call_result_hints, collect_closure_context_hints
 from angr.knowledge_plugins import Function
 from angr.knowledge_plugins.key_definitions import atoms
-from angr.procedures import SIM_TYPE_COLLECTIONS
 from angr.rust.typehoon.translator import RustTypeTranslator
 from angr.sim_variable import (
-    SimComboRegisterVariable,
-    SimMemoryVariable,
     SimRegisterVariable,
     SimStackVariable,
     SimVariable,
@@ -70,9 +48,6 @@ if TYPE_CHECKING:
     from angr.analyses.typehoon.typevars import TypeConstraint
 
 l = logging.getLogger(name=__name__)
-
-# integer bounds that carry a signedness; the default bounds added at assignments are the unqualified IntN
-_QUALIFIED_INT_TYPES = (SInt8, UInt8, SInt16, UInt16, SInt32, UInt32, SInt64, UInt64)
 
 
 def _generic_name_of(op):
@@ -480,32 +455,11 @@ class VariableRecoveryFast(ForwardAnalysis, VariableRecoveryBase):  # pylint:dis
 
         # put a return address on the stack if necessary
         if self.project.arch.call_pushes_ret:
-            ret_addr_offset = self.project.arch.bytes
-            # find existing variable
-            ret_addr_var = next(
-                iter(
-                    v
-                    for v in internal_manager.find_variables_by_stack_offset(ret_addr_offset)
-                    if v.category == "return_address"
-                ),
-                None,
-            )
-            if ret_addr_var is None:
-                ret_addr_var = SimStackVariable(
-                    ret_addr_offset,
-                    self.project.arch.bytes,
-                    base="bp",
-                    name="ret_addr",
-                    region=self.function.addr,
-                    category="return_address",
-                    ident=internal_manager.next_variable_ident("stack"),
-                )
+            ret_addr_var = self._return_address_variable()
             ret_addr = claripy.BVS("ret_addr", self.project.arch.bits)
             ret_addr = state.annotate_with_variables(ret_addr, [(0, ret_addr_var)])
-            state.stack_region.store(
-                state.stack_addr_from_offset(ret_addr_offset), ret_addr, endness=self.project.arch.memory_endness
-            )
-            internal_manager.add_variable("stack", ret_addr_offset, ret_addr_var)
+            state.stack_store(ret_addr_var.offset, ret_addr, endness=self.project.arch.memory_endness)
+            internal_manager.add_variable("stack", ret_addr_var.offset, ret_addr_var)
 
         if self.project.arch.name.startswith("MIPS"):
             t9_offset, t9_size = self.project.arch.registers["t9"]
@@ -517,33 +471,7 @@ class VariableRecoveryFast(ForwardAnalysis, VariableRecoveryBase):  # pylint:dis
                 state.register_region.store(t9_offset, claripy.BVV(node.addr, t9_size * 8))
 
         if self._func_arg_vvars:
-            for arg_vvar, arg in self._func_arg_vvars.values():
-                if isinstance(arg, SimRegisterVariable):
-                    v = claripy.BVS("reg_arg", arg.bits)
-                    v = state.annotate_with_variables(v, [(0, arg)])
-                    arg_vvar_id = arg_vvar.varid
-                    if self.vvar_to_vvar:
-                        arg_vvar_id = self.vvar_to_vvar.get(arg_vvar_id, arg_vvar_id)
-                    self._ail_engine.vvar_region[arg_vvar_id] = v
-                    internal_manager.add_variable("register", arg.reg, arg)
-                elif isinstance(arg, SimStackVariable):
-                    v = claripy.BVS("stack_arg", arg.bits)
-                    v = state.annotate_with_variables(v, [(0, arg)])
-                    arg_vvar_id = arg_vvar.varid
-                    if self.vvar_to_vvar:
-                        arg_vvar_id = self.vvar_to_vvar.get(arg_vvar_id, arg_vvar_id)
-                    self._ail_engine.vvar_region[arg_vvar_id] = v
-                    internal_manager.add_variable("stack", arg.offset, arg)
-                elif isinstance(arg, SimComboRegisterVariable):
-                    v = claripy.BVS("combo_reg_arg", arg.bits)
-                    v = state.annotate_with_variables(v, [(0, arg)])
-                    arg_vvar_id = arg_vvar.varid
-                    if self.vvar_to_vvar:
-                        arg_vvar_id = self.vvar_to_vvar.get(arg_vvar_id, arg_vvar_id)
-                    self._ail_engine.vvar_region[arg_vvar_id] = v
-                    internal_manager.add_variable("register", arg.reg_offsets[0], arg)
-                else:
-                    raise TypeError(f"Unsupported function argument type {type(arg)}")
+            self._seed_argument_vvars(state, self._ail_engine.vvar_region, self._func_arg_vvars)
         elif self._func_args:
             for arg in self._func_args:
                 if isinstance(arg, SimRegisterVariable):
@@ -633,107 +561,8 @@ class VariableRecoveryFast(ForwardAnalysis, VariableRecoveryBase):  # pylint:dis
         for var, typevar_set in self.typevars._typevars.items():
             self.var_to_typevars[var] = typevar_set
 
-        # unify type variables for global variables
         assert self.type_constraints is not None
-        for var, typevars in self.var_to_typevars.items():
-            if len(typevars) > 1 and isinstance(var, SimMemoryVariable) and not isinstance(var, SimStackVariable):
-                sorted_typevars = sorted(typevars, key=lambda x: str(x))  # pylint:disable=unnecessary-lambda
-                for tv in sorted_typevars[1:]:
-                    self.type_constraints[self.func_typevar].add(Equivalence(sorted_typevars[0], tv))
-
-        # remove default constraints with size conflicts
-        for func_var in self.type_constraints:
-            var_to_subtyping: dict[TypeVariable, list[Subtype]] = defaultdict(list)
-            for constraint in self.type_constraints[func_var]:
-                if isinstance(constraint, Subtype) and isinstance(constraint.sub_type, TypeVariable):
-                    var_to_subtyping[constraint.sub_type].append(constraint)
-
-            for constraints in var_to_subtyping.values():
-                if len(constraints) <= 1:
-                    continue
-                default_subtyping_constraints = set()
-                has_nondefault_subtyping_constraints = False
-                for constraint in constraints:
-                    if isinstance(constraint.super_type, Int):
-                        default_subtyping_constraints.add(constraint)
-                    elif isinstance(constraint.super_type, DerivedTypeVariable) and constraint.super_type.labels:
-                        has_nondefault_subtyping_constraints = True
-                if has_nondefault_subtyping_constraints:
-                    self.type_constraints[func_var].difference_update(default_subtyping_constraints)
-
-            # Remove default Int upper bounds that conflict with Float lower bounds or Float equivalences.
-            # Collect variables that have Float lower bounds (Float <: tv) or are equivalent to Float (Float == tv).
-            float_vars: set[TypeVariable] = set()
-            for constraint in self.type_constraints[func_var]:
-                if isinstance(constraint, Subtype) and isinstance(constraint.sub_type, Float):
-                    if isinstance(constraint.super_type, TypeVariable):
-                        float_vars.add(constraint.super_type)
-                elif isinstance(constraint, Equivalence):
-                    if isinstance(constraint.type_a, Float) and isinstance(constraint.type_b, TypeVariable):
-                        float_vars.add(constraint.type_b)
-                    elif isinstance(constraint.type_b, Float) and isinstance(constraint.type_a, TypeVariable):
-                        float_vars.add(constraint.type_a)
-
-            if float_vars:
-                # A signed/unsigned integer upper bound only comes from an integer operation (a signed compare, a
-                # shift, a sign extension); the default bounds are unqualified. Such a variable reads the bits of any
-                # FP value copied into it, so it neither joins the float class through copies nor extends it.
-                int_evidence_vars: set[TypeVariable] = {
-                    tv
-                    for tv, cs in var_to_subtyping.items()
-                    if any(isinstance(c.super_type, _QUALIFIED_INT_TYPES) for c in cs)
-                }
-                # Expand float_vars through equivalence chains
-                changed = True
-                while changed:
-                    changed = False
-                    for constraint in self.type_constraints[func_var]:
-                        if isinstance(constraint, Equivalence):
-                            t1 = constraint.type_a if isinstance(constraint.type_a, TypeVariable) else None
-                            t2 = constraint.type_b if isinstance(constraint.type_b, TypeVariable) else None
-                            if t1 in float_vars and t2 is not None and t2 not in float_vars:
-                                float_vars.add(t2)
-                                changed = True
-                            elif t2 in float_vars and t1 is not None and t1 not in float_vars:
-                                float_vars.add(t1)
-                                changed = True
-                        elif isinstance(constraint, Subtype):
-                            # Propagate through subtype chains bidirectionally:
-                            # if a value in a subtype chain is float, all connected values are too.
-                            sub = constraint.sub_type if isinstance(constraint.sub_type, TypeVariable) else None
-                            sup = constraint.super_type if isinstance(constraint.super_type, TypeVariable) else None
-                            if sub in int_evidence_vars or sup in int_evidence_vars:
-                                continue
-                            if sub in float_vars and sup is not None and sup not in float_vars:
-                                float_vars.add(sup)
-                                changed = True
-                            elif sup in float_vars and sub is not None and sub not in float_vars:
-                                float_vars.add(sub)
-                                changed = True
-
-                # Remove tv <: Int_X for any tv in the float equivalence class
-                to_remove = set()
-                for tv in float_vars:
-                    for constraint in var_to_subtyping.get(tv, []):
-                        if isinstance(constraint.super_type, Int):
-                            to_remove.add(constraint)
-                # A copy between a float variable and an integer-evidenced one is a bit reinterpretation, not a
-                # subtyping relation (a value conversion would be a Convert); its edge must not flow float into the
-                # integer side.
-                if int_evidence_vars:
-                    for constraint in self.type_constraints[func_var]:
-                        if (
-                            isinstance(constraint, Subtype)
-                            and isinstance(constraint.sub_type, TypeVariable)
-                            and isinstance(constraint.super_type, TypeVariable)
-                            and (
-                                (constraint.sub_type in float_vars and constraint.super_type in int_evidence_vars)
-                                or (constraint.super_type in float_vars and constraint.sub_type in int_evidence_vars)
-                            )
-                        ):
-                            to_remove.add(constraint)
-                if to_remove:
-                    self.type_constraints[func_var].difference_update(to_remove)
+        self._finalize_type_constraints(self.var_to_typevars, self.type_constraints, self.func_typevar)
 
         self.variable_manager[self.function.addr].ret_val_size = self.ret_val_size
 
@@ -836,34 +665,6 @@ class VariableRecoveryFast(ForwardAnalysis, VariableRecoveryBase):  # pylint:dis
 
             if adjusted:
                 state.register_region.store(self.project.arch.sp_offset, sp_v)
-
-    def _parse_type_hints(self, type_hints: list[tuple[atoms.VirtualVariable | atoms.MemoryLocation, str]]) -> None:
-        self.vvar_type_hints = {}
-        for loc, type_hint_str in type_hints:
-            if isinstance(loc, atoms.VirtualVariable):
-                type_hint = self._parse_type_hint(type_hint_str)
-                if type_hint is not None:
-                    self.vvar_type_hints[loc.varid] = type_hint
-            # TODO: Handle other types of locations
-
-    def _parse_type_hint(self, type_hint_str: str) -> TypeConstant | None:
-        try:
-            ty = SIM_TYPE_COLLECTIONS["cpp::std"].get(type_hint_str)
-        except AngrMissingTypeError:
-            return None
-        ty = ty.with_arch(self.project.arch)
-        lifted = self.type_lifter.lift(ty)
-        return None if isinstance(lifted, (BottomType, TopType)) else lifted
-
-    def _collect_rust_type_hints(self, graph):
-        self.project.analyses.RustTypeHints(self.function, graph, variable_map=self._variable_map)
-        self.vvar_type_hints.update(self.project.kb.type_hints.get_type_hints(self.function.addr))
-
-    def _collect_go_type_hints(self, graph):
-        self.vvar_type_hints.update(
-            collect_call_result_hints(self.project, graph, self._variable_map, self.type_lifter)
-        )
-        self.vvar_type_hints.update(collect_closure_context_hints(self.project, self.function, graph, self.type_lifter))
 
 
 AnalysesHub.register_default("VariableRecoveryFast", VariableRecoveryFast)

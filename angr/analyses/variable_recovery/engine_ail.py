@@ -12,18 +12,16 @@ from angr.ailment.utils import is_lsb_extract, is_lsb_overwrite
 from angr.analyses.typehoon import typeconsts, typevars
 from angr.analyses.typehoon.translator import TypeTranslator
 from angr.engines.light.engine import SimEngineNostmtAIL, ail_binop_handler, ail_unop_handler
-from angr.errors import SimMemoryMissingError
 from angr.procedures.stubs.format_parser import FormatParser, FormatSpecifier, ScanfFormatParser
 from angr.sim_type import SimTypeBottom, SimTypeFunction, SimTypePointer
 from angr.sim_variable import SimStackVariable, SimVariable
-from angr.storage.memory_mixins.paged_memory.pages.multi_values import MultiValues
 from angr.utils.constants import MAX_ACCESS_SIZE
 from angr.utils.types import dereference_simtype_by_lib
 
 from .engine_base import RichR, SimEngineVRBase
 
 if TYPE_CHECKING:
-    from .variable_recovery_fast import VariableRecoveryFastState  # noqa: F401
+    from .variable_recovery_base import VariableRecoveryStateCore  # noqa: F401
 
 
 l = logging.getLogger(name=__name__)
@@ -38,8 +36,8 @@ _QUAD_FP_ARCHES = frozenset({"S390X"})
 
 
 class SimEngineVRAIL(
-    SimEngineNostmtAIL["VariableRecoveryFastState", RichR[claripy.ast.BV | claripy.ast.FP], None, None],
-    SimEngineVRBase["VariableRecoveryFastState", ailment.Block],
+    SimEngineNostmtAIL["VariableRecoveryStateCore", RichR[claripy.ast.BV | claripy.ast.FP], None, None],
+    SimEngineVRBase["VariableRecoveryStateCore", ailment.Block],
 ):
     """
     The engine for variable recovery on AIL.
@@ -139,15 +137,7 @@ class SimEngineVRAIL(
             )
 
             if variable is not None and isinstance(stmt.src, ailment.Expr.Phi):
-                # this is a phi node - we update variable manager's phi variable tracking
-                for _, vvar in stmt.src.src_and_vvars:
-                    if vvar is not None:
-                        r = self._read_from_vvar(vvar, expr=stmt.src, vvar_id=self._mapped_vvarid(vvar.varid))
-                        if r.variable is not None:
-                            pv = self.state.variable_manager[self.func_addr]._phi_variables
-                            if variable not in pv:
-                                pv[variable] = set()
-                            pv[variable].add(r.variable)
+                self._link_phi_sources(variable, stmt.src)
 
             if stmt.dst.was_stack and isinstance(stmt.dst.stack_offset, int):
                 # store it to the stack region in case it's directly referenced later
@@ -163,6 +153,22 @@ class SimEngineVRAIL(
                 "Unsupported dst type %s.",
                 getattr(stmt.dst, "kind", None) or type(stmt.dst).__name__,
             )
+
+    def _link_phi_source(self, variable: SimVariable, phi: ailment.Expr.Phi, vvar: ailment.Expr.VirtualVariable):
+        r = self._read_from_vvar(vvar, expr=phi, vvar_id=self._mapped_vvarid(vvar.varid))
+        if r.variable is not None:
+            pv = self.state.variable_manager[self.func_addr]._phi_variables
+            if variable not in pv:
+                pv[variable] = set()
+            pv[variable].add(r.variable)
+
+    def _link_phi_sources(self, variable: SimVariable, phi: ailment.Expr.Phi) -> None:
+        """
+        Record the variables of a phi node's sources as the sub-variables of the variable it defines.
+        """
+        for _, vvar in phi.src_and_vvars:
+            if vvar is not None:
+                self._link_phi_source(variable, phi, vvar)
 
     def _handle_stmt_WeakAssignment(self, stmt) -> None:
         src = self._expr(stmt.src)
@@ -515,18 +521,10 @@ class SimEngineVRAIL(
                     # hence, if arg_ty points to a struct whose size is larger than arg.size, we create a new
                     # stack variable and its type variable that represents the full struct variable on the
                     # stack.
-                    existing_variables = set()
                     arg_ty_basesize = arg_ty.basetype.size
-                    stack_addr = self.state.stack_addr_from_offset(stack_offset)
-                    try:
-                        vs: MultiValues = self.state.stack_region.load(stack_addr, 1)
-                        for values in vs.values():
-                            for value in values:
-                                existing_variables.update(
-                                    stack_var for o, stack_var in self.state.extract_variables(value) if o == 0
-                                )
-                    except SimMemoryMissingError:
-                        pass
+                    existing_variables = {
+                        stack_var for o, stack_var in self.state.stack_variables_at(stack_offset, 1) or () if o == 0
+                    }
 
                     if not existing_variables:
                         # create a new stack variable

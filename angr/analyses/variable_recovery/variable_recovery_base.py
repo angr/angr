@@ -14,22 +14,60 @@ from angr import ailment, claripy
 from angr.ailment.expression import BinaryOp, StackBaseOffset
 from angr.analyses.analysis import Analysis
 from angr.analyses.dominance_frontier import DominanceFrontier
-from angr.analyses.typehoon.typevars import TypeVariable, TypeVariableManager, TypeVariables
+from angr.analyses.typehoon.typeconsts import (
+    BottomType,
+    Float,
+    Int,
+    SInt8,
+    SInt16,
+    SInt32,
+    SInt64,
+    TopType,
+    TypeConstant,
+    UInt8,
+    UInt16,
+    UInt32,
+    UInt64,
+)
+from angr.analyses.typehoon.typevars import (
+    DerivedTypeVariable,
+    Equivalence,
+    Subtype,
+    TypeVariable,
+    TypeVariableManager,
+    TypeVariables,
+)
 from angr.claripy.annotation import Annotation
 from angr.codenode import CodeNode
-from angr.errors import AngrRuntimeError
+from angr.errors import AngrMissingTypeError, AngrRuntimeError, SimMemoryMissingError
+from angr.go.typehoon.hints import collect_call_result_hints, collect_closure_context_hints
 from angr.knowledge_plugins.functions.function import Function
-from angr.sim_variable import SimVariable
+from angr.knowledge_plugins.key_definitions import atoms
+from angr.procedures import SIM_TYPE_COLLECTIONS
+from angr.sim_variable import (
+    SimComboRegisterVariable,
+    SimMemoryVariable,
+    SimRegisterVariable,
+    SimStackVariable,
+    SimVariable,
+)
 from angr.storage.memory_mixins import MultiValuedMemory
+from angr.storage.memory_mixins.paged_memory.pages.multi_values import MultiValues
 from angr.utils.cowdict import DefaultChainMapCOW
 
 if TYPE_CHECKING:
+    from angr.analyses.decompiler.variable_map import VariableMap
+    from angr.analyses.typehoon.translator import TypeTranslator
+    from angr.analyses.typehoon.typevars import TypeConstraint
     from angr.knowledge_plugins.variables.variable_manager import VariableManagerInternal
     from angr.project import Project
     from angr.storage import SimMemoryObject
 
 
 l = logging.getLogger(name=__name__)
+
+# integer bounds that carry a signedness; the default bounds added at assignments are the unqualified IntN
+_QUALIFIED_INT_TYPES = (SInt8, UInt8, SInt16, UInt16, SInt32, UInt32, SInt64, UInt64)
 
 
 def parse_stack_pointer(sp):
@@ -81,8 +119,13 @@ class VariableAnnotation(Annotation):
 
 class VariableRecoveryBase(Analysis):
     """
-    The base class for VariableRecovery and VariableRecoveryFast.
+    The base class for VariableRecovery, VariableRecoveryFast and VariableRecoverySSA.
     """
+
+    # Subclasses that recover variables on AIL set these attributes
+    type_lifter: TypeTranslator
+    vvar_type_hints: dict[int, TypeConstant]
+    _variable_map: VariableMap | None
 
     def __init__(
         self,
@@ -201,10 +244,217 @@ class VariableRecoveryBase(Analysis):
                 varman.rebind_variable_records(single_byte_var, replacement)
                 varman._variables.discard(single_byte_var)
 
+    def _return_address_variable(self) -> SimStackVariable:
+        """
+        Get the stack variable of the return address. We create the variable if it does not exist.
+        """
+        internal_manager = self.variable_manager[self.function.addr]
+        ret_addr_offset = self.project.arch.bytes
+        # find existing variable
+        ret_addr_var = next(
+            iter(
+                v
+                for v in internal_manager.find_variables_by_stack_offset(ret_addr_offset)
+                if isinstance(v, SimStackVariable) and v.category == "return_address"
+            ),
+            None,
+        )
+        if ret_addr_var is None:
+            ret_addr_var = SimStackVariable(
+                ret_addr_offset,
+                self.project.arch.bytes,
+                base="bp",
+                name="ret_addr",
+                region=self.function.addr,
+                category="return_address",
+                ident=internal_manager.next_variable_ident("stack"),
+            )
+        return ret_addr_var
 
-class VariableRecoveryStateBase:
+    def _seed_argument_vvars(
+        self,
+        state: VariableRecoveryStateCore,
+        vvar_region: dict[int, Any],
+        func_arg_vvars: dict[int, tuple[ailment.Expr.VirtualVariable, SimVariable]],
+    ) -> None:
+        """
+        Map each argument virtual variable to its argument variable.
+        """
+        internal_manager = self.variable_manager[self.function.addr]
+        for arg_vvar, arg in func_arg_vvars.values():
+            if isinstance(arg, SimRegisterVariable):
+                v = claripy.BVS("reg_arg", arg.bits)
+                v = state.annotate_with_variables(v, [(0, arg)])
+                arg_vvar_id = arg_vvar.varid
+                if self.vvar_to_vvar:
+                    arg_vvar_id = self.vvar_to_vvar.get(arg_vvar_id, arg_vvar_id)
+                vvar_region[arg_vvar_id] = v
+                internal_manager.add_variable("register", arg.reg, arg)
+            elif isinstance(arg, SimStackVariable):
+                v = claripy.BVS("stack_arg", arg.bits)
+                v = state.annotate_with_variables(v, [(0, arg)])
+                arg_vvar_id = arg_vvar.varid
+                if self.vvar_to_vvar:
+                    arg_vvar_id = self.vvar_to_vvar.get(arg_vvar_id, arg_vvar_id)
+                vvar_region[arg_vvar_id] = v
+                internal_manager.add_variable("stack", arg.offset, arg)
+            elif isinstance(arg, SimComboRegisterVariable):
+                v = claripy.BVS("combo_reg_arg", arg.bits)
+                v = state.annotate_with_variables(v, [(0, arg)])
+                arg_vvar_id = arg_vvar.varid
+                if self.vvar_to_vvar:
+                    arg_vvar_id = self.vvar_to_vvar.get(arg_vvar_id, arg_vvar_id)
+                vvar_region[arg_vvar_id] = v
+                internal_manager.add_variable("register", arg.reg_offsets[0], arg)
+            else:
+                raise TypeError(f"Unsupported function argument type {type(arg)}")
+
+    def _parse_type_hints(self, type_hints: list[tuple[atoms.VirtualVariable | atoms.MemoryLocation, str]]) -> None:
+        self.vvar_type_hints = {}
+        for loc, type_hint_str in type_hints:
+            if isinstance(loc, atoms.VirtualVariable):
+                type_hint = self._parse_type_hint(type_hint_str)
+                if type_hint is not None:
+                    self.vvar_type_hints[loc.varid] = type_hint
+            # TODO: Handle other types of locations
+
+    def _parse_type_hint(self, type_hint_str: str) -> TypeConstant | None:
+        try:
+            ty = SIM_TYPE_COLLECTIONS["cpp::std"].get(type_hint_str)
+        except AngrMissingTypeError:
+            return None
+        ty = ty.with_arch(self.project.arch)
+        lifted = self.type_lifter.lift(ty)
+        return None if isinstance(lifted, (BottomType, TopType)) else lifted
+
+    def _collect_rust_type_hints(self, graph):
+        self.project.analyses.RustTypeHints(self.function, graph, variable_map=self._variable_map)
+        self.vvar_type_hints.update(self.project.kb.type_hints.get_type_hints(self.function.addr))
+
+    def _collect_go_type_hints(self, graph):
+        self.vvar_type_hints.update(
+            collect_call_result_hints(self.project, graph, self._variable_map, self.type_lifter)
+        )
+        self.vvar_type_hints.update(collect_closure_context_hints(self.project, self.function, graph, self.type_lifter))
+
+    @staticmethod
+    def _finalize_type_constraints(
+        var_to_typevars: dict[SimVariable, set[TypeVariable]],
+        type_constraints: dict[TypeVariable, set[TypeConstraint]],
+        func_typevar: TypeVariable,
+    ) -> None:
+        """
+        Unify the type variables of each global variable, and remove the default integer bounds that conflict with
+        other type constraints.
+        """
+        # unify type variables for global variables
+        for var, typevars in var_to_typevars.items():
+            if len(typevars) > 1 and isinstance(var, SimMemoryVariable) and not isinstance(var, SimStackVariable):
+                sorted_typevars = sorted(typevars, key=lambda x: str(x))  # pylint:disable=unnecessary-lambda
+                for tv in sorted_typevars[1:]:
+                    type_constraints[func_typevar].add(Equivalence(sorted_typevars[0], tv))
+
+        # remove default constraints with size conflicts
+        for func_constraints in type_constraints.values():
+            var_to_subtyping: dict[TypeVariable, list[Subtype]] = defaultdict(list)
+            for constraint in func_constraints:
+                if isinstance(constraint, Subtype) and isinstance(constraint.sub_type, TypeVariable):
+                    var_to_subtyping[constraint.sub_type].append(constraint)
+
+            for constraints in var_to_subtyping.values():
+                if len(constraints) <= 1:
+                    continue
+                default_subtyping_constraints = set()
+                has_nondefault_subtyping_constraints = False
+                for constraint in constraints:
+                    if isinstance(constraint.super_type, Int):
+                        default_subtyping_constraints.add(constraint)
+                    elif isinstance(constraint.super_type, DerivedTypeVariable) and constraint.super_type.labels:
+                        has_nondefault_subtyping_constraints = True
+                if has_nondefault_subtyping_constraints:
+                    func_constraints.difference_update(default_subtyping_constraints)
+
+            # Remove default Int upper bounds that conflict with Float lower bounds or Float equivalences.
+            # Collect variables that have Float lower bounds (Float <: tv) or are equivalent to Float (Float == tv).
+            float_vars: set[TypeVariable] = set()
+            for constraint in func_constraints:
+                if isinstance(constraint, Subtype) and isinstance(constraint.sub_type, Float):
+                    if isinstance(constraint.super_type, TypeVariable):
+                        float_vars.add(constraint.super_type)
+                elif isinstance(constraint, Equivalence):
+                    if isinstance(constraint.type_a, Float) and isinstance(constraint.type_b, TypeVariable):
+                        float_vars.add(constraint.type_b)
+                    elif isinstance(constraint.type_b, Float) and isinstance(constraint.type_a, TypeVariable):
+                        float_vars.add(constraint.type_a)
+
+            if float_vars:
+                # A signed/unsigned integer upper bound only comes from an integer operation (a signed compare, a
+                # shift, a sign extension); the default bounds are unqualified. Such a variable reads the bits of any
+                # FP value copied into it, so it neither joins the float class through copies nor extends it.
+                int_evidence_vars: set[TypeVariable] = {
+                    tv
+                    for tv, cs in var_to_subtyping.items()
+                    if any(isinstance(c.super_type, _QUALIFIED_INT_TYPES) for c in cs)
+                }
+                # Expand float_vars through equivalence chains
+                changed = True
+                while changed:
+                    changed = False
+                    for constraint in func_constraints:
+                        if isinstance(constraint, Equivalence):
+                            t1 = constraint.type_a if isinstance(constraint.type_a, TypeVariable) else None
+                            t2 = constraint.type_b if isinstance(constraint.type_b, TypeVariable) else None
+                            if t1 in float_vars and t2 is not None and t2 not in float_vars:
+                                float_vars.add(t2)
+                                changed = True
+                            elif t2 in float_vars and t1 is not None and t1 not in float_vars:
+                                float_vars.add(t1)
+                                changed = True
+                        elif isinstance(constraint, Subtype):
+                            # Propagate through subtype chains bidirectionally:
+                            # if a value in a subtype chain is float, all connected values are too.
+                            sub = constraint.sub_type if isinstance(constraint.sub_type, TypeVariable) else None
+                            sup = constraint.super_type if isinstance(constraint.super_type, TypeVariable) else None
+                            if sub in int_evidence_vars or sup in int_evidence_vars:
+                                continue
+                            if sub in float_vars and sup is not None and sup not in float_vars:
+                                float_vars.add(sup)
+                                changed = True
+                            elif sup in float_vars and sub is not None and sub not in float_vars:
+                                float_vars.add(sub)
+                                changed = True
+
+                # Remove tv <: Int_X for any tv in the float equivalence class
+                to_remove = set()
+                for tv in float_vars:
+                    for constraint in var_to_subtyping.get(tv, []):
+                        if isinstance(constraint.super_type, Int):
+                            to_remove.add(constraint)
+                # A copy between a float variable and an integer-evidenced one is a bit reinterpretation, not a
+                # subtyping relation (a value conversion would be a Convert); its edge must not flow float into the
+                # integer side.
+                if int_evidence_vars:
+                    for constraint in func_constraints:
+                        if (
+                            isinstance(constraint, Subtype)
+                            and isinstance(constraint.sub_type, TypeVariable)
+                            and isinstance(constraint.super_type, TypeVariable)
+                            and (
+                                (constraint.sub_type in float_vars and constraint.super_type in int_evidence_vars)
+                                or (constraint.super_type in float_vars and constraint.sub_type in int_evidence_vars)
+                            )
+                        ):
+                            to_remove.add(constraint)
+                if to_remove:
+                    func_constraints.difference_update(to_remove)
+
+
+class VariableRecoveryStateCore:
     """
     The base abstract state for variable recovery analysis.
+
+    This class handles stack addresses, variable annotations and type constraints.
+    Subclasses implement the stack store, the register store and the global store.
     """
 
     _tops = {}
@@ -218,13 +468,9 @@ class VariableRecoveryStateBase:
         project: Project,
         *,
         tv_manager: TypeVariableManager,
-        stack_region=None,
-        register_region=None,
-        global_region=None,
         typevars=None,
         type_constraints=None,
         func_typevar=None,
-        delayed_type_constraints=None,
         stack_offset_typevars=None,
     ):
         self.block_addr = block_addr
@@ -234,73 +480,76 @@ class VariableRecoveryStateBase:
         self.project = project
         self.tv_manager = tv_manager
 
-        if stack_region is not None:
-            self.stack_region: MultiValuedMemory = stack_region
-            self.stack_region._phi_maker = self._make_phi_variable
-        else:
-            self.stack_region: MultiValuedMemory = MultiValuedMemory(
-                memory_id="mem",
-                top_func=self.top,
-                is_top_func=self.is_top,
-                phi_maker=self._make_phi_variable,
-                skip_missing_values_during_merging=True,
-                page_kwargs={"mo_cmp": self._mo_cmp},
-            )
-        self.stack_region.set_state(self)
-
-        if register_region is not None:
-            self.register_region: MultiValuedMemory = register_region
-            self.register_region._phi_maker = self._make_phi_variable
-        else:
-            self.register_region: MultiValuedMemory = MultiValuedMemory(
-                memory_id="reg",
-                top_func=self.top,
-                is_top_func=self.is_top,
-                phi_maker=self._make_phi_variable,
-                skip_missing_values_during_merging=True,
-                page_kwargs={"mo_cmp": self._mo_cmp},
-            )
-        self.register_region.set_state(self)
-
-        if global_region is not None:
-            self.global_region: MultiValuedMemory = global_region
-            self.global_region._phi_maker = self._make_phi_variable
-        else:
-            self.global_region: MultiValuedMemory = MultiValuedMemory(
-                memory_id="mem",
-                top_func=self.top,
-                is_top_func=self.is_top,
-                phi_maker=self._make_phi_variable,
-                skip_missing_values_during_merging=True,
-                page_kwargs={"mo_cmp": self._mo_cmp},
-            )
-        self.global_region.set_state(self)
-
-        # Used during merging
-        self.successor_block_addr: int | None = None
-        self.phi_variables: dict[SimVariable, SimVariable] = {}
-
         self.typevars = TypeVariables() if typevars is None else typevars
         self.type_constraints = defaultdict(set) if type_constraints is None else type_constraints
         self.func_typevar = func_typevar
-        self.delayed_type_constraints = (
-            DefaultChainMapCOW(default_factory=set, collapse_threshold=25)
-            if delayed_type_constraints is None
-            else delayed_type_constraints
-        )
         self.stack_offset_typevars: dict[int, TypeVariable] = (
             {} if stack_offset_typevars is None else stack_offset_typevars
         )
 
-    def _get_weakref(self):
-        return weakref.proxy(self)
+    #
+    # Stores
+    #
+
+    def stack_variables_at(
+        self, stack_offset: int, size: int, endness: str | None = None
+    ) -> list[tuple[int, SimVariable]] | None:
+        """
+        :return:    The variables and their offsets that are stored in `size` bytes at a stack offset, or None if
+                    stored values do not cover all bytes.
+        """
+        raise NotImplementedError
+
+    def stack_store(self, stack_offset: int, data: claripy.ast.BV | claripy.ast.FP, endness: str | None = None) -> None:
+        """
+        Store a value with variable annotations at a stack offset.
+        """
+        raise NotImplementedError
+
+    def stack_pin(self, stack_offset: int, variable: SimVariable, keep_existing: bool) -> None:
+        """
+        Store a variable at the byte of a stack offset.
+
+        :param keep_existing:   True to keep the value that is already stored at the byte.
+        """
+        raise NotImplementedError
+
+    def register_load(self, offset: int, size: int, endness: str | None = None) -> MultiValues | None:
+        """
+        :return:    The values that are stored in a register, or None if the register does not have any.
+        """
+        raise NotImplementedError
+
+    def register_store(self, offset: int, data: claripy.ast.BV | MultiValues) -> None:
+        raise NotImplementedError
+
+    def global_variables_at(
+        self, addr: int, size: int, endness: str | None = None
+    ) -> list[tuple[int, SimVariable]] | None:
+        """
+        :return:    The variables and their offsets that are stored in `size` bytes at a global address, or None if
+                    stored values do not cover all bytes.
+        """
+        raise NotImplementedError
+
+    def global_store(self, addr: int, data: claripy.ast.BV | claripy.ast.FP, endness: str | None = None) -> None:
+        raise NotImplementedError
+
+    def release_delayed_type_constraints(self, variable: SimVariable) -> None:
+        """
+        Add the type constraints that were delayed until `variable` is used.
+        """
+
+    #
+    # Utils
+    #
 
     @staticmethod
     def top(bits) -> claripy.ast.BV:
-        if bits in VariableRecoveryStateBase._tops:
-            return VariableRecoveryStateBase._tops[bits]
+        if bits in VariableRecoveryStateCore._tops:
+            return VariableRecoveryStateCore._tops[bits]
         r = claripy.BVS("top", bits, explicit_name=True)
-        VariableRecoveryStateBase._tops[bits] = r
+        VariableRecoveryStateCore._tops[bits] = r
         return r
 
     @staticmethod
@@ -351,14 +600,14 @@ class VariableRecoveryStateBase:
         elif addr.op == "__add__":
             arg_offsets = []
             for arg in cast(list[claripy.ast.BV], addr.args):
-                arg_offset = VariableRecoveryStateBase._get_stack_offset(arg)
+                arg_offset = VariableRecoveryStateCore._get_stack_offset(arg)
                 if arg_offset is None:
                     return None
                 arg_offsets.append(arg_offset)
             r = sum(arg_offsets)
         elif addr.op == "__sub__":
-            r1 = VariableRecoveryStateBase._get_stack_offset(cast(claripy.ast.BV, addr.args[0]))
-            r2 = VariableRecoveryStateBase._get_stack_offset(cast(claripy.ast.BV, addr.args[1]))
+            r1 = VariableRecoveryStateCore._get_stack_offset(cast(claripy.ast.BV, addr.args[0]))
+            r2 = VariableRecoveryStateCore._get_stack_offset(cast(claripy.ast.BV, addr.args[1]))
             if r1 is None or r2 is None:
                 return None
             r = r1 - r2
@@ -366,7 +615,7 @@ class VariableRecoveryStateBase:
 
     def get_stack_offset(self, addr: claripy.ast.Bits) -> int | None:
         if "stack_base" in addr.variables:
-            val = VariableRecoveryStateBase._get_stack_offset(addr)
+            val = VariableRecoveryStateCore._get_stack_offset(addr)
             if val is None:
                 return None
 
@@ -400,33 +649,12 @@ class VariableRecoveryStateBase:
         return self.function.addr
 
     @property
-    def dominance_frontiers(self):
-        return self._analysis._dominance_frontiers
-
-    @property
     def variable_manager(self):
         return self._analysis.variable_manager
 
     @property
     def global_variable_manager(self) -> VariableManagerInternal:
         return self._analysis.global_variable_manager
-
-    @property
-    def variables(self):
-        for ro in self.stack_region:
-            yield from ro.internal_objects
-        for ro in self.register_region:
-            yield from ro.internal_objects
-
-    def get_variable_definitions(self, block_addr):
-        """
-        Get variables that are defined at the specified block.
-
-        :param int block_addr:  Address of the block.
-        :return:                A set of variables.
-        """
-
-        return self._analysis.get_variable_definitions(block_addr)
 
     def add_type_constraint(self, constraint):
         """
@@ -448,6 +676,183 @@ class VariableRecoveryStateBase:
         """
 
         self.type_constraints[func_typevar].add(constraint)
+
+
+class VariableRecoveryStateBase(VariableRecoveryStateCore):
+    """
+    The base abstract state for flow-sensitive variable recovery analyses. This state stores values in multi-valued
+    memory regions. We copy the regions for each block and merge the regions where paths merge.
+    """
+
+    def __init__(
+        self,
+        block_addr: int,
+        analysis: VariableRecoveryBase,
+        arch: archinfo.Arch,
+        func: Function,
+        project: Project,
+        *,
+        tv_manager: TypeVariableManager,
+        stack_region=None,
+        register_region=None,
+        global_region=None,
+        typevars=None,
+        type_constraints=None,
+        func_typevar=None,
+        delayed_type_constraints=None,
+        stack_offset_typevars=None,
+    ):
+        super().__init__(
+            block_addr,
+            analysis,
+            arch,
+            func,
+            project,
+            tv_manager=tv_manager,
+            typevars=typevars,
+            type_constraints=type_constraints,
+            func_typevar=func_typevar,
+            stack_offset_typevars=stack_offset_typevars,
+        )
+
+        if stack_region is not None:
+            self.stack_region: MultiValuedMemory = stack_region
+            self.stack_region._phi_maker = self._make_phi_variable
+        else:
+            self.stack_region: MultiValuedMemory = MultiValuedMemory(
+                memory_id="mem",
+                top_func=self.top,
+                is_top_func=self.is_top,
+                phi_maker=self._make_phi_variable,
+                skip_missing_values_during_merging=True,
+                page_kwargs={"mo_cmp": self._mo_cmp},
+            )
+        self.stack_region.set_state(self)
+
+        if register_region is not None:
+            self.register_region: MultiValuedMemory = register_region
+            self.register_region._phi_maker = self._make_phi_variable
+        else:
+            self.register_region: MultiValuedMemory = MultiValuedMemory(
+                memory_id="reg",
+                top_func=self.top,
+                is_top_func=self.is_top,
+                phi_maker=self._make_phi_variable,
+                skip_missing_values_during_merging=True,
+                page_kwargs={"mo_cmp": self._mo_cmp},
+            )
+        self.register_region.set_state(self)
+
+        if global_region is not None:
+            self.global_region: MultiValuedMemory = global_region
+            self.global_region._phi_maker = self._make_phi_variable
+        else:
+            self.global_region: MultiValuedMemory = MultiValuedMemory(
+                memory_id="mem",
+                top_func=self.top,
+                is_top_func=self.is_top,
+                phi_maker=self._make_phi_variable,
+                skip_missing_values_during_merging=True,
+                page_kwargs={"mo_cmp": self._mo_cmp},
+            )
+        self.global_region.set_state(self)
+
+        # Used during merging
+        self.successor_block_addr: int | None = None
+        self.phi_variables: dict[SimVariable, SimVariable] = {}
+
+        self.delayed_type_constraints = (
+            DefaultChainMapCOW(default_factory=set, collapse_threshold=25)
+            if delayed_type_constraints is None
+            else delayed_type_constraints
+        )
+
+    def _get_weakref(self):
+        return weakref.proxy(self)
+
+    #
+    # Stores
+    #
+
+    def _variables_in(self, values: MultiValues) -> list[tuple[int, SimVariable]]:
+        return [av for vs in values.values() for v in vs for av in self.extract_variables(v)]
+
+    def stack_variables_at(
+        self, stack_offset: int, size: int, endness: str | None = None
+    ) -> list[tuple[int, SimVariable]] | None:
+        try:
+            values = self.stack_region.load(self.stack_addr_from_offset(stack_offset), size=size, endness=endness)
+        except SimMemoryMissingError:
+            return None
+        return self._variables_in(values)
+
+    def stack_store(self, stack_offset: int, data: claripy.ast.BV | claripy.ast.FP, endness: str | None = None) -> None:
+        self.stack_region.store(self.stack_addr_from_offset(stack_offset), data, endness=endness)
+
+    def stack_pin(self, stack_offset: int, variable: SimVariable, keep_existing: bool) -> None:
+        stack_addr = self.stack_addr_from_offset(stack_offset)
+        values: MultiValues | None = None
+        if keep_existing:
+            try:
+                values = self.stack_region.load(stack_addr, size=1)
+            except SimMemoryMissingError:
+                values = None
+        if values is None:
+            top = self.annotate_with_variables(self.top(self.arch.byte_width), [(0, variable)])
+            values = MultiValues(top)
+        self.stack_region.store(stack_addr, values)
+
+    def register_load(self, offset: int, size: int, endness: str | None = None) -> MultiValues | None:
+        try:
+            return self.register_region.load(offset, size=size, endness=endness)
+        except SimMemoryMissingError:
+            return None
+
+    def register_store(self, offset: int, data: claripy.ast.BV | MultiValues) -> None:
+        self.register_region.store(offset, data)
+
+    def global_variables_at(
+        self, addr: int, size: int, endness: str | None = None
+    ) -> list[tuple[int, SimVariable]] | None:
+        try:
+            values = self.global_region.load(addr, size=size, endness=endness)
+        except SimMemoryMissingError:
+            return None
+        return self._variables_in(values)
+
+    def global_store(self, addr: int, data: claripy.ast.BV | claripy.ast.FP, endness: str | None = None) -> None:
+        self.global_region.store(addr, data, endness=endness)
+
+    def release_delayed_type_constraints(self, variable: SimVariable) -> None:
+        if variable in self.delayed_type_constraints:
+            for constraint in self.delayed_type_constraints[variable]:
+                self.add_type_constraint(constraint)
+            self.delayed_type_constraints.pop(variable)
+
+    #
+    # Properties
+    #
+
+    @property
+    def dominance_frontiers(self):
+        return self._analysis._dominance_frontiers
+
+    @property
+    def variables(self):
+        for ro in self.stack_region:
+            yield from ro.internal_objects
+        for ro in self.register_region:
+            yield from ro.internal_objects
+
+    def get_variable_definitions(self, block_addr):
+        """
+        Get variables that are defined at the specified block.
+
+        :param int block_addr:  Address of the block.
+        :return:                A set of variables.
+        """
+
+        return self._analysis.get_variable_definitions(block_addr)
 
     def downsize(self) -> None:
         """

@@ -1,17 +1,15 @@
 from __future__ import annotations
 
-import contextlib
 import logging
 from typing import Any, Generic, TypeVar, cast
 
 from angr import ailment, claripy
 from angr.analyses.typehoon import typeconsts, typevars
 from angr.analyses.typehoon.typevars import AddN, DerivedTypeVariable, Load, Store, SubN, TypeVariable
-from angr.analyses.variable_recovery.variable_recovery_base import VariableRecoveryStateBase
+from angr.analyses.variable_recovery.variable_recovery_base import VariableRecoveryStateCore
 from angr.code_location import CodeLocation
 from angr.engines.light import ArithmeticExpression, SimEngineLight
 from angr.engines.light.engine import BlockProtocol
-from angr.errors import SimMemoryMissingError
 from angr.sim_variable import (
     SimComboRegisterVariable,
     SimConstantVariable,
@@ -65,7 +63,7 @@ class RichR(Generic[RichRT_co]):  # noqa: UP046
         return f"R{{{self.data!r}}}"
 
 
-class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockProtocol](
+class SimEngineVRBase[VRStateType: VariableRecoveryStateCore, BlockType: BlockProtocol](
     SimEngineLight[VRStateType, RichR[claripy.ast.BV | claripy.ast.FP], BlockType, None],
 ):
     """
@@ -182,22 +180,12 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
             if existing_vars:
                 variable, _ = existing_vars[0]
 
-            vs = None
             if stack_offset is not None:
-                stack_addr = self.state.stack_addr_from_offset(stack_offset)
+                keep_existing = variable is None
                 if variable is None:
                     # TODO: how to determine the size for a lea?
-                    try:
-                        vs: MultiValues | None = self.state.stack_region.load(stack_addr, size=1)
-                    except SimMemoryMissingError:
-                        vs = None
-
-                    if vs is not None:
-                        # extract variables
-                        for values in vs.values():
-                            for v in values:
-                                for var_stack_offset, var in self.state.extract_variables(v):
-                                    existing_vars.append((var, var_stack_offset))
+                    for var_stack_offset, var in self.state.stack_variables_at(stack_offset, 1) or ():
+                        existing_vars.append((var, var_stack_offset))
 
                     if not existing_vars:
                         existing_vars = [(v, 0) for v in variable_manager.find_variables_by_stack_offset(stack_offset)]
@@ -221,11 +209,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
                         variable = next(iter(existing_vars))[0]
 
                 # write the variable back to stack
-                if vs is None:
-                    top = self.state.top(self.project.arch.byte_width)
-                    top = self.state.annotate_with_variables(top, [(0, variable)])
-                    vs = MultiValues(top)
-                self.state.stack_region.store(stack_addr, vs)
+                self.state.stack_pin(stack_offset, variable, keep_existing)
 
         elif self.state.is_global_variable_address(data):
             # this is probably an address for a global variable
@@ -332,7 +316,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
         ):
             # only store the value. don't worry about variables.
             v = MultiValues(richr.data)
-            self.state.register_region.store(offset, v)
+            self.state.register_store(offset, v)
             return
 
         codeloc: CodeLocation = self._codeloc()
@@ -354,15 +338,11 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
         if not existing_vars:
             # next check if we are overwriting *part* of an existing variable that is not an input variable
             addr_and_variables = set()
-            try:
-                vs: MultiValues = self.state.register_region.load(
-                    offset, size=size, endness=self.project.arch.register_endness
-                )
+            vs = self.state.register_load(offset, size, endness=self.project.arch.register_endness)
+            if vs is not None:
                 for values in vs.values():
                     for value in values:
                         addr_and_variables.update(self.state.extract_variables(value))
-            except SimMemoryMissingError:
-                pass
             input_vars = self.state.variable_manager[self.func_addr].input_variables()
             existing_vars = {
                 (av[1], av[0]) for av in addr_and_variables if av[1] not in input_vars and av[1].size > size
@@ -382,7 +362,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
         # FIXME: The offset does not have to be 0
         annotated_data = self.state.annotate_with_variables(data, [(0, variable)])
         v = MultiValues(annotated_data)
-        self.state.register_region.store(offset, v)
+        self.state.register_store(offset, v)
         # register with the variable manager
         self.state.variable_manager[self.func_addr].write_to(variable, None, codeloc, atom=dst, overwrite=False)
 
@@ -523,8 +503,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
 
         if vvar.was_stack:
             # shove it on the stack so we can get it back later by reference
-            stack_addr = self.state.stack_addr_from_offset(vvar.stack_offset)
-            self.state.stack_region.store(stack_addr, annotated_data)
+            self.state.stack_store(vvar.stack_offset, annotated_data)
 
         if richr.typevar is not None and variable.size == vvar.size:
             if not self.state.typevars.has_type_variable_for(variable):
@@ -658,21 +637,13 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
                 # we don't write more than 256 bytes to the stack at a time for performance reasons
                 expr = expr[expr.size() - 1 : expr.size() - 1024]
             expr = self.state.annotate_with_variables(expr, [(variable_offset or 0, variable)])
-            stack_addr = self.state.stack_addr_from_offset(stack_offset)
-            self.state.stack_region.store(stack_addr, expr, endness=endness)
+            self.state.stack_store(stack_offset, expr, endness=endness)
 
             codeloc = CodeLocation(
                 self.block.addr, self.stmt_idx, ins_addr=self.ins_addr, block_idx=getattr(self.block, "idx", None)
             )
 
-            addr_and_variables = set()
-            try:
-                vs: MultiValues = self.state.stack_region.load(stack_addr, size, endness=endness)
-                for values in vs.values():
-                    for value in values:
-                        addr_and_variables.update(self.state.extract_variables(value))
-            except SimMemoryMissingError:
-                pass
+            addr_and_variables = set(self.state.stack_variables_at(stack_offset, size, endness=endness) or ())
 
             for var_offset, var in addr_and_variables:
                 offset_into_var = var_offset
@@ -746,25 +717,22 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
         )
 
         if abs_addr is not None:
-            self.state.global_region.store(
+            self.state.global_store(
                 addr, data_expr, endness=self.project.arch.memory_endness if stmt is None else stmt.endness
             )
 
         codeloc = CodeLocation(
             self.block.addr, self.stmt_idx, ins_addr=self.ins_addr, block_idx=getattr(self.block, "idx", None)
         )
-        values: MultiValues | None = None
+        stored_vars: list[tuple[int, SimVariable]] | None = None
         if abs_addr is not None:
-            with contextlib.suppress(SimMemoryMissingError):
-                values = self.state.global_region.load(
-                    abs_addr, size=size, endness=self.project.arch.memory_endness if stmt is None else stmt.endness
-                )
+            stored_vars = self.state.global_variables_at(
+                abs_addr, size, endness=self.project.arch.memory_endness if stmt is None else stmt.endness
+            )
 
-        if values is not None:
-            for vs in values.values():
-                for v in vs:
-                    for var_offset, var in self.state.extract_variables(v):
-                        variable_manager.write_to(var, var_offset, codeloc, atom=stmt)
+        if stored_vars is not None:
+            for var_offset, var in stored_vars:
+                variable_manager.write_to(var, var_offset, codeloc, atom=stmt)
         else:
             for var, var_offset in existing_vars:
                 variable_manager.write_to(var, var_offset, codeloc, atom=stmt)
@@ -880,27 +848,17 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
                     concrete_offset = stack_offset
                     dynamic_offset = None
 
+                stored_vars: list[tuple[int, SimVariable]] | None = None
                 if concrete_offset is not None:
-                    try:
-                        values: MultiValues | None = self.state.stack_region.load(
-                            self.state.stack_addr_from_offset(concrete_offset),
-                            size=size,
-                            endness=self.project.arch.memory_endness,
-                        )
-
-                    except SimMemoryMissingError:
-                        values = None
-                else:
-                    values = None
+                    stored_vars = self.state.stack_variables_at(
+                        concrete_offset, size, endness=self.project.arch.memory_endness
+                    )
 
                 all_vars: set[tuple[int, SimVariable]] = set()
-                if values:
-                    for vs in values.values():
-                        for v in vs:
-                            for _, var_ in self.state.extract_variables(v):
-                                if isinstance(var_, SimStackVariable):
-                                    var_offset = stack_offset - var_.offset
-                                    all_vars.add((var_offset, var_))
+                for _, var_ in stored_vars or ():
+                    if isinstance(var_, SimStackVariable):
+                        var_offset = stack_offset - var_.offset
+                        all_vars.add((var_offset, var_))
 
                 if not all_vars and concrete_offset is not None:
                     variables = self.state.variable_manager[self.func_addr].find_variables_by_stack_offset(
@@ -920,8 +878,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
                     for variable in variables:
                         v = self.state.top(size * self.project.arch.byte_width)
                         v = self.state.annotate_with_variables(v, [(0, variable)])
-                        stack_addr = self.state.stack_addr_from_offset(concrete_offset)
-                        self.state.stack_region.store(stack_addr, v, endness=self.project.arch.memory_endness)
+                        self.state.stack_store(concrete_offset, v, endness=self.project.arch.memory_endness)
 
                     all_vars = {(0, variable) for variable in variables}
 
@@ -957,10 +914,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
 
                 if var.size == size:
                     # add delayed type constraints
-                    if var in self.state.delayed_type_constraints:
-                        for constraint in self.state.delayed_type_constraints[var]:
-                            self.state.add_type_constraint(constraint)
-                        self.state.delayed_type_constraints.pop(var)
+                    self.state.release_delayed_type_constraints(var)
 
                     # create type constraints
                     if not self.state.typevars.has_type_variable_for(var):
@@ -1164,10 +1118,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
 
         codeloc = self._codeloc()
 
-        try:
-            values: MultiValues | None = self.state.register_region.load(offset, size=size)
-        except SimMemoryMissingError:
-            values = None
+        values = self.state.register_load(offset, size)
 
         if offset in (self.project.arch.sp_offset, self.project.arch.ip_offset):
             # load values. don't worry about variables
@@ -1201,7 +1152,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
                 else:
                     variable = next(iter(existing_vars))[0]
                 value = self.state.annotate_with_variables(value, [(0, variable)])
-            self.state.register_region.store(offset, value)
+            self.state.register_store(offset, value)
             value_list = [{value}]
         else:
             value_list = list(values.values())
@@ -1228,10 +1179,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
                 var = next(iter(variable_set))
 
                 # add delayed type constraints
-                if var in self.state.delayed_type_constraints:
-                    for constraint in self.state.delayed_type_constraints[var]:
-                        self.state.add_type_constraint(constraint)
-                    self.state.delayed_type_constraints.pop(var)
+                self.state.release_delayed_type_constraints(var)
 
                 if var not in self.state.typevars:
                     typevar = self.tv_manager.new_tv()
@@ -1382,10 +1330,7 @@ class SimEngineVRBase[VRStateType: VariableRecoveryStateBase, BlockType: BlockPr
                 var = next(iter(variable_set))
 
                 # add delayed type constraints
-                if var in self.state.delayed_type_constraints:
-                    for constraint in self.state.delayed_type_constraints[var]:
-                        self.state.add_type_constraint(constraint)
-                    self.state.delayed_type_constraints.pop(var)
+                self.state.release_delayed_type_constraints(var)
 
                 if var not in self.state.typevars:
                     typevar = self.tv_manager.new_tv()
