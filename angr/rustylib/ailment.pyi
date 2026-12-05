@@ -621,13 +621,6 @@ class Atom(Expression):
 class Op(Expression):
     """isinstance-only union marker for op-shaped expressions."""
 
-    @property
-    def op(self) -> str:
-        """UnaryOp.op / BinaryOp.op / Call.op (== "call") / DirtyExpression.op / VEXCCallExpression.op (== callee) / Let.op (== "let") / Macro.op + FunctionLikeMacro.op (== "call")"""
-    @property
-    def verbose_op(self) -> str:
-        """``verbose_op`` -- defaults to ``op`` for the regular operator variants (UnaryOp / BinaryOp / Convert / Reinterpret) so callers that look up an op-handler via ``mapping[expr.verbose_op]`` find a match regardless of variant. A signed (non-floating-point) BinaryOp carries an ``s`` suffix (``CmpLEs``), as the Python classes did before the port."""
-
 # --- Atom subclasses -------------------------------------------------------
 
 class Const(Atom):
@@ -758,11 +751,6 @@ class Phi(Atom):
     """Phi.src_and_vvars  Returns a Python list of ``((src_addr, src_idx), vvar)`` tuples. The ``vvar`` slot is a ``VirtualVariable`` Expression (or ``None``)."""
 
     src_and_vvars: Sequence[tuple[tuple[int, int] | None, VirtualVariable | None]]
-    @property
-    def op(self) -> str: ...
-    @property
-    def verbose_op(self) -> str:
-        """``verbose_op`` -- defaults to ``op`` for the regular operator variants (UnaryOp / BinaryOp / Convert / Reinterpret) so callers that look up an op-handler via ``mapping[expr.verbose_op]`` find a match regardless of variant. A signed (non-floating-point) BinaryOp carries an ``s`` suffix (``CmpLEs``), as the Python classes did before the port."""
     def __init__(
         self,
         idx: int | None,
@@ -778,6 +766,9 @@ class UnaryOp(Op):
     """UnaryOp.operand"""
     operands: Any
     """UnaryOp.operands (single-element list, legacy quirk)"""
+    @property
+    def op(self) -> str:
+        """UnaryOp.op"""
     def __init__(
         self,
         idx: int | None,
@@ -791,6 +782,9 @@ class BinaryOp(Op):
     COMPARISON_NEGATION: ClassVar[dict[str, str]]
     operands: Any
     """BinaryOp.operands"""
+    @property
+    def op(self) -> str:
+        """BinaryOp.op"""
     @property
     def signed(self) -> bool:
         """BinaryOp.signed"""
@@ -931,12 +925,6 @@ class Call(Expression):
     args: Any
     arg_vvars: Any
     """Call.arg_vvars"""
-    @property
-    def op(self) -> str:
-        """Call.op (== "call")"""
-    @property
-    def verbose_op(self) -> str:
-        """``verbose_op`` -- defaults to ``op`` for the regular operator variants (UnaryOp / BinaryOp / Convert / Reinterpret) so callers that look up an op-handler via ``mapping[expr.verbose_op]`` find a match regardless of variant. A signed (non-floating-point) BinaryOp carries an ``s`` suffix (``CmpLEs``), as the Python classes did before the port."""
     def __init__(
         self,
         idx: int | None,
@@ -954,12 +942,6 @@ class DirtyExpression(Expression):
     """DirtyExpression.operands"""
     guard: Expression | None
     """DirtyExpression.guard"""
-    @property
-    def op(self) -> str:
-        """DirtyExpression.op"""
-    @property
-    def verbose_op(self) -> str:
-        """``verbose_op`` -- defaults to ``op`` for the regular operator variants (UnaryOp / BinaryOp / Convert / Reinterpret) so callers that look up an op-handler via ``mapping[expr.verbose_op]`` find a match regardless of variant. A signed (non-floating-point) BinaryOp carries an ``s`` suffix (``CmpLEs``), as the Python classes did before the port."""
     @property
     def mfx(self) -> str | None:
         """DirtyExpression.mfx"""
@@ -1004,12 +986,6 @@ class FunctionLikeMacro(Expression):
     @property
     def delimiter(self) -> str:
         """FunctionLikeMacro.delimiter"""
-    @property
-    def op(self) -> str:
-        """FunctionLikeMacro.op (== "call")"""
-    @property
-    def verbose_op(self) -> str:
-        """``verbose_op`` -- defaults to ``op`` for the regular operator variants (UnaryOp / BinaryOp / Convert / Reinterpret) so callers that look up an op-handler via ``mapping[expr.verbose_op]`` find a match regardless of variant. A signed (non-floating-point) BinaryOp carries an ``s`` suffix (``CmpLEs``), as the Python classes did before the port."""
     def __init__(
         self,
         idx: int | None,
@@ -1121,12 +1097,6 @@ class VEXCCallExpression(Expression):
     """VEXCCallExpression.callee"""
     operands: Any
     """VEXCCallExpression.operands"""
-    @property
-    def op(self) -> str:
-        """VEXCCallExpression.op (== callee)"""
-    @property
-    def verbose_op(self) -> str:
-        """``verbose_op`` -- defaults to ``op`` for the regular operator variants (UnaryOp / BinaryOp / Convert / Reinterpret) so callers that look up an op-handler via ``mapping[expr.verbose_op]`` find a match regardless of variant. A signed (non-floating-point) BinaryOp carries an ``s`` suffix (``CmpLEs``), as the Python classes did before the port."""
     def __init__(self, idx: int | None, callee: str, operands: Any, bits: int, **tags: Any) -> None: ...
 
 # ---------------------------------------------------------------------------

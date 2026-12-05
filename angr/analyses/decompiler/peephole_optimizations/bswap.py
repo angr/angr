@@ -11,7 +11,7 @@ class Bswap(PeepholeOptimizationExprBase):
     __slots__ = ()
 
     NAME = "Simplifying bswap_16(), bswap_32(), and bswap_64()"
-    expr_classes = (BinaryOp, Convert)
+    expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         # bswap_16, as x86 actually lifts it: a 16-bit value byte-swapped with
@@ -20,7 +20,7 @@ class Bswap(PeepholeOptimizationExprBase):
         # on a corpus of network code, these two shapes are 266 of the residual
         # byte swaps while the masked form below is 0; without them the 16-bit
         # rewrite never fires on real code, and the value renders as __ROL__().
-        if expr.bits == 16 and isinstance(expr, BinaryOp):
+        if expr.bits == 16:
             core = None
             if expr.op == "Rol" and isinstance(expr.operands[1], Const) and expr.operands[1].value == 8:
                 core = expr.operands[0]

@@ -212,8 +212,6 @@ class TestExpression(unittest.TestCase):
         vmap.set_returnty(macro, returnty)
         assert vmap.returnty(macro) is returnty
         assert macro.size == 8
-        assert macro.op == "macro_call"
-        assert macro.verbose_op == "macro_call"
         assert "format!" in str(macro)
         assert "Macro" in repr(macro)
         assert macro.likes(FunctionLikeMacro(17, "format", [old.copy()], bits=64, delimiter="[]"))

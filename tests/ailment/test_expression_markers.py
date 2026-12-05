@@ -85,7 +85,7 @@ class TestExpressionMarkers(unittest.TestCase):
         arg = spike.Const(1, 7, 32)
         call = spike.Call(2, c, args=(arg,), bits=64)
         assert isinstance(call, spike.Call)
-        assert len(call.args) == 1 and call.op == "call"
+        assert len(call.args) == 1
 
     def test_ite(self):
         c = spike.Const(0, 1, 1)
@@ -123,7 +123,7 @@ class TestExpressionMarkers(unittest.TestCase):
         c1 = spike.Const(0, 1, 32)
         d = spike.DirtyExpression(1, "helper_x86_calc_cf", [c1], bits=32)
         assert isinstance(d, spike.DirtyExpression)
-        assert d.callee == "helper_x86_calc_cf" and d.op == "helper_x86_calc_cf"
+        assert d.callee == "helper_x86_calc_cf"
 
     def test_vex_ccall_expression(self):
         c1 = spike.Const(0, 1, 32)
@@ -172,7 +172,7 @@ class TestExpressionMarkers(unittest.TestCase):
     def test_let(self):
         c1 = spike.Const(0, 1, 32)
         ll = spike.Let(1, [], c1)
-        assert isinstance(ll, spike.Let) and ll.op == "let"
+        assert isinstance(ll, spike.Let)
 
     def test_macro(self):
         m = spike.Macro(0, "println")

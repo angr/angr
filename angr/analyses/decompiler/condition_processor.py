@@ -267,7 +267,6 @@ _ail2claripy_op_mapping = {
     "DivF": lambda expr, _, m, *args: _dummy_bvs(expr, m),
     "Mull": lambda expr, _, m, *args: _dummy_bvs(expr, m),
     "Mulls": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "Reinterpret": lambda expr, _, m, *args: _dummy_bvs(expr, m),
     "Rol": lambda expr, _, m, *args: _dummy_bvs(expr, m),
     "Ror": lambda expr, _, m, *args: _dummy_bvs(expr, m),
     "LogicalXor": lambda expr, _, m, *args: _dummy_bvs(expr, m),
@@ -1211,18 +1210,23 @@ class ConditionProcessor:
                 var = claripy.BVS(f"ailexpr_opaque_{hash(condition)}", condition.bits, explicit_name=True)
             self._condition_mapping[var.args[0]] = condition
             return var
-        lambda_expr = _ail2claripy_op_mapping.get(condition.verbose_op)
-        if lambda_expr is None:
-            # fall back to op
+        lambda_expr = None
+        if isinstance(condition, ailment.Expr.BinaryOp):
+            if condition.signed:
+                # signed operations have their own handlers where signedness changes the semantics
+                lambda_expr = _ail2claripy_op_mapping.get(condition.op + "s")
+            if lambda_expr is None:
+                lambda_expr = _ail2claripy_op_mapping.get(condition.op)
+        elif isinstance(condition, ailment.Expr.UnaryOp):
             lambda_expr = _ail2claripy_op_mapping.get(condition.op)
         if lambda_expr is None:
             # fall back to the catch-all option
-            l.debug(
-                "Unsupported AIL expression operation %s (or verbose: %s). Fall back to the default catch-all dummy "
-                "option. Consider implementing.",
-                condition.op,
-                condition.verbose_op,
-            )
+            if isinstance(condition, (ailment.Expr.UnaryOp, ailment.Expr.BinaryOp)):
+                l.debug(
+                    "Unsupported AIL expression operation %s. Fall back to the default catch-all dummy option. "
+                    "Consider implementing.",
+                    condition.op,
+                )
             lambda_expr = _ail2claripy_op_mapping["_DUMMY_"]
         try:
             r = lambda_expr(
