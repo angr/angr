@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from angr.ailment import BinaryOp, Block, Const
+from angr.ailment import BinaryOp, BinaryOpKind, Block, Const
 from angr.ailment.block_walker import AILBlockRewriter
 from angr.ailment.expression import Call, FunctionLikeMacro, StringLiteral, VirtualVariable
 from angr.ailment.statement import Statement
@@ -28,7 +28,7 @@ class StrCmpSimplifierWalker(AILBlockRewriter):
     def _handle_BinaryOp(
         self, expr_idx: int, expr: BinaryOp, stmt_idx: int, stmt: Statement | None, block: Block | None
     ):  # pyright: ignore[reportIncompatibleMethodOverride]
-        if expr.op == "CmpEQ" and isinstance(expr.operands[1], Const) and expr.operands[1].value == 0:  # noqa: SIM102
+        if expr.op == BinaryOpKind.CmpEQ and isinstance(expr.operands[1], Const) and expr.operands[1].value == 0:  # noqa: SIM102
             if (
                 isinstance(expr.operands[0], Call)
                 and expr.operands[0].args
@@ -37,11 +37,11 @@ class StrCmpSimplifierWalker(AILBlockRewriter):
                 )
             ):
                 op = (
-                    "CmpNE"
+                    BinaryOpKind.CmpNE
                     if self.context.match_call(
                         expr.operands[0], STR_CMP_NE_FUNCTION, monopolize=False, use_trait_name=False
                     )
-                    else "CmpEQ"
+                    else BinaryOpKind.CmpEQ
                 )
                 operands = list(expr.operands[0].args)
                 if len(operands) == 1:

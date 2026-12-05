@@ -17,6 +17,7 @@ from angr.ailment.block import Block
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -28,6 +29,7 @@ from angr.ailment.expression import (
     Reinterpret,
     StackBaseOffset,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -1752,10 +1754,10 @@ class KnownPatternFinder(Analysis):
         """``(base varid, lo, hi)`` for a ``vvar`` / ``vvar + const`` address."""
         if isinstance(addr, VirtualVariable):
             return (addr.varid, 0, size)
-        if isinstance(addr, BinaryOp) and addr.op in ("Add", "Sub") and len(addr.operands) == 2:
+        if isinstance(addr, BinaryOp) and addr.op in (BinaryOpKind.Add, BinaryOpKind.Sub) and len(addr.operands) == 2:
             base, off = addr.operands
             if isinstance(base, VirtualVariable) and isinstance(off, Const) and isinstance(off.value, int):
-                delta = off.value if addr.op == "Add" else -off.value
+                delta = off.value if addr.op == BinaryOpKind.Add else -off.value
                 return (base.varid, delta, delta + size)
         return None
 
@@ -1847,7 +1849,7 @@ class KnownPatternFinder(Analysis):
                 continue
             if not (
                 isinstance(captured, BinaryOp)
-                and captured.op == "Add"
+                and captured.op == BinaryOpKind.Add
                 and len(captured.operands) == 2
                 and isinstance(captured.operands[0], VirtualVariable)
                 and isinstance(captured.operands[1], Const)
@@ -1867,7 +1869,7 @@ class KnownPatternFinder(Analysis):
             )
             src = BinaryOp(
                 self._next_idx(),
-                "Add",
+                BinaryOpKind.Add,
                 [root.copy(), Const(self._next_idx(), off.value, off.bits)],
                 False,
                 ins_addr=ins_addr,
@@ -1935,7 +1937,11 @@ class KnownPatternFinder(Analysis):
             captured = match.captures.get(param.capture)
             if captured is None or isinstance(captured, VirtualVariable):
                 continue
-            if isinstance(captured, BinaryOp) and captured.op == "Add" and isinstance(captured.operands[1], Const):
+            if (
+                isinstance(captured, BinaryOp)
+                and captured.op == BinaryOpKind.Add
+                and isinstance(captured.operands[1], Const)
+            ):
                 continue  # an object base; _materialize_bases owns it
             if not self._is_liftable(captured):
                 continue
@@ -1995,7 +2001,7 @@ class KnownPatternFinder(Analysis):
     def _rebase_occurrences(obj, root_varid: int, obj_off: int) -> list[BinaryOp]:
         out = []
         for e in _iter_subexprs(obj):
-            if not (isinstance(e, BinaryOp) and e.op == "Add" and len(e.operands) == 2):
+            if not (isinstance(e, BinaryOp) and e.op == BinaryOpKind.Add and len(e.operands) == 2):
                 continue
             for var, const in (e.operands, e.operands[::-1]):
                 if (
@@ -2040,7 +2046,11 @@ class KnownPatternFinder(Analysis):
                 repl: Expression = new_tmp
             else:
                 repl = BinaryOp(
-                    self._next_idx(), "Add", [new_tmp, Const(self._next_idx(), delta, const.bits)], False, **occ.tags
+                    self._next_idx(),
+                    BinaryOpKind.Add,
+                    [new_tmp, Const(self._next_idx(), delta, const.bits)],
+                    False,
+                    **occ.tags,
                 )
             replaced, obj = obj.replace(occ, repl)
             left = len(self._rebase_occurrences(obj, root_varid, obj_off))
@@ -2065,7 +2075,11 @@ class KnownPatternFinder(Analysis):
                 new_tmp
                 if delta == 0
                 else BinaryOp(
-                    self._next_idx(), "Add", [new_tmp, Const(self._next_idx(), delta, tmp.bits)], False, **occ.tags
+                    self._next_idx(),
+                    BinaryOpKind.Add,
+                    [new_tmp, Const(self._next_idx(), delta, tmp.bits)],
+                    False,
+                    **occ.tags,
                 )
             )
             replaced, obj = obj.replace(occ, repl)
@@ -2125,7 +2139,7 @@ class KnownPatternFinder(Analysis):
                         and expr.category == VirtualVariableCategory.STACK
                         and expr.stack_offset == sbo.offset
                     ):
-                        return UnaryOp(self._next_idx(), "Reference", expr.copy(), bits=sbo.bits, **sbo.tags)
+                        return UnaryOp(self._next_idx(), UnaryOpKind.Reference, expr.copy(), bits=sbo.bits, **sbo.tags)
         return sbo.copy()
 
     def _result_narrowing(self, match: KnownPatternMatch, anchor: Statement) -> tuple[int, Expression | None] | None:

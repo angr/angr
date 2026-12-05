@@ -13,6 +13,7 @@ import archinfo
 import networkx
 
 import angr
+from angr.ailment import BinaryOpKind
 from angr.ailment import expression as ail_expr
 from angr.ailment import statement as ail_stmt
 from angr.ailment.expression import (
@@ -24,6 +25,7 @@ from angr.ailment.expression import (
     Phi,
     StackBaseOffset,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -217,24 +219,24 @@ def _redecompile(proj, cfg, func, dec, graph):
 class TestKnownPatternsDsl(TestCase):
     def test_match_and_unification(self):
         s = VirtualVariable(None, 7, 64, VirtualVariableCategory.PARAMETER)
-        load = Load(None, BinaryOp(None, "Add", [s, Const(None, 8, 64)]), 8, "Iend_LE")
+        load = Load(None, BinaryOp(None, BinaryOpKind.Add, [s, Const(None, 8, 64)]), 8, "Iend_LE")
         state = _STRLEN.match(load, MatchState(), MatchCtx())
         assert state is not None
         assert state.bindings["s"].likes(s)
 
         # commutativity: Const + vvar also matches
-        load_swapped = Load(None, BinaryOp(None, "Add", [Const(None, 8, 64), s]), 8, "Iend_LE")
+        load_swapped = Load(None, BinaryOp(None, BinaryOpKind.Add, [Const(None, 8, 64), s]), 8, "Iend_LE")
         assert _STRLEN.match(load_swapped, MatchState(), MatchCtx()) is not None
 
         # wrong offset does not match
-        load_bad = Load(None, BinaryOp(None, "Add", [s, Const(None, 16, 64)]), 8, "Iend_LE")
+        load_bad = Load(None, BinaryOp(None, BinaryOpKind.Add, [s, Const(None, 16, 64)]), 8, "Iend_LE")
         assert _STRLEN.match(load_bad, MatchState(), MatchCtx()) is None
 
     def test_string_length_template_is_context_aware(self):
         # one template instantiates the right layout for each context
         s = VirtualVariable(None, 7, 64, VirtualVariableCategory.PARAMETER)
-        load16 = Load(None, BinaryOp(None, "Add", [s, Const(None, 16, 64)]), 8, "Iend_LE")
-        load8 = Load(None, BinaryOp(None, "Add", [s, Const(None, 8, 64)]), 8, "Iend_LE")
+        load16 = Load(None, BinaryOp(None, BinaryOpKind.Add, [s, Const(None, 16, 64)]), 8, "Iend_LE")
+        load8 = Load(None, BinaryOp(None, BinaryOpKind.Add, [s, Const(None, 8, 64)]), 8, "Iend_LE")
 
         gcc = _expr_pattern(STD_STRING_LENGTH.instantiate(_ctx(runtime=LIBSTDCXX)))
         msvc = _expr_pattern(STD_STRING_LENGTH.instantiate(_ctx(runtime=MSVC, platform="windows")))
@@ -271,7 +273,7 @@ class TestKnownPatternsDsl(TestCase):
         assert PPhi().match(v, MatchState(), MatchCtx()) is None
 
         cj = ConditionalJump(
-            None, BinaryOp(None, "CmpEQ", [v, Const(None, 0, 64)]), Const(None, 1, 64), Const(None, 2, 64)
+            None, BinaryOp(None, BinaryOpKind.CmpEQ, [v, Const(None, 0, 64)]), Const(None, 1, 64), Const(None, 2, 64)
         )
         pat = PCondJump(PBinOp("CmpEQ", (PVVar("c"), PConst(0))))
         st = pat.match(cj, MatchState(), MatchCtx())
@@ -286,13 +288,13 @@ class TestKnownPatternsDsl(TestCase):
         def size_expr(base_hi, base_lo):
             return BinaryOp(
                 None,
-                "Sar",
+                BinaryOpKind.Sar,
                 [
                     BinaryOp(
                         None,
-                        "Sub",
+                        BinaryOpKind.Sub,
                         [
-                            Load(None, BinaryOp(None, "Add", [base_hi, Const(None, 8, 64)]), 8, "Iend_LE"),
+                            Load(None, BinaryOp(None, BinaryOpKind.Add, [base_hi, Const(None, 8, 64)]), 8, "Iend_LE"),
                             Load(None, base_lo, 8, "Iend_LE"),
                         ],
                     ),
@@ -338,7 +340,7 @@ class TestDefinitionChasing(TestCase):
         a = VirtualVariable(None, 11, 64, VirtualVariableCategory.REGISTER)
         b = VirtualVariable(None, 12, 64, VirtualVariableCategory.REGISTER)
         use = VirtualVariable(None, 10, 64, VirtualVariableCategory.REGISTER)
-        remote = {use.varid: BinaryOp(None, "Add", [a, b], False, bits=64)}
+        remote = {use.varid: BinaryOp(None, BinaryOpKind.Add, [a, b], False, bits=64)}
         ctx = MatchCtx(remote_chase_fn=remote.get)
         assert PBinOp("Add", (PVVar(), PVVar())).match(use, MatchState(), ctx) is not None
 
@@ -1257,7 +1259,7 @@ class TestRemoteChasedDefinitions(TestCase):
         for m in recomputed:
             assert not m.consumed_stmt_idxs and not m.duplicated_stmt_idxs
             for _varid, expr in m.recomputed_defs:
-                assert isinstance(expr, BinaryOp) and expr.op == "And"
+                assert isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.And
                 assert any(isinstance(o, Const) and o.value == 0o170000 for o in expr.operands)
 
     def test_recomputed_definition_is_outlined_into_the_callee(self):
@@ -1280,7 +1282,7 @@ class TestRemoteChasedDefinitions(TestCase):
         ]
         assert any(
             isinstance(s.src, BinaryOp)
-            and s.src.op == "And"
+            and s.src.op == BinaryOpKind.And
             and any(isinstance(o, Const) and o.value == 0o170000 for o in s.src.operands)
             for s in child_defs
         )
@@ -1642,13 +1644,13 @@ class TestMemberContainers(TestCase):
 
     def test_pfield_binds_the_object_not_the_pointer(self):
         this = VirtualVariable(None, 7, 64, VirtualVariableCategory.REGISTER, oident=16)
-        addr = BinaryOp(None, "Add", [this, Const(None, 16, 64)], False)
+        addr = BinaryOp(None, BinaryOpKind.Add, [this, Const(None, 16, 64)], False)
 
         # a field at +8 reached through `this + 16` means the object is at +8
         st = PField("v", 8).match(addr, MatchState(), MatchCtx())
         assert st is not None
         base = st.bindings["v"]
-        assert isinstance(base, BinaryOp) and base.op == "Add"
+        assert isinstance(base, BinaryOp) and base.op == BinaryOpKind.Add
         assert base.operands[1].value == 8
 
         # the same address as the +16 field pins the object at offset 0
@@ -1860,7 +1862,9 @@ class TestSwapWidthsAndInterleaving(TestCase):
         b = VirtualVariable(None, 2, 64, VirtualVariableCategory.PARAMETER)
         t = VirtualVariable(None, 3, 32, VirtualVariableCategory.REGISTER, oident=16)
         store_a = Store(None, a, VirtualVariable(None, 4, 64, VirtualVariableCategory.REGISTER, oident=8), 8, "Iend_LE")
-        gap_far = Assignment(None, t, Load(None, BinaryOp(None, "Add", [b, Const(None, 8, 64)]), 4, "Iend_LE"))
+        gap_far = Assignment(
+            None, t, Load(None, BinaryOp(None, BinaryOpKind.Add, [b, Const(None, 8, 64)]), 4, "Iend_LE")
+        )
         gap_near = Assignment(None, t, Load(None, b, 4, "Iend_LE"))
 
         # pylint:disable=protected-access
@@ -1895,14 +1899,14 @@ class TestStackFields(TestCase):
         assert st is not None and _stack_base(st.bindings["s"]).offset == -112
 
         # `&_M_local_buf` lifts to a Reference, and it is the same object
-        ref = UnaryOp(None, "Reference", localbuf)
+        ref = UnaryOp(None, UnaryOpKind.Reference, localbuf)
         assert PStackField("s", 16, as_address=True).match(ref, st, MatchCtx()) is not None
         # ... at any other offset it is not
         assert PStackField("s", 8, as_address=True).match(ref, st, MatchCtx()) is None
 
     def test_value_and_address_forms_are_distinct(self):
         slot = self._slot(1, -96)
-        ref = UnaryOp(None, "Reference", slot)
+        ref = UnaryOp(None, UnaryOpKind.Reference, slot)
         # capacity() needs both: it compares the data pointer against the address
         # of the local buffer and returns the value of the same slot
         assert PStackField("s", 0).match(slot, MatchState(), MatchCtx()) is not None

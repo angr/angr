@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 import pyvex
 
 from angr import ailment
-from angr.ailment.expression import BinaryOp, Call, Const, Convert, Load, Register, Tmp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, Convert, Load, Register, Tmp
 from angr.ailment.statement import Assignment, Return
 from angr.utils.go_runtime import normalize_go_func_name
 
@@ -147,14 +147,20 @@ class RegisterEnv:
         if isinstance(expr, Load) and expr.size == self.arch.bytes:
             slot = self.eval(expr.addr)
             return self.values.get(("s", slot[1])) if slot is not None and slot[0] == SP else None
-        if isinstance(expr, BinaryOp) and expr.op in ("Add", "Sub"):
+        if isinstance(expr, BinaryOp) and expr.op in (BinaryOpKind.Add, BinaryOpKind.Sub):
             a, b = expr.operands
             va, vb = self.eval(a), self.eval(b)
             if vb is not None and vb[0] == CONST:
-                delta = vb[1] if expr.op == "Add" else -vb[1]
+                delta = vb[1] if expr.op == BinaryOpKind.Add else -vb[1]
                 if va is not None and va[0] in (CONST, CTX, SP):
                     return (va[0], va[1] + delta)
-            if expr.op == "Add" and va is not None and va[0] == CONST and vb is not None and vb[0] in (CONST, CTX, SP):
+            if (
+                expr.op == BinaryOpKind.Add
+                and va is not None
+                and va[0] == CONST
+                and vb is not None
+                and vb[0] in (CONST, CTX, SP)
+            ):
                 return (vb[0], vb[1] + va[1])
         return None
 

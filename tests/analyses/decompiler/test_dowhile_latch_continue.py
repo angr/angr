@@ -11,7 +11,7 @@ import archinfo
 
 from angr.ailment import Manager
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, Register
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Register
 from angr.ailment.statement import ConditionalJump, Jump
 from angr.analyses.decompiler.condition_processor import ConditionProcessor
 from angr.analyses.decompiler.structurer_nodes import ContinueNode, LoopNode, SequenceNode
@@ -106,7 +106,7 @@ class TestDoWhileLatchContinue(unittest.TestCase):
         arch = archinfo.arch_from_id("amd64")
         m = Manager()
         condition = BinaryOp(
-            m.next_atom(), "CmpEQ", [Register(m.next_atom(), 16, 64), Const(m.next_atom(), 0, 64)], False
+            m.next_atom(), BinaryOpKind.CmpEQ, [Register(m.next_atom(), 16, 64), Const(m.next_atom(), 0, 64)], False
         )
         condjump = ConditionalJump(
             m.next_atom(),

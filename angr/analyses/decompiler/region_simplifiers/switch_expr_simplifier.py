@@ -8,6 +8,7 @@ from angr import ailment
 from angr.analyses.decompiler.peephole_optimizations import RemoveNoopConversions
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
 from angr.analyses.decompiler.structurer_nodes import SwitchCaseNode
+from angr.rustylib.ailment import BinaryOpKind
 
 if TYPE_CHECKING:
     from angr.ailment import Manager
@@ -45,11 +46,11 @@ class SwitchExpressionSimplifier(SequenceWalker):
 
         if (
             isinstance(switch_expr, ailment.Expr.BinaryOp)
-            and switch_expr.op in {"Add", "Sub"}
+            and switch_expr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}
             and isinstance(switch_expr.operands[1], ailment.Expr.Const)
         ):
             v = switch_expr.operands[1].value
-            if switch_expr.op == "Add":
+            if switch_expr.op == BinaryOpKind.Add:
                 v = -v
 
             new_switch_expr = switch_expr.operands[0]

@@ -9,7 +9,7 @@ import pickle
 import unittest
 
 from angr.ailment import Block
-from angr.ailment.expression import BinaryOp, Const, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, Return
 from angr.analyses.s_reaching_definitions.s_rda_model import SRDAModel, populate_model
 from angr.code_location import AILCodeLocation
@@ -101,14 +101,18 @@ class TestPopulateModel(unittest.TestCase):
             8,
             statements=[
                 Assignment(1, _vv(10, 1), Const(11, 5, 64), ins_addr=0x1000),
-                Assignment(2, _vv(12, 2), BinaryOp(13, "Add", [_vv(14, 1), _vv(15, 7)], False), ins_addr=0x1004),
+                Assignment(
+                    2, _vv(12, 2), BinaryOp(13, BinaryOpKind.Add, [_vv(14, 1), _vv(15, 7)], False), ins_addr=0x1004
+                ),
             ],
         )
         b1 = Block(
             0x1010,
             8,
             statements=[
-                Assignment(3, _vv(16, 3), BinaryOp(17, "Add", [_vv(18, 2), _vv(19, 1)], False), ins_addr=0x1010),
+                Assignment(
+                    3, _vv(16, 3), BinaryOp(17, BinaryOpKind.Add, [_vv(18, 2), _vv(19, 1)], False), ins_addr=0x1010
+                ),
                 Return(4, [_vv(20, 3), _vv(21, 8)], ins_addr=0x1014),
             ],
         )

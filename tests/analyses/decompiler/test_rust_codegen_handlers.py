@@ -14,6 +14,7 @@ from angr.ailment import Manager
 from angr.ailment.block import Block
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Const,
     DirtyExpression,
     Insert,
@@ -105,7 +106,7 @@ class TestRustCodegenHandlers(unittest.TestCase):
 
         # CmpORD outside a recognized condition still needs the generic renderer.
         m = self._manager()
-        expr = BinaryOp(m.next_atom(), "CmpORD", [Const(m.next_atom(), 1, 32), Const(m.next_atom(), 2, 32)])
+        expr = BinaryOp(m.next_atom(), BinaryOpKind.CmpORD, [Const(m.next_atom(), 1, 32), Const(m.next_atom(), 2, 32)])
         self.assertRegex(_render(self.codegen._handle(expr)), r"CmpORD\(1,\s*2\)")
 
     def test_insert(self):

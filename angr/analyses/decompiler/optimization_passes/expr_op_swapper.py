@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from angr.ailment.block import Block as AILBlock
-from angr.ailment.expression import BinaryOp, Expression
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Expression
 from angr.ailment.statement import Statement
 from angr.analyses.decompiler.ail_simplifier import AILBlockRewriter
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
@@ -35,9 +35,9 @@ class OuterWalker(SequenceWalker):
                 isinstance(node.condition, BinaryOp)
                 and "ins_addr" in node.condition.tags
                 and node.condition.tags["ins_addr"] == desc.ins_addr
-                and node.condition.op == desc.op
+                and str(node.condition.op) == desc.op
             ):
-                node.condition = self._swap_expr_op(new_op, node.condition)
+                node.condition = self._swap_expr_op(BinaryOpKind.from_name(new_op), node.condition)
         return super()._handle_Condition(node, **kwargs)
 
     def _handle_Loop(self, node: LoopNode, **kwargs):
@@ -46,9 +46,9 @@ class OuterWalker(SequenceWalker):
                 isinstance(node.condition, BinaryOp)
                 and "ins_addr" in node.condition.tags
                 and node.condition.tags["ins_addr"] == desc.ins_addr
-                and node.condition.op == desc.op
+                and str(node.condition.op) == desc.op
             ):
-                node.condition = self._swap_expr_op(new_op, node.condition)
+                node.condition = self._swap_expr_op(BinaryOpKind.from_name(new_op), node.condition)
         return super()._handle_Loop(node, **kwargs)
 
     def _handle_ConditionalBreak(self, node: ConditionalBreakNode, **kwargs):
@@ -57,13 +57,13 @@ class OuterWalker(SequenceWalker):
                 isinstance(node.condition, BinaryOp)
                 and "ins_addr" in node.condition.tags
                 and node.condition.tags["ins_addr"] == desc.ins_addr
-                and node.condition.op == desc.op
+                and str(node.condition.op) == desc.op
             ):
-                node.condition = self._swap_expr_op(new_op, node.condition)
+                node.condition = self._swap_expr_op(BinaryOpKind.from_name(new_op), node.condition)
         return super()._handle_ConditionalBreak(node, **kwargs)
 
     @staticmethod
-    def _swap_expr_op(new_op: str, atom: BinaryOp) -> Expression:
+    def _swap_expr_op(new_op: BinaryOpKind, atom: BinaryOp) -> Expression:
         # swap
         return BinaryOp(
             atom.idx, new_op, (atom.operands[1], atom.operands[0]), atom.signed, bits=atom.bits, **atom.tags

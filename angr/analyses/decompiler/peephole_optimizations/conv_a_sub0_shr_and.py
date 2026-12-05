@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Convert
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert
 
 from .base import PeepholeOptimizationExprBase
 
@@ -16,7 +16,7 @@ class ConvASub0ShrAnd(PeepholeOptimizationExprBase):
         # Conv(M->1, ((expr - 0) >> N) & 1) => expr < 0
         if expr.to_bits == 1 and (
             isinstance(expr.operand, BinaryOp)
-            and expr.operand.op == "And"
+            and expr.operand.op == BinaryOpKind.And
             and isinstance(expr.operand.operands[1], Const)
             and expr.operand.operands[1].value == 1
         ):
@@ -24,7 +24,7 @@ class ConvASub0ShrAnd(PeepholeOptimizationExprBase):
             inner_expr = expr.operand.operands[0]
             if (
                 isinstance(inner_expr, BinaryOp)
-                and inner_expr.op == "Shr"
+                and inner_expr.op == BinaryOpKind.Shr
                 and isinstance(inner_expr.operands[1], Const)
             ):
                 # right-shifting with a constant
@@ -49,7 +49,7 @@ class ConvASub0ShrAnd(PeepholeOptimizationExprBase):
 
                 if (
                     isinstance(real_expr, BinaryOp)
-                    and real_expr.op == "Sub"
+                    and real_expr.op == BinaryOpKind.Sub
                     and isinstance(real_expr.operands[1], Const)
                     and real_expr.operands[1].value == 0
                 ):
@@ -58,7 +58,7 @@ class ConvASub0ShrAnd(PeepholeOptimizationExprBase):
                 cvt = Convert(expr.idx, real_expr.bits, to_bits, False, real_expr, **expr.tags)
                 return BinaryOp(
                     self.manager.next_atom(),
-                    "CmpLT",
+                    BinaryOpKind.CmpLT,
                     (
                         cvt,
                         Const(self.manager.next_atom(), 0, to_bits),

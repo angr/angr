@@ -2082,12 +2082,13 @@ class RustUnaryOp(RustExpression, UnaryOpNode):
     def __init__(self, op, operand: RustExpression, tags=None, **kwargs):
         super().__init__(**kwargs)
 
-        self.op = op
+        self.op = str(op)
         self.operand = operand
         self.tags = tags
 
         if operand.type is not None:
             var_type = unpack_typeref(operand.type)
+            op = self.op
             if op == "Reference":
                 self._type = RustSimTypeReference(var_type).with_arch(self.codegen.project.arch)
             elif op == "Dereference":
@@ -2176,7 +2177,7 @@ class RustBinaryOp(RustExpression, BinaryOpNode):
     def __init__(self, op, lhs, rhs, tags=None, **kwargs):
         super().__init__(**kwargs)
 
-        self.op = op
+        self.op = str(op)
         self.lhs = lhs
         self.rhs = rhs
         self.tags = tags
@@ -4385,7 +4386,7 @@ class RustStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis):
     def _handle_Expr_Let(self, expr: Let, **kwargs):
         return RustLet(expr, tags=expr.tags, codegen=self)
 
-    def _handle_Expr_UnaryOp(self, expr, **kwargs):
+    def _handle_Expr_UnaryOp(self, expr: Expr.UnaryOp, **kwargs):
         return RustUnaryOp(
             expr.op,
             self._handle(expr.operand),

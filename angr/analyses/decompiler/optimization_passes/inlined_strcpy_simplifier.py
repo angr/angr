@@ -7,12 +7,14 @@ from archinfo import Endness
 
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Insert,
     Register,
     StackBaseOffset,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
 )
 from angr.ailment.statement import Assignment, SideEffectStatement, Store
@@ -102,7 +104,7 @@ class InlinedStrcpySimplifier(InlinedStringCopySimplifierBase):
         elif (
             isinstance(stmt, Store)
             and isinstance(stmt.addr, UnaryOp)
-            and stmt.addr.op == "Reference"
+            and stmt.addr.op == UnaryOpKind.Reference
             and isinstance(stmt.addr.operand, VirtualVariable)
             and stmt.addr.operand.was_stack
             and isinstance(stmt.data, Const)
@@ -376,16 +378,16 @@ class InlinedStrcpySimplifier(InlinedStringCopySimplifierBase):
             return StackBaseOffset(-1, addr.bits, 0), addr.offset
         if (
             isinstance(addr, UnaryOp)
-            and addr.op == "Reference"
+            and addr.op == UnaryOpKind.Reference
             and isinstance(addr.operand, VirtualVariable)
             and addr.operand.was_stack
         ):
             return StackBaseOffset(-1, addr.bits, 0), addr.operand.stack_offset
         if isinstance(addr, BinaryOp):
-            if addr.op == "Add" and isinstance(addr.operands[1], Const) and addr.operands[1].is_int:
+            if addr.op == BinaryOpKind.Add and isinstance(addr.operands[1], Const) and addr.operands[1].is_int:
                 base_0, offset_0 = InlinedStrcpySimplifier._parse_addr(addr.operands[0])
                 return base_0, offset_0 + addr.operands[1].value_int
-            if addr.op == "Sub" and isinstance(addr.operands[1], Const) and addr.operands[1].is_int:
+            if addr.op == BinaryOpKind.Sub and isinstance(addr.operands[1], Const) and addr.operands[1].is_int:
                 base_0, offset_0 = InlinedStrcpySimplifier._parse_addr(addr.operands[0])
                 return base_0, offset_0 - addr.operands[1].value_int
         return addr, 0

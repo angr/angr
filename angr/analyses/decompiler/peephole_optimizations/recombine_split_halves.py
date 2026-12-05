@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Convert, Expression
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert, Expression
 from angr.analyses.decompiler.block_walkers import HasCallExprWalker, HasCallNotification
 
 from .base import PeepholeOptimizationExprBase
@@ -30,7 +30,7 @@ class RecombineSplitHalves(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op not in ("Or", "Add") or len(expr.operands) != 2:
+        if expr.op not in (BinaryOpKind.Or, BinaryOpKind.Add) or len(expr.operands) != 2:
             return None
         for lo, hi in (expr.operands, expr.operands[::-1]):
             hi_info = self._high_half(hi)
@@ -50,16 +50,16 @@ class RecombineSplitHalves(PeepholeOptimizationExprBase):
         amount = expr.operands[1].value
         if not isinstance(amount, int) or amount <= 0:
             return None
-        if expr.op == "Shl":
+        if expr.op == BinaryOpKind.Shl:
             n = amount
-        elif expr.op == "Mul" and amount & (amount - 1) == 0:
+        elif expr.op == BinaryOpKind.Mul and amount & (amount - 1) == 0:
             n = amount.bit_length() - 1
         else:
             return None
         inner = expr.operands[0]
         if (
             isinstance(inner, BinaryOp)
-            and inner.op == "Shr"
+            and inner.op == BinaryOpKind.Shr
             and isinstance(inner.operands[1], Const)
             and inner.operands[1].value == n
             and 0 < n < inner.bits
@@ -71,7 +71,7 @@ class RecombineSplitHalves(PeepholeOptimizationExprBase):
     def _is_low_half(expr: Expression, a: Expression, n: int) -> bool:
         if (
             isinstance(expr, BinaryOp)
-            and expr.op == "And"
+            and expr.op == BinaryOpKind.And
             and isinstance(expr.operands[1], Const)
             and expr.operands[1].value == (1 << n) - 1
         ):

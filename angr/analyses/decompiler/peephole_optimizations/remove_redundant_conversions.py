@@ -4,14 +4,33 @@ from __future__ import annotations
 import math
 import struct
 
-from angr.ailment.expression import FLOAT_OPS, BinaryOp, Call, Const, Convert, Insert, Reinterpret, UnaryOp
+from angr.ailment.expression import (
+    FLOAT_OPS,
+    BinaryOp,
+    BinaryOpKind,
+    Call,
+    Const,
+    Convert,
+    Insert,
+    Reinterpret,
+    UnaryOp,
+)
 from angr.ailment.utils import is_lsb_overwrite
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.sim_type import SimTypeFloat
 
 from .base import PeepholeOptimizationExprBase
 
-_FP_CMP_OPS = frozenset({"CmpEQF", "CmpNEF", "CmpLTF", "CmpLEF", "CmpGTF", "CmpGEF"})
+_FP_CMP_OPS = frozenset(
+    {
+        BinaryOpKind.CmpEQF,
+        BinaryOpKind.CmpNEF,
+        BinaryOpKind.CmpLTF,
+        BinaryOpKind.CmpLEF,
+        BinaryOpKind.CmpGTF,
+        BinaryOpKind.CmpGEF,
+    }
+)
 
 _FP_WIDTHS = frozenset((32, 64, 80))
 
@@ -53,7 +72,7 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
             if expr.operands[0].to_bits > expr.operands[0].from_bits and isinstance(expr.operands[1], Const):
                 to_bits = expr.operands[0].to_bits
                 from_bits = expr.operands[0].from_bits
-                if expr.op == "And":
+                if expr.op == BinaryOpKind.And:
                     if 0 <= expr.operands[1].value <= ((1 << from_bits) - 1) or expr.operands[1].value >= (
                         1 << to_bits
                     ) - (1 << (from_bits - 1)):
@@ -61,7 +80,12 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                             self.manager.next_atom(), expr.operands[1].value, from_bits, **expr.operands[1].tags
                         )
                         new_expr = BinaryOp(
-                            expr.idx, "And", (expr.operands[0].operand, con), expr.signed, bits=from_bits, **expr.tags
+                            expr.idx,
+                            BinaryOpKind.And,
+                            (expr.operands[0].operand, con),
+                            expr.signed,
+                            bits=from_bits,
+                            **expr.tags,
                         )
                         return Convert(
                             expr.operands[0].idx,
@@ -89,16 +113,12 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                     )
 
                 elif expr.op in {
-                    "CmpEQ",
-                    "CmpNE",
-                    "CmpGT",
-                    "CmpGE",
-                    "CmpGTs",
-                    "CmpGEs",
-                    "CmpLT",
-                    "CmpLE",
-                    "CmpLTs",
-                    "CmpLEs",
+                    BinaryOpKind.CmpEQ,
+                    BinaryOpKind.CmpNE,
+                    BinaryOpKind.CmpGT,
+                    BinaryOpKind.CmpGE,
+                    BinaryOpKind.CmpLT,
+                    BinaryOpKind.CmpLE,
                 } and Convert.TYPE_FP not in (expr.operands[0].from_type, expr.operands[0].to_type):
                     if 0 <= expr.operands[1].value <= ((1 << from_bits) - 1) or (
                         expr.operands[0].is_signed and expr.operands[1].value >= (1 << to_bits) - (1 << (from_bits - 1))
@@ -116,7 +136,7 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                         )
 
                 elif (
-                    expr.op in {"Add", "Sub"}
+                    expr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}
                     and from_bits >= 8
                     and Convert.TYPE_FP not in (expr.operands[0].from_type, expr.operands[0].to_type)
                 ):
@@ -139,16 +159,12 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
         # a more complex case
         # (Conv(expr) >> A) & B == C  ==>  (expr >> A) & B == C
         if expr.op in {
-            "CmpEQ",
-            "CmpNE",
-            "CmpGT",
-            "CmpGE",
-            "CmpGTs",
-            "CmpGEs",
-            "CmpLT",
-            "CmpLE",
-            "CmpLTs",
-            "CmpLEs",
+            BinaryOpKind.CmpEQ,
+            BinaryOpKind.CmpNE,
+            BinaryOpKind.CmpGT,
+            BinaryOpKind.CmpGE,
+            BinaryOpKind.CmpLT,
+            BinaryOpKind.CmpLE,
         } and isinstance(expr.operands[1], Const):
             op0 = expr.operands[0]
             if isinstance(op0, BinaryOp):
@@ -158,9 +174,9 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                     and isinstance(left, BinaryOp)
                     and left.op
                     in {
-                        "Shr",
-                        "Sar",
-                        "Shl",
+                        BinaryOpKind.Shr,
+                        BinaryOpKind.Sar,
+                        BinaryOpKind.Shl,
                     }
                 ):
                     shift_lhs, a = left.operands
@@ -196,10 +212,10 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
         # simpler cases
         # (A & mask) & mask  ==>  A & mask
         if (
-            expr.op == "And"
+            expr.op == BinaryOpKind.And
             and isinstance(expr.operands[1], Const)
             and isinstance(expr.operands[0], BinaryOp)
-            and expr.operands[0].op == "And"
+            and expr.operands[0].op == BinaryOpKind.And
         ):
             inner_op0, inner_op1 = expr.operands[0].operands
             if (isinstance(inner_op0, Const) and inner_op0.value == expr.operands[1].value) or (
@@ -275,17 +291,17 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
         ):
             # (an integer truncation of an FP result extracts bits; none of the integer identities below apply)
             if operand_expr.op in {
-                "Mul",
-                "Shl",
-                "Div",
-                "DivMod",
-                "Mod",
-                "Add",
-                "Sub",
-                "MulF",
-                "DivF",
-                "AddF",
-                "SubF",
+                BinaryOpKind.Mul,
+                BinaryOpKind.Shl,
+                BinaryOpKind.Div,
+                BinaryOpKind.DivMod,
+                BinaryOpKind.Mod,
+                BinaryOpKind.Add,
+                BinaryOpKind.Sub,
+                BinaryOpKind.MulF,
+                BinaryOpKind.DivF,
+                BinaryOpKind.AddF,
+                BinaryOpKind.SubF,
             }:
                 op0, op1 = operand_expr.operands
                 if (
@@ -299,7 +315,7 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                     and op0.from_type == op1.from_type == expr.to_type
                     and op0.to_type == op1.to_type == expr.from_type
                     and (
-                        operand_expr.op not in {"Div", "DivMod", "Mod"}
+                        operand_expr.op not in {BinaryOpKind.Div, BinaryOpKind.DivMod, BinaryOpKind.Mod}
                         or op0.is_signed == op1.is_signed == operand_expr.signed
                     )
                 ):
@@ -310,7 +326,7 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                         operand_expr.signed,
                         **operand_expr.tags,
                     )
-            elif operand_expr.op == "Or" and expr.from_bits > expr.to_bits:
+            elif operand_expr.op == BinaryOpKind.Or and expr.from_bits > expr.to_bits:
                 # Conv(64->32,((vvar_183{reg 128} & 0xffffffff00000000<64>)
                 #   | Conv(32->64, Load(addr=0x200002dc<32>, size=4, endness=Iend_LE))))
                 # =>
@@ -319,7 +335,7 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                 op0, op1 = operand_expr.operands
                 if (
                     isinstance(op0, BinaryOp)
-                    and op0.op == "And"
+                    and op0.op == BinaryOpKind.And
                     and isinstance(op0.operands[1], Const)
                     and op0.operands[1].value == high_mask
                 ):
@@ -333,7 +349,7 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                     )
                 if (
                     isinstance(op1, BinaryOp)
-                    and op1.op == "And"
+                    and op1.op == BinaryOpKind.And
                     and isinstance(op1.operands[1], Const)
                     and op1.operands[1].value == high_mask
                 ):
@@ -351,7 +367,13 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                 and expr.from_type == Convert.TYPE_INT
                 and expr.to_type == Convert.TYPE_INT
             ):
-                if operand_expr.op in {"Add", "And", "Xor", "Or", "Mul"}:
+                if operand_expr.op in {
+                    BinaryOpKind.Add,
+                    BinaryOpKind.And,
+                    BinaryOpKind.Xor,
+                    BinaryOpKind.Or,
+                    BinaryOpKind.Mul,
+                }:
                     # ignore the high bits of each operand
                     op0, op1 = operand_expr.operands
                     new_op0 = Convert(
@@ -379,7 +401,9 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                         bits=expr.to_bits,
                         **operand_expr.tags,
                     )
-                if operand_expr.op in {"Shr", "Sar"} and isinstance(operand_expr.operands[0], Convert):
+                if operand_expr.op in {BinaryOpKind.Shr, BinaryOpKind.Sar} and isinstance(
+                    operand_expr.operands[0], Convert
+                ):
                     op0, op1 = operand_expr.operands
                     assert isinstance(op0, Convert)
                     if (

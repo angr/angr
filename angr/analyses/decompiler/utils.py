@@ -13,7 +13,7 @@ import networkx
 
 import angr
 from angr import ailment
-from angr.ailment import Address
+from angr.ailment import Address, BinaryOpKind
 from angr.ailment.block import Block
 from angr.analyses.decompiler.counters.call_counter import AILBlockCallCounter
 from angr.analyses.decompiler.peephole_optimizations.base import (
@@ -319,28 +319,28 @@ def switch_extract_cmp_bounds_from_condition(cond: ailment.Expr.Expression) -> t
         if not isinstance(op1, ailment.Expr.Const):
             # swap them
             match op:
-                case "CmpLE":
-                    op = "CmpGE"
-                case "CmpLT":
-                    op = "CmpGT"
-                case "CmpGE":
-                    op = "CmpLE"
-                case "CmpGT":
-                    op = "CmpLT"
+                case BinaryOpKind.CmpLE:
+                    op = BinaryOpKind.CmpGE
+                case BinaryOpKind.CmpLT:
+                    op = BinaryOpKind.CmpGT
+                case BinaryOpKind.CmpGE:
+                    op = BinaryOpKind.CmpLE
+                case BinaryOpKind.CmpGT:
+                    op = BinaryOpKind.CmpLT
                 case _:
                     # unsupported
                     return None
             op0, op1 = op1, op0
 
-        if op in {"CmpLE", "CmpLT"}:
+        if op in {BinaryOpKind.CmpLE, BinaryOpKind.CmpLT}:
             if not (isinstance(op1, ailment.Expr.Const) and isinstance(op1.value, int)):
                 return None
-            cmp_ub = op1.value if op == "CmpLE" else op1.value - 1
+            cmp_ub = op1.value if op == BinaryOpKind.CmpLE else op1.value - 1
             cmp_lb = 0
             cmp = op0
             if (
                 isinstance(cmp, ailment.Expr.BinaryOp)
-                and cmp.op == "Sub"
+                and cmp.op == BinaryOpKind.Sub
                 and isinstance(cmp.operands[1], ailment.Expr.Const)
                 and isinstance(cmp.operands[1].value, int)
             ):
@@ -349,18 +349,18 @@ def switch_extract_cmp_bounds_from_condition(cond: ailment.Expr.Expression) -> t
                 cmp = cmp.operands[0]
             return cmp, cmp_lb, cmp_ub
 
-        if op in {"CmpGE", "CmpGT"}:
+        if op in {BinaryOpKind.CmpGE, BinaryOpKind.CmpGT}:
             # We got the negated condition here
             #  CmpGE -> CmpLT
             #  CmpGT -> CmpLE
             if not (isinstance(op1, ailment.Expr.Const) and isinstance(op1.value, int)):
                 return None
-            cmp_ub = op1.value if op == "CmpGT" else op1.value - 1
+            cmp_ub = op1.value if op == BinaryOpKind.CmpGT else op1.value - 1
             cmp_lb = 0
             cmp = op0
             if (
                 isinstance(cmp, ailment.Expr.BinaryOp)
-                and cmp.op == "Sub"
+                and cmp.op == BinaryOpKind.Sub
                 and isinstance(cmp.operands[1], ailment.Expr.Const)
                 and isinstance(cmp.operands[1].value, int)
             ):
@@ -393,7 +393,7 @@ def switch_extract_switch_expr_from_jump_target(target: ailment.Expr.Expression)
             else:
                 return None
         elif isinstance(target, ailment.Expr.BinaryOp):
-            if target.op == "Add":
+            if target.op == BinaryOpKind.Add:
                 # it must be adding the target expr with a constant
                 if isinstance(target.operands[0], ailment.Expr.Const):
                     target = target.operands[1]
@@ -401,7 +401,7 @@ def switch_extract_switch_expr_from_jump_target(target: ailment.Expr.Expression)
                     target = target.operands[0]
                 else:
                     return None
-            elif target.op == "Mul":
+            elif target.op == BinaryOpKind.Mul:
                 # it must be multiplying the target expr with a constant
                 if isinstance(target.operands[0], ailment.Expr.Const):
                     target = target.operands[1]
@@ -409,7 +409,7 @@ def switch_extract_switch_expr_from_jump_target(target: ailment.Expr.Expression)
                     target = target.operands[0]
                 else:
                     return None
-            elif target.op == "And":
+            elif target.op == BinaryOpKind.And:
                 # it must be and-ing the target expr with a constant
                 if (
                     isinstance(target.operands[1], ailment.Expr.VirtualVariable)
@@ -441,7 +441,7 @@ def _is_niche_decoded_index(expr) -> bool:
     if not isinstance(expr, ailment.Expr.ITE) or not isinstance(expr.iffalse, ailment.Expr.Const):
         return False
     iftrue = expr.iftrue
-    if not (isinstance(iftrue, ailment.Expr.BinaryOp) and iftrue.op == "Xor"):
+    if not (isinstance(iftrue, ailment.Expr.BinaryOp) and iftrue.op == BinaryOpKind.Xor):
         return False
     x, mask = iftrue.operands
     if isinstance(x, ailment.Expr.Const):
@@ -451,13 +451,13 @@ def _is_niche_decoded_index(expr) -> bool:
     cond = expr.cond
     if isinstance(cond, ailment.Expr.Convert) and cond.to_bits == 1:
         cond = cond.operand
-    if isinstance(cond, ailment.Expr.BinaryOp) and cond.op == "Shr":
+    if isinstance(cond, ailment.Expr.BinaryOp) and cond.op == BinaryOpKind.Shr:
         return (
             isinstance(cond.operands[1], ailment.Expr.Const)
             and cond.operands[1].value == x.bits - 1
             and cond.operands[0].likes(x)
         )
-    if isinstance(cond, ailment.Expr.BinaryOp) and cond.op == "CmpLT" and cond.signed:
+    if isinstance(cond, ailment.Expr.BinaryOp) and cond.op == BinaryOpKind.CmpLT and cond.signed:
         return (
             isinstance(cond.operands[1], ailment.Expr.Const)
             and cond.operands[1].value == 0
@@ -505,7 +505,7 @@ def switch_extract_bitwiseand_jumptable_info(last_stmt: ailment.Stmt.Jump) -> tu
         ):
             target = target.operand
             continue
-        if isinstance(target, ailment.Expr.BinaryOp) and target.op == "Add":
+        if isinstance(target, ailment.Expr.BinaryOp) and target.op == BinaryOpKind.Add:
             if isinstance(target.operands[0], ailment.Expr.Const) and isinstance(target.operands[1], ailment.Expr.Load):
                 jump_addr_offset = target.operands[0].value
                 jumptable_load_addr = target.operands[1].addr
@@ -529,7 +529,7 @@ def switch_extract_bitwiseand_jumptable_info(last_stmt: ailment.Stmt.Jump) -> tu
     # parse jumptable_load_addr
     jumptable_offset = None
     jumptable_base_addr = None
-    if isinstance(jumptable_load_addr, ailment.Expr.BinaryOp) and jumptable_load_addr.op == "Add":
+    if isinstance(jumptable_load_addr, ailment.Expr.BinaryOp) and jumptable_load_addr.op == BinaryOpKind.Add:
         if isinstance(jumptable_load_addr.operands[0], ailment.Expr.Const):
             jumptable_base_addr = jumptable_load_addr.operands[0]
             jumptable_offset = jumptable_load_addr.operands[1]
@@ -548,7 +548,7 @@ def switch_extract_bitwiseand_jumptable_info(last_stmt: ailment.Stmt.Jump) -> tu
     ub: int | None = None
     while expr is not None:
         if isinstance(expr, ailment.Expr.BinaryOp):
-            if expr.op == "Mul":
+            if expr.op == BinaryOpKind.Mul:
                 if isinstance(expr.operands[1], ailment.Expr.Const):
                     coeff = expr.operands[1].value
                     expr = expr.operands[0]
@@ -557,7 +557,7 @@ def switch_extract_bitwiseand_jumptable_info(last_stmt: ailment.Stmt.Jump) -> tu
                     expr = expr.operands[1]
                 else:
                     return None
-            elif expr.op == "And":
+            elif expr.op == BinaryOpKind.And:
                 masks = {0x1, 0x3, 0x7, 0xF, 0x1F, 0x3F, 0x7F, 0xFF, 0x1FF, 0x3FF}
                 if isinstance(expr.operands[1], ailment.Expr.Const) and expr.operands[1].value in masks:
                     lb = 0
@@ -570,7 +570,7 @@ def switch_extract_bitwiseand_jumptable_info(last_stmt: ailment.Stmt.Jump) -> tu
                     index_expr = expr
                     break
                 return None
-            elif expr.op == "Shr" and isinstance(expr.operands[1], ailment.Expr.Const):
+            elif expr.op == BinaryOpKind.Shr and isinstance(expr.operands[1], ailment.Expr.Const):
                 shift = expr.operands[1].value
                 bits = expr.operands[0].bits
                 if not isinstance(shift, int) or not 0 <= shift < bits:

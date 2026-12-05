@@ -9,12 +9,14 @@ from typing import Any
 from angr.ailment import Block
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     MultiStatementExpression,
     Phi,
     Tmp,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -37,14 +39,14 @@ def make_blocks() -> list[Block]:
         16,
         statements=[
             Assignment(1, vv(10, 1), Const(11, 5, 64), **ins),
-            Assignment(2, vv(12, 2), BinaryOp(13, "Add", [vv(14, 1), Const(15, 1, 64)], False), **ins),
+            Assignment(2, vv(12, 2), BinaryOp(13, BinaryOpKind.Add, [vv(14, 1), Const(15, 1, 64)], False), **ins),
             Assignment(3, Tmp(16, 0, 64), vv(17, 2), **ins),
             Store(4, vv(18, 2), Tmp(19, 0, 64), 8, "Iend_LE", **ins),
             # extra def: vvar_3 is first seen as the operand of a tagged Reference
             Assignment(
                 5,
                 vv(20, 4),
-                UnaryOp(21, "Reference", vv(22, 3), extra_def=True),
+                UnaryOp(21, UnaryOpKind.Reference, vv(22, 3), extra_def=True),
                 extra_defs=[3],
                 **ins,
             ),
@@ -67,7 +69,9 @@ def make_blocks() -> list[Block]:
                 7, vv(40, 9), Phi(41, 64, [((0x1000, 0), vv(42, 2)), ((0x1010, 0), vv(43, 9)), ((0x1020, 0), None)])
             ),
             Assignment(
-                8, vv(44, 10), MultiStatementExpression(45, nested, BinaryOp(46, "Sub", [vv(47, 9), vv(48, 5)], False))
+                8,
+                vv(44, 10),
+                MultiStatementExpression(45, nested, BinaryOp(46, BinaryOpKind.Sub, [vv(47, 9), vv(48, 5)], False)),
             ),
             Return(9, [vv(49, 10)]),
         ],

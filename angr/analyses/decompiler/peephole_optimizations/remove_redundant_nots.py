@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, UnaryOp
+from angr.ailment.expression import BinaryOp, UnaryOp, UnaryOpKind
 
 from .base import PeepholeOptimizationExprBase
 
@@ -13,9 +13,9 @@ class RemoveRedundantNots(PeepholeOptimizationExprBase):
 
     def optimize(self, expr: UnaryOp, **kwargs):
         # Not(Not(expr)) ==> expr
-        if expr.op == "Not":
+        if expr.op == UnaryOpKind.Not:
             if isinstance(expr.operand, UnaryOp):
-                if expr.operand.op == "Not":
+                if expr.operand.op == UnaryOpKind.Not:
                     return expr.operand.operand
             elif isinstance(expr.operand, BinaryOp) and expr.operand.op in BinaryOp.COMPARISON_NEGATION:
                 inner = expr.operand

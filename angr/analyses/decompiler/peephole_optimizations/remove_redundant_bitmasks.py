@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Extract, Insert
+from angr.ailment.expression import ITE, BinaryOp, BinaryOpKind, Const, Convert, Extract, Insert
 from angr.ailment.utils import is_lsb_extract
 
 from .base import PeepholeOptimizationExprBase
@@ -39,7 +39,7 @@ class RemoveRedundantBitmasks(PeepholeOptimizationExprBase):
         if (
             self.project is not None
             and isinstance(expr.base, BinaryOp)
-            and expr.base.op == "And"
+            and expr.base.op == BinaryOpKind.And
             and isinstance((mask := expr.base.operands[1]), Const)
             and isinstance(mask.value, int)
             and isinstance(expr.offset, Const)
@@ -63,7 +63,7 @@ class RemoveRedundantBitmasks(PeepholeOptimizationExprBase):
         if (
             self.project is not None
             and isinstance(expr.base, BinaryOp)
-            and expr.base.op == "And"
+            and expr.base.op == BinaryOpKind.And
             and isinstance((mask := expr.base.operands[1]), Const)
             and isinstance(mask.value, int)
             and _MASKS.get(expr.bits) == mask.value
@@ -79,13 +79,13 @@ class RemoveRedundantBitmasks(PeepholeOptimizationExprBase):
         # And(Conv(1->N, expr), bitmask) ==> Conv(1->N, expr)
         # And(Conv(1->N, bool_expr), bitmask) ==> Conv(1->N, bool_expr)
         # And(ITE(?, const_expr, const_expr), bitmask) ==> ITE(?, const_expr, const_expr)
-        if expr.op == "And" and isinstance(expr.operands[1], Const):
+        if expr.op == BinaryOpKind.And and isinstance(expr.operands[1], Const):
             inner_expr = expr.operands[0]
             if expr.operands[1].value == _MASKS.get(inner_expr.bits):
                 return inner_expr
 
             if isinstance(inner_expr, BinaryOp):
-                if inner_expr.op == "Shr":
+                if inner_expr.op == BinaryOpKind.Shr:
                     mask = expr.operands[1]
                     shift_val = inner_expr.operands[1]
                     if (
@@ -94,7 +94,7 @@ class RemoveRedundantBitmasks(PeepholeOptimizationExprBase):
                         and mask.value == _MASKS.get(int(64 - shift_val.value))
                     ):
                         return inner_expr
-                if inner_expr.op == "Div" and isinstance(inner_expr.operands[0], Convert):
+                if inner_expr.op == BinaryOpKind.Div and isinstance(inner_expr.operands[0], Convert):
                     from_bits = inner_expr.operands[0].from_bits
                     to_bits = inner_expr.operands[0].to_bits
                     if from_bits < to_bits:
@@ -122,12 +122,12 @@ class RemoveRedundantBitmasks(PeepholeOptimizationExprBase):
     def _optimize_Convert(self, expr: Convert):
         # Conv(64->32, (expr & bitmask) + expr)
         # => Conv(64->32, (expr + expr))
-        if expr.from_bits > expr.to_bits and isinstance(expr.operand, BinaryOp) and expr.operand.op == "Add":
+        if expr.from_bits > expr.to_bits and isinstance(expr.operand, BinaryOp) and expr.operand.op == BinaryOpKind.Add:
             operand_expr = expr.operand
             op0, op1 = operand_expr.operands
             if (
                 isinstance(op0, BinaryOp)
-                and op0.op == "And"
+                and op0.op == BinaryOpKind.And
                 and isinstance(op0.operands[1], Const)
                 and op0.operands[1].value == _MASKS.get(expr.to_bits)
             ):
@@ -147,12 +147,14 @@ class RemoveRedundantBitmasks(PeepholeOptimizationExprBase):
                     )
         # Conv(64->32, (expr) - (expr) & 0xffffffff<64>)))
         # => Conv(64->32, (expr - expr))
-        elif expr.from_bits > expr.to_bits and isinstance(expr.operand, BinaryOp) and expr.operand.op == "Sub":
+        elif (
+            expr.from_bits > expr.to_bits and isinstance(expr.operand, BinaryOp) and expr.operand.op == BinaryOpKind.Sub
+        ):
             operand_expr = expr.operand
             op0, op1 = operand_expr.operands
             if (
                 isinstance(op1, BinaryOp)
-                and op1.op == "And"
+                and op1.op == BinaryOpKind.And
                 and isinstance(op1.operands[1], Const)
                 and op1.operands[1].value == _MASKS.get(expr.to_bits)
             ):

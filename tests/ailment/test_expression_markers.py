@@ -8,9 +8,11 @@ import unittest
 import angr.ailment.expression as spike
 from angr.ailment.statement import Assignment, Label
 from angr.rustylib.ailment import (  # pylint:disable=import-error,no-name-in-module
+    BinaryOpKind,
     Expression,
     ExpressionKind,
     StatementKind,
+    UnaryOpKind,
     VirtualVariableCategory,
 )
 
@@ -56,8 +58,8 @@ class TestExpressionMarkers(unittest.TestCase):
 
     def test_unary_op(self):
         c = spike.Const(0, 1, 32)
-        u = spike.UnaryOp(1, "Neg", c)
-        assert isinstance(u, spike.UnaryOp) and u.op == "Neg"
+        u = spike.UnaryOp(1, spike.UnaryOpKind.Neg, c)
+        assert isinstance(u, spike.UnaryOp) and u.op == UnaryOpKind.Neg
 
     def test_convert(self):
         c = spike.Const(0, 1, 32)
@@ -72,8 +74,8 @@ class TestExpressionMarkers(unittest.TestCase):
     def test_binary_op(self):
         c1 = spike.Const(0, 1, 32)
         c2 = spike.Const(1, 2, 32)
-        b = spike.BinaryOp(2, "Add", (c1, c2))
-        assert isinstance(b, spike.BinaryOp) and b.op == "Add"
+        b = spike.BinaryOp(2, spike.BinaryOpKind.Add, (c1, c2))
+        assert isinstance(b, spike.BinaryOp) and b.op == BinaryOpKind.Add
 
     def test_load(self):
         addr = spike.Const(0, 0x1000, 64)
@@ -216,10 +218,10 @@ class TestExpressionMarkers(unittest.TestCase):
             spike.Register(0, 16, 64),
             spike.ComboRegister(0, [spike.Register(0, 16, 32), spike.Register(1, 20, 32)]),
             spike.VirtualVariable(0, 5, 64, VirtualVariableCategory.REGISTER, oident=16),
-            spike.UnaryOp(0, "Neg", c1),
+            spike.UnaryOp(0, spike.UnaryOpKind.Neg, c1),
             spike.Convert(0, 32, 64, False, c1),
             spike.Reinterpret(0, 32, "I", 32, "F", c1),
-            spike.BinaryOp(0, "Add", (c1, c2)),
+            spike.BinaryOp(0, spike.BinaryOpKind.Add, (c1, c2)),
             spike.Load(0, addr, 8, "Iend_LE"),
             spike.Call(0, c1, args=(c2,), bits=64),
             spike.ITE(0, c1, c1, c2),

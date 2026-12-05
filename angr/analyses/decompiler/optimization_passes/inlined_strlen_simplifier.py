@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from angr.ailment import Block
+from angr.ailment import BinaryOpKind, Block
 from angr.ailment.expression import BinaryOp, Call, Const, Expression, Load, Phi, VirtualVariable
 from angr.ailment.statement import Assignment, ConditionalJump, Label
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
@@ -139,7 +139,7 @@ class InlinedStrlenSimplifier(OptimizationPass):
 
         # check the assignment statement
         v1 = assignment_stmt.dst
-        if isinstance(assignment_stmt.src, BinaryOp) and assignment_stmt.src.op == "Add":
+        if isinstance(assignment_stmt.src, BinaryOp) and assignment_stmt.src.op == BinaryOpKind.Add:
             binop: BinaryOp = assignment_stmt.src
             if (
                 isinstance(binop.operands[0], VirtualVariable)
@@ -187,7 +187,7 @@ class InlinedStrlenSimplifier(OptimizationPass):
         cond = cond_jump.condition
         if (
             isinstance(cond, BinaryOp)
-            and cond.op in {"CmpEQ", "CmpNE"}
+            and cond.op in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE}
             and isinstance(cond.operands[0], Load)
             and isinstance(cond.operands[1], Const)
             and cond.operands[1].value == 0
@@ -198,20 +198,20 @@ class InlinedStrlenSimplifier(OptimizationPass):
             r = False
             if (
                 isinstance(load_addr, BinaryOp)
-                and load_addr.op == "Add"
+                and load_addr.op == BinaryOpKind.Add
                 and any(op.likes(v1) for op in load_addr.operands)
                 and load_size == 1
             ):
                 str_src = next(op for op in load_addr.operands if not op.likes(v1))
                 if (
-                    cond.op == "CmpEQ"
+                    cond.op == BinaryOpKind.CmpEQ
                     and isinstance(cond_jump.false_target, Const)
                     and cond_jump.false_target.value == block.addr
                     and cond_jump.false_target_idx == block.idx
                     and isinstance(cond_jump.true_target, Const)
                     and (cond_jump.true_target.value, cond_jump.true_target_idx) != (block.addr, block.idx)
                 ) or (
-                    cond.op == "CmpNE"
+                    cond.op == BinaryOpKind.CmpNE
                     and isinstance(cond_jump.true_target, Const)
                     and cond_jump.true_target.value == block.addr
                     and cond_jump.true_target_idx == block.idx
@@ -222,9 +222,9 @@ class InlinedStrlenSimplifier(OptimizationPass):
 
             elif (
                 isinstance(load_addr, BinaryOp)
-                and load_addr.op == "Add"
+                and load_addr.op == BinaryOpKind.Add
                 and isinstance(load_addr.operands[1], BinaryOp)
-                and load_addr.operands[1].op == "Mul"
+                and load_addr.operands[1].op == BinaryOpKind.Mul
             ):
                 mul_op: BinaryOp = load_addr.operands[1]
                 if (
@@ -236,14 +236,14 @@ class InlinedStrlenSimplifier(OptimizationPass):
                     str_src = load_addr.operands[0]
                     r = False
                     if (
-                        cond.op == "CmpEQ"
+                        cond.op == BinaryOpKind.CmpEQ
                         and isinstance(cond_jump.false_target, Const)
                         and cond_jump.false_target.value == block.addr
                         and cond_jump.false_target_idx == block.idx
                         and isinstance(cond_jump.true_target, Const)
                         and (cond_jump.true_target.value, cond_jump.true_target_idx) != (block.addr, block.idx)
                     ) or (
-                        cond.op == "CmpNE"
+                        cond.op == BinaryOpKind.CmpNE
                         and isinstance(cond_jump.true_target, Const)
                         and cond_jump.true_target.value == block.addr
                         and cond_jump.true_target_idx == block.idx

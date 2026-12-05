@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Convert
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert
 
 from .base import PeepholeOptimizationExprBase
 
@@ -19,7 +19,7 @@ class CoalesceAdjacentShiftRights(PeepholeOptimizationExprBase):
         # this peephole optimization is probably incorrect...
 
         if (
-            expr.op in {"Sar", "Shr"}
+            expr.op in {BinaryOpKind.Sar, BinaryOpKind.Shr}
             and isinstance(expr.operands[1], Const)
             and isinstance(expr.operands[1].value, int)
         ):
@@ -31,7 +31,7 @@ class CoalesceAdjacentShiftRights(PeepholeOptimizationExprBase):
 
             if (
                 isinstance(inner, BinaryOp)
-                and inner.op == "Shr"
+                and inner.op == BinaryOpKind.Shr
                 and isinstance(inner.operands[1], Const)
                 and isinstance(inner.operands[1].value, int)
             ):
