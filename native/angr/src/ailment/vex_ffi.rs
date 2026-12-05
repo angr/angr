@@ -649,6 +649,7 @@ pub struct IRSB {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct VexCacheInfo {
     pub num_levels: u32,
     pub num_caches: u32,
@@ -657,6 +658,7 @@ pub struct VexCacheInfo {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct VexArchInfo {
     pub hwcaps: u32,
     pub endness: c_int,

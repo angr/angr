@@ -28,6 +28,7 @@ use crate::ailment::enums::{ConvertType, RoundingMode};
 use crate::ailment::manager::Manager;
 use crate::ailment::tags::{TagExtra, TagKey, Tags};
 use crate::ailment::vex_ffi::{self, IRExpr, IRSB, JumpKind, LoadGCvt};
+use crate::ailment::vex_lift::{LiftOptions, LiftTarget};
 use crate::ailment::vexop::{self, SimOpInfo};
 
 const DEFAULT_STATEMENT: i64 = -2;
@@ -2813,57 +2814,6 @@ fn const_bits(tag: u32) -> u32 {
 }
 
 // ===========================================================================
-// VexArch / VexArchInfo construction for the FFI lift.
-// ===========================================================================
-
-fn vex_arch_int(name: &str) -> Option<u32> {
-    Some(match name {
-        "VexArchX86" => 0x401,
-        "VexArchAMD64" => 0x402,
-        "VexArchARM" => 0x403,
-        "VexArchARM64" => 0x404,
-        "VexArchPPC32" => 0x405,
-        "VexArchPPC64" => 0x406,
-        "VexArchS390X" => 0x407,
-        "VexArchMIPS32" => 0x408,
-        "VexArchMIPS64" => 0x409,
-        "VexArchTILEGX" => 0x40A,
-        "VexArchRISCV64" => 0x40B,
-        _ => return None,
-    })
-}
-
-fn build_archinfo(arch: &Bound<'_, PyAny>) -> PyResult<vex_ffi::VexArchInfo> {
-    let vai = arch.getattr("vex_archinfo")?;
-    let geti =
-        |k: &str| -> PyResult<i64> { Ok(vai.get_item(k)?.extract::<Option<i64>>()?.unwrap_or(0)) };
-    Ok(vex_ffi::VexArchInfo {
-        hwcaps: geti("hwcaps")? as u32,
-        endness: geti("endness")? as std::ffi::c_int,
-        hwcache_info: vex_ffi::VexCacheInfo {
-            num_levels: 0,
-            num_caches: 0,
-            caches: std::ptr::null_mut(),
-            icaches_maintain_coherence: 1,
-        },
-        ppc_icache_line_sz_b: geti("ppc_icache_line_szB").unwrap_or(0) as std::ffi::c_int,
-        ppc_dcbz_sz_b: geti("ppc_dcbz_szB").unwrap_or(0) as u32,
-        ppc_scv_supported: geti("ppc_scv_supported").unwrap_or(0) as u8,
-        ppc_dcbzl_sz_b: geti("ppc_dcbzl_szB").unwrap_or(0) as u32,
-        arm64_d_min_line_lg2_sz_b: geti("arm64_dMinLine_lg2_szB").unwrap_or(0) as u32,
-        arm64_i_min_line_lg2_sz_b: geti("arm64_iMinLine_lg2_szB").unwrap_or(0) as u32,
-        arm64_cache_block_size: geti("arm64_cache_block_size").unwrap_or(0) as u8,
-        arm64_requires_fallback_llsc: geti("arm64_requires_fallback_LLSC").unwrap_or(0) as u8,
-        // cr0 == 0 means real mode to the x86 lifter, so a missing key must
-        // fall back to libVEX's protected-mode default, not to zero.
-        x86_cr0: match geti("x86_cr0") {
-            Ok(0) | Err(_) => 0xFFFF_FFFF,
-            Ok(v) => v as u32,
-        },
-    })
-}
-
-// ===========================================================================
 // VEXIRSBConverter (PyO3).
 // ===========================================================================
 
@@ -2930,15 +2880,7 @@ impl VEXIRSBConverter {
         max_bytes: Option<u32>,
         bytes_offset: u32,
     ) -> PyResult<Block> {
-        vex_ffi::init_symbols(py);
-        let lift = vex_ffi::vex_lift_fn().ok_or_else(|| {
-            PyRuntimeError::new_err("libpyvex `vex_lift` symbol not found (is pyvex imported?)")
-        })?;
-
-        let vex_arch_name: String = arch.getattr("vex_arch")?.extract()?;
-        let guest = vex_arch_int(&vex_arch_name)
-            .ok_or_else(|| PyValueError::new_err(format!("unsupported VexArch {vex_arch_name}")))?;
-        let archinfo = build_archinfo(&arch)?;
+        let target = LiftTarget::new(py, &arch)?;
 
         // Borrow ``data`` zero-copy via the buffer protocol (accepts bytes,
         // bytearray, memoryview -- cle backers are bytearrays). The buffer must
@@ -2949,84 +2891,22 @@ impl VEXIRSBConverter {
                 "data must be a contiguous bytes-like buffer",
             ));
         }
-        let data_ptr = buf.buf_ptr() as *const u8;
-        let data_len = buf.item_count();
-        if data_ptr.is_null() || data_len == 0 {
-            return Err(PyValueError::new_err("empty data buffer"));
-        }
-
-        // Mirror pyvex.lift defaults.
-        let mut opt_level = opt_level;
-        let mut allow_arch_optimizations = true;
-        if opt_level < 0 {
-            allow_arch_optimizations = false;
-            opt_level = 0;
-        }
-        let data_len_u32 = data_len.min(u32::MAX as usize) as u32;
-        let mut mb = max_bytes.unwrap_or(data_len_u32).min(data_len_u32);
-        if mb > 5000 {
-            mb = 5000;
-        }
-        let max_inst = max_inst.min(99);
-        let px_control: u32 = if cross_insn_opt { 0x702 } else { 0x705 };
-
-        if (bytes_offset as usize) >= data_len {
-            return Err(PyValueError::new_err("bytes_offset past end of data"));
-        }
-
-        // libVEX decoders may read the full length of an instruction that
-        // *starts* inside the [bytes_offset, bytes_offset + mb) window -- i.e.
-        // a few bytes past `mb`, and past the end of the caller's buffer when
-        // the window ends at (or near) it. pyvex guards its Python path by
-        // lifting from a copy padded with 8 NUL bytes; mirror that here, but
-        // only when the window actually ends within 8 bytes of the buffer end
-        // so the common case stays zero-copy.
-        let window_end = bytes_offset as usize + mb as usize;
-        // Held until the end of this function so `insn_start` stays valid.
-        let _padded: Option<Vec<u8>>;
-        let lift_base: *const u8 = if window_end + 8 <= data_len {
-            _padded = None;
-            data_ptr
-        } else {
-            let mut v = Vec::with_capacity(data_len + 8);
-            v.extend_from_slice(unsafe { std::slice::from_raw_parts(data_ptr, data_len) });
-            v.extend_from_slice(&[0u8; 8]);
-            let p = v.as_ptr();
-            _padded = Some(v);
-            p
+        let options = LiftOptions {
+            opt_level,
+            traceflags,
+            strict_block_end,
+            collect_data_refs,
+            load_from_ro_regions,
+            const_prop,
+            cross_insn_opt,
+            max_inst,
+            max_bytes,
+            bytes_offset,
         };
-        let insn_start = unsafe { lift_base.add(bytes_offset as usize) };
-
-        // SAFETY: GIL is held for the whole call; we read the result before any
-        // other lift can run. libVEX's `_lift_r`/arena stay valid until then.
-        let lift_r = unsafe {
-            lift(
-                guest,
-                archinfo,
-                insn_start,
-                addr,
-                max_inst,
-                mb,
-                opt_level,
-                traceflags,
-                if allow_arch_optimizations { 1 } else { 0 },
-                if strict_block_end { 1 } else { 0 },
-                if collect_data_refs { 1 } else { 0 },
-                if load_from_ro_regions { 1 } else { 0 },
-                if const_prop { 1 } else { 0 },
-                px_control,
-                bytes_offset,
-            )
-        };
-        if lift_r.is_null() {
-            return Err(PyRuntimeError::new_err("libvex: vex_lift returned NULL"));
-        }
-        let (irsb, size) = unsafe { ((*lift_r).irsb, (*lift_r).size as i64) };
-        if irsb.is_null() || size == 0 {
-            return Err(PyRuntimeError::new_err(
-                "libvex: could not decode any instructions",
-            ));
-        }
+        // SAFETY: `buf` stays alive until the end of this function and the GIL is held for the whole call.
+        let lifted =
+            unsafe { target.lift(addr, buf.buf_ptr() as *const u8, buf.item_count(), &options)? };
+        let (irsb, size) = (lifted.irsb, lifted.size);
 
         let reader = CReader {
             irsb,
