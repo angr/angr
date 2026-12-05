@@ -1260,6 +1260,93 @@ class VMDeobfuscation(Analysis):
         # exploration must not decide a VM branch on the load-time zero of a runtime global
         symbolize_uninitialized_data(start_state, self.project)
 
+        new_cfg, proj, _resume_full_cfg = self._phase_exploration(
+            start_addr=start_addr,
+            start_state=start_state,
+            cfg_fast_graph=cfg_fast_graph,
+            avoid_runs=avoid_runs,
+            remove_insts=remove_insts,
+            prev_unroll_vm_addrs=prev_unroll_vm_addrs,
+            max_symbolizer_iterations=max_symbolizer_iterations,
+            constant_prop_level=constant_prop_level,
+            symbolizer_start_state=symbolizer_start_state,
+            themida_split_branches=themida_split_branches,
+            unroll_same_vpc_loop=unroll_same_vpc_loop,
+            symbolize_loop_heads=symbolize_loop_heads,
+            resume_symbolizer_checkpoint=resume_symbolizer_checkpoint,
+        )
+        new_cfg = self._phase_finish_exploration(
+            new_cfg=new_cfg,
+            proj=proj,
+            _resume_full_cfg=_resume_full_cfg,
+            start_addr=start_addr,
+            prev_unroll_vm_addrs=prev_unroll_vm_addrs,
+            constant_prop_level=constant_prop_level,
+            symbolizer_start_state=symbolizer_start_state,
+            themida_split_branches=themida_split_branches,
+        )
+        new_cfg = self._phase_vex_cleanup(
+            new_cfg=new_cfg,
+            proj=proj,
+            start_addr=start_addr,
+            remove_dead_simprocedures=remove_dead_simprocedures,
+            decomp_function_addresses=decomp_function_addresses,
+            keep_sp_changes_dae=keep_sp_changes_dae,
+        )
+        new_cfg = self._phase_vex_simplification(
+            new_cfg=new_cfg,
+            proj=proj,
+            start_addr=start_addr,
+            start_state=start_state,
+            keep_sp_changes_dae=keep_sp_changes_dae,
+            skip_call_ret=skip_call_ret,
+        )
+        new_cfg = self._phase_themida_cleanup(
+            new_cfg=new_cfg,
+            proj=proj,
+            start_addr=start_addr,
+            start_state=start_state,
+            decomp_function_addresses=decomp_function_addresses,
+            keep_sp_changes_dae=keep_sp_changes_dae,
+            skip_call_ret=skip_call_ret,
+        )
+        new_cfg = self._phase_pre_decompilation_simplification(
+            new_cfg=new_cfg, proj=proj, start_state=start_state, keep_sp_changes_dae=keep_sp_changes_dae
+        )
+        self._phase_decompilation(
+            new_cfg=new_cfg,
+            decomp_start_end_node_str=decomp_start_end_node_str,
+            decomp_function_addresses=decomp_function_addresses,
+            decomp_function_prototypes=decomp_function_prototypes,
+            semantic_verf_hooks=semantic_verf_hooks,
+            decomp_main_func_prototype=decomp_main_func_prototype,
+            allow_global_dead_ass_elim=allow_global_dead_ass_elim,
+            ail_propagator_init_values=ail_propagator_init_values,
+        )
+
+    def _phase_exploration(
+        self,
+        start_addr,
+        start_state,
+        cfg_fast_graph,
+        avoid_runs,
+        remove_insts,
+        prev_unroll_vm_addrs,
+        max_symbolizer_iterations,
+        constant_prop_level,
+        symbolizer_start_state,
+        themida_split_branches,
+        unroll_same_vpc_loop,
+        symbolize_loop_heads,
+        resume_symbolizer_checkpoint,
+    ):
+        """
+        Explore the virtualized function, and then alternate between the symbolizer and the exploration until
+        the CFG no longer grows.
+
+        The first exploration and the symbolizer loop are one phase, because the loop must hold the only
+        reference to the CFG that it frees before each exploration.
+        """
         proj = self.project
         cfg = self._checkpoint_load("data_sens_cfg")
         if cfg is None:
@@ -1555,7 +1642,22 @@ class VMDeobfuscation(Analysis):
         if self._exploration_memo is not None:
             self._exploration_memo.clear()
             self._exploration_memo = None
+        return new_cfg, proj, _resume_full_cfg
 
+    def _phase_finish_exploration(
+        self,
+        new_cfg,
+        proj,
+        _resume_full_cfg,
+        start_addr,
+        prev_unroll_vm_addrs,
+        constant_prop_level,
+        symbolizer_start_state,
+        themida_split_branches,
+    ):
+        """
+        Run the symbolizer with replacements on the explored CFG and save the `initial_full_cfg` checkpoint.
+        """
         if themida_split_branches:
             to_split_nodes = self.split_redundant_branch_themida(new_cfg)
             new_cfg = self.split_redundant_branch_obf(new_cfg, to_split_nodes)
@@ -1605,45 +1707,7 @@ class VMDeobfuscation(Analysis):
         pickled_file_name = self.artifacts.path("initial_full_cfg")
         new_cfg = self.pickle_dump_load_cfg(new_cfg, pickled_file_name, DUMP)
         self.inst_count(new_cfg)
-
-        new_cfg = self._phase_vex_cleanup(
-            new_cfg=new_cfg,
-            proj=proj,
-            start_addr=start_addr,
-            remove_dead_simprocedures=remove_dead_simprocedures,
-            decomp_function_addresses=decomp_function_addresses,
-            keep_sp_changes_dae=keep_sp_changes_dae,
-        )
-        new_cfg = self._phase_vex_simplification(
-            new_cfg=new_cfg,
-            proj=proj,
-            start_addr=start_addr,
-            start_state=start_state,
-            keep_sp_changes_dae=keep_sp_changes_dae,
-            skip_call_ret=skip_call_ret,
-        )
-        new_cfg = self._phase_themida_cleanup(
-            new_cfg=new_cfg,
-            proj=proj,
-            start_addr=start_addr,
-            start_state=start_state,
-            decomp_function_addresses=decomp_function_addresses,
-            keep_sp_changes_dae=keep_sp_changes_dae,
-            skip_call_ret=skip_call_ret,
-        )
-        new_cfg = self._phase_pre_decompilation_simplification(
-            new_cfg=new_cfg, proj=proj, start_state=start_state, keep_sp_changes_dae=keep_sp_changes_dae
-        )
-        self._phase_decompilation(
-            new_cfg=new_cfg,
-            decomp_start_end_node_str=decomp_start_end_node_str,
-            decomp_function_addresses=decomp_function_addresses,
-            decomp_function_prototypes=decomp_function_prototypes,
-            semantic_verf_hooks=semantic_verf_hooks,
-            decomp_main_func_prototype=decomp_main_func_prototype,
-            allow_global_dead_ass_elim=allow_global_dead_ass_elim,
-            ail_propagator_init_values=ail_propagator_init_values,
-        )
+        return new_cfg
 
     def _phase_vex_cleanup(
         self, new_cfg, proj, start_addr, remove_dead_simprocedures, decomp_function_addresses, keep_sp_changes_dae
