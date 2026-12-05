@@ -781,6 +781,9 @@ class Decompiler(Analysis):
                     l.error("LLM refinement failed", exc_info=True)
 
         self._update_progress(95.0, text="Finishing up")
+        # We do not cache the progress callback, which references this Decompiler, or the per-run optimization scratch
+        self.clinic._progress_callback = None
+        self.clinic.optimization_scratch = {}
         if self.update_cache:
             self.kb.decompilations[(self.func.addr, self._flavor)] = self.cache
         self._finish_progress()
