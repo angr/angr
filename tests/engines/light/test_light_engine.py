@@ -2,7 +2,9 @@
 # pylint: disable=missing-class-docstring,no-self-use,protected-access
 from __future__ import annotations
 
+import gc
 import os
+import weakref
 from collections import defaultdict
 from types import SimpleNamespace
 from typing import Any
@@ -70,6 +72,29 @@ class TestLightEngine(TestCase):
             assert TestEngine1(project)
         with self.assertRaises(TypeError):
             assert TestEngine2(project)
+
+    def test_ail_handler_tables_are_per_class(self):
+        class AddEngine(SimplifierAILEngine):
+            @ail_binop_handler
+            def _handle_binop_Add(self, expr):
+                return "add"
+
+        project: Any = SimpleNamespace(arch=archinfo.ArchAMD64())
+        gc_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            engine, other = AddEngine(project), AddEngine(project)
+            assert engine._binop_handlers is other._binop_handlers
+            assert engine._binop_handlers is not SimplifierAILEngine(project)._binop_handlers
+            add = BinaryOp(2, "Add", [ailment.Expr.Const(0, 1, 32), ailment.Expr.Const(1, 2, 32)])
+            assert engine._expr(add) == "add"
+            # the engine does not have bound-method cycles, so it dies by refcount
+            ref = weakref.ref(engine)
+            del engine
+            assert ref() is None
+        finally:
+            if gc_enabled:
+                gc.enable()
 
     def test_ail_abs_unop_dispatch(self):
         arch = archinfo.ArchAMD64()

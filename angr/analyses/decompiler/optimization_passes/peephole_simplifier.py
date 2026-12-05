@@ -19,7 +19,7 @@ class ExpressionSequenceWalker(SequenceWalker):
         if isinstance(node, ailment.Expr.Expression):
             handler = self._handlers.get(ailment.Expr.Expression, None)
             if handler:
-                return handler(node, **kwargs)
+                return handler(self, node, **kwargs)
         return super()._handle(node, **kwargs)
 
 

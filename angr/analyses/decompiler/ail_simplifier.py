@@ -192,7 +192,6 @@ class AILBlockTempCollector(AILBlockViewer):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.temps = set()
-        self.expr_handlers[Tmp] = self._handle_Tmp
 
     # pylint:disable=unused-argument
     def _handle_Tmp(self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement | None, block):
