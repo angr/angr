@@ -11,8 +11,11 @@ import angr
 from angr.analyses.analysis import AnalysesHub
 from angr.analyses.cfg import cfg_vm_deobfuscation
 from angr.analyses.cfg.cfg_vm_deobfuscation import CFGVMDeobfuscation
+from angr.analyses.cfg.vm_cfg_model import VMCFGModel
+from angr.errors import AngrCFGError
+from angr.knowledge_plugins.cfg import CFGModel
 
-CLASSES = ("CFGVMDeobfuscation", "CFGJob", "PendingJob", "EmulatedCFGVisitor", "StorageState")
+CLASSES = ("CFGVMDeobfuscation", "CFGJob", "PendingJob")
 
 MRO = {
     "CFGVMDeobfuscation": (
@@ -26,8 +29,6 @@ MRO = {
     ),
     "CFGJob": ("CFGJob", "CFGJobBase", "object"),
     "PendingJob": ("PendingJob", "object"),
-    "EmulatedCFGVisitor": ("EmulatedCFGVisitor", "GraphVisitor", "Generic", "object"),
-    "StorageState": ("StorageState", "object"),
 }
 
 INIT_SIGNATURE = (
@@ -78,7 +79,6 @@ PROVIDERS = {
             "_graph_get_node",
             "_handle_successor",
             "_hook_other_function",
-            "_initial_abstract_state",
             "_is_codeless_target",
             "_is_start_addr",
             "_job_queue_empty",
@@ -87,7 +87,6 @@ PROVIDERS = {
             "_jumps_into_vm",
             "_memo_simsuccessors",
             "_merge_at_native_join",
-            "_merge_states",
             "_post_analysis",
             "_post_handle_job_debug",
             "_post_job_handling",
@@ -102,7 +101,6 @@ PROVIDERS = {
             "_reset_state_mode",
             "_returns_to_caller",
             "_returns_to_code",
-            "_run_on_node",
             "_seed_scan",
             "_stale_vip_switch",
             "_track_operand_regs",
@@ -188,13 +186,16 @@ PROVIDERS = {
             "_compare_states",
             "_get_and_update_input_state",
             "_get_input_state",
+            "_initial_abstract_state",
             "_insert_job",
             "_merge_jobs",
+            "_merge_states",
             "_node_key",
             "_peek_job",
             "_process_input_state_for_successor",
             "_process_job_and_get_successors",
             "_remove_job",
+            "_run_on_node",
             "_should_widen_jobs",
             "_widen_jobs",
             "abort",
@@ -311,37 +312,6 @@ PROVIDERS = {
             "__repr__",
         ),
     },
-    "EmulatedCFGVisitor": {
-        "EmulatedCFGVisitor": (
-            "__init__",
-            "predecessors",
-            "sort_nodes",
-            "startpoints",
-            "successors",
-        ),
-        "GraphVisitor": (
-            "_populate_back_edges",
-            "all_successors",
-            "back_edges",
-            "next_node",
-            "nodes",
-            "reached_fixedpoint",
-            "reset",
-            "revisit_node",
-            "revisit_successors",
-        ),
-    },
-    "StorageState": {
-        "StorageState": (
-            "__init__",
-            "__repr__",
-            "_merge_concrete_states",
-            "copy",
-            "get_concrete_state",
-            "merge",
-            "p:concrete_states",
-        ),
-    },
 }
 
 
@@ -398,6 +368,30 @@ class TestVMCFGClassLayout(unittest.TestCase):
 
     def test_init_signature(self):
         assert str(inspect.signature(CFGVMDeobfuscation.__init__)) == INIT_SIGNATURE
+
+    def test_model_argument(self):
+        proj = angr.load_shellcode(b"\xc3", "AMD64")
+
+        def build(**kwargs):
+            return proj.analyses.CFGVMDeobfuscation(
+                no_construct=True, initial_state=proj.factory.blank_state(), **kwargs
+            )
+
+        cfg = build()
+        assert type(cfg.model) is VMCFGModel
+        assert proj.kb.cfgs[cfg.model.ident] is cfg.model
+        assert cfg._graph is cfg.model.graph
+        assert cfg._graph_visitor is None
+
+        # a given model is the model that the analysis writes to, as in CFGEmulated
+        model = VMCFGModel("given", addr_type="block_id")
+        cfg = build(model=model)
+        assert cfg.model is model
+        assert cfg._graph is model.graph
+        assert cfg._graph_visitor is None
+
+        with self.assertRaises(AngrCFGError):
+            build(model=CFGModel("plain"))
 
     def test_registration(self):
         preset = AnalysesHub._presets["default"]

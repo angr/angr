@@ -13,7 +13,6 @@ from angr import claripy, procedures
 from angr import sim_options as o
 from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.analyses.forward_analysis import ForwardAnalysis
-from angr.analyses.forward_analysis.visitors.graph import GraphVisitor
 from angr.engines.failure import SimEngineFailure
 from angr.engines.hook import HooksMixin
 from angr.engines.procedure import ProcedureEngine
@@ -89,23 +88,6 @@ def annotate_with_new_replacements(state, variable, annotation):
     return new_variable
 
 
-class VMProgramCounterAnnotation(claripy.Annotation):
-    def __init__(self, taint):
-        self.taint = taint
-        claripy.Annotation.__init__(self)
-
-    @property
-    def eliminatable(self):
-        return False
-
-    @property
-    def relocatable(self):
-        return True
-
-    def relocate(self, src, dst):
-        return self
-
-
 class DataRegionAnnotation(claripy.Annotation):
     def __init__(self, taint):
         self.taint = taint
@@ -155,122 +137,6 @@ class StackTouchedAnnotation(claripy.Annotation):
 
     def relocate(self, src, dst):
         return self
-
-
-class StackPointerAnnotation(claripy.Annotation):
-    def __init__(self, taint):
-        self.taint = taint
-        claripy.Annotation.__init__(self)
-
-    @property
-    def eliminatable(self):
-        return False
-
-    @property
-    def relocatable(self):
-        return True
-
-    def relocate(self, src, dst):
-        return self
-
-
-class VMInstructionAnnotation(claripy.Annotation):
-    def __init__(self, taint):
-        self.taint = taint
-        claripy.Annotation.__init__(self)
-
-    @property
-    def eliminatable(self):
-        return False
-
-    @property
-    def relocatable(self):
-        return True
-
-    def relocate(self, src, dst):
-        return self
-
-
-class EmulatedCFGVisitor(GraphVisitor):
-    def __init__(self, graph, start):
-        super().__init__()
-        self._start = start
-        self.graph = graph
-        ### should change this to stop analysis nodes
-        self.reset()
-
-    def startpoints(self):
-        return [self._start]
-
-    def successors(self, node):
-        return list(self.graph.successors(node))
-
-    def predecessors(self, node):
-        return list(self.graph.predecessors(node))
-
-    def sort_nodes(self, nodes=None):
-        sorted_nodes = GraphUtils.quasi_topological_sort_nodes(self.graph)
-        if nodes is not None:
-            sorted_nodes = [n for n in sorted_nodes if n in set(nodes)]
-        return sorted_nodes
-
-
-class StorageState:
-    def __init__(self, concrete_states=None):
-        self._concrete_states = concrete_states
-
-    def __repr__(self):
-        return "<StorageState>"
-
-    def copy(self):
-        raise NotImplementedError
-
-    def merge(self, other):
-        merged_concrete_states = self._merge_concrete_states(other)
-        return StorageState(concrete_states=merged_concrete_states)
-
-    def _merge_concrete_states(self, other):
-        """
-
-        :param StorageState other:
-        :return:
-        :rtype:                             list
-        """
-
-        merged = []
-
-        for s in self.concrete_states:
-            other_state = other.get_concrete_state(s.globals["cur_block_id"])
-            if other_state is not None:
-                s.options.add(o.MERGE_SOLVER_REPLACEMENTS)
-                s = s.merge(other_state)
-            merged.append(s[0])
-        return merged
-
-    @property
-    def concrete_states(self):
-        return self._concrete_states
-
-    @concrete_states.setter
-    def concrete_states(self, v):
-        self._concrete_states = v
-
-    def get_concrete_state(self, block_id):
-        """
-
-        :param addr:
-        :return:
-        """
-
-        if isinstance(self.concrete_states, list):
-            possible_successors = self.concrete_states
-        else:
-            possible_successors = self.concrete_states.all_successors
-        for s in possible_successors:
-            if s.globals["cur_block_id"] == block_id:
-                return s
-
-        return None
 
 
 class CFGJob(CFGJobBase):
@@ -517,6 +383,8 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
                                                     from each start before pausing the recovery procedure.
         :param state_add_options:                   State options that will be added to the initial state.
         :param state_remove_options:                State options that will be removed from the initial state.
+        :param model:                               The VMCFGModel to write to. None creates a model and registers
+                                                    it with the knowledge base.
         :param artifacts_dir:                       Directory for the diagnostic artifacts of this run. The default
                                                     is the current directory.
         :param exploration_memo:                    The ExplorationMemo that the symbolizer-loop passes share.
@@ -544,8 +412,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
         self.vm_function_extent = vm_function_extent
         self.vm_entry_sites = set(vm_entry_sites or ())
         self._vm_region_count = 0
-        ##If an existing graph is being passed that needs to be analysed
-        graph_visitor = None
         self._graph = None
         self._model = None
         self.saved_call_stack = None
@@ -589,17 +455,11 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
                     initial_state.partial_symbolic_constraint_solver.add(cons.remove_annotation(cons.annotations[0]))
                     break
 
-        self._graph_engine = DataSensitiveEngine(project=self.project)
         ### This is for storing the addresses of the found vm_instructions
         self.vm_instruction_addresses = []
-        if model is not None:
-            graph_visitor = EmulatedCFGVisitor(model.graph, self.project.entry if starts is None else starts[0])
-            self._model = model
-        ForwardAnalysis.__init__(
-            self, order_jobs=base_graph is not None, graph_visitor=graph_visitor, allow_merging=False
-        )
-        if model is not None:
-            self._graph = model.graph
+        if model is not None and not isinstance(model, VMCFGModel):
+            raise AngrCFGError("`model` must be a VMCFGModel.")
+        ForwardAnalysis.__init__(self, order_jobs=base_graph is not None, graph_visitor=None, allow_merging=False)
         self.data_sensitive = data_sensitive
         CFGBase.__init__(
             self,
@@ -612,10 +472,9 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
             model=model,
         )
 
-        if model is None:
-            # this analysis edits its CFG with networkx operations, so we use a VMCFGModel
-            self._model = VMCFGModel.from_model(self._model)
-            self._graph = self._model.graph
+        # this analysis edits its CFG with networkx operations, so we use a VMCFGModel
+        self._model = VMCFGModel.from_model(self._model)
+        self._graph = self._model.graph
 
         if start is not None:
             l.warning("`start` is deprecated. Please consider using `starts` instead in your code.")
@@ -634,7 +493,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
                 "Please use `resolve_indirect_jumps` to resolve indirect jumps using different resolvers instead."
             )
 
-        self._abstract_state_map = {}
         self._iropt_level = iropt_level
         self._avoid_runs = avoid_runs
         self._enable_function_hints = enable_function_hints
@@ -649,7 +507,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
         self._state_add_options = state_add_options if state_add_options is not None else set()
         self._state_remove_options = state_remove_options if state_remove_options is not None else set()
         self._state_add_options.update([o.SYMBOL_FILL_UNCONSTRAINED_MEMORY, o.SYMBOL_FILL_UNCONSTRAINED_REGISTERS])
-        self._node_iterations = defaultdict(int)
 
         # add the track_memory_option if the enable function hint flag is set
         if self._enable_function_hints and o.TRACK_MEMORY_ACTIONS not in self._state_add_options:
@@ -785,56 +642,6 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
 
     # CFG construction
     # The main loop and sub-methods
-
-    def _initial_abstract_state(self, node):
-        state = StorageState()
-        node.input_state.globals["cur_block_id"] = node.block_id
-        state.concrete_states = [node.input_state]
-        return state
-
-    def _merge_states(self, node, *states):
-        return states[0], True
-
-    def _run_on_node(self, node, abstract_state):
-        input_state = abstract_state.get_concrete_state(node.block_id)
-        node.input_state = input_state
-        block_key = node.block_id
-        if block_key in self._abstract_state_map:
-            abstract_state = self._abstract_state_map[block_key]
-        else:
-            abstract_state = StorageState()
-
-        jumpkind = node.irsb.jumpkind if node.irsb else "Ijk_Boring"
-
-        sim_successors = self._graph_engine.process(
-            input_state, opt_level=self._iropt_level, jumpkind=jumpkind, irsb=node.irsb
-        )
-
-        if node.is_simprocedure:
-            if len(sim_successors.all_successors) > 1 or len(list(self._graph.successors(node))) > 1:
-                raise Exception("Sim Procedure has more than one successor")
-            sim_successors.all_successors[0].globals["cur_block_id"] = next(iter(self._graph.successors(node))).block_id
-
-        self._node_iterations[block_key] += 1
-
-        # dealing with input dependent branches
-        if len(sim_successors.unconstrained_successors) != 0:
-            abstract_state.concrete_states = []
-            for cur_node in self.model.get_successors(node):
-                state_copy = sim_successors.unconstrained_successors[0].copy()
-                state_copy.globals["cur_block_id"] = cur_node.block_id
-                state_copy.regs.rip = cur_node.addr
-                node.final_states.append(state_copy)
-                abstract_state.concrete_states.append(state_copy)
-            self._abstract_state_map[block_key] = abstract_state
-        else:
-            node.final_states = sim_successors.all_successors
-            abstract_state.concrete_states = sim_successors.all_successors
-            self._abstract_state_map[block_key] = abstract_state
-
-        if self._node_iterations[block_key] <= self._max_iterations:
-            return True, abstract_state
-        return False, abstract_state
 
     def _pre_analysis(self):
         """
