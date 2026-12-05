@@ -407,7 +407,6 @@ class TestVexEnumParity(unittest.TestCase):
                 r'#\[strum\(serialize = "(I[A-Za-z0-9_]+)"\)\]\s+\w+ = (0x1[0-9A-Fa-f]{3}),', src
             ):
                 checked[name.upper()] = int(value, 0)
-
         for name, value in sorted(checked.items()):
             vex_values = by_upper.get(name)
             if vex_values is None:
@@ -417,7 +416,7 @@ class TestVexEnumParity(unittest.TestCase):
 
         assert not mismatches, "hardcoded VEX enum values are stale:\n  " + "\n  ".join(mismatches)
         # guard against the test going vacuous if the constants are renamed/moved
-        for must in ("ICO_U128", "ICO_V256", "ILGOP_16UTO32", "IJK_BORING", "ITY_V256"):
+        for must in ("ICO_U128", "ICO_V256", "ILGOP_16UTO32", "IJK_BORING", "IJK_EXTENSION", "ITY_V256"):
             assert must in checked and must in by_upper, must
 
     def test_lift_path_reads_wide_constants(self):
