@@ -13,9 +13,17 @@ from cle.address_translator import AT
 from cle.backends.gopclntab import GO_FUNC_FLAG_ASM
 
 from angr.analyses.analysis import AnalysesHub, Analysis
-from angr.calling_conventions import SimCC, SimRegArg, SimStackArg, default_cc_for_project, is_x87_stack_arg
+from angr.calling_conventions import (
+    SimCC,
+    SimCCGoAMD64,
+    SimRegArg,
+    SimStackArg,
+    default_cc_for_project,
+    is_x87_stack_arg,
+)
 from angr.codenode import BlockNode
 from angr.engines.vex.lifter import VEXLifter
+from angr.go.sim_type import GoSimTypeTuple
 from angr.knowledge_plugins.functions import Function, FunctionManager
 from angr.knowledge_plugins.functions.function import PrototypeSource
 from angr.procedures import SIM_PROCEDURES
@@ -194,9 +202,7 @@ class FactCollectorCallbacks:
         if func.returning is not False:
             return False
         if self._project.is_hooked(func.addr):
-            return not isinstance(
-                self._project.hooked_by(func.addr), SIM_PROCEDURES["stubs"]["UnresolvableJumpTarget"]
-            )
+            return not isinstance(self._project.hooked_by(func.addr), SIM_PROCEDURES["stubs"]["UnresolvableJumpTarget"])
         for block_addr in func.block_addrs_set:
             node = func.get_node(block_addr)
             if node is None or node.size == 0 or func.transition_out_edges(node):
@@ -440,6 +446,7 @@ class FactCollector(Analysis):
         if cc_cls is None or not isinstance(cc_cls.RETURN_VAL, SimRegArg):
             # don't know what the calling convention may be... give up
             return
+        retreg_offset = cc_cls.RETURN_VAL.check_offset(self.project.arch)
         cc = cc_cls(self.project.arch)
 
         retval_size, propagated_retval_size, overflow_retval_size = self._core.retval_sizes
@@ -493,7 +500,7 @@ class FactCollector(Analysis):
             if self._callers_read_reg_after_call(overflow_retreg_offset, **go_callers):
                 retval_size = self.project.arch.bytes
                 overflow_retval_size = self.project.arch.bytes
-            elif self._callers_read_reg_after_call(cc.RETURN_VAL.check_offset(self.project.arch), **go_callers):
+            elif self._callers_read_reg_after_call(retreg_offset, **go_callers):
                 retval_size = self.project.arch.bytes
                 overflow_retval_size = 0
 
@@ -510,12 +517,12 @@ class FactCollector(Analysis):
                 "other_results": frozenset(cc.ARG_REGS),
                 "skip_caller": lambda caller: not self._is_compiled_go(caller),
             }
-            retreg_offset = cc.RETURN_VAL.check_offset(self.project.arch)
             if (
                 self._callers_read_reg_after_call(retreg_offset, **go_callers)
                 or self._callers_read_reg_after_call(overflow_retreg_offset, **go_callers)
                 # A method wrapper is often reached only through a method table, with no caller to ask.
                 or self._wraps_go_value_method()
+                or self._go_declares_int_result(cc)
             ):
                 self.retval_incidental = False
         retval_sizes = []
@@ -645,6 +652,39 @@ class FactCollector(Analysis):
                 and self.kb.functions.get_by_addr(target).name == value_method
             ):
                 return True
+        return False
+
+    def _go_declares_int_result(self, cc: SimCC) -> bool:
+        """Whether Go's own record of the function declares a result passed in integer registers. The record is the
+        binary's DWARF, angr's standard-library signature database for the closest Go release, or the method table of a
+        runtime type descriptor, so a function reached only through an interface or a function value still has one.
+        Results are assigned to registers in order; one that does not fit in the registers left goes on the stack."""
+        if not isinstance(cc, SimCCGoAMD64):
+            return False
+        arch = self.project.arch
+        sigs = self.kb.go_signatures
+        try:
+            sigs.load_sources()
+            proto = sigs.prototype(self.function.name) or sigs.prototype_at(self.function.addr)
+            if proto is None or proto.returnty is None:
+                return False
+            returnty = proto.returnty.with_arch(arch)
+            results = list(returnty.elems) if isinstance(returnty, GoSimTypeTuple) else [returnty]
+            # Use the convention's own classifier; it returns None for a value passed on the stack.
+            classes = [cc._go_classify(result.with_arch(arch)) for result in results]  # pylint:disable=protected-access
+        except Exception:  # pylint:disable=broad-exception-caught
+            l.debug("No Go signature for %r", self.function, exc_info=True)
+            return False
+        used_fp = 0
+        for result_classes in classes:
+            if result_classes is None:
+                continue
+            ints, fps = result_classes.count("INTEGER"), result_classes.count("SSE")
+            if ints > len(cc.ARG_REGS) or used_fp + fps > len(cc.FP_ARG_REGS):
+                continue
+            if ints:
+                return True
+            used_fp += fps
         return False
 
     def _is_compiled_go(self, func: Function) -> bool:

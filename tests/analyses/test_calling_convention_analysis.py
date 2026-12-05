@@ -552,6 +552,21 @@ class TestCallingConventionAnalysis(unittest.TestCase):
             assert func.prototype is not None, func_name
             assert isinstance(func.prototype.returnty, SimTypeBottom) is not returns, func_name
 
+    def test_go_result_declared_by_go_settles_a_result_a_call_leaves(self):
+        # time.(*Timer).Stop returns what stopTimer returned (`call stopTimer; ret`). No instruction in the binary
+        # calls it directly, only the jump back from its own stack-growth path, so no caller settles whether the
+        # result is returned; Go's signature database says it returns a bool. flag.(*FlagSet).defaultUsage ends by
+        # calling PrintDefaults and returns nothing, and the database says so
+        binary_path = os.path.join(test_location, "x86_64", "go", "corpus", "age-keygen-v1.3.1-linux-amd64")
+        loader = cle.Loader(binary_path, auto_load_libs=False)
+        funcs = {sym.name: sym.rebased_addr for sym in loader.main_object.symbols if sym.is_function}
+        for func_name, returns in (("time.(*Timer).Stop", True), ("flag.(*FlagSet).defaultUsage", False)):
+            proj, cfg = load_project_with_scoped_cfg(binary_path, funcs[func_name], call_tree_depth=1)
+            func = proj.kb.functions[funcs[func_name]]
+            proj.analyses[Decompiler].prep()(func, cfg=cfg.model)
+            assert func.prototype is not None, func_name
+            assert isinstance(func.prototype.returnty, SimTypeBottom) is not returns, func_name
+
     def test_go_second_result_word_not_taken_from_cgo_c_code(self):
         # cgo's C code in a Go binary keeps the System V convention. _cgo_get_context_function returns one pointer in
         # rax; its only caller, _cgo_release_context, reads rbx after the call, but rbx is its own callee-saved value
