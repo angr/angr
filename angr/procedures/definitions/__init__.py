@@ -14,7 +14,7 @@ import archinfo
 import pydemumble
 
 import angr
-from angr.calling_conventions import CC_NAMES, DEFAULT_CC, SimCC
+from angr.calling_conventions import ARCH_NAME_ALIASES, CC_NAMES, DEFAULT_CC, SimCC
 from angr.errors import AngrMissingTypeError
 from angr.misc import autoimport
 from angr.misc.ux import once
@@ -238,9 +238,11 @@ class SimLibrary:
         :param arch_name:   The string name of the architecture, i.e. the ``.name`` field from archinfo.
         :parm cc_cls:       The SimCC class (not an instance!) to use
         """
-        if arch_name not in _ARCH_NAME_CACHE:
-            _ARCH_NAME_CACHE[arch_name] = archinfo.arch_from_id(arch_name).name
-        arch_name = _ARCH_NAME_CACHE[arch_name]
+        if arch_name not in ARCH_NAME_ALIASES:
+            # We only guess the architecture when the name is not an archinfo name
+            if arch_name not in _ARCH_NAME_CACHE:
+                _ARCH_NAME_CACHE[arch_name] = archinfo.arch_from_id(arch_name).name
+            arch_name = _ARCH_NAME_CACHE[arch_name]
         self.default_ccs[arch_name] = cc_cls
 
     def set_non_returning(self, *names):
