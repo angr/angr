@@ -988,7 +988,7 @@ def _hooked_callee_prototype(hook, arch):
     return proto
 
 
-def _restores_project_state(init):
+def _restores_project_state(run):
     """
     Restore the flags, the default engine and the CFG models that the project had before the analysis, the state
     options of the states of the caller, and the linear simplification and single-value evaluation settings of claripy.
@@ -997,7 +997,7 @@ def _restores_project_state(init):
     CFG manager after the analysis ends.
     """
 
-    @wraps(init)
+    @wraps(run)
     def wrapper(self, *args, **kwargs):
         project = self.project
         # the states of the caller, and the state options that the analysis added to each state
@@ -1014,7 +1014,7 @@ def _restores_project_state(init):
                 claripy.packed_batch_eval(True),
                 vm_default_engine(project),
             ):
-                return init(self, *args, **kwargs)
+                return run(self, *args, **kwargs)
         finally:
             for state, options in self._caller_state_options:
                 for option in options:
@@ -1040,7 +1040,6 @@ class VMDeobfuscation(Analysis):
                             several nodes without successors.
     """
 
-    @_restores_project_state
     def __init__(
         self,
         vsp_reg,
@@ -1098,6 +1097,7 @@ class VMDeobfuscation(Analysis):
         semantically_same_branch_points: Iterable[int] | None = None,
         vip_candidate_exclusions: Iterable[int] | None = None,
         virtualizer: Literal["themida", "vmprotect", "tigress", "other"] = _DEFAULT_VIRTUALIZER,
+        run: bool = True,
     ):
         """
         :param checkpoint_dir:                  Directory for the pickle checkpoints of the CFG phases. None disables
@@ -1117,6 +1117,8 @@ class VMDeobfuscation(Analysis):
                                                 `angr.engines.vm_deobfuscation.vip_finder`.
         :param virtualizer:                     The virtualizer that protects the function, which is one of
                                                 `VIRTUALIZERS`. The Themida cleanup passes only run for "themida".
+        :param run:                             Run the analysis in the constructor. When False, the constructor only
+                                                stores its arguments, and the caller calls `run()`.
         """
 
         if virtualizer not in VIRTUALIZERS:
@@ -1138,13 +1140,6 @@ class VMDeobfuscation(Analysis):
         self._checkpoint_dir = checkpoint_dir
         self._decompiler_fail_fast = decompiler_fail_fast
         self._check_dangling_tmps = check_dangling_tmps
-        vm_context(self.project).active = True
-        # With this option, stubbed callees leave caller-saved registers at 0. Callers may also set
-        # `project.vm_deob_clobber_volatile` directly. `vm_deobfuscation_state_options` reads this attribute.
-        if clobber_volatile_regs:
-            self.project.vm_deob_clobber_volatile = True
-        # the Windows targets reach msvcrt through imports that have no declarations
-        msvcr_defs.publish_procedure_prototypes()
 
         # maps `(vm_vpc, addr)` to the base of the synthetic address range of that block
         self._synthetic_addrs = {}
@@ -1172,24 +1167,120 @@ class VMDeobfuscation(Analysis):
         self._node_seen = {}
         self.allow_global_mem_simplifications = allow_global_mem_simplifications
         self.nodes_to_prune = nodes_to_prune
-        vm_context(self.project).byte_code_regions = byte_code_regions
-        vm_context(self.project).vip_candidate_exclusions = (
-            None if vip_candidate_exclusions is None else frozenset(vip_candidate_exclusions)
-        )
-        vm_context(self.project).min_entropy_threshold = min_entropy_threshold
-        vm_context(self.project).start_deobfuscation_immediately = start_deobfuscation_immediately
-        # we write diagnostics to `artifacts_dir`, and the default is the CWD
-        self.artifacts = artifact_store_for(self.project, artifacts_dir)
         self.hook_other_functions = hook_other_functions
         self.remove_vmp_semantically_same_branch = remove_vmp_semantically_same_branch
-        self.enable_pre_decompilation_vex_simplifications = enable_pre_decompilation_vex_simplifications or _knob_bool(
-            self.project, "enable_pre_decompilation_vex_simplifications"
+
+        # The arguments that `run()` passes to the phases. None after `run()` started.
+        self._run_args = {
+            "prev_unroll_vm_addrs": prev_unroll_vm_addrs,
+            "start_addr": start_addr,
+            "start_state": start_state,
+            "cfg_fast_graph": cfg_fast_graph,
+            "avoid_runs": avoid_runs,
+            "verification_state": verification_state,
+            "remove_insts": remove_insts,
+            "semantic_verf_hooks": semantic_verf_hooks,
+            "decomp_start_end_node_str": decomp_start_end_node_str,
+            "decomp_function_addresses": decomp_function_addresses,
+            "decomp_function_prototypes": decomp_function_prototypes,
+            "decomp_main_func_prototype": decomp_main_func_prototype,
+            "keep_sp_changes_dae": keep_sp_changes_dae,
+            "start_deobfuscation_immediately": start_deobfuscation_immediately,
+            "vpc_loc": vpc_loc,
+            "vpc_mem_loc": vpc_mem_loc,
+            "allow_global_dead_ass_elim": allow_global_dead_ass_elim,
+            "max_symbolizer_iterations": max_symbolizer_iterations,
+            "constant_prop_level": constant_prop_level,
+            "use_vip_finder": use_vip_finder,
+            "skip_call_ret": skip_call_ret,
+            "symbolizer_start_state": symbolizer_start_state,
+            "themida_split_branches": themida_split_branches,
+            "remove_dead_simprocedures": remove_dead_simprocedures,
+            "only_verification_test": only_verification_test,
+            "ail_propagator_init_values": ail_propagator_init_values,
+            "unroll_same_vpc_loop": unroll_same_vpc_loop,
+            "byte_code_regions": byte_code_regions,
+            "min_entropy_threshold": min_entropy_threshold,
+            "use_mem_vpc_finder": use_mem_vpc_finder,
+            "use_ctf_vpc_finder": use_ctf_vpc_finder,
+            "enable_pre_decompilation_vex_simplifications": enable_pre_decompilation_vex_simplifications,
+            "artifacts_dir": artifacts_dir,
+            "symbolize_loop_heads": symbolize_loop_heads,
+            "clobber_volatile_regs": clobber_volatile_regs,
+            "resume_symbolizer_checkpoint": resume_symbolizer_checkpoint,
+            "vip_candidate_exclusions": vip_candidate_exclusions,
+        }
+        if run:
+            self.run()
+
+    def run(self):
+        """
+        Run the phases of the analysis. The constructor calls this method unless `run` is False.
+
+        The analysis only runs once. A second call raises AngrAnalysisError, and so does a call after a failed run.
+        """
+        if self._run_args is None:
+            raise AngrAnalysisError("VMDeobfuscation.run() can only be called once.")
+        run_args, self._run_args = self._run_args, None
+        self._run_phases(**run_args)
+
+    @_restores_project_state
+    def _run_phases(
+        self,
+        *,
+        prev_unroll_vm_addrs,
+        start_addr,
+        start_state,
+        cfg_fast_graph,
+        avoid_runs,
+        verification_state,
+        remove_insts,
+        semantic_verf_hooks,
+        decomp_start_end_node_str,
+        decomp_function_addresses,
+        decomp_function_prototypes,
+        decomp_main_func_prototype,
+        keep_sp_changes_dae,
+        start_deobfuscation_immediately,
+        vpc_loc,
+        vpc_mem_loc,
+        allow_global_dead_ass_elim,
+        max_symbolizer_iterations,
+        constant_prop_level,
+        use_vip_finder,
+        skip_call_ret,
+        symbolizer_start_state,
+        themida_split_branches,
+        remove_dead_simprocedures,
+        only_verification_test,
+        ail_propagator_init_values,
+        unroll_same_vpc_loop,
+        byte_code_regions,
+        min_entropy_threshold,
+        use_mem_vpc_finder,
+        use_ctf_vpc_finder,
+        enable_pre_decompilation_vex_simplifications,
+        artifacts_dir,
+        symbolize_loop_heads,
+        clobber_volatile_regs,
+        resume_symbolizer_checkpoint,
+        vip_candidate_exclusions,
+    ):
+        """
+        Call the phase methods in order.
+        """
+        self._phase_setup(
+            clobber_volatile_regs=clobber_volatile_regs,
+            byte_code_regions=byte_code_regions,
+            vip_candidate_exclusions=vip_candidate_exclusions,
+            min_entropy_threshold=min_entropy_threshold,
+            start_deobfuscation_immediately=start_deobfuscation_immediately,
+            artifacts_dir=artifacts_dir,
+            enable_pre_decompilation_vex_simplifications=enable_pre_decompilation_vex_simplifications,
+            start_state=start_state,
+            symbolizer_start_state=symbolizer_start_state,
+            verification_state=verification_state,
         )
-
-        for state in (start_state, symbolizer_start_state, verification_state):
-            if state is not None:
-                self._caller_state_options.append((state, prepare_state_for_vm_deobfuscation(state)))
-
         if only_verification_test:
             self._phase_verification_only(
                 start_addr=start_addr, verification_state=verification_state, semantic_verf_hooks=semantic_verf_hooks
@@ -1270,6 +1361,46 @@ class VMDeobfuscation(Analysis):
             allow_global_dead_ass_elim=allow_global_dead_ass_elim,
             ail_propagator_init_values=ail_propagator_init_values,
         )
+
+    def _phase_setup(
+        self,
+        clobber_volatile_regs,
+        byte_code_regions,
+        vip_candidate_exclusions,
+        min_entropy_threshold,
+        start_deobfuscation_immediately,
+        artifacts_dir,
+        enable_pre_decompilation_vex_simplifications,
+        start_state,
+        symbolizer_start_state,
+        verification_state,
+    ):
+        """
+        Set up the VM deobfuscation context of the project, the artifact store and the state options of the states
+        of the caller.
+        """
+        vm_context(self.project).active = True
+        # With this option, stubbed callees leave caller-saved registers at 0. Callers may also set
+        # `project.vm_deob_clobber_volatile` directly. `vm_deobfuscation_state_options` reads this attribute.
+        if clobber_volatile_regs:
+            self.project.vm_deob_clobber_volatile = True
+        # the Windows targets reach msvcrt through imports that have no declarations
+        msvcr_defs.publish_procedure_prototypes()
+        vm_context(self.project).byte_code_regions = byte_code_regions
+        vm_context(self.project).vip_candidate_exclusions = (
+            None if vip_candidate_exclusions is None else frozenset(vip_candidate_exclusions)
+        )
+        vm_context(self.project).min_entropy_threshold = min_entropy_threshold
+        vm_context(self.project).start_deobfuscation_immediately = start_deobfuscation_immediately
+        # we write diagnostics to `artifacts_dir`, and the default is the CWD
+        self.artifacts = artifact_store_for(self.project, artifacts_dir)
+        self.enable_pre_decompilation_vex_simplifications = enable_pre_decompilation_vex_simplifications or _knob_bool(
+            self.project, "enable_pre_decompilation_vex_simplifications"
+        )
+
+        for state in (start_state, symbolizer_start_state, verification_state):
+            if state is not None:
+                self._caller_state_options.append((state, prepare_state_for_vm_deobfuscation(state)))
 
     def _phase_verification_only(self, start_addr, verification_state, semantic_verf_hooks):
         """

@@ -15,6 +15,8 @@ from unittest import mock
 
 import angr
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
+from angr.engines.vm_deobfuscation.state_options import VM_RUN_STATE_OPTIONS
+from angr.errors import AngrAnalysisError
 
 # mov eax, 1; ret
 CODE = bytes.fromhex("b801000000c3")
@@ -34,7 +36,7 @@ hook_other_functions=False remove_vmp_semantically_same_branch=False use_ctf_vpc
 enable_pre_decompilation_vex_simplifications=False artifacts_dir=None symbolize_loop_heads=False
 clobber_volatile_regs=False * checkpoint_dir=None resume_symbolizer_checkpoint=False decompiler_fail_fast=False
 check_dangling_tmps=False write_result_files=True semantically_same_branch_points=None
-vip_candidate_exclusions=None virtualizer='other'
+vip_candidate_exclusions=None virtualizer='other' run=True
 """
 
 # every method that the driver calls on itself between the setup and the end of the run
@@ -155,11 +157,12 @@ class _Trace:
         return hashlib.sha256("\n".join(self.details).encode()).hexdigest()[:16]
 
 
-def _trace(only_stop_at=None, **kwargs):
+def _trace(run=True, **kwargs):
     """
     Construct the analysis on a shellcode project with every pass stubbed.
 
-    :return: The trace of the run and the analysis.
+    :param run: False constructs the analysis with `run=False` and calls `run()` afterwards.
+    :return:    The trace of the run and the analysis.
     """
     proj = angr.load_shellcode(CODE, "AMD64", load_address=0x1000)
     named = {
@@ -194,7 +197,12 @@ def _trace(only_stop_at=None, **kwargs):
         d = stack.enter_context(tempfile.TemporaryDirectory())
         for name in PASSES.split():
             stack.enter_context(mock.patch.object(VMDeobfuscation, name, trace.stub(name)))
-        analysis = proj.analyses.VMDeobfuscation("rsp", artifacts_dir=d, checkpoint_dir=d, **args)
+        if run:
+            analysis = proj.analyses.VMDeobfuscation("rsp", artifacts_dir=d, checkpoint_dir=d, **args)
+        else:
+            analysis = proj.analyses.VMDeobfuscation("rsp", artifacts_dir=d, checkpoint_dir=d, run=False, **args)
+            trace.before_run = (list(trace.calls), os.listdir(d), dict(vars(analysis)))
+            analysis.run()
         trace.files = sorted(os.listdir(d))
     return trace, analysis
 
@@ -259,6 +267,11 @@ draw_graph:0block_arithmetic_simplifications_using_dep_graph.svg _converged
 pickle_dump_load_cfg:themida_simplification_cfg
 """
 DECOMPILATION = "try_decompilation draw_graph:final_result_enc_addr.svg log_timing_results"
+
+PHASES = """
+_phase_setup _phase_prepare_start_state _phase_exploration _phase_finish_exploration _phase_vex_cleanup
+_phase_vex_simplification _phase_themida_cleanup _phase_pre_decompilation_simplification _phase_decompilation
+"""
 
 
 def _sequence(*parts):
@@ -371,6 +384,74 @@ class TestVMDeobfuscationDriverPhases(unittest.TestCase):
             DECOMPILATION,
         )
         assert trace.digest() == "3c098c60fce6886b"
+
+    def _phases(self, **kwargs):
+        calls = []
+
+        def stub(name):
+            def call(analysis, **kwargs):
+                calls.append(name)
+                return ("cfg", "proj", None) if name == "_phase_exploration" else "cfg"
+
+            return call
+
+        proj = angr.load_shellcode(CODE, "AMD64", load_address=0x1000)
+        names = [name for name in vars(VMDeobfuscation) if name.startswith("_phase_")]
+        with contextlib.ExitStack() as stack:
+            for name in names:
+                stack.enter_context(mock.patch.object(VMDeobfuscation, name, stub(name)))
+            analysis = proj.analyses.VMDeobfuscation(None, **kwargs)
+        return calls, analysis, names
+
+    def test_phase_order(self):
+        calls, _, names = self._phases()
+        assert calls == PHASES.split()
+        # the verification is the only phase that the default run skips
+        assert sorted(names) == sorted([*calls, "_phase_verification_only"])
+
+    def test_phase_order_of_verification_only(self):
+        calls, _, _ = self._phases(only_verification_test=True)
+        assert calls == ["_phase_setup", "_phase_verification_only"]
+
+    def test_run_false_does_nothing(self):
+        calls, analysis, _ = self._phases(run=False)
+        assert calls == []
+        for attr in ("function", "decompilation", "codegen", "decompiled_text", "final_state"):
+            assert getattr(analysis, attr) is None, attr
+        assert analysis.virtualizer == "other"
+
+    def test_run_after_construction(self):
+        trace, analysis = _trace(run=False, node_counts=(3, 3))
+        calls, files, attrs = trace.before_run
+        assert calls == []
+        assert files == []
+        assert "artifacts" not in attrs
+        # the run is the run of the constructor
+        assert trace.digest() == "0bebfe72a93c3d75"
+        assert "calls_as_rets" in trace.files
+        with self.assertRaisesRegex(AngrAnalysisError, "only be called once"):
+            analysis.run()
+
+    def test_run_after_failed_run(self):
+        class Stop(Exception):
+            pass
+
+        def stop(analysis, *args, **kwargs):
+            raise Stop
+
+        proj = angr.load_shellcode(CODE, "AMD64", load_address=0x1000)
+        state = proj.factory.blank_state(addr=0x1000)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(VMDeobfuscation, "data_sensitive_graph", stop):
+            analysis = proj.analyses.VMDeobfuscation(
+                None, start_addr=0x1000, start_state=state, artifacts_dir=d, run=False
+            )
+            assert not any(option in state.options for option in VM_RUN_STATE_OPTIONS)
+            with self.assertRaises(Stop):
+                analysis.run()
+            # the failed run removed the run options from the state of the caller
+            assert not any(option in state.options for option in VM_RUN_STATE_OPTIONS)
+            with self.assertRaises(AngrAnalysisError):
+                analysis.run()
 
 
 if __name__ == "__main__":
