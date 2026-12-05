@@ -2,6 +2,7 @@
 # pylint: disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
+import os
 import unittest
 from types import SimpleNamespace
 from typing import Any
@@ -9,8 +10,12 @@ from typing import Any
 import archinfo
 import pyvex
 
+import angr
 from angr.sim_type import SimTypeInt
 from angr.utils.x87 import X87StackModel, X87Tracker
+from tests.common import bin_location
+
+test_location = os.path.join(bin_location, "tests")
 
 
 def _ftop_after(arch: archinfo.Arch, code: bytes) -> int | None:
@@ -55,6 +60,11 @@ class TestX87StackModel(unittest.TestCase):
                 jumpkind = "Ijk_Ret" if self.functions[addr].call_target is None else "Ijk_Call"
                 return SimpleNamespace(vex=SimpleNamespace(statements=(), jumpkind=jumpkind))
 
+        class Node:
+            def __init__(self, addr):
+                self.addr = addr
+                self.size = 1
+
         class Function:
             def __init__(self, addr, call_target):
                 self.addr = addr
@@ -64,9 +74,13 @@ class TestX87StackModel(unittest.TestCase):
                 self.calling_convention = None
                 self.is_simprocedure = False
                 self.is_plt = False
-                self.graph = SimpleNamespace(successors=lambda _: ())
-                self.transition_graph = SimpleNamespace(out_edges=lambda *_, **__: ())
-                self.node = SimpleNamespace(addr=addr, size=1)
+                self.node = Node(addr)
+
+            def local_successors(self):
+                return {}
+
+            def transition_out_edges(self, node):  # pylint: disable=unused-argument
+                return []
 
             def get_node(self, addr):
                 return self.node if addr == self.addr else None
@@ -87,6 +101,33 @@ class TestX87StackModel(unittest.TestCase):
 
         root: Any = manager.functions[addresses[0]]
         assert model.scan(root) == ({}, 0)
+
+    def test_scan_does_not_build_function_graphs(self):
+        proj = angr.Project(os.path.join(test_location, "i386", "manyfloatsum"), auto_load_libs=False)
+        proj.analyses.CFGFast(normalize=True)
+        funcs = [f for f in proj.kb.functions.values() if not f.is_plt and not f.is_simprocedure and f.block_addrs_set]
+
+        # the x87 stack model walks each function with `local_successors` and `transition_out_edges`
+        scanned = 0
+        for func in funcs:
+            nodes = list(func.transition_graph.nodes())
+            func.clear_cache()
+            successors = func.local_successors()
+            out_edges = {node: func.transition_out_edges(node) for node in nodes}
+            assert not func.has_cached_transition_graphs
+            assert {n: list(func.graph.successors(n)) for n in func.graph if func.graph.out_degree(n)} == successors
+            for node, edges in out_edges.items():
+                assert [(dst, dict(data)) for _, dst, data in func.transition_graph.out_edges(node, data=True)] == [
+                    (dst, dict(data)) for dst, data in edges
+                ]
+
+        for func in funcs:
+            func.clear_cache()
+        for func in funcs:
+            ret_ftops, _ = X87StackModel(proj, proj.kb).scan(func)
+            scanned += ret_ftops is not None
+        assert scanned > 0
+        assert not [f.name for f in funcs if f.has_cached_transition_graphs]
 
 
 if __name__ == "__main__":

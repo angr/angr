@@ -10,6 +10,7 @@ from angr.calling_conventions import SimLyingRegArg, SimRegArg
 from angr.sim_type import SimTypeFloat
 
 if TYPE_CHECKING:
+    from angr.codenode import CodeNode
     from angr.knowledge_base import KnowledgeBase
     from angr.knowledge_plugins.functions import Function
     from angr.project import Project
@@ -234,7 +235,7 @@ class X87StackModel:
         return depth
 
     def _tail_call_target(self, func: Function, node) -> int | None:
-        for _, dst, data in func.transition_graph.out_edges(node, data=True):
+        for dst, data in func.transition_out_edges(node):
             if (
                 data.get("type") == "transition"
                 and data.get("outside", False)
@@ -266,7 +267,7 @@ class X87StackModel:
         array_bases = tuple(
             self.project.arch.registers[name][0] for name in ("fpreg", "fptag") if name in self.project.arch.registers
         )
-        graph = func.graph
+        successors = func.local_successors()
         entry_node = func.get_node(func.addr)
         if entry_node is None:
             return None, 0
@@ -276,7 +277,7 @@ class X87StackModel:
         entry: dict[int, int | None] = {entry_node.addr: 0}
         exit_vals: dict[int, int | None] = {}
         ret_vals: dict[int, int | None] = {}
-        worklist = [entry_node]
+        worklist: list[CodeNode] = [entry_node]
         while worklist:
             node = worklist.pop(0)
             ftop = entry[node.addr]
@@ -313,7 +314,7 @@ class X87StackModel:
             if node.addr in exit_vals and exit_vals[node.addr] == ftop:
                 continue
             exit_vals[node.addr] = ftop
-            for succ in graph.successors(node):
+            for succ in successors.get(node, ()):
                 if succ.addr not in entry:
                     entry[succ.addr] = ftop
                     worklist.append(succ)
