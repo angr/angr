@@ -18,7 +18,7 @@ import networkx
 import pyvex
 
 from angr import ailment
-from angr.ailment import AILBlockRewriter, Assignment, Block, Statement
+from angr.ailment import AILBlockRewriter, Assignment, BinaryOpKind, Block, Statement, UnaryOpKind
 from angr.ailment.block_walker import AILBlockViewer
 from angr.ailment.expression import (
     Array,
@@ -253,12 +253,12 @@ class ComboRegReferenceWalker(AILBlockRewriter):
                 if reg_vvar.reg_offset == expr.reg_offset:
                     break
                 offset += reg_vvar.size
-            addr = ailment.Expr.UnaryOp(self._ail_manager.next_atom(), "Reference", combo_reg)
+            addr = ailment.Expr.UnaryOp(self._ail_manager.next_atom(), ailment.Expr.UnaryOpKind.Reference, combo_reg)
             if offset != 0:
                 offset_expr = ailment.Expr.Const(self._ail_manager.next_atom(), offset, self.project.arch.bits)
                 addr = ailment.Expr.BinaryOp(
                     self._ail_manager.next_atom(),
-                    "Add",
+                    ailment.Expr.BinaryOpKind.Add,
                     (addr, offset_expr),
                     bits=addr.bits,
                 )
@@ -4554,7 +4554,7 @@ class Clinic(Analysis, Serializable):
         """Check if an expression tree (resolving Tmps) contains a CmpF operation."""
         if isinstance(expr, ailment.Expr.Tmp) and tmp_defs is not None:
             expr = Clinic._resolve_tmp(expr, tmp_defs, depth=depth)
-        if isinstance(expr, ailment.Expr.BinaryOp) and expr.op == "CmpF":
+        if isinstance(expr, ailment.Expr.BinaryOp) and expr.op == BinaryOpKind.CmpF:
             return True
         if isinstance(expr, ailment.Expr.BinaryOp):
             return any(Clinic._expr_contains_cmpf(op, tmp_defs, depth - 1) for op in expr.operands)
@@ -4604,7 +4604,7 @@ class Clinic(Analysis, Serializable):
         e = Clinic._resolve_tmp(expr, tmp_defs) if tmp_defs is not None else expr
         if isinstance(e, ailment.Expr.Register) and lo <= e.reg_offset < hi:
             return True
-        if isinstance(e, ailment.Expr.BinaryOp) and e.op.startswith("Cmp"):
+        if isinstance(e, ailment.Expr.BinaryOp) and e.op in ailment.Expr.COMPARISON_OPS:
             return any(Clinic._expr_reads_fptag(op, tmp_defs, arch) for op in e.operands)
         return False
 
@@ -4631,7 +4631,7 @@ class Clinic(Analysis, Serializable):
                     continue
                 cond = ite.cond
                 if arms == (0, 1):
-                    cond = ailment.Expr.UnaryOp(cond.idx, "Not", cond, bits=1, **cond.tags)
+                    cond = ailment.Expr.UnaryOp(cond.idx, ailment.Expr.UnaryOpKind.Not, cond, bits=1, **cond.tags)
                 conv = ailment.Expr.Convert(ite.idx, 1, ite.bits, False, cond, **ite.tags)
                 stmts[i] = ailment.Stmt.Assignment(stmt.idx, stmt.dst, conv, **stmt.tags)
                 changed = True
@@ -4805,7 +4805,7 @@ class Clinic(Analysis, Serializable):
             if (  # pylint:disable=no-member
                 isinstance(stmt, ailment.Stmt.Assignment)
                 and isinstance(stmt.src, ailment.Expr.BinaryOp)
-                and stmt.src.op == "Sar"
+                and stmt.src.op == BinaryOpKind.Sar
             ):
                 return None
 
@@ -5486,7 +5486,7 @@ class Clinic(Analysis, Serializable):
     def parse_variable_addr(self, addr: ailment.Expr.Expression) -> tuple[Any, Any]:
         if isinstance(addr, ailment.Expr.Const):
             return addr, 0
-        if isinstance(addr, ailment.Expr.BinaryOp) and addr.op == "Add":
+        if isinstance(addr, ailment.Expr.BinaryOp) and addr.op == BinaryOpKind.Add:
             op0, op1 = addr.operands
             if (
                 isinstance(op0, ailment.Expr.Const)
@@ -5834,7 +5834,7 @@ class Clinic(Analysis, Serializable):
                         and (
                             isinstance(last_stmt, ailment.Stmt.ConditionalJump)
                             and isinstance(last_stmt.condition, ailment.Expr.BinaryOp)
-                            and last_stmt.condition.op == "CmpEQ"
+                            and last_stmt.condition.op == BinaryOpKind.CmpEQ
                             and isinstance(last_stmt.condition.operands[0], ailment.Expr.StackBaseOffset)
                             and last_stmt.condition.operands[0].offset == -0x1000
                             and isinstance(last_stmt.condition.operands[1], ailment.Expr.Register)
@@ -5847,7 +5847,7 @@ class Clinic(Analysis, Serializable):
                         alloca_node = node
                         sp_equal_to = ailment.Expr.BinaryOp(
                             self._ail_manager.next_atom(),
-                            "Sub",
+                            ailment.Expr.BinaryOpKind.Sub,
                             [
                                 ailment.Expr.Register(
                                     self._ail_manager.next_atom(),
@@ -5899,7 +5899,7 @@ class Clinic(Analysis, Serializable):
             return True
         return (
             isinstance(expr, ailment.Expr.UnaryOp)
-            and expr.op == "Reference"
+            and expr.op == UnaryOpKind.Reference
             and isinstance(expr.operand, ailment.Expr.VirtualVariable)
             and expr.operand.was_stack
         )
@@ -5977,7 +5977,7 @@ class Clinic(Analysis, Serializable):
                     isinstance(stmt, ailment.Stmt.Assignment)
                     and self._is_sp_vvar(stmt.dst)
                     and isinstance(stmt.src, ailment.Expr.BinaryOp)
-                    and stmt.src.op == "Sub"
+                    and stmt.src.op == BinaryOpKind.Sub
                     and self._vla_is_stack_ref(stmt.src.operands[0])
                     and not isinstance(stmt.src.operands[1], ailment.Expr.Const)
                 ):
@@ -6008,7 +6008,7 @@ class Clinic(Analysis, Serializable):
                         ref = src.varid
                     elif (
                         isinstance(src, ailment.Expr.BinaryOp)
-                        and src.op in ("Add", "Sub")
+                        and src.op in (BinaryOpKind.Add, BinaryOpKind.Sub)
                         and isinstance(src.operands[0], ailment.Expr.VirtualVariable)
                         and isinstance(src.operands[1], ailment.Expr.Const)
                     ):
@@ -6161,7 +6161,7 @@ class Clinic(Analysis, Serializable):
 
                         if t is not None:
                             arg_type = t
-                    elif isinstance(arg_expr, ailment.Expr.UnaryOp) and arg_expr.op == "Reference":
+                    elif isinstance(arg_expr, ailment.Expr.UnaryOp) and arg_expr.op == UnaryOpKind.Reference:
                         # &a; the type becomes a pointer to type(a)
                         inner = arg_expr.operand
                         v = self.variable_map.variable(inner)

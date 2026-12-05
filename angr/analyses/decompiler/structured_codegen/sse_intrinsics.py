@@ -8,9 +8,9 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Literal, TypeGuard
 
-from angr.ailment import Block
+from angr.ailment import Block, UnaryOpKind
 from angr.ailment.block_walker import AILBlockViewer
-from angr.ailment.expression import FLOAT_OPS, BinaryOp, Const, Convert, Expression, UnaryOp
+from angr.ailment.expression import FLOAT_OPS, VECTOR_OPS, BinaryOp, BinaryOpKind, Const, Convert, Expression, UnaryOp
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, Statement, Store
 from angr.analyses.decompiler.peephole_optimizations.sse_vector_lane_lowering import lower_lane0
@@ -21,57 +21,57 @@ LaneKind = Literal["int", "float", "double"]
 VECTOR_BITS = 128
 
 # (AIL op, lane bits, signed or None for either) -> (intrinsic, swap operands)
-_INT_INTRINSICS: dict[tuple[str, int, bool | None], tuple[str, bool]] = {}
+_INT_INTRINSICS: dict[tuple[BinaryOpKind, int, bool | None], tuple[str, bool]] = {}
 for _lane in (8, 16, 32, 64):
-    _INT_INTRINSICS[("AddV", _lane, None)] = (f"_mm_add_epi{_lane}", False)
-    _INT_INTRINSICS[("SubV", _lane, None)] = (f"_mm_sub_epi{_lane}", False)
-    _INT_INTRINSICS[("CmpEQV", _lane, None)] = (f"_mm_cmpeq_epi{_lane}", False)
-    _INT_INTRINSICS[("CmpGTV", _lane, True)] = (f"_mm_cmpgt_epi{_lane}", False)
+    _INT_INTRINSICS[(BinaryOpKind.AddV, _lane, None)] = (f"_mm_add_epi{_lane}", False)
+    _INT_INTRINSICS[(BinaryOpKind.SubV, _lane, None)] = (f"_mm_sub_epi{_lane}", False)
+    _INT_INTRINSICS[(BinaryOpKind.CmpEQV, _lane, None)] = (f"_mm_cmpeq_epi{_lane}", False)
+    _INT_INTRINSICS[(BinaryOpKind.CmpGTV, _lane, True)] = (f"_mm_cmpgt_epi{_lane}", False)
     # VEX InterleaveLO(a, b) puts b in the even lanes; punpckl(a, b) puts a there
-    _INT_INTRINSICS[("InterleaveLOV", _lane, None)] = (f"_mm_unpacklo_epi{_lane}", True)
-    _INT_INTRINSICS[("InterleaveHIV", _lane, None)] = (f"_mm_unpackhi_epi{_lane}", True)
+    _INT_INTRINSICS[(BinaryOpKind.InterleaveLOV, _lane, None)] = (f"_mm_unpacklo_epi{_lane}", True)
+    _INT_INTRINSICS[(BinaryOpKind.InterleaveHIV, _lane, None)] = (f"_mm_unpackhi_epi{_lane}", True)
 for _lane in (8, 16, 32):
-    _INT_INTRINSICS[("CmpLTV", _lane, True)] = (f"_mm_cmplt_epi{_lane}", False)
-    _INT_INTRINSICS[("MaxV", _lane, True)] = (f"_mm_max_epi{_lane}", False)
-    _INT_INTRINSICS[("MaxV", _lane, False)] = (f"_mm_max_epu{_lane}", False)
-    _INT_INTRINSICS[("MinV", _lane, True)] = (f"_mm_min_epi{_lane}", False)
-    _INT_INTRINSICS[("MinV", _lane, False)] = (f"_mm_min_epu{_lane}", False)
+    _INT_INTRINSICS[(BinaryOpKind.CmpLTV, _lane, True)] = (f"_mm_cmplt_epi{_lane}", False)
+    _INT_INTRINSICS[(BinaryOpKind.MaxV, _lane, True)] = (f"_mm_max_epi{_lane}", False)
+    _INT_INTRINSICS[(BinaryOpKind.MaxV, _lane, False)] = (f"_mm_max_epu{_lane}", False)
+    _INT_INTRINSICS[(BinaryOpKind.MinV, _lane, True)] = (f"_mm_min_epi{_lane}", False)
+    _INT_INTRINSICS[(BinaryOpKind.MinV, _lane, False)] = (f"_mm_min_epu{_lane}", False)
 for _lane in (8, 16):
-    _INT_INTRINSICS[("QAddV", _lane, True)] = (f"_mm_adds_epi{_lane}", False)
-    _INT_INTRINSICS[("QAddV", _lane, False)] = (f"_mm_adds_epu{_lane}", False)
-    _INT_INTRINSICS[("QSubV", _lane, True)] = (f"_mm_subs_epi{_lane}", False)
-    _INT_INTRINSICS[("QSubV", _lane, False)] = (f"_mm_subs_epu{_lane}", False)
+    _INT_INTRINSICS[(BinaryOpKind.QAddV, _lane, True)] = (f"_mm_adds_epi{_lane}", False)
+    _INT_INTRINSICS[(BinaryOpKind.QAddV, _lane, False)] = (f"_mm_adds_epu{_lane}", False)
+    _INT_INTRINSICS[(BinaryOpKind.QSubV, _lane, True)] = (f"_mm_subs_epi{_lane}", False)
+    _INT_INTRINSICS[(BinaryOpKind.QSubV, _lane, False)] = (f"_mm_subs_epu{_lane}", False)
 for _lane in (16, 32, 64):
-    _INT_INTRINSICS[("ShlNV", _lane, None)] = (f"_mm_slli_epi{_lane}", False)
-    _INT_INTRINSICS[("ShrNV", _lane, None)] = (f"_mm_srli_epi{_lane}", False)
+    _INT_INTRINSICS[(BinaryOpKind.ShlNV, _lane, None)] = (f"_mm_slli_epi{_lane}", False)
+    _INT_INTRINSICS[(BinaryOpKind.ShrNV, _lane, None)] = (f"_mm_srli_epi{_lane}", False)
 for _lane in (16, 32):
-    _INT_INTRINSICS[("SarNV", _lane, None)] = (f"_mm_srai_epi{_lane}", False)
-    _INT_INTRINSICS[("MulV", _lane, None)] = (f"_mm_mullo_epi{_lane}", False)
-_INT_INTRINSICS[("MulHiV", 16, True)] = ("_mm_mulhi_epi16", False)
-_INT_INTRINSICS[("MulHiV", 16, False)] = ("_mm_mulhi_epu16", False)
+    _INT_INTRINSICS[(BinaryOpKind.SarNV, _lane, None)] = (f"_mm_srai_epi{_lane}", False)
+    _INT_INTRINSICS[(BinaryOpKind.MulV, _lane, None)] = (f"_mm_mullo_epi{_lane}", False)
+_INT_INTRINSICS[(BinaryOpKind.MulHiV, 16, True)] = ("_mm_mulhi_epi16", False)
+_INT_INTRINSICS[(BinaryOpKind.MulHiV, 16, False)] = ("_mm_mulhi_epu16", False)
 # QNarrowBin's lane is the narrowed one; VEX puts its first operand in the high half, packs puts it in the low half
-_INT_INTRINSICS[("QNarrowBinV", 8, True)] = ("_mm_packs_epi16", True)
-_INT_INTRINSICS[("QNarrowBinV", 8, False)] = ("_mm_packus_epi16", True)
-_INT_INTRINSICS[("QNarrowBinV", 16, True)] = ("_mm_packs_epi32", True)
-_INT_INTRINSICS[("QNarrowBinV", 16, False)] = ("_mm_packus_epi32", True)
+_INT_INTRINSICS[(BinaryOpKind.QNarrowBinV, 8, True)] = ("_mm_packs_epi16", True)
+_INT_INTRINSICS[(BinaryOpKind.QNarrowBinV, 8, False)] = ("_mm_packus_epi16", True)
+_INT_INTRINSICS[(BinaryOpKind.QNarrowBinV, 16, True)] = ("_mm_packs_epi32", True)
+_INT_INTRINSICS[(BinaryOpKind.QNarrowBinV, 16, False)] = ("_mm_packus_epi32", True)
 
-_FP_INTRINSICS: dict[str, str] = {
-    "AddFV": "add",
-    "SubFV": "sub",
-    "MulFV": "mul",
-    "DivFV": "div",
-    "MaxFV": "max",
-    "MinFV": "min",
-    "CmpEQFV": "cmpeq",
-    "CmpLTFV": "cmplt",
-    "CmpLEFV": "cmple",
-    "CmpUNV": "cmpunord",
+_FP_INTRINSICS: dict[BinaryOpKind, str] = {
+    BinaryOpKind.AddFV: "add",
+    BinaryOpKind.SubFV: "sub",
+    BinaryOpKind.MulFV: "mul",
+    BinaryOpKind.DivFV: "div",
+    BinaryOpKind.MaxFV: "max",
+    BinaryOpKind.MinFV: "min",
+    BinaryOpKind.CmpEQFV: "cmpeq",
+    BinaryOpKind.CmpLTFV: "cmplt",
+    BinaryOpKind.CmpLEFV: "cmple",
+    BinaryOpKind.CmpUNV: "cmpunord",
 }
 
 # suffix of the bitwise intrinsics and the lane suffix of FP intrinsics, per lane kind
 BITWISE_SUFFIX: dict[LaneKind, str] = {"int": "si128", "float": "ps", "double": "pd"}
 _FP_SUFFIX: dict[int, str] = {32: "ps", 64: "pd"}
-_BITWISE_OPS: dict[str, str] = {"And": "and", "Or": "or", "Xor": "xor"}
+SSE_BITWISE_OPS: dict[BinaryOpKind, str] = {BinaryOpKind.And: "and", BinaryOpKind.Or: "or", BinaryOpKind.Xor: "xor"}
 
 
 def is_vector_op(expr: Expression) -> TypeGuard[BinaryOp]:
@@ -80,7 +80,7 @@ def is_vector_op(expr: Expression) -> TypeGuard[BinaryOp]:
         isinstance(expr, BinaryOp)
         and expr.vector_count is not None
         and expr.vector_size is not None
-        and expr.op.endswith("V")
+        and expr.op in VECTOR_OPS
         and expr.bits == VECTOR_BITS
         and expr.vector_count * expr.vector_size == VECTOR_BITS
     )
@@ -108,7 +108,7 @@ def vector_op_intrinsic(expr: BinaryOp) -> tuple[str, bool, int] | None:
     if entry is None:
         return None
     name, swap = entry
-    return name, swap, lane * 2 if expr.op == "QNarrowBinV" else lane
+    return name, swap, lane * 2 if expr.op == BinaryOpKind.QNarrowBinV else lane
 
 
 def lane_of(expr: Expression, lane_bits: int, any_offset: bool = False) -> tuple[Expression, int] | None:
@@ -133,7 +133,7 @@ def lane_of(expr: Expression, lane_bits: int, any_offset: bool = False) -> tuple
             e = e.operand
         elif (
             isinstance(e, BinaryOp)
-            and e.op == "Shr"
+            and e.op == BinaryOpKind.Shr
             and isinstance(e.operands[1], Const)
             and isinstance(e.operands[1].value, int)
         ):
@@ -150,7 +150,7 @@ def lane_of(expr: Expression, lane_bits: int, any_offset: bool = False) -> tuple
 
 def _concat_pieces(expr: Expression, out: list[Expression]) -> None:
     # high to low
-    if isinstance(expr, BinaryOp) and expr.op == "Concat":
+    if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Concat:
         _concat_pieces(expr.operands[0], out)
         _concat_pieces(expr.operands[1], out)
     else:
@@ -224,7 +224,7 @@ class _VectorExprCollector(AILBlockViewer):
         return super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
     def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-        if expr.bits == VECTOR_BITS and expr.op == "Not":
+        if expr.bits == VECTOR_BITS and expr.op == UnaryOpKind.Not:
             self.exprs.append(expr)
         return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
@@ -254,14 +254,14 @@ class SSEVectorTyping:
         if isinstance(expr, BinaryOp):
             if is_vector_op(expr):
                 return vector_op_kind(expr)
-            if expr.op in _BITWISE_OPS:
+            if expr.op in SSE_BITWISE_OPS:
                 return self.kind(expr.operands[0]) or self.kind(expr.operands[1])
-            if expr.op in {"Shl", "Shr"} and isinstance(expr.operands[1], Const):
+            if expr.op in {BinaryOpKind.Shl, BinaryOpKind.Shr} and isinstance(expr.operands[1], Const):
                 return self.kind(expr.operands[0])
-            if expr.op == "Concat":
+            if expr.op == BinaryOpKind.Concat:
                 shuffle = match_shuffle_epi32(expr)
                 return self.kind(shuffle[0]) if shuffle is not None else None
-        elif isinstance(expr, UnaryOp) and expr.op == "Not":
+        elif isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Not:
             return self.kind(expr.operand)
         elif isinstance(expr, Convert) and expr.vector_count is not None:
             if expr.to_type == Convert.TYPE_FP:
@@ -294,7 +294,7 @@ class SSEVectorTyping:
                 for operand in expr.operands:
                     if operand.bits == VECTOR_BITS:
                         self._set(operand, kind)
-            elif isinstance(expr, BinaryOp) and expr.op == "Concat":
+            elif isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Concat:
                 shuffle = match_shuffle_epi32(expr)
                 if shuffle is not None:
                     self._set(shuffle[0], "int")
@@ -312,7 +312,7 @@ class SSEVectorTyping:
                     if dst_kind is not None:
                         changed |= self._set(src, dst_kind)
             for expr in collector.exprs:
-                if isinstance(expr, BinaryOp) and expr.op not in _BITWISE_OPS:
+                if isinstance(expr, BinaryOp) and expr.op not in SSE_BITWISE_OPS:
                     continue
                 kind = self.kind(expr)
                 if kind is not None:

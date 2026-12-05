@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from angr.ailment.block_walker import AILBlockViewer
-from angr.ailment.expression import VirtualVariable
+from angr.ailment.expression import UnaryOpKind, VirtualVariable
 from angr.code_location import AILCodeLocation
 
 
@@ -17,7 +17,7 @@ class FindExtraDefs(AILBlockViewer):
     def _handle_UnaryOp(self, expr_idx: int, expr, stmt_idx: int, stmt, block):
         assert block is not None
         assert stmt is not None
-        if expr.op == "Reference" and expr.tags.get("extra_def", False):
+        if expr.op == UnaryOpKind.Reference and expr.tags.get("extra_def", False):
             assert isinstance(expr.operand, VirtualVariable)
             self.found[expr.operand.varid] = (
                 expr.operand,

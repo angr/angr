@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 from angr.ailment import AILBlockRewriter, Assignment, Block, Statement
 from angr.ailment.block_walker import AILBlockViewer
-from angr.ailment.expression import Load, Phi, UnaryOp, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import Load, Phi, UnaryOp, UnaryOpKind, VirtualVariable, VirtualVariableCategory
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass
 from angr.analyses.decompiler.variable_map import variable_map_of
 
@@ -84,7 +84,7 @@ class _AmbiguousStackVVarFinder(AILBlockViewer):
             self.ambiguous |= new_varids
 
     def _handle_UnaryOp(self, expr_idx: int, expr: UnaryOp, stmt_idx: int, stmt: Statement | None, block: Block | None):
-        if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable):
+        if expr.op == UnaryOpKind.Reference and isinstance(expr.operand, VirtualVariable):
             self._check(expr.operand, stmt, block)
         return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
@@ -111,7 +111,7 @@ class _StackVVarRewriter(AILBlockRewriter):
         self.manager = manager
 
     def _handle_UnaryOp(self, expr_idx: int, expr: UnaryOp, stmt_idx: int, stmt: Statement | None, block: Block | None):
-        if stmt is not None and block is not None and expr.op == "Reference":
+        if stmt is not None and block is not None and expr.op == UnaryOpKind.Reference:
             operand = expr.operand
             if (
                 isinstance(operand, VirtualVariable)
@@ -142,7 +142,7 @@ class _StackVVarRewriter(AILBlockRewriter):
                 if expr.size < vvar.size:
                     return Load(
                         self.manager.next_atom(),
-                        UnaryOp(self.manager.next_atom(), "Reference", vvar),
+                        UnaryOp(self.manager.next_atom(), UnaryOpKind.Reference, vvar),
                         expr.size,
                         self._project.arch.memory_endness,
                     )
@@ -151,7 +151,7 @@ class _StackVVarRewriter(AILBlockRewriter):
 
     def _handle_Load(self, expr_idx: int, expr: Load, stmt_idx: int, stmt: Statement | None, block: Block | None):
         result = super()._handle_Load(expr_idx, expr, stmt_idx, stmt, block)
-        if isinstance(result, Load) and isinstance(result.addr, UnaryOp) and result.addr.op == "Reference":
+        if isinstance(result, Load) and isinstance(result.addr, UnaryOp) and result.addr.op == UnaryOpKind.Reference:
             operand = result.addr.operand
             if operand.size == result.size:
                 return operand

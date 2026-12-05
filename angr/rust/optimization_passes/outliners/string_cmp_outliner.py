@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from archinfo import Endness
 
-from angr.ailment import AILBlockRewriter, BinaryOp, Const
+from angr.ailment import AILBlockRewriter, BinaryOp, BinaryOpKind, Const
 from angr.ailment.expression import Convert, Load, StringLiteral
 from angr.ailment.statement import ConditionalJump
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
@@ -36,14 +36,14 @@ class StringCmpOutliner(OptimizationPass):
     def _extract_cmp(self, expr):
         if (
             isinstance(expr, BinaryOp)
-            and expr.op == "CmpEQ"
+            and expr.op == BinaryOpKind.CmpEQ
             and isinstance(expr.operands[1], Const)
             and expr.operands[1].is_int
         ):
             expected_value = expr.operands[1].value_int
             expected_value_size = expr.operands[1].size
             expr = expr.operands[0]
-            if isinstance(expr, BinaryOp) and expr.op == "Xor" and expected_value == 0:
+            if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Xor and expected_value == 0:
                 lhs, rhs = expr.operands
                 expr = lhs
                 if isinstance(rhs, Const):
@@ -59,7 +59,7 @@ class StringCmpOutliner(OptimizationPass):
                 offset = 0
                 if (
                     isinstance(str_expr, BinaryOp)
-                    and str_expr.op == "Add"
+                    and str_expr.op == BinaryOpKind.Add
                     and isinstance(str_expr.operands[1], Const)
                     and str_expr.operands[1].value > 0
                 ):
@@ -70,7 +70,7 @@ class StringCmpOutliner(OptimizationPass):
 
     def _extract_cmps(self, expr):
         cmps = []
-        if isinstance(expr, BinaryOp) and expr.op == "LogicalAnd":
+        if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.LogicalAnd:
             for operand in expr.operands:
                 result = self._extract_cmps(operand)
                 if result:
@@ -87,7 +87,7 @@ class StringCmpOutliner(OptimizationPass):
 
     def _process_condition(self, stmt_idx, stmt, block):
         expr = stmt.condition
-        if isinstance(expr, BinaryOp) and expr.op in ("CmpEQ", "LogicalAnd"):
+        if isinstance(expr, BinaryOp) and expr.op in (BinaryOpKind.CmpEQ, BinaryOpKind.LogicalAnd):
             cmps = self._extract_cmps(expr)
             if cmps:
                 cmps = sorted(cmps, key=lambda t: t[1])
@@ -102,7 +102,9 @@ class StringCmpOutliner(OptimizationPass):
                         return None
                     combined_str += decoded_str
                 str_literal = StringLiteral(self.manager.next_atom(), combined_str, str_var.bits)
-                new_cond = BinaryOp(self.manager.next_atom(), "CmpEQ", [str_var, str_literal], **stmt.condition.tags)
+                new_cond = BinaryOp(
+                    self.manager.next_atom(), BinaryOpKind.CmpEQ, [str_var, str_literal], **stmt.condition.tags
+                )
                 # name = "<alloc::string::String as core::cmp::PartialEq>::eq"
                 # call = Call(
                 #     idx=None,

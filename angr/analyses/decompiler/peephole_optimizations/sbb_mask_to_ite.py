@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Expression, UnaryOp
+from angr.ailment.expression import ITE, BinaryOp, BinaryOpKind, Const, Convert, Expression, UnaryOp, UnaryOpKind
 
 from .base import PeepholeOptimizationExprBase
 
@@ -34,20 +34,26 @@ class SbbMaskToITE(PeepholeOptimizationExprBase):
 
     def optimize(self, expr: BinaryOp | ITE, **kwargs):
         if isinstance(expr, ITE):
-            if isinstance(expr.cond, UnaryOp) and expr.cond.op == "Not":
+            if isinstance(expr.cond, UnaryOp) and expr.cond.op == UnaryOpKind.Not:
                 return ITE(expr.idx, expr.cond.operand, expr.iffalse, expr.iftrue, **expr.tags)
             return None
 
         op0, op1 = expr.operands
 
-        if expr.op == "CmpLT" and not expr.signed and op0.bits == 1 and isinstance(op1, Const) and op1.value == 1:
-            return UnaryOp(expr.idx, "Not", op0, bits=1, **expr.tags)
+        if (
+            expr.op == BinaryOpKind.CmpLT
+            and not expr.signed
+            and op0.bits == 1
+            and isinstance(op1, Const)
+            and op1.value == 1
+        ):
+            return UnaryOp(expr.idx, UnaryOpKind.Not, op0, bits=1, **expr.tags)
 
         if not (isinstance(op1, Const) and isinstance(op1.value, int)):
             return None
         mask = (1 << expr.bits) - 1
 
-        if expr.op == "And" and isinstance(op0, UnaryOp) and op0.op == "Neg":
+        if expr.op == BinaryOpKind.And and isinstance(op0, UnaryOp) and op0.op == UnaryOpKind.Neg:
             cond = _bool_of(op0.operand)
             if cond is None:
                 return None
@@ -59,13 +65,13 @@ class SbbMaskToITE(PeepholeOptimizationExprBase):
                 **expr.tags,
             )
 
-        if expr.op in {"Add", "Sub"} and isinstance(op0, ITE):
+        if expr.op in {BinaryOpKind.Add, BinaryOpKind.Sub} and isinstance(op0, ITE):
             t, f = op0.iftrue, op0.iffalse
             if not (
                 isinstance(t, Const) and isinstance(t.value, int) and isinstance(f, Const) and isinstance(f.value, int)
             ):
                 return None
-            d = op1.value if expr.op == "Add" else -op1.value
+            d = op1.value if expr.op == BinaryOpKind.Add else -op1.value
             return ITE(
                 expr.idx,
                 op0.cond,

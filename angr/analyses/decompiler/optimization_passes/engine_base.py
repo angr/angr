@@ -5,6 +5,7 @@ import logging
 
 from angr import ailment
 from angr.engines.light import SimEngineLightAIL, ail_binop_handler, ail_unop_handler
+from angr.rustylib.ailment import BinaryOpKind
 from angr.utils.ail import is_scalar_int_convert, same_statements
 
 _l = logging.getLogger(name=__name__)
@@ -221,7 +222,9 @@ class SimplifierAILEngine(
         operand_1 = self._expr(expr.operands[1])
 
         if (operand_0, operand_1) != (expr.operands[0], expr.operands[1]):
-            return ailment.expression.BinaryOp(expr.idx, "Mul", [operand_0, operand_1], expr.signed, **expr.tags)
+            return ailment.expression.BinaryOp(
+                expr.idx, ailment.expression.BinaryOpKind.Mul, [operand_0, operand_1], expr.signed, **expr.tags
+            )
         return expr
 
     @ail_binop_handler
@@ -230,7 +233,9 @@ class SimplifierAILEngine(
         operand_1 = self._expr(expr.operands[1])
 
         if (operand_0, operand_1) != (expr.operands[0], expr.operands[1]):
-            return ailment.expression.BinaryOp(expr.idx, "Mull", [operand_0, operand_1], expr.signed, **expr.tags)
+            return ailment.expression.BinaryOp(
+                expr.idx, ailment.expression.BinaryOpKind.Mull, [operand_0, operand_1], expr.signed, **expr.tags
+            )
         return expr
 
     def _handle_expr_Convert(self, expr):
@@ -286,12 +291,12 @@ class SimplifierAILEngine(
             and isinstance(operand_expr, ailment.expression.BinaryOp)
             and operand_expr.op
             in {
-                "Mul",
-                "Shl",
-                "Div",
-                "Mod",
-                "Add",
-                "Sub",
+                BinaryOpKind.Mul,
+                BinaryOpKind.Shl,
+                BinaryOpKind.Div,
+                BinaryOpKind.Mod,
+                BinaryOpKind.Add,
+                BinaryOpKind.Sub,
             }
         ):
             if isinstance(operand_expr.operands[1], ailment.expression.Const):

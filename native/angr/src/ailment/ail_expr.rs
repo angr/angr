@@ -27,6 +27,7 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyNone, PyString, PyTuple};
 use crate::ailment::ail_stmt::{AilStatement, Statement};
 use crate::ailment::const_value::ConstValue;
 use crate::ailment::enums::{ConvertType, ExpressionKind, RoundingMode, VirtualVariableCategory};
+use crate::ailment::ops::{AilBinaryOp, AilUnaryOp};
 use crate::ailment::tags::{Tags, TagsView};
 use crate::ailment::{CachedHash, CmpMode, hash_of};
 use indexmap::IndexMap;
@@ -227,7 +228,7 @@ pub enum ExprInner {
         reg_vvars: Option<Vec<Arc<AilExpression>>>,
     },
     UnaryOp {
-        op: String,
+        op: AilUnaryOp,
         operand: Arc<AilExpression>,
     },
     Convert {
@@ -249,7 +250,7 @@ pub enum ExprInner {
         to_type: String,
     },
     BinaryOp {
-        op: String,
+        op: AilBinaryOp,
         operands: [Arc<AilExpression>; 2],
         signed: bool,
         rounding_mode: Option<RoundingModeOrExpr>,
@@ -1193,7 +1194,7 @@ impl AilExpression {
                 (
                     true,
                     self.rebuilt(ExprInner::UnaryOp {
-                        op: op.clone(),
+                        op: *op,
                         operand: r,
                     }),
                 )
@@ -1264,7 +1265,7 @@ impl AilExpression {
                 (
                     true,
                     self.rebuilt(ExprInner::BinaryOp {
-                        op: op.clone(),
+                        op: *op,
                         operands: [rl, rr],
                         signed: *signed,
                         rounding_mode: rounding_mode.clone(),
@@ -1789,7 +1790,7 @@ impl AilExpression {
                     .transpose()?,
             },
             ExprInner::UnaryOp { op, operand } => ExprInner::UnaryOp {
-                op: op.clone(),
+                op: *op,
                 operand: recurse(operand)?,
             },
             ExprInner::Convert {
@@ -1832,7 +1833,7 @@ impl AilExpression {
                 vector_count,
                 vector_size,
             } => ExprInner::BinaryOp {
-                op: op.clone(),
+                op: *op,
                 operands: [recurse(&operands[0])?, recurse(&operands[1])?],
                 signed: *signed,
                 rounding_mode: rounding_mode.clone(),
@@ -2796,7 +2797,7 @@ impl Expression {
     #[pyo3(signature = (idx, op, operand, *, bits=None, **kwargs))]
     fn _new_unary_op(
         idx: i64,
-        op: String,
+        op: AilUnaryOp,
         operand: AilExpression,
         bits: Option<u32>,
         kwargs: Option<Tags>,
@@ -2883,7 +2884,7 @@ impl Expression {
     #[expect(clippy::too_many_arguments)]
     fn _new_binary_op(
         idx: i64,
-        op: String,
+        op: AilBinaryOp,
         operands: [AilExpression; 2],
         signed: bool,
         bits: Option<u32>,
@@ -3844,11 +3845,12 @@ impl Expression {
         Err(PyTypeError::new_err("Is not a combo register"))
     }
 
-    /// UnaryOp.op / BinaryOp.op
+    /// UnaryOp.op / BinaryOp.op (a ``UnaryOpKind`` / ``BinaryOpKind``)
     #[getter]
-    fn op(&self) -> PyResult<String> {
+    fn op(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match &self.expr.inner {
-            ExprInner::UnaryOp { op, .. } | ExprInner::BinaryOp { op, .. } => Ok(op.clone()),
+            ExprInner::UnaryOp { op, .. } => Ok(op.into_pyobject(py)?.into_any().unbind()),
+            ExprInner::BinaryOp { op, .. } => Ok(op.into_pyobject(py)?.into_any().unbind()),
             _ => Err(PyAttributeError::new_err("no 'op' on this Expression")),
         }
     }

@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import math
 
-from angr.ailment import Expr
+from angr.ailment import BinaryOpKind, Expr
 from angr.engines.light import ail_binop_handler
 
 from .engine_base import SimplifierAILEngine, SimplifierAILState
@@ -37,14 +37,14 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
             if (
                 (
                     isinstance(operand_expr, Expr.BinaryOp)
-                    and operand_expr.op == "Mul"
+                    and operand_expr.op == BinaryOpKind.Mul
                     and isinstance(operand_expr.operands[1], Expr.Const)
                     and isinstance(operand_expr.operands[0], Expr.BinaryOp)
                 )
-                and operand_expr.operands[0].op in {"Shr", "Mod"}
+                and operand_expr.operands[0].op in {BinaryOpKind.Shr, BinaryOpKind.Mod}
                 and isinstance(operand_expr.operands[0].operands[1], Expr.Const)
             ):
-                if operand_expr.operands[0].op == "Shr":
+                if operand_expr.operands[0].op == BinaryOpKind.Shr:
                     Y = operand_expr.operands[0].operands[1].value
                     assert isinstance(Y, int)
                 else:
@@ -55,7 +55,7 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
                 if divisor:
                     X = operand_expr.operands[0].operands[0]
                     new_const = Expr.Const(expr.idx, divisor, 64)
-                    return Expr.BinaryOp(expr.idx, "Div", [X, new_const], expr.signed, **expr.tags)
+                    return Expr.BinaryOp(expr.idx, Expr.BinaryOpKind.Div, [X, new_const], expr.signed, **expr.tags)
 
         return expr
 
@@ -70,7 +70,7 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
         if (
             isinstance(operand_1, Expr.Const)
             and isinstance(operand_0, Expr.BinaryOp)
-            and operand_0.op == "Mod"
+            and operand_0.op == BinaryOpKind.Mod
             and isinstance(operand_0.operands[1], Expr.Const)
         ):
             divisor = operand_0.operands[1].value * pow(2, operand_1.value)
@@ -79,7 +79,7 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
             isinstance(operand_1, Expr.Const)
             and isinstance(operand_0, Expr.Convert)
             and isinstance(operand_0.operand, Expr.BinaryOp)
-            and operand_0.operand.op == "Mod"
+            and operand_0.operand.op == BinaryOpKind.Mod
             and isinstance(operand_0.operand.operands[1], Expr.Const)
         ):
             divisor = operand_0.operand.operands[1].value * pow(2, operand_1.value)
@@ -92,7 +92,7 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
                 and operand_0.to_bits == 64
             )
             and isinstance(operand_0.operand, Expr.BinaryOp)
-            and operand_0.operand.op == "Mul"
+            and operand_0.operand.op == BinaryOpKind.Mul
         ):
             if isinstance(operand_0.operand.operands[1], Expr.Const):
                 C = operand_0.operand.operands[1].value
@@ -102,12 +102,12 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
                 divisor = self._check_divisor(pow(2, 64 + Y), C)
                 X = operand_0.operand.operands[0]
             elif isinstance(operand_0.operand.operands[0], Expr.BinaryOp) and operand_0.operand.operands[0].op in {
-                "Shr",
-                "Mod",
+                BinaryOpKind.Shr,
+                BinaryOpKind.Mod,
             }:
                 C = operand_0.operand.operands[1].value
                 Z = operand_1.value
-                if operand_0.operand.operands[0].op == "Shr":
+                if operand_0.operand.operands[0].op == BinaryOpKind.Shr:
                     Y = operand_0.operand.operands[0].operands[1].value
                 else:
                     Y = int(math.log2(operand_0.operand.operands[0].operands[1].value))
@@ -116,7 +116,11 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
                 assert isinstance(Z, int)
                 divisor = self._check_divisor(pow(2, 64 + Z + Y), C)
                 X = operand_0.operand.operands[0].operands[0]
-        if isinstance(operand_1, Expr.Const) and isinstance(operand_0, Expr.BinaryOp) and operand_0.op == "Add":
+        if (
+            isinstance(operand_1, Expr.Const)
+            and isinstance(operand_0, Expr.BinaryOp)
+            and operand_0.op == BinaryOpKind.Add
+        ):
             add_0, add_1 = operand_0.operands
             Z = operand_1.value
             if add_0.has_atom(add_1) or add_1.has_atom(add_0):
@@ -124,18 +128,18 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
                 x_xC = add_0 if add_0.has_atom(add_1) else add_1
                 if isinstance(xC, Expr.Convert) and (xC.from_bits > xC.to_bits):
                     Y = xC.from_bits - xC.to_bits
-                    if isinstance(xC.operand, Expr.BinaryOp) and xC.operand.op == "Mul":
+                    if isinstance(xC.operand, Expr.BinaryOp) and xC.operand.op == BinaryOpKind.Mul:
                         xC_ = xC.operand
                         if isinstance(xC_.operands[1], Expr.Const):
                             C = xC_.operands[1].value
                             X = xC_.operands[0]
-                            if isinstance(x_xC, Expr.BinaryOp) and x_xC.op == "Shr":
+                            if isinstance(x_xC, Expr.BinaryOp) and x_xC.op == BinaryOpKind.Shr:
                                 V_, V = x_xC.operands
                                 if isinstance(V, Expr.Const):
                                     V = V.value
                                     if (
                                         isinstance(V_, Expr.BinaryOp)
-                                        and V_.op == "Sub"
+                                        and V_.op == BinaryOpKind.Sub
                                         and V_.operands[0] == X
                                         and V_.operands[1] == xC
                                     ):
@@ -146,35 +150,35 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
                                             pow(2, Y + V + Z), C * (pow(2, V) - 1) + pow(2, Y)
                                         )
                 # unsigned int here
-                if isinstance(xC, Expr.BinaryOp) and xC.op == "Mul":
+                if isinstance(xC, Expr.BinaryOp) and xC.op == BinaryOpKind.Mul:
                     if isinstance(xC.operands[1], Expr.Const) and isinstance(xC.operands[0], Expr.Convert):
                         C = xC.operands[1].value
                         X = xC.operands[0]
                         Y = X.from_bits - X.to_bits
-                        if isinstance(x_xC, Expr.BinaryOp) and x_xC.op == "Shr":
+                        if isinstance(x_xC, Expr.BinaryOp) and x_xC.op == BinaryOpKind.Shr:
                             V_, V = x_xC.operands
                             if isinstance(V, Expr.Const):
                                 V = V.value
-                                if isinstance(V_, Expr.BinaryOp) and V_.op == "Sub" and V_.operands[1] == xC:
+                                if isinstance(V_, Expr.BinaryOp) and V_.op == BinaryOpKind.Sub and V_.operands[1] == xC:
                                     assert isinstance(Y, int)
                                     assert isinstance(Z, int)
                                     assert isinstance(V, int)
                                     divisor = self._check_divisor(pow(2, Y + V + Z), C * (pow(2, V) - 1) + pow(2, Y))
                 elif (
                     isinstance(xC, Expr.BinaryOp)
-                    and xC.op == "Shr"
+                    and xC.op == BinaryOpKind.Shr
                     and (
                         isinstance(xC.operands[1], Expr.Const)
                         and isinstance(xC.operands[0], Expr.BinaryOp)
-                        and xC.operands[0].op == "Mul"
+                        and xC.operands[0].op == BinaryOpKind.Mul
                         and isinstance(xC.operands[0].operands[1], Expr.Const)
                     )
                     and (
                         isinstance(x_xC, Expr.BinaryOp)
                         and isinstance(x_xC.operands[1], Expr.Const)
                         and isinstance(x_xC.operands[0], Expr.BinaryOp)
-                        and x_xC.op == "Shr"
-                        and x_xC.operands[0].op == "Sub"
+                        and x_xC.op == BinaryOpKind.Shr
+                        and x_xC.operands[0].op == BinaryOpKind.Sub
                     )
                 ):
                     X = xC.operands[0].operands[0]
@@ -191,7 +195,7 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
         if (
             isinstance(operand_1, Expr.Const)
             and isinstance(operand_0, Expr.BinaryOp)
-            and operand_0.op == "Mul"
+            and operand_0.op == BinaryOpKind.Mul
             and isinstance(operand_0.operands[1], Expr.Const)
         ):
             if isinstance(operand_0.operands[0], Expr.Convert):
@@ -206,7 +210,7 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
             elif (
                 isinstance(operand_0.operands[0], Expr.BinaryOp)
                 and isinstance(operand_0.operands[0].operands[1], Expr.Const)
-                and operand_0.operands[0].op in {"Shr", "Mod"}
+                and operand_0.operands[0].op in {BinaryOpKind.Shr, BinaryOpKind.Mod}
             ):
                 X = operand_0.operands[0].operands[0]
                 V = 0
@@ -217,7 +221,7 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
                     ndigits = 5
                 C = operand_0.operands[1].value
                 Y = operand_0.operands[0].operands[1].value
-                if operand_0.operands[0].op == "Mod":
+                if operand_0.operands[0].op == BinaryOpKind.Mod:
                     Y = int(math.log2(operand_0.operands[0].operands[1].value))
                 Z = operand_1.value
                 assert isinstance(Y, int)
@@ -235,22 +239,24 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
 
         if divisor and X:
             new_const = Expr.Const(expr.idx, divisor, 64)
-            return Expr.BinaryOp(expr.idx, "Div", [X, new_const], expr.signed, **expr.tags)
+            return Expr.BinaryOp(expr.idx, Expr.BinaryOpKind.Div, [X, new_const], expr.signed, **expr.tags)
 
         if isinstance(operand_1, Expr.Const):
             if isinstance(operand_0, Expr.VirtualVariable) and operand_0.was_reg:
                 new_operand = Expr.Const(operand_1.idx, 2**operand_1.value, operand_0.bits)
-                return Expr.BinaryOp(expr.idx, "Div", [operand_0, new_operand], expr.signed)
+                return Expr.BinaryOp(expr.idx, Expr.BinaryOpKind.Div, [operand_0, new_operand], expr.signed)
             if (
                 isinstance(operand_0, Expr.BinaryOp)
-                and operand_0.op == "Shr"
+                and operand_0.op == BinaryOpKind.Shr
                 and isinstance(operand_0.operands[1], Expr.Const)
             ):
                 new_const = Expr.Const(operand_1.idx, operand_0.operands[1].value + operand_1.value, operand_1.bits)
-                return Expr.BinaryOp(expr.idx, "Shr", [operand_0.operands[0], new_const], expr.signed, **expr.tags)
+                return Expr.BinaryOp(
+                    expr.idx, Expr.BinaryOpKind.Shr, [operand_0.operands[0], new_const], expr.signed, **expr.tags
+                )
 
         if (operand_0, operand_1) != (expr.operands[0], expr.operands[1]):
-            return Expr.BinaryOp(expr.idx, "Shr", [operand_0, operand_1], expr.signed)
+            return Expr.BinaryOp(expr.idx, Expr.BinaryOpKind.Shr, [operand_0, operand_1], expr.signed)
         return expr
 
     @ail_binop_handler
@@ -261,11 +267,15 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
             isinstance(operand_1, Expr.Const)
             and isinstance(operand_0, Expr.BinaryOp)
             and isinstance(operand_0.operands[1], Expr.Const)
-            and operand_0.op in {"Mod", "Shr"}
+            and operand_0.op in {BinaryOpKind.Mod, BinaryOpKind.Shr}
         ):
             assert isinstance(operand_0.operands[1].value, int)
             assert isinstance(operand_1.value, int)
-            Y = int(math.log2(operand_0.operands[1].value)) if operand_0.op == "Mod" else operand_0.operands[1].value
+            Y = (
+                int(math.log2(operand_0.operands[1].value))
+                if operand_0.op == BinaryOpKind.Mod
+                else operand_0.operands[1].value
+            )
             C = operand_1.value
             X = operand_0.operands[0]
             # there is a convert outside this expr
@@ -275,17 +285,17 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
             ndigits = 5 if V == 32 else 6
             if (divisor := self._check_divisor(pow(2, V + Y), C, ndigits)) and X:
                 new_const = Expr.Const(expr.idx, divisor, 64)
-                return Expr.BinaryOp(expr.idx, "Div", [X, new_const], expr.signed, **expr.tags)
+                return Expr.BinaryOp(expr.idx, Expr.BinaryOpKind.Div, [X, new_const], expr.signed, **expr.tags)
         if (
             isinstance(operand_1, Expr.Const)
             and isinstance(operand_0, Expr.Convert)
             and isinstance(operand_0.operand, Expr.BinaryOp)
             and isinstance(operand_0.operand.operands[1], Expr.Const)
-            and operand_0.operand.op in {"Mod", "Shr"}
+            and operand_0.operand.op in {BinaryOpKind.Mod, BinaryOpKind.Shr}
             and isinstance(operand_1.value, int)
         ):
             assert isinstance(operand_0.operand.operands[1].value, int)
-            if operand_0.operand.op == "Mod":
+            if operand_0.operand.op == BinaryOpKind.Mod:
                 Y = int(math.log2(operand_0.operand.operands[1].value))
             else:
                 Y = operand_0.operand.operands[1].value
@@ -295,7 +305,7 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
             ndigits = 5 if V == 32 else 6
             if (divisor := self._check_divisor(pow(2, V + Y), C, ndigits)) and X:
                 new_const = Expr.Const(expr.idx, divisor, 64)
-                return Expr.BinaryOp(expr.idx, "Div", [X, new_const], expr.signed, **expr.tags)
+                return Expr.BinaryOp(expr.idx, Expr.BinaryOpKind.Div, [X, new_const], expr.signed, **expr.tags)
         return expr
 
     @ail_binop_handler
@@ -306,15 +316,17 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
         if (
             isinstance(operand_1, Expr.Const)
             and isinstance(operand_0, Expr.BinaryOp)
-            and operand_0.op in {"Div", "Mod"}
+            and operand_0.op in {BinaryOpKind.Div, BinaryOpKind.Mod}
             and isinstance(operand_0.operands[1], Expr.Const)
         ):
             new_const_value = operand_1.value * operand_0.operands[1].value
             new_const = Expr.Const(operand_1.idx, new_const_value, operand_1.bits)
-            return Expr.BinaryOp(expr.idx, "Div", [operand_0.operands[0], new_const], expr.signed, **expr.tags)
+            return Expr.BinaryOp(
+                expr.idx, Expr.BinaryOpKind.Div, [operand_0.operands[0], new_const], expr.signed, **expr.tags
+            )
 
         if (operand_0, operand_1) != (expr.operands[0], expr.operands[1]):
-            return Expr.BinaryOp(expr.idx, "Div", [operand_0, operand_1], expr.signed, **expr.tags)
+            return Expr.BinaryOp(expr.idx, Expr.BinaryOpKind.Div, [operand_0, operand_1], expr.signed, **expr.tags)
         return expr
 
     @ail_binop_handler
@@ -340,7 +352,7 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
         # op0
         if not (
             isinstance(op0, Expr.BinaryOp)
-            and op0.op == "Shr"
+            and op0.op == BinaryOpKind.Shr
             and isinstance(op0.operands[1], Expr.Const)
             and op0.operands[1].value == 0x1F
         ):
@@ -355,7 +367,7 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
         op0_inner = op0.operands[0].operand
         if not (
             isinstance(op0_inner, Expr.BinaryOp)
-            and op0_inner.op == "Shr"
+            and op0_inner.op == BinaryOpKind.Shr
             and isinstance(op0_inner.operands[1], Expr.Const)
             and op0_inner.operands[1].value == 32
         ):
@@ -367,7 +379,7 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
 
         # extract
         inner = op0_inner.operands[0]
-        if isinstance(inner, Expr.BinaryOp) and inner.op == "Mull" and inner.signed:
+        if isinstance(inner, Expr.BinaryOp) and inner.op == BinaryOpKind.Mull and inner.signed:
             operand_0, operand_1 = inner.operands
 
             if isinstance(operand_1, Expr.Const) and not isinstance(operand_0, Expr.Const):
@@ -384,7 +396,9 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
                 divisor = self._check_divisor(pow(2, V), C, ndigits)
                 if divisor is not None and X:
                     new_const = Expr.Const(self.manager.next_atom(), divisor, V)
-                    new_expr = Expr.BinaryOp(inner.idx, "Div", [X, new_const], inner.signed, **inner.tags)
+                    new_expr = Expr.BinaryOp(
+                        inner.idx, Expr.BinaryOpKind.Div, [X, new_const], inner.signed, **inner.tags
+                    )
                     return True, new_expr
 
         return False, None

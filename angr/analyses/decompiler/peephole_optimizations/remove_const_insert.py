@@ -1,7 +1,7 @@
 # pylint: disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Convert, Insert
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert, Insert
 
 from .base import PeepholeOptimizationExprBase
 
@@ -29,7 +29,7 @@ class RemoveConstInsert(PeepholeOptimizationExprBase):
         shifted = (
             BinaryOp(
                 self.manager.next_atom(),
-                "Shl",
+                BinaryOpKind.Shl,
                 [
                     value,
                     Const(self.manager.next_atom(), expr.offset.value * self.project.arch.byte_width, expr.bits),
@@ -39,4 +39,6 @@ class RemoveConstInsert(PeepholeOptimizationExprBase):
             if expr.offset.value != 0
             else value
         )
-        return BinaryOp(expr.idx, "Or", [shifted, Const(self.manager.next_atom(), base, shifted.bits)], signed=False)
+        return BinaryOp(
+            expr.idx, BinaryOpKind.Or, [shifted, Const(self.manager.next_atom(), base, shifted.bits)], signed=False
+        )

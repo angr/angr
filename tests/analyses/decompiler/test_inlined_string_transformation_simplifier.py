@@ -13,6 +13,7 @@ import angr
 from angr.ailment import Block, Manager
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Load,
@@ -59,7 +60,7 @@ class _Builder:
     def sbo(self, offset: int) -> StackBaseOffset:
         return StackBaseOffset(self.atom(), 32, offset)
 
-    def binop(self, op: str, a, b, bits: int = 32) -> BinaryOp:
+    def binop(self, op: BinaryOpKind, a, b, bits: int = 32) -> BinaryOp:
         return BinaryOp(self.atom(), op, [a, b], bits=bits)
 
     def build(
@@ -87,7 +88,7 @@ class _Builder:
                 Jump(self.atom(), self.const(LOOP)),
             ],
         )
-        address = self.current if pointer else self.binop("Add", self.sbo(BUF), self.current)
+        address = self.current if pointer else self.binop(BinaryOpKind.Add, self.sbo(BUF), self.current)
         load = Load(self.atom(), load_addr if load_addr is not None else address, 1, "Iend_LE")
         stmts = [
             Assignment(
@@ -102,13 +103,15 @@ class _Builder:
         else:
             value = load
         if store_data is None:
-            store_data = self.binop("Xor", value, self.const(KEY, 8), 8)
-        end = self.binop("Add", self.sbo(BUF), self.const(bound)) if pointer else self.const(bound)
+            store_data = self.binop(BinaryOpKind.Xor, value, self.const(KEY, 8), 8)
+        end = self.binop(BinaryOpKind.Add, self.sbo(BUF), self.const(bound)) if pointer else self.const(bound)
         stmts += [
             *loop_extra,
             Store(self.atom(), address, store_data, 1, "Iend_LE"),
-            Assignment(self.atom(), self.updated, self.binop("Add", self.current, self.const(1))),
-            ConditionalJump(self.atom(), self.binop("CmpEQ", self.updated, end, 1), self.const(SUCC), self.const(LOOP)),
+            Assignment(self.atom(), self.updated, self.binop(BinaryOpKind.Add, self.current, self.const(1))),
+            ConditionalJump(
+                self.atom(), self.binop(BinaryOpKind.CmpEQ, self.updated, end, 1), self.const(SUCC), self.const(LOOP)
+            ),
         ]
         loop = Block(LOOP, 1, statements=stmts)
         succ = Block(SUCC, 1, statements=list(succ_stmts))
@@ -181,7 +184,7 @@ class TestInlinedStringTransformationSimplifier(unittest.TestCase):
             pred_stmts=[
                 Store(b.atom(), b.const(base), b.const(int.from_bytes(ENCODED, "little")), 4, "Iend_LE"),
             ],
-            load_addr=b.binop("Add", b.const(base), b.current),
+            load_addr=b.binop(BinaryOpKind.Add, b.const(base), b.current),
         )
         assert not self._descriptors(graph)
 
@@ -190,7 +193,7 @@ class TestInlinedStringTransformationSimplifier(unittest.TestCase):
         b = _Builder()
         graph = b.build(
             pred_stmts=[Store(b.atom(), b.sbo(BUF), b.const(int.from_bytes(ENCODED * 2, "little"), 64), 8, "Iend_LE")],
-            load_addr=b.binop("Add", b.sbo(BUF + 1), b.current),
+            load_addr=b.binop(BinaryOpKind.Add, b.sbo(BUF + 1), b.current),
         )
         assert not self._descriptors(graph)
 
@@ -205,7 +208,10 @@ class TestInlinedStringTransformationSimplifier(unittest.TestCase):
                 Store(b.atom(), b.sbo(copy), b.const(int.from_bytes(ENCODED, "little")), 4, "Iend_LE"),
             ],
             store_data=b.binop(
-                "Xor", Load(b.atom(), b.binop("Add", b.sbo(copy), b.current), 1, "Iend_LE"), b.const(KEY, 8), 8
+                BinaryOpKind.Xor,
+                Load(b.atom(), b.binop(BinaryOpKind.Add, b.sbo(copy), b.current), 1, "Iend_LE"),
+                b.const(KEY, 8),
+                8,
             ),
         )
         assert not self._descriptors(graph)
@@ -214,7 +220,12 @@ class TestInlinedStringTransformationSimplifier(unittest.TestCase):
         b = _Builder()
         unknown = Load(b.atom(), b.const(0x404000), 1, "Iend_LE")
         graph = b.build(
-            store_data=b.binop("Xor", Load(b.atom(), b.binop("Add", b.sbo(BUF), b.current), 1, "Iend_LE"), unknown, 8)
+            store_data=b.binop(
+                BinaryOpKind.Xor,
+                Load(b.atom(), b.binop(BinaryOpKind.Add, b.sbo(BUF), b.current), 1, "Iend_LE"),
+                unknown,
+                8,
+            )
         )
         assert not self._descriptors(graph)
 
@@ -233,7 +244,7 @@ class TestInlinedStringTransformationSimplifier(unittest.TestCase):
 
     def test_live_out_counter_is_materialized(self):
         b = _Builder()
-        use = Assignment(b.atom(), b.reg(10), b.binop("Add", b.updated, b.const(1)))
+        use = Assignment(b.atom(), b.reg(10), b.binop(BinaryOpKind.Add, b.updated, b.const(1)))
         pred = self._rewrite(b.build(succ_stmts=[use]))
         self._assert_decoded(pred)
         defs = [stmt for stmt in pred.statements if isinstance(stmt, Assignment) and stmt.dst.varid == b.updated.varid]

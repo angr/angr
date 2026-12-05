@@ -10,7 +10,7 @@ import archinfo
 import networkx
 
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, Phi, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Phi, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, ConditionalJump, Return
 from angr.analyses.decompiler.ail_simplifier import AILSimplifier
 from angr.analyses.s_reaching_definitions.s_rda_model import SRDAModel, populate_model
@@ -24,9 +24,9 @@ def _reg(varid: int) -> VirtualVariable:
 
 def _update(dst: int, src: int, flag: int, addr: int) -> Assignment:
     # dst = src & 0x0fffffff | flag, the shape of a FPSCR update that only feeds the next one
-    masked = BinaryOp(None, "And", [_reg(src), Const(None, 0x0FFFFFFF, 32)], False, bits=32)
+    masked = BinaryOp(None, BinaryOpKind.And, [_reg(src), Const(None, 0x0FFFFFFF, 32)], False, bits=32)
     return Assignment(
-        None, _reg(dst), BinaryOp(None, "Or", [masked, Const(None, flag, 32)], False, bits=32), ins_addr=addr
+        None, _reg(dst), BinaryOp(None, BinaryOpKind.Or, [masked, Const(None, flag, 32)], False, bits=32), ins_addr=addr
     )
 
 
@@ -47,7 +47,7 @@ class TestCyclicDeadAssignments(unittest.TestCase):
     def test_loop_carried_chain_through_a_non_phi_assignment_is_dead(self):
         # v1 = phi(v0, v3); v2 = v1 & 0x0fffffff | 1; v3 = v2 & 0x0fffffff | 2 -- v2 is neither a phi nor a phi
         # operand, and nothing outside the cycle reads v1, v2 or v3
-        counter = BinaryOp(None, "CmpLT", [_reg(10), Const(None, 3, 32)], False, bits=1)
+        counter = BinaryOp(None, BinaryOpKind.CmpLT, [_reg(10), Const(None, 3, 32)], False, bits=1)
         blocks = {
             (ENTRY, 0): Block(
                 ENTRY,
@@ -74,7 +74,7 @@ class TestCyclicDeadAssignments(unittest.TestCase):
         assert {1, 2, 3} <= dead, dead
 
     def test_chain_read_outside_the_cycle_is_kept(self):
-        counter = BinaryOp(None, "CmpLT", [_reg(10), Const(None, 3, 32)], False, bits=1)
+        counter = BinaryOp(None, BinaryOpKind.CmpLT, [_reg(10), Const(None, 3, 32)], False, bits=1)
         blocks = {
             (ENTRY, 0): Block(
                 ENTRY,

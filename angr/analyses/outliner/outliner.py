@@ -6,7 +6,7 @@ from collections import defaultdict
 import networkx
 
 from angr.ailment import Address, Block
-from angr.ailment.expression import BinaryOp, Call, Const, Phi, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, Phi, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Return
 from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.analyses.decompiler.utils import replace_statement
@@ -322,7 +322,7 @@ class Outliner(Analysis):
                     next_dispatcher_node_addr = self._next_block_addr(), 0
 
                     retval_const = Const(None, retval, self.project.arch.bits)
-                    cmp = BinaryOp(None, "CmpEQ", [switch_vvar, retval_const])
+                    cmp = BinaryOp(None, BinaryOpKind.CmpEQ, [switch_vvar, retval_const])
                     stmt = ConditionalJump(
                         None,
                         cmp,

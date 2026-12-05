@@ -4,9 +4,11 @@ import angr
 from angr.ailment import Block
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -43,7 +45,7 @@ def _combo_vvar(vvar_id: int = 0) -> VirtualVariable:
 
 
 def _ref(operand) -> UnaryOp:
-    return UnaryOp(0, "Reference", operand)
+    return UnaryOp(0, UnaryOpKind.Reference, operand)
 
 
 def _const(value: int, bits: int = 64) -> Const:
@@ -62,7 +64,7 @@ def test_unwrap_stack_vvar_reference_rejects_register_vvar():
 
 
 def test_unwrap_stack_vvar_reference_rejects_non_reference_unary_op():
-    expr = UnaryOp(0, "Neg", _stack_vvar())
+    expr = UnaryOp(0, UnaryOpKind.Neg, _stack_vvar())
     assert unwrap_stack_vvar_reference(expr) is None
 
 
@@ -79,23 +81,23 @@ def test_deref_vvar_and_offset_handles_zero_and_offset_cases():
     assert deref_vvar_and_offset(_ref(vvar)) == (vvar, 0)
 
     # &vvar + 12 → (vvar, 12)
-    add = BinaryOp(0, "Add", [_ref(vvar), _const(12)])
+    add = BinaryOp(0, BinaryOpKind.Add, [_ref(vvar), _const(12)])
     assert deref_vvar_and_offset(add) == (vvar, 12)
 
 
 def test_deref_vvar_and_offset_rejects_other_shapes():
     # Add of two vvars (no Reference): not the pattern.
-    bogus = BinaryOp(0, "Add", [_stack_vvar(0), _stack_vvar(1)])
+    bogus = BinaryOp(0, BinaryOpKind.Add, [_stack_vvar(0), _stack_vvar(1)])
     assert deref_vvar_and_offset(bogus) == (None, None)
     # Sub of &vvar and const: also not the pattern.
-    sub = BinaryOp(0, "Sub", [_ref(_stack_vvar()), _const(4)])
+    sub = BinaryOp(0, BinaryOpKind.Sub, [_ref(_stack_vvar()), _const(4)])
     assert deref_vvar_and_offset(sub) == (None, None)
 
 
 def test_extract_vvar_and_offset_strips_constant_offset():
     vvar = _reg_vvar(offset=24)
     assert extract_vvar_and_offset(vvar) == (vvar, 0)
-    assert extract_vvar_and_offset(BinaryOp(0, "Add", [vvar, _const(7)])) == (vvar, 7)
+    assert extract_vvar_and_offset(BinaryOp(0, BinaryOpKind.Add, [vvar, _const(7)])) == (vvar, 7)
     assert extract_vvar_and_offset(_const(0)) == (None, None)
 
 

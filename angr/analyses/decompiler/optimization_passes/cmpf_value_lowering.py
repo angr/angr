@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment import AILBlockViewer
+from angr.ailment import AILBlockViewer, BinaryOpKind
 from angr.ailment.block import Block
 from angr.ailment.block_walker import AILBlockRewriter
 from angr.ailment.expression import FLOAT_OPS, BinaryOp, Convert, Expression, Extract, UnaryOp, VEXCCallExpression
@@ -18,7 +18,7 @@ class _CmpFFound(Exception):
 
 class _CmpFFinder(AILBlockViewer):
     def _handle_BinaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-        if expr.op == "CmpF":
+        if expr.op == BinaryOpKind.CmpF:
             raise _CmpFFound
         return super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
 

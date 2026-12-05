@@ -8,6 +8,7 @@ from typing import cast
 from angr.ailment import AILBlockRewriter
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Expression,
@@ -15,6 +16,7 @@ from angr.ailment.expression import (
     StringLiteral,
     Struct,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
 )
 from angr.ailment.expression import VirtualVariableCategory as VVC
@@ -53,9 +55,9 @@ def _load_base_and_offset(expr) -> tuple | None:
     addr = expr.addr
     if isinstance(addr, Const):
         return None, addr.value_int
-    if isinstance(addr, BinaryOp) and addr.op == "Add" and isinstance(addr.operands[1], Const):
+    if isinstance(addr, BinaryOp) and addr.op == BinaryOpKind.Add and isinstance(addr.operands[1], Const):
         return addr.operands[0], addr.operands[1].value_int
-    if isinstance(addr, BinaryOp) and addr.op == "Add" and isinstance(addr.operands[0], Const):
+    if isinstance(addr, BinaryOp) and addr.op == BinaryOpKind.Add and isinstance(addr.operands[0], Const):
         return addr.operands[1], addr.operands[0].value_int
     return addr, 0
 
@@ -239,10 +241,13 @@ class GoValueFuser(OptimizationPass):
         if size is not None and width != size:
             width = size
         bits = self.project.arch.bits
-        addr = UnaryOp(self.manager.next_atom(), "Reference", whole, bits=bits)
+        addr = UnaryOp(self.manager.next_atom(), UnaryOpKind.Reference, whole, bits=bits)
         if first:
             addr = BinaryOp(
-                self.manager.next_atom(), "Add", [addr, Const(self.manager.next_atom(), first, bits)], bits=bits
+                self.manager.next_atom(),
+                BinaryOpKind.Add,
+                [addr, Const(self.manager.next_atom(), first, bits)],
+                bits=bits,
             )
         return Load(self.manager.next_atom(), addr, width, self.project.arch.memory_endness, **leaves[0].tags)
 
@@ -301,11 +306,11 @@ class GoValueFuser(OptimizationPass):
         width = sum(leaf.size for leaf in leaves)
         if size is not None and width != size:
             width = size
-        addr = UnaryOp(self.manager.next_atom(), "Reference", combo, bits=self.project.arch.bits)
+        addr = UnaryOp(self.manager.next_atom(), UnaryOpKind.Reference, combo, bits=self.project.arch.bits)
         if offset:
             addr = BinaryOp(
                 self.manager.next_atom(),
-                "Add",
+                BinaryOpKind.Add,
                 [addr, Const(self.manager.next_atom(), offset, self.project.arch.bits)],
                 bits=self.project.arch.bits,
             )
@@ -331,7 +336,10 @@ class GoValueFuser(OptimizationPass):
             addr = Const(self.manager.next_atom(), off0, bits)
         elif off0:
             addr = BinaryOp(
-                self.manager.next_atom(), "Add", [base0, Const(self.manager.next_atom(), off0, bits)], bits=bits
+                self.manager.next_atom(),
+                BinaryOpKind.Add,
+                [base0, Const(self.manager.next_atom(), off0, bits)],
+                bits=bits,
             )
         else:
             addr = base0
@@ -392,11 +400,11 @@ class _ExtractToLoadRewriter(AILBlockRewriter):
             return super()._handle_Extract(expr_idx, expr, stmt_idx, stmt, block)
         whole, off = hit
         bits = self._fuser.project.arch.bits
-        addr = UnaryOp(self._fuser.manager.next_atom(), "Reference", whole, bits=bits)
+        addr = UnaryOp(self._fuser.manager.next_atom(), UnaryOpKind.Reference, whole, bits=bits)
         if off:
             addr = BinaryOp(
                 self._fuser.manager.next_atom(),
-                "Add",
+                BinaryOpKind.Add,
                 [addr, Const(self._fuser.manager.next_atom(), off, bits)],
                 bits=bits,
             )

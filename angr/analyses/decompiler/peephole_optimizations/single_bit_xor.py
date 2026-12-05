@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Convert, UnaryOp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert, UnaryOp, UnaryOpKind
 
 from .base import PeepholeOptimizationExprBase
 
@@ -17,7 +17,7 @@ class SingleBitXor(PeepholeOptimizationExprBase):
             xor_expr = expr.operand
             if (
                 isinstance(xor_expr, BinaryOp)
-                and xor_expr.op == "Xor"
+                and xor_expr.op == BinaryOpKind.Xor
                 and (
                     isinstance(xor_expr.operands[0], Convert)
                     and isinstance(xor_expr.operands[1], Const)
@@ -25,6 +25,6 @@ class SingleBitXor(PeepholeOptimizationExprBase):
                     and xor_expr.operands[0].from_bits == 1
                 )
             ):
-                return UnaryOp(self.manager.next_atom(), "Not", expr.operand.operands[0].operand)
+                return UnaryOp(self.manager.next_atom(), UnaryOpKind.Not, expr.operand.operands[0].operand)
 
         return expr

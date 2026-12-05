@@ -8,6 +8,7 @@ from angr.ailment import AILBlockRewriter, AILBlockViewer, AILBlockWalker, Block
 from angr.ailment.expression import (
     Array,
     BinaryOp,
+    BinaryOpKind,
     ComboRegister,
     Const,
     Expression,
@@ -107,7 +108,7 @@ def test_block_rewriter_rebuilds_rust_ail_expression_containers():
 
 def _add_block() -> Block:
     dst = VirtualVariable(3, 1, 32, VirtualVariableCategory.REGISTER, 16)
-    src = BinaryOp(2, "Add", [Const(0, 1, 32), Const(1, 2, 32)])
+    src = BinaryOp(2, BinaryOpKind.Add, [Const(0, 1, 32), Const(1, 2, 32)])
     return Block(0x400020, 0, statements=[Assignment(4, dst, src)])
 
 

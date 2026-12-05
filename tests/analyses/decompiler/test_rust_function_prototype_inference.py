@@ -14,7 +14,16 @@ import networkx
 
 from angr.ailment import Manager
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Call, Const, UnaryOp, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import (
+    BinaryOp,
+    BinaryOpKind,
+    Call,
+    Const,
+    UnaryOp,
+    UnaryOpKind,
+    VirtualVariable,
+    VirtualVariableCategory,
+)
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Return, SideEffectStatement
 from angr.analyses.decompiler.variable_map import VariableMap
 from angr.rust.optimization_passes.function_prototype_inference import FunctionPrototypeInference
@@ -153,9 +162,11 @@ def _retbuf_graph(pre_defined: bool):
 
     b0_stmts = [Assignment(m.next_atom(), slot(), const(0), ins_addr=0x10)] if pre_defined else []
     b0 = Block(0x10, 4, statements=[*b0_stmts, Jump(m.next_atom(), const(0x20), ins_addr=0x14)])
-    cond = BinaryOp(m.next_atom(), "CmpEQ", [slot(), const(5)], False, ins_addr=0x20)
+    cond = BinaryOp(m.next_atom(), BinaryOpKind.CmpEQ, [slot(), const(5)], False, ins_addr=0x20)
     b1 = Block(0x20, 4, statements=[ConditionalJump(m.next_atom(), cond, const(0x30), const(0x40), ins_addr=0x20)])
-    call = Call(m.next_atom(), const(0x1000), args=[UnaryOp(m.next_atom(), "Reference", slot(), ins_addr=0x30)])
+    call = Call(
+        m.next_atom(), const(0x1000), args=[UnaryOp(m.next_atom(), UnaryOpKind.Reference, slot(), ins_addr=0x30)]
+    )
     struct16 = RustSimStruct(OrderedDict({"a": _u64(), "b": _u64()}), name="struct16", pack=True)
     vm.set_prototype(
         call,

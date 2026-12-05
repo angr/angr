@@ -7,7 +7,7 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 import unittest
 
 import angr
-from angr.ailment.expression import BinaryOp, Call, Const, Convert, Load, Register
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, Convert, Load, Register
 from angr.ailment.statement import Jump
 from angr.analyses.decompiler import Decompiler
 from angr.analyses.decompiler.decompilation_options import get_structurer_option
@@ -21,12 +21,12 @@ class TestBoundedSwitches(unittest.TestCase):
         bits = max(32, index.bits)
         if index.bits < bits:
             index = Convert(6, index.bits, bits, False, index)
-        offset = BinaryOp(0, "Mul", [index, Const(1, 4, bits)], False, bits=bits)
-        address = BinaryOp(2, "Add", [offset, Const(3, 0x400040, bits)], False, bits=bits)
+        offset = BinaryOp(0, BinaryOpKind.Mul, [index, Const(1, 4, bits)], False, bits=bits)
+        address = BinaryOp(2, BinaryOpKind.Add, [offset, Const(3, 0x400040, bits)], False, bits=bits)
         return Jump(4, Load(5, address, 4, "Iend_LE"), ins_addr=0x400008)
 
     @staticmethod
-    def _shift(bits, amount, op="Shr"):
+    def _shift(bits, amount, op=BinaryOpKind.Shr):
         value = Register(0, 8, bits)
         return BinaryOp(1, op, [value, Const(2, amount, 8)], False, bits=bits)
 
@@ -43,13 +43,13 @@ class TestBoundedSwitches(unittest.TestCase):
         for amount in (-1, 0, 21, 32, 33, 255):
             with self.subTest(amount=amount):
                 assert switch_extract_bitwiseand_jumptable_info(self._jump(self._shift(32, amount))) is None
-        assert switch_extract_bitwiseand_jumptable_info(self._jump(self._shift(32, 31, "Sar"))) is None
-        variable_shift = BinaryOp(0, "Shr", [Register(1, 8, 32), Register(2, 12, 8)], False, bits=32)
+        assert switch_extract_bitwiseand_jumptable_info(self._jump(self._shift(32, 31, BinaryOpKind.Sar))) is None
+        variable_shift = BinaryOp(0, BinaryOpKind.Shr, [Register(1, 8, 32), Register(2, 12, 8)], False, bits=32)
         assert switch_extract_bitwiseand_jumptable_info(self._jump(variable_shift)) is None
 
     def test_preserve_call_in_index(self):
         call = Call(0, Const(1, 0x400080, 32), args=[], bits=32)
-        index = BinaryOp(2, "Shr", [call, Const(3, 31, 8)], False, bits=32)
+        index = BinaryOp(2, BinaryOpKind.Shr, [call, Const(3, 31, 8)], False, bits=32)
         result = switch_extract_bitwiseand_jumptable_info(self._jump(index))
         assert result is not None
         assert result[0] == index
@@ -76,7 +76,7 @@ class TestBoundedSwitches(unittest.TestCase):
                     operands = [Register(0, 8, 32), Const(1, mask, 32)]
                     if swapped:
                         operands.reverse()
-                    index = BinaryOp(2, "And", operands, False, bits=32)
+                    index = BinaryOp(2, BinaryOpKind.And, operands, False, bits=32)
                     result = switch_extract_bitwiseand_jumptable_info(self._jump(index))
                     assert result is not None
                     assert result[0] == index
@@ -84,7 +84,7 @@ class TestBoundedSwitches(unittest.TestCase):
 
     def test_reject_noncontiguous_masks(self):
         for operands in ([Register(0, 8, 32), Const(1, 5, 32)], [Const(1, 5, 32), Register(0, 8, 32)]):
-            index = BinaryOp(2, "And", operands, False, bits=32)
+            index = BinaryOp(2, BinaryOpKind.And, operands, False, bits=32)
             assert switch_extract_bitwiseand_jumptable_info(self._jump(index)) is None
 
     def test_decompile_call_indexed_switch(self):

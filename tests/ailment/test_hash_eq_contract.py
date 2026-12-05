@@ -49,10 +49,10 @@ EXPR_FACTORIES = {
     "ComboRegister": lambda i, k: eu.ComboRegister(i, [k.reg, k.reg]),
     "VirtualVariable": lambda i, k: eu.VirtualVariable(i, 5, 64, VirtualVariableCategory.REGISTER, oident=16),
     "Phi": lambda i, k: eu.Phi(i, 32, [((0x400000, 0), k.vvar)]),
-    "UnaryOp": lambda i, k: eu.UnaryOp(i, "Neg", k.c1),
+    "UnaryOp": lambda i, k: eu.UnaryOp(i, eu.UnaryOpKind.Neg, k.c1),
     "Convert": lambda i, k: eu.Convert(i, 32, 64, False, k.c1),
     "Reinterpret": lambda i, k: eu.Reinterpret(i, 32, "I", 32, "F", k.c1),
-    "BinaryOp": lambda i, k: eu.BinaryOp(i, "Add", (k.c1, k.c2)),
+    "BinaryOp": lambda i, k: eu.BinaryOp(i, eu.BinaryOpKind.Add, (k.c1, k.c2)),
     "Load": lambda i, k: eu.Load(i, k.addr, 8, "Iend_LE"),
     "Call": lambda i, k: eu.Call(i, k.c1, args=(k.c2,), bits=64),
     "ITE": lambda i, k: eu.ITE(i, k.c1, k.c1, k.c2),
@@ -125,7 +125,9 @@ class TestHashEqContract(unittest.TestCase):
         n = manager.next_atom
 
         def src():
-            return eu.BinaryOp(n(), "Add", [eu.Register(n(), 16, 32), eu.Const(n(), 1, 32)], False, bits=32)
+            return eu.BinaryOp(
+                n(), eu.BinaryOpKind.Add, [eu.Register(n(), 16, 32), eu.Const(n(), 1, 32)], False, bits=32
+            )
 
         dst, sidx = eu.Register(n(), 24, 32), n()
         a = su.Assignment(sidx, dst, src())
@@ -167,13 +169,17 @@ class TestHashEqContract(unittest.TestCase):
     def test_binop_rounding_mode(self):
         """``BinaryOp`` carries a rounding mode too, and it is significant."""
         x, y = eu.Const(1, 5, 32), eu.Const(2, 7, 32)
-        a = eu.BinaryOp(ROOT, "AddF", (x, y), False, bits=32, rounding_mode=RoundingMode.RM_NearestTiesEven)
-        b = eu.BinaryOp(ROOT, "AddF", (x, y), False, bits=32, rounding_mode=RoundingMode.RM_TowardsZero)
+        a = eu.BinaryOp(
+            ROOT, eu.BinaryOpKind.AddF, (x, y), False, bits=32, rounding_mode=RoundingMode.RM_NearestTiesEven
+        )
+        b = eu.BinaryOp(ROOT, eu.BinaryOpKind.AddF, (x, y), False, bits=32, rounding_mode=RoundingMode.RM_TowardsZero)
         assert not a.likes(b) and not a.matches(b), "differing rounding modes are not alike"
         assert a != b
         _assert_contract("BinaryOp/rounding_mode", a, b)
 
-        same = eu.BinaryOp(ROOT, "AddF", (x, y), False, bits=32, rounding_mode=RoundingMode.RM_NearestTiesEven)
+        same = eu.BinaryOp(
+            ROOT, eu.BinaryOpKind.AddF, (x, y), False, bits=32, rounding_mode=RoundingMode.RM_NearestTiesEven
+        )
         assert a == same and hash(a) == hash(same)
 
     def test_rounding_mode_as_expression(self):
@@ -237,8 +243,8 @@ class TestMatchesPropagation(unittest.TestCase):
         "Let": lambda i, e: eu.Let(i, [], e),
         "FunctionLikeMacro": lambda i, e: eu.FunctionLikeMacro(i, "m", [e]),
         # the variants that always had an arm -- regression guard
-        "BinaryOp": lambda i, e: eu.BinaryOp(i, "Add", (e, e)),
-        "UnaryOp": lambda i, e: eu.UnaryOp(i, "Neg", e),
+        "BinaryOp": lambda i, e: eu.BinaryOp(i, eu.BinaryOpKind.Add, (e, e)),
+        "UnaryOp": lambda i, e: eu.UnaryOp(i, eu.UnaryOpKind.Neg, e),
     }
 
     def test_varid_relaxation_propagates(self):

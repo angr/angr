@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Convert
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert
 
 from .base import PeepholeOptimizationExprBase
 
@@ -16,10 +16,10 @@ class ConvShlShr(PeepholeOptimizationExprBase):
         #       Q >= P, and
         #       M < N, and
         #       bitmask = 0b('1' * (N - P))
-        if expr.op == "Shr" and isinstance(expr.operands[1], Const):
+        if expr.op == BinaryOpKind.Shr and isinstance(expr.operands[1], Const):
             q = expr.operands[1].value
             expr_b = expr.operands[0]
-            if isinstance(expr_b, BinaryOp) and expr_b.op == "Shl" and isinstance(expr_b.operands[1], Const):
+            if isinstance(expr_b, BinaryOp) and expr_b.op == BinaryOpKind.Shl and isinstance(expr_b.operands[1], Const):
                 p = expr_b.operands[1].value
                 expr_a = expr_b.operands[0]
                 if q >= p and isinstance(expr_a, Convert) and not expr_a.is_signed:
@@ -29,7 +29,7 @@ class ConvShlShr(PeepholeOptimizationExprBase):
                         bitmask = (1 << (n - p)) - 1
                         and_expr = BinaryOp(
                             self.manager.next_atom(),
-                            "And",
+                            BinaryOpKind.And,
                             (
                                 Convert(expr_a.idx, m, n, False, expr_a.operand, **expr_a.tags),
                                 Const(self.manager.next_atom(), bitmask, n),
@@ -39,7 +39,7 @@ class ConvShlShr(PeepholeOptimizationExprBase):
                         )
                         return BinaryOp(
                             self.manager.next_atom(),
-                            "Shr",
+                            BinaryOpKind.Shr,
                             (
                                 and_expr,
                                 Const(self.manager.next_atom(), q - p, and_expr.bits),

@@ -6,6 +6,7 @@ from collections import defaultdict
 
 from angr import ailment
 from angr.analyses.decompiler.stack_item import StackItem, StackItemType
+from angr.rustylib.ailment import BinaryOpKind, UnaryOpKind
 from angr.utils.bits import s2u
 
 from .optimization_pass import OptimizationPass, OptimizationPassStage
@@ -218,7 +219,7 @@ class StackCanarySimplifier(OptimizationPass):
     def _find_canary_comparison_stmt(self, block, canary_value_stack_offset):
         for idx, stmt in enumerate(block.statements):
             if isinstance(stmt, ailment.Stmt.ConditionalJump):
-                if isinstance(stmt.condition, ailment.Expr.UnaryOp) and stmt.condition.op == "Not":
+                if isinstance(stmt.condition, ailment.Expr.UnaryOp) and stmt.condition.op == UnaryOpKind.Not:
                     # !(s_10 ^ fs:0x28 == 0)
                     negated = True
                     condition = stmt.condition.operand
@@ -226,14 +227,15 @@ class StackCanarySimplifier(OptimizationPass):
                     negated = False
                     condition = stmt.condition
                 if isinstance(condition, ailment.Expr.BinaryOp) and (
-                    (not negated and condition.op == "CmpEQ") or (negated and condition.op == "CmpNE")
+                    (not negated and condition.op == BinaryOpKind.CmpEQ)
+                    or (negated and condition.op == BinaryOpKind.CmpNE)
                 ):
                     pass
                 else:
                     continue
 
                 expr0, expr1 = condition.operands
-                if isinstance(expr0, ailment.Expr.BinaryOp) and expr0.op == "Xor":
+                if isinstance(expr0, ailment.Expr.BinaryOp) and expr0.op == BinaryOpKind.Xor:
                     # a ^ b
                     op0, op1 = expr0.operands
                     if isinstance(op0, ailment.Expr.VirtualVariable) and op0.was_reg:
@@ -263,7 +265,7 @@ class StackCanarySimplifier(OptimizationPass):
                 elif (
                     isinstance(expr0, ailment.Expr.Load)
                     and isinstance(expr1, ailment.Expr.Load)
-                    and condition.op == "CmpEQ"
+                    and condition.op == BinaryOpKind.CmpEQ
                     and not (
                         (
                             self._is_stack_canary_load_expr(expr0, self.project.arch.bits, canary_value_stack_offset)
@@ -307,7 +309,7 @@ class StackCanarySimplifier(OptimizationPass):
         return (
             isinstance(expr, ailment.Expr.Load)
             and isinstance(expr.addr, ailment.Expr.BinaryOp)
-            and expr.addr.op == "Add"
+            and expr.addr.op == BinaryOpKind.Add
             and isinstance(expr.addr.operands[0], ailment.Expr.Const)
             and expr.addr.operands[0].value == 0x28
             and isinstance(expr.addr.operands[1], ailment.Expr.VirtualVariable)
