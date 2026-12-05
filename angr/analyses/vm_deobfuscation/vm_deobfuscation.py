@@ -874,6 +874,10 @@ _DEFAULT_SEMANTICALLY_SAME_BRANCH_POINTS = frozenset({0x7FF74DB5F1EB})
 VIRTUALIZERS = ("themida", "vmprotect", "tigress", "other")
 _DEFAULT_VIRTUALIZER = "other"
 
+# the modes of `VMDeobfuscation.pickle_dump_load_cfg`
+DUMP = "dump"
+LOAD = "load"
+
 
 def logtime(func):
     @wraps(func)
@@ -1186,9 +1190,6 @@ class VMDeobfuscation(Analysis):
         for state in (start_state, symbolizer_start_state, verification_state):
             if state is not None:
                 self._caller_state_options.append((state, prepare_state_for_vm_deobfuscation(state)))
-
-        DUMP = "dump"
-        LOAD = "load"
 
         if only_verification_test:
             # Only the Themida pipeline writes `themida_simplification_cfg`. The other pipelines end at
@@ -1847,6 +1848,24 @@ class VMDeobfuscation(Analysis):
             pickled_file_name = self.artifacts.path("themida_simplification_cfg")
             new_cfg = self.pickle_dump_load_cfg(new_cfg, pickled_file_name, DUMP)
 
+        new_cfg = self._phase_pre_decompilation_simplification(
+            new_cfg=new_cfg, proj=proj, start_state=start_state, keep_sp_changes_dae=keep_sp_changes_dae
+        )
+        self._phase_decompilation(
+            new_cfg=new_cfg,
+            decomp_start_end_node_str=decomp_start_end_node_str,
+            decomp_function_addresses=decomp_function_addresses,
+            decomp_function_prototypes=decomp_function_prototypes,
+            semantic_verf_hooks=semantic_verf_hooks,
+            decomp_main_func_prototype=decomp_main_func_prototype,
+            allow_global_dead_ass_elim=allow_global_dead_ass_elim,
+            ail_propagator_init_values=ail_propagator_init_values,
+        )
+
+    def _phase_pre_decompilation_simplification(self, new_cfg, proj, start_state, keep_sp_changes_dae):
+        """
+        Run the optional VEX simplifications that precede decompilation.
+        """
         if self.enable_pre_decompilation_vex_simplifications:
             new_cfg = self.run_pre_decompilation_vex_simplifications(
                 new_cfg,
@@ -1856,7 +1875,22 @@ class VMDeobfuscation(Analysis):
             )
         else:
             new_cfg = self.remove_segment_selector_vex_inst(new_cfg)
+        return new_cfg
 
+    def _phase_decompilation(
+        self,
+        new_cfg,
+        decomp_start_end_node_str,
+        decomp_function_addresses,
+        decomp_function_prototypes,
+        semantic_verf_hooks,
+        decomp_main_func_prototype,
+        allow_global_dead_ass_elim,
+        ail_propagator_init_values,
+    ):
+        """
+        Decompile the devirtualized function.
+        """
         pickled_file_name = self.artifacts.path("calls_as_rets")
         with open(pickled_file_name, "rb") as calls_as_rets_pickle:
             calls_as_rets = pickle.load(calls_as_rets_pickle)
