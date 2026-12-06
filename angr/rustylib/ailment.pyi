@@ -1479,6 +1479,18 @@ class UsesDefs:
         """The varids that are used, in first-use order."""
 
     def has_vvar_uses(self, varid: int) -> bool: ...
+    def with_edited_blocks(self, edited_blocks: Iterable[Block]) -> UsesDefs | None:
+        """
+        The sites of the same blocks, with each edited block in place of the one with its ``(addr, idx)``. None if an
+        edited block is not one of the blocks.
+        """
+
+    def cyclic_phi_and_dirty_vvars(self, dead: set[int], implicit_uses: set[int]) -> set[int]:
+        """
+        The vvars of every cycle of phi, dirty/ccall and call-free register assignments that nothing outside the
+        cycle uses. ``dead`` holds the varids to leave out, ``implicit_uses`` those used without an expression.
+        """
+
     def vvar_uses(self, varid: int) -> list[tuple[VirtualVariable, AILCodeLocation]]:
         """The uses of one vvar; the same list on every call."""
 
