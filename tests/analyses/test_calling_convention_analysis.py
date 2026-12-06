@@ -756,6 +756,31 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         assert not is_sane_register_variable(arch, arch.registers["xmm8"][0], 8, def_cc=SimCCSystemVAMD64)
         assert not is_sane_register_variable(arch, arch.registers["ymm0"][0] + 16, 8, def_cc=SimCCSystemVAMD64)
 
+    def test_amd64_va_start_spills_through_lea(self):
+        frame = bytes.fromhex("55 48 89 e5 48 81 ec b0 00 00 00 4c 8d 14 37")  # frame; r10 = rdi + rsi
+        lea = bytes.fromhex("48 8d bd 50 ff ff ff")  # lea rdi, [rbp-0xb0]
+        saves = bytes.fromhex("48 89 57 10 48 89 4f 18 4c 89 47 20 4c 89 4f 28")  # save rdx, rcx, r8, r9
+        xmm = bytes.fromhex(
+            "84 c0 74 20 0f 29 45 80 0f 29 4d 90 0f 29 55 a0 0f 29 5d b0 "
+            "0f 29 65 c0 0f 29 6d d0 0f 29 75 e0 0f 29 7d f0"
+        )  # test al, al; je done; save xmm0-xmm7
+        ret = bytes.fromhex("4c 89 d0 c9 c3")  # mov rax, r10; leave; ret
+        for name, prologue, variadic in (
+            ("save area", lea + saves + xmm, True),
+            ("overwritten pointer", lea + bytes.fromhex("48 89 f7") + saves + xmm, False),  # mov rdi, rsi
+            ("ordinary stack buffer", lea + saves, False),
+        ):
+            with self.subTest(name=name):
+                project = angr.load_shellcode(frame + prologue + ret, arch="amd64", load_address=0x400000)
+                cfg = project.analyses.CFGFast(normalize=True)
+                func = cfg.kb.functions[0x400000]
+                cca = project.analyses.CallingConvention(func, cfg=cfg.model, collect_facts=True)
+                assert cca.prototype is not None
+                assert cca.prototype.variadic is variadic
+                if variadic:
+                    assert cca.cc is not None
+                    assert _reg_names(cca.cc.arg_locs(cca.prototype)) == ["rdi", "rsi"]
+
     def test_amd64_six_double_args(self):
         """deep_stack_f64(double x6) reads xmm0-xmm5; arguments 5 and 6 used to be dropped by the xmm range filter."""
         binary = os.path.join(test_location, "decompiler_fp", "fp_basic_amd64_default_O1")
