@@ -2528,21 +2528,51 @@ class CallingConventionAnalysis(Analysis):
         ]
         head_block = self.project.factory.block(head.addr, size=head.size)
         if b"\x4c\x89" not in head_block.bytes:
-            # the spills must end with mov [rsp/rbp+disp], r9 (4c 89 /r); skip disassembling blocks without one
+            # the spills must end with mov [base+disp], r9 (4c 89 /r); skip disassembling blocks without one
             return False, None
+        stack_regs = (capstone.x86.X86_REG_RSP, capstone.x86.X86_REG_RBP)
         stores: list[tuple[int, int, int, int]] = []
+        aliased_stores: set[int] = set()
+        stack_alias: tuple[int, int, int] | None = None
         for i, insn in enumerate(head_block.capstone.insns):
-            if not (
-                insn.mnemonic == "mov"
-                and insn.operands[0].type == capstone.x86.X86_OP_MEM
-                and insn.operands[0].mem.base in (capstone.x86.X86_REG_RSP, capstone.x86.X86_REG_RBP)
-                and insn.operands[0].mem.index == 0
-                and insn.operands[1].type == capstone.x86.X86_OP_REG
-                and insn.operands[1].reg in allowed_spilled_regs
-            ):
+            if insn.mnemonic not in ("lea", "mov"):
+                stack_alias = None
                 continue
-            idx = allowed_spilled_regs.index(insn.operands[1].reg)
-            base, disp = insn.operands[0].mem.base, insn.operands[0].mem.disp
+            dst, src = insn.operands
+            if insn.mnemonic == "lea":
+                stack_alias = None
+                if (
+                    dst.type == capstone.x86.X86_OP_REG
+                    and dst.size == 8
+                    and dst.reg not in stack_regs
+                    and src.type == capstone.x86.X86_OP_MEM
+                    and src.mem.base in stack_regs
+                    and src.mem.index == 0
+                ):
+                    stack_alias = (dst.reg, src.mem.base, src.mem.disp)
+                continue
+            if not (
+                dst.type == capstone.x86.X86_OP_MEM
+                and dst.mem.index == 0
+                and src.type == capstone.x86.X86_OP_REG
+                and src.reg in allowed_spilled_regs
+            ):
+                stack_alias = None
+                continue
+            idx = allowed_spilled_regs.index(src.reg)
+            base, disp = dst.mem.base, dst.mem.disp
+            if base not in stack_regs:
+                if (
+                    stack_alias is None
+                    or base != stack_alias[0]
+                    or base == src.reg
+                    or disp != 8 * idx
+                    or dst.mem.segment != 0
+                ):
+                    stack_alias = None
+                    continue
+                base, disp = stack_alias[1], stack_alias[2] + disp
+                aliased_stores.add(i)
             stores.append((i, idx, base, disp))
 
         if not stores or stores[-1][1] != len(allowed_spilled_regs) - 1:
@@ -2573,8 +2603,9 @@ class CallingConventionAnalysis(Analysis):
             if sbase == base and zero_disp <= sdisp < disp_max + 8:
                 return False, None
             spilled_named.add(idx)
-        if named_spills and len(run) < 2 and not self.has_va_xmm_save_area_amd64(func):
-            # a lone r9 store after named spills also matches a plain six-arg -O0 prologue
+        # Indirect spills or a lone r9 store after named spills can be regular argument saves.
+        has_indirect_spills = any(i in aliased_stores for i, _, _, _ in run)
+        if (has_indirect_spills or (named_spills and len(run) < 2)) and not self.has_va_xmm_save_area_amd64(func):
             return False, None
 
         for blk in func.blocks:
