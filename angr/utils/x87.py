@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
 from pyvex import IRSB
@@ -167,6 +167,13 @@ class X87StackModel:
         self._callee_deltas: dict[int, int | None] = callee_deltas if callee_deltas is not None else {}
         self._callee_x87_args_cache: dict[int, int] = {}
         self._scan_depth = 0
+        self._deltas_in_progress: set[int] = set()
+        self._x87_args_in_progress: set[int] = set()
+        # the number of times that a scan read the effect of a function whose own scan had not finished, or gave up
+        # at the depth limit
+        self._incomplete_reads = 0
+        # the callee facts that each running scan has read
+        self._callee_facts: list[dict[tuple[str, int], int | None]] = []
 
         self._block_tracker = _get_block_tracker(project)
         engine = project.factory.default_engine
@@ -177,6 +184,7 @@ class X87StackModel:
             and not project.kb.patches.has_patches()
         )
         self._backer: tuple[int, bytes | bytearray] | None = None
+        self._result_key = "balanced" if assume_balanced else "unbalanced"
 
     @staticmethod
     def prototype_returns_x87(func: Function) -> bool:
@@ -202,14 +210,20 @@ class X87StackModel:
         when it cannot be determined.
         """
         if callee_addr in self._callee_deltas:
+            if callee_addr in self._deltas_in_progress:
+                self._incomplete_reads += 1
             return self._callee_deltas[callee_addr]
         self._callee_deltas[callee_addr] = None  # recursion guard
-        result: int | None = None
-        callee = self.kb.functions.function(addr=callee_addr)
-        if callee is not None:
-            result = self.prototype_delta(callee)
-            if result is None and not callee.is_simprocedure and not callee.is_plt and callee.block_addrs_set:
-                result = self.function_delta(callee, self._max_callee_blocks)
+        self._deltas_in_progress.add(callee_addr)
+        try:
+            result: int | None = None
+            callee = self.kb.functions.function(addr=callee_addr)
+            if callee is not None:
+                result = self.prototype_delta(callee)
+                if result is None and not callee.is_simprocedure and not callee.is_plt and callee.block_addrs_set:
+                    result = self.function_delta(callee, self._max_callee_blocks)
+        finally:
+            self._deltas_in_progress.discard(callee_addr)
         self._callee_deltas[callee_addr] = result
         return result
 
@@ -251,31 +265,48 @@ class X87StackModel:
         """
         return self.scan(func, max_blocks)[0]
 
+    def _callee_fact(self, kind: str, target: int) -> int | None:
+        """
+        Read the net effect on ftop or the number of x87 arguments of a callee for the running scan.
+        """
+        value = self.callee_delta(target) if kind == "delta" else self._callee_x87_args(target)
+        if self._callee_facts:
+            self._callee_facts[-1].setdefault((kind, target), value)
+        return value
+
     def _apply_callee(self, target: int | None, ftop: int) -> int | None:
-        delta = self.callee_delta(target) if isinstance(target, int) else None
+        delta = self._callee_fact("delta", target) if isinstance(target, int) else None
         if delta is None and self.assume_balanced:
             delta = 0
         return None if delta is None else (ftop + delta) % 8
 
     def _callee_x87_args(self, target: int) -> int:
         if target in self._callee_x87_args_cache:
+            if target in self._x87_args_in_progress:
+                self._incomplete_reads += 1
             return self._callee_x87_args_cache[target]
         self._callee_x87_args_cache[target] = 0  # recursion guard
-        n = 0
-        callee = self.kb.functions.function(addr=target)
-        if callee is not None:
-            if callee.calling_convention is not None and callee.prototype is not None:
-                n = callee.calling_convention.x87_args
-            elif not callee.is_simprocedure and not callee.is_plt and callee.block_addrs_set:
-                r = self.classify_x87_args(*self.scan(callee, self._max_callee_blocks))
-                n = r[0] if r is not None else 0
+        self._x87_args_in_progress.add(target)
+        try:
+            n = 0
+            callee = self.kb.functions.function(addr=target)
+            if callee is not None:
+                if callee.calling_convention is not None and callee.prototype is not None:
+                    n = callee.calling_convention.x87_args
+                elif not callee.is_simprocedure and not callee.is_plt and callee.block_addrs_set:
+                    r = self.classify_x87_args(*self.scan(callee, self._max_callee_blocks))
+                    n = r[0] if r is not None else 0
+        finally:
+            self._x87_args_in_progress.discard(target)
         self._callee_x87_args_cache[target] = n
         return n
 
     def _passed_incoming_depth(self, target: int, ftop: int) -> int:
         """How many of our own incoming x87 slots a callee takes as its x87 arguments."""
         depth = 0
-        for i in range(self._callee_x87_args(target)):
+        x87_args = self._callee_fact("x87_args", target)
+        assert x87_args is not None
+        for i in range(x87_args):
             slot = (ftop + i) % 8
             if slot < 4:
                 depth = max(depth, slot + 1)
@@ -298,6 +329,7 @@ class X87StackModel:
                  push (values passed on the x87 stack, as by MSVC's _CI* and _ftol helpers).
         """
         if self._scan_depth >= MAX_INTERPROCEDURAL_DEPTH:
+            self._incomplete_reads += 1
             return None, 0
         self._scan_depth += 1
         try:
@@ -310,7 +342,58 @@ class X87StackModel:
             return None, 0
         if len(func.block_addrs_set) > (self._max_blocks if max_blocks is None else max_blocks):
             return None, 0
-        return self._scan_blocks(func)
+        stored = self._stored_result(func)
+        if stored is not None:
+            return stored
+
+        incomplete_reads = self._incomplete_reads
+        self._callee_facts.append({})
+        try:
+            ret_vals, incoming_depth = self._scan_blocks(func)
+        finally:
+            callee_facts = self._callee_facts.pop()
+        # a result that relies on an unfinished scan only holds for the scan that is running now
+        if ret_vals is not None and self._incomplete_reads == incomplete_reads:
+            self._store_result(func, ret_vals, incoming_depth, callee_facts)
+        return ret_vals, incoming_depth
+
+    @staticmethod
+    def _graph_fingerprint(func: Function) -> list[int]:
+        graph = func._graph
+        return [graph.number_of_edges(), graph.local_count(), graph.local_size()]
+
+    def _stored_result(self, func: Function) -> tuple[dict[int, int | None], int] | None:
+        """
+        :return: The scan result in `func.info`, or None if there is no result or the result no longer holds.
+        """
+        results = func.info.get("x87_ret_ftops")
+        if results is None:
+            return None
+        result = results.get(self._result_key)
+        if result is None or result["graph"] != self._graph_fingerprint(func):
+            return None
+        # we read the callee facts in the order in which the scan read them
+        for kind, target, value in result["callees"]:
+            current = self.callee_delta(target) if kind == "delta" else self._callee_x87_args(target)
+            if current != value:
+                return None
+        return dict(map(tuple, result["ret_ftops"])), result["incoming_depth"]
+
+    def _store_result(
+        self,
+        func: Function,
+        ret_vals: dict[int, int | None],
+        incoming_depth: int,
+        callee_facts: dict[tuple[str, int], int | None],
+    ) -> None:
+        results: dict[str, Any] = dict(func.info.get("x87_ret_ftops", {}))
+        results[self._result_key] = {
+            "graph": self._graph_fingerprint(func),
+            "ret_ftops": [[addr, ftop] for addr, ftop in ret_vals.items()],
+            "incoming_depth": incoming_depth,
+            "callees": [[kind, target, value] for (kind, target), value in callee_facts.items()],
+        }
+        func.info["x87_ret_ftops"] = results
 
     def _get_backer(self, addr: int) -> tuple[int, bytes | bytearray] | None:
         backer = self._backer
