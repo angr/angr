@@ -80,6 +80,7 @@ class TestX87StackModel(unittest.TestCase):
 
         class Function:
             def __init__(self, addr, call_target):
+                self.info = {}
                 self.addr = addr
                 self.call_target = call_target
                 self.block_addrs_set = {addr}
@@ -169,6 +170,18 @@ class TestX87StackModel(unittest.TestCase):
                     assert tracked == (irsb.jumpkind, expected_ftop, tracker.incoming_depth), hex(node.addr)
                 tracked_blocks += irsb.uses_x87_stack
         assert tracked_blocks > 0
+
+    def test_scan_without_lifting(self):
+        proj = angr.Project(os.path.join(test_location, "i386", "manyfloatsum"), auto_load_libs=False)
+        proj.analyses.CFGFast(normalize=True)
+        funcs = [f for f in proj.kb.functions.values() if not f.is_simprocedure and not f.is_plt]
+        assert any(f.info["uses_x87_stack"] is False for f in funcs)
+
+        without_lifting = {f.addr: X87StackModel(proj, proj.kb).scan(f) for f in funcs}
+        for func in funcs:
+            del func.info["uses_x87_stack"]
+            func.info.pop("x87_ret_ftops", None)
+        assert {f.addr: X87StackModel(proj, proj.kb).scan(f) for f in funcs} == without_lifting
 
 
 class TestUsesX87Stack(unittest.TestCase):

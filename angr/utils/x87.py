@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 from weakref import WeakKeyDictionary
 
@@ -9,6 +10,7 @@ from pyvex.stmt import Dirty, Put, WrTmp
 
 from angr.calling_conventions import SimLyingRegArg, SimRegArg
 from angr.engines.vex.lifter import VEXLifter
+from angr.rustylib.function_graph import EdgeKind
 from angr.rustylib.x87 import X87BlockTracker
 from angr.sim_type import SimTypeFloat
 
@@ -359,12 +361,39 @@ class X87StackModel:
             ftop = None if tracker.ftop is None else tracker.ftop % 8
         return irsb.jumpkind, ftop, incoming_depth
 
+    @staticmethod
+    def _jumpkinds_from_graph(func: Function) -> Callable[[CodeNode], str | None]:
+        """
+        :return: A function that maps a block of `func` to the jumpkind of the block without lifting the block. It
+                 returns None when the graph of `func` does not tell the jumpkind.
+        """
+        graph = func._graph
+        ret_addrs = {node.addr for node in func.ret_sites}
+        call_addrs = set(func.get_call_sites())
+        syscall_addrs = {graph.node_addr(src) for src, _ in graph.edges_of_kind(EdgeKind.SYSCALL)}
+
+        def jumpkind(node: CodeNode) -> str | None:
+            addr = node.addr
+            if addr in ret_addrs:
+                return "Ijk_Ret"
+            if addr in call_addrs:
+                return "Ijk_Sys_syscall" if addr in syscall_addrs else "Ijk_Call"
+            # CFG recovery does not record the return site of a function with a single block
+            if not func.transition_out_edges(node):
+                return None
+            return "Ijk_Boring"
+
+        return jumpkind
+
     def _scan_blocks(self, func: Function) -> tuple[dict[int, int | None] | None, int]:
         successors = func.local_successors()
         entry_node = func.get_node(func.addr)
         if entry_node is None:
             return None, 0
         incoming_depth = 0
+        # a function that does not use the x87 register stack only changes ftop through its callees, so we do not
+        # lift its blocks
+        graph_jumpkind = self._jumpkinds_from_graph(func) if func.info.get("uses_x87_stack") is False else None
 
         # entry/exit ftop per block address; a block absent from `entry` is unvisited, None means unknown
         entry: dict[int, int | None] = {entry_node.addr: 0}
@@ -374,13 +403,14 @@ class X87StackModel:
         while worklist:
             node = worklist.pop(0)
             ftop = entry[node.addr]
-            jumpkind = None
-            tracked = self._track_block(node, ftop)
-            if tracked is None:
-                ftop = None
-            else:
-                jumpkind, ftop, block_depth = tracked
-                incoming_depth = max(incoming_depth, block_depth)
+            jumpkind = graph_jumpkind(node) if graph_jumpkind is not None else None
+            if jumpkind is None:
+                tracked = self._track_block(node, ftop)
+                if tracked is None:
+                    ftop = None
+                else:
+                    jumpkind, ftop, block_depth = tracked
+                    incoming_depth = max(incoming_depth, block_depth)
             if jumpkind == "Ijk_Ret":
                 ret_vals[node.addr] = ftop
             elif jumpkind == "Ijk_Call" and ftop is not None:
