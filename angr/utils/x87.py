@@ -169,11 +169,11 @@ class X87StackModel:
         self._scan_depth = 0
         self._deltas_in_progress: set[int] = set()
         self._x87_args_in_progress: set[int] = set()
-        # the number of times that a scan read the effect of a function whose own scan had not finished, or gave up
-        # at the depth limit
-        self._incomplete_reads = 0
         # the callee facts that each running scan has read
         self._callee_facts: list[dict[tuple[str, int], int | None]] = []
+        # the running scans that read a fact of a callee whose own scan had not finished, as indices in
+        # `_callee_facts`
+        self._unfinished_readers: set[int] = set()
 
         self._block_tracker = _get_block_tracker(project)
         engine = project.factory.default_engine
@@ -210,8 +210,6 @@ class X87StackModel:
         when it cannot be determined.
         """
         if callee_addr in self._callee_deltas:
-            if callee_addr in self._deltas_in_progress:
-                self._incomplete_reads += 1
             return self._callee_deltas[callee_addr]
         self._callee_deltas[callee_addr] = None  # recursion guard
         self._deltas_in_progress.add(callee_addr)
@@ -269,9 +267,12 @@ class X87StackModel:
         """
         Read the net effect on ftop or the number of x87 arguments of a callee for the running scan.
         """
+        in_progress = target in (self._deltas_in_progress if kind == "delta" else self._x87_args_in_progress)
         value = self.callee_delta(target) if kind == "delta" else self._callee_x87_args(target)
         if self._callee_facts:
             self._callee_facts[-1].setdefault((kind, target), value)
+            if in_progress:
+                self._unfinished_readers.add(len(self._callee_facts) - 1)
         return value
 
     def _apply_callee(self, target: int | None, ftop: int) -> int | None:
@@ -282,8 +283,6 @@ class X87StackModel:
 
     def _callee_x87_args(self, target: int) -> int:
         if target in self._callee_x87_args_cache:
-            if target in self._x87_args_in_progress:
-                self._incomplete_reads += 1
             return self._callee_x87_args_cache[target]
         self._callee_x87_args_cache[target] = 0  # recursion guard
         self._x87_args_in_progress.add(target)
@@ -329,7 +328,6 @@ class X87StackModel:
                  push (values passed on the x87 stack, as by MSVC's _CI* and _ftol helpers).
         """
         if self._scan_depth >= MAX_INTERPROCEDURAL_DEPTH:
-            self._incomplete_reads += 1
             return None, 0
         self._scan_depth += 1
         try:
@@ -346,14 +344,16 @@ class X87StackModel:
         if stored is not None:
             return stored
 
-        incomplete_reads = self._incomplete_reads
+        frame = len(self._callee_facts)
         self._callee_facts.append({})
         try:
             ret_vals, incoming_depth = self._scan_blocks(func)
         finally:
             callee_facts = self._callee_facts.pop()
-        # a result that relies on an unfinished scan only holds for the scan that is running now
-        if ret_vals is not None and self._incomplete_reads == incomplete_reads:
+            unfinished = frame in self._unfinished_readers
+            self._unfinished_readers.discard(frame)
+        # a result that we computed with a fact from an unfinished scan only holds for the scan that is running now
+        if ret_vals is not None and not unfinished:
             self._store_result(func, ret_vals, incoming_depth, callee_facts)
         return ret_vals, incoming_depth
 
