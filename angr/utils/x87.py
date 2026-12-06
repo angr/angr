@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from weakref import WeakKeyDictionary
 
 from pyvex import IRSB
 from pyvex.expr import Binop, Const, Get, GetI, RdTmp, Unop
 from pyvex.stmt import Dirty, Put, WrTmp
 
 from angr.calling_conventions import SimLyingRegArg, SimRegArg
+from angr.engines.vex.lifter import VEXLifter
+from angr.rustylib.x87 import X87BlockTracker
 from angr.sim_type import SimTypeFloat
 
 if TYPE_CHECKING:
@@ -20,6 +23,39 @@ if TYPE_CHECKING:
 MAX_FUNCTION_BLOCKS = 256
 # nested function scans beyond this depth conservatively produce an unknown result
 MAX_INTERPROCEDURAL_DEPTH = 64
+
+# Dirty helpers after which ftop is unknown. Each name follows "dirtyhelper_" in the name of the callee.
+# Remember to update `UNKNOWN_HELPERS` in native/angr/src/x87.rs and `x87_state_helpers` in pyvex.
+X87_UNKNOWN_HELPERS = frozenset({"FLDENV", "FRSTOR", "FRSTORS", "FXRSTOR", "XRSTOR_COMPONENT_0"})
+# Dirty helpers that empty the x87 register stack.
+# Remember to update `RESET_HELPERS` in native/angr/src/x87.rs and `x87_state_helpers` in pyvex.
+X87_RESET_HELPERS = frozenset({"FINIT", "FSAVE", "FNSAVE", "FNSAVES"})
+
+_BLOCK_TRACKERS: WeakKeyDictionary[Project, X87BlockTracker | None] = WeakKeyDictionary()
+
+
+def _get_block_tracker(project: Project) -> X87BlockTracker | None:
+    """
+    :return: The block tracker of the project, or None if the project does not have an x87 register stack or does
+             not lift blocks with libVEX.
+    """
+    if project in _BLOCK_TRACKERS:
+        return _BLOCK_TRACKERS[project]
+    tracker = None
+    registers = project.arch.registers
+    engine = project.factory.default_engine
+    if "ftop" in registers and isinstance(engine, VEXLifter):
+        ftop_offset, ftop_size = registers["ftop"]
+        tracker = X87BlockTracker(
+            project.arch,
+            ftop_offset=ftop_offset,
+            ftop_size=ftop_size,
+            array_bases=[registers[name][0] for name in ("fpreg", "fptag") if name in registers],
+            opt_level=engine._default_opt_level,
+            strict_block_end=engine.default_strict_block_end,
+        )
+    _BLOCK_TRACKERS[project] = tracker
+    return tracker
 
 
 class X87Tracker:
@@ -84,12 +120,11 @@ class X87Tracker:
                 self.ftop = self.eval(stmt.data)
                 return self.ftop is not None
         elif isinstance(stmt, Dirty):
-            # FLDENV/FRSTOR/FXRSTOR reload the x87 state; F(N)SAVE and FINIT reinitialize it (empty stack)
-            name = stmt.cee.name
-            if "RSTOR" in name or "FLDENV" in name:
+            helper = stmt.cee.name.partition("dirtyhelper_")[2]
+            if helper in X87_UNKNOWN_HELPERS:
                 self.ftop = None
                 return False
-            if "FSAVE" in name or "FNSAVE" in name or "FINIT" in name:
+            if helper in X87_RESET_HELPERS:
                 self.ftop = 0
         return True
 
@@ -130,6 +165,16 @@ class X87StackModel:
         self._callee_deltas: dict[int, int | None] = callee_deltas if callee_deltas is not None else {}
         self._callee_x87_args_cache: dict[int, int] = {}
         self._scan_depth = 0
+
+        self._block_tracker = _get_block_tracker(project)
+        engine = project.factory.default_engine
+        self._lifts_directly = (
+            self._block_tracker is not None
+            and isinstance(engine, VEXLifter)
+            and not engine.selfmodifying_code
+            and not project.kb.patches.has_patches()
+        )
+        self._backer: tuple[int, bytes | bytearray] | None = None
 
     @staticmethod
     def prototype_returns_x87(func: Function) -> bool:
@@ -263,10 +308,58 @@ class X87StackModel:
             return None, 0
         if len(func.block_addrs_set) > (self._max_blocks if max_blocks is None else max_blocks):
             return None, 0
-        ftop_off, ftop_size = self._ftop
-        array_bases = tuple(
-            self.project.arch.registers[name][0] for name in ("fpreg", "fptag") if name in self.project.arch.registers
-        )
+        return self._scan_blocks(func)
+
+    def _get_backer(self, addr: int) -> tuple[int, bytes | bytearray] | None:
+        backer = self._backer
+        if backer is not None and backer[0] <= addr < backer[0] + len(backer[1]):
+            return backer
+        loader = self.project.loader
+        clemory = loader.memory_ro_view if loader.memory_ro_view is not None else loader.memory
+        try:
+            start, data = next(clemory.backers(addr))
+        except StopIteration:
+            return None
+        if start > addr or not isinstance(data, (bytes, bytearray)):
+            return None
+        self._backer = start, data
+        return self._backer
+
+    def _track_block(self, node: CodeNode, ftop: int | None) -> tuple[str, int | None, int] | None:
+        """
+        Track ftop through a block.
+
+        :return: The jumpkind of the block, ftop at the end of the block, and the number of x87 slots of the caller
+                 that the block reads. None if we cannot lift the block.
+        """
+        if self._lifts_directly and self._block_tracker is not None and node.size:
+            backer = self._get_backer(node.addr)
+            if backer is not None:
+                tracked = self._block_tracker.track(node.addr, node.size, backer[1], backer[0], ftop)
+                if tracked is not None:
+                    return tracked
+
+        try:
+            irsb = self.project.factory.block(node.addr, size=node.size).vex
+        except Exception:  # pylint:disable=broad-exception-caught
+            irsb = None
+        if irsb is None:
+            return None
+        incoming_depth = 0
+        if ftop is not None:
+            assert self._ftop is not None
+            ftop_off, ftop_size = self._ftop
+            registers = self.project.arch.registers
+            array_bases = tuple(registers[name][0] for name in ("fpreg", "fptag") if name in registers)
+            tracker = X87Tracker(irsb, ftop, ftop_off, ftop_size, array_bases)
+            for stmt in irsb.statements:
+                if not tracker.step(stmt):
+                    break
+            incoming_depth = tracker.incoming_depth
+            ftop = None if tracker.ftop is None else tracker.ftop % 8
+        return irsb.jumpkind, ftop, incoming_depth
+
+    def _scan_blocks(self, func: Function) -> tuple[dict[int, int | None] | None, int]:
         successors = func.local_successors()
         entry_node = func.get_node(func.addr)
         if entry_node is None:
@@ -281,36 +374,29 @@ class X87StackModel:
         while worklist:
             node = worklist.pop(0)
             ftop = entry[node.addr]
-            try:
-                irsb = self.project.factory.block(node.addr, size=node.size).vex
-            except Exception:  # pylint:disable=broad-exception-caught
-                irsb = None
-            if irsb is None:
+            jumpkind = None
+            tracked = self._track_block(node, ftop)
+            if tracked is None:
                 ftop = None
             else:
-                if ftop is not None:
-                    tracker = X87Tracker(irsb, ftop, ftop_off, ftop_size, array_bases)
-                    for stmt in irsb.statements:
-                        if not tracker.step(stmt):
-                            break
-                    incoming_depth = max(incoming_depth, tracker.incoming_depth)
-                    ftop = None if tracker.ftop is None else tracker.ftop % 8
-                if irsb.jumpkind == "Ijk_Ret":
-                    ret_vals[node.addr] = ftop
-                elif irsb.jumpkind == "Ijk_Call" and ftop is not None:
-                    target = func.get_call_target(node.addr)
-                    if isinstance(target, int):
-                        incoming_depth = max(incoming_depth, self._passed_incoming_depth(target, ftop))
-                    ftop = self._apply_callee(target, ftop)
-                elif irsb.jumpkind == "Ijk_Boring":
-                    tail_target = self._tail_call_target(func, node)
-                    if tail_target is not None:
-                        # a (possibly conditional) tail call returns to our caller
-                        tail_ftop = None
-                        if ftop is not None:
-                            incoming_depth = max(incoming_depth, self._passed_incoming_depth(tail_target, ftop))
-                            tail_ftop = self._apply_callee(tail_target, ftop)
-                        ret_vals[node.addr] = tail_ftop
+                jumpkind, ftop, block_depth = tracked
+                incoming_depth = max(incoming_depth, block_depth)
+            if jumpkind == "Ijk_Ret":
+                ret_vals[node.addr] = ftop
+            elif jumpkind == "Ijk_Call" and ftop is not None:
+                target = func.get_call_target(node.addr)
+                if isinstance(target, int):
+                    incoming_depth = max(incoming_depth, self._passed_incoming_depth(target, ftop))
+                ftop = self._apply_callee(target, ftop)
+            elif jumpkind == "Ijk_Boring":
+                tail_target = self._tail_call_target(func, node)
+                if tail_target is not None:
+                    # a (possibly conditional) tail call returns to our caller
+                    tail_ftop = None
+                    if ftop is not None:
+                        incoming_depth = max(incoming_depth, self._passed_incoming_depth(tail_target, ftop))
+                        tail_ftop = self._apply_callee(tail_target, ftop)
+                    ret_vals[node.addr] = tail_ftop
             if node.addr in exit_vals and exit_vals[node.addr] == ftop:
                 continue
             exit_vals[node.addr] = ftop

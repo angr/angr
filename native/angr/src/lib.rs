@@ -10,6 +10,7 @@ pub mod icicle;
 pub mod segmentlist;
 pub mod variable_recovery_ssa;
 pub mod winemu;
+pub mod x87;
 
 use pyo3::prelude::*;
 
@@ -86,6 +87,7 @@ fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "graph_utils",
         graph_utils::graph_utils,
     )?;
+    import_submodule(m.py(), m, "angr.rustylib", "x87", x87::x87)?;
 
     let py = m.py();
     let claripy_module = PyModule::new(py, "angr.rustylib.claripy")?;
