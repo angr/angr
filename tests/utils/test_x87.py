@@ -130,5 +130,21 @@ class TestX87StackModel(unittest.TestCase):
         assert not [f.name for f in funcs if f.has_cached_transition_graphs]
 
 
+class TestUsesX87Stack(unittest.TestCase):
+    def test_cfgfast_marks_functions(self):
+        proj = angr.Project(os.path.join(test_location, "i386", "manyfloatsum"), auto_load_libs=False)
+        proj.analyses.CFGFast(normalize=True)
+        funcs = proj.kb.functions
+        assert funcs["sum_floats"].info["uses_x87_stack"] is True
+        assert funcs["main"].info["uses_x87_stack"] is True
+        assert funcs["_start"].info["uses_x87_stack"] is False
+        assert funcs["__libc_csu_init"].info["uses_x87_stack"] is False
+
+    def test_cfgfast_skips_other_architectures(self):
+        proj = angr.Project(os.path.join(test_location, "armel", "fauxware"), auto_load_libs=False)
+        proj.analyses.CFGFast(normalize=True)
+        assert all("uses_x87_stack" not in func.info for func in proj.kb.functions.values())
+
+
 if __name__ == "__main__":
     unittest.main()
