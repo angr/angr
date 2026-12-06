@@ -2,6 +2,7 @@
 # pylint: disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
+import json
 import os
 import unittest
 from types import SimpleNamespace
@@ -11,8 +12,9 @@ import archinfo
 import pyvex
 
 import angr
+from angr.calling_conventions import SimCCCdecl
 from angr.codenode import BlockNode
-from angr.sim_type import SimTypeInt
+from angr.sim_type import SimTypeFunction, SimTypeInt
 from angr.utils.x87 import X87StackModel, X87Tracker
 from tests.common import bin_location
 
@@ -68,6 +70,16 @@ class TestX87StackModel(unittest.TestCase):
                 self.addr = addr
                 self.size = 1
 
+        class Graph:
+            def number_of_edges(self):
+                return 0
+
+            def local_count(self):
+                return 1
+
+            def local_size(self):
+                return 1
+
         class Patches:
             def has_patches(self):
                 return False
@@ -79,6 +91,8 @@ class TestX87StackModel(unittest.TestCase):
                 self.kb = SimpleNamespace(patches=Patches())
 
         class Function:
+            _graph = Graph()
+
             def __init__(self, addr, call_target):
                 self.info = {}
                 self.addr = addr
@@ -182,6 +196,43 @@ class TestX87StackModel(unittest.TestCase):
             del func.info["uses_x87_stack"]
             func.info.pop("x87_ret_ftops", None)
         assert {f.addr: X87StackModel(proj, proj.kb).scan(f) for f in funcs} == without_lifting
+
+    def test_scan_result_reuse(self):
+        proj = angr.Project(os.path.join(test_location, "i386", "manyfloatsum"), auto_load_libs=False)
+        proj.analyses.CFGFast(normalize=True)
+        main = proj.kb.functions["main"]
+        callee = proj.kb.functions["sum_floats"]
+
+        def scan(assume_balanced=True):
+            return X87StackModel(proj, proj.kb, assume_balanced=assume_balanced).scan(main)
+
+        ret_ftops, depth = scan()
+        assert ret_ftops
+        stored = main.info["x87_ret_ftops"]["balanced"]
+        assert stored["ret_ftops"] == [[addr, ftop] for addr, ftop in ret_ftops.items()]
+        assert ["delta", callee.addr, -1] in stored["callees"]
+        # the function info must survive serialization
+        main.info["x87_ret_ftops"] = json.loads(json.dumps(main.info["x87_ret_ftops"]))
+        assert scan() == (ret_ftops, depth)
+
+        # a new model reuses the stored result
+        marked = dict(main.info["x87_ret_ftops"])
+        marked["balanced"] = {**stored, "ret_ftops": [[0x1234, 5]]}
+        main.info["x87_ret_ftops"] = marked
+        assert scan() == ({0x1234: 5}, depth)
+        # a model with another setting does not
+        unbalanced_ret_ftops, _ = scan(assume_balanced=False)
+        assert unbalanced_ret_ftops is not None
+        assert 0x1234 not in unbalanced_ret_ftops
+
+        # we scan the function again when a callee fact changes
+        callee.prototype = SimTypeFunction([], SimTypeInt())
+        callee.calling_convention = SimCCCdecl(proj.arch)
+        callee.calling_convention.x87_args = 1
+        new_ret_ftops, _ = scan()
+        assert new_ret_ftops is not None
+        assert 0x1234 not in new_ret_ftops
+        assert new_ret_ftops != ret_ftops
 
 
 class TestUsesX87Stack(unittest.TestCase):

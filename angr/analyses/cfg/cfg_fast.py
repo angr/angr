@@ -3081,6 +3081,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 x87_func_addrs.add(node.function_address)
 
         for func in self.functions.values():
+            # the scan results came with the info of the functions that we have rebuilt
+            func.info.pop("x87_ret_ftops", None)
             if func.addr in x87_func_addrs:
                 func.info["uses_x87_stack"] = True
             elif not self._has_input_model:
