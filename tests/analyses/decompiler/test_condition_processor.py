@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import unittest
+from typing import cast
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -164,6 +165,31 @@ class TestConditionProcessor(TestCase):
         for ail_op, claripy_op in (("CmpLE", "SLE"), ("CmpLT", "SLT"), ("CmpGE", "SGE"), ("CmpGT", "SGT")):
             cmp = BinaryOp(0, ail_op, [_vvar(1, 32, 16), _vvar(2, 32, 24)], True, bits=1)
             assert cp.claripy_ast_from_ail_condition(cmp).op == claripy_op
+
+    def test_nary_boolean_conditions_have_logarithmic_depth(self):
+        arch = archinfo.ArchAMD64()
+        cp = ConditionProcessor(arch, ailment.Manager())
+        leaves = [
+            cast(claripy.ast.Bool, cp.claripy_ast_from_ail_condition(_vvar(index, 1, index), must_bool=True))
+            for index in range(513)
+        ]
+
+        for claripy_op, ail_op in ((claripy.And, "LogicalAnd"), (claripy.Or, "LogicalOr")):
+            converted = cp.convert_claripy_bool_ast(claripy_op(*leaves))
+            pending = [(converted, 0)]
+            converted_leaves = []
+            max_depth = 0
+            while pending:
+                expr, depth = pending.pop()
+                max_depth = max(max_depth, depth)
+                if isinstance(expr, BinaryOp) and expr.op == ail_op:
+                    pending.append((expr.operands[1], depth + 1))
+                    pending.append((expr.operands[0], depth + 1))
+                else:
+                    converted_leaves.append(expr)
+
+            assert converted_leaves == [_vvar(index, 1, index) for index in range(513)]
+            assert max_depth <= (len(leaves) - 1).bit_length()
 
     def test_stack_base_offset_operand_is_abstracted_instead_of_raising(self):
         # A comparison against a raw stack address -- (sp+0 == 0) in a 32-bit ARM ELF of a
