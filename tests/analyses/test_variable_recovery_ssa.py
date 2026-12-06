@@ -14,6 +14,7 @@ from angr.ailment import Block, Const
 from angr.ailment.expression import (
     BinaryOp,
     Call,
+    Convert,
     Load,
     Phi,
     Register,
@@ -42,7 +43,7 @@ def const(value: int, bits: int = 64) -> Const:
     return Const(None, value, bits)
 
 
-def recover(blocks: list[Block], edges: list[tuple[int, int]], legacy: bool = False):
+def recover(blocks: list[Block], edges: list[tuple[int, int]], legacy: bool = False, native: bool = True):
     proj = angr.load_shellcode(b"\x90" * 0x100, arch="AMD64", load_address=BASE)
     graph = networkx.DiGraph()
     graph.add_nodes_from(blocks)
@@ -52,7 +53,7 @@ def recover(blocks: list[Block], edges: list[tuple[int, int]], legacy: bool = Fa
     if legacy:
         vr = proj.analyses.VariableRecoveryFast(func, func_graph=graph, entry_node_addr=BASE)
     else:
-        vr = proj.analyses.VariableRecoverySSA(func, func_graph=graph, entry_node_addr=BASE)
+        vr = proj.analyses.VariableRecoverySSA(func, func_graph=graph, entry_node_addr=BASE, native=native)
     return vr, vr.variable_manager[BASE]
 
 
@@ -249,6 +250,78 @@ class TestVariableRecoverySSA(unittest.TestCase):
         assert any(
             issubclass(w.category, DeprecationWarning) and "VariableRecoverySSA" in str(w.message) for w in caught
         )
+
+
+def engine_outputs(blocks: list[Block], edges: list[tuple[int, int]], native: bool):
+    vr, manager = recover(blocks, edges, native=native)
+    assert vr.native is native
+    constraints = sorted(repr(c) for c in vr.type_constraints[vr.func_typevar])
+    typevars = sorted((repr(var), sorted(repr(tv) for tv in tvs)) for var, tvs in vr.var_to_typevars.items())
+    accesses = sorted(
+        repr((var, access.access_type, access.location, access.offset, access.atom_hash))
+        for var in manager.get_variables()
+        for access in manager.get_variable_accesses(var)
+    )
+    return constraints, typevars, accesses, vr.tv_manager._counter
+
+
+class TestNativeEngine(unittest.TestCase):
+    """
+    The native engine and the Python engine of VariableRecoverySSA must produce the same type constraints and the same
+    variable accesses.
+    """
+
+    def test_loop_with_phi(self):
+        def build():
+            v0, v1, v2 = reg_vvar(0), reg_vvar(1), reg_vvar(2)
+            return [
+                Block(BASE, 1, statements=[Assignment(0, v0, const(0)), Jump(1, const(BASE + 0x10))]),
+                Block(
+                    BASE + 0x10,
+                    1,
+                    statements=[
+                        Assignment(0, v1, Phi(None, 64, [((BASE, 0), v0), ((BASE + 0x10, 0), v2)])),
+                        Assignment(1, v2, BinaryOp(None, "Add", [v1, const(1)], bits=64)),
+                        ConditionalJump(
+                            2, BinaryOp(None, "CmpLT", [v2, const(10)], bits=1), const(BASE + 0x10), const(BASE + 0x20)
+                        ),
+                    ],
+                ),
+                Block(BASE + 0x20, 1, statements=[Return(0, [v2])]),
+            ]
+
+        edges = [(0, 1), (1, 1), (1, 2)]
+        assert engine_outputs(build(), edges, True) == engine_outputs(build(), edges, False)
+
+    def test_memory_accesses(self):
+        def build():
+            v0, v1, v2 = reg_vvar(0), reg_vvar(1), reg_vvar(2, bits=32)
+            s0 = stack_vvar(3, -0x18)
+            return [
+                Block(
+                    BASE,
+                    1,
+                    statements=[
+                        Assignment(0, v0, Load(None, const(BASE + 0x80), 8, "Iend_LE")),
+                        Assignment(1, s0, BinaryOp(None, "Add", [v0, const(0x10)], bits=64)),
+                        Assignment(2, v1, Load(None, s0, 8, "Iend_LE")),
+                        Assignment(3, v2, Convert(None, 64, 32, False, v1)),
+                        Store(4, BinaryOp(None, "Add", [v0, const(8)], bits=64), v2, 4, "Iend_LE"),
+                        Store(5, const(BASE + 0x90), v1, 8, "Iend_LE"),
+                        Return(6, [v2]),
+                    ],
+                ),
+            ]
+
+        assert engine_outputs(build(), [], True) == engine_outputs(build(), [], False)
+
+    def test_python_engine_is_used_for_a_manager_with_records(self):
+        v0 = reg_vvar(0)
+        blocks = [Block(BASE, 1, statements=[Assignment(0, v0, const(0)), Return(1, [v0])])]
+        vr, _ = recover(blocks, [])
+        assert vr.native
+        again = vr.project.analyses.VariableRecoverySSA(vr.function, func_graph=vr.func_graph, entry_node_addr=BASE)
+        assert not again.native
 
 
 class TestVariableIntervals(unittest.TestCase):

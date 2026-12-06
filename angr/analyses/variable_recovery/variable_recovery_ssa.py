@@ -20,11 +20,13 @@ from angr.errors import AngrVariableRecoveryError
 from angr.knowledge_plugins import Function
 from angr.knowledge_plugins.key_definitions import atoms
 from angr.rust.typehoon.translator import RustTypeTranslator
-from angr.sim_variable import SimStackVariable, SimVariable
+from angr.rustylib.variable_recovery import run as run_native_engine
+from angr.sim_variable import SimComboRegisterVariable, SimRegisterVariable, SimStackVariable, SimVariable
 from angr.storage.memory_mixins.paged_memory.pages.multi_values import MultiValues
 
-from .engine_ail import SimEngineVRAIL
+from .engine_ail import _QUAD_FP_ARCHES, SimEngineVRAIL
 from .engine_base import RichR
+from .native_support import NativeEngineSupport
 from .variable_recovery_base import VariableRecoveryBase, VariableRecoveryStateCore
 
 if TYPE_CHECKING:
@@ -377,6 +379,8 @@ class VariableRecoverySSA(VariableRecoveryBase):
     :param func:            The function to recover variables for.
     :param func_graph:      The AIL graph of the function. The graph must be in SSA form.
     :param flavor:          The decompilation flavor. Only `"rust"` lifts types through the Rust type translator.
+    :param native:          Use the native engine. The Python engine is used when this parameter is False, or when the
+                            variable manager of the function already has records of variables at statements.
     """
 
     def __init__(
@@ -394,6 +398,7 @@ class VariableRecoverySSA(VariableRecoveryBase):
         variable_map=None,
         flavor: str | None = None,
         multi_value_returns: bool = False,
+        native: bool = True,
     ):
         self._variable_map = variable_map
         if not isinstance(func, Function):
@@ -439,6 +444,12 @@ class VariableRecoverySSA(VariableRecoveryBase):
         self.ret_val_size = None
         self.stack_offset_typevars: dict[int, TypeVariable] = {}
 
+        manager = self.variable_manager[self.function.addr]
+        self.native = native and not manager._stmt_to_variable and not manager._atom_to_variable
+        if self.native:
+            self._analyze_native(func_graph, stack_region_vars, multi_value_returns)
+            return
+
         engine = SimEngineVRSSA(
             self.project,
             self.kb,
@@ -453,6 +464,89 @@ class VariableRecoverySSA(VariableRecoveryBase):
             multi_value_returns=multi_value_returns,
         )
         self._analyze(engine, func_graph)
+
+    def _analyze_native(
+        self,
+        func_graph: networkx.DiGraph[ailment.Block],
+        stack_region_vars: dict[int, tuple[SimStackVariable, int]] | None,
+        multi_value_returns: bool,
+    ) -> None:
+        arch = self.project.arch
+        blocks, revisited = self._traversal_order(func_graph)
+        reachable = self._reachable_blocks(func_graph)
+        for block in blocks:
+            if not isinstance(block, ailment.Block):
+                raise AngrVariableRecoveryError(f"VariableRecoverySSA only works on AIL blocks, but got {block!r}.")
+        visited = set(blocks)
+        nodes = blocks + [node for node in func_graph if node not in visited]
+        indices = {node: i for i, node in enumerate(nodes)}
+        successors = [[indices[succ] for succ in func_graph.successors(node)] for node in nodes]
+        flags = [(block in revisited, block in reachable) for block in blocks]
+
+        initial_sp = arch.bytes if arch.call_pushes_ret else 0
+        initial_registers = []
+        if arch.sp_offset is not None:
+            initial_registers.append((arch.sp_offset, 0, initial_sp, 0))
+        # We do not store a stack address to bp when the function uses bp as a general-purpose register
+        if arch.bp_offset is not None and not self.function.info.get("bp_as_gpr", False):
+            initial_registers.append((arch.bp_offset, 0, initial_sp + 0x100000, 0))
+        if arch.name.startswith("MIPS"):
+            t9_offset, t9_size = arch.registers["t9"]
+            initial_registers.append((t9_offset, 1, self.function.addr, t9_size * arch.byte_width))
+
+        return_address = None
+        if arch.call_pushes_ret:
+            ret_addr_var = self._return_address_variable()
+            return_address = ret_addr_var, ret_addr_var.offset
+
+        arguments = []
+        for arg_vvar, arg in (self._func_arg_vvars or {}).values():
+            arg_vvar_id = arg_vvar.varid
+            if self.vvar_to_vvar:
+                arg_vvar_id = self.vvar_to_vvar.get(arg_vvar_id, arg_vvar_id)
+            if isinstance(arg, SimRegisterVariable):
+                arguments.append((arg_vvar_id, arg, arg.bits, 1, arg.reg))
+            elif isinstance(arg, SimStackVariable):
+                arguments.append((arg_vvar_id, arg, arg.bits, 0, arg.offset))
+            elif isinstance(arg, SimComboRegisterVariable):
+                arguments.append((arg_vvar_id, arg, arg.bits, 1, arg.reg_offsets[0]))
+            else:
+                raise TypeError(f"Unsupported function argument type {type(arg)}")
+
+        manager = self.variable_manager[self.function.addr]
+        counters = manager._variable_counters
+        loader = self.project.loader
+        support = NativeEngineSupport(self, self._variable_map)
+        results = run_native_engine(
+            support,
+            blocks,
+            successors,
+            flags,
+            (
+                self.function.addr,
+                arch.bits,
+                arch.bytes,
+                arch.byte_width,
+                arch.sp_offset,
+                arch.ip_offset,
+                arch.lr_offset,
+                arch.name in _QUAD_FP_ARCHES,
+                multi_value_returns,
+                loader.min_addr,
+                loader.max_addr,
+            ),
+            initial_registers,
+            return_address,
+            arguments,
+            self._func_ret_var,
+            self.vvar_to_vvar or {},
+            list(self.vvar_type_hints.items()),
+            [(varid, var, offset) for varid, (var, offset) in (stack_region_vars or {}).items()],
+            (counters["register"], counters["stack"], counters["constant"]),
+            self.tv_manager._counter,
+        )
+        support.apply_results(results)
+        self._post_analysis()
 
     def _analyze(self, engine: SimEngineVRSSA, func_graph: networkx.DiGraph[ailment.Block]) -> None:
         if self._func_ret_var is not None:
