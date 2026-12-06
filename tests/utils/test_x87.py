@@ -11,6 +11,7 @@ import archinfo
 import pyvex
 
 import angr
+from angr.codenode import BlockNode
 from angr.sim_type import SimTypeInt
 from angr.utils.x87 import X87StackModel, X87Tracker
 from tests.common import bin_location
@@ -53,6 +54,8 @@ class TestX87StackModel(unittest.TestCase):
                 return addr in self.functions
 
         class Factory:
+            default_engine = None
+
             def __init__(self, functions):
                 self.functions = functions
 
@@ -64,6 +67,16 @@ class TestX87StackModel(unittest.TestCase):
             def __init__(self, addr):
                 self.addr = addr
                 self.size = 1
+
+        class Patches:
+            def has_patches(self):
+                return False
+
+        class Project:
+            def __init__(self, factory):
+                self.arch = archinfo.ArchX86()
+                self.factory = factory
+                self.kb = SimpleNamespace(patches=Patches())
 
         class Function:
             def __init__(self, addr, call_target):
@@ -94,8 +107,7 @@ class TestX87StackModel(unittest.TestCase):
             addr: Function(addr, addresses[i + 1] if i + 1 < len(addresses) else None)
             for i, addr in enumerate(addresses)
         }
-        project: Any = SimpleNamespace(arch=archinfo.ArchX86())
-        project.factory = Factory(manager.functions)
+        project: Any = Project(Factory(manager.functions))
         kb: Any = SimpleNamespace(functions=manager)
         model = X87StackModel(project, kb, max_blocks=1, max_callee_blocks=1)
 
@@ -128,6 +140,35 @@ class TestX87StackModel(unittest.TestCase):
             scanned += ret_ftops is not None
         assert scanned > 0
         assert not [f.name for f in funcs if f.has_cached_transition_graphs]
+
+    def test_block_tracker_matches_pyvex(self):
+        proj = angr.Project(os.path.join(test_location, "i386", "manyfloatsum"), auto_load_libs=False)
+        proj.analyses.CFGFast(normalize=True)
+        off, size = proj.arch.registers["ftop"]
+        bases = (proj.arch.registers["fpreg"][0], proj.arch.registers["fptag"][0])
+        model = X87StackModel(proj, proj.kb)
+        assert model._block_tracker is not None
+
+        tracked_blocks = 0
+        for func in proj.kb.functions.values():
+            if func.is_simprocedure or func.is_plt:
+                continue
+            for node in func.nodes:
+                if not isinstance(node, BlockNode) or not node.size:
+                    continue
+                backer = model._get_backer(node.addr)
+                assert backer is not None
+                irsb = proj.factory.block(node.addr, size=node.size).vex
+                for ftop in (0, 3, 7):
+                    tracker = X87Tracker(irsb, ftop, off, size, bases)
+                    for stmt in irsb.statements:
+                        if not tracker.step(stmt):
+                            break
+                    expected_ftop = None if tracker.ftop is None else tracker.ftop % 8
+                    tracked = model._block_tracker.track(node.addr, node.size, backer[1], backer[0], ftop)
+                    assert tracked == (irsb.jumpkind, expected_ftop, tracker.incoming_depth), hex(node.addr)
+                tracked_blocks += irsb.uses_x87_stack
+        assert tracked_blocks > 0
 
 
 class TestUsesX87Stack(unittest.TestCase):
