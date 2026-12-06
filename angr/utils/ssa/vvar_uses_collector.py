@@ -5,7 +5,7 @@ from collections import defaultdict
 from angr.ailment import AILBlockViewer
 from angr.ailment.block import Block
 from angr.ailment.expression import Phi, VirtualVariable
-from angr.ailment.statement import Assignment, Statement
+from angr.ailment.statement import Assignment, IncompleteSwitchCaseHeadStatement, Statement
 from angr.code_location import AILCodeLocation
 
 
@@ -35,6 +35,12 @@ class VVarUsesCollector(AILBlockViewer):
         if expr.tags.get("extra_def", False):
             return None
         return super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
+
+    def _stmt_top(self, stmt_idx: int, stmt: Statement, block: Block | None):
+        # no default handler walks the switch head LoweredSwitchSimplifier creates, but it reads its selector: a
+        # definition that only the switch head reads is not dead
+        if isinstance(stmt, IncompleteSwitchCaseHeadStatement):
+            self._handle_expr(0, stmt.switch_variable, stmt_idx, stmt, block)
 
     def _handle_Assignment(self, stmt_idx: int, stmt: Assignment, block: Block | None):
         dst = stmt.dst
