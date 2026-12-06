@@ -2980,7 +2980,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         record "non_returning" for a cold part that ends in a call to abort(); by now that call has no fake-return edge.
 
         :param addr:        The absorbed FDE start.
-        :param functions:   The function manager being rebuilt, which knows which functions never return.
+        :param functions:   The function manager being rebuilt, which knows where functions start and which never
+                            return.
         :return:            True if it returns, or if the search gives up.
         """
 
@@ -3002,7 +3003,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 nexts = []
                 for succ, jumpkind in self.model.get_successors_and_jumpkinds(node):
                     if jumpkind == "Ijk_Boring":
-                        if succ.addr != addr and succ.addr == succ.function_address:
+                        if succ.addr != addr and functions.contains_addr(succ.addr):
                             result = True
                             break
                         nexts.append(succ)
@@ -7413,6 +7414,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         n._eh_frame_boundary_addrs = self._eh_frame_boundary_addrs.copy()
         n._eh_frame_boundary_addrs_sorted = self._eh_frame_boundary_addrs_sorted[::]
         n._eh_frame_chunks = dict(self._eh_frame_chunks)
+        n._eh_frame_chunk_returns_cache = {}
 
         n._model = self._model.copy()
 

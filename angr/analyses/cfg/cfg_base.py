@@ -2363,9 +2363,8 @@ class CFGBase(Analysis):
             def tail_dispatched(entry: int) -> bool:
                 if entry not in is_tail_dispatched:
                     if functions.contains_addr(entry):
-                        # _is_tail_dispatched_function, sharing the cache of continues_another_function
-                        is_tail_dispatched[entry] = not (
-                            functions.is_func_nonreturning(entry) or continues_another_function(entry)
+                        is_tail_dispatched[entry] = self._is_tail_dispatched_function(
+                            functions, entry, jumptable_owners[entry]
                         )
                     else:
                         # when only one function jumps through the table, every target was absorbed as a cold part
