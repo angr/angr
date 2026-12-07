@@ -162,12 +162,13 @@ class TestCyclicDeadAssignments(unittest.TestCase):
         model.update_after_block_edits([exit_block])
         assert _cyclic_dead_vvars(blocks, EDGES, model=model) == {1, 2, 3}
 
-    def test_sites_are_dropped_for_an_unknown_block(self):
+    def test_an_unknown_block_is_rejected(self):
         blocks = _loop_blocks([Return(None, [], ins_addr=EXIT)])
         model = _model(blocks)
         assert model.current_sites is not None
         unknown = Block(0x400030, 4, statements=[Return(None, [], ins_addr=0x400030)])
-        assert model.current_sites.with_edited_blocks([unknown]) is None
+        with self.assertRaises(KeyError):
+            model.current_sites.with_edited_blocks([unknown])
 
 
 if __name__ == "__main__":

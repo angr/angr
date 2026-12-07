@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use pyo3::exceptions::{PyAssertionError, PyTypeError};
+use pyo3::exceptions::{PyAssertionError, PyKeyError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PySet, PyTuple};
@@ -1170,6 +1170,8 @@ type RegDefs = IndexMap<(i64, u32), (usize, i64)>;
 #[pyclass(name = "UsesDefs", module = "angr.rustylib.ailment")]
 pub struct UsesDefs {
     blocks: Vec<Arc<BlockDefUse>>,
+    /// ``(addr, idx)`` of each block -> its index in ``blocks``
+    block_index: HashMap<(i64, i64), u32>,
     defs: IndexMap<i64, SiteRef>,
     uses: IndexMap<i64, Vec<SiteRef>>,
     /// ``AILCodeLocation`` of the statements asked about so far, per block
@@ -1248,6 +1250,7 @@ impl UsesDefs {
     fn from_sites(py: Python<'_>, sites: Vec<Arc<BlockDefUse>>) -> PyResult<Self> {
         let mut this = Self {
             blocks: Vec::with_capacity(sites.len()),
+            block_index: HashMap::with_capacity(sites.len()),
             defs: IndexMap::new(),
             uses: IndexMap::new(),
             locs: Vec::new(),
@@ -1271,6 +1274,7 @@ impl UsesDefs {
                     .or_default()
                     .push((bi, i as u32));
             }
+            this.block_index.insert((du.addr, du.idx), bi);
             this.blocks.push(du);
         }
         this.locs.resize_with(this.blocks.len(), Vec::new);
@@ -1666,6 +1670,83 @@ impl UsesDefs {
         self.uses.contains_key(&varid)
     }
 
+    fn has_vvar_def(&self, varid: i64) -> bool {
+        self.defs.contains_key(&varid)
+    }
+
+    /// ``(VirtualVariable, AILCodeLocation)`` of the definition of one vvar. None if no block defines it.
+    fn vvar_def<'py>(
+        &mut self,
+        py: Python<'py>,
+        varid: i64,
+    ) -> PyResult<Option<Bound<'py, PyTuple>>> {
+        match self.defs.get(&varid).copied() {
+            Some(at) => self.entry(py, at, true).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// ``AILCodeLocation`` of the definition of one vvar. None if no block defines it.
+    fn vvar_def_loc<'py>(
+        &mut self,
+        py: Python<'py>,
+        varid: i64,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let Some(at) = self.defs.get(&varid).copied() else {
+            return Ok(None);
+        };
+        let stmt_idx = self.blocks[at.0 as usize].vvar_defs[at.1 as usize].stmt_idx;
+        self.loc(py, at.0, stmt_idx).map(Some)
+    }
+
+    /// ``[AILCodeLocation]`` of the uses of one vvar, in the order of ``vvar_uses``.
+    fn vvar_use_locs<'py>(&mut self, py: Python<'py>, varid: i64) -> PyResult<Bound<'py, PyList>> {
+        let sites = self.uses.get(&varid).cloned().unwrap_or_default();
+        let list = PyList::empty(py);
+        for at in sites {
+            let stmt_idx = self.blocks[at.0 as usize].vvar_uses[at.1 as usize].stmt_idx;
+            list.append(self.loc(py, at.0, stmt_idx)?)?;
+        }
+        Ok(list)
+    }
+
+    /// The varids used at one statement, once per use.
+    fn uses_at(&self, addr: i64, idx: i64, stmt_idx: usize) -> Vec<i64> {
+        let Some(bi) = self.block_index.get(&(addr, idx)) else {
+            return Vec::new();
+        };
+        self.blocks[*bi as usize]
+            .vvar_uses
+            .iter()
+            .filter(|site| site.stmt_idx == stmt_idx)
+            .map(|site| site.varid)
+            .collect()
+    }
+
+    /// The varids defined at one statement.
+    fn defs_at(&self, addr: i64, idx: i64, stmt_idx: usize) -> Vec<i64> {
+        let Some(bi) = self.block_index.get(&(addr, idx)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (i, site) in self.blocks[*bi as usize].vvar_defs.iter().enumerate() {
+            if site.stmt_idx == stmt_idx
+                && self.defs.get(&site.varid) == Some(&(*bi, i as u32))
+                && !out.contains(&site.varid)
+            {
+                out.push(site.varid);
+            }
+        }
+        out
+    }
+
+    /// ``{phi varid: {source varid or None}}`` of every phi.
+    fn phi_vvars<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let phi_vvars = PyDict::new(py);
+        self.fill_phi_vvars(py, &phi_vvars)?;
+        Ok(phi_vvars)
+    }
+
     /// ``[(VirtualVariable, AILCodeLocation)]`` of the uses of one vvar; the same list on every call.
     fn vvar_uses<'py>(&mut self, py: Python<'py>, varid: i64) -> PyResult<Bound<'py, PyList>> {
         if let Some(list) = self.use_lists.bind(py).get_item(varid)? {
@@ -1692,30 +1773,28 @@ impl UsesDefs {
     }
 
     /// The sites of the same blocks with each of ``edited_blocks`` put in place of the block with its
-    /// ``(addr, idx)``. None if an edited block is not one of the blocks.
+    /// ``(addr, idx)``. Raises KeyError if an edited block is not one of the blocks.
     fn with_edited_blocks(
         &self,
         py: Python<'_>,
         edited_blocks: &Bound<'_, PyAny>,
-    ) -> PyResult<Option<Self>> {
+    ) -> PyResult<Self> {
         let mut blocks = self.blocks.clone();
-        let index: HashMap<(i64, i64), usize> = blocks
-            .iter()
-            .enumerate()
-            .map(|(i, du)| ((du.addr, du.idx), i))
-            .collect();
         for item in edited_blocks.try_iter()? {
             let item = item?;
             let block = item.cast::<Block>().map_err(|_| {
                 PyTypeError::new_err(format!("UsesDefs: expected Block, got {}", item.get_type()))
             })?;
             let du = block_defuse(block)?;
-            let Some(i) = index.get(&(du.addr, du.idx)) else {
-                return Ok(None);
+            let Some(i) = self.block_index.get(&(du.addr, du.idx)) else {
+                return Err(PyKeyError::new_err(format!(
+                    "UsesDefs: block {:#x}.{} is not one of the blocks",
+                    du.addr, du.idx
+                )));
             };
-            blocks[*i] = du;
+            blocks[*i as usize] = du;
         }
-        Self::from_sites(py, blocks).map(Some)
+        Self::from_sites(py, blocks)
     }
 
     /// The vvars of every cycle of phi, dirty/ccall and call-free register assignments that nothing outside the

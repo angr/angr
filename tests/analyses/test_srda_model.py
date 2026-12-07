@@ -9,10 +9,11 @@ import pickle
 import unittest
 
 from angr.ailment import Block
-from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, VirtualVariable, VirtualVariableCategory
-from angr.ailment.statement import Assignment, Return
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Phi, VirtualVariable, VirtualVariableCategory
+from angr.ailment.statement import Assignment, NoOp, Return
 from angr.analyses.s_reaching_definitions.s_rda_model import SRDAModel, populate_model
 from angr.code_location import AILCodeLocation
+from angr.rustylib.ailment import UsesDefs
 from angr.utils.ssa import get_vvar_deflocs, get_vvar_uselocs
 
 
@@ -159,6 +160,134 @@ class TestPopulateModel(unittest.TestCase):
         assert model.vvar_uses_by_loc[loc] == [3, 8, 1]
         model.remove_vvar_def(3)
         assert AILCodeLocation(0x1010, 0, 0) not in model.vvar_defs_by_loc
+
+
+class TestSiteBackedQueries(unittest.TestCase):
+    """
+    The queries of a populated SRDAModel are answered from the def/use sites. Each answer must match the answer
+    derived from the dicts of the model.
+    """
+
+    VARIDS = range(11)
+
+    @staticmethod
+    def _blocks() -> dict:
+        b0 = Block(
+            0x1000,
+            8,
+            statements=[
+                Assignment(1, _vv(10, 1), Const(11, 5, 64), ins_addr=0x1000),
+                Assignment(2, _vv(12, 2), BinaryOp(13, "Add", [_vv(14, 1), _vv(15, 7)], False), ins_addr=0x1004),
+                Assignment(3, _vv(16, 4), BinaryOp(17, "Add", [_vv(18, 1), _vv(19, 1)], False), ins_addr=0x1008),
+            ],
+        )
+        b1 = Block(
+            0x1010,
+            8,
+            statements=[
+                Assignment(4, _vv(20, 5), Phi(21, 64, [((0x1000, 0), _vv(22, 2)), ((0x1010, 0), _vv(23, 3))])),
+                Assignment(5, _vv(24, 3), BinaryOp(25, "Add", [_vv(26, 5), _vv(27, 1)], False), ins_addr=0x1010),
+                Return(6, [_vv(28, 3), _vv(29, 8)], ins_addr=0x1014),
+            ],
+        )
+        return {(b.addr, b.idx): b for b in (b0, b1)}
+
+    @staticmethod
+    def _model(blocks: dict) -> SRDAModel:
+        arg = VirtualVariable(
+            30, 7, 64, VirtualVariableCategory.PARAMETER, oident=(VirtualVariableCategory.REGISTER, 56)
+        )
+        unused_arg = VirtualVariable(
+            31, 9, 64, VirtualVariableCategory.PARAMETER, oident=(VirtualVariableCategory.REGISTER, 72)
+        )
+        model = SRDAModel(None, None, None)
+        populate_model(model, blocks, {arg, unused_arg})
+        model.add_vvar_use(2, None, AILCodeLocation(0x1010, 0, 2, 0x1014))
+        model.add_vvar_use(1, None, AILCodeLocation(0x1010, 0, 2, 0x1014))
+        return model
+
+    @staticmethod
+    def _vvar_key(vvar: VirtualVariable | None) -> tuple[int, int]:
+        return (-1, 0) if vvar is None else (vvar.varid, vvar.bits)
+
+    def _check(self, model: SRDAModel, blocks: dict) -> None:
+        assert model.current_sites is not None
+        locs = [AILCodeLocation(b.addr, b.idx, i) for b in blocks.values() for i in range(len(b.statements))]
+        locs += [AILCodeLocation.make_extern(varid) for varid in self.VARIDS]
+        locs.append(AILCodeLocation(0x2000, 0, 0))
+
+        assert set(model.extern_vvar_ids()) == {
+            varid for varid, loc in model.all_vvar_definitions.items() if loc.is_extern
+        }
+        for varid in self.VARIDS:
+            assert self._vvar_key(model.get_vvar(varid)) == self._vvar_key(model.varid_to_vvar.get(varid))
+            assert model.get_vvar_def_loc(varid) == model.all_vvar_definitions.get(varid)
+            uses = model.all_vvar_uses.get(varid, [])
+            assert sorted(model.get_vvar_use_locs(varid)) == sorted(loc for _, loc in uses)
+            assert sorted((self._vvar_key(e), loc) for e, loc in model.get_vvar_uses_and_exprs(varid)) == sorted(
+                (self._vvar_key(e), loc) for e, loc in uses
+            )
+            def_ = model.get_definition_by_varid(varid)
+            if varid in model.all_vvar_definitions:
+                assert def_ is not None
+                assert def_.atom.varid == varid
+                assert def_.codeloc == model.all_vvar_definitions[varid]
+            else:
+                assert def_ is None
+        assert {(d.atom.varid, d.codeloc) for d in model.all_definitions} == set(model.all_vvar_definitions.items())
+        for loc in locs:
+            assert {d.atom.varid for d in model.get_uses_by_location(loc)} == set(model.vvar_uses_by_loc.get(loc, []))
+            defined = model.vvar_defs_by_loc.get(loc, set())
+            assert {d.atom.varid for d in model.get_defs_by_location(loc)} == (
+                {defined} if isinstance(defined, int) else defined
+            )
+
+    def test_queries_match_the_dicts(self):
+        blocks = self._blocks()
+        self._check(self._model(blocks), blocks)
+
+    def test_queries_match_the_dicts_after_block_edits(self):
+        blocks = self._blocks()
+        model = self._model(blocks)
+        b0, b1 = blocks[(0x1000, 0)], blocks[(0x1010, 0)]
+        b0.statements[2] = NoOp(3, ins_addr=0x1008)
+        model.update_after_block_edits([b0])
+        self._check(model, blocks)
+        # the definition of vvar 3 goes away while the phi still uses it
+        b1.statements[1] = NoOp(5, ins_addr=0x1010)
+        model.update_after_block_edits([b1])
+        self._check(model, blocks)
+
+    def test_uses_defs_queries(self):
+        blocks = self._blocks()
+        sites = UsesDefs(blocks.values())
+        assert sites.has_vvar_def(1) and not sites.has_vvar_def(7)
+        assert sites.vvar_def_loc(2) == AILCodeLocation(0x1000, 0, 1)
+        assert sites.vvar_def_loc(7) is None
+        def_ = sites.vvar_def(5)
+        assert def_ is not None
+        assert def_[0].varid == 5 and def_[1] == AILCodeLocation(0x1010, 0, 0)
+        assert sites.vvar_def(8) is None
+        assert sites.vvar_use_locs(1) == [
+            AILCodeLocation(0x1000, 0, 1),
+            AILCodeLocation(0x1000, 0, 2),
+            AILCodeLocation(0x1000, 0, 2),
+            AILCodeLocation(0x1010, 0, 1),
+        ]
+        assert sites.vvar_use_locs(6) == []
+        assert sites.uses_at(0x1000, 0, 2) == [1, 1]
+        assert sorted(sites.uses_at(0x1010, 0, 0)) == [2, 3]
+        assert sites.uses_at(0x2000, 0, 0) == []
+        assert sites.defs_at(0x1010, 0, 1) == [3]
+        assert sites.defs_at(0x1010, 0, 2) == []
+        assert sites.phi_vvars() == {5: {2, 3}}
+
+    def test_editing_definitions_directly_drops_the_sites(self):
+        model = self._model(self._blocks())
+        model.remove_vvar_def(4)
+        assert model.current_sites is None
+        assert model.get_vvar_def_loc(4) is None
+        assert model.get_vvar_def_loc(1) == AILCodeLocation(0x1000, 0, 0)
 
 
 if __name__ == "__main__":

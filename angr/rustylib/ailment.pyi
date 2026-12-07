@@ -1643,10 +1643,29 @@ class UsesDefs:
         """The varids that are used, in first-use order."""
 
     def has_vvar_uses(self, varid: int) -> bool: ...
-    def with_edited_blocks(self, edited_blocks: Iterable[Block]) -> UsesDefs | None:
+    def has_vvar_def(self, varid: int) -> bool: ...
+    def vvar_def(self, varid: int) -> tuple[VirtualVariable, AILCodeLocation] | None:
+        """The definition of one vvar. None if no block defines it."""
+
+    def vvar_def_loc(self, varid: int) -> AILCodeLocation | None:
+        """The location of the definition of one vvar. None if no block defines it."""
+
+    def vvar_use_locs(self, varid: int) -> list[AILCodeLocation]:
+        """The locations of the uses of one vvar, in the order of ``vvar_uses``."""
+
+    def uses_at(self, addr: int, idx: int, stmt_idx: int) -> list[int]:
+        """The varids used at one statement, once per use."""
+
+    def defs_at(self, addr: int, idx: int, stmt_idx: int) -> list[int]:
+        """The varids defined at one statement."""
+
+    def phi_vvars(self) -> dict[int, set[int | None]]:
+        """The source varids of every phi vvar. None stands for an unknown source."""
+
+    def with_edited_blocks(self, edited_blocks: Iterable[Block]) -> UsesDefs:
         """
-        The sites of the same blocks, with each edited block in place of the one with its ``(addr, idx)``. None if an
-        edited block is not one of the blocks.
+        The sites of the same blocks, with each edited block in place of the one with its ``(addr, idx)``. Raises
+        KeyError if an edited block is not one of the blocks.
         """
 
     def cyclic_phi_and_dirty_vvars(self, dead: set[int], implicit_uses: set[int]) -> set[int]:
