@@ -13,7 +13,12 @@ from angr.ailment import Block, Manager
 from angr.ailment.expression import BinaryOp, Call, Const, Convert, Load, Register
 from angr.ailment.statement import Jump, Return, SideEffectStatement
 from angr.analyses.decompiler.region_overlay import OverlayManager
-from angr.analyses.decompiler.structurer_nodes import IncompleteSwitchCaseNode, SequenceNode, SwitchCaseNode
+from angr.analyses.decompiler.structurer_nodes import (
+    BreakNode,
+    IncompleteSwitchCaseNode,
+    SequenceNode,
+    SwitchCaseNode,
+)
 from angr.analyses.decompiler.structuring.phoenix import PhoenixStructurer
 from angr.analyses.decompiler.structuring.sailr import SAILRStructurer
 from angr.analyses.decompiler.utils import sequence_to_blocks
@@ -83,9 +88,8 @@ class TestNestedSwitches(unittest.TestCase):
         )
         assert result.result is not None
         blocks = sequence_to_blocks(result.result)
-        assert sorted(block.addr for block in blocks) == sorted(
-            block.addr for block in (outer, first, entry, inner, second, third)
-        )
+        # the case that reaches the inner dispatch ends with a break, whose jump leaves an empty block behind
+        assert {block.addr for block in blocks} == {block.addr for block in (outer, first, entry, inner, second, third)}
         assert sorted(str(s) for block in blocks for s in block.statements if isinstance(s, Return)) == [
             "Return (10<32>)",
             "Return (20<32>)",
@@ -104,7 +108,8 @@ class TestNestedSwitches(unittest.TestCase):
         assert switch.switch_expr == outer_index
         assert set(switch.cases) == ({(0, 2), (1, 3)} if duplicate_entries else {0, 1})
         marker_case = switch.cases[(1, 3) if duplicate_entries else 1]
-        assert sequence_to_blocks(marker_case) == [entry]
+        assert [block for block in sequence_to_blocks(marker_case) if block.statements] == [entry]
+        assert isinstance(marker_case.nodes[-1], BreakNode)
         assert sequence_to_blocks(switch.cases[(0, 2) if duplicate_entries else 0]) == [first]
         assert incomplete.cases == [second, third]
 

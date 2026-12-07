@@ -36,6 +36,7 @@ from angr.analyses.decompiler.utils import (
     first_nonlabel_nonphi_statement,
     has_nonlabel_nonphi_statements,
     is_empty_or_label_only_node,
+    is_statement_terminating,
     last_node,
     remove_last_statement,
     remove_last_statements,
@@ -2791,18 +2792,27 @@ class PhoenixStructurer(StructurerBase):
         except EmptyBlockNotice:
             return
         if not any(
-            s is None or (isinstance(s, Statement) and not isinstance(s, (Jump, ConditionalJump, Return)))
+            s is None
+            or (
+                isinstance(s, Statement)
+                and not isinstance(s, (Jump, ConditionalJump))
+                and not is_statement_terminating(s, self.kb.functions)
+            )
             for s in last_stmts
         ):
             return
-        fallthroughs = [
-            succ
-            for succ in self._region.graph_with_successors.successors(entry_node)
-            if succ is not entry_node
-            and (
-                succ in case_entry_nodes or (not case_entries_only and (succ not in graph or succ.addr == node_b_addr))
-            )
-        ]
+        full_graph = self._region.graph_with_successors
+        successors = [succ for succ in full_graph.successors(entry_node) if succ is not entry_node]
+        if len(successors) == 1 and not case_entries_only:
+            # The case can only fall through to its single successor
+            fallthroughs = successors
+        else:
+            fallthroughs = [
+                succ
+                for succ in successors
+                if succ in case_entry_nodes
+                or (not case_entries_only and (succ not in graph or succ.addr == node_b_addr))
+            ]
         if len(fallthroughs) != 1:
             return
         target = fallthroughs[0]
