@@ -24,6 +24,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from angr.ailment.expression import BinaryOpKind
+
 from .context import CPP, INTEL
 from .dsl import PBinOp, PChoice, PField, PLoad
 from .layouts import vector_begin_offset, vector_cap_offset, vector_end_offset
@@ -44,7 +46,7 @@ def _build_byte_size(ctx: PatternContext) -> KnownPattern:
         name="std_vector_claim_byte_size",
         display_name="std::vector<T1>::size (claim)",
         call_name="std::vector<T1>::size (claim)",
-        pattern=PBinOp("Sub", (_field(vector_end_offset(ctx), ws), _field(vector_begin_offset(ctx), ws))),
+        pattern=PBinOp(BinaryOpKind.Sub, (_field(vector_end_offset(ctx), ws), _field(vector_begin_offset(ctx), ws))),
         params=(PatternParam("v"),),
         claims_only=True,
     )
@@ -57,7 +59,7 @@ def _build_capacity_check(ctx: PatternContext) -> KnownPattern:
         name="std_vector_claim_capacity_check",
         display_name="std::vector<T>::push_back capacity check (claim)",
         call_name="std::vector<T>::push_back capacity check (claim)",
-        pattern=PChoice(PBinOp("CmpEQ", (end, cap)), PBinOp("CmpNE", (end, cap))),
+        pattern=PChoice(PBinOp(BinaryOpKind.CmpEQ, (end, cap)), PBinOp(BinaryOpKind.CmpNE, (end, cap))),
         params=(PatternParam("v"),),
         claims_only=True,
     )

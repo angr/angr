@@ -1,7 +1,7 @@
 # pylint:disable=too-many-boolean-expressions
 from __future__ import annotations
 
-from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Expression
+from angr.ailment.expression import ITE, BinaryOp, BinaryOpKind, Const, Convert, Expression
 
 from .base import PeepholeOptimizationExprBase
 
@@ -17,10 +17,14 @@ class RewriteBitExtractions(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op == "And" and isinstance(expr.operands[1], Const) and expr.operands[1].value == 1:
+        if expr.op == BinaryOpKind.And and isinstance(expr.operands[1], Const) and expr.operands[1].value == 1:
             raw_expr = expr.operands[0]
             bit_offset = 0
-            if isinstance(raw_expr, BinaryOp) and raw_expr.op == "Shr" and isinstance(raw_expr.operands[1], Const):
+            if (
+                isinstance(raw_expr, BinaryOp)
+                and raw_expr.op == BinaryOpKind.Shr
+                and isinstance(raw_expr.operands[1], Const)
+            ):
                 bit_offset += raw_expr.operands[1].value
                 raw_expr = raw_expr.operands[0]
 
@@ -39,7 +43,7 @@ class RewriteBitExtractions(PeepholeOptimizationExprBase):
 
     def _extract_bitoffset_to_expr_mapping(self, expr: BinaryOp) -> dict[int, Expression] | None:
         d = {}
-        if isinstance(expr, BinaryOp) and expr.op == "Or":
+        if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Or:
             for arg in expr.operands:
                 r = self._get_setbit(arg)
                 if r is not None:
@@ -71,9 +75,9 @@ class RewriteBitExtractions(PeepholeOptimizationExprBase):
         """
 
         if isinstance(expr, BinaryOp):
-            if expr.op == "And" and isinstance(expr.operands[1], Const) and expr.operands[1].value == 1:
+            if expr.op == BinaryOpKind.And and isinstance(expr.operands[1], Const) and expr.operands[1].value == 1:
                 return 0, expr
-            if expr.op == "Shl" and isinstance(expr.operands[1], Const):
+            if expr.op == BinaryOpKind.Shl and isinstance(expr.operands[1], Const):
                 offset = expr.operands[1].value
                 r = RewriteBitExtractions._get_setbit(expr.operands[0])
                 if r is not None:

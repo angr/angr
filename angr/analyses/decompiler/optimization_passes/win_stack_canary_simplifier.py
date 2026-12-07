@@ -9,6 +9,7 @@ import cle
 from angr import ailment
 from angr.analyses.decompiler.stack_item import StackItem, StackItemType
 from angr.calling_conventions import is_stack_probe
+from angr.rustylib.ailment import BinaryOpKind
 from angr.utils.funcid import is_function_security_check_cookie
 from angr.utils.ssa import stmt_is_simple_call
 
@@ -237,7 +238,7 @@ class WinStackCanarySimplifier(OptimizationPass):
                         isinstance(stmt.addr, ailment.Expr.StackBaseOffset)
                         or (
                             isinstance(stmt.addr, ailment.Expr.BinaryOp)
-                            and stmt.addr.op == "Sub"
+                            and stmt.addr.op == BinaryOpKind.Sub
                             and isinstance(stmt.addr.operands[0], ailment.Expr.VirtualVariable)
                             and stmt.addr.operands[0].was_reg
                             and stmt.addr.operands[0].reg_offset == self.project.arch.registers["ebp"][0]
@@ -255,7 +256,7 @@ class WinStackCanarySimplifier(OptimizationPass):
                     isinstance(stmt.addr, ailment.Expr.StackBaseOffset)
                     or (
                         isinstance(stmt.addr, ailment.Expr.BinaryOp)
-                        and stmt.addr.op == "Sub"
+                        and stmt.addr.op == BinaryOpKind.Sub
                         and isinstance(stmt.addr.operands[0], ailment.Expr.VirtualVariable)
                         and stmt.addr.operands[0].was_reg
                         and stmt.addr.operands[0].reg_offset == self.project.arch.registers["ebp"][0]
@@ -296,7 +297,7 @@ class WinStackCanarySimplifier(OptimizationPass):
                 and stmt.dst.was_reg
                 and stmt.dst.reg_offset == self.project.arch.registers["rcx"][0]
             ):
-                if isinstance(stmt.src, ailment.Expr.BinaryOp) and stmt.src.op == "Xor":
+                if isinstance(stmt.src, ailment.Expr.BinaryOp) and stmt.src.op == BinaryOpKind.Xor:
                     op0, op1 = stmt.src.operands
                     if (
                         isinstance(op0, ailment.Expr.Load)
@@ -327,7 +328,7 @@ class WinStackCanarySimplifier(OptimizationPass):
                     and isinstance(stmt.dst, ailment.Expr.VirtualVariable)
                     and stmt.dst.was_reg
                     and isinstance(stmt.src, ailment.Expr.BinaryOp)
-                    and stmt.src.op == "Xor"
+                    and stmt.src.op == BinaryOpKind.Xor
                 )
                 and (
                     isinstance(stmt.src.operands[0], ailment.Expr.VirtualVariable)
@@ -360,7 +361,7 @@ class WinStackCanarySimplifier(OptimizationPass):
         # frame-pointer-relative load with an unresolvable (inconsistent) rbp
         return (
             isinstance(addr, ailment.Expr.BinaryOp)
-            and addr.op in {"Add", "Sub"}
+            and addr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}
             and isinstance(addr.operands[0], ailment.Expr.VirtualVariable)
             and addr.operands[0].was_reg
             and addr.operands[0].reg_offset == self.project.arch.bp_offset
@@ -379,7 +380,7 @@ class WinStackCanarySimplifier(OptimizationPass):
                 and stmt.dst.was_reg
                 and not self.project.arch.is_artificial_register(stmt.dst.reg_offset, stmt.dst.size)
             ):
-                if isinstance(stmt.src, ailment.Expr.BinaryOp) and stmt.src.op == "Xor":
+                if isinstance(stmt.src, ailment.Expr.BinaryOp) and stmt.src.op == BinaryOpKind.Xor:
                     op0, op1 = stmt.src.operands
                     if (
                         isinstance(op0, ailment.Expr.Load)
@@ -413,7 +414,7 @@ class WinStackCanarySimplifier(OptimizationPass):
                     and stmt.dst.was_reg
                     and not self.project.arch.is_artificial_register(stmt.dst.reg_offset, stmt.dst.size)
                     and isinstance(stmt.src, ailment.Expr.BinaryOp)
-                    and stmt.src.op == "Xor"
+                    and stmt.src.op == BinaryOpKind.Xor
                 )
                 and (
                     isinstance(stmt.src.operands[0], ailment.Expr.VirtualVariable)
@@ -438,7 +439,7 @@ class WinStackCanarySimplifier(OptimizationPass):
             return self._stack_pointer_tracker.offset_before(ins_addr, self.project.arch.bp_offset)
         if (
             isinstance(expr, ailment.Expr.BinaryOp)
-            and expr.op == "Sub"
+            and expr.op == BinaryOpKind.Sub
             and isinstance(expr.operands[0], ailment.Expr.VirtualVariable)
             and expr.operands[0].was_reg
             and expr.operands[0].reg_offset == self.project.arch.bp_offset
@@ -485,7 +486,7 @@ class WinStackCanarySimplifier(OptimizationPass):
     def _is_expr_loading_stack_cookie(expr: ailment.Expr.Expression, security_cookie_addr: int) -> bool:
         if (
             isinstance(expr, ailment.Expr.BinaryOp)
-            and expr.op == "Xor"
+            and expr.op == BinaryOpKind.Xor
             and isinstance(expr.operands[1], ailment.Expr.StackBaseOffset)
             and isinstance(expr.operands[0], ailment.Expr.Load)
             and isinstance(expr.operands[0].addr, ailment.Expr.Const)
@@ -509,7 +510,7 @@ class WinStackCanarySimplifier(OptimizationPass):
     ) -> bool:
         return (
             isinstance(expr, ailment.Expr.BinaryOp)
-            and expr.op == "Xor"
+            and expr.op == BinaryOpKind.Xor
             and isinstance(expr.operands[0], ailment.Expr.VirtualVariable)
             and expr.operands[0].was_reg
             and expr.operands[0].reg_offset == security_cookie_reg

@@ -14,7 +14,7 @@ import networkx
 import angr
 from angr.ailment import Block as AilBlock
 from angr.ailment import Expr
-from angr.ailment.expression import Const
+from angr.ailment.expression import BinaryOpKind, Const
 from angr.ailment.expression import Tmp as AilTmp
 from angr.ailment.expression import VirtualVariable as AilVirtualVariable
 from angr.ailment.statement import Assignment, Return
@@ -98,7 +98,7 @@ class TestSubObjectSerialization(unittest.TestCase):
         assert str(back) == str(n)
 
     def test_op_descriptor(self):
-        op = OpDescriptor(block_addr=0x400500, stmt_idx=3, ins_addr=0x400502, op="Sub")
+        op = OpDescriptor(block_addr=0x400500, stmt_idx=3, ins_addr=0x400502, op=BinaryOpKind.Sub)
         back = OpDescriptor.from_json(op.to_json())
         assert back == op
         assert hash(back) == hash(op)

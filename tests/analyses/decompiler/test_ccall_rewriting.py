@@ -14,7 +14,7 @@ import unittest
 
 import angr
 from angr import claripy
-from angr.ailment import Expr, Manager
+from angr.ailment import BinaryOpKind, Expr, Manager, UnaryOpKind
 from angr.analyses.decompiler.ccall_rewriters.amd64_ccalls import AMD64CCallRewriter
 from angr.engines.vex.claripy.ccall import Platform, data, pc_calculate_condition, pc_calculate_rdata_c
 from tests.common import bin_location, load_project_with_scoped_cfg, print_decompilation_result
@@ -126,7 +126,7 @@ class TestAMD64CondOverflowRewriting(unittest.TestCase):
     def test_add_no_negates_ofadd(self):
         result = _rewrite_amd64_cond(AMD64_CondTypes["CondNO"], AMD64_OpTypes["G_CC_OP_ADDQ"])
         inner = _unwrap_convert(result)
-        assert isinstance(inner, Expr.BinaryOp) and inner.op == "CmpEQ"
+        assert isinstance(inner, Expr.BinaryOp) and inner.op == BinaryOpKind.CmpEQ
         assert isinstance(inner.operands[0], Expr.Call) and inner.operands[0].target == "__OFADD__"
         assert isinstance(inner.operands[1], Expr.Const) and inner.operands[1].value_int == 0
         assert result.bits == 64
@@ -134,7 +134,7 @@ class TestAMD64CondOverflowRewriting(unittest.TestCase):
     def test_sub_no_negates_ofsub(self):
         result = _rewrite_amd64_cond(AMD64_CondTypes["CondNO"], AMD64_OpTypes["G_CC_OP_SUBQ"])
         inner = _unwrap_convert(result)
-        assert isinstance(inner, Expr.BinaryOp) and inner.op == "CmpEQ"
+        assert isinstance(inner, Expr.BinaryOp) and inner.op == BinaryOpKind.CmpEQ
         assert isinstance(inner.operands[0], Expr.Call) and inner.operands[0].target == "__OFSUB__"
 
     def test_add_operands_narrowed_to_op_width(self):
@@ -159,7 +159,7 @@ class TestAMD64CondOverflowRewriting(unittest.TestCase):
     def test_umul_no_negates_ofumul(self):
         result = _rewrite_amd64_cond(AMD64_CondTypes["CondNO"], AMD64_OpTypes["G_CC_OP_UMULQ"])
         inner = _unwrap_convert(result)
-        assert isinstance(inner, Expr.BinaryOp) and inner.op == "CmpEQ"
+        assert isinstance(inner, Expr.BinaryOp) and inner.op == BinaryOpKind.CmpEQ
         assert isinstance(inner.operands[0], Expr.Call) and inner.operands[0].target == "__OFUMUL__"
 
     def test_umul_operands_narrowed_to_op_width(self):
@@ -176,12 +176,12 @@ class TestAMD64CondOverflowRewriting(unittest.TestCase):
             ("G_CC_OP_INCQ", 64),
         ):
             inner = _unwrap_convert(_rewrite_amd64_cond(AMD64_CondTypes["CondO"], AMD64_OpTypes[op]))
-            assert isinstance(inner, Expr.BinaryOp) and inner.op == "CmpEQ", op
+            assert isinstance(inner, Expr.BinaryOp) and inner.op == BinaryOpKind.CmpEQ, op
             assert inner.operands[1].value_int == 1 << (nbits - 1), op
 
     def test_inc_no_is_inverted(self):
         inner = _unwrap_convert(_rewrite_amd64_cond(AMD64_CondTypes["CondNO"], AMD64_OpTypes["G_CC_OP_INCQ"]))
-        assert isinstance(inner, Expr.BinaryOp) and inner.op == "CmpNE"
+        assert isinstance(inner, Expr.BinaryOp) and inner.op == BinaryOpKind.CmpNE
 
     def test_dec_o_compares_against_signed_max(self):
         for op, nbits in (
@@ -191,25 +191,25 @@ class TestAMD64CondOverflowRewriting(unittest.TestCase):
             ("G_CC_OP_DECQ", 64),
         ):
             inner = _unwrap_convert(_rewrite_amd64_cond(AMD64_CondTypes["CondO"], AMD64_OpTypes[op]))
-            assert isinstance(inner, Expr.BinaryOp) and inner.op == "CmpEQ", op
+            assert isinstance(inner, Expr.BinaryOp) and inner.op == BinaryOpKind.CmpEQ, op
             assert inner.operands[1].value_int == (1 << (nbits - 1)) - 1, op
 
     def test_dec_no_is_inverted(self):
         inner = _unwrap_convert(_rewrite_amd64_cond(AMD64_CondTypes["CondNO"], AMD64_OpTypes["G_CC_OP_DECB"]))
-        assert isinstance(inner, Expr.BinaryOp) and inner.op == "CmpNE"
+        assert isinstance(inner, Expr.BinaryOp) and inner.op == BinaryOpKind.CmpNE
 
     # ---- COPY: test the stored OF bit ----
 
     def test_copy_o_masks_of_bit(self):
         inner = _unwrap_convert(_rewrite_amd64_cond(AMD64_CondTypes["CondO"], AMD64_OpTypes["G_CC_OP_COPY"]))
-        assert isinstance(inner, Expr.BinaryOp) and inner.op == "CmpNE"
+        assert isinstance(inner, Expr.BinaryOp) and inner.op == BinaryOpKind.CmpNE
         masked = inner.operands[0]
-        assert isinstance(masked, Expr.BinaryOp) and masked.op == "And"
+        assert isinstance(masked, Expr.BinaryOp) and masked.op == BinaryOpKind.And
         assert masked.operands[1].value_int == AMD64_CondBitMasks["G_CC_MASK_O"]
 
     def test_copy_no_masks_of_bit(self):
         inner = _unwrap_convert(_rewrite_amd64_cond(AMD64_CondTypes["CondNO"], AMD64_OpTypes["G_CC_OP_COPY"]))
-        assert isinstance(inner, Expr.BinaryOp) and inner.op == "CmpEQ"
+        assert isinstance(inner, Expr.BinaryOp) and inner.op == BinaryOpKind.CmpEQ
 
     def test_copy_b_be_mask_cf_zf_bits(self):
         # jb / jbe / ja on flags copied from an earlier ucomisd
@@ -217,15 +217,15 @@ class TestAMD64CondOverflowRewriting(unittest.TestCase):
         zf = AMD64_CondBitMasks["G_CC_MASK_Z"]
         assert isinstance(cf, int) and isinstance(zf, int)
         for cond, op, mask in (
-            ("CondB", "CmpNE", cf),
-            ("CondNB", "CmpEQ", cf),
-            ("CondBE", "CmpNE", cf | zf),
-            ("CondNBE", "CmpEQ", cf | zf),
+            ("CondB", Expr.BinaryOpKind.CmpNE, cf),
+            ("CondNB", Expr.BinaryOpKind.CmpEQ, cf),
+            ("CondBE", Expr.BinaryOpKind.CmpNE, cf | zf),
+            ("CondNBE", Expr.BinaryOpKind.CmpEQ, cf | zf),
         ):
             inner = _unwrap_convert(_rewrite_amd64_cond(AMD64_CondTypes[cond], AMD64_OpTypes["G_CC_OP_COPY"]))
             assert isinstance(inner, Expr.BinaryOp) and inner.op == op, cond
             masked = inner.operands[0]
-            assert isinstance(masked, Expr.BinaryOp) and masked.op == "And"
+            assert isinstance(masked, Expr.BinaryOp) and masked.op == BinaryOpKind.And
             assert masked.operands[1].value_int == mask
             assert inner.operands[1].value_int == 0
 
@@ -236,7 +236,10 @@ class TestAMD64CondOverflowRewriting(unittest.TestCase):
         op_types = cast("dict[str, int]", data["X86"]["OpTypes"])
         masks = data["X86"]["CondBitMasks"]
         proj = angr.load_shellcode(b"\x90", arch="X86")
-        for cond, op, mask_name in (("CondP", "CmpNE", "G_CC_MASK_P"), ("CondNZ", "CmpEQ", "G_CC_MASK_Z")):
+        for cond, op, mask_name in (
+            ("CondP", Expr.BinaryOpKind.CmpNE, "G_CC_MASK_P"),
+            ("CondNZ", Expr.BinaryOpKind.CmpEQ, "G_CC_MASK_Z"),
+        ):
             ccall = Expr.VEXCCallExpression(
                 idx=0,
                 callee="x86g_calculate_condition",
@@ -437,23 +440,23 @@ def _eval(expr):
         if expr.signed:
             left, right = _sext(left, lbits), _sext(right, rbits)
         cmps = {
-            "CmpEQ": lambda: (int(left == right), 1),
-            "CmpNE": lambda: (int(left != right), 1),
-            "CmpLT": lambda: (int(left < right), 1),
-            "CmpLE": lambda: (int(left <= right), 1),
-            "CmpGT": lambda: (int(left > right), 1),
-            "CmpGE": lambda: (int(left >= right), 1),
-            "And": lambda: (_mask(left & right, bits), bits),
-            "Xor": lambda: (_mask(left ^ right, bits), bits),
-            "Add": lambda: (_mask(left + right, bits), bits),
-            "Sub": lambda: (_mask(left - right, bits), bits),
-            "LogicalOr": lambda: (int(bool(left) or bool(right)), 1),
-            "LogicalAnd": lambda: (int(bool(left) and bool(right)), 1),
+            BinaryOpKind.CmpEQ: lambda: (int(left == right), 1),
+            BinaryOpKind.CmpNE: lambda: (int(left != right), 1),
+            BinaryOpKind.CmpLT: lambda: (int(left < right), 1),
+            BinaryOpKind.CmpLE: lambda: (int(left <= right), 1),
+            BinaryOpKind.CmpGT: lambda: (int(left > right), 1),
+            BinaryOpKind.CmpGE: lambda: (int(left >= right), 1),
+            BinaryOpKind.And: lambda: (_mask(left & right, bits), bits),
+            BinaryOpKind.Xor: lambda: (_mask(left ^ right, bits), bits),
+            BinaryOpKind.Add: lambda: (_mask(left + right, bits), bits),
+            BinaryOpKind.Sub: lambda: (_mask(left - right, bits), bits),
+            BinaryOpKind.LogicalOr: lambda: (int(bool(left) or bool(right)), 1),
+            BinaryOpKind.LogicalAnd: lambda: (int(bool(left) and bool(right)), 1),
         }
         if expr.op not in cmps:
             raise NotImplementedError(expr.op)
         return cmps[expr.op]()
-    if isinstance(expr, Expr.UnaryOp) and expr.op == "Not":
+    if isinstance(expr, Expr.UnaryOp) and expr.op == UnaryOpKind.Not:
         v, bits = _eval(expr.operand)
         return int(v == 0), bits
     raise NotImplementedError(type(expr))
@@ -487,14 +490,14 @@ class TestAMD64CCallRewriterCondNL(unittest.TestCase):
         for op in ("G_CC_OP_SUBB", "G_CC_OP_SUBW", "G_CC_OP_SUBL", "G_CC_OP_SUBQ"):
             cmp = _unwrap_convert(_rewrite(_make_ccall(AMD64_CondTypes["CondNL"], AMD64_OpTypes[op])))
             assert isinstance(cmp, Expr.BinaryOp), f"{op}: not rewritten"
-            assert cmp.op == "CmpGE", f"{op}: got {cmp.op}"
+            assert cmp.op == BinaryOpKind.CmpGE, f"{op}: got {cmp.op}"
             assert cmp.signed is True, f"{op}: expected signed"
 
     def test_condnl_logic_is_signed_ge_zero(self):
         for op in ("G_CC_OP_LOGICB", "G_CC_OP_LOGICW", "G_CC_OP_LOGICL", "G_CC_OP_LOGICQ"):
             cmp = _unwrap_convert(_rewrite(_make_ccall(AMD64_CondTypes["CondNL"], AMD64_OpTypes[op])))
             assert isinstance(cmp, Expr.BinaryOp), f"{op}: not rewritten"
-            assert cmp.op == "CmpGE", f"{op}: got {cmp.op}"
+            assert cmp.op == BinaryOpKind.CmpGE, f"{op}: got {cmp.op}"
             assert cmp.signed is True, f"{op}: expected signed"
             assert cmp.operands[1].value_int == 0, f"{op}: expected comparison against 0"
 
@@ -507,7 +510,7 @@ class TestAMD64CCallRewriterCondBE(unittest.TestCase):
             ccall = _make_ccall(AMD64_CondTypes["CondBE"], AMD64_OpTypes[op])
             result = _unwrap_convert(_rewrite(ccall))
             assert isinstance(result, Expr.BinaryOp), f"{op}: not rewritten"
-            assert result.op == "CmpLE", f"{op}: got {result.op}"
+            assert result.op == BinaryOpKind.CmpLE, f"{op}: got {result.op}"
             assert result.signed is False, f"{op}: expected unsigned"
 
     def test_condb_sub_still_unsigned_lt(self):
@@ -516,7 +519,7 @@ class TestAMD64CCallRewriterCondBE(unittest.TestCase):
             ccall = _make_ccall(AMD64_CondTypes["CondB"], AMD64_OpTypes[op])
             result = _unwrap_convert(_rewrite(ccall))
             assert isinstance(result, Expr.BinaryOp), f"{op}: not rewritten"
-            assert result.op == "CmpLT", f"{op}: got {result.op}"
+            assert result.op == BinaryOpKind.CmpLT, f"{op}: got {result.op}"
             assert result.signed is False, f"{op}: expected unsigned"
 
     def test_condb_add_still_uses_cfadd(self):
@@ -534,7 +537,7 @@ class TestAMD64CCallRewriterCondBE(unittest.TestCase):
         # and/or/xor clear CF, so BE == CF|ZF degenerates to ZF
         ccall = _make_ccall(AMD64_CondTypes["CondBE"], AMD64_OpTypes["G_CC_OP_LOGICL"])
         result = _unwrap_convert(_rewrite(ccall))
-        assert isinstance(result, Expr.BinaryOp) and result.op == "CmpEQ"
+        assert isinstance(result, Expr.BinaryOp) and result.op == BinaryOpKind.CmpEQ
 
     def test_condb_logic_is_always_false(self):
         ccall = _make_ccall(AMD64_CondTypes["CondB"], AMD64_OpTypes["G_CC_OP_LOGICL"])
@@ -547,7 +550,7 @@ class TestAMD64CCallRewriterCondBE(unittest.TestCase):
             ccall = _make_ccall(AMD64_CondTypes["CondNB"], AMD64_OpTypes[op])
             result = _unwrap_convert(_rewrite(ccall))
             assert isinstance(result, Expr.BinaryOp), f"{op}: not rewritten"
-            assert result.op == "CmpGE", f"{op}: got {result.op}"
+            assert result.op == BinaryOpKind.CmpGE, f"{op}: got {result.op}"
             assert result.signed is False, f"{op}: expected unsigned"
 
     def test_condnb_add_is_negated_cfadd(self):
@@ -557,7 +560,7 @@ class TestAMD64CCallRewriterCondBE(unittest.TestCase):
             ccall = _make_ccall(AMD64_CondTypes["CondNB"], AMD64_OpTypes[op])
             result = _unwrap_convert(_rewrite(ccall))
             assert isinstance(result, Expr.BinaryOp), f"{op}: not rewritten"
-            assert result.op == "CmpEQ", f"{op}: got {result.op}"
+            assert result.op == BinaryOpKind.CmpEQ, f"{op}: got {result.op}"
             lhs, rhs = result.operands
             assert isinstance(lhs, Expr.Call) and lhs.target == "__CFADD__", f"{op}: expected a __CFADD__ call"
             assert isinstance(rhs, Expr.Const) and rhs.value_int == 0, f"{op}: expected comparison against 0"
@@ -705,13 +708,13 @@ class TestLiveInFlagsRewriting(unittest.TestCase):
         assert isinstance(expr, Expr.BinaryOp), expr
         a, b = (TestLiveInFlagsRewriting._eval(op, flags) for op in expr.operands)
         return {
-            "And": lambda: a & b,
-            "Xor": lambda: a ^ b,
-            "Shr": lambda: a >> b,
-            "CmpEQ": lambda: int(a == b),
-            "CmpNE": lambda: int(a != b),
-            "LogicalAnd": lambda: int(bool(a) and bool(b)),
-            "LogicalOr": lambda: int(bool(a) or bool(b)),
+            BinaryOpKind.And: lambda: a & b,
+            BinaryOpKind.Xor: lambda: a ^ b,
+            BinaryOpKind.Shr: lambda: a >> b,
+            BinaryOpKind.CmpEQ: lambda: int(a == b),
+            BinaryOpKind.CmpNE: lambda: int(a != b),
+            BinaryOpKind.LogicalAnd: lambda: int(bool(a) and bool(b)),
+            BinaryOpKind.LogicalOr: lambda: int(bool(a) or bool(b)),
         }[expr.op]()
 
     def _rewrite(self, arch: str, callee: str, leading: tuple, livein: set[int]):
@@ -852,7 +855,11 @@ class TestAdcSbbCarryRewriting(unittest.TestCase):
         # adc x, 0: DEP2 == NDEP (0 ^ oldC) -> (x + oldC) <u x
         ops = cast("dict[str, int]", data["X86"]["OpTypes"])
         old_c = Expr.Convert(
-            5, 1, 32, False, Expr.BinaryOp(4, "CmpLT", (Expr.Register(1, 8, 32), Expr.Const(6, 7, 32)), False, bits=1)
+            5,
+            1,
+            32,
+            False,
+            Expr.BinaryOp(4, Expr.BinaryOpKind.CmpLT, (Expr.Register(1, 8, 32), Expr.Const(6, 7, 32)), False, bits=1),
         )
         ccall = Expr.VEXCCallExpression(
             idx=0,
@@ -862,15 +869,15 @@ class TestAdcSbbCarryRewriting(unittest.TestCase):
         )
         proj = angr.load_shellcode(b"\x90", arch="X86")
         r = _unwrap_convert(_adc_sbb_rewriter("X86")(ccall, proj, Manager()).result)
-        assert isinstance(r, Expr.BinaryOp) and r.op == "CmpLT" and r.signed is False
+        assert isinstance(r, Expr.BinaryOp) and r.op == BinaryOpKind.CmpLT and r.signed is False
         add, x = r.operands
-        assert isinstance(add, Expr.BinaryOp) and add.op == "Add" and add.operands[0].likes(x)
+        assert isinstance(add, Expr.BinaryOp) and add.op == BinaryOpKind.Add and add.operands[0].likes(x)
         assert add.operands[1].likes(old_c)
 
     def test_sbb_with_zero_is_oldc_and_zero_test(self):
         # sbb x, 0: borrow iff oldC && x == 0; the 1-bit carry is unwrapped from its zero extension
         ops = cast("dict[str, int]", data["AMD64"]["OpTypes"])
-        cmp = Expr.BinaryOp(4, "CmpLT", (Expr.Register(1, 8, 64), Expr.Const(6, 7, 64)), False, bits=1)
+        cmp = Expr.BinaryOp(4, Expr.BinaryOpKind.CmpLT, (Expr.Register(1, 8, 64), Expr.Const(6, 7, 64)), False, bits=1)
         old_c = Expr.Convert(5, 1, 64, False, cmp)
         ccall = Expr.VEXCCallExpression(
             idx=0,
@@ -879,20 +886,28 @@ class TestAdcSbbCarryRewriting(unittest.TestCase):
             bits=64,
         )
         r = _unwrap_convert(_rewrite(ccall))
-        assert isinstance(r, Expr.BinaryOp) and r.op == "LogicalAnd"
+        assert isinstance(r, Expr.BinaryOp) and r.op == BinaryOpKind.LogicalAnd
         assert r.operands[0].likes(cmp)
         eq = r.operands[1]
-        assert isinstance(eq, Expr.BinaryOp) and eq.op == "CmpEQ" and eq.operands[1].value_int == 0
+        assert isinstance(eq, Expr.BinaryOp) and eq.op == BinaryOpKind.CmpEQ and eq.operands[1].value_int == 0
 
     def test_argr_recovered_from_xor(self):
         # 16-bit adc r, m: DEP2 = widen(argR ^ narrow(oldC)); argR must be peeled out of the xor
         ops = cast("dict[str, int]", data["X86"]["OpTypes"])
         old_c = Expr.Convert(
-            5, 1, 32, False, Expr.BinaryOp(4, "CmpLT", (Expr.Register(1, 8, 32), Expr.Const(6, 7, 32)), False, bits=1)
+            5,
+            1,
+            32,
+            False,
+            Expr.BinaryOp(4, Expr.BinaryOpKind.CmpLT, (Expr.Register(1, 8, 32), Expr.Const(6, 7, 32)), False, bits=1),
         )
         arg_r = Expr.Register(7, 24, 16)
         dep_2 = Expr.Convert(
-            9, 16, 32, False, Expr.BinaryOp(8, "Xor", (arg_r, Expr.Convert(10, 32, 16, False, old_c)), False, bits=16)
+            9,
+            16,
+            32,
+            False,
+            Expr.BinaryOp(8, Expr.BinaryOpKind.Xor, (arg_r, Expr.Convert(10, 32, 16, False, old_c)), False, bits=16),
         )
         ccall = Expr.VEXCCallExpression(
             idx=0,
@@ -902,11 +917,11 @@ class TestAdcSbbCarryRewriting(unittest.TestCase):
         )
         proj = angr.load_shellcode(b"\x90", arch="X86")
         r = _unwrap_convert(_adc_sbb_rewriter("X86")(ccall, proj, Manager()).result)
-        assert isinstance(r, Expr.BinaryOp) and r.op == "LogicalOr"
+        assert isinstance(r, Expr.BinaryOp) and r.op == BinaryOpKind.LogicalOr
         first = r.operands[0]
-        assert isinstance(first, Expr.BinaryOp) and first.op == "CmpLT"
+        assert isinstance(first, Expr.BinaryOp) and first.op == BinaryOpKind.CmpLT
         partial = first.operands[0]
-        assert isinstance(partial, Expr.BinaryOp) and partial.op == "Add" and partial.bits == 16
+        assert isinstance(partial, Expr.BinaryOp) and partial.op == BinaryOpKind.Add and partial.bits == 16
         assert partial.operands[1].likes(arg_r)
 
     def test_conditions_match_oracle(self):

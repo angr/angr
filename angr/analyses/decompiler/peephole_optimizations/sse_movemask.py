@@ -13,12 +13,14 @@ from __future__ import annotations
 
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Const,
     Convert,
     Expression,
     Extract,
     Reinterpret,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -26,13 +28,13 @@ from angr.ailment.expression import (
 from .base import PeepholeOptimizationExprBase
 from .sse_vector_lane_lowering import lane0
 
-# lane width in bytes -> op name
-MOVEMASK_OPS: dict[int, str] = {8: "MovMskPD", 4: "MovMskPS"}
-_LANE_BYTES: dict[str, int] = {v: k for k, v in MOVEMASK_OPS.items()}
+# lane width in bytes -> op
+MOVEMASK_OPS: dict[int, UnaryOpKind] = {8: UnaryOpKind.MovMskPD, 4: UnaryOpKind.MovMskPS}
+_LANE_BYTES: dict[UnaryOpKind, int] = {v: k for k, v in MOVEMASK_OPS.items()}
 
 
 def _flatten_or(expr: Expression, out: list[Expression]) -> None:
-    if isinstance(expr, BinaryOp) and expr.op == "Or":
+    if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Or:
         _flatten_or(expr.operands[0], out)
         _flatten_or(expr.operands[1], out)
     else:
@@ -42,7 +44,7 @@ def _flatten_or(expr: Expression, out: list[Expression]) -> None:
 def _match_lane_bit(expr: Expression) -> tuple[int, Expression, int] | None:
     """Match ``(Extract(base, 32@off) >> (31 - i)) & (1 << i)`` and return (i, base, off). For i = 0 the mask may
     already have been dropped, and a 32-bit base may be read directly (off = 0)."""
-    if isinstance(expr, BinaryOp) and expr.op == "And" and isinstance(expr.operands[1], Const):
+    if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.And and isinstance(expr.operands[1], Const):
         mask = expr.operands[1].value
         shr = expr.operands[0]
     else:
@@ -53,7 +55,7 @@ def _match_lane_bit(expr: Expression) -> tuple[int, Expression, int] | None:
         and mask > 0
         and mask & (mask - 1) == 0
         and isinstance(shr, BinaryOp)
-        and shr.op == "Shr"
+        and shr.op == BinaryOpKind.Shr
         and isinstance(shr.operands[1], Const)
     ):
         return None
@@ -86,7 +88,7 @@ def _is_vector_reg_vvar(expr: Expression, arch) -> bool:
 
 def _known_bits(expr: Expression) -> int | None:
     """A mask covering every bit of *expr* that may be set, if cheaply known."""
-    if isinstance(expr, BinaryOp) and expr.op == "And" and isinstance(expr.operands[1], Const):
+    if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.And and isinstance(expr.operands[1], Const):
         v = expr.operands[1].value
         return v if isinstance(v, int) else None
     return None
@@ -101,9 +103,9 @@ class SSEMoveMask(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op == "Or":
+        if expr.op == BinaryOpKind.Or:
             return self._fold_movemask(expr)
-        if expr.op == "And" and isinstance(expr.operands[1], Const) and expr.operands[1].value == 1:
+        if expr.op == BinaryOpKind.And and isinstance(expr.operands[1], Const) and expr.operands[1].value == 1:
             return self._lane0_sign(expr)
         return None
 
@@ -135,7 +137,7 @@ class SSEMoveMask(PeepholeOptimizationExprBase):
 
     def _sign_bit(self, expr: BinaryOp, vec: Expression, lane_bytes: int) -> Convert:
         lane = lane0(vec, lane_bytes * 8, self.manager)
-        sign = UnaryOp(self.manager.next_atom(), "SignBit", lane, bits=1, **expr.tags)
+        sign = UnaryOp(self.manager.next_atom(), UnaryOpKind.SignBit, lane, bits=1, **expr.tags)
         return Convert(expr.idx, 1, expr.bits, False, sign, **expr.tags)
 
     def _lane0_sign(self, expr: BinaryOp) -> Expression | None:
@@ -144,7 +146,7 @@ class SSEMoveMask(PeepholeOptimizationExprBase):
             return self._sign_bit(expr, inner.operand, _LANE_BYTES[inner.op])
         if (
             isinstance(inner, BinaryOp)
-            and inner.op == "Shr"
+            and inner.op == BinaryOpKind.Shr
             and isinstance(inner.operands[1], Const)
             and isinstance(word := inner.operands[0], Reinterpret)
             and word.from_type == "F"
@@ -154,7 +156,7 @@ class SSEMoveMask(PeepholeOptimizationExprBase):
         ):
             # the top bit of a float's bit pattern (movmskps on a scalar float)
             return self._sign_bit(expr, word.operand, word.from_bits // 8)
-        if not (isinstance(inner, BinaryOp) and inner.op == "Or"):
+        if not (isinstance(inner, BinaryOp) and inner.op == BinaryOpKind.Or):
             return None
 
         # (lane0 | upper lanes) & 1: terms whose bits are all above bit 0 drop out
@@ -169,4 +171,4 @@ class SSEMoveMask(PeepholeOptimizationExprBase):
             lane_bytes = m[2] + 4
             if lane_bytes in MOVEMASK_OPS and m[1].bits >= lane_bytes * 8:
                 return self._sign_bit(expr, m[1], lane_bytes)
-        return BinaryOp(expr.idx, "And", [term, expr.operands[1]], expr.signed, bits=expr.bits, **expr.tags)
+        return BinaryOp(expr.idx, BinaryOpKind.And, [term, expr.operands[1]], expr.signed, bits=expr.bits, **expr.tags)

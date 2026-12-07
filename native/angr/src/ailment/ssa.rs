@@ -26,6 +26,7 @@ use crate::ailment::ail_expr::{
 use crate::ailment::ail_stmt::{AilStatement, Statement, StmtInner};
 use crate::ailment::block::Block;
 use crate::ailment::enums::VirtualVariableCategory;
+use crate::ailment::ops::AilUnaryOp;
 use crate::ailment::stmt_list::StatementList;
 use crate::ailment::tags::{TagExtra, TagKey, Tags};
 
@@ -474,7 +475,9 @@ impl ExtraDefs<'_> {
     fn expr(&mut self, e: &AilExpression, stmt_idx: usize, in_block: bool) {
         match &e.inner {
             ExprInner::UnaryOp { op, operand, .. } => {
-                if op == "Reference" && tag_truthy(self.py, &e.header.tags, &TagKey::ExtraDef) {
+                if *op == AilUnaryOp::Reference
+                    && tag_truthy(self.py, &e.header.tags, &TagKey::ExtraDef)
+                {
                     if !in_block {
                         self.error = Some(PyAssertionError::new_err(
                             "extra_def Reference inside a nested statement",

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 
-from angr.ailment.expression import ITE, BinaryOp, Const, Expression, Register, VirtualVariable
+from angr.ailment.expression import COMPARISON_OPS, ITE, BinaryOp, Const, Expression, Register, VirtualVariable
 from angr.utils.ail import BlockDefs
 
 from .base import PeepholeOptimizationExprBase
@@ -64,7 +64,7 @@ class RemoveFptagNanITE(PeepholeOptimizationExprBase):
                 return True
             if isinstance(e, Register) and lo <= e.reg_offset < hi:
                 return True
-            if isinstance(e, BinaryOp) and e.op.startswith("Cmp"):
+            if isinstance(e, BinaryOp) and e.op in COMPARISON_OPS:
                 return any(reads(op, depth - 1) for op in e.operands)
             return False
 

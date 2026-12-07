@@ -12,7 +12,7 @@ import networkx
 
 import angr
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, Return, SideEffectStatement
 from angr.analyses.s_liveness import SLivenessAnalysis
 from angr.utils.ail import is_phi_assignment
@@ -131,8 +131,8 @@ class TestInterferenceGraphRestriction(unittest.TestCase):
         stmts = [
             Assignment(0, v(1), Const(0, 1, 64), ins_addr=0x400000),
             Assignment(1, v(2), Const(1, 2, 64), ins_addr=0x400001),
-            Assignment(2, v(3), BinaryOp(2, "Add", [v(1), v(2)], bits=64), ins_addr=0x400002),
-            Assignment(3, v(4), BinaryOp(3, "Add", [v(1), v(3)], bits=64), ins_addr=0x400003),
+            Assignment(2, v(3), BinaryOp(2, BinaryOpKind.Add, [v(1), v(2)], bits=64), ins_addr=0x400002),
+            Assignment(3, v(4), BinaryOp(3, BinaryOpKind.Add, [v(1), v(3)], bits=64), ins_addr=0x400003),
             Return(4, [v(4)], ins_addr=0x400004),
         ]
         block = Block(0x400000, 5, statements=stmts)

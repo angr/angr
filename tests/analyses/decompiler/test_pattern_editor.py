@@ -6,6 +6,7 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 
 import unittest
 
+from angr.ailment.expression import BinaryOpKind
 from angr.analyses.decompiler.known_patterns import (
     KnownPattern,
     PAny,
@@ -28,7 +29,7 @@ from angr.analyses.decompiler.known_patterns.edit import PatternEditor, describe
 def _pattern():
     seq = PStmtSeq(
         (
-            PAssign(PVVar(name="t"), PBinOp("Add", (PVVar(name="a0"), PConst(value=8)))),
+            PAssign(PVVar(name="t"), PBinOp(BinaryOpKind.Add, (PVVar(name="a0"), PConst(value=8)))),
             PStore(PVVar(name="a1"), PLoad(PVVar(name="t"), size=8), size=8),
             PAssign(PVVar(name="r"), PChoice(PConst(value=1), PConst(value=2))),
         )
@@ -107,8 +108,8 @@ class TestEdits(unittest.TestCase):
         assert ed.node_at(("stmts", 1, "value")).size is None
         ed.set_load_size(("stmts", 1), 4)
         assert ed.node_at(("stmts", 1)).size == 4
-        ed.set_ops(("stmts", 0, "src"), frozenset({"Add", "Sub"}))
-        assert ed.node_at(("stmts", 0, "src")).op == frozenset({"Add", "Sub"})
+        ed.set_ops(("stmts", 0, "src"), frozenset({BinaryOpKind.Add, BinaryOpKind.Sub}))
+        assert ed.node_at(("stmts", 0, "src")).op == frozenset({BinaryOpKind.Add, BinaryOpKind.Sub})
 
     def test_edit_inside_a_choice_rebuilds_it(self):
         ed = PatternEditor(_pattern())
@@ -175,7 +176,7 @@ class TestEdits(unittest.TestCase):
     def test_cut_depth_wildcards_deep_subtrees(self):
         deep = PVVar(name="x")
         for _ in range(6):
-            deep = PBinOp("Add", (deep, PConst(value=1)))
+            deep = PBinOp(BinaryOpKind.Add, (deep, PConst(value=1)))
         pattern = KnownPattern(name="d", display_name="d", call_name="d", pattern=PAssign(PVVar(), deep), params=())
         ed = PatternEditor(pattern)
 
@@ -194,9 +195,9 @@ class TestEdits(unittest.TestCase):
     def test_cut_depth_does_not_name_a_cut_subtree(self):
         """A named wildcard in place of a subtree would bind the subtree to a parameter that
         binds a variable elsewhere, and the pattern would never verify again."""
-        deep = PBinOp("Add", (PVVar(name="a0"), PConst(value=1)), name="a0")
+        deep = PBinOp(BinaryOpKind.Add, (PVVar(name="a0"), PConst(value=1)), name="a0")
         for _ in range(5):
-            deep = PBinOp("Add", (deep, PConst(value=1)))
+            deep = PBinOp(BinaryOpKind.Add, (deep, PConst(value=1)))
         pattern = KnownPattern(
             name="d", display_name="d", call_name="d", pattern=PAssign(PVVar(name="a0"), deep), params=()
         )
@@ -242,7 +243,7 @@ class TestDescribe(unittest.TestCase):
         assert describe(ed.node_at(("stmts", 1))) == "store8"
         assert describe(ed.node_at(("stmts", 1, "value"))) == "load8"
         assert describe(PAnyStmt()) == "any statement"
-        assert describe(PBinOp(frozenset({"Add", "Sub"}), (PAny(), PAny()))) == "Add|Sub"
+        assert describe(PBinOp(frozenset({BinaryOpKind.Add, BinaryOpKind.Sub}), (PAny(), PAny()))) == "Add|Sub"
 
 
 class TestRestoringWildcards(unittest.TestCase):

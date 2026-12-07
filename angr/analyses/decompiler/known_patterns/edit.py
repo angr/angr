@@ -11,6 +11,8 @@ from __future__ import annotations
 import dataclasses
 from typing import Any
 
+from angr.ailment.expression import BinaryOpKind, UnaryOpKind
+
 from . import dsl
 from .pattern import KnownPattern, PatternParam, TypeRef
 from .serialize import known_pattern_from_dict, known_pattern_to_dict
@@ -168,7 +170,9 @@ class PatternEditor:
         else:
             raise TypeError(f"{type(node).__name__} has no size")
 
-    def set_ops(self, path: NodePath, ops: str | frozenset[str]) -> None:
+    def set_ops(
+        self, path: NodePath, ops: UnaryOpKind | BinaryOpKind | frozenset[UnaryOpKind] | frozenset[BinaryOpKind]
+    ) -> None:
         node = self.node_at(path)
         if not isinstance(node, (dsl.PBinOp, dsl.PUnaryOp)):
             raise TypeError(f"{type(node).__name__} has no operator")
@@ -374,7 +378,7 @@ def describe(node: dsl.PatternNode) -> str:
             return _named(f"const {node.value:#x}" if node.value >= 0 else f"const {node.value}", node.name)
         return _named("const *", node.name)
     if isinstance(node, (dsl.PBinOp, dsl.PUnaryOp)):
-        ops = node.op if isinstance(node.op, str) else "|".join(sorted(node.op))
+        ops = "|".join(sorted(map(str, node.op))) if isinstance(node.op, frozenset) else str(node.op)
         return _named(ops, node.name)
     if isinstance(node, dsl.PLoad):
         return _named(f"load{node.size}" if node.size is not None else "load", node.name)

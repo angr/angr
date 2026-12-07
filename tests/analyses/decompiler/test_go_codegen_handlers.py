@@ -13,11 +13,14 @@ import archinfo
 import angr
 from angr.ailment import Manager
 from angr.ailment.expression import (
+    COMPARISON_OPS,
     BinaryOp,
+    BinaryOpKind,
     Const,
     DirtyExpression,
     Register,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -156,7 +159,7 @@ class TestGoCodegenHandlers(unittest.TestCase):
         names = {_render(self.codegen._handle(r, is_expr=True)): n for n, r in regs.items()}
 
         def bop(op, lhs, rhs):
-            return BinaryOp(m.next_atom(), op, [lhs, rhs], False, bits=1 if op.startswith("Cmp") else 64)
+            return BinaryOp(m.next_atom(), op, [lhs, rhs], False, bits=1 if op in COMPARISON_OPS else 64)
 
         def render(expr):
             out = _render(self.codegen._handle(expr, is_expr=True))
@@ -168,29 +171,35 @@ class TestGoCodegenHandlers(unittest.TestCase):
         c63 = Const(m.next_atom(), 63, 64)
         cases = [
             # same level, right nesting: Go is left-associative
-            (bop("And", a, bop("Sar", b, c63)), "a & (b >> 63)"),
-            (bop("Sar", bop("And", a, b), c63), "a & b >> 63"),
-            (bop("Shl", a, bop("Shl", b, c)), "a << (b << c)"),
-            (bop("Mul", a, bop("Mod", b, c)), "a * (b % c)"),
-            (bop("Sub", a, bop("Add", b, c)), "a - (b + c)"),
-            (bop("Add", a, bop("Sub", b, c)), "a + (b - c)"),
-            (bop("Or", a, bop("Xor", b, c)), "a | (b ^ c)"),
-            (bop("Sub", bop("Sub", a, b), c), "a - b - c"),
+            (bop(BinaryOpKind.And, a, bop(BinaryOpKind.Sar, b, c63)), "a & (b >> 63)"),
+            (bop(BinaryOpKind.Sar, bop(BinaryOpKind.And, a, b), c63), "a & b >> 63"),
+            (bop(BinaryOpKind.Shl, a, bop(BinaryOpKind.Shl, b, c)), "a << (b << c)"),
+            (bop(BinaryOpKind.Mul, a, bop(BinaryOpKind.Mod, b, c)), "a * (b % c)"),
+            (bop(BinaryOpKind.Sub, a, bop(BinaryOpKind.Add, b, c)), "a - (b + c)"),
+            (bop(BinaryOpKind.Add, a, bop(BinaryOpKind.Sub, b, c)), "a + (b - c)"),
+            (bop(BinaryOpKind.Or, a, bop(BinaryOpKind.Xor, b, c)), "a | (b ^ c)"),
+            (bop(BinaryOpKind.Sub, bop(BinaryOpKind.Sub, a, b), c), "a - b - c"),
             # same associative operator
-            (bop("Add", a, bop("Add", b, c)), "a + b + c"),
-            (bop("And", a, bop("And", b, c)), "a & b & c"),
-            (bop("Xor", a, bop("Xor", b, c)), "a ^ b ^ c"),
+            (bop(BinaryOpKind.Add, a, bop(BinaryOpKind.Add, b, c)), "a + b + c"),
+            (bop(BinaryOpKind.And, a, bop(BinaryOpKind.And, b, c)), "a & b & c"),
+            (bop(BinaryOpKind.Xor, a, bop(BinaryOpKind.Xor, b, c)), "a ^ b ^ c"),
             # different levels
-            (bop("Add", a, bop("And", b, bop("Sar", c, c63))), "a + b & (c >> 63)"),
-            (bop("Mul", bop("Add", a, b), c), "(a + b) * c"),
-            (bop("Add", a, bop("Mul", b, c)), "a + b * c"),
-            (bop("CmpLT", a, bop("Add", b, c)), "a < b + c"),
-            (bop("CmpNE", bop("And", a, b), c), "a & b != c"),
-            (bop("LogicalAnd", bop("CmpLT", a, b), bop("CmpLT", b, c)), "a < b && b < c"),
-            (bop("CmpEQ", a, bop("CmpEQ", b, c)), "a == (b == c)"),
+            (bop(BinaryOpKind.Add, a, bop(BinaryOpKind.And, b, bop(BinaryOpKind.Sar, c, c63))), "a + b & (c >> 63)"),
+            (bop(BinaryOpKind.Mul, bop(BinaryOpKind.Add, a, b), c), "(a + b) * c"),
+            (bop(BinaryOpKind.Add, a, bop(BinaryOpKind.Mul, b, c)), "a + b * c"),
+            (bop(BinaryOpKind.CmpLT, a, bop(BinaryOpKind.Add, b, c)), "a < b + c"),
+            (bop(BinaryOpKind.CmpNE, bop(BinaryOpKind.And, a, b), c), "a & b != c"),
+            (
+                bop(BinaryOpKind.LogicalAnd, bop(BinaryOpKind.CmpLT, a, b), bop(BinaryOpKind.CmpLT, b, c)),
+                "a < b && b < c",
+            ),
+            (bop(BinaryOpKind.CmpEQ, a, bop(BinaryOpKind.CmpEQ, b, c)), "a == (b == c)"),
             # unary operators must not fuse into `--`
-            (UnaryOp(m.next_atom(), "Neg", UnaryOp(m.next_atom(), "Neg", a, bits=64), bits=64), "-(-a)"),
-            (UnaryOp(m.next_atom(), "Neg", bop("Add", a, b), bits=64), "-(a + b)"),
+            (
+                UnaryOp(m.next_atom(), UnaryOpKind.Neg, UnaryOp(m.next_atom(), UnaryOpKind.Neg, a, bits=64), bits=64),
+                "-(-a)",
+            ),
+            (UnaryOp(m.next_atom(), UnaryOpKind.Neg, bop(BinaryOpKind.Add, a, b), bits=64), "-(a + b)"),
         ]
         for expr, expected in cases:
             assert render(expr) == expected

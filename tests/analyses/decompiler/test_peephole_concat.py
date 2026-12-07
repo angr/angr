@@ -9,7 +9,7 @@ import re
 import unittest
 
 import angr
-from angr.ailment.expression import BinaryOp, Const, Convert, Register
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert, Register
 from angr.ailment.manager import Manager
 from angr.analyses.decompiler.peephole_optimizations import ConcatSimplifier
 from tests.common import bin_location
@@ -27,7 +27,7 @@ class TestPeepholeConcatSimplifier(unittest.TestCase):
         # 0 CONCAT a  =>  Convert(a, unsigned, 2*bits)
         low = Register(None, 0, 32)
         high = Const(None, 0, 32)
-        concat = BinaryOp(None, "Concat", [high, low], False, bits=64)
+        concat = BinaryOp(None, BinaryOpKind.Concat, [high, low], False, bits=64)
 
         result = self.opt.optimize(concat)
         assert isinstance(result, Convert)
@@ -39,8 +39,8 @@ class TestPeepholeConcatSimplifier(unittest.TestCase):
     def test_sign_extend_concat(self):
         # (a >> 31) CONCAT a  =>  Convert(a, signed, 64)
         low = Register(None, 0, 32)
-        high = BinaryOp(None, "Sar", [low, Const(None, 31, 8)], False, bits=32)
-        concat = BinaryOp(None, "Concat", [high, low], False, bits=64)
+        high = BinaryOp(None, BinaryOpKind.Sar, [low, Const(None, 31, 8)], False, bits=32)
+        concat = BinaryOp(None, BinaryOpKind.Concat, [high, low], False, bits=64)
 
         result = self.opt.optimize(concat)
         assert isinstance(result, Convert)
@@ -53,8 +53,8 @@ class TestPeepholeConcatSimplifier(unittest.TestCase):
         # (a CONCAT b) >> 32  =>  a
         high = Register(None, 0, 32)
         low = Register(None, 8, 32)
-        concat = BinaryOp(None, "Concat", [high, low], False, bits=64)
-        shr = BinaryOp(None, "Shr", [concat, Const(None, 32, 8)], False, bits=64)
+        concat = BinaryOp(None, BinaryOpKind.Concat, [high, low], False, bits=64)
+        shr = BinaryOp(None, BinaryOpKind.Shr, [concat, Const(None, 32, 8)], False, bits=64)
 
         result = self.opt.optimize(shr)
         assert result == Convert(None, 32, 64, False, high)
@@ -63,8 +63,8 @@ class TestPeepholeConcatSimplifier(unittest.TestCase):
         # (a CONCAT b) & 0xFFFFFFFF  =>  b
         high = Register(None, 0, 32)
         low = Register(None, 8, 32)
-        concat = BinaryOp(None, "Concat", [high, low], False, bits=64)
-        and_expr = BinaryOp(None, "And", [concat, Const(None, 0xFFFFFFFF, 64)], False, bits=64)
+        concat = BinaryOp(None, BinaryOpKind.Concat, [high, low], False, bits=64)
+        and_expr = BinaryOp(None, BinaryOpKind.And, [concat, Const(None, 0xFFFFFFFF, 64)], False, bits=64)
 
         result = self.opt.optimize(and_expr)
         # Result should be low, possibly with zero-extension.
@@ -78,7 +78,7 @@ class TestPeepholeConcatSimplifier(unittest.TestCase):
         # Convert(a CONCAT b, 64->32)  =>  b
         high = Register(None, 0, 32)
         low = Register(None, 8, 32)
-        concat = BinaryOp(None, "Concat", [high, low], False, bits=64)
+        concat = BinaryOp(None, BinaryOpKind.Concat, [high, low], False, bits=64)
         conv = Convert(None, 64, 32, False, concat)
 
         result = self.opt.optimize(conv)
@@ -88,8 +88,8 @@ class TestPeepholeConcatSimplifier(unittest.TestCase):
         # (a CONCAT b) >> 16  should NOT be optimized (not extracting high part exactly)
         high = Register(None, 0, 32)
         low = Register(None, 8, 32)
-        concat = BinaryOp(None, "Concat", [high, low], False, bits=64)
-        shr = BinaryOp(None, "Shr", [concat, Const(None, 16, 8)], False, bits=64)
+        concat = BinaryOp(None, BinaryOpKind.Concat, [high, low], False, bits=64)
+        shr = BinaryOp(None, BinaryOpKind.Shr, [concat, Const(None, 16, 8)], False, bits=64)
 
         result = self.opt.optimize(shr)
         assert result is None
@@ -98,8 +98,8 @@ class TestPeepholeConcatSimplifier(unittest.TestCase):
         # (a CONCAT b) & 0xFF  should NOT be optimized (not full low part mask)
         high = Register(None, 0, 32)
         low = Register(None, 8, 32)
-        concat = BinaryOp(None, "Concat", [high, low], False, bits=64)
-        and_expr = BinaryOp(None, "And", [concat, Const(None, 0xFF, 64)], False, bits=64)
+        concat = BinaryOp(None, BinaryOpKind.Concat, [high, low], False, bits=64)
+        and_expr = BinaryOp(None, BinaryOpKind.And, [concat, Const(None, 0xFF, 64)], False, bits=64)
 
         result = self.opt.optimize(and_expr)
         assert result is None

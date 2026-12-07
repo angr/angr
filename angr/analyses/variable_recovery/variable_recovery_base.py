@@ -11,7 +11,7 @@ import networkx
 from archinfo import Arch
 
 from angr import ailment, claripy
-from angr.ailment.expression import BinaryOp, StackBaseOffset
+from angr.ailment.expression import BinaryOp, BinaryOpKind, StackBaseOffset
 from angr.analyses.analysis import Analysis
 from angr.analyses.dominance_frontier import DominanceFrontier
 from angr.analyses.typehoon.typeconsts import (
@@ -85,9 +85,9 @@ def parse_stack_pointer(sp):
         op0, op1 = sp.operands
         off0 = parse_stack_pointer(op0)
         off1 = parse_stack_pointer(op1)
-        if sp.op == "Sub":
+        if sp.op == BinaryOpKind.Sub:
             return off0 - off1
-        if sp.op == "Add":
+        if sp.op == BinaryOpKind.Add:
             return off0 + off1
 
     raise NotImplementedError(f"Unsupported stack pointer representation type {type(sp)}.")

@@ -13,12 +13,14 @@ import angr
 from angr.ailment import Block, Const
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Convert,
     Load,
     Phi,
     Register,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -71,7 +73,10 @@ class TestVariableRecoverySSA(unittest.TestCase):
                 1,
                 statements=[
                     ConditionalJump(
-                        0, BinaryOp(None, "CmpEQ", [v0, const(0)], bits=1), const(BASE + 0x10), const(BASE + 0x20)
+                        0,
+                        BinaryOp(None, BinaryOpKind.CmpEQ, [v0, const(0)], bits=1),
+                        const(BASE + 0x10),
+                        const(BASE + 0x20),
                     )
                 ],
             ),
@@ -106,7 +111,10 @@ class TestVariableRecoverySSA(unittest.TestCase):
                 statements=[
                     Assignment(0, v1, Phi(None, 64, [((BASE, 0), v0), ((BASE + 0x20, 0), v2)])),
                     ConditionalJump(
-                        1, BinaryOp(None, "CmpLT", [v1, const(10)], bits=1), const(BASE + 0x20), const(BASE + 0x30)
+                        1,
+                        BinaryOp(None, BinaryOpKind.CmpLT, [v1, const(10)], bits=1),
+                        const(BASE + 0x20),
+                        const(BASE + 0x30),
                     ),
                 ],
             ),
@@ -114,7 +122,7 @@ class TestVariableRecoverySSA(unittest.TestCase):
                 BASE + 0x20,
                 1,
                 statements=[
-                    Assignment(0, v2, BinaryOp(None, "Add", [v1, const(1)], bits=64)),
+                    Assignment(0, v2, BinaryOp(None, BinaryOpKind.Add, [v1, const(1)], bits=64)),
                     Jump(1, const(BASE + 0x10)),
                 ],
             ),
@@ -132,7 +140,7 @@ class TestVariableRecoverySSA(unittest.TestCase):
 
     def test_reference_to_a_stack_variable_as_a_call_argument(self):
         s0 = stack_vvar(0, -0x20)
-        ref = UnaryOp(None, "Reference", s0, bits=64)
+        ref = UnaryOp(None, UnaryOpKind.Reference, s0, bits=64)
         blocks = [
             Block(
                 BASE,
@@ -194,9 +202,12 @@ class TestVariableRecoverySSA(unittest.TestCase):
                 1,
                 statements=[
                     Assignment(0, v1, Phi(None, 64, [((BASE, 0), v0), ((BASE + 0x10, 0), v2)])),
-                    Assignment(1, v2, BinaryOp(None, "Add", [v1, const(1)], bits=64)),
+                    Assignment(1, v2, BinaryOp(None, BinaryOpKind.Add, [v1, const(1)], bits=64)),
                     ConditionalJump(
-                        2, BinaryOp(None, "CmpLT", [v2, const(10)], bits=1), const(BASE + 0x10), const(BASE + 0x20)
+                        2,
+                        BinaryOp(None, BinaryOpKind.CmpLT, [v2, const(10)], bits=1),
+                        const(BASE + 0x10),
+                        const(BASE + 0x20),
                     ),
                 ],
             ),
@@ -265,9 +276,12 @@ class TestTypeConstraints(unittest.TestCase):
                 1,
                 statements=[
                     Assignment(0, v1, Phi(None, 64, [((BASE, 0), v0), ((BASE + 0x10, 0), v2)])),
-                    Assignment(1, v2, BinaryOp(None, "Add", [v1, const(1)], bits=64)),
+                    Assignment(1, v2, BinaryOp(None, BinaryOpKind.Add, [v1, const(1)], bits=64)),
                     ConditionalJump(
-                        2, BinaryOp(None, "CmpLT", [v2, const(10)], bits=1), const(BASE + 0x10), const(BASE + 0x20)
+                        2,
+                        BinaryOp(None, BinaryOpKind.CmpLT, [v2, const(10)], bits=1),
+                        const(BASE + 0x10),
+                        const(BASE + 0x20),
                     ),
                 ],
             ),
@@ -298,10 +312,10 @@ class TestTypeConstraints(unittest.TestCase):
                 1,
                 statements=[
                     Assignment(0, v0, Load(None, const(BASE + 0x80), 8, "Iend_LE")),
-                    Assignment(1, s0, BinaryOp(None, "Add", [v0, const(0x10)], bits=64)),
+                    Assignment(1, s0, BinaryOp(None, BinaryOpKind.Add, [v0, const(0x10)], bits=64)),
                     Assignment(2, v1, Load(None, s0, 8, "Iend_LE")),
                     Assignment(3, v2, Convert(None, 64, 32, False, v1)),
-                    Store(4, BinaryOp(None, "Add", [v0, const(8)], bits=64), v2, 4, "Iend_LE"),
+                    Store(4, BinaryOp(None, BinaryOpKind.Add, [v0, const(8)], bits=64), v2, 4, "Iend_LE"),
                     Store(5, const(BASE + 0x90), v1, 8, "Iend_LE"),
                     Return(6, [v2]),
                 ],
@@ -330,7 +344,7 @@ class TestTypeConstraints(unittest.TestCase):
                 1,
                 statements=[
                     Assignment(0, v0, const(0)),
-                    Assignment(1, v1, BinaryOp(None, "Add", [v0, const(1)], bits=64)),
+                    Assignment(1, v1, BinaryOp(None, BinaryOpKind.Add, [v0, const(1)], bits=64)),
                     Return(2, [v1]),
                 ],
             )

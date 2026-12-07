@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Convert, UnaryOp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert, UnaryOp, UnaryOpKind
 
 from .base import PeepholeOptimizationExprBase
 
@@ -14,7 +14,7 @@ class OneSubBool(PeepholeOptimizationExprBase):
     def optimize(self, expr: BinaryOp, **kwargs):
         # Sub(1, Conv(1->N, some bool expression)) ==> Conv(1->N, Not(some bool expression))
         if (
-            expr.op == "Sub"
+            expr.op == BinaryOpKind.Sub
             and isinstance(expr.operands[0], Const)
             and expr.operands[0].value == 1
             and isinstance(expr.operands[1], Convert)
@@ -27,7 +27,7 @@ class OneSubBool(PeepholeOptimizationExprBase):
                     1,
                     conv_expr.to_bits,
                     conv_expr.is_signed,
-                    UnaryOp(self.manager.next_atom(), "Not", conv_expr.operand, **conv_expr.operand.tags),
+                    UnaryOp(self.manager.next_atom(), UnaryOpKind.Not, conv_expr.operand, **conv_expr.operand.tags),
                     **conv_expr.tags,
                 )
 

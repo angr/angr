@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import struct
 
-from angr.ailment.expression import BinaryOp, Const, Convert
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert
 
 from .base import PeepholeOptimizationExprBase
 
-_BITWISE_OPS = frozenset({"And", "Or", "Xor", "Shl", "Shr", "Sar"})
+_BITWISE_OPS = frozenset(
+    {BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.Xor, BinaryOpKind.Shl, BinaryOpKind.Shr, BinaryOpKind.Sar}
+)
 
 
 def _float_const_bits(const: Const) -> int | None:

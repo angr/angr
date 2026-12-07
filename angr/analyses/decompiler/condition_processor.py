@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 import networkx
 
 from angr import ailment, claripy
-from angr.ailment.expression import StringLiteral
+from angr.ailment.expression import BinaryOpKind, StringLiteral, UnaryOpKind
 from angr.block import Block, BlockNode
 from angr.errors import AngrRuntimeError
 from angr.utils.ail import is_head_controlled_loop_block
@@ -89,7 +89,7 @@ def _dummy_bools(condition, condition_mapping, name_suffix=""):
     return var
 
 
-_BITWISE_OPS = frozenset({"And", "Or", "Xor"})
+_BITWISE_OPS = frozenset({BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.Xor})
 # the widths claripy has a floating-point sort for
 _FP_BITS = frozenset({32, 64})
 
@@ -186,111 +186,115 @@ def _cmp_with_unified_size(op: Callable) -> Callable:
     return _cmp
 
 
-_ail2claripy_op_mapping = {
-    "LogicalAnd": lambda expr, conv, _, ia, *args: claripy.And(
+def _ail2claripy_dummy(expr, _, m, *args):
+    return _dummy_bvs(expr, m)
+
+
+_ail2claripy_op_mapping: dict[UnaryOpKind | BinaryOpKind, Callable[..., Any]] = {
+    BinaryOpKind.LogicalAnd: lambda expr, conv, _, ia, *args: claripy.And(
         conv(expr.operands[0], ins_addr=ia), conv(expr.operands[1], ins_addr=ia)
     ),
-    "LogicalOr": lambda expr, conv, _, ia, *args: claripy.Or(
+    BinaryOpKind.LogicalOr: lambda expr, conv, _, ia, *args: claripy.Or(
         conv(expr.operands[0], ins_addr=ia), conv(expr.operands[1], ins_addr=ia)
     ),
-    "CmpEQ": _cmp_with_unified_size(operator.eq),
-    "CmpNE": _cmp_with_unified_size(operator.ne),
-    "CmpLE": _cmp_with_unified_size(operator.le),
-    "CmpLEs": _cmp_with_unified_size(claripy.SLE),
-    "CmpLT": _cmp_with_unified_size(operator.lt),
-    "CmpLTs": _cmp_with_unified_size(claripy.SLT),
-    "CmpGE": _cmp_with_unified_size(operator.ge),
-    "CmpGEs": _cmp_with_unified_size(claripy.SGE),
-    "CmpGT": _cmp_with_unified_size(operator.gt),
-    "CmpGTs": _cmp_with_unified_size(claripy.SGT),
-    "CmpEQF": _fp_cmp(claripy.fpEQ),
-    "CmpNEF": _fp_cmp(lambda a, b: claripy.Not(claripy.fpEQ(a, b))),
-    "CmpLEF": _fp_cmp(claripy.fpLEQ),
-    "CmpLTF": _fp_cmp(claripy.fpLT),
-    "CmpGEF": _fp_cmp(claripy.fpGEQ),
-    "CmpGTF": _fp_cmp(claripy.fpGT),
-    "CasCmpEQ": _cmp_with_unified_size(operator.eq),
-    "CasCmpNE": _cmp_with_unified_size(operator.ne),
-    "CasCmpLE": _cmp_with_unified_size(operator.le),
-    "CasCmpLEs": _cmp_with_unified_size(claripy.SLE),
-    "CasCmpLT": _cmp_with_unified_size(operator.lt),
-    "CasCmpLTs": _cmp_with_unified_size(claripy.SLT),
-    "CasCmpGE": _cmp_with_unified_size(operator.ge),
-    "CasCmpGEs": _cmp_with_unified_size(claripy.SGE),
-    "CasCmpGT": _cmp_with_unified_size(operator.gt),
-    "CasCmpGTs": _cmp_with_unified_size(claripy.SGT),
-    "Add": lambda expr, conv, _, ia, am: _op_with_unified_size(
+    BinaryOpKind.CmpEQ: _cmp_with_unified_size(operator.eq),
+    BinaryOpKind.CmpNE: _cmp_with_unified_size(operator.ne),
+    BinaryOpKind.CmpLE: _cmp_with_unified_size(operator.le),
+    BinaryOpKind.CmpLT: _cmp_with_unified_size(operator.lt),
+    BinaryOpKind.CmpGE: _cmp_with_unified_size(operator.ge),
+    BinaryOpKind.CmpGT: _cmp_with_unified_size(operator.gt),
+    BinaryOpKind.CmpEQF: _fp_cmp(claripy.fpEQ),
+    BinaryOpKind.CmpNEF: _fp_cmp(lambda a, b: claripy.Not(claripy.fpEQ(a, b))),
+    BinaryOpKind.CmpLEF: _fp_cmp(claripy.fpLEQ),
+    BinaryOpKind.CmpLTF: _fp_cmp(claripy.fpLT),
+    BinaryOpKind.CmpGEF: _fp_cmp(claripy.fpGEQ),
+    BinaryOpKind.CmpGTF: _fp_cmp(claripy.fpGT),
+    BinaryOpKind.CasCmpEQ: _cmp_with_unified_size(operator.eq),
+    BinaryOpKind.CasCmpNE: _cmp_with_unified_size(operator.ne),
+    BinaryOpKind.CasCmpLE: _cmp_with_unified_size(operator.le),
+    BinaryOpKind.CasCmpLT: _cmp_with_unified_size(operator.lt),
+    BinaryOpKind.CasCmpGE: _cmp_with_unified_size(operator.ge),
+    BinaryOpKind.CasCmpGT: _cmp_with_unified_size(operator.gt),
+    BinaryOpKind.Add: lambda expr, conv, _, ia, am: _op_with_unified_size(
         operator.add, conv, expr.operands[0], expr.operands[1], ia, am
     ),
-    "Sub": lambda expr, conv, _, ia, am: _op_with_unified_size(
+    BinaryOpKind.Sub: lambda expr, conv, _, ia, am: _op_with_unified_size(
         operator.sub, conv, expr.operands[0], expr.operands[1], ia, am
     ),
-    "Mul": lambda expr, conv, _, ia, am: _op_with_unified_size(
+    BinaryOpKind.Mul: lambda expr, conv, _, ia, am: _op_with_unified_size(
         operator.mul, conv, expr.operands[0], expr.operands[1], ia, am
     ),
-    "Div": lambda expr, conv, _, ia, *args: (claripy.SDiv if expr.signed else operator.floordiv)(
+    BinaryOpKind.Div: lambda expr, conv, _, ia, *args: (claripy.SDiv if expr.signed else operator.floordiv)(
         conv(expr.operands[0], nobool=True, ins_addr=ia), conv(expr.operands[1], nobool=True, ins_addr=ia)
     ),
-    "Mod": lambda expr, conv, _, ia, *args: (claripy.SMod if expr.signed else operator.mod)(
+    BinaryOpKind.Mod: lambda expr, conv, _, ia, *args: (claripy.SMod if expr.signed else operator.mod)(
         conv(expr.operands[0], nobool=True, ins_addr=ia), conv(expr.operands[1], nobool=True, ins_addr=ia)
     ),
-    "Not": lambda expr, conv, _, ia, *args: claripy.Not(conv(expr.operand, ins_addr=ia)),
-    "Neg": lambda expr, conv, _, ia, *args: -conv(expr.operand, ins_addr=ia),
-    "NegF": _fp_neg,
-    "BitwiseNeg": lambda expr, conv, _, ia, *args: ~conv(expr.operand, ins_addr=ia),
-    "Xor": lambda expr, conv, _, ia, am: _op_with_unified_size(
+    UnaryOpKind.Not: lambda expr, conv, _, ia, *args: claripy.Not(conv(expr.operand, ins_addr=ia)),
+    UnaryOpKind.Neg: lambda expr, conv, _, ia, *args: -conv(expr.operand, ins_addr=ia),
+    UnaryOpKind.NegF: _fp_neg,
+    UnaryOpKind.BitwiseNeg: lambda expr, conv, _, ia, *args: ~conv(expr.operand, ins_addr=ia),
+    BinaryOpKind.Xor: lambda expr, conv, _, ia, am: _op_with_unified_size(
         operator.xor, conv, expr.operands[0], expr.operands[1], ia, am
     ),
-    "And": lambda expr, conv, _, ia, am: _op_with_unified_size(
+    BinaryOpKind.And: lambda expr, conv, _, ia, am: _op_with_unified_size(
         operator.and_, conv, expr.operands[0], expr.operands[1], ia, am
     ),
-    "Or": lambda expr, conv, _, ia, am: _op_with_unified_size(
+    BinaryOpKind.Or: lambda expr, conv, _, ia, am: _op_with_unified_size(
         operator.or_, conv, expr.operands[0], expr.operands[1], ia, am
     ),
-    "Shr": lambda expr, conv, _, ia, am: _op_with_unified_size(
+    BinaryOpKind.Shr: lambda expr, conv, _, ia, am: _op_with_unified_size(
         claripy.LShR, conv, expr.operands[0], expr.operands[1], ia, am
     ),
-    "Shl": lambda expr, conv, _, ia, am: _op_with_unified_size(
+    BinaryOpKind.Shl: lambda expr, conv, _, ia, am: _op_with_unified_size(
         operator.lshift, conv, expr.operands[0], expr.operands[1], ia, am
     ),
-    "Sar": lambda expr, conv, _, ia, am: _op_with_unified_size(
+    BinaryOpKind.Sar: lambda expr, conv, _, ia, am: _op_with_unified_size(
         operator.rshift, conv, expr.operands[0], expr.operands[1], ia, am
     ),
-    "Concat": lambda expr, conv, _, ia, *args: claripy.Concat(
+    BinaryOpKind.Concat: lambda expr, conv, _, ia, *args: claripy.Concat(
         *[conv(operand, ins_addr=ia) for operand in expr.operands]
     ),
     # There are no corresponding claripy operations for the following operations
-    "CmpF": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "AddF": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "SubF": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "MulF": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "DivF": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "Mull": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "Mulls": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "Rol": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "Ror": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "LogicalXor": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "Carry": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "SCarry": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "SBorrow": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "ExpCmpNE": lambda expr, _, m, *args: _dummy_bools(expr, m),
-    "CmpUN": lambda expr, _, m, *args: _dummy_bools(expr, m),
-    "IsNaN": lambda expr, _, m, *args: _dummy_bools(expr, m),
-    "SignBit": lambda expr, _, m, *args: _dummy_bools(expr, m),
-    "MovMskPD": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "MovMskPS": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "IsInf": lambda expr, _, m, *args: _dummy_bools(expr, m),
-    "IsFinite": lambda expr, _, m, *args: _dummy_bools(expr, m),
-    "IsNormal": lambda expr, _, m, *args: _dummy_bools(expr, m),
-    "CmpORD": lambda expr, _, m, *args: _dummy_bvs(expr, m),  # in case CmpORDRewriter fails
-    "CmpEQV": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "GetMSBs": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "ShlNV": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "ShrNV": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "InterleaveLOV": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    "InterleaveHIV": lambda expr, _, m, *args: _dummy_bvs(expr, m),
-    # catch-all
-    "_DUMMY_": lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    BinaryOpKind.CmpF: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    BinaryOpKind.AddF: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    BinaryOpKind.SubF: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    BinaryOpKind.MulF: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    BinaryOpKind.DivF: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    BinaryOpKind.Mull: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    BinaryOpKind.Rol: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    BinaryOpKind.Ror: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    BinaryOpKind.LogicalXor: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    BinaryOpKind.Carry: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    BinaryOpKind.SCarry: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    BinaryOpKind.SBorrow: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    BinaryOpKind.ExpCmpNE: lambda expr, _, m, *args: _dummy_bools(expr, m),
+    BinaryOpKind.CmpUN: lambda expr, _, m, *args: _dummy_bools(expr, m),
+    UnaryOpKind.IsNaN: lambda expr, _, m, *args: _dummy_bools(expr, m),
+    UnaryOpKind.SignBit: lambda expr, _, m, *args: _dummy_bools(expr, m),
+    UnaryOpKind.MovMskPD: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    UnaryOpKind.MovMskPS: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    UnaryOpKind.IsInf: lambda expr, _, m, *args: _dummy_bools(expr, m),
+    UnaryOpKind.IsFinite: lambda expr, _, m, *args: _dummy_bools(expr, m),
+    UnaryOpKind.IsNormal: lambda expr, _, m, *args: _dummy_bools(expr, m),
+    BinaryOpKind.CmpORD: lambda expr, _, m, *args: _dummy_bvs(expr, m),  # in case CmpORDRewriter fails
+    BinaryOpKind.CmpEQV: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    UnaryOpKind.GetMSBs: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    BinaryOpKind.ShlNV: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    BinaryOpKind.ShrNV: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    BinaryOpKind.InterleaveLOV: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    BinaryOpKind.InterleaveHIV: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+}
+# signed operations whose semantics differ from the unsigned ones
+_ail2claripy_signed_op_mapping: dict[BinaryOpKind, Callable[..., Any]] = {
+    BinaryOpKind.CmpLE: _cmp_with_unified_size(claripy.SLE),
+    BinaryOpKind.CmpLT: _cmp_with_unified_size(claripy.SLT),
+    BinaryOpKind.CmpGE: _cmp_with_unified_size(claripy.SGE),
+    BinaryOpKind.CmpGT: _cmp_with_unified_size(claripy.SGT),
+    BinaryOpKind.CasCmpLE: _cmp_with_unified_size(claripy.SLE),
+    BinaryOpKind.CasCmpLT: _cmp_with_unified_size(claripy.SLT),
+    BinaryOpKind.CasCmpGE: _cmp_with_unified_size(claripy.SGE),
+    BinaryOpKind.CasCmpGT: _cmp_with_unified_size(claripy.SGT),
 }
 
 #
@@ -829,7 +833,7 @@ class ConditionProcessor:
             return self.claripy_ast_from_ail_condition(
                 ailment.Expr.BinaryOp(
                     self.ail_manager.next_atom(),
-                    "CmpEQ",
+                    ailment.Expr.BinaryOpKind.CmpEQ,
                     (
                         ailment.Expr.Register(self.ail_manager.next_atom(), self.EXC_COUNTER, 64),
                         ailment.Expr.Const(self.ail_manager.next_atom(), self.EXC_COUNTER, 64),
@@ -889,7 +893,7 @@ class ConditionProcessor:
         if lo != 0:
             converted = ailment.Expr.BinaryOp(
                 self.ail_manager.next_atom(),
-                "Shr",
+                ailment.Expr.BinaryOpKind.Shr,
                 (
                     converted,
                     ailment.Expr.Const(self.ail_manager.next_atom(), lo, expr.size(), **tags),
@@ -952,7 +956,7 @@ class ConditionProcessor:
         if cond.op in {"BVS", "BoolS"} and cond.args[0] in self._condition_mapping:
             return self._condition_mapping[cond.args[0]]
 
-        def _binary_op_reduce(op, args, tags, signed=False):
+        def _binary_op_reduce(op: BinaryOpKind, args, tags, signed=False):
             r = None
             for arg in args:
                 if r is None:
@@ -967,12 +971,12 @@ class ConditionProcessor:
                     )
             return r
 
-        def _unary_op_reduce(op, arg, tags):
+        def _unary_op_reduce(op: UnaryOpKind, arg, tags):
             r = self.convert_claripy_bool_ast(arg)
             # TODO: Keep track of tags
             return ailment.Expr.UnaryOp(self.ail_manager.next_atom(), op, r, **tags)
 
-        def _cmp_reduce(op, cond_, tags):
+        def _cmp_reduce(op: BinaryOpKind, cond_, tags):
             # A bit test like `(base & 0b100) != 0` is canonicalized by clarirs into
             # `Extract(hi, lo, base) != 0`. Lowering that extract literally yields `(base >> lo) & mask`;
             # re-express the comparison against zero as the in-place mask `base & (mask << lo)` instead so
@@ -988,7 +992,7 @@ class ConditionProcessor:
                     base_ail = self.convert_claripy_bool_ast(base)
                     masked = ailment.Expr.BinaryOp(
                         self.ail_manager.next_atom(),
-                        "And",
+                        ailment.Expr.BinaryOpKind.And,
                         (base_ail, ailment.Expr.Const(self.ail_manager.next_atom(), mask, base.size(), **tags)),
                         False,
                         **tags,
@@ -1005,53 +1009,53 @@ class ConditionProcessor:
         def _not(cond_: claripy.ast.Bool, tags: dict[str, Any]) -> ailment.Expr.Expression:
             # claripy has no floating-point inequality
             if cond_.args[0].op == "fpEQ":
-                return _binary_op_reduce("CmpNEF", cond_.args[0].args, tags)
-            return _unary_op_reduce("Not", cond_.args[0], tags)
+                return _binary_op_reduce(BinaryOpKind.CmpNEF, cond_.args[0].args, tags)
+            return _unary_op_reduce(UnaryOpKind.Not, cond_.args[0], tags)
 
         _mapping = {
             "Not": _not,
-            "fpEQ": lambda cond_, tags: _binary_op_reduce("CmpEQF", cond_.args, tags),
-            "fpLT": lambda cond_, tags: _binary_op_reduce("CmpLTF", cond_.args, tags),
-            "fpLEQ": lambda cond_, tags: _binary_op_reduce("CmpLEF", cond_.args, tags),
-            "fpGT": lambda cond_, tags: _binary_op_reduce("CmpGTF", cond_.args, tags),
-            "fpGEQ": lambda cond_, tags: _binary_op_reduce("CmpGEF", cond_.args, tags),
-            "fpNeg": lambda cond_, tags: _unary_op_reduce("NegF", cond_.args[0], tags),
+            "fpEQ": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.CmpEQF, cond_.args, tags),
+            "fpLT": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.CmpLTF, cond_.args, tags),
+            "fpLEQ": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.CmpLEF, cond_.args, tags),
+            "fpGT": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.CmpGTF, cond_.args, tags),
+            "fpGEQ": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.CmpGEF, cond_.args, tags),
+            "fpNeg": lambda cond_, tags: _unary_op_reduce(UnaryOpKind.NegF, cond_.args[0], tags),
             "fpToIEEEBV": lambda cond_, tags: self.convert_claripy_bool_ast(cond_.args[0]),
             "bvToFP": lambda cond_, tags: self.convert_claripy_bool_ast(cond_.args[0]),
             "FPV": lambda cond_, tags: ailment.Expr.Const(
                 self.ail_manager.next_atom(), cond_.args[0], cond_.size(), **tags
             ),
-            "__neg__": lambda cond_, tags: _unary_op_reduce("Neg", cond_.args[0], tags),
-            "__invert__": lambda cond_, tags: _unary_op_reduce("BitwiseNeg", cond_.args[0], tags),
-            "And": lambda cond_, tags: _binary_op_reduce("LogicalAnd", cond_.args, tags),
-            "Or": lambda cond_, tags: _binary_op_reduce("LogicalOr", cond_.args, tags),
-            "__le__": lambda cond_, tags: _binary_op_reduce("CmpLE", cond_.args, tags, signed=True),
-            "SLE": lambda cond_, tags: _binary_op_reduce("CmpLE", cond_.args, tags, signed=True),
-            "__lt__": lambda cond_, tags: _binary_op_reduce("CmpLT", cond_.args, tags, signed=True),
-            "SLT": lambda cond_, tags: _binary_op_reduce("CmpLT", cond_.args, tags, signed=True),
-            "UGT": lambda cond_, tags: _binary_op_reduce("CmpGT", cond_.args, tags),
-            "UGE": lambda cond_, tags: _binary_op_reduce("CmpGE", cond_.args, tags),
-            "__gt__": lambda cond_, tags: _binary_op_reduce("CmpGT", cond_.args, tags, signed=True),
-            "__ge__": lambda cond_, tags: _binary_op_reduce("CmpGE", cond_.args, tags, signed=True),
-            "SGT": lambda cond_, tags: _binary_op_reduce("CmpGT", cond_.args, tags, signed=True),
-            "SGE": lambda cond_, tags: _binary_op_reduce("CmpGE", cond_.args, tags, signed=True),
-            "ULT": lambda cond_, tags: _binary_op_reduce("CmpLT", cond_.args, tags),
-            "ULE": lambda cond_, tags: _binary_op_reduce("CmpLE", cond_.args, tags),
-            "__eq__": lambda cond_, tags: _cmp_reduce("CmpEQ", cond_, tags),
-            "__ne__": lambda cond_, tags: _cmp_reduce("CmpNE", cond_, tags),
-            "__add__": lambda cond_, tags: _binary_op_reduce("Add", cond_.args, tags, signed=False),
-            "__sub__": lambda cond_, tags: _binary_op_reduce("Sub", cond_.args, tags),
-            "__mul__": lambda cond_, tags: _binary_op_reduce("Mul", cond_.args, tags),
-            "__xor__": lambda cond_, tags: _binary_op_reduce("Xor", cond_.args, tags),
-            "__or__": lambda cond_, tags: _binary_op_reduce("Or", cond_.args, tags, signed=False),
-            "__and__": lambda cond_, tags: _binary_op_reduce("And", cond_.args, tags),
-            "__lshift__": lambda cond_, tags: _binary_op_reduce("Shl", cond_.args, tags),
-            "__rshift__": lambda cond_, tags: _binary_op_reduce("Sar", cond_.args, tags),
-            "__floordiv__": lambda cond_, tags: _binary_op_reduce("Div", cond_.args, tags),
-            "__mod__": lambda cond_, tags: _binary_op_reduce("Mod", cond_.args, tags),
-            "SDiv": lambda cond_, tags: _binary_op_reduce("Div", cond_.args, tags, signed=True),
-            "SMod": lambda cond_, tags: _binary_op_reduce("Mod", cond_.args, tags, signed=True),
-            "LShR": lambda cond_, tags: _binary_op_reduce("Shr", cond_.args, tags),
+            "__neg__": lambda cond_, tags: _unary_op_reduce(UnaryOpKind.Neg, cond_.args[0], tags),
+            "__invert__": lambda cond_, tags: _unary_op_reduce(UnaryOpKind.BitwiseNeg, cond_.args[0], tags),
+            "And": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.LogicalAnd, cond_.args, tags),
+            "Or": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.LogicalOr, cond_.args, tags),
+            "__le__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.CmpLE, cond_.args, tags, signed=True),
+            "SLE": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.CmpLE, cond_.args, tags, signed=True),
+            "__lt__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.CmpLT, cond_.args, tags, signed=True),
+            "SLT": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.CmpLT, cond_.args, tags, signed=True),
+            "UGT": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.CmpGT, cond_.args, tags),
+            "UGE": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.CmpGE, cond_.args, tags),
+            "__gt__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.CmpGT, cond_.args, tags, signed=True),
+            "__ge__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.CmpGE, cond_.args, tags, signed=True),
+            "SGT": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.CmpGT, cond_.args, tags, signed=True),
+            "SGE": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.CmpGE, cond_.args, tags, signed=True),
+            "ULT": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.CmpLT, cond_.args, tags),
+            "ULE": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.CmpLE, cond_.args, tags),
+            "__eq__": lambda cond_, tags: _cmp_reduce(BinaryOpKind.CmpEQ, cond_, tags),
+            "__ne__": lambda cond_, tags: _cmp_reduce(BinaryOpKind.CmpNE, cond_, tags),
+            "__add__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.Add, cond_.args, tags, signed=False),
+            "__sub__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.Sub, cond_.args, tags),
+            "__mul__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.Mul, cond_.args, tags),
+            "__xor__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.Xor, cond_.args, tags),
+            "__or__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.Or, cond_.args, tags, signed=False),
+            "__and__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.And, cond_.args, tags),
+            "__lshift__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.Shl, cond_.args, tags),
+            "__rshift__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.Sar, cond_.args, tags),
+            "__floordiv__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.Div, cond_.args, tags),
+            "__mod__": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.Mod, cond_.args, tags),
+            "SDiv": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.Div, cond_.args, tags, signed=True),
+            "SMod": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.Mod, cond_.args, tags, signed=True),
+            "LShR": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.Shr, cond_.args, tags),
             "BVV": lambda cond_, tags: ailment.Expr.Const(
                 self.ail_manager.next_atom(), cond_.args[0], cond_.size(), **tags
             ),
@@ -1062,9 +1066,9 @@ class ConditionProcessor:
             ),
             "Extract": lambda cond_, tags: self._convert_extract(*cond_.args, tags),
             "ZeroExt": lambda cond_, tags: _binary_op_reduce(
-                "Concat", [claripy.BVV(0, cond_.args[0]), cond_.args[1]], tags
+                BinaryOpKind.Concat, [claripy.BVV(0, cond_.args[0]), cond_.args[1]], tags
             ),
-            "Concat": lambda cond_, tags: _binary_op_reduce("Concat", cond_.args, tags),
+            "Concat": lambda cond_, tags: _binary_op_reduce(BinaryOpKind.Concat, cond_.args, tags),
         }
 
         if cond.op in _mapping:
@@ -1214,7 +1218,7 @@ class ConditionProcessor:
         if isinstance(condition, ailment.Expr.BinaryOp):
             if condition.signed:
                 # signed operations have their own handlers where signedness changes the semantics
-                lambda_expr = _ail2claripy_op_mapping.get(condition.op + "s")
+                lambda_expr = _ail2claripy_signed_op_mapping.get(condition.op)
             if lambda_expr is None:
                 lambda_expr = _ail2claripy_op_mapping.get(condition.op)
         elif isinstance(condition, ailment.Expr.UnaryOp):
@@ -1227,7 +1231,7 @@ class ConditionProcessor:
                     "Consider implementing.",
                     condition.op,
                 )
-            lambda_expr = _ail2claripy_op_mapping["_DUMMY_"]
+            lambda_expr = _ail2claripy_dummy
         try:
             r = lambda_expr(
                 condition, self.claripy_ast_from_ail_condition, self._condition_mapping, ins_addr, self.ail_manager

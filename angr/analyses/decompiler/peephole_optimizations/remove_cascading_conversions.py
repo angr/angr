@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Convert
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert
 from angr.utils.ail import is_scalar_int_convert
 
 from .base import PeepholeOptimizationExprBase
@@ -28,7 +28,7 @@ class RemoveCascadingConversions(PeepholeOptimizationExprBase):
                 mask = (1 << inner.to_bits) - 1
                 return BinaryOp(
                     expr.idx,
-                    "And",
+                    BinaryOpKind.And,
                     [inner.operand, Const(self.manager.next_atom(), mask, inner.operand.bits)],
                     False,
                     **expr.tags,
@@ -38,7 +38,7 @@ class RemoveCascadingConversions(PeepholeOptimizationExprBase):
             ):
                 return Convert(expr.idx, inner.from_bits, expr.to_bits, inner.is_signed, inner.operand, **expr.tags)
 
-        if isinstance(expr.operand, BinaryOp) and expr.operand.op == "And":
+        if isinstance(expr.operand, BinaryOp) and expr.operand.op == BinaryOpKind.And:
             and0, and1 = expr.operand.operands
             if not isinstance(and0, Const) and isinstance(and1, Const):
                 mask = (1 << expr.to_bits) - 1

@@ -32,6 +32,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from angr.ailment.expression import BinaryOpKind
+
 from .context import CPP, INTEL, LIBSTDCXX, size_t_typename
 from .dsl import (
     PITE,
@@ -72,7 +74,7 @@ def _field(cap: str, off: int, size: int) -> PLoad:
 def _field_bare(cap: str, off: int, size: int) -> PLoad:
     """The single-field form, for accessors with no second displacement to
     constrain a floating base (front(), vector::back())."""
-    addr = PVVar(cap) if off == 0 else PBinOp("Add", (PVVar(cap), PConst(off)))
+    addr = PVVar(cap) if off == 0 else PBinOp(BinaryOpKind.Add, (PVVar(cap), PConst(off)))
     return PLoad(addr, size=size)
 
 
@@ -91,8 +93,8 @@ def _build_string_capacity(ctx: PatternContext) -> KnownPattern:
         call_name="std::string::capacity",
         # both branch polarities: the compiler is free to emit either
         pattern=PChoice(
-            PITE(PBinOp("CmpEQ", (data_is_local, local_buf)), local_cap, heap_cap),
-            PITE(PBinOp("CmpNE", (data_is_local, local_buf)), heap_cap, local_cap),
+            PITE(PBinOp(BinaryOpKind.CmpEQ, (data_is_local, local_buf)), local_cap, heap_cap),
+            PITE(PBinOp(BinaryOpKind.CmpNE, (data_is_local, local_buf)), heap_cap, local_cap),
         ),
         params=(PatternParam("s", type=CppRef(STD_BASIC_STRING)),),
         returnty=size_t_typename(ctx.bits),
@@ -136,8 +138,8 @@ def _build_string_capacity_branch(ctx: PatternContext) -> KnownPattern:
                             PAssign(PVVar("lc"), PConst(_SSO_LOCAL_CAPACITY)),
                             PCondJump(
                                 PChoice(
-                                    PBinOp("CmpEQ", (data, local_buf)),
-                                    PBinOp("CmpNE", (data, local_buf)),
+                                    PBinOp(BinaryOpKind.CmpEQ, (data, local_buf)),
+                                    PBinOp(BinaryOpKind.CmpNE, (data, local_buf)),
                                 )
                             ),
                         )
@@ -176,8 +178,8 @@ def _build_string_capacity_stack(ctx: PatternContext) -> KnownPattern:
         display_name="std::string::capacity",
         call_name="std::string::capacity",
         pattern=PChoice(
-            PITE(PBinOp("CmpEQ", (data, local_buf)), local_cap, heap_cap),
-            PITE(PBinOp("CmpNE", (data, local_buf)), heap_cap, local_cap),
+            PITE(PBinOp(BinaryOpKind.CmpEQ, (data, local_buf)), local_cap, heap_cap),
+            PITE(PBinOp(BinaryOpKind.CmpNE, (data, local_buf)), heap_cap, local_cap),
         ),
         params=(PatternParam("s", type=CppRef(STD_BASIC_STRING)),),
         returnty=size_t_typename(ctx.bits),
@@ -192,7 +194,7 @@ def _build_string_back(ctx: PatternContext) -> KnownPattern:
         name="std_string_back",
         display_name="std::string::back",
         call_name="std::string::back",
-        pattern=PLoad(PBinOp("Sub", (PBinOp("Add", (data, length)), PConst(1))), size=1),
+        pattern=PLoad(PBinOp(BinaryOpKind.Sub, (PBinOp(BinaryOpKind.Add, (data, length)), PConst(1))), size=1),
         params=(PatternParam("s", type=CppRef(STD_BASIC_STRING)),),
         returnty="char",
     )
@@ -284,7 +286,7 @@ def make_std_vector_back_template(elt_name: str, elt_size: int, returnty: str):
             name=f"std_vector_{slug}_back",
             display_name=call_name,
             call_name=call_name,
-            pattern=PLoad(PBinOp("Sub", (end, PConst(elt_size))), size=elt_size),
+            pattern=PLoad(PBinOp(BinaryOpKind.Sub, (end, PConst(elt_size))), size=elt_size),
             params=(PatternParam("v", type=CppRef(unique_name)),),
             returnty=returnty,
         )

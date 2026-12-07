@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from angr.ailment import AILBlockViewer
+from angr.ailment import AILBlockViewer, BinaryOpKind
 from angr.ailment.block import Block
 from angr.ailment.expression import BinaryOp, Call, Const, Tmp, VirtualVariable
 from angr.ailment.statement import Return, Statement, Store
@@ -57,7 +57,7 @@ class MemoryWriteCollector(AILBlockViewer):
         offset = 0
         if (
             isinstance(addr, BinaryOp)
-            and addr.op == "Add"
+            and addr.op == BinaryOpKind.Add
             and isinstance(addr.operands[0], VirtualVariable)
             and isinstance(addr.operands[1], Const)
         ):

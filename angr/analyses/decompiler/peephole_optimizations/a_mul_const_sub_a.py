@@ -1,7 +1,7 @@
 # pylint:disable=missing-class-docstring,no-self-use,too-many-boolean-expressions
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const
 
 from .base import PeepholeOptimizationExprBase
 
@@ -14,10 +14,10 @@ class AMulConstSubA(PeepholeOptimizationExprBase):
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if (
-            expr.op == "Sub"
+            expr.op == BinaryOpKind.Sub
             and len(expr.operands) == 2
             and isinstance(expr.operands[0], BinaryOp)
-            and expr.operands[0].op == "Mul"
+            and expr.operands[0].op == BinaryOpKind.Mul
             and isinstance(expr.operands[0].operands[1], Const)
             and expr.signed == expr.operands[0].signed
         ):
@@ -26,7 +26,7 @@ class AMulConstSubA(PeepholeOptimizationExprBase):
                 N = expr.operands[0].operands[1].value
                 return BinaryOp(
                     expr.idx,
-                    "Mul",
+                    BinaryOpKind.Mul,
                     [a, Const(self.manager.next_atom(), N - 1, expr.bits, **expr.operands[0].operands[1].tags)],
                     expr.signed,
                     **expr.tags,

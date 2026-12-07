@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const
 
 from .base import PeepholeOptimizationExprBase
 
@@ -13,15 +13,15 @@ class AMulConstDivShrConst(PeepholeOptimizationExprBase):
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if (
-            expr.op == "Shr"
+            expr.op == BinaryOpKind.Shr
             and len(expr.operands) == 2
             and isinstance(expr.operands[1], Const)
             and isinstance(expr.operands[0], BinaryOp)
-            and expr.operands[0].op == "Div"
+            and expr.operands[0].op == BinaryOpKind.Div
             and isinstance(expr.operands[0].operands[1], Const)
         ):
             inner = expr.operands[0].operands[0]
-            if isinstance(inner, BinaryOp) and inner.op == "Mul" and isinstance(inner.operands[1], Const):
+            if isinstance(inner, BinaryOp) and inner.op == BinaryOpKind.Mul and isinstance(inner.operands[1], Const):
                 a = inner.operands[0]
                 N0 = inner.operands[1].value
                 N1 = expr.operands[0].operands[1]
@@ -29,7 +29,7 @@ class AMulConstDivShrConst(PeepholeOptimizationExprBase):
 
                 mul = BinaryOp(
                     inner.idx,
-                    "Mul",
+                    BinaryOpKind.Mul,
                     [
                         a,
                         Const(
@@ -42,6 +42,6 @@ class AMulConstDivShrConst(PeepholeOptimizationExprBase):
                     False,
                     **inner.tags,
                 )
-                return BinaryOp(expr.idx, "Div", [mul, N1], False, **expr.tags)
+                return BinaryOp(expr.idx, BinaryOpKind.Div, [mul, N1], False, **expr.tags)
 
         return None

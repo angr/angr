@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from angr.ailment.expression import BinaryOpKind
+
 from .context import CPP, INTEL
 from .dsl import PBinOp, PChoice, PConst, PField, PLoad, PVVar
 from .gating import corroborated_by_pattern
@@ -38,7 +40,7 @@ def _vfield_bare(cap: str, off: int, size: int) -> PLoad:
     """The single-field form. operator[] reads only _M_start, so there is no
     second displacement to constrain a floating base; ``Load(PField(v, 0) + i*4)``
     would match every indexed load in the binary."""
-    addr = PVVar(cap) if off == 0 else PBinOp("Add", (PVVar(cap), PConst(off)))
+    addr = PVVar(cap) if off == 0 else PBinOp(BinaryOpKind.Add, (PVVar(cap), PConst(off)))
     return PLoad(addr, size=size)
 
 
@@ -48,7 +50,9 @@ def _build_vector_empty(ctx: PatternContext) -> KnownPattern:
         name="std_vector_int_empty",
         display_name="std::vector<int>::empty",
         call_name="std::vector<int>::empty",
-        pattern=PBinOp("CmpEQ", (_vfield("v", vector_end_offset(ctx), ws), _vfield("v", vector_begin_offset(ctx), ws))),
+        pattern=PBinOp(
+            BinaryOpKind.CmpEQ, (_vfield("v", vector_end_offset(ctx), ws), _vfield("v", vector_begin_offset(ctx), ws))
+        ),
         params=(PatternParam("v", type=CppRef(STD_VECTOR_UNIQUE_NAME_TMPL.format(elt="int"))),),
         returnty="int",
     )
@@ -74,16 +78,16 @@ def make_std_vector_index_template(elt_name: str, elt_size: int, returnty: str):
     def build(ctx: PatternContext) -> KnownPattern:
         scaled: PatternExpr = PVVar("i")
         if elt_size != 1:
-            alts = [PBinOp("Mul", (PVVar("i"), PConst(elt_size)))]
+            alts = [PBinOp(BinaryOpKind.Mul, (PVVar("i"), PConst(elt_size)))]
             if log2 is not None:
-                alts.append(PBinOp("Shl", (PVVar("i"), PConst(log2))))
+                alts.append(PBinOp(BinaryOpKind.Shl, (PVVar("i"), PConst(log2))))
             scaled = PChoice(*alts) if len(alts) > 1 else alts[0]
         return KnownPattern(
             name=name,
             display_name=call_name,
             call_name=call_name,
             pattern=PLoad(
-                PBinOp("Add", (_vfield_bare("v", vector_begin_offset(ctx), ctx.word_size), scaled)),
+                PBinOp(BinaryOpKind.Add, (_vfield_bare("v", vector_begin_offset(ctx), ctx.word_size), scaled)),
                 size=elt_size,
             ),
             params=(PatternParam("v", type=CppRef(unique_name)), PatternParam("i")),

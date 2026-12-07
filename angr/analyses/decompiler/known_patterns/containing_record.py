@@ -46,6 +46,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from typing import TYPE_CHECKING
 
+from angr.ailment.expression import BinaryOpKind
 from angr.sim_type import SimStruct, SimType, SimTypeArray, SimTypeChar, SimTypePointer
 
 from .dsl import PBinOp, PConst, PVVar
@@ -76,7 +77,7 @@ def _build_containing_record(ctx: PatternContext) -> KnownPattern:  # pylint:dis
         name="containing_record",
         display_name="CONTAINING_RECORD",
         call_name="CONTAINING_RECORD",
-        pattern=PBinOp("Sub", (PVVar("p"), PConst(pred=lambda v: min_off <= v < 0x1000, name="off"))),
+        pattern=PBinOp(BinaryOpKind.Sub, (PVVar("p"), PConst(pred=lambda v: min_off <= v < 0x1000, name="off"))),
         params=(PatternParam("p"),),
         extra_args=("off",),
         returnty="void *",

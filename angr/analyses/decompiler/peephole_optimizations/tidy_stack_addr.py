@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from angr.ailment.expression import BinaryOp, Const, StackBaseOffset, UnaryOp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, StackBaseOffset, UnaryOp, UnaryOpKind
 from angr.utils.constants import is_alignment_mask
 
 from .base import PeepholeOptimizationExprBase
@@ -22,9 +22,9 @@ class TidyStackAddr(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op in ("Add", "Sub"):
+        if expr.op in (BinaryOpKind.Add, BinaryOpKind.Sub):
             return self._optimize_add_sub(expr)
-        if expr.op == "And":
+        if expr.op == BinaryOpKind.And:
             return self._optimize_and(expr)
         return None
 
@@ -43,11 +43,11 @@ class TidyStackAddr(PeepholeOptimizationExprBase):
         while stack:
             sign, item = stack.pop(0)
             if isinstance(item, BinaryOp):
-                if item.op == "Add":
+                if item.op == BinaryOpKind.Add:
                     stack.insert(0, (sign, item.operands[0]))
                     stack.insert(0, (sign, item.operands[1]))
                     continue
-                if item.op == "Sub":
+                if item.op == BinaryOpKind.Sub:
                     stack.insert(0, (sign, item.operands[0]))
                     stack.insert(0, (not sign, item.operands[1]))
                     continue
@@ -102,9 +102,9 @@ class TidyStackAddr(PeepholeOptimizationExprBase):
         while stackbaseoffset_objs:
             sign, obj = stackbaseoffset_objs.pop(0)
             if new_expr is None:
-                new_expr = obj if sign else UnaryOp(self.manager.next_atom(), "Neg", obj, **obj.tags)
+                new_expr = obj if sign else UnaryOp(self.manager.next_atom(), UnaryOpKind.Neg, obj, **obj.tags)
             else:
-                op = "Add" if sign else "Sub"
+                op = BinaryOpKind.Add if sign else BinaryOpKind.Sub
                 new_expr = BinaryOp(
                     self.manager.next_atom(),
                     op,
@@ -122,7 +122,7 @@ class TidyStackAddr(PeepholeOptimizationExprBase):
             if new_expr is None:
                 new_expr = obj
             else:
-                op = "Add" if positive else "Sub"
+                op = BinaryOpKind.Add if positive else BinaryOpKind.Sub
                 new_expr = BinaryOp(
                     self.manager.next_atom(),
                     op,

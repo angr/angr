@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, UnaryOp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, UnaryOp, UnaryOpKind
 
 from .base import PeepholeOptimizationExprBase
 
@@ -16,28 +16,48 @@ class InvertNegatedLogicalConjunctionsAndDisjunctions(PeepholeOptimizationExprBa
     expr_classes = (UnaryOp,)  # all expressions are allowed
 
     def optimize(self, expr: UnaryOp, **kwargs):
-        if expr.op == "Not" and isinstance(expr.operand, BinaryOp):
-            if expr.operand.op == "LogicalAnd":
+        if expr.op == UnaryOpKind.Not and isinstance(expr.operand, BinaryOp):
+            if expr.operand.op == BinaryOpKind.LogicalAnd:
                 inner_operands = [
-                    UnaryOp(self.manager.next_atom(), "Not", expr.operand.operands[0], **expr.operand.operands[0].tags),
-                    UnaryOp(self.manager.next_atom(), "Not", expr.operand.operands[1], **expr.operand.operands[1].tags),
+                    UnaryOp(
+                        self.manager.next_atom(),
+                        UnaryOpKind.Not,
+                        expr.operand.operands[0],
+                        **expr.operand.operands[0].tags,
+                    ),
+                    UnaryOp(
+                        self.manager.next_atom(),
+                        UnaryOpKind.Not,
+                        expr.operand.operands[1],
+                        **expr.operand.operands[1].tags,
+                    ),
                 ]
                 return BinaryOp(
                     expr.operand.idx,
-                    "LogicalOr",
+                    BinaryOpKind.LogicalOr,
                     inner_operands,
                     expr.operand.signed,
                     bits=expr.operand.bits,
                     **expr.tags,
                 )
-            if expr.operand.op == "LogicalOr":
+            if expr.operand.op == BinaryOpKind.LogicalOr:
                 inner_operands = [
-                    UnaryOp(self.manager.next_atom(), "Not", expr.operand.operands[0], **expr.operand.operands[0].tags),
-                    UnaryOp(self.manager.next_atom(), "Not", expr.operand.operands[1], **expr.operand.operands[1].tags),
+                    UnaryOp(
+                        self.manager.next_atom(),
+                        UnaryOpKind.Not,
+                        expr.operand.operands[0],
+                        **expr.operand.operands[0].tags,
+                    ),
+                    UnaryOp(
+                        self.manager.next_atom(),
+                        UnaryOpKind.Not,
+                        expr.operand.operands[1],
+                        **expr.operand.operands[1].tags,
+                    ),
                 ]
                 return BinaryOp(
                     expr.idx,
-                    "LogicalAnd",
+                    BinaryOpKind.LogicalAnd,
                     inner_operands,
                     expr.operand.signed,
                     bits=expr.operand.bits,

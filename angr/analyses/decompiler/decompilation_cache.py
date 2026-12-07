@@ -4,6 +4,7 @@ import json
 import time
 from typing import TYPE_CHECKING, Any
 
+from angr.ailment.expression import BinaryOpKind
 from angr.enums import Flavors
 from angr.protos import decompilation_cache_pb2
 from angr.serializable import Serializable
@@ -62,7 +63,7 @@ def _serialize_binop_operators(binop_operators, out_msg, set_flag=None) -> None:
     for op_desc, value in binop_operators.items():
         entry = out_msg.add()
         entry.key_json = op_desc.to_json()
-        entry.value = value
+        entry.value = value.name
 
 
 def _parse_binop_operators(entries):
@@ -70,7 +71,7 @@ def _parse_binop_operators(entries):
         OpDescriptor,
     )
 
-    return {OpDescriptor.from_json(e.key_json): e.value for e in entries}
+    return {OpDescriptor.from_json(e.key_json): BinaryOpKind.from_name(e.value) for e in entries}
 
 
 def _serialize_parameters(params: dict, out_msg) -> None:
@@ -211,7 +212,7 @@ class DecompilationCache(Serializable):
         self.clinic: Clinic | None = None
         self.variable_map: VariableMap | None = None
         self.ite_exprs: set[tuple[int, ailment.Expression]] = set()
-        self.binop_operators: dict[OpDescriptor, str] = {}
+        self.binop_operators: dict[OpDescriptor, BinaryOpKind] = {}
         self.errors: list[str] = []
         self.function_summary: str | None = None
         self.notes: dict[str, DecompilationNote] = {}

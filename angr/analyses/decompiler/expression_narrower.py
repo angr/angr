@@ -4,7 +4,7 @@ import logging
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
-from angr.ailment import AILBlockRewriter, AILBlockWalker, Const
+from angr.ailment import AILBlockRewriter, AILBlockWalker, BinaryOpKind, Const
 from angr.ailment.expression import ITE, Atom, BinaryOp, Call, Convert, Extract, Phi, VirtualVariable
 from angr.ailment.statement import Assignment, SideEffectStatement
 from angr.code_location import AILCodeLocation
@@ -194,7 +194,7 @@ class EffectiveSizeExtractor(AILBlockWalker[None, None, None]):
             effective_bits = 0, expr.bits
         op0_bits: tuple[int, int] | None = None
         op1_bits: tuple[int, int] | None = None
-        if expr.op == "And" and isinstance(expr.operands[1], Const):
+        if expr.op == BinaryOpKind.And and isinstance(expr.operands[1], Const):
             match expr.operands[1].value:
                 case 0xFF:
                     lo_bits, hi_bits = 0, 8
@@ -208,10 +208,17 @@ class EffectiveSizeExtractor(AILBlockWalker[None, None, None]):
                     lo_bits, hi_bits = effective_bits
             op0_bits = lo_bits, hi_bits
 
-        elif expr.op in {"Add", "Sub", "Mul", "Xor", "Or", "And"}:
+        elif expr.op in {
+            BinaryOpKind.Add,
+            BinaryOpKind.Sub,
+            BinaryOpKind.Mul,
+            BinaryOpKind.Xor,
+            BinaryOpKind.Or,
+            BinaryOpKind.And,
+        }:
             # Mod is excluded: truncating the operands does not preserve the result
             op0_bits = op1_bits = effective_bits
-        elif expr.op == "Shl":
+        elif expr.op == BinaryOpKind.Shl:
             op0_bits = effective_bits
 
         self._visit(0, expr.operands[0], op0_bits, stmt_idx, stmt, block)

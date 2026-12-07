@@ -83,7 +83,7 @@ class CascadingIfsRemover(SequenceWalker):
                 node.condition = peephole_optimize_expr(
                     ailment.BinaryOp(
                         self.manager.next_atom(),
-                        "LogicalAnd",
+                        ailment.BinaryOpKind.LogicalAnd,
                         (node.condition, true_node.condition),
                         False,
                         **node.condition.tags,

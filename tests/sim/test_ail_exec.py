@@ -133,7 +133,7 @@ class TestAILExec(unittest.TestCase):
             with self.subTest(signed=signed):
                 expr = ailment.expression.BinaryOp(
                     None,
-                    "HAddV",
+                    ailment.expression.BinaryOpKind.HAddV,
                     (left, right),
                     signed,
                     bits=32,
@@ -360,7 +360,9 @@ class TestAILExec(unittest.TestCase):
             category=ailment.expression.VirtualVariableCategory.STACK,
             oident=-212,
         )
-        ref = ailment.expression.UnaryOp(idx=0, op="Reference", operand=vvar, bits=p.arch.bits)
+        ref = ailment.expression.UnaryOp(
+            idx=0, op=ailment.expression.UnaryOpKind.Reference, operand=vvar, bits=p.arch.bits
+        )
 
         call_tgt = ailment.expression.Const(None, 0xDEADBEEF, p.arch.bits)
         call_expr = ailment.expression.Call(idx=0, target=call_tgt, args=[ref], bits=p.arch.bits)

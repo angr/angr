@@ -75,6 +75,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from angr.ailment.expression import BinaryOpKind
+
 from .dsl import PAny, PBinOp, PChoice, PConst, PConv, PLoad, PVVar
 from .pattern import KnownPattern, PatternParam
 from .templates import make_template
@@ -121,7 +123,9 @@ def _make_s_istype(name: str, macro: str, ifval: int):
             display_name=macro,
             call_name=macro,
             # ((mode) & S_IFMT) == S_IFxxx
-            pattern=PBinOp("CmpEQ", (PBinOp("And", (macro_operand("mode"), PConst(S_IFMT))), PConst(ifval))),
+            pattern=PBinOp(
+                BinaryOpKind.CmpEQ, (PBinOp(BinaryOpKind.And, (macro_operand("mode"), PConst(S_IFMT))), PConst(ifval))
+            ),
             params=(PatternParam("mode", "unsigned int"),),
             returnty="int",
         )
@@ -135,7 +139,9 @@ def _build_wifexited(ctx: PatternContext) -> KnownPattern:  # pylint:disable=unu
         name="wifexited",
         display_name="WIFEXITED",
         call_name="WIFEXITED",
-        pattern=PBinOp("CmpEQ", (PBinOp("And", (macro_operand("status"), PConst(0x7F))), PConst(0))),
+        pattern=PBinOp(
+            BinaryOpKind.CmpEQ, (PBinOp(BinaryOpKind.And, (macro_operand("status"), PConst(0x7F))), PConst(0))
+        ),
         params=(PatternParam("status", "int"),),
         returnty="int",
     )
@@ -144,19 +150,19 @@ def _build_wifexited(ctx: PatternContext) -> KnownPattern:  # pylint:disable=unu
 def _shifted_status() -> PChoice:
     """``((status & 0x7f) << 24) + 0x1000000``, clang's spelling of the
     ``(signed char)`` cast, with the shift written either way."""
-    masked = PBinOp("And", (macro_operand("status"), PConst(0x7F)))
+    masked = PBinOp(BinaryOpKind.And, (macro_operand("status"), PConst(0x7F)))
     return PChoice(
         *(
-            PBinOp("Add", (PBinOp(op, (masked, PConst(amount)), commutative=False), PConst(0x1000000)))
-            for op, amount in (("Mul", 0x1000000), ("Shl", 24))
+            PBinOp(BinaryOpKind.Add, (PBinOp(op, (masked, PConst(amount)), commutative=False), PConst(0x1000000)))
+            for op, amount in ((BinaryOpKind.Mul, 0x1000000), (BinaryOpKind.Shl, 24))
         )
     )
 
 
 def _wifsignaled_shifted_arms():
     """Both operand orders of the shifted comparison against 0x2000000."""
-    yield "CmpLE", (PConst(0x2000000), _shifted_status())
-    yield "CmpGE", (_shifted_status(), PConst(0x2000000))
+    yield BinaryOpKind.CmpLE, (PConst(0x2000000), _shifted_status())
+    yield BinaryOpKind.CmpGE, (_shifted_status(), PConst(0x2000000))
 
 
 def _signed_cmp(bindings: dict[str, Expression]) -> bool:
@@ -173,8 +179,13 @@ def _build_wifsignaled(ctx: PatternContext) -> KnownPattern:  # pylint:disable=u
         call_name="WIFSIGNALED",
         pattern=PChoice(
             PBinOp(
-                "CmpGT",
-                (PBinOp("Add", (PBinOp("And", (macro_operand("status"), PConst(0x7F))), PConst(1))), PConst(1)),
+                BinaryOpKind.CmpGT,
+                (
+                    PBinOp(
+                        BinaryOpKind.Add, (PBinOp(BinaryOpKind.And, (macro_operand("status"), PConst(0x7F))), PConst(1))
+                    ),
+                    PConst(1),
+                ),
                 commutative=False,
                 name="cmp",
             ),
@@ -205,7 +216,7 @@ def _build_wifstopped(ctx: PatternContext) -> KnownPattern:  # pylint:disable=un
         name="wifstopped",
         display_name="WIFSTOPPED",
         call_name="WIFSTOPPED",
-        pattern=PBinOp("CmpEQ", (macro_operand("status"), PConst(0x7F, bits=8))),
+        pattern=PBinOp(BinaryOpKind.CmpEQ, (macro_operand("status"), PConst(0x7F, bits=8))),
         params=(PatternParam("status", "int"),),
         returnty="int",
         default_enabled=False,
@@ -218,7 +229,7 @@ def _build_wtermsig(ctx: PatternContext) -> KnownPattern:  # pylint:disable=unus
         name="wtermsig",
         display_name="WTERMSIG",
         call_name="WTERMSIG",
-        pattern=PBinOp("And", (macro_operand("status"), PConst(0x7F))),
+        pattern=PBinOp(BinaryOpKind.And, (macro_operand("status"), PConst(0x7F))),
         params=(PatternParam("status", "int"),),
         returnty="int",
         default_enabled=False,
@@ -234,11 +245,18 @@ def _build_major(ctx: PatternContext) -> KnownPattern | None:
         display_name="major",
         call_name="major",
         pattern=PBinOp(
-            "Or",
+            BinaryOpKind.Or,
             (
-                PBinOp("And", (PBinOp("Shr", (macro_operand("dev"), PConst(8)), commutative=False), PConst(0xFFF))),
                 PBinOp(
-                    "And", (PBinOp("Shr", (macro_operand("dev"), PConst(32)), commutative=False), PConst(0xFFFFF000))
+                    BinaryOpKind.And,
+                    (PBinOp(BinaryOpKind.Shr, (macro_operand("dev"), PConst(8)), commutative=False), PConst(0xFFF)),
+                ),
+                PBinOp(
+                    BinaryOpKind.And,
+                    (
+                        PBinOp(BinaryOpKind.Shr, (macro_operand("dev"), PConst(32)), commutative=False),
+                        PConst(0xFFFFF000),
+                    ),
                 ),
             ),
         ),
@@ -270,20 +288,23 @@ def _build_major32(ctx: PatternContext) -> KnownPattern:  # pylint:disable=unuse
         display_name="major",
         call_name="major",
         pattern=PBinOp(
-            "Or",
+            BinaryOpKind.Or,
             (
                 PBinOp(
-                    "And",
+                    BinaryOpKind.And,
                     (
                         PBinOp(
-                            "Shr",
-                            (PBinOp("Concat", (PVVar("dev_hi"), PVVar("dev_lo")), commutative=False), PConst(8)),
+                            BinaryOpKind.Shr,
+                            (
+                                PBinOp(BinaryOpKind.Concat, (PVVar("dev_hi"), PVVar("dev_lo")), commutative=False),
+                                PConst(8),
+                            ),
                             commutative=False,
                         ),
                         PConst(0xFFF),
                     ),
                 ),
-                PBinOp("And", (PVVar("dev_hi"), PConst(0xFFFFF000))),
+                PBinOp(BinaryOpKind.And, (PVVar("dev_hi"), PConst(0xFFFFF000))),
             ),
         ),
         params=(PatternParam("dev_lo", "unsigned int"), PatternParam("dev_hi", "unsigned int")),

@@ -60,6 +60,7 @@ if TYPE_CHECKING:
     from angr.analyses.typehoon.typevars import TypeConstraint, TypeVariable
     from angr.knowledge_plugins.cfg.cfg_model import CFGModel
 
+    from .optimization_passes.expr_op_swapper import OpDescriptor
     from .peephole_optimizations import PeepholeOptimizationExprBase, PeepholeOptimizationStmtBase
     from .structured_codegen.base import BaseStructuredCodeGenerator
 
@@ -165,7 +166,7 @@ class Decompiler(Analysis):
         expr_comments=None,
         stmt_comments=None,
         ite_exprs=None,
-        binop_operators=None,
+        binop_operators: dict[OpDescriptor, ailment.BinaryOpKind] | None = None,
         decompile=True,
         regen_clinic=False,
         inline_functions=None,

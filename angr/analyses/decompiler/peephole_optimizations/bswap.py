@@ -1,7 +1,7 @@
 # pylint:disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Call, Const, Convert, Expression
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, Convert, Expression
 
 from .base import PeepholeOptimizationExprBase
 from .utils import get_expr_shift_left_amount
@@ -22,17 +22,17 @@ class Bswap(PeepholeOptimizationExprBase):
         # rewrite never fires on real code, and the value renders as __ROL__().
         if expr.bits == 16:
             core = None
-            if expr.op == "Rol" and isinstance(expr.operands[1], Const) and expr.operands[1].value == 8:
+            if expr.op == BinaryOpKind.Rol and isinstance(expr.operands[1], Const) and expr.operands[1].value == 8:
                 core = expr.operands[0]
-            elif expr.op == "Or":
+            elif expr.op == BinaryOpKind.Or:
                 a, b = expr.operands
                 for lhs, rhs in ((a, b), (b, a)):
                     if (
                         isinstance(lhs, BinaryOp)
-                        and lhs.op in {"Shl", "Mul"}
+                        and lhs.op in {BinaryOpKind.Shl, BinaryOpKind.Mul}
                         and get_expr_shift_left_amount(lhs) == 8
                         and isinstance(rhs, BinaryOp)
-                        and rhs.op == "Shr"
+                        and rhs.op == BinaryOpKind.Shr
                         and isinstance(rhs.operands[1], Const)
                         and rhs.operands[1].value == 8
                         and lhs.operands[0].likes(rhs.operands[0])
@@ -51,20 +51,20 @@ class Bswap(PeepholeOptimizationExprBase):
         #     0xffff<32>
         #   )
         if (
-            expr.op == "And"
+            expr.op == BinaryOpKind.And
             and len(expr.operands) == 2
             and isinstance(expr.operands[1], Const)
             and expr.operands[1].value == 0xFFFF
         ):
             inner = expr.operands[0]
-            if isinstance(inner, BinaryOp) and inner.op == "Or" and len(inner.operands) == 2:
+            if isinstance(inner, BinaryOp) and inner.op == BinaryOpKind.Or and len(inner.operands) == 2:
                 or_first, or_second = inner.operands[0], inner.operands[1]
                 if (
                     isinstance(or_first, BinaryOp)
-                    and or_first.op == "And"
+                    and or_first.op == BinaryOpKind.And
                     and len(or_first.operands) == 2
                     and isinstance(or_second, BinaryOp)
-                    and or_second.op == "And"
+                    and or_second.op == BinaryOpKind.And
                     and len(or_second.operands) == 2
                 ):
                     r, the_expr = self._match_inner(or_first, or_second)
@@ -82,13 +82,13 @@ class Bswap(PeepholeOptimizationExprBase):
         #   (((Conv(64->32, rax<8>) << 0x8<8>) & 0xff0000<32>) |
         #   (((Conv(64->32, rax<8>) >> 0x8<8>) & 0xff00<32>) |
         #   ((Conv(64->32, rax<8>) >> 0x18<8>) & 0xff<32>))))
-        if expr.op == "Or":
+        if expr.op == BinaryOpKind.Or:
             # fully flatten the expression
             or_pieces = []
             queue = [expr]
             while queue:
                 operand = queue.pop(0)
-                if isinstance(operand, BinaryOp) and operand.op == "Or":
+                if isinstance(operand, BinaryOp) and operand.op == BinaryOpKind.Or:
                     queue.append(operand.operands[0])
                     queue.append(operand.operands[1])
                 else:
@@ -106,16 +106,16 @@ class Bswap(PeepholeOptimizationExprBase):
                 cores = []
                 for piece in or_pieces:
                     if isinstance(piece, BinaryOp):
-                        if piece.op in {"Shl", "Mul"} and isinstance(piece.operands[1], Const):
+                        if piece.op in {BinaryOpKind.Shl, BinaryOpKind.Mul} and isinstance(piece.operands[1], Const):
                             cores.append(piece.operands[0])
                             shift_amount = get_expr_shift_left_amount(piece)
                             shifts.add(("<<", shift_amount, 0xFFFFFFFF))
-                        elif piece.op == "And" and isinstance(piece.operands[1], Const):
+                        elif piece.op == BinaryOpKind.And and isinstance(piece.operands[1], Const):
                             and_amount = piece.operands[1].value
                             and_core = piece.operands[0]
                             if (
                                 isinstance(and_core, BinaryOp)
-                                and and_core.op in {"Shl", "Mul"}
+                                and and_core.op in {BinaryOpKind.Shl, BinaryOpKind.Mul}
                                 and isinstance(and_core.operands[1], Const)
                             ):
                                 cores.append(and_core.operands[0])
@@ -123,7 +123,7 @@ class Bswap(PeepholeOptimizationExprBase):
                                 shifts.add(("<<", shift_amount, and_amount))
                             elif (
                                 isinstance(and_core, BinaryOp)
-                                and and_core.op == "Shr"
+                                and and_core.op == BinaryOpKind.Shr
                                 and isinstance(and_core.operands[1], Const)
                             ):
                                 cores.append(and_core.operands[0])
@@ -164,7 +164,7 @@ class Bswap(PeepholeOptimizationExprBase):
         """One SWAR level: ``Or(Shr(And(e, M), k), And(Shl/Mul(e, k), M))`` -> ``e``.
         Both Or operand orders and both mask-then-shift / shift-then-mask
         spellings of each half are accepted."""
-        if not isinstance(expr, BinaryOp) or expr.op != "Or" or expr.bits != bits:
+        if not isinstance(expr, BinaryOp) or expr.op != BinaryOpKind.Or or expr.bits != bits:
             return None
         mask = cls._swar_mask(k, bits)
 
@@ -172,20 +172,20 @@ class Bswap(PeepholeOptimizationExprBase):
             # the ">> k" half: Shr(And(e, M), k) or And(Shr(e, k), M)
             if not isinstance(e, BinaryOp):
                 return None
-            if e.op == "Shr" and isinstance(e.operands[1], Const) and e.operands[1].value == k:
+            if e.op == BinaryOpKind.Shr and isinstance(e.operands[1], Const) and e.operands[1].value == k:
                 inner = e.operands[0]
                 if (
                     isinstance(inner, BinaryOp)
-                    and inner.op == "And"
+                    and inner.op == BinaryOpKind.And
                     and isinstance(inner.operands[1], Const)
                     and inner.operands[1].value == mask
                 ):
                     return inner.operands[0]
-            if e.op == "And" and isinstance(e.operands[1], Const) and e.operands[1].value == mask:
+            if e.op == BinaryOpKind.And and isinstance(e.operands[1], Const) and e.operands[1].value == mask:
                 inner = e.operands[0]
                 if (
                     isinstance(inner, BinaryOp)
-                    and inner.op == "Shr"
+                    and inner.op == BinaryOpKind.Shr
                     and isinstance(inner.operands[1], Const)
                     and inner.operands[1].value == k
                 ):
@@ -196,19 +196,19 @@ class Bswap(PeepholeOptimizationExprBase):
             # the "<< k" half: And(Shl/Mul(e, k), M) or Shl/Mul(And(e, M >> k), k)
             if not isinstance(e, BinaryOp):
                 return None
-            if e.op == "And" and isinstance(e.operands[1], Const) and e.operands[1].value == mask:
+            if e.op == BinaryOpKind.And and isinstance(e.operands[1], Const) and e.operands[1].value == mask:
                 inner = e.operands[0]
                 if (
                     isinstance(inner, BinaryOp)
-                    and inner.op in {"Shl", "Mul"}
+                    and inner.op in {BinaryOpKind.Shl, BinaryOpKind.Mul}
                     and (get_expr_shift_left_amount(inner) == k)
                 ):
                     return inner.operands[0]
-            if e.op in {"Shl", "Mul"} and get_expr_shift_left_amount(e) == k:
+            if e.op in {BinaryOpKind.Shl, BinaryOpKind.Mul} and get_expr_shift_left_amount(e) == k:
                 inner = e.operands[0]
                 if (
                     isinstance(inner, BinaryOp)
-                    and inner.op == "And"
+                    and inner.op == BinaryOpKind.And
                     and isinstance(inner.operands[1], Const)
                     and inner.operands[1].value == (mask >> k)
                 ):
@@ -260,13 +260,13 @@ class Bswap(PeepholeOptimizationExprBase):
             if (
                 (
                     isinstance(inner_first, BinaryOp)
-                    and inner_first.op in {"Shl", "Mul"}
+                    and inner_first.op in {BinaryOpKind.Shl, BinaryOpKind.Mul}
                     and isinstance(inner_first.operands[1], Const)
                     and get_expr_shift_left_amount(inner_first) == 8
                 )
                 and (
                     isinstance(inner_second, BinaryOp)
-                    and inner_second.op == "Shr"
+                    and inner_second.op == BinaryOpKind.Shr
                     and isinstance(inner_second.operands[1], Const)
                     and inner_second.operands[1].value == 8
                 )
