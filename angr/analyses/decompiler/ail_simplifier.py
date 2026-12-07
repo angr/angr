@@ -836,7 +836,9 @@ class AILSimplifier(Analysis):
                         break
                     narrowed_size = max(narrowed_size, new_size)
                 else:
-                    if narrowed_size < rd.varid_to_vvar[def_vvarid].size:
+                    def_vvar = rd.get_vvar(def_vvarid)
+                    assert def_vvar is not None
+                    if narrowed_size < def_vvar.size:
                         # we can narrow this phi vvar!
                         narrowable_phivarids.add(def_vvarid)
                     else:
@@ -1105,7 +1107,7 @@ class AILSimplifier(Analysis):
             atom = atom_queue.pop(0)
             seen.add(atom)
 
-            expr_and_uses = rd.all_vvar_uses[atom.varid]
+            expr_and_uses = rd.get_vvar_uses_and_exprs(atom.varid)
 
             for expr, loc in set(expr_and_uses):
                 old_block = block_dict.get((loc.block_addr, loc.block_idx))
@@ -1452,7 +1454,7 @@ class AILSimplifier(Analysis):
         blocks_dict = {(node.addr, node.idx): node for node in self.func_graph.nodes()}
         replacements: dict[tuple[int, int], dict[AILCodeLocation, dict[Expression, Expression]]] = defaultdict(dict)
         for vvar_id, (value, bits) in to_replace.items():
-            for expr, use_loc in srda.all_vvar_uses[vvar_id]:
+            for expr, use_loc in srda.get_vvar_uses_and_exprs(vvar_id):
                 if expr is None:
                     continue
                 assert use_loc.block_addr is not None
@@ -1761,7 +1763,7 @@ class AILSimplifier(Analysis):
 
                 # find all uses of this definition
                 # we make a copy of the set since we may touch the set (uses) when replacing expressions
-                all_uses = set(rd.all_vvar_uses[to_replace_def.atom.varid])
+                all_uses = rd.get_vvar_uses_with_expr(to_replace_def.atom)
                 # make sure none of these uses are phi nodes (depends on more than one def)
                 all_uses_with_unique_def = set()
                 for expr_and_use in all_uses:
@@ -2969,7 +2971,7 @@ class AILSimplifier(Analysis):
         """Ids of vvars that hold their function-entry value: no definition in the function, or a phi over such vvars
         only."""
         rd = self._compute_reaching_definitions()
-        livein = {vid for vid, loc in rd.all_vvar_definitions.items() if loc.is_extern}
+        livein = set(rd.extern_vvar_ids())
         # optimistic fixed point so that loop phis over a live-in value qualify
         phis = {
             vid: srcs
