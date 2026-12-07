@@ -9,8 +9,9 @@ from unittest import TestCase
 import networkx
 
 import angr
-from angr.ailment.expression import Call, Phi, VirtualVariable, VirtualVariableCategory
-from angr.ailment.statement import Assignment
+from angr.ailment.block import Block
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Phi, VirtualVariable, VirtualVariableCategory
+from angr.ailment.statement import Assignment, Return
 from angr.analyses.decompiler.clinic import Clinic, ClinicStage
 from angr.analyses.decompiler.decompiler import Decompiler
 from angr.analyses.outliner import Outliner
@@ -323,6 +324,30 @@ class TestOutlinerSSAInvariants(TestCase):
                     f"{sorted(phi_dsts - defined)}"
                 )
         assert checked, "no outline started at a block with phis"
+
+    def test_interface_vvars_are_in_the_order_of_their_ids(self):
+        func, _ = self.graphs["convert"]
+
+        def reg(varid: int) -> VirtualVariable:
+            return VirtualVariable(None, varid, 64, VirtualVariableCategory.REGISTER, oident=16)
+
+        # vvar 21 is used before vvar 3
+        block = Block(
+            func.addr,
+            4,
+            statements=[
+                Assignment(
+                    None, reg(1), BinaryOp(None, BinaryOpKind.Add, [reg(21), reg(3)], False), ins_addr=func.addr
+                ),
+                Return(None, [reg(1)], ins_addr=func.addr + 4),
+            ],
+        )
+        graph = networkx.DiGraph()
+        graph.add_node(block)
+        outliner = Outliner.__new__(Outliner)
+        outliner.project = self.proj
+        interface = outliner.get_interface(graph, func)
+        assert [vvar.varid for vvar in interface] == [3, 21]
 
     def test_call_returns_only_variables_the_region_defines(self):
         """The synthesized call must not become a second definition of a variable
