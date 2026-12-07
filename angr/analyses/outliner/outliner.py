@@ -107,10 +107,12 @@ class Outliner(Analysis):
         srda = SReachingDefinitions(self.project, func, func_graph=g).model
 
         to_kill = defaultdict(set)
+        extern_vvar_ids = set(srda.extern_vvar_ids())
         for phi_var_id, src_var_ids in srda.phivarid_to_varids.items():
-            if all(srda.all_vvar_definitions[src_varid].is_extern for src_varid in src_var_ids):
+            if src_var_ids <= extern_vvar_ids:
                 # remove the phi assignment
-                phi_def_loc = srda.all_vvar_definitions[phi_var_id]
+                phi_def_loc = srda.get_vvar_def_loc(phi_var_id)
+                assert phi_def_loc is not None
                 assert phi_def_loc.block_addr is not None
                 assert phi_def_loc.stmt_idx is not None
                 phi_def_node = self.nodes_dict[(phi_def_loc.block_addr, phi_def_loc.block_idx)]
@@ -146,17 +148,18 @@ class Outliner(Analysis):
 
         # find undefined vvars
         undef_vvars = []
-        for vvar_id, defloc in srda.all_vvar_definitions.items():
-            if defloc.is_extern:
-                # remove undefined vvars that are only ever used in phi assignments
-                use_locs = srda.all_vvar_uses[vvar_id]
-                use_stmts = [
-                    blocks[loc.addr, loc.block_idx].statements[loc.stmt_idx] for _, loc in use_locs if not loc.is_extern
-                ]
-                if vvar_id in entry_fed or not all(is_phi_assignment(stmt) for stmt in use_stmts):
-                    undef_vvars.append(vvar_id)
+        for vvar_id in srda.extern_vvar_ids():
+            # remove undefined vvars that are only ever used in phi assignments
+            use_locs = srda.get_vvar_use_locs(vvar_id)
+            use_stmts = [
+                blocks[loc.addr, loc.block_idx].statements[loc.stmt_idx] for loc in use_locs if not loc.is_extern
+            ]
+            if vvar_id in entry_fed or not all(is_phi_assignment(stmt) for stmt in use_stmts):
+                vvar = srda.get_vvar(vvar_id)
+                assert vvar is not None
+                undef_vvars.append(vvar)
 
-        return [srda.varid_to_vvar[varid] for varid in undef_vvars]
+        return undef_vvars
 
     def _analyze(self):
         node_dict: dict[tuple[int, int], Block] = {(node.addr, node.idx): node for node in self.parent_graph.nodes}
@@ -268,7 +271,11 @@ class Outliner(Analysis):
         owned_frontier_vars = self.frontier_vars & vvars_defined_in_region
         if owned_frontier_vars:
             srda = SReachingDefinitions(self.project, self.parent_func, func_graph=self.parent_graph).model
-            ret_exprs = [srda.varid_to_vvar[idx] for idx in owned_frontier_vars]
+            ret_exprs = []
+            for idx in owned_frontier_vars:
+                vvar = srda.get_vvar(idx)
+                assert vvar is not None
+                ret_exprs.append(vvar)
         else:
             ret_exprs = []
 

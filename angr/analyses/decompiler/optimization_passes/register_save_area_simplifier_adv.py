@@ -97,16 +97,12 @@ class RegisterSaveAreaSimplifierAdvanced(OptimizationPass):
         srda_model: SRDAModel = self._srda.model
         # find all registers that are defined externally and used exactly once
         saved_vvars: set[tuple[int, AILCodeLocation]] = set()
-        for vvar_id, loc in srda_model.all_vvar_definitions.items():
-            # SReachingDefinitions records externally-defined (function live-in) vvars via
-            # AILCodeLocation.make_extern(). These are AILCodeLocation instances (not ExternalCodeLocation), so the
-            # extern check must go through AILCodeLocation.is_extern.
-            if loc.is_extern:
-                uses = srda_model.all_vvar_uses.get(vvar_id, [])
-                if len(uses) == 1:
-                    vvar, used_loc = next(iter(uses))
-                    if vvar is not None and vvar.was_reg:
-                        saved_vvars.add((vvar_id, used_loc))
+        for vvar_id in srda_model.extern_vvar_ids():
+            uses = srda_model.get_vvar_uses_and_exprs(vvar_id)
+            if len(uses) == 1:
+                vvar, used_loc = uses[0]
+                if vvar is not None and vvar.was_reg:
+                    saved_vvars.add((vvar_id, used_loc))
 
         if not saved_vvars:
             return results
@@ -134,7 +130,7 @@ class RegisterSaveAreaSimplifierAdvanced(OptimizationPass):
             ):
                 continue
             stack_vvar = stmt.dst
-            all_stack_vvar_uses = srda_model.all_vvar_uses.get(stack_vvar.varid, [])
+            all_stack_vvar_uses = srda_model.get_vvar_uses_and_exprs(stack_vvar.varid)
             # partition the uses into phi uses and non-phi uses
             stack_vvar_uses = set()
             phi_use_locs: list[AILCodeLocation] = []
@@ -184,7 +180,7 @@ class RegisterSaveAreaSimplifierAdvanced(OptimizationPass):
             phi_stmt = block.statements[loc.stmt_idx]
             if not (isinstance(phi_stmt, Assignment) and isinstance(phi_stmt.dst, VirtualVariable)):
                 return False
-            if srda_model.all_vvar_uses.get(phi_stmt.dst.varid, []):
+            if srda_model.get_vvar_use_locs(phi_stmt.dst.varid):
                 return False
         return True
 
