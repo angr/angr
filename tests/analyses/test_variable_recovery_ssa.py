@@ -23,7 +23,6 @@ from angr.ailment.expression import (
     VirtualVariableCategory,
 )
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Return, SideEffectStatement, Store
-from angr.analyses.variable_recovery.variable_recovery_ssa import VariableIntervals
 from angr.errors import AngrVariableRecoveryError
 from angr.knowledge_plugins.variables.variable_access import VariableAccessSort
 from angr.sim_variable import SimMemoryVariable, SimRegisterVariable, SimStackVariable
@@ -43,7 +42,7 @@ def const(value: int, bits: int = 64) -> Const:
     return Const(None, value, bits)
 
 
-def recover(blocks: list[Block], edges: list[tuple[int, int]], legacy: bool = False, native: bool = True):
+def recover(blocks: list[Block], edges: list[tuple[int, int]], legacy: bool = False):
     proj = angr.load_shellcode(b"\x90" * 0x100, arch="AMD64", load_address=BASE)
     graph = networkx.DiGraph()
     graph.add_nodes_from(blocks)
@@ -53,7 +52,7 @@ def recover(blocks: list[Block], edges: list[tuple[int, int]], legacy: bool = Fa
     if legacy:
         vr = proj.analyses.VariableRecoveryFast(func, func_graph=graph, entry_node_addr=BASE)
     else:
-        vr = proj.analyses.VariableRecoverySSA(func, func_graph=graph, entry_node_addr=BASE, native=native)
+        vr = proj.analyses.VariableRecoverySSA(func, func_graph=graph, entry_node_addr=BASE)
     return vr, vr.variable_manager[BASE]
 
 
@@ -252,108 +251,97 @@ class TestVariableRecoverySSA(unittest.TestCase):
         )
 
 
-def engine_outputs(blocks: list[Block], edges: list[tuple[int, int]], native: bool):
-    vr, manager = recover(blocks, edges, native=native)
-    assert vr.native is native
-    constraints = sorted(repr(c) for c in vr.type_constraints[vr.func_typevar])
-    typevars = sorted((repr(var), sorted(repr(tv) for tv in tvs)) for var, tvs in vr.var_to_typevars.items())
-    accesses = sorted(
-        repr((var, access.access_type, access.location, access.offset, access.atom_hash))
-        for var in manager.get_variables()
-        for access in manager.get_variable_accesses(var)
-    )
-    return constraints, typevars, accesses, vr.tv_manager._counter
+def type_constraints_of(vr) -> list[str]:
+    return sorted(repr(c) for c in vr.type_constraints[vr.func_typevar])
 
 
-class TestNativeEngine(unittest.TestCase):
-    """
-    The native engine and the Python engine of VariableRecoverySSA must produce the same type constraints and the same
-    variable accesses.
-    """
-
+class TestTypeConstraints(unittest.TestCase):
     def test_loop_with_phi(self):
-        def build():
-            v0, v1, v2 = reg_vvar(0), reg_vvar(1), reg_vvar(2)
-            return [
-                Block(BASE, 1, statements=[Assignment(0, v0, const(0)), Jump(1, const(BASE + 0x10))]),
-                Block(
-                    BASE + 0x10,
-                    1,
-                    statements=[
-                        Assignment(0, v1, Phi(None, 64, [((BASE, 0), v0), ((BASE + 0x10, 0), v2)])),
-                        Assignment(1, v2, BinaryOp(None, "Add", [v1, const(1)], bits=64)),
-                        ConditionalJump(
-                            2, BinaryOp(None, "CmpLT", [v2, const(10)], bits=1), const(BASE + 0x10), const(BASE + 0x20)
-                        ),
-                    ],
-                ),
-                Block(BASE + 0x20, 1, statements=[Return(0, [v2])]),
-            ]
+        v0, v1, v2 = reg_vvar(0), reg_vvar(1), reg_vvar(2)
+        blocks = [
+            Block(BASE, 1, statements=[Assignment(0, v0, const(0)), Jump(1, const(BASE + 0x10))]),
+            Block(
+                BASE + 0x10,
+                1,
+                statements=[
+                    Assignment(0, v1, Phi(None, 64, [((BASE, 0), v0), ((BASE + 0x10, 0), v2)])),
+                    Assignment(1, v2, BinaryOp(None, "Add", [v1, const(1)], bits=64)),
+                    ConditionalJump(
+                        2, BinaryOp(None, "CmpLT", [v2, const(10)], bits=1), const(BASE + 0x10), const(BASE + 0x20)
+                    ),
+                ],
+            ),
+            Block(BASE + 0x20, 1, statements=[Return(0, [v2])]),
+        ]
 
-        edges = [(0, 1), (1, 1), (1, 2)]
-        assert engine_outputs(build(), edges, True) == engine_outputs(build(), edges, False)
+        vr, _ = recover(blocks, [(0, 1), (1, 1), (1, 2)])
+        assert type_constraints_of(vr) == [
+            "tv_400000_01 <: int64",
+            "tv_400000_01 == tv_400000_02",
+            "tv_400000_02 <: int64",
+            "tv_400000_03 <: tv_400000_02",
+            "tv_400000_03 <: tv_400000_04",
+            "tv_400000_03 <: tv_400000_04.+1",
+            "tv_400000_04 <: int64",
+            "tv_400000_04.+1 <: tv_400000_04.+1",
+            "tv_400000_04.+1 == tv_400000_06",
+            "tv_400000_05 <: int64",
+            "tv_400000_06 <: int64",
+        ]
 
     def test_memory_accesses(self):
-        def build():
-            v0, v1, v2 = reg_vvar(0), reg_vvar(1), reg_vvar(2, bits=32)
-            s0 = stack_vvar(3, -0x18)
-            return [
-                Block(
-                    BASE,
-                    1,
-                    statements=[
-                        Assignment(0, v0, Load(None, const(BASE + 0x80), 8, "Iend_LE")),
-                        Assignment(1, s0, BinaryOp(None, "Add", [v0, const(0x10)], bits=64)),
-                        Assignment(2, v1, Load(None, s0, 8, "Iend_LE")),
-                        Assignment(3, v2, Convert(None, 64, 32, False, v1)),
-                        Store(4, BinaryOp(None, "Add", [v0, const(8)], bits=64), v2, 4, "Iend_LE"),
-                        Store(5, const(BASE + 0x90), v1, 8, "Iend_LE"),
-                        Return(6, [v2]),
-                    ],
-                ),
-            ]
+        v0, v1, v2 = reg_vvar(0), reg_vvar(1), reg_vvar(2, bits=32)
+        s0 = stack_vvar(3, -0x18)
+        blocks = [
+            Block(
+                BASE,
+                1,
+                statements=[
+                    Assignment(0, v0, Load(None, const(BASE + 0x80), 8, "Iend_LE")),
+                    Assignment(1, s0, BinaryOp(None, "Add", [v0, const(0x10)], bits=64)),
+                    Assignment(2, v1, Load(None, s0, 8, "Iend_LE")),
+                    Assignment(3, v2, Convert(None, 64, 32, False, v1)),
+                    Store(4, BinaryOp(None, "Add", [v0, const(8)], bits=64), v2, 4, "Iend_LE"),
+                    Store(5, const(BASE + 0x90), v1, 8, "Iend_LE"),
+                    Return(6, [v2]),
+                ],
+            ),
+        ]
 
-        assert engine_outputs(build(), [], True) == engine_outputs(build(), [], False)
-
-    def test_python_engine_is_used_for_a_manager_with_records(self):
-        v0 = reg_vvar(0)
-        blocks = [Block(BASE, 1, statements=[Assignment(0, v0, const(0)), Return(1, [v0])])]
         vr, _ = recover(blocks, [])
-        assert vr.native
-        again = vr.project.analyses.VariableRecoverySSA(vr.function, func_graph=vr.func_graph, entry_node_addr=BASE)
-        assert not again.native
+        assert type_constraints_of(vr) == [
+            "tv_400000_01.load.<64 bits>@0 <: TOP",
+            "tv_400000_01.load.<64 bits>@0 <: int64",
+            "tv_400000_01.load.<64 bits>@0.+16 <: tv_400000_01.load.<64 bits>@0.+16",
+            "tv_400000_01.load.<64 bits>@0.load.<64 bits>@16 <: TOP",
+            "tv_400000_01.load.<64 bits>@0.load.<64 bits>@16 <: tv_400000_09.store.<64 bits>@0",
+            "tv_400000_01.load.<64 bits>@0.load.<64 bits>@16.conv(32) <: int32",
+            "tv_400000_01.load.<64 bits>@0.store.<32 bits>@8 <: tv_400000_01.load.<64 bits>@0.load.<64 bits>@16.conv(32)",
+            "tv_400000_03 <: int64",
+            "tv_400000_06 <: int64",
+            "tv_400000_09.store.<64 bits>@0 <: TOP",
+        ]
 
+    def test_second_run_reuses_the_variables_of_the_manager(self):
+        v0, v1 = reg_vvar(0), reg_vvar(1)
+        blocks = [
+            Block(
+                BASE,
+                1,
+                statements=[
+                    Assignment(0, v0, const(0)),
+                    Assignment(1, v1, BinaryOp(None, "Add", [v0, const(1)], bits=64)),
+                    Return(2, [v1]),
+                ],
+            )
+        ]
+        vr, manager = recover(blocks, [])
+        variables = set(manager.get_variables())
+        first = variable_of(manager, blocks[0], 0, v0)
 
-class TestVariableIntervals(unittest.TestCase):
-    def test_load_requires_full_coverage(self):
-        a = (0, SimStackVariable(0, 4, ident="a"))
-        b = (0, SimStackVariable(4, 4, ident="b"))
-        intervals = VariableIntervals()
-        intervals.store(0, 4, (a,))
-        assert intervals.load(0, 4) == [a]
-        assert intervals.load(1, 2) == [a]
-        assert intervals.load(0, 8) is None
-        assert intervals.load(4, 4) is None
-
-        intervals.store(4, 4, (b,))
-        assert intervals.load(0, 8) == [a, b]
-        intervals.store(12, 4, (b,))
-        assert intervals.load(4, 12) is None
-
-    def test_store_splits_overlapped_intervals(self):
-        a = (0, SimStackVariable(0, 8, ident="a"))
-        b = (0, SimStackVariable(2, 1, ident="b"))
-        c = (0, SimStackVariable(-4, 16, ident="c"))
-        intervals = VariableIntervals()
-        intervals.store(0, 8, (a,))
-        intervals.store(2, 1, (b,))
-        assert intervals.load(0, 2) == [a]
-        assert intervals.load(2, 1) == [b]
-        assert intervals.load(3, 5) == [a]
-        assert intervals.load(0, 8) == [a, b]
-
-        intervals.store(-4, 16, (c,))
-        assert intervals.load(0, 8) == [c]
+        vr.project.analyses.VariableRecoverySSA(vr.function, func_graph=vr.func_graph, entry_node_addr=BASE)
+        assert set(manager.get_variables()) == variables
+        assert variable_of(manager, blocks[0], 0, v0) is first
 
 
 if __name__ == "__main__":

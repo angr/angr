@@ -35,6 +35,7 @@ from angr.knowledge_plugins import Function
 from angr.knowledge_plugins.key_definitions import atoms
 from angr.rust.typehoon.translator import RustTypeTranslator
 from angr.sim_variable import (
+    SimComboRegisterVariable,
     SimRegisterVariable,
     SimStackVariable,
     SimVariable,
@@ -468,7 +469,9 @@ class VariableRecoveryFast(ForwardAnalysis, VariableRecoveryBase):  # pylint:dis
             ret_addr_var = self._return_address_variable()
             ret_addr = claripy.BVS("ret_addr", self.project.arch.bits)
             ret_addr = state.annotate_with_variables(ret_addr, [(0, ret_addr_var)])
-            state.stack_store(ret_addr_var.offset, ret_addr, endness=self.project.arch.memory_endness)
+            state.stack_region.store(
+                state.stack_addr_from_offset(ret_addr_var.offset), ret_addr, endness=self.project.arch.memory_endness
+            )
             internal_manager.add_variable("stack", ret_addr_var.offset, ret_addr_var)
 
         if self.project.arch.name.startswith("MIPS"):
@@ -481,7 +484,33 @@ class VariableRecoveryFast(ForwardAnalysis, VariableRecoveryBase):  # pylint:dis
                 state.register_region.store(t9_offset, claripy.BVV(node.addr, t9_size * 8))
 
         if self._func_arg_vvars:
-            self._seed_argument_vvars(state, self._ail_engine.vvar_region, self._func_arg_vvars)
+            for arg_vvar, arg in self._func_arg_vvars.values():
+                if isinstance(arg, SimRegisterVariable):
+                    v = claripy.BVS("reg_arg", arg.bits)
+                    v = state.annotate_with_variables(v, [(0, arg)])
+                    arg_vvar_id = arg_vvar.varid
+                    if self.vvar_to_vvar:
+                        arg_vvar_id = self.vvar_to_vvar.get(arg_vvar_id, arg_vvar_id)
+                    self._ail_engine.vvar_region[arg_vvar_id] = v
+                    internal_manager.add_variable("register", arg.reg, arg)
+                elif isinstance(arg, SimStackVariable):
+                    v = claripy.BVS("stack_arg", arg.bits)
+                    v = state.annotate_with_variables(v, [(0, arg)])
+                    arg_vvar_id = arg_vvar.varid
+                    if self.vvar_to_vvar:
+                        arg_vvar_id = self.vvar_to_vvar.get(arg_vvar_id, arg_vvar_id)
+                    self._ail_engine.vvar_region[arg_vvar_id] = v
+                    internal_manager.add_variable("stack", arg.offset, arg)
+                elif isinstance(arg, SimComboRegisterVariable):
+                    v = claripy.BVS("combo_reg_arg", arg.bits)
+                    v = state.annotate_with_variables(v, [(0, arg)])
+                    arg_vvar_id = arg_vvar.varid
+                    if self.vvar_to_vvar:
+                        arg_vvar_id = self.vvar_to_vvar.get(arg_vvar_id, arg_vvar_id)
+                    self._ail_engine.vvar_region[arg_vvar_id] = v
+                    internal_manager.add_variable("register", arg.reg_offsets[0], arg)
+                else:
+                    raise TypeError(f"Unsupported function argument type {type(arg)}")
         elif self._func_args:
             for arg in self._func_args:
                 if isinstance(arg, SimRegisterVariable):

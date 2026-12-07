@@ -364,8 +364,8 @@ class NativeEngineSupport:
                 return typeconsts.TopType()
             return py_consts[value]
 
-        # The Python engine creates one object each time it derives a type variable. Typehoon sorts type variables by
-        # their identifiers, so we create the objects in the same order.
+        # Typehoon sorts type variables by their identifiers, so we create one object for each derivation of a type
+        # variable in the order of the derivations.
         used = {t[2]: t[1] for _, types in constraints for t in types if t[0] == 1}
         used.update((t[2], t[1]) for _, all_tvs, last in var_tvs for t in (*all_tvs, last) if t[0] == 1)
         used.update((t[2], t[1]) for _, t in stack_offset_tvs if t[0] == 1)

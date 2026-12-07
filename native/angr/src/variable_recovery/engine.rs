@@ -889,6 +889,27 @@ impl<'py> Engine<'py> {
         Ok(entries.clone())
     }
 
+    /// Add a variable that the variable manager of the function already has at a statement.
+    pub fn import_record(
+        &mut self,
+        block: usize,
+        stmt_idx: usize,
+        atom_hash: Option<u32>,
+        var: VarId,
+        offset: Option<i64>,
+    ) {
+        let b = &self.blocks[block];
+        let key = (b.addr, b.idx, stmt_idx);
+        let entry = (var, offset);
+        let entries = match atom_hash {
+            Some(hash) => self.atom_vars.entry((key, hash)).or_default(),
+            None => self.stmt_vars.entry(key).or_default(),
+        };
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+
     pub fn fm_add_variable(&mut self, sort: u8, start: i64, var: VarId) -> PyResult<()> {
         self.ops.append((0u8, sort, start, self.var_py(var)))
     }

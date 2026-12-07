@@ -181,6 +181,9 @@ impl<'py> Engine<'py> {
 /// :param successors:  The indices of the successors of each block.
 /// :param flags:       For each block, whether VariableRecoveryFast visited the block twice, and whether the function
 ///                     entry reaches the block.
+/// :param records:     The variables that the variable manager of the function already has at statements. Each record
+///                     has the index of the block, the index of the statement, the hash of the atom, the variable and
+///                     the offset.
 #[pyfunction]
 #[expect(clippy::too_many_arguments, clippy::type_complexity)]
 fn run<'py>(
@@ -211,6 +214,7 @@ fn run<'py>(
     stack_region_vars: Vec<(i64, Bound<'py, PyAny>, i64)>,
     counters: (u32, u32, u32),
     tv_counter: u32,
+    records: Vec<(usize, usize, Option<u32>, Bound<'py, PyAny>, Option<i64>)>,
 ) -> PyResult<Bound<'py, PyTuple>> {
     let cfg = Config {
         bits: config.1,
@@ -255,6 +259,12 @@ fn run<'py>(
         counters,
         tv_counter,
     )?;
+
+    // TODO: This is unnecessary once we port VariableManagerInternal into Rust.
+    for (block, stmt_idx, atom_hash, var, offset) in &records {
+        let var = engine.import_var(var)?;
+        engine.import_record(*block, *stmt_idx, *atom_hash, var, *offset);
+    }
 
     for (varid, lifted) in &type_hints {
         let (ty, type_flags) = engine.import_ty(lifted)?;
