@@ -440,9 +440,9 @@ class SRDAView(VVarLocator):
         self._blocks_by_key: dict[tuple[int, int], Block] | None = None
 
     def get_vvar_value(self, vvar: VirtualVariable) -> Expression | None:
-        if vvar.varid not in self.model.all_vvar_definitions:
+        codeloc = self.model.get_vvar_def_loc(vvar.varid)
+        if codeloc is None:
             return None
-        codeloc = self.model.all_vvar_definitions[vvar.varid]
 
         for block in self.model.func_graph:
             if block.addr == codeloc.block_addr and block.idx == codeloc.block_idx:
@@ -553,9 +553,9 @@ class SRDAView(VVarLocator):
         forward path which starts the entry block with an empty register map.
         """
         arch = self.model.arch
-        if self.model.uses_defs is not None:
-            # the definitions are those of the blocks the model was populated from
-            return self.model.uses_defs.block_reg_defs(lambda reg_offset, size: get_reg_offset_base(reg_offset, arch))
+        sites = self.model.current_sites
+        if sites is not None:
+            return sites.block_reg_defs(lambda reg_offset, size: get_reg_offset_base(reg_offset, arch))
         tmp: dict[tuple[int, int], dict[tuple[int, int], tuple[int, int]]] = defaultdict(dict)
         for vid, defloc in self.model.all_vvar_definitions.items():
             if defloc.is_extern:
