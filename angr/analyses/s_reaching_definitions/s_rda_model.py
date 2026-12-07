@@ -59,6 +59,8 @@ class SRDAModel:
         self.current_sites: UsesDefs | None = None
         # IDs of the vvars that have implicit uses
         self.implicit_use_ids: set[int] = set()
+        # The implicit uses, each as (vvar ID, block addr, block idx, statement idx)
+        self.implicit_uses: list[tuple[int, int, int, int]] = []
         # the by-location indexes. None after populate_model: they are then built from all_vvar_uses and
         # all_vvar_definitions when first asked for
         self._vvar_uses_by_loc: dict[AILCodeLocation, list[int]] | None = {}
@@ -112,6 +114,8 @@ class SRDAModel:
         self.all_vvar_uses[vvar_id].append((expr, loc))
         if expr is None:
             self.implicit_use_ids.add(vvar_id)
+            if loc.block_addr is not None and loc.block_idx is not None and loc.stmt_idx is not None:
+                self.implicit_uses.append((vvar_id, loc.block_addr, loc.block_idx, loc.stmt_idx))
         by_loc = self._vvar_uses_by_loc
         if by_loc is None:
             self._late_vvar_uses.append((vvar_id, loc))
@@ -139,11 +143,14 @@ class SRDAModel:
             uses.remove((None, loc))
             if not uses:
                 del self.all_vvar_uses[vvar_id]
+            if loc.block_addr is not None and loc.block_idx is not None and loc.stmt_idx is not None:
+                self.implicit_uses.remove((vvar_id, loc.block_addr, loc.block_idx, loc.stmt_idx))
             vvar_ids = by_loc[loc]
             vvar_ids.remove(vvar_id)
             if not vvar_ids:
                 del by_loc[loc]
         self.call_implicit_uses = []
+        self.implicit_use_ids = {use[0] for use in self.implicit_uses}
 
     def add_vvar_def(self, vvar_id: int, loc: AILCodeLocation) -> None:
         """
@@ -290,11 +297,14 @@ class SRDAModel:
             if vid not in self.all_vvar_definitions:
                 self.varid_to_vvar[vid] = expr
                 self.add_vvar_def(vid, AILCodeLocation.make_extern(vid))
-        for vid in [
+        dropped = [
             vid
             for vid, loc in self.all_vvar_definitions.items()
             if loc.is_extern and vid not in func_arg_ids and vid not in explicit_use_repr
-        ]:
+        ]
+        if dropped and self.implicit_use_ids.intersection(dropped):
+            self.implicit_uses = [use for use in self.implicit_uses if use[0] not in dropped]
+        for vid in dropped:
             self.varid_to_vvar.pop(vid, None)
             self.remove_vvar_def(vid)
             self.all_vvar_uses.pop(vid, None)
