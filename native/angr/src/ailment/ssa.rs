@@ -155,6 +155,138 @@ struct Raw {
 /// ``angr.analyses.decompiler.block_walkers.PURE_INTRINSIC_CALLS``
 const PURE_INTRINSIC_CALLS: [&str; 1] = ["__fxam"];
 
+/// Port of ``HasCallExprWalker.walk_statement``.
+fn stmt_has_call(stmt: &AilStatement) -> bool {
+    let target = |t: &CFGTarget| matches!(t, CFGTarget::Expr(e) if expr_has_call(e));
+    match &stmt.inner {
+        StmtInner::SideEffectStatement { .. } => true,
+        StmtInner::Assignment { dst, src } | StmtInner::WeakAssignment { dst, src } => {
+            expr_has_call(dst) || expr_has_call(src)
+        }
+        StmtInner::CAS {
+            addr,
+            data_lo,
+            data_hi,
+            expd_lo,
+            expd_hi,
+            old_lo,
+            old_hi,
+            ..
+        } => [
+            Some(addr),
+            Some(data_lo),
+            data_hi.as_ref(),
+            Some(expd_lo),
+            expd_hi.as_ref(),
+            Some(old_lo),
+            old_hi.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|e| expr_has_call(e)),
+        StmtInner::Store {
+            addr, data, guard, ..
+        } => {
+            expr_has_call(addr)
+                || expr_has_call(data)
+                || guard.as_ref().is_some_and(|g| expr_has_call(g))
+        }
+        StmtInner::Jump { target: t, .. } => target(t),
+        StmtInner::ConditionalJump {
+            condition,
+            true_target,
+            false_target,
+            ..
+        } => {
+            expr_has_call(condition)
+                || true_target.as_ref().is_some_and(target)
+                || false_target.as_ref().is_some_and(target)
+        }
+        StmtInner::Return { ret_exprs } => ret_exprs.iter().any(expr_has_call),
+        StmtInner::DirtyStatement { dirty } => expr_has_call(dirty),
+        StmtInner::Label { .. }
+        | StmtInner::NoOp
+        | StmtInner::IncompleteSwitchCaseHeadStatement { .. } => false,
+    }
+}
+
+/// Port of ``HasCallExprWalker.walk_expression``: the default viewer traversal, stopping at the first call.
+fn expr_has_call(e: &AilExpression) -> bool {
+    match &e.inner {
+        ExprInner::Call { target, args, .. } => {
+            match target {
+                CFGTarget::Symbol(name) if PURE_INTRINSIC_CALLS.contains(&name.as_str()) => {}
+                _ => return true,
+            }
+            args.as_ref().is_some_and(|a| a.iter().any(expr_has_call))
+        }
+        ExprInner::FunctionLikeMacro { .. } => true,
+        ExprInner::Const { .. }
+        | ExprInner::Tmp { .. }
+        | ExprInner::Register { .. }
+        | ExprInner::VirtualVariable { .. }
+        | ExprInner::StringLiteral { .. }
+        | ExprInner::BasePointerOffset { .. }
+        | ExprInner::StackBaseOffset { .. }
+        | ExprInner::Macro { .. }
+        | ExprInner::Let { .. } => false,
+        ExprInner::ComboRegister { registers } => registers.iter().any(expr_has_call),
+        ExprInner::Phi { src_and_vvars } => src_and_vvars
+            .iter()
+            .any(|entry| entry.vvar.as_ref().is_some_and(|v| expr_has_call(v))),
+        ExprInner::UnaryOp { operand, .. }
+        | ExprInner::Convert { operand, .. }
+        | ExprInner::Reinterpret { operand, .. } => expr_has_call(operand),
+        ExprInner::BinaryOp { operands, .. } => {
+            expr_has_call(&operands[0]) || expr_has_call(&operands[1])
+        }
+        ExprInner::Load { addr, .. } => expr_has_call(addr),
+        ExprInner::DirtyExpression(d) => {
+            d.operands.iter().any(expr_has_call)
+                || d.guard.as_ref().is_some_and(|g| expr_has_call(g))
+        }
+        ExprInner::VEXCCallExpression { operands, .. } => operands.iter().any(expr_has_call),
+        ExprInner::MultiStatementExpression { stmts, expr } => {
+            stmts.iter().any(stmt_has_call) || expr_has_call(expr)
+        }
+        ExprInner::Struct(s) => s.fields.values().any(|f| expr_has_call(f)),
+        ExprInner::RustEnum { fields, .. } => fields.iter().any(|f| expr_has_call(f)),
+        ExprInner::Array { elements } => elements.iter().any(|f| expr_has_call(f)),
+        ExprInner::ITE {
+            cond,
+            iftrue,
+            iffalse,
+        } => expr_has_call(cond) || expr_has_call(iftrue) || expr_has_call(iffalse),
+        ExprInner::Extract { base, offset, .. } => expr_has_call(base) || expr_has_call(offset),
+        ExprInner::Insert {
+            base,
+            offset,
+            value,
+            ..
+        } => expr_has_call(base) || expr_has_call(offset) || expr_has_call(value),
+        ExprInner::IRegister { reg_offset, .. } => expr_has_call(reg_offset),
+    }
+}
+
+/// Port of ``_is_flags_read_expr``: computed only from constants and argless ``__readeflags()`` calls.
+fn is_flags_read(e: &AilExpression) -> bool {
+    match &e.inner {
+        ExprInner::Call { target, args, .. } => {
+            matches!(target, CFGTarget::Symbol(name) if name == "__readeflags")
+                && args.as_ref().is_none_or(|a| a.is_empty())
+        }
+        ExprInner::Convert { operand, .. } | ExprInner::UnaryOp { operand, .. } => {
+            is_flags_read(operand)
+        }
+        ExprInner::BinaryOp { operands, .. } => {
+            let is_const = |op: &AilExpression| matches!(op.inner, ExprInner::Const { .. });
+            operands.iter().all(|op| is_const(op) || is_flags_read(op))
+                && !operands.iter().all(|op| is_const(op))
+        }
+        _ => false,
+    }
+}
+
 /// Port of ``VVarAndTmpUsesCollector``: explicit vvar uses (skipped inside nested ``MultiStatementExpression``
 /// statements, where the Python walker has no block) and tmp uses.
 struct Uses<'py> {
@@ -162,15 +294,10 @@ struct Uses<'py> {
     vvar_uses: Vec<VVarSite>,
     tmp_uses: Vec<TmpSite>,
     phi_dst_varid: Option<i64>,
-    /// set by what ``HasCallExprWalker`` stops at; the caller resets it per statement
-    has_call: bool,
 }
 
 impl Uses<'_> {
     fn stmt(&mut self, stmt_idx: usize, stmt: &AilStatement, in_block: bool) {
-        if matches!(stmt.inner, StmtInner::SideEffectStatement { .. }) {
-            self.has_call = true;
-        }
         match &stmt.inner {
             StmtInner::Assignment { dst, src } => {
                 let prev = self.phi_dst_varid;
@@ -251,16 +378,6 @@ impl Uses<'_> {
     }
 
     fn expr(&mut self, e: &AilExpression, stmt_idx: usize, in_block: bool) {
-        match &e.inner {
-            ExprInner::Call { target, .. } => {
-                if !matches!(target, CFGTarget::Symbol(name) if PURE_INTRINSIC_CALLS.contains(&name.as_str()))
-                {
-                    self.has_call = true;
-                }
-            }
-            ExprInner::FunctionLikeMacro { .. } => self.has_call = true,
-            _ => {}
-        }
         if tag_truthy(self.py, &e.header.tags, &TagKey::ExtraDef) {
             return;
         }
@@ -716,6 +833,10 @@ pub struct BlockDefUse {
     assign_dsts: Vec<Option<i64>>,
     /// per statement: whether ``HasCallExprWalker`` finds a call in it
     has_call: Vec<bool>,
+    /// per statement: whether dead assignment removal keeps it for its side effects
+    has_effects: Vec<bool>,
+    /// per statement: the stack offset of the stack vvar an ``Assignment`` copies
+    stack_copy_srcs: Vec<Option<i64>>,
     /// destinations of the assignments of a dirty expression or a ccall to a register or tmp vvar
     dirty_dsts: Vec<i64>,
 }
@@ -795,29 +916,53 @@ fn scan_block(
         vvar_uses: Vec::new(),
         tmp_uses: Vec::new(),
         phi_dst_varid: None,
-        has_call: false,
     };
     let cacheable = version != 0;
     let mut ins_addrs: Vec<Option<i64>> = Vec::with_capacity(stmts.len());
     let mut argless_calls = Vec::new();
     let mut assign_dsts: Vec<Option<i64>> = Vec::with_capacity(stmts.len());
     let mut has_call: Vec<bool> = Vec::with_capacity(stmts.len());
+    let mut has_effects: Vec<bool> = Vec::with_capacity(stmts.len());
+    let mut stack_copy_srcs: Vec<Option<i64>> = Vec::with_capacity(stmts.len());
     let mut dirty_dsts = Vec::new();
     for (stmt_idx, item) in stmts.iter().enumerate() {
         let Ok(cell) = item.cast::<Statement>() else {
             ins_addrs.push(None);
             assign_dsts.push(None);
             has_call.push(false);
+            has_effects.push(false);
+            stack_copy_srcs.push(None);
             continue;
         };
         let guard = cell.borrow();
         let stmt = &guard.stmt;
         ins_addrs.push(stmt.header.tags.ins_addr);
         stmt_defs(py, &mut raw, stmt_idx, stmt)?;
-        uses.has_call = false;
         uses.stmt(stmt_idx, stmt, true);
-        has_call.push(uses.has_call);
+        let stmt_has_call = stmt_has_call(stmt);
+        has_call.push(stmt_has_call);
         let mut assign_dst = None;
+        let mut stack_copy_src = None;
+        let mut flags_read = false;
+        if let StmtInner::Assignment { src, .. } = &stmt.inner {
+            flags_read = is_flags_read(src);
+            if let ExprInner::VirtualVariable {
+                category: VirtualVariableCategory::Stack,
+                oident: OIdent::Int(offset),
+                ..
+            } = &src.inner
+            {
+                stack_copy_src = Some(*offset);
+            }
+        }
+        stack_copy_srcs.push(stack_copy_src);
+        has_effects.push(
+            (stmt_has_call && !flags_read)
+                || matches!(
+                    stmt.inner,
+                    StmtInner::SideEffectStatement { .. } | StmtInner::DirtyStatement { .. }
+                ),
+        );
         if let StmtInner::Assignment { dst, src } = &stmt.inner
             && let ExprInner::VirtualVariable {
                 varid, category, ..
@@ -867,6 +1012,8 @@ fn scan_block(
             argless_calls,
             assign_dsts,
             has_call,
+            has_effects,
+            stack_copy_srcs,
             dirty_dsts,
         },
         cacheable,
@@ -1131,6 +1278,230 @@ impl UsesDefs {
     }
 }
 
+impl UsesDefs {
+    /// Port of ``AILSimplifier._find_cyclic_dependent_phis_and_dirty_vvars``: the vvars of every cycle of phi,
+    /// dirty/ccall and call-free register assignments that nothing outside the cycle uses. ``is_dead`` tells the
+    /// varids to leave out, ``has_implicit_use`` the varids that are used without an expression.
+    fn cyclic_vvars(
+        &self,
+        is_dead: &mut dyn FnMut(i64) -> PyResult<bool>,
+        has_implicit_use: &dyn Fn(i64) -> PyResult<bool>,
+    ) -> PyResult<Vec<i64>> {
+        let was_reg = |varid: i64| -> bool {
+            self.defs.get(&varid).is_some_and(|(bi, i)| {
+                matches!(
+                    self.blocks[*bi as usize].vvar_defs[*i as usize].expr.inner,
+                    ExprInner::VirtualVariable {
+                        category: VirtualVariableCategory::Register,
+                        ..
+                    }
+                )
+            })
+        };
+
+        // node ids: an index into ``nodes``; node 0 stands for a use that is not an assignment to a vvar
+        const OTHER: u32 = 0;
+        let mut nodes: Vec<i64> = vec![-1];
+        let mut node_of: HashMap<i64, u32> = HashMap::new();
+        // successors of the nodes that have a "used by" set; None for the others
+        let mut succs: Vec<Option<Vec<u32>>> = vec![None];
+        let mut in_roots: Vec<bool> = vec![false];
+        let mut node = |varid: i64,
+                        nodes: &mut Vec<i64>,
+                        succs: &mut Vec<Option<Vec<u32>>>,
+                        in_roots: &mut Vec<bool>|
+         -> u32 {
+            *node_of.entry(varid).or_insert_with(|| {
+                nodes.push(varid);
+                succs.push(None);
+                in_roots.push(false);
+                (nodes.len() - 1) as u32
+            })
+        };
+
+        // phi and dirty vvars that are alive
+        let mut phi_srcs: HashMap<i64, &Vec<Option<i64>>> = HashMap::new();
+        let mut roots: Vec<i64> = Vec::new();
+        for du in &self.blocks {
+            for (dst, srcs) in &du.phis {
+                if phi_srcs.insert(*dst, srcs).is_none() {
+                    roots.push(*dst);
+                }
+            }
+        }
+        for du in &self.blocks {
+            for dst in &du.dirty_dsts {
+                if !phi_srcs.contains_key(dst) {
+                    roots.push(*dst);
+                }
+            }
+        }
+
+        // the "used by" set of a vvar, as nodes: the destinations of the assignments that use it
+        macro_rules! used_by {
+            ($varid:expr) => {{
+                let varid: i64 = $varid;
+                let mut out: Vec<u32> = Vec::new();
+                if has_implicit_use(varid)? {
+                    out.push(OTHER);
+                }
+                if let Some(sites) = self.uses.get(&varid) {
+                    for (bi, i) in sites {
+                        let du = &self.blocks[*bi as usize];
+                        match du.assign_dsts[du.vvar_uses[*i as usize].stmt_idx] {
+                            Some(dst) => {
+                                if !is_dead(dst)? {
+                                    let n = node(dst, &mut nodes, &mut succs, &mut in_roots);
+                                    out.push(n);
+                                }
+                            }
+                            None => out.push(OTHER),
+                        }
+                    }
+                }
+                out
+            }};
+        }
+
+        let mut worklist: Vec<u32> = Vec::new();
+        for root in &roots {
+            if is_dead(*root)? {
+                continue;
+            }
+            let n = node(*root, &mut nodes, &mut succs, &mut in_roots);
+            in_roots[n as usize] = true;
+            if succs[n as usize].is_none() {
+                let used_by = used_by!(*root);
+                worklist.extend_from_slice(&used_by);
+                succs[n as usize] = Some(used_by);
+            }
+            let Some(srcs) = phi_srcs.get(root) else {
+                continue;
+            };
+            for src in srcs.iter().flatten() {
+                if is_dead(*src)? {
+                    continue;
+                }
+                let m = node(*src, &mut nodes, &mut succs, &mut in_roots);
+                if succs[m as usize].is_none() {
+                    let used_by = used_by!(*src);
+                    worklist.extend_from_slice(&used_by);
+                    succs[m as usize] = Some(used_by);
+                }
+                succs[m as usize].as_mut().expect("just set").push(n);
+            }
+        }
+
+        // close the cycles that pass through register assignments without calls
+        while let Some(n) = worklist.pop() {
+            if n == OTHER || succs[n as usize].is_some() {
+                continue;
+            }
+            let varid = nodes[n as usize];
+            let Some((bi, i)) = self.defs.get(&varid) else {
+                continue;
+            };
+            let du = &self.blocks[*bi as usize];
+            let site = &du.vvar_defs[*i as usize];
+            let is_reg = matches!(
+                site.expr.inner,
+                ExprInner::VirtualVariable {
+                    category: VirtualVariableCategory::Register,
+                    ..
+                }
+            );
+            if !is_reg || du.has_call[site.stmt_idx] {
+                continue;
+            }
+            let used_by = used_by!(varid);
+            worklist.extend_from_slice(&used_by);
+            succs[n as usize] = Some(used_by);
+        }
+
+        // Tarjan's algorithm, iterative
+        const UNSEEN: u32 = u32::MAX;
+        let n_nodes = nodes.len();
+        let mut index = vec![UNSEEN; n_nodes];
+        let mut lowlink = vec![0u32; n_nodes];
+        let mut on_stack = vec![false; n_nodes];
+        let mut scc_of = vec![UNSEEN; n_nodes];
+        let mut stack: Vec<u32> = Vec::new();
+        let mut work: Vec<(u32, usize)> = Vec::new();
+        let mut counter = 0u32;
+        let mut scc_count = 0u32;
+        let mut out: Vec<i64> = Vec::new();
+        let no_succs: Vec<u32> = Vec::new();
+        for start in 0..n_nodes as u32 {
+            if index[start as usize] != UNSEEN {
+                continue;
+            }
+            index[start as usize] = counter;
+            lowlink[start as usize] = counter;
+            counter += 1;
+            stack.push(start);
+            on_stack[start as usize] = true;
+            work.push((start, 0));
+            while let Some((n, pos)) = work.last().copied() {
+                let n_succs = succs[n as usize].as_ref().unwrap_or(&no_succs);
+                if let Some(&m) = n_succs.get(pos) {
+                    work.last_mut().expect("not empty").1 += 1;
+                    if index[m as usize] == UNSEEN {
+                        index[m as usize] = counter;
+                        lowlink[m as usize] = counter;
+                        counter += 1;
+                        stack.push(m);
+                        on_stack[m as usize] = true;
+                        work.push((m, 0));
+                    } else if on_stack[m as usize] && index[m as usize] < lowlink[n as usize] {
+                        lowlink[n as usize] = index[m as usize];
+                    }
+                    continue;
+                }
+                work.pop();
+                if let Some((parent, _)) = work.last() {
+                    let p = *parent as usize;
+                    lowlink[p] = lowlink[p].min(lowlink[n as usize]);
+                }
+                if lowlink[n as usize] != index[n as usize] {
+                    continue;
+                }
+                let mut members: Vec<u32> = Vec::new();
+                loop {
+                    let m = stack.pop().expect("the root is on the stack");
+                    on_stack[m as usize] = false;
+                    scc_of[m as usize] = scc_count;
+                    members.push(m);
+                    if m == n {
+                        break;
+                    }
+                }
+                scc_count += 1;
+                if members.len() == 1 {
+                    continue;
+                }
+                // nothing outside the cycle may use a member, and every member is a phi, dirty or register vvar
+                let closed = members.iter().all(|m| {
+                    succs[*m as usize]
+                        .as_ref()
+                        .unwrap_or(&no_succs)
+                        .iter()
+                        .all(|t| scc_of[*t as usize] == scc_count - 1)
+                });
+                if closed
+                    && members
+                        .iter()
+                        .all(|m| in_roots[*m as usize] || was_reg(nodes[*m as usize]))
+                {
+                    for m in &members {
+                        out.push(nodes[*m as usize]);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
 #[pymethods]
 impl UsesDefs {
     #[new]
@@ -1347,239 +1718,373 @@ impl UsesDefs {
         Self::from_sites(py, blocks).map(Some)
     }
 
-    /// Port of ``AILSimplifier._find_cyclic_dependent_phis_and_dirty_vvars``: the vvars of every cycle of phi,
-    /// dirty/ccall and call-free register assignments that nothing outside the cycle uses. ``dead`` holds the
-    /// varids to leave out, ``implicit_uses`` the varids that are used without an expression.
+    /// The vvars of every cycle of phi, dirty/ccall and call-free register assignments that nothing outside the
+    /// cycle uses. ``dead`` holds the varids to leave out, ``implicit_uses`` the varids that are used without an
+    /// expression.
     fn cyclic_phi_and_dirty_vvars<'py>(
         &self,
         py: Python<'py>,
         dead: &Bound<'py, PySet>,
         implicit_uses: &Bound<'py, PySet>,
     ) -> PyResult<Bound<'py, PySet>> {
-        // dead varids looked up so far
-        let mut dead_memo: HashMap<i64, bool> = HashMap::new();
+        let mut memo: HashMap<i64, bool> = HashMap::new();
         let mut is_dead = |varid: i64| -> PyResult<bool> {
-            if let Some(d) = dead_memo.get(&varid) {
+            if let Some(d) = memo.get(&varid) {
                 return Ok(*d);
             }
             let d = dead.contains(varid)?;
-            dead_memo.insert(varid, d);
+            memo.insert(varid, d);
             Ok(d)
         };
-        let was_reg = |varid: i64| -> bool {
-            self.defs.get(&varid).is_some_and(|(bi, i)| {
-                matches!(
-                    self.blocks[*bi as usize].vvar_defs[*i as usize].expr.inner,
-                    ExprInner::VirtualVariable {
-                        category: VirtualVariableCategory::Register,
-                        ..
-                    }
-                )
-            })
+        let vvars = self.cyclic_vvars(&mut is_dead, &|varid| implicit_uses.contains(varid))?;
+        PySet::new(py, vvars)
+    }
+
+    /// Port of the detection half of ``AILSimplifier._remove_dead_assignments``: the use-count worklist of
+    /// ``_find_dead_vvars``, the phis with removed sources and the cyclic vvars. Returns
+    /// ``({(addr, idx): {stmt_idx}}`` of the statements to remove, the same of the statements to keep, and the
+    /// dead varids``)``.
+    ///
+    /// ``implicit_uses`` holds ``(varid, block addr, block idx, stmt_idx)`` of the uses without an expression.
+    /// ``stackarg_vvars`` is None when there is no stack argument manager.
+    #[expect(clippy::too_many_arguments)]
+    #[pyo3(signature = (removed, propagator_dead, func_args, implicit_uses, retpoints, stackarg_vvars, remove_dead_memdefs))]
+    fn dead_statements<'py>(
+        &self,
+        py: Python<'py>,
+        removed: &Bound<'py, PySet>,
+        propagator_dead: &Bound<'py, PySet>,
+        func_args: Option<&Bound<'py, PyAny>>,
+        implicit_uses: Vec<(i64, i64, i64, usize)>,
+        retpoints: &Bound<'py, PySet>,
+        stackarg_vvars: Option<&Bound<'py, PySet>>,
+        remove_dead_memdefs: bool,
+    ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>, Bound<'py, PySet>)> {
+        const REMOVE: u8 = 1;
+        const KEEP: u8 = 2;
+        const DEAD_SITE: u8 = 4;
+        const NOT_A_CANDIDATE: u32 = u32::MAX;
+
+        fn vvar_info(expr: &AilExpression) -> (VirtualVariableCategory, Option<i64>) {
+            match &expr.inner {
+                ExprInner::VirtualVariable {
+                    category, oident, ..
+                } => {
+                    let stack_offset = match (category, oident) {
+                        (VirtualVariableCategory::Stack, OIdent::Int(offset)) => Some(*offset),
+                        _ => None,
+                    };
+                    (*category, stack_offset)
+                }
+                _ => (VirtualVariableCategory::Unknown, None),
+            }
+        }
+
+        // the vvars the model has definitions for: the ones defined in blocks, then the extern ones
+        let n_block_defs = self.defs.len();
+        let mut varids: Vec<i64> = Vec::with_capacity(n_block_defs);
+        let mut infos: Vec<(VirtualVariableCategory, Option<i64>)> =
+            Vec::with_capacity(n_block_defs);
+        for (varid, (bi, i)) in &self.defs {
+            varids.push(*varid);
+            infos.push(vvar_info(
+                &self.blocks[*bi as usize].vvar_defs[*i as usize].expr,
+            ));
+        }
+        let mut externs: HashMap<i64, usize> = HashMap::new();
+        if let Some(func_args) = func_args {
+            for arg in func_args.try_iter()? {
+                let arg = arg?;
+                let arg = arg.cast::<Expression>()?.borrow();
+                let ExprInner::VirtualVariable { varid, .. } = &arg.expr.inner else {
+                    continue;
+                };
+                if self.defs.contains_key(varid) || externs.contains_key(varid) {
+                    continue;
+                }
+                externs.insert(*varid, varids.len());
+                varids.push(*varid);
+                infos.push(vvar_info(&arg.expr));
+            }
+        }
+        for (varid, sites) in &self.uses {
+            if self.defs.contains_key(varid) || externs.contains_key(varid) {
+                continue;
+            }
+            let Some((bi, i)) = sites.first() else {
+                continue;
+            };
+            externs.insert(*varid, varids.len());
+            varids.push(*varid);
+            infos.push(vvar_info(
+                &self.blocks[*bi as usize].vvar_uses[*i as usize].expr,
+            ));
+        }
+        let var_of = |varid: i64| -> Option<usize> {
+            self.defs
+                .get_index_of(&varid)
+                .or_else(|| externs.get(&varid).copied())
+        };
+        // the statement that defines a vvar in a block
+        let site_of = |var: usize| -> Option<(usize, usize)> {
+            let (bi, i) = self.defs.get_index(var)?.1;
+            Some((
+                *bi as usize,
+                self.blocks[*bi as usize].vvar_defs[*i as usize].stmt_idx,
+            ))
         };
 
-        // node ids: an index into ``nodes``; node 0 stands for a use that is not an assignment to a vvar
-        const OTHER: u32 = 0;
-        let mut nodes: Vec<i64> = vec![-1];
-        let mut node_of: HashMap<i64, u32> = HashMap::new();
-        // successors of the nodes that have a "used by" set; None for the others
-        let mut succs: Vec<Option<Vec<u32>>> = vec![None];
-        let mut in_roots: Vec<bool> = vec![false];
-        let mut node = |varid: i64,
-                        nodes: &mut Vec<i64>,
-                        succs: &mut Vec<Option<Vec<u32>>>,
-                        in_roots: &mut Vec<bool>|
-         -> u32 {
-            *node_of.entry(varid).or_insert_with(|| {
-                nodes.push(varid);
-                succs.push(None);
-                in_roots.push(false);
-                (nodes.len() - 1) as u32
-            })
+        // statements are numbered across blocks
+        let mut stmt_base: Vec<usize> = Vec::with_capacity(self.blocks.len());
+        let mut n_stmts = 0;
+        for du in &self.blocks {
+            stmt_base.push(n_stmts);
+            n_stmts += du.ins_addrs.len();
+        }
+        let mut flags: Vec<u8> = vec![0; n_stmts];
+
+        let mut implicit_counts: Vec<u32> = vec![0; varids.len()];
+        let mut implicit_at: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut implicit_ids: HashSet<i64> = HashSet::new();
+        if !implicit_uses.is_empty() {
+            let block_of: HashMap<(i64, i64), usize> = self
+                .blocks
+                .iter()
+                .enumerate()
+                .map(|(bi, du)| ((du.addr, du.idx), bi))
+                .collect();
+            for (varid, addr, idx, stmt_idx) in &implicit_uses {
+                implicit_ids.insert(*varid);
+                let Some(var) = var_of(*varid) else {
+                    continue;
+                };
+                implicit_counts[var] += 1;
+                if let Some(bi) = block_of.get(&(*addr, *idx))
+                    && *stmt_idx < self.blocks[*bi].ins_addrs.len()
+                {
+                    implicit_at
+                        .entry(stmt_base[*bi] + *stmt_idx)
+                        .or_default()
+                        .push(var);
+                }
+            }
+        }
+
+        let mut removed_memo: HashMap<i64, bool> = HashMap::new();
+        let no_removed = removed.is_empty();
+        let mut in_removed = |varid: i64| -> PyResult<bool> {
+            if no_removed {
+                return Ok(false);
+            }
+            if let Some(r) = removed_memo.get(&varid) {
+                return Ok(*r);
+            }
+            let r = removed.contains(varid)?;
+            removed_memo.insert(varid, r);
+            Ok(r)
         };
 
-        // phi and dirty vvars that are alive
         let mut phi_srcs: HashMap<i64, &Vec<Option<i64>>> = HashMap::new();
-        let mut roots: Vec<i64> = Vec::new();
         for du in &self.blocks {
             for (dst, srcs) in &du.phis {
-                if phi_srcs.insert(*dst, srcs).is_none() {
-                    roots.push(*dst);
-                }
-            }
-        }
-        for du in &self.blocks {
-            for dst in &du.dirty_dsts {
-                if !phi_srcs.contains_key(dst) {
-                    roots.push(*dst);
-                }
+                phi_srcs.insert(*dst, srcs);
             }
         }
 
-        // the "used by" set of a vvar, as nodes: the destinations of the assignments that use it
-        macro_rules! used_by {
-            ($varid:expr) => {{
-                let varid: i64 = $varid;
-                let mut out: Vec<u32> = Vec::new();
-                if implicit_uses.contains(varid)? {
-                    out.push(OTHER);
-                }
-                if let Some(sites) = self.uses.get(&varid) {
-                    for (bi, i) in sites {
-                        let du = &self.blocks[*bi as usize];
-                        match du.assign_dsts[du.vvar_uses[*i as usize].stmt_idx] {
-                            Some(dst) => {
-                                if !is_dead(dst)? {
-                                    let n = node(dst, &mut nodes, &mut succs, &mut in_roots);
-                                    out.push(n);
-                                }
-                            }
-                            None => out.push(OTHER),
+        // count the uses of every vvar that may be removed
+        let mut dead: Vec<bool> = vec![false; varids.len()];
+        let mut counts: Vec<u32> = vec![NOT_A_CANDIDATE; varids.len()];
+        let mut worklist: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
+        let no_propagator_dead = propagator_dead.is_empty();
+        for (var, varid) in varids.iter().enumerate() {
+            if in_removed(*varid)? {
+                continue;
+            }
+            let (category, stack_offset) = infos[var];
+            let site = site_of(var);
+            let mut counted = !no_propagator_dead && propagator_dead.contains(*varid)?;
+            if !counted {
+                counted = matches!(
+                    category,
+                    VirtualVariableCategory::Tmp
+                        | VirtualVariableCategory::Register
+                        | VirtualVariableCategory::Parameter
+                ) || (category == VirtualVariableCategory::Stack
+                    && stack_offset.is_some()
+                    && site.is_some_and(|(bi, stmt_idx)| {
+                        self.blocks[bi].stack_copy_srcs[stmt_idx] == stack_offset
+                    }));
+            }
+            let count = if counted {
+                true
+            } else if category == VirtualVariableCategory::Stack {
+                if !remove_dead_memdefs && !phi_srcs.contains_key(varid) {
+                    let at_retpoint = match site {
+                        Some((bi, _)) => {
+                            let du = &self.blocks[bi];
+                            retpoints.contains((du.addr, du.idx))?
+                        }
+                        None => false,
+                    };
+                    if !at_retpoint {
+                        match stackarg_vvars {
+                            Some(stackarg_vvars) if stackarg_vvars.contains(*varid)? => {}
+                            _ => continue,
                         }
                     }
                 }
-                out
-            }};
+                true
+            } else {
+                false
+            };
+            let n = if count {
+                self.uses.get(varid).map_or(0, |sites| sites.len() as u32) + implicit_counts[var]
+            } else {
+                0
+            };
+            counts[var] = n;
+            if n == 0 {
+                worklist.push_back(var);
+            }
         }
 
-        let mut worklist: Vec<u32> = Vec::new();
-        for root in &roots {
-            if is_dead(*root)? {
+        // retire the vvars without uses. A dead definition no longer uses the vvars its statement reads
+        let mut users_by_block: Vec<Option<Vec<(usize, i64)>>> = vec![None; self.blocks.len()];
+        while let Some(var) = worklist.pop_front() {
+            if dead[var] {
                 continue;
             }
-            let n = node(*root, &mut nodes, &mut succs, &mut in_roots);
-            in_roots[n as usize] = true;
-            if succs[n as usize].is_none() {
-                let used_by = used_by!(*root);
-                worklist.extend_from_slice(&used_by);
-                succs[n as usize] = Some(used_by);
-            }
-            let Some(srcs) = phi_srcs.get(root) else {
+            dead[var] = true;
+            let Some((bi, stmt_idx)) = site_of(var) else {
                 continue;
             };
-            for src in srcs.iter().flatten() {
-                if is_dead(*src)? {
+            let stmt = stmt_base[bi] + stmt_idx;
+            flags[stmt] |= REMOVE;
+            if flags[stmt] & DEAD_SITE != 0 {
+                continue;
+            }
+            flags[stmt] |= DEAD_SITE;
+            let du = &self.blocks[bi];
+            if du.has_effects[stmt_idx] {
+                continue;
+            }
+            let users = users_by_block[bi].get_or_insert_with(|| {
+                let mut users: Vec<(usize, i64)> = du
+                    .vvar_uses
+                    .iter()
+                    .map(|site| (site.stmt_idx, site.varid))
+                    .collect();
+                users.sort_by_key(|(stmt_idx, _)| *stmt_idx);
+                users
+            });
+            let start = users.partition_point(|(s, _)| *s < stmt_idx);
+            let explicit = users[start..]
+                .iter()
+                .take_while(|(s, _)| *s == stmt_idx)
+                .filter_map(|(_, varid)| var_of(*varid));
+            let implicit = implicit_at.get(&stmt).into_iter().flatten().copied();
+            for used in explicit.chain(implicit) {
+                if dead[used] || counts[used] == NOT_A_CANDIDATE {
                     continue;
                 }
-                let m = node(*src, &mut nodes, &mut succs, &mut in_roots);
-                if succs[m as usize].is_none() {
-                    let used_by = used_by!(*src);
-                    worklist.extend_from_slice(&used_by);
-                    succs[m as usize] = Some(used_by);
+                counts[used] -= 1;
+                if counts[used] == 0 {
+                    worklist.push_back(used);
                 }
-                succs[m as usize].as_mut().expect("just set").push(n);
+            }
+        }
+        for var in 0..n_block_defs {
+            if counts[var] != NOT_A_CANDIDATE
+                && !dead[var]
+                && let Some((bi, stmt_idx)) = site_of(var)
+            {
+                flags[stmt_base[bi] + stmt_idx] |= KEEP;
             }
         }
 
-        // close the cycles that pass through register assignments without calls
-        while let Some(n) = worklist.pop() {
-            if n == OTHER || succs[n as usize].is_some() {
-                continue;
+        // the phi vvars with removed sources
+        if !no_removed {
+            let mut newly_removed: Option<HashSet<i64>> = None;
+            loop {
+                let mut found: HashSet<i64> = HashSet::new();
+                for (dst, srcs) in &phi_srcs {
+                    let Some(var) = var_of(*dst) else {
+                        continue;
+                    };
+                    if dead[var] || in_removed(*dst)? {
+                        continue;
+                    }
+                    let mut hit = false;
+                    for src in srcs.iter().flatten() {
+                        hit = match &newly_removed {
+                            Some(newly_removed) => newly_removed.contains(src),
+                            None => in_removed(*src)?,
+                        };
+                        if hit {
+                            break;
+                        }
+                    }
+                    if !hit {
+                        continue;
+                    }
+                    let Some((bi, stmt_idx)) = site_of(var) else {
+                        continue;
+                    };
+                    let stmt = stmt_base[bi] + stmt_idx;
+                    if flags[stmt] & REMOVE == 0 {
+                        flags[stmt] |= REMOVE;
+                        found.insert(*dst);
+                        dead[var] = true;
+                    }
+                }
+                if found.is_empty() {
+                    break;
+                }
+                newly_removed = Some(found);
             }
-            let varid = nodes[n as usize];
-            let Some((bi, i)) = self.defs.get(&varid) else {
+        }
+
+        // the vvars on cycles that nothing outside the cycles uses
+        let mut is_dead = |varid: i64| -> PyResult<bool> {
+            Ok(var_of(varid).is_some_and(|var| dead[var]) || in_removed(varid)?)
+        };
+        let cyclic = self.cyclic_vvars(&mut is_dead, &|varid| Ok(implicit_ids.contains(&varid)))?;
+        for varid in cyclic {
+            let Some((bi, stmt_idx)) = var_of(varid).and_then(site_of) else {
                 continue;
             };
-            let du = &self.blocks[*bi as usize];
-            let site = &du.vvar_defs[*i as usize];
-            let is_reg = matches!(
-                site.expr.inner,
-                ExprInner::VirtualVariable {
-                    category: VirtualVariableCategory::Register,
-                    ..
-                }
-            );
-            if !is_reg || du.has_call[site.stmt_idx] {
-                continue;
+            let stmt = stmt_base[bi] + stmt_idx;
+            if flags[stmt] & REMOVE == 0 {
+                flags[stmt] = (flags[stmt] | REMOVE) & !KEEP;
             }
-            let used_by = used_by!(varid);
-            worklist.extend_from_slice(&used_by);
-            succs[n as usize] = Some(used_by);
         }
 
-        // Tarjan's algorithm, iterative
-        const UNSEEN: u32 = u32::MAX;
-        let n_nodes = nodes.len();
-        let mut index = vec![UNSEEN; n_nodes];
-        let mut lowlink = vec![0u32; n_nodes];
-        let mut on_stack = vec![false; n_nodes];
-        let mut scc_of = vec![UNSEEN; n_nodes];
-        let mut stack: Vec<u32> = Vec::new();
-        let mut work: Vec<(u32, usize)> = Vec::new();
-        let mut counter = 0u32;
-        let mut scc_count = 0u32;
-        let out = PySet::empty(py)?;
-        let no_succs: Vec<u32> = Vec::new();
-        for start in 0..n_nodes as u32 {
-            if index[start as usize] != UNSEEN {
-                continue;
-            }
-            index[start as usize] = counter;
-            lowlink[start as usize] = counter;
-            counter += 1;
-            stack.push(start);
-            on_stack[start as usize] = true;
-            work.push((start, 0));
-            while let Some((n, pos)) = work.last().copied() {
-                let n_succs = succs[n as usize].as_ref().unwrap_or(&no_succs);
-                if let Some(&m) = n_succs.get(pos) {
-                    work.last_mut().expect("not empty").1 += 1;
-                    if index[m as usize] == UNSEEN {
-                        index[m as usize] = counter;
-                        lowlink[m as usize] = counter;
-                        counter += 1;
-                        stack.push(m);
-                        on_stack[m as usize] = true;
-                        work.push((m, 0));
-                    } else if on_stack[m as usize] && index[m as usize] < lowlink[n as usize] {
-                        lowlink[n as usize] = index[m as usize];
-                    }
-                    continue;
-                }
-                work.pop();
-                if let Some((parent, _)) = work.last() {
-                    let p = *parent as usize;
-                    lowlink[p] = lowlink[p].min(lowlink[n as usize]);
-                }
-                if lowlink[n as usize] != index[n as usize] {
-                    continue;
-                }
-                let mut members: Vec<u32> = Vec::new();
-                loop {
-                    let m = stack.pop().expect("the root is on the stack");
-                    on_stack[m as usize] = false;
-                    scc_of[m as usize] = scc_count;
-                    members.push(m);
-                    if m == n {
-                        break;
-                    }
-                }
-                scc_count += 1;
-                if members.len() == 1 {
-                    continue;
-                }
-                // nothing outside the cycle may use a member, and every member is a phi, dirty or register vvar
-                let closed = members.iter().all(|m| {
-                    succs[*m as usize]
-                        .as_ref()
-                        .unwrap_or(&no_succs)
-                        .iter()
-                        .all(|t| scc_of[*t as usize] == scc_count - 1)
-                });
-                if closed
-                    && members
-                        .iter()
-                        .all(|m| in_roots[*m as usize] || was_reg(nodes[*m as usize]))
-                {
-                    for m in &members {
-                        out.add(nodes[*m as usize])?;
-                    }
+        let to_remove = PyDict::new(py);
+        let to_keep = PyDict::new(py);
+        for (bi, du) in self.blocks.iter().enumerate() {
+            let block_flags = &flags[stmt_base[bi]..stmt_base[bi] + du.ins_addrs.len()];
+            for (bit, out) in [(REMOVE, &to_remove), (KEEP, &to_keep)] {
+                if block_flags.iter().any(|f| f & bit != 0) {
+                    let stmts = PySet::new(
+                        py,
+                        block_flags
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, f)| *f & bit != 0)
+                            .map(|(stmt_idx, _)| stmt_idx),
+                    )?;
+                    out.set_item((du.addr, du.idx), stmts)?;
                 }
             }
         }
-        Ok(out)
+        let dead_ids = removed.call_method0("copy")?.cast_into::<PySet>()?;
+        for (var, varid) in varids.iter().enumerate() {
+            if dead[var] {
+                dead_ids.add(*varid)?;
+            }
+        }
+        Ok((to_remove, to_keep, dead_ids))
     }
-
     /// The used varids, in first-use order, that are in ``also`` or whose definition or first use is a register vvar
     /// of one of ``reg_offsets``.
     fn register_use_ids(&self, reg_offsets: Vec<i64>, also: HashSet<i64>) -> Vec<i64> {

@@ -1655,6 +1655,22 @@ class UsesDefs:
         cycle uses. ``dead`` holds the varids to leave out, ``implicit_uses`` those used without an expression.
         """
 
+    def dead_statements(
+        self,
+        removed: set[int],
+        propagator_dead: set[int],
+        func_args: Iterable[VirtualVariable] | None,
+        implicit_uses: list[tuple[int, int, int, int]],
+        retpoints: set[tuple[int, int]],
+        stackarg_vvars: set[int] | None,
+        remove_dead_memdefs: bool,
+    ) -> tuple[dict[tuple[int, int], set[int]], dict[tuple[int, int], set[int]], set[int]]:
+        """
+        The statements that dead assignment removal removes and keeps, each as ``{(addr, idx): {stmt_idx}}``, and the
+        dead varids. ``implicit_uses`` holds ``(varid, block addr, block idx, stmt_idx)`` of the uses without an
+        expression. ``stackarg_vvars`` is None when there is no stack argument manager.
+        """
+
     def vvar_uses(self, varid: int) -> list[tuple[VirtualVariable, AILCodeLocation]]:
         """The uses of one vvar; the same list on every call."""
 

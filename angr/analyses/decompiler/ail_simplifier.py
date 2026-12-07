@@ -2461,22 +2461,36 @@ class AILSimplifier(Analysis):
 
         return stmts_to_remove_per_block, stmts_to_keep_per_block, dead_vvar_ids
 
-    def _remove_dead_assignments(self) -> tuple[bool, set[tuple[int, int]]]:
-        blocks: dict[Address, Block] = {
-            (node.addr, node.idx): self.blocks.get(node, node) for node in self.func_graph.nodes()
-        }
+    def _find_dead_statements(
+        self, rd: SRDAModel, blocks: dict[Address, Block], retpoints: set[Address]
+    ) -> tuple[dict[tuple[int, int], set[int]], dict[tuple[int, int], set[int]], set[int]]:
+        """
+        Find the statements that define dead vvars, phi vvars with removed sources, and cyclic vvars.
 
-        # Find all statements that should be removed
-        rd = self._compute_reaching_definitions()
-        retpoints: set[Address] = {
-            (node.addr, node.idx)
-            for node in self.func_graph
-            if node.statements and isinstance(node.statements[-1], Return) and self.func_graph.out_degree[node] == 0
-        }
+        :return: Statements to remove per block, statements to keep per block, and the ids of all dead vvars.
+        """
+        sites = rd.current_sites
+        manager = self._stackarg_offset_manager
+        if (
+            sites is None
+            or (manager is not None and manager.all_stackarg_vvars is None)
+            or any(not same_statements(new.statements, old.statements) for old, new in self.blocks.items())
+        ):
+            return self._find_dead_statements_py(rd, blocks, retpoints)
+        to_remove, to_keep, dead_vvar_ids = sites.dead_statements(
+            self._removed_vvar_ids,
+            self._propagator_dead_vvar_ids,
+            rd.func_args,
+            rd.implicit_uses,
+            retpoints,
+            manager.all_stackarg_vvars if manager is not None else None,
+            self._remove_dead_memdefs,
+        )
+        return defaultdict(set, to_remove), defaultdict(set, to_keep), dead_vvar_ids
 
-        # tracking statements to remove and statements (as well as dead vvars) to keep allows us to handle cases where
-        # a statement defines more than one atom, e.g., a call statement that defines both the return value and the
-        # floating-point return value.
+    def _find_dead_statements_py(
+        self, rd: SRDAModel, blocks: dict[Address, Block], retpoints: set[Address]
+    ) -> tuple[dict[tuple[int, int], set[int]], dict[tuple[int, int], set[int]], set[int]]:
         stmts_to_remove_per_block, stmts_to_keep_per_block, dead_vvar_ids = self._find_dead_vvars(rd, blocks, retpoints)
 
         # find all phi variables that rely on variables that no longer exist
@@ -2503,6 +2517,28 @@ class AILSimplifier(Analysis):
             if loc.stmt_idx not in stmts_to_remove_per_block[(loc.block_addr, loc.block_idx)]:
                 stmts_to_remove_per_block[(loc.block_addr, loc.block_idx)].add(loc.stmt_idx)
                 stmts_to_keep_per_block[(loc.block_addr, loc.block_idx)].discard(loc.stmt_idx)
+
+        return stmts_to_remove_per_block, stmts_to_keep_per_block, dead_vvar_ids
+
+    def _remove_dead_assignments(self) -> tuple[bool, set[tuple[int, int]]]:
+        blocks: dict[Address, Block] = {
+            (node.addr, node.idx): self.blocks.get(node, node) for node in self.func_graph.nodes()
+        }
+
+        # Find all statements that should be removed
+        rd = self._compute_reaching_definitions()
+        retpoints: set[Address] = {
+            (node.addr, node.idx)
+            for node in self.func_graph
+            if node.statements and isinstance(node.statements[-1], Return) and self.func_graph.out_degree[node] == 0
+        }
+
+        # tracking statements to remove and statements (as well as dead vvars) to keep allows us to handle cases where
+        # a statement defines more than one atom, e.g., a call statement that defines both the return value and the
+        # floating-point return value.
+        stmts_to_remove_per_block, stmts_to_keep_per_block, dead_vvar_ids = self._find_dead_statements(
+            rd, blocks, retpoints
+        )
 
         for codeloc in self._calls_to_remove | self._assignments_to_remove:
             # this call can be removed. make sure it exists in stmts_to_remove_per_block
