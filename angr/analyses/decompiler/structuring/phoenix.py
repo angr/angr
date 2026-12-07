@@ -4488,6 +4488,13 @@ class PhoenixStructurer(StructurerBase):
             region.add_edge(incscnode.head, case_node)
             if non_case_succs:
                 region.add_edge(case_node, non_case_succs[0])
+        if non_case_succs and non_case_succs[0] in graph:
+            # The case nodes go to the successor of the switch-case, so the head must not keep an edge to it.
+            # The inherited edge to a successor outside the region is already hidden.
+            region.detach_edge(incscnode.head, non_case_succs[0])
+        if region.head is incscnode:
+            region.head = incscnode.head
+        self._graph_helper.replace_node(incscnode, incscnode.head)
         return True
 
     @staticmethod
