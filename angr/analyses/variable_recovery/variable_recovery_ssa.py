@@ -17,12 +17,12 @@ from angr.errors import AngrVariableRecoveryError
 from angr.knowledge_plugins import Function
 from angr.knowledge_plugins.key_definitions import atoms
 from angr.rust.typehoon.translator import RustTypeTranslator
-from angr.rustylib.variable_recovery import run as run_native_engine
+from angr.rustylib.variable_recovery_ssa import run as run_native_engine
 from angr.sim_variable import SimComboRegisterVariable, SimRegisterVariable, SimStackVariable, SimVariable
 
 from .engine_ail import _QUAD_FP_ARCHES
-from .native_support import NativeEngineSupport
 from .variable_recovery_base import VariableRecoveryBase
+from .variable_recovery_ssa_native import VariableRecoverySSANativeSupport
 
 if TYPE_CHECKING:
     from angr.analyses.typehoon.typevars import TypeConstraint
@@ -164,7 +164,7 @@ class VariableRecoverySSA(VariableRecoveryBase):
                     for var, offset in entries:
                         records.append((i, stmt_idx, atom_hash, var, offset))
         loader = self.project.loader
-        support = NativeEngineSupport(self, self._variable_map)
+        support = VariableRecoverySSANativeSupport(self, self._variable_map)
         results = run_native_engine(
             support,
             blocks,

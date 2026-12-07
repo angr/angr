@@ -20,16 +20,91 @@ use types::{ConstKey, Constraint, Label, Ty, TyKey};
 /// The tag, the value and the instance of a type.
 type EncodedTy = (u8, i64, u32);
 
+/// The tag of an encoded label of a derived type variable.
+#[pyclass(
+    eq,
+    eq_int,
+    module = "angr.rustylib.variable_recovery_ssa",
+    name = "LabelTag"
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabelTag {
+    #[pyo3(name = "ADD_N")]
+    AddN = 0,
+    #[pyo3(name = "SUB_N")]
+    SubN = 1,
+    #[pyo3(name = "CONVERT_TO")]
+    ConvertTo = 2,
+    #[pyo3(name = "REINTERPRET_AS")]
+    ReinterpretAs = 3,
+    #[pyo3(name = "HAS_FIELD")]
+    HasField = 4,
+    #[pyo3(name = "LOAD")]
+    Load = 5,
+    #[pyo3(name = "STORE")]
+    Store = 6,
+    #[pyo3(name = "IS_ARRAY")]
+    IsArray = 7,
+}
+
+/// The tag of an encoded type variable or type constant.
+#[pyclass(
+    eq,
+    eq_int,
+    module = "angr.rustylib.variable_recovery_ssa",
+    name = "TypeTag"
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeTag {
+    #[pyo3(name = "VAR")]
+    Var = 0,
+    #[pyo3(name = "DERIVED")]
+    Derived = 1,
+    #[pyo3(name = "INT")]
+    Int = 2,
+    #[pyo3(name = "SINT")]
+    SInt = 3,
+    #[pyo3(name = "UINT")]
+    UInt = 4,
+    #[pyo3(name = "FLOAT")]
+    Float = 5,
+    #[pyo3(name = "TOP")]
+    Top = 6,
+    #[pyo3(name = "PY_CONST")]
+    PyConst = 7,
+}
+
+/// The kind of an encoded type constraint.
+#[pyclass(
+    eq,
+    eq_int,
+    module = "angr.rustylib.variable_recovery_ssa",
+    name = "ConstraintKind"
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConstraintKind {
+    #[pyo3(name = "SUBTYPE")]
+    Subtype = 0,
+    #[pyo3(name = "EQUIVALENCE")]
+    Equivalence = 1,
+    #[pyo3(name = "ADD")]
+    Add = 2,
+    #[pyo3(name = "SUB")]
+    Sub = 3,
+    #[pyo3(name = "EXISTENCE")]
+    Existence = 4,
+}
+
 fn encode_key(key: TyKey) -> (u8, i64) {
     match key {
-        TyKey::Var(id) => (0, id as i64),
-        TyKey::Derived(idx) => (1, idx as i64),
-        TyKey::Const(ConstKey::Int(b)) => (2, b as i64),
-        TyKey::Const(ConstKey::SInt(b)) => (3, b as i64),
-        TyKey::Const(ConstKey::UInt(b)) => (4, b as i64),
-        TyKey::Const(ConstKey::Float(b)) => (5, b as i64),
-        TyKey::Const(ConstKey::Top) => (6, 0),
-        TyKey::Const(ConstKey::Py(idx)) => (7, idx as i64),
+        TyKey::Var(id) => (TypeTag::Var as u8, id as i64),
+        TyKey::Derived(idx) => (TypeTag::Derived as u8, idx as i64),
+        TyKey::Const(ConstKey::Int(b)) => (TypeTag::Int as u8, b as i64),
+        TyKey::Const(ConstKey::SInt(b)) => (TypeTag::SInt as u8, b as i64),
+        TyKey::Const(ConstKey::UInt(b)) => (TypeTag::UInt as u8, b as i64),
+        TyKey::Const(ConstKey::Float(b)) => (TypeTag::Float as u8, b as i64),
+        TyKey::Const(ConstKey::Top) => (TypeTag::Top as u8, 0),
+        TyKey::Const(ConstKey::Py(idx)) => (TypeTag::PyConst as u8, idx as i64),
     }
 }
 
@@ -40,24 +115,26 @@ fn encode(ty: &Ty) -> EncodedTy {
 
 fn encode_label<'py>(py: Python<'py>, label: &Label) -> PyResult<Bound<'py, PyAny>> {
     match label {
-        Label::AddN(n) => (0u8, *n).into_bound_py_any(py),
-        Label::SubN(n) => (1u8, *n).into_bound_py_any(py),
-        Label::ConvertTo(bits) => (2u8, *bits).into_bound_py_any(py),
-        Label::ReinterpretAs(to_type, bits) => (3u8, to_type.as_str(), *bits).into_bound_py_any(py),
-        Label::HasField(bits, offset) => (4u8, *bits, *offset).into_bound_py_any(py),
-        Label::Load => (5u8,).into_bound_py_any(py),
-        Label::Store => (6u8,).into_bound_py_any(py),
-        Label::IsArray => (7u8,).into_bound_py_any(py),
+        Label::AddN(n) => (LabelTag::AddN, *n).into_bound_py_any(py),
+        Label::SubN(n) => (LabelTag::SubN, *n).into_bound_py_any(py),
+        Label::ConvertTo(bits) => (LabelTag::ConvertTo, *bits).into_bound_py_any(py),
+        Label::ReinterpretAs(to_type, bits) => {
+            (LabelTag::ReinterpretAs, to_type.as_str(), *bits).into_bound_py_any(py)
+        }
+        Label::HasField(bits, offset) => (LabelTag::HasField, *bits, *offset).into_bound_py_any(py),
+        Label::Load => (LabelTag::Load,).into_bound_py_any(py),
+        Label::Store => (LabelTag::Store,).into_bound_py_any(py),
+        Label::IsArray => (LabelTag::IsArray,).into_bound_py_any(py),
     }
 }
 
 fn encode_constraint(c: &Constraint) -> (u8, Vec<EncodedTy>) {
     let kind = match c {
-        Constraint::Sub(..) => 0,
-        Constraint::Equiv(..) => 1,
-        Constraint::Add(..) => 2,
-        Constraint::SubN(..) => 3,
-        Constraint::Exist(..) => 4,
+        Constraint::Sub(..) => ConstraintKind::Subtype as u8,
+        Constraint::Equiv(..) => ConstraintKind::Equivalence as u8,
+        Constraint::Add(..) => ConstraintKind::Add as u8,
+        Constraint::SubN(..) => ConstraintKind::Sub as u8,
+        Constraint::Exist(..) => ConstraintKind::Existence as u8,
     };
     (kind, c.types().iter().map(encode).collect())
 }
@@ -316,7 +393,10 @@ fn run<'py>(
 }
 
 #[pymodule]
-pub fn variable_recovery(m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub fn variable_recovery_ssa(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<LabelTag>()?;
+    m.add_class::<TypeTag>()?;
+    m.add_class::<ConstraintKind>()?;
     m.add_function(wrap_pyfunction!(run, m)?)?;
     Ok(())
 }

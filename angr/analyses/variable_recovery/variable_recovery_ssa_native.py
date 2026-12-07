@@ -7,6 +7,7 @@ from angr.analyses.typehoon.typevars import DerivedTypeVariable, TypeVariable
 from angr.code_location import CodeLocation
 from angr.errors import AngrVariableRecoveryError
 from angr.knowledge_plugins.variables.variable_access import VariableAccessSort
+from angr.rustylib.variable_recovery_ssa import ConstraintKind, LabelTag, TypeTag
 from angr.sim_type import SimTypeBottom, SimTypePointer
 from angr.sim_variable import (
     SimComboRegisterVariable,
@@ -31,8 +32,23 @@ _TYPE_FLOAT = 1
 _TYPE_STRUCT_LIKE = 2
 _TYPE_ACCEPTED = 4
 
+# The native engine encodes type tags and constraint kinds as integers
+_TAG_VAR = int(TypeTag.VAR)
+_TAG_DERIVED = int(TypeTag.DERIVED)
+_TAG_INT = int(TypeTag.INT)
+_TAG_SINT = int(TypeTag.SINT)
+_TAG_UINT = int(TypeTag.UINT)
+_TAG_FLOAT = int(TypeTag.FLOAT)
+_TAG_TOP = int(TypeTag.TOP)
+_TAG_PY_CONST = int(TypeTag.PY_CONST)
+_KIND_SUBTYPE = int(ConstraintKind.SUBTYPE)
+_KIND_EQUIVALENCE = int(ConstraintKind.EQUIVALENCE)
+_KIND_ADD = int(ConstraintKind.ADD)
+_KIND_SUB = int(ConstraintKind.SUB)
+_KIND_EXISTENCE = int(ConstraintKind.EXISTENCE)
 
-class NativeEngineSupport:
+
+class VariableRecoverySSANativeSupport:
     """
     The interface between the native engine of VariableRecoverySSA and the Python objects of a project, which include
     the variable managers, the loader, the knowledge base and the type translator.
@@ -345,55 +361,59 @@ class NativeEngineSupport:
 
         def ty(encoded: tuple[int, int, int]):
             tag, value, inst = encoded
-            if tag == 0:
+            if tag == _TAG_VAR:
                 tv = tvs.get(value)
                 if tv is None:
                     tv = tvs[value] = TypeVariable((func_addr, value))
                 return tv
-            if tag == 1:
+            if tag == _TAG_DERIVED:
                 return dtvs[inst]
-            if tag == 2:
+            if tag == _TAG_INT:
                 return typeconsts.int_type(value)
-            if tag == 3:
+            if tag == _TAG_SINT:
                 return typeconsts.signed_int_type(value)
-            if tag == 4:
+            if tag == _TAG_UINT:
                 return typeconsts.unsigned_int_type(value)
-            if tag == 5:
+            if tag == _TAG_FLOAT:
                 return typeconsts.float_type(value)
-            if tag == 6:
+            if tag == _TAG_TOP:
                 return typeconsts.TopType()
-            return py_consts[value]
+            if tag == _TAG_PY_CONST:
+                return py_consts[value]
+            raise AngrVariableRecoveryError(f"Unsupported type tag {tag}")
 
         # Typehoon sorts type variables by their identifiers, so we create one object for each derivation of a type
         # variable in the order of the derivations.
-        used = {t[2]: t[1] for _, types in constraints for t in types if t[0] == 1}
-        used.update((t[2], t[1]) for _, all_tvs, last in var_tvs for t in (*all_tvs, last) if t[0] == 1)
-        used.update((t[2], t[1]) for _, t in stack_offset_tvs if t[0] == 1)
-        used.update((o[0][2], o[0][1]) for o in observations if o[0][0] == 1)
-        used.update((t[2], t[1]) for t in sinks if t[0] == 1)
+        used = {t[2]: t[1] for _, types in constraints for t in types if t[0] == _TAG_DERIVED}
+        used.update((t[2], t[1]) for _, all_tvs, last in var_tvs for t in (*all_tvs, last) if t[0] == _TAG_DERIVED)
+        used.update((t[2], t[1]) for _, t in stack_offset_tvs if t[0] == _TAG_DERIVED)
+        used.update((o[0][2], o[0][1]) for o in observations if o[0][0] == _TAG_DERIVED)
+        used.update((t[2], t[1]) for t in sinks if t[0] == _TAG_DERIVED)
         for inst in sorted(used):
             base, labels = derived[used[inst]]
             managed_id = inst_managed_ids[inst]
             dtvs[inst] = DerivedTypeVariable(
                 ty((*base, 0)),
                 None,
-                labels=[_label(lbl) for lbl in labels],
+                labels=[_tag_to_label(lbl) for lbl in labels],
                 idx=None if managed_id is None else (func_addr, managed_id),
             )
 
         constraint_set = analysis.type_constraints[analysis.func_typevar]
         for kind, types in constraints:
             args = [ty(t) for t in types]
-            if kind == 0:
+            if kind == _KIND_SUBTYPE:
                 constraint_set.add(typevars.Subtype(*args))
-            elif kind == 1:
+            elif kind == _KIND_EQUIVALENCE:
                 constraint_set.add(typevars.Equivalence(*args))
-            elif kind == 2:
+            elif kind == _KIND_ADD:
                 constraint_set.add(typevars.Add(*args))
-            elif kind == 3:
+            elif kind == _KIND_SUB:
                 constraint_set.add(typevars.Sub(*args))
-            else:
+            elif kind == _KIND_EXISTENCE:
                 constraint_set.add(typevars.Existence(*args))
+            else:
+                raise AngrVariableRecoveryError(f"Unsupported constraint kind {kind}")
 
         typevar_store = analysis.typevars
         for var, all_tvs, last in var_tvs:
@@ -413,20 +433,22 @@ class NativeEngineSupport:
         analysis.tv_manager._counter = tv_counter
 
 
-def _label(encoded: tuple):
-    tag = encoded[0]
-    if tag == 0:
+def _tag_to_label(encoded: tuple):
+    tag: LabelTag = encoded[0]
+    if tag == LabelTag.ADD_N:
         return typevars.AddN(encoded[1])
-    if tag == 1:
+    if tag == LabelTag.SUB_N:
         return typevars.SubN(encoded[1])
-    if tag == 2:
+    if tag == LabelTag.CONVERT_TO:
         return typevars.ConvertTo(encoded[1])
-    if tag == 3:
+    if tag == LabelTag.REINTERPRET_AS:
         return typevars.ReinterpretAs(encoded[1], encoded[2])
-    if tag == 4:
+    if tag == LabelTag.HAS_FIELD:
         return typevars.HasField(encoded[1], encoded[2])
-    if tag == 5:
+    if tag == LabelTag.LOAD:
         return typevars.Load()
-    if tag == 6:
+    if tag == LabelTag.STORE:
         return typevars.Store()
-    return typevars.IsArray()
+    if tag == LabelTag.IS_ARRAY:
+        return typevars.IsArray()
+    raise AngrVariableRecoveryError(f"Unsupported label tag {tag!r}")
