@@ -385,6 +385,9 @@ class SRDAView:
         return None
 
     def observe(self, observation_points: list[ObservationPoint], entry: Block | None = None):
+        if not observation_points:
+            return {}
+
         insn_ops: dict[int, ObservationPointType] = {op[1]: op[2] for op in observation_points if op[0] == "insn"}
         stmt_ops: dict[tuple[tuple[int, int], int], ObservationPointType] = {
             op[1]: op[2] for op in observation_points if op[0] == "stmt"
