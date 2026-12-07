@@ -10,8 +10,8 @@ import networkx
 
 import angr
 from angr.ailment import Block, Manager
-from angr.ailment.expression import BinaryOp, Call, Const, Load, Register
-from angr.ailment.statement import Jump, Return, SideEffectStatement
+from angr.ailment.expression import BinaryOp, Call, Const, Load, Register, VirtualVariable, VirtualVariableCategory
+from angr.ailment.statement import Assignment, Jump, Return, SideEffectStatement
 from angr.analyses.decompiler.region_overlay import OverlayManager
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
 from angr.analyses.decompiler.structurer_nodes import BreakNode, SwitchCaseNode
@@ -84,6 +84,14 @@ class TestPhoenixNoDefaultSwitch(unittest.TestCase):
         walker.walk(result.result)
         assert len(switches) == 1
         return switches[0], case1
+
+    def test_jump_target_assigned_before_the_jump(self):
+        # the jump target has another use, so it stays in a variable that the statement before the jump assigns
+        target = VirtualVariable(self.manager.next_atom(), 100, 32, VirtualVariableCategory.REGISTER, oident=16)
+        assignment = Assignment(self.manager.next_atom(), target, self._table_target(), ins_addr=0x400000)
+        switch, _ = self._structure([assignment, Jump(self.manager.next_atom(), target, ins_addr=0x400004)])
+        assert list(switch.cases) == [0, 1, 2, 3]
+        assert switch.default_node is None
 
     def test_case_falling_through_to_the_switch_successor_breaks(self):
         switch, case1 = self._structure([Jump(self.manager.next_atom(), self._table_target(), ins_addr=0x400000)])

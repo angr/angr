@@ -12,8 +12,16 @@ import networkx
 
 from angr import claripy
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, MultiStatementExpression, UnaryOp
-from angr.ailment.statement import ConditionalJump, IncompleteSwitchCaseHeadStatement, Jump, Label, Return, Statement
+from angr.ailment.expression import BinaryOp, Const, MultiStatementExpression, UnaryOp, VirtualVariable
+from angr.ailment.statement import (
+    Assignment,
+    ConditionalJump,
+    IncompleteSwitchCaseHeadStatement,
+    Jump,
+    Label,
+    Return,
+    Statement,
+)
 from angr.analyses.decompiler.counters.call_counter import AILCallCounter
 from angr.analyses.decompiler.node_replacer import NodeReplacer
 from angr.analyses.decompiler.region_overlay import RegionOverlay, RegionOverlayGraph
@@ -2408,6 +2416,7 @@ class PhoenixStructurer(StructurerBase):
             return False
 
         # extract the index expression, lower-, and upper-bounds from the last statement
+        last_stmt = self._switch_inline_jump_target(node, last_stmt)
         index = switch_extract_bitwiseand_jumptable_info(last_stmt)
         if not index:
             return False
@@ -3153,6 +3162,27 @@ class PhoenixStructurer(StructurerBase):
             if voted is not None:
                 switch_end_addr = voted
         return True, switch_end_addr
+
+    @staticmethod
+    def _switch_inline_jump_target(node, jump: Jump) -> Jump:
+        """
+        Replace the target variable of an indirect jump with the expression that the statement before the jump
+        assigns to the target variable.
+
+        :return: The jump with the replaced target, or the original jump if the statement before the jump does not
+                 assign the target variable.
+        """
+        target = jump.target
+        if not isinstance(target, VirtualVariable):
+            return jump
+        while isinstance(node, (SequenceNode, MultiNode)) and node.nodes:
+            node = node.nodes[-1]
+        if not isinstance(node, Block) or len(node.statements) < 2:
+            return jump
+        stmt = node.statements[-2]
+        if isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable) and stmt.dst.varid == target.varid:
+            return jump.copy_with(target=stmt.src)
+        return jump
 
     @staticmethod
     def _find_case_and_entry_addrs(jump_head, graph, cmp_lb: int, jump_table) -> dict[int, int | tuple[int, int]]:
