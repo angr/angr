@@ -3967,6 +3967,11 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         ):
             jumpkind = "Ijk_Boring"
 
+        # VEX ends a block at a spin-wait hint (x86 pause, ARM yield) with Ijk_Yield; execution continues at the next
+        # instruction.
+        if jumpkind == "Ijk_Yield":
+            jumpkind = "Ijk_Boring"
+
         if target_addr is None:
             # The target address is not a concrete value
             assert irsb is not None and stmt_idx is not None
