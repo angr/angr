@@ -346,7 +346,8 @@ class GraphDephicationVVarMapping(Analysis):  # pylint:disable=abstract-method
         # it's the phi assignment destination vvar
 
         for phi_varid in phi_varids:
-            phi_vvar = self._rd.varid_to_vvar[phi_varid]
+            phi_vvar = self._rd.get_vvar(phi_varid)
+            assert phi_vvar is not None
             (phidef_block_addr, phidef_block_idx), phidef_stmt_idx = self._vvar_defloc[phi_varid]
             the_block = self._blocks[(phidef_block_addr, phidef_block_idx)]
             ins_addr = the_block.addr
