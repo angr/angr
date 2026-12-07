@@ -46,6 +46,7 @@ from angr.sim_type import SimTypeFunction, parse_defns
 from angr.utils.library import get_cpp_function_name_and_metadata
 from angr.utils.types import dereference_simtype, find_type_refs, type_collections_for_lib
 from angr.utils.vex import block_branch_ins_addr
+from angr.utils.x87 import X87StackModel
 
 from .function_parser import FunctionParser
 from .transition_graph import TransitionGraph
@@ -491,8 +492,6 @@ class Function(Serializable):
         :return: The x87 facts that callers of this function may see, or None if the architecture does not have an
                  x87 register stack.
         """
-        from angr.utils.x87 import X87StackModel  # pylint:disable=import-outside-toplevel
-
         if self._function_manager is None or not self._function_manager.tracks_x87_facts:
             return None
         return X87StackModel.callee_facts_by_setting(self)
