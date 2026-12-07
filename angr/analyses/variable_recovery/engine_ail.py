@@ -37,6 +37,67 @@ _FP_MATH_BINOPS = frozenset({"Atan2", "PRem", "PRem1"})
 _QUAD_FP_ARCHES = frozenset({"S390X"})
 
 
+def load_string_from_loader(project, addr: int) -> bytes | None:
+    """Load a null-terminated string from the project loader's memory."""
+    s = b""
+    while True:
+        try:
+            chunk = project.loader.memory.load(addr, 8)
+            addr += 8
+        except KeyError:
+            return s or None
+
+        if b"\x00" in chunk:
+            s += chunk[: chunk.index(b"\x00")]
+            return s or None
+        s += chunk
+        if len(s) > 2048:
+            return s
+
+
+def format_string_arg_types(project, func_name: str, arg_values: list[int | None]) -> list | None:
+    """
+    Parse the format string of a call to a printf-family or scanf-family function.
+
+    :param arg_values:  The values of the integer constant arguments of the call. None for other arguments.
+    :return:            The types of the variadic arguments. None if the call does not have a format string.
+    """
+    is_scanf = "scanf" in func_name
+    is_printf = "printf" in func_name
+    if not is_scanf and not is_printf:
+        return None
+
+    # find the format string argument - it's the first char* constant argument
+    fmt_str = None
+    for value in arg_values:
+        if value is not None:
+            candidate = load_string_from_loader(project, value)
+            if candidate and b"%" in candidate:
+                fmt_str = candidate
+                break
+
+    if not fmt_str:
+        return None
+
+    parser_cls = ScanfFormatParser if is_scanf else FormatParser
+    parser = parser_cls(project=project)
+    fmt_str_list = [bytes([b]) for b in fmt_str]
+    components = parser.extract_components(fmt_str_list)
+
+    specifiers = [c for c in components if isinstance(c, FormatSpecifier)]
+    if not specifiers:
+        return None
+
+    arg_types = []
+    for spec in specifiers:
+        ty = spec.ty
+        if is_scanf and not isinstance(ty, SimTypePointer):
+            # scanf arguments are pointers to the destination type
+            ty = SimTypePointer(ty)
+        arg_types.append(ty)
+    return arg_types
+
+
 class SimEngineVRAIL(
     SimEngineNostmtAIL["VariableRecoveryFastState", RichR[claripy.ast.BV | claripy.ast.FP], None, None],
     SimEngineVRBase["VariableRecoveryFastState", ailment.Block],
@@ -574,59 +635,14 @@ class SimEngineVRAIL(
         """
         if call_args is None:
             return None
-
-        is_scanf = "scanf" in func_name
-        is_printf = "printf" in func_name
-        if not is_scanf and not is_printf:
-            return None
-
-        # find the format string argument - it's the first char* constant argument
-        fmt_str = None
-        for arg_expr in call_args:
-            if isinstance(arg_expr, ailment.Expr.Const) and isinstance(arg_expr.value, int):
-                candidate = self._load_string_from_loader(arg_expr.value)
-                if candidate and b"%" in candidate:
-                    fmt_str = candidate
-                    break
-
-        if not fmt_str:
-            return None
-
-        parser_cls = ScanfFormatParser if is_scanf else FormatParser
-        parser = parser_cls(project=self.project)
-        fmt_str_list = [bytes([b]) for b in fmt_str]
-        components = parser.extract_components(fmt_str_list)
-
-        specifiers = [c for c in components if isinstance(c, FormatSpecifier)]
-        if not specifiers:
-            return None
-
-        arg_types = []
-        for spec in specifiers:
-            ty = spec.ty
-            if is_scanf and not isinstance(ty, SimTypePointer):
-                # scanf arguments are pointers to the destination type
-                ty = SimTypePointer(ty)
-            arg_types.append(ty)
-        return arg_types
+        values = [
+            arg.value if isinstance(arg, ailment.Expr.Const) and isinstance(arg.value, int) else None
+            for arg in call_args
+        ]
+        return format_string_arg_types(self.project, func_name, values)
 
     def _load_string_from_loader(self, addr: int) -> bytes | None:
-        """Load a null-terminated string from the project loader's memory."""
-        s = b""
-        while True:
-            try:
-                chunk = self.project.loader.memory.load(addr, 8)
-                addr += 8
-            except KeyError:
-                return s or None
-
-            if b"\x00" in chunk:
-                s += chunk[: chunk.index(b"\x00")]
-                return s or None
-            s += chunk
-            if len(s) > 2048:
-                break
-        return s or None
+        return load_string_from_loader(self.project, addr)
 
     def _apply_format_string_type_constraints(
         self, func_name: str, prototype: SimTypeFunction | None, args: list, call_args

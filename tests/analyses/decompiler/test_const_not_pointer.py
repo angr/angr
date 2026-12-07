@@ -57,7 +57,7 @@ class TestConstNotPointer(unittest.TestCase):
         graph = networkx.DiGraph()
         graph.add_node(block)
         func = proj.kb.functions.function(addr=0x400000, name="dummy", create=True)
-        vr = proj.analyses.VariableRecoveryFast(func, func_graph=graph, entry_node_addr=0x400000)
+        vr = proj.analyses.VariableRecoverySSA(func, func_graph=graph, entry_node_addr=0x400000)
 
         global_manager = vr.variable_manager.global_manager
         assert global_manager.find_variables_by_atom(0x400000, 0, mask, block_idx=block.idx) == set()

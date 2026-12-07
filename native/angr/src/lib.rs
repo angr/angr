@@ -8,6 +8,7 @@ pub mod fuzzer;
 pub mod graph_utils;
 pub mod icicle;
 pub mod segmentlist;
+pub mod variable_recovery_ssa;
 pub mod winemu;
 
 use pyo3::prelude::*;
@@ -50,6 +51,13 @@ fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
         automaton::automaton,
     )?;
     import_submodule(m.py(), m, "angr.rustylib", "ailment", ailment::ailment)?;
+    import_submodule(
+        m.py(),
+        m,
+        "angr.rustylib",
+        "variable_recovery_ssa",
+        variable_recovery_ssa::variable_recovery_ssa,
+    )?;
     import_submodule(
         m.py(),
         m,
