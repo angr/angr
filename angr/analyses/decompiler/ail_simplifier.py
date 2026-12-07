@@ -2753,6 +2753,19 @@ class AILSimplifier(Analysis):
         return used_by
 
     def _find_cyclic_dependent_phis_and_dirty_vvars(self, rd: SRDAModel, dead_vvar_ids: set[int]) -> set[int]:
+        """
+        Find the phi, dirty, and register vvars that only depend on each other in cycles.
+
+        :param rd:              The SRDA model.
+        :param dead_vvar_ids:   IDs of the vvars that are already dead.
+        :return:                IDs of the vvars on cycles that nothing outside the cycles uses.
+        """
+        sites = rd.current_sites
+        if sites is None:
+            return self._find_cyclic_dependent_phis_and_dirty_vvars_py(rd, dead_vvar_ids)
+        return sites.cyclic_phi_and_dirty_vvars(dead_vvar_ids, rd.implicit_use_ids)
+
+    def _find_cyclic_dependent_phis_and_dirty_vvars_py(self, rd: SRDAModel, dead_vvar_ids: set[int]) -> set[int]:
         blocks_dict: dict[tuple[int, int], Block] = {(bb.addr, bb.idx): bb for bb in self.func_graph}
 
         dirty_vvar_ids = set()

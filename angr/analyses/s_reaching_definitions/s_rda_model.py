@@ -55,6 +55,10 @@ class SRDAModel:
         self.uses_defs: UsesDefs | None = None
         # The implicit uses at calls without argument lists
         self.call_implicit_uses: list[tuple[int, AILCodeLocation]] = []
+        # The def/use sites of the blocks with every block edit applied. None when the sites are unknown
+        self.current_sites: UsesDefs | None = None
+        # IDs of the vvars that have implicit uses
+        self.implicit_use_ids: set[int] = set()
         # the by-location indexes. None after populate_model: they are then built from all_vvar_uses and
         # all_vvar_definitions when first asked for
         self._vvar_uses_by_loc: dict[AILCodeLocation, list[int]] | None = {}
@@ -106,6 +110,8 @@ class SRDAModel:
 
     def add_vvar_use(self, vvar_id: int, expr: VirtualVariable | None, loc: AILCodeLocation) -> None:
         self.all_vvar_uses[vvar_id].append((expr, loc))
+        if expr is None:
+            self.implicit_use_ids.add(vvar_id)
         by_loc = self._vvar_uses_by_loc
         if by_loc is None:
             self._late_vvar_uses.append((vvar_id, loc))
@@ -208,6 +214,8 @@ class SRDAModel:
         edited_blocks = list(edited_blocks)
         block_keys = {(b.addr, b.idx) for b in edited_blocks}
         self.uses_defs = None
+        if self.current_sites is not None:
+            self.current_sites = self.current_sites.with_edited_blocks(edited_blocks)
         # the indexes are updated in place below
         vvar_uses_by_loc = self.vvar_uses_by_loc
 
@@ -290,6 +298,7 @@ class SRDAModel:
             self.varid_to_vvar.pop(vid, None)
             self.remove_vvar_def(vid)
             self.all_vvar_uses.pop(vid, None)
+            self.implicit_use_ids.discard(vid)
             self.phi_vvar_ids.discard(vid)
             self.phivarid_to_varids.pop(vid, None)
             self.phivarid_to_varids_with_unknown.pop(vid, None)
@@ -499,6 +508,7 @@ def populate_model(
 
     model.defer_loc_indexes()
     model.uses_defs = uses_defs
+    model.current_sites = uses_defs
 
     if track_tmps:
         # track tmps
