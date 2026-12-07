@@ -107,9 +107,9 @@ class SReachingDefinitions:
             entry_block = blocks.get((self.func_addr, 0))
 
             assert self.model.uses_defs is not None
-            add_call_implicit_uses(
-                self.model, self.project, blocks, self.model.uses_defs.argless_call_stmts(), srda_view, entry_block
-            )
+            call_stmt_ids = self.model.uses_defs.argless_call_stmts()
+            if call_stmt_ids:
+                add_call_implicit_uses(self.model, self.project, blocks, call_stmt_ids, srda_view, entry_block)
 
             if self._use_callee_saved_regs_at_return:
                 # handle callee-saved registers: add uses for these registers so that the restoration statements are not
@@ -126,7 +126,8 @@ class SReachingDefinitions:
                 for block in blocks.values():
                     if block.addr in endpoint_addrs:
                         ob_points.append(("node", (block.addr, block.idx), ObservationPointType.OP_AFTER))
-                func_end_observations = srda_view.observe(ob_points, entry=entry_block)
+                # The graph may not have any endpoint block.
+                func_end_observations = srda_view.observe(ob_points, entry=entry_block) if ob_points else {}
                 ignore_reg_offsets = {arch.sp_offset, arch.ip_offset}
                 if not self._bp_as_gpr:
                     ignore_reg_offsets.add(arch.bp_offset)
@@ -167,6 +168,7 @@ def add_call_implicit_uses(
     Add implicit uses of the vvars that hold argument registers at calls without argument lists.
 
     :param call_stmt_ids: Locations of the calls without argument lists, each as ((block addr, block idx), stmt idx).
+                          It must not be empty.
     """
     observations = srda_view.observe(
         [("stmt", insn_stmt_id, ObservationPointType.OP_BEFORE) for insn_stmt_id in call_stmt_ids],
