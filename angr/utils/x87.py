@@ -27,6 +27,8 @@ MAX_FUNCTION_BLOCKS = 256
 MAX_INTERPROCEDURAL_DEPTH = 64
 # A model whose block limit of callees is smaller than this always checks the callee facts of a stored scan result
 MIN_CALLEE_BLOCKS_FOR_UNCHECKED_REUSE = 32
+# the number of scan results that we store for each function and each setting
+MAX_STORED_RESULTS = 8
 
 # Dirty helpers after which ftop is unknown. Each name follows "dirtyhelper_" in the name of the callee.
 # Remember to update `UNKNOWN_HELPERS` in native/angr/src/x87.rs and `x87_state_helpers` in pyvex.
@@ -169,15 +171,11 @@ class X87StackModel:
         self._callee_deltas: dict[int, int | None] = callee_deltas if callee_deltas is not None else {}
         self._callee_x87_args_cache: dict[int, int] = {}
         self._scan_depth = 0
-        self._deltas_in_progress: set[int] = set()
-        self._x87_args_in_progress: set[int] = set()
         # the callee facts that each running scan has read
         self._callee_facts: list[dict[tuple[str, int], int | None]] = []
-        # the running scans that read a fact of a callee whose own scan had not finished, as indices in
-        # `_callee_facts`
-        self._unfinished_readers: set[int] = set()
         # The callees whose cached facts only depend on the code and the prototypes of functions. Each callee maps to
-        # the number of nested scans that computing the fact took.
+        # the number of nested scans that computing the fact took. A callee whose own scan has not finished is in
+        # neither dict, so reading its fact counts in `_unclean_reads`.
         self._clean_deltas: dict[int, int] = {}
         self._clean_x87_args: dict[int, int] = {}
         # the number of times that a scan read a fact that is not in `_clean_deltas` or `_clean_x87_args`, or gave
@@ -227,7 +225,6 @@ class X87StackModel:
                 self._unclean_reads += 1
             return self._callee_deltas[callee_addr]
         self._callee_deltas[callee_addr] = None  # recursion guard
-        self._deltas_in_progress.add(callee_addr)
         unclean_reads, deepest_scan = self._unclean_reads, self._deepest_scan
         self._deepest_scan = self._scan_depth
         try:
@@ -238,7 +235,6 @@ class X87StackModel:
                 if result is None and not callee.is_simprocedure and not callee.is_plt and callee.block_addrs_set:
                     result = self.function_delta(callee, self._max_callee_blocks)
         finally:
-            self._deltas_in_progress.discard(callee_addr)
             depth = self._deepest_scan - self._scan_depth
             self._deepest_scan = max(deepest_scan, self._deepest_scan)
         self._callee_deltas[callee_addr] = result
@@ -264,8 +260,8 @@ class X87StackModel:
         """
         The net effects on ftop and the numbers of x87 arguments that callers of `func` may see, for models that
         assume balanced callees and for models that do not. The prototype of `func` decides each fact when it
-        declares the fact. Otherwise the stored scan result of `func` decides it, and a model with a smaller block
-        limit of callees sees an unknown effect and no x87 arguments.
+        declares the fact. Otherwise a caller may have seen any stored scan result of `func`, and a model with a
+        smaller block limit of callees sees an unknown effect and no x87 arguments.
         """
         declared_delta = X87StackModel.prototype_delta(func)
         cc = func.calling_convention
@@ -274,16 +270,16 @@ class X87StackModel:
         over_limit = len(func.block_addrs_set) > MIN_CALLEE_BLOCKS_FOR_UNCHECKED_REUSE
         facts = []
         for key in ("balanced", "unbalanced"):
-            delta: int | None = None
-            x87_args = 0
-            result = results.get(key)
-            if result is not None:
+            deltas: set[int | None] = set()
+            x87_arg_counts: set[int] = set()
+            for result in results.get(key, ()):
                 ret_ftops = dict(map(tuple, result["ret_ftops"]))
-                delta = X87StackModel._delta_of(ret_ftops)
+                deltas.add(X87StackModel._delta_of(ret_ftops))
                 classified = X87StackModel.classify_x87_args(ret_ftops, result["incoming_depth"])
-                x87_args = classified[0] if classified is not None else 0
-            deltas = {delta, None} if over_limit else {delta}
-            x87_arg_counts = {x87_args, 0} if over_limit else {x87_args}
+                x87_arg_counts.add(classified[0] if classified is not None else 0)
+            if over_limit or not deltas:
+                deltas.add(None)
+                x87_arg_counts.add(0)
             facts.append(
                 (
                     frozenset(deltas if declared_delta is None else {declared_delta}),
@@ -324,12 +320,9 @@ class X87StackModel:
         """
         Read the net effect on ftop or the number of x87 arguments of a callee for the running scan.
         """
-        in_progress = target in (self._deltas_in_progress if kind == "delta" else self._x87_args_in_progress)
         value = self.callee_delta(target) if kind == "delta" else self._callee_x87_args(target)
         if self._callee_facts:
             self._callee_facts[-1].setdefault((kind, target), value)
-            if in_progress:
-                self._unfinished_readers.add(len(self._callee_facts) - 1)
         return value
 
     def _apply_callee(self, target: int | None, ftop: int) -> int | None:
@@ -346,7 +339,6 @@ class X87StackModel:
                 self._unclean_reads += 1
             return self._callee_x87_args_cache[target]
         self._callee_x87_args_cache[target] = 0  # recursion guard
-        self._x87_args_in_progress.add(target)
         unclean_reads, deepest_scan = self._unclean_reads, self._deepest_scan
         self._deepest_scan = self._scan_depth
         try:
@@ -359,7 +351,6 @@ class X87StackModel:
                     r = self.classify_x87_args(*self.scan(callee, self._max_callee_blocks))
                     n = r[0] if r is not None else 0
         finally:
-            self._x87_args_in_progress.discard(target)
             depth = self._deepest_scan - self._scan_depth
             self._deepest_scan = max(deepest_scan, self._deepest_scan)
         self._callee_x87_args_cache[target] = n
@@ -413,7 +404,6 @@ class X87StackModel:
         if stored is not None:
             return stored
 
-        frame = len(self._callee_facts)
         self._callee_facts.append({})
         unclean_reads, deepest_scan = self._unclean_reads, self._deepest_scan
         self._deepest_scan = self._scan_depth
@@ -421,12 +411,9 @@ class X87StackModel:
             ret_vals, incoming_depth = self._scan_blocks(func)
         finally:
             callee_facts = self._callee_facts.pop()
-            unfinished = frame in self._unfinished_readers
-            self._unfinished_readers.discard(frame)
             depth = self._deepest_scan - self._scan_depth
             self._deepest_scan = max(deepest_scan, self._deepest_scan)
-        # a result that we computed with a fact from an unfinished scan only holds for the scan that is running now
-        if ret_vals is not None and not unfinished:
+        if ret_vals is not None:
             clean = self._unclean_reads == unclean_reads
             self._store_result(func, ret_vals, incoming_depth, callee_facts, clean, depth)
         return ret_vals, incoming_depth
@@ -438,52 +425,69 @@ class X87StackModel:
 
     def _stored_result(self, func: Function) -> tuple[dict[int, int | None], int] | None:
         """
-        :return: The scan result in `func.info`, or None if there is no result or the result no longer holds.
+        :return: A scan result in `func.info` that still holds, or None if there is no such result.
         """
         results = func.info.get("x87_ret_ftops")
         if results is None:
             return None
-        result = results.get(self._result_key)
-        if result is None or result["graph"] != self._graph_fingerprint(func):
-            return None
-        stored = dict(map(tuple, result["ret_ftops"])), result["incoming_depth"]
+        fingerprint = self._graph_fingerprint(func)
+        # we never update a list of results in place
+        candidates = results.get(self._result_key, ())
 
         # A clean result only depends on the code and the prototypes of functions. It still holds if no x87 fact of
         # a prototype has changed since we checked it, and if the scan would not reach the depth limit from here.
         version = self.kb.functions.x87_facts_version
-        if (
-            result["clean"]
-            and result["checked_at"] == version
-            and result["max_callee_blocks"] == self._max_callee_blocks >= MIN_CALLEE_BLOCKS_FOR_UNCHECKED_REUSE
-            and self._scan_depth + result["depth"] <= MAX_INTERPROCEDURAL_DEPTH
-        ):
-            self._deepest_scan = max(self._deepest_scan, self._scan_depth + result["depth"])
-            return stored
+        if self._max_callee_blocks >= MIN_CALLEE_BLOCKS_FOR_UNCHECKED_REUSE:
+            for result in candidates:
+                if (
+                    result["clean"]
+                    and result["checked_at"] == version
+                    and result["max_callee_blocks"] == self._max_callee_blocks
+                    and result["graph"] == fingerprint
+                    and self._scan_depth + result["depth"] <= MAX_INTERPROCEDURAL_DEPTH
+                ):
+                    self._deepest_scan = max(self._deepest_scan, self._scan_depth + result["depth"])
+                    return dict(map(tuple, result["ret_ftops"])), result["incoming_depth"]
 
-        unclean_reads, deepest_scan = self._unclean_reads, self._deepest_scan
-        self._deepest_scan = self._scan_depth
-        # we read the callee facts in the order in which the scan read them
-        holds = True
-        for kind, target, value in result["callees"]:
-            current = self.callee_delta(target) if kind == "delta" else self._callee_x87_args(target)
-            if current != value:
-                holds = False
-                break
-        depth = self._deepest_scan - self._scan_depth
-        self._deepest_scan = max(deepest_scan, self._deepest_scan)
-        if not holds:
-            return None
-        if self._unclean_reads == unclean_reads:
-            results = dict(results)
-            results[self._result_key] = {
-                **result,
-                "checked_at": version,
-                "clean": True,
-                "depth": depth,
-                "max_callee_blocks": self._max_callee_blocks,
-            }
-            func.info["x87_ret_ftops"] = results
-        return stored
+        # A scan reads the same callee facts as the scan of a stored result until an answer differs. We read the
+        # callee facts of each result in the order in which its scan read them and stop at the first answer that
+        # differs, so we only read facts that a scan of the function would read now.
+        deepest_scan = self._deepest_scan
+        for result in candidates:
+            if result["graph"] != fingerprint:
+                continue
+            unclean_reads = self._unclean_reads
+            self._deepest_scan = self._scan_depth
+            holds = True
+            for kind, target, value in result["callees"]:
+                current = self.callee_delta(target) if kind == "delta" else self._callee_x87_args(target)
+                if current != value:
+                    holds = False
+                    break
+            depth = self._deepest_scan - self._scan_depth
+            deepest_scan = self._deepest_scan = max(deepest_scan, self._deepest_scan)
+            if holds:
+                if self._unclean_reads == unclean_reads:
+                    self._mark_clean(func, result, depth)
+                return dict(map(tuple, result["ret_ftops"])), result["incoming_depth"]
+        return None
+
+    def _mark_clean(self, func: Function, result: dict[str, Any], depth: int) -> None:
+        results: dict[str, Any] = dict(func.info["x87_ret_ftops"])
+        entries = list(results.get(self._result_key, ()))
+        # reading the callee facts may have replaced the result
+        for i, entry in enumerate(entries):
+            if entry is result:
+                entries[i] = {
+                    **result,
+                    "checked_at": self.kb.functions.x87_facts_version,
+                    "clean": True,
+                    "depth": depth,
+                    "max_callee_blocks": self._max_callee_blocks,
+                }
+                results[self._result_key] = entries
+                func.info["x87_ret_ftops"] = results
+                return
 
     def _store_result(
         self,
@@ -494,17 +498,25 @@ class X87StackModel:
         clean: bool,
         depth: int,
     ) -> None:
+        fingerprint = self._graph_fingerprint(func)
         results: dict[str, Any] = dict(func.info.get("x87_ret_ftops", {}))
-        results[self._result_key] = {
-            "graph": self._graph_fingerprint(func),
-            "ret_ftops": [[addr, ftop] for addr, ftop in ret_vals.items()],
-            "incoming_depth": incoming_depth,
-            "callees": [[kind, target, value] for (kind, target), value in callee_facts.items()],
-            "checked_at": self.kb.functions.x87_facts_version,
-            "clean": clean,
-            "depth": depth,
-            "max_callee_blocks": self._max_callee_blocks,
-        }
+        entries = [entry for entry in results.get(self._result_key, ()) if entry["graph"] == fingerprint]
+        if len(entries) >= MAX_STORED_RESULTS:
+            # callers that reuse results without checking callee facts rely on the clean results
+            del entries[next((i for i, entry in enumerate(entries) if not entry["clean"]), 0)]
+        entries.append(
+            {
+                "graph": fingerprint,
+                "ret_ftops": [[addr, ftop] for addr, ftop in ret_vals.items()],
+                "incoming_depth": incoming_depth,
+                "callees": [[kind, target, value] for (kind, target), value in callee_facts.items()],
+                "checked_at": self.kb.functions.x87_facts_version,
+                "clean": clean,
+                "depth": depth,
+                "max_callee_blocks": self._max_callee_blocks,
+            }
+        )
+        results[self._result_key] = entries
         func.info["x87_ret_ftops"] = results
 
     def _get_backer(self, addr: int) -> tuple[int, bytes | bytearray] | None:

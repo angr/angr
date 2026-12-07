@@ -44,93 +44,158 @@ class TestX87Tracker(unittest.TestCase):
                 assert _ftop_after(arch, b"\xd9\xe8" + op + b"\xc3") == 0, (arch.name, op.hex())
 
 
+def _fake_project(calls: dict[int, list[int]], x87_returns: tuple[int, ...] = ()) -> tuple[Any, Any]:
+    """
+    :param calls:       The callees of each function. A function has one block for each call, and a returning block.
+    :param x87_returns: The functions whose prototypes return a value on the x87 register stack.
+    :return: A project and a knowledge base that only support what X87StackModel uses.
+    """
+
+    class FunctionManager:
+        x87_facts_version = 0
+
+        def __init__(self):
+            self.functions = {}
+
+        def function(self, addr):
+            return self.functions.get(addr)
+
+        def contains_addr(self, addr):
+            return addr in self.functions
+
+    class Factory:
+        default_engine = None
+
+        def __init__(self):
+            self.jumpkinds = {}
+
+        def block(self, addr, size=None):  # pylint: disable=unused-argument
+            return SimpleNamespace(vex=SimpleNamespace(statements=(), jumpkind=self.jumpkinds[addr]))
+
+    class Node:
+        def __init__(self, addr):
+            self.addr = addr
+            self.size = 1
+
+    class Graph:
+        def __init__(self, blocks):
+            self.blocks = blocks
+
+        def number_of_edges(self):
+            return self.blocks - 1
+
+        def local_count(self):
+            return self.blocks
+
+        def local_size(self):
+            return self.blocks
+
+    class Patches:
+        def has_patches(self):
+            return False
+
+    class Project:
+        def __init__(self, factory):
+            self.arch = archinfo.ArchX86()
+            self.factory = factory
+            self.kb = SimpleNamespace(patches=Patches())
+
+    class Function:
+        def __init__(self, addr, targets, returns_x87):
+            self.info = {}
+            self.addr = addr
+            self.nodes = [Node(addr + i) for i in range(len(targets) + 1)]
+            self.targets = {addr + i: target for i, target in enumerate(targets)}
+            self.block_addrs_set = {node.addr for node in self.nodes}
+            self._graph = Graph(len(self.nodes))
+            self.prototype = SimpleNamespace(returnty=SimTypeDouble() if returns_x87 else SimTypeInt())
+            self.calling_convention = None
+            self.is_simprocedure = False
+            self.is_plt = False
+
+        def local_successors(self):
+            return {node: [succ] for node, succ in zip(self.nodes, self.nodes[1:], strict=False)}
+
+        def transition_out_edges(self, node):  # pylint: disable=unused-argument
+            return []
+
+        def get_node(self, addr):
+            return self.nodes[addr - self.addr] if addr in self.block_addrs_set else None
+
+        def get_call_target(self, addr):
+            return self.targets.get(addr)
+
+    manager = FunctionManager()
+    factory = Factory()
+    for addr, targets in calls.items():
+        func = Function(addr, targets, addr in x87_returns)
+        manager.functions[addr] = func
+        for node in func.nodes:
+            factory.jumpkinds[node.addr] = "Ijk_Call" if node.addr in func.targets else "Ijk_Ret"
+    return Project(factory), SimpleNamespace(functions=manager)
+
+
 class TestX87StackModel(unittest.TestCase):
     def test_deep_callee_chain(self):
-        class FunctionManager:
-            x87_facts_version = 0
-
-            def __init__(self):
-                self.functions = {}
-
-            def function(self, addr):
-                return self.functions.get(addr)
-
-            def contains_addr(self, addr):
-                return addr in self.functions
-
-        class Factory:
-            default_engine = None
-
-            def __init__(self, functions):
-                self.functions = functions
-
-            def block(self, addr, size=None):  # pylint: disable=unused-argument
-                jumpkind = "Ijk_Ret" if self.functions[addr].call_target is None else "Ijk_Call"
-                return SimpleNamespace(vex=SimpleNamespace(statements=(), jumpkind=jumpkind))
-
-        class Node:
-            def __init__(self, addr):
-                self.addr = addr
-                self.size = 1
-
-        class Graph:
-            def number_of_edges(self):
-                return 0
-
-            def local_count(self):
-                return 1
-
-            def local_size(self):
-                return 1
-
-        class Patches:
-            def has_patches(self):
-                return False
-
-        class Project:
-            def __init__(self, factory):
-                self.arch = archinfo.ArchX86()
-                self.factory = factory
-                self.kb = SimpleNamespace(patches=Patches())
-
-        class Function:
-            _graph = Graph()
-
-            def __init__(self, addr, call_target):
-                self.info = {}
-                self.addr = addr
-                self.call_target = call_target
-                self.block_addrs_set = {addr}
-                self.prototype = SimpleNamespace(returnty=SimTypeInt())
-                self.calling_convention = None
-                self.is_simprocedure = False
-                self.is_plt = False
-                self.node = Node(addr)
-
-            def local_successors(self):
-                return {}
-
-            def transition_out_edges(self, node):  # pylint: disable=unused-argument
-                return []
-
-            def get_node(self, addr):
-                return self.node if addr == self.addr else None
-
-            def get_call_target(self, addr):
-                return self.call_target if addr == self.addr else None
-
-        manager = FunctionManager()
         addresses = [0x1000 + i * 0x10 for i in range(2000)]
-        manager.functions = {
-            addr: Function(addr, addresses[i + 1] if i + 1 < len(addresses) else None)
-            for i, addr in enumerate(addresses)
-        }
-        project: Any = Project(Factory(manager.functions))
-        kb: Any = SimpleNamespace(functions=manager)
-        model = X87StackModel(project, kb, max_blocks=1, max_callee_blocks=1)
+        project, kb = _fake_project({addr: addresses[i + 1 : i + 2] for i, addr in enumerate(addresses)})
+        model = X87StackModel(project, kb, max_blocks=2, max_callee_blocks=2)
 
-        root: Any = manager.functions[addresses[0]]
-        assert model.scan(root) == ({}, 0)
+        root = kb.functions.functions[addresses[0]]
+        assert model.scan(root) == ({addresses[0] + 1: None}, 0)
+
+    def test_scan_result_reuse_in_call_cycle(self):
+        # a calls b, and b calls a and then a function that returns a value on the x87 register stack
+        a, b, leaf = 0x1000, 0x2000, 0x3000
+        calls = {a: [b], b: [a, leaf], leaf: []}
+        order = [a, b, b, a]
+
+        def scan_all(project, kb):
+            results = []
+            for addr in order:
+                model = X87StackModel(project, kb, assume_balanced=True)
+                results.append(model.scan(kb.functions.functions[addr]))
+            return results
+
+        # each model scans without stored results
+        project, kb = _fake_project(calls, x87_returns=(leaf,))
+        expected = []
+        for addr in order:
+            for func in kb.functions.functions.values():
+                func.info.clear()
+            expected.append(X87StackModel(project, kb, assume_balanced=True).scan(kb.functions.functions[addr]))
+        # the result of a function depends on where a model enters the cycle
+        assert expected[0] == ({a + 1: 7}, 0)
+        assert expected[1] == ({b + 2: 6}, 0)
+
+        project, kb = _fake_project(calls, x87_returns=(leaf,))
+        assert scan_all(project, kb) == expected
+        stored = kb.functions.functions[a].info["x87_ret_ftops"]["balanced"]
+        assert len(stored) > 1
+        assert ["delta", b, None] in [fact for result in stored for fact in result["callees"]]
+        assert not any(result["clean"] for result in stored)
+        for func in kb.functions.functions.values():
+            func.info["x87_ret_ftops"] = json.loads(json.dumps(func.info["x87_ret_ftops"]))
+
+        # later models reuse the stored results of the functions in the cycle
+        with mock.patch.object(X87StackModel, "_scan_blocks", side_effect=AssertionError):
+            assert scan_all(project, kb) == expected
+
+    def test_stored_scan_result_limit(self):
+        project, kb = _fake_project({0x1000: [0x2000], 0x2000: []})
+        func = kb.functions.functions[0x1000]
+
+        def scan(delta):
+            return X87StackModel(project, kb, callee_deltas={0x2000: delta}).scan(func)
+
+        with mock.patch("angr.utils.x87.MAX_STORED_RESULTS", 3):
+            for delta in range(5):
+                assert scan(delta) == ({0x1001: delta}, 0)
+        # we drop the oldest results
+        stored = func.info["x87_ret_ftops"]["unbalanced"]
+        assert [result["ret_ftops"] for result in stored] == [[[0x1001, delta]] for delta in (2, 3, 4)]
+        with mock.patch.object(X87StackModel, "_scan_blocks", side_effect=AssertionError):
+            assert scan(3) == ({0x1001: 3}, 0)
 
     def test_scan_does_not_build_function_graphs(self):
         proj = angr.Project(os.path.join(test_location, "i386", "manyfloatsum"), auto_load_libs=False)
@@ -211,7 +276,7 @@ class TestX87StackModel(unittest.TestCase):
 
         ret_ftops, depth = scan()
         assert ret_ftops
-        stored = main.info["x87_ret_ftops"]["balanced"]
+        (stored,) = main.info["x87_ret_ftops"]["balanced"]
         assert stored["ret_ftops"] == [[addr, ftop] for addr, ftop in ret_ftops.items()]
         assert ["delta", callee.addr, -1] in stored["callees"]
         # the function info must survive serialization
@@ -220,7 +285,7 @@ class TestX87StackModel(unittest.TestCase):
 
         # a new model reuses the stored result
         marked = dict(main.info["x87_ret_ftops"])
-        marked["balanced"] = {**stored, "ret_ftops": [[0x1234, 5]]}
+        marked["balanced"] = [{**stored, "ret_ftops": [[0x1234, 5]]}]
         main.info["x87_ret_ftops"] = marked
         assert scan() == ({0x1234: 5}, depth)
         # a model with another setting does not
@@ -246,7 +311,7 @@ class TestX87StackModel(unittest.TestCase):
         callee = funcs["sum_floats"]
 
         result = X87StackModel(proj, proj.kb, assume_balanced=True).scan(main)
-        stored = main.info["x87_ret_ftops"]["balanced"]
+        (stored,) = main.info["x87_ret_ftops"]["balanced"]
         assert stored["clean"] is True
         assert stored["checked_at"] == funcs.x87_facts_version
         assert stored["depth"] == 1
@@ -299,7 +364,7 @@ class TestX87StackModel(unittest.TestCase):
         main = proj.kb.functions["main"]
 
         result = X87StackModel(proj, proj.kb, assume_balanced=True).scan(main)
-        assert main.info["x87_ret_ftops"]["balanced"]["depth"] == 1
+        assert main.info["x87_ret_ftops"]["balanced"][0]["depth"] == 1
 
         # the nested scan of a callee would give up at this depth, so we do not reuse the stored result
         model = X87StackModel(proj, proj.kb, assume_balanced=True)
