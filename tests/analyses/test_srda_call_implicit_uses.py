@@ -5,6 +5,7 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses"  # pylint:disable=redefined-builtin
 
 import unittest
+from unittest import mock
 
 import networkx
 
@@ -24,6 +25,27 @@ class TestCallImplicitUses(unittest.TestCase):
         func = project.kb.functions.function(ADDR, create=True)
         assert func is not None
         return SReachingDefinitions(project, subject=func, func_graph=graph).model
+
+    def test_no_dominators_without_observation_points(self):
+        project = angr.load_shellcode(b"\xc3", "amd64", load_address=ADDR)
+        rdi = project.arch.registers["rdi"][0]
+        vvar = VirtualVariable(2, 1, 64, VirtualVariableCategory.REGISTER, oident=rdi)
+        block = Block(
+            ADDR,
+            8,
+            statements=[
+                Assignment(1, vvar, Const(3, 5, 64), ins_addr=ADDR),
+                Return(4, [], ins_addr=ADDR + 4),
+            ],
+            idx=0,
+        )
+        graph = networkx.DiGraph()
+        graph.add_node(block)
+
+        with mock.patch("networkx.immediate_dominators") as immediate_dominators:
+            model = self._build(project, graph)
+        immediate_dominators.assert_not_called()
+        assert not model.implicit_use_ids
 
     def test_refresh_after_removing_a_call(self):
         project = angr.load_shellcode(b"\xc3", "amd64", load_address=ADDR)
