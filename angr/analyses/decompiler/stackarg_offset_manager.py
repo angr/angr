@@ -2,12 +2,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from angr.analyses.s_reaching_definitions import SRDAView
 from angr.knowledge_plugins.key_definitions.constants import ObservationPointType
 from angr.utils.bits import u2s
 
 if TYPE_CHECKING:
-    from angr.analyses.s_reaching_definitions import SRDAModel
+    from angr.analyses.s_reaching_definitions import VVarLocator
 
 
 class StackArgOffsetManager:
@@ -49,16 +48,15 @@ class StackArgOffsetManager:
     def get_stackarg_insaddrs(self) -> set[int]:
         return {ins_addr for records in self.stack_arg_offsets.values() for (_, ins_addr, _, _) in records}
 
-    def update_stackoff_vvars(self, rd: SRDAModel) -> None:
+    def update_stackoff_vvars(self, locator: VVarLocator) -> None:
         stackoff_to_arg_vvars: dict[int, set[int]] = {}
         all_stackarg_vvars: set[int] = set()
 
-        rd_view = SRDAView(rd)
         for off, items in self.stack_arg_offsets.items():
             if off not in stackoff_to_arg_vvars:
                 stackoff_to_arg_vvars[off] = set()
             for (block_addr, block_idx), _, _, sz in items:
-                stackarg_vvar = rd_view.get_stack_vvar_by_stmt(
+                stackarg_vvar = locator.get_stack_vvar_by_stmt(
                     off,
                     sz,
                     block_addr,
