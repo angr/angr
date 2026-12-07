@@ -482,7 +482,24 @@ class Function(Serializable):
     @calling_convention.setter
     @dirty_func
     def calling_convention(self, cc: SimCC | None):
+        x87_facts = self._x87_callee_facts()
         self._calling_convention = cc
+        self._update_x87_facts_version(x87_facts)
+
+    def _x87_callee_facts(self) -> list[tuple[frozenset[int | None], frozenset[int]]] | None:
+        """
+        :return: The x87 facts that callers of this function may see, or None if the architecture does not have an
+                 x87 register stack.
+        """
+        from angr.utils.x87 import X87StackModel  # pylint:disable=import-outside-toplevel
+
+        if self._function_manager is None or not self._function_manager.tracks_x87_facts:
+            return None
+        return X87StackModel.callee_facts_by_setting(self)
+
+    def _update_x87_facts_version(self, old_facts: list[tuple[frozenset[int | None], frozenset[int]]] | None) -> None:
+        if self._function_manager is not None and self._x87_callee_facts() != old_facts:
+            self._function_manager.x87_facts_version += 1
 
     #
     # Prototypes
@@ -544,6 +561,7 @@ class Function(Serializable):
         back to (the C one) unless ``source`` is given.
         """
         key = _flavor_key(flavor)
+        x87_facts = self._x87_callee_facts()
         # if an argument does not have a name, assign it with the name of the exiting argument or a default name
         if (
             proto is not None
@@ -573,6 +591,7 @@ class Function(Serializable):
         self._prototype_ref_warned.discard(key)
         if source is not None:
             self._prototype_sources[key] = source
+        self._update_x87_facts_version(x87_facts)
 
     def set_prototype_source(self, flavor: str | None, source: PrototypeSource) -> None:
         """Set the source of a flavor's prototype; a flavor without an entry gets one that falls back to C's."""

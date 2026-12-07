@@ -5,6 +5,7 @@ import bisect
 import collections.abc
 import logging
 import os
+import random
 import re
 import threading
 import weakref
@@ -784,6 +785,12 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
 
         self.function_addrs_set: set = set()
         self.callgraph: networkx.MultiDiGraph[int] = networkx.MultiDiGraph()
+
+        # We increment this version when a new calling convention or prototype changes the x87 facts that callers of
+        # a function see. It starts at a random value so that the versions that are saved in the info of functions
+        # never match by accident.
+        self.x87_facts_version: int = random.getrandbits(62)
+        self.tracks_x87_facts: bool = "ftop" in self._kb._project.arch.registers
 
         # Registers used for passing arguments around
         self._arg_registers = kb._project.arch.argument_registers
