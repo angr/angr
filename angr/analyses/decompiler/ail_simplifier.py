@@ -25,7 +25,6 @@ from angr.ailment.expression import (
     FunctionLikeMacro,
     Insert,
     Load,
-    Register,
     Reinterpret,
     StackBaseOffset,
     Tmp,
@@ -52,7 +51,6 @@ from angr.code_location import AILCodeLocation
 from angr.errors import AngrRuntimeError
 from angr.knowledge_plugins.functions.function import Function
 from angr.knowledge_plugins.key_definitions import atoms
-from angr.knowledge_plugins.key_definitions.constants import OP_BEFORE
 from angr.knowledge_plugins.key_definitions.definition import Definition
 from angr.knowledge_plugins.propagations.states import Equivalence
 from angr.sim_variable import SimMemoryVariable, SimStackVariable, SimVariable
@@ -1901,14 +1899,6 @@ class AILSimplifier(Analysis):
                     all_uses_replaced = False
                     continue
 
-                # ensure the expression that we want to replace with is still up-to-date
-                replace_with_original_def = self._find_atom_def_at(replace_with, rd, def_.codeloc)
-                if replace_with_original_def is not None and not self._check_atom_last_def(
-                    replace_with, u, rd, replace_with_original_def
-                ):
-                    all_uses_replaced = False
-                    continue
-
                 # if there is an updated block, use it
                 the_block = self.blocks.get(old_block, old_block)
                 stmt: Statement = the_block.statements[u.stmt_idx]
@@ -1959,24 +1949,6 @@ class AILSimplifier(Analysis):
             return {}
         idoms = immediate_dominators(self.func_graph, entry)
         return {(n.addr, n.idx): (d.addr, d.idx) for n, d in idoms.items()}
-
-    @staticmethod
-    def _find_atom_def_at(atom, rd, codeloc: AILCodeLocation) -> Definition | None:
-        if isinstance(atom, Register):
-            defs = rd.get_defs(atom, codeloc, OP_BEFORE)
-            return next(iter(defs)) if len(defs) == 1 else None
-
-        return None
-
-    @staticmethod
-    def _check_atom_last_def(atom, codeloc, rd, the_def) -> bool:
-        if isinstance(atom, Register):
-            defs = rd.get_defs(atom, codeloc, OP_BEFORE)
-            for d in defs:
-                if d.codeloc != the_def.codeloc:
-                    return False
-
-        return True
 
     #
     # Folding call expressions
