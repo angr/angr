@@ -1267,7 +1267,7 @@ class AILSimplifier(Analysis):
         changed = False
         for vvarid, zero_high_bits in vvar_zero_bits.items():
             rewriter = PartialConstantExprRewriter(vvarid, zero_high_bits)
-            for _, use_loc in rda.all_vvar_uses[vvarid]:
+            for use_loc in rda.get_vvar_use_locs(vvarid):
                 assert use_loc.block_addr is not None
                 original_block = addr_and_idx_to_block[(use_loc.block_addr, use_loc.block_idx)]
                 block = self.blocks.get(original_block, original_block)
@@ -1319,7 +1319,7 @@ class AILSimplifier(Analysis):
         changed = False
         for vvarid, value_expr in vvar_insert_values.items():
             rewriter = InsertLowBitsReadRewriter(vvarid, value_expr)
-            for _, use_loc in rda.all_vvar_uses[vvarid]:
+            for use_loc in rda.get_vvar_use_locs(vvarid):
                 assert use_loc.block_addr is not None
                 original_block = addr_and_idx_to_block[(use_loc.block_addr, use_loc.block_idx)]
                 block = self.blocks.get(original_block, original_block)
