@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 MAX_FUNCTION_BLOCKS = 256
 # nested function scans beyond this depth conservatively produce an unknown result
 MAX_INTERPROCEDURAL_DEPTH = 64
+# A model whose block limit of callees is smaller than this always checks the callee facts of a stored scan result
+MIN_CALLEE_BLOCKS_FOR_UNCHECKED_REUSE = 32
 
 # Dirty helpers after which ftop is unknown. Each name follows "dirtyhelper_" in the name of the callee.
 # Remember to update `UNKNOWN_HELPERS` in native/angr/src/x87.rs and `x87_state_helpers` in pyvex.
@@ -227,13 +229,49 @@ class X87StackModel:
 
     def function_delta(self, func: Function, max_blocks: int | None = None) -> int | None:
         """The function's net effect on ftop, or None if unknown or path-dependent."""
-        ret_ftops = self.ret_ftops(func, max_blocks)
+        return self._delta_of(self.ret_ftops(func, max_blocks))
+
+    @staticmethod
+    def _delta_of(ret_ftops: dict[int, int | None] | None) -> int | None:
         if ret_ftops is None or len(set(ret_ftops.values())) != 1:
             return None
         value = next(iter(ret_ftops.values()))
         if value is None:
             return None
         return value - 8 if value > 4 else value
+
+    @staticmethod
+    def callee_facts_by_setting(func: Function) -> list[tuple[frozenset[int | None], frozenset[int]]]:
+        """
+        The net effects on ftop and the numbers of x87 arguments that callers of `func` may see, for models that
+        assume balanced callees and for models that do not. The prototype of `func` decides each fact when it
+        declares the fact. Otherwise the stored scan result of `func` decides it, and a model with a smaller block
+        limit of callees sees an unknown effect and no x87 arguments.
+        """
+        declared_delta = X87StackModel.prototype_delta(func)
+        cc = func.calling_convention
+        declared_x87_args = cc.x87_args if cc is not None and func.prototype is not None else None
+        results = func.info.get("x87_ret_ftops") or {}
+        over_limit = len(func.block_addrs_set) > MIN_CALLEE_BLOCKS_FOR_UNCHECKED_REUSE
+        facts = []
+        for key in ("balanced", "unbalanced"):
+            delta: int | None = None
+            x87_args = 0
+            result = results.get(key)
+            if result is not None:
+                ret_ftops = dict(map(tuple, result["ret_ftops"]))
+                delta = X87StackModel._delta_of(ret_ftops)
+                classified = X87StackModel.classify_x87_args(ret_ftops, result["incoming_depth"])
+                x87_args = classified[0] if classified is not None else 0
+            deltas = {delta, None} if over_limit else {delta}
+            x87_arg_counts = {x87_args, 0} if over_limit else {x87_args}
+            facts.append(
+                (
+                    frozenset(deltas if declared_delta is None else {declared_delta}),
+                    frozenset(x87_arg_counts if declared_x87_args is None else {declared_x87_args}),
+                )
+            )
+        return facts
 
     @staticmethod
     def classify_x87_args(ret_ftops: dict[int, int | None] | None, depth: int) -> tuple[int, bool] | None:

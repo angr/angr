@@ -7,6 +7,7 @@ import os
 import unittest
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 import archinfo
 import pyvex
@@ -14,7 +15,7 @@ import pyvex
 import angr
 from angr.calling_conventions import SimCCCdecl
 from angr.codenode import BlockNode
-from angr.sim_type import SimTypeFunction, SimTypeInt
+from angr.sim_type import SimTypeDouble, SimTypeFunction, SimTypeInt
 from angr.utils.x87 import X87StackModel, X87Tracker
 from tests.common import bin_location
 
@@ -46,6 +47,8 @@ class TestX87Tracker(unittest.TestCase):
 class TestX87StackModel(unittest.TestCase):
     def test_deep_callee_chain(self):
         class FunctionManager:
+            x87_facts_version = 0
+
             def __init__(self):
                 self.functions = {}
 
@@ -233,6 +236,27 @@ class TestX87StackModel(unittest.TestCase):
         assert new_ret_ftops is not None
         assert 0x1234 not in new_ret_ftops
         assert new_ret_ftops != ret_ftops
+
+    def test_x87_facts_version_and_block_limits(self):
+        def declare_x87_return(limit):
+            proj = angr.Project(os.path.join(test_location, "i386", "manyfloatsum"), auto_load_libs=False)
+            proj.analyses.CFGFast(normalize=True)
+            funcs = proj.kb.functions
+            callee = funcs["sum_floats"]
+            for assume_balanced in (True, False):
+                model = X87StackModel(proj, proj.kb, assume_balanced=assume_balanced)
+                assert model.function_delta(callee) == -1
+            version = funcs.x87_facts_version
+            with mock.patch("angr.utils.x87.MIN_CALLEE_BLOCKS_FOR_UNCHECKED_REUSE", limit):
+                callee.prototype = SimTypeFunction([], SimTypeDouble())
+                callee.calling_convention = SimCCCdecl(proj.arch)
+            assert X87StackModel.prototype_delta(callee) == -1
+            return funcs.x87_facts_version != version
+
+        # the prototype declares what the scan found
+        assert not declare_x87_return(32)
+        # a model with a smaller block limit of callees did not see what the scan found
+        assert declare_x87_return(0)
 
 
 class TestUsesX87Stack(unittest.TestCase):
