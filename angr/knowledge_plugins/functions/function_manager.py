@@ -790,7 +790,6 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         # a function see. It starts at a random value so that the versions that are saved in the info of functions
         # never match by accident.
         self.x87_facts_version: int = random.getrandbits(62)
-        self.tracks_x87_facts: bool = "ftop" in self._kb._project.arch.registers
 
         # Registers used for passing arguments around
         self._arg_registers = kb._project.arch.argument_registers
@@ -822,6 +821,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         self.address_types = state["address_types"]
         self._function_map = state["_function_map"]
         self.callgraph = state["callgraph"]
+        self.x87_facts_version = random.getrandbits(62)
 
         # Reinitialize cache state
         self._rplt_cache_ranges = None
@@ -852,6 +852,10 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
                 self._old_func_name_to_addrs[old_name].add(func.addr)
             self.index_key_func_addrs(func)
             self.function_addrs_set.add(func.addr)
+
+    @property
+    def tracks_x87_facts(self) -> bool:
+        return "ftop" in self._kb._project.arch.registers
 
     def set_kb(self, kb: KnowledgeBase):
         super().set_kb(kb)
