@@ -10,7 +10,13 @@ import networkx
 from angr.ailment import Block
 from angr.ailment.expression import Call, Const, Expression, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, Label, SideEffectStatement, Statement
-from angr.calling_conventions import SimRegArg, call_clobbered_regs, default_cc
+from angr.calling_conventions import (
+    SimRegArg,
+    call_clobbered_regs,
+    default_cc,
+    default_cc_for_project,
+    project_language,
+)
 from angr.knowledge_plugins.key_definitions.constants import ObservationPoint, ObservationPointType
 from angr.utils.ail import is_phi_assignment
 from angr.utils.graph import GraphUtils
@@ -19,8 +25,12 @@ from angr.utils.ssa import clobber_def_vvars, get_reg_offset_base
 from .s_rda_model import SRDAModel
 
 if TYPE_CHECKING:
+    from archinfo import Arch
+
+    from angr.analyses.decompiler.variable_map import VariableMap
     from angr.calling_conventions import SimCC
     from angr.knowledge_plugins.functions.function_manager import FunctionManager
+    from angr.project import Project
 
 log = logging.getLogger(__name__)
 
@@ -163,18 +173,49 @@ class StackVVarPredicate:
         return False
 
 
-class SRDAView:
+class VVarLocator:
     """
-    A view of SRDA model that provides various functionalities for querying the model.
+    Finds the vvars that hold a register or a stack slot at a statement or an instruction of a function graph.
     """
 
-    def __init__(self, model: SRDAModel):
-        self.model = model
-        self._traversal_order: list[Block] | None = None
-        # caches for the dominance-based observe() fast path (func_graph is immutable for this view's lifetime)
-        self._idoms: dict[Block, Block] | None = None
-        self._block_reg_defs: dict[tuple[int, int], dict[tuple[int, int], int]] | None = None
-        self._blocks_by_key: dict[tuple[int, int], Block] | None = None
+    def __init__(  # pylint: disable=too-many-positional-arguments
+        self,
+        func_graph: networkx.DiGraph[Block],
+        func_args: set[VirtualVariable] | None,
+        arch: Arch,
+        platform: str | None = None,
+        language: str | None = None,
+        variable_map: VariableMap | None = None,
+        functions: FunctionManager | None = None,
+        default_cc: type[SimCC] | None = None,
+    ):
+        self.func_graph = func_graph
+        self.func_args = func_args
+        self.arch = arch
+        self.platform = platform
+        self.language = language
+        self.variable_map = variable_map
+        self.functions = functions
+        self.default_cc = default_cc
+
+    @classmethod
+    def from_project(
+        cls,
+        project: Project,
+        func_graph: networkx.DiGraph[Block],
+        func_args: set[VirtualVariable] | None,
+        variable_map: VariableMap | None = None,
+    ) -> VVarLocator:
+        return cls(
+            func_graph,
+            func_args,
+            project.arch,
+            platform=project.simos.name if project.simos is not None else None,
+            language=project_language(project),
+            variable_map=variable_map,
+            functions=project.kb.functions if project.kb is not None else None,
+            default_cc=default_cc_for_project(project),
+        )
 
     def _get_vvar_by_stmt(
         self,
@@ -186,7 +227,7 @@ class SRDAView:
         consecutive: bool = False,
     ):
         # find the starting block
-        for block in self.model.func_graph:
+        for block in self.func_graph:
             if block.addr == block_addr and block.idx == block_idx:
                 the_block = block
                 break
@@ -215,7 +256,7 @@ class SRDAView:
                     break
             else:
                 # not found
-                for pred in self.model.func_graph.predecessors(block):
+                for pred in self.func_graph.predecessors(block):
                     if pred not in traversed:
                         traversed.add(pred)
                         queue.append((pred, None))
@@ -254,24 +295,24 @@ class SRDAView:
         stmt_idx: int,
         op_type: ObservationPointType,
     ) -> VirtualVariable | None:
-        reg_offset = get_reg_offset_base(reg_offset, self.model.arch)
+        reg_offset = get_reg_offset_base(reg_offset, self.arch)
         vvars = []
         predicater = RegVVarPredicate(
             reg_offset,
             min_size,
             vvars,
-            self.model.arch,
-            platform=self.model.platform,
-            language=self.model.language,
-            variable_map=self.model.variable_map,
-            functions=self.model.functions,
-            default_cc_cls=self.model.default_cc,
+            self.arch,
+            platform=self.platform,
+            language=self.language,
+            variable_map=self.variable_map,
+            functions=self.functions,
+            default_cc_cls=self.default_cc,
         )
         self._get_vvar_by_stmt(block_addr, block_idx, stmt_idx, op_type, predicater.predicate)
 
         if not vvars:
             # not found - check function arguments
-            for func_arg in self.model.func_args:
+            for func_arg in self.func_args or ():
                 if isinstance(func_arg, VirtualVariable):
                     func_arg_category = func_arg.parameter_category
                     if func_arg_category == VirtualVariableCategory.REGISTER:
@@ -296,7 +337,7 @@ class SRDAView:
 
         if not vvars:
             # not found - check function arguments
-            for func_arg in self.model.func_args:
+            for func_arg in self.func_args or ():
                 if isinstance(func_arg, VirtualVariable):
                     func_arg_category = func_arg.parameter_category
                     if func_arg_category == VirtualVariableCategory.STACK:
@@ -314,8 +355,12 @@ class SRDAView:
 
     def _get_vvar_by_insn(self, addr: int, op_type: ObservationPointType, predicate, block_idx: int = 0):
         # find the starting block
-        for block in self.model.func_graph:
-            if block.idx == block_idx and block.addr <= addr < block.addr + block.original_size:
+        for block in self.func_graph:
+            if (
+                block.idx == block_idx
+                and block.original_size is not None
+                and block.addr <= addr < block.addr + block.original_size
+            ):
                 the_block = block
                 break
         else:
@@ -342,18 +387,18 @@ class SRDAView:
     def get_reg_vvar_by_insn(
         self, reg_offset: int, min_size: int, addr: int, op_type: ObservationPointType, block_idx: int = 0
     ) -> VirtualVariable | None:
-        reg_offset = get_reg_offset_base(reg_offset, self.model.arch)
+        reg_offset = get_reg_offset_base(reg_offset, self.arch)
         vvars = []
         predicater = RegVVarPredicate(
             reg_offset,
             min_size,
             vvars,
-            self.model.arch,
-            platform=self.model.platform,
-            language=self.model.language,
-            variable_map=self.model.variable_map,
-            functions=self.model.functions,
-            default_cc_cls=self.model.default_cc,
+            self.arch,
+            platform=self.platform,
+            language=self.language,
+            variable_map=self.variable_map,
+            functions=self.functions,
+            default_cc_cls=self.default_cc,
         )
 
         self._get_vvar_by_insn(addr, op_type, predicater.predicate, block_idx=block_idx)
@@ -369,6 +414,30 @@ class SRDAView:
 
         assert len(vvars) <= 1
         return vvars[0] if vvars else None
+
+
+class SRDAView(VVarLocator):
+    """
+    A view of SRDA model that provides various functionalities for querying the model.
+    """
+
+    def __init__(self, model: SRDAModel):
+        super().__init__(
+            model.func_graph,
+            model.func_args,
+            model.arch,
+            platform=model.platform,
+            language=model.language,
+            variable_map=model.variable_map,
+            functions=model.functions,
+            default_cc=model.default_cc,
+        )
+        self.model = model
+        self._traversal_order: list[Block] | None = None
+        # caches for the dominance-based observe() fast path (func_graph is immutable for this view's lifetime)
+        self._idoms: dict[Block, Block] | None = None
+        self._block_reg_defs: dict[tuple[int, int], dict[tuple[int, int], int]] | None = None
+        self._blocks_by_key: dict[tuple[int, int], Block] | None = None
 
     def get_vvar_value(self, vvar: VirtualVariable) -> Expression | None:
         if vvar.varid not in self.model.all_vvar_definitions:

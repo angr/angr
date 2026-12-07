@@ -42,7 +42,7 @@ from angr.analyses.decompiler.block_simplifier import BlockSimplifier, PeepholeO
 from angr.analyses.decompiler.callsite_maker import CallSiteMaker
 from angr.analyses.decompiler.optimization_pass_registry import name_to_pass, pass_to_name
 from angr.analyses.s_liveness import SLivenessAnalysis
-from angr.analyses.s_reaching_definitions import SReachingDefinitions
+from angr.analyses.s_reaching_definitions import SReachingDefinitions, VVarLocator
 from angr.analyses.s_reaching_definitions.s_rda_model import SRDAModel
 from angr.analyses.stack_pointer_tracker import OffsetVal, Register, StackPointerTracker
 from angr.analyses.typehoon import Typehoon
@@ -1315,8 +1315,8 @@ class Clinic(Analysis, Serializable):
         self._ail_graph = self._rewrite_windows_chkstk_call(self._ail_graph)
 
         self._update_progress(52.0, text="Updating function call stack argument vvars")
-        rd = self._compute_reaching_definitions(func_args=self.func_args)
-        self._stackarg_offset_manager.update_stackoff_vvars(rd)
+        locator = VVarLocator.from_project(self.project, self._ail_graph, self.func_args)
+        self._stackarg_offset_manager.update_stackoff_vvars(locator)
 
         # Run simplification passes
         self._update_progress(53.0, text="Running simplifications 2.5")
