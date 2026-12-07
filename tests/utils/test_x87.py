@@ -16,7 +16,7 @@ import angr
 from angr.calling_conventions import SimCCCdecl
 from angr.codenode import BlockNode
 from angr.sim_type import SimTypeDouble, SimTypeFunction, SimTypeInt
-from angr.utils.x87 import X87StackModel, X87Tracker
+from angr.utils.x87 import MAX_INTERPROCEDURAL_DEPTH, X87StackModel, X87Tracker
 from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")
@@ -230,12 +230,47 @@ class TestX87StackModel(unittest.TestCase):
 
         # we scan the function again when a callee fact changes
         callee.prototype = SimTypeFunction([], SimTypeInt())
-        callee.calling_convention = SimCCCdecl(proj.arch)
-        callee.calling_convention.x87_args = 1
+        cc = SimCCCdecl(proj.arch)
+        cc.x87_args = 1
+        callee.calling_convention = cc
         new_ret_ftops, _ = scan()
         assert new_ret_ftops is not None
         assert 0x1234 not in new_ret_ftops
         assert new_ret_ftops != ret_ftops
+
+    def test_scan_result_reuse_without_checking_callees(self):
+        proj = angr.Project(os.path.join(test_location, "i386", "manyfloatsum"), auto_load_libs=False)
+        proj.analyses.CFGFast(normalize=True)
+        funcs = proj.kb.functions
+        main = funcs["main"]
+        callee = funcs["sum_floats"]
+
+        result = X87StackModel(proj, proj.kb, assume_balanced=True).scan(main)
+        stored = main.info["x87_ret_ftops"]["balanced"]
+        assert stored["clean"] is True
+        assert stored["checked_at"] == funcs.x87_facts_version
+        assert stored["depth"] == 1
+
+        # a model does not ask for the callee facts of a result that it checked at the current version
+        model = X87StackModel(proj, proj.kb, assume_balanced=True)
+        assert model.scan(main) == result
+        assert not model._callee_deltas
+
+        # a prototype without x87 facts does not change the version
+        version = funcs.x87_facts_version
+        funcs["_start"].prototype = SimTypeFunction([], SimTypeInt())
+        funcs["_start"].calling_convention = SimCCCdecl(proj.arch)
+        assert funcs.x87_facts_version == version
+
+        # a prototype that changes the x87 facts of a callee does, and the next model checks the callee facts again
+        cc = SimCCCdecl(proj.arch)
+        cc.x87_args = 1
+        callee.prototype = SimTypeFunction([], SimTypeInt())
+        callee.calling_convention = cc
+        assert funcs.x87_facts_version != version
+        model = X87StackModel(proj, proj.kb, assume_balanced=True)
+        assert model.scan(main) != result
+        assert callee.addr in model._callee_deltas
 
     def test_x87_facts_version_and_block_limits(self):
         def declare_x87_return(limit):
@@ -257,6 +292,20 @@ class TestX87StackModel(unittest.TestCase):
         assert not declare_x87_return(32)
         # a model with a smaller block limit of callees did not see what the scan found
         assert declare_x87_return(0)
+
+    def test_scan_result_reuse_respects_depth_limit(self):
+        proj = angr.Project(os.path.join(test_location, "i386", "manyfloatsum"), auto_load_libs=False)
+        proj.analyses.CFGFast(normalize=True)
+        main = proj.kb.functions["main"]
+
+        result = X87StackModel(proj, proj.kb, assume_balanced=True).scan(main)
+        assert main.info["x87_ret_ftops"]["balanced"]["depth"] == 1
+
+        # the nested scan of a callee would give up at this depth, so we do not reuse the stored result
+        model = X87StackModel(proj, proj.kb, assume_balanced=True)
+        model._scan_depth = MAX_INTERPROCEDURAL_DEPTH - 1
+        assert model.scan(main) != result
+        assert model._callee_deltas
 
 
 class TestUsesX87Stack(unittest.TestCase):
