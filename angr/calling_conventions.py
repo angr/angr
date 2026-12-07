@@ -3353,6 +3353,8 @@ class SimCCO32LinuxSyscall(SimCCSyscall):
     # TODO: Make sure all the information is correct
     ARG_REGS = ["a0", "a1", "a2", "a3"]
     FP_ARG_REGS = []  # TODO: ???
+    # the kernel reads the fifth argument and later arguments from sp+16
+    STACKARG_SP_BUFF = 16
     RETURN_VAL = SimRegArg("v0", 4)
     RETURN_ADDR = SimRegArg("ip_at_syscall", 4)
     ARCH = archinfo.ArchMIPS32
