@@ -1927,6 +1927,11 @@ impl BlockScanner {
             jk = JK_BORING;
         }
 
+        // VEX ends a block at a spin-wait hint with Ijk_Yield and execution continues at the next instruction
+        if jk_str == "Ijk_Yield" {
+            jk = JK_BORING;
+        }
+
         match target {
             None => {
                 if jk == JK_RET {
