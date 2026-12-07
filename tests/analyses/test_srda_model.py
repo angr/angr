@@ -258,6 +258,19 @@ class TestSiteBackedQueries(unittest.TestCase):
         model.update_after_block_edits([b1])
         self._check(model, blocks)
 
+    def test_block_edits_before_the_dicts_are_read(self):
+        blocks = self._blocks()
+        model = self._model(blocks)
+        b0, b1 = blocks[(0x1000, 0)], blocks[(0x1010, 0)]
+        b0.statements[2] = NoOp(3, ins_addr=0x1008)
+        model.update_after_block_edits([b0])
+        b1.statements[1] = NoOp(5, ins_addr=0x1010)
+        model.update_after_block_edits([b1])
+        assert model.get_vvar_def_loc(3) == AILCodeLocation.make_extern(3)
+        assert model.get_vvar_def_loc(4) is None
+        assert model.canonical_form() == self._model(blocks).canonical_form()
+        self._check(model, blocks)
+
     def test_uses_defs_queries(self):
         blocks = self._blocks()
         sites = UsesDefs(blocks.values())
