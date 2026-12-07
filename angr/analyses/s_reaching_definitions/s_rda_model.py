@@ -53,6 +53,8 @@ class SRDAModel:
         self.phivarid_to_varids: dict[int, set[int]] = {}
         # the def/use sites populate_model took the vvar definitions from; None once the definitions were edited
         self.uses_defs: UsesDefs | None = None
+        # The implicit uses at calls without argument lists
+        self.call_implicit_uses: list[tuple[int, AILCodeLocation]] = []
         # the by-location indexes. None after populate_model: they are then built from all_vvar_uses and
         # all_vvar_definitions when first asked for
         self._vvar_uses_by_loc: dict[AILCodeLocation, list[int]] | None = {}
@@ -111,6 +113,31 @@ class SRDAModel:
         if loc not in by_loc:
             by_loc[loc] = []
         by_loc[loc].append(vvar_id)
+
+    def add_call_implicit_use(self, vvar_id: int, loc: AILCodeLocation) -> None:
+        """
+        Add an implicit use of a vvar at a call without an argument list.
+        """
+        self.add_vvar_use(vvar_id, None, loc)
+        self.call_implicit_uses.append((vvar_id, loc))
+
+    def remove_call_implicit_uses(self) -> None:
+        """
+        Remove every implicit use that `add_call_implicit_use` added.
+        """
+        by_loc = self.vvar_uses_by_loc
+        for vvar_id, loc in self.call_implicit_uses:
+            uses = self.all_vvar_uses.get(vvar_id)
+            if uses is None or (None, loc) not in uses:
+                continue
+            uses.remove((None, loc))
+            if not uses:
+                del self.all_vvar_uses[vvar_id]
+            vvar_ids = by_loc[loc]
+            vvar_ids.remove(vvar_id)
+            if not vvar_ids:
+                del by_loc[loc]
+        self.call_implicit_uses = []
 
     def add_vvar_def(self, vvar_id: int, loc: AILCodeLocation) -> None:
         """

@@ -47,7 +47,7 @@ from angr.ailment.statement import (
 from angr.ailment.utils import is_lsb_overwrite
 from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.analyses.s_propagator import SPropagator
-from angr.analyses.s_reaching_definitions import SRDAModel, SReachingDefinitions
+from angr.analyses.s_reaching_definitions import SRDAModel, SReachingDefinitions, refresh_call_implicit_uses
 from angr.code_location import AILCodeLocation
 from angr.errors import AngrRuntimeError
 from angr.knowledge_plugins.functions.function import Function
@@ -2301,6 +2301,7 @@ class AILSimplifier(Analysis):
             return False
         anything_removed = False
         while True:
+            removing_calls = bool(self._calls_to_remove)
             r, changed_block_keys = self._remove_dead_assignments()
             if not r:
                 break
@@ -2314,6 +2315,8 @@ class AILSimplifier(Analysis):
                     block for block in self.func_graph.nodes() if (block.addr, block.idx) in changed_block_keys
                 ]
                 self._reaching_definitions.update_after_block_edits(edited_blocks)
+                if removing_calls:
+                    refresh_call_implicit_uses(self._reaching_definitions, self.project, self.func.addr)
                 if _VERIFY_INCREMENTAL_RD:
                     self._verify_incremental_reaching_definitions()
             # propagation results are no longer reliable after removing statements

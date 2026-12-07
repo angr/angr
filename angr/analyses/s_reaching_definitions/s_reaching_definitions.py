@@ -13,6 +13,7 @@ from angr.calling_conventions import SimRegArg, default_cc_for_project, project_
 from angr.code_location import AILCodeLocation
 from angr.knowledge_plugins.functions import Function
 from angr.knowledge_plugins.key_definitions.constants import ObservationPointType
+from angr.rustylib.ailment import UsesDefs  # pylint:disable=import-error
 
 from .s_rda_model import SRDAModel, populate_model
 from .s_rda_view import SRDAView
@@ -105,58 +106,10 @@ class SReachingDefinitions:
             assert self.func_addr is not None
             entry_block = blocks.get((self.func_addr, 0))
 
-            # fix register uses at call sites
-
-            # find all implicit vvar uses
-            # calls without args: call statements, assignments of a call and returns of a call
             assert self.model.uses_defs is not None
-            call_stmt_ids: list[Any] = self.model.uses_defs.argless_call_stmts()
-
-            observations = srda_view.observe(
-                [("stmt", insn_stmt_id, ObservationPointType.OP_BEFORE) for insn_stmt_id in call_stmt_ids],
-                entry=entry_block,
+            add_call_implicit_uses(
+                self.model, self.project, blocks, self.model.uses_defs.argless_call_stmts(), srda_view, entry_block
             )
-            for key, reg_to_vvarids in observations.items():
-                _, ((block_addr, block_idx), stmt_idx), _ = key
-
-                block = blocks[(block_addr, block_idx)]
-                stmt = block.statements[stmt_idx]
-                assert isinstance(stmt, (SideEffectStatement, Assignment, Return))
-
-                call = (
-                    stmt.expr
-                    if isinstance(stmt, SideEffectStatement)
-                    else stmt.src
-                    if isinstance(stmt, Assignment)
-                    else stmt.ret_exprs[0]
-                )
-                assert isinstance(call, Call)
-
-                # conservatively add uses to all registers that are potentially used here
-                call_cc = (
-                    self.model.variable_map.calling_convention(call) if self.model.variable_map is not None else None
-                )
-                if call_cc is not None:
-                    cc = call_cc
-                else:
-                    # just use all registers in the default calling convention because we don't know anything about
-                    # the calling convention yet
-                    cc_cls = default_cc_for_project(self.project)
-                    assert cc_cls is not None
-                    cc = cc_cls(self.project.arch)
-
-                codeloc = AILCodeLocation(block_addr, block_idx, stmt_idx, stmt.tags.get("ins_addr"))
-                arg_locs = list(cc.ARG_REGS)
-                if cc.FP_ARG_REGS:
-                    arg_locs += [r_name for r_name in cc.FP_ARG_REGS if r_name not in arg_locs]
-
-                for arg_reg_name in arg_locs:
-                    reg_offset, reg_size = self.project.arch.registers[arg_reg_name]
-                    if reg_offset in reg_to_vvarids:
-                        for vvar_size in reg_to_vvarids[reg_offset]:
-                            if vvar_size >= reg_size:
-                                vvarid = reg_to_vvarids[reg_offset][vvar_size]
-                                self.model.add_vvar_use(vvarid, None, codeloc)
 
             if self._use_callee_saved_regs_at_return:
                 # handle callee-saved registers: add uses for these registers so that the restoration statements are not
@@ -200,6 +153,76 @@ class SReachingDefinitions:
                                 max_vvar_size = max(reg_to_vvarids[reg_offset])
                                 vvarid = reg_to_vvarids[reg_offset][max_vvar_size]
                                 self.model.add_vvar_use(vvarid, None, codeloc)
+
+
+def add_call_implicit_uses(
+    model: SRDAModel,
+    project: Project,
+    blocks: dict[tuple[int, int], Block],
+    call_stmt_ids: list[Any],
+    srda_view: SRDAView,
+    entry_block: Block | None,
+) -> None:
+    """
+    Add implicit uses of the vvars that hold argument registers at calls without argument lists.
+
+    :param call_stmt_ids: Locations of the calls without argument lists, each as ((block addr, block idx), stmt idx).
+    """
+    observations = srda_view.observe(
+        [("stmt", insn_stmt_id, ObservationPointType.OP_BEFORE) for insn_stmt_id in call_stmt_ids],
+        entry=entry_block,
+    )
+    for key, reg_to_vvarids in observations.items():
+        _, ((block_addr, block_idx), stmt_idx), _ = key
+
+        block = blocks[(block_addr, block_idx)]
+        stmt = block.statements[stmt_idx]
+        assert isinstance(stmt, (SideEffectStatement, Assignment, Return))
+
+        call = (
+            stmt.expr
+            if isinstance(stmt, SideEffectStatement)
+            else stmt.src
+            if isinstance(stmt, Assignment)
+            else stmt.ret_exprs[0]
+        )
+        assert isinstance(call, Call)
+
+        # conservatively add uses to all registers that are potentially used here
+        call_cc = model.variable_map.calling_convention(call) if model.variable_map is not None else None
+        if call_cc is not None:
+            cc = call_cc
+        else:
+            # just use all registers in the default calling convention because we don't know anything about
+            # the calling convention yet
+            cc_cls = default_cc_for_project(project)
+            assert cc_cls is not None
+            cc = cc_cls(project.arch)
+
+        codeloc = AILCodeLocation(block_addr, block_idx, stmt_idx, stmt.tags.get("ins_addr"))
+        arg_locs = list(cc.ARG_REGS)
+        if cc.FP_ARG_REGS:
+            arg_locs += [r_name for r_name in cc.FP_ARG_REGS if r_name not in arg_locs]
+
+        for arg_reg_name in arg_locs:
+            reg_offset, reg_size = project.arch.registers[arg_reg_name]
+            if reg_offset in reg_to_vvarids:
+                for vvar_size in reg_to_vvarids[reg_offset]:
+                    if vvar_size >= reg_size:
+                        vvarid = reg_to_vvarids[reg_offset][vvar_size]
+                        model.add_call_implicit_use(vvarid, codeloc)
+
+
+def refresh_call_implicit_uses(model: SRDAModel, project: Project, func_addr: int) -> None:
+    """
+    Recompute the implicit uses at calls without argument lists after a call was removed from the function graph.
+    A removed call no longer clobbers registers, so the vvars that reach the remaining calls may change.
+    """
+    model.remove_call_implicit_uses()
+    blocks = {(block.addr, block.idx): block for block in model.func_graph}
+    call_stmt_ids = UsesDefs(blocks.values()).argless_call_stmts()
+    if call_stmt_ids:
+        add_call_implicit_uses(model, project, blocks, call_stmt_ids, SRDAView(model), blocks.get((func_addr, 0)))
 
 
 class SReachingDefinitionsAnalysis(Analysis, SReachingDefinitions):
