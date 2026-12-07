@@ -243,9 +243,12 @@ impl Uses<'_> {
                 }
             }
             StmtInner::DirtyStatement { dirty } => self.expr(dirty, stmt_idx, in_block),
-            StmtInner::Label { .. }
-            | StmtInner::NoOp
-            | StmtInner::IncompleteSwitchCaseHeadStatement { .. } => {}
+            // the switch head LoweredSwitchSimplifier creates reads its selector: a definition
+            // that only the switch head reads is not dead
+            StmtInner::IncompleteSwitchCaseHeadStatement {
+                switch_variable, ..
+            } => self.expr(switch_variable, stmt_idx, in_block),
+            StmtInner::Label { .. } | StmtInner::NoOp => {}
         }
     }
 
