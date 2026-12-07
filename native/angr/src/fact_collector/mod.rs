@@ -139,6 +139,7 @@ struct Callee {
     proto_trusted: bool,
     is_syscall: bool,
     never_returns: bool,
+    definitely_never_returns: bool,
     ret_kind: RetKind,
     proto_guessed: bool,
     is_security_check_cookie: bool,
@@ -422,7 +423,17 @@ impl FactCollectorCore {
         let callee = if r.is_none() {
             None
         } else {
-            let (has_cc, proto_trusted, is_syscall, never_returns, ret_kind, proto_guessed, cookie): (
+            let (
+                has_cc,
+                proto_trusted,
+                is_syscall,
+                never_returns,
+                definitely_never_returns,
+                ret_kind,
+                proto_guessed,
+                cookie,
+            ): (
+                bool,
                 bool,
                 bool,
                 bool,
@@ -436,6 +447,7 @@ impl FactCollectorCore {
                 proto_trusted,
                 is_syscall,
                 never_returns,
+                definitely_never_returns,
                 ret_kind: match ret_kind {
                     0 => RetKind::NoProto,
                     1 => RetKind::Void,
@@ -987,9 +999,14 @@ impl FactCollectorCore {
                 }
                 if let [succ_addr] = func_succs[..]
                     && let Some(func_succ) = self.callee(py, succ_addr)?
-                    && !func_succ.is_security_check_cookie
                 {
-                    if func_succ.has_cc && func_succ.ret_kind == RetKind::Other {
+                    if depth == 0 && func_succ.definitely_never_returns {
+                        continue;
+                    }
+                    if !func_succ.is_security_check_cookie
+                        && func_succ.has_cc
+                        && func_succ.ret_kind == RetKind::Other
+                    {
                         let retval_size = match self.callee_ret_bits(py, succ_addr, true)? {
                             Some(bits) => bits / 8,
                             // We cannot resolve the type. We fall back to the size of a machine word.
@@ -999,7 +1016,10 @@ impl FactCollectorCore {
                         incidental_flags.push(depth > 0);
                         continue;
                     }
-                    if func_succ.has_proto() && func_succ.ret_kind != RetKind::Other {
+                    if !func_succ.is_security_check_cookie
+                        && func_succ.has_proto()
+                        && func_succ.ret_kind != RetKind::Other
+                    {
                         // The callee is void or returns in a floating-point register
                         if func_succ.ret_kind != RetKind::Float && !func_succ.proto_guessed {
                             incidental_flags.push(true);
@@ -1050,7 +1070,9 @@ impl FactCollectorCore {
                         }
                         block_retval = Some((put_size.max(1), stmt_idx));
                     }
-                    if Some(*offset) == config.overflow_retreg_offset {
+                    // In a block that calls or jumps to another function, the overflow register holds an argument
+                    // or scratch that the callee clobbers, not the second word of a return value.
+                    if Some(*offset) == config.overflow_retreg_offset && func_succs.is_empty() {
                         overflow_retval_sizes.push(put_size.max(1));
                     }
                 }
