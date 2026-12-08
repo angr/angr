@@ -1618,18 +1618,6 @@ class UsesDefs:
     ) -> dict[int, tuple[VirtualVariable, AILCodeLocation]]:
         """Every vvar definition. ``phi_vvars`` is filled with the source varids of each phi vvar."""
 
-    def fill_model(
-        self,
-        varid_to_vvar: dict[int, VirtualVariable],
-        definitions: dict[int, AILCodeLocation],
-        uses: dict[int, list[tuple[VirtualVariable | None, AILCodeLocation]]],
-        func_args: Iterable[VirtualVariable] | None = ...,
-    ) -> dict[int, set[int | None]]:
-        """
-        Fill the dicts of a new ``SRDAModel`` with every definition, the function arguments that are not defined
-        in the blocks (at an extern location), and the uses of both. Returns the source varids of each phi vvar.
-        """
-
     def argless_call_stmts(self) -> list[tuple[tuple[int, int], int]]:
         """``((addr, idx), stmt_idx)`` of the call statements, call assignments and call returns without ``args``."""
 
