@@ -77,9 +77,12 @@ class RegionIdentifier(Analysis):
 
         graph = graph if graph is not None else self.project.analyses.Clinic(func).graph
         assert graph is not None
+        # The copy of the input graph that we identify regions on. None if we update the input graph.
+        self.graph_copy: networkx.DiGraph[Block] | None = None
         if not update_graph:
             # copy the graph so updates don't affect the original graph
             graph = copy_graph(graph)  # type: ignore
+            self.graph_copy = graph
 
         self.region: TOverlay | None = None
         self.overlay_manager: TManager | None = None

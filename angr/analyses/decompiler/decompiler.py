@@ -944,9 +944,10 @@ class Decompiler(Analysis):
 
                 self.vvar_id_start = a.vvar_id_start
 
-        return ail_graph, self._recover_regions(
-            ail_graph, ConditionProcessor(self.project.arch, self.clinic._ail_manager), update_graph=True
-        )
+        if ri.graph_copy is not None:
+            # RegionIdentifier updated a copy of ail_graph, so we continue with the copy
+            ail_graph = ri.graph_copy
+        return ail_graph, ri
 
     @timethis
     def _run_post_structuring_simplification_passes(self, seq_node, **kwargs):
