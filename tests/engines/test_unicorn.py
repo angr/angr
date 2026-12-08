@@ -900,6 +900,28 @@ class TestUnicorn(unittest.TestCase):
 
         _check_vex_archinfo_layout(_UC_NATIVE)
 
+    def test_plugin_copy_and_merge_preserve_settings_and_subclass(self):
+        class CustomUnicorn(unicorn_engine.Unicorn):
+            pass
+
+        state = minimal_project("AMD64").factory.blank_state(add_options=so.unicorn)
+        state.register_plugin("unicorn", CustomUnicorn())
+        state.unicorn.cooldown_stop_point = 0
+        state.unicorn.min_steps_per_sec_threshold = 0
+
+        copied = state.copy()
+        assert isinstance(copied.unicorn, CustomUnicorn)
+        assert copied.unicorn.cooldown_stop_point == 0
+        assert copied.unicorn.min_steps_per_sec_threshold == 0
+
+        other = state.copy()
+        other.unicorn.cooldown_stop_point = 5
+        other.unicorn.min_steps_per_sec_threshold = 25
+        merged, _, _ = copied.merge(other)
+        assert isinstance(merged.unicorn, CustomUnicorn)
+        assert merged.unicorn.cooldown_stop_point == 5
+        assert merged.unicorn.min_steps_per_sec_threshold == 25
+
 
 if __name__ == "__main__":
     import logging
