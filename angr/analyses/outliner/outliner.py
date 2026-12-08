@@ -108,7 +108,7 @@ class Outliner(Analysis):
 
         to_kill = defaultdict(set)
         extern_vvar_ids = set(srda.extern_vvar_ids())
-        for phi_var_id, src_var_ids in srda.phivarid_to_varids.items():
+        for phi_var_id, src_var_ids in srda.get_all_phi_sources().items():
             if src_var_ids <= extern_vvar_ids:
                 # remove the phi assignment
                 phi_def_loc = srda.get_vvar_def_loc(phi_var_id)
