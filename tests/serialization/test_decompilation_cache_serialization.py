@@ -207,7 +207,7 @@ class TestDecompilationCacheEndToEnd(unittest.TestCase):
         cls.proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
         cls.cfg = cls.proj.analyses.CFGFast(normalize=True)
         cls.func = cls.proj.kb.functions.function(name="authenticate")
-        cls.decompiler = cls.proj.analyses.Decompiler(cls.func, cfg=cls.cfg.model, generate_code=True)
+        cls.decompiler = cls.proj.analyses.Decompiler(cls.func, cfg=cls.cfg.model)
 
     def test_codegen_roundtrip(self):
         codegen = self.decompiler.codegen
@@ -412,7 +412,7 @@ class TestDecompilationCacheEndToEnd(unittest.TestCase):
         self.proj.kb.decompilations[(self.func.addr, flavor)] = parsed_cache
 
         # Second decompile run with the same inputs should consume the deserialized cache.
-        d2 = self.proj.analyses.Decompiler(self.func, cfg=self.cfg.model, generate_code=True)
+        d2 = self.proj.analyses.Decompiler(self.func, cfg=self.cfg.model)
         assert d2.codegen.text == self.decompiler.codegen.text
 
     def test_full_reuse_fast_path(self):
@@ -450,8 +450,8 @@ class TestSpillingDecompilationDict(unittest.TestCase):
         cls.cfg = cls.proj.analyses.CFGFast(normalize=True)
         cls.auth_func = cls.proj.kb.functions.function(name="authenticate")
         cls.main_func = cls.proj.kb.functions.function(name="main")
-        cls.auth_dec = cls.proj.analyses.Decompiler(cls.auth_func, cfg=cls.cfg.model, generate_code=True)
-        cls.main_dec = cls.proj.analyses.Decompiler(cls.main_func, cfg=cls.cfg.model, generate_code=True)
+        cls.auth_dec = cls.proj.analyses.Decompiler(cls.auth_func, cfg=cls.cfg.model)
+        cls.main_dec = cls.proj.analyses.Decompiler(cls.main_func, cfg=cls.cfg.model)
 
     def test_default_backing_store_is_spilling(self):
         assert isinstance(self.proj.kb.decompilations.cached, SpillingDecompilationDict)
@@ -614,7 +614,7 @@ class TestSpillingDecompilationDict(unittest.TestCase):
             manager[(self.main_func.addr, "pseudocode")] = self.main_dec.cache
             assert (self.auth_func.addr, "pseudocode") in d._spilled
 
-            d2 = self.proj.analyses.Decompiler(self.auth_func, cfg=self.cfg.model, generate_code=True)
+            d2 = self.proj.analyses.Decompiler(self.auth_func, cfg=self.cfg.model)
             assert d2.codegen.text == self.auth_dec.codegen.text
         finally:
             manager.cached = old_cached
@@ -632,7 +632,7 @@ class TestClinicSerializationAboveFourGigabytes(unittest.TestCase):
         cls.cfg = cls.proj.analyses.CFGFast(normalize=True)
         # a tail jump to a known function makes Clinic mint a new block address for this one
         cls.func = cls.proj.kb.functions[0x140001068]
-        dec = cls.proj.analyses.Decompiler(cls.func, cfg=cls.cfg.model, generate_code=True)
+        dec = cls.proj.analyses.Decompiler(cls.func, cfg=cls.cfg.model)
         assert dec.clinic is not None and dec.cache is not None and dec.cache.codegen is not None
         cls.clinic = dec.clinic
         cls.cache = dec.cache
@@ -784,7 +784,7 @@ class TestVectorConvertSerialization(unittest.TestCase):
         cls.proj = angr.Project(os.path.join(test_location, "x86_64", "vector_conversions"), auto_load_libs=False)
         cls.cfg = cls.proj.analyses.CFGFast(normalize=True)
         cls.func = cls.proj.kb.functions.function(name="truncate_to_ints")
-        cls.decompiler = cls.proj.analyses.Decompiler(cls.func, cfg=cls.cfg.model, generate_code=True)
+        cls.decompiler = cls.proj.analyses.Decompiler(cls.func, cfg=cls.cfg.model)
 
     def test_codegen_roundtrip_preserves_vector_converts(self):
         codegen = self.decompiler.codegen

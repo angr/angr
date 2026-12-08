@@ -248,6 +248,35 @@ class TestBinaryDecompiler(unittest.TestCase):
                 assert set(names) <= set(with_graphs)
         assert texts[True] == texts[False]
 
+    def test_first_pass_stops_after_clinic(self):
+        # the first pass stops after Clinic by default. It must leave the same prototypes as a first pass that
+        # generates code, and the final code must be the same.
+        names = ["serve", "handle_io", "read_side", "write_side"]
+        results = {}
+        for first_pass_codegen in (False, True):
+            proj = angr.Project(os.path.join(test_location, "x86_64", "decompiler", BINARIES[0]), auto_load_libs=False)
+            first_pass_protos = {}
+            first_pass_has_code = set()
+
+            def _snapshot(addr, rec, dec, proj=proj, protos=first_pass_protos, has_code=first_pass_has_code):
+                if rec.second_status is DecompilationStatus.NOT_RUN:
+                    assert dec is not None and dec.clinic is not None
+                    has_code.add(dec.codegen is not None)
+                    protos[addr] = repr(proj.kb.functions[addr].prototype)
+
+            bd = proj.analyses[BinaryDecompiler].prep(fail_fast=True)(
+                functions=names, first_pass_codegen=first_pass_codegen, function_callback=_snapshot
+            )
+            assert not bd.failed
+            assert first_pass_has_code == {first_pass_codegen}
+            for rec in bd.records.values():
+                assert rec.first_status is DecompilationStatus.OK, rec
+                assert (rec.first_digest is not None) is first_pass_codegen, rec
+            leaf = bd.records[proj.kb.functions["read_side"].addr]
+            assert leaf.changed_in_second_pass is first_pass_codegen
+            results[first_pass_codegen] = (first_pass_protos, {a: rec.text for a, rec in bd.records.items()})
+        assert results[False] == results[True]
+
     #
     # Propagation
     #
@@ -268,7 +297,6 @@ class TestBinaryDecompiler(unittest.TestCase):
                     second = run.arg_struct(leaf, 2)
                     assert second is not None, (binary, leaf)
                     assert _flat_offsets(second) >= own | theirs, (binary, leaf, second.fields)
-                    assert run.bd.records[run.addr(leaf)].changed_in_second_pass, (binary, leaf)
 
                     # the decompilation text of each leaf function now uses the shared union struct
                     text = run.text(leaf)
