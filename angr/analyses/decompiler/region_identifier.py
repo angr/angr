@@ -87,9 +87,9 @@ class RegionIdentifier(Analysis):
         self._loop_headers: list | None = None
         # all irreducible strongly connected components keyed by the head of each SCC
         self._irreducible_loop_bodies: dict[TNode, set[TNode]] = {}
-        # The back edges and the immediate dominators that the last `_find_loop_headers` call computed. None after
-        # they are used, because making a cyclic region updates the graph.
-        self._loop_analysis: tuple[list[tuple[TNode, TNode]], dict[TNode, TNode]] | None = None
+        # The back edges and the immediate dominators that the last `_find_loop_headers` call computed.
+        # Set it to None after each use, because making a cyclic region updates the graph and invalidates this entry.
+        self._loop_backedges_and_idoms: tuple[list[tuple[TNode, TNode]], dict[TNode, TNode]] | None = None
         self.regions_by_block_addrs = []
         self._largest_successor_tree_outside_loop = largest_successor_tree_outside_loop
         self._force_loop_single_exit = force_loop_single_exit
@@ -298,11 +298,11 @@ class RegionIdentifier(Analysis):
         back_edges = list(dfs_back_edges(graph, self._start_node))
         heads = {t for _, t in back_edges}
         self._irreducible_loop_bodies = {}
-        self._loop_analysis = None
+        self._loop_backedges_and_idoms = None
         if not heads:
             return []
         idom = immediate_dominators(graph, self._start_node)
-        self._loop_analysis = back_edges, idom
+        self._loop_backedges_and_idoms = back_edges, idom
         if not self._force_single_loop_entry:
             # Dream structures loops with multiple entries; only schema-based structurers need a single entry
             return self._sort_nodes(heads)
@@ -400,11 +400,12 @@ class RegionIdentifier(Analysis):
 
     def _find_initial_loop_nodes(self, graph: TGraph, head: TNode) -> set[TNode]:
         assert self._start_node is not None
-        loop_analysis, self._loop_analysis = self._loop_analysis, None
+        loop_backedges_and_idoms = self._loop_backedges_and_idoms
+        self._loop_backedges_and_idoms = None
         if head in self._irreducible_loop_bodies:
             return set(self._irreducible_loop_bodies[head])
-        if loop_analysis is not None:
-            back_edges, idom = loop_analysis
+        if loop_backedges_and_idoms is not None:
+            back_edges, idom = loop_backedges_and_idoms
         else:
             back_edges = dfs_back_edges(graph, self._start_node)
             idom = immediate_dominators(graph, self._start_node)
