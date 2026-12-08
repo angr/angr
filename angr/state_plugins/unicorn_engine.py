@@ -696,6 +696,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         cooldown_unsupported_stop=2,
         cooldown_nonunicorn_blocks=100,
         cooldown_stop_point=1,
+        min_steps_per_sec_threshold=10,
         max_steps=1000000,
         hide_hypervisor=False,
     ):
@@ -727,6 +728,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         self.cooldown_symbolic_stop = cooldown_symbolic_stop
         self.cooldown_unsupported_stop = cooldown_unsupported_stop
         self.cooldown_stop_point = cooldown_stop_point
+        self.min_steps_per_sec_threshold = min_steps_per_sec_threshold
         self.countdown_nonunicorn_blocks = 0
         self.countdown_symbolic_stop = 0
         self.countdown_unsupported_stop = 0
@@ -800,7 +802,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
 
     @SimStatePlugin.memo
     def copy(self, _memo):
-        u = Unicorn(
+        u = type(self)(
             syscall_hooks=dict(self.syscall_hooks),
             cache_key=self.cache_key,
             # unicount=self._unicount,
@@ -817,6 +819,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             cooldown_symbolic_stop=self.cooldown_symbolic_stop,
             cooldown_unsupported_stop=self.cooldown_unsupported_stop,
             cooldown_stop_point=self.cooldown_stop_point,
+            min_steps_per_sec_threshold=self.min_steps_per_sec_threshold,
             max_steps=self.max_steps,
             hide_hypervisor=self.hide_hypervisor,
         )
@@ -840,6 +843,9 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             self.cooldown_unsupported_stop, max(o.cooldown_unsupported_stop for o in others)
         )
         self.cooldown_stop_point = max(self.cooldown_stop_point, max(o.cooldown_stop_point for o in others))
+        self.min_steps_per_sec_threshold = max(
+            self.min_steps_per_sec_threshold, max(o.min_steps_per_sec_threshold for o in others)
+        )
         self.countdown_nonunicorn_blocks = max(
             self.countdown_nonunicorn_blocks, max(o.countdown_nonunicorn_blocks for o in others)
         )
@@ -848,6 +854,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             self.countdown_unsupported_stop, max(o.countdown_unsupported_stop for o in others)
         )
         self.countdown_stop_point = max(self.countdown_stop_point, max(o.countdown_stop_point for o in others))
+
         # get a fresh unicount, just in case
         self._unicount = next(_unicounter)
 
@@ -1639,12 +1646,16 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         elif unicorn_obj.stop_reason == STOP.STOP_UNKNOWN_MEMORY_WRITE_SIZE:
             # Skip one block in case of unknown memory write size
             unicorn_obj.countdown_nonunicorn_blocks = 0
-            unicorn_obj.countdown_unsupported_stop = 2
+            unicorn_obj.countdown_unsupported_stop = unicorn_obj.cooldown_unsupported_stop
         else:
             unicorn_obj.countdown_nonunicorn_blocks = unicorn_obj.cooldown_nonunicorn_blocks
 
-        # TODO: make this tunable
-        if not is_testing and unicorn_obj.time != 0 and unicorn_obj.steps / unicorn_obj.time < 10:
+        if (
+            not is_testing
+            and unicorn_obj.min_steps_per_sec_threshold > 0
+            and unicorn_obj.time != 0
+            and unicorn_obj.steps / unicorn_obj.time < unicorn_obj.min_steps_per_sec_threshold
+        ):
             l.info(
                 "Unicorn stepped %d block%s in %fsec (%f blocks/sec), enabling cooldown",
                 unicorn_obj.steps,
