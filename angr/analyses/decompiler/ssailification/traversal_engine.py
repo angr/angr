@@ -909,6 +909,8 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
     _handle_binop_ExpCmpNE = _unreachable
     _handle_binop_SarNV = _unreachable
     _handle_binop_ShrNV = _unreachable
+    _handle_binop_RolNV = _unreachable
+    _handle_binop_RorNV = _unreachable
     _handle_binop_ShlNV = _unreachable
     _handle_binop_CmpEQV = _unreachable
     _handle_binop_CmpNEV = _unreachable

@@ -689,6 +689,8 @@ _AIL_BINOP_HANDLER_NAMES: dict[ailment.BinaryOpKind, str] = {
     ailment.BinaryOpKind.ExpCmpNE: "_handle_binop_ExpCmpNE",
     ailment.BinaryOpKind.SarNV: "_handle_binop_SarNV",
     ailment.BinaryOpKind.ShrNV: "_handle_binop_ShrNV",
+    ailment.BinaryOpKind.RolNV: "_handle_binop_RolNV",
+    ailment.BinaryOpKind.RorNV: "_handle_binop_RorNV",
     ailment.BinaryOpKind.ShlNV: "_handle_binop_ShlNV",
     ailment.BinaryOpKind.CmpEQV: "_handle_binop_CmpEQV",
     ailment.BinaryOpKind.CmpNEV: "_handle_binop_CmpNEV",
@@ -1258,6 +1260,14 @@ class SimEngineLightAIL[StateType, DataType_co, StmtDataType, ResultType](
 
     @ail_binop_handler
     @abstractmethod
+    def _handle_binop_RolNV(self, expr: ailment.expression.BinaryOp) -> DataType_co: ...
+
+    @ail_binop_handler
+    @abstractmethod
+    def _handle_binop_RorNV(self, expr: ailment.expression.BinaryOp) -> DataType_co: ...
+
+    @ail_binop_handler
+    @abstractmethod
     def _handle_binop_ShlNV(self, expr: ailment.expression.BinaryOp) -> DataType_co: ...
 
     @ail_binop_handler
@@ -1641,6 +1651,14 @@ class SimEngineNoexprAIL[StateType, DataType_co, StmtDataType, ResultType](
 
     @ail_binop_handler
     def _handle_binop_ShrNV(self, expr: ailment.expression.BinaryOp) -> DataType_co | None:
+        pass
+
+    @ail_binop_handler
+    def _handle_binop_RolNV(self, expr: ailment.expression.BinaryOp) -> DataType_co | None:
+        pass
+
+    @ail_binop_handler
+    def _handle_binop_RorNV(self, expr: ailment.expression.BinaryOp) -> DataType_co | None:
         pass
 
     @ail_binop_handler

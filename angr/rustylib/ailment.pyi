@@ -208,6 +208,8 @@ class BinaryOpKind:
     ShlNV: ClassVar[BinaryOpKind]
     ShrNV: ClassVar[BinaryOpKind]
     SarNV: ClassVar[BinaryOpKind]
+    RolNV: ClassVar[BinaryOpKind]
+    RorNV: ClassVar[BinaryOpKind]
     CmpEQV: ClassVar[BinaryOpKind]
     CmpNEV: ClassVar[BinaryOpKind]
     CmpLTV: ClassVar[BinaryOpKind]

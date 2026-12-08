@@ -810,6 +810,8 @@ VECTOR_OPS: frozenset[BinaryOpKind] = frozenset(
         BinaryOpKind.ShlNV,
         BinaryOpKind.ShrNV,
         BinaryOpKind.SarNV,
+        BinaryOpKind.RolNV,
+        BinaryOpKind.RorNV,
         BinaryOpKind.CmpEQV,
         BinaryOpKind.CmpNEV,
         BinaryOpKind.CmpLTV,

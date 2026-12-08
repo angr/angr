@@ -249,6 +249,9 @@ pub enum AilBinaryOp {
     ShlNV,
     ShrNV,
     SarNV,
+    /// Rotate every lane by the same scalar amount.
+    RolNV,
+    RorNV,
     CmpEQV,
     CmpNEV,
     CmpLTV,

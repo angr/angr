@@ -44,6 +44,9 @@ for _lane in (8, 16):
 for _lane in (16, 32, 64):
     _INT_INTRINSICS[(BinaryOpKind.ShlNV, _lane, None)] = (f"_mm_slli_epi{_lane}", False)
     _INT_INTRINSICS[(BinaryOpKind.ShrNV, _lane, None)] = (f"_mm_srli_epi{_lane}", False)
+for _lane in (32, 64):
+    _INT_INTRINSICS[(BinaryOpKind.RolNV, _lane, None)] = (f"_mm_rol_epi{_lane}", False)
+    _INT_INTRINSICS[(BinaryOpKind.RorNV, _lane, None)] = (f"_mm_ror_epi{_lane}", False)
 for _lane in (16, 32):
     _INT_INTRINSICS[(BinaryOpKind.SarNV, _lane, None)] = (f"_mm_srai_epi{_lane}", False)
     _INT_INTRINSICS[(BinaryOpKind.MulV, _lane, None)] = (f"_mm_mullo_epi{_lane}", False)
