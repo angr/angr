@@ -761,10 +761,6 @@ class SimEngineAILSimState(SimEngineLightAIL[StateType, DataType, bool, None]):
         return claripy.Concat(*bits)
 
     @ail_unop_handler
-    def _handle_unop_unpack(self, expr: ailment.expression.UnaryOp) -> DataType:
-        raise NotImplementedError("Not sure what the semantics of this op are")
-
-    @ail_unop_handler
     def _handle_unop_Sqrt(self, expr: ailment.expression.UnaryOp) -> DataType:
         raise NotImplementedError("Not sure how to express this in claripy")
 

@@ -812,3 +812,77 @@ class TestUnsupportedOpsKeepOperands(unittest.TestCase):
         d = self._dirty("AMD64", "62f1fd48c2c900c3")
         assert d.callee == "unsupported_Iop_Cmp64Fx8"
         assert len(d.operands) == 4 and isinstance(d.operands[3], ailment.Expr.Const)
+
+
+class TestVectorLaneExtraction(unittest.TestCase):
+    """
+    Iop_V256to64_N, Iop_V256toV128_N, Iop_V512to64_N and Iop_V512toV256_N become truncations of the operand shifted
+    right by the offset of lane N, so different lanes of one vector are different expressions.
+    """
+
+    @staticmethod
+    def _lanes(block_hex: str, from_bits: int, to_bits: int) -> list[ailment.Expr.Convert]:
+        arch = archinfo.arch_from_id("AMD64")
+        block_bytes = bytes.fromhex(block_hex)
+        irsb = pyvex.IRSB(block_bytes, 0x1000, _vex_arch(arch), opt_level=1)
+        from_py = VEXIRSBConverter.convert(irsb, ailment.Manager())
+        from_lift = VEXIRSBConverter.convert_from_lift(arch, 0x1000, block_bytes, ailment.Manager(), opt_level=1)
+        assert from_py == from_lift
+        return [
+            stmt.src
+            for stmt in from_py.statements
+            if isinstance(stmt, ailment.Stmt.Assignment)
+            and isinstance(stmt.src, ailment.Expr.Convert)
+            and (stmt.src.from_bits, stmt.src.to_bits) == (from_bits, to_bits)
+        ]
+
+    @staticmethod
+    def _offset(lane: ailment.Expr.Convert) -> int:
+        assert lane.bits == lane.to_bits and lane.operand.bits == lane.from_bits and not lane.is_signed
+        if not isinstance(lane.operand, ailment.Expr.BinaryOp):
+            return 0
+        assert lane.operand.op == BinaryOpKind.Shr
+        amount = lane.operand.operands[1]
+        assert isinstance(amount, ailment.Expr.Const)
+        return amount.value_int
+
+    def test_v512_to_v256(self):
+        # vextracti64x4 ymm0, zmm1, 0 ; ret -> Iop_V512toV256_0
+        (low,) = self._lanes("62f3fd483bc800c3", 512, 256)
+        # vextracti64x4 ymm0, zmm1, 1 ; ret -> Iop_V512toV256_1
+        (high,) = self._lanes("62f3fd483bc801c3", 512, 256)
+        assert self._offset(low) == 0
+        assert self._offset(high) == 256
+        assert not low.likes(high)
+
+    def test_v256_to_64(self):
+        # vpermq ymm0, ymm1, 0x1b ; ret -> Iop_V256to64_0 .. Iop_V256to64_3
+        lanes = self._lanes("c4e3fd00c11bc3", 256, 64)
+        assert sorted(self._offset(lane) for lane in lanes) == [0, 64, 128, 192]
+
+    def test_v512_halves_and_quarters(self):
+        # vpsllq zmm0, zmm1, 3 ; ret -> Iop_V512toV256_N then Iop_V256toV128_N on each half
+        block_hex = "62f1fd4873f103c3"
+        assert sorted(self._offset(lane) for lane in self._lanes(block_hex, 512, 256)) == [0, 256]
+        assert sorted(self._offset(lane) for lane in self._lanes(block_hex, 256, 128)) == [0, 0, 128, 128]
+
+    def test_v512_to_64(self):
+        # The AMD64 lifter does not emit Iop_V512to64_N, so we rewrite the unop of vextracti64x4 ymm0, zmm1, 1
+        arch = archinfo.arch_from_id("AMD64")
+        irsb = pyvex.IRSB(bytes.fromhex("62f3fd483bc801c3"), 0x1000, _vex_arch(arch), opt_level=1)
+        (wrtmp,) = (
+            stmt
+            for stmt in irsb.statements
+            if isinstance(stmt, pyvex.stmt.WrTmp) and isinstance(stmt.data, pyvex.expr.Unop)
+        )
+        irsb.tyenv.types[wrtmp.tmp] = "Ity_I64"
+        for lane_idx in range(8):
+            wrtmp.data = pyvex.expr.Unop(f"Iop_V512to64_{lane_idx}", wrtmp.data.args)
+            block = VEXIRSBConverter.convert(irsb, ailment.Manager())
+            (lane,) = (
+                stmt.src
+                for stmt in block.statements
+                if isinstance(stmt, ailment.Stmt.Assignment) and isinstance(stmt.src, ailment.Expr.Convert)
+            )
+            assert (lane.from_bits, lane.to_bits) == (512, 64)
+            assert self._offset(lane) == lane_idx * 64

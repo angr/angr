@@ -457,7 +457,6 @@ class PurityEngineAIL(SimEngineLightAIL[StateType, DataType_co, StmtDataType, Re
     _handle_unop_Clz = _handle_unop_default
     _handle_unop_Ctz = _handle_unop_default
     _handle_unop_GetMSBs = _handle_unop_default
-    _handle_unop_unpack = _handle_unop_default
     _handle_unop_Sqrt = _handle_unop_default
     _handle_unop_RSqrtEst = _handle_unop_default
 
