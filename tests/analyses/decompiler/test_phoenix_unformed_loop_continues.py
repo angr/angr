@@ -11,7 +11,7 @@ import networkx
 
 import angr
 from angr.ailment import Block, Manager
-from angr.ailment.expression import BinaryOp, Const, Register
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Register
 from angr.ailment.statement import ConditionalJump, Jump, Return
 from angr.analyses.decompiler.region_overlay import OverlayManager
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
@@ -32,7 +32,11 @@ class TestPhoenixUnformedLoopContinues(unittest.TestCase):
 
         def cond_block(addr, reg, true_addr, false_addr):
             cond = BinaryOp(
-                manager.next_atom(), "CmpEQ", [Register(manager.next_atom(), reg, 32), const(0)], False, bits=1
+                manager.next_atom(),
+                BinaryOpKind.CmpEQ,
+                [Register(manager.next_atom(), reg, 32), const(0)],
+                False,
+                bits=1,
             )
             return Block(
                 addr,

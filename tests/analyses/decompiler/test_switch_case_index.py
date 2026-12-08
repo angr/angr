@@ -12,7 +12,7 @@ import networkx
 
 import angr
 from angr.ailment import Block, Manager
-from angr.ailment.expression import BinaryOp, Const, Convert, Expression, Load, Register
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert, Expression, Load, Register
 from angr.ailment.statement import ConditionalJump, Jump, Return
 from angr.analyses.decompiler.decompilation_options import get_structurer_option
 from angr.analyses.decompiler.region_overlay import OverlayManager
@@ -47,7 +47,7 @@ class TestSwitchJumptableFirstIndex(unittest.TestCase):
     def _const(self, value: int, bits: int = 64) -> Const:
         return Const(self.manager.next_atom(), value, bits)
 
-    def _binop(self, op: str, a: Expression, b: Expression, bits: int = 64) -> BinaryOp:
+    def _binop(self, op: BinaryOpKind, a: Expression, b: Expression, bits: int = 64) -> BinaryOp:
         return BinaryOp(self.manager.next_atom(), op, [a, b], False, bits=bits)
 
     def _zext(self, expr: Expression, to_bits: int = 64) -> Convert:
@@ -59,7 +59,12 @@ class TestSwitchJumptableFirstIndex(unittest.TestCase):
     def test_absolute_table(self):
         # Load(K + idx * 8)
         target = self._load(
-            self._binop("Add", self._binop("Mul", self._zext(self.index), self._const(8)), self._const(0x600000)), 8
+            self._binop(
+                BinaryOpKind.Add,
+                self._binop(BinaryOpKind.Mul, self._zext(self.index), self._const(8)),
+                self._const(0x600000),
+            ),
+            8,
         )
         r = switch_jumptable_first_index(target, 0x600010, 8, _unmapped)
         assert r is not None
@@ -69,44 +74,69 @@ class TestSwitchJumptableFirstIndex(unittest.TestCase):
     def test_pic_table(self):
         # Conv(32->s64, Load(K + idx * 4) + K)
         load = self._load(
-            self._binop("Add", self._const(0x42C1CC), self._binop("Mul", self._zext(self.index), self._const(4))), 4
+            self._binop(
+                BinaryOpKind.Add,
+                self._const(0x42C1CC),
+                self._binop(BinaryOpKind.Mul, self._zext(self.index), self._const(4)),
+            ),
+            4,
         )
-        offset = self._binop("Add", load, self._const(0x42C1CC, 32), bits=32)
+        offset = self._binop(BinaryOpKind.Add, load, self._const(0x42C1CC, 32), bits=32)
         target = Convert(self.manager.next_atom(), 32, 64, True, offset)
         r = switch_jumptable_first_index(target, 0x42C1D0, 4, _unmapped)
         assert r is not None and r[0] == 1
 
     def test_shifted_index_and_mask(self):
         # Load(K + ((idx & 0xf) << 2))
-        masked = self._binop("And", self._zext(self.index), self._const(0xF))
-        target = self._load(self._binop("Add", self._const(0x5E3C90), self._binop("Shl", masked, self._const(2, 8))), 4)
+        masked = self._binop(BinaryOpKind.And, self._zext(self.index), self._const(0xF))
+        target = self._load(
+            self._binop(
+                BinaryOpKind.Add, self._const(0x5E3C90), self._binop(BinaryOpKind.Shl, masked, self._const(2, 8))
+            ),
+            4,
+        )
         r = switch_jumptable_first_index(target, 0x5E3C94, 4, _unmapped)
         assert r is not None and r[0] == 1
         assert r[1].likes(masked)
 
     def test_byte_table(self):
         # Load(idx + K), one-byte entries
-        target = self._load(self._binop("Add", self._zext(self.index), self._const(0x700000)), 1)
+        target = self._load(self._binop(BinaryOpKind.Add, self._zext(self.index), self._const(0x700000)), 1)
         r = switch_jumptable_first_index(target, 0x700003, 1, _unmapped)
         assert r is not None and r[0] == 3
 
     def test_entry_size_mismatch(self):
         target = self._load(
-            self._binop("Add", self._binop("Mul", self._zext(self.index), self._const(8)), self._const(0x600000)), 8
+            self._binop(
+                BinaryOpKind.Add,
+                self._binop(BinaryOpKind.Mul, self._zext(self.index), self._const(8)),
+                self._const(0x600000),
+            ),
+            8,
         )
         assert switch_jumptable_first_index(target, 0x600010, 4, _unmapped) is None
 
     def test_table_below_base(self):
         target = self._load(
-            self._binop("Add", self._binop("Mul", self._zext(self.index), self._const(8)), self._const(0x600000)), 8
+            self._binop(
+                BinaryOpKind.Add,
+                self._binop(BinaryOpKind.Mul, self._zext(self.index), self._const(8)),
+                self._const(0x600000),
+            ),
+            8,
         )
         assert switch_jumptable_first_index(target, 0x5FFFF8, 8, _unmapped) is None
 
     def test_second_level_table(self):
         # Load(K2 + Conv(Load(idx + K1)) * 4): entries of the outer table are not numbered by idx
-        inner = self._load(self._binop("Add", self._zext(self.index), self._const(0x700000)), 1)
+        inner = self._load(self._binop(BinaryOpKind.Add, self._zext(self.index), self._const(0x700000)), 1)
         outer = self._load(
-            self._binop("Add", self._const(0x600000), self._binop("Mul", self._zext(inner), self._const(4))), 4
+            self._binop(
+                BinaryOpKind.Add,
+                self._const(0x600000),
+                self._binop(BinaryOpKind.Mul, self._zext(inner), self._const(4)),
+            ),
+            4,
         )
         assert switch_jumptable_first_index(outer, 0x600004, 4, _mapped) is None
         # the index table itself is numbered by idx
@@ -136,11 +166,11 @@ class TestSwitchCaseIndexPhoenix(unittest.TestCase):
 
         index = Register(manager.next_atom(), 8, 32)
         if index_expr_kind == "mask":
-            table_index = BinaryOp(manager.next_atom(), "And", [index, constant(3)], False, bits=32)
+            table_index = BinaryOp(manager.next_atom(), BinaryOpKind.And, [index, constant(3)], False, bits=32)
         else:
             table_index = index
-        offset = BinaryOp(manager.next_atom(), "Mul", [table_index, constant(4)], False, bits=32)
-        address = BinaryOp(manager.next_atom(), "Add", [offset, constant(self.TABLE_BASE)], False, bits=32)
+        offset = BinaryOp(manager.next_atom(), BinaryOpKind.Mul, [table_index, constant(4)], False, bits=32)
+        address = BinaryOp(manager.next_atom(), BinaryOpKind.Add, [offset, constant(self.TABLE_BASE)], False, bits=32)
         dispatch = Block(
             0x400010,
             4,
@@ -155,13 +185,16 @@ class TestSwitchCaseIndexPhoenix(unittest.TestCase):
                 # (idx - 2) <=u 3, with the table read at idx directly
                 bound = BinaryOp(
                     manager.next_atom(),
-                    "CmpLE",
-                    [BinaryOp(manager.next_atom(), "Sub", [index, constant(2)], False, bits=32), constant(3)],
+                    BinaryOpKind.CmpLE,
+                    [
+                        BinaryOp(manager.next_atom(), BinaryOpKind.Sub, [index, constant(2)], False, bits=32),
+                        constant(3),
+                    ],
                     False,
                     bits=1,
                 )
             else:
-                bound = BinaryOp(manager.next_atom(), "CmpLE", [index, constant(3)], False, bits=1)
+                bound = BinaryOp(manager.next_atom(), BinaryOpKind.CmpLE, [index, constant(3)], False, bits=1)
             head = Block(
                 0x400000,
                 4,
