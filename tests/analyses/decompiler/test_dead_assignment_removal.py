@@ -80,7 +80,7 @@ def _find_dead_statements(
     model = SRDAModel(None, None, archinfo.ArchAMD64())
     populate_model(model, blocks, None)
     for vvar_id, stmt_idx in implicit_uses or []:
-        model.add_vvar_use(vvar_id, None, AILCodeLocation(BLOCK_ADDR, 0, stmt_idx))
+        model.add_implicit_use(vvar_id, AILCodeLocation(BLOCK_ADDR, 0, stmt_idx))
 
     simplifier = AILSimplifier.__new__(AILSimplifier)
     simplifier.func_graph = networkx.DiGraph()
@@ -92,7 +92,6 @@ def _find_dead_statements(
     simplifier._remove_dead_memdefs = remove_dead_memdefs
     simplifier._stackarg_offset_manager = None
 
-    assert model.current_sites is not None
     to_remove, to_keep, dead_vvar_ids = simplifier._find_dead_statements(model, blocks, retpoints or set())
     expected = simplifier._find_dead_statements_py(model, blocks, retpoints or set())
     assert (to_remove[BLOCK_KEY], to_keep[BLOCK_KEY], dead_vvar_ids) == (

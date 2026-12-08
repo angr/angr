@@ -553,22 +553,7 @@ class SRDAView(VVarLocator):
         forward path which starts the entry block with an empty register map.
         """
         arch = self.model.arch
-        sites = self.model.current_sites
-        if sites is not None:
-            return sites.block_reg_defs(lambda reg_offset, size: get_reg_offset_base(reg_offset, arch))
-        tmp: dict[tuple[int, int], dict[tuple[int, int], tuple[int, int]]] = defaultdict(dict)
-        for vid, defloc in self.model.all_vvar_definitions.items():
-            if defloc.is_extern:
-                continue
-            vvar = self.model.varid_to_vvar.get(vid)
-            if vvar is None or not vvar.was_reg:
-                continue
-            key = (get_reg_offset_base(vvar.reg_offset, arch), vvar.size)
-            block_key = defloc.addr, defloc.block_idx
-            cur = tmp[block_key].get(key)
-            if cur is None or defloc.stmt_idx > cur[0]:
-                tmp[block_key][key] = (defloc.stmt_idx, vid)
-        return {bk: {k: v[1] for k, v in d.items()} for bk, d in tmp.items()}
+        return self.model.current_sites.block_reg_defs(lambda reg_offset, size: get_reg_offset_base(reg_offset, arch))
 
     def _seed_from_dominators(self, block, idoms, block_reg_defs) -> dict[int, dict[int, int]]:
         """

@@ -2409,7 +2409,7 @@ class AILSimplifier(Analysis):
             dead_vvar_codelocs.add(codeloc)
             if codeloc.is_extern:
                 continue
-            users = rd.vvar_uses_by_loc.get(codeloc)
+            users = rd.get_vvar_ids_used_at(codeloc)
             if not users:
                 continue
             stmt = blocks[(codeloc.block_addr, codeloc.block_idx)].statements[codeloc.stmt_idx]
@@ -2445,10 +2445,8 @@ class AILSimplifier(Analysis):
         """
         sites = rd.current_sites
         manager = self._stackarg_offset_manager
-        if (
-            sites is None
-            or (manager is not None and manager.all_stackarg_vvars is None)
-            or any(not same_statements(new.statements, old.statements) for old, new in self.blocks.items())
+        if (manager is not None and manager.all_stackarg_vvars is None) or any(
+            not same_statements(new.statements, old.statements) for old, new in self.blocks.items()
         ):
             return self._find_dead_statements_py(rd, blocks, retpoints)
         to_remove, to_keep, dead_vvar_ids = sites.dead_statements(
@@ -2770,10 +2768,7 @@ class AILSimplifier(Analysis):
         :param dead_vvar_ids:   IDs of the vvars that are already dead.
         :return:                IDs of the vvars on cycles that nothing outside the cycles uses.
         """
-        sites = rd.current_sites
-        if sites is None:
-            return self._find_cyclic_dependent_phis_and_dirty_vvars_py(rd, dead_vvar_ids)
-        return sites.cyclic_phi_and_dirty_vvars(dead_vvar_ids, rd.implicit_use_ids)
+        return rd.current_sites.cyclic_phi_and_dirty_vvars(dead_vvar_ids, rd.implicit_use_ids)
 
     def _find_cyclic_dependent_phis_and_dirty_vvars_py(self, rd: SRDAModel, dead_vvar_ids: set[int]) -> set[int]:
         blocks_dict: dict[tuple[int, int], Block] = {(bb.addr, bb.idx): bb for bb in self.func_graph}
