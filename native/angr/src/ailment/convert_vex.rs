@@ -705,37 +705,8 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
             let to_size = simop.to_size.unwrap_or(0);
             let signed = simop.is_signed();
             if simop.from_side.as_deref() == Some("HI") {
-                // Python arg eval order: inner first, then the BinaryOp's
-                // atom, then the shift-amount Const's atom.
                 let inner = self.convert_expr(arg)?;
-                let shifted = {
-                    let idx = self.next_atom();
-                    let shift_const = self.make_const(ConstValue::Int(to_size as i128), 8)?;
-                    new_binop(
-                        idx,
-                        AilBinaryOp::Shr,
-                        inner,
-                        shift_const,
-                        false,
-                        None,
-                        None,
-                        None,
-                        None,
-                        self.tags(),
-                    )
-                };
-                let idx = self.next_atom();
-                return Ok(new_convert(
-                    idx,
-                    from_size,
-                    to_size,
-                    signed,
-                    shifted,
-                    ConvertType::TypeInt,
-                    ConvertType::TypeInt,
-                    None,
-                    self.tags(),
-                ));
+                return self.shifted_truncation(inner, to_size, from_size, to_size, signed);
             }
             if simop.from_side.as_deref() == Some("LO") {
                 // F128LOtoF64: the low half of the bit pattern, not a value conversion
@@ -782,6 +753,32 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         }
 
         let name = op_name.unwrap();
+        if name == "unpack" {
+            // The suffix of Iop_V256toV128_1 and similar operations is the index of the extracted lane
+            let lane: u32 = op
+                .label()
+                .rsplit('_')
+                .next()
+                .and_then(|lane| lane.parse().ok())
+                .ok_or(ConvErr::Unsupported)?;
+            let inner = self.convert_expr(arg)?;
+            let from_size = inner.header.bits;
+            if lane == 0 {
+                let idx = self.next_atom();
+                return Ok(new_convert(
+                    idx,
+                    from_size,
+                    bits,
+                    false,
+                    inner,
+                    ConvertType::TypeInt,
+                    ConvertType::TypeInt,
+                    None,
+                    self.tags(),
+                ));
+            }
+            return self.shifted_truncation(inner, lane * bits, from_size, bits, false);
+        }
         let name = if simop.float {
             float_op_name(&name).ok_or(ConvErr::Unsupported)?
         } else {
@@ -789,9 +786,8 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         };
         let ail_op = match name {
             "Not" if op.label() != "Iop_Not1" => AilUnaryOp::BitwiseNeg,
-            // the two generic names the symbolic engine spells in lower case
+            // a generic name that the symbolic engine spells in lower case
             "reverse" => AilUnaryOp::Reverse,
-            "unpack" => AilUnaryOp::Unpack,
             // a generic name that is not a unary AIL operator
             name => name.parse().map_err(|_| ConvErr::Unsupported)?,
         };
@@ -806,6 +802,45 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 operand: Arc::new(operand),
             },
         })
+    }
+
+    /// Build `Convert(from_size -> to_size, inner >> shift)`, which is the `to_size`-bit slice of `inner` that
+    /// starts at bit `shift`.
+    fn shifted_truncation(
+        &mut self,
+        inner: AilExpression,
+        shift: u32,
+        from_size: u32,
+        to_size: u32,
+        signed: bool,
+    ) -> Result<AilExpression, ConvErr> {
+        let idx = self.next_atom();
+        let shift_bits = if shift < 256 { 8 } else { 16 };
+        let shift_const = self.make_const(ConstValue::Int(shift as i128), shift_bits)?;
+        let shifted = new_binop(
+            idx,
+            AilBinaryOp::Shr,
+            inner,
+            shift_const,
+            false,
+            None,
+            None,
+            None,
+            None,
+            self.tags(),
+        );
+        let idx = self.next_atom();
+        Ok(new_convert(
+            idx,
+            from_size,
+            to_size,
+            signed,
+            shifted,
+            ConvertType::TypeInt,
+            ConvertType::TypeInt,
+            None,
+            self.tags(),
+        ))
     }
 
     // ---- Binop ---------------------------------------------------------

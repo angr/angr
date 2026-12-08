@@ -121,7 +121,6 @@ class UnaryOpKind:
     MovMskPS: ClassVar[UnaryOpKind]
     MovMskPD: ClassVar[UnaryOpKind]
     Reverse: ClassVar[UnaryOpKind]
-    Unpack: ClassVar[UnaryOpKind]
     @staticmethod
     def from_name(name: str) -> UnaryOpKind:
         """The member with this name."""

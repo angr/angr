@@ -93,8 +93,6 @@ pub enum AilUnaryOp {
     MovMskPD,
     /// `Iop_Reverse32sIn64_x2`.
     Reverse,
-    /// One fixed lane of a wider vector (`Iop_V256to64_0` and friends).
-    Unpack,
 }
 
 #[pymethods]

@@ -634,7 +634,6 @@ _AIL_UNOP_HANDLER_NAMES: dict[ailment.UnaryOpKind, str] = {
     ailment.UnaryOpKind.ClzNat: "_handle_unop_Clz",
     ailment.UnaryOpKind.CtzNat: "_handle_unop_Ctz",
     ailment.UnaryOpKind.GetMSBs: "_handle_unop_GetMSBs",
-    ailment.UnaryOpKind.Unpack: "_handle_unop_unpack",
     ailment.UnaryOpKind.Sqrt: "_handle_unop_Sqrt",
     ailment.UnaryOpKind.RSqrtEst: "_handle_unop_RSqrtEst",
 }
@@ -1067,10 +1066,6 @@ class SimEngineLightAIL[StateType, DataType_co, StmtDataType, ResultType](
 
     @ail_unop_handler
     @abstractmethod
-    def _handle_unop_unpack(self, expr: ailment.expression.UnaryOp) -> DataType_co: ...
-
-    @ail_unop_handler
-    @abstractmethod
     def _handle_unop_Sqrt(self, expr: ailment.expression.UnaryOp) -> DataType_co: ...
 
     @ail_unop_handler
@@ -1453,10 +1448,6 @@ class SimEngineNoexprAIL[StateType, DataType_co, StmtDataType, ResultType](
 
     @ail_unop_handler
     def _handle_unop_GetMSBs(self, expr: ailment.expression.UnaryOp) -> DataType_co | None:
-        pass
-
-    @ail_unop_handler
-    def _handle_unop_unpack(self, expr: ailment.expression.UnaryOp) -> DataType_co | None:
         pass
 
     @ail_unop_handler
