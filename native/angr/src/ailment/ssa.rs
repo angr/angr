@@ -12,7 +12,7 @@
 //! what a query returns.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use indexmap::IndexMap;
 use pyo3::exceptions::{PyAssertionError, PyKeyError, PyTypeError};
@@ -1178,6 +1178,8 @@ pub struct UsesDefs {
     locs: Vec<Vec<Option<Py<PyAny>>>>,
     /// varid -> the list ``vvar_uses`` returned
     use_lists: Py<PyDict>,
+    /// phi varid -> ``(block, index in the phis of the block)``, built on the first phi query
+    phi_index: OnceLock<IndexMap<i64, SiteRef>>,
 }
 
 impl UsesDefs {
@@ -1219,15 +1221,42 @@ impl UsesDefs {
         PyTuple::new(py, [vvar.into_any(), loc])
     }
 
-    fn fill_phi_vvars<'py>(&self, py: Python<'py>, phi_vvars: &Bound<'py, PyDict>) -> PyResult<()> {
-        for du in &self.blocks {
-            for (dst, srcs) in &du.phis {
-                let s = PySet::empty(py)?;
-                for v in srcs {
-                    s.add(*v)?;
+    /// A later phi of a varid replaces an earlier one and keeps its position.
+    fn phis(&self) -> &IndexMap<i64, SiteRef> {
+        self.phi_index.get_or_init(|| {
+            let mut index = IndexMap::new();
+            for (bi, du) in self.blocks.iter().enumerate() {
+                for (i, (dst, _)) in du.phis.iter().enumerate() {
+                    index.insert(*dst, (bi as u32, i as u32));
                 }
-                phi_vvars.set_item(*dst, s)?;
             }
+            index
+        })
+    }
+
+    fn phi_source_set<'py>(
+        &self,
+        py: Python<'py>,
+        at: SiteRef,
+        with_unknown: bool,
+    ) -> PyResult<Bound<'py, PySet>> {
+        let s = PySet::empty(py)?;
+        for v in &self.blocks[at.0 as usize].phis[at.1 as usize].1 {
+            if with_unknown || v.is_some() {
+                s.add(*v)?;
+            }
+        }
+        Ok(s)
+    }
+
+    fn fill_phi_vvars<'py>(
+        &self,
+        py: Python<'py>,
+        phi_vvars: &Bound<'py, PyDict>,
+        with_unknown: bool,
+    ) -> PyResult<()> {
+        for (dst, at) in self.phis() {
+            phi_vvars.set_item(*dst, self.phi_source_set(py, *at, with_unknown)?)?;
         }
         Ok(())
     }
@@ -1255,6 +1284,7 @@ impl UsesDefs {
             uses: IndexMap::new(),
             locs: Vec::new(),
             use_lists: PyDict::new(py).unbind(),
+            phi_index: OnceLock::new(),
         };
         for du in sites {
             let bi = this.blocks.len() as u32;
@@ -1539,7 +1569,7 @@ impl UsesDefs {
             d.set_item(varid, self.entry(py, at, true)?)?;
         }
         if let Some(p) = phi_vvars {
-            self.fill_phi_vvars(py, p)?;
+            self.fill_phi_vvars(py, p, true)?;
         }
         Ok(d)
     }
@@ -1588,7 +1618,7 @@ impl UsesDefs {
             }
         }
         let phi_vvars = PyDict::new(py);
-        self.fill_phi_vvars(py, &phi_vvars)?;
+        self.fill_phi_vvars(py, &phi_vvars, true)?;
         Ok(phi_vvars)
     }
 
@@ -1674,6 +1704,60 @@ impl UsesDefs {
         self.defs.contains_key(&varid)
     }
 
+    fn vvar_def_count(&self) -> usize {
+        self.defs.len()
+    }
+
+    /// The varids that are defined, in definition order.
+    fn vvar_def_ids(&self) -> Vec<i64> {
+        self.defs.keys().copied().collect()
+    }
+
+    /// The varids that are used and not defined, in first-use order.
+    fn undefined_vvar_use_ids(&self) -> Vec<i64> {
+        self.uses
+            .keys()
+            .filter(|varid| !self.defs.contains_key(*varid))
+            .copied()
+            .collect()
+    }
+
+    /// The varids whose definitions are in one block.
+    fn vvar_def_ids_in_block(&self, addr: i64, idx: i64) -> Vec<i64> {
+        let Some(bi) = self.block_index.get(&(addr, idx)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (i, site) in self.blocks[*bi as usize].vvar_defs.iter().enumerate() {
+            if self.defs.get(&site.varid) == Some(&(*bi, i as u32)) {
+                out.push(site.varid);
+            }
+        }
+        out
+    }
+
+    /// ``VirtualVariable`` at the definition of one vvar. None if no block defines it.
+    fn vvar<'py>(&self, py: Python<'py>, varid: i64) -> PyResult<Option<Bound<'py, Expression>>> {
+        let Some(at) = self.defs.get(&varid) else {
+            return Ok(None);
+        };
+        let site = &self.blocks[at.0 as usize].vvar_defs[at.1 as usize];
+        Bound::new(py, Expression::wrap(site.expr.clone())).map(Some)
+    }
+
+    /// ``VirtualVariable`` at the first use of one vvar. None if no block uses it.
+    fn first_vvar_use<'py>(
+        &self,
+        py: Python<'py>,
+        varid: i64,
+    ) -> PyResult<Option<Bound<'py, Expression>>> {
+        let Some(at) = self.uses.get(&varid).and_then(|sites| sites.first()) else {
+            return Ok(None);
+        };
+        let site = &self.blocks[at.0 as usize].vvar_uses[at.1 as usize];
+        Bound::new(py, Expression::wrap(site.expr.clone())).map(Some)
+    }
+
     /// ``(VirtualVariable, AILCodeLocation)`` of the definition of one vvar. None if no block defines it.
     fn vvar_def<'py>(
         &mut self,
@@ -1740,11 +1824,41 @@ impl UsesDefs {
         out
     }
 
-    /// ``{phi varid: {source varid or None}}`` of every phi.
-    fn phi_vvars<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    /// ``{phi varid: {source varid or None}}`` of every phi. The unknown sources are left out when
+    /// ``with_unknown`` is false.
+    #[pyo3(signature = (with_unknown=true))]
+    fn phi_vvars<'py>(&self, py: Python<'py>, with_unknown: bool) -> PyResult<Bound<'py, PyDict>> {
         let phi_vvars = PyDict::new(py);
-        self.fill_phi_vvars(py, &phi_vvars)?;
+        self.fill_phi_vvars(py, &phi_vvars, with_unknown)?;
         Ok(phi_vvars)
+    }
+
+    fn is_phi(&self, varid: i64) -> bool {
+        self.phis().contains_key(&varid)
+    }
+
+    fn phi_count(&self) -> usize {
+        self.phis().len()
+    }
+
+    /// The varids of the phis, in the order of ``phi_vvars``.
+    fn phi_ids(&self) -> Vec<i64> {
+        self.phis().keys().copied().collect()
+    }
+
+    /// ``{source varid or None}`` of one phi. None if the varid is not a phi. The unknown sources are left out
+    /// when ``with_unknown`` is false.
+    #[pyo3(signature = (varid, with_unknown=true))]
+    fn phi_sources<'py>(
+        &self,
+        py: Python<'py>,
+        varid: i64,
+        with_unknown: bool,
+    ) -> PyResult<Option<Bound<'py, PySet>>> {
+        match self.phis().get(&varid) {
+            Some(at) => self.phi_source_set(py, *at, with_unknown).map(Some),
+            None => Ok(None),
+        }
     }
 
     /// ``[(VirtualVariable, AILCodeLocation)]`` of the uses of one vvar; the same list on every call.

@@ -1644,6 +1644,22 @@ class UsesDefs:
 
     def has_vvar_uses(self, varid: int) -> bool: ...
     def has_vvar_def(self, varid: int) -> bool: ...
+    def vvar_def_count(self) -> int: ...
+    def vvar_def_ids(self) -> list[int]:
+        """The varids that are defined, in definition order."""
+
+    def undefined_vvar_use_ids(self) -> list[int]:
+        """The varids that are used and not defined, in first-use order."""
+
+    def vvar_def_ids_in_block(self, addr: int, idx: int) -> list[int]:
+        """The varids whose definitions are in one block."""
+
+    def vvar(self, varid: int) -> VirtualVariable | None:
+        """The vvar at the definition of one varid. None if no block defines it."""
+
+    def first_vvar_use(self, varid: int) -> VirtualVariable | None:
+        """The vvar at the first use of one varid. None if no block uses it."""
+
     def vvar_def(self, varid: int) -> tuple[VirtualVariable, AILCodeLocation] | None:
         """The definition of one vvar. None if no block defines it."""
 
@@ -1659,8 +1675,22 @@ class UsesDefs:
     def defs_at(self, addr: int, idx: int, stmt_idx: int) -> list[int]:
         """The varids defined at one statement."""
 
-    def phi_vvars(self) -> dict[int, set[int | None]]:
-        """The source varids of every phi vvar. None stands for an unknown source."""
+    def phi_vvars(self, with_unknown: bool = ...) -> dict[int, set[int | None]]:
+        """
+        The source varids of every phi vvar. None stands for an unknown source. The unknown sources are left out
+        when ``with_unknown`` is False.
+        """
+
+    def is_phi(self, varid: int) -> bool: ...
+    def phi_count(self) -> int: ...
+    def phi_ids(self) -> list[int]:
+        """The varids of the phi vvars, in the order of ``phi_vvars``."""
+
+    def phi_sources(self, varid: int, with_unknown: bool = ...) -> set[int | None] | None:
+        """
+        The source varids of one phi vvar. None if the varid is not a phi vvar. The unknown sources are left out
+        when ``with_unknown`` is False.
+        """
 
     def with_edited_blocks(self, edited_blocks: Iterable[Block]) -> UsesDefs:
         """
