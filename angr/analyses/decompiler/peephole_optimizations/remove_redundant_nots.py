@@ -10,6 +10,7 @@ class RemoveRedundantNots(PeepholeOptimizationExprBase):
 
     NAME = "Remove redundant Nots"
     expr_classes = (UnaryOp,)  # all expressions are allowed
+    expr_ops = (UnaryOpKind.Not,)
 
     def optimize(self, expr: UnaryOp, **kwargs):
         # Not(Not(expr)) ==> expr

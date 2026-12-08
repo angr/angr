@@ -30,6 +30,7 @@ class CmpSubConst(PeepholeOptimizationExprBase):
 
     NAME = "(A - C1) cmp C2 => A cmp (C1 + C2)"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if expr.op not in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE):

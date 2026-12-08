@@ -101,6 +101,7 @@ class SSEMoveMask(PeepholeOptimizationExprBase):
 
     NAME = "SSE movmskpd/movmskps to MovMsk/SignBit"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.Or, BinaryOpKind.And)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if expr.op == BinaryOpKind.Or:

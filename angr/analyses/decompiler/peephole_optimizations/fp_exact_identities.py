@@ -39,6 +39,7 @@ class FPExactIdentities(PeepholeOptimizationExprBase):
 
     NAME = "Fold value-exact floating-point identities"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.MulF, BinaryOpKind.AddF)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if len(expr.operands) != 2:

@@ -23,6 +23,7 @@ class BTRflagsMergeBitExtraction(PeepholeOptimizationExprBase):
 
     NAME = "(x & 0x8d4 | bit) & 1 => bit"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.And,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if not (

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from archinfo.arch_arm import is_arm_arch
 
 from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert, Expression, UnaryOp, UnaryOpKind
@@ -7,6 +9,9 @@ from angr.analyses.decompiler.x87_fsw import SOURCE_CMPF, evaluate_over_fsw, fsw
 from angr.utils.ail import BlockDefs
 
 from .base import PeepholeOptimizationExprBase
+
+if TYPE_CHECKING:
+    from archinfo import Arch
 
 # 1-bit integer operators that test or combine flag bits
 _BOOL_OPS = frozenset(
@@ -52,10 +57,15 @@ class ARMCmpF(PeepholeOptimizationExprBase):
 
     NAME = "Simplifying CmpF on ARM"
     expr_classes = (Convert, BinaryOp)
+    expr_ops = tuple(_BOOL_OPS)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._flag_regs: frozenset[int] | None = None
+
+    @classmethod
+    def supports_arch(cls, arch: Arch) -> bool:
+        return is_arm_arch(arch)
 
     def _flag_reg_offsets(self) -> frozenset[int]:
         """Offsets of the registers the VFP flags flow through: FPSCR and the VEX condition-code thunk."""

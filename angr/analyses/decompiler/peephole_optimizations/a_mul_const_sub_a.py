@@ -11,6 +11,7 @@ class AMulConstSubA(PeepholeOptimizationExprBase):
 
     NAME = "a * N - a => a * (N - 1)"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.Sub,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if (

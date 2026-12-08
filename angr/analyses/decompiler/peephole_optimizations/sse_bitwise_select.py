@@ -36,6 +36,7 @@ class SSEBitwiseSelect(PeepholeOptimizationExprBase):
 
     NAME = "SSE bitwise select to ITE"
     expr_classes = (BinaryOp, Extract)
+    expr_ops = (BinaryOpKind.Or,)
 
     def optimize(self, expr: BinaryOp | Extract, *, block=None, **kwargs):
         # Handle Extract(Or(...), N@0) -- the 128-bit blend extracted to 64 bits

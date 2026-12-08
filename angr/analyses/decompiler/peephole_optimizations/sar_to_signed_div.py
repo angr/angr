@@ -14,6 +14,7 @@ class SarToSignedDiv(PeepholeOptimizationExprBase):
 
     NAME = "(signed(expr)? expr + A ** 2 - 1: expr) >>s A => expr /s 2 ** A"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.Sar,)
 
     def optimize(self, expr: BinaryOp, stmt_idx: int | None = None, block=None, **kwargs):
         if (

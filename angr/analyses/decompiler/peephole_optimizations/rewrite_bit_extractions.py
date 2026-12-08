@@ -15,6 +15,7 @@ class RewriteBitExtractions(PeepholeOptimizationExprBase):
 
     NAME = "Bit-extraction Rewriter"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.And,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if expr.op == BinaryOpKind.And and isinstance(expr.operands[1], Const) and expr.operands[1].value == 1:

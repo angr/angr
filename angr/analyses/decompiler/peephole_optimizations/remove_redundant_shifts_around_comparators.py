@@ -16,6 +16,14 @@ class RemoveRedundantShiftsAroundComparators(PeepholeOptimizationExprBase):
 
     NAME = "Remove redundant bitshifts for operands around a comparator"
     expr_classes = (BinaryOp,)  # all expressions are allowed
+    expr_ops = (
+        BinaryOpKind.CmpEQ,
+        BinaryOpKind.CmpNE,
+        BinaryOpKind.CmpLT,
+        BinaryOpKind.CmpLE,
+        BinaryOpKind.CmpGT,
+        BinaryOpKind.CmpGE,
+    )
 
     def optimize(self, expr: BinaryOp, stmt_idx: int | None = None, block=None, **kwargs):  # pylint:disable=unused-argument
         # (expr_0 << N) < (expr_1 << N)  ==> expr_0 << expr_1

@@ -16,6 +16,7 @@ class RemoveRedundantShifts(PeepholeOptimizationExprBase):
 
     NAME = "Remove redundant bitshifts"
     expr_classes = (BinaryOp,)  # all expressions are allowed
+    expr_ops = (BinaryOpKind.Shl, BinaryOpKind.Shr, BinaryOpKind.Sar)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         # (expr << N) >> N  ==> Convert((M-N)->M, Convert(M->(M-N), expr))

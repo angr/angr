@@ -36,6 +36,7 @@ class CmpMaskedShift(PeepholeOptimizationExprBase):
 
     NAME = "(x >> n) == c => (x & mask) == (c << n)"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if expr.op not in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE):

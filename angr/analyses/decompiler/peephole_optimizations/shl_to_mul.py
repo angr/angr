@@ -11,6 +11,7 @@ class ShlToMul(PeepholeOptimizationExprBase):
 
     NAME = "a << A => a * (2 ** A)"
     expr_classes = (BinaryOp,)  # all expressions are allowed
+    expr_ops = (BinaryOpKind.Shl,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if expr.op == BinaryOpKind.Shl and isinstance(expr.operands[1], Const):

@@ -23,6 +23,7 @@ class RemoveRedundantBitmasks(PeepholeOptimizationExprBase):
 
     NAME = "Remove redundant bitmasks"
     expr_classes = (BinaryOp, Convert, Extract, Insert)
+    expr_ops = (BinaryOpKind.And,)
 
     def optimize(self, expr: BinaryOp | Convert | Extract | Insert, **kwargs):
         if isinstance(expr, BinaryOp):

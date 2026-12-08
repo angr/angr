@@ -9,6 +9,8 @@ from angr.ailment.statement import Assignment, Statement
 from angr.knowledge_plugins.key_definitions import atoms
 
 if TYPE_CHECKING:
+    from archinfo import Arch
+
     from angr.knowledge_base import KnowledgeBase
     from angr.project import Project
 
@@ -120,6 +122,10 @@ class PeepholeOptimizationExprBase:
     """
     The base class for all peephole optimizations that are applied on AIL expressions. Please refer to
     :class:`PeepholeOptimizationStmtBase` for the ``fixpoint_reached`` contract.
+
+    `expr_ops` lists the operators of `BinaryOp` and `UnaryOp` expressions that the optimizer may optimize.
+    An optimizer with `expr_ops` set to None is called on `BinaryOp` and `UnaryOp` expressions with any operator.
+    Remember to update `expr_ops` if you make the optimizer handle a new operator.
     """
 
     __slots__ = (
@@ -141,6 +147,7 @@ class PeepholeOptimizationExprBase:
     NAME = "Peephole Optimization - Expression"
     DESCRIPTION = "Peephole Optimization - Expression"
     expr_classes = None
+    expr_ops: tuple[BinaryOpKind | UnaryOpKind, ...] | None = None
 
     def __init__(
         self,
@@ -158,6 +165,13 @@ class PeepholeOptimizationExprBase:
         self.preserve_vvar_ids = set() if preserve_vvar_ids is None else preserve_vvar_ids
         self.type_hints = [] if type_hints is None else type_hints
         self.fixpoint_reached = False
+
+    @classmethod
+    def supports_arch(cls, arch: Arch) -> bool:  # pylint:disable=unused-argument
+        """
+        :return: True if this optimizer may optimize expressions of the given architecture. False otherwise.
+        """
+        return True
 
     def optimize(self, expr, *, stmt_idx: int | None = None, block=None, **kwargs) -> Expression | None:
         raise NotImplementedError("_optimize() is not implemented.")

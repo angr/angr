@@ -12,6 +12,7 @@ class Bswap(PeepholeOptimizationExprBase):
 
     NAME = "Simplifying bswap_16(), bswap_32(), and bswap_64()"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.Rol, BinaryOpKind.Or, BinaryOpKind.And)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         # bswap_16, as x86 actually lifts it: a 16-bit value byte-swapped with

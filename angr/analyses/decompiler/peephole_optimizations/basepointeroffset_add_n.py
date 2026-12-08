@@ -10,6 +10,7 @@ class BasePointerOffsetAddN(PeepholeOptimizationExprBase):
 
     NAME = "(Ptr - M) + N => Ptr - (M - N)"
     expr_classes = (BinaryOp,)  # all expressions are allowed
+    expr_ops = (BinaryOpKind.Add, BinaryOpKind.Sub)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if (

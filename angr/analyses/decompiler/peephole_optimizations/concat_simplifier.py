@@ -20,6 +20,7 @@ class ConcatSimplifier(PeepholeOptimizationExprBase):
 
     NAME = "Simplify Concat expressions"
     expr_classes = (BinaryOp, Convert)
+    expr_ops = (BinaryOpKind.Concat, BinaryOpKind.Shr, BinaryOpKind.Sar, BinaryOpKind.And)
 
     def optimize(self, expr: BinaryOp | Convert, stmt_idx: int | None = None, block=None, **kwargs):
         if isinstance(expr, BinaryOp):

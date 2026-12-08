@@ -1,9 +1,14 @@
 # pylint:disable=too-many-boolean-expressions
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Load, VirtualVariable
 
 from .base import PeepholeOptimizationExprBase
+
+if TYPE_CHECKING:
+    from archinfo import Arch
 
 
 class RewriteMipsGpLoads(PeepholeOptimizationExprBase):
@@ -15,6 +20,10 @@ class RewriteMipsGpLoads(PeepholeOptimizationExprBase):
 
     NAME = "MIPS GP-based Loads Rewriter"
     expr_classes = (Load,)
+
+    @classmethod
+    def supports_arch(cls, arch: Arch) -> bool:
+        return arch.name in {"MIPS32", "MIPS64"}
 
     def optimize(self, expr: Load, **kwargs):
         # Load(addr=(gp<8> - 0x7fc0<64>), size=8, endness=Iend_LE) - replace it with gp for this function

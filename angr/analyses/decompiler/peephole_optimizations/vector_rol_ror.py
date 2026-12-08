@@ -20,6 +20,7 @@ class VectorRolRorRewriter(PeepholeOptimizationExprBase):
 
     NAME = "ShlNV(a, n) | ShrNV(a, w - n) => RolNV(a, n)"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.Or,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if expr.op != BinaryOpKind.Or:

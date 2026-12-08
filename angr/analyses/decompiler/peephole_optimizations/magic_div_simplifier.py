@@ -54,6 +54,7 @@ class MagicDivisionSimplifier(PeepholeOptimizationExprBase):
 
     NAME = "Simplify divisions by constants lowered to shifts and multiply-high"
     expr_classes = (BinaryOp, Convert)
+    expr_ops = (BinaryOpKind.Sar, BinaryOpKind.Sub, BinaryOpKind.Shr)
 
     def optimize(self, expr: BinaryOp | Convert, **kwargs):
         if isinstance(expr, Convert):

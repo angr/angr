@@ -32,6 +32,7 @@ class FloatConstBits(PeepholeOptimizationExprBase):
 
     NAME = "Replace floating-point constants under bitwise operations with their bit patterns"
     expr_classes = (BinaryOp, Convert)
+    expr_ops = tuple(_BITWISE_OPS)
 
     def optimize(self, expr: BinaryOp | Convert, **kwargs):
         if isinstance(expr, Convert):

@@ -14,6 +14,7 @@ class SingleBitCondToBoolExpr(PeepholeOptimizationExprBase):
 
     NAME = "Convert single-bit conditions to bool expressions (== 0 or == 1)"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.Xor, BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if expr.bits != 1:

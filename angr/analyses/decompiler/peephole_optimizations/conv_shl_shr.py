@@ -10,6 +10,7 @@ class ConvShlShr(PeepholeOptimizationExprBase):
 
     NAME = "(expr << P) >> Q => (expr & mask) >> R"
     expr_classes = (BinaryOp,)  # all expressions are allowed
+    expr_ops = (BinaryOpKind.Shr,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         # (Conv(M->N, expr) << P) >> Q  ==>  (Conv(M->N, expr) & bitmask) >> (Q-P), where

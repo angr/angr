@@ -17,6 +17,7 @@ class OptimizedDivisionSimplifier(PeepholeOptimizationExprBase):
 
     NAME = "Simplify optimized division expressions, e.g., (N * a) >> M => a / N1"
     expr_classes = (Convert, BinaryOp)
+    expr_ops = (BinaryOpKind.Shr, BinaryOpKind.Add, BinaryOpKind.Sub)
 
     def optimize(  # pylint:disable=unused-argument
         self, expr: Convert | BinaryOp, stmt_idx: int | None = None, block=None, **kwargs

@@ -14,6 +14,7 @@ class RemoveRedundantITEComparisons(PeepholeOptimizationExprBase):
 
     NAME = "Remove redundant ITE comparisons"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.And, BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE, BinaryOpKind.CmpLE, BinaryOpKind.CmpGT)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         # SSE compare masks (ITE(cond, mask, 0) from a lane-wise compare):

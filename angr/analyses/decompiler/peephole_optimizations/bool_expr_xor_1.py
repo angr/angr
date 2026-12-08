@@ -10,6 +10,7 @@ class BoolExprXor1(PeepholeOptimizationExprBase):
 
     NAME = "bool_expr ^ 1 => !bool_expr (a)"
     expr_classes = (BinaryOp,)  # all expressions are allowed
+    expr_ops = (BinaryOpKind.Xor,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         # Conv(1->N, some_bool_expr) ^ 1 ==> Conv(1->N, Not(some_bool_expr))

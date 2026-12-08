@@ -28,6 +28,26 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
 
     NAME = "Eager expression evaluation"
     expr_classes = (BinaryOp, UnaryOp, Convert, ITE)
+    expr_ops = (
+        BinaryOpKind.Add,
+        BinaryOpKind.Sub,
+        BinaryOpKind.And,
+        BinaryOpKind.Mul,
+        BinaryOpKind.Div,
+        BinaryOpKind.Mod,
+        BinaryOpKind.Shr,
+        BinaryOpKind.Sar,
+        BinaryOpKind.Shl,
+        BinaryOpKind.Or,
+        BinaryOpKind.Xor,
+        BinaryOpKind.CmpEQ,
+        BinaryOpKind.CmpNE,
+        BinaryOpKind.CmpLT,
+        BinaryOpKind.CmpLE,
+        BinaryOpKind.CmpGT,
+        BinaryOpKind.CmpGE,
+        UnaryOpKind.Neg,
+    )
 
     def optimize(self, expr, **kwargs):  # type: ignore
         if isinstance(expr, BinaryOp):

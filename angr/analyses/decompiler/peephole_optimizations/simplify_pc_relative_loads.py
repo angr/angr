@@ -16,6 +16,7 @@ class SimplifyPcRelativeLoads(PeepholeOptimizationExprBase):
 
     NAME = "Simplify PC-relative loads"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.Add,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         # Load(addr) + pc ==> Const()
