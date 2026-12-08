@@ -251,8 +251,9 @@ class TestRustCodegenHandlers(unittest.TestCase):
 
         text = dec.codegen.text
         assert re.search(r"vvar_\d+\{", text) is None
-        assert "rsp = (&v0 & -0x40) - 896;" in text
-        assert "*((rsp + 8) as &long long) = " in text
+        assert "& -0x40" not in text
+        # a later dynamic adjustment of the stack pointer still leaves a register variable
+        assert re.search(r"rsp = &v\d+ - v\d+", text) is not None
 
 
 class TestRustStoreWidth(unittest.TestCase):

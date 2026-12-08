@@ -104,6 +104,21 @@ class TestStackPointerTracker(unittest.TestCase):
         print(off_1 - off_0)
         assert off_1 - off_0 == -0xC
 
+    def test_stack_pointer_tracker_offset_mask_64_bytes(self):
+        # push rbp; mov rbp, rsp; and rsp, -64; sub rsp, 0x40; mov rsp, rbp; pop rbp; ret
+        code = bytes.fromhex("55 4889e5 4883e4c0 4883ec40 4889ec 5d c3")
+        proj = angr.load_shellcode(code, "amd64", load_address=0x400000)
+        proj.analyses.CFGFast(normalize=True)
+        sp = proj.arch.sp_offset
+        sptracker = proj.analyses.StackPointerTracker(
+            proj.kb.functions[0x400000], {sp}, track_memory=False, cross_insn_opt=False
+        )
+        off_0 = sptracker.offset_after(0x400001, sp)
+        off_1 = sptracker.offset_after(0x400008, sp)
+        assert off_0 is not None
+        assert off_1 is not None
+        assert off_1 - off_0 == -0x40
+
     def test_indirect_callsite_prototype_cleanup(self):
         # issue #7289. sub esp,16; push 0 (x6); call eax; add esp,16; ret
         code = b"\x83\xec\x10" + b"\x6a\x00" * 6 + b"\xff\xd0\x83\xc4\x10\xc3"
