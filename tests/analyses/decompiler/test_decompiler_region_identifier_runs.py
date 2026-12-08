@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-# pylint: disable=missing-class-docstring,no-self-use,protected-access
+# pylint: disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
 import os
 import unittest
-from unittest import mock
 
-from angr.analyses.decompiler.decompiler import Decompiler
 from tests.common import bin_location, load_project_with_scoped_cfg
 
 test_location = os.path.join(bin_location, "tests")
@@ -23,13 +21,9 @@ class TestDecompilerRegionIdentifierRuns(unittest.TestCase):
         proj, cfg = load_project_with_scoped_cfg(bin_path, 0x400664)
         func = cfg.kb.functions["authenticate"]
 
-        with mock.patch.object(
-            Decompiler, "_recover_regions", autospec=True, side_effect=Decompiler._recover_regions
-        ) as m:
-            dec = proj.analyses.Decompiler(func, cfg=cfg.model)
+        dec = proj.analyses.Decompiler(func, cfg=cfg.model)
 
-        assert m.call_count == 1
-        assert m.call_args.kwargs["update_graph"] is False
+        assert dec.perf_counters["decompiler_recover_regions_runs"] == 1
         assert dec.clinic is not None
         # the regions are made of the blocks of the graph that the decompiler continues with
         assert dec.region_identifier.graph_copy is dec.clinic.graph

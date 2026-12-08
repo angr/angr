@@ -294,7 +294,7 @@ class Decompiler(Analysis):
         self.seq_node: SequenceNode | None = None
         # addresses of the regions whose final structuring failed (see RecursiveStructurer.structuring_failures)
         self.structuring_failures: list[int] = []
-        # The performance counters of the last structuring
+        # The performance counters of the last decompilation
         self.perf_counters: defaultdict[str, int] = defaultdict(int)
         self.unoptimized_ail_graph: networkx.DiGraph | None = None
         self.ail_graph: networkx.DiGraph | None = None
@@ -792,6 +792,7 @@ class Decompiler(Analysis):
     def _recover_regions(self, graph: networkx.DiGraph, condition_processor, update_graph: bool = True):
         assert self.clinic is not None
 
+        self.perf_counters["decompiler_recover_regions_runs"] += 1
         return self.project.analyses[RegionIdentifier].prep(kb=self.kb, fail_fast=self._fail_fast)(
             self.func,
             graph=graph,
