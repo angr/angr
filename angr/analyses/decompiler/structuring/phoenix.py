@@ -346,6 +346,27 @@ class PhoenixStructurer(StructurerBase):
                 stack.append(succ)
         return False
 
+    @staticmethod
+    def _reachable_without_edge_by_dominance(
+        graph: networkx.DiGraph, dominance_intervals: dict[Any, tuple[int, int]], head, src, dst
+    ) -> bool:
+        """
+        Whether dst stays reachable from head in graph once the edge src -> dst is taken out.
+
+        :param dominance_intervals: The dominance intervals of graph with head as the entry node.
+        """
+        if dst is head:
+            return True
+        if dst not in dominance_intervals:
+            return False
+        # dst stays reachable if it has another reachable predecessor that dst does not dominate
+        return any(
+            pred is not src
+            and pred in dominance_intervals
+            and not dominates_by_intervals(dominance_intervals, dst, pred)
+            for pred in graph.predecessors(dst)
+        )
+
     def _analyze_cyclic(self) -> bool:
         any_matches = False
         loop_heads = list(self._graph_helper.loop_heads())
@@ -4072,10 +4093,16 @@ class PhoenixStructurer(StructurerBase):
         def _pick_edge(edges: list) -> tuple[Any, Any]:
             preferred = [edge for edge in edges if edge not in switch_head_edges]
             edges = self._order_virtualizable_edges(full_graph, preferred or edges, node_seq)
+            if dom_graph is full_graph:
+                full_graph_intervals = dominance_intervals
+            else:
+                full_graph_intervals = compute_dominance_intervals(immediate_dominators(full_graph, head), head)
             # the in-degree test above misses back edges: dst may only stay reachable through a loop that is
             # itself entered via dst, so prefer an edge whose removal keeps dst reachable from the head
             for src, dst in edges:
-                if dst not in graph or self._reachable_without_edges(full_graph, head, dst, {(src, dst)}):
+                if dst not in graph or self._reachable_without_edge_by_dominance(
+                    full_graph, full_graph_intervals, head, src, dst
+                ):
                     return src, dst
             return edges[0]
 
