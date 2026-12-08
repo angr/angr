@@ -20,7 +20,7 @@ from angr.enums import Flavors
 from angr.knowledge_plugins.cfg import CFGModel
 from angr.knowledge_plugins.functions.function import Function
 
-from .decompiler import Decompiler
+from .decompiler import DecompilationStage, Decompiler
 
 if TYPE_CHECKING:
     from .decompilation_cache import DecompilationCache
@@ -46,8 +46,8 @@ class SecondPassOrder(Enum):
 class DecompilationStatus(Enum):
     """The decompilation status of a function in one pass."""
 
-    OK = "ok"  # the decompiler produced code
-    NO_CODE = "no_code"  # the decompiler did not produce code
+    OK = "ok"  # the decompiler produced code, or an AIL graph if the pass stops after Clinic
+    NO_CODE = "no_code"  # the decompiler did not produce code or an AIL graph
     FAILED = "failed"  # the decompiler raised an exception
     TIMEOUT = "timeout"  # the decompiler exceeded the timeout
     NOT_RUN = "not_run"  # the function was not decompiled in this pass
@@ -60,7 +60,8 @@ class FunctionDecompilationRecord:
 
     :ivar text:         The text of the final decompilation. It is the text of the second pass if the second pass
                         produced code.
-    :ivar first_digest: The digest of the text of the first pass.
+    :ivar first_digest: The digest of the text of the first pass. None if the first pass did not generate code.
+    :ivar changed_in_second_pass: True if both passes generated code and the text differs. False otherwise.
     """
 
     addr: int
@@ -73,10 +74,7 @@ class FunctionDecompilationRecord:
     text: str | None = None
     first_digest: str | None = None
     changed_in_second_pass: bool = False
-
-    @property
-    def has_code(self) -> bool:
-        return DecompilationStatus.OK in (self.first_status, self.second_status)
+    has_code: bool = False
 
 
 class _DecompilationTimeout(BaseException):
@@ -104,7 +102,8 @@ class BinaryDecompiler(Analysis):
        graph topologically. The roots of the call tree are the functions that no function calls. The leaves of the call
        tree are the functions that do not call any function.
     2. In the first pass, we decompile each callee before its callers. Each caller merges the struct layouts that its
-       callees recovered for their arguments, and updates the prototypes of its callees with the merged types.
+       callees recovered for their arguments, and updates the prototypes of its callees with the merged types. The
+       first pass stops after Clinic unless `first_pass_codegen` is set or there is no second pass.
     3. In the second pass, we decompile each caller before its callees. The merged types of arguments and global
        variables reach each callee before we decompile the callee again.
 
@@ -129,6 +128,7 @@ class BinaryDecompiler(Analysis):
         function_callback: Callable[[int, FunctionDecompilationRecord, Decompiler | None], None] | None = None,
         decompiler_kwargs: dict[str, Any] | None = None,
         clear_func_graphs: bool = True,
+        first_pass_codegen: bool = False,
     ):
         """
         :param cfg:               The CFG to use. By default we use the most accurate CFG in the knowledge base, and we
@@ -147,6 +147,9 @@ class BinaryDecompiler(Analysis):
         :param decompiler_kwargs: Additional keyword arguments for each Decompiler run.
         :param clear_func_graphs: Clear the function graphs after calling convention analysis and after each Decompiler
                                   run to reduce memory usage.
+        :param first_pass_codegen: Generate code in the first pass. `changed_in_second_pass` of each record requires
+                                  the code of the first pass, and a function keeps the code of the first pass if the
+                                  second pass fails.
         """
         self._flavor = flavor
         self._preset = preset
@@ -155,10 +158,11 @@ class BinaryDecompiler(Analysis):
         self._function_callback = function_callback
         self._decompiler_kwargs = dict(decompiler_kwargs) if decompiler_kwargs else {}
         self._clear_func_graphs = clear_func_graphs
-        for reserved in ("func", "cfg", "flavor", "preset", "regen_clinic"):
+        for reserved in ("func", "cfg", "flavor", "preset", "regen_clinic", "end_stage"):
             if reserved in self._decompiler_kwargs:
                 raise TypeError(f"BinaryDecompiler sets the Decompiler argument {reserved!r} itself.")
         self.second_pass = SecondPassOrder(second_pass)
+        self._first_pass_codegen = first_pass_codegen or self.second_pass is SecondPassOrder.NONE
 
         self._cfg: CFGModel = self._get_cfg(cfg)
         if complete_calling_conventions:
@@ -340,6 +344,11 @@ class BinaryDecompiler(Analysis):
         rec = self.records[addr]
         func = self.kb.functions[addr]
         dec: Decompiler | None = None
+        gen_code = pass_idx > 1 or self._first_pass_codegen
+        kwargs = dict(self._decompiler_kwargs)
+        if not gen_code:
+            # the second pass does not use the Clinic of the first pass
+            kwargs["update_cache"] = False
         t0 = time.perf_counter()
         try:
             with self._time_budget():
@@ -350,10 +359,12 @@ class BinaryDecompiler(Analysis):
                     preset=self._preset,
                     # the second pass must not reuse the cached Clinic of the first pass
                     regen_clinic=pass_idx > 1,
-                    **self._decompiler_kwargs,
+                    end_stage=DecompilationStage.CODEGEN if gen_code else DecompilationStage.CLINIC,
+                    **kwargs,
                 )
             text = dec.codegen.text if dec.codegen is not None else None
-            status = DecompilationStatus.OK if text is not None else DecompilationStatus.NO_CODE
+            ok = text is not None if gen_code else (dec.clinic is not None and dec.clinic.graph is not None)
+            status = DecompilationStatus.OK if ok else DecompilationStatus.NO_CODE
             rec.errors.extend(f"pass {pass_idx}: {err.format()}" for err in dec.errors)
         except _DecompilationTimeout:
             text, status = None, DecompilationStatus.TIMEOUT
@@ -366,6 +377,7 @@ class BinaryDecompiler(Analysis):
             rec.errors.append(f"pass {pass_idx}: {type(ex).__name__}: {ex}")
             _l.warning("Decompiling %r failed in pass %d.", func, pass_idx, exc_info=True)
         elapsed = time.perf_counter() - t0
+        rec.has_code |= text is not None
 
         if pass_idx == 1:
             rec.first_status, rec.first_time = status, elapsed

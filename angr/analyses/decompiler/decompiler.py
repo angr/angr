@@ -1,7 +1,9 @@
 # pylint:disable=unused-import,protected-access
 from __future__ import annotations
 
+import enum
 import logging
+import warnings
 from collections import defaultdict
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
@@ -119,6 +121,17 @@ class ConstantCollector(SequenceWalker):
         return super()._handle_ConditionalBreak(node, **kwargs)
 
 
+class DecompilationStage(enum.IntEnum):
+    """
+    The stages of Decompiler.
+    """
+
+    CLINIC = 0
+    REGION_SIMPLIFICATION = 1
+    STRUCTURING = 2
+    CODEGEN = 3
+
+
 class Decompiler(Analysis):
     """
     The decompiler analysis.
@@ -149,6 +162,13 @@ class Decompiler(Analysis):
     The optimization passes come from ``preset`` (a name or a DecompilationPreset), or from an explicit
     ``optimization_passes`` list when no preset is given. ``disable_opts`` drops individual passes from the
     preset's list, which is how a caller asks for "this preset, minus that one pass" without restating it.
+
+    `end_stage` is the last stage that the decompiler runs. `region_identifier` is None when the decompiler stops
+    after `CLINIC`. `seq_node` is None when the decompiler stops before `STRUCTURING`, and `codegen` is None when the
+    decompiler stops before `CODEGEN`.
+
+    `generate_code` is deprecated. `generate_code=False` is the same as
+    `end_stage=DecompilationStage.REGION_SIMPLIFICATION`.
     """
 
     def __init__(
@@ -173,7 +193,7 @@ class Decompiler(Analysis):
         desired_variables=None,
         update_memory_data: bool = True,
         want_full_graph: bool = False,
-        generate_code: bool = True,
+        generate_code: bool | None = None,
         use_cache: bool = True,
         update_cache: bool = True,
         expr_collapse_depth: int = 16,
@@ -187,6 +207,7 @@ class Decompiler(Analysis):
         codegen_cls=CStructuredCodeGenerator,
         save_unoptimized_graph: bool = False,
         go_sigs_rerun: bool = True,
+        end_stage: DecompilationStage = DecompilationStage.CODEGEN,
     ):
         if not isinstance(func, Function):
             func = self.kb.functions[func]
@@ -242,7 +263,11 @@ class Decompiler(Analysis):
         self._regen_clinic = regen_clinic
         self._update_memory_data = update_memory_data
         self._want_full_graph = want_full_graph
-        self._generate_code = generate_code
+        if generate_code is not None:
+            warnings.warn("Use end_stage instead of generate_code", DeprecationWarning, stacklevel=3)
+            if not generate_code:
+                end_stage = min(end_stage, DecompilationStage.REGION_SIMPLIFICATION)
+        self._end_stage = DecompilationStage(end_stage)
         self._inline_functions = frozenset(inline_functions) if inline_functions else set()
         self._desired_variables = frozenset(desired_variables) if desired_variables else set()
         self._static_vvars = static_vvars if static_vvars is not None else {}
@@ -638,47 +663,53 @@ class Decompiler(Analysis):
             self.unoptimized_ail_graph = (
                 clinic.unoptimized_graph if clinic.unoptimized_graph is not None else clinic.copy_graph()
             )
-        cond_proc = ConditionProcessor(self.project.arch, clinic._ail_manager)
+        cond_proc = None
+        if self._end_stage >= DecompilationStage.REGION_SIMPLIFICATION:
+            cond_proc = ConditionProcessor(self.project.arch, clinic._ail_manager)
 
-        clinic.graph = self._run_graph_simplification_passes(
-            clinic.graph,
-            clinic.reaching_definitions,
-            ite_exprs=ite_exprs,
-        )
+            clinic.graph = self._run_graph_simplification_passes(
+                clinic.graph,
+                clinic.reaching_definitions,
+                ite_exprs=ite_exprs,
+            )
 
-        # recover regions, delay updating when we have optimizations that may update regions themselves
-        delay_graph_updates = any(
-            pass_.STAGE == OptimizationPassStage.DURING_REGION_IDENTIFICATION for pass_ in self._optimization_passes
-        )
-        self.region_identifier = self._recover_regions(clinic.graph, cond_proc, update_graph=not delay_graph_updates)
+            # recover regions, delay updating when we have optimizations that may update regions themselves
+            delay_graph_updates = any(
+                pass_.STAGE == OptimizationPassStage.DURING_REGION_IDENTIFICATION for pass_ in self._optimization_passes
+            )
+            self.region_identifier = self._recover_regions(
+                clinic.graph, cond_proc, update_graph=not delay_graph_updates
+            )
 
-        self._update_progress(73.0, text="Running region-simplification passes")
+            self._update_progress(73.0, text="Running region-simplification passes")
 
-        # run optimizations that may require re-RegionIdentification
-        clinic.graph, self.region_identifier = self._run_region_simplification_passes(
-            clinic.graph,
-            self.region_identifier,
-            clinic.reaching_definitions,
-            ite_exprs=ite_exprs,
-            arg_vvars=set(clinic.arg_vvars) if clinic.arg_vvars is not None else set(),
-            edges_to_remove=clinic.edges_to_remove,
-        )
+            # run optimizations that may require re-RegionIdentification
+            clinic.graph, self.region_identifier = self._run_region_simplification_passes(
+                clinic.graph,
+                self.region_identifier,
+                clinic.reaching_definitions,
+                ite_exprs=ite_exprs,
+                arg_vvars=set(clinic.arg_vvars) if clinic.arg_vvars is not None else set(),
+                edges_to_remove=clinic.edges_to_remove,
+            )
 
-        if not self._want_full_graph:
-            # finally (no more graph-based simplifications will run in the future),
-            # we can remove the edges that should be removed!
-            remove_edges_in_ailgraph(clinic.graph, clinic.edges_to_remove)
+            if not self._want_full_graph:
+                # finally (no more graph-based simplifications will run in the future),
+                # we can remove the edges that should be removed!
+                remove_edges_in_ailgraph(clinic.graph, clinic.edges_to_remove)
 
-        # save the graph before structuring happens (for AIL view)
-        clinic.cc_graph = clinic.copy_graph()
+            # save the graph before structuring happens (for AIL view)
+            clinic.cc_graph = clinic.copy_graph()
 
         codegen = None
         seq_node = None
         # in the event that the decompiler is used without code generation as the target, we should avoid all
         # heavy analysis that is used only for the purpose of code generation
         # we also do not want to run structurer if clinic stopped before variable recovery
-        if self._generate_code and (
-            self._clinic_end_stage is None or self._clinic_end_stage >= ClinicStage.RECOVER_VARIABLES
+        if (
+            cond_proc is not None
+            and self._end_stage >= DecompilationStage.STRUCTURING
+            and (self._clinic_end_stage is None or self._clinic_end_stage >= ClinicStage.RECOVER_VARIABLES)
         ):
             self._update_progress(75.0, text="Structuring code")
 
@@ -735,7 +766,7 @@ class Decompiler(Analysis):
             if self._cfg is not None and self._update_memory_data:
                 self.find_data_references_and_update_memory_data(seq_node)
 
-            if self._clinic_end_stage is None or self._clinic_end_stage >= ClinicStage.RECOVER_VARIABLES:
+            if self._end_stage >= DecompilationStage.CODEGEN:
                 self._update_progress(85.0, text="Generating code")
                 codegen = self.project.analyses[self._codegen_cls].prep(kb=self.kb, fail_fast=self._fail_fast)(
                     self.func,

@@ -26,7 +26,7 @@ from angr.analyses import (
     VariableRecoveryFast,
 )
 from angr.analyses.complete_calling_conventions import CallingConventionAnalysisMode
-from angr.analyses.decompiler import DECOMPILATION_PRESETS
+from angr.analyses.decompiler import DECOMPILATION_PRESETS, DecompilationStage
 from angr.analyses.decompiler.clinic import Clinic
 from angr.analyses.decompiler.decompilation_options import (
     PARAM_TO_OPTION,
@@ -5338,7 +5338,11 @@ class TestDecompiler(unittest.TestCase):
         for decompiler_options in decompiler_options_dict.values():
             snapshot.restore()
             d = proj.analyses[Decompiler].prep(fail_fast=True)(
-                f, cfg=cfg.model, options=decompiler_options, generate_code=False, save_unoptimized_graph=True
+                f,
+                cfg=cfg.model,
+                options=decompiler_options,
+                end_stage=DecompilationStage.REGION_SIMPLIFICATION,
+                save_unoptimized_graph=True,
             )
 
             # we should have skipped generating code
@@ -5357,6 +5361,24 @@ class TestDecompiler(unittest.TestCase):
                 1 for n in d.ail_graph.nodes if n.statements and isinstance(n.statements[-1], ailment.statement.Return)
             )
             assert unopt_rets < opt_rets
+
+    def test_end_stage(self):
+        proj, cfg, f = self._setup_ail_graph_access()
+        snapshot = KnowledgeBaseSnapshot(proj.kb, included_plugins=SNAPSHOT_PLUGINS)
+        for stage in DecompilationStage:
+            snapshot.restore()
+            d = proj.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, end_stage=stage)
+            assert d.clinic is not None and d.ail_graph is not None, stage
+            assert (d.region_identifier is not None) is (stage >= DecompilationStage.REGION_SIMPLIFICATION), stage
+            assert (d.seq_node is not None) is (stage >= DecompilationStage.STRUCTURING), stage
+            assert (d.codegen is not None) is (stage >= DecompilationStage.CODEGEN), stage
+
+        # generate_code=False is the deprecated spelling of end_stage=REGION_SIMPLIFICATION
+        snapshot.restore()
+        with self.assertWarns(DeprecationWarning):
+            d = proj.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, generate_code=False)
+        assert d.region_identifier is not None
+        assert d.seq_node is None and d.codegen is None
 
     def _setup_decompiling_cancel_sys_incorrect_memory_write_removal(self):
         bin_path = os.path.join(test_location, "x86_64", "windows", "cancel.sys")
