@@ -87,6 +87,9 @@ class RegionIdentifier(Analysis):
         self._loop_headers: list | None = None
         # all irreducible strongly connected components keyed by the head of each SCC
         self._irreducible_loop_bodies: dict[TNode, set[TNode]] = {}
+        # The back edges and the immediate dominators that the last `_find_loop_headers` call computed.
+        # Set it to None after each use, because making a cyclic region updates the graph and invalidates this entry.
+        self._loop_backedges_and_idoms: tuple[list[tuple[TNode, TNode]], dict[TNode, TNode]] | None = None
         self.regions_by_block_addrs = []
         self._largest_successor_tree_outside_loop = largest_successor_tree_outside_loop
         self._force_loop_single_exit = force_loop_single_exit
@@ -295,7 +298,12 @@ class RegionIdentifier(Analysis):
         back_edges = list(dfs_back_edges(graph, self._start_node))
         heads = {t for _, t in back_edges}
         self._irreducible_loop_bodies = {}
-        if not heads or not self._force_single_loop_entry:
+        self._loop_backedges_and_idoms = None
+        if not heads:
+            return []
+        idom = immediate_dominators(graph, self._start_node)
+        self._loop_backedges_and_idoms = back_edges, idom
+        if not self._force_single_loop_entry:
             # Dream structures loops with multiple entries; only schema-based structurers need a single entry
             return self._sort_nodes(heads)
 
@@ -303,9 +311,18 @@ class RegionIdentifier(Analysis):
         # component.
         # when there are multiple possible loop heads, we pick one and convert all other loop heads into goto
         # destinations.
-        idom = immediate_dominators(graph, self._start_node)
         pseudo_heads = {t for s, t in back_edges if not dominates(idom, t, s)}
-        for scc in networkx.strongly_connected_components(graph):
+        if not pseudo_heads:
+            return self._sort_nodes(heads)
+        # Every strongly connected component with a pseudo head only has nodes that are reachable from the pseudo head
+        reachable = set(pseudo_heads)
+        stack = list(pseudo_heads)
+        while stack:
+            for succ in graph.successors(stack.pop()):
+                if succ not in reachable:
+                    reachable.add(succ)
+                    stack.append(succ)
+        for scc in networkx.strongly_connected_components(graph.subgraph(reachable)):
             if len(scc) < 2 or not scc & pseudo_heads:
                 continue
             entries = {n for n in scc if any(pred not in scc for pred in graph.predecessors(n))}
@@ -383,11 +400,16 @@ class RegionIdentifier(Analysis):
 
     def _find_initial_loop_nodes(self, graph: TGraph, head: TNode) -> set[TNode]:
         assert self._start_node is not None
+        loop_backedges_and_idoms = self._loop_backedges_and_idoms
+        self._loop_backedges_and_idoms = None
         if head in self._irreducible_loop_bodies:
             return set(self._irreducible_loop_bodies[head])
-        # TODO optimize
-        latching_nodes = {s for s, t in dfs_back_edges(graph, self._start_node) if t == head}
-        idom = immediate_dominators(graph, self._start_node)
+        if loop_backedges_and_idoms is not None:
+            back_edges, idom = loop_backedges_and_idoms
+        else:
+            back_edges = dfs_back_edges(graph, self._start_node)
+            idom = immediate_dominators(graph, self._start_node)
+        latching_nodes = {s for s, t in back_edges if t == head}
         if all(dominates(idom, head, latching_node) for latching_node in latching_nodes):
             loop_subgraph = self._natural_loop_subgraph(graph, head, latching_nodes)
         else:
