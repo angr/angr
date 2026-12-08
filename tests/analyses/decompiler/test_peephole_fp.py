@@ -63,6 +63,7 @@ from angr.analyses.decompiler.peephole_optimizations.sse_scalar_lowering import 
 )
 from angr.analyses.decompiler.peephole_optimizations.sse_vector_lane_lowering import SSEVectorLaneLowering
 from angr.analyses.decompiler.structured_codegen.c import _float32_repr
+from angr.analyses.decompiler.utils import _PeepholeExprsWalker, peephole_optimize_exprs
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.analyses.decompiler.x87_fsw import CMPF_OUTCOMES, evaluate_over_fsw, lower_cmpf_value
 from angr.sim_type import SimTypeFloat, SimTypeFunction
@@ -434,6 +435,41 @@ class TestSSEBitwiseSelect(unittest.TestCase):
         assert isinstance(result, ITE) and result.bits == 8
         assert isinstance(result.cond, BinaryOp) and result.cond.likes(ne)
         assert all(op.bits == 64 for op in result.cond.operands)
+
+    @staticmethod
+    def _select_block(mask_def: Expression) -> Block:
+        mask = VirtualVariable(1, 10, 64, category=VirtualVariableCategory.REGISTER, oident=224)
+        dst = VirtualVariable(2, 11, 64, category=VirtualVariableCategory.REGISTER, oident=256)
+        not_mask = UnaryOp(3, UnaryOpKind.BitwiseNeg, mask, bits=64)
+        arm_a = BinaryOp(4, BinaryOpKind.And, [not_mask, Const(5, 10, 64)], False, bits=64)
+        arm_b = BinaryOp(6, BinaryOpKind.And, [Const(7, 20, 64), mask], False, bits=64)
+        select = BinaryOp(8, BinaryOpKind.Or, [arm_a, arm_b], False, bits=64)
+        return Block(0x400000, 8, statements=[Assignment(9, mask, mask_def), Assignment(10, dst, select)])
+
+    def test_mask_definition_comes_from_the_walked_block(self):
+        """
+        SSEBitwiseSelect resolves the mask using the vvar definitions of the block that is being walked. The two
+        blocks define the same vvar differently, and we walk them using one optimizer and one walker.
+        """
+        opt = _make_peephole(SSEBitwiseSelect)
+        walker = _PeepholeExprsWalker(expr_opts=[opt])
+        x = Const(11, 42, 64)
+        zero = Const(12, 0, 64)
+        fp_block = self._select_block(BinaryOp(13, BinaryOpKind.CmpLTFV, [zero, x], False, bits=64))
+        int_block = self._select_block(BinaryOp(13, BinaryOpKind.Add, [zero, x], False, bits=64))
+
+        for _ in range(2):
+            assert peephole_optimize_exprs(int_block, [opt], walker=walker) is False
+            stmt = int_block.statements[1]
+            assert isinstance(stmt, Assignment) and isinstance(stmt.src, BinaryOp)
+
+            block = fp_block.copy()
+            assert peephole_optimize_exprs(block, [opt], walker=walker) is True
+            stmt = block.statements[1]
+            assert isinstance(stmt, Assignment)
+            ite = stmt.src
+            assert isinstance(ite, ITE)
+            assert isinstance(ite.cond, BinaryOp) and ite.cond.op == BinaryOpKind.CmpLTF
 
 
 # ======================================================================
