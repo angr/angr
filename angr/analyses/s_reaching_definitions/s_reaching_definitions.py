@@ -106,8 +106,7 @@ class SReachingDefinitions:
             assert self.func_addr is not None
             entry_block = blocks.get((self.func_addr, 0))
 
-            assert self.model.uses_defs is not None
-            call_stmt_ids = self.model.uses_defs.argless_call_stmts()
+            call_stmt_ids = self.model.current_sites.argless_call_stmts()
             if call_stmt_ids:
                 add_call_implicit_uses(self.model, self.project, blocks, call_stmt_ids, srda_view, entry_block)
 
@@ -153,7 +152,7 @@ class SReachingDefinitions:
                             if reg_offset in reg_to_vvarids:
                                 max_vvar_size = max(reg_to_vvarids[reg_offset])
                                 vvarid = reg_to_vvarids[reg_offset][max_vvar_size]
-                                self.model.add_vvar_use(vvarid, None, codeloc)
+                                self.model.add_implicit_use(vvarid, codeloc)
 
 
 def add_call_implicit_uses(

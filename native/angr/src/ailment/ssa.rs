@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use indexmap::IndexMap;
-use pyo3::exceptions::{PyAssertionError, PyKeyError, PyTypeError};
+use pyo3::exceptions::{PyAssertionError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PySet, PyTuple};
@@ -2166,26 +2166,32 @@ impl UsesDefs {
     }
 
     /// The sites of the same blocks with each of ``edited_blocks`` put in place of the block with its
-    /// ``(addr, idx)``. Raises KeyError if an edited block is not one of the blocks.
+    /// ``(addr, idx)``. An edited block that is not one of the blocks is added after the blocks.
     fn with_edited_blocks(
         &self,
         py: Python<'_>,
         edited_blocks: &Bound<'_, PyAny>,
     ) -> PyResult<Self> {
         let mut blocks = self.blocks.clone();
+        let mut added: HashMap<(i64, i64), usize> = HashMap::new();
         for item in edited_blocks.try_iter()? {
             let item = item?;
             let block = item.cast::<Block>().map_err(|_| {
                 PyTypeError::new_err(format!("UsesDefs: expected Block, got {}", item.get_type()))
             })?;
             let du = block_defuse(block)?;
-            let Some(i) = self.block_index.get(&(du.addr, du.idx)) else {
-                return Err(PyKeyError::new_err(format!(
-                    "UsesDefs: block {:#x}.{} is not one of the blocks",
-                    du.addr, du.idx
-                )));
+            let key = (du.addr, du.idx);
+            let known = match self.block_index.get(&key) {
+                Some(i) => Some(*i as usize),
+                None => added.get(&key).copied(),
             };
-            blocks[*i as usize] = du;
+            match known {
+                Some(i) => blocks[i] = du,
+                None => {
+                    added.insert(key, blocks.len());
+                    blocks.push(du);
+                }
+            }
         }
         Self::from_sites(py, blocks)
     }

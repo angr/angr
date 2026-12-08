@@ -1734,8 +1734,8 @@ class UsesDefs:
 
     def with_edited_blocks(self, edited_blocks: Iterable[Block]) -> UsesDefs:
         """
-        The sites of the same blocks, with each edited block in place of the one with its ``(addr, idx)``. Raises
-        KeyError if an edited block is not one of the blocks.
+        The sites of the same blocks, with each edited block in place of the one with its ``(addr, idx)``. An edited
+        block that is not one of the blocks is added after the blocks.
         """
 
     def cyclic_phi_and_dirty_vvars(self, dead: set[int], implicit_uses: set[int]) -> set[int]:
