@@ -319,7 +319,7 @@ class Decompiler(Analysis):
         self.seq_node: SequenceNode | None = None
         # addresses of the regions whose final structuring failed (see RecursiveStructurer.structuring_failures)
         self.structuring_failures: list[int] = []
-        # The performance counters of the last structuring
+        # The performance counters of the last decompilation
         self.perf_counters: defaultdict[str, int] = defaultdict(int)
         self.unoptimized_ail_graph: networkx.DiGraph | None = None
         self.ail_graph: networkx.DiGraph | None = None
@@ -823,6 +823,7 @@ class Decompiler(Analysis):
     def _recover_regions(self, graph: networkx.DiGraph, condition_processor, update_graph: bool = True):
         assert self.clinic is not None
 
+        self.perf_counters["decompiler_recover_regions_runs"] += 1
         return self.project.analyses[RegionIdentifier].prep(kb=self.kb, fail_fast=self._fail_fast)(
             self.func,
             graph=graph,
@@ -896,7 +897,9 @@ class Decompiler(Analysis):
         return ail_graph
 
     @timethis
-    def _run_region_simplification_passes(self, ail_graph, ri, reaching_definitions, arg_vvars: set[int], **kwargs):
+    def _run_region_simplification_passes(
+        self, ail_graph, ri: RegionIdentifier, reaching_definitions, arg_vvars: set[int], **kwargs
+    ):
         """
         Runs optimizations that should be executed after a single region identification. This function will return
         two items: the new RegionIdentifier object and the new AIL Graph, which should probably be written
@@ -975,9 +978,10 @@ class Decompiler(Analysis):
 
                 self.vvar_id_start = a.vvar_id_start
 
-        return ail_graph, self._recover_regions(
-            ail_graph, ConditionProcessor(self.project.arch, self.clinic._ail_manager), update_graph=True
-        )
+        if ri.graph_copy is not None:
+            # RegionIdentifier updated a copy of ail_graph, so we continue with the copy
+            ail_graph = ri.graph_copy
+        return ail_graph, ri
 
     @timethis
     def _run_post_structuring_simplification_passes(self, seq_node, **kwargs):
