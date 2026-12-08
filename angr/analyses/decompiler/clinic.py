@@ -2116,8 +2116,6 @@ class Clinic(Analysis, Serializable):
         Returns ``None`` when the block was produced in a way the direct re-lift can't faithfully reproduce, e.g.,
         patched/self-modifying memory, the P-code engine, or a non-VEX/ARM-thumb edge case.
         """
-        if "vex" not in ailment.available_converters:
-            return None
         engine = self.project.factory.default_engine
         # Bail if the engine would instead read from patched/self-modifying state, or isn't VEX.
         if getattr(engine, "selfmodifying_code", False):

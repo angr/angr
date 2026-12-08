@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import logging
 
-from angr.rustylib.ailment import BinaryOpKind, ExpressionKind, UnaryOpKind
+import pyvex
+
+from angr.engines.pcode.lifter import IRSB as PCodeIRSB
+from angr.rustylib.ailment import BinaryOpKind, ExpressionKind, UnaryOpKind, VEXIRSBConverter
 
 from . import expression, statement
 from .block import Block
 from .block_walker import AILBlockRewriter, AILBlockViewer, AILBlockWalker
 from .converter_common import Converter
+from .converter_pcode import PCodeIRSBConverter
 from .expression import BinaryOp, Const, Expression, IRegister, Register, Tmp, UnaryOp
 from .manager import Manager
 from .statement import Assignment, NoOp, Statement
@@ -18,29 +22,7 @@ log = logging.getLogger(__name__)
 Expr = expression
 Stmt = statement
 
-available_converters: set[str] = set()
-
 type Address = tuple[int, int]
-
-try:
-    import pyvex
-
-    from .converter_vex import VEXIRSBConverter
-
-    available_converters.add("vex")
-except ImportError:
-    log.debug("Could not import VEXIRSBConverter", exc_info=True)
-    VEXIRSBConverter = None
-
-try:
-    from angr.engines import pcode
-
-    from .converter_pcode import PCodeIRSBConverter
-
-    available_converters.add("pcode")
-except ImportError:
-    log.debug("Could not import PCodeIRSBConverter", exc_info=True)
-    PCodeIRSBConverter = None
 
 
 class IRSBConverter(Converter):
@@ -54,9 +36,9 @@ class IRSBConverter(Converter):
         :return:        Returns the converted block
         """
 
-        if "pcode" in available_converters and isinstance(irsb, pcode.lifter.IRSB):
+        if isinstance(irsb, PCodeIRSB):
             return PCodeIRSBConverter.convert(irsb, manager)
-        if "vex" in available_converters and isinstance(irsb, pyvex.IRSB):
+        if isinstance(irsb, pyvex.IRSB):
             return VEXIRSBConverter.convert(irsb, manager)
         raise ValueError(f"No converter available for {type(irsb)}")
 
@@ -85,7 +67,6 @@ __all__ = [
     "UnaryOp",
     "UnaryOpKind",
     "VEXIRSBConverter",
-    "available_converters",
     "expression",
     "statement",
 ]
