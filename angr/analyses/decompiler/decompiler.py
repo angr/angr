@@ -866,7 +866,9 @@ class Decompiler(Analysis):
         return ail_graph
 
     @timethis
-    def _run_region_simplification_passes(self, ail_graph, ri, reaching_definitions, arg_vvars: set[int], **kwargs):
+    def _run_region_simplification_passes(
+        self, ail_graph, ri: RegionIdentifier, reaching_definitions, arg_vvars: set[int], **kwargs
+    ):
         """
         Runs optimizations that should be executed after a single region identification. This function will return
         two items: the new RegionIdentifier object and the new AIL Graph, which should probably be written
