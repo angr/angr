@@ -4732,23 +4732,12 @@ impl Expression {
     /// from ``manager.next_atom()`` at every node. Used by clinic to
     /// re-number atoms when cloning blocks.
     fn deep_copy(&self, manager: &Bound<'_, PyAny>) -> PyResult<AilExpression> {
-        // Untyped: copy.deepcopy passes _DeepcopyManager, not a Manager.
         self.expr.deep_copy_ail(manager)
     }
 
     /// Python ``copy.copy`` protocol -- delegates to ``copy()``.
     fn __copy__(&self) -> Self {
         self.copy()
-    }
-
-    /// Python ``copy.deepcopy`` protocol -- routes through ``deep_copy``
-    /// with a stand-in ``Manager`` from ``angr.ailment._deepcopy``.
-    fn __deepcopy__<'py>(slf: Bound<'py, Self>, memo: Bound<'py, PyAny>) -> PyResult<Py<PyAny>> {
-        let py = slf.py();
-        let helper = py
-            .import("angr.ailment._deepcopy")?
-            .getattr("deepcopy_via_deep_copy")?;
-        Ok(helper.call1((slf, memo))?.unbind())
     }
 
     /// Python ``pickle`` protocol. Routes through ``to_bytes`` /

@@ -279,14 +279,6 @@ impl Block {
         h
     }
 
-    fn __deepcopy__<'py>(slf: Bound<'py, Self>, memo: Bound<'py, PyAny>) -> PyResult<Py<PyAny>> {
-        let py = slf.py();
-        let helper = py
-            .import("angr.ailment._deepcopy")?
-            .getattr("deepcopy_via_deep_copy")?;
-        Ok(helper.call1((slf, memo))?.unbind())
-    }
-
     fn __copy__<'py>(slf: Bound<'py, Self>) -> PyResult<Py<PyAny>> {
         Ok(slf.call_method0("copy")?.unbind())
     }
