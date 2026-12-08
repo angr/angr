@@ -7,7 +7,7 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 import unittest
 
 from angr.ailment import Block, Manager
-from angr.ailment.expression import BinaryOp, Const, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import IncompleteSwitchCaseHeadStatement
 from angr.analyses.decompiler.ail_simplifier import AILSimplifier
 
@@ -18,7 +18,9 @@ class TestAILSimplifierSwitchHead(unittest.TestCase):
         # assignment removal must count its switch variable as a use
         manager = Manager()
         vvar = VirtualVariable(manager.next_atom(), 7, 32, VirtualVariableCategory.REGISTER, oident=20)
-        switch_variable = BinaryOp(manager.next_atom(), "Add", [vvar, Const(manager.next_atom(), 1, 32)], False)
+        switch_variable = BinaryOp(
+            manager.next_atom(), BinaryOpKind.Add, [vvar, Const(manager.next_atom(), 1, 32)], False
+        )
         head = IncompleteSwitchCaseHeadStatement(manager.next_atom(), switch_variable, [], ins_addr=0x400000)
         block = Block(0x400000, 4, statements=[head])
 
