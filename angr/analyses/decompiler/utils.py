@@ -618,20 +618,20 @@ def _split_table_load_addr(addr: ailment.Expr.Expression) -> tuple[int, int, ail
     """
     Split a table load address ``K + E * s`` (or ``K + (E << n)``, or ``K + E`` for byte tables) into (K, s, E).
     """
-    if not (isinstance(addr, ailment.Expr.BinaryOp) and addr.op == "Add"):
+    if not (isinstance(addr, ailment.Expr.BinaryOp) and addr.op == BinaryOpKind.Add):
         return None
     scaled, base = addr.operands
     if isinstance(scaled, ailment.Expr.Const):
         scaled, base = base, scaled
     if not (isinstance(base, ailment.Expr.Const) and isinstance(base.value, int)):
         return None
-    if isinstance(scaled, ailment.Expr.BinaryOp) and scaled.op in {"Mul", "Shl"}:
+    if isinstance(scaled, ailment.Expr.BinaryOp) and scaled.op in {BinaryOpKind.Mul, BinaryOpKind.Shl}:
         index, factor = scaled.operands
-        if scaled.op == "Mul" and isinstance(index, ailment.Expr.Const):
+        if scaled.op == BinaryOpKind.Mul and isinstance(index, ailment.Expr.Const):
             index, factor = factor, index
         if not (isinstance(factor, ailment.Expr.Const) and isinstance(factor.value, int)):
             return None
-        stride = factor.value if scaled.op == "Mul" else 1 << factor.value
+        stride = factor.value if scaled.op == BinaryOpKind.Mul else 1 << factor.value
         return base.value, stride, index
     return base.value, 1, scaled
 
