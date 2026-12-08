@@ -589,6 +589,8 @@ class InlinedStringTransformationAILEngine(
     _handle_binop_ExpCmpNE = _handle_binop_Default
     _handle_binop_SarNV = _handle_binop_Default
     _handle_binop_ShrNV = _handle_binop_Default
+    _handle_binop_RolNV = _handle_binop_Default
+    _handle_binop_RorNV = _handle_binop_Default
     _handle_binop_ShlNV = _handle_binop_Default
     _handle_binop_CmpEQV = _handle_binop_Default
     _handle_binop_CmpNEV = _handle_binop_Default

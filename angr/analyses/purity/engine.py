@@ -640,6 +640,8 @@ class PurityEngineAIL(SimEngineLightAIL[StateType, DataType_co, StmtDataType, Re
     _handle_binop_ExpCmpNE = _handle_binop_default
     _handle_binop_SarNV = _handle_binop_default
     _handle_binop_ShrNV = _handle_binop_default
+    _handle_binop_RolNV = _handle_binop_default
+    _handle_binop_RorNV = _handle_binop_default
     _handle_binop_ShlNV = _handle_binop_default
     _handle_binop_CmpEQV = _handle_binop_default
     _handle_binop_CmpNEV = _handle_binop_default

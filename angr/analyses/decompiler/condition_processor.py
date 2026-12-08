@@ -282,6 +282,8 @@ _ail2claripy_op_mapping: dict[UnaryOpKind | BinaryOpKind, Callable[..., Any]] = 
     UnaryOpKind.GetMSBs: lambda expr, _, m, *args: _dummy_bvs(expr, m),
     BinaryOpKind.ShlNV: lambda expr, _, m, *args: _dummy_bvs(expr, m),
     BinaryOpKind.ShrNV: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    BinaryOpKind.RolNV: lambda expr, _, m, *args: _dummy_bvs(expr, m),
+    BinaryOpKind.RorNV: lambda expr, _, m, *args: _dummy_bvs(expr, m),
     BinaryOpKind.InterleaveLOV: lambda expr, _, m, *args: _dummy_bvs(expr, m),
     BinaryOpKind.InterleaveHIV: lambda expr, _, m, *args: _dummy_bvs(expr, m),
 }

@@ -78,6 +78,7 @@ from .sse_movemask import SSEMoveMask
 from .sse_scalar_lowering import SSEScalarLowering, SSEVectorConvertLowering
 from .sse_vector_lane_lowering import SSEVectorLaneLowering
 from .tidy_stack_addr import TidyStackAddr
+from .vector_rol_ror import VectorRolRorRewriter
 from .x87_cmpf import X87CmpF
 from .x87_narrowing_store import X87NarrowingStore
 
@@ -137,6 +138,7 @@ ALL_PEEPHOLE_OPTS: list[Any] = [
     TidyStackAddr,
     InvertNegatedLogicalConjunctionsAndDisjunctions,
     RolRorRewriter,
+    VectorRolRorRewriter,
     CmpFFlagTests,
     CmpORDRewriter,
     CmpMaskedShift,

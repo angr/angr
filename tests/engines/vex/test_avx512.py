@@ -276,6 +276,51 @@ class TestAVX512Execution(unittest.TestCase):
         got = state.solver.eval(state.registers.load("zmm0"))
         assert unpack(got, 32, 16) == [3] * 8 + [0] * 8
 
+    def test_immediate_rotates(self):
+        # vpror{d,q} and vprol{d,q} $imm, %zmm2, %zmm1 at EVEX.128/256/512, unmasked, with {%k1} and with {%k1}{z}
+        source = int.from_bytes(bytes(range(1, 65)), "little") * 0x9E3779B97F4A7C15 & ((1 << 512) - 1)
+        old = pack([0xDEADBEEF] * 16, 32)
+        opmask = 0b1011001110001101
+
+        cases = []
+        code = b""
+        for lane_bits in (32, 64):
+            for rotate_left in (False, True):
+                for vl, vector_bits in enumerate((128, 256, 512)):
+                    for masking in ("none", "merge", "zero"):
+                        for imm in (0, 1, 13, 32, 64, 203):
+                            p1 = 0x75 | (0x80 if lane_bits == 64 else 0)
+                            p2 = 0x08 | vl << 5 | (0x80 if masking == "zero" else 0) | (0 if masking == "none" else 1)
+                            modrm = 0xC2 | (8 if rotate_left else 0)
+                            cases.append((len(code), lane_bits, rotate_left, vector_bits, masking, imm))
+                            code += bytes([0x62, 0xF1, p1, p2, 0x72, modrm, imm])
+
+        proj = angr.load_shellcode(code, arch="AMD64")
+        base_state = proj.factory.blank_state(addr=0)
+        base_state.registers.store("zmm1", claripy.BVV(old, 512))
+        base_state.registers.store("zmm2", claripy.BVV(source, 512))
+        base_state.registers.store("k1", claripy.BVV(opmask, 64))
+
+        for addr, lane_bits, rotate_left, vector_bits, masking, imm in cases:
+            state = base_state.copy()
+            state.regs.rip = addr
+            succ = proj.factory.successors(state, num_inst=1).successors[0]
+            got = succ.solver.eval(succ.registers.load("zmm1"))
+
+            count = vector_bits // lane_bits
+            lane_mask = (1 << lane_bits) - 1
+            amount = imm % lane_bits
+            if rotate_left:
+                amount = (lane_bits - amount) % lane_bits
+            expected = []
+            for i, lane in enumerate(unpack(source, lane_bits, count)):
+                if masking != "none" and not (opmask >> i) & 1:
+                    expected.append(0 if masking == "zero" else unpack(old, lane_bits, count)[i])
+                else:
+                    expected.append((lane >> amount | lane << (lane_bits - amount)) & lane_mask)
+            # the bits above the vector length must be zero
+            assert got == pack(expected, lane_bits), (lane_bits, rotate_left, vector_bits, masking, imm)
+
 
 class TestAVX512Analyses(unittest.TestCase):
     """AVX-512 code must not break the analyses that run over lifted blocks."""

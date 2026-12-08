@@ -1063,6 +1063,14 @@ class SimEngineAILSimState(SimEngineLightAIL[StateType, DataType, bool, None]):
         raise NotImplementedError("Not sure of the semantics of this op")
 
     @ail_binop_handler
+    def _handle_binop_RolNV(self, expr: ailment.expression.BinaryOp) -> DataType:
+        raise NotImplementedError("Not sure of the semantics of this op")
+
+    @ail_binop_handler
+    def _handle_binop_RorNV(self, expr: ailment.expression.BinaryOp) -> DataType:
+        raise NotImplementedError("Not sure of the semantics of this op")
+
+    @ail_binop_handler
     def _handle_binop_ShlNV(self, expr: ailment.expression.BinaryOp) -> DataType:
         raise NotImplementedError("Not sure of the semantics of this op")
 
