@@ -795,16 +795,15 @@ class AILSimplifier(Analysis):
                 vvar_effective_sizes[def_.atom.varid] = effective_size
 
         # update effective sizes for phi vvars
+        phi_sources = rd.get_all_phi_sources()
         changed = True
         while changed:
             changed = False
-            for phi_vvar in rd.phivarid_to_varids:
+            for phi_vvar, src_vvars in phi_sources.items():
                 if phi_vvar in vvar_effective_sizes:
                     continue
-                if rd.phivarid_to_varids[phi_vvar] and all(
-                    src_vvar in vvar_effective_sizes for src_vvar in rd.phivarid_to_varids[phi_vvar]
-                ):
-                    effective_size = max(vvar_effective_sizes[src_vvar] for src_vvar in rd.phivarid_to_varids[phi_vvar])
+                if src_vvars and all(src_vvar in vvar_effective_sizes for src_vvar in src_vvars):
+                    effective_size = max(vvar_effective_sizes[src_vvar] for src_vvar in src_vvars)
                     vvar_effective_sizes[phi_vvar] = effective_size
                     changed = True
 
@@ -822,8 +821,8 @@ class AILSimplifier(Analysis):
         for def_vvarid in narrowing_candidates:
             if def_vvarid in blacklist_varids:
                 continue
-            if def_vvarid in rd.phi_vvar_ids:
-                src_vvarids = rd.phivarid_to_varids[def_vvarid]
+            src_vvarids = rd.get_phi_sources(def_vvarid)
+            if src_vvarids is not None:
                 narrowed_size = 0
                 for vvarid in src_vvarids:
                     if vvarid in blacklist_varids:
@@ -849,7 +848,7 @@ class AILSimplifier(Analysis):
         for def_, narrow_info in narrowing_candidates.values():
             if def_.atom.varid in blacklist_varids:
                 continue
-            if def_.atom.varid in rd.phi_vvar_ids and def_.atom.varid not in narrowable_phivarids:
+            if def_.atom.varid not in narrowable_phivarids and rd.is_phi_vvar_id(def_.atom.varid):
                 # this phi variable cannot be narrowed. blacklist it for now
                 repeat = True
                 blacklist_varids.add(def_.atom.varid)
@@ -878,10 +877,11 @@ class AILSimplifier(Analysis):
         vvar_to_narrowing_size,
     ):
         eq_classes: dict[int, frozenset[int]] = {}
+        phi_sources = rd.get_all_phi_sources()
         changed = True
         while changed:
             changed = False
-            for phivarid, varids in rd.phivarid_to_varids.items():
+            for phivarid, varids in phi_sources.items():
                 if phivarid not in eq_classes:
                     changed = True
                     eq_classes[phivarid] = frozenset({phivarid})
@@ -1426,17 +1426,17 @@ class AILSimplifier(Analysis):
         # compute vvar reachability for phi variables
         # ensure that each phi variable is fully defined, i.e., all its source variables are defined
         g = networkx.Graph()
-        for phi_vvar_id, vvar_ids in srda.phivarid_to_varids_with_unknown.items():
+        phi_sources = srda.get_all_phi_sources(with_unknown=True)
+        for phi_vvar_id, vvar_ids in phi_sources.items():
             for vvar_id in vvar_ids:
                 # we cannot store None to networkx graph, so we use -1 to represent unknown source vvars
                 g.add_edge(phi_vvar_id, vvar_id if vvar_id is not None else -1)
 
-        phi_vvar_ids = srda.phi_vvar_ids
         to_replace = {}
         for cc in networkx.algorithms.connected_components(g):
             if -1 in cc:
                 continue
-            normal_vvar_ids = cc.difference(phi_vvar_ids)
+            normal_vvar_ids = {vvar_id for vvar_id in cc if vvar_id not in phi_sources}
             # ensure there is at least one phi variable and all remaining vvars are constant non-phi variables
             if len(normal_vvar_ids) < len(cc) and len(normal_vvar_ids.intersection(vvar_values)) == len(
                 normal_vvar_ids
@@ -1753,9 +1753,8 @@ class AILSimplifier(Analysis):
                 to_replace_def = the_def
 
                 # check: the definition of expression being replaced should not be a phi variable
-                if (
-                    isinstance(to_replace_def.atom, atoms.VirtualVariable)
-                    and to_replace_def.atom.varid in rd.phi_vvar_ids
+                if isinstance(to_replace_def.atom, atoms.VirtualVariable) and rd.is_phi_vvar_id(
+                    to_replace_def.atom.varid
                 ):
                     continue
 
@@ -2940,11 +2939,7 @@ class AILSimplifier(Analysis):
         rd = self._compute_reaching_definitions()
         livein = set(rd.extern_vvar_ids())
         # optimistic fixed point so that loop phis over a live-in value qualify
-        phis = {
-            vid: srcs
-            for vid, srcs in rd.phivarid_to_varids_with_unknown.items()
-            if vid in rd.phi_vvar_ids and None not in srcs
-        }
+        phis = {vid: srcs for vid, srcs in rd.get_all_phi_sources(with_unknown=True).items() if None not in srcs}
         changed = True
         while changed:
             changed = False
