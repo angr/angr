@@ -344,7 +344,7 @@ class SimplifierAILEngine(
                     operand_expr.idx,
                     operand_expr.op,
                     [operand_expr.operands[0].operand, operand_expr.operands[1].operand],
-                    expr.is_signed,
+                    expr.is_signed and operand_expr.op in {BinaryOpKind.Div, BinaryOpKind.Mod},
                     **operand_expr.tags,
                 )
 

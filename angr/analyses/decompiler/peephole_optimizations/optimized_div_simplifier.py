@@ -77,7 +77,7 @@ class OptimizedDivisionSimplifier(PeepholeOptimizationExprBase):
                     C: int | None = None
                     if (
                         isinstance(expr0_operand, BinaryOp)
-                        and expr0_operand.op in {BinaryOpKind.Mull, BinaryOpKind.Mul}
+                        and expr0_operand.op == BinaryOpKind.Mull
                         and expr0_operand.signed
                         and isinstance(expr0_operand.operands[1], Const)
                         and isinstance(expr1_operand, BinaryOp)
@@ -87,7 +87,7 @@ class OptimizedDivisionSimplifier(PeepholeOptimizationExprBase):
                         C = expr0_operand.operands[1].value_int
                     elif (
                         isinstance(expr1_operand, BinaryOp)
-                        and expr1_operand.op in {BinaryOpKind.Mull, BinaryOpKind.Mul}
+                        and expr1_operand.op == BinaryOpKind.Mull
                         and expr1_operand.signed
                         and isinstance(expr1_operand.operands[1], Const)
                         and isinstance(expr0_operand, BinaryOp)

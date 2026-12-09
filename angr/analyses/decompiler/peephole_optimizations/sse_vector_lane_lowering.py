@@ -118,9 +118,7 @@ def lower_lane0(expr: BinaryOp | Convert, manager: Manager) -> Expression | None
         # the shift amount is a single 8-bit immediate shared by all lanes
         if rhs.bits > lane:
             return None
-        return BinaryOp(
-            expr.idx, _SHIFT_OPS[op], [lane0(lhs, lane, manager), rhs], op == BinaryOpKind.SarNV, bits=lane, **expr.tags
-        )
+        return BinaryOp(expr.idx, _SHIFT_OPS[op], [lane0(lhs, lane, manager), rhs], False, bits=lane, **expr.tags)
 
     if op in _ARITH_OPS:
         return BinaryOp(
