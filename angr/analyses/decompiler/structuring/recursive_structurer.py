@@ -39,6 +39,7 @@ class RecursiveStructurer(Analysis):
         structurer_cls: type | None = None,
         *,
         ail_manager: Manager,
+        warn_on_failure: bool = True,
         **kwargs,
     ):
         self._region = region
@@ -46,6 +47,7 @@ class RecursiveStructurer(Analysis):
         self.structurer_cls = structurer_cls if structurer_cls is not None else DreamStructurer
         self.structurer_options = kwargs
         self.ail_manager = ail_manager
+        self._warn_on_failure = warn_on_failure
         self.cond_proc = cond_proc if cond_proc is not None else ConditionProcessor(self.project.arch, self.ail_manager)
 
         self.result: BaseNode | None = None
@@ -122,10 +124,11 @@ class RecursiveStructurer(Analysis):
                         # this is the top-level region. we are done!
                         if st.result is None:
                             # take the partial result out of the graph
-                            _l.warning(
-                                "Structuring failed to complete (most likely due to bugs in structuring). The "
-                                "output will miss code blocks."
-                            )
+                            if self._warn_on_failure:
+                                _l.warning(
+                                    "Structuring failed to complete (most likely due to bugs in structuring). The "
+                                    "output will miss code blocks."
+                                )
                             self.result = self._pick_incomplete_result_from_region(current_region)
                             self.result_incomplete = True
                             self.structuring_failures.append(current_region.addr)

@@ -648,7 +648,9 @@ class StructuringOptimizationPass(OptimizationPass):
         if not had_any_changes:
             self.out_graph = None
 
-    def _graph_is_structurable(self, graph, readd_labels: bool = False, initial: bool = False) -> bool:
+    def _graph_is_structurable(
+        self, graph, readd_labels: bool = False, initial: bool = False, warn_on_failure: bool = True
+    ) -> bool:
         """
         Checks weather the input graph is structurable under the Phoenix schema-matching structuring algorithm.
         As a side effect, this will also update the region identifier and goto manager of this optimization pass.
@@ -674,7 +676,9 @@ class StructuringOptimizationPass(OptimizationPass):
                 return structurable
 
         # the old route
-        structurable, ri, goto_manager, region = self._compute_structurability(graph, readd_labels)
+        structurable, ri, goto_manager, region = self._compute_structurability(
+            graph, readd_labels, warn_on_failure=warn_on_failure
+        )
         if cacheable:
             # cache the result
             self._scratch[self._STRUCTURABILITY_CACHE_KEY] = (
@@ -685,7 +689,7 @@ class StructuringOptimizationPass(OptimizationPass):
         return structurable
 
     def _compute_structurability(
-        self, graph, readd_labels: bool
+        self, graph, readd_labels: bool, warn_on_failure: bool = True
     ) -> tuple[bool, RegionIdentifier | None, GotoManager | None, RegionOverlay | None]:
         """
         Run region identification, structuring, and region simplification on ``graph`` to determine whether it is
@@ -720,6 +724,7 @@ class StructuringOptimizationPass(OptimizationPass):
                 ail_manager=self.manager,
                 func=self._func,
                 structurer_cls=SAILRStructurer,
+                warn_on_failure=warn_on_failure,
             )
         # pylint:disable=broad-except
         except Exception:

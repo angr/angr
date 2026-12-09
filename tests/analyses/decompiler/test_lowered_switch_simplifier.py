@@ -9,7 +9,9 @@ import re
 import unittest
 
 import angr
+from angr.ailment import Block, Expr, Stmt
 from angr.analyses.decompiler.optimization_passes import LoweredSwitchSimplifier
+from angr.analyses.decompiler.optimization_passes.lowered_switch_simplifier import Case
 from angr.analyses.decompiler.presets import DECOMPILATION_PRESETS
 from tests.common import bin_location, load_project_with_scoped_cfg
 
@@ -55,7 +57,97 @@ SWITCH_TREE_CODE = bytes.fromhex(
 )
 
 
+class _ProbeHarness:
+    """
+    Runs LoweredSwitchSimplifier._analyze with the cascade search, the rewrite and the structurability probe replaced:
+    each rewrite records the heads of the cascades it was given and edits the block indexes, and each probe returns the
+    next scripted answer and replaces the region identifier, as a real probe does.
+    """
+
+    _analyze = LoweredSwitchSimplifier._analyze
+    _restore_block_indexes = LoweredSwitchSimplifier._restore_block_indexes
+
+    def __init__(self, heads: list[str], copied_heads: set[str], probe_results: list[bool]):
+        self._cascades = {"v": [([], set(), head) for head in heads]}
+        self._copied_heads = copied_heads
+        self._probe_results = list(probe_results)
+        self._block_copies = {}
+        self._dominator_children_cache = None
+        self._ri = "input"
+        self._blocks_by_addr = {0x10: {"input"}}
+        self._blocks_by_addr_and_idx = {(0x10, None): "input"}
+        self.out_graph = None
+        self.rewrites = []
+        self.probes = 0
+
+    def _find_cascading_switch_variable_comparisons(self):
+        return self._cascades
+
+    def _copied_case_node_has_divergent_targets(self, cases, head):
+        return head in self._copied_heads
+
+    def _rewrite_cascades(self, cascades) -> bool:
+        # every attempt starts from the input state
+        assert self._ri == "input"
+        assert self._blocks_by_addr == {0x10: {"input"}}
+        assert self._blocks_by_addr_and_idx == {(0x10, None): "input"}
+        self.rewrites.append([head for caselists in cascades.values() for _, _, head in caselists])
+        self._blocks_by_addr[0x20] = {"switch"}
+        self._blocks_by_addr_and_idx[(0x20, None)] = "switch"
+        self.out_graph = "rewritten"
+        return True
+
+    def _graph_is_structurable(self, graph, readd_labels=False, warn_on_failure=True) -> bool:
+        assert graph == "rewritten" and not warn_on_failure
+        self.probes += 1
+        self._ri = "probed"
+        return self._probe_results.pop(0)
+
+
 class TestLoweredSwitchSimplifier(unittest.TestCase):
+    def test_divergent_copied_case_targets_require_probe(self):
+        head = Block(0x400000, 4, statements=[])
+        copied = Block(
+            0x400010,
+            4,
+            statements=[
+                Stmt.Assignment(
+                    0,
+                    Expr.Register(1, 0, 32),
+                    Expr.Const(2, 1, 32),
+                )
+            ],
+        )
+
+        def cases(targets: list[int]) -> list[Case]:
+            return [Case(copied, "a", 0, None, value, target, 0, None) for value, target in enumerate(targets)]
+
+        assert not LoweredSwitchSimplifier._copied_case_node_has_divergent_targets(cases([0x400100, 0x400100]), head)
+        assert LoweredSwitchSimplifier._copied_case_node_has_divergent_targets(cases([0x400100, 0x400200]), head)
+
+    def test_unstructurable_rewrite_keeps_the_common_cascades(self):
+        # (cascade heads, heads with divergent copied case nodes, probe answers, rewrites, result)
+        for heads, copied, probes, rewrites, result in (
+            (["a"], set(), [], [["a"]], True),
+            (["a", "b"], {"b"}, [True], [["a", "b"]], True),
+            (["a", "b"], {"b"}, [False, True], [["a", "b"], ["a"]], True),
+            (["a", "b"], {"b"}, [False, False], [["a", "b"], ["a"]], False),
+            (["b"], {"b"}, [False], [["b"]], False),
+        ):
+            with self.subTest(heads=heads, copied=copied, probes=probes):
+                harness = _ProbeHarness(heads, copied, probes)
+                blocks_by_addr, blocks_by_addr_and_idx = harness._blocks_by_addr, harness._blocks_by_addr_and_idx
+                assert harness._analyze() is result
+                assert harness.rewrites == rewrites
+                assert harness.probes == len(probes)
+                # the decompiler holds these dicts, so they are restored in place
+                assert harness._blocks_by_addr is blocks_by_addr
+                assert harness._blocks_by_addr_and_idx is blocks_by_addr_and_idx
+                if not result:
+                    assert harness.out_graph is None and harness._ri == "input"
+                    assert blocks_by_addr == {0x10: {"input"}}
+                    assert blocks_by_addr_and_idx == {(0x10, None): "input"}
+
     def test_sorted_o0_chain_with_dead_gt_branches(self):
         # human_fstype() from coreutils stat at -O0: a sparse 130-case switch lowered into a sorted chain where gcc
         # emits one "eq" node and one "gt" node per case, and every "gt" node jumps to the default. the "gt" node
