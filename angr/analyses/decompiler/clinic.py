@@ -5044,6 +5044,7 @@ class Clinic(Analysis, Serializable):
             last_cmp_stmt_0 is not None
             and last_cmp_stmt_1 is not None
             and last_cmp_stmt_0.src.op == last_cmp_stmt_1.src.op
+            and last_cmp_stmt_0.src.signed == last_cmp_stmt_1.src.signed
             and last_cmp_stmt_0.src.operands[1].likes(last_cmp_stmt_1.src.operands[1])
         )
 
