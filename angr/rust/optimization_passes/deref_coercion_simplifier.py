@@ -6,9 +6,9 @@ from angr.ailment import BinaryOp, BinaryOpKind, Block, Const
 from angr.ailment.block_walker import AILBlockRewriter
 from angr.ailment.expression import Call, FunctionLikeMacro, StringLiteral, VirtualVariable
 from angr.ailment.statement import Statement
+from angr.analyses.decompiler.mixins import CFAMixin, SRDAMixin
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
 from angr.analyses.decompiler.variable_map import variable_map_of
-from angr.rust.mixins import CFAMixin, SRDAMixin
 from angr.rust.optimization_passes.utils import CallRewriter
 from angr.rust.sim_type import RustSimStruct
 

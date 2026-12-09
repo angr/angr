@@ -6,8 +6,8 @@ from angr.ailment import AILBlockViewer, BinaryOpKind
 from angr.ailment.block import Block
 from angr.ailment.expression import BinaryOp, Call, Const, Tmp, VirtualVariable
 from angr.ailment.statement import Return, Statement, Store
+from angr.analyses.decompiler.mixins import CFAMixin, DFAMixin, SRDAMixin
 from angr.analyses.decompiler.variable_map import variable_map_of
-from angr.rust.mixins import CFAMixin, DFAMixin, SRDAMixin
 from angr.rust.utils.ail import CallVisitor, unwrap_stack_vvar_reference
 
 from .pathfinder import Pathfinder
