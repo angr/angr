@@ -35,7 +35,10 @@ from angr.ailment.statement import Assignment
 from angr.analyses.decompiler.block_simplifier import BlockSimplifier
 from angr.analyses.decompiler.peephole_optimizations import (
     EXPR_OPTS,
+    ADivConstAddAMulNDivConst,
+    AMulConstDivShrConst,
     ARMCmpF,
+    ASubADiv,
     ASubAShrConstShrConst,
     Bswap,
     CmpFFlagTests,
@@ -101,6 +104,102 @@ class TestPeepholeOptimizations(unittest.TestCase):
         assert result.signed is True
         assert result.idx == expr.idx
         assert result.idx != result.operands[0].idx
+
+    def test_a_div_const_add_a_mul_n_div_const_preserves_signedness(self):
+        manager = Manager()
+        opt = ADivConstAddAMulNDivConst(None, None, manager)
+        a = Register(manager.next_atom(), 16, 32)
+
+        def build(signed0: bool, signed1: bool) -> BinaryOp:
+            div0 = BinaryOp(
+                manager.next_atom(), BinaryOpKind.Div, [a, Const(manager.next_atom(), 10, 32)], signed0, bits=32
+            )
+            mul = BinaryOp(
+                manager.next_atom(), BinaryOpKind.Mul, [a, Const(manager.next_atom(), 3, 32)], False, bits=32
+            )
+            div1 = BinaryOp(
+                manager.next_atom(), BinaryOpKind.Div, [mul, Const(manager.next_atom(), 10, 32)], signed1, bits=32
+            )
+            return BinaryOp(manager.next_atom(), BinaryOpKind.Add, [div0, div1], False, bits=32)
+
+        for signed in (False, True):
+            with self.subTest(signed=signed):
+                result = opt.optimize(build(signed, signed))
+                assert isinstance(result, BinaryOp) and result.op == BinaryOpKind.Div
+                assert result.signed is signed
+                assert isinstance(result.operands[0], BinaryOp) and result.operands[0].op == BinaryOpKind.Mul
+                assert result.operands[0].operands[1].value == 4
+                assert result.operands[1].value == 10
+
+        # a signed division and an unsigned division cannot be merged into one division
+        for signed0, signed1 in ((False, True), (True, False)):
+            with self.subTest(signed0=signed0, signed1=signed1):
+                assert opt.optimize(build(signed0, signed1)) is None
+
+    def test_a_sub_a_div_preserves_signedness(self):
+        manager = Manager()
+        opt = ASubADiv(None, None, manager)
+        a = Register(manager.next_atom(), 16, 32)
+
+        for signed in (False, True):
+            with self.subTest(signed=signed):
+                div = BinaryOp(
+                    manager.next_atom(), BinaryOpKind.Div, [a, Const(manager.next_atom(), 5, 32)], signed, bits=32
+                )
+                expr = BinaryOp(manager.next_atom(), BinaryOpKind.Sub, [a, div], False, bits=32)
+                result = opt.optimize(expr)
+                assert isinstance(result, BinaryOp) and result.op == BinaryOpKind.Div
+                assert result.signed is signed
+                assert isinstance(result.operands[0], BinaryOp) and result.operands[0].op == BinaryOpKind.Mul
+                assert result.operands[0].operands[1].value == 4
+                assert result.operands[1].value == 5
+
+    def test_a_mul_const_div_shr_const_preserves_signedness(self):
+        manager = Manager()
+        opt = AMulConstDivShrConst(None, None, manager)
+        a = Register(manager.next_atom(), 16, 32)
+
+        for signed in (False, True):
+            with self.subTest(signed=signed):
+                mul = BinaryOp(
+                    manager.next_atom(), BinaryOpKind.Mul, [a, Const(manager.next_atom(), 8, 32)], False, bits=32
+                )
+                div = BinaryOp(
+                    manager.next_atom(), BinaryOpKind.Div, [mul, Const(manager.next_atom(), 3, 32)], signed, bits=32
+                )
+                expr = BinaryOp(
+                    manager.next_atom(), BinaryOpKind.Shr, [div, Const(manager.next_atom(), 2, 8)], False, bits=32
+                )
+                result = opt.optimize(expr)
+                assert isinstance(result, BinaryOp) and result.op == BinaryOpKind.Div
+                assert result.signed is signed
+                assert isinstance(result.operands[0], BinaryOp) and result.operands[0].op == BinaryOpKind.Mul
+                assert result.operands[0].operands[1].value == 2
+                assert result.operands[1].value == 3
+
+    def test_eager_eval_div_shr_requires_unsigned_division(self):
+        proj = angr.load_shellcode(b"\x90", "AMD64")
+        manager = Manager()
+        opt = EagerEvaluation(proj, proj.kb, manager)
+        a = Register(manager.next_atom(), 16, 32)
+
+        def build(signed: bool) -> BinaryOp:
+            div = BinaryOp(
+                manager.next_atom(), BinaryOpKind.Div, [a, Const(manager.next_atom(), 3, 32)], signed, bits=32
+            )
+            return BinaryOp(
+                manager.next_atom(), BinaryOpKind.Shr, [div, Const(manager.next_atom(), 2, 8)], False, bits=32
+            )
+
+        # (a /u 3) >> 2  ==>  a /u 12
+        result = opt.optimize(build(False))
+        assert isinstance(result, BinaryOp) and result.op == BinaryOpKind.Div
+        assert result.signed is False
+        assert result.operands[0].likes(a)
+        assert result.operands[1].value == 12
+
+        # a logical shift of a signed quotient is not a division
+        assert opt.optimize(build(True)) is None
 
     def test_constant_dereference(self):
         # a = *(A) :=> a = the variable at at A iff

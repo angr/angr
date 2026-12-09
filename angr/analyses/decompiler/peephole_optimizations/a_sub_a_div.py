@@ -29,7 +29,7 @@ class ASubADiv(PeepholeOptimizationExprBase):
                         expr1.idx,
                         BinaryOpKind.Div,
                         [mul, Const(self.manager.next_atom(), N, expr.bits, **expr1.tags)],
-                        False,
+                        expr1.signed,
                         **expr1.tags,
                     )
 
