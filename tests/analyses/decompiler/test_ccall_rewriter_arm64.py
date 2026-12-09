@@ -144,6 +144,17 @@ class TestARM64CCallRewritingOnBinaries(unittest.TestCase):
         # cmn w3, w4 with w4 = 0x7527be5a, then b.hi: the hash is above -0x7527be5a, which is 2329428390
         assert re.search(r"\bv\d+ (<=|>) 2329428390\b", text) is not None, text
 
+    def test_rust_signed_byte_compares(self):
+        # Rust's UTF-8 char-boundary test `(b as i8) >= -0x40` on a byte loaded with ldrsb: `cmn w8, #0x40; b.lt` at
+        # 0x4085bc, and `cmn w11, #0x41; cinc x8, x8, gt` at 0x408b94
+        boundary = self._decompile("aarch64/rust/signed_byte_compares", 0x408584)
+        count = self._decompile("aarch64/rust/signed_byte_compares", 0x408B48)
+        for text in (boundary, count):
+            assert "arm64g_calculate" not in text and "_ccall(" not in text, text
+            assert not re.search(r"[<>]=? (0xffffff[0-9a-f]{2}|19[12])\b", text), text
+        assert re.search(r"\(char\)a0\[3\] >= -64\b", boundary), boundary
+        assert re.search(r"\*v\d+ > -65\b", count), count
+
 
 if __name__ == "__main__":
     unittest.main()

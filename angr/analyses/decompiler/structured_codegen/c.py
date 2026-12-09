@@ -5835,7 +5835,10 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         if ws is None or ws[0] != bits:
             return operand
         if isinstance(operand, CConstant):
-            if not isinstance(operand.value, int) or isinstance(operand.value, bool) or ws[1] == signed:
+            if not isinstance(operand.value, int) or isinstance(operand.value, bool):
+                return operand
+            # a signed type prints its stored bit pattern unless it carries the signed value
+            if ws[1] == signed and (not signed or isinstance((operand.reference_values or {}).get(operand.type), int)):
                 return operand
             if operand.reference_values is not None and any(
                 not isinstance(v, int) for v in operand.reference_values.values()

@@ -337,6 +337,20 @@ class TestDivisionRendering(unittest.TestCase):
                 expression = CBinaryOp(op, operand, constant, codegen=codegen)
                 assert int_operand_signedness(expression) == signed
 
+    def test_signed_division_by_negative_constant(self):
+        # a signed int constant prints its stored bits unless it carries its signed value, and C reads 7 / 0xfffffffd
+        # as an unsigned division that yields 0 where the signed one yields -2
+        project = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        cfg = project.analyses.CFGFast(normalize=True)
+        codegen = project.analyses.Decompiler(cfg.functions["main"], cfg=cfg).codegen
+        assert isinstance(codegen, CStructuredCodeGenerator)
+        for op, signed in itertools.product((Expr.BinaryOpKind.Div, Expr.BinaryOpKind.Mod), (False, True)):
+            with self.subTest(op=op, signed=signed):
+                expression = Expr.BinaryOp(0, op, [Expr.Const(0, 7, 32), Expr.Const(0, 0xFFFFFFFD, 32)], signed=signed)
+                text = codegen._handle(expression).c_repr()
+                divisor = r"-(0x)?3" if signed else r"0xfffffffd|4294967293"
+                assert re.fullmatch(rf"7 [/%] ({divisor})", text), text
+
     def test_division_signedness_is_local_to_the_operands(self):
         for type_class, signed, code in (
             (SimTypeInt, True, "89f899f7fe"),
