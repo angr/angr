@@ -4,12 +4,12 @@ from collections import defaultdict
 
 from angr.ailment.expression import Const, Load, RustEnum, StackBaseOffset, Struct, VirtualVariable
 from angr.ailment.statement import Return, Store
+from angr.analyses.decompiler.mixins.cfg_transformation_mixin import CFGTransformationMixin
+from angr.analyses.decompiler.mixins.srda_mixin import SRDAMixin
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.enums import Flavors
 from angr.rust.analyses.rust_calling_convention import Pathfinder
-from angr.rust.mixins.cfg_transformation_mixin import CFGTransformationMixin
-from angr.rust.mixins.srda_mixin import SRDAMixin
 from angr.rust.sim_type import (
     EnumVariant,
     RustSimStruct,

@@ -12,7 +12,7 @@ from angr.ailment import Manager
 from angr.ailment.block import Block
 from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Register
 from angr.ailment.statement import ConditionalJump, Jump
-from angr.rust.mixins.cfg_transformation_mixin import CFGTransformationMixin
+from angr.analyses.decompiler.mixins.cfg_transformation_mixin import CFGTransformationMixin
 
 
 def _terminator_targets(block):
