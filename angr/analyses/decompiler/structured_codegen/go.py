@@ -5837,7 +5837,7 @@ class GoStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializa
             codegen=self,
             collapsed=expr.depth > self.binop_depth_cutoff,
         )
-        if expr.op in {BinaryOpKind.Div, BinaryOpKind.Mod, BinaryOpKind.DivF}:
+        if expr.op in {BinaryOpKind.Div, BinaryOpKind.Mod}:
             r.signed = expr.signed
         return r
 

@@ -247,7 +247,7 @@ class X86CCallRewriter(CCallRewriterBase):
                             ccall.idx,
                             Expr.BinaryOpKind.CmpEQ,
                             (ret, zero),
-                            True,
+                            False,
                             bits=1,
                             **ccall.tags,
                         )
@@ -264,7 +264,7 @@ class X86CCallRewriter(CCallRewriterBase):
                             ccall.idx,
                             Expr.BinaryOpKind.CmpEQ,
                             (dep_1, dep_2),
-                            True,
+                            False,
                             bits=1,
                             **ccall.tags,
                         )
@@ -281,7 +281,7 @@ class X86CCallRewriter(CCallRewriterBase):
                             ccall.idx,
                             Expr.BinaryOpKind.CmpEQ,
                             (dep_1, Expr.Const(self.ail_manager.next_atom(), 0, dep_1.bits, **ccall.tags)),
-                            True,
+                            False,
                             bits=1,
                             **ccall.tags,
                         )

@@ -81,7 +81,9 @@ class CmpORDRewriter(PeepholeOptimizationStmtBase):
                 cmp_op = BinaryOpKind.CmpLT if not negated else BinaryOpKind.CmpGE
 
         # generate the new comparison
-        new_cond = BinaryOp(stmt.condition.idx, cmp_op, real_cmp.operands[::], real_cmp.signed, bits=1, **real_cmp.tags)
+        # equality has no signedness
+        signed = real_cmp.signed and mask != 2
+        new_cond = BinaryOp(stmt.condition.idx, cmp_op, real_cmp.operands[::], signed, bits=1, **real_cmp.tags)
         return ConditionalJump(
             stmt.idx,
             new_cond,

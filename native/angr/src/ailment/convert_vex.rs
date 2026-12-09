@@ -978,7 +978,6 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 | Some("Div")
                 | Some("DivMod")
                 | Some("Mod")
-                | Some("Mul")
                 | Some("Mull")
         ) && simop.is_signed()
         {
@@ -1303,7 +1302,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 ail_op,
                 lhs,
                 rhs,
-                true, // all floating-point operations are signed
+                false, // floating-point operations have no signedness
                 Some(rm),
                 Some(bits),
                 vector_count,
@@ -1493,7 +1492,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
             op,
             lhs,
             rhs,
-            true, // all floating-point operations are signed
+            false, // floating-point operations have no signedness
             None,
             Some(bits),
             None,

@@ -73,7 +73,9 @@ class TestCmpORDRewriter(unittest.TestCase):
                 result = opt.optimize(stmt, 0, None)
                 assert result is not None
                 assert result.condition.bits == 1
-                assert result.condition.signed == signed
+                assert result.condition.signed == (
+                    signed and result.condition.op not in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE}
+                )
                 assert result.condition.operands == compare.operands
                 assert result.condition.tags == compare.tags
                 assert result.tags == stmt.tags
