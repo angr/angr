@@ -862,25 +862,17 @@ class SimIROp:
     def _op_generic_CmpGT(self, args):
         return self.generic_compare(args, claripy.SGT if self.is_signed else claripy.UGT)
 
-    _op_generic_CasCmpGT = _op_generic_CmpGT
-
     @supports_vector
     def _op_generic_CmpGE(self, args):
         return self.generic_compare(args, claripy.SGE if self.is_signed else claripy.UGE)
-
-    _op_generic_CasCmpGE = _op_generic_CmpGE
 
     @supports_vector
     def _op_generic_CmpLT(self, args):
         return self.generic_compare(args, claripy.SLT if self.is_signed else claripy.ULT)
 
-    _op_generic_CasCmpLT = _op_generic_CmpLT
-
     @supports_vector
     def _op_generic_CmpLE(self, args):
         return self.generic_compare(args, claripy.SLE if self.is_signed else claripy.ULE)
-
-    _op_generic_CasCmpLE = _op_generic_CmpLE
 
     def _op_generic_CmpORD(self, args):
         x = args[0]

@@ -150,10 +150,6 @@ fn is_explicit_evex_family(name: &str) -> bool {
 /// Generic names with a `_op_generic_<name>` handler.
 const GENERIC_OPS: &[&str] = &[
     "CasCmpEQ",
-    "CasCmpGE",
-    "CasCmpGT",
-    "CasCmpLE",
-    "CasCmpLT",
     "CasCmpNE",
     "CatEvenLanes",
     "CatOddLanes",

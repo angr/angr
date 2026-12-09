@@ -190,10 +190,6 @@ pub enum AilBinaryOp {
     CmpF,
     CasCmpEQ,
     CasCmpNE,
-    CasCmpLT,
-    CasCmpLE,
-    CasCmpGT,
-    CasCmpGE,
     ExpCmpNE,
 
     // flags
