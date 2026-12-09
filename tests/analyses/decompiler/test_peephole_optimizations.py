@@ -53,6 +53,7 @@ from angr.analyses.decompiler.peephole_optimizations import (
     SarToSignedDiv,
     SimplifyBitwiseInserts,
 )
+from angr.analyses.decompiler.peephole_optimizations.remove_redundant_ite_branch import RemoveRedundantITEBranches
 from angr.analyses.decompiler.utils import peephole_optimize_expr
 from angr.utils.ail import BlockDefs, GraphVVarDefs
 from tests.common import bin_location
@@ -1166,6 +1167,29 @@ class TestPeepholeBlockContextFixpoint(unittest.TestCase):
         # a mismatched bias shift is not a division
         add = BinaryOp(manager.next_atom(), BinaryOpKind.Add, [x, bias], False, bits=64)
         assert opt.optimize(BinaryOp(manager.next_atom(), BinaryOpKind.Sar, [add, c(3, 8)], True, bits=64)) is None
+
+
+class TestRemoveRedundantITEBranches(unittest.TestCase):
+    """ITE(cond, a, ITE(!cond, b, c)) only collapses when the inner condition really negates the outer one."""
+
+    @staticmethod
+    def _nested_ite(outer_signed: bool, inner_signed: bool) -> ITE:
+        a, b = Register(None, 0, 32), Register(None, 8, 32)
+        outer = BinaryOp(None, BinaryOpKind.CmpLT, [a, b], outer_signed, bits=1)
+        inner = BinaryOp(None, BinaryOpKind.CmpGE, [a, b], inner_signed, bits=1)
+        x, y, z = (Const(None, v, 32) for v in (1, 2, 3))
+        return ITE(None, outer, x, ITE(None, inner, y, z))
+
+    def test_matching_signedness_is_collapsed(self):
+        opt = RemoveRedundantITEBranches(None, None, Manager())
+        for signed in (False, True):
+            result = opt.optimize(self._nested_ite(signed, signed))
+            assert isinstance(result, ITE) and not isinstance(result.iffalse, ITE)
+
+    def test_mixed_signedness_is_left_alone(self):
+        opt = RemoveRedundantITEBranches(None, None, Manager())
+        assert opt.optimize(self._nested_ite(True, False)) is None
+        assert opt.optimize(self._nested_ite(False, True)) is None
 
 
 if __name__ == "__main__":

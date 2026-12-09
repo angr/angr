@@ -21,6 +21,8 @@ class RemoveRedundantITEBranches(PeepholeOptimizationExprBase):
             and isinstance(expr.iffalse.cond, BinaryOp)
             and expr.cond.op in BinaryOp.COMPARISON_NEGATION
             and expr.iffalse.cond.op == BinaryOp.COMPARISON_NEGATION[expr.cond.op]
+            # a signed comparison is not negated by an unsigned one
+            and expr.iffalse.cond.signed == expr.cond.signed
         ):
             cond0_operands = expr.cond.operands
             cond1_operands = expr.iffalse.cond.operands
