@@ -42,6 +42,6 @@ class AMulConstDivShrConst(PeepholeOptimizationExprBase):
                     False,
                     **inner.tags,
                 )
-                return BinaryOp(expr.idx, BinaryOpKind.Div, [mul, N1], False, **expr.tags)
+                return BinaryOp(expr.idx, BinaryOpKind.Div, [mul, N1], expr.operands[0].signed, **expr.tags)
 
         return None

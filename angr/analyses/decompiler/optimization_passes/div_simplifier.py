@@ -55,7 +55,7 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
                 if divisor:
                     X = operand_expr.operands[0].operands[0]
                     new_const = Expr.Const(expr.idx, divisor, 64)
-                    return Expr.BinaryOp(expr.idx, Expr.BinaryOpKind.Div, [X, new_const], expr.signed, **expr.tags)
+                    return Expr.BinaryOp(expr.idx, Expr.BinaryOpKind.Div, [X, new_const], **expr.tags)
 
         return expr
 
