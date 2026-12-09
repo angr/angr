@@ -234,6 +234,53 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
         if not variablehash_to_cases or all(not caselists for caselists in variablehash_to_cases.values()):
             return False
 
+        # Copying one comparison block into case bodies with different destinations gives the copies the same address
+        # and different block indices. Some such switches are structurable, but later switch processing cannot
+        # distinguish every such graph. Probe the output only when a cascade has this uncommon shape. If the probe
+        # fails, rewrite only the other cascades and probe again, and if that fails too, rewrite nothing.
+        common_cascades = {
+            key: [
+                (cases, redundant_nodes, head)
+                for cases, redundant_nodes, head in caselists
+                if not self._copied_case_node_has_divergent_targets(cases, head)
+            ]
+            for key, caselists in variablehash_to_cases.items()
+        }
+        if all(len(common_cascades[key]) == len(caselists) for key, caselists in variablehash_to_cases.items()):
+            return self._rewrite_cascades(variablehash_to_cases)
+
+        # a rewrite edits the block indexes that the decompiler shares with later passes, and a failed probe replaces
+        # the region identifier that the rewrite reads, so both are restored after each failed attempt
+        ri = self._ri
+        blocks_by_addr = {addr: set(blocks) for addr, blocks in self._blocks_by_addr.items()}
+        blocks_by_addr_and_idx = dict(self._blocks_by_addr_and_idx)
+        for cascades in (variablehash_to_cases, common_cascades):
+            if any(cascades.values()) and self._rewrite_cascades(cascades):
+                assert self.out_graph is not None
+                if self._graph_is_structurable(self.out_graph, readd_labels=False, warn_on_failure=False):
+                    return True
+            self._ri = ri
+            self._restore_block_indexes(blocks_by_addr, blocks_by_addr_and_idx)
+            self._block_copies.clear()
+            self._dominator_children_cache = None
+        self.out_graph = None
+        return False
+
+    def _restore_block_indexes(
+        self, blocks_by_addr: dict[int, set[Block]], blocks_by_addr_and_idx: dict[tuple[int, int], Block]
+    ) -> None:
+        # in place: the decompiler keeps references to these dicts
+        self._blocks_by_addr.clear()
+        self._blocks_by_addr.update({addr: set(blocks) for addr, blocks in blocks_by_addr.items()})
+        self._blocks_by_addr_and_idx.clear()
+        self._blocks_by_addr_and_idx.update(blocks_by_addr_and_idx)
+
+    def _rewrite_cascades(self, variablehash_to_cases) -> bool:
+        """
+        Replace each cascade that passes the conversion rules with a switch head in a copy of the input graph, which
+        becomes ``self.out_graph``. Return False, with ``self.out_graph`` set to None, when nothing was rewritten or a
+        rewrite had to be abandoned.
+        """
         graph_copy = networkx.DiGraph(self._graph)
         self.out_graph = graph_copy
         node_to_heads = defaultdict(set)
@@ -937,6 +984,14 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
             if target is not None and target not in region:
                 return False
         return True
+
+    @classmethod
+    def _copied_case_node_has_divergent_targets(cls, cases: list[Case], head: Block) -> bool:
+        targets_by_node: defaultdict[Block, set[tuple[int, int]]] = defaultdict(set)
+        for case in cases:
+            if cls._node_is_copied(case.original_node, head):
+                targets_by_node[case.original_node].add((case.target, case.target_idx))
+        return any(len(targets) > 1 for targets in targets_by_node.values())
 
     @staticmethod
     def _count_remaining_values(lo: int, hi: int, excluded: frozenset[int]) -> tuple[int, int | None]:

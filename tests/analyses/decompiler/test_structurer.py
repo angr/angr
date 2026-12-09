@@ -18,6 +18,7 @@ from angr.analyses import Decompiler
 from angr.analyses.decompiler.decompilation_options import get_structurer_option
 from angr.analyses.decompiler.structurer_nodes import IncompleteSwitchCaseNode, SequenceNode
 from angr.analyses.decompiler.structuring import DreamStructurer, PhoenixStructurer
+from angr.analyses.decompiler.structuring.structurer_base import StructurerBase
 from tests.common import bin_location, load_project_with_scoped_cfg, print_decompilation_result
 
 test_location = os.path.join(bin_location, "tests")
@@ -41,6 +42,10 @@ class DummyNode:
         return f"<Node {self.n}>"
 
 
+class AlwaysFailingStructurer(StructurerBase):
+    NAME = "always_failing"
+
+
 def d(n):
     return DummyNode(n)
 
@@ -50,6 +55,30 @@ def D(*edge):
 
 
 class TestStructurer(unittest.TestCase):
+    def test_recursive_structurer_can_suppress_probe_failure_warning(self):
+        project = angr.Project(os.path.join(test_location, "x86_64", "all"), auto_load_libs=False)
+        cfg = project.analyses.CFGFast(normalize=True)
+        function = cfg.functions["main"]
+        clinic = project.analyses.Clinic(function)
+        region = project.analyses.RegionIdentifier(function, graph=clinic.graph).region
+        logger = "angr.analyses.decompiler.structuring.recursive_structurer"
+
+        with self.assertLogs(logger, level="WARNING") as captured:
+            warned = project.analyses.RecursiveStructurer(
+                region, ail_manager=clinic._ail_manager, structurer_cls=AlwaysFailingStructurer
+            )
+        with self.assertNoLogs(logger, level="WARNING"):
+            quiet = project.analyses.RecursiveStructurer(
+                region,
+                ail_manager=clinic._ail_manager,
+                structurer_cls=AlwaysFailingStructurer,
+                warn_on_failure=False,
+            )
+
+        assert any("Structuring failed to complete" in message for message in captured.output)
+        assert warned.result_incomplete and quiet.result_incomplete
+        assert warned.structuring_failures == quiet.structuring_failures
+
     def test_region_identifier_0(self):
         g = networkx.DiGraph()
 
