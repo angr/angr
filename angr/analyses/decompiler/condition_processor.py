@@ -211,10 +211,6 @@ _ail2claripy_op_mapping: dict[UnaryOpKind | BinaryOpKind, Callable[..., Any]] = 
     BinaryOpKind.CmpGTF: _fp_cmp(claripy.fpGT),
     BinaryOpKind.CasCmpEQ: _cmp_with_unified_size(operator.eq),
     BinaryOpKind.CasCmpNE: _cmp_with_unified_size(operator.ne),
-    BinaryOpKind.CasCmpLE: _cmp_with_unified_size(operator.le),
-    BinaryOpKind.CasCmpLT: _cmp_with_unified_size(operator.lt),
-    BinaryOpKind.CasCmpGE: _cmp_with_unified_size(operator.ge),
-    BinaryOpKind.CasCmpGT: _cmp_with_unified_size(operator.gt),
     BinaryOpKind.Add: lambda expr, conv, _, ia, am: _op_with_unified_size(
         operator.add, conv, expr.operands[0], expr.operands[1], ia, am
     ),
@@ -293,10 +289,6 @@ _ail2claripy_signed_op_mapping: dict[BinaryOpKind, Callable[..., Any]] = {
     BinaryOpKind.CmpLT: _cmp_with_unified_size(claripy.SLT),
     BinaryOpKind.CmpGE: _cmp_with_unified_size(claripy.SGE),
     BinaryOpKind.CmpGT: _cmp_with_unified_size(claripy.SGT),
-    BinaryOpKind.CasCmpLE: _cmp_with_unified_size(claripy.SLE),
-    BinaryOpKind.CasCmpLT: _cmp_with_unified_size(claripy.SLT),
-    BinaryOpKind.CasCmpGE: _cmp_with_unified_size(claripy.SGE),
-    BinaryOpKind.CasCmpGT: _cmp_with_unified_size(claripy.SGT),
 }
 
 #
