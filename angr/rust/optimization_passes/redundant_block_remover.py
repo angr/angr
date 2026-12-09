@@ -7,8 +7,7 @@ from angr.ailment.expression import Const, Phi, VirtualVariable
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label
 from angr.analyses.decompiler.mixins import CFAMixin, CFGTransformationMixin
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
-from angr.rust.utils.ail import has_call
-from angr.utils.ail import is_phi_assignment
+from angr.utils.ail import has_call, is_phi_assignment
 from angr.utils.ssa import VVarUsesCollector
 
 

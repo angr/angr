@@ -8,8 +8,8 @@ from angr.ailment.expression import Call, FunctionLikeMacro, StringLiteral, Virt
 from angr.ailment.statement import Statement
 from angr.analyses.decompiler.mixins import CFAMixin, SRDAMixin
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
+from angr.analyses.decompiler.optimization_passes.rewriter_utils import CallRewriter
 from angr.analyses.decompiler.variable_map import variable_map_of
-from angr.rust.optimization_passes.utils import CallRewriter
 from angr.rust.sim_type import RustSimStruct
 
 l = logging.getLogger(__name__)

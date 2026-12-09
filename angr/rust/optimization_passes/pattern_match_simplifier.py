@@ -17,7 +17,7 @@ from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.rust.optimization_passes.pre_pattern_match_simplifier import PrePatternMatchSimplifier
 from angr.rust.sim_type import EnumVariant, RustSimTypeOption, RustSimTypeResult
 from angr.rust.structuring.structurer_nodes import IfLetNode, PatternMatchNode
-from angr.rust.utils.ail import unwrap_stack_vvar_reference
+from angr.utils.ail import unwrap_stack_vvar_reference
 
 
 class PatternMatchWalker(SequenceWalker, DFAMixin):

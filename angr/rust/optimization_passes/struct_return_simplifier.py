@@ -19,7 +19,7 @@ from angr.rust.sim_type import (
     RustSimTypeResult,
     RustSimTypeUnit,
 )
-from angr.rust.utils.ail import extract_vvar_and_offset
+from angr.utils.ail import extract_vvar_and_offset
 
 
 class StructReturnSimplifier(OptimizationPass, SRDAMixin, CFGTransformationMixin):

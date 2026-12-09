@@ -7,7 +7,7 @@ from angr.ailment import AILBlockRewriter, Block
 from angr.ailment.expression import Phi, VirtualVariable
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label, Return, Statement, Store
 from angr.analyses.decompiler.mixins import SRDAMixin
-from angr.rust.utils.ail import extract_vvar_and_offset, has_call
+from angr.utils.ail import extract_vvar_and_offset, has_call
 from angr.utils.graph import GraphUtils
 
 

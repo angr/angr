@@ -10,8 +10,8 @@ from angr.ailment.expression import Array, BinaryOp, BinaryOpKind, Call, Const, 
 from angr.ailment.statement import Assignment
 from angr.analyses.decompiler.mixins import CFAMixin, DFAMixin, SRDAMixin, SSAVariableMixin
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
+from angr.analyses.decompiler.optimization_passes.rewriter_utils import CallRewriter
 from angr.analyses.decompiler.variable_map import variable_map_of
-from angr.rust.optimization_passes.utils import CallRewriter
 from angr.rust.sim_type import (
     RustSimEnum,
     RustSimStruct,
@@ -22,7 +22,7 @@ from angr.rust.sim_type import (
     RustSimTypeSlice,
     RustSimTypeUnit,
 )
-from angr.rust.utils.ail import unwrap_stack_vvar_reference
+from angr.utils.ail import unwrap_stack_vvar_reference
 from angr.utils.ssa import VVarUsesCollector
 
 

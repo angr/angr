@@ -9,8 +9,8 @@ from angr.analyses.decompiler.mixins import CFAMixin, CFGTransformationMixin, SR
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.enums import Flavors
-from angr.rust.utils.ail import find_call, get_terminal_call
 from angr.rust.utils.demangler import demangle
+from angr.utils.ail import find_call, get_terminal_call
 
 if TYPE_CHECKING:
     from angr.ailment import Manager

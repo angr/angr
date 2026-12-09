@@ -8,7 +8,7 @@ from angr.analyses.decompiler.mixins import CFAMixin, CFGTransformationMixin, DF
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.rust.sim_type import RustSimTypeFunction, RustSimTypeInt, RustSimTypeOption, RustSimTypeResult
-from angr.rust.utils.ail import unwrap_stack_vvar_reference
+from angr.utils.ail import unwrap_stack_vvar_reference
 
 RESULT_UNWRAP_FAILED_FUNCTION = "core::result::unwrap_failed"
 OPTION_UNWRAP_FAILED_FUNCTION = "core::option::unwrap_failed"
