@@ -9,7 +9,7 @@ from angr import claripy
 from angr.ailment.expression import Array, BinaryOp, BinaryOpKind, Const, Load, Struct, UnaryOp, UnaryOpKind
 from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.rust.sim_type import RustSimStruct, RustSimTypeReference, RustSimTypeSlice
-from angr.rust.utils.ail import unwrap_stack_vvar_reference
+from angr.utils.ail import unwrap_stack_vvar_reference
 
 if TYPE_CHECKING:
     from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass

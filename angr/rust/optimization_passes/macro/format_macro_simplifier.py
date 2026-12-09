@@ -19,13 +19,12 @@ from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.analyses.decompiler.mixins import CFAMixin, DFAMixin, SRDAMixin, SSAVariableMixin
 from angr.analyses.decompiler.mixins.dfa_mixin import StackDefinition
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
+from angr.analyses.decompiler.optimization_passes.rewriter_utils import CallRewriter, extract_str_from_addr
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.knowledge_plugins import KnowledgeBasePlugin
-from angr.rust.optimization_passes.utils import CallRewriter, extract_str_from_addr
 from angr.rust.sim_type import RustSimStruct, RustSimType, RustSimTypeSize
-from angr.rust.utils.ail import extract_vvar_and_offset, unwrap_stack_vvar_reference
 from angr.rust.utils.demangler import demangle, normalize
-from angr.utils.ail import CallVisitor
+from angr.utils.ail import CallVisitor, extract_vvar_and_offset, unwrap_stack_vvar_reference
 
 from .fmt_template import Placeholder, decode_template, num_args
 

@@ -12,7 +12,7 @@ from angr.analyses.decompiler.optimization_passes.return_duplicator_base import 
 from angr.analyses.decompiler.structuring import DreamStructurer, SAILRStructurer
 from angr.analyses.decompiler.utils import copy_graph
 from angr.rust.sim_type import EnumVariant, RustSimTypeOption, RustSimTypeResult
-from angr.rust.utils.ail import unwrap_combo_reg_vvar_reference, unwrap_stack_vvar_reference
+from angr.utils.ail import unwrap_combo_reg_vvar_reference, unwrap_stack_vvar_reference
 
 _l = logging.getLogger(name=__name__)
 
