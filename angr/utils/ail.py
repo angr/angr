@@ -29,6 +29,7 @@ from angr.rustylib.ailment import Statement as _RustStatement  # pylint:disable=
 if TYPE_CHECKING:
     import networkx
 
+    from angr.analyses.decompiler.x87_fsw import FswReach
     from angr.analyses.s_reaching_definitions import SRDAModel
 
 
@@ -39,13 +40,15 @@ _PURE_DIRTY_HELPERS = frozenset({"x86g_dirtyhelper_loadF80le", "amd64g_dirtyhelp
 class BlockDefs:
     """Same-block definition maps: VirtualVariable id and Tmp index -> defining expression (last assignment wins)."""
 
-    __slots__ = ("all_defs", "stmt_has_call", "tmps", "vvars")
+    __slots__ = ("all_defs", "fsw_reach", "stmt_has_call", "tmps", "vvars")
 
     def __init__(self, statements: Sequence[Statement] = (), all_defs: GraphVVarDefs | None = None):
         self.vvars: dict[int, Expression] = {}
         self.tmps: dict[int, Expression] = {}
         # by statement index; memo for scans that must stop at calls
         self.stmt_has_call: dict[int, bool] = {}
+        # Created by `FswReach.of`. None until an x87 status word evaluation needs it.
+        self.fsw_reach: FswReach | None = None
         # whole-graph definitions, consulted after the block-local ones
         self.all_defs = all_defs
         for stmt in statements:

@@ -46,6 +46,7 @@ from angr.ailment.expression import (
 )
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, Label, NoOp, Statement, Store
+from angr.utils.ail import BlockDefs
 
 from .block_walkers import HasCallExprWalker, HasCallNotification
 
@@ -83,6 +84,7 @@ SOURCE_FPREM1 = "x87_fprem1_c3210"
 SOURCE_C2_BOOL = "c2_bool"
 _FPREM_SOURCES = frozenset({SOURCE_FPREM, SOURCE_FPREM1})
 _FXAM_CCALLS = frozenset({"x86g_calculate_FXAM", "amd64g_calculate_FXAM"})
+_C2_BOOL_OPS = frozenset({BinaryOpKind.Mul, BinaryOpKind.Shl})
 
 # known-bits value: (mask of known bits, value of the known bits)
 _KnownBits = tuple[int, int]
@@ -489,6 +491,169 @@ class _KnownBitsEvaluator:
             return mask, (v0 + v1 if expr.op == BinaryOpKind.Add else v0 - v1) & mask
 
         return _UNKNOWN
+
+
+# The expression can reach a source of `_KnownBitsEvaluator`
+FSW_REACH_SOURCE = 1
+# The expression can reach a Load, which only a load resolver can turn into a source
+FSW_REACH_LOAD = 2
+
+_DefKey = tuple[bool, int]
+
+
+class FswReach:
+    """
+    Records which definitions and stores of a block can reach a source of `_KnownBitsEvaluator`.
+
+    `evaluate_over_fsw` returns None for an expression that cannot reach a source.
+    """
+
+    __slots__ = ("_stores_reach_source", "_tmp_defs", "_tmps", "_vvar_defs", "_vvars")
+
+    def __init__(self, defs: BlockDefs):
+        self._vvar_defs = defs.vvars
+        self._tmp_defs = defs.tmps
+        # dicts of VirtualVariable ids and Tmp indices -> the `FSW_REACH_*` flags of their definitions
+        self._vvars: dict[int, int] = {}
+        self._tmps: dict[int, int] = {}
+        self._stores_reach_source: bool | None = None
+
+    @staticmethod
+    def of(defs: BlockDefs) -> FswReach:
+        reach = defs.fsw_reach
+        if reach is None:
+            reach = defs.fsw_reach = FswReach(defs)
+        return reach
+
+    def expr_flags(self, expr: Expression) -> int:
+        """
+        :return:    The `FSW_REACH_*` flags of everything that evaluating the expression over the definitions of the
+                    block may evaluate.
+        """
+        refs: list[_DefKey] = []
+        flags = self._scan(expr, refs)
+        for ref in refs:
+            flags |= self._def_flags(ref)
+        return flags
+
+    def stores_reach_source(self, statements: Sequence[Statement]) -> bool:
+        """
+        :return:    True if the data of any Store in the statements of the block can reach a source. False otherwise.
+        """
+        if self._stores_reach_source is None:
+            self._stores_reach_source = any(
+                isinstance(stmt, Store) and self.expr_flags(stmt.data) & FSW_REACH_SOURCE for stmt in statements
+            )
+        return self._stores_reach_source
+
+    def _scan(self, expr: Expression, refs: list[_DefKey]) -> int:  # pylint:disable=too-many-return-statements,too-many-branches
+        """
+        Scan every sub-expression that `_KnownBitsEvaluator.eval` may evaluate without following definitions.
+        Remember to update this method if you add new sources or new expression kinds to `_KnownBitsEvaluator`.
+
+        :param refs:    Receives the keys of the used definitions whose flags are not recorded yet.
+        :return:        The `FSW_REACH_*` flags of the expression and of the used definitions with recorded flags.
+        """
+        if isinstance(expr, VirtualVariable):
+            flags = self._vvars.get(expr.varid)
+            if flags is not None:
+                return flags
+            if expr.varid in self._vvar_defs:
+                refs.append((False, expr.varid))
+            return 0
+        if isinstance(expr, Const):
+            return 0
+        if isinstance(expr, BinaryOp):
+            op = expr.op
+            if op == BinaryOpKind.CmpF:
+                return FSW_REACH_SOURCE
+            if expr.vector_count:
+                return 0
+            if op in _FP_CMP_TRUTH:
+                return FSW_REACH_SOURCE
+            if op in FLOAT_OPS:
+                return 0
+            if op in _C2_BOOL_OPS and _KnownBitsEvaluator._c2_bool(expr) is not None:
+                return FSW_REACH_SOURCE
+            lhs, rhs = expr.operands
+            return self._scan(lhs, refs) | self._scan(rhs, refs)
+        if isinstance(expr, Tmp):
+            flags = self._tmps.get(expr.tmp_idx)
+            if flags is not None:
+                return flags
+            if expr.tmp_idx in self._tmp_defs:
+                refs.append((True, expr.tmp_idx))
+            return 0
+        if isinstance(expr, Load):
+            return FSW_REACH_LOAD
+        if isinstance(expr, Convert):
+            if expr.from_type != Convert.TYPE_INT or expr.to_type != Convert.TYPE_INT:
+                return 0
+            return self._scan(expr.operand, refs)
+        if isinstance(expr, Extract):
+            return self._scan(expr.base, refs)
+        if isinstance(expr, Insert):
+            return self._scan(expr.base, refs) | self._scan(expr.value, refs)
+        if isinstance(expr, ITE):
+            return self._scan(expr.cond, refs) | self._scan(expr.iftrue, refs) | self._scan(expr.iffalse, refs)
+        if isinstance(expr, UnaryOp):
+            return self._scan(expr.operand, refs) if expr.op == UnaryOpKind.Not else 0
+        if isinstance(expr, DirtyExpression):
+            return FSW_REACH_SOURCE if expr.callee in _FPREM_SOURCES else 0
+        if isinstance(expr, Call):
+            return FSW_REACH_SOURCE if expr.target == SOURCE_FXAM else 0
+        if isinstance(expr, VEXCCallExpression):
+            callee = expr.tags.get("vex_callee", expr.callee) if expr.callee == "_ccall" else expr.callee
+            return FSW_REACH_SOURCE if callee in _FXAM_CCALLS else 0
+        return 0
+
+    def _def_flags(self, root: _DefKey) -> int:
+        """
+        Record the `FSW_REACH_*` flags of a definition and of every definition that it uses. Definitions may form
+        cycles after dephication, so we give the definitions of each strongly connected component the same flags.
+        """
+        memos = (self._vvars, self._tmps)
+        flags = memos[root[0]].get(root[1])
+        if flags is not None:
+            return flags
+        all_defs = (self._vvar_defs, self._tmp_defs)
+        order: dict[_DefKey, int] = {}
+        component: list[_DefKey] = []
+        # each frame holds a definition, its unvisited refs, its flags and the lowest order that it can reach
+        frames: list[tuple[_DefKey, list[_DefKey], list[int]]] = []
+        pending: _DefKey | None = root
+        while frames or pending is not None:
+            if pending is not None:
+                refs: list[_DefKey] = []
+                flags = self._scan(all_defs[pending[0]][pending[1]], refs)
+                order[pending] = len(order)
+                component.append(pending)
+                frames.append((pending, refs, [flags, order[pending]]))
+                pending = None
+            key, refs, state = frames[-1]
+            if refs:
+                ref = refs.pop()
+                flags = memos[ref[0]].get(ref[1])
+                if flags is not None:
+                    state[0] |= flags
+                elif ref in order:
+                    state[1] = min(state[1], order[ref])
+                else:
+                    pending = ref
+                continue
+            frames.pop()
+            flags, low = state
+            if low == order[key]:
+                while True:
+                    member = component.pop()
+                    memos[member[0]][member[1]] = flags
+                    if member == key:
+                        break
+            if frames:
+                parent_state = frames[-1][2]
+                parent_state[0] |= flags
+                parent_state[1] = min(parent_state[1], low)
+        return memos[root[0]][root[1]]
 
 
 def evaluate_over_fsw(

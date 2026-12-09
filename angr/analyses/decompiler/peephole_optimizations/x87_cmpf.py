@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from typing import NamedTuple
-
+from angr.ailment.block import Block
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
@@ -17,7 +16,10 @@ from angr.ailment.expression import (
 )
 from angr.ailment.utils import is_lsb_extract, is_lsb_overwrite
 from angr.analyses.decompiler.x87_fsw import (
-    LoadResolver,
+    FSW_REACH_LOAD,
+    FSW_REACH_SOURCE,
+    FswReach,
+    FswTable,
     const_is_nan,
     evaluate_over_fsw,
     fold_fp_logic,
@@ -39,13 +41,6 @@ _FP_COMPARISONS = frozenset(
         BinaryOpKind.CmpGEF,
     }
 )
-
-
-class _FswContext(NamedTuple):
-    """Block context for evaluating status-word tests: Tmp definitions and earlier stores."""
-
-    tmp_defs: dict[int, Expression]
-    load_resolver: LoadResolver | None
 
 
 class X87CmpF(PeepholeOptimizationExprBase):
@@ -88,15 +83,36 @@ class X87CmpF(PeepholeOptimizationExprBase):
             if expr.op == UnaryOpKind.IsNaN and isinstance(expr.operand, Const):
                 return Const(expr.idx, 1 if const_is_nan(expr.operand) else 0, expr.bits, **expr.tags)
             if expr.op == UnaryOpKind.Not:
-                return fold_fp_logic(expr, self.manager, defs.vvars, defs.tmps)
+                return self._fold_fp_logic(expr, defs)
             return None
-        load_resolver = None
-        if block is not None and stmt_idx is not None:
-            load_resolver = store_forwarder(block.statements, stmt_idx, defs.stmt_has_call)
         if isinstance(expr, ITE):
             r = self._optimize_ite(expr, defs.vvars)
-            return r if r is not None else fold_fp_logic(expr, self.manager, defs.vvars, defs.tmps)
-        return self._optimize_binop(expr, defs.vvars, _FswContext(defs.tmps, load_resolver))
+            return r if r is not None else self._fold_fp_logic(expr, defs)
+        return self._optimize_binop(expr, defs, block, stmt_idx)
+
+    def _fold_fp_logic(self, expr: Expression, defs: BlockDefs) -> Expression | None:
+        if not FswReach.of(defs).expr_flags(expr) & FSW_REACH_SOURCE:
+            return None
+        return fold_fp_logic(expr, self.manager, defs.vvars, defs.tmps)
+
+    @staticmethod
+    def _evaluate_over_fsw(
+        expr: Expression, defs: BlockDefs, block: Block | None, stmt_idx: int | None
+    ) -> FswTable | None:
+        """
+        Evaluate an expression over the definitions and the earlier stores of the block.
+        """
+        reach = FswReach.of(defs)
+        flags = reach.expr_flags(expr)
+        load_resolver = None
+        if flags & FSW_REACH_LOAD and block is not None and stmt_idx is not None:
+            # A load resolver only returns the data of a Store of the block
+            if not flags & FSW_REACH_SOURCE and not reach.stores_reach_source(block.statements):
+                return None
+            load_resolver = store_forwarder(block.statements, stmt_idx, defs.stmt_has_call)
+        elif not flags & FSW_REACH_SOURCE:
+            return None
+        return evaluate_over_fsw([expr], defs.vvars, load_resolver, defs.tmps)
 
     @staticmethod
     def _resolve(expr, vvar_defs: dict, depth: int = 3):
@@ -205,12 +221,12 @@ class X87CmpF(PeepholeOptimizationExprBase):
             return inner.operand.likes(a) or inner.operand.likes(b)
         return False
 
-    def _optimize_binop(self, expr: BinaryOp, vvar_defs: dict | None = None, ctx: _FswContext | None = None):
-        vd = vvar_defs or {}
+    def _optimize_binop(self, expr: BinaryOp, defs: BlockDefs, block: Block | None, stmt_idx: int | None):
+        vd = defs.vvars
         if expr.op in _GUARD_CHAIN_OPS:
             if (r := self._drop_redundant_unordered_guards(expr)) is not None:
                 return r
-            if (r := fold_fp_logic(expr, self.manager, vd, ctx.tmp_defs if ctx is not None else None)) is not None:
+            if (r := self._fold_fp_logic(expr, defs)) is not None:
                 return r
         if expr.op == BinaryOpKind.CmpUN:
             if expr.operands[0].likes(expr.operands[1]):
@@ -268,9 +284,11 @@ class X87CmpF(PeepholeOptimizationExprBase):
                 op = BinaryOpKind.CmpEQF if expr.op == BinaryOpKind.CmpEQ else BinaryOpKind.CmpNEF
                 return BinaryOp(expr.idx, op, list(cmpf_operands), False, **expr.tags)
 
-        return self._optimize_by_evaluation(expr, vd, ctx or _FswContext({}, None))
+        return self._optimize_by_evaluation(expr, defs, block, stmt_idx)
 
-    def _optimize_by_evaluation(self, expr: BinaryOp, vvar_defs: dict, ctx: _FswContext) -> Expression | None:
+    def _optimize_by_evaluation(
+        self, expr: BinaryOp, defs: BlockDefs, block: Block | None, stmt_idx: int | None
+    ) -> Expression | None:
         """
         Evaluate the expression for each CmpF or fxam outcome (sees through fnstsw/sahf bit shuffling) and rebuild it
         as a comparison or classification test when it is a test against a constant or a 0/1-valued bit test.
@@ -278,7 +296,7 @@ class X87CmpF(PeepholeOptimizationExprBase):
         if expr.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE):
             if not (isinstance(expr.operands[1], Const) and isinstance(expr.operands[1].value, int)):
                 return None
-            table = evaluate_over_fsw([expr.operands[0]], vvar_defs, ctx.load_resolver, ctx.tmp_defs)
+            table = self._evaluate_over_fsw(expr.operands[0], defs, block, stmt_idx)
             if table is None:
                 return None
             const_val = expr.operands[1].value
@@ -290,7 +308,7 @@ class X87CmpF(PeepholeOptimizationExprBase):
             and isinstance(expr.operands[1], Const)
             and expr.operands[1].value in (1, 4, 0x40)
         ):
-            table = evaluate_over_fsw([expr], vvar_defs, ctx.load_resolver, ctx.tmp_defs)
+            table = self._evaluate_over_fsw(expr, defs, block, stmt_idx)
             if table is None or any(vals[0] not in (0, 1) for vals in table.values.values()):
                 return None
             true_set = table.true_set(lambda vals: vals[0] == 1)

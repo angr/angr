@@ -22,6 +22,7 @@ from angr.ailment.expression import (
     Call,
     Const,
     Convert,
+    DirtyExpression,
     Expression,
     Extract,
     Insert,
@@ -35,7 +36,7 @@ from angr.ailment.expression import (
     VirtualVariableCategory,
 )
 from angr.ailment.manager import Manager
-from angr.ailment.statement import Assignment, ConditionalJump, Store
+from angr.ailment.statement import Assignment, ConditionalJump, Statement, Store
 from angr.analyses.decompiler.ccall_rewriters import CCALL_REWRITERS, X86CCallRewriter
 from angr.analyses.decompiler.peephole_optimizations import SimplifyMaskedInsert, X87CmpF
 from angr.analyses.decompiler.peephole_optimizations.bitwise_inserts import SimplifyBitwiseInserts
@@ -64,8 +65,16 @@ from angr.analyses.decompiler.peephole_optimizations.sse_scalar_lowering import 
 from angr.analyses.decompiler.peephole_optimizations.sse_vector_lane_lowering import SSEVectorLaneLowering
 from angr.analyses.decompiler.structured_codegen.c import _float32_repr
 from angr.analyses.decompiler.variable_map import variable_map_of
-from angr.analyses.decompiler.x87_fsw import CMPF_OUTCOMES, evaluate_over_fsw, lower_cmpf_value
+from angr.analyses.decompiler.x87_fsw import (
+    CMPF_OUTCOMES,
+    FSW_REACH_LOAD,
+    FSW_REACH_SOURCE,
+    FswReach,
+    evaluate_over_fsw,
+    lower_cmpf_value,
+)
 from angr.sim_type import SimTypeFloat, SimTypeFunction
+from angr.utils.ail import BlockDefs
 
 
 def _proj():
@@ -1629,6 +1638,111 @@ class TestFswEvaluatorMemo(unittest.TestCase):
             defs[i] = Const(None, i, 32)
             expr = BinaryOp(None, BinaryOpKind.Xor, [expr, self._vv(i)], False, bits=32)
         assert evaluate_over_fsw([expr], defs) is None
+
+
+class TestFswReach(unittest.TestCase):
+    """X87CmpF only runs the known-bits evaluator on expressions that can reach a source according to FswReach."""
+
+    @staticmethod
+    def _vv(varid: int, bits: int = 32) -> VirtualVariable:
+        return VirtualVariable(None, varid, bits, category=VirtualVariableCategory.REGISTER, oident=16)
+
+    @staticmethod
+    def _defs(vvars: dict[int, Expression]) -> BlockDefs:
+        return BlockDefs([Assignment(None, TestFswReach._vv(varid, src.bits), src) for varid, src in vvars.items()])
+
+    def test_every_source_is_reachable(self):
+        a, b = self._vv(100, 64), self._vv(101, 64)
+        c2_cond = BinaryOp(None, BinaryOpKind.CmpLT, [self._vv(102), Const(None, 5, 32)], True, bits=1)
+        sources = [
+            BinaryOp(None, BinaryOpKind.CmpF, [a, b], False, bits=32),
+            Convert(None, 1, 32, False, BinaryOp(None, BinaryOpKind.CmpLTF, [a, b], False, bits=1)),
+            Convert(None, 1, 32, False, BinaryOp(None, BinaryOpKind.CmpUN, [a, b], False, bits=1)),
+            Call(None, "__fxam", args=[a], bits=32),
+            VEXCCallExpression(
+                None, "amd64g_calculate_FXAM", [Const(None, 1, 64), Reinterpret(None, 64, "F", 64, "I", a)], bits=32
+            ),
+            DirtyExpression(None, "x87_fprem_c3210", [a, b], bits=32),
+            DirtyExpression(None, "x87_fprem1_c3210", [a, b], bits=32),
+            BinaryOp(
+                None, BinaryOpKind.Mul, [Convert(None, 1, 32, False, c2_cond), Const(None, 0x400, 32)], False, bits=32
+            ),
+            BinaryOp(
+                None, BinaryOpKind.Shl, [Convert(None, 1, 32, False, c2_cond), Const(None, 10, 8)], False, bits=32
+            ),
+        ]
+        for source in sources:
+            # the source sits behind two definitions
+            vvars: dict[int, Expression] = {
+                0: source,
+                1: BinaryOp(None, BinaryOpKind.And, [self._vv(0), Const(None, 0x4701, 32)], False, bits=32),
+            }
+            expr = BinaryOp(None, BinaryOpKind.Or, [self._vv(1), Const(None, 0, 32)], False, bits=32)
+            assert evaluate_over_fsw([expr], vvars, fp_compare_leaves=True) is not None, source
+            assert FswReach.of(self._defs(vvars)).expr_flags(expr) == FSW_REACH_SOURCE, source
+
+    def test_integer_logic_has_no_source(self):
+        vvars: dict[int, Expression] = {
+            0: BinaryOp(None, BinaryOpKind.Add, [self._vv(100), Const(None, 1, 32)], False, bits=32),
+            1: Load(None, self._vv(101, 64), 4, "Iend_LE"),
+            2: BinaryOp(None, BinaryOpKind.Xor, [self._vv(0), self._vv(1)], False, bits=32),
+        }
+        reach = FswReach.of(self._defs(vvars))
+        assert reach.expr_flags(self._vv(0)) == 0
+        assert reach.expr_flags(self._vv(2)) == FSW_REACH_LOAD
+        assert reach._vvars == {0: 0, 1: FSW_REACH_LOAD, 2: FSW_REACH_LOAD}
+
+    def test_cyclic_definitions(self):
+        # v1 and v2 use each other, and only v2 uses the comparison
+        cmpf = BinaryOp(None, BinaryOpKind.CmpF, [self._vv(100, 64), self._vv(101, 64)], False, bits=32)
+        vvars: dict[int, Expression] = {
+            0: cmpf,
+            1: BinaryOp(None, BinaryOpKind.Add, [self._vv(2), Const(None, 1, 32)], False, bits=32),
+            2: BinaryOp(None, BinaryOpKind.Or, [self._vv(1), self._vv(0)], False, bits=32),
+            3: BinaryOp(None, BinaryOpKind.Add, [self._vv(3), self._vv(4)], False, bits=32),
+            4: BinaryOp(None, BinaryOpKind.Add, [self._vv(3), Const(None, 1, 32)], False, bits=32),
+        }
+        reach = FswReach.of(self._defs(vvars))
+        assert reach.expr_flags(self._vv(1)) == FSW_REACH_SOURCE
+        assert reach.expr_flags(self._vv(4)) == 0
+        assert reach._vvars == {0: FSW_REACH_SOURCE, 1: FSW_REACH_SOURCE, 2: FSW_REACH_SOURCE, 3: 0, 4: 0}
+
+    def test_stores(self):
+        cmpf = BinaryOp(None, BinaryOpKind.CmpF, [self._vv(100, 64), self._vv(101, 64)], False, bits=32)
+        addr = self._vv(102, 64)
+        integer_store = Store(None, addr, self._vv(0), 4, "Iend_LE")
+        fp_store = Store(None, addr, self._vv(1), 4, "Iend_LE")
+        stmts = [Assignment(None, self._vv(0), Const(None, 1, 32)), Assignment(None, self._vv(1), cmpf)]
+        assert not FswReach.of(BlockDefs(stmts)).stores_reach_source([*stmts, integer_store])
+        assert FswReach.of(BlockDefs(stmts)).stores_reach_source([*stmts, integer_store, fp_store])
+
+    def test_integer_query_does_not_hide_a_later_comparison(self):
+        opt = _make_peephole(X87CmpF)
+        a, b = self._vv(100, 64), self._vv(101, 64)
+        masked_v0 = BinaryOp(None, BinaryOpKind.And, [self._vv(0), Const(None, 0, 32)], False, bits=32)
+        stmts: list[Statement] = [
+            Assignment(None, self._vv(0), BinaryOp(None, BinaryOpKind.Add, [self._vv(102), Const(None, 1, 32)], False)),
+            Assignment(None, self._vv(1), BinaryOp(None, BinaryOpKind.CmpF, [a, b], False, bits=32)),
+            Assignment(None, self._vv(2, 16), Convert(None, 32, 16, False, self._vv(1))),
+            Assignment(
+                None, self._vv(3, 16), BinaryOp(None, BinaryOpKind.And, [self._vv(2, 16), Const(None, 0x45, 16)], False)
+            ),
+            Assignment(None, self._vv(4), Convert(None, 16, 32, False, self._vv(3, 16))),
+            Assignment(None, self._vv(5), BinaryOp(None, BinaryOpKind.Or, [self._vv(4), masked_v0], False)),
+        ]
+        block = Block(0x400000, 12, statements=stmts)
+        defs = BlockDefs(stmts)
+
+        integer_test = _cmp_const(BinaryOpKind.CmpEQ, self._vv(0), 0)
+        assert opt.optimize(integer_test, stmt_idx=6, block=block, block_defs=defs) is None
+        assert FswReach.of(defs)._vvars == {0: 0}
+
+        result = opt.optimize(
+            _cmp_const(BinaryOpKind.CmpEQ, self._vv(5), 0x40), stmt_idx=6, block=block, block_defs=defs
+        )
+        assert isinstance(result, BinaryOp) and result.op == BinaryOpKind.CmpEQF, result
+        assert result.operands[0].likes(a) and result.operands[1].likes(b)
+        assert opt.optimize(integer_test, stmt_idx=6, block=block, block_defs=defs) is None
 
 
 class TestFswEvaluatorTmpCopies(unittest.TestCase):
