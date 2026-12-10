@@ -4039,11 +4039,13 @@ class PhoenixStructurer(StructurerBase):
         # for each of the 2*|E| queries below
         dominance_intervals = compute_dominance_intervals(idoms, head)
         graph_is_dag = networkx.is_directed_acyclic_graph(full_graph)
-        # acyclic_graph is read-only here (edges, in_degree, has_edge, iteration), so use a zero-copy overlay view
+        # acyclic_graph is read-only here (edges, has_edge, iteration), so use a zero-copy overlay view
         # instead of materializing the whole region graph on every last-resort attempt.
         acyclic_graph = full_graph if graph_is_dag else self._graph_helper.to_acyclic_by_order(full_graph)
         switch_head_cache: dict[Any, bool] = {}
+        nodes_with_preds: set[int] = set()
         for src, dst in acyclic_graph.edges:
+            nodes_with_preds.add(id(dst))
             if src is dst:
                 continue
             if src not in graph:
@@ -4077,7 +4079,7 @@ class PhoenixStructurer(StructurerBase):
         # acyclic_graph may contain more than one entry node. Cover every entry in the post-order without mutating the
         # graph via a deterministic multi-source DFS seeded with all entries -- this reproduces the old
         # synthetic-head traversal (entries visited in _sort_node order) with no temporary node.
-        graph_entries = [nn for nn in acyclic_graph if acyclic_graph.in_degree[nn] == 0]
+        graph_entries = [nn for nn in acyclic_graph if id(nn) not in nodes_with_preds]
         if len(graph_entries) > 1:
             ordered_nodes = list(
                 reversed(list(GraphUtils.dfs_postorder_nodes_deterministic_multi(acyclic_graph, graph_entries)))
