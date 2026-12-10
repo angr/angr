@@ -966,6 +966,28 @@ class TestPeepholeBlockContextFixpoint(unittest.TestCase):
         assert src.is_signed is True
         assert src.operand.likes(v5)
 
+    def test_concat_simplifier_reaches_fixpoint_without_a_variable_high_part(self):
+        manager = Manager()
+        v5 = self._vvar(5, 32)
+        v10 = self._vvar(10, 32)
+        proj = angr.load_shellcode(b"\x90", "AMD64")
+
+        for high, optimized in ((Const(manager.next_atom(), 0x1234, 32), True), (v10, False)):
+            stmt = Assignment(
+                manager.next_atom(),
+                self._vvar(11, 64),
+                BinaryOp(manager.next_atom(), BinaryOpKind.Concat, [high, v5], False, bits=64),
+                ins_addr=0x400000,
+            )
+            block = Block(0x400000, 4, statements=[stmt])
+            simp = BlockSimplifier(proj, block, manager, peephole_optimizations=[ConcatSimplifier])
+            result = simp.result_block
+            assert result is not None
+
+            # only a variable high part may have a definition in the preceding statement
+            assert result.statements[0] is stmt
+            assert stmt.peephole_optimized is optimized
+
     def test_sar_to_signed_div_reruns_after_its_definition_changes(self):
         # vvar_10 = ((vvar_5 >> 0x1f) == 1) ? (vvar_5 + 3) : vvar_5
         # vvar_11 = vvar_10 >>s 2   =>   vvar_11 = vvar_5 /s 4

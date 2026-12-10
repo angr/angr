@@ -1,7 +1,7 @@
 # pylint:disable=too-many-boolean-expressions
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert, Expression
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert, Expression, Register, Tmp, VirtualVariable
 
 from .base import PeepholeOptimizationExprBase
 
@@ -105,7 +105,7 @@ class ConcatSimplifier(PeepholeOptimizationExprBase):
 
         # Pattern: v CONCAT a where v = a >> (bits-1)  =>  Convert(a, signed, 2*bits)
         # This handles cases where the sign extension is split across statements
-        if stmt_idx is not None and block is not None:
+        if stmt_idx is not None and block is not None and isinstance(high, (VirtualVariable, Register, Tmp)):
             high_def = self.find_definition(high, stmt_idx, block)
             if (
                 isinstance(high_def, BinaryOp)
