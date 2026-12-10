@@ -285,10 +285,7 @@ class VEXLifter(SimEngine):
         # phase x: error handling
         except pyvex.PyVEXError as e:
             l.debug("VEX translation error at %#x", addr)
-            if isinstance(buff, bytes):
-                l.debug("Using bytes: %r", buff)
-            else:
-                l.debug("Using bytes: %r", pyvex.ffi.buffer(buff, size))
+            l.debug("Using bytes: %r", buff[offset : offset + size])
             raise SimTranslationError("Unable to translate bytecode") from e
 
     def _load_bytes(
@@ -323,7 +320,7 @@ class VEXLifter(SimEngine):
                     if start <= addr:
                         offset = addr - start
                         if isinstance(backer, (bytes, bytearray)):
-                            buff = pyvex.ffi.from_buffer(backer)
+                            buff = backer
                             size = len(backer) - offset
                         elif isinstance(backer, list):
                             raise SimTranslationError(
