@@ -4,12 +4,17 @@ from __future__ import annotations
 __package__ = __package__ or "tests.knowledge_plugins"  # pylint:disable=redefined-builtin
 
 import os
+import pickle
 import subprocess
 import sys
 import unittest
+from types import SimpleNamespace
+
+from sortedcontainers import SortedDict
 
 import angr
-from angr.knowledge_plugins.cfg.memory_data import MemoryDataSort
+from angr.knowledge_plugins.cfg import CFGModel
+from angr.knowledge_plugins.cfg.memory_data import MemoryData, MemoryDataSort
 from angr.knowledge_plugins.xrefs import XRef, XRefManager, XRefType
 from angr.rustylib import SegmentList
 from tests.common import bin_location
@@ -55,6 +60,81 @@ class TestXRefs(unittest.TestCase):
         assert sort == MemoryDataSort.GOTPLTEntry
         assert size == 8
         assert cfg.model.memory_data[0x606FE0].sort == MemoryDataSort.GOTPLTEntry
+
+
+class TestXRefManager(unittest.TestCase):
+    @staticmethod
+    def _manager() -> tuple[XRefManager, CFGModel]:
+        model = CFGModel("CFGFast")
+        model.memory_data[0x100] = MemoryData(0x100, 8, MemoryDataSort.CodeReference)
+        xrefs = XRefManager(None)
+        xrefs.bind_cfg_model(model)
+        for ins_addr, dst in ((0x10, 0x100), (0x14, 0x100), (0x14, 0x200), (0x20, 0x300), (0x30, 0x400)):
+            xrefs.add_xref(XRef(ins_addr=ins_addr, block_addr=0x10, stmt_idx=2, dst=dst, xref_type=XRefType.Offset))
+        return xrefs, model
+
+    def test_views_are_read_only(self):
+        xrefs, model = self._manager()
+        by_dst = xrefs.xrefs_by_dst
+        assert len(by_dst) == 4 and list(by_dst) == [0x100, 0x200, 0x300, 0x400] and 0x100 in by_dst
+        assert {x.ins_addr for x in by_dst[0x100]} == {0x10, 0x14}
+        assert all(x.memory_data is model.memory_data[0x100] for x in by_dst[0x100])
+        # reading a missing key gives an empty set and does not create the key
+        assert by_dst[0x250] == set() and by_dst.get(0x250) is None and 0x250 not in by_dst
+        assert xrefs.get_next_xref_addr_by_dst(0x201) == 0x300
+        assert [k for k, _ in xrefs.xrefs_by_ins_addr.items()] == [0x10, 0x14, 0x20, 0x30]
+        with self.assertRaises(TypeError):
+            by_dst[0x250] = set()
+        # the returned sets are copies
+        by_dst[0x100].clear()
+        assert len(xrefs.get_xrefs_by_dst(0x100)) == 2
+
+    def test_region_queries(self):
+        xrefs, _ = self._manager()
+        ref = SortedDict({**xrefs.xrefs_by_dst})
+        for start in (0, 0x100, 0x101, 0x300, 0x400, 0x401):
+            for end in (-1, 0, 0x100, 0x250, 0x300, 0x400, 0x500):
+                expected = set()
+                for k in ref.irange(start, end, inclusive=(True, False)):
+                    expected |= ref[k]
+                assert xrefs.get_xrefs_by_dst_region(start, end) == expected, (start, end)
+        # the end and the first address with an xref after it are not part of the result
+        assert {x.ins_addr for x in xrefs.get_xrefs_by_ins_addr_region(0x10, 0x14)} == {0x10}
+        assert {x.ins_addr for x in xrefs.get_xrefs_by_ins_addr_region(0x11, 0x15)} == {0x14}
+        assert {x.ins_addr for x in xrefs.get_xrefs_by_ins_addr_region(0x11, 0x21)} == {0x14, 0x20}
+        assert xrefs.get_xrefs_by_ins_addr_region(0x15, 0x20) == set()
+        assert xrefs.get_xrefs_by_ins_addr_region(0x14, 0x14) == set()
+
+    def test_copy_and_clear(self):
+        xrefs, model = self._manager()
+        clone = xrefs.copy()
+        clone.add_xref(XRef(ins_addr=0x40, dst=0x100, xref_type=XRefType.Read))
+        assert len(xrefs.get_xrefs_by_dst(0x100)) == 2 and len(clone.get_xrefs_by_dst(0x100)) == 3
+        assert next(iter(clone.get_xrefs_by_dst(0x100))).memory_data is model.memory_data[0x100]
+        clone.clear()
+        assert len(clone.xrefs_by_ins_addr) == 0 and len(xrefs.xrefs_by_ins_addr) == 4
+
+    def test_protobuf_and_pickle_round_trips(self):
+        xrefs, model = self._manager()
+        xrefs.add_xref(XRef(ins_addr=0x40, block_addr=0x40, stmt_idx=5, insn_op_idx=1, dst=0x500, xref_type=1))
+        cmsg = xrefs.serialize_to_cmessage()
+        assert [(x.ea, x.data_ea, x.operand_idx) for x in cmsg.xrefs][-1] == (0x40, 0x500, 1)
+        # pylint:disable=no-member
+        assert cmsg.xrefs[0].target_type == cmsg.xrefs[0].CodeTarget and cmsg.xrefs[0].location == 0
+        kb = SimpleNamespace(_project=SimpleNamespace(arch=SimpleNamespace(bits=64)))
+        loaded = XRefManager.parse(xrefs.serialize(), cfg_model=model, kb=kb)
+        unpickled = pickle.loads(pickle.dumps(xrefs))
+
+        def fields(manager: XRefManager) -> list[tuple]:
+            return [
+                sorted((x.ins_addr, x.block_addr, x.stmt_idx, x.insn_op_idx, x.dst, x.type) for x in xs)
+                for xs in manager.xrefs_by_ins_addr.values()
+            ]
+
+        assert fields(loaded) == fields(unpickled) == fields(xrefs)
+        assert next(iter(loaded.get_xrefs_by_dst(0x100))).memory_data is model.memory_data[0x100]
+        md = next(iter(unpickled.get_xrefs_by_dst(0x100))).memory_data
+        assert md is not None and md.sort == MemoryDataSort.CodeReference
 
 
 if __name__ == "__main__":
