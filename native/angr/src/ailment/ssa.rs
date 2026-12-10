@@ -2030,10 +2030,12 @@ impl UsesDefs {
         let Some(bi) = self.block_index.get(&(addr, idx)) else {
             return Vec::new();
         };
-        self.blocks[*bi as usize]
-            .vvar_uses
+        // the uses of a block are in statement order
+        let uses = &self.blocks[*bi as usize].vvar_uses;
+        let start = uses.partition_point(|site| site.stmt_idx < stmt_idx);
+        uses[start..]
             .iter()
-            .filter(|site| site.stmt_idx == stmt_idx)
+            .take_while(|site| site.stmt_idx == stmt_idx)
             .map(|site| site.varid)
             .collect()
     }
@@ -2043,12 +2045,15 @@ impl UsesDefs {
         let Some(bi) = self.block_index.get(&(addr, idx)) else {
             return Vec::new();
         };
+        // the definitions of a block are in statement order
+        let defs = &self.blocks[*bi as usize].vvar_defs;
+        let start = defs.partition_point(|site| site.stmt_idx < stmt_idx);
         let mut out = Vec::new();
-        for (i, site) in self.blocks[*bi as usize].vvar_defs.iter().enumerate() {
-            if site.stmt_idx == stmt_idx
-                && self.defs.get(&site.varid) == Some(&(*bi, i as u32))
-                && !out.contains(&site.varid)
-            {
+        for (i, site) in defs.iter().enumerate().skip(start) {
+            if site.stmt_idx != stmt_idx {
+                break;
+            }
+            if self.defs.get(&site.varid) == Some(&(*bi, i as u32)) && !out.contains(&site.varid) {
                 out.push(site.varid);
             }
         }

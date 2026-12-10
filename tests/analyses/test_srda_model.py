@@ -251,6 +251,19 @@ class TestSRDAModelViews(unittest.TestCase):
         assert 8 not in model.varid_to_vvar
         assert 8 not in model.implicit_use_ids
 
+    def test_implicit_uses_at_a_location_follow_additions_and_removals(self):
+        blocks = self._blocks()
+        model = self._model(blocks)
+        loc = AILCodeLocation(0x1010, 0, 3, 0x1014)
+        assert model.get_vvar_ids_used_at(loc) == [3, 8, 2, 1]
+        model.add_call_implicit_use(4, loc)
+        model.add_call_implicit_use(2, loc)
+        assert model.get_vvar_ids_used_at(loc) == [3, 8, 2, 1, 4, 2]
+        self._check(model, blocks)
+        model.remove_call_implicit_uses()
+        assert model.get_vvar_ids_used_at(loc) == [3, 8, 1, 2]
+        self._check(model, blocks)
+
     def test_uses_defs_queries(self):
         blocks = self._blocks()
         sites = UsesDefs(blocks.values())

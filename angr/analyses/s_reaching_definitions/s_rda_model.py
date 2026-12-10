@@ -73,6 +73,9 @@ class SRDAModel:
         self.implicit_use_ids: set[int] = set()
         # The implicit uses, each as (vvar ID, block addr, block idx, statement idx)
         self.implicit_uses: list[tuple[int, int, int, int]] = []
+        # (block addr, block idx, statement idx) -> the IDs of the vvars with implicit uses at the statement.
+        # Update it together with `implicit_uses`.
+        self._implicit_use_ids_by_loc: dict[tuple[int, int, int], list[int]] = {}
 
     @property
     def varid_to_vvar(self) -> Mapping[int, VirtualVariable]:
@@ -248,9 +251,9 @@ class SRDAModel:
         vvar_ids = sites.uses_at(loc.addr, loc.block_idx, loc.stmt_idx)
         if not self._fix_undefined_vvars:
             vvar_ids = [vvar_id for vvar_id in vvar_ids if self._shows_explicit_uses(sites, vvar_id)]
-        for vvar_id, addr, idx, stmt_idx in self.implicit_uses:
-            if addr == loc.addr and idx == loc.block_idx and stmt_idx == loc.stmt_idx:
-                vvar_ids.append(vvar_id)
+        implicit = self._implicit_use_ids_by_loc.get((loc.addr, loc.block_idx, loc.stmt_idx))
+        if implicit:
+            vvar_ids += implicit
         return vvar_ids
 
     def get_vvar_ids_defined_at(self, loc: AILCodeLocation) -> list[int]:
@@ -290,6 +293,10 @@ class SRDAModel:
         self._implicit_use_locs[vvar_id].append(loc)
         if not loc.is_extern:
             self.implicit_uses.append((vvar_id, loc.addr, loc.block_idx, loc.stmt_idx))
+            key = loc.addr, loc.block_idx, loc.stmt_idx
+            if key not in self._implicit_use_ids_by_loc:
+                self._implicit_use_ids_by_loc[key] = []
+            self._implicit_use_ids_by_loc[key].append(vvar_id)
 
     def add_call_implicit_use(self, vvar_id: int, loc: AILCodeLocation) -> None:
         """
@@ -311,6 +318,11 @@ class SRDAModel:
                 del self._implicit_use_locs[vvar_id]
             if not loc.is_extern:
                 self.implicit_uses.remove((vvar_id, loc.addr, loc.block_idx, loc.stmt_idx))
+                key = loc.addr, loc.block_idx, loc.stmt_idx
+                vvar_ids = self._implicit_use_ids_by_loc[key]
+                vvar_ids.remove(vvar_id)
+                if not vvar_ids:
+                    del self._implicit_use_ids_by_loc[key]
         self.call_implicit_uses = []
         self.implicit_use_ids = {use[0] for use in self.implicit_uses}
 
@@ -348,6 +360,12 @@ class SRDAModel:
         if not dropped:
             return
         self.implicit_uses = [use for use in self.implicit_uses if use[0] not in dropped]
+        self._implicit_use_ids_by_loc = {}
+        for vvar_id, addr, idx, stmt_idx in self.implicit_uses:
+            key = addr, idx, stmt_idx
+            if key not in self._implicit_use_ids_by_loc:
+                self._implicit_use_ids_by_loc[key] = []
+            self._implicit_use_ids_by_loc[key].append(vvar_id)
         for vvar_id in dropped:
             self._implicit_use_locs.pop(vvar_id, None)
             self.implicit_use_ids.discard(vvar_id)
