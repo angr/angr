@@ -6076,9 +6076,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                             content = self.project.loader.memory.load(start, end - start)
                         except KeyError:
                             continue
-                        content_buf = pyvex.ffi.from_buffer(content)
-                        self._ro_region_cdata_cache.append(content_buf)
-                        pyvex.pvc.register_readonly_region(start, end - start, content_buf)
+                        self._ro_region_cdata_cache.append(content)
+                        pyvex.pvc.register_readonly_region(start, len(content), content)
 
             if self.project.arch.name in {"MIPS64", "MIPS32"}:
                 # also map .got
@@ -6088,9 +6087,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                             content = self.project.loader.memory.load(section.vaddr, section.memsize)
                         except KeyError:
                             continue
-                        content_buf = pyvex.ffi.from_buffer(content)
-                        self._ro_region_cdata_cache.append(content_buf)
-                        pyvex.pvc.register_readonly_region(section.vaddr, section.memsize, content_buf)
+                        self._ro_region_cdata_cache.append(content)
+                        pyvex.pvc.register_readonly_region(section.vaddr, len(content), content)
 
         elif self.project.arch.name in {"AMD64", "X86"} and isinstance(self.project.simos, SimWindows):
             # register sections that hold jump/call targets so that rip-relative import calls and jumps
@@ -6111,9 +6109,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         content = self.project.loader.memory.load(section.vaddr, section.memsize)
                     except KeyError:
                         continue
-                    content_buf = pyvex.ffi.from_buffer(content)
-                    self._ro_region_cdata_cache.append(content_buf)
-                    pyvex.pvc.register_readonly_region(section.vaddr, section.memsize, content_buf)
+                    self._ro_region_cdata_cache.append(content)
+                    pyvex.pvc.register_readonly_region(section.vaddr, len(content), content)
             self._fold_ro_const_loads = bool(self._ro_region_cdata_cache)
 
     @staticmethod
