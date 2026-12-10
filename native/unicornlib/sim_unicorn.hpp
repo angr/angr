@@ -888,6 +888,11 @@ class State {
 				next = cur->next;
 				delete cur;
 			}
+			// normally the state plugin has taken these already, but not if the run was abandoned
+			for (auto &record: transmit_records) {
+				free(record.data);
+			}
+			transmit_records.clear();
 			active_pages.clear();
 			mem_updates_head = NULL;
 			uc_free(saved_regs);
