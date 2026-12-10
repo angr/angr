@@ -24,6 +24,7 @@ from angr.ailment.expression import (
 )
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, SideEffectStatement, Store
 from angr.analyses.decompiler.optimization_passes.inlined_string_transformation_simplifier import (
+    InlinedStringTransformationAILEngine,
     InlinedStringTransformationSimplifier,
 )
 
@@ -125,11 +126,25 @@ class _InspectTransformation(InlinedStringTransformationSimplifier):
         self.descriptors = self._find_string_transformation_loops()
 
 
+class _CountSteps(InlinedStringTransformationAILEngine):
+    """Count the emulated blocks."""
+
+    steps = 0
+
+    def process(self, state, *, block=None, whitelist=None, **kwargs):
+        self.steps += 1
+        return super().process(state, block=block, whitelist=whitelist, **kwargs)
+
+
 class TestInlinedStringTransformationSimplifier(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        project = angr.load_shellcode(b"\x90", arch="x86", load_address=PRED)
-        cls.function = project.kb.functions.function(addr=PRED, create=True)
+        cls.project = angr.load_shellcode(b"\x90", arch="x86", load_address=PRED)
+        cls.function = cls.project.kb.functions.function(addr=PRED, create=True)
+
+    def _emulate(self, graph) -> _CountSteps:
+        nodes = {node.addr: node for node in graph if node.addr != SUCC}
+        return _CountSteps(self.project, nodes, PRED, LOOP, SUCC, 1024)
 
     def _descriptors(self, graph):
         return _InspectTransformation(self.function, Manager(), graph=graph).descriptors
@@ -241,6 +256,33 @@ class TestInlinedStringTransformationSimplifier(unittest.TestCase):
 
     def test_unbounded_loop(self):
         assert not self._descriptors(_Builder().build(bound=0x10000))
+
+    def test_emulation_runs_to_the_end_of_a_transformation(self):
+        engine = self._emulate(_Builder().build())
+        assert engine.finished and engine.steps == 1 + len(PLAINTEXT)
+
+    def test_emulation_stops_at_effect_in_loop(self):
+        b = _Builder()
+        call = SideEffectStatement(b.atom(), Call(b.atom(), b.const(0x401000), args=[], bits=None))
+        engine = self._emulate(b.build(loop_extra=[call], bound=1000))
+        assert not engine.finished and engine.steps == 2
+
+    def test_emulation_stops_at_unresolved_write_in_predecessor(self):
+        b = _Builder()
+        init = Store(b.atom(), b.sbo(BUF), b.const(int.from_bytes(ENCODED, "little")), 4, "Iend_LE")
+        unresolved = Store(b.atom(), b.reg(20), b.const(0, 8), 1, "Iend_LE")
+        engine = self._emulate(b.build(pred_stmts=[init, unresolved]))
+        assert not engine.finished and engine.steps == 1
+
+    def test_emulation_continues_after_other_effects_in_predecessor(self):
+        # a call without stack pointer arguments in the predecessor does not prevent the rewrite
+        b = _Builder()
+        init = Store(b.atom(), b.sbo(BUF), b.const(int.from_bytes(ENCODED, "little")), 4, "Iend_LE")
+        call = SideEffectStatement(b.atom(), Call(b.atom(), b.const(0x401000), args=[], bits=None))
+        graph = b.build(pred_stmts=[init, call])
+        engine = self._emulate(graph)
+        assert engine.finished and engine.steps == 1 + len(PLAINTEXT)
+        assert self._byte_stores(self._rewrite(graph)) == {BUF + i: b for i, b in enumerate(PLAINTEXT)}
 
     def test_live_out_counter_is_materialized(self):
         b = _Builder()
