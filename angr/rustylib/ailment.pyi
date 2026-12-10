@@ -1601,6 +1601,15 @@ def block_tmp_defs_uses(block: Block) -> tuple[dict[int, int], dict[int, set[int
     its memoized def/use sites; None when the block defines no tmp.
     """
 
+def block_fsw_stmts(block: Block) -> list[bool] | None:
+    """
+    For each statement of a block, whether ``X87CmpF`` may optimize an expression of the statement, from the
+    block's memoized def/use sites. None when it may not optimize any statement of the block.
+    """
+
+def blocks_have_fsw_source(blocks: Iterable[Block]) -> bool:
+    """Whether any of the blocks has an expression that ``X87CmpF`` may optimize."""
+
 class UsesDefs:
     """
     The def/use sites of a sequence of blocks (with distinct ``(addr, idx)``), taken from the sites memoized on

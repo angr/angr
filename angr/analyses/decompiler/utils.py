@@ -1071,6 +1071,16 @@ def is_statement_terminating(stmt: ailment.statement.Statement, functions) -> bo
     return False
 
 
+# The optimizers by expression kind, and the optimizers of `BinaryOp` and `UnaryOp` expressions by operator
+_ExprOptsIndices = tuple[
+    dict[str, list[PeepholeOptimizationExprBase]],
+    dict[
+        ailment.ExpressionKind,
+        dict[ailment.BinaryOpKind | ailment.UnaryOpKind | None, list[PeepholeOptimizationExprBase]],
+    ],
+]
+
+
 class _PeepholeExprsWalker(ailment.AILBlockRewriter):
     """
     Walker to apply peephole optimizers (1)
@@ -1087,19 +1097,33 @@ class _PeepholeExprsWalker(ailment.AILBlockRewriter):
         self._block_defs: BlockDefs | None = None
         # unique whole-graph vvar definitions, set by the caller when the block belongs to a graph
         self.graph_defs: GraphVVarDefs | None = None
-        self.expr_opts_by_kind: dict[str, list[PeepholeOptimizationExprBase]] = {}
+        self.expr_opts_by_kind, self.expr_opts_by_kind_and_op = self._index_opts(expr_opts)
+        # The optimizers that only optimize some statements of a block
+        self._stmt_gated_opts = [expr_opt for expr_opt in expr_opts if expr_opt.gates_stmts]
+        # dicts of the gated optimizers to leave out -> the indices of `_index_opts` without these optimizers
+        self._opts_without: dict[tuple[bool, ...], _ExprOptsIndices] = {}
+        # The indices of the optimizers of each statement of the block that we are walking. None if every statement
+        # has the optimizers in `_active_opts`.
+        self._stmt_opts: list[_ExprOptsIndices] | None = None
+        self._active_opts: _ExprOptsIndices = (self.expr_opts_by_kind, self.expr_opts_by_kind_and_op)
+        self._in_stmt = False
 
+        super().__init__(*args, **kwargs)
+
+    @staticmethod
+    def _index_opts(expr_opts: list[PeepholeOptimizationExprBase]) -> _ExprOptsIndices:
+        opts_by_kind: dict[str, list[PeepholeOptimizationExprBase]] = {}
         for expr_opt in expr_opts:
             classes = expr_opt.expr_classes if isinstance(expr_opt.expr_classes, tuple) else (expr_opt.expr_classes,)
             for cls in classes:
                 assert isinstance(cls, type)
                 tags = getattr(cls, "_kinds", None) or {getattr(cls, "_kind", cls.__name__)}
                 for tag in tags:
-                    self.expr_opts_by_kind.setdefault(tag, []).append(expr_opt)
+                    opts_by_kind.setdefault(tag, []).append(expr_opt)
 
         # Optimizers of `BinaryOp` and `UnaryOp` expressions by operator. The None key holds the optimizers of the
         # operators that no optimizer lists in `expr_ops`.
-        self.expr_opts_by_kind_and_op: dict[
+        opts_by_kind_and_op: dict[
             ailment.ExpressionKind,
             dict[ailment.BinaryOpKind | ailment.UnaryOpKind | None, list[PeepholeOptimizationExprBase]],
         ] = {}
@@ -1107,17 +1131,40 @@ class _PeepholeExprsWalker(ailment.AILBlockRewriter):
             (ailment.ExpressionKind.BinaryOp, ailment.BinaryOpKind),
             (ailment.ExpressionKind.UnaryOp, ailment.UnaryOpKind),
         ):
-            kind_opts = self.expr_opts_by_kind.get(kind, [])
+            kind_opts = opts_by_kind.get(kind, [])
             ops: set[ailment.BinaryOpKind | ailment.UnaryOpKind | None] = {None}
             for expr_opt in kind_opts:
                 if expr_opt.expr_ops is not None:
                     ops.update(op for op in expr_opt.expr_ops if isinstance(op, op_cls))
-            self.expr_opts_by_kind_and_op[kind] = {
+            opts_by_kind_and_op[kind] = {
                 op: [expr_opt for expr_opt in kind_opts if expr_opt.expr_ops is None or op in expr_opt.expr_ops]
                 for op in ops
             }
+        return opts_by_kind, opts_by_kind_and_op
 
-        super().__init__(*args, **kwargs)
+    def _opts_leaving_out(self, left_out: tuple[bool, ...]) -> _ExprOptsIndices:
+        """
+        :param left_out:    For each optimizer in `_stmt_gated_opts`, whether we leave the optimizer out.
+        """
+        if not any(left_out):
+            return self.expr_opts_by_kind, self.expr_opts_by_kind_and_op
+        opts = self._opts_without.get(left_out)
+        if opts is None:
+            skipped = {id(opt) for opt, out in zip(self._stmt_gated_opts, left_out, strict=True) if out}
+            opts = self._index_opts([opt for opt in self.expr_opts if id(opt) not in skipped])
+            self._opts_without[left_out] = opts
+        return opts
+
+    def _gate_stmts(self, block: Block, block_defs: BlockDefs) -> None:
+        gates = [expr_opt.stmts_to_optimize(block, block_defs) for expr_opt in self._stmt_gated_opts]
+        if all(gate is None or not gate for gate in gates):
+            self._stmt_opts = None
+            self._active_opts = self._opts_leaving_out(tuple(gate is not None for gate in gates))
+            return
+        self._stmt_opts = [
+            self._opts_leaving_out(tuple(gate is not None and not (gate and gate[i]) for gate in gates))
+            for i in range(len(block.statements))
+        ]
 
     def reset(self) -> None:
         self.any_update = False
@@ -1126,15 +1173,30 @@ class _PeepholeExprsWalker(ailment.AILBlockRewriter):
     def walk(self, block: Block) -> Block:
         # statements are only replaced at block end, so the pre-walk defs stay valid for the whole walk
         self._block_defs = BlockDefs(block.statements, all_defs=self.graph_defs)
+        if self._stmt_gated_opts:
+            self._gate_stmts(block, self._block_defs)
         try:
             return super().walk(block)
         finally:
             self._block_defs = None
+            self._stmt_opts = None
+            self._active_opts = (self.expr_opts_by_kind, self.expr_opts_by_kind_and_op)
 
     def _handle_stmt(self, stmt_idx: int, stmt: ailment.Stmt.Statement, block) -> ailment.Stmt.Statement:
         if stmt.peephole_optimized is True:
             # a previous peephole pass ran this statement (and its expressions) to fixpoint
             return stmt
+        if self._stmt_opts is None or self._in_stmt:
+            return self._optimize_stmt(stmt_idx, stmt, block)
+        # The statements of a MultiStatementExpression have the optimizers of the enclosing statement
+        self._active_opts = self._stmt_opts[stmt_idx]
+        self._in_stmt = True
+        try:
+            return self._optimize_stmt(stmt_idx, stmt, block)
+        finally:
+            self._in_stmt = False
+
+    def _optimize_stmt(self, stmt_idx: int, stmt: ailment.Stmt.Statement, block) -> ailment.Stmt.Statement:
         # MultiStatementExpression re-enters _handle_stmt() mid-statement; losing the enclosing False here would
         # wrongly mark the enclosing statement as being at its fixpoint.
         outer_fixpoint = self._stmt_fixpoint
@@ -1157,9 +1219,10 @@ class _PeepholeExprsWalker(ailment.AILBlockRewriter):
         while redo:
             redo = False
             pykind = expr.pykind
-            opts_by_op = self.expr_opts_by_kind_and_op.get(pykind)
+            opts_by_kind, opts_by_kind_and_op = self._active_opts
+            opts_by_op = opts_by_kind_and_op.get(pykind)
             if opts_by_op is None:
-                expr_opts = self.expr_opts_by_kind.get(pykind)
+                expr_opts = opts_by_kind.get(pykind)
             else:
                 expr_opts = opts_by_op.get(expr.op)  # type: ignore
                 if expr_opts is None:

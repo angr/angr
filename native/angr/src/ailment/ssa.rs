@@ -25,8 +25,9 @@ use crate::ailment::ail_expr::{
 };
 use crate::ailment::ail_stmt::{AilStatement, Statement, StmtInner};
 use crate::ailment::block::Block;
+use crate::ailment::const_value::ConstValue;
 use crate::ailment::enums::VirtualVariableCategory;
-use crate::ailment::ops::AilUnaryOp;
+use crate::ailment::ops::{AilBinaryOp, AilUnaryOp};
 use crate::ailment::stmt_list::StatementList;
 use crate::ailment::tags::{TagExtra, TagKey, Tags};
 
@@ -155,6 +156,68 @@ struct Raw {
 /// ``angr.analyses.decompiler.block_walkers.PURE_INTRINSIC_CALLS``
 const PURE_INTRINSIC_CALLS: [&str; 1] = ["__fxam"];
 
+/// The expression is a source of ``_KnownBitsEvaluator`` in ``angr.analyses.decompiler.x87_fsw``, or an operator that
+/// ``X87CmpF`` rewrites by itself.
+const FSW_SOURCE: u8 = 1;
+/// The expression is a ``Load``, which a load resolver may replace with the data of a ``Store`` of the block.
+const FSW_LOAD: u8 = 2;
+/// The expression has nested statements, whose vvar uses are not recorded.
+const FSW_NESTED: u8 = 4;
+
+/// ``x87_fsw.SOURCE_FXAM``
+const FSW_FXAM_CALL: &str = "__fxam";
+/// ``x87_fsw._FPREM_SOURCES``
+const FSW_FPREM_CALLEES: [&str; 2] = ["x87_fprem_c3210", "x87_fprem1_c3210"];
+
+/// ``Conv(1->N, cond) * 0x400`` or ``Conv(1->N, cond) << 10``. ``_KnownBitsEvaluator._c2_bool`` also checks ``cond``.
+fn is_c2_bool(op: &AilBinaryOp, operands: &[Arc<AilExpression>; 2]) -> bool {
+    let amount = match op {
+        AilBinaryOp::Mul => 0x400,
+        AilBinaryOp::Shl => 10,
+        _ => return false,
+    };
+    matches!(&operands[1].inner, ExprInner::Const { value: ConstValue::Int(v) } if *v == amount)
+        && matches!(&operands[0].inner, ExprInner::Convert { from_bits: 1, .. })
+}
+
+/// The ``FSW_*`` flags of one expression, without its operands.
+fn fsw_flags(e: &AilExpression) -> u8 {
+    match &e.inner {
+        ExprInner::BinaryOp { op, operands, .. } => match op {
+            AilBinaryOp::CmpF
+            | AilBinaryOp::CmpUN
+            | AilBinaryOp::CmpEQF
+            | AilBinaryOp::CmpNEF
+            | AilBinaryOp::CmpLTF
+            | AilBinaryOp::CmpLEF
+            | AilBinaryOp::CmpGTF
+            | AilBinaryOp::CmpGEF => FSW_SOURCE,
+            _ if is_c2_bool(op, operands) => FSW_SOURCE,
+            _ => 0,
+        },
+        ExprInner::UnaryOp {
+            op: AilUnaryOp::IsNaN,
+            ..
+        } => FSW_SOURCE,
+        ExprInner::Load { .. } => FSW_LOAD,
+        ExprInner::MultiStatementExpression { .. } => FSW_NESTED,
+        ExprInner::DirtyExpression(d) if FSW_FPREM_CALLEES.contains(&d.callee.as_str()) => {
+            FSW_SOURCE
+        }
+        ExprInner::Call {
+            target: CFGTarget::Symbol(name),
+            ..
+        } if name == FSW_FXAM_CALL => FSW_SOURCE,
+        // a ccall that no rewriter handled is renamed to ``_ccall`` and keeps its callee in a tag
+        ExprInner::VEXCCallExpression { callee, .. }
+            if callee == "_ccall" || callee.ends_with("_calculate_FXAM") =>
+        {
+            FSW_SOURCE
+        }
+        _ => 0,
+    }
+}
+
 /// Port of ``VVarAndTmpUsesCollector``: explicit vvar uses (skipped inside nested ``MultiStatementExpression``
 /// statements, where the Python walker has no block) and tmp uses.
 struct Uses<'py> {
@@ -164,6 +227,8 @@ struct Uses<'py> {
     phi_dst_varid: Option<i64>,
     /// set by what ``HasCallExprWalker`` stops at; the caller resets it per statement
     has_call: bool,
+    /// the ``FSW_*`` flags of the expressions of the statement; the caller resets it per statement
+    fsw: u8,
 }
 
 impl Uses<'_> {
@@ -251,6 +316,7 @@ impl Uses<'_> {
     }
 
     fn expr(&mut self, e: &AilExpression, stmt_idx: usize, in_block: bool) {
+        self.fsw |= fsw_flags(e);
         match &e.inner {
             ExprInner::Call { target, .. } => {
                 if !matches!(target, CFGTarget::Symbol(name) if PURE_INTRINSIC_CALLS.contains(&name.as_str()))
@@ -718,6 +784,11 @@ pub struct BlockDefUse {
     has_call: Vec<bool>,
     /// destinations of the assignments of a dirty expression or a ccall to a register or tmp vvar
     dirty_dsts: Vec<i64>,
+    /// whether any statement has an ``FSW_SOURCE`` expression
+    fsw_source: bool,
+    /// per statement: whether ``X87CmpF`` may optimize an expression of the statement. Empty if it may not
+    /// optimize any statement.
+    fsw_stmts: Vec<bool>,
 }
 
 impl BlockDefUse {
@@ -796,7 +867,9 @@ fn scan_block(
         tmp_uses: Vec::new(),
         phi_dst_varid: None,
         has_call: false,
+        fsw: 0,
     };
+    let mut fsw: Vec<u8> = Vec::with_capacity(stmts.len());
     let cacheable = version != 0;
     let mut ins_addrs: Vec<Option<i64>> = Vec::with_capacity(stmts.len());
     let mut argless_calls = Vec::new();
@@ -808,6 +881,7 @@ fn scan_block(
             ins_addrs.push(None);
             assign_dsts.push(None);
             has_call.push(false);
+            fsw.push(0);
             continue;
         };
         let guard = cell.borrow();
@@ -815,8 +889,10 @@ fn scan_block(
         ins_addrs.push(stmt.header.tags.ins_addr);
         stmt_defs(py, &mut raw, stmt_idx, stmt)?;
         uses.has_call = false;
+        uses.fsw = 0;
         uses.stmt(stmt_idx, stmt, true);
         has_call.push(uses.has_call);
+        fsw.push(uses.fsw);
         let mut assign_dst = None;
         if let StmtInner::Assignment { dst, src } = &stmt.inner
             && let ExprInner::VirtualVariable {
@@ -841,6 +917,12 @@ fn scan_block(
     }
     raw.vvar_uses = uses.vvar_uses;
     raw.tmp_uses = uses.tmp_uses;
+    let fsw_source = fsw.iter().any(|f| f & FSW_SOURCE != 0);
+    let fsw_stmts = if fsw_source {
+        fsw_reaching_stmts(fsw, &raw)
+    } else {
+        Vec::new()
+    };
 
     // group tmp uses by (tmp_idx, bits), first-use order, like the ``defaultdict(set)`` of the Python collector
     let mut tmp_use_groups: Vec<((i64, u32), Vec<TmpSite>)> = Vec::new();
@@ -868,9 +950,56 @@ fn scan_block(
             assign_dsts,
             has_call,
             dirty_dsts,
+            fsw_source,
+            fsw_stmts,
         },
         cacheable,
     ))
+}
+
+/// The statements of a block with an ``FSW_SOURCE`` expression that have an expression which can reach a source
+/// through the definitions of the block. A statement with a ``Load`` or with nested statements counts as well.
+fn fsw_reaching_stmts(mut fsw: Vec<u8>, raw: &Raw) -> Vec<bool> {
+    let mut vvar_def_stmts: HashMap<i64, Vec<usize>> = HashMap::new();
+    for site in &raw.vvar_defs {
+        vvar_def_stmts
+            .entry(site.varid)
+            .or_default()
+            .push(site.stmt_idx);
+    }
+    let mut tmp_def_stmts: HashMap<i64, Vec<usize>> = HashMap::new();
+    for (tmp_idx, _, stmt_idx) in &raw.tmp_defs {
+        tmp_def_stmts.entry(*tmp_idx).or_default().push(*stmt_idx);
+    }
+    // (statement of the use, statements of the definitions)
+    let mut edges: Vec<(usize, &Vec<usize>)> = Vec::new();
+    for site in &raw.vvar_uses {
+        if let Some(defs) = vvar_def_stmts.get(&site.varid) {
+            edges.push((site.stmt_idx, defs));
+        }
+    }
+    for site in &raw.tmp_uses {
+        if let Some(defs) = tmp_def_stmts.get(&site.tmp_idx) {
+            edges.push((site.stmt_idx, defs));
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (use_stmt, defs) in &edges {
+            let Some(&old) = fsw.get(*use_stmt) else {
+                continue;
+            };
+            let new = defs
+                .iter()
+                .fold(old, |acc, d| acc | fsw.get(*d).copied().unwrap_or(0));
+            if new != old {
+                fsw[*use_stmt] = new;
+                changed = true;
+            }
+        }
+    }
+    fsw.iter().map(|f| *f != 0).collect()
 }
 
 /// The block's current def/use lists: the memo when the statements list is unchanged, else a fresh scan.
@@ -1670,6 +1799,32 @@ pub fn block_tmp_defs_uses<'py>(
 }
 
 /// Whether the block's memoized def/use lists are present and still valid (test hook).
+/// The statements of a block that ``X87CmpF`` may optimize, from the block's memoized def/use sites. None if it may
+/// not optimize any statement.
+#[pyfunction]
+pub fn block_fsw_stmts<'py>(block: &Bound<'py, Block>) -> PyResult<Option<Bound<'py, PyList>>> {
+    let du = block_defuse(block)?;
+    if du.fsw_stmts.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(PyList::new(block.py(), du.fsw_stmts.iter().copied())?))
+}
+
+/// Whether any of the blocks has an expression that ``X87CmpF`` may optimize.
+#[pyfunction]
+pub fn blocks_have_fsw_source(blocks: &Bound<'_, PyAny>) -> PyResult<bool> {
+    for item in blocks.try_iter()? {
+        let item = item?;
+        let block = item
+            .cast::<Block>()
+            .map_err(|_| PyTypeError::new_err("expected Block"))?;
+        if block_defuse(block)?.fsw_source {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 #[pyfunction]
 pub fn block_defuse_is_cached(block: &Bound<'_, Block>) -> bool {
     let py = block.py();

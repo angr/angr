@@ -64,6 +64,7 @@ from angr.analyses.decompiler.peephole_optimizations.sse_scalar_lowering import 
 )
 from angr.analyses.decompiler.peephole_optimizations.sse_vector_lane_lowering import SSEVectorLaneLowering
 from angr.analyses.decompiler.structured_codegen.c import _float32_repr
+from angr.analyses.decompiler.utils import peephole_optimize_exprs
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.analyses.decompiler.x87_fsw import (
     CMPF_OUTCOMES,
@@ -73,6 +74,7 @@ from angr.analyses.decompiler.x87_fsw import (
     evaluate_over_fsw,
     lower_cmpf_value,
 )
+from angr.rustylib.ailment import block_fsw_stmts  # pylint:disable=import-error
 from angr.sim_type import SimTypeFloat, SimTypeFunction
 from angr.utils.ail import BlockDefs
 
@@ -1743,6 +1745,62 @@ class TestFswReach(unittest.TestCase):
         assert isinstance(result, BinaryOp) and result.op == BinaryOpKind.CmpEQF, result
         assert result.operands[0].likes(a) and result.operands[1].likes(b)
         assert opt.optimize(integer_test, stmt_idx=6, block=block, block_defs=defs) is None
+
+
+class TestX87CmpFStmtGates(unittest.TestCase):
+    """The expression walker only calls X87CmpF on the statements that can reach a source of the evaluator."""
+
+    @staticmethod
+    def _vv(varid: int, bits: int = 32) -> VirtualVariable:
+        return VirtualVariable(None, varid, bits, category=VirtualVariableCategory.REGISTER, oident=16)
+
+    def _block(self, with_cmpf: bool) -> Block:
+        a, b = self._vv(100, 64), self._vv(101, 64)
+        addr = self._vv(102)
+        src = BinaryOp(None, BinaryOpKind.CmpF if with_cmpf else BinaryOpKind.Xor, [a, b], False, bits=32)
+        stmts: list[Statement] = [
+            Assignment(None, self._vv(0), BinaryOp(None, BinaryOpKind.Add, [addr, Const(None, 1, 32)], False)),
+            Assignment(None, self._vv(1), src),
+            Assignment(
+                None, self._vv(2), BinaryOp(None, BinaryOpKind.And, [self._vv(1), Const(None, 0x45, 32)], False)
+            ),
+            Assignment(None, self._vv(3), BinaryOp(None, BinaryOpKind.And, [self._vv(0), Const(None, 1, 32)], False)),
+            Store(None, addr, self._vv(2), 4, "Iend_LE"),
+            Assignment(None, self._vv(4), Load(None, addr, 4, "Iend_LE")),
+            Assignment(None, self._vv(5), BinaryOp(None, BinaryOpKind.And, [self._vv(4), Const(None, 1, 32)], False)),
+        ]
+        return Block(0x400000, 14, statements=stmts)
+
+    def test_stmts_of_a_block(self):
+        opt = X87CmpF(None, None, Manager())
+        block = self._block(with_cmpf=True)
+        gates = opt.stmts_to_optimize(block, BlockDefs(block.statements))
+        assert list(gates) == [False, True, True, False, True, True, True]
+
+        block = self._block(with_cmpf=False)
+        assert not opt.stmts_to_optimize(block, BlockDefs(block.statements))
+
+    def test_c2_bool_is_a_source(self):
+        cond = BinaryOp(None, BinaryOpKind.CmpLT, [self._vv(0), self._vv(1)], False, bits=1)
+        for op, amount in ((BinaryOpKind.Mul, 0x400), (BinaryOpKind.Shl, 10)):
+            shifted = BinaryOp(None, op, [Convert(None, 1, 32, False, cond), Const(None, amount, 32)], False, bits=32)
+            block = Block(0x400000, 4, statements=[Assignment(None, self._vv(2), shifted)])
+            assert block_fsw_stmts(block) == [True]
+
+    def test_walker_skips_gated_statements(self):
+        calls: list[int] = []
+
+        class _Recorder(X87CmpF):
+            __slots__ = ()
+
+            def optimize(self, expr, *, stmt_idx=None, **kwargs):  # type: ignore
+                calls.append(stmt_idx)
+
+        for with_cmpf, expected in ((True, [2, 6]), (False, [])):
+            calls.clear()
+            block = self._block(with_cmpf)
+            assert peephole_optimize_exprs(block, [_Recorder(None, None, Manager())]) is False
+            assert calls == expected
 
 
 class TestFswEvaluatorTmpCopies(unittest.TestCase):

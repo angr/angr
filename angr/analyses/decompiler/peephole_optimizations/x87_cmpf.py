@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from angr.ailment.block import Block
 from angr.ailment.expression import (
     ITE,
@@ -26,6 +28,7 @@ from angr.analyses.decompiler.x87_fsw import (
     fsw_predicate,
     store_forwarder,
 )
+from angr.rustylib.ailment import block_fsw_stmts  # pylint:disable=import-error
 from angr.utils.ail import BlockDefs
 
 from .base import PeepholeOptimizationExprBase
@@ -66,6 +69,10 @@ class X87CmpF(PeepholeOptimizationExprBase):
         UnaryOpKind.IsNaN,
         UnaryOpKind.Not,
     )
+    gates_stmts = True
+
+    def stmts_to_optimize(self, block: Block, block_defs: BlockDefs) -> Sequence[bool]:
+        return block_fsw_stmts(block) or ()
 
     def optimize(
         self,

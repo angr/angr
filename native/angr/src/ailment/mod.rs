@@ -87,6 +87,8 @@ pub fn ailment(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ssa::collect_uses_defs, m)?)?;
     m.add_function(wrap_pyfunction!(ssa::block_defuse_is_cached, m)?)?;
     m.add_function(wrap_pyfunction!(ssa::block_tmp_defs_uses, m)?)?;
+    m.add_function(wrap_pyfunction!(ssa::block_fsw_stmts, m)?)?;
+    m.add_function(wrap_pyfunction!(ssa::blocks_have_fsw_source, m)?)?;
     m.add_class::<ssa::UsesDefs>()?;
 
     // Manager.
