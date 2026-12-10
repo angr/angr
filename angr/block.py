@@ -294,11 +294,7 @@ class Block(Serializable):
         if byte_string is None:
             if backup_state is not None:
                 buffer, _, offset = self._vex_engine._load_bytes(addr - thumb, size, state=backup_state)
-                self._bytes = buffer[offset:]
-                if type(self._bytes) is memoryview:
-                    self._bytes = bytes(self._bytes)
-                elif type(self._bytes) is not bytes:
-                    self._bytes = bytes(pyvex.ffi.buffer(self._bytes, size))  # type: ignore
+                self._bytes = bytes(memoryview(buffer)[offset : offset + size])
             else:
                 self._bytes = None
         elif type(byte_string) is bytes:
@@ -309,7 +305,7 @@ class Block(Serializable):
         else:
             # Convert bytestring to a str
             # size will ALWAYS be known at this point
-            self._bytes = bytes(pyvex.ffi.buffer(byte_string, self.size))  # type: ignore
+            self._bytes = bytes(memoryview(byte_string)[: self.size])
 
     def _parse_vex_info(self, vex_block):
         if vex_block is not None:
