@@ -2,59 +2,17 @@
 from __future__ import annotations
 
 import glob
-import importlib
-import importlib.resources
 import importlib.util
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import setuptools_rust
-from setuptools import Command, setup
+from setuptools import setup
 from setuptools.command.build import build as st_build
 from setuptools.command.develop import develop as st_develop
 from setuptools.errors import LibError
-
-UNICORNLIB_BUILD_DIR = os.path.join("build", "unicornlib")
-
-
-def build_unicornlib():
-    try:
-        pyvex_file = importlib.import_module("pyvex").__file__
-    except ImportError as e:
-        raise LibError("You must install pyvex before building angr") from e
-    # importlib.resources.files() returns a MultiplexedPath for editable
-    # installs, whose str() is not a filesystem path; resolve via the
-    # imported package's location instead.
-    if pyvex_file is None:
-        raise LibError("Cannot locate pyvex on disk; is it installed as a namespace package?")
-    pyvex_dir = Path(pyvex_file).resolve().parent
-
-    root = Path(__file__).resolve().parent
-    build_dir = root / UNICORNLIB_BUILD_DIR
-    # Multi-config generators take the configuration at build time, single-config ones at configure time; pass both.
-    config = "Debug" if os.environ.get("DEBUG") else "Release"
-    cmds = (
-        [
-            "cmake",
-            "-S",
-            str(root / "native" / "unicornlib"),
-            "-B",
-            str(build_dir),
-            f"-DCMAKE_BUILD_TYPE={config}",
-            f"-DPYVEX_INCLUDE_PATH={(pyvex_dir / 'include').as_posix()}",
-            f"-DPYVEX_LIB_PATH={(pyvex_dir / 'lib').as_posix()}",
-        ],
-        ["cmake", "--build", str(build_dir), "--config", config],
-        ["cmake", "--install", str(build_dir), "--config", config, "--prefix", str(root / "angr")],
-    )
-    try:
-        for cmd in cmds:
-            subprocess.run(cmd, check=True)
-    except subprocess.CalledProcessError as err:
-        raise LibError("Error while building unicornlib: " + str(err)) from err
 
 
 def z3_loader():
@@ -128,12 +86,6 @@ def build_protos():
         raise LibError("Error while generating protobuf modules: " + str(err)) from err
 
 
-def clean_unicornlib():
-    shutil.rmtree(UNICORNLIB_BUILD_DIR, ignore_errors=True)
-    for fname in glob.glob("angr/unicornlib.*"):
-        os.unlink(fname)
-
-
 class build_rust(setuptools_rust.build_rust):
     def run(self):
         configure_z3()
@@ -143,33 +95,18 @@ class build_rust(setuptools_rust.build_rust):
 class build(st_build):
     def run(self, *args):
         self.execute(build_protos, (), msg="Generating protobuf modules")
-        self.execute(build_unicornlib, (), msg="Building unicornlib")
         super().run(*args)
-
-
-class clean(Command):
-    user_options = []
-
-    def initialize_options(self):
-        pass
-
-    def finalize_options(self):
-        pass
-
-    def run(self):
-        self.execute(clean_unicornlib, (), msg="Cleaning unicornlib")
 
 
 class develop(st_develop):
     def run(self):
-        self.run_command("build")
+        self.execute(build_protos, (), msg="Generating protobuf modules")
         super().run()
 
 
 cmdclass = {
     "build": build,
     "build_rust": build_rust,
-    "clean_unicornlib": clean,
     "develop": develop,
 }
 
@@ -179,7 +116,7 @@ try:
 
     class editable_wheel(st_editable_wheel):
         def run(self):
-            self.run_command("build")
+            self.execute(build_protos, (), msg="Generating protobuf modules")
             super().run()
 
     cmdclass["editable_wheel"] = editable_wheel
