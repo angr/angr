@@ -888,6 +888,33 @@ class TestUnicorn(unittest.TestCase):
         rflags = successor.solver.eval_one(successor.regs.rax, extra_constraints=[x == 0])
         assert rflags & 0x240000 == 0x240000
 
+    def test_map_page_by_copy(self):
+        """
+        A page whose symbolic bitmap is read-only cannot be mapped into unicorn directly; it is copied in, and what
+        unicorn writes to it is synced back afterwards.
+        """
+
+        p = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        s = p.factory.full_init_state(add_options=so.unicorn, stdin=b"username\nSOSNEAKY\n")
+        concrete_load = type(s.memory).concrete_load
+        copied_pages = 0
+
+        def readonly_load(memory, addr, size, writing=False, **kwargs):
+            result = concrete_load(memory, addr, size, writing=writing, **kwargs)
+            if not kwargs.get("with_bitmap"):
+                return result
+            nonlocal copied_pages
+            copied_pages += 1
+            data, bitmap = result
+            return memoryview(bytes(data)), memoryview(bytes(bitmap))
+
+        with mock.patch.object(type(s.memory), "concrete_load", readonly_load):
+            simgr = p.factory.simulation_manager(s).run()
+
+        assert copied_pages > 0
+        assert any("Unicorn" in description for description in simgr.one_deadended.history.descriptions)
+        assert b"Welcome to the admin console, trusted user!" in simgr.one_deadended.posix.dumps(1)
+
     def test_vex_archinfo_ctypes_mirror_matches_native(self):
         """
         The ctypes mirror of VexArchInfo is passed by value into unicornlib, which lifts with it. If it

@@ -1185,7 +1185,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
 
             l.info("mmap [%#x, %#x] because %d", page_addr, page_addr + 0xFFF, access)
             try:
-                self._map_one_page(uc, page_addr)
+                self._map_one_page(page_addr)
             except SegfaultError:
                 # this is the unicorn segfault error. idk why this would show up
                 _UC_NATIVE.stop(self._uc_state, STOP.STOP_SEGFAULT)
@@ -1208,7 +1208,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
 
         return True
 
-    def _map_one_page(self, _uc, addr):
+    def _map_one_page(self, addr):
         # allow any SimMemory errors to propagate upward. they will be caught immediately above
         perm = self.state.memory.permissions(addr)
 
@@ -1230,14 +1230,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         if bitmap.readonly:
             # old-style mapping, do it via copy
             self.uc.mem_map(addr, 0x1000, perm)
-            # huge hack. why doesn't ctypes let you pass memoryview as void*?
-            _uc.uc_mem_write(
-                self.uc._uch,
-                addr,
-                ctypes.cast(int(ffi.cast("uint64_t", ffi.from_buffer(data))), ctypes.c_void_p),
-                len(data),
-            )
-            # self.uc.mem_write(addr, data)
+            self.uc.mem_write(addr, bytes(data))
             self._mapped += 1
             _UC_NATIVE.activate_page(self._uc_state, addr, int(ffi.cast("uint64_t", ffi.from_buffer(bitmap))), None)
         else:
