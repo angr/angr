@@ -55,6 +55,10 @@ from angr.knowledge_plugins.key_definitions import atoms
 from angr.knowledge_plugins.key_definitions.constants import OP_BEFORE
 from angr.knowledge_plugins.key_definitions.definition import Definition
 from angr.knowledge_plugins.propagations.states import Equivalence
+from angr.rustylib.ailment import (  # pylint:disable=import-error
+    block_has_ccalls,
+    block_has_dirty_or_reinterpret,
+)
 from angr.sim_variable import SimMemoryVariable, SimStackVariable, SimVariable
 from angr.utils.ail import (
     HasExprWalker,
@@ -2877,6 +2881,8 @@ class AILSimplifier(Analysis):
         rewriter_cls = CCALL_REWRITERS.get(self.project.arch.name, None)
         if rewriter_cls is None:
             return False
+        if not any(block_has_ccalls(self.blocks.get(node, node)) for node in self.func_graph.nodes()):
+            return False
 
         walker = AILBlockRewriter(update_block=False)
 
@@ -2956,6 +2962,8 @@ class AILSimplifier(Analysis):
     def _rewrite_dirty_calls(self):
         rewriter_cls = DIRTY_REWRITERS.get(self.project.arch.name, None)
         if rewriter_cls is None:
+            return False
+        if not any(block_has_dirty_or_reinterpret(self.blocks.get(node, node)) for node in self.func_graph.nodes()):
             return False
 
         walker = AILBlockRewriter(update_block=False)
