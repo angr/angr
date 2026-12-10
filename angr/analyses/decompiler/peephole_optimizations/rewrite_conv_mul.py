@@ -14,6 +14,7 @@ class RewriteConvMul(PeepholeOptimizationExprBase):
 
     NAME = "Rewrite Conv Mul"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.Mul,)
 
     # Conv(64->32, (Conv(32->64, expr) * N<64>)) * N<32>)
     # => Conv(64->32, (Conv(32->64, expr) * N<64>) * Conv(32->64,N<32>))

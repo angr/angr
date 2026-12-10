@@ -40,6 +40,18 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
 
     NAME = "Remove or rewrite redundant conversions around binary operators"
     expr_classes = (BinaryOp, Convert)
+    expr_ops = (
+        BinaryOpKind.And,
+        BinaryOpKind.Add,
+        BinaryOpKind.Sub,
+        BinaryOpKind.CmpEQ,
+        BinaryOpKind.CmpNE,
+        BinaryOpKind.CmpLT,
+        BinaryOpKind.CmpLE,
+        BinaryOpKind.CmpGT,
+        BinaryOpKind.CmpGE,
+        *_FP_CMP_OPS,
+    )
 
     def optimize(self, expr: BinaryOp | Convert, **kwargs):
         if isinstance(expr, BinaryOp):

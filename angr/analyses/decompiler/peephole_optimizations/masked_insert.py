@@ -71,6 +71,7 @@ class SimplifyMaskedInsert(PeepholeOptimizationExprBase):
 
     NAME = "Simplify masked reads of Insert"
     expr_classes = (BinaryOp, Extract, Convert)
+    expr_ops = (BinaryOpKind.And,)
 
     def optimize(self, expr: BinaryOp | Extract | Convert, **kwargs):
         if isinstance(expr, BinaryOp):

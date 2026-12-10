@@ -31,6 +31,7 @@ class SbbMaskToITE(PeepholeOptimizationExprBase):
 
     NAME = "Branchless carry-mask select to ITE"
     expr_classes = (BinaryOp, ITE)
+    expr_ops = (BinaryOpKind.CmpLT, BinaryOpKind.And, BinaryOpKind.Add, BinaryOpKind.Sub)
 
     def optimize(self, expr: BinaryOp | ITE, **kwargs):
         if isinstance(expr, ITE):

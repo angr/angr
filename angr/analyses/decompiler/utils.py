@@ -1097,6 +1097,26 @@ class _PeepholeExprsWalker(ailment.AILBlockRewriter):
                 for tag in tags:
                     self.expr_opts_by_kind.setdefault(tag, []).append(expr_opt)
 
+        # Optimizers of `BinaryOp` and `UnaryOp` expressions by operator. The None key holds the optimizers of the
+        # operators that no optimizer lists in `expr_ops`.
+        self.expr_opts_by_kind_and_op: dict[
+            ailment.ExpressionKind,
+            dict[ailment.BinaryOpKind | ailment.UnaryOpKind | None, list[PeepholeOptimizationExprBase]],
+        ] = {}
+        for kind, op_cls in (
+            (ailment.ExpressionKind.BinaryOp, ailment.BinaryOpKind),
+            (ailment.ExpressionKind.UnaryOp, ailment.UnaryOpKind),
+        ):
+            kind_opts = self.expr_opts_by_kind.get(kind, [])
+            ops: set[ailment.BinaryOpKind | ailment.UnaryOpKind | None] = {None}
+            for expr_opt in kind_opts:
+                if expr_opt.expr_ops is not None:
+                    ops.update(op for op in expr_opt.expr_ops if isinstance(op, op_cls))
+            self.expr_opts_by_kind_and_op[kind] = {
+                op: [expr_opt for expr_opt in kind_opts if expr_opt.expr_ops is None or op in expr_opt.expr_ops]
+                for op in ops
+            }
+
         super().__init__(*args, **kwargs)
 
     def reset(self) -> None:
@@ -1136,7 +1156,14 @@ class _PeepholeExprsWalker(ailment.AILBlockRewriter):
         redo = True
         while redo:
             redo = False
-            expr_opts = self.expr_opts_by_kind.get(expr.pykind)
+            pykind = expr.pykind
+            opts_by_op = self.expr_opts_by_kind_and_op.get(pykind)
+            if opts_by_op is None:
+                expr_opts = self.expr_opts_by_kind.get(pykind)
+            else:
+                expr_opts = opts_by_op.get(expr.op)  # type: ignore
+                if expr_opts is None:
+                    expr_opts = opts_by_op[None]
             if not expr_opts:
                 break
             for expr_opt in expr_opts:

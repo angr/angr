@@ -17,6 +17,7 @@ class BitwiseOrToLogicalOr(PeepholeOptimizationExprBase):
 
     NAME = "(a | b) == 0 => (a == 0) && (b == 0) ; (a | b) != 0 => (a != 0) || (b != 0)"
     expr_classes = (BinaryOp,)  # all expressions are allowed
+    expr_ops = (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if (

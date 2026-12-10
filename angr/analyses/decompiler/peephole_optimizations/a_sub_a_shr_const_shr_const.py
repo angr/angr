@@ -15,6 +15,7 @@ class ASubAShrConstShrConst(PeepholeOptimizationExprBase):
 
     NAME = "(a - (a >> 31)) >> N => a / 2 ** N (signed)"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.Sar,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if (

@@ -15,6 +15,7 @@ class ModuloSimplifier(PeepholeOptimizationExprBase):
 
     NAME = "a - (a / N) * N => a % N"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.Sub,)
 
     def optimize(  # pylint:disable=unused-argument
         self, expr: BinaryOp, stmt_idx: int | None = None, block=None, **kwargs

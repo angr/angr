@@ -10,6 +10,7 @@ class ASubASubN(PeepholeOptimizationExprBase):
 
     NAME = "expr - (expr - N) => N"
     expr_classes = (BinaryOp,)  # all expressions are allowed
+    expr_ops = (BinaryOpKind.Sub,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         # Sub(A, Sub(A, N)) ==> N

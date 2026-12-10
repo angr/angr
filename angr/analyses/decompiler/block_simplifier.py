@@ -97,7 +97,7 @@ class PeepholeOptimizationBundle:
             ]
 
         args = (project, kb, ail_manager, func_addr, preserve_vvar_ids, type_hints)
-        self.expr_opts = [cls(*args) for cls in expr_classes]
+        self.expr_opts = [cls(*args) for cls in expr_classes if project is None or cls.supports_arch(project.arch)]
         self.stmt_opts = [cls(*args) for cls in stmt_classes]
         self.multistmt_opts = [cls(*args) for cls in multistmt_classes]
         self.stmt_opts_by_kind = build_stmt_opts_by_kind(self.stmt_opts)

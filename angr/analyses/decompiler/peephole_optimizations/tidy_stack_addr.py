@@ -20,6 +20,7 @@ class TidyStackAddr(PeepholeOptimizationExprBase):
 
     NAME = "Tidy stack addresses"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.Add, BinaryOpKind.Sub, BinaryOpKind.And)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if expr.op in (BinaryOpKind.Add, BinaryOpKind.Sub):

@@ -10,6 +10,7 @@ class BasePointerOffsetAndMask(PeepholeOptimizationExprBase):
 
     NAME = "Ptr & mask => Ptr"
     expr_classes = (BinaryOp,)  # all expressions are allowed
+    expr_ops = (BinaryOpKind.And,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if (

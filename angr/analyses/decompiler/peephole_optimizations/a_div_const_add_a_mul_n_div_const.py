@@ -10,6 +10,7 @@ class ADivConstAddAMulNDivConst(PeepholeOptimizationExprBase):
 
     NAME = "a / N0 + (a * N1) / N0 => a * (N1 + 1) / N0"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.Add,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if expr.op == BinaryOpKind.Add and len(expr.operands) == 2:

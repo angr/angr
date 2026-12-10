@@ -14,6 +14,7 @@ class CoalesceAdjacentShiftRights(PeepholeOptimizationExprBase):
 
     NAME = "Coalesce adjacent shr/sars"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.Shr, BinaryOpKind.Sar)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         # this peephole optimization is probably incorrect...

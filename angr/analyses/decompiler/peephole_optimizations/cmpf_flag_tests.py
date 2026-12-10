@@ -49,6 +49,7 @@ class CmpFFlagTests(PeepholeOptimizationExprBase):
 
     NAME = "Rewrite flag tests on CmpF into float comparisons"
     expr_classes = (BinaryOp, Convert)
+    expr_ops = (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)
 
     def optimize(self, expr: BinaryOp | Convert, **kwargs):
         if isinstance(expr, BinaryOp):

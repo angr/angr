@@ -63,6 +63,14 @@ class X87CmpF(PeepholeOptimizationExprBase):
 
     NAME = "Simplifying CmpF on x87"
     expr_classes = (BinaryOp, ITE, UnaryOp)
+    expr_ops = (
+        *_GUARD_CHAIN_OPS,
+        BinaryOpKind.CmpUN,
+        BinaryOpKind.CmpEQ,
+        BinaryOpKind.CmpNE,
+        UnaryOpKind.IsNaN,
+        UnaryOpKind.Not,
+    )
 
     def optimize(
         self,

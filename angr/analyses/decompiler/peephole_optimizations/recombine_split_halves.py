@@ -28,6 +28,7 @@ class RecombineSplitHalves(PeepholeOptimizationExprBase):
 
     NAME = "(a & mask) | ((a >> N) << N) => a"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.Or, BinaryOpKind.Add)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if expr.op not in (BinaryOpKind.Or, BinaryOpKind.Add) or len(expr.operands) != 2:

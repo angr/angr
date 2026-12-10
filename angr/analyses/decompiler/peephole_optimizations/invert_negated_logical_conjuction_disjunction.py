@@ -14,6 +14,7 @@ class InvertNegatedLogicalConjunctionsAndDisjunctions(PeepholeOptimizationExprBa
 
     NAME = "!(A && B) => A || B; !(A || B) => A && B"
     expr_classes = (UnaryOp,)  # all expressions are allowed
+    expr_ops = (UnaryOpKind.Not,)
 
     def optimize(self, expr: UnaryOp, **kwargs):
         if expr.op == UnaryOpKind.Not and isinstance(expr.operand, BinaryOp):

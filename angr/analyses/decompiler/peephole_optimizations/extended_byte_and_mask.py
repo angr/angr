@@ -16,6 +16,7 @@ class ExtendedByteAndMask(PeepholeOptimizationExprBase):
 
     NAME = "extended byte & 0xff..ff => extended byte"
     expr_classes = (BinaryOp,)  # all expressions are allowed
+    expr_ops = (BinaryOpKind.And,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if expr.op == BinaryOpKind.And and isinstance(expr.operands[1], Const):

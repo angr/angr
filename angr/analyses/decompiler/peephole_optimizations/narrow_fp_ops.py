@@ -39,6 +39,7 @@ class NarrowFPOperations(PeepholeOptimizationExprBase):
 
     NAME = "Narrow FP operations with promoted float operands"
     expr_classes = (BinaryOp,)
+    expr_ops = tuple(FLOAT_OPS)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if expr.op not in FLOAT_OPS or len(expr.operands) != 2:

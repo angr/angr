@@ -14,6 +14,7 @@ class SignBitTest(PeepholeOptimizationExprBase):
 
     NAME = "(x >> (n-1)) & 1 != 0 => x < 0"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if expr.op not in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE}:
