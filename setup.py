@@ -17,51 +17,44 @@ from setuptools.command.build import build as st_build
 from setuptools.command.develop import develop as st_develop
 from setuptools.errors import LibError
 
-if sys.platform == "darwin":
-    library_file = "unicornlib.dylib"
-elif sys.platform in ("win32", "cygwin"):
-    library_file = "unicornlib.dll"
-else:
-    library_file = "unicornlib.so"
+UNICORNLIB_BUILD_DIR = os.path.join("build", "unicornlib")
 
 
 def build_unicornlib():
     try:
-        importlib.import_module("pyvex")
+        pyvex_file = importlib.import_module("pyvex").__file__
     except ImportError as e:
         raise LibError("You must install pyvex before building angr") from e
+    # importlib.resources.files() returns a MultiplexedPath for editable
+    # installs, whose str() is not a filesystem path; resolve via the
+    # imported package's location instead.
+    if pyvex_file is None:
+        raise LibError("Cannot locate pyvex on disk; is it installed as a namespace package?")
+    pyvex_dir = Path(pyvex_file).resolve().parent
 
-    env = os.environ.copy()
-    env_data = (
-        ("PYVEX_INCLUDE_PATH", "pyvex", "include"),
-        ("PYVEX_LIB_PATH", "pyvex", "lib"),
-        ("PYVEX_LIB_FILE", "pyvex", "lib\\pyvex.lib"),
+    root = Path(__file__).resolve().parent
+    build_dir = root / UNICORNLIB_BUILD_DIR
+    # Multi-config generators take the configuration at build time, single-config ones at configure time; pass both.
+    config = "Debug" if os.environ.get("DEBUG") else "Release"
+    cmds = (
+        [
+            "cmake",
+            "-S",
+            str(root / "native" / "unicornlib"),
+            "-B",
+            str(build_dir),
+            f"-DCMAKE_BUILD_TYPE={config}",
+            f"-DPYVEX_INCLUDE_PATH={(pyvex_dir / 'include').as_posix()}",
+            f"-DPYVEX_LIB_PATH={(pyvex_dir / 'lib').as_posix()}",
+        ],
+        ["cmake", "--build", str(build_dir), "--config", config],
+        ["cmake", "--install", str(build_dir), "--config", config, "--prefix", str(root / "angr")],
     )
-    for var, pkg, fnm in env_data:
-        # importlib.resources.files() returns a MultiplexedPath for editable
-        # installs, whose str() is not a filesystem path; resolve via the
-        # imported package's location instead.
-        pkg_file = importlib.import_module(pkg).__file__
-        if pkg_file is None:
-            raise LibError(f"Cannot locate {pkg} on disk; is it installed as a namespace package?")
-        env[var] = os.path.join(os.path.dirname(pkg_file), *fnm.split("\\"))
-
-    if sys.platform == "win32":
-        cmd = ["nmake", "/f", "Makefile-win"]
-    elif shutil.which("gmake") is not None:
-        cmd = ["gmake"]
-    else:
-        cmd = ["make"]
     try:
-        subprocess.run(cmd, cwd="native/unicornlib", env=env, check=True)
-    except FileNotFoundError as err:
-        raise LibError("Couldn't find " + cmd[0] + " in PATH") from err
+        for cmd in cmds:
+            subprocess.run(cmd, check=True)
     except subprocess.CalledProcessError as err:
         raise LibError("Error while building unicornlib: " + str(err)) from err
-
-    shutil.rmtree("angr/lib", ignore_errors=True)
-    os.mkdir("angr/lib")
-    shutil.copy(os.path.join("native/unicornlib", library_file), "angr")
 
 
 def z3_loader():
@@ -136,12 +129,8 @@ def build_protos():
 
 
 def clean_unicornlib():
-    oglob = glob.glob("native/*.o")
-    oglob += glob.glob("native/*.obj")
-    oglob += glob.glob("native/*.so")
-    oglob += glob.glob("native/*.dll")
-    oglob += glob.glob("native/*.dylib")
-    for fname in oglob:
+    shutil.rmtree(UNICORNLIB_BUILD_DIR, ignore_errors=True)
+    for fname in glob.glob("angr/unicornlib.*"):
         os.unlink(fname)
 
 
@@ -168,7 +157,7 @@ class clean(Command):
         pass
 
     def run(self):
-        self.execute(clean, (), msg="Cleaning unicornlib")
+        self.execute(clean_unicornlib, (), msg="Cleaning unicornlib")
 
 
 class develop(st_develop):
