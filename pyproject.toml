@@ -6,14 +6,14 @@
 requires = [
     "setuptools>=77.0.0",
     "setuptools-rust",
-    "cmake>=4.0",
+    "scikit-build-core[setuptools]>=1.1",
     "pyvex==10.0.9.dev0",
     "grpcio-tools>=1.80,<1.86",
     "protobuf>=6.31.1,<8",
     "z3-solver==5.4.2.0",
     "pefile; sys_platform == 'win32'",
 ]
-build-backend = "setuptools.build_meta"
+build-backend = "scikit_build_core.setuptools.build_meta"
 
 [project]
 name = "angr"
@@ -116,6 +116,10 @@ version = { attr = "angr.__version__" }
 target = "angr.rustylib"
 path = "native/angr/Cargo.toml"
 debug = false
+
+[tool.scikit-build]
+cmake.source-dir = "native/unicornlib"
+editable.mode = "inplace"
 
 [tool.distutils.bdist_wheel]
 py_limited_api = "cp312"
