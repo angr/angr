@@ -11,7 +11,7 @@
 #define ANGR_UNICORN_API
 #include <unicorn/unicorn.h>
 
-bool simunicorn_setup_imports(char *uc_path) {
+bool simunicorn_setup_imports(const char *uc_path) {
 
 #if defined(__linux__) || defined(__FreeBSD__) || defined(__APPLE__) || defined(__OpenBSD__)
 	void *handle = dlopen(uc_path, RTLD_NOW | RTLD_GLOBAL);

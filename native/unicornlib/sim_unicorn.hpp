@@ -1,6 +1,7 @@
 #ifndef SIM_UNICORN_HPP
 #define SIM_UNICORN_HPP
 
+#include <functional>
 #include <vector>
 #include <unordered_map>
 #include <cstring>
@@ -23,8 +24,6 @@ static const uint32_t MAX_BB_SIZE = 800;
 static const uint8_t MAX_MEM_ACCESS_SIZE = 8;
 
 // The size of the longest register in archinfo's uc_regs for all architectures
-// Must match _MAX_REGISTER_BYTE_SIZE in angr/state_plugins/unicorn_engine.py:
-// the two describe the same struct passed across the FFI boundary.
 // 64 bytes covers the AVX-512 ZMM registers.
 static const uint8_t MAX_REGISTER_BYTE_SIZE = 64;
 
@@ -286,7 +285,7 @@ struct block_details_t {
 	}
 };
 
-// sym_block_details_t and sym_vex_stmt_details_t are used to store data, references to which are returned to state plugin
+// sym_block_details_t and sym_vex_stmt_details_t store the data that is returned to the state plugin
 struct sym_vex_stmt_details_t {
 	int64_t stmt_idx;
 	bool has_memory_dep;
@@ -331,19 +330,6 @@ struct sym_block_details_t {
 		symbolic_stmts.clear();
 		register_values.clear();
 	}
-};
-
-// This struct is used only to return data to the state plugin since ctypes doesn't natively handle
-// C++ STL containers
-struct sym_block_details_ret_t {
-	uint64_t block_addr;
-	uint64_t block_size;
-	int64_t block_trace_ind;
-	bool has_symbolic_exit;
-    sym_vex_stmt_details_t *symbolic_stmts;
-    uint64_t symbolic_stmts_count;
-    register_value_t *register_values;
-    uint64_t register_values_count;
 };
 
 enum stop_t {
@@ -570,12 +556,6 @@ struct mem_write_taint_t {
 	}
 };
 
-struct mem_update_t {
-	address_t address;
-	uint64_t length;
-	struct mem_update_t *next;
-};
-
 struct transmit_record_t {
 	uint32_t fd;
 	void *data;
@@ -638,11 +618,10 @@ class State {
 	address_t unicorn_next_instr_addr;
 
 	// Vector of values from previous memory reads. Serves as archival storage for pointers in details
-	// of symbolic instructions returned via ctypes to Python land.
+	// of symbolic instructions returned to Python land.
 	std::vector<std::vector<memory_value_t>> archived_memory_values;
 
 	// Pointer to memory writes' data passed to Python land
-	mem_update_t *mem_updates_head;
 
 	// Input fd bytes for tracing in unicorn
 	std::unordered_map<uint64_t, fd_data> fd_details;
@@ -801,7 +780,6 @@ class State {
 		std::vector<address_t> bbl_addrs;
 		std::vector<address_t> stack_pointers;
 		std::unordered_set<address_t> executed_pages;
-		std::unordered_set<address_t>::iterator *executed_pages_iterator;
 		uint64_t syscall_count;
 		std::vector<transmit_record_t> transmit_records;
 		uint64_t cur_steps, max_steps;
@@ -861,7 +839,8 @@ class State {
 		bool track_bbls;
 		bool track_stack;
 
-		uc_cb_eventmem_t py_mem_callback;
+		// Asks angr to map the page(s) of an access to unmapped memory; returns whether it did.
+		std::function<bool(uc_mem_type type, uint64_t address, int size, int64_t value)> py_mem_callback;
 
 		// List of floating point operations
 		std::unordered_set<uint64_t> fp_ops_to_avoid;
@@ -883,18 +862,12 @@ class State {
 				}
 				delete[] it->second.dirty;
 			}
-			mem_update_t *next;
-			for (mem_update_t *cur = mem_updates_head; cur; cur = next) {
-				next = cur->next;
-				delete cur;
-			}
 			// normally the state plugin has taken these already, but not if the run was abandoned
 			for (auto &record: transmit_records) {
 				free(record.data);
 			}
 			transmit_records.clear();
 			active_pages.clear();
-			mem_updates_head = NULL;
 			uc_free(saved_regs);
 		}
 
@@ -925,9 +898,9 @@ class State {
 		void page_activate(address_t address, uint8_t *taint, uint8_t *data);
 
 		/*
-		 * record consecutive dirty bit range, return a linked list of ranges
+		 * find the consecutive ranges of dirty bytes, as (address, length) pairs
 		 */
-		mem_update_t *sync();
+		std::vector<std::pair<address_t, uint64_t>> sync();
 
 		/*
 		 * set details of the last block of trace
