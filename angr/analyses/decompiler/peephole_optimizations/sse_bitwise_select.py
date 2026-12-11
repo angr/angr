@@ -12,6 +12,7 @@ This peephole recognizes the pattern and collapses it to an ITE.
 
 from __future__ import annotations
 
+from angr.ailment.block import Block
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
@@ -23,8 +24,8 @@ from angr.ailment.expression import (
     UnaryOpKind,
     VirtualVariable,
 )
-from angr.ailment.statement import Assignment
 from angr.ailment.utils import is_lsb_extract
+from angr.utils.ail import BlockDefs
 
 from .base import PeepholeOptimizationExprBase
 
@@ -38,7 +39,7 @@ class SSEBitwiseSelect(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp, Extract)
     expr_ops = (BinaryOpKind.Or,)
 
-    def optimize(self, expr: BinaryOp | Extract, *, block=None, **kwargs):
+    def optimize(self, expr: BinaryOp | Extract, *, block=None, block_defs: BlockDefs | None = None, **kwargs):
         # Handle Extract(Or(...), N@0) -- the 128-bit blend extracted to 64 bits
         inner = expr
         if isinstance(expr, Extract) and is_lsb_extract(expr):
@@ -54,19 +55,11 @@ class SSEBitwiseSelect(PeepholeOptimizationExprBase):
 
         lhs, rhs = inner.operands
 
-        # VVar definition map for resolving through temporaries. Built only once the Or shape matched: this
-        # optimizer runs on every BinaryOp and Extract, and scanning the block for each would be quadratic.
-        vvar_defs: dict[int, Expression] = {}
-        if block is not None:
-            for stmt in block.statements:
-                if isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable):
-                    vvar_defs[stmt.dst.varid] = stmt.src
-
         # Pattern: (~mask & A) | (B & mask)
         # or: (A & ~mask) | (mask & B)
-        result = self._match_select(lhs, rhs, vvar_defs)
+        result = self._match_select(lhs, rhs, block, block_defs)
         if result is None:
-            result = self._match_select(rhs, lhs, vvar_defs)
+            result = self._match_select(rhs, lhs, block, block_defs)
         if result is None:
             return None
 
@@ -104,13 +97,11 @@ class SSEBitwiseSelect(PeepholeOptimizationExprBase):
         )
 
     @staticmethod
-    def _match_select(arm_a, arm_b, vvar_defs=None):
+    def _match_select(arm_a, arm_b, block: Block | None = None, block_defs: BlockDefs | None = None):
         """Try to match arm_a = (~mask & A), arm_b = (B & mask).
 
         Returns (cond, B, A) if matched, else None.
         """
-        vd = vvar_defs or {}
-
         # arm_a: BitwiseNeg(mask) & A  OR  And(~mask, A)
         neg_mask, val_a = SSEBitwiseSelect._match_negated_and(arm_a)
         if neg_mask is None or val_a is None:
@@ -134,8 +125,10 @@ class SSEBitwiseSelect(PeepholeOptimizationExprBase):
 
         # Resolve the mask through VVar definitions to find the CmpF
         resolved_mask = underlying_mask
-        if isinstance(resolved_mask, VirtualVariable) and resolved_mask.varid in vd:
-            resolved_mask = vd[resolved_mask.varid]
+        if isinstance(resolved_mask, VirtualVariable) and block is not None:
+            vvar_defs = BlockDefs.of(block, block_defs).vvars
+            if resolved_mask.varid in vvar_defs:
+                resolved_mask = vvar_defs[resolved_mask.varid]
 
         cond = SSEBitwiseSelect._extract_cond(resolved_mask)
         if cond is None:
