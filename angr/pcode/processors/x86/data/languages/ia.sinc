@@ -4822,11 +4822,11 @@ define pcodeop serialize;
 @endif
 
 :SHLD rm16,Reg16,imm8 is vexMode=0 & opsize=0; byte=0x0F; byte=0xA4; rm16 & Reg16 ... ; imm8 { local count = imm8 & 0x1f; local tmp = rm16;
-                                           rm16 = (rm16 << count) | (Reg16 >> (16 - count));
-                                           shlflags(tmp,rm16,count); shiftresultflags(rm16,count);}
+                                           local wide:8 = (zext(rm16) << 32) | (zext(Reg16) << 16) | zext(rm16); local moved:8 = wide << count; rm16 = moved(4);
+                                           shlflags(tmp,rm16,count); conditionalAssign(CF, count==0, CF, ((wide >> (48 - count)) & 1) != 0); shiftresultflags(rm16,count);}
 :SHLD rm16,Reg16,CL   is vexMode=0 & opsize=0; byte=0x0F; byte=0xA5; CL & rm16 & Reg16 ...  { local count =   CL & 0x1f; local tmp = rm16;
-                                          rm16 = (rm16 << count) | (Reg16 >> (16 - count));
-                                          shlflags(tmp,rm16,count); shiftresultflags(rm16,count); }
+                                          local wide:8 = (zext(rm16) << 32) | (zext(Reg16) << 16) | zext(rm16); local moved:8 = wide << count; rm16 = moved(4);
+                                          shlflags(tmp,rm16,count); conditionalAssign(CF, count==0, CF, ((wide >> (48 - count)) & 1) != 0); shiftresultflags(rm16,count); }
 :SHLD rm32,Reg32,imm8 is vexMode=0 & opsize=1; byte=0x0F; byte=0xA4; rm32 & check_rm32_dest ... & Reg32 ... ; imm8 { local count = imm8 & 0x1f; local tmp = rm32;
                                            rm32 = (rm32 << count) | (Reg32 >> (32 - count)); build check_rm32_dest;
                                            shlflags(tmp,rm32,count); shiftresultflags(rm32,count); }
@@ -4843,11 +4843,11 @@ define pcodeop serialize;
 @endif
 
 :SHRD rm16,Reg16,imm8 is vexMode=0 & opsize=0; byte=0x0F; byte=0xAC; rm16 & Reg16 ... ; imm8 { local count = imm8 & 0x1f; local tmp = rm16;
-                                           rm16 = (rm16 >> count) | (Reg16 << (16 - count));
-                                           shrdflags(tmp,rm16,count); shiftresultflags(rm16,count); }
+                                           local wide:8 = (zext(rm16) << 32) | (zext(Reg16) << 16) | zext(rm16); local moved:8 = wide >> count; rm16 = moved:2;
+                                           shrdflags(tmp,rm16,count); conditionalAssign(CF, count==0, CF, ((wide >> (count - 1)) & 1) != 0); shiftresultflags(rm16,count); }
 :SHRD rm16,Reg16,CL   is vexMode=0 & opsize=0; byte=0x0F; byte=0xAD; CL & rm16 & Reg16 ...  { local count =   CL & 0x1f; local tmp = rm16;
-                                          rm16 = (rm16 >> count) | (Reg16 << (16 - count));
-                                          shrdflags(tmp,rm16,count); shiftresultflags(rm16,count); }
+                                          local wide:8 = (zext(rm16) << 32) | (zext(Reg16) << 16) | zext(rm16); local moved:8 = wide >> count; rm16 = moved:2;
+                                          shrdflags(tmp,rm16,count); conditionalAssign(CF, count==0, CF, ((wide >> (count - 1)) & 1) != 0); shiftresultflags(rm16,count); }
 :SHRD rm32,Reg32,imm8 is vexMode=0 & opsize=1; byte=0x0F; byte=0xAC; rm32 & check_rm32_dest ... & Reg32 ... ; imm8 { local count = imm8 & 0x1f; local tmp = rm32;
                                            rm32 = (rm32 >> count) | (Reg32 << (32 - count)); build check_rm32_dest;
                                            shrdflags(tmp,rm32,count); shiftresultflags(rm32,count); }
