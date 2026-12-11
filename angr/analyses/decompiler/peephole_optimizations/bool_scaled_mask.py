@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from angr.ailment.expression import (
-    FLOAT_OPS,
     ITE,
     BinaryOp,
     BinaryOpKind,
@@ -11,6 +10,7 @@ from angr.ailment.expression import (
     UnaryOp,
     UnaryOpKind,
 )
+from angr.utils.ail_float import FLOAT_FLAGGED_OPS
 
 from .base import PeepholeOptimizationExprBase
 
@@ -55,7 +55,7 @@ def scaled_bool(expr: Expression, depth: int = 0) -> tuple[Expression, int, bool
         if t == 0 and (k := _log2(f)) is not None and k < expr.bits:
             return expr.cond, k, True
         return None
-    if not isinstance(expr, BinaryOp) or expr.op in FLOAT_OPS:
+    if not isinstance(expr, BinaryOp) or expr.op in FLOAT_FLAGGED_OPS:
         return None
     op0, op1 = expr.operands
     if expr.op == BinaryOpKind.Mul:
@@ -106,7 +106,7 @@ class BoolScaledMask(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op in FLOAT_OPS:
+        if expr.op in FLOAT_FLAGGED_OPS:
             return None
         op0, op1 = expr.operands
         if expr.op == BinaryOpKind.And:

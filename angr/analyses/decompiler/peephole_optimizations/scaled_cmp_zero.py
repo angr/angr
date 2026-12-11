@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from angr.ailment.expression import FLOAT_OPS, BinaryOp, BinaryOpKind, Const
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const
+from angr.utils.ail_float import FLOAT_FLAGGED_OPS
 
 from .base import PeepholeOptimizationExprBase
 from .bool_scaled_mask import _int_const, _log2
@@ -25,7 +26,7 @@ class ScaledCmpZero(PeepholeOptimizationExprBase):
         op0, op1 = expr.operands
         if _int_const(op0) == 0:
             op0, op1 = op1, op0
-        if _int_const(op1) != 0 or not isinstance(op0, BinaryOp) or op0.op in FLOAT_OPS:
+        if _int_const(op1) != 0 or not isinstance(op0, BinaryOp) or op0.op in FLOAT_FLAGGED_OPS:
             return None
         bits = op0.bits
         b = None

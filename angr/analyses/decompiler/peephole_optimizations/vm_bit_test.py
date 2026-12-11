@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from angr.ailment.expression import (
-    FLOAT_OPS,
     ITE,
     BinaryOp,
     BinaryOpKind,
@@ -12,6 +11,7 @@ from angr.ailment.expression import (
     UnaryOpKind,
     VirtualVariable,
 )
+from angr.utils.ail_float import FLOAT_FLAGGED_OPS
 
 from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .bool_scaled_mask import _int_const, _log2
@@ -75,7 +75,7 @@ def bit_of(expr: Expression, j: int, depth: int = 0) -> Bit | None:
         if expr.to_bits > expr.from_bits and not expr.is_signed:
             return 0
         return None
-    if not isinstance(expr, BinaryOp) or expr.op in FLOAT_OPS:
+    if not isinstance(expr, BinaryOp) or expr.op in FLOAT_FLAGGED_OPS:
         return None
     op0, op1 = expr.operands
     if expr.op == BinaryOpKind.Concat:
@@ -192,7 +192,7 @@ def _peel_step(expr: Expression, k: int) -> tuple[Expression, int, bool] | None:
         if expr.from_type == Convert.TYPE_INT and expr.to_type == Convert.TYPE_INT and k < expr.from_bits:
             return expr.operand, k, False
         return None
-    if not isinstance(expr, BinaryOp) or expr.op in FLOAT_OPS or expr.vector_count:
+    if not isinstance(expr, BinaryOp) or expr.op in FLOAT_FLAGGED_OPS or expr.vector_count:
         return None
     op0, op1 = expr.operands
     if expr.op in {BinaryOpKind.Shl, BinaryOpKind.Shr, BinaryOpKind.Mul}:

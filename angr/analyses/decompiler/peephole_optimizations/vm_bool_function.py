@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from angr.ailment.expression import (
-    FLOAT_OPS,
     ITE,
     BinaryOp,
     BinaryOpKind,
@@ -18,6 +17,7 @@ from angr.ailment.expression import (
 )
 from angr.analyses.decompiler.ccall_rewriters.flags_word import FlagsWordBuilder, flags_word_ccall
 from angr.utils.ail import BlockDefs
+from angr.utils.ail_float import FLOAT_FLAGGED_OPS
 
 from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .known_bits import block_defs_resolver, known_bits
@@ -92,7 +92,7 @@ def _position_independent(expr: Expression, depth: int = 0) -> bool:
 
 def _bit_atom(expr: Expression) -> tuple[Expression, int] | None:
     """Return `(x, k)` if `expr` is bit `k` of `x` as an integer, which is `(x & 2**k) >> k` or `(x >> k) & 1`."""
-    if not isinstance(expr, BinaryOp) or expr.op in FLOAT_OPS:
+    if not isinstance(expr, BinaryOp) or expr.op in FLOAT_FLAGGED_OPS:
         return None
     op0, op1 = expr.operands
     if (
@@ -203,7 +203,7 @@ class _Evaluator:
                 flip ^= 1
                 x = x.operand
                 continue
-            if isinstance(x, BinaryOp) and x.op not in FLOAT_OPS:
+            if isinstance(x, BinaryOp) and x.op not in FLOAT_FLAGGED_OPS:
                 op0, op1 = x.operands
                 if x.op in (BinaryOpKind.Or, BinaryOpKind.And) and same_value(op0, op1):
                     x = op0
@@ -366,7 +366,7 @@ class _Evaluator:
         raise _NotOneBool
 
     def _binop(self, expr: BinaryOp, tmps, depth) -> _Result:
-        if expr.op in FLOAT_OPS or expr.vector_count:
+        if expr.op in FLOAT_FLAGGED_OPS or expr.vector_count:
             raise _NotOneBool
         op0, op1 = expr.operands
         a = self.evaluate(op0, tmps, depth + 1)
@@ -439,7 +439,7 @@ class SingleBoolToITE(PeepholeOptimizationExprBase):
             return None
         if (
             expr.bits > 64
-            or (isinstance(expr, (BinaryOp, UnaryOp)) and expr.op in FLOAT_OPS)
+            or (isinstance(expr, (BinaryOp, UnaryOp)) and expr.op in FLOAT_FLAGGED_OPS)
             or _bit_atom(expr) is not None
         ):
             return None

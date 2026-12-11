@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from angr.ailment.expression import (
-    FLOAT_OPS,
     ITE,
     BinaryOp,
     BinaryOpKind,
@@ -16,6 +15,7 @@ from angr.ailment.expression import (
     VirtualVariable,
 )
 from angr.utils.ail import is_side_effect_free
+from angr.utils.ail_float import FLOAT_FLAGGED_OPS
 
 from .and_mask_pruning import _bool_times_const, _pow2_operand, bit_support
 from .base import PeepholeOptimizationExprBase
@@ -84,7 +84,7 @@ def same_value(a: Expression, b: Expression, depth: int = 0) -> bool:
         return True
     if depth > 8 or not (isinstance(a, BinaryOp) and isinstance(b, BinaryOp)) or a.bits != b.bits:
         return False
-    if a.signed != b.signed or a.op in FLOAT_OPS or b.op in FLOAT_OPS:
+    if a.signed != b.signed or a.op in FLOAT_FLAGGED_OPS or b.op in FLOAT_FLAGGED_OPS:
         return False
     a0, a1 = a.operands
     b0, b1 = b.operands
@@ -132,7 +132,7 @@ def _same_through_defs(a: Expression, b: Expression, reader: VVarDefReader, use_
         )
     if not (isinstance(a, BinaryOp) and isinstance(b, BinaryOp)):
         return False
-    if a.signed != b.signed or a.op in FLOAT_OPS or b.op in FLOAT_OPS or a.vector_count or b.vector_count:
+    if a.signed != b.signed or a.op in FLOAT_FLAGGED_OPS or b.op in FLOAT_FLAGGED_OPS or a.vector_count or b.vector_count:
         return False
     a0, a1 = a.operands
     b0, b1 = b.operands
@@ -535,7 +535,7 @@ class ITEConstArms(PeepholeOptimizationExprBase):
         return None
 
     def _optimize_binop(self, expr: BinaryOp, reader: VVarDefReader, use, block_defs=None):
-        if expr.op in FLOAT_OPS:
+        if expr.op in FLOAT_FLAGGED_OPS:
             return None
         op0, op1 = expr.operands
         s0, s1 = self._select(op0, reader, use), self._select(op1, reader, use)

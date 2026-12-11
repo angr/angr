@@ -16,7 +16,8 @@ piece, and `_floor_eq` decides this exactly. We leave a sequence alone when we c
 
 from __future__ import annotations
 
-from angr.ailment.expression import FLOAT_OPS, BinaryOp, BinaryOpKind, Const, Convert, Expression, UnaryOp, UnaryOpKind
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert, Expression, UnaryOp, UnaryOpKind
+from angr.utils.ail_float import FLOAT_FLAGGED_OPS
 
 NEG, ZERO, POS = 0, 1, 2
 
@@ -168,7 +169,7 @@ class _Prover:
                 return None
             f = self.eval(e.operand)
             return None if f is None else self._neg(f)
-        if not isinstance(e, BinaryOp) or e.op in FLOAT_OPS:
+        if not isinstance(e, BinaryOp) or e.op in FLOAT_FLAGGED_OPS:
             return None
         op = e.op
         o0, o1 = e.operands

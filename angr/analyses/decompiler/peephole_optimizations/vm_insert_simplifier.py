@@ -5,7 +5,6 @@ import itertools
 import archinfo
 
 from angr.ailment.expression import (
-    FLOAT_OPS,
     BinaryOp,
     BinaryOpKind,
     Const,
@@ -16,6 +15,7 @@ from angr.ailment.expression import (
     UnaryOp,
     UnaryOpKind,
 )
+from angr.utils.ail_float import FLOAT_FLAGGED_OPS
 
 from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .known_bits import block_defs_resolver, frame_regs, known_bits
@@ -206,7 +206,7 @@ class VMInsertSimplifier(PeepholeOptimizationExprBase):
                     return self.part(expr.value, shift - i_shift, width, depth + 1)
                 if shift + width <= i_shift or i_shift + v_bits <= shift:
                     return self.part(expr.base, shift, width, depth + 1)
-        elif isinstance(expr, BinaryOp) and expr.op not in FLOAT_OPS:
+        elif isinstance(expr, BinaryOp) and expr.op not in FLOAT_FLAGGED_OPS:
             op0, op1 = expr.operands
             amount = _const_int(op1)
             if expr.op in {BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.Xor} and op0.bits == op1.bits == expr.bits:

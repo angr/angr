@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 
 from angr.ailment.expression import (
-    FLOAT_OPS,
     ITE,
     BinaryOp,
     BinaryOpKind,
@@ -20,6 +19,7 @@ from angr.ailment.expression import (
 )
 from angr.analyses.decompiler.ccall_rewriters.flags_word import flag_bits, flags_word_ccall, flags_word_support
 from angr.utils.ail import BlockDefs, GraphVVarDefs
+from angr.utils.ail_float import FLOAT_FLAGGED_OPS
 
 from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .masked_insert import _insert_shift
@@ -118,7 +118,7 @@ def known_bits(
         zb, ob = known_bits(expr.base, resolve, depth + 1, tmps)
         zv, ov = known_bits(expr.value, resolve, depth + 1, tmps)
         return (zb & ~hole) | (zv << shift), (ob & ~hole) | (ov << shift)
-    if isinstance(expr, BinaryOp) and expr.op not in FLOAT_OPS and not expr.vector_count:
+    if isinstance(expr, BinaryOp) and expr.op not in FLOAT_FLAGGED_OPS and not expr.vector_count:
         op0, op1 = expr.operands
         if expr.op == BinaryOpKind.Concat:
             z0, o0 = known_bits(op0, resolve, depth + 1, tmps)

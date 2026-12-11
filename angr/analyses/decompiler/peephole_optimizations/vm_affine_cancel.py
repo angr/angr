@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from angr.ailment.expression import (
-    FLOAT_OPS,
     ITE,
     BinaryOp,
     BinaryOpKind,
@@ -15,6 +14,7 @@ from angr.ailment.expression import (
     VirtualVariable,
 )
 from angr.utils.ail import BlockDefs
+from angr.utils.ail_float import FLOAT_FLAGGED_OPS
 
 from .base import PeepholeOptimizationExprBase, skip_side_effects
 
@@ -141,7 +141,7 @@ def _structure(expr: Expression) -> tuple | None:
         ops = tuple(_structure(op) for op in expr.operands)
         if None in ops:
             return None
-        return ("b", expr.op, expr.bits, expr.signed, expr.op in FLOAT_OPS, *ops)
+        return ("b", expr.op, expr.bits, expr.signed, expr.op in FLOAT_FLAGGED_OPS, *ops)
     if isinstance(expr, UnaryOp):
         op = _structure(expr.operand)
         if op is None:

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from angr.ailment.expression import (
-    FLOAT_OPS,
     BinaryOp,
     BinaryOpKind,
     Const,
@@ -11,6 +10,7 @@ from angr.ailment.expression import (
     UnaryOpKind,
     VirtualVariable,
 )
+from angr.utils.ail_float import FLOAT_FLAGGED_OPS
 
 from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .flags_word_bit import VVarDefReader, _pure_vvars, frame_regs
@@ -122,7 +122,7 @@ class _Linear:
             return _Linear.of(inner).scaled(-1).plus(_Linear(bits, -1))
         if isinstance(e, UnaryOp) and e.op == UnaryOpKind.Neg and e.operand.bits == bits:
             return _Linear.of(e.operand).scaled(-1)
-        if isinstance(e, BinaryOp) and e.op not in FLOAT_OPS and e.operands[0].bits == e.operands[1].bits == bits:
+        if isinstance(e, BinaryOp) and e.op not in FLOAT_FLAGGED_OPS and e.operands[0].bits == e.operands[1].bits == bits:
             if e.op in (BinaryOpKind.Add, BinaryOpKind.Sub):
                 rhs = _Linear.of(e.operands[1])
                 return _Linear.of(e.operands[0]).plus(rhs if e.op == BinaryOpKind.Add else rhs.scaled(-1))
@@ -173,7 +173,7 @@ def _sign_test(e: Expression) -> tuple[Expression, bool] | None:
     ):
         # zext(p) == zext(q) iff p == q
         e = e.operand
-    if not (isinstance(e, BinaryOp) and e.signed and e.op not in FLOAT_OPS):
+    if not (isinstance(e, BinaryOp) and e.signed and e.op not in FLOAT_FLAGGED_OPS):
         return None
     w, c = e.operands
     if e.op in (BinaryOpKind.CmpLT, BinaryOpKind.CmpGE) and _const(c) == 0:
@@ -185,7 +185,7 @@ def _sign_test(e: Expression) -> tuple[Expression, bool] | None:
 
 def _sign_xor(e: BinaryOp) -> tuple[Expression, Expression, bool] | None:
     """Return `(v, w, negated)` when `e` is `(v <s 0) != (w <s 0)` or its negation."""
-    if e.op in FLOAT_OPS:
+    if e.op in FLOAT_FLAGGED_OPS:
         return None
     if e.op in (BinaryOpKind.CmpNE, BinaryOpKind.CmpEQ, BinaryOpKind.Xor) and e.bits == 1:
         p, q = _sign_test(e.operands[0]), _sign_test(e.operands[1])

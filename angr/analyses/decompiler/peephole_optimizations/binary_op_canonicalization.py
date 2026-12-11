@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from angr.ailment.expression import FLOAT_OPS, BinaryOp, BinaryOpKind, Const, UnaryOp, UnaryOpKind
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, UnaryOp, UnaryOpKind
 from angr.utils.ail import is_side_effect_free
+from angr.utils.ail_float import FLOAT_FLAGGED_OPS
 
 from .base import PeepholeOptimizationExprBase
 
@@ -40,7 +41,7 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
 
     @staticmethod
     def _can_reassociate(expr: BinaryOp) -> bool:
-        return expr.bits is not None and expr.op not in FLOAT_OPS and expr.rounding_mode is None
+        return expr.bits is not None and expr.op not in FLOAT_FLAGGED_OPS and expr.rounding_mode is None
 
     @staticmethod
     def _has_same_bits(expr, bits: int) -> bool:

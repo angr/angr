@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from angr.ailment import AILBlockViewer
 from angr.ailment.expression import (
-    FLOAT_OPS,
     ITE,
     BinaryOp,
     BinaryOpKind,
@@ -13,6 +12,7 @@ from angr.ailment.expression import (
     UnaryOpKind,
     VirtualVariable,
 )
+from angr.utils.ail_float import FLOAT_FLAGGED_OPS
 
 from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .bool_scaled_mask import _int_const, _log2
@@ -271,7 +271,7 @@ class _BitReader:
             if c is None:
                 return None
             return c if t.value_int else self._not(c)
-        if not isinstance(expr, BinaryOp) or expr.op in FLOAT_OPS or expr.vector_count:
+        if not isinstance(expr, BinaryOp) or expr.op in FLOAT_FLAGGED_OPS or expr.vector_count:
             return None
         op0, op1 = expr.operands
         op = expr.op
@@ -377,7 +377,7 @@ class FlagsWordBitThroughVVar(PeepholeOptimizationExprBase):
 
     @skip_side_effects
     def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
-        if expr.op in FLOAT_OPS or block_defs is None or block_defs.all_defs is None:
+        if expr.op in FLOAT_FLAGGED_OPS or block_defs is None or block_defs.all_defs is None:
             return None
         if expr.op in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE}:
             use = None if block is None or stmt_idx is None else (block, stmt_idx)
