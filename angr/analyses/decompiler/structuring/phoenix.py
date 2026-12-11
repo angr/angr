@@ -4127,7 +4127,14 @@ class PhoenixStructurer(StructurerBase):
 
         def _pick_edge(edges: list) -> tuple[Any, Any]:
             preferred = [edge for edge in edges if edge not in switch_head_edges]
-            edges = self._order_virtualizable_edges(full_graph, preferred or edges, node_seq)
+            if graph_is_dag:
+                full_graph_nodes_with_preds = nodes_with_preds
+            else:
+                assert isinstance(full_graph, RegionOverlayGraph) and isinstance(acyclic_graph, RegionOverlayGraph)
+                back_edges = acyclic_graph.blacklisted_edges - full_graph.blacklisted_edges
+                full_graph_nodes_with_preds = nodes_with_preds.union(id(dst) for _, dst in back_edges)
+            entry_node = next((nn for nn in full_graph if id(nn) not in full_graph_nodes_with_preds), None)
+            edges = self._order_virtualizable_edges(full_graph, preferred or edges, node_seq, entry_node)
             if dom_graph is full_graph:
                 full_graph_intervals = dominance_intervals
             else:
@@ -4740,9 +4747,13 @@ class PhoenixStructurer(StructurerBase):
         return None
 
     # pylint: disable=unused-argument,no-self-use
-    def _order_virtualizable_edges(self, graph: networkx.DiGraph, edges: list, node_seq: dict[Any, int]) -> list:
+    def _order_virtualizable_edges(
+        self, graph: networkx.DiGraph, edges: list, node_seq: dict[Any, int], entry_node: Any | None
+    ) -> list:
         """
         Returns a list of edges that are ordered by the best edges to virtualize first.
+
+        :param entry_node: The first node of the graph that has no predecessors. None if every node has a predecessor.
         """
         return PhoenixStructurer._chick_order_edges(edges, node_seq)
 
