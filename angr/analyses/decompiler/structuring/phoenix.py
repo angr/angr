@@ -157,6 +157,8 @@ class PhoenixStructurer(StructurerBase):
         self._committed_loop_successors: dict[int, int] = {}
         # The version of the region graph at which every cyclic schema failed. None if no failure is recorded.
         self._cyclic_match_failed_version: int | None = None
+        # The version of the region graph and whether the region graph had a cycle at this version.
+        self._has_cycle_at_version: tuple[int, bool] | None = None
 
         # in reimplementing the core phoenix algorithm from the phoenix decompiler paper, two types of changes were
         # made to the algorithm:
@@ -288,6 +290,16 @@ class PhoenixStructurer(StructurerBase):
                 self._region.manager.rollback(pre_refinement_checkpoint)
 
             self.result = None  # the actual result is in self._region.graph and self._region.graph_with_successors
+
+    def _has_cycle(self) -> bool:
+        version = self._region.manager.version
+        cached = self._has_cycle_at_version
+        if cached is not None and cached[0] == version:
+            assert not self.is_debug or cached[1] == super()._has_cycle(), "The region graph changed at one version"
+            return cached[1]
+        has_cycle = super()._has_cycle()
+        self._has_cycle_at_version = version, has_cycle
+        return has_cycle
 
     def _virtualize_abnormal_entries(self) -> None:
         """
