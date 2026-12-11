@@ -2614,7 +2614,7 @@ with : lockprefx=0 {
 
     ZF = ( rm16 == 0 );
     
-    if ( ZF == 1 ) goto <done>;
+    if ( ZF == 1 ) goto <zero>;
      
 <start>
     if ( ((rm16 >> bitIndex) & 0x0001) != 0 ) goto <done>;
@@ -2623,6 +2623,7 @@ with : lockprefx=0 {
     
 <done>
     Reg16 = bitIndex;
+<zero>
 }                             
 
 #:BSF Reg32,rm32     is vexMode=0 & opsize=1 & byte=0xf; byte=0xbc; rm32 & Reg32 ... & check_Reg32_dest ...      { ZF = rm32 == 0;                 
@@ -2654,7 +2655,7 @@ with : lockprefx=0 {
 
     ZF = ( rm32 == 0 );
     
-    if ( ZF == 1 ) goto <done>;
+    if ( ZF == 1 ) goto <zero>;
      
 <start>
     if ( ((rm32 >> bitIndex) & 0x00000001) != 0 ) goto <done>;
@@ -2664,6 +2665,7 @@ with : lockprefx=0 {
 <done>
     Reg32 = bitIndex;
     build check_Reg32_dest;
+<zero>
 }                             
                             
 @ifdef IA64
@@ -2696,7 +2698,7 @@ with : lockprefx=0 {
 
     ZF = ( rm64 == 0 );
     
-    if ( ZF == 1 ) goto <done>;
+    if ( ZF == 1 ) goto <zero>;
      
 <start>
     if ( ((rm64 >> bitIndex) & 0x0000000000000001) != 0 ) goto <done>;
@@ -2705,6 +2707,7 @@ with : lockprefx=0 {
     
 <done>
     Reg64 = bitIndex;
+<zero>
 }                             
 @endif
 
@@ -2731,7 +2734,7 @@ with : lockprefx=0 {
 
     ZF = ( rm16 == 0 );
     
-    if ( ZF == 1 ) goto <done>;
+    if ( ZF == 1 ) goto <zero>;
      
 <start>
     if ( (rm16 >> bitIndex) != 0 ) goto <done>;
@@ -2740,6 +2743,7 @@ with : lockprefx=0 {
     
 <done>
     Reg16 = bitIndex;
+<zero>
 }                             
 
 #:BSR Reg32,rm32     is vexMode=0 & opsize=1 & byte=0xf; byte=0xbd; rm32 & Reg32 ... & check_Reg32_dest ... { ZF = rm32 == 0;                         
@@ -2771,7 +2775,7 @@ with : lockprefx=0 {
 
     ZF = ( rm32 == 0 );
     
-    if ( ZF == 1 ) goto <done>;
+    if ( ZF == 1 ) goto <zero>;
      
 <start>
     if ( (rm32 >> bitIndex) != 0 ) goto <done>;
@@ -2781,6 +2785,7 @@ with : lockprefx=0 {
 <done>
     Reg32 = bitIndex;
     build check_Reg32_dest;
+<zero>
 }                             
 
 
@@ -2814,7 +2819,7 @@ with : lockprefx=0 {
 
     ZF = ( rm64 == 0 );
     
-    if ( ZF == 1 ) goto <done>;
+    if ( ZF == 1 ) goto <zero>;
      
 <start>
     if ( (rm64 >> bitIndex) != 0 ) goto <done>;
@@ -2823,6 +2828,7 @@ with : lockprefx=0 {
     
 <done>
     Reg64 = bitIndex;
+<zero>
 }                             
 
 @endif
