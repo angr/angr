@@ -8,8 +8,11 @@ import os
 import re
 import unittest
 
+import networkx
+
 import angr
 from angr.ailment import Block, Expr, Stmt
+from angr.ailment.expression import BinaryOpKind, VirtualVariableCategory
 from angr.analyses.decompiler.optimization_passes import LoweredSwitchSimplifier
 from angr.analyses.decompiler.optimization_passes.lowered_switch_simplifier import Case
 from angr.analyses.decompiler.presets import DECOMPILATION_PRESETS
@@ -104,6 +107,16 @@ class _ProbeHarness:
         return self._probe_results.pop(0)
 
 
+class _CascadeGraph:
+    """The cascade checks of LoweredSwitchSimplifier over a given AIL graph."""
+
+    _node_is_copied = staticmethod(LoweredSwitchSimplifier._node_is_copied)
+    _copied_assignments_reach_other_values = LoweredSwitchSimplifier._copied_assignments_reach_other_values
+
+    def __init__(self, graph: networkx.DiGraph):
+        self._graph = graph
+
+
 class TestLoweredSwitchSimplifier(unittest.TestCase):
     def test_divergent_copied_case_targets_require_probe(self):
         head = Block(0x400000, 4, statements=[])
@@ -124,6 +137,90 @@ class TestLoweredSwitchSimplifier(unittest.TestCase):
 
         assert not LoweredSwitchSimplifier._copied_case_node_has_divergent_targets(cases([0x400100, 0x400100]), head)
         assert LoweredSwitchSimplifier._copied_case_node_has_divergent_targets(cases([0x400100, 0x400200]), head)
+
+    def test_copied_assignments_must_not_reach_the_values_the_node_does_not_match(self):
+        # a compiler can set a register between a comparison and its branch (on AArch64, say `cmp w2, #10; mov w3, #5;
+        # b.eq body; cmp w2, #20; b.eq body`), so every value the comparison does not match runs the assignment too.
+        # the switch copies the comparison node into its own case only, so case 20 would read w3 without it.
+        def vvar(idx: int, varid: int) -> Expr.VirtualVariable:
+            return Expr.VirtualVariable(idx, varid, 32, VirtualVariableCategory.REGISTER, oident=8)
+
+        def branch(idx: int, addr: int, value: int, true_target: int, false_target: int) -> Stmt.ConditionalJump:
+            cond = Expr.BinaryOp(
+                idx, BinaryOpKind.CmpEQ, [vvar(idx + 1, 9), Expr.Const(idx + 2, value, 32)], False, bits=1
+            )
+            true_dst, false_dst = Expr.Const(idx + 4, true_target, 64), Expr.Const(idx + 5, false_target, 64)
+            return Stmt.ConditionalJump(idx + 3, cond, true_dst, false_dst, ins_addr=addr)
+
+        def jump(idx: int, addr: int, target: int) -> Block:
+            return Block(addr, 4, statements=[Stmt.Jump(idx, Expr.Const(idx + 1, target, 64), ins_addr=addr)])
+
+        def joined(idx: int, addr: int, sources: list) -> Block:
+            phi = Stmt.Assignment(idx, vvar(idx + 1, 3), Expr.Phi(idx + 2, 32, sources))
+            return Block(addr, 4, statements=[phi, Stmt.Return(idx + 3, [vvar(idx + 4, 3)], ins_addr=addr)])
+
+        def cascade(shape: str):
+            # head: 30 -> 0x1040; the copied node (x_1 = 5): 10 -> 0x1040; last: 20 -> target_20, else the default
+            target_20 = 0x1040 if shape == "20 shares the body of 10" else 0x1050
+            head = Block(0x1000, 4, statements=[branch(10, 0x1000, 30, 0x1040, 0x1010)])
+            copied = Block(
+                0x1010,
+                8,
+                statements=[
+                    Stmt.Assignment(20, vvar(21, 1), Expr.Const(22, 5, 32)),
+                    branch(23, 0x1010, 10, 0x1040, 0x1020),
+                ],
+            )
+            last = Block(0x1020, 4, statements=[branch(30, 0x1020, 20, target_20, 0x1030)])
+            graph = networkx.DiGraph()
+            graph.add_edges_from([(head, copied), (copied, last)])
+            if shape == "a phi in the next comparison reads x_1 on the node's own edge":
+                # a jump from outside the cascade joins the next comparison, whose phi reads x_1 on the edge from the node
+                sources = [((0x1010, 0), vvar(73, 1)), ((0x1070, 0), vvar(74, 0))]
+                phi = Stmt.Assignment(70, vvar(71, 2), Expr.Phi(72, 32, sources))
+                last = Block(0x1020, 4, statements=[phi, *last.statements])
+                graph = networkx.DiGraph()
+                graph.add_edges_from([(head, copied), (copied, last), (jump(80, 0x1070, 0x1020), last)])
+            if shape == "20 shares the body of 10":
+                # the body's phi reads x_1 on the edge from the 20 comparison too
+                sources = [((0x1000, 0), vvar(45, 0)), ((0x1010, 0), vvar(46, 1)), ((0x1020, 0), vvar(47, 1))]
+                body = joined(40, 0x1040, sources)
+                default = joined(50, 0x1030, [((0x1020, 0), vvar(55, 0))])
+                graph.add_edges_from([(head, body), (copied, body), (last, body), (last, default)])
+            else:
+                # every case body and the default jump to one join, whose phi reads x_1 on the edge from 10's body only
+                join_sources = [((0x1040, 0), vvar(65, 1)), ((0x1050, 0), vvar(66, 0))]
+                if shape == "the default reads x_1":
+                    default = Block(0x1030, 4, statements=[Stmt.Return(50, [vvar(51, 1)], ins_addr=0x1030)])
+                else:
+                    default = jump(50, 0x1030, 0x1060)
+                    join_sources.append(((0x1030, 0), vvar(67, 0)))
+                join = joined(60, 0x1060, join_sources)
+                if shape != "the default reads x_1":
+                    graph.add_edge(default, join)
+                body, body_20 = jump(40, 0x1040, 0x1060), jump(42, 0x1050, 0x1060)
+                graph.add_edges_from(
+                    [(head, body), (copied, body), (last, body_20), (last, default), (body, join), (body_20, join)]
+                )
+            cases = [
+                Case(head, "a", 0, None, 30, 0x1040, 0, 0x1010),
+                Case(copied, "a", 0, None, 10, 0x1040, 0, 0x1020),
+                Case(last, "a", 0, None, 20, target_20, 0, 0x1030),
+                Case(last, "a", 0, None, "default", 0x1030, 0, 0x1030),
+            ]
+            return _CascadeGraph(graph), cases, head
+
+        for shape, result in (
+            ("20 shares the body of 10", True),
+            ("the default reads x_1", True),
+            ("a phi in the next comparison reads x_1 on the node's own edge", True),
+            # a case body's assignment that a compiler hoisted above its comparison: the switch keeps it in case 10,
+            # and the join reads it only on the edge from that body
+            ("only the edge from 10's body reads x_1", False),
+        ):
+            with self.subTest(shape):
+                checks, cases, head = cascade(shape)
+                assert checks._copied_assignments_reach_other_values(cases, head) is result
 
     def test_unstructurable_rewrite_keeps_the_common_cascades(self):
         # (cascade heads, heads with divergent copied case nodes, probe answers, rewrites, result)

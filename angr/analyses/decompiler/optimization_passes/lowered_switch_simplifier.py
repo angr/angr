@@ -17,7 +17,7 @@ from angr.analyses.decompiler.structurer_nodes import (
 from angr.analyses.decompiler.utils import first_nonlabel_nonphi_statement, remove_last_statement
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.utils.graph import GraphUtils, immediate_dominators
-from angr.utils.ssa import get_vvar_uselocs
+from angr.utils.ssa import get_vvar_uselocs, phi_assignment_get_src
 
 from .optimization_pass import MultipleBlocksException, StructuringOptimizationPass
 
@@ -896,6 +896,12 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
                     kept[idx] = None
                     continue
 
+                # filter: a comparison node with assignments is copied into its own cases only, so no value it does not
+                # match may read what it assigns
+                if self._copied_assignments_reach_other_values(cases, head):
+                    kept[idx] = None
+                    continue
+
                 # filter: when the default target is also reached directly by other comparison nodes, the copied
                 # node's assignments must be dead there, or the switch would have two different default bodies
                 shared_default = self._shared_default_of_copied_node(cases, cascade_nodes, head)
@@ -947,6 +953,56 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
         reachable = networkx.descendants(self._graph, target)
         reachable.add(target)
         return not (defined & get_vvar_uselocs(reachable).keys())
+
+    def _copied_assignments_reach_other_values(self, cases: list[Case], head: Block) -> bool:
+        """
+        Whether a value that a comparison node with assignments does not match reads what the node assigns. The rewrite
+        copies such a node into the switch for its own cases only, but every other value that reaches the node runs
+        its assignments too before it goes on to the next comparison: `x = 5; if (v == 10) goto body; if (v == 20)
+        goto body;` would become `case 10: x = 5; case 20: body`, and 20 would read x without the assignment.
+
+        The values the node does not match leave it on its other edges, so the node's assignments must not be read
+        anywhere reachable from those edges. A phi reads its operand on one incoming edge only: it counts when that
+        edge starts in the reachable part, or is one of the node's other edges.
+        """
+        own_targets: defaultdict[Block, set[tuple[int, int]]] = defaultdict(set)
+        for case in cases:
+            if self._node_is_copied(case.original_node, head):
+                own_targets[case.original_node].add((case.target, case.target_idx))
+        for node, targets in own_targets.items():
+            defined: set[int] = set()
+            for stmt in node.statements:
+                if isinstance(stmt, Assignment):
+                    if not isinstance(stmt.dst, VirtualVariable):
+                        return True
+                    defined.add(stmt.dst.varid)
+            if not defined:
+                continue
+            exits = [succ for succ in self._graph.successors(node) if (succ.addr, succ.idx) not in targets]
+            reachable: set[Block] = set(exits)
+            for succ in exits:
+                reachable |= networkx.descendants(self._graph, succ)
+            # the edges the node's other values take: those out of the reachable blocks, and the node's own other edges
+            edges_out = {(nn.addr, nn.idx) for nn in reachable}
+            node_key = (node.addr, node.idx)
+            exit_keys = {(nn.addr, nn.idx) for nn in exits}
+            phi_free_blocks = []
+            for block in reachable:
+                for stmt in block.statements:
+                    phi = phi_assignment_get_src(stmt)
+                    if phi is None:
+                        continue
+                    for src, vvar in phi.src_and_vvars:
+                        if vvar is None or vvar.varid not in defined:
+                            continue
+                        if src in edges_out or (src == node_key and (block.addr, block.idx) in exit_keys):
+                            return True
+                phi_free_blocks.append(
+                    block.copy(statements=[stmt for stmt in block.statements if phi_assignment_get_src(stmt) is None])
+                )
+            if defined & get_vvar_uselocs(phi_free_blocks).keys():
+                return True
+        return False
 
     def _dominator_children(self) -> dict[Block, list[Block]]:
         if self._dominator_children_cache is None:
