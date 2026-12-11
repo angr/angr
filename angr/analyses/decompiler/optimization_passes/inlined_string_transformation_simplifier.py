@@ -152,10 +152,11 @@ class InlinedStringTransformationAILEngine(
     A simple AIL execution engine
     """
 
-    def __init__(self, project, nodes: dict[int, Any], start: int, end: int, step_limit: int):
+    def __init__(self, project, nodes: dict[int, Any], start: int, loop_addr: int, end: int, step_limit: int):
         super().__init__(project)
         self.nodes: dict[int, Any] = nodes
         self.start: int = start
+        self.loop_addr: int = loop_addr
         self.end: int = end
         self.step_limit: int = step_limit
 
@@ -180,6 +181,8 @@ class InlinedStringTransformationAILEngine(
                 break
             block = self.nodes[self.pc]
             self.process(state, block=block, whitelist=None)
+            if self.has_disqualifying_effects():
+                break
             if self.pc is None:
                 # not sure where to jump...
                 break
@@ -235,6 +238,14 @@ class InlinedStringTransformationAILEngine(
 
     def _record_effect(self, kind: str) -> None:
         self.effects[self.block.addr].add(kind)
+
+    def has_disqualifying_effects(self) -> bool:
+        """
+        Check if the recorded effects rule out an inlined string transformation. The loop body must not have any
+        effect beyond register vvars and the transformed stack bytes, and nothing in the predecessor may write to
+        unknown locations.
+        """
+        return bool(self.effects.get(self.loop_addr)) or "unresolved_write" in self.effects.get(self.start, ())
 
     def _handle_stmt_Assignment(self, stmt):
         dst = stmt.dst
@@ -802,7 +813,7 @@ class InlinedStringTransformationSimplifier(OptimizationPass):
             if not _may_transform_stack_bytes(loop_node):
                 continue
             engine = InlinedStringTransformationAILEngine(
-                self.project, {pred.addr: pred, loop_node.addr: loop_node}, pred.addr, succ.addr, 1024
+                self.project, {pred.addr: pred, loop_node.addr: loop_node}, pred.addr, loop_node.addr, succ.addr, 1024
             )
             if not engine.finished:
                 continue
@@ -815,9 +826,7 @@ class InlinedStringTransformationSimplifier(OptimizationPass):
     def _make_descriptor(
         self, engine: InlinedStringTransformationAILEngine, pred, loop_node
     ) -> InlineStringTransformationDescriptor | None:
-        # the loop body must not have any effect beyond register vvars and the transformed stack bytes, and nothing in
-        # the predecessor may write to unknown locations
-        if engine.effects.get(loop_node.addr) or "unresolved_write" in engine.effects.get(pred.addr, ()):
+        if engine.has_disqualifying_effects():
             return None
 
         # find the longest slide where the last stack accesses of each byte are like the following:
