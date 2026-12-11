@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import weakref
 from collections import UserDict, defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from enum import Enum
@@ -146,7 +147,28 @@ class FunctionInfo(UserDict):
 
     def __init__(self, func: Function):
         super().__init__()
-        self._func = func
+        self._func_ref: weakref.ref[Function] | None = weakref.ref(func)
+
+    @property
+    def _func(self) -> Function | None:
+        return None if self._func_ref is None else self._func_ref()
+
+    @_func.setter
+    def _func(self, func: Function) -> None:
+        self._func_ref = weakref.ref(func)
+
+    def _mark_dirty(self) -> None:
+        func = self._func
+        if func is not None:
+            func._dirty = True
+
+    def __getstate__(self):
+        return {"data": self.data}
+
+    def __setstate__(self, state):
+        # The owner function sets itself as the owner when it is unpickled.
+        self.data = state["data"]
+        self._func_ref = None
 
     def __setitem__(self, key, value):
         if not isinstance(value, (str, int, float, bool, list, dict)):
@@ -155,11 +177,11 @@ class FunctionInfo(UserDict):
             )
         if not isinstance(key, str):
             raise TypeError("FunctionInfo only supports str keys.")
-        self._func._dirty = True
+        self._mark_dirty()
         super().__setitem__(key, value)
 
     def __delitem__(self, key):
-        self._func._dirty = True
+        self._mark_dirty()
         super().__delitem__(key)
 
     def copy(self, owner: Function) -> FunctionInfo:  # type: ignore[reportIncompatibleMethodOverride]
@@ -1341,9 +1363,10 @@ class Function(Serializable):
             state.pop("_prototype_resolved", None)
         if "_graph" not in state:
             self._set_legacy_state(state)
-            return
-        for k, v in state.items():
-            setattr(self, k, v)
+        else:
+            for k, v in state.items():
+                setattr(self, k, v)
+        self._info._func = self
 
     def _set_legacy_state(self, state: dict) -> None:
         """
