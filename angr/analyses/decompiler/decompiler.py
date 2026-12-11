@@ -26,6 +26,7 @@ from angr.rust.optimization_passes import get_rust_optimization_passes
 from angr.rust.typehoon.typehoon import RustTypehoon
 from angr.sim_variable import SimMemoryVariable, SimRegisterVariable, SimStackVariable
 from angr.utils import timethis
+from angr.utils.garbage_collection import large_young_generation
 from angr.utils.loader import is_in_readonly_section, is_in_readonly_segment
 
 from .ailgraph_walker import AILGraphWalker
@@ -443,7 +444,7 @@ class Decompiler(Analysis):
                 resolve_pattern_selection(o.convert(v) if o.convert is not None else v)
 
     def _decompile_with_cache(self):
-        with sprop_cache_scope(self._sprop_walker_cache):
+        with sprop_cache_scope(self._sprop_walker_cache), large_young_generation():
             self._decompile()
 
     def _reuse_cached_decompilation(self, cache, clinic, codegen) -> None:
