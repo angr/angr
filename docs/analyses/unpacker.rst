@@ -171,7 +171,7 @@ All of the unpackers that run the program accept these options.
 
 ``engine``
    The emulator that runs the program.
-   The value is ``"unicorn"``, which is the default, or ``"icicle"``.
+   The value is ``"icicle"``, which is the default, or ``"unicorn"``.
    See `Choosing the Emulator`_.
 
 ``return_timeout``
@@ -192,7 +192,7 @@ The section about ``GenericUnpacker`` describes this option.
 
 .. code-block:: python
 
-   >>> unpacker = p.analyses.Unpacker(timeout=120, engine="icicle")
+   >>> unpacker = p.analyses.Unpacker(timeout=120, engine="unicorn")
 
 Choosing the Emulator
 ---------------------
@@ -201,12 +201,12 @@ angr can run the program on one of two emulators.
 
 ``"unicorn"``
    This emulator is `Unicorn <https://www.unicorn-engine.org/>`_, which the rest of angr uses for fast concrete execution.
-   Unicorn is the default emulator.
 
 ``"icicle"``
    This emulator is `Icicle <https://github.com/icicle-emu/icicle-emu>`_.
    On packed programs, Icicle is usually between 10 and 30 times faster than Unicorn.
    This speed decides whether angr can unpack a heavily protected program within the time limit.
+   Icicle is the default emulator.
 
    Icicle takes the description of x86 instructions from the SLEIGH files in ``angr/pcode/processors``.
    These files are the x86 files of the ``pypcode`` package with a number of corrections.
