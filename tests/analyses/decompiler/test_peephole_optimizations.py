@@ -258,6 +258,34 @@ class TestPeepholeOptimizations(unittest.TestCase):
         expr_opt = opt.optimize(expr)
         assert expr_opt is None
 
+    def test_eager_eval_sub_identities(self):
+        bin_path = os.path.join(test_location, "x86_64", "add_then_sub_constant")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+
+        def decompile(func_name: str) -> str:
+            dec = proj.analyses.Decompiler(cfg.functions[func_name], cfg=cfg.model, fail_fast=True)
+            assert dec.codegen is not None and dec.codegen.text is not None
+            return dec.codegen.text
+
+        # (a0 + C) - C  ==>  a0
+        text = decompile("add_then_sub")
+        assert "return a0;" in text
+        assert "- 0" not in text
+
+        # (C + *a0) - C  ==>  *a0
+        text = decompile("load_const_plus_pointer")
+        assert "return *(int *)*a0;" in text
+        assert "866340489" not in text
+
+        text = decompile("store_const_plus_pointer")
+        assert "*(unsigned int *)*a0 = a1;" in text
+        assert "866340489" not in text
+
+        # (5 + *a0) - 12  ==>  *a0 - 7
+        text = decompile("load_const_plus_pointer_unequal")
+        assert "return *(*a0 - 7);" in text
+
     def test_eager_eval_ite(self):
         proj = angr.load_shellcode(b"\x90", "AMD64")
         manager = Manager()
