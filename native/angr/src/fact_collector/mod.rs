@@ -196,6 +196,11 @@ pub struct FactCollectorCore {
     track_arg_passthru: bool,
     bp_as_gpr: bool,
     direct_lift: bool,
+    vm_deobfuscation: bool,
+    is_hooked: Option<Py<PyAny>>,
+    vex_provider: Option<Py<PyAny>>,
+    /// node ID -> (is a CFGNode, size) of the nodes whose Python objects are not CodeNodes
+    foreign_nodes: FxHashMap<u32, (bool, u32)>,
 
     blocks: FxHashMap<(u64, u32, bool), Arc<VexBlock>>,
     backers: Vec<(u64, PyBuffer<u8>)>,
@@ -217,6 +222,34 @@ pub struct FactCollectorCore {
 type PyCallsite<'py> = (u64, u64, Vec<Bound<'py, PyAny>>);
 /// (popped bytes, (address, size) of the ret instructions that we cannot analyze)
 type RetPops = (Vec<i128>, Vec<(u64, u32)>);
+
+/// A node of the function graph, as the Python object of the node describes it. The graph of a devirtualized
+/// function holds CFGNodes and callee Functions, which the node kinds of the graph do not tell apart from CodeNodes.
+#[derive(Clone, Copy)]
+struct NodeInfo {
+    kind: NodeKind,
+    addr: u64,
+    size: u32,
+    /// Some(is a CFGNode) if the Python object of the node is not a CodeNode.
+    foreign: Option<bool>,
+}
+
+impl NodeInfo {
+    /// The Python object is a BlockNode.
+    fn is_block_node(&self) -> bool {
+        self.kind == NodeKind::Block && self.foreign.is_none()
+    }
+
+    /// The Python object is a HookNode or a FuncNode.
+    fn is_callee_node(&self) -> bool {
+        self.kind != NodeKind::Block && self.foreign.is_none()
+    }
+
+    /// The Python object is a BlockNode or a CFGNode.
+    fn is_block_or_cfg_node(&self) -> bool {
+        self.is_block_node() || self.foreign == Some(true)
+    }
+}
 
 fn fact_to_py<'py>(py: Python<'py>, fact: &Fact) -> PyResult<Bound<'py, PyAny>> {
     match fact {
@@ -302,6 +335,31 @@ fn tmp_definitions(block: &VexBlock) -> FxHashMap<u32, ExprId> {
 }
 
 impl FactCollectorCore {
+    fn node_info(&self, graph: &FunctionGraph, idx: u32) -> PyResult<NodeInfo> {
+        let (kind, addr, size, _) = graph.node(idx)?;
+        Ok(match self.foreign_nodes.get(&idx) {
+            Some((is_cfg_node, size)) => NodeInfo {
+                kind,
+                addr,
+                size: *size,
+                foreign: Some(*is_cfg_node),
+            },
+            None => NodeInfo {
+                kind,
+                addr,
+                size,
+                foreign: None,
+            },
+        })
+    }
+
+    fn is_hooked(&self, py: Python<'_>, addr: u64) -> PyResult<bool> {
+        match &self.is_hooked {
+            Some(is_hooked) => is_hooked.bind(py).call1((addr,))?.extract(),
+            None => Ok(false),
+        }
+    }
+
     //
     // Lifting
     //
@@ -400,7 +458,17 @@ impl FactCollectorCore {
         } else {
             self.config.get().opt_level
         };
-        let block = match self.lift_fast(py, addr, size, opt_level)? {
+        // the project supplies the IRSB of a synthesized block, so we do not lift the bytes at its address
+        let given = match &self.vex_provider {
+            Some(provider) => !provider.bind(py).call1((addr,))?.is_none(),
+            None => false,
+        };
+        let fast = if given {
+            None
+        } else {
+            self.lift_fast(py, addr, size, opt_level)?
+        };
+        let block = match fast {
             Some(block) => block,
             None => {
                 let irsb = self.py_lift.bind(py).call1((addr, size, unoptimized))?;
@@ -582,12 +650,15 @@ impl FactCollectorCore {
         init_state.bp_value = init_state.sp_value;
 
         let mut traversed: FxHashSet<u32> = FxHashSet::default();
+        // nodes that are already in the queue
+        let mut enqueued: FxHashSet<u32> = FxHashSet::default();
         // (depth, state, node, the node to return to, is a tail call)
         let mut queue: VecDeque<(u32, State, u32, Option<u32>, bool)> = VecDeque::new();
         queue.push_back((0, init_state, startpoint, None, false));
         while let Some((depth, mut state, node, retnode, is_tailcall)) = queue.pop_front() {
-            let (kind, addr, size, _) = graph.node(node)?;
-            let is_block = kind == NodeKind::Block;
+            let info = self.node_info(&graph, node)?;
+            let (addr, size) = (info.addr, info.size);
+            let is_block = info.is_block_node();
             if is_block && traversed.contains(&node) {
                 continue;
             }
@@ -603,7 +674,7 @@ impl FactCollectorCore {
             }
 
             let mut func: Option<Arc<Callee>> = None;
-            if !is_block {
+            if info.is_callee_node() {
                 func = self.callee(py, addr)?;
                 if func.is_none() {
                     continue;
@@ -666,6 +737,11 @@ impl FactCollectorCore {
                 continue;
             }
 
+            if self.vm_deobfuscation && (size == 0 || self.is_hooked(py, addr)?) {
+                // we skip a hook or a synthesized node that has no body
+                continue;
+            }
+
             state.settle_call_ret(config.ret_offset, config.bytes);
             let block = self.lift(py, addr, size, false)?;
             Engine {
@@ -688,6 +764,7 @@ impl FactCollectorCore {
             let mut call_succ = None;
             let mut ret_succ = None;
             let mut call_is_tail = false;
+            let mut successor_added = false;
             if depth < self.max_depth {
                 for succ in graph.successors(node)? {
                     let edge_kind = graph.edge_kind(node, succ);
@@ -700,12 +777,17 @@ impl FactCollectorCore {
                         }
                         Some(EdgeKind::Transition) if !outside => {
                             if !traversed.contains(&succ) {
-                                next.push((succ, None, false));
+                                successor_added = true;
+                                if enqueued.insert(succ) {
+                                    next.push((succ, None, false));
+                                }
                             }
                         }
                         Some(EdgeKind::Call | EdgeKind::Syscall | EdgeKind::Transition) => {
-                            let (succ_kind, succ_addr, _, _) = graph.node(succ)?;
-                            if succ_kind != NodeKind::Func && !self.is_function(py, succ_addr)? {
+                            let succ_info = self.node_info(&graph, succ)?;
+                            let is_func_node =
+                                succ_info.kind == NodeKind::Func && succ_info.foreign.is_none();
+                            if !is_func_node && !self.is_function(py, succ_info.addr)? {
                                 // We do not know the callee
                                 continue;
                             }
@@ -717,6 +799,7 @@ impl FactCollectorCore {
                 }
             }
             if let Some(call_succ) = call_succ {
+                successor_added = true;
                 next.push((call_succ, ret_succ, call_is_tail));
             }
             let mut state = Some(state);
@@ -729,7 +812,9 @@ impl FactCollectorCore {
                 };
                 queue.push_back((depth + 1, succ_state, succ, retnode, is_tail));
             }
-            if let Some(mut state) = state {
+            if let Some(mut state) = state
+                && !successor_added
+            {
                 state.settle_call_ret(config.ret_offset, config.bytes);
                 self.end_states.push(state);
             }
@@ -783,14 +868,18 @@ impl FactCollectorCore {
         node: u32,
     ) -> PyResult<bool> {
         for succ in graph.successors(node)? {
-            let (kind, addr, size, _) = graph.node(succ)?;
+            let succ_info = self.node_info(graph, succ)?;
             if graph.edge_kind(node, succ) != Some(EdgeKind::Transition)
                 || graph.edge_is_outside(node, succ).unwrap_or(false)
-                || kind != NodeKind::Block
+                || !succ_info.is_block_node()
             {
                 continue;
             }
-            if self.lift(py, addr, size, false)?.jumpkind != JumpKind::Call {
+            if self
+                .lift(py, succ_info.addr, succ_info.size, false)?
+                .jumpkind
+                != JumpKind::Call
+            {
                 continue;
             }
             let mut has_fake_return = false;
@@ -949,8 +1038,9 @@ impl FactCollectorCore {
             let mut queue: VecDeque<(u32, u32)> = VecDeque::new();
             queue.push_back((0, endpoint));
             while let Some((depth, node)) = queue.pop_front() {
-                let (kind, addr, size, _) = graph.node(node)?;
-                let is_block = kind == NodeKind::Block;
+                let info = self.node_info(&graph, node)?;
+                let (addr, size) = (info.addr, info.size);
+                let is_block = info.is_block_or_cfg_node();
                 if is_block && traversed.contains(&node) {
                     continue;
                 }
@@ -962,7 +1052,7 @@ impl FactCollectorCore {
                     continue;
                 }
 
-                if !is_block {
+                if info.is_callee_node() {
                     let Some(func) = self.callee(py, addr)? else {
                         continue;
                     };
@@ -983,14 +1073,15 @@ impl FactCollectorCore {
                 }
 
                 // If this block ends with a call to a function, we process the function first
-                let mut func_succs: Vec<u64> = Vec::new();
+                // (address, whether the Python object is a CodeNode)
+                let mut func_succs: Vec<(u64, bool)> = Vec::new();
                 for succ in graph.successors(node)? {
-                    let (succ_kind, succ_addr, _, _) = graph.node(succ)?;
-                    if succ_kind != NodeKind::Block || self.is_function(py, succ_addr)? {
-                        func_succs.push(succ_addr);
+                    let succ_info = self.node_info(&graph, succ)?;
+                    if succ_info.is_callee_node() || self.is_function(py, succ_info.addr)? {
+                        func_succs.push((succ_info.addr, succ_info.foreign.is_none()));
                     }
                 }
-                if let [succ_addr] = func_succs[..]
+                if let [(succ_addr, true)] = func_succs[..]
                     && let Some(func_succ) = self.callee(py, succ_addr)?
                     && !func_succ.is_security_check_cookie
                 {
@@ -1047,8 +1138,10 @@ impl FactCollectorCore {
                         }
                     }
                     if *offset == retreg_offset {
-                        if self
-                            .is_stack_canary_retval_write(py, &graph, node, &block, &defs, *data)?
+                        if info.is_block_node()
+                            && self.is_stack_canary_retval_write(
+                                py, &graph, node, &block, &defs, *data,
+                            )?
                         {
                             stack_canary_barrier = true;
                             break;
@@ -1195,8 +1288,9 @@ impl FactCollectorCore {
                 if !traversed.insert(node) {
                     continue;
                 }
-                let (kind, addr, size, _) = graph.node(node)?;
-                if kind != NodeKind::Block || size == 0 {
+                let info = self.node_info(&graph, node)?;
+                let (addr, size) = (info.addr, info.size);
+                if info.is_callee_node() || (info.is_block_or_cfg_node() && size == 0) {
                     continue;
                 }
                 if done.insert(node) {
@@ -1295,10 +1389,17 @@ impl FactCollectorCore {
     ///                         address.
     /// :param py_lift:         A callable that lifts a block with pyvex.
     /// :param direct_lift:     True if we can lift blocks directly from the loader memory.
+    /// :param vm_deobfuscation: True if the function is a devirtualized VM body. We skip its hooked nodes and
+    ///                         its nodes without a body.
+    /// :param is_hooked:       A callable that tells if an address is hooked.
+    /// :param vex_provider:    A callable that returns the IRSB that the project supplies for an address, or None.
+    ///                         We lift such a block with `py_lift`.
+    /// :param foreign_nodes:   A dict of node IDs -> (is a CFGNode, size) of the nodes whose Python objects are
+    ///                         not CodeNodes.
     #[new]
     #[pyo3(signature = (
         graph, config, callee_query, get_backer, py_lift, *, max_depth, track_arg_uses, track_arg_passthru, bp_as_gpr,
-        direct_lift
+        direct_lift, vm_deobfuscation=false, is_hooked=None, vex_provider=None, foreign_nodes=None
     ))]
     #[expect(clippy::too_many_arguments)]
     fn new(
@@ -1312,6 +1413,10 @@ impl FactCollectorCore {
         track_arg_passthru: bool,
         bp_as_gpr: bool,
         direct_lift: bool,
+        vm_deobfuscation: bool,
+        is_hooked: Option<Py<PyAny>>,
+        vex_provider: Option<Py<PyAny>>,
+        foreign_nodes: Option<FxHashMap<u32, (bool, u32)>>,
     ) -> Self {
         Self {
             graph: Arc::new(graph.clone()),
@@ -1324,6 +1429,10 @@ impl FactCollectorCore {
             track_arg_passthru,
             bp_as_gpr,
             direct_lift,
+            vm_deobfuscation,
+            is_hooked,
+            vex_provider,
+            foreign_nodes: foreign_nodes.unwrap_or_default(),
             blocks: FxHashMap::default(),
             backers: Vec::new(),
             callees: FxHashMap::default(),
@@ -1508,11 +1617,9 @@ impl FactCollectorCore {
         let graph = Arc::clone(&self.graph);
         let config = self.config.clone_ref(py);
         let config = config.get();
-        let is_block = |idx: u32| -> PyResult<bool> { Ok(graph.node(idx)?.0 == NodeKind::Block) };
-
         let mut ret_sites = Vec::new();
         for idx in graph.sites(SiteKind::Ret) {
-            if is_block(idx)? {
+            if self.node_info(&graph, idx)?.is_block_node() {
                 ret_sites.push(idx);
             }
         }
@@ -1539,8 +1646,9 @@ impl FactCollectorCore {
 
         let mut writes: FxHashMap<u32, bool> = FxHashMap::default();
         for &idx in &nodes {
-            let (kind, addr, size, _) = graph.node(idx)?;
-            if kind != NodeKind::Block || size == 0 {
+            let info = self.node_info(&graph, idx)?;
+            let (addr, size) = (info.addr, info.size);
+            if !info.is_block_node() || size == 0 {
                 continue;
             }
             let block = self.lift(py, addr, size, false)?;
@@ -1594,14 +1702,23 @@ impl FactCollectorCore {
     }
 
     /// Returns the numbers of bytes that the ret instructions of a function pop after the return address, and the
-    /// (address, size) of the ret instructions that we cannot analyze.
-    fn ret_pops(&mut self, py: Python<'_>, graph: &Bound<'_, FunctionGraph>) -> PyResult<RetPops> {
+    /// (address, size) of the ret instructions that we cannot analyze. We ignore the endpoints in `skip`.
+    #[pyo3(signature = (graph, skip=Vec::new()))]
+    fn ret_pops(
+        &mut self,
+        py: Python<'_>,
+        graph: &Bound<'_, FunctionGraph>,
+        skip: Vec<u32>,
+    ) -> PyResult<RetPops> {
         // We read the return sites before lifting blocks so that we do not keep the graph borrowed while we call
         // into Python
         let endpoints: Vec<(u64, u32)> = {
             let graph = graph.borrow();
             let mut endpoints = Vec::new();
             for endpoint in graph.endpoints(EndpointKind::Return) {
+                if skip.contains(&endpoint) {
+                    continue;
+                }
                 let (_, addr, size, _) = graph.node(endpoint)?;
                 endpoints.push((addr, size));
             }

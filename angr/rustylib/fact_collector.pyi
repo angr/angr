@@ -56,6 +56,10 @@ class FactCollectorCore:
         track_arg_passthru: bool,
         bp_as_gpr: bool,
         direct_lift: bool,
+        vm_deobfuscation: bool = False,
+        is_hooked: Callable[[int], bool] | None = None,
+        vex_provider: Callable[[int], Any] | None = None,
+        foreign_nodes: dict[int, tuple[bool, int]] | None = None,
     ) -> None:
         """
         :arg graph: The graph of the function.
@@ -63,6 +67,13 @@ class FactCollectorCore:
         :arg get_backer: A callable that returns the start address and the buffer of the memory backer at an address.
         :arg py_lift: A callable that lifts a block with pyvex.
         :arg direct_lift: True if we can lift blocks directly from the loader memory.
+        :arg vm_deobfuscation: True if the function is a devirtualized VM body. We skip its hooked nodes and its nodes
+            without a body.
+        :arg is_hooked: A callable that tells if an address is hooked.
+        :arg vex_provider: A callable that returns the IRSB that the project supplies for an address, or None. We lift
+            such a block with `py_lift`.
+        :arg foreign_nodes: A dict of node IDs -> (is a CFGNode, size) of the nodes whose Python objects are not
+            CodeNodes.
         """
 
     def run(self) -> None:
@@ -86,8 +97,9 @@ class FactCollectorCore:
         :returns: True if every path from the entry to every return site fully writes the register. False otherwise.
         """
 
-    def ret_pops(self, graph: FunctionGraph) -> tuple[list[int], list[tuple[int, int]]]:
+    def ret_pops(self, graph: FunctionGraph, skip: list[int] = ...) -> tuple[list[int], list[tuple[int, int]]]:
         """
+        :arg skip: The endpoints to ignore.
         :returns: The numbers of bytes that the ret instructions of a function pop after the return address, and the
             (address, size) of the ret instructions that we cannot analyze.
         """

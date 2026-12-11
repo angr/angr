@@ -11,12 +11,14 @@ from archinfo.types import RegisterOffset
 
 from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.calling_conventions import SimCC, SimRegArg, SimStackArg, default_cc_for_project, is_x87_stack_arg
-from angr.codenode import BlockNode
+from angr.codenode import BlockNode, CodeNode
 from angr.engines.vex.lifter import VEXLifter
+from angr.knowledge_plugins.cfg.cfg_node import CFGNode
 from angr.knowledge_plugins.functions import Function, FunctionManager
 from angr.knowledge_plugins.functions.function import PrototypeSource
 from angr.project import Project
 from angr.rustylib.fact_collector import FactCollectorConfig, FactCollectorCore
+from angr.rustylib.function_graph import EndpointKind
 from angr.sim_type import SimTypeBottom, SimTypeFloat, SimTypeFunction
 from angr.utils.bits import u2s
 from angr.utils.types import dereference_simtype_by_lib
@@ -181,6 +183,9 @@ class FactCollectorCallbacks:
             return self._project.factory.block(addr, size=size, opt_level=0).vex
         return self._project.factory.block(addr, size=size).vex
 
+    def is_hooked(self, addr: int) -> bool:
+        return self._project.is_hooked(addr)
+
     def callee_query(self, addr: int, query: int):
         """
         Answer a query of FactCollectorCore about the function at an address. Returns None if no function exists at
@@ -254,6 +259,20 @@ class FactCollectorCallbacks:
                     footprint.append((1, loc.stack_offset, 0, loc.size))
             footprints.append(footprint)
         return footprints, _clobbered_reg_spans(self._project.arch, cc)
+
+
+def _foreign_nodes(func: Function) -> dict[int, tuple[bool, int]]:
+    """
+    The nodes of a function whose objects are not CodeNodes. The graph of a devirtualized function holds CFGNodes
+    and callee Functions.
+
+    :return: A dict of node IDs -> (is a CFGNode, size).
+    """
+    return {
+        idx: (isinstance(obj, CFGNode), obj.size or 0)
+        for idx, obj in func._node_objs.items()
+        if not isinstance(obj, CodeNode)
+    }
 
 
 class FactCollector(Analysis):
@@ -342,6 +361,10 @@ class FactCollector(Analysis):
             track_arg_passthru=self._track_arg_passthru,
             bp_as_gpr=self.function.info.get("bp_as_gpr", False),
             direct_lift=self._can_lift_directly(),
+            vm_deobfuscation=self._vm_deobfuscation,
+            is_hooked=callbacks.is_hooked,
+            vex_provider=self.project.factory.block_vex_provider,
+            foreign_nodes=_foreign_nodes(self.function),
         )
         self._core.run()
 
@@ -405,8 +428,21 @@ class FactCollector(Analysis):
         The numbers of bytes that the ret instructions of func pop after popping the return addr on the stack.
         """
         sp_offset = self.project.arch.sp_offset
-        resolved, unresolved = self._core.ret_pops(func._graph)
-        pops = set(resolved)
+        pops = set()
+        skip = []
+        for idx in func._graph.endpoints(EndpointKind.RETURN):
+            endpoint = func._node_objs.get(idx)
+            irsb = getattr(endpoint, "irsb", None) if isinstance(endpoint, CFGNode) else None
+            if irsb is None or endpoint.size == 0:
+                continue
+            # a devirtualized block only exists as this IRSB, so we cannot lift its instructions separately
+            skip.append(idx)
+            if irsb.jumpkind == "Ijk_Ret":
+                sp_diff = self._last_insn_sp_delta(irsb)
+                if sp_diff is not None:
+                    pops.add(sp_diff - self.project.arch.bytes)
+        resolved, unresolved = self._core.ret_pops(func._graph, skip)
+        pops.update(resolved)
         for last_ins_addr, size in unresolved:
             last_ins_block = self.project.factory.block(last_ins_addr, size=size)
             spt = self.project.analyses.StackPointerTracker(
@@ -418,6 +454,38 @@ class FactCollector(Analysis):
                 continue
             pops.add(sp_off_after - sp_off_before - self.project.arch.bytes)
         return pops
+
+    def _last_insn_sp_delta(self, irsb) -> int | None:
+        """
+        Get the stack pointer change over the last instruction of an IRSB.
+
+        Return None when the stack pointer is not the stack pointer at the entry plus a constant.
+        """
+        sp_offset = self.project.arch.sp_offset
+        add_op, sub_op = f"Iop_Add{self.project.arch.bits}", f"Iop_Sub{self.project.arch.bits}"
+        sp_tmps: dict[int, int] = {}
+        cur, before = 0, None
+        for stmt in irsb.statements:
+            if isinstance(stmt, pyvex.IRStmt.IMark):
+                before = cur
+            elif isinstance(stmt, pyvex.IRStmt.WrTmp):
+                data = stmt.data
+                if isinstance(data, pyvex.IRExpr.Get) and data.offset == sp_offset:
+                    sp_tmps[stmt.tmp] = cur
+                elif (
+                    isinstance(data, pyvex.IRExpr.Binop)
+                    and data.op in (add_op, sub_op)
+                    and isinstance(data.args[0], pyvex.IRExpr.RdTmp)
+                    and data.args[0].tmp in sp_tmps
+                    and isinstance(data.args[1], pyvex.IRExpr.Const)
+                ):
+                    c = data.args[1].con.value
+                    sp_tmps[stmt.tmp] = sp_tmps[data.args[0].tmp] + (c if data.op == add_op else -c)
+            elif isinstance(stmt, pyvex.IRStmt.Put) and stmt.offset == sp_offset:
+                if not isinstance(stmt.data, pyvex.IRExpr.RdTmp) or stmt.data.tmp not in sp_tmps:
+                    return None
+                cur = sp_tmps[stmt.data.tmp]
+        return None if before is None else cur - before
 
     def _determine_retval_size(self) -> None:
         cc_cls = default_cc_for_project(self.project)
