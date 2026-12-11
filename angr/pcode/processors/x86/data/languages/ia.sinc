@@ -2192,27 +2192,27 @@ macro multflags(highhalf) {
 
 macro rolflags(result,count) {
  conditionalAssign(CF, count==0, CF, (result & 1) != 0);
- conditionalAssign(OF, count==1, CF ^ (result s< 0), OF); 
+ conditionalAssign(OF, count==0, OF, CF ^ (result s< 0)); 
 }
 
 macro rorflags(result,count) {
  conditionalAssign(CF, count==0, CF, (result s< 0));
- conditionalAssign(OF, count==1, CF ^ ((result << 1) s< 0), OF); 
+ conditionalAssign(OF, count==0, OF, CF ^ ((result << 1) s< 0)); 
 }
 
 macro shlflags(op1,result,count) { # works for shld also
  conditionalAssign(CF, count==0, CF, (op1 << (count - 1)) s< 0);
- conditionalAssign(OF, count==1, CF ^ (result s< 0), OF);
+ conditionalAssign(OF, count==0, OF, CF ^ (result s< 0));
 }
 
 macro sarflags(op1,result,count) {
  conditionalAssign(CF, count==0, CF, ( (op1 s>> (count - 1)) & 1 ) != 0 );
- conditionalAssign(OF, count==1, 0, OF); 
+ conditionalAssign(OF, count==0, OF, 0); 
 }
 
 macro shrflags(op1,result,count) {
  conditionalAssign(CF, count==0, CF, ( (op1 >> (count - 1)) & 1 ) != 0 );
- conditionalAssign(OF, count==1, (op1 s< 0), OF); 
+ conditionalAssign(OF, count==0, OF, ((op1 >> (count - 1)) ^ result) s< 0); 
 }
 
 macro shrdflags(op1,result,count) {
