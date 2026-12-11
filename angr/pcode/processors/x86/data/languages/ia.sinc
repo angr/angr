@@ -6371,13 +6371,13 @@ define pcodeop fsin;
   fzero:10 = int2float(izero);
   
   # did not know how test for infinity or empty
-  C0 = nan(ST0);
+  C0 = nan(ST0) || (((ST0 f+ ST0) f== ST0) && (ST0 f!= fzero));
   
   # sign of ST0
   C1 = ( ST0 f< fzero );
 
   # assume normal if not zero 
-  C2 = ( ST0 f!= fzero );
+  C2 = !nan(ST0) && ( ST0 f!= fzero );
 
   # equal to zero  
   C3 = ( ST0 f== fzero );
