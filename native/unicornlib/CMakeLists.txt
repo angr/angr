@@ -1,9 +1,18 @@
 cmake_minimum_required(VERSION 4.0)
 project(unicornlib LANGUAGES C CXX)
 
+# angr's wheels are built for the stable ABI (py_limited_api in pyproject.toml), and so is this module.
+find_package(Python 3.12 REQUIRED COMPONENTS Interpreter Development.Module Development.SABIModule)
+execute_process(
+    COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
+    OUTPUT_VARIABLE nanobind_ROOT
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    COMMAND_ERROR_IS_FATAL ANY
+)
+find_package(nanobind CONFIG REQUIRED)
+
 # unicornlib compiles against the headers and links the library of the pyvex installed for the building
 # interpreter. Resolved through the imported package, so that an editable pyvex is found too.
-find_package(Python REQUIRED COMPONENTS Interpreter)
 execute_process(
     COMMAND "${Python_EXECUTABLE}" -c "import pathlib, pyvex; print(pathlib.Path(pyvex.__file__).resolve().parent.as_posix())"
     OUTPUT_VARIABLE PYVEX_DIR
@@ -12,16 +21,21 @@ execute_process(
 )
 find_library(PYVEX_LIBRARY NAMES pyvex PATHS "${PYVEX_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
 
-add_library(unicornlib SHARED sim_unicorn.cpp procedures.cpp unicorn_dynamic.c)
+nanobind_add_module(unicornlib STABLE_ABI unicornlib.cpp sim_unicorn.cpp procedures.cpp unicorn_dynamic.c)
 target_include_directories(unicornlib PRIVATE vendor "${PYVEX_DIR}/include")
 target_link_libraries(unicornlib PRIVATE "${PYVEX_LIBRARY}" ${CMAKE_DL_LIBS})
 # sim_unicorn.cpp relies on assert() for its sanity checks, so keep them in optimized builds.
 target_compile_options(unicornlib PRIVATE -UNDEBUG)
-# angr loads unicornlib.{so,dylib,dll}, with no "lib" prefix.
-set_target_properties(unicornlib PROPERTIES PREFIX "")
 
-if(MSVC)
-    target_sources(unicornlib PRIVATE unicornlib.def)
-endif()
+# Generate the type stubs out of the module that was just built. Stub generation imports it, and it links against
+# libpyvex, which only "import pyvex" is sure to have loaded on every platform.
+set(UNICORNLIB_STUB "${CMAKE_CURRENT_BINARY_DIR}/unicornlib.pyi")
+add_custom_command(
+    TARGET unicornlib POST_BUILD
+    COMMAND "${Python_EXECUTABLE}" -c "import pyvex; from nanobind.stubgen import main; main()"
+            -q -i "$<TARGET_FILE_DIR:unicornlib>" -m unicornlib -o "${UNICORNLIB_STUB}"
+    COMMENT "Generating unicornlib.pyi"
+    VERBATIM
+)
 
-install(FILES $<TARGET_FILE:unicornlib> DESTINATION angr)
+install(FILES $<TARGET_FILE:unicornlib> "${UNICORNLIB_STUB}" DESTINATION angr)

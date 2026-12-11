@@ -3,256 +3,33 @@ from __future__ import annotations
 import binascii
 import copy
 import ctypes
-import importlib.resources
 import itertools
 import logging
-import sys
 import threading
 import time
 
 import archinfo
-import cffi  # lmao
 import pyvex
 
 import angr
-from angr import claripy
+from angr import claripy, unicornlib
 from angr import sim_options as options
 from angr.engines.vex.claripy import ccall
 from angr.engines.vex.claripy.irop import operations as irop_ops
 from angr.errors import SimMemoryError, SimSegfaultError, SimUnicornError, SimUnicornUnsupport, SimValueError
 from angr.misc.testing import is_testing
 from angr.sim_state import SimState
+from angr.unicornlib import SimOSEnum, StopReason
 
 from .plugin import SimStatePlugin, SupportsMerge
 
 l = logging.getLogger(name=__name__)
-ffi = cffi.FFI()
 
 try:
     import unicorn
-    from unicorn.unicorn_py3.unicorn import HOOK_MEM_INVALID_CFUNC
 except ImportError:
     l.info("Unicorn is not installed. Support disabled.")
     unicorn = None  # type: ignore
-    HOOK_MEM_INVALID_CFUNC = None  # type: ignore
-
-
-class MEM_PATCH(ctypes.Structure):
-    """
-    struct mem_update_t
-    """
-
-
-MEM_PATCH._fields_ = [("address", ctypes.c_uint64), ("length", ctypes.c_uint64), ("next", ctypes.POINTER(MEM_PATCH))]
-
-
-class TRANSMIT_RECORD(ctypes.Structure):
-    """
-    struct transmit_record_t
-    """
-
-    _fields_ = [("fd", ctypes.c_uint32), ("data", ctypes.c_void_p), ("count", ctypes.c_uint32)]
-
-
-class TaintEntityEnum:
-    """
-    taint_entity_enum_t
-    """
-
-    TAINT_ENTITY_REG = 0
-    TAINT_ENTITY_TMP = 1
-    TAINT_ENTITY_MEM = 2
-    TAINT_ENTITY_NONE = 3
-
-
-class MemoryValue(ctypes.Structure):
-    """
-    struct memory_value_t
-    """
-
-    _MAX_MEM_ACCESS_SIZE = 8
-
-    _fields_ = [
-        ("address", ctypes.c_uint64),
-        ("value", ctypes.c_uint8),
-        ("is_value_set", ctypes.c_bool),
-        ("is_value_symbolic", ctypes.c_bool),
-    ]
-
-
-class RegisterValue(ctypes.Structure):
-    """
-    struct register_value_t
-    """
-
-    # Must match MAX_REGISTER_BYTE_SIZE in native/unicornlib/sim_unicorn.hpp
-    _MAX_REGISTER_BYTE_SIZE = 64
-
-    _fields_ = [
-        ("offset", ctypes.c_uint64),
-        ("value", ctypes.c_uint8 * _MAX_REGISTER_BYTE_SIZE),
-        ("size", ctypes.c_int64),
-    ]
-
-
-class VEXStmtDetails(ctypes.Structure):
-    """
-    struct sym_vex_stmt_details_t
-    """
-
-    _fields_ = [
-        ("stmt_idx", ctypes.c_int64),
-        ("has_memory_dep", ctypes.c_bool),
-        ("memory_values", ctypes.POINTER(MemoryValue)),
-        ("memory_values_count", ctypes.c_uint64),
-    ]
-
-
-class BlockDetails(ctypes.Structure):
-    """
-    struct sym_block_details_ret_t
-    """
-
-    _fields_ = [
-        ("block_addr", ctypes.c_uint64),
-        ("block_size", ctypes.c_uint64),
-        ("block_trace_ind", ctypes.c_int64),
-        ("has_symbolic_exit", ctypes.c_bool),
-        ("symbolic_vex_stmts", ctypes.POINTER(VEXStmtDetails)),
-        ("symbolic_vex_stmts_count", ctypes.c_uint64),
-        ("register_values", ctypes.POINTER(RegisterValue)),
-        ("register_values_count", ctypes.c_uint64),
-    ]
-
-
-class STOP:
-    """
-    enum stop_t
-    """
-
-    STOP_NORMAL = 0
-    STOP_STOPPOINT = 1
-    STOP_ERROR = 2
-    STOP_SYSCALL = 3
-    STOP_EXECNONE = 4
-    STOP_ZEROPAGE = 5
-    STOP_NOSTART = 6
-    STOP_SEGFAULT = 7
-    STOP_ZERO_DIV = 8
-    STOP_NODECODE = 9
-    STOP_HLT = 10
-    STOP_VEX_LIFT_FAILED = 11
-    STOP_SYMBOLIC_PC = 12
-    STOP_SYMBOLIC_READ_ADDR = 13
-    STOP_SYMBOLIC_READ_SYMBOLIC_TRACKING_DISABLED = 14
-    STOP_SYMBOLIC_WRITE_ADDR = 15
-    STOP_SYMBOLIC_BLOCK_EXIT_CONDITION = 16
-    STOP_SYMBOLIC_BLOCK_EXIT_TARGET = 17
-    STOP_UNSUPPORTED_STMT_PUTI = 18
-    STOP_UNSUPPORTED_STMT_STOREG = 19
-    STOP_UNSUPPORTED_STMT_LOADG = 20
-    STOP_UNSUPPORTED_STMT_CAS = 21
-    STOP_UNSUPPORTED_STMT_LLSC = 22
-    STOP_UNSUPPORTED_STMT_DIRTY = 23
-    STOP_UNSUPPORTED_STMT_UNKNOWN = 24
-    STOP_UNSUPPORTED_EXPR_GETI = 25
-    STOP_UNSUPPORTED_EXPR_UNKNOWN = 26
-    STOP_UNKNOWN_MEMORY_WRITE_SIZE = 27
-    STOP_SYSCALL_ARM = 28
-    STOP_X86_CPUID = 29
-
-    stop_message = {}
-    stop_message[STOP_NORMAL] = "Reached maximum steps"
-    stop_message[STOP_STOPPOINT] = "Hit a stop point"
-    stop_message[STOP_ERROR] = "Something wrong"
-    stop_message[STOP_SYSCALL] = "Unable to handle syscall"
-    stop_message[STOP_EXECNONE] = "Fetching empty page"
-    stop_message[STOP_ZEROPAGE] = "Accessing zero page"
-    stop_message[STOP_NOSTART] = "Failed to start"
-    stop_message[STOP_SEGFAULT] = "Permissions or mapping error"
-    stop_message[STOP_ZERO_DIV] = "Divide by zero"
-    stop_message[STOP_NODECODE] = "Instruction decoding error"
-    stop_message[STOP_HLT] = "hlt instruction encountered"
-    stop_message[STOP_VEX_LIFT_FAILED] = "Failed to lift block to VEX"
-    stop_message[STOP_SYMBOLIC_PC] = "Instruction pointer became symbolic"
-    stop_message[STOP_SYMBOLIC_READ_ADDR] = "Attempted to read from symbolic address"
-    stop_message[STOP_SYMBOLIC_READ_SYMBOLIC_TRACKING_DISABLED] = (
-        "Attempted to read symbolic data from memory but symbolic tracking is disabled"
-    )
-    stop_message[STOP_SYMBOLIC_WRITE_ADDR] = "Attempted to write to symbolic address"
-    stop_message[STOP_SYMBOLIC_BLOCK_EXIT_CONDITION] = "Guard condition of block's exit statement is symbolic"
-    stop_message[STOP_SYMBOLIC_BLOCK_EXIT_TARGET] = "Target of default exit of block is symbolic"
-    stop_message[STOP_UNSUPPORTED_STMT_PUTI] = "Symbolic taint propagation for PutI statement not yet supported"
-    stop_message[STOP_UNSUPPORTED_STMT_STOREG] = "Symbolic taint propagation for StoreG statement not yet supported"
-    stop_message[STOP_UNSUPPORTED_STMT_LOADG] = "Symbolic taint propagation for LoadG statement not yet supported"
-    stop_message[STOP_UNSUPPORTED_STMT_CAS] = "Symbolic taint propagation for CAS statement not yet supported"
-    stop_message[STOP_UNSUPPORTED_STMT_LLSC] = "Symbolic taint propagation for LLSC statement not yet supported"
-    stop_message[STOP_UNSUPPORTED_STMT_DIRTY] = "Symbolic taint propagation for Dirty statement not yet supported"
-    stop_message[STOP_UNSUPPORTED_EXPR_GETI] = "Symbolic taint propagation for GetI expression not yet supported"
-    stop_message[STOP_UNSUPPORTED_STMT_UNKNOWN] = "Canoo propagate symbolic taint for unsupported VEX statement type"
-    stop_message[STOP_UNSUPPORTED_EXPR_UNKNOWN] = "Cannot propagate symbolic taint for unsupported VEX expression"
-    stop_message[STOP_UNKNOWN_MEMORY_WRITE_SIZE] = "Unicorn failed to determine size of memory write"
-    stop_message[STOP_SYSCALL_ARM] = "ARM syscalls are currently not supported by SimEngineUnicorn"
-    stop_message[STOP_X86_CPUID] = "Block executes cpuid which should be handled in VEX engine"
-
-    symbolic_stop_reasons = {
-        STOP_SYMBOLIC_PC,
-        STOP_SYMBOLIC_READ_ADDR,
-        STOP_SYMBOLIC_READ_SYMBOLIC_TRACKING_DISABLED,
-        STOP_SYMBOLIC_WRITE_ADDR,
-        STOP_SYMBOLIC_BLOCK_EXIT_CONDITION,
-        STOP_SYMBOLIC_BLOCK_EXIT_TARGET,
-        STOP_SYSCALL_ARM,
-        STOP_X86_CPUID,
-    }
-
-    unsupported_reasons = {
-        STOP_UNSUPPORTED_STMT_PUTI,
-        STOP_UNSUPPORTED_STMT_STOREG,
-        STOP_UNSUPPORTED_STMT_LOADG,
-        STOP_UNSUPPORTED_STMT_CAS,
-        STOP_UNSUPPORTED_STMT_LLSC,
-        STOP_UNSUPPORTED_STMT_DIRTY,
-        STOP_UNSUPPORTED_STMT_UNKNOWN,
-        STOP_UNSUPPORTED_EXPR_UNKNOWN,
-        STOP_VEX_LIFT_FAILED,
-    }
-
-    @staticmethod
-    def name_stop(num):
-        for item in dir(STOP):
-            if item.startswith("STOP_") and getattr(STOP, item) == num:
-                return item
-        raise ValueError(num)
-
-    @staticmethod
-    def get_stop_msg(stop_reason):
-        if stop_reason in STOP.stop_message:
-            return STOP.stop_message[stop_reason]
-
-        return "Unknown stop reason"
-
-
-class StopDetails(ctypes.Structure):
-    """
-    struct stop_details_t
-    """
-
-    _fields_ = [
-        ("stop_reason", ctypes.c_int),
-        ("block_addr", ctypes.c_uint64),
-        ("block_size", ctypes.c_uint64),
-    ]
-
-
-class SimOSEnum:
-    """
-    enum simos_t
-    """
-
-    SIMOS_CGC = 0
-    SIMOS_LINUX = 1
-    SIMOS_OTHER = 2
 
 
 #
@@ -409,259 +186,16 @@ _unicorn_tls = threading.local()
 _unicorn_tls.uc = None
 
 
-class _VexCacheInfo(ctypes.Structure):
-    """
-    VexCacheInfo struct from vex
-    """
-
-    _fields_ = [
-        ("num_levels", ctypes.c_uint),
-        ("num_caches", ctypes.c_uint),
-        ("caches", ctypes.c_void_p),
-        ("icaches_maintain_coherence", ctypes.c_bool),
-    ]
-
-
-class _VexArchInfo(ctypes.Structure):
-    """
-    VexArchInfo struct from vex
-
-    Field order and types must match libvex.h exactly: the struct is passed by value into unicornlib,
-    which lifts with it. _check_vex_archinfo_layout verifies that against the native library.
-    """
-
-    _fields_ = [
-        ("hwcaps", ctypes.c_uint),
-        ("endness", ctypes.c_int),
-        ("hwcache_info", _VexCacheInfo),
-        ("ppc_icache_line_szB", ctypes.c_int),
-        ("ppc_dcbz_szB", ctypes.c_uint),
-        ("ppc_scv_supported", ctypes.c_ubyte),
-        ("ppc_dcbzl_szB", ctypes.c_uint),
-        ("arm64_dMinLine_lg2_szB", ctypes.c_uint),
-        ("arm64_iMinLine_lg2_szB", ctypes.c_uint),
-        ("arm64_cache_block_size", ctypes.c_ubyte),
-        ("arm64_requires_fallback_LLSC", ctypes.c_ubyte),
-        ("x86_cr0", ctypes.c_uint),
-    ]
-
-
-def _check_vex_archinfo_layout(handle):
-    """
-    Compare the ctypes mirror of VexArchInfo against the layout unicornlib was compiled with.
-
-    A drifted mirror does not crash: it just shifts every field past the divergence, and the lifter
-    then silently decodes with the wrong settings. Padding can even keep the total size the same, so
-    compare offsets rather than sizes alone.
-    """
-
-    field_names = [field[0] for field in _VexArchInfo._fields_]
-    expected = [ctypes.sizeof(_VexArchInfo), *(getattr(_VexArchInfo, name).offset for name in field_names)]
-    buf = (ctypes.c_uint32 * len(expected))()
-    native_count = handle.vex_archinfo_layout(buf, len(expected))
-    actual = list(buf)
-    if native_count != len(expected) or actual != expected:
-        msg = (
-            "VexArchInfo layout mismatch between angr and unicornlib: angr has "
-            f"{len(expected) - 1} fields with size/offsets {expected}, unicornlib has "
-            f"{native_count - 1} fields with size/offsets {actual[:native_count]}. "
-            f"The ctypes mirror in {__name__} must be updated to match libvex.h."
-        )
-        l.error("%s", msg)
-        raise ImportError(msg)
-
-
 def _load_native():
-    if sys.platform == "darwin":
-        libfile = "unicornlib.dylib"
-    elif sys.platform in {"win32", "cygwin"}:
-        libfile = "unicornlib.dll"
-    else:
-        libfile = "unicornlib.so"
+    if unicorn is None:
+        raise ImportError("Unicorn is not installed")
 
-    try:
-        angr_path = str(importlib.resources.files("angr") / libfile)
-        h = ctypes.CDLL(angr_path)
+    if not unicornlib.setup_imports(unicorn.unicorn_py3.unicorn.uclib._name):
+        raise ImportError("Unicorn engine has an incompatible API.")
 
-        VexArch = ctypes.c_int
-        uc_err = ctypes.c_int
-        state_t = ctypes.c_void_p
-        stop_t = ctypes.c_int
-        uc_engine_t = ctypes.c_void_p
+    l.info("native plugin is enabled")
 
-        def _setup_prototype(handle, func, restype, *argtypes):
-            realname = "simunicorn_" + func
-            _setup_prototype_explicit(handle, realname, restype, *argtypes)
-            setattr(handle, func, getattr(handle, realname))
-
-        def _setup_prototype_explicit(handle, func, restype, *argtypes):
-            getattr(handle, func).restype = restype
-            getattr(handle, func).argtypes = argtypes
-
-        # _setup_prototype_explicit(h, 'logSetLogLevel', None, ctypes.c_uint64)
-        _setup_prototype(h, "setup_imports", ctypes.c_bool, ctypes.c_char_p)
-        _setup_prototype(
-            h,
-            "alloc",
-            state_t,
-            uc_engine_t,
-            ctypes.c_uint64,
-            ctypes.c_uint64,
-            ctypes.c_bool,
-            ctypes.c_bool,
-            ctypes.c_bool,
-        )
-        _setup_prototype(h, "dealloc", None, state_t)
-        _setup_prototype(h, "hook", None, state_t)
-        _setup_prototype(h, "unhook", None, state_t)
-        _setup_prototype(h, "start", uc_err, state_t, ctypes.c_uint64, ctypes.c_uint64)
-        _setup_prototype(h, "stop", None, state_t, stop_t)
-        _setup_prototype(h, "sync", ctypes.POINTER(MEM_PATCH), state_t)
-        _setup_prototype(h, "bbl_addrs", ctypes.POINTER(ctypes.c_uint64), state_t)
-        _setup_prototype(h, "stack_pointers", ctypes.POINTER(ctypes.c_uint64), state_t)
-        _setup_prototype(h, "bbl_addr_count", ctypes.c_uint64, state_t)
-        _setup_prototype(h, "syscall_count", ctypes.c_uint64, state_t)
-        _setup_prototype(h, "step", ctypes.c_uint64, state_t)
-        _setup_prototype(h, "activate_page", None, state_t, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_void_p)
-        _setup_prototype(h, "set_last_block_details", None, state_t, ctypes.c_uint64, ctypes.c_int64, ctypes.c_int64)
-        _setup_prototype(h, "set_stops", None, state_t, ctypes.c_uint64, ctypes.POINTER(ctypes.c_uint64))
-        _setup_prototype(
-            h, "cache_page", ctypes.c_bool, state_t, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_char_p, ctypes.c_uint64
-        )
-        _setup_prototype(h, "uncache_pages_touching_region", None, state_t, ctypes.c_uint64, ctypes.c_uint64)
-        _setup_prototype(h, "clear_page_cache", None, state_t)
-        _setup_prototype(h, "enable_symbolic_reg_tracking", None, state_t, VexArch, _VexArchInfo)
-        _setup_prototype(h, "vex_archinfo_layout", ctypes.c_uint64, ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint64)
-        _setup_prototype(h, "disable_symbolic_reg_tracking", None, state_t)
-        _setup_prototype(h, "symbolic_register_data", None, state_t, ctypes.c_uint64, ctypes.POINTER(ctypes.c_uint64))
-        _setup_prototype(h, "get_symbolic_registers", ctypes.c_uint64, state_t, ctypes.POINTER(ctypes.c_uint64))
-        _setup_prototype(h, "is_interrupt_handled", ctypes.c_bool, state_t)
-        _setup_prototype(
-            h,
-            "set_cgc_syscall_details",
-            None,
-            state_t,
-            ctypes.c_uint32,
-            ctypes.c_uint64,
-            ctypes.c_uint32,
-            ctypes.c_uint64,
-            ctypes.c_uint64,
-            ctypes.c_uint32,
-            ctypes.c_uint64,
-        )
-        _setup_prototype(h, "process_transmit", ctypes.POINTER(TRANSMIT_RECORD), state_t, ctypes.c_uint32)
-        _setup_prototype(h, "set_tracking", None, state_t, ctypes.c_bool, ctypes.c_bool)
-        _setup_prototype(h, "executed_pages", ctypes.c_uint64, state_t)
-        _setup_prototype(h, "in_cache", ctypes.c_bool, state_t, ctypes.c_uint64)
-        if unicorn is not None:
-            _setup_prototype(h, "set_map_callback", None, state_t, HOOK_MEM_INVALID_CFUNC)
-        _setup_prototype(
-            h,
-            "set_vex_to_unicorn_reg_mappings",
-            None,
-            state_t,
-            ctypes.POINTER(ctypes.c_uint64),
-            ctypes.POINTER(ctypes.c_uint64),
-            ctypes.POINTER(ctypes.c_uint64),
-            ctypes.c_uint64,
-        )
-        _setup_prototype(h, "set_artificial_registers", None, state_t, ctypes.POINTER(ctypes.c_uint64), ctypes.c_uint64)
-        _setup_prototype(h, "get_count_of_blocks_with_symbolic_vex_stmts", ctypes.c_uint64, state_t)
-        _setup_prototype(
-            h, "get_details_of_blocks_with_symbolic_vex_stmts", None, state_t, ctypes.POINTER(BlockDetails)
-        )
-        _setup_prototype(h, "get_stop_details", StopDetails, state_t)
-        _setup_prototype(h, "set_register_blacklist", None, state_t, ctypes.POINTER(ctypes.c_uint64), ctypes.c_uint64)
-        _setup_prototype(
-            h,
-            "set_cpu_flags_details",
-            None,
-            state_t,
-            ctypes.POINTER(ctypes.c_uint64),
-            ctypes.POINTER(ctypes.c_uint64),
-            ctypes.POINTER(ctypes.c_uint64),
-            ctypes.c_uint64,
-        )
-        _setup_prototype(
-            h,
-            "set_fd_bytes",
-            state_t,
-            ctypes.c_uint64,
-            ctypes.c_void_p,
-            ctypes.c_void_p,
-            ctypes.c_uint64,
-            ctypes.c_uint64,
-        )
-        _setup_prototype(
-            h,
-            "set_random_syscall_data",
-            None,
-            state_t,
-            ctypes.POINTER(ctypes.c_uint64),
-            ctypes.POINTER(ctypes.c_uint64),
-            ctypes.c_uint64,
-        )
-        _setup_prototype(
-            h,
-            "set_vex_cc_reg_data",
-            None,
-            state_t,
-            ctypes.POINTER(ctypes.c_uint64),
-            ctypes.POINTER(ctypes.c_uint64),
-            ctypes.c_uint64,
-        )
-        _setup_prototype(h, "get_count_of_writes_to_reexecute", ctypes.c_uint64, state_t)
-        _setup_prototype(
-            h,
-            "get_concrete_writes_to_reexecute",
-            None,
-            state_t,
-            ctypes.POINTER(ctypes.c_uint64),
-            ctypes.POINTER(ctypes.c_uint8),
-        )
-        _setup_prototype(
-            h,
-            "set_fp_regs_fp_ops_vex_codes",
-            None,
-            state_t,
-            ctypes.c_uint64,
-            ctypes.c_uint64,
-            ctypes.POINTER(ctypes.c_uint64),
-            ctypes.c_uint32,
-        )
-        _setup_prototype(
-            h,
-            "get_heap_base",
-            ctypes.c_uint64,
-            state_t,
-        )
-        _setup_prototype(
-            h,
-            "set_heap_base",
-            None,
-            state_t,
-            ctypes.c_uint64,
-        )
-        _setup_prototype(
-            h,
-            "set_ucproc",
-            ctypes.c_bool,
-            state_t,
-            ctypes.c_uint64,
-            ctypes.c_char_p,
-        )
-
-        _check_vex_archinfo_layout(h)
-
-        if not h.setup_imports(unicorn.unicorn_py3.unicorn.uclib._name.encode()):
-            raise ImportError("Unicorn engine has an incompatible API.")
-
-        l.info("native plugin is enabled")
-
-        return h
-    except (OSError, AttributeError) as e:
-        l.error('failed loading "%s", unicorn support disabled (%s)', libfile, e)
-        raise ImportError("Unable to import native SimUnicorn support") from e
+    return unicornlib
 
 
 try:
@@ -792,12 +326,6 @@ class Unicorn(SimStatePlugin, SupportsMerge):
 
         self.time = None
 
-        self._bullshit_cb = (
-            ctypes.cast(HOOK_MEM_INVALID_CFUNC(self._hook_mem_unmapped), HOOK_MEM_INVALID_CFUNC)
-            if unicorn is not None
-            else None
-        )
-
     @SimStatePlugin.memo
     def copy(self, _memo):
         u = Unicorn(
@@ -886,7 +414,6 @@ class Unicorn(SimStatePlugin, SupportsMerge):
 
     def __getstate__(self):
         d = dict(self.__dict__)
-        del d["_bullshit_cb"]
         del d["_uc_state"]
         del d["cache_key"]
         del d["_unicount"]
@@ -894,11 +421,6 @@ class Unicorn(SimStatePlugin, SupportsMerge):
 
     def __setstate__(self, s):
         self.__dict__.update(s)
-        self._bullshit_cb = (
-            ctypes.cast(HOOK_MEM_INVALID_CFUNC(self._hook_mem_unmapped), HOOK_MEM_INVALID_CFUNC)
-            if unicorn is not None
-            else None
-        )
         self._unicount = next(_unicounter)
         self._uc_state = None
         self.cache_key = hash(self)
@@ -959,21 +481,17 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             raise SimUnicornUnsupport(f"unsupported architecture {self.state.arch!r}")
 
     def set_last_block_details(self, details):
-        _UC_NATIVE.set_last_block_details(self._uc_state, details["addr"], details["curr_count"], details["tot_count"])
+        self._uc_state.set_last_block_details(details["addr"], details["curr_count"], details["tot_count"])
 
     def set_stops(self, stop_points):
-        _UC_NATIVE.set_stops(
-            self._uc_state,
-            ctypes.c_uint64(len(stop_points)),
-            (ctypes.c_uint64 * len(stop_points))(*(ctypes.c_uint64(sp) for sp in stop_points)),
-        )
+        self._uc_state.set_stops(list(stop_points))
 
     def set_tracking(self, track_bbls, track_stack):
-        _UC_NATIVE.set_tracking(self._uc_state, track_bbls, track_stack)
+        self._uc_state.set_tracking(track_bbls, track_stack)
 
     def hook(self):
         # l.debug('adding native hooks')
-        _UC_NATIVE.hook(self._uc_state)  # prefer to use native hooks
+        self._uc_state.hook()  # prefer to use native hooks
 
         self.uc.hook_add(unicorn.UC_HOOK_MEM_UNMAPPED, self._hook_mem_unmapped, None, 1)
 
@@ -1013,10 +531,10 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             self._handle_syscall(uc, user_data)
         else:
             l.warning("unhandled interrupt %d", intno)
-            _UC_NATIVE.stop(self._uc_state, STOP.STOP_ERROR)
+            self._uc_state.stop(StopReason.STOP_ERROR)
 
     def _hook_intr_x86(self, uc, intno, user_data):
-        if _UC_NATIVE.is_interrupt_handled(self._uc_state):
+        if self._uc_state.is_interrupt_handled():
             return
 
         if self.state.arch.bits == 32:
@@ -1027,7 +545,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         # https://wiki.osdev.org/Exceptions
         if intno == 0:
             # divide by zero
-            _UC_NATIVE.stop(self._uc_state, STOP.STOP_ZERO_DIV)
+            self._uc_state.stop(StopReason.STOP_ZERO_DIV)
         elif intno == 0x80:
             if self.state.arch.bits == 32:
                 self._hook_syscall_i386(uc, user_data)
@@ -1035,10 +553,10 @@ class Unicorn(SimStatePlugin, SupportsMerge):
                 self._hook_syscall_x86_64(uc, user_data)
         elif intno == 1:
             # Interrupt 1 is the debug exception of a single step. We stop and let the caller handle the exception.
-            _UC_NATIVE.stop(self._uc_state, STOP.STOP_ERROR)
+            self._uc_state.stop(StopReason.STOP_ERROR)
         else:
             l.warning("unhandled interrupt %d", intno)
-            _UC_NATIVE.stop(self._uc_state, STOP.STOP_ERROR)
+            self._uc_state.stop(StopReason.STOP_ERROR)
 
     def _hook_syscall_x86_64(self, uc, user_data):
         sysno = uc.reg_read(self._uc_regs["rax"])
@@ -1060,7 +578,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         l.debug("hit sysenter at %#x", pc)
         self._syscall_pc = pc + 2  # skip the sysenter instruction
         self.jumpkind = "Ijk_Sys_sysenter"
-        _UC_NATIVE.stop(self._uc_state, STOP.STOP_SYSCALL)
+        self._uc_state.stop(StopReason.STOP_SYSCALL)
 
     def _hook_cpuid_x86(self, uc, user_data) -> int:  # pylint:disable=unused-argument
         """
@@ -1092,7 +610,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         # and send back to SimProcedure. (ignore is always False)
         l.info("stop emulation")
         self.jumpkind = "Ijk_Sys_syscall"
-        _UC_NATIVE.stop(self._uc_state, STOP.STOP_SYSCALL)
+        self._uc_state.stop(StopReason.STOP_SYSCALL)
 
     def _concretize(self, d):
         cd = self.state.solver.eval_to_ast(d, 1)[0]
@@ -1180,7 +698,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
                 self.error = f"accessing zero page ({access:#x})"
                 l.warning(self.error)
 
-                _UC_NATIVE.stop(self._uc_state, STOP.STOP_ZEROPAGE)
+                self._uc_state.stop(StopReason.STOP_ZEROPAGE)
                 return False
 
             l.info("mmap [%#x, %#x] because %d", page_addr, page_addr + 0xFFF, access)
@@ -1188,22 +706,22 @@ class Unicorn(SimStatePlugin, SupportsMerge):
                 self._map_one_page(page_addr)
             except SegfaultError:
                 # this is the unicorn segfault error. idk why this would show up
-                _UC_NATIVE.stop(self._uc_state, STOP.STOP_SEGFAULT)
+                self._uc_state.stop(StopReason.STOP_SEGFAULT)
                 return False
             except SimSegfaultError:
-                _UC_NATIVE.stop(self._uc_state, STOP.STOP_SEGFAULT)
+                self._uc_state.stop(StopReason.STOP_SEGFAULT)
                 return False
             except unicorn.UcError as e:
                 if e.errno != 11:
                     self.error = str(e)
-                    _UC_NATIVE.stop(self._uc_state, STOP.STOP_ERROR)
+                    self._uc_state.stop(StopReason.STOP_ERROR)
                     return False
                 # The second page of an access that crosses a page boundary may still be unmapped
                 l.info("...already mapped :)")
                 continue
             except SimMemoryError as e:
                 self.error = str(e)
-                _UC_NATIVE.stop(self._uc_state, STOP.STOP_ERROR)
+                self._uc_state.stop(StopReason.STOP_ERROR)
                 return False
 
         return True
@@ -1230,19 +748,19 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         if bitmap.readonly:
             # old-style mapping, do it via copy
             self.uc.mem_map(addr, 0x1000, perm)
-            self.uc.mem_write(addr, bytes(data))
+            # unicorn's own mem_write only takes bytes, which would be another copy of the page
+            err = self._uc_state.mem_write(addr, data)
+            if err != unicorn.UC_ERR_OK:
+                raise unicorn.UcError(err)
             self._mapped += 1
-            _UC_NATIVE.activate_page(self._uc_state, addr, int(ffi.cast("uint64_t", ffi.from_buffer(bitmap))), None)
+            self._uc_state.activate_page(addr, bitmap)
         else:
             # new-style mapping, do it directly
-            self.uc.mem_map_ptr(addr, 0x1000, perm, int(ffi.cast("uint64_t", ffi.from_buffer(data))))
+            # unicorn's own bindings are ctypes and want the address of the page; the native state then keeps the
+            # page and its bitmap alive for as long as it runs
+            self.uc.mem_map_ptr(addr, 0x1000, perm, ctypes.addressof(ctypes.c_char.from_buffer(data)))
             self._mapped += 1
-            _UC_NATIVE.activate_page(
-                self._uc_state,
-                addr,
-                int(ffi.cast("uint64_t", ffi.from_buffer(bitmap))),
-                int(ffi.cast("unsigned long", ffi.from_buffer(data))),
-            )
+            self._uc_state.activate_page(addr, bitmap, data)
 
     def _get_details_of_blocks_with_symbolic_vex_stmts(self):
         def _get_reg_values(register_values):
@@ -1269,25 +787,19 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             for instr in symbolic_stmts:
                 instr_entry = {"stmt_idx": instr.stmt_idx, "mem_dep": []}
                 if instr.has_memory_dep:
-                    instr_entry["mem_dep"] = _get_memory_values(instr.memory_values[: instr.memory_values_count])
+                    instr_entry["mem_dep"] = _get_memory_values(instr.memory_values)
 
                 yield instr_entry
 
-        block_count = _UC_NATIVE.get_count_of_blocks_with_symbolic_vex_stmts(self._uc_state)
-        if block_count == 0:
-            return
-
-        block_details_list = (BlockDetails * block_count)()
-        _UC_NATIVE.get_details_of_blocks_with_symbolic_vex_stmts(self._uc_state, block_details_list)
-        for block_det in block_details_list:
+        for block_det in self._uc_state.get_details_of_blocks_with_symbolic_vex_stmts():
             entry = {
                 "block_addr": block_det.block_addr,
                 "block_size": block_det.block_size,
                 "block_hist_ind": block_det.block_trace_ind,
                 "has_symbolic_exit": block_det.has_symbolic_exit,
             }
-            entry["registers"] = _get_reg_values(block_det.register_values[: block_det.register_values_count])
-            entry["stmts"] = _get_vex_stmt_details(block_det.symbolic_vex_stmts[: block_det.symbolic_vex_stmts_count])
+            entry["registers"] = _get_reg_values(block_det.register_values)
+            entry["stmts"] = _get_vex_stmt_details(block_det.symbolic_vex_stmts)
             yield entry
 
     def uncache_region(self, addr, length):
@@ -1295,7 +807,8 @@ class Unicorn(SimStatePlugin, SupportsMerge):
 
     def clear_page_cache(self):
         self._uncache_regions = []  # this is no longer needed, everything has been uncached
-        _UC_NATIVE.clear_page_cache()
+        if self._uc_state is not None:
+            self._uc_state.clear_page_cache()
 
     @property
     def _is_mips32(self):
@@ -1334,8 +847,13 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         handle_symb_addrs = options.UNICORN_HANDLE_SYMBOLIC_ADDRESSES in self.state.options
         handle_symb_conds = options.UNICORN_HANDLE_SYMBOLIC_CONDITIONS in self.state.options
         handle_symbolic_syscalls = options.UNICORN_HANDLE_SYMBOLIC_SYSCALLS in self.state.options
-        self._uc_state = _UC_NATIVE.alloc(
-            self.uc._uch, self.cache_key, simos_val, handle_symb_addrs, handle_symb_conds, handle_symbolic_syscalls
+        self._uc_state = _UC_NATIVE.State(
+            self.uc._uch.value,
+            self.cache_key,
+            simos_val,
+            handle_symb_addrs,
+            handle_symb_conds,
+            handle_symbolic_syscalls,
         )
 
         if (
@@ -1344,21 +862,11 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         ):
             vex_archinfo = copy.deepcopy(self.state.arch.vex_archinfo)
             vex_archinfo["x86_cr0"] = self.state.globals.get("x86_cr0", vex_archinfo["x86_cr0"])
-            vex_archinfo["hwcache_info"]["caches"] = 0
-            vex_archinfo["hwcache_info"] = _VexCacheInfo(**vex_archinfo["hwcache_info"])
-            _UC_NATIVE.enable_symbolic_reg_tracking(
-                self._uc_state,
-                getattr(pyvex.pvc, self.state.arch.vex_arch),
-                _VexArchInfo(**vex_archinfo),
-            )
+            self._uc_state.enable_symbolic_reg_tracking(getattr(pyvex.pvc, self.state.arch.vex_arch), vex_archinfo)
 
             if self._symbolic_offsets:
                 l.debug("Symbolic offsets: %s", self._symbolic_offsets)
-                tmp_sym_regs_off = (ctypes.c_uint64(offset) for offset in self._symbolic_offsets)
-                sym_regs_array = (ctypes.c_uint64 * len(self._symbolic_offsets))(*tmp_sym_regs_off)
-                _UC_NATIVE.symbolic_register_data(self._uc_state, len(self._symbolic_offsets), sym_regs_array)
-            else:
-                _UC_NATIVE.symbolic_register_data(self._uc_state, 0, None)
+            self._uc_state.symbolic_register_data(list(self._symbolic_offsets))
 
         # set (cgc, for now) transmit and receive syscall handler
         if self.state.has_plugin("cgc"):
@@ -1384,16 +892,11 @@ class Unicorn(SimStatePlugin, SupportsMerge):
                     l.error("No syscall data specified for replaying random syscall!!!!!!!!!!!!!!")
                 else:
                     cgc_random_addr = self.cgc_random_addr
-                    values = (ctypes.c_uint64(item[0]) for item in syscall_data["random"])
-                    sizes = (ctypes.c_uint64(item[1]) for item in syscall_data["random"])
-                    values_array = (ctypes.c_uint64 * len(syscall_data["random"]))(*values)
-                    sizes_array = (ctypes.c_uint64 * len(syscall_data["random"]))(*sizes)
-                    _UC_NATIVE.set_random_syscall_data(
-                        self._uc_state, values_array, sizes_array, len(syscall_data["random"])
+                    self._uc_state.set_random_syscall_data(
+                        [item[0] for item in syscall_data["random"]], [item[1] for item in syscall_data["random"]]
                     )
 
-            _UC_NATIVE.set_cgc_syscall_details(
-                self._uc_state,
+            self._uc_state.set_cgc_syscall_details(
                 2,
                 cgc_transmit_addr,
                 3,
@@ -1403,7 +906,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
                 cgc_random_addr,
             )
 
-        _UC_NATIVE.set_heap_base(self._uc_state, self.state.heap.heap_base)
+        self._uc_state.set_heap_base(self.state.heap.heap_base)
 
         implemented_procedures = {
             angr.SIM_PROCEDURES["libc"]["malloc"],
@@ -1411,48 +914,40 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         }
         for addr, proc in self.state.project._sim_procedures.items():
             if type(proc) in implemented_procedures:
-                _UC_NATIVE.set_ucproc(self._uc_state, addr, type(proc).__name__.split(".")[-1].encode())
+                self._uc_state.set_ucproc(addr, type(proc).__name__.split(".")[-1])
 
         # set memory map callback so we can call it explicitly
-        _UC_NATIVE.set_map_callback(self._uc_state, self._bullshit_cb)
+        self._uc_state.set_map_callback(
+            lambda access, address, size, value: self._hook_mem_unmapped(None, access, address, size, value, None)
+        )
 
         # activate gdt page, which was written/mapped during set_regs
         if self.gdt is not None:
             # the taint bitmap holds one bit per page byte; the GDT page is entirely concrete
-            _UC_NATIVE.activate_page(self._uc_state, self.gdt.addr, bytes(0x1000 // 8), None)
+            self._uc_state.activate_page(self.gdt.addr, bytes(0x1000 // 8))
 
         # Pass all concrete fd bytes to native interface so that it can handle relevant syscalls
         if fd_bytes is not None:
             for fd_num, fd_data in fd_bytes.items():
                 # fd_data is a tuple whose first element is fd data and second is taints for each fd byte
-                fd_bytes_p = int(ffi.cast("uint64_t", ffi.from_buffer(memoryview(fd_data[0]))))
-                fd_taint_p = int(ffi.cast("uint64_t", ffi.from_buffer(memoryview(fd_data[1]))))
                 read_pos = self.state.solver.eval(self.state.posix.fd.get(fd_num).read_pos)
-                _UC_NATIVE.set_fd_bytes(self._uc_state, fd_num, fd_bytes_p, fd_taint_p, len(fd_data[0]), read_pos)
+                self._uc_state.set_fd_bytes(fd_num, fd_data[0], fd_data[1], read_pos)
         else:
             l.info("Input fds concrete data not specified. Handling some syscalls in native interface could fail.")
 
         # Initialize list of artificial VEX registers
-        artificial_regs_list = (ctypes.c_uint64(offset) for offset in self.state.arch.artificial_registers_offsets)
-        artificial_regs_count = len(self.state.arch.artificial_registers_offsets)
-        artificial_regs_array = (ctypes.c_uint64 * artificial_regs_count)(*artificial_regs_list)
-        _UC_NATIVE.set_artificial_registers(self._uc_state, artificial_regs_array, artificial_regs_count)
+        self._uc_state.set_artificial_registers(list(self.state.arch.artificial_registers_offsets))
 
         # Initialize VEX register offset to unicorn register ID mappings and VEX register offset to name map
         vex_reg_offsets = []
         unicorn_reg_ids = []
         reg_sizes = []
         for vex_reg_offset, (unicorn_reg_id, reg_size) in self.state.arch.vex_to_unicorn_map.items():
-            vex_reg_offsets.append(ctypes.c_uint64(vex_reg_offset))
-            unicorn_reg_ids.append(ctypes.c_uint64(unicorn_reg_id))
-            reg_sizes.append(ctypes.c_uint64(reg_size))
+            vex_reg_offsets.append(vex_reg_offset)
+            unicorn_reg_ids.append(unicorn_reg_id)
+            reg_sizes.append(reg_size)
 
-        vex_reg_offsets_array = (ctypes.c_uint64 * len(vex_reg_offsets))(*vex_reg_offsets)
-        unicorn_reg_ids_array = (ctypes.c_uint64 * len(unicorn_reg_ids))(*unicorn_reg_ids)
-        reg_sizes_array = (ctypes.c_uint64 * len(reg_sizes))(*reg_sizes)
-        _UC_NATIVE.set_vex_to_unicorn_reg_mappings(
-            self._uc_state, vex_reg_offsets_array, unicorn_reg_ids_array, reg_sizes_array, len(vex_reg_offsets)
-        )
+        self._uc_state.set_vex_to_unicorn_reg_mappings(vex_reg_offsets, unicorn_reg_ids, reg_sizes)
 
         # VEX to unicorn mappings for VEX flag registers
         if self.state.arch.cpu_flag_register_offsets_and_bitmasks_map:
@@ -1460,48 +955,30 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             flag_bitmasks = []
             flag_uc_regs = []
             for flag_offset, (uc_reg, bitmask) in self.state.arch.cpu_flag_register_offsets_and_bitmasks_map.items():
-                flag_vex_offsets.append(ctypes.c_uint64(flag_offset))
-                flag_bitmasks.append(ctypes.c_uint64(bitmask))
-                flag_uc_regs.append(ctypes.c_uint64(uc_reg))
+                flag_vex_offsets.append(flag_offset)
+                flag_bitmasks.append(bitmask)
+                flag_uc_regs.append(uc_reg)
 
-            flag_vex_offsets_array = (ctypes.c_uint64 * len(flag_vex_offsets))(*flag_vex_offsets)
-            flag_bitmasks_array = (ctypes.c_uint64 * len(flag_bitmasks))(*flag_bitmasks)
-            flag_uc_regs_array = (ctypes.c_uint64 * len(flag_uc_regs))(*flag_uc_regs)
-            _UC_NATIVE.set_cpu_flags_details(
-                self._uc_state, flag_vex_offsets_array, flag_uc_regs_array, flag_bitmasks_array, len(flag_vex_offsets)
-            )
+            self._uc_state.set_cpu_flags_details(flag_vex_offsets, flag_uc_regs, flag_bitmasks)
         elif self.state.arch.name.startswith("ARM"):
             l.warning("Flag registers for %s not set in native unicorn interface.", self.state.arch.name)
 
         # Initialize list of blacklisted registers
-        blacklist_regs_offsets = (ctypes.c_uint64(offset) for offset in self.state.arch.reg_blacklist_offsets)
-        blacklist_regs_count = len(self.state.arch.reg_blacklist_offsets)
-        if blacklist_regs_count > 0:
-            blacklist_regs_array = (ctypes.c_uint64 * blacklist_regs_count)(*blacklist_regs_offsets)
-            _UC_NATIVE.set_register_blacklist(self._uc_state, blacklist_regs_array, blacklist_regs_count)
+        if len(self.state.arch.reg_blacklist_offsets) > 0:
+            self._uc_state.set_register_blacklist(list(self.state.arch.reg_blacklist_offsets))
 
         # Initialize VEX CC registers data
         if len(self.state.arch.vex_cc_regs) > 0:
-            cc_regs_offsets = []
-            cc_regs_sizes = []
-            for cc_reg in self.state.arch.vex_cc_regs:
-                cc_regs_offsets.append(ctypes.c_uint64(cc_reg.vex_offset))
-                cc_regs_sizes.append(ctypes.c_uint64(cc_reg.size))
-
-            cc_regs_offsets_array = (ctypes.c_uint64 * len(cc_regs_offsets))(*cc_regs_offsets)
-            cc_regs_sizes_array = (ctypes.c_uint64 * len(cc_regs_offsets))(*cc_regs_sizes)
-            _UC_NATIVE.set_vex_cc_reg_data(
-                self._uc_state, cc_regs_offsets_array, cc_regs_sizes_array, len(cc_regs_offsets)
+            self._uc_state.set_vex_cc_reg_data(
+                [cc_reg.vex_offset for cc_reg in self.state.arch.vex_cc_regs],
+                [cc_reg.size for cc_reg in self.state.arch.vex_cc_regs],
             )
 
         # Set floating point operations VEX codes
         if options.UNSUPPORTED_FORCE_CONCRETIZE in self.state.options:
-            fp_op_codes = [ctypes.c_uint64(pyvex.irop_enums_to_ints[op.name]) for op in irop_ops.values() if op._float]
-            fp_op_codes_array = (ctypes.c_uint64 * len(fp_op_codes))(*fp_op_codes)
+            fp_op_codes = [pyvex.irop_enums_to_ints[op.name] for op in irop_ops.values() if op._float]
             fp_reg_start_offset, fp_regs_size = self.state.arch.registers["fpu_regs"]
-            _UC_NATIVE.set_fp_regs_fp_ops_vex_codes(
-                self._uc_state, fp_reg_start_offset, fp_regs_size, fp_op_codes_array, len(fp_op_codes)
-            )
+            self._uc_state.set_fp_regs_fp_ops_vex_codes(fp_reg_start_offset, fp_regs_size, fp_op_codes)
 
     def start(self, step=None):
         self.jumpkind = "Ijk_Boring"
@@ -1509,22 +986,22 @@ class Unicorn(SimStatePlugin, SupportsMerge):
 
         for addr, length in self._uncache_regions:
             l.debug("Un-caching writable page region @ %#x of length %x", addr, length)
-            _UC_NATIVE.uncache_pages_touching_region(self._uc_state, addr, length)
+            self._uc_state.uncache_pages_touching_region(addr, length)
         self._uncache_regions = []
 
         addr = self.state.solver.eval(self.state.ip)
         l.info("started emulation at %#x (%d steps)", addr, self.max_steps if step is None else step)
         self.time = time.time()
-        self.errno = _UC_NATIVE.start(self._uc_state, addr, self.max_steps if step is None else step)
+        self.errno = self._uc_state.start(addr, self.max_steps if step is None else step)
         self.time = time.time() - self.time
 
     def get_recent_bbl_addrs(self):
-        steps = _UC_NATIVE.step(self._uc_state)
-        bbl_addrs = _UC_NATIVE.bbl_addrs(self._uc_state)
+        steps = self._uc_state.step()
+        bbl_addrs = self._uc_state.bbl_addrs()
         return bbl_addrs[:steps]
 
     def get_stop_details(self):
-        return _UC_NATIVE.get_stop_details(self._uc_state)
+        return self._uc_state.get_stop_details()
 
     def finish(self, succ_state):
         # do the superficial synchronization
@@ -1541,22 +1018,22 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             unicorn_obj = self
             state = self.state
 
-        unicorn_obj.steps = _UC_NATIVE.step(self._uc_state)
-        unicorn_obj.stop_details = _UC_NATIVE.get_stop_details(self._uc_state)
+        unicorn_obj.steps = self._uc_state.step()
+        unicorn_obj.stop_details = self.get_stop_details()
         unicorn_obj.stop_reason = unicorn_obj.stop_details.stop_reason
-        unicorn_obj.stop_message = STOP.get_stop_msg(unicorn_obj.stop_reason)
+        unicorn_obj.stop_message = StopReason.get_stop_msg(unicorn_obj.stop_reason)
         if unicorn_obj.stop_reason in (
-            STOP.symbolic_stop_reasons | STOP.unsupported_reasons
-        ) or unicorn_obj.stop_reason in {STOP.STOP_UNKNOWN_MEMORY_WRITE_SIZE, STOP.STOP_VEX_LIFT_FAILED}:
+            StopReason.symbolic_stop_reasons | StopReason.unsupported_reasons
+        ) or unicorn_obj.stop_reason in {StopReason.STOP_UNKNOWN_MEMORY_WRITE_SIZE, StopReason.STOP_VEX_LIFT_FAILED}:
             stop_block_addr = unicorn_obj.stop_details.block_addr
             stop_block_size = unicorn_obj.stop_details.block_size
             unicorn_obj.stop_message += f". Block 0x{stop_block_addr:02x}(size: {stop_block_size})."
 
         # figure out why we stopped
-        if unicorn_obj.stop_reason == STOP.STOP_NOSTART and unicorn_obj.steps > 0:
+        if unicorn_obj.stop_reason == StopReason.STOP_NOSTART and unicorn_obj.steps > 0:
             # unicorn just does quits without warning if it sees hlt. detect that.
             if (state.memory.load(state.ip, 1) == 0xF4).is_true():
-                unicorn_obj.stop_reason = STOP.STOP_HLT
+                unicorn_obj.stop_reason = StopReason.STOP_HLT
             else:
                 raise SimUnicornError("Got STOP_NOSTART but steps > 0. This indicates a serious unicorn bug.")
 
@@ -1565,70 +1042,52 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             "finished emulation at %#x after %d steps: %s",
             addr,
             unicorn_obj.steps,
-            STOP.name_stop(unicorn_obj.stop_reason),
+            StopReason.name_stop(unicorn_obj.stop_reason),
         )
 
         # should this be in destroy?
-        _UC_NATIVE.disable_symbolic_reg_tracking(self._uc_state)
+        self._uc_state.disable_symbolic_reg_tracking()
 
-        state.heap.heap_base = _UC_NATIVE.get_heap_base(self._uc_state)
+        state.heap.heap_base = self._uc_state.get_heap_base()
 
-        # synchronize memory contents - head is a linked list of memory updates
-        head = _UC_NATIVE.sync(self._uc_state)
-        p_update = head
-        while bool(p_update):
-            update = p_update.contents
-            address, length = update.address, update.length
+        # synchronize memory contents
+        for address, length in self._uc_state.sync():
             if (
                 unicorn_obj.gdt is not None
                 and unicorn_obj.gdt.addr <= address < unicorn_obj.gdt.addr + unicorn_obj.gdt.limit
             ):
                 l.warning("Emulation touched fake GDT at %#x, discarding changes", unicorn_obj.gdt.addr)
             else:
-                s = bytes(self.uc.mem_read(address, int(length)))
+                s = bytes(self.uc.mem_read(address, length))
                 l.debug("...changed memory: [%#x, %#x] = %s", address, address + length, binascii.hexlify(s))
                 state.memory.store(address, s)
 
-            p_update = update.next
-
         # process the concrete transmits
-        i = 0
         stdout = state.posix.get_fd(1)
         stderr = state.posix.get_fd(2)
 
-        while True:
-            record = _UC_NATIVE.process_transmit(self._uc_state, i)
-            if not bool(record):
-                break
-
-            string = ctypes.string_at(record.contents.data, record.contents.count)
-            if record.contents.fd == 1:
+        for fd, string in self._uc_state.take_transmits():
+            if fd == 1:
                 stdout.write_data(string)
-            elif record.contents.fd == 2:
+            elif fd == 2:
                 stderr.write_data(string)
-            i += 1
 
         # Re-execute concrete writes
-        count_of_writes_to_reexecute = _UC_NATIVE.get_count_of_writes_to_reexecute(self._uc_state)
-        if count_of_writes_to_reexecute > 0:
-            write_addrs = (ctypes.c_uint64 * count_of_writes_to_reexecute)()
-            write_values = (ctypes.c_uint8 * count_of_writes_to_reexecute)()
-            _UC_NATIVE.get_concrete_writes_to_reexecute(self._uc_state, write_addrs, write_values)
-            for address, value in zip(write_addrs, write_values):
-                state.memory.store(address, value, 1)
+        for address, value in self._uc_state.get_concrete_writes_to_reexecute():
+            state.memory.store(address, value, 1)
 
-        if unicorn_obj.stop_reason in {STOP.STOP_NORMAL, STOP.STOP_SYSCALL}:
+        if unicorn_obj.stop_reason in {StopReason.STOP_NORMAL, StopReason.STOP_SYSCALL}:
             unicorn_obj.countdown_nonunicorn_blocks = 0
-        elif unicorn_obj.stop_reason == STOP.STOP_STOPPOINT:
+        elif unicorn_obj.stop_reason == StopReason.STOP_STOPPOINT:
             unicorn_obj.countdown_nonunicorn_blocks = 0
             unicorn_obj.countdown_stop_point = unicorn_obj.cooldown_stop_point
-        elif unicorn_obj.stop_reason in STOP.symbolic_stop_reasons:
+        elif unicorn_obj.stop_reason in StopReason.symbolic_stop_reasons:
             unicorn_obj.countdown_nonunicorn_blocks = 0
             unicorn_obj.countdown_symbolic_stop = unicorn_obj.cooldown_symbolic_stop
-        elif unicorn_obj.stop_reason in STOP.unsupported_reasons:
+        elif unicorn_obj.stop_reason in StopReason.unsupported_reasons:
             unicorn_obj.countdown_nonunicorn_blocks = 0
             unicorn_obj.countdown_unsupported_stop = unicorn_obj.cooldown_unsupported_stop
-        elif unicorn_obj.stop_reason == STOP.STOP_UNKNOWN_MEMORY_WRITE_SIZE:
+        elif unicorn_obj.stop_reason == StopReason.STOP_UNKNOWN_MEMORY_WRITE_SIZE:
             # Skip one block in case of unknown memory write size
             unicorn_obj.countdown_nonunicorn_blocks = 0
             unicorn_obj.countdown_unsupported_stop = 2
@@ -1656,37 +1115,31 @@ class Unicorn(SimStatePlugin, SupportsMerge):
 
         # get the address list out of the state
         if options.UNICORN_TRACK_BBL_ADDRS in state.options:
-            bbl_addrs = _UC_NATIVE.bbl_addrs(self._uc_state)
-            # bbl_addr_count = _UC_NATIVE.bbl_addr_count(self._uc_state)
+            bbl_addrs = self._uc_state.bbl_addrs()
+            # bbl_addr_count = self._uc_state.bbl_addr_count()
             # why is bbl_addr_count unused?
             if unicorn_obj.steps:
                 state.history.recent_bbl_addrs = bbl_addrs[: unicorn_obj.steps]
         # get the stack pointers
         if options.UNICORN_TRACK_STACK_POINTERS in state.options:
-            stack_pointers = _UC_NATIVE.stack_pointers(self._uc_state)
+            stack_pointers = self._uc_state.stack_pointers()
             state.scratch.stack_pointer_list = stack_pointers[: unicorn_obj.steps]
         # syscall counts
-        state.history.recent_syscall_count = _UC_NATIVE.syscall_count(self._uc_state)
+        state.history.recent_syscall_count = self._uc_state.syscall_count()
         # executed page set
-        state.scratch.executed_pages_set = set()
-        while True:
-            page = _UC_NATIVE.executed_pages(self._uc_state)
-            if page == 2**64 - 1:
-                break
-            state.scratch.executed_pages_set.add(page)
+        state.scratch.executed_pages_set = set(self._uc_state.executed_pages())
 
     def destroy(self, succ_state):
         # l.debug("Unhooking.")
-        _UC_NATIVE.unhook(self._uc_state)
+        self._uc_state.unhook()
         self.uc.hook_reset()
 
-        # l.debug('deallocting native state %#x', self._uc_state)
-        _UC_NATIVE.dealloc(self._uc_state)
+        # the native state is deallocated along with its last reference
         self._uc_state = None
 
         # there's something we're not properly resetting for syscalls, so
         # we'll clear the state when they happen
-        if self.stop_reason not in {STOP.STOP_NORMAL, STOP.STOP_STOPPOINT}:
+        if self.stop_reason not in {StopReason.STOP_NORMAL, StopReason.STOP_STOPPOINT}:
             # If succ_state is not None, reset its unicorn object too
             if succ_state:
                 succ_state.unicorn.delete_uc()
@@ -1865,13 +1318,10 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         # first, get the ignore list (in case of symbolic registers)
         saved_registers = []
         if options.UNICORN_SYM_REGS_SUPPORT in state.options:
-            highest_reg_offset, reg_size = max(state.arch.registers.values())
-            symbolic_list = (ctypes.c_uint64 * (highest_reg_offset + reg_size))()
-            num_regs = _UC_NATIVE.get_symbolic_registers(self._uc_state, symbolic_list)
+            symbolic_list = self._uc_state.get_symbolic_registers()
 
             # If any VEX cc_dep registers are symbolic, mark VEX cc_op register as symbolic so that it would be saved
             # and restored for future use if needed
-            symbolic_list = symbolic_list[:num_regs]
             for reg in state.arch.vex_cc_regs[1:]:
                 if reg.vex_offset in symbolic_list:
                     cc_op_reg = state.arch.vex_cc_regs[0]
