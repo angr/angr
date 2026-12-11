@@ -11,8 +11,13 @@ from angr.ailment.expression import Const, Phi, VirtualVariable
 from angr.ailment.statement import Assignment, Jump, Label, Return
 from angr.analyses.decompiler.region_identifier import RegionIdentifier
 from angr.analyses.decompiler.region_overlay import RegionOverlay
-from angr.analyses.decompiler.structurer_nodes import ConditionNode, MultiNode
-from angr.analyses.decompiler.utils import calls_in_graph, remove_labels, to_ail_supergraph, update_jump_target_idx
+from angr.analyses.decompiler.utils import (
+    calls_in_graph,
+    remove_labels,
+    sequence_to_blocks,
+    to_ail_supergraph,
+    update_jump_target_idx,
+)
 from angr.utils.ail import is_phi_assignment
 
 _l = logging.getLogger(name=__name__)
@@ -562,39 +567,27 @@ class ReturnDuplicatorBase:
 
     @staticmethod
     def _find_block_sets_in_all_regions(top_region: RegionOverlay):
-        def _unpack_block_type_to_addrs(node):
-            if isinstance(node, Block):
-                return {node.addr}
-            if isinstance(node, MultiNode):
-                return {n.addr for n in node.nodes}
-            if isinstance(node, ConditionNode):
-                return _unpack_block_type_to_addrs(node.true_node) | _unpack_block_type_to_addrs(node.false_node)
-            return set()
+        def _unpack_structured_node_to_addrs(node):
+            return {block.addr for block in sequence_to_blocks(node)}
 
         def _unpack_region_to_block_addrs(region: RegionOverlay):
             region_addrs = set()
             for node in region.graph.nodes:
-                if isinstance(node, (Block, MultiNode, ConditionNode)):
-                    region_addrs |= _unpack_block_type_to_addrs(node)
-                elif isinstance(node, RegionOverlay):
+                if isinstance(node, RegionOverlay):
                     region_addrs |= _unpack_region_to_block_addrs(node)
+                else:
+                    region_addrs |= _unpack_structured_node_to_addrs(node)
 
             return region_addrs
 
         def _unpack_every_region(region: RegionOverlay, addrs_by_region: dict):
             addrs_by_region[region] = set()
             for node in region.graph.nodes:
-                if isinstance(node, Block):
-                    addrs_by_region[region].add(node.addr)
-                elif isinstance(node, MultiNode):
-                    for _node in node.nodes:
-                        addrs_by_region[region].add(_node.addr)
-                elif isinstance(node, ConditionNode):
-                    addrs_by_region[region] |= _unpack_block_type_to_addrs(node.true_node)
-                    addrs_by_region[region] |= _unpack_block_type_to_addrs(node.false_node)
-                else:
+                if isinstance(node, RegionOverlay):
                     addrs_by_region[region] |= _unpack_region_to_block_addrs(node)
                     _unpack_every_region(node, addrs_by_region)
+                else:
+                    addrs_by_region[region] |= _unpack_structured_node_to_addrs(node)
 
         all_region_block_sets = {}
         _unpack_every_region(top_region, all_region_block_sets)
