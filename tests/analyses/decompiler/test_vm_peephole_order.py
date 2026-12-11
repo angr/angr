@@ -89,6 +89,7 @@ VM_PEEPHOLES = [
     "TidyStackAddrExactAlignment",
     "InvertNegatedLogicalConjunctionsAndDisjunctions",
     "RolRorRewriter",
+    "VectorRolRorRewriter",
     "CmpFFlagTests",
     "CmpORDRewriter",
     "ShiftedCmpZero",
@@ -223,6 +224,7 @@ VM_DEFAULT_EXPR_PEEPHOLES = [
     "SarToSignedDiv",
     "TidyStackAddr",
     "InvertNegatedLogicalConjunctionsAndDisjunctions",
+    "VectorRolRorRewriter",
     "CmpFFlagTests",
     "ShiftedCmpZero",
     "CmpMaskedShift",
@@ -263,6 +265,8 @@ VM_DEFAULT_MULTI_STMT_PEEPHOLES = [
     "CASIntrinsics",
 ]
 
+# PeepholeOptimizationBundle drops the optimizers that do not support the architecture of the project
+OTHER_ARCH_PEEPHOLES = ("ARMCmpF", "RewriteMipsGpLoads")
 FLAGS_WORD_PEEPHOLES = (BoolScaledMask, MaskedBoolOrCmpZero, FlagsWordBitThroughVVar, ScaledCmpZero, ShiftedCmpZero)
 
 
@@ -326,12 +330,16 @@ class TestVMPeepholeOrder(unittest.TestCase):
             (PeepholeOptimizationStmtBase, bundle.stmt_opts),
             (PeepholeOptimizationMultiStmtBase, bundle.multistmt_opts),
         ):
-            expected = [name for name, opt in zip(VM_PEEPHOLES, opts, strict=True) if issubclass(opt, kind)]
+            expected = [
+                name
+                for name, opt in zip(VM_PEEPHOLES, opts, strict=True)
+                if issubclass(opt, kind) and name not in OTHER_ARCH_PEEPHOLES
+            ]
             assert _names(instances) == expected, kind
 
     def test_vm_runs_keep_their_default_peephole_order(self):
         bundle = self._bundle(peephole_optimizations=vm_pass_peephole_optimizations())
-        assert _names(bundle.expr_opts) == VM_DEFAULT_EXPR_PEEPHOLES
+        assert _names(bundle.expr_opts) == [n for n in VM_DEFAULT_EXPR_PEEPHOLES if n not in OTHER_ARCH_PEEPHOLES]
         assert _names(bundle.stmt_opts) == VM_DEFAULT_STMT_PEEPHOLES
         assert _names(bundle.multistmt_opts) == VM_DEFAULT_MULTI_STMT_PEEPHOLES
 
@@ -342,7 +350,7 @@ class TestVMPeepholeOrder(unittest.TestCase):
             assert opt in VM_PEEPHOLE_OPTS
             assert opt.__name__ not in stock
         vm = [name.replace("OfProvenWidths", "") for name in VM_DEFAULT_EXPR_PEEPHOLES]
-        assert stock == [name for name in vm if name not in _names(FLAGS_WORD_PEEPHOLES)]
+        assert stock == [name for name in vm if name not in (*_names(FLAGS_WORD_PEEPHOLES), *OTHER_ARCH_PEEPHOLES)]
 
 
 if __name__ == "__main__":
