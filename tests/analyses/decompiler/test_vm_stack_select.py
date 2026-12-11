@@ -13,12 +13,14 @@ from angr.ailment import Block
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Load,
     Phi,
     Register,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -52,14 +54,18 @@ class TestStackSelectFold(unittest.TestCase):
         """slot -72 = B; slot -80 = A; p = &slot-80; s = ~(mask | x); a = s + p; r = *a"""
         sel_var = sel_var or (lambda: self._rvar(4))
         x = x or Register(self.m.next_atom(), 16, 64)
-        sel = UnaryOp(self.m.next_atom(), "BitwiseNeg", self._bin("Or", self._c(sel_mask), x), bits=64)
+        sel = UnaryOp(
+            self.m.next_atom(), UnaryOpKind.BitwiseNeg, self._bin(BinaryOpKind.Or, self._c(sel_mask), x), bits=64
+        )
         stmts = [
             self._assign(self._svar(1, -72), self._c(0xB)),
             self._assign(self._svar(2, -80), self._c(0xA)),
-            self._assign(self._svar(3, -88), UnaryOp(self.m.next_atom(), "Reference", self._svar(2, -80), bits=64)),
+            self._assign(
+                self._svar(3, -88), UnaryOp(self.m.next_atom(), UnaryOpKind.Reference, self._svar(2, -80), bits=64)
+            ),
             self._assign(sel_var(), sel),
             *between,
-            self._assign(self._svar(5, -88), self._bin("Add", sel_var(), self._svar(3, -88))),
+            self._assign(self._svar(5, -88), self._bin(BinaryOpKind.Add, sel_var(), self._svar(3, -88))),
             *after,
             self._assign(self._rvar(6), Load(self.m.next_atom(), self._svar(5, -88), 8, "Iend_LE")),
         ]
@@ -76,7 +82,7 @@ class TestStackSelectFold(unittest.TestCase):
         assert fold_stack_select_loads(graph, self.m, (48,)) == 1
         src = block.statements[-1].src
         assert isinstance(src, ITE)
-        assert src.cond.op == "CmpEQ" and src.cond.operands[0].likes(self._rvar(4))
+        assert src.cond.op == BinaryOpKind.CmpEQ and src.cond.operands[0].likes(self._rvar(4))
         assert (src.iftrue.varid, src.iffalse.varid) == (2, 1)
 
     def _stack_sel(self):
@@ -86,14 +92,14 @@ class TestStackSelectFold(unittest.TestCase):
         # the condition is the definition of the selector and contains no stack variable
         src = block.statements[-1].src
         assert isinstance(src, ITE) and (src.iftrue.varid, src.iffalse.varid) == (2, 1)
-        assert src.cond.op == "CmpEQ" and src.cond.operands[0].op == "BitwiseNeg"
+        assert src.cond.op == BinaryOpKind.CmpEQ and src.cond.operands[0].op == UnaryOpKind.BitwiseNeg
         assert src.cond.operands[0].operand.operands[1].likes(self._rvar(7))
 
     def _check_held_sel(self, block):
         # the slot still holds the selector at the load, so the condition names the slot
         src = block.statements[-1].src
         assert isinstance(src, ITE) and (src.iftrue.varid, src.iffalse.varid) == (2, 1)
-        assert src.cond.op == "CmpEQ" and src.cond.operands[0].likes(self._stack_sel())
+        assert src.cond.op == BinaryOpKind.CmpEQ and src.cond.operands[0].likes(self._stack_sel())
 
     def _rewrite_sel_slot(self):
         return (self._assign(self._svar(9, -96), self._c(1)),)
@@ -215,7 +221,12 @@ class TestStackSelectFoldAcrossBlocks(unittest.TestCase):
 
     def _sel(self):
         x = Register(self.m.next_atom(), 16, 64)
-        return UnaryOp(self.m.next_atom(), "BitwiseNeg", self._bin("Or", self._c(0xFFFFFFFFFFFFFFF7), x), bits=64)
+        return UnaryOp(
+            self.m.next_atom(),
+            UnaryOpKind.BitwiseNeg,
+            self._bin(BinaryOpKind.Or, self._c(0xFFFFFFFFFFFFFFF7), x),
+            bits=64,
+        )
 
     def _slots(self):
         """slot -72 = B; slot -80 = A; s = sel (0 or 8)"""
@@ -230,8 +241,8 @@ class TestStackSelectFoldAcrossBlocks(unittest.TestCase):
 
     def _addr(self):
         # in `&slot-88 + 8 + s`, the constant is part of the address
-        ref = UnaryOp(self.m.next_atom(), "Reference", self._svar(7, -88), bits=64)
-        return self._bin("Add", self._bin("Add", ref, self._c(8)), self._rvar(4))
+        ref = UnaryOp(self.m.next_atom(), UnaryOpKind.Reference, self._svar(7, -88), bits=64)
+        return self._bin(BinaryOpKind.Add, self._bin(BinaryOpKind.Add, ref, self._c(8)), self._rvar(4))
 
     @staticmethod
     def _graph(*edges):
@@ -242,7 +253,7 @@ class TestStackSelectFoldAcrossBlocks(unittest.TestCase):
     def _check_folded(self, block):
         src = block.statements[-1].src
         assert isinstance(src, ITE)
-        assert src.cond.op == "CmpEQ" and src.cond.operands[0].likes(self._rvar(4))
+        assert src.cond.op == BinaryOpKind.CmpEQ and src.cond.operands[0].likes(self._rvar(4))
         assert (src.iftrue.varid, src.iffalse.varid) == (2, 1)
 
     def test_defs_address_and_load_in_three_blocks(self):
@@ -280,11 +291,11 @@ class TestStackSelectFoldAcrossBlocks(unittest.TestCase):
         b1 = Block(0x20, 1, statements=[self._assign(self._rvar(10), self._sel())])
         b2 = Block(0x30, 1, statements=[self._assign(self._rvar(11), sel2)])
         phi = Phi(self.m.next_atom(), 64, [((0x20, 1), self._rvar(10)), ((0x30, 1), self._rvar(11))])
-        ref = UnaryOp(self.m.next_atom(), "Reference", self._svar(2, -80), bits=64)
+        ref = UnaryOp(self.m.next_atom(), UnaryOpKind.Reference, self._svar(2, -80), bits=64)
         d = Block(
             0x40,
             1,
-            statements=[self._assign(self._rvar(4), phi), self._load(self._bin("Add", self._rvar(4), ref))],
+            statements=[self._assign(self._rvar(4), phi), self._load(self._bin(BinaryOpKind.Add, self._rvar(4), ref))],
         )
         assert fold_stack_select_loads(self._graph((a, b1), (a, b2), (b1, d), (b2, d)), self.m) == 1
         self._check_folded(d)
@@ -292,14 +303,17 @@ class TestStackSelectFoldAcrossBlocks(unittest.TestCase):
     def test_long_definition_chain(self):
         # a VM stack pointer with thousands of `p_i = p_(i-1) + c - c`, each of which is also read twice
         stmts = [*self._slots()]
-        ref = UnaryOp(self.m.next_atom(), "Reference", self._svar(2, -80), bits=64)
+        ref = UnaryOp(self.m.next_atom(), UnaryOpKind.Reference, self._svar(2, -80), bits=64)
         stmts.append(self._assign(self._rvar(100, 48), ref))
         for i in range(101, 3101):
             prev = self._rvar(i - 1, 48)
             stmts.append(
-                self._assign(self._rvar(i, 48), self._bin("Sub", self._bin("Add", prev, self._c(8)), self._c(8)))
+                self._assign(
+                    self._rvar(i, 48),
+                    self._bin(BinaryOpKind.Sub, self._bin(BinaryOpKind.Add, prev, self._c(8)), self._c(8)),
+                )
             )
-        stmts.append(self._load(self._bin("Add", self._rvar(3100, 48), self._rvar(4))))
+        stmts.append(self._load(self._bin(BinaryOpKind.Add, self._rvar(3100, 48), self._rvar(4))))
         block = Block(0x10, 1, statements=stmts)
         assert fold_stack_select_loads(_single(block), self.m) == 1
         self._check_folded(block)
@@ -307,10 +321,10 @@ class TestStackSelectFoldAcrossBlocks(unittest.TestCase):
     def test_known_constant_index_reads_the_one_slot(self):
         # the index `(x | 8) & 8` is 8 for any x, through a definition in another block
         x = Register(self.m.next_atom(), 16, 64)
-        idx = self._bin("And", self._bin("Or", x, self._c(8)), self._c(8))
+        idx = self._bin(BinaryOpKind.And, self._bin(BinaryOpKind.Or, x, self._c(8)), self._c(8))
         a = Block(0x10, 1, statements=[*self._slots()[:2], self._assign(self._rvar(4), idx), self._jump(0x20)])
-        ref = UnaryOp(self.m.next_atom(), "Reference", self._svar(2, -80), bits=64)
-        b = Block(0x20, 1, statements=[self._load(self._bin("Add", ref, self._rvar(4)))])
+        ref = UnaryOp(self.m.next_atom(), UnaryOpKind.Reference, self._svar(2, -80), bits=64)
+        b = Block(0x20, 1, statements=[self._load(self._bin(BinaryOpKind.Add, ref, self._rvar(4)))])
         assert fold_stack_select_loads(self._graph((a, b)), self.m) == 1
         src = b.statements[-1].src
         assert isinstance(src, VirtualVariable) and src.varid == 1

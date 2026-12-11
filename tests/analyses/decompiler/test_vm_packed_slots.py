@@ -13,6 +13,7 @@ from angr.ailment.block import Block
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -20,6 +21,7 @@ from angr.ailment.expression import (
     Insert,
     Load,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -50,28 +52,28 @@ def _ins(base, byte_off, value):
 
 
 def _or(a, b):
-    return BinaryOp(None, "Or", [a, b], False, bits=a.bits)
+    return BinaryOp(None, BinaryOpKind.Or, [a, b], False, bits=a.bits)
 
 
 def _and(a, b):
-    return BinaryOp(None, "And", [a, b], False, bits=a.bits)
+    return BinaryOp(None, BinaryOpKind.And, [a, b], False, bits=a.bits)
 
 
 def _ref(v):
-    return UnaryOp(None, "Reference", v, bits=64)
+    return UnaryOp(None, UnaryOpKind.Reference, v, bits=64)
 
 
 def _not(e):
-    return UnaryOp(None, "BitwiseNeg", e, bits=e.bits)
+    return UnaryOp(None, UnaryOpKind.BitwiseNeg, e, bits=e.bits)
 
 
 def _nor_of_qword(qword):
     # the 32-bit NOR of VMProtect, which is `~hi & ~lo` of the qword at vsp+4
-    return BinaryOp(None, "And", [_ext(_not(qword), 32, 4), _not(_ext(qword, 32, 0))], False, bits=32)
+    return BinaryOp(None, BinaryOpKind.And, [_ext(_not(qword), 32, 4), _not(_ext(qword, 32, 0))], False, bits=32)
 
 
 def _branch(idx, lhs, rhs):
-    return ConditionalJump(idx, BinaryOp(None, "CmpNE", [lhs, rhs], False), _c(1, 64), _c(2, 64))
+    return ConditionalJump(idx, BinaryOp(None, BinaryOpKind.CmpNE, [lhs, rhs], False), _c(1, 64), _c(2, 64))
 
 
 def _graph(*statements):
@@ -112,7 +114,7 @@ class TestVMPackedSlots(unittest.TestCase):
         v1, v2, v3 = _slot(2), _slot(3), _slot(4)
         graph = _graph(
             Assignment(10, v1, _ins(_ins(_ins(_c(0, 96), 0, _c(0x44, 32)), 4, x), 8, x)),
-            Assignment(11, v2, _ins(v1, 0, BinaryOp(None, "Add", [_ref(v1), _c(8, 64)], False, bits=64))),
+            Assignment(11, v2, _ins(v1, 0, BinaryOp(None, BinaryOpKind.Add, [_ref(v1), _c(8, 64)], False, bits=64))),
             Assignment(12, v3, _ins(v2, 4, _ext(v2, 32, 8))),
             _branch(13, _nor_of_qword(_ext(v3, 64, 4)), _c(0, 32)),
         )
@@ -120,9 +122,9 @@ class TestVMPackedSlots(unittest.TestCase):
         cond = _condition(graph)
         nor = cond.operands[0]
         assert _vvar_ids(cond) == {x.varid}, f"the condition still reads the slot: {cond}"
-        assert nor.op == "And"
+        assert nor.op == BinaryOpKind.And
         for side in nor.operands:
-            assert isinstance(side, UnaryOp) and side.op == "BitwiseNeg" and side.operand.likes(x), side
+            assert isinstance(side, UnaryOp) and side.op == UnaryOpKind.BitwiseNeg and side.operand.likes(x), side
 
     def test_a_loaded_piece_is_not_moved(self):
         # a load read at the definition may see another value at the read
@@ -173,9 +175,9 @@ class TestVMPackedSlots(unittest.TestCase):
         # flags-word folds match that read, so the read must stay a read of the slot.
         a = _reg(1)
         flags = _slot(2, 32, -0x1B0)
-        df = Convert(None, 32, 1, False, BinaryOp(None, "Shr", [flags, _c(10, 8)], False, bits=32))
+        df = Convert(None, 32, 1, False, BinaryOp(None, BinaryOpKind.Shr, [flags, _c(10, 8)], False, bits=32))
         graph = _graph(
-            Assignment(10, flags, BinaryOp(None, "Or", [a, _c(0x202, 32)], False, bits=32)),
+            Assignment(10, flags, BinaryOp(None, BinaryOpKind.Or, [a, _c(0x202, 32)], False, bits=32)),
             ConditionalJump(11, df, _c(1, 64), _c(2, 64)),
         )
         forward_packed_slot_reads(graph)
@@ -187,7 +189,7 @@ class TestVMPackedSlots(unittest.TestCase):
         a, b, c = _reg(1, 64), _reg(2, 64), _reg(3, 1)
         prev = _slot(4, 128)
         state = _slot(5, 128)
-        select = ITE(None, c, _ins(prev, 0, BinaryOp(None, "Add", [a, b], False, bits=64)), _ins(prev, 8, a))
+        select = ITE(None, c, _ins(prev, 0, BinaryOp(None, BinaryOpKind.Add, [a, b], False, bits=64)), _ins(prev, 8, a))
         graph = _graph(
             Assignment(10, state, select),
             _branch(11, _ext(state, 64, 8), _ext(state, 64, 0)),
@@ -202,7 +204,7 @@ class TestVMPackedSlots(unittest.TestCase):
         a, b, c = _reg(1, 64), _reg(2, 64), _reg(3, 1)
         prev, state = _slot(4, 256), _slot(5, 256)
         select = ITE(None, c, _ins(prev, 0, a), _ins(prev, 24, b))
-        bits = BinaryOp(None, "Shr", [_ext(state, 64, 24), _c(2, 8)], False, bits=64)
+        bits = BinaryOp(None, BinaryOpKind.Shr, [_ext(state, 64, 24), _c(2, 8)], False, bits=64)
         graph = _graph(
             Assignment(10, state, select),
             _branch(11, Convert(None, 64, 8, False, bits), _c(0, 8)),
@@ -217,7 +219,7 @@ class TestVMPackedSlots(unittest.TestCase):
         a, b = _reg(1, 64), _reg(2, 64)
         slot = _slot(3, 64)
         graph = _graph(
-            Assignment(10, slot, BinaryOp(None, "Add", [a, b], False, bits=64)),
+            Assignment(10, slot, BinaryOp(None, BinaryOpKind.Add, [a, b], False, bits=64)),
             _branch(11, _ext(slot, 32, 0), _c(0, 32)),
         )
         forward_packed_slot_reads(graph)
@@ -257,7 +259,7 @@ class TestVMPackedSlots(unittest.TestCase):
         # into both reads would write the sum out twice.
         a, b = _reg(1, 64), _reg(2, 64)
         s1 = _slot(3, 128)
-        total = BinaryOp(None, "Add", [a, b], False, bits=64)
+        total = BinaryOp(None, BinaryOpKind.Add, [a, b], False, bits=64)
         word = _ext(s1, 64, 8)
         graph = _graph(
             Assignment(10, s1, _ins(_ins(_c(0, 128), 0, a), 8, total)),

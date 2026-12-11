@@ -23,6 +23,7 @@ from angr.ailment.expression import (
     DirtyExpression,
     Phi,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -210,7 +211,7 @@ def _extra_def_block(src_of):
     v1 = v0; v2 = src_of(v1, &stack_v3), which also defines stack_v3; return stack_v3. v2 is never read.
     """
     stack_v3 = VirtualVariable(30, 3, 32, VirtualVariableCategory.STACK, oident=-16)
-    ref = UnaryOp(31, "Reference", stack_v3, bits=32, extra_def=True)
+    ref = UnaryOp(31, UnaryOpKind.Reference, stack_v3, bits=32, extra_def=True)
     return [
         Assignment(0, _vvar(1), _vvar(0), ins_addr=BLOCK_ADDR),
         Assignment(1, _vvar(2), src_of(_vvar(1), ref), ins_addr=BLOCK_ADDR + 1, extra_defs=[3]),
@@ -266,7 +267,7 @@ class TestDeadAssignmentRemoval(unittest.TestCase):
     def test_dead_destination_with_a_live_extra_def(self):
         # We keep the statement because the statement also defines a stack variable. The statement used to keep its
         # whole source while we removed the definition of v1, which left a read of an undefined variable.
-        statements = _extra_def_block(lambda v1, ref: BinaryOp(10, "Xor", [v1, ref], False, bits=32))
+        statements = _extra_def_block(lambda v1, ref: BinaryOp(10, BinaryOpKind.Xor, [v1, ref], False, bits=32))
         blocks = {BLOCK_KEY: Block(BLOCK_ADDR, 1, statements=statements, idx=0)}
         model = SRDAModel(None, None, archinfo.ArchAMD64())
         populate_model(model, blocks, None)
@@ -284,7 +285,7 @@ class TestDeadAssignmentRemoval(unittest.TestCase):
         assert to_remove[BLOCK_KEY] == {0, 1}
         # the surviving statement no longer reads v1
         carrier = simplifier._dead_dst_carriers[(*BLOCK_KEY, 1)]
-        assert carrier.op == "Reference" and carrier.operand.varid == 3 and carrier.tags["extra_def"]
+        assert carrier.op == UnaryOpKind.Reference and carrier.operand.varid == 3 and carrier.tags["extra_def"]
 
     def test_dead_destination_with_a_live_extra_def_and_a_call(self):
         # we cannot reduce a call source, so every variable that the source reads stays defined
@@ -530,7 +531,7 @@ class TestStoreClobberKept(unittest.TestCase):
         s16 = VirtualVariable(1, 1, 64, VirtualVariableCategory.STACK, oident=-16)
         s48 = VirtualVariable(2, 2, 64, VirtualVariableCategory.STACK, oident=-48)
         idx = VirtualVariable(3, 3, 64, VirtualVariableCategory.REGISTER, oident=72)
-        addr = BinaryOp(4, "Add", [UnaryOp(5, "Reference", s48, bits=64), idx], False, bits=64)
+        addr = BinaryOp(4, BinaryOpKind.Add, [UnaryOp(5, UnaryOpKind.Reference, s48, bits=64), idx], False, bits=64)
         store = Store(6, addr, Const(7, 7, 64), 8, "Iend_LE", ins_addr=entry + 4, clobber_stack_defs=[9, -16, 64])
         block = Block(
             entry,

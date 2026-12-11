@@ -9,7 +9,7 @@ import unittest
 import networkx
 
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Call, Const, Phi, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, Phi, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, ConditionalJump, Jump
 from angr.analyses.decompiler.optimization_passes.duplicate_branch_merger import merge_duplicate_branches
 
@@ -62,7 +62,9 @@ def _phi(dst_varid: int, true_varid: int, false_varid: int) -> Assignment:
 class TestDuplicateBranchMerger(unittest.TestCase):
     def test_merges_arms_that_differ_only_in_their_destinations(self):
         # both arms compute vvar_1 + 1, and only the destination vvar differs
-        add = lambda dst: Assignment(None, _vvar(dst), BinaryOp(None, "Add", (_vvar(1), _const(1, 32)), False))
+        add = lambda dst: Assignment(
+            None, _vvar(dst), BinaryOp(None, BinaryOpKind.Add, (_vvar(1), _const(1, 32)), False)
+        )
         graph, branch, arm_t, arm_f, join = _graph([add(10)], [add(11)], [_phi(20, 10, 11)])
 
         assert merge_duplicate_branches(graph) is True

@@ -11,6 +11,7 @@ import angr
 from angr.ailment import Manager
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Const,
     Extract,
     Insert,
@@ -96,7 +97,7 @@ class TestSSAOverlappingStackWrites(unittest.TestCase):
         # disjoint halves of different values become a Concat with the high part first
         x, y = vvar(4, 32), vvar(5, 32)
         merged = AILSimplifier._merge_inserts(stub, insert(vvar(2), 4, x), insert(vvar(3), 0, y))
-        assert isinstance(merged, BinaryOp) and merged.op == "Concat"
+        assert isinstance(merged, BinaryOp) and merged.op == BinaryOpKind.Concat
         assert merged.operands[0].varid == 4 and merged.operands[1].varid == 5
         # the outer write covers the inner write, so the inner base stays
         merged = AILSimplifier._merge_inserts(stub, insert(vvar(2), 0, vvar(6, 16)), insert(vvar(3), 0, y))

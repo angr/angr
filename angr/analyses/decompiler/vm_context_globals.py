@@ -34,6 +34,7 @@ import networkx
 from angr.ailment import AILBlockRewriter, AILBlockViewer
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -44,6 +45,7 @@ from angr.ailment.expression import (
     StackBaseOffset,
     Tmp,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -487,10 +489,10 @@ class _Taint(AILBlockViewer):
             self.hit = True
 
     def _handle_BinaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-        if expr.op.startswith("Cmp"):
+        if expr.op.name.startswith("Cmp"):
             # a comparison yields a truth value
             return
-        if expr.op == "Sub":
+        if expr.op == BinaryOpKind.Sub:
             left = _Taint(self.ctx, self.loc).check(expr.operands[0])
             right = _Taint(self.ctx, self.loc).check(expr.operands[1])
             # the distance between two context addresses is an offset
@@ -545,7 +547,7 @@ class SlotValues:
         return token, value
 
 
-_LINEAR_OPS = frozenset({"Add", "Sub", "Neg", "Mul", "Shl"})
+_LINEAR_OPS = frozenset({BinaryOpKind.Add, BinaryOpKind.Sub, UnaryOpKind.Neg, BinaryOpKind.Mul, BinaryOpKind.Shl})
 
 
 class _Budget(Exception):
@@ -586,13 +588,13 @@ class _Normalizer:
         if isinstance(expr, Tmp) and loc is not None:
             return self._tmp(expr, loc, depth)
         if isinstance(expr, BinaryOp):
-            if expr.op.startswith("Cmp"):
+            if expr.op.name.startswith("Cmp"):
                 return ("cmp", expr.op, tuple(self.key(o, loc, depth) for o in expr.operands))
-            if expr.op in _LINEAR_OPS or expr.op == "Xor":
+            if expr.op in _LINEAR_OPS or expr.op == BinaryOpKind.Xor:
                 return self._chain(expr, loc, depth)
             return ("op", expr.op, expr.bits, tuple(self.key(o, loc, depth) for o in expr.operands))
         if isinstance(expr, UnaryOp):
-            if expr.op == "Neg":
+            if expr.op == UnaryOpKind.Neg:
                 return self._chain(expr, loc, depth)
             return ("op", expr.op, expr.bits, (self.key(expr.operand, loc, depth),))
         if isinstance(expr, Convert):
@@ -635,7 +637,7 @@ class _Normalizer:
     def _chain(self, expr, loc, depth) -> tuple:
         bits = expr.bits
         mask = (1 << bits) - 1
-        if isinstance(expr, BinaryOp) and expr.op == "Xor":
+        if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Xor:
             terms: dict = {}
             const = 0
             for operand in expr.operands:
@@ -663,18 +665,18 @@ class _Normalizer:
 
         if isinstance(expr, UnaryOp):
             add(self.key(expr.operand, loc, depth), mask)
-        elif expr.op in {"Add", "Sub"}:
+        elif expr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}:
             add(self.key(expr.operands[0], loc, depth), 1)
-            add(self.key(expr.operands[1], loc, depth), 1 if expr.op == "Add" else mask)
+            add(self.key(expr.operands[1], loc, depth), 1 if expr.op == BinaryOpKind.Add else mask)
         else:
             # Mul or Shl by a constant scales the operand. Any other operation is a single term.
             left = self.key(expr.operands[0], loc, depth)
             right = self.key(expr.operands[1], loc, depth)
             scale = None
-            if right[0] == "lin" and not right[2] and (expr.op == "Mul" or right[3] < bits):
-                scale = right[3] if expr.op == "Mul" else 1 << right[3]
+            if right[0] == "lin" and not right[2] and (expr.op == BinaryOpKind.Mul or right[3] < bits):
+                scale = right[3] if expr.op == BinaryOpKind.Mul else 1 << right[3]
                 other = left
-            elif expr.op == "Mul" and left[0] == "lin" and not left[2]:
+            elif expr.op == BinaryOpKind.Mul and left[0] == "lin" and not left[2]:
                 scale, other = left[3], right
             if scale is None:
                 return ("op", expr.op, bits, (left, right))
@@ -852,12 +854,12 @@ class VMContext:
             return False
         if isinstance(expr, StackBaseOffset):
             return True
-        if isinstance(expr, UnaryOp) and expr.op == "Reference":
+        if isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Reference:
             return isinstance(expr.operand, VirtualVariable) and expr.operand.was_stack
-        if isinstance(expr, BinaryOp) and expr.op in {"Add", "Sub"}:
+        if isinstance(expr, BinaryOp) and expr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}:
             left = self.is_stack_address(expr.operands[0], depth + 1, loc)
             right = self.is_stack_address(expr.operands[1], depth + 1, loc)
-            return left != right if expr.op == "Add" else left and not right
+            return left != right if expr.op == BinaryOpKind.Add else left and not right
         if isinstance(expr, Convert):
             return self.is_stack_address(expr.operand, depth + 1, loc)
         if isinstance(expr, VirtualVariable):
@@ -873,12 +875,12 @@ class VMContext:
             return None
         if isinstance(expr, StackBaseOffset):
             return expr.offset
-        if isinstance(expr, UnaryOp) and expr.op == "Reference":
+        if isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Reference:
             operand = expr.operand
             return operand.stack_offset if isinstance(operand, VirtualVariable) and operand.was_stack else None
-        if isinstance(expr, BinaryOp) and expr.op in {"Add", "Sub"}:
+        if isinstance(expr, BinaryOp) and expr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}:
             const = _const_value(expr.operands[1])
-            if const is None and expr.op == "Add":
+            if const is None and expr.op == BinaryOpKind.Add:
                 const, other = _const_value(expr.operands[0]), expr.operands[1]
             else:
                 other = expr.operands[0]
@@ -887,7 +889,7 @@ class VMContext:
                 return None
             bits = expr.bits
             const = const - (1 << bits) if const >= 1 << (bits - 1) else const
-            return base + const if expr.op == "Add" else base - const
+            return base + const if expr.op == BinaryOpKind.Add else base - const
         if isinstance(expr, Convert):
             return self.stack_offset(expr.operand, depth + 1, loc)
         if isinstance(expr, VirtualVariable):
@@ -1393,16 +1395,18 @@ class VMContextStoreForwarder:
                 if piece.bits != bits:
                     piece = Convert(self._ail_manager.next_atom(), piece.bits, bits, False, piece, **tags)
                 if start:
-                    piece = self._shift(piece, "Shl", start * 8, tags)
+                    piece = self._shift(piece, BinaryOpKind.Shl, start * 8, tags)
                 result = (
                     piece
                     if result is None
-                    else BinaryOp(self._ail_manager.next_atom(), "Or", [result, piece], False, bits=bits, **tags)
+                    else BinaryOp(
+                        self._ail_manager.next_atom(), BinaryOpKind.Or, [result, piece], False, bits=bits, **tags
+                    )
                 )
             start = end
         return result if result is not None else Const(self._ail_manager.next_atom(), 0, bits, **tags)
 
-    def _shift(self, value: Expression, op: str, amount: int, tags) -> Expression:
+    def _shift(self, value: Expression, op: BinaryOpKind, amount: int, tags) -> Expression:
         return BinaryOp(
             self._ail_manager.next_atom(),
             op,
@@ -1419,7 +1423,7 @@ class VMContextStoreForwarder:
         if offset == 0 and size * 8 == value.bits:
             return value
         if offset:
-            value = self._shift(value, "Shr", offset * 8, tags)
+            value = self._shift(value, BinaryOpKind.Shr, offset * 8, tags)
         return Convert(self._ail_manager.next_atom(), value.bits, size * 8, False, value, **tags)
 
     def _rewrite(self, stores, pre_states) -> int:
@@ -1866,10 +1870,10 @@ class VMContextSlotPromoter:
                 return False
             if ctx.is_stack_address(expr) or self._is_load(expr, base, size):
                 return True
-            if isinstance(expr, BinaryOp) and expr.op in {"Add", "Sub"}:
+            if isinstance(expr, BinaryOp) and expr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}:
                 if _const_value(expr.operands[1]) is not None:
                     return stack_like(expr.operands[0], key, idx, depth + 1)
-                if expr.op == "Add" and _const_value(expr.operands[0]) is not None:
+                if expr.op == BinaryOpKind.Add and _const_value(expr.operands[0]) is not None:
                     return stack_like(expr.operands[1], key, idx, depth + 1)
                 return False
             if isinstance(expr, Tmp):

@@ -44,6 +44,7 @@ from angr.ailment.block_walker import AILBlockViewer
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -54,6 +55,7 @@ from angr.ailment.expression import (
     StackBaseOffset,
     Tmp,
     UnaryOp,
+    UnaryOpKind,
     VEXCCallExpression,
     VirtualVariable,
 )
@@ -184,7 +186,7 @@ def _const_int(expr) -> int | None:
 
 
 _FRAME = ("F",)
-_LINEAR = frozenset({"Add", "Sub", "Xor"})
+_LINEAR = frozenset({BinaryOpKind.Add, BinaryOpKind.Sub, BinaryOpKind.Xor})
 # frame addresses cancel out of this value
 _INDEPENDENT = object()
 
@@ -303,12 +305,16 @@ class _Linear:
             if isinstance(expr.offset, int):
                 return _mk_lin(bits, {_FRAME: 1}, expr.offset)
         elif isinstance(expr, UnaryOp):
-            if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable) and expr.operand.was_stack:
+            if (
+                expr.op == UnaryOpKind.Reference
+                and isinstance(expr.operand, VirtualVariable)
+                and expr.operand.was_stack
+            ):
                 return _mk_lin(bits, {_FRAME: 1}, expr.operand.stack_offset)
-            if expr.op == "Neg":
+            if expr.op == UnaryOpKind.Neg:
                 terms, const = _lin_parts(self.form(expr.operand, key, idx, depth), bits)
                 return _mk_lin(bits, {t: -c for t, c in terms.items()}, -const)
-            if expr.op == "Not":
+            if expr.op == UnaryOpKind.Not:
                 terms, const = _xor_parts(self.form(expr.operand, key, idx, depth), bits)
                 return _mk_xor(bits, terms, const ^ _full(bits))
         elif isinstance(expr, VirtualVariable):
@@ -336,23 +342,23 @@ class _Linear:
             return self._term(("M", key, addr_form, expr.size, version), expr, key, idx)
         elif isinstance(expr, BinaryOp):
             op = expr.op
-            if op in {"Add", "Sub"}:
+            if op in {BinaryOpKind.Add, BinaryOpKind.Sub}:
                 left, l_const = _lin_parts(self.form(expr.operands[0], key, idx, depth), bits)
                 right, r_const = _lin_parts(self.form(expr.operands[1], key, idx, depth), bits)
-                sign = 1 if op == "Add" else -1
+                sign = 1 if op == BinaryOpKind.Add else -1
                 for t, c in right.items():
                     left[t] = left.get(t, 0) + sign * c
                 return _mk_lin(bits, left, l_const + sign * r_const)
-            if op in {"Mul", "Shl"}:
+            if op in {BinaryOpKind.Mul, BinaryOpKind.Shl}:
                 scale = _const_int(expr.operands[1])
                 other = expr.operands[0]
-                if scale is None and op == "Mul":
+                if scale is None and op == BinaryOpKind.Mul:
                     scale, other = _const_int(expr.operands[0]), expr.operands[1]
-                if scale is not None and (op == "Mul" or scale < bits):
-                    factor = scale if op == "Mul" else 1 << scale
+                if scale is not None and (op == BinaryOpKind.Mul or scale < bits):
+                    factor = scale if op == BinaryOpKind.Mul else 1 << scale
                     terms, const = _lin_parts(self.form(other, key, idx, depth), bits)
                     return _mk_lin(bits, {t: c * factor for t, c in terms.items()}, const * factor)
-            if op == "Xor":
+            if op == BinaryOpKind.Xor:
                 left, l_const = _xor_parts(self.form(expr.operands[0], key, idx, depth), bits)
                 right, r_const = _xor_parts(self.form(expr.operands[1], key, idx, depth), bits)
                 return _mk_xor(bits, left ^ right, l_const ^ r_const)
@@ -404,11 +410,11 @@ def _value_range(expr) -> tuple[int, int] | None:
         if expr.to_bits >= expr.from_bits and not expr.is_signed:
             return _value_range(expr.operand)
         return None
-    if isinstance(expr, BinaryOp) and expr.op in {"Mod", "Div"} and not expr.signed:
+    if isinstance(expr, BinaryOp) and expr.op in {BinaryOpKind.Mod, BinaryOpKind.Div} and not expr.signed:
         c = _const_int(expr.operands[1])
         if c is None or c <= 0:
             return None
-        if expr.op == "Mod":
+        if expr.op == BinaryOpKind.Mod:
             return 0, c - 1
         r = _value_range(expr.operands[0])
         return 0, (_full(expr.operands[0].bits) if r is None else r[1]) // c
@@ -531,7 +537,7 @@ class _FrameValues:
         return v
 
     def _v_unop(self, expr, key):
-        if expr.op == "Reference":
+        if expr.op == UnaryOpKind.Reference:
             operand = expr.operand
             if isinstance(operand, VirtualVariable):
                 return _frame(frozenset((operand.stack_offset,)), expr.bits) if operand.was_stack else None
@@ -539,7 +545,7 @@ class _FrameValues:
         v = self.value(expr.operand, key)
         if v is None:
             return None
-        if expr.op == "Not":
+        if expr.op == UnaryOpKind.Not:
             return Val(None, v.dep, _full(expr.bits))
         return Val(None, _fill_up(v.dep, expr.bits), _full(expr.bits))
 
@@ -962,11 +968,11 @@ class _FrameValues:
         c = _const_int(expr)
         if c is not None:
             return c
-        if isinstance(expr, BinaryOp) and expr.op.startswith("Cmp"):
+        if isinstance(expr, BinaryOp) and expr.op.name.startswith("Cmp"):
             return 1
         if isinstance(expr, Convert) and expr.from_bits == 1 and not expr.is_signed:
             return 1
-        if isinstance(expr, BinaryOp) and expr.op == "And":
+        if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.And:
             for operand in expr.operands:
                 c = _const_int(operand)
                 if c is not None:
@@ -982,17 +988,23 @@ class _FrameValues:
             return None
         bits = expr.bits
         full = _full(bits)
-        if op.startswith("Cmp"):
+        if op.name.startswith("Cmp"):
             return Val(None, 1, 1)
-        if op in {"Add", "Sub"}:
+        if op in {BinaryOpKind.Add, BinaryOpKind.Sub}:
             c_b = _const_int(b_expr)
             if a is not None and a.offsets is not None and b is None and c_b is not None:
                 delta = _signed(c_b, bits)
-                return _frame(_shift(a.offsets, delta if op == "Add" else -delta), bits, a.pure)
+                return _frame(_shift(a.offsets, delta if op == BinaryOpKind.Add else -delta), bits, a.pure)
             c_a = _const_int(a_expr)
-            if op == "Add" and b is not None and b.offsets is not None and a is None and c_a is not None:
+            if op == BinaryOpKind.Add and b is not None and b.offsets is not None and a is None and c_a is not None:
                 return _frame(_shift(b.offsets, _signed(c_a, bits)), bits, b.pure)
-            if op == "Sub" and a is not None and b is not None and a.offsets is not None and b.offsets is not None:
+            if (
+                op == BinaryOpKind.Sub
+                and a is not None
+                and b is not None
+                and a.offsets is not None
+                and b.offsets is not None
+            ):
                 # The distance between two frame addresses is a constant when both offsets are known.
                 if a.pure and b.pure and a.offsets is not UNKNOWN and b.offsets is not UNKNOWN:
                     return None
@@ -1000,16 +1012,16 @@ class _FrameValues:
         na, nb = self._nz(a_expr, a), self._nz(b_expr, b)
         da = a.dep if a is not None else 0
         db = b.dep if b is not None else 0
-        if op == "And":
+        if op == BinaryOpKind.And:
             return Val(None, (da & nb) | (db & na), na & nb)
-        if op in {"Or", "Xor"}:
+        if op in {BinaryOpKind.Or, BinaryOpKind.Xor}:
             return Val(None, da | db, na | nb)
-        if op in {"Add", "Sub"}:
+        if op in {BinaryOpKind.Add, BinaryOpKind.Sub}:
             # carries spread the frame-dependent bits upwards
             dep = da | db
-            nz = _full(min((na | nb).bit_length() + 1, bits)) if op == "Add" else full
+            nz = _full(min((na | nb).bit_length() + 1, bits)) if op == BinaryOpKind.Add else full
             return Val(None, _fill_up(dep, bits) & _full(min(dep.bit_length() + 1, bits)), nz)
-        if op == "Mul":
+        if op == BinaryOpKind.Mul:
             c = _const_int(b_expr) if b is None else _const_int(a_expr) if a is None else None
             if c is not None:
                 other_n, other_d = (na, da) if b is None else (nb, db)
@@ -1020,20 +1032,20 @@ class _FrameValues:
                     shift = c.bit_length() - 1
                     return Val(None, (other_d << shift) & full, (other_n << shift) & full)
             return Val(None, _fill_up(da | db, bits), full)
-        if op in {"Shl", "Shr", "Sar"}:
+        if op in {BinaryOpKind.Shl, BinaryOpKind.Shr, BinaryOpKind.Sar}:
             amount = _const_int(b_expr)
             if amount is not None and db == 0:
-                if op == "Shl":
+                if op == BinaryOpKind.Shl:
                     return Val(None, (da << amount) & full, (na << amount) & full)
-                if op == "Shr" or not (na >> (bits - 1)) & 1:
+                if op == BinaryOpKind.Shr or not (na >> (bits - 1)) & 1:
                     return Val(None, da >> amount, na >> amount)
-            if op == "Shr":
+            if op == BinaryOpKind.Shr:
                 # the result is never more than the shifted value
                 span = _full(na.bit_length())
                 return Val(None, span, span)
             return Val(None, full, full)
-        if op in {"Div", "Mod"} and not expr.signed:
-            span = _full(na.bit_length() if op == "Div" else min(na.bit_length(), nb.bit_length()))
+        if op in {BinaryOpKind.Div, BinaryOpKind.Mod} and not expr.signed:
+            span = _full(na.bit_length() if op == BinaryOpKind.Div else min(na.bit_length(), nb.bit_length()))
             return Val(None, span, span)
         return Val(None, full, full)
 
@@ -1408,7 +1420,7 @@ class _Summary(AILBlockViewer):
 
     def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
         operand = expr.operand
-        if expr.op == "Reference" and isinstance(operand, VirtualVariable):
+        if expr.op == UnaryOpKind.Reference and isinstance(operand, VirtualVariable):
             if operand.was_stack:
                 self.taken.add(operand.stack_offset)
             return

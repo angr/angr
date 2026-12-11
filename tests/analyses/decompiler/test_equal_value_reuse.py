@@ -9,7 +9,7 @@ import unittest
 import networkx
 
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, Load, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Load, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, ConditionalJump, Jump
 from angr.analyses.decompiler.equal_value_reuse import EqualValueReuser
 
@@ -32,7 +32,7 @@ def _c(value, idx):
 
 def _key(base, idx):
     # build a new copy of `(base ^ 0x5d) - 0x41` on each call
-    return _op("Sub", _op("Xor", base, _c(0x5D, idx + 1), idx + 2), _c(0x41, idx + 3), idx + 4)
+    return _op(BinaryOpKind.Sub, _op(BinaryOpKind.Xor, base, _c(0x5D, idx + 1), idx + 2), _c(0x41, idx + 3), idx + 4)
 
 
 def _jump(target):
@@ -52,14 +52,14 @@ class TestEqualValueReuse(unittest.TestCase):
             1,
             statements=[
                 Assignment(1, _tmp(2), _key(_tmp(1), 10), ins_addr=0x10),
-                Assignment(2, _tmp(3), _op("Add", _key(_tmp(1), 20), _c(7, 30), 31), ins_addr=0x11),
+                Assignment(2, _tmp(3), _op(BinaryOpKind.Add, _key(_tmp(1), 20), _c(7, 30), 31), ins_addr=0x11),
             ],
         )
         graph = networkx.DiGraph()
         graph.add_node(block)
         reuser, repl = _run(graph, block)
         assert reuser.reused == 1
-        assert repl[block].statements[1].src.likes(_op("Add", _tmp(2), _c(7, 40), 41))
+        assert repl[block].statements[1].src.likes(_op(BinaryOpKind.Add, _tmp(2), _c(7, 40), 41))
         # the holder keeps its own definition
         assert repl[block].statements[0].src.likes(_key(_tmp(1), 50))
 
@@ -97,10 +97,13 @@ class TestEqualValueReuse(unittest.TestCase):
             1,
             statements=[
                 Assignment(1, _reg(2), _key(_tmp(1), 10), ins_addr=0x10),
-                Assignment(2, _tmp(3), _op("Add", load, _c(1, 13), 14), ins_addr=0x11),
+                Assignment(2, _tmp(3), _op(BinaryOpKind.Add, load, _c(1, 13), 14), ins_addr=0x11),
                 Assignment(3, _tmp(4), _key(_tmp(1), 20), ins_addr=0x12),
                 Assignment(
-                    4, _tmp(5), _op("Add", Load(15, _c(0x4260B78, 16), 4, "Iend_LE"), _c(1, 17), 18), ins_addr=0x13
+                    4,
+                    _tmp(5),
+                    _op(BinaryOpKind.Add, Load(15, _c(0x4260B78, 16), 4, "Iend_LE"), _c(1, 17), 18),
+                    ins_addr=0x13,
                 ),
             ],
         )

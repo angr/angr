@@ -12,7 +12,15 @@ import angr
 from angr import ailment
 from angr.ailment.block import Block
 from angr.ailment.block_walker import AILBlockViewer
-from angr.ailment.expression import BinaryOp, Const, UnaryOp, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import (
+    BinaryOp,
+    BinaryOpKind,
+    Const,
+    UnaryOp,
+    UnaryOpKind,
+    VirtualVariable,
+    VirtualVariableCategory,
+)
 from angr.ailment.statement import Assignment, Return, Store
 from angr.analyses.decompiler.presets.vm import vm_simplification_options
 from angr.knowledge_plugins.functions import Function
@@ -76,12 +84,16 @@ class TestVMShallowDefDuplication(unittest.TestCase):
     def test_duplicated_into_a_deep_statement(self):
         # `s = ~(rdi >> 32)` is used twice in a statement already past the depth guard, and MBA folds need `s` inline
         s = self._slot(0)
-        data = self._bin("Xor", self._bin("Add", s, self._const(5)), self._bin("Mul", self._use(s), self._const(3)))
+        data = self._bin(
+            BinaryOpKind.Xor,
+            self._bin(BinaryOpKind.Add, s, self._const(5)),
+            self._bin(BinaryOpKind.Mul, self._use(s), self._const(3)),
+        )
         for i in range(14):
-            data = self._bin("Add", data, self._const(i + 1))
-        high = self._bin("Shr", self.rdi, self._const(32, 8))
+            data = self._bin(BinaryOpKind.Add, data, self._const(i + 1))
+        high = self._bin(BinaryOpKind.Shr, self.rdi, self._const(32, 8))
         stmts = [
-            Assignment(0, s, UnaryOp(next(self.idx), "BitwiseNeg", high, bits=64), ins_addr=0x401000),
+            Assignment(0, s, UnaryOp(next(self.idx), UnaryOpKind.BitwiseNeg, high, bits=64), ins_addr=0x401000),
             Store(1, self._const(0x500000), data, 8, "Iend_LE", ins_addr=0x401004),
         ]
         store = next(st for st in self._simplify(stmts) if isinstance(st, Store))
@@ -96,7 +108,9 @@ class TestVMShallowDefDuplication(unittest.TestCase):
         for i in range(24):
             s = self._slot(i)
             src = self._bin(
-                "Or", self._bin("Shr", prev, self._const(3, 8)), self._bin("Mul", self._use(prev), self._const(7))
+                BinaryOpKind.Or,
+                self._bin(BinaryOpKind.Shr, prev, self._const(3, 8)),
+                self._bin(BinaryOpKind.Mul, self._use(prev), self._const(7)),
             )
             stmts.append(Assignment(i, s, src, ins_addr=0x401000 + i))
             prev = s

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from angr import claripy
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Const,
     Convert,
     Expression,
@@ -15,6 +16,7 @@ from angr.ailment.expression import (
     Register,
     StackBaseOffset,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
 )
 from angr.ailment.statement import Assignment
@@ -25,10 +27,10 @@ if TYPE_CHECKING:
 l = logging.getLogger(name=__name__)
 
 #: Operators that an MBA expression is built from.
-_BOOLEAN_BINOPS = frozenset({"And", "Or", "Xor"})
-_ARITH_BINOPS = frozenset({"Add", "Sub", "Mul"})
-_BOOLEAN_UNOPS = frozenset({"BitwiseNeg", "Not"})
-_ARITH_UNOPS = frozenset({"Neg"})
+_BOOLEAN_BINOPS = frozenset({BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.Xor})
+_ARITH_BINOPS = frozenset({BinaryOpKind.Add, BinaryOpKind.Sub, BinaryOpKind.Mul})
+_BOOLEAN_UNOPS = frozenset({UnaryOpKind.BitwiseNeg, UnaryOpKind.Not})
+_ARITH_UNOPS = frozenset({UnaryOpKind.Neg})
 
 #: Expressions that we treat as the inputs of an MBA expression.
 _LEAF_TYPES = (VirtualVariable, Register, Load, StackBaseOffset, Convert)
@@ -95,12 +97,12 @@ class MBATemplateSimplifier:
         if isinstance(expr, BinaryOp):
             a, b = (self._to_claripy(o, env, bits) for o in expr.operands)
             return {
-                "And": lambda: a & b,
-                "Or": lambda: a | b,
-                "Xor": lambda: a ^ b,
-                "Add": lambda: a + b,
-                "Sub": lambda: a - b,
-                "Mul": lambda: a * b,
+                BinaryOpKind.And: lambda: a & b,
+                BinaryOpKind.Or: lambda: a | b,
+                BinaryOpKind.Xor: lambda: a ^ b,
+                BinaryOpKind.Add: lambda: a + b,
+                BinaryOpKind.Sub: lambda: a - b,
+                BinaryOpKind.Mul: lambda: a * b,
             }[expr.op]()
         if isinstance(expr, UnaryOp):
             inner = self._to_claripy(expr.operand, env, bits)
@@ -244,20 +246,20 @@ class MBATemplateSimplifier:
         z = operands[2] if len(operands) > 2 else None
         table = {
             "x": lambda: x,
-            "~x": lambda: unop("BitwiseNeg", x),
-            "-x": lambda: unop("Neg", x),
-            "x + y": lambda: binop("Add", x, y),
-            "x - y": lambda: binop("Sub", x, y),
-            "y - x": lambda: binop("Sub", y, x),
-            "x ^ y": lambda: binop("Xor", x, y),
-            "x & y": lambda: binop("And", x, y),
-            "x | y": lambda: binop("Or", x, y),
-            "~(x ^ y)": lambda: unop("BitwiseNeg", binop("Xor", x, y)),
-            "-(x + y)": lambda: unop("Neg", binop("Add", x, y)),
-            "x + y + z": lambda: binop("Add", binop("Add", x, y), z),
-            "x ^ y ^ z": lambda: binop("Xor", binop("Xor", x, y), z),
-            "(x ^ y) + z": lambda: binop("Add", binop("Xor", x, y), z),
-            "(x & y) | z": lambda: binop("Or", binop("And", x, y), z),
+            "~x": lambda: unop(UnaryOpKind.BitwiseNeg, x),
+            "-x": lambda: unop(UnaryOpKind.Neg, x),
+            "x + y": lambda: binop(BinaryOpKind.Add, x, y),
+            "x - y": lambda: binop(BinaryOpKind.Sub, x, y),
+            "y - x": lambda: binop(BinaryOpKind.Sub, y, x),
+            "x ^ y": lambda: binop(BinaryOpKind.Xor, x, y),
+            "x & y": lambda: binop(BinaryOpKind.And, x, y),
+            "x | y": lambda: binop(BinaryOpKind.Or, x, y),
+            "~(x ^ y)": lambda: unop(UnaryOpKind.BitwiseNeg, binop(BinaryOpKind.Xor, x, y)),
+            "-(x + y)": lambda: unop(UnaryOpKind.Neg, binop(BinaryOpKind.Add, x, y)),
+            "x + y + z": lambda: binop(BinaryOpKind.Add, binop(BinaryOpKind.Add, x, y), z),
+            "x ^ y ^ z": lambda: binop(BinaryOpKind.Xor, binop(BinaryOpKind.Xor, x, y), z),
+            "(x ^ y) + z": lambda: binop(BinaryOpKind.Add, binop(BinaryOpKind.Xor, x, y), z),
+            "(x & y) | z": lambda: binop(BinaryOpKind.Or, binop(BinaryOpKind.And, x, y), z),
         }
         builder = table.get(label)
         return builder() if builder is not None else None
@@ -412,16 +414,16 @@ class LinearMBASolver:
             for size in range(2, budget + 1):
                 # unary operators
                 for prev_sig, prev in by_size.get(size - _BOOLEAN_COST, []):
-                    record(sig([(~v) for v in prev_sig]), size, UnaryOp(idx(), "BitwiseNeg", prev))
+                    record(sig([(~v) for v in prev_sig]), size, UnaryOp(idx(), UnaryOpKind.BitwiseNeg, prev))
                 for prev_sig, prev in by_size.get(size - 1, []):
-                    record(sig([(-v) for v in prev_sig]), size, UnaryOp(idx(), "Neg", prev))
+                    record(sig([(-v) for v in prev_sig]), size, UnaryOp(idx(), UnaryOpKind.Neg, prev))
                 # binary operators, where we split the budget between the two operands
                 for op, fn, own in (
-                    ("Add", lambda a, b: a + b, 1),
-                    ("Sub", lambda a, b: a - b, 1),
-                    ("And", lambda a, b: a & b, _BOOLEAN_COST),
-                    ("Or", lambda a, b: a | b, _BOOLEAN_COST),
-                    ("Xor", lambda a, b: a ^ b, _BOOLEAN_COST),
+                    (BinaryOpKind.Add, lambda a, b: a + b, 1),
+                    (BinaryOpKind.Sub, lambda a, b: a - b, 1),
+                    (BinaryOpKind.And, lambda a, b: a & b, _BOOLEAN_COST),
+                    (BinaryOpKind.Or, lambda a, b: a | b, _BOOLEAN_COST),
+                    (BinaryOpKind.Xor, lambda a, b: a ^ b, _BOOLEAN_COST),
                 ):
                     for left_size in range(1, size - own):
                         right_size = size - own - left_size
@@ -602,21 +604,21 @@ class ComposedMBASimplifier:
             a = self.evaluate(expr.operands[0], assignment, cache, depth + 1)
             b = self.evaluate(expr.operands[1], assignment, cache, depth + 1)
             op = expr.op
-            if op == "Add":
+            if op == BinaryOpKind.Add:
                 return (a + b) & mask
-            if op == "Sub":
+            if op == BinaryOpKind.Sub:
                 return (a - b) & mask
-            if op == "Mul":
+            if op == BinaryOpKind.Mul:
                 return (a * b) & mask
-            if op == "And":
+            if op == BinaryOpKind.And:
                 return a & b & mask
-            if op == "Or":
+            if op == BinaryOpKind.Or:
                 return (a | b) & mask
-            if op == "Xor":
+            if op == BinaryOpKind.Xor:
                 return (a ^ b) & mask
-            if op == "Shl":
+            if op == BinaryOpKind.Shl:
                 return (a << (b & 0xFF)) & mask
-            if op == "Shr":
+            if op == BinaryOpKind.Shr:
                 return (a >> (b & 0xFF)) & mask
             raise _Unsupported
         if isinstance(expr, UnaryOp):
@@ -876,21 +878,21 @@ class ComposedMBASimplifier:
 
         for cost in range(2, budget + 1):
             for prev_sig, prev in list(by_cost.get(cost - 1, [])):
-                built = UnaryOp(idx(), "Neg", prev)
+                built = UnaryOp(idx(), UnaryOpKind.Neg, prev)
                 if add(tuple((-v) & mask for v in prev_sig), cost, built):
                     self.simplified += 1
                     return built
             for prev_sig, prev in list(by_cost.get(cost - _BOOLEAN_COST, [])):
-                built = UnaryOp(idx(), "BitwiseNeg", prev)
+                built = UnaryOp(idx(), UnaryOpKind.BitwiseNeg, prev)
                 if add(tuple((~v) & mask for v in prev_sig), cost, built):
                     self.simplified += 1
                     return built
             for op, fn, own in (
-                ("Add", lambda a, b: a + b, 1),
-                ("Sub", lambda a, b: a - b, 1),
-                ("And", lambda a, b: a & b, _BOOLEAN_COST),
-                ("Or", lambda a, b: a | b, _BOOLEAN_COST),
-                ("Xor", lambda a, b: a ^ b, _BOOLEAN_COST),
+                (BinaryOpKind.Add, lambda a, b: a + b, 1),
+                (BinaryOpKind.Sub, lambda a, b: a - b, 1),
+                (BinaryOpKind.And, lambda a, b: a & b, _BOOLEAN_COST),
+                (BinaryOpKind.Or, lambda a, b: a | b, _BOOLEAN_COST),
+                (BinaryOpKind.Xor, lambda a, b: a ^ b, _BOOLEAN_COST),
             ):
                 for left in range(1, cost - own):
                     right = cost - own - left

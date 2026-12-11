@@ -12,11 +12,13 @@ from angr.ailment import Block
 from angr.ailment.block_walker import AILBlockViewer
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Const,
     Expression,
     Phi,
     StackBaseOffset,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -42,7 +44,7 @@ class _PureExprScanner(AILBlockViewer):
 
     def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
         # taking the address of a variable does not read the variable
-        if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable):
+        if expr.op == UnaryOpKind.Reference and isinstance(expr.operand, VirtualVariable):
             return None
         return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
@@ -77,7 +79,7 @@ class _StackReferenceScanner(AILBlockViewer):
         self.refs: dict[int, UnaryOp] = {}
 
     def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-        if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable) and expr.operand.was_stack:
+        if expr.op == UnaryOpKind.Reference and isinstance(expr.operand, VirtualVariable) and expr.operand.was_stack:
             self.ranges.add((expr.operand.stack_offset, expr.operand.size))
             self.refs.setdefault(expr.operand.stack_offset, expr)
         return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
@@ -243,9 +245,9 @@ class EquivalentDefinitionSinker:
     def _offset_from(self, base: Expression, off: int, bits: int) -> Expression:
         if off == 0:
             return base
-        op = "Add"
+        op = BinaryOpKind.Add
         if off >> (bits - 1):
-            op, off = "Sub", (1 << bits) - off
+            op, off = BinaryOpKind.Sub, (1 << bits) - off
         return BinaryOp(
             self._manager.next_atom(), op, [base, Const(self._manager.next_atom(), off, bits)], False, bits=bits
         )
@@ -378,13 +380,17 @@ class EquivalentDefinitionSinker:
         """
         if isinstance(src, VirtualVariable):
             return src, 0
-        if not isinstance(src, BinaryOp) or src.op not in {"Add", "Sub"} or len(src.operands) != 2:
+        if (
+            not isinstance(src, BinaryOp)
+            or src.op not in {BinaryOpKind.Add, BinaryOpKind.Sub}
+            or len(src.operands) != 2
+        ):
             return None
         op0, op1 = src.operands
         if isinstance(op0, VirtualVariable) and isinstance(op1, Const) and isinstance(op1.value, int):
-            return op0, op1.value if src.op == "Add" else -op1.value
+            return op0, op1.value if src.op == BinaryOpKind.Add else -op1.value
         if (
-            src.op == "Add"
+            src.op == BinaryOpKind.Add
             and isinstance(op1, VirtualVariable)
             and isinstance(op0, Const)
             and isinstance(op0.value, int)
@@ -445,12 +451,16 @@ class EquivalentDefinitionSinker:
         if isinstance(expr, StackBaseOffset):
             return "stack", expr.offset & mask
         if isinstance(expr, UnaryOp):
-            if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable) and expr.operand.was_stack:
+            if (
+                expr.op == UnaryOpKind.Reference
+                and isinstance(expr.operand, VirtualVariable)
+                and expr.operand.was_stack
+            ):
                 return "stack", expr.operand.stack_offset & mask
             return None
         if isinstance(expr, VirtualVariable):
             return self._affine_vvar(expr, depth)
-        if isinstance(expr, BinaryOp) and expr.op in {"Add", "Sub"} and len(expr.operands) == 2:
+        if isinstance(expr, BinaryOp) and expr.op in {BinaryOpKind.Add, BinaryOpKind.Sub} and len(expr.operands) == 2:
             op0, op1 = expr.operands
             if op0.bits != expr.bits or op1.bits != expr.bits:
                 return None
@@ -458,7 +468,7 @@ class EquivalentDefinitionSinker:
             b = self._affine(op1, depth + 1)
             if a is None or b is None:
                 return None
-            if expr.op == "Add":
+            if expr.op == BinaryOpKind.Add:
                 if b[0] is None:
                     return a[0], (a[1] + b[1]) & mask
                 if a[0] is None:

@@ -35,6 +35,7 @@ from angr.ailment.block_walker import AILBlockViewer
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -47,11 +48,13 @@ from angr.ailment.expression import (
     StackBaseOffset,
     Tmp,
     UnaryOp,
+    UnaryOpKind,
     VEXCCallExpression,
     VirtualVariable,
     VirtualVariableCategory,
 )
 from angr.ailment.statement import CAS, Assignment, DirtyStatement, Store
+from angr.utils.ail_float import FLOAT_FLAGGED_OPS
 
 from .block_walkers import PURE_INTRINSIC_CALLS
 
@@ -102,13 +105,13 @@ def _stack_like(expr: Expression) -> bool:
     """Check whether an expression is a stack address plus or minus constants."""
     if isinstance(expr, StackBaseOffset):
         return True
-    if isinstance(expr, UnaryOp) and expr.op == "Reference":
+    if isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Reference:
         return isinstance(expr.operand, VirtualVariable) and expr.operand.was_stack
-    if isinstance(expr, BinaryOp) and expr.op in {"Add", "Sub"}:
+    if isinstance(expr, BinaryOp) and expr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}:
         left, right = expr.operands
         if isinstance(right, Const):
             return _stack_like(left)
-        return expr.op == "Add" and isinstance(left, Const) and _stack_like(right)
+        return expr.op == BinaryOpKind.Add and isinstance(left, Const) and _stack_like(right)
     return False
 
 
@@ -398,7 +401,7 @@ class CanonicalForms:
         while True:
             if isinstance(expr, StackBaseOffset):
                 return expr, expr.offset
-            if isinstance(expr, UnaryOp) and expr.op == "Reference":
+            if isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Reference:
                 operand = expr.operand
                 if isinstance(operand, VirtualVariable) and operand.was_stack:
                     return expr, operand.stack_offset
@@ -412,7 +415,7 @@ class CanonicalForms:
             if isinstance(expr, Convert) and expr.from_bits == expr.to_bits:
                 expr = expr.operand
                 continue
-            if isinstance(expr, BinaryOp) and expr.op == "Xor" and not expr.vector_count:
+            if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Xor and not expr.vector_count:
                 # we take the term of the flattened chain that has odd multiplicity and carries the stack base
                 leaves = self._xor_leaves(expr, site)
                 counts: dict[int, int] = {}
@@ -423,10 +426,10 @@ class CanonicalForms:
                     return None
                 expr, site = nxt
                 continue
-            if isinstance(expr, BinaryOp) and expr.op in {"Add", "Sub"} and not expr.vector_count:
+            if isinstance(expr, BinaryOp) and expr.op in {BinaryOpKind.Add, BinaryOpKind.Sub} and not expr.vector_count:
                 nxt = None
                 for i, operand in enumerate(expr.operands):
-                    if operand.bits != bits or (expr.op == "Sub" and i == 1):
+                    if operand.bits != bits or (expr.op == BinaryOpKind.Sub and i == 1):
                         continue
                     if self.sb_coefficient(self._form(operand, site)) == 1:
                         nxt = operand
@@ -444,12 +447,17 @@ class CanonicalForms:
         stack = [(expr, site)]
         while stack:
             e, s = stack.pop()
-            if isinstance(e, BinaryOp) and e.op == "Xor" and e.bits == bits and not e.vector_count:
+            if isinstance(e, BinaryOp) and e.op == BinaryOpKind.Xor and e.bits == bits and not e.vector_count:
                 stack.extend((o, s) for o in reversed(e.operands))
                 continue
             if isinstance(e, VirtualVariable) and e.varid in self._vvar_forms:
                 src = self._defs.get(e.varid)
-                if isinstance(src, BinaryOp) and src.op == "Xor" and src.bits == bits and not src.vector_count:
+                if (
+                    isinstance(src, BinaryOp)
+                    and src.op == BinaryOpKind.Xor
+                    and src.bits == bits
+                    and not src.vector_count
+                ):
                     stack.append((src, (("def", e.varid), self._def_locs[e.varid])))
                     continue
             out.append((e, s, self._form(e, s)))
@@ -457,7 +465,7 @@ class CanonicalForms:
 
     def _unary(self, expr: UnaryOp, site) -> int:
         bits = expr.bits
-        if expr.op == "Reference":
+        if expr.op == UnaryOpKind.Reference:
             operand = expr.operand
             if isinstance(operand, VirtualVariable) and operand.was_stack:
                 return self._lin(bits, {self._intern(("sb", bits)): 1}, operand.stack_offset)
@@ -465,12 +473,12 @@ class CanonicalForms:
                 return self._atom(bits, ("ref", operand.varid, bits))
             return self._fresh_atom(bits)
         inner = self._form(expr.operand, site)
-        if self._keys[inner][1] == bits and expr.op in {"Neg", "BitwiseNeg"}:
+        if self._keys[inner][1] == bits and expr.op in {UnaryOpKind.Neg, UnaryOpKind.BitwiseNeg}:
             _, terms, const = self._parts(inner)
             mask = (1 << bits) - 1
             terms = {a: -c for a, c in terms.items()}
             # ~x == -x - 1
-            return self._lin(bits, terms, -const if expr.op == "Neg" else -const - 1 & mask)
+            return self._lin(bits, terms, -const if expr.op == UnaryOpKind.Neg else -const - 1 & mask)
         return self._atom(bits, ("u", expr.op, bits, inner))
 
     def _convert(self, expr: Convert, site) -> int:
@@ -504,39 +512,40 @@ class CanonicalForms:
         right = self._form(expr.operands[1], site)
         same_width = self._keys[left][1] == bits and self._keys[right][1] == bits
         lanes = expr.vector_count
-        if lanes and lanes > 1 and op not in {"Xor", "And", "Or"}:
+        if lanes and lanes > 1 and op not in {BinaryOpKind.Xor, BinaryOpKind.And, BinaryOpKind.Or}:
             # lane-wise arithmetic does not carry across lanes, so it is an atom unless the operation is bitwise
             return self._atom(bits, ("vop", op, bits, lanes, expr.vector_size, expr.signed, (left, right)))
-        if expr.floating_point or op.startswith("Cmp") or not same_width:
-            if op in {"Shl", "Shr", "Sar"} and self._keys[left][1] == bits and not expr.floating_point:
+        is_float = op in FLOAT_FLAGGED_OPS
+        if is_float or op.name.startswith("Cmp") or not same_width:
+            if op in {BinaryOpKind.Shl, BinaryOpKind.Shr, BinaryOpKind.Sar} and self._keys[left][1] == bits:
                 amount = self.const_of(right)
-                if op == "Shl" and amount is not None and amount < bits:
+                if op == BinaryOpKind.Shl and amount is not None and amount < bits:
                     _, terms, const = self._parts(left)
                     return self._lin(bits, {a: c << amount for a, c in terms.items()}, const << amount)
-            return self._atom(bits, ("op", op, bits, expr.signed, expr.floating_point, (left, right)))
-        if op in {"Add", "Sub"}:
+            return self._atom(bits, ("op", op, bits, expr.signed, is_float, (left, right)))
+        if op in {BinaryOpKind.Add, BinaryOpKind.Sub}:
             _, lt, lc = self._parts(left)
             _, rt, rc = self._parts(right)
-            sign = 1 if op == "Add" else -1
+            sign = 1 if op == BinaryOpKind.Add else -1
             for a, c in rt.items():
                 lt[a] = lt.get(a, 0) + sign * c
             return self._lin(bits, lt, lc + sign * rc)
-        if op == "Mul":
+        if op == BinaryOpKind.Mul:
             for scaled, factor in ((left, right), (right, left)):
                 k = self.const_of(factor)
                 if k is not None:
                     _, terms, const = self._parts(scaled)
                     return self._lin(bits, {a: c * k for a, c in terms.items()}, const * k)
             return self._atom(bits, ("op", op, bits, False, False, tuple(sorted((left, right)))))
-        if op in {"Shl", "Shr", "Sar"}:
+        if op in {BinaryOpKind.Shl, BinaryOpKind.Shr, BinaryOpKind.Sar}:
             amount = self.const_of(right)
-            if op == "Shl" and amount is not None and amount < bits:
+            if op == BinaryOpKind.Shl and amount is not None and amount < bits:
                 _, terms, const = self._parts(left)
                 return self._lin(bits, {a: c << amount for a, c in terms.items()}, const << amount)
             return self._atom(bits, ("op", op, bits, expr.signed, False, (left, right)))
-        if op == "Xor":
+        if op == BinaryOpKind.Xor:
             return self._xor(bits, (left, right))
-        if op in {"And", "Or"}:
+        if op in {BinaryOpKind.And, BinaryOpKind.Or}:
             return self._and_or(op, bits, (left, right))
         return self._atom(bits, ("op", op, bits, expr.signed, False, (left, right)))
 
@@ -559,24 +568,24 @@ class CanonicalForms:
             return next(iter(odd))
         return self._atom(bits, ("xor", bits, tuple(sorted(odd)), const))
 
-    def _and_or(self, op: str, bits: int, operands) -> int:
+    def _and_or(self, op: BinaryOpKind, bits: int, operands) -> int:
         mask = (1 << bits) - 1
-        kind = op.lower()
+        kind = op.name.lower()
         members: set[int] = set()
-        const = mask if op == "And" else 0
+        const = mask if op == BinaryOpKind.And else 0
         for fid in operands:
             c = self.const_of(fid)
             if c is not None:
-                const = const & c if op == "And" else const | c
+                const = const & c if op == BinaryOpKind.And else const | c
                 continue
             nested = self._unwrap(fid, kind)
             if nested is not None and nested[1] == bits:
                 members.update(nested[2])
-                const = const & nested[3] if op == "And" else const | nested[3]
+                const = const & nested[3] if op == BinaryOpKind.And else const | nested[3]
             else:
                 members.add(fid)
-        absorbing = 0 if op == "And" else mask
-        identity = mask if op == "And" else 0
+        absorbing = 0 if op == BinaryOpKind.And else mask
+        identity = mask if op == BinaryOpKind.And else 0
         if const == absorbing or not members:
             return self._lin(bits, {}, const)
         if len(members) == 1 and const == identity:
@@ -670,7 +679,7 @@ class _StackRefs(AILBlockViewer):
 
     def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
         operand = expr.operand
-        if expr.op == "Reference" and isinstance(operand, VirtualVariable) and operand.was_stack:
+        if expr.op == UnaryOpKind.Reference and isinstance(operand, VirtualVariable) and operand.was_stack:
             if expr.bits == self.bits:
                 self.refs.setdefault(operand.stack_offset, expr)
             return
@@ -706,12 +715,12 @@ def _is_compound(expr: Expression) -> bool:
     stack = [expr]
     while stack:
         e = stack.pop()
-        if isinstance(e, BinaryOp) and e.op in {"Add", "Sub"}:
+        if isinstance(e, BinaryOp) and e.op in {BinaryOpKind.Add, BinaryOpKind.Sub}:
             stack.extend(e.operands)
         elif isinstance(e, Const):
             continue
         elif isinstance(e, (VirtualVariable, StackBaseOffset, Load)) or (
-            isinstance(e, UnaryOp) and e.op == "Reference"
+            isinstance(e, UnaryOp) and e.op == UnaryOpKind.Reference
         ):
             leaves += 1
         else:
@@ -756,8 +765,12 @@ class CanonicalFormResolver:
         if not offset:
             return base
         if offset >> (bits - 1):
-            return BinaryOp(self._next_atom(), "Sub", [base, self._const(-offset, bits, {})], False, bits=bits, **tags)
-        return BinaryOp(self._next_atom(), "Add", [base, self._const(offset, bits, {})], False, bits=bits, **tags)
+            return BinaryOp(
+                self._next_atom(), BinaryOpKind.Sub, [base, self._const(-offset, bits, {})], False, bits=bits, **tags
+            )
+        return BinaryOp(
+            self._next_atom(), BinaryOpKind.Add, [base, self._const(offset, bits, {})], False, bits=bits, **tags
+        )
 
     def _simpler(self, forms: CanonicalForms, expr: Expression, site, loc, vvars, nameable):
         """

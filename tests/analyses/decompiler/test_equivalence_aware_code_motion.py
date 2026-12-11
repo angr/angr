@@ -13,10 +13,12 @@ import angr
 from angr.ailment.block import Block
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Const,
     Load,
     Phi,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -41,15 +43,15 @@ def _slot(varid, offset, bits=64):
 
 
 def _ref(varid, offset):
-    return UnaryOp(100 + varid, "Reference", _slot(varid, offset), bits=64)
+    return UnaryOp(100 + varid, UnaryOpKind.Reference, _slot(varid, offset), bits=64)
 
 
 def _add(a, c):
-    return BinaryOp(200 + c, "Add", [a, Const(300 + c, c, 64)], False, bits=64)
+    return BinaryOp(200 + c, BinaryOpKind.Add, [a, Const(300 + c, c, 64)], False, bits=64)
 
 
 def _sub(a, c):
-    return BinaryOp(400 + c, "Sub", [a, Const(500 + c, c, 64)], False, bits=64)
+    return BinaryOp(400 + c, BinaryOpKind.Sub, [a, Const(500 + c, c, 64)], False, bits=64)
 
 
 def _jump(target):
@@ -121,7 +123,7 @@ class TestEquivalenceAwareCodeMotion(unittest.TestCase):
         assert sinker.sunk == 1
         src = _join_def(repl[join]).src
         # we cannot use the expression of either arm at the join, so we rebuild the frame address
-        assert isinstance(src, UnaryOp) and src.op == "Reference" and src.operand.stack_offset == FRAME
+        assert isinstance(src, UnaryOp) and src.op == UnaryOpKind.Reference and src.operand.stack_offset == FRAME
 
     def test_different_values_are_left_alone(self):
         graph, head, _ = _diamond(
@@ -187,7 +189,7 @@ class TestEquivalenceAwareCodeMotion(unittest.TestCase):
     def test_slot_inside_an_escaped_object_is_left_alone(self):
         # &obj covers the slot of iter, so a pointer can reach the slot
         obj = VirtualVariable(9, 9, 192, VirtualVariableCategory.STACK, oident=SP_SLOT - 8)
-        escape = Assignment(7, _slot(6, -0x200), UnaryOp(8, "Reference", obj, bits=64), ins_addr=0x11)
+        escape = Assignment(7, _slot(6, -0x200), UnaryOp(8, UnaryOpKind.Reference, obj, bits=64), ins_addr=0x11)
         graph, head, _ = _diamond(
             [Assignment(21, _slot(20, SP_SLOT), _sub(_ref(5, FRAME), 8), ins_addr=0x20)],
             [Assignment(31, _slot(30, SP_SLOT), _sub(_ref(5, FRAME), 8), ins_addr=0x30)],
@@ -229,7 +231,7 @@ class TestEquivalenceAwareCodeMotion(unittest.TestCase):
         src = _join_def(repl[join]).src
         # a read of vvar 10 at the join would interfere with vvar 32, which is in the same slot
         assert not (isinstance(src, VirtualVariable) and src.varid == 10)
-        assert isinstance(src, UnaryOp) and src.op == "Reference"
+        assert isinstance(src, UnaryOp) and src.op == UnaryOpKind.Reference
 
     def test_definition_goes_after_remaining_phis(self):
         other_phi = Assignment(

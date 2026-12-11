@@ -17,12 +17,14 @@ from angr import ailment
 from angr.ailment.block import Block
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
     Load,
     StackBaseOffset,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -62,19 +64,23 @@ class TestFrameMayReads(unittest.TestCase):
 
         slot = VirtualVariable(m.next_atom(), 10, 64, VirtualVariableCategory.STACK, oident=-0x28)
         base = VirtualVariable(m.next_atom(), 11, 64, VirtualVariableCategory.STACK, oident=-0x48)
-        ref = UnaryOp(m.next_atom(), "Reference", base, bits=64)
+        ref = UnaryOp(m.next_atom(), UnaryOpKind.Reference, base, bits=64)
         # `(&base < 64) * 4` is what the flag computation of a VM would build
         flag = BinaryOp(
             m.next_atom(),
-            "Mul",
+            BinaryOpKind.Mul,
             [
-                Convert(m.next_atom(), 1, 64, False, BinaryOp(m.next_atom(), "CmpLT", [ref, const(64)], bits=1)),
+                Convert(
+                    m.next_atom(), 1, 64, False, BinaryOp(m.next_atom(), BinaryOpKind.CmpLT, [ref, const(64)], bits=1)
+                ),
                 const(4),
             ],
             bits=64,
         )
         pointer = Load(m.next_atom(), const(0x5000), 8, "Iend_LE")
-        load = Load(m.next_atom(), BinaryOp(m.next_atom(), "Add", [pointer, const(0x20)], bits=64), 8, "Iend_LE")
+        load = Load(
+            m.next_atom(), BinaryOp(m.next_atom(), BinaryOpKind.Add, [pointer, const(0x20)], bits=64), 8, "Iend_LE"
+        )
         block = Block(
             0x1000,
             0x10,
@@ -107,12 +113,20 @@ class TestFrameMayReads(unittest.TestCase):
         key = VirtualVariable(m.next_atom(), 12, 64, VirtualVariableCategory.REGISTER, oident=16)
         # [0x5000] = &base; key = [0x6000]; return *(([0x5000] + [0x6000] - 0x40) - key + 0x60)
         stmts = [
-            Store(m.next_atom(), const(0x5000), UnaryOp(m.next_atom(), "Reference", base, bits=64), 8, "Iend_LE"),
+            Store(
+                m.next_atom(), const(0x5000), UnaryOp(m.next_atom(), UnaryOpKind.Reference, base, bits=64), 8, "Iend_LE"
+            ),
             Assignment(m.next_atom(), slot, const(7)),
             Assignment(m.next_atom(), key, load(0x6000)),
         ]
         addr = binop(
-            "Add", binop("Sub", binop("Sub", binop("Add", load(0x5000), load(0x6000)), const(0x40)), key), const(0x60)
+            BinaryOpKind.Add,
+            binop(
+                BinaryOpKind.Sub,
+                binop(BinaryOpKind.Sub, binop(BinaryOpKind.Add, load(0x5000), load(0x6000)), const(0x40)),
+                key,
+            ),
+            const(0x60),
         )
         ret = Return(m.next_atom(), [Load(m.next_atom(), addr, 8, "Iend_LE")])
         block = Block(0x1000, 0x10, statements=[*stmts, ret], idx=0)
@@ -137,7 +151,7 @@ class TestFrameMayReads(unittest.TestCase):
         # taken.
         a, field, b = stack(10, -0x40), stack(11, -0x38), stack(12, -0x30)
         reg = VirtualVariable(m.next_atom(), 20, 64, VirtualVariableCategory.REGISTER, oident=16)
-        call = Call(m.next_atom(), const(0x2000), args=[UnaryOp(m.next_atom(), "Reference", a, bits=64)])
+        call = Call(m.next_atom(), const(0x2000), args=[UnaryOp(m.next_atom(), UnaryOpKind.Reference, a, bits=64)])
         block = Block(
             0x1000,
             0x10,
@@ -145,7 +159,7 @@ class TestFrameMayReads(unittest.TestCase):
                 Assignment(m.next_atom(), a, const(1)),
                 Assignment(m.next_atom(), field, const(2)),
                 Assignment(m.next_atom(), b, const(3)),
-                Assignment(m.next_atom(), reg, UnaryOp(m.next_atom(), "Reference", b, bits=64)),
+                Assignment(m.next_atom(), reg, UnaryOp(m.next_atom(), UnaryOpKind.Reference, b, bits=64)),
                 SideEffectStatement(m.next_atom(), call),
                 Return(m.next_atom(), []),
             ],
@@ -176,32 +190,38 @@ class TestFrameMayReads(unittest.TestCase):
         ]
         x = VirtualVariable(m.next_atom(), 20, 64, VirtualVariableCategory.REGISTER, oident=16)
         idx = VirtualVariable(m.next_atom(), 21, 64, VirtualVariableCategory.REGISTER, oident=24)
-        base = UnaryOp(m.next_atom(), "Reference", slots[0], bits=64)
+        base = UnaryOp(m.next_atom(), UnaryOpKind.Reference, slots[0], bits=64)
         stmts = [Assignment(m.next_atom(), slot, const(i)) for i, slot in enumerate(slots)]
         stmts.append(Assignment(m.next_atom(), x, Load(m.next_atom(), const(0x6000), 8, "Iend_LE")))
         stmts.append(Assignment(m.next_atom(), idx, index_of(x, const, binop)))
-        stmts.append(Return(m.next_atom(), [Load(m.next_atom(), binop("Add", base, idx), 8, "Iend_LE")]))
+        stmts.append(Return(m.next_atom(), [Load(m.next_atom(), binop(BinaryOpKind.Add, base, idx), 8, "Iend_LE")]))
         block = Block(0x1000, 0x10, statements=stmts, idx=0)
         return frame_read_vvars({(0x1000, 0): block}, {(0x1000, 0): []})
 
     def test_index_of_known_bits_reads_its_slot(self):
         # `((x & 7) | 0x40) >> 3` is 8
         assert self._indexed_read(
-            lambda x, const, binop: binop("Shr", binop("Or", binop("And", x, const(7)), const(0x40)), const(3, 8))
+            lambda x, const, binop: binop(
+                BinaryOpKind.Shr, binop(BinaryOpKind.Or, binop(BinaryOpKind.And, x, const(7)), const(0x40)), const(3, 8)
+            )
         ) == {11}
         # we ignore an index that nothing bounds
         assert self._indexed_read(lambda x, const, binop: x) == set()
 
     def test_index_range_reads_every_slot_it_covers(self):
         # `(x & 3) * 8` is one of 0, 8, 16, 24
-        assert self._indexed_read(lambda x, const, binop: binop("Mul", binop("And", x, const(3)), const(8))) == {
+        assert self._indexed_read(
+            lambda x, const, binop: binop(BinaryOpKind.Mul, binop(BinaryOpKind.And, x, const(3)), const(8))
+        ) == {
             10,
             11,
             12,
             13,
         }
         # `x % 3 * 8` is 0, 8 or 16, which is a range that known bits miss
-        assert self._indexed_read(lambda x, const, binop: binop("Mul", binop("Mod", x, const(3)), const(8))) == {
+        assert self._indexed_read(
+            lambda x, const, binop: binop(BinaryOpKind.Mul, binop(BinaryOpKind.Mod, x, const(3)), const(8))
+        ) == {
             10,
             11,
             12,
@@ -234,13 +254,13 @@ class TestFrameMayReads(unittest.TestCase):
         x = VirtualVariable(m.next_atom(), 20, 64, VirtualVariableCategory.REGISTER, oident=16)
         stmts = [Assignment(m.next_atom(), slot, const(i)) for i, slot in enumerate(slots)]
         stmts.append(Assignment(m.next_atom(), x, Load(m.next_atom(), const(0x6000), 8, "Iend_LE")))
-        unshifted = binop("Or", binop("And", x, const(7)), const(0x40))
-        shifted = binop("Shr", unshifted, const(3))
+        unshifted = binop(BinaryOpKind.Or, binop(BinaryOpKind.And, x, const(7)), const(0x40))
+        shifted = binop(BinaryOpKind.Shr, unshifted, const(3))
         stmts.append(Assignment(m.next_atom(), index(), unshifted if mask_at_load else shifted))
         stmts += [stmt(m, const) for stmt in between]
-        base = UnaryOp(m.next_atom(), "Reference", slots[0], bits=64)
-        offset = binop("And", index(), x) if mask_at_load else index()
-        stmts.append(Return(m.next_atom(), [Load(m.next_atom(), binop("Add", base, offset), 8, "Iend_LE")]))
+        base = UnaryOp(m.next_atom(), UnaryOpKind.Reference, slots[0], bits=64)
+        offset = binop(BinaryOpKind.And, index(), x) if mask_at_load else index()
+        stmts.append(Return(m.next_atom(), [Load(m.next_atom(), binop(BinaryOpKind.Add, base, offset), 8, "Iend_LE")]))
         block = Block(0x1000, 0x10, statements=stmts, idx=0)
         return frame_read_vvars({(0x1000, 0): block}, {(0x1000, 0): []}, unknown_reads=unknown_reads, regs=regs)
 
@@ -271,7 +291,7 @@ class TestFrameMayReads(unittest.TestCase):
 
     def test_index_slot_written_by_a_call_or_in_part_is_unknown(self):
         def call(m, const):
-            ref = UnaryOp(m.next_atom(), "Reference", self._svar(m, 21, -0x60), bits=64)
+            ref = UnaryOp(m.next_atom(), UnaryOpKind.Reference, self._svar(m, 21, -0x60), bits=64)
             return SideEffectStatement(m.next_atom(), Call(m.next_atom(), "f", args=[ref]))
 
         def byte(m, const):
@@ -286,7 +306,7 @@ class TestFrameMayReads(unittest.TestCase):
 
     def test_index_slot_after_its_address_escapes(self):
         def escape(m, const):
-            ref = UnaryOp(m.next_atom(), "Reference", self._svar(m, 21, -0x60), bits=64)
+            ref = UnaryOp(m.next_atom(), UnaryOpKind.Reference, self._svar(m, 21, -0x60), bits=64)
             return Store(m.next_atom(), const(0x5000), ref, 8, "Iend_LE")
 
         def through(addr):
@@ -305,11 +325,15 @@ class TestFrameMayReads(unittest.TestCase):
         def frame_pointer(m, const):
             # with `r = &s-0x30`, `*(r + 8) = 0` writes s-0x28 and not i
             r = VirtualVariable(m.next_atom(), 24, 64, VirtualVariableCategory.REGISTER, 32)
-            return Assignment(m.next_atom(), r, UnaryOp(m.next_atom(), "Reference", self._svar(m, 13, -0x30), bits=64))
+            return Assignment(
+                m.next_atom(), r, UnaryOp(m.next_atom(), UnaryOpKind.Reference, self._svar(m, 13, -0x30), bits=64)
+            )
 
         def through_r(m, const):
             r = VirtualVariable(m.next_atom(), 24, 64, VirtualVariableCategory.REGISTER, 32)
-            return Store(m.next_atom(), BinaryOp(m.next_atom(), "Add", [r, const(8)], bits=64), const(0), 8, "Iend_LE")
+            return Store(
+                m.next_atom(), BinaryOp(m.next_atom(), BinaryOpKind.Add, [r, const(8)], bits=64), const(0), 8, "Iend_LE"
+            )
 
         assert self._stack_indexed_read((escape, frame_pointer, through_r)) == {11}
 
@@ -325,10 +349,10 @@ class TestFrameMayReads(unittest.TestCase):
             return Const(m.next_atom(), value, bits)
 
         slots = [self._svar(m, 10 + i, -0x48 + 8 * i) for i in range(5)]
-        ref = UnaryOp(m.next_atom(), "Reference", slots[0], bits=64)
+        ref = UnaryOp(m.next_atom(), UnaryOpKind.Reference, slots[0], bits=64)
         head = [Assignment(m.next_atom(), slot, const(i)) for i, slot in enumerate(slots)]
         define = Assignment(
-            m.next_atom(), self._svar(m, 30, -0x70), BinaryOp(m.next_atom(), "Add", [ref, const(8)], bits=64)
+            m.next_atom(), self._svar(m, 30, -0x70), BinaryOp(m.next_atom(), BinaryOpKind.Add, [ref, const(8)], bits=64)
         )
         tail = [stmt(m, const, slots) for stmt in between]
         ret = Return(m.next_atom(), [Load(m.next_atom(), self._svar(m, 30, -0x70), 8, "Iend_LE")])
@@ -349,8 +373,8 @@ class TestFrameMayReads(unittest.TestCase):
         assert self._pointer_slot_read() == {11}
 
         def other(m, const, slots):
-            ref = UnaryOp(m.next_atom(), "Reference", slots[0], bits=64)
-            addr = BinaryOp(m.next_atom(), "Add", [ref, const(0x18)], bits=64)
+            ref = UnaryOp(m.next_atom(), UnaryOpKind.Reference, slots[0], bits=64)
+            addr = BinaryOp(m.next_atom(), BinaryOpKind.Add, [ref, const(0x18)], bits=64)
             return Assignment(m.next_atom(), self._svar(m, 31, -0x70), addr)
 
         def integer(m, const, slots):
@@ -362,7 +386,7 @@ class TestFrameMayReads(unittest.TestCase):
 
     def test_pointer_slot_after_a_call_or_a_join_is_unknown(self):
         def call(m, const, slots):
-            ref = UnaryOp(m.next_atom(), "Reference", self._svar(m, 30, -0x70), bits=64)
+            ref = UnaryOp(m.next_atom(), UnaryOpKind.Reference, self._svar(m, 30, -0x70), bits=64)
             return SideEffectStatement(m.next_atom(), Call(m.next_atom(), "f", args=[ref]))
 
         # The callee reads p. Through p, we only know the address of the definition. The value that the call may have
@@ -394,8 +418,8 @@ class TestStoreDefinedPointerSlot(unittest.TestCase):
         slots = [svar(10 + i, -0x48 + 8 * i) for i in range(5)]
 
         def ref(delta):
-            base = UnaryOp(m.next_atom(), "Reference", slots[0], bits=64)
-            return BinaryOp(m.next_atom(), "Add", [base, delta], bits=64)
+            base = UnaryOp(m.next_atom(), UnaryOpKind.Reference, slots[0], bits=64)
+            return BinaryOp(m.next_atom(), BinaryOpKind.Add, [base, delta], bits=64)
 
         head = [Assignment(m.next_atom(), slot, const(i)) for i, slot in enumerate(slots)]
         define = Assignment(m.next_atom(), svar(30, -0x70), ref(const(8)))
@@ -405,8 +429,8 @@ class TestStoreDefinedPointerSlot(unittest.TestCase):
             "frame address": lambda: ref(const(0x18)),
             "unknown frame address": lambda: Load(m.next_atom(), ref(reg(42, 88)), 8, "Iend_LE"),
         }[data_kind]()
-        base = UnaryOp(m.next_atom(), "Reference", svar(50, -0x100, 8), bits=64)
-        addr = BinaryOp(m.next_atom(), "Add", [base, reg(41, 80)], bits=64)
+        base = UnaryOp(m.next_atom(), UnaryOpKind.Reference, svar(50, -0x100, 8), bits=64)
+        addr = BinaryOp(m.next_atom(), BinaryOpKind.Add, [base, reg(41, 80)], bits=64)
         store = Store(
             m.next_atom(), addr, data, 8, "Iend_LE", clobber_stack_defs=[32, -0x70, 64], clobber_stack_reads=[30]
         )
@@ -443,10 +467,16 @@ class TestFrameReadNotMovedPastSlotDefinition(unittest.TestCase):
         slot = svar(10, -0x28)
         idx = VirtualVariable(m.next_atom(), 3, 64, VirtualVariableCategory.REGISTER, oident=72)
         tmp = VirtualVariable(m.next_atom(), 12, 64, VirtualVariableCategory.REGISTER, oident=16)
-        sel = BinaryOp(m.next_atom(), "And", [idx, const(8)], False, bits=64) if bounded else idx
-        addr = BinaryOp(m.next_atom(), "Add", [UnaryOp(m.next_atom(), "Reference", slot, bits=64), sel], False, bits=64)
+        sel = BinaryOp(m.next_atom(), BinaryOpKind.And, [idx, const(8)], False, bits=64) if bounded else idx
+        addr = BinaryOp(
+            m.next_atom(),
+            BinaryOpKind.Add,
+            [UnaryOp(m.next_atom(), UnaryOpKind.Reference, slot, bits=64), sel],
+            False,
+            bits=64,
+        )
         overwritten = svar(13, overwritten_offset)
-        data = BinaryOp(m.next_atom(), "Add", [tmp, const(1)], False, bits=64)
+        data = BinaryOp(m.next_atom(), BinaryOpKind.Add, [tmp, const(1)], False, bits=64)
         stmts = [
             Assignment(m.next_atom(), slot, const(1), ins_addr=entry),
             Assignment(m.next_atom(), svar(11, -0x20), const(2), ins_addr=entry + 1),
@@ -508,7 +538,11 @@ class TestFrameReadCaches(unittest.TestCase):
         define = Assignment(m.next_atom(), slot, Const(m.next_atom(), 7, 64), ins_addr=0x1000)
         store_idx, addr, data = m.next_atom(), Const(m.next_atom(), 0x5000, 64), Const(m.next_atom(), 1, 64)
         read = Load(m.next_atom(), StackBaseOffset(m.next_atom(), 64, -0x28), 8, "Iend_LE")
-        guard = BinaryOp(m.next_atom(), "CmpNE", [read, Const(m.next_atom(), 0, 64)], bits=1) if guarded else None
+        guard = (
+            BinaryOp(m.next_atom(), BinaryOpKind.CmpNE, [read, Const(m.next_atom(), 0, 64)], bits=1)
+            if guarded
+            else None
+        )
         store = Store(store_idx, addr, data, 8, "Iend_LE", guard=guard, ins_addr=0x1004)
         return Block(0x1000, 0x10, statements=[define, store], idx=0)
 

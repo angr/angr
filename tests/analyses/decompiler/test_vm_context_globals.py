@@ -17,6 +17,7 @@ from angr.ailment import Manager
 from angr.ailment.block import Block
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -166,7 +167,7 @@ class TestForwarding(unittest.TestCase):
         # v1 = ctx + 1; if (c) ctx = v2; v3 = ctx + 1; while (1) {}
         # the token of the second read replaces the token of the first read in the loop, which used to hang the solver
         def read(varid):
-            return _def(varid, BinaryOp(next(_ids), "Add", [_load(CTX), _c(1)]))
+            return _def(varid, BinaryOp(next(_ids), BinaryOpKind.Add, [_load(CTX), _c(1)]))
 
         b0 = Block(0x1000, 1, statements=[read(1)])
         b1 = Block(0x1010, 1, statements=[_store(CTX, _vvar(2))])
@@ -257,7 +258,9 @@ class TestForwarding(unittest.TestCase):
         entry = Block(0x1000, 1, statements=[ConditionalJump(next(_ids), _vvar(9, 1), _c(0x1010), _c(0x1020))])
         left = Block(0x1010, 1, statements=[_store(CTX, _c(0, 8), 1), Jump(next(_ids), _c(0x1030), ins_addr=1)])
         right = Block(0x1020, 1, statements=[_store(CTX, _c(1, 8), 1), Jump(next(_ids), _c(0x1030), ins_addr=1)])
-        test = lambda: ConditionalJump(next(_ids), _op("CmpEQ", _load(CTX, 1), _c(0, 8)), _c(0x1040), _c(0x1050))
+        test = lambda: ConditionalJump(
+            next(_ids), _op(BinaryOpKind.CmpEQ, _load(CTX, 1), _c(0, 8)), _c(0x1040), _c(0x1050)
+        )
         copy0 = Block(0x1030, 1, statements=[Label(next(_ids), "L1030", ins_addr=0x1030), test()], idx=0)
         copy1 = Block(0x1030, 1, statements=[Label(next(_ids), "L1030", ins_addr=0x1030), test()], idx=1)
         exits = [Block(a, 1, statements=[_ret()]) for a in (0x1040, 0x1050)]
@@ -308,7 +311,7 @@ class TestPrivateContextLiveness(unittest.TestCase):
         def memset(*args):
             return SideEffectStatement(next(_ids), Call(next(_ids), "memset", args=list(args), bits=64), ins_addr=1)
 
-        key = _op("Or", _vvar(3), _c(CTX + 0x10))
+        key = _op(BinaryOpKind.Or, _vvar(3), _c(CTX + 0x10))
         assert self._dead(memset(_vvar(4), key, _c(16)), layout=layout("amd64")) == {0}
         assert self._dead(memset(key, _vvar(4), _c(16)), layout=layout("amd64")) == set()
         # on x86 an int is as wide as a pointer
@@ -341,30 +344,42 @@ class TestTaintCancellation(unittest.TestCase):
         return analyze_vm_context(graph, LAYOUT).private
 
     def test_added_and_subtracted_key_cancels(self):
-        key = _def(1, _op("Xor", _vvar(9), _c(CTX + 8)))
-        enc = _def(2, _op("Sub", self.FRAME, _vvar(1)))
-        assert self._private(key, enc, _store(PROG, _op("Add", _vvar(2), _vvar(1))))
+        key = _def(1, _op(BinaryOpKind.Xor, _vvar(9), _c(CTX + 8)))
+        enc = _def(2, _op(BinaryOpKind.Sub, self.FRAME, _vvar(1)))
+        assert self._private(key, enc, _store(PROG, _op(BinaryOpKind.Add, _vvar(2), _vvar(1))))
         assert not self._private(key, enc, _store(PROG, _vvar(2)))
-        assert not self._private(key, enc, _store(PROG, _op("Add", _vvar(2), _op("Mul", _vvar(1), _c(2)))))
+        assert not self._private(
+            key, enc, _store(PROG, _op(BinaryOpKind.Add, _vvar(2), _op(BinaryOpKind.Mul, _vvar(1), _c(2))))
+        )
 
     def test_xored_key_cancels(self):
-        key = _def(1, _op("Add", _vvar(9), _c(CTX)))
-        assert self._private(key, _store(PROG, _op("Xor", _op("Xor", _vvar(8), _vvar(1)), _vvar(1))))
-        assert not self._private(key, _store(PROG, _op("Xor", _op("Xor", _vvar(8), _vvar(1)), _vvar(9))))
+        key = _def(1, _op(BinaryOpKind.Add, _vvar(9), _c(CTX)))
+        assert self._private(
+            key, _store(PROG, _op(BinaryOpKind.Xor, _op(BinaryOpKind.Xor, _vvar(8), _vvar(1)), _vvar(1)))
+        )
+        assert not self._private(
+            key, _store(PROG, _op(BinaryOpKind.Xor, _op(BinaryOpKind.Xor, _vvar(8), _vvar(1)), _vvar(9)))
+        )
 
     def test_context_constants_do_not_fold(self):
         # `&ctx + c - c` is `&ctx` for any `c`
-        assert not self._private(_store(PROG, _op("Sub", _op("Add", _c(CTX), _c(0x10000000)), _c(0x10000000))))
-        assert self._private(_store(PROG, _op("Sub", _op("Add", _c(CTX), _vvar(9)), _c(CTX))))
+        assert not self._private(
+            _store(PROG, _op(BinaryOpKind.Sub, _op(BinaryOpKind.Add, _c(CTX), _c(0x10000000)), _c(0x10000000)))
+        )
+        assert self._private(_store(PROG, _op(BinaryOpKind.Sub, _op(BinaryOpKind.Add, _c(CTX), _vvar(9)), _c(CTX))))
 
     def test_distance_between_context_constants_is_an_offset(self):
-        assert self._private(_store(PROG, _op("Add", _op("Sub", _vvar(9), _c(CTX)), _c(CTX + 0x20))))
-        assert not self._private(_store(PROG, _op("Add", _op("Add", _vvar(9), _c(CTX)), _c(CTX + 0x20))))
+        assert self._private(
+            _store(PROG, _op(BinaryOpKind.Add, _op(BinaryOpKind.Sub, _vvar(9), _c(CTX)), _c(CTX + 0x20)))
+        )
+        assert not self._private(
+            _store(PROG, _op(BinaryOpKind.Add, _op(BinaryOpKind.Add, _vvar(9), _c(CTX)), _c(CTX + 0x20)))
+        )
 
     def test_slot_minus_context_address_in_a_loop_terminates(self):
         # `slot = slot - &ctx` untaints the slot only when the slot was tainted, and the dataflow must still converge
         entry = Block(0x1000, 1, statements=[_store(CTX + 8, _c(0))])
-        loop = Block(0x1010, 1, statements=[_store(CTX + 8, _op("Sub", _load(CTX + 8), _c(CTX)))])
+        loop = Block(0x1010, 1, statements=[_store(CTX + 8, _op(BinaryOpKind.Sub, _load(CTX + 8), _c(CTX)))])
         tail = Block(0x1020, 1, statements=[_ret()])
         graph = _graph(entry, loop, tail, edges=[(entry, loop), (loop, loop), (loop, tail)])
         ctx = VMContext.analyze(graph, LAYOUT)
@@ -374,9 +389,11 @@ class TestTaintCancellation(unittest.TestCase):
         from angr.ailment.expression import Tmp
 
         tmp = Tmp(next(_ids), 7, 64)
-        key = Assignment(next(_ids), tmp, _op("Xor", _vvar(9), _c(CTX + 8)), ins_addr=1)
+        key = Assignment(next(_ids), tmp, _op(BinaryOpKind.Xor, _vvar(9), _c(CTX + 8)), ins_addr=1)
         frame = StackBaseOffset(None, 64, -0x40)
-        use = _store(PROG, _op("Add", _op("Sub", frame, Tmp(next(_ids), 7, 64)), Tmp(next(_ids), 7, 64)))
+        use = _store(
+            PROG, _op(BinaryOpKind.Add, _op(BinaryOpKind.Sub, frame, Tmp(next(_ids), 7, 64)), Tmp(next(_ids), 7, 64))
+        )
         assert self._private(key, use)
         assert not self._private(key, _store(PROG, Tmp(next(_ids), 7, 64)))
 
@@ -386,8 +403,8 @@ class TestTaintCancellation(unittest.TestCase):
         def tmp(idx):
             return Tmp(next(_ids), idx, 64)
 
-        addr = Assignment(next(_ids), tmp(3), _op("Add", self.FRAME, _c(8)), ins_addr=1)
-        spill = _store(_op("Add", tmp(3), _c(4)), _c(CTX + 0x10))
+        addr = Assignment(next(_ids), tmp(3), _op(BinaryOpKind.Add, self.FRAME, _c(8)), ins_addr=1)
+        spill = _store(_op(BinaryOpKind.Add, tmp(3), _c(4)), _c(CTX + 0x10))
         graph = _graph(Block(0x1000, 1, statements=[addr, spill, _ret()]))
         ctx = analyze_vm_context(graph, LAYOUT)
         assert ctx.private and ctx.tainted_stack == {(-0x34, -0x2C)}
@@ -398,22 +415,22 @@ class TestTaintCancellation(unittest.TestCase):
     def test_loads_of_one_slot_cancel_only_without_a_write_between(self):
         # the slot holds a context address, and two reads of the slot with no write in between read the same value
         seed = _store(CTX + 8, _c(CTX))
-        first = _def(1, _op("Xor", _load(CTX + 8), _vvar(9)))
-        use = _store(PROG, _op("Xor", _vvar(1), _load(CTX + 8)))
+        first = _def(1, _op(BinaryOpKind.Xor, _load(CTX + 8), _vvar(9)))
+        use = _store(PROG, _op(BinaryOpKind.Xor, _vvar(1), _load(CTX + 8)))
         assert self._private(seed, first, use)
         assert not self._private(seed, first, _store(CTX + 8, _vvar(7)), use)
         # a pointer that may carry a context address may write the slot
         assert not self._private(seed, first, _def(5, _c(CTX + 0x10)), _store(_vvar(5), _vvar(7)), use)
 
     def test_lock_and_context_stores_die_through_cancelled_pointers(self):
-        key = _def(1, _op("Xor", _vvar(9), _c(CTX + 8)))
-        frame_load = _def(3, _load(_op("Xor", _op("Xor", _vvar(8), _vvar(1)), _vvar(1))))
+        key = _def(1, _op(BinaryOpKind.Xor, _vvar(9), _c(CTX + 8)))
+        frame_load = _def(3, _load(_op(BinaryOpKind.Xor, _op(BinaryOpKind.Xor, _vvar(8), _vvar(1)), _vvar(1))))
         stmts = [_acquire(), _store(CTX, _vvar(2)), key, frame_load, _ret(_vvar(3))]
         graph = _graph(Block(0x1000, 1, statements=stmts))
         dead = find_dead_global_stores(graph, None, None, analyze_vm_context(graph, LAYOUT))
         assert dead == {(0x1000, 0): {0, 1}}
         # without the cancellation the load may read the context
-        stmts[3] = _def(3, _load(_op("Xor", _vvar(8), _vvar(1))))
+        stmts[3] = _def(3, _load(_op(BinaryOpKind.Xor, _vvar(8), _vvar(1))))
         graph = _graph(Block(0x1000, 1, statements=stmts))
         assert not find_dead_global_stores(graph, None, None, analyze_vm_context(graph, LAYOUT))
 
@@ -432,13 +449,13 @@ class TestFaintContextStores(unittest.TestCase):
 
     def test_rolling_key_dies(self):
         # `k = k + 1` around a loop, and nothing else reads `k`
-        dead = self._dead(_def(3, _load(CTX)), _store(CTX, _op("Add", _vvar(3), _c(1))))
+        dead = self._dead(_def(3, _load(CTX)), _store(CTX, _op(BinaryOpKind.Add, _vvar(3), _c(1))))
         assert dead == {(0x1000, 0): {0, 1}, (0x1010, 0): {1}}
 
     def test_keys_feeding_each_other_die(self):
         dead = self._dead(
             _def(3, _load(CTX)),
-            _def(4, _op("Xor", _load(CTX + 8), _vvar(3))),
+            _def(4, _op(BinaryOpKind.Xor, _load(CTX + 8), _vvar(3))),
             _store(CTX + 8, _vvar(3)),
             _store(CTX, _vvar(4)),
         )
@@ -447,12 +464,12 @@ class TestFaintContextStores(unittest.TestCase):
     def test_reload_into_a_frame_read_variable_lives(self):
         # `node = ctx; ctx = node + 16` runs around a loop, and a frame address also reads the stack slot of `node`.
         # The reload is a real read, so the store that feeds the reload stays, as in open-source-SDL-themida.
-        loop = [_def(3, _load(CTX)), _store(CTX, _op("Add", _vvar(3), _c(16)))]
+        loop = [_def(3, _load(CTX)), _store(CTX, _op(BinaryOpKind.Add, _vvar(3), _c(16)))]
         assert self._dead(*loop).get((0x1010, 0)) == {1}
         assert not self._dead(*loop, frame_read_vvars=frozenset({3})).get((0x1010, 0))
 
     def test_observed_key_lives(self):
-        key = [_def(3, _load(CTX)), _store(CTX, _op("Add", _vvar(3), _c(1)))]
+        key = [_def(3, _load(CTX)), _store(CTX, _op(BinaryOpKind.Add, _vvar(3), _c(1)))]
         for observer in (
             _call(0x400500, _load(CTX)),
             _store(PROG, _load(CTX)),
@@ -461,7 +478,7 @@ class TestFaintContextStores(unittest.TestCase):
         ):
             assert not self._dead(*key, exit_stmts=[observer]).get((0x1010, 0)), observer
         # through a variable
-        dead = self._dead(*key, _def(5, _op("Add", _vvar(3), _c(2))), exit_stmts=[_store(PROG, _vvar(5))])
+        dead = self._dead(*key, _def(5, _op(BinaryOpKind.Add, _vvar(3), _c(2))), exit_stmts=[_store(PROG, _vvar(5))])
         assert not dead.get((0x1010, 0))
         # through a phi
         phi = _def(6, Phi(next(_ids), 64, [((0x1010, 1), _vvar(3))]))
@@ -569,7 +586,7 @@ class TestSlotPromotion(unittest.TestCase):
     def _loop(self, *entry_extra, body_extra=()):
         entry = Block(0x1000, 1, statements=[*entry_extra, _store(CTX, _vvar(1))])
         head = Block(0x1010, 1, statements=[_def(2, _load(CTX))])
-        body = Block(0x1020, 1, statements=[*body_extra, _store(CTX, _op("Add", _vvar(2), _c(1)))])
+        body = Block(0x1020, 1, statements=[*body_extra, _store(CTX, _op(BinaryOpKind.Add, _vvar(2), _c(1)))])
         tail = Block(0x1030, 1, statements=[_ret(_vvar(2))])
         graph = _graph(entry, head, body, tail, edges=[(entry, head), (head, body), (body, head), (head, tail)])
         return graph, head, body
@@ -594,7 +611,10 @@ class TestSlotPromotion(unittest.TestCase):
         body = Block(
             0x1020,
             1,
-            statements=[_def(3, _op("Sub", _load(CTX), _c(0x88))), _store(CTX, _op("Add", _vvar(3), _c(0x88)))],
+            statements=[
+                _def(3, _op(BinaryOpKind.Sub, _load(CTX), _c(0x88))),
+                _store(CTX, _op(BinaryOpKind.Add, _vvar(3), _c(0x88))),
+            ],
         )
         graph = _graph(entry, head, body, edges=[(entry, head), (head, body), (body, head)])
         assert self._promote(graph) == 2
@@ -609,7 +629,10 @@ class TestSlotPromotion(unittest.TestCase):
         body = Block(
             0x1030,
             1,
-            statements=[_def(3, _op("Sub", _load(CTX), _c(0x88))), _store(CTX, _op("Add", _vvar(3), _c(0x88)))],
+            statements=[
+                _def(3, _op(BinaryOpKind.Sub, _load(CTX), _c(0x88))),
+                _store(CTX, _op(BinaryOpKind.Add, _vvar(3), _c(0x88))),
+            ],
         )
         latch = Block(0x1040, 1, statements=[])
         tail = Block(0x1050, 1, statements=[_ret(_vvar(2))])
@@ -630,15 +653,15 @@ class TestSlotPromotion(unittest.TestCase):
 
         frame = StackBaseOffset(next(_ids), 64, -0x38)
         entry = Block(0x1000, 1, statements=[_store(CTX, frame), _store(CTX + 8, _c(7))])
-        head = Block(0x1010, 1, statements=[tdef(5, _load(CTX)), _store(CTX, _op("Sub", tmp(5), _c(0x88)))])
+        head = Block(0x1010, 1, statements=[tdef(5, _load(CTX)), _store(CTX, _op(BinaryOpKind.Sub, tmp(5), _c(0x88)))])
         body = Block(
             0x1020,
             1,
             statements=[
                 tdef(16, _load(CTX)),
-                _store(CTX, _op("Add", tmp(16), _c(0x88))),
-                _store(_op("Add", tmp(16), _c(0xAC)), _c(1, 32), 4),
-                _store(CTX + 8, _op("Xor", _load(CTX + 8), _c(5))),
+                _store(CTX, _op(BinaryOpKind.Add, tmp(16), _c(0x88))),
+                _store(_op(BinaryOpKind.Add, tmp(16), _c(0xAC)), _c(1, 32), 4),
+                _store(CTX + 8, _op(BinaryOpKind.Xor, _load(CTX + 8), _c(5))),
             ],
         )
         tail = Block(0x1030, 1, statements=[_ret(_load(CTX + 8))])

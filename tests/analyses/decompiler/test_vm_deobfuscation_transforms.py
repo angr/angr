@@ -13,7 +13,7 @@ import networkx
 import angr
 from angr.ailment import Manager
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Call, Const, Load, Register, VEXCCallExpression
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, Load, Register, VEXCCallExpression
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label, Return, SideEffectStatement, Store
 from angr.analyses.decompiler.clinic import Clinic
 from angr.analyses.decompiler.peephole_optimizations import (
@@ -41,8 +41,8 @@ def _themida_flag_graph(copy_check: bool = False) -> networkx.DiGraph:
     set:   g = 1; goto check
     check: if g == 0 goto d else goto e
     """
-    flags = BinaryOp(next(_ids), "And", [Load(next(_ids), _c(FLAGS), 4, "Iend_LE"), _c(64, 32)], False)
-    cond = BinaryOp(next(_ids), "CmpEQ", [flags, _c(0, 32)], False)
+    flags = BinaryOp(next(_ids), BinaryOpKind.And, [Load(next(_ids), _c(FLAGS), 4, "Iend_LE"), _c(64, 32)], False)
+    cond = BinaryOp(next(_ids), BinaryOpKind.CmpEQ, [flags, _c(0, 32)], False)
     head = Block(
         0x400000,
         4,
@@ -61,7 +61,7 @@ def _themida_flag_graph(copy_check: bool = False) -> networkx.DiGraph:
             Jump(next(_ids), _c(0x400020), ins_addr=0x400011),
         ],
     )
-    g_is_zero = BinaryOp(next(_ids), "CmpEQ", [Load(next(_ids), _c(G), 1, "Iend_LE"), _c(0, 8)], False)
+    g_is_zero = BinaryOp(next(_ids), BinaryOpKind.CmpEQ, [Load(next(_ids), _c(G), 1, "Iend_LE"), _c(0, 8)], False)
     check = Block(
         0x400020,
         4,
@@ -86,8 +86,13 @@ def _eflags_check_graph(leaf) -> networkx.DiGraph:
     """
     expr = leaf
     for value in (2, 0x10, 0x20, 0x40):
-        expr = BinaryOp(next(_ids), "Or", [expr, _c(value, 32)], False)
-    cond = BinaryOp(next(_ids), "CmpEQ", [BinaryOp(next(_ids), "And", [expr, _c(64, 32)], False), _c(0, 32)], False)
+        expr = BinaryOp(next(_ids), BinaryOpKind.Or, [expr, _c(value, 32)], False)
+    cond = BinaryOp(
+        next(_ids),
+        BinaryOpKind.CmpEQ,
+        [BinaryOp(next(_ids), BinaryOpKind.And, [expr, _c(64, 32)], False), _c(0, 32)],
+        False,
+    )
     head = Block(0x400000, 4, statements=[ConditionalJump(next(_ids), cond, _c(0x400010), _c(0x400020), ins_addr=1)])
     d = Block(0x400010, 1, statements=[Return(next(_ids), [], ins_addr=0x400010)])
     e = Block(0x400020, 1, statements=[Return(next(_ids), [], ins_addr=0x400020)])
@@ -132,7 +137,7 @@ class TestFoldConstantBranches(unittest.TestCase):
             assert [succ.addr for succ in graph.successors(head)] == [taken]
 
     def test_unknown_condition_or_one_target_stays(self):
-        flags = BinaryOp(next(_ids), "CmpEQ", [Load(next(_ids), _c(FLAGS), 4, "Iend_LE"), _c(0, 32)], False)
+        flags = BinaryOp(next(_ids), BinaryOpKind.CmpEQ, [Load(next(_ids), _c(FLAGS), 4, "Iend_LE"), _c(0, 32)], False)
         graph, head, *_ = self._graph(flags)
         assert VMDeobfuscationSimplifierMixin._vm_fold_constant_branches(graph) == 0
         graph, head, *_ = self._graph(_c(1, 1), false_target=0x400010)
@@ -166,7 +171,7 @@ class TestRemoveRedundantConditionalCheck(unittest.TestCase):
         load = Load(next(_ids), _c(FLAGS, 64), 4, "Iend_LE")
         graph = _Host().calculate_flags_simplifier(_eflags_check_graph(load))
         cond = next(node for node in graph if node.addr == 0x400000).statements[-1].condition
-        assert cond.operands[0].operands[0].op == "Or"
+        assert cond.operands[0].operands[0].op == BinaryOpKind.Or
 
     def test_transforms_raise_nothing(self):
         # the driver swallows exceptions, so we run every transform directly
@@ -181,7 +186,7 @@ def _store_then_load_graph(g1: int, g2: int, self_loop: bool = False) -> network
     succ: rax = *g1 + 0x30; goto tail
     """
     head = Block(0x400000, 1, statements=[_label(0x400000), Jump(next(_ids), _c(0x400010), ins_addr=0x400000)])
-    data = BinaryOp(next(_ids), "Sub", [Load(next(_ids), _c(g2), 8, "Iend_LE"), _c(0x10)], False)
+    data = BinaryOp(next(_ids), BinaryOpKind.Sub, [Load(next(_ids), _c(g2), 8, "Iend_LE"), _c(0x10)], False)
     node = Block(
         0x400010,
         4,
@@ -191,7 +196,7 @@ def _store_then_load_graph(g1: int, g2: int, self_loop: bool = False) -> network
             Jump(next(_ids), _c(0x400020), ins_addr=0x400011),
         ],
     )
-    src = BinaryOp(next(_ids), "Add", [Load(next(_ids), _c(g1), 8, "Iend_LE"), _c(0x30)], False)
+    src = BinaryOp(next(_ids), BinaryOpKind.Add, [Load(next(_ids), _c(g1), 8, "Iend_LE"), _c(0x30)], False)
     succ = Block(
         0x400020,
         4,
@@ -224,7 +229,7 @@ class TestStaleAILUses(unittest.TestCase):
     def test_store_then_load_across_blocks_is_forwarded(self):
         graph = _Host().consecutive_store_load_across_blocks(_store_then_load_graph(G, FLAGS))
         src = next(node for node in graph if node.addr == 0x400020).statements[1].src
-        assert (src.op, src.operands[0].addr.value, src.operands[1].value) == ("Add", FLAGS, 0x20)
+        assert (src.op, src.operands[0].addr.value, src.operands[1].value) == (BinaryOpKind.Add, FLAGS, 0x20)
 
     def test_store_then_load_is_kept_when_the_slots_may_differ(self):
         # The store overlaps the slot that it read, or the load runs again without the store.
@@ -247,7 +252,7 @@ class TestStaleAILUses(unittest.TestCase):
                 call_stmt = Assignment(next(_ids), rax, call, ins_addr=0x400010)
             else:
                 call_stmt = SideEffectStatement(next(_ids), call, rax, ins_addr=0x400010)
-            cond = BinaryOp(next(_ids), "CmpEQ", [Register(next(_ids), 72, 64), _c(0)], False)
+            cond = BinaryOp(next(_ids), BinaryOpKind.CmpEQ, [Register(next(_ids), 72, 64), _c(0)], False)
             head = Block(0x400000, 1, statements=[Jump(next(_ids), _c(0x400010), ins_addr=0x400000)])
             loop = Block(
                 0x400010,

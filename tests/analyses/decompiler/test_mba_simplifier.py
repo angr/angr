@@ -6,7 +6,7 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 
 import unittest
 
-from angr.ailment.expression import BinaryOp, Const, Register, UnaryOp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Register, UnaryOp, UnaryOpKind
 from angr.ailment.manager import Manager
 from angr.analyses.decompiler.mba_simplifier import (
     ComposedMBASimplifier,
@@ -37,21 +37,41 @@ class TestMBATemplateSimplifier(unittest.TestCase):
         x, y = self.x, self.y
         cases = [
             # (x ^ y) + 2*(x & y)  ==  x + y
-            (self._b("Add", self._b("Xor", x, y), self._b("Mul", self._c(2), self._b("And", x, y))), "Add"),
+            (
+                self._b(
+                    BinaryOpKind.Add,
+                    self._b(BinaryOpKind.Xor, x, y),
+                    self._b(BinaryOpKind.Mul, self._c(2), self._b(BinaryOpKind.And, x, y)),
+                ),
+                BinaryOpKind.Add,
+            ),
             # (x | y) + (x & y)  ==  x + y
-            (self._b("Add", self._b("Or", x, y), self._b("And", x, y)), "Add"),
+            (
+                self._b(BinaryOpKind.Add, self._b(BinaryOpKind.Or, x, y), self._b(BinaryOpKind.And, x, y)),
+                BinaryOpKind.Add,
+            ),
             # (x | y) - (x & y)  ==  x ^ y
-            (self._b("Sub", self._b("Or", x, y), self._b("And", x, y)), "Xor"),
+            (
+                self._b(BinaryOpKind.Sub, self._b(BinaryOpKind.Or, x, y), self._b(BinaryOpKind.And, x, y)),
+                BinaryOpKind.Xor,
+            ),
             # x + y - 2*(x & y)  ==  x ^ y
-            (self._b("Sub", self._b("Add", x, y), self._b("Mul", self._c(2), self._b("And", x, y))), "Xor"),
+            (
+                self._b(
+                    BinaryOpKind.Sub,
+                    self._b(BinaryOpKind.Add, x, y),
+                    self._b(BinaryOpKind.Mul, self._c(2), self._b(BinaryOpKind.And, x, y)),
+                ),
+                BinaryOpKind.Xor,
+            ),
             # (x & ~y) | (~x & y)  ==  x ^ y
             (
                 self._b(
-                    "Or",
-                    self._b("And", x, self._u("BitwiseNeg", y)),
-                    self._b("And", self._u("BitwiseNeg", x), y),
+                    BinaryOpKind.Or,
+                    self._b(BinaryOpKind.And, x, self._u(UnaryOpKind.BitwiseNeg, y)),
+                    self._b(BinaryOpKind.And, self._u(UnaryOpKind.BitwiseNeg, x), y),
                 ),
-                "Xor",
+                BinaryOpKind.Xor,
             ),
         ]
         for expr, expected_op in cases:
@@ -61,27 +81,33 @@ class TestMBATemplateSimplifier(unittest.TestCase):
 
     def test_leaves_a_non_identity_alone(self):
         # `x + (x & y)` is not any of the templates, so we must not rewrite it into a template
-        expr = self._b("Add", self.x, self._b("And", self.x, self._b("Or", self.x, self.y)))
+        expr = self._b(
+            BinaryOpKind.Add, self.x, self._b(BinaryOpKind.And, self.x, self._b(BinaryOpKind.Or, self.x, self.y))
+        )
         assert self.s.simplify(expr) is None
 
     def test_refuses_expressions_outside_the_mba_fragment(self):
         # a shift is not in the MBA fragment, so we do not analyse the subtree
-        shifted = self._b("Shl", self.x, self._c(3))
-        expr = self._b("Add", self._b("Xor", self.x, self.y), shifted)
+        shifted = self._b(BinaryOpKind.Shl, self.x, self._c(3))
+        expr = self._b(BinaryOpKind.Add, self._b(BinaryOpKind.Xor, self.x, self.y), shifted)
         assert self.s.simplify(expr) is None
 
     def test_refuses_mixed_widths(self):
         narrow = Register(self.m.next_atom(), 32, 32)
-        expr = BinaryOp(self.m.next_atom(), "Add", [self._b("Xor", self.x, self.y), narrow], False, bits=BITS)
+        expr = BinaryOp(
+            self.m.next_atom(), BinaryOpKind.Add, [self._b(BinaryOpKind.Xor, self.x, self.y), narrow], False, bits=BITS
+        )
         assert self.s.simplify(expr) is None
 
     def test_small_expressions_are_left_alone(self):
         # the template would not be smaller than the expression
-        assert self.s.simplify(self._b("Xor", self.x, self.y)) is None
+        assert self.s.simplify(self._b(BinaryOpKind.Xor, self.x, self.y)) is None
 
     def test_every_rewrite_is_proved(self):
         """A rewrite only happens after the solver agrees, and the counter must reflect that."""
-        expr = self._b("Add", self._b("Or", self.x, self.y), self._b("And", self.x, self.y))
+        expr = self._b(
+            BinaryOpKind.Add, self._b(BinaryOpKind.Or, self.x, self.y), self._b(BinaryOpKind.And, self.x, self.y)
+        )
         assert self.s.simplify(expr) is not None
         assert self.s.simplified == 1
         assert self.s.verified_away == 0
@@ -109,9 +135,22 @@ class TestLinearMBASolver(unittest.TestCase):
     def test_synthesises_the_classic_identities(self):
         x, y = self.x, self.y
         cases = [
-            (self._b("Add", self._b("Xor", x, y), self._b("Add", self._b("And", x, y), self._b("And", x, y))), "Add"),
-            (self._b("Add", self._b("Or", x, y), self._b("And", x, y)), "Add"),
-            (self._b("Sub", self._b("Or", x, y), self._b("And", x, y)), "Xor"),
+            (
+                self._b(
+                    BinaryOpKind.Add,
+                    self._b(BinaryOpKind.Xor, x, y),
+                    self._b(BinaryOpKind.Add, self._b(BinaryOpKind.And, x, y), self._b(BinaryOpKind.And, x, y)),
+                ),
+                BinaryOpKind.Add,
+            ),
+            (
+                self._b(BinaryOpKind.Add, self._b(BinaryOpKind.Or, x, y), self._b(BinaryOpKind.And, x, y)),
+                BinaryOpKind.Add,
+            ),
+            (
+                self._b(BinaryOpKind.Sub, self._b(BinaryOpKind.Or, x, y), self._b(BinaryOpKind.And, x, y)),
+                BinaryOpKind.Xor,
+            ),
         ]
         for expr, expected in cases:
             out = self.s.synthesize(expr)
@@ -120,7 +159,7 @@ class TestLinearMBASolver(unittest.TestCase):
 
     def test_unwraps_a_double_negation(self):
         # -(~x) - 1 == x
-        expr = self._b("Sub", self._u("Neg", self._u("BitwiseNeg", self.x)), self._c(1))
+        expr = self._b(BinaryOpKind.Sub, self._u(UnaryOpKind.Neg, self._u(UnaryOpKind.BitwiseNeg, self.x)), self._c(1))
         out = self.s.synthesize(expr)
         assert out is not None and out.likes(self.x)
 
@@ -129,20 +168,22 @@ class TestLinearMBASolver(unittest.TestCase):
         `(x ^ y) + z + 1` and `z - ~(x ^ y)` are equal. The second expression has fewer nodes, but it is the more
         obfuscated one. The cost model must not pick the second expression.
         """
-        expr = self._b("Add", self._b("Xor", self.x, self.y), self._b("Add", self.z, self._c(1)))
+        expr = self._b(
+            BinaryOpKind.Add, self._b(BinaryOpKind.Xor, self.x, self.y), self._b(BinaryOpKind.Add, self.z, self._c(1))
+        )
         assert self.s.synthesize(expr) is None
 
     def test_cost_prices_boolean_above_arithmetic(self):
-        arithmetic = self._b("Add", self.x, self.y)
-        boolean = self._b("Xor", self.x, self.y)
+        arithmetic = self._b(BinaryOpKind.Add, self.x, self.y)
+        boolean = self._b(BinaryOpKind.Xor, self.x, self.y)
         assert LinearMBASolver._cost_of(boolean) > LinearMBASolver._cost_of(arithmetic)
 
     def test_refuses_more_variables_than_it_can_enumerate(self):
         w = Register(self.m.next_atom(), 40, BITS)
         expr = self._b(
-            "Add",
-            self._b("Xor", self.x, self.y),
-            self._b("Add", self._b("And", self.z, w), self._c(1)),
+            BinaryOpKind.Add,
+            self._b(BinaryOpKind.Xor, self.x, self.y),
+            self._b(BinaryOpKind.Add, self._b(BinaryOpKind.And, self.z, w), self._c(1)),
         )
         assert self.s.synthesize(expr) is None
 
@@ -171,9 +212,14 @@ class TestComposedMBASimplifier(unittest.TestCase):
         # `v1 = input ^ 0x5a ; v2 = v1 + 7 ; v3 = (v2 - 7) ^ 0x5a` is an obfuscated identity
         src = vvar(100)
         stmts = [
-            Assignment(m.next_atom(), vvar(1), b("Xor", src, c(0x5A)), ins_addr=0x1000),
-            Assignment(m.next_atom(), vvar(2), b("Add", vvar(1), c(7)), ins_addr=0x1004),
-            Assignment(m.next_atom(), vvar(3), b("Xor", b("Sub", vvar(2), c(7)), c(0x5A)), ins_addr=0x1008),
+            Assignment(m.next_atom(), vvar(1), b(BinaryOpKind.Xor, src, c(0x5A)), ins_addr=0x1000),
+            Assignment(m.next_atom(), vvar(2), b(BinaryOpKind.Add, vvar(1), c(7)), ins_addr=0x1004),
+            Assignment(
+                m.next_atom(),
+                vvar(3),
+                b(BinaryOpKind.Xor, b(BinaryOpKind.Sub, vvar(2), c(7)), c(0x5A)),
+                ins_addr=0x1008,
+            ),
         ]
         block = Block(0x1000, 12, statements=stmts)
         graph = networkx.DiGraph()
@@ -233,7 +279,11 @@ class TestComposedSynthesis(unittest.TestCase):
     def test_sees_through_a_chain_to_the_input(self):
         # `((x ^ 0x5a) + 7 - 7) ^ 0x5a == x` in one long expression
         def obf(x, b, c):
-            return b("Xor", b("Sub", b("Add", b("Xor", x, c(0x5A)), c(7)), c(7)), c(0x5A))
+            return b(
+                BinaryOpKind.Xor,
+                b(BinaryOpKind.Sub, b(BinaryOpKind.Add, b(BinaryOpKind.Xor, x, c(0x5A)), c(7)), c(7)),
+                c(0x5A),
+            )
 
         graph, m, target, src = self._chain(obf)
         s = ComposedMBASimplifier(graph, ail_manager=m)
@@ -244,7 +294,7 @@ class TestComposedSynthesis(unittest.TestCase):
     def test_recovers_an_addition_hidden_in_boolean_form(self):
         # `(x ^ 0x33) + 0x33` is not x but is affine, so the search should find a cheaper expression
         def obf(x, b, c):
-            return b("Add", b("Xor", b("Xor", x, c(0x33)), c(0x33)), c(5))
+            return b(BinaryOpKind.Add, b(BinaryOpKind.Xor, b(BinaryOpKind.Xor, x, c(0x33)), c(0x33)), c(5))
 
         graph, m, target, _src = self._chain(obf)
         s = ComposedMBASimplifier(graph, ail_manager=m)
@@ -264,7 +314,7 @@ class TestComposedSynthesis(unittest.TestCase):
         wide_in = VirtualVariable(m.next_atom(), 200, 64, VirtualVariableCategory.REGISTER, oident=200)
         dst = VirtualVariable(m.next_atom(), 201, 64, VirtualVariableCategory.REGISTER, oident=201)
         # a 64-bit value whose whole width matters is too large to enumerate
-        src = BinaryOp(m.next_atom(), "Mul", [wide_in, Const(m.next_atom(), 0x9E3779B9, 64)], False, bits=64)
+        src = BinaryOp(m.next_atom(), BinaryOpKind.Mul, [wide_in, Const(m.next_atom(), 0x9E3779B9, 64)], False, bits=64)
         block = Block(0x1000, 4, statements=[Assignment(m.next_atom(), dst, src, ins_addr=0x1000)])
         graph = networkx.DiGraph()
         graph.add_node(block)
@@ -294,7 +344,11 @@ class TestComposedCaching(unittest.TestCase):
             return BinaryOp(m.next_atom(), op, [x, y], False, bits=8)
 
         src = vvar(100)
-        obf = b("Xor", b("Sub", b("Add", b("Xor", src, c(0x5A)), c(7)), c(7)), c(0x5A))
+        obf = b(
+            BinaryOpKind.Xor,
+            b(BinaryOpKind.Sub, b(BinaryOpKind.Add, b(BinaryOpKind.Xor, src, c(0x5A)), c(7)), c(7)),
+            c(0x5A),
+        )
         block = Block(0x1000, 4, statements=[Assignment(m.next_atom(), vvar(1), obf, ins_addr=0x1000)])
         graph = networkx.DiGraph()
         graph.add_node(block)

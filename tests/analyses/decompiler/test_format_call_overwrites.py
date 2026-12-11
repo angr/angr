@@ -13,10 +13,12 @@ import angr
 from angr.ailment.block import Block
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Extract,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -52,7 +54,7 @@ class TestScanfOverwrittenDefinitions(unittest.TestCase):
         return Extract(self.m.next_atom(), bits, var, self._c(0), archinfo.Endness.LE)
 
     def _ref(self, expr):
-        return UnaryOp(self.m.next_atom(), "Reference", expr, bits=64)
+        return UnaryOp(self.m.next_atom(), UnaryOpKind.Reference, expr, bits=64)
 
     def _call(self, target, *args):
         return SideEffectStatement(self.m.next_atom(), Call(self.m.next_atom(), self._c(target), args=list(args)))
@@ -61,7 +63,7 @@ class TestScanfOverwrittenDefinitions(unittest.TestCase):
         return Assignment(self.m.next_atom(), var, self._c(value, var.bits))
 
     def _branch_on(self, expr):
-        cond = BinaryOp(self.m.next_atom(), "CmpEQ", [expr, self._c(5, expr.bits)], False, bits=1)
+        cond = BinaryOp(self.m.next_atom(), BinaryOpKind.CmpEQ, [expr, self._c(5, expr.bits)], False, bits=1)
         return ConditionalJump(self.m.next_atom(), cond, self._c(0x3000), self._c(0x4000))
 
     def _dead(self, *stmts, use=None):

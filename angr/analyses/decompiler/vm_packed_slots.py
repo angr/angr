@@ -25,6 +25,7 @@ import networkx
 from angr.ailment.block_walker import AILBlockRewriter, AILBlockViewer
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Const,
     Convert,
     Expression,
@@ -32,9 +33,11 @@ from angr.ailment.expression import (
     Insert,
     Phi,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
 )
 from angr.ailment.statement import Assignment
+from angr.utils.ail_float import FLOAT_FLAGGED_OPS
 
 from .ailgraph_walker import AILGraphWalker
 from .peephole_optimizations.known_bits import known_bits
@@ -131,7 +134,7 @@ class _BitSlicer:
             else:
                 expr = Extract(None, word, expr, Const(None, byte, 64), archinfo.Endness.LE)
         if shift:
-            expr = BinaryOp(None, "Shr", [expr, Const(None, shift, 8)], False, bits=expr.bits)
+            expr = BinaryOp(None, BinaryOpKind.Shr, [expr, Const(None, shift, 8)], False, bits=expr.bits)
         return Convert(None, expr.bits, width, False, expr)
 
     def part(self, expr: Expression, shift: int, width: int) -> tuple[Expression, bool]:
@@ -213,11 +216,11 @@ class _BitSlicer:
                 return (yield expr.operand, shift, width)[0], True
             if expr.to_bits > expr.from_bits and not expr.is_signed and shift >= expr.from_bits:
                 return Const(None, 0, width), True
-        elif isinstance(expr, UnaryOp) and expr.op == "BitwiseNeg" and expr.operand.bits == expr.bits:
+        elif isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.BitwiseNeg and expr.operand.bits == expr.bits:
             inner, exact = yield expr.operand, shift, width
             if exact:
-                return UnaryOp(None, "BitwiseNeg", inner, bits=width), True
-        elif isinstance(expr, BinaryOp) and not expr.floating_point and len(expr.operands) == 2:
+                return UnaryOp(None, UnaryOpKind.BitwiseNeg, inner, bits=width), True
+        elif isinstance(expr, BinaryOp) and expr.op not in FLOAT_FLAGGED_OPS and len(expr.operands) == 2:
             r = yield from self._part_binop(expr, shift, width)
             if r is not None:
                 return r, True
@@ -293,22 +296,26 @@ class _BitSlicer:
         out = None
         for lo, hi in zip(cuts, cuts[1:]):
             piece = (yield expr, lo, hi - lo)[0]
-            out = piece if out is None else BinaryOp(None, "Concat", [piece, out], False, bits=piece.bits + out.bits)
+            out = (
+                piece
+                if out is None
+                else BinaryOp(None, BinaryOpKind.Concat, [piece, out], False, bits=piece.bits + out.bits)
+            )
         return out
 
     def _part_binop(self, expr: BinaryOp, shift: int, width: int):
         a, b = expr.operands
         amount = _const_int(b)
         op = expr.op
-        if op == "Mul" and amount is not None and amount > 0 and amount & (amount - 1) == 0:
-            op, amount = "Shl", amount.bit_length() - 1
-        if op in {"And", "Or", "Xor"} and a.bits == b.bits == expr.bits:
+        if op == BinaryOpKind.Mul and amount is not None and amount > 0 and amount & (amount - 1) == 0:
+            op, amount = BinaryOpKind.Shl, amount.bit_length() - 1
+        if op in {BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.Xor} and a.bits == b.bits == expr.bits:
             pa, ea = yield a, shift, width
             pb, eb = yield b, shift, width
             if ea or eb:
                 out = BinaryOp(None, op, [pa, pb], False, bits=width)
                 return _fold_same_operands(out) or out
-        elif op == "Concat":
+        elif op == BinaryOpKind.Concat:
             low = b.bits
             if shift + width <= low:
                 return (yield b, shift, width)[0]
@@ -316,13 +323,18 @@ class _BitSlicer:
                 return (yield a, shift - low, width)[0]
             lo_part = (yield b, shift, low - shift)[0]
             hi_part = (yield a, 0, shift + width - low)[0]
-            return BinaryOp(None, "Concat", [hi_part, lo_part], False, bits=width)
-        elif op == "Shl" and amount is not None and a.bits == expr.bits:
+            return BinaryOp(None, BinaryOpKind.Concat, [hi_part, lo_part], False, bits=width)
+        elif op == BinaryOpKind.Shl and amount is not None and a.bits == expr.bits:
             if shift + width <= amount:
                 return Const(None, 0, width)
             if shift >= amount:
                 return (yield a, shift - amount, width)[0]
-        elif op == "Shr" and amount is not None and a.bits == expr.bits and shift + amount + width <= expr.bits:
+        elif (
+            op == BinaryOpKind.Shr
+            and amount is not None
+            and a.bits == expr.bits
+            and shift + amount + width <= expr.bits
+        ):
             return (yield a, shift + amount, width)[0]
         return None
 
@@ -334,13 +346,13 @@ def _plain(expr: Expression) -> bool:
         return True
     if isinstance(expr, Extract):
         return _plain(expr.base)
-    if isinstance(expr, Convert) or (isinstance(expr, UnaryOp) and expr.op == "BitwiseNeg"):
+    if isinstance(expr, Convert) or (isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.BitwiseNeg):
         return _plain(expr.operand)
     if isinstance(expr, BinaryOp) and len(expr.operands) == 2:
         a, b = expr.operands
-        if expr.op == "Concat":
+        if expr.op == BinaryOpKind.Concat:
             return _plain(a) and _plain(b)
-        if expr.op in {"Shr", "Shl"} and _const_int(b) is not None:
+        if expr.op in {BinaryOpKind.Shr, BinaryOpKind.Shl} and _const_int(b) is not None:
             return _plain(a)
     return False
 
@@ -354,7 +366,7 @@ def _reads_a_variable(expr: Expression) -> bool:
             expr = expr.base
         elif isinstance(expr, Convert):
             expr = expr.operand
-        elif isinstance(expr, BinaryOp) and expr.op == "Shr" and _const_int(expr.operands[1]) is not None:
+        elif isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Shr and _const_int(expr.operands[1]) is not None:
             expr = expr.operands[0]
         else:
             return isinstance(expr, (VirtualVariable, Const))
@@ -480,12 +492,16 @@ def _dying_versions(collector: _SlotUses):
 
 def _fold_same_operands(expr: Expression) -> Expression | None:
     """Fold `x & x` and `x | x` into `x`, and `x ^ x` into 0. A VM implements NOT as a NOR of a value with itself."""
-    if not isinstance(expr, BinaryOp) or expr.op not in {"And", "Or", "Xor"} or len(expr.operands) != 2:
+    if (
+        not isinstance(expr, BinaryOp)
+        or expr.op not in {BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.Xor}
+        or len(expr.operands) != 2
+    ):
         return None
     a, b = expr.operands
     if a.bits != b.bits or not a.likes(b):
         return None
-    return Const(None, 0, expr.bits) if expr.op == "Xor" else a
+    return Const(None, 0, expr.bits) if expr.op == BinaryOpKind.Xor else a
 
 
 def _read_of_part(expr: Expression) -> tuple[Expression, int, int] | None:

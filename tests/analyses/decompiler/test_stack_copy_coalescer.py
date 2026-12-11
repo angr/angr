@@ -11,11 +11,13 @@ import networkx
 from angr.ailment.block import Block
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Load,
     Phi,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -82,18 +84,18 @@ class TestStackCopyCoalescer(unittest.TestCase):
         graph, block = _graph(
             Assignment(10, s1, r0),
             Assignment(11, s2, s1),
-            Store(12, UnaryOp(13, "Reference", s2), Const(14, 0, 64), 8, ENDNESS),
+            Store(12, UnaryOp(13, UnaryOpKind.Reference, s2), Const(14, 0, 64), 8, ENDNESS),
         )
         StackCopyCoalescer(graph).run()
         store = _only(block, Store)
-        assert store.addr.op == "Reference"
+        assert store.addr.op == UnaryOpKind.Reference
         assert store.addr.operand.varid == s2.varid, "the address-of operand was rewritten"
 
     def test_an_unresolvable_frame_access_blocks_deletion(self):
         # A load at a frame address plus a non-constant index can name a slot that we would delete.
         # We remove nothing while this kind of load is present.
         r0, s1, s2, idx = _reg(1), _slot(2, -0x10), _slot(3, -0x18), _reg(5)
-        dynamic = BinaryOp(20, "Add", [idx, UnaryOp(21, "Reference", s1)], False, bits=64)
+        dynamic = BinaryOp(20, BinaryOpKind.Add, [idx, UnaryOp(21, UnaryOpKind.Reference, s1)], False, bits=64)
         graph, block = _graph(
             Assignment(10, s1, r0),
             Assignment(11, s2, s1),
@@ -108,7 +110,9 @@ class TestStackCopyCoalescer(unittest.TestCase):
     def test_a_constant_offset_frame_access_does_not_block_deletion(self):
         # `Reference(v) + const` still names one slot, so it must not disable the pass.
         r0, s1, s2 = _reg(1), _slot(2, -0x10), _slot(3, -0x18)
-        fixed = BinaryOp(20, "Add", [UnaryOp(21, "Reference", s1), Const(22, 8, 64)], False, bits=64)
+        fixed = BinaryOp(
+            20, BinaryOpKind.Add, [UnaryOp(21, UnaryOpKind.Reference, s1), Const(22, 8, 64)], False, bits=64
+        )
         graph, _block = _graph(
             Assignment(10, s1, r0),
             Assignment(11, s2, s1),
@@ -122,7 +126,9 @@ class TestStackCopyCoalescer(unittest.TestCase):
     def test_propagation_happens_even_when_deletion_is_blocked(self):
         # the opaque access is based at another slot, and the address of s1 is not taken
         r0, s1, s2, idx = _reg(1), _slot(2, -0x10), _slot(3, -0x18), _reg(5)
-        dynamic = BinaryOp(20, "Add", [idx, UnaryOp(21, "Reference", _slot(9, -0x40))], False, bits=64)
+        dynamic = BinaryOp(
+            20, BinaryOpKind.Add, [idx, UnaryOp(21, UnaryOpKind.Reference, _slot(9, -0x40))], False, bits=64
+        )
         graph, block = _graph(
             Assignment(10, s1, r0),
             Assignment(11, s2, s1),
@@ -138,7 +144,7 @@ class TestStackCopyCoalescer(unittest.TestCase):
         # `s1 = r0; f(&s1); return s1`
         # f may have written s1.
         r0, s1 = _reg(1), _slot(2, -0x10)
-        call = SideEffectStatement(11, Call(20, Const(21, 0x402000, 64), args=[UnaryOp(22, "Reference", s1)]))
+        call = SideEffectStatement(11, Call(20, Const(21, 0x402000, 64), args=[UnaryOp(22, UnaryOpKind.Reference, s1)]))
         graph, block = _graph(Assignment(10, s1, r0), call, Return(12, [s1]))
         StackCopyCoalescer(graph).run()
         assert _only(block, Return).ret_exprs[0].varid == s1.varid
@@ -147,7 +153,7 @@ class TestStackCopyCoalescer(unittest.TestCase):
         # `s1 = r0; s2 = s1; f(&s1); return s2`
         # s2 holds the value that s1 had before the call.
         r0, s1, s2 = _reg(1), _slot(2, -0x10), _slot(3, -0x18)
-        call = SideEffectStatement(12, Call(20, Const(21, 0x402000, 64), args=[UnaryOp(22, "Reference", s1)]))
+        call = SideEffectStatement(12, Call(20, Const(21, 0x402000, 64), args=[UnaryOp(22, UnaryOpKind.Reference, s1)]))
         graph, block = _graph(Assignment(10, s1, r0), Assignment(11, s2, s1), call, Return(13, [s2]))
         StackCopyCoalescer(graph).run()
         assert _only(block, Return).ret_exprs[0].varid == s2.varid
@@ -206,7 +212,9 @@ class TestStackCopyCoalescer(unittest.TestCase):
     def test_a_phi_source_in_an_address_taken_slot_is_not_forwarded(self):
         # Another version of the slot of s2 has its address taken. The slot is a memory location, so we keep the copy.
         r0, s1, s2, s3, other = _reg(1), _slot(2, -0x10), _slot(3, -0x18), _slot(4, -0x18), _slot(7, -0x18)
-        call = SideEffectStatement(17, Call(20, Const(21, 0x402000, 64), args=[UnaryOp(22, "Reference", other)]))
+        call = SideEffectStatement(
+            17, Call(20, Const(21, 0x402000, 64), args=[UnaryOp(22, UnaryOpKind.Reference, other)])
+        )
         blocks = {
             0: Block(0, 1, statements=[Assignment(10, s1, r0), Assignment(11, s2, s1)]),
             1: Block(1, 1, statements=[_phi(14, s3, (0, s2)), Assignment(16, other, s3), call]),

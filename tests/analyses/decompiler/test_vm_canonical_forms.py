@@ -15,10 +15,12 @@ from angr.ailment import Manager
 from angr.ailment.block import Block
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Load,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -46,7 +48,7 @@ def _slot(varid: int, offset: int, bits: int = 32) -> VirtualVariable:
 
 
 def _ref(varid: int, offset: int) -> UnaryOp:
-    return UnaryOp(next(_ids), "Reference", _slot(varid, offset), bits=32)
+    return UnaryOp(next(_ids), UnaryOpKind.Reference, _slot(varid, offset), bits=32)
 
 
 def _op(op: str, a, b) -> BinaryOp:
@@ -73,7 +75,11 @@ def _resolve(*blocks, edges=()):
 
 def _flag_term(x):
     # the flag-derived offset of Themida, which is a few bits of x after masking
-    return _op("Or", _op("And", _op("Sub", _op("And", x, _c(144)), _c(5788063)), _c(171)), _c(7))
+    return _op(
+        BinaryOpKind.Or,
+        _op(BinaryOpKind.And, _op(BinaryOpKind.Sub, _op(BinaryOpKind.And, x, _c(144)), _c(5788063)), _c(171)),
+        _c(7),
+    )
 
 
 class _Z3:
@@ -90,7 +96,7 @@ class _Z3:
     def __call__(self, e):
         if isinstance(e, Const):
             return claripy.BVV(e.value_int, e.bits)
-        if isinstance(e, UnaryOp) and e.op == "Reference":
+        if isinstance(e, UnaryOp) and e.op == UnaryOpKind.Reference:
             return self.sb + e.operand.stack_offset
         if isinstance(e, VirtualVariable):
             if e.varid in self.defs and not isinstance(self.defs[e.varid], Load):
@@ -99,7 +105,14 @@ class _Z3:
         if isinstance(e, Load):
             return claripy.BVS(f"load{e.idx}", e.bits, explicit_name=True)
         a, b = self(e.operands[0]), self(e.operands[1])
-        return {"Add": a + b, "Sub": a - b, "Xor": a ^ b, "And": a & b, "Or": a | b, "Mul": a * b}[e.op]
+        return {
+            BinaryOpKind.Add: a + b,
+            BinaryOpKind.Sub: a - b,
+            BinaryOpKind.Xor: a ^ b,
+            BinaryOpKind.And: a & b,
+            BinaryOpKind.Or: a | b,
+            BinaryOpKind.Mul: a * b,
+        }[e.op]
 
     def equivalent(self, a, b) -> bool:
         return not claripy.Solver().satisfiable(extra_constraints=[self(a) != self(b)])
@@ -108,7 +121,11 @@ class _Z3:
 class TestCanonicalFormResolver(unittest.TestCase):
     def _keyed_load(self, k_defs, k, k_prime, t):
         """Load(&frame ^ (k - 87) ^ ((k' + t) - 87))"""
-        addr = _op("Xor", _op("Xor", _ref(50, -904), _op("Sub", k, _c(87))), _op("Sub", _op("Add", k_prime, t), _c(87)))
+        addr = _op(
+            BinaryOpKind.Xor,
+            _op(BinaryOpKind.Xor, _ref(50, -904), _op(BinaryOpKind.Sub, k, _c(87))),
+            _op(BinaryOpKind.Sub, _op(BinaryOpKind.Add, k_prime, t), _c(87)),
+        )
         return Block(0x1000, 1, statements=[*k_defs, _def(_tmp(9), _load(addr)), Return(next(_ids), [_tmp(9)])])
 
     def test_equal_keys_through_different_chains(self):
@@ -116,23 +133,31 @@ class TestCanonicalFormResolver(unittest.TestCase):
         # `k` is `(x + 0x1000) + t1` through v2 and v3. `k'` is `(x + 0x800) + 0x800` through v4 and v5.
         # `t1` and `t` are built as separate expressions.
         defs = [
-            _def(_tmp(2), _op("Add", x, _c(0x1000))),
-            _def(_tmp(3), _op("Add", _tmp(2), _flag_term(x))),
-            _def(_tmp(4), _op("Add", x, _c(0x800))),
-            _def(_tmp(5), _op("Add", _tmp(4), _c(0x800))),
+            _def(_tmp(2), _op(BinaryOpKind.Add, x, _c(0x1000))),
+            _def(_tmp(3), _op(BinaryOpKind.Add, _tmp(2), _flag_term(x))),
+            _def(_tmp(4), _op(BinaryOpKind.Add, x, _c(0x800))),
+            _def(_tmp(5), _op(BinaryOpKind.Add, _tmp(4), _c(0x800))),
         ]
         block = self._keyed_load(defs, _tmp(3), _tmp(5), _flag_term(x))
         _count, repl, resolver = _resolve(block)
         assert resolver.resolved == 1
         new_addr = repl[block].statements[4].src.addr
-        assert isinstance(new_addr, UnaryOp) and new_addr.op == "Reference" and new_addr.operand.stack_offset == -904
+        assert (
+            isinstance(new_addr, UnaryOp)
+            and new_addr.op == UnaryOpKind.Reference
+            and new_addr.operand.stack_offset == -904
+        )
         assert _Z3([block]).equivalent(block.statements[4].src.addr, new_addr)
 
     def test_different_keys_stay(self):
         x = _reg(1)
-        defs = [_def(_tmp(3), _op("Add", x, _flag_term(x)))]
+        defs = [_def(_tmp(3), _op(BinaryOpKind.Add, x, _flag_term(x)))]
         # the masked terms differ in one bit of the flag mask
-        other = _op("Or", _op("And", _op("Sub", _op("And", x, _c(128)), _c(5788063)), _c(171)), _c(7))
+        other = _op(
+            BinaryOpKind.Or,
+            _op(BinaryOpKind.And, _op(BinaryOpKind.Sub, _op(BinaryOpKind.And, x, _c(128)), _c(5788063)), _c(171)),
+            _c(7),
+        )
         block = self._keyed_load(defs, _tmp(3), x, other)
         _, repl, resolver = _resolve(block)
         assert resolver.resolved == 0 and not repl
@@ -141,9 +166,9 @@ class TestCanonicalFormResolver(unittest.TestCase):
         # `k = Load(G) + 1` and `k' = Load(G) + 1` are in two statements of one block
         def run(between):
             defs = [
-                _def(_tmp(3), _op("Add", _load(GLOBAL), _c(1))),
+                _def(_tmp(3), _op(BinaryOpKind.Add, _load(GLOBAL), _c(1))),
                 *between,
-                _def(_tmp(4), _op("Add", _load(GLOBAL), _c(1))),
+                _def(_tmp(4), _op(BinaryOpKind.Add, _load(GLOBAL), _c(1))),
             ]
             return _resolve(self._keyed_load(defs, _tmp(3), _tmp(4), _c(0)))[2].resolved
 
@@ -151,21 +176,25 @@ class TestCanonicalFormResolver(unittest.TestCase):
         call = SideEffectStatement(next(_ids), Call(next(_ids), "rand", args=[], bits=32), ins_addr=1)
         assert run([]) == 1
         # a stack store cannot write G, and neither can a store to other bytes
-        assert run([store(_op("Add", _ref(60, -32), _c(4))), store(_c(GLOBAL + 4))]) == 1
+        assert run([store(_op(BinaryOpKind.Add, _ref(60, -32), _c(4))), store(_c(GLOBAL + 4))]) == 1
         # a store to the bytes of G, a store through an unknown pointer, or a call may write G
         assert run([store(_c(GLOBAL + 2))]) == 0
         assert run([store(_reg(9))]) == 0
         assert run([call]) == 0
         # we do not compare different blocks
-        head = Block(0x900, 1, statements=[_def(_tmp(3), _op("Add", _load(GLOBAL), _c(1)))])
-        tail = self._keyed_load([_def(_tmp(4), _op("Add", _load(GLOBAL), _c(1)))], _tmp(3), _tmp(4), _c(0))
+        head = Block(0x900, 1, statements=[_def(_tmp(3), _op(BinaryOpKind.Add, _load(GLOBAL), _c(1)))])
+        tail = self._keyed_load([_def(_tmp(4), _op(BinaryOpKind.Add, _load(GLOBAL), _c(1)))], _tmp(3), _tmp(4), _c(0))
         assert _resolve(head, tail, edges=[(head, tail)])[2].resolved == 0
 
     def test_earlier_load_of_the_same_bytes_holds_the_value(self):
         # v1 = Load(G); v2 = (Load(G) ^ k) ^ k  ==>  v2 = v1
         # We do not rewrite when a store to G is in between or when v1 is defined after v2.
-        k = _op("Sub", _op("Xor", _reg(1), _c(0x5D)), _c(0x41))
-        keyed = lambda: _op("Xor", _op("Xor", _load(GLOBAL), k), _op("Sub", _op("Xor", _reg(1), _c(0x5D)), _c(0x41)))
+        k = _op(BinaryOpKind.Sub, _op(BinaryOpKind.Xor, _reg(1), _c(0x5D)), _c(0x41))
+        keyed = lambda: _op(
+            BinaryOpKind.Xor,
+            _op(BinaryOpKind.Xor, _load(GLOBAL), k),
+            _op(BinaryOpKind.Sub, _op(BinaryOpKind.Xor, _reg(1), _c(0x5D)), _c(0x41)),
+        )
         holder = _def(_tmp(1), _load(GLOBAL))
         use = _def(_tmp(2), keyed())
         block = Block(0x1000, 1, statements=[holder, use, Return(next(_ids), [_tmp(2)])])
@@ -190,34 +219,39 @@ class TestCanonicalFormResolver(unittest.TestCase):
         assert resolver.resolved == 0 and not repl
         # two calls are two values
         call = lambda: Call(next(_ids), "rand", args=[], bits=32)
-        defs = [_def(_tmp(3), _op("Add", call(), _c(1))), _def(_tmp(4), _op("Add", call(), _c(1)))]
+        defs = [
+            _def(_tmp(3), _op(BinaryOpKind.Add, call(), _c(1))),
+            _def(_tmp(4), _op(BinaryOpKind.Add, call(), _c(1))),
+        ]
         block = self._keyed_load(defs, _tmp(3), _tmp(4), _c(0))
         _, repl, resolver = _resolve(block)
         assert resolver.resolved == 0 and not repl
 
     def test_stack_address_is_spelled_from_the_base_it_is_computed_from(self):
         # v2 = &frame + 0x100; Load(((v2 ^ k) ^ k) + 8)  ==>  Load(&frame + 0x108)
-        k = lambda: _op("Sub", _op("Xor", _reg(1), _c(0x5D)), _c(0x41))
+        k = lambda: _op(BinaryOpKind.Sub, _op(BinaryOpKind.Xor, _reg(1), _c(0x5D)), _c(0x41))
         frame = _ref(50, -904)
-        addr = _op("Add", _op("Xor", _op("Xor", _tmp(2), k()), k()), _c(8))
+        addr = _op(BinaryOpKind.Add, _op(BinaryOpKind.Xor, _op(BinaryOpKind.Xor, _tmp(2), k()), k()), _c(8))
         block = Block(
             0x1000,
             1,
             statements=[
-                _def(_tmp(2), _op("Add", frame, _c(0x100))),
+                _def(_tmp(2), _op(BinaryOpKind.Add, frame, _c(0x100))),
                 _def(_tmp(9), _load(addr)),
                 Return(next(_ids), []),
             ],
         )
         _, repl, _ = _resolve(block)
-        assert repl[block].statements[1].src.addr.likes(_op("Add", frame, _c(0x108)))
+        assert repl[block].statements[1].src.addr.likes(_op(BinaryOpKind.Add, frame, _c(0x108)))
         # without a stack address to build the result from, as in `-(-&frame)`, we create nothing new
-        addr = _op("Xor", _op("Xor", UnaryOp(next(_ids), "Neg", _tmp(3), bits=32), k()), k())
+        addr = _op(
+            BinaryOpKind.Xor, _op(BinaryOpKind.Xor, UnaryOp(next(_ids), UnaryOpKind.Neg, _tmp(3), bits=32), k()), k()
+        )
         block = Block(
             0x1000,
             1,
             statements=[
-                _def(_tmp(3), UnaryOp(next(_ids), "Neg", frame, bits=32)),
+                _def(_tmp(3), UnaryOp(next(_ids), UnaryOpKind.Neg, frame, bits=32)),
                 _def(_tmp(9), _load(addr)),
                 Return(next(_ids), []),
             ],
@@ -231,15 +265,18 @@ class TestCanonicalFormResolver(unittest.TestCase):
         block = Block(
             0x1000,
             1,
-            statements=[_def(_tmp(2), _op("Add", _op("And", call, _c(0)), _reg(1))), Return(next(_ids), [_tmp(2)])],
+            statements=[
+                _def(_tmp(2), _op(BinaryOpKind.Add, _op(BinaryOpKind.And, call, _c(0)), _reg(1))),
+                Return(next(_ids), [_tmp(2)]),
+            ],
         )
         _, repl, _ = _resolve(block)
         assert not repl or "Call(" in str(repl[block].statements[0])
 
     def test_lane_wise_sums_are_not_scalar_sums(self):
         x, y = _reg(1), _reg(2)
-        lanes = BinaryOp(next(_ids), "Add", [x, y], False, bits=32, vector_count=4, vector_size=8)
-        block = self._keyed_load([], lanes, _op("Add", x, y), _c(0))
+        lanes = BinaryOp(next(_ids), BinaryOpKind.Add, [x, y], False, bits=32, vector_count=4, vector_size=8)
+        block = self._keyed_load([], lanes, _op(BinaryOpKind.Add, x, y), _c(0))
         _, repl, resolver = _resolve(block)
         assert resolver.resolved == 0 and not repl
 
@@ -247,8 +284,16 @@ class TestCanonicalFormResolver(unittest.TestCase):
         # `((p ^ k) ^ k) - 4` reads as `p - 4` for a temporary p
         x = _reg(1)
         p = _tmp(7)
-        k = _op("Sub", _op("Xor", x, _c(0x5D)), _c(0x41))
-        addr = _op("Sub", _op("Xor", _op("Xor", p, k), _op("Sub", _op("Xor", x, _c(0x5D)), _c(0x41))), _c(4))
+        k = _op(BinaryOpKind.Sub, _op(BinaryOpKind.Xor, x, _c(0x5D)), _c(0x41))
+        addr = _op(
+            BinaryOpKind.Sub,
+            _op(
+                BinaryOpKind.Xor,
+                _op(BinaryOpKind.Xor, p, k),
+                _op(BinaryOpKind.Sub, _op(BinaryOpKind.Xor, x, _c(0x5D)), _c(0x41)),
+            ),
+            _c(4),
+        )
         block = Block(
             0x1000,
             1,
@@ -257,20 +302,27 @@ class TestCanonicalFormResolver(unittest.TestCase):
         _, repl, resolver = _resolve(block)
         assert resolver.resolved == 1
         new_addr = repl[block].statements[1].src.addr
-        assert new_addr.likes(_op("Sub", p, _c(4)))
+        assert new_addr.likes(_op(BinaryOpKind.Sub, p, _c(4)))
 
     def test_load_inside_a_definition_gets_a_name(self):
         # v80 = Load(&s + 8) + k; *((v80 - k) + 416) = 0  ==>  t = Load(&s + 8); v80 = t + k; *(t + 416) = 0
         x = _reg(1)
         k = _tmp(76)
-        slot_load = _load(_op("Add", _ref(50, -72), _c(80)))
+        slot_load = _load(_op(BinaryOpKind.Add, _ref(50, -72), _c(80)))
         block = Block(
             0x1000,
             1,
             statements=[
-                _def(k, _op("Xor", _op("Add", x, _c(0x1234)), _c(0x55))),
-                _def(_tmp(80), _op("Add", slot_load, k)),
-                Store(next(_ids), _op("Add", _op("Sub", _tmp(80), k), _c(416)), _c(0), 4, "Iend_LE", ins_addr=1),
+                _def(k, _op(BinaryOpKind.Xor, _op(BinaryOpKind.Add, x, _c(0x1234)), _c(0x55))),
+                _def(_tmp(80), _op(BinaryOpKind.Add, slot_load, k)),
+                Store(
+                    next(_ids),
+                    _op(BinaryOpKind.Add, _op(BinaryOpKind.Sub, _tmp(80), k), _c(416)),
+                    _c(0),
+                    4,
+                    "Iend_LE",
+                    ins_addr=1,
+                ),
                 Return(next(_ids), []),
             ],
         )
@@ -280,15 +332,15 @@ class TestCanonicalFormResolver(unittest.TestCase):
         assert len(stmts) == 5
         name = stmts[1]
         assert isinstance(name, Assignment) and name.dst.was_tmp and name.src.likes(slot_load)
-        assert stmts[2].src.likes(_op("Add", name.dst, k))
-        assert stmts[3].addr.likes(_op("Add", name.dst, _c(416)))
+        assert stmts[2].src.likes(_op(BinaryOpKind.Add, name.dst, k))
+        assert stmts[3].addr.likes(_op(BinaryOpKind.Add, name.dst, _c(416)))
 
     def test_random_spellings(self):
         # An expression bound through temporaries is always equal to the same expression inline. A perturbed copy
         # may or may not be equal, and we only rewrite the perturbed copy when the solver agrees.
         rng = random.Random(7)
         inputs = [_reg(1), _reg(2)]
-        ops = ["Add", "Sub", "Xor", "And", "Or"]
+        ops = [BinaryOpKind.Add, BinaryOpKind.Sub, BinaryOpKind.Xor, BinaryOpKind.And, BinaryOpKind.Or]
 
         def gen(depth, defs, bind):
             if depth == 0 or rng.random() < 0.2:
@@ -320,7 +372,7 @@ class TestCanonicalFormResolver(unittest.TestCase):
                 _, repl, _resolver = _resolve(block)
                 new_addr = repl[block].statements[len(defs)].src.addr if repl else None
                 if not perturb:
-                    assert isinstance(new_addr, UnaryOp) and new_addr.op == "Reference"
+                    assert isinstance(new_addr, UnaryOp) and new_addr.op == UnaryOpKind.Reference
                 if not repl:
                     continue
                 z = _Z3([block])

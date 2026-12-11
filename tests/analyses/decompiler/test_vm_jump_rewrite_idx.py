@@ -11,7 +11,7 @@ import networkx
 
 from angr import ailment
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, Load, VEXCCallExpression
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Load, VEXCCallExpression
 from angr.ailment.statement import ConditionalJump, Jump, Label, Return, Store
 from angr.analyses.decompiler.vm_deobfuscation_simplifier import VMDeobfuscationSimplifierMixin
 
@@ -40,7 +40,7 @@ class TestAndMultipleConditionsIdx(unittest.TestCase):
                 Label(None, "L3000"),
                 ConditionalJump(
                     None,
-                    BinaryOp(None, "CmpEQ", [Const(None, 7, 64), Const(None, 0, 64)], False, bits=1),
+                    BinaryOp(None, BinaryOpKind.CmpEQ, [Const(None, 7, 64), Const(None, 0, 64)], False, bits=1),
                     Const(None, merge_b_addr, 64),
                     Const(None, body_b_addr, 64),
                     true_target_idx=merge_b_idx,
@@ -83,8 +83,13 @@ class TestCalculateFlagsSimplifierIdx(unittest.TestCase):
     def test_rewritten_check_keeps_target_idx(self):
         expr = VEXCCallExpression(next(_ids), "x86g_calculate_eflags_all", (_c(15, 32),), bits=32)
         for value in (2, 0x10, 0x20, 0x40):
-            expr = BinaryOp(next(_ids), "Or", [expr, _c(value, 32)], False)
-        cond = BinaryOp(next(_ids), "CmpEQ", [BinaryOp(next(_ids), "And", [expr, _c(64, 32)], False), _c(0, 32)], False)
+            expr = BinaryOp(next(_ids), BinaryOpKind.Or, [expr, _c(value, 32)], False)
+        cond = BinaryOp(
+            next(_ids),
+            BinaryOpKind.CmpEQ,
+            [BinaryOp(next(_ids), BinaryOpKind.And, [expr, _c(64, 32)], False), _c(0, 32)],
+            False,
+        )
         jump = ConditionalJump(
             next(_ids), cond, _c(0x400010), _c(0x400010), true_target_idx=1, false_target_idx=2, ins_addr=1
         )
@@ -92,7 +97,9 @@ class TestCalculateFlagsSimplifierIdx(unittest.TestCase):
         graph = networkx.DiGraph([(head, _ret(0x400010, 1)), (head, _ret(0x400010, 2))])
         graph = _Host().calculate_flags_simplifier(graph)
         new = next(b for b in graph if b.addr == 0x400000).statements[-1]
-        assert new.condition.operands[0].operands[0].op != "Or"
+        flags = new.condition.operands[0].operands[0]
+        # only BinaryOp and UnaryOp have an op now
+        assert not (isinstance(flags, BinaryOp) and flags.op == BinaryOpKind.Or)
         assert _targets(new) == ((0x400010, 1), (0x400010, 2))
 
 
@@ -104,8 +111,8 @@ class TestRemoveRedundantConditionalCheckIdx(unittest.TestCase):
         set:   g = 1; goto check
         check: if g == 0 goto d.1 else goto d.2  (two copies at one address)
         """
-        flags = BinaryOp(next(_ids), "And", [Load(next(_ids), _c(FLAGS), 4, "Iend_LE"), _c(64, 32)], False)
-        cond = BinaryOp(next(_ids), "CmpEQ", [flags, _c(0, 32)], False)
+        flags = BinaryOp(next(_ids), BinaryOpKind.And, [Load(next(_ids), _c(FLAGS), 4, "Iend_LE"), _c(64, 32)], False)
+        cond = BinaryOp(next(_ids), BinaryOpKind.CmpEQ, [flags, _c(0, 32)], False)
         t, f = (0x400010, 0x400020) if head_true_is_setter else (0x400020, 0x400010)
         head = Block(
             0x400000,
@@ -125,7 +132,7 @@ class TestRemoveRedundantConditionalCheckIdx(unittest.TestCase):
                 Jump(next(_ids), _c(0x400020), ins_addr=0x400011),
             ],
         )
-        g_is_zero = BinaryOp(next(_ids), "CmpEQ", [Load(next(_ids), _c(G), 1, "Iend_LE"), _c(0, 8)], False)
+        g_is_zero = BinaryOp(next(_ids), BinaryOpKind.CmpEQ, [Load(next(_ids), _c(G), 1, "Iend_LE"), _c(0, 8)], False)
         check_jump = ConditionalJump(
             next(_ids), g_is_zero, _c(0x400030), _c(0x400030), true_target_idx=1, false_target_idx=2, ins_addr=0x400020
         )

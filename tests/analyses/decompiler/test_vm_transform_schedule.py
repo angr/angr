@@ -11,7 +11,7 @@ import networkx
 
 from angr import ailment
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, Load, Phi, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Load, Phi, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label, Store
 from angr.analyses.decompiler.optimization_passes import OptimizationPassStage
 from angr.analyses.decompiler.vm_deobfuscation_simplifier import VMDeobfuscationSimplifierMixin
@@ -25,7 +25,7 @@ def _vvar(varid):
 
 
 def _cond(varid):
-    return BinaryOp(None, "CmpEQ", [_vvar(varid), Const(None, 0, 64)], False, bits=1)
+    return BinaryOp(None, BinaryOpKind.CmpEQ, [_vvar(varid), Const(None, 0, 64)], False, bits=1)
 
 
 def _jump(addr, cond_varid, true_target, false_target):
@@ -68,7 +68,7 @@ class TestAndMultipleConditions(unittest.TestCase):
         assert _block(out, BODY_A) is None and _block(out, MERGE_A) is None
         node = _block(out, NODE)
         jump = node.statements[-1]
-        assert jump.condition.op == "LogicalAnd"
+        assert jump.condition.op == BinaryOpKind.LogicalAnd
         assert jump.true_target.value == MERGE_B and jump.false_target.value == BODY_B
         assert {s.addr for s in out.successors(node)} == {MERGE_B, BODY_B}
 
@@ -84,7 +84,9 @@ class TestAndMultipleConditions(unittest.TestCase):
 
     def test_non_idempotent_arm_is_kept(self):
         # running `*flag = *flag + 1` twice is not the same as running it once
-        inc = BinaryOp(None, "Add", [Load(None, Const(None, FLAG, 64), 4, "Iend_LE"), Const(None, 1, 32)], False)
+        inc = BinaryOp(
+            None, BinaryOpKind.Add, [Load(None, Const(None, FLAG, 64), 4, "Iend_LE"), Const(None, 1, 32)], False
+        )
         out = _run(_graph(arm_a=_store(BODY_A, inc), arm_b=_store(BODY_B, inc)))
         assert _block(out, BODY_A) is not None and _block(out, MERGE_A) is not None
 

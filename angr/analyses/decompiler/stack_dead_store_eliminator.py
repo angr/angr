@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from angr.ailment import AILBlockRewriter, AILBlockViewer
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -16,6 +17,7 @@ from angr.ailment.expression import (
     StackBaseOffset,
     Tmp,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
 )
 from angr.ailment.statement import (
@@ -278,19 +280,19 @@ class StackDeadStoreEliminator:
 
         if isinstance(expr, BinaryOp):
             op0, op1 = expr.operands
-            if expr.op in ("Add", "Sub"):
+            if expr.op in (BinaryOpKind.Add, BinaryOpKind.Sub):
                 # the displacement is a constant
                 if isinstance(op1, Const) and isinstance(op1.value, int):
                     inner = self.resolve_value(op0, depth + 1, slots)
                     if inner is None:
                         return None
-                    delta = op1.value if expr.op == "Add" else -op1.value
+                    delta = op1.value if expr.op == BinaryOpKind.Add else -op1.value
                     return self._extend(inner, "add", _signed(delta, self.arch.bits))
                 if isinstance(op0, Const) and isinstance(op0.value, int):
                     inner = self.resolve_value(op1, depth + 1, slots)
                     if inner is None:
                         return None
-                    if expr.op == "Sub":
+                    if expr.op == BinaryOpKind.Sub:
                         # C - x == -x + C
                         inner = self._negate(inner, False)
                         if inner is None:
@@ -298,7 +300,7 @@ class StackDeadStoreEliminator:
                     return self._extend(inner, "add", _signed(op0.value, self.arch.bits))
                 # we accept a non-constant displacement that has only a few possible values
                 for base_expr, index_expr in ((op0, op1), (op1, op0)):
-                    if expr.op == "Sub" and base_expr is op1:
+                    if expr.op == BinaryOpKind.Sub and base_expr is op1:
                         continue
                     inner = self.resolve_value(base_expr, depth + 1, slots)
                     if inner is None:
@@ -306,18 +308,22 @@ class StackDeadStoreEliminator:
                     values = self._bounded_values(index_expr, depth + 1)
                     if values is None or not values or len(values) * len(inner) > MAX_ADDRS:
                         continue
-                    sign = -1 if expr.op == "Sub" else 1
+                    sign = -1 if expr.op == BinaryOpKind.Sub else 1
                     out: list[StackAddr] = []
                     for value in sorted(values):
                         out.extend(self._extend(inner, "add", sign * value))
                     return _dedup(out)
                 return None
-            if expr.op == "And" and isinstance(op1, Const) and isinstance(op1.value, int):
+            if expr.op == BinaryOpKind.And and isinstance(op1, Const) and isinstance(op1.value, int):
                 inner = self.resolve_value(op0, depth + 1, slots)
                 if inner is None:
                     return None
                 return self._apply_mask(inner, op1.value)
-            if expr.op in ("And", "Or") and not isinstance(op0, Const) and not isinstance(op1, Const):
+            if (
+                expr.op in (BinaryOpKind.And, BinaryOpKind.Or)
+                and not isinstance(op0, Const)
+                and not isinstance(op1, Const)
+            ):
                 # x & x == x | x == x. The NOR and NAND handlers of VMProtect use two copies of one value.
                 a = self.resolve_value(op0, depth + 1, slots)
                 if a is None or len(a) != 1 or a[0].offset is None:
@@ -328,11 +334,15 @@ class StackDeadStoreEliminator:
                 return a
             return None
 
-        if isinstance(expr, UnaryOp) and expr.op in ("BitwiseNeg", "Neg") and expr.bits == self.arch.bits:
+        if (
+            isinstance(expr, UnaryOp)
+            and expr.op in (UnaryOpKind.BitwiseNeg, UnaryOpKind.Neg)
+            and expr.bits == self.arch.bits
+        ):
             inner = self.resolve_value(expr.operand, depth + 1, slots)
             if inner is None:
                 return None
-            return self._negate(inner, expr.op == "BitwiseNeg")
+            return self._negate(inner, expr.op == UnaryOpKind.BitwiseNeg)
 
         # Convert changes the width, so we do not resolve the address
         return None
@@ -357,7 +367,7 @@ class StackDeadStoreEliminator:
 
         if isinstance(expr, BinaryOp):
             op0, op1 = expr.operands
-            if expr.op == "And":
+            if expr.op == BinaryOpKind.And:
                 # the mask may be on either side of And
                 mask_expr = op1 if isinstance(op1, Const) else (op0 if isinstance(op0, Const) else None)
                 if mask_expr is None or not isinstance(mask_expr.value, int):
@@ -370,14 +380,18 @@ class StackDeadStoreEliminator:
                 for bit in bits:
                     values |= {v | bit for v in values}
                 return frozenset(values)
-            if expr.op in ("Shr", "Sar", "Shl") and isinstance(op1, Const) and isinstance(op1.value, int):
+            if (
+                expr.op in (BinaryOpKind.Shr, BinaryOpKind.Sar, BinaryOpKind.Shl)
+                and isinstance(op1, Const)
+                and isinstance(op1.value, int)
+            ):
                 inner = self._bounded_values(op0, depth + 1)
                 if inner is None:
                     return None
                 shift = op1.value
                 if shift < 0 or shift >= self.arch.bits:
                     return None
-                if expr.op == "Shl":
+                if expr.op == BinaryOpKind.Shl:
                     return frozenset(v << shift for v in inner)
                 # we only shift non-negative values to the right
                 if any(v < 0 for v in inner):

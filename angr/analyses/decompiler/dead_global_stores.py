@@ -10,6 +10,7 @@ from angr.ailment import AILBlockViewer
 from angr.ailment.block import Block
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -19,6 +20,7 @@ from angr.ailment.expression import (
     Load,
     StackBaseOffset,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
 )
 from angr.ailment.statement import (
@@ -63,10 +65,12 @@ _ALL_LIVE: Liveness = (True, frozenset())
 def _is_stack_address(expr: Expression) -> bool:
     if isinstance(expr, StackBaseOffset):
         return True
-    if isinstance(expr, UnaryOp) and expr.op == "Reference":
+    if isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Reference:
         return isinstance(expr.operand, VirtualVariable) and expr.operand.was_stack
-    if isinstance(expr, BinaryOp) and expr.op in {"Add", "Sub"}:
-        return _is_stack_address(expr.operands[0]) or (expr.op == "Add" and _is_stack_address(expr.operands[1]))
+    if isinstance(expr, BinaryOp) and expr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}:
+        return _is_stack_address(expr.operands[0]) or (
+            expr.op == BinaryOpKind.Add and _is_stack_address(expr.operands[1])
+        )
     return False
 
 

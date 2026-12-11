@@ -14,6 +14,7 @@ from angr.ailment.expression import (
     Extract,
     Phi,
     StackBaseOffset,
+    UnaryOpKind,
     VirtualVariable,
 )
 from angr.ailment.statement import Assignment, Statement, Store
@@ -295,7 +296,7 @@ class _StackVarAccesses(AILBlockViewer):
         super()._handle_Convert(expr_idx, expr, stmt_idx, stmt, block)
 
     def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-        if expr.op == "Reference":
+        if expr.op == UnaryOpKind.Reference:
             sub = self._sub(expr.operand)
             if sub is not None:
                 self.found.append(_Access(sub[0].varid, "ref", sub[1], sub[2], expr))

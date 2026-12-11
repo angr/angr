@@ -13,6 +13,7 @@ from angr import ailment
 from angr.ailment.block import Block
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Const,
     Convert,
     Insert,
@@ -38,7 +39,7 @@ class TestInsertLowBitsReads(unittest.TestCase):
         # build an 8-bit value with `2 * value_terms + 1` nodes
         value = Convert(next(idx), 64, 8, False, rsi)
         for i in range(value_terms):
-            value = BinaryOp(next(idx), "Xor", [value, Const(next(idx), i + 1, 8)], False, bits=8)
+            value = BinaryOp(next(idx), BinaryOpKind.Xor, [value, Const(next(idx), i + 1, 8)], False, bits=8)
 
         def read():
             return Convert(next(idx), 64, 8, False, VirtualVariable(next(idx), 3, 64, v.category, oident=v.oident))
@@ -51,7 +52,7 @@ class TestInsertLowBitsReads(unittest.TestCase):
                 Store(
                     1,
                     Const(next(idx), 0x500000, 64),
-                    BinaryOp(next(idx), "Add", [read(), read()], False, bits=8),
+                    BinaryOp(next(idx), BinaryOpKind.Add, [read(), read()], False, bits=8),
                     1,
                     "Iend_LE",
                     ins_addr=0x401004,

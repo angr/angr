@@ -13,10 +13,12 @@ from angr import ailment
 from angr.ailment.block import Block
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     StackBaseOffset,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -66,8 +68,10 @@ class TestVMStackConstPropagation(unittest.TestCase):
         )
         reads = []
         for i, addr in enumerate((0x401010, 0x401020)):
-            use = UnaryOp(next(self.idx), "Reference", self._slot(), bits=64) if take_address else self._slot()
-            data = self._bin("Add", use, self._const(0xCE70EC4A))
+            use = (
+                UnaryOp(next(self.idx), UnaryOpKind.Reference, self._slot(), bits=64) if take_address else self._slot()
+            )
+            data = self._bin(BinaryOpKind.Add, use, self._const(0xCE70EC4A))
             reads.append(
                 Block(
                     addr,
@@ -125,7 +129,7 @@ class TestVMStackConstPropagation(unittest.TestCase):
             0x10,
             statements=[
                 Store(0, self._const(0x500000), self._slot(), 8, "Iend_LE", ins_addr=0x401010),
-                Assignment(1, update, self._bin("Add", self._slot(), self._const(1)), ins_addr=0x401014),
+                Assignment(1, update, self._bin(BinaryOpKind.Add, self._slot(), self._const(1)), ins_addr=0x401014),
                 Store(2, self._const(0x500008), update, 8, "Iend_LE", ins_addr=0x401018),
                 Jump(3, self._const(0x401010), ins_addr=0x40101C),
             ],
@@ -150,7 +154,10 @@ class TestVMStackConstPropagation(unittest.TestCase):
         # The store writes the slot of x through the address of another slot.
         other = VirtualVariable(next(self.idx), 20, 32, VirtualVariableCategory.STACK, oident=-0x10)
         through = BinaryOp(
-            next(self.idx), "Sub", [UnaryOp(next(self.idx), "Reference", other, bits=64), self._const(0x730)], bits=64
+            next(self.idx),
+            BinaryOpKind.Sub,
+            [UnaryOp(next(self.idx), UnaryOpKind.Reference, other, bits=64), self._const(0x730)],
+            bits=64,
         )
         block = Block(
             0x401000,

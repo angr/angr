@@ -7,7 +7,15 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 import unittest
 
 from angr.ailment import Block
-from angr.ailment.expression import BinaryOp, Call, Const, Convert, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import (
+    BinaryOp,
+    BinaryOpKind,
+    Call,
+    Const,
+    Convert,
+    VirtualVariable,
+    VirtualVariableCategory,
+)
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment
 from angr.analyses.decompiler.region_simplifiers.expr_folding import ExpressionCounter
@@ -25,8 +33,8 @@ class TestExpressionCounterOccurrences(unittest.TestCase):
         low = Convert(m.next_atom(), 32, 8, False, use)
         src = BinaryOp(
             m.next_atom(),
-            "Xor",
-            [low, BinaryOp(m.next_atom(), "Shr", [low, Const(m.next_atom(), 4, 8)], False, bits=8)],
+            BinaryOpKind.Xor,
+            [low, BinaryOp(m.next_atom(), BinaryOpKind.Shr, [low, Const(m.next_atom(), 4, 8)], False, bits=8)],
             False,
             bits=8,
         )

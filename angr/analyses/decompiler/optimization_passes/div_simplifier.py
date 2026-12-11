@@ -351,7 +351,7 @@ class DivSimplifierAILEngine(SimplifierAILEngine):
         op0 = self._expr(expr.operands[0])
         op1 = self._expr(expr.operands[1])
 
-        original = Expr.BinaryOp(expr.idx, "Add", [op0, op1], expr.signed, bits=expr.bits, **expr.tags)
+        original = Expr.BinaryOp(expr.idx, BinaryOpKind.Add, [op0, op1], expr.signed, bits=expr.bits, **expr.tags)
         for a, b in ((op0, op1), (op1, op0)):
             matched, new_expr = self._match_signed_division_add_operands(a, b)
             if matched:

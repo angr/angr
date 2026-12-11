@@ -32,6 +32,7 @@ from angr.ailment.block_walker import AILBlockRewriter, AILBlockViewer
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Const,
     Convert,
     Expression,
@@ -39,6 +40,7 @@ from angr.ailment.expression import (
     Phi,
     Tmp,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
 )
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label, NoOp, Store
@@ -104,7 +106,7 @@ def _vvars_in(expr: Expression, tmps: Mapping[int, Expression]) -> list[VirtualV
             src = tmps.get(e.tmp_idx)
             if src is not None:
                 work.append(src)
-        elif isinstance(e, BinaryOp) and e.op in ("Add", "Sub"):
+        elif isinstance(e, BinaryOp) and e.op in (BinaryOpKind.Add, BinaryOpKind.Sub):
             work.extend(e.operands)
     return out
 
@@ -127,7 +129,7 @@ def _stack_reads(expr: Expression, tmps: Mapping[int, Expression]) -> list[Virtu
             work.extend(e.operands)
         elif isinstance(e, UnaryOp):
             # a reference is an address, not a read
-            if e.op != "Reference":
+            if e.op != UnaryOpKind.Reference:
                 work.append(e.operand)
         elif isinstance(e, Convert):
             work.append(e.operand)
@@ -141,8 +143,8 @@ def _is_affine_step(expr: Expression) -> bool:
     if isinstance(expr, (VirtualVariable, Tmp, Const)):
         return True
     if isinstance(expr, BinaryOp):
-        return expr.op in ("Add", "Sub")
-    return isinstance(expr, UnaryOp) and expr.op == "Reference"
+        return expr.op in (BinaryOpKind.Add, BinaryOpKind.Sub)
+    return isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Reference
 
 
 class _Sum:
@@ -205,17 +207,21 @@ class _GraphSelectFolder:
         elif (
             isinstance(expr, BinaryOp) and len(expr.operands) == 2 and all(op.bits == expr.bits for op in expr.operands)
         ):
-            if expr.op == "Add":
+            if expr.op == BinaryOpKind.Add:
                 s.add(self._flatten(expr.operands[0], tmps))
                 s.add(self._flatten(expr.operands[1], tmps))
                 return s
-            if expr.op == "Sub" and isinstance(expr.operands[1], Const) and isinstance(expr.operands[1].value, int):
+            if (
+                expr.op == BinaryOpKind.Sub
+                and isinstance(expr.operands[1], Const)
+                and isinstance(expr.operands[1].value, int)
+            ):
                 s.add(self._flatten(expr.operands[0], tmps))
                 s.const = (s.const - expr.operands[1].value_int) & ((1 << expr.bits) - 1)
                 return s
         elif (
             isinstance(expr, UnaryOp)
-            and expr.op == "Reference"
+            and expr.op == UnaryOpKind.Reference
             and isinstance(expr.operand, VirtualVariable)
             and expr.operand.was_stack
         ):
@@ -246,7 +252,7 @@ class _GraphSelectFolder:
                 src = d[1].get(e.tmp_idx)
                 if src is not None:
                     work.append(src)
-            elif isinstance(e, BinaryOp) and e.op in ("Add", "Sub"):
+            elif isinstance(e, BinaryOp) and e.op in (BinaryOpKind.Add, BinaryOpKind.Sub):
                 work.extend(e.operands)
         return out
 
@@ -423,7 +429,11 @@ class _GraphSelectFolder:
             for v in slots
         ]
         cond = BinaryOp(
-            self.manager.next_atom(), "CmpEQ", [sel, Const(self.manager.next_atom(), 0, sel.bits)], False, bits=1
+            self.manager.next_atom(),
+            BinaryOpKind.CmpEQ,
+            [sel, Const(self.manager.next_atom(), 0, sel.bits)],
+            False,
+            bits=1,
         )
         return ITE(load.idx, cond, reads[0], reads[1], **load.tags)
 

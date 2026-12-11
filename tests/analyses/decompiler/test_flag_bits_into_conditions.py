@@ -11,7 +11,7 @@ import networkx
 import angr
 from angr import ailment
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, Convert, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, ConditionalJump, Return, Store
 from angr.analyses.decompiler.ail_simplifier import _possible_bits
 from angr.analyses.decompiler.presets.vm import vm_simplification_options
@@ -36,34 +36,34 @@ class TestFlagBitsIntoConditions(unittest.TestCase):
 
     def _flag(self, cond, shift):
         b = Convert(next(self.idx), 1, 64, False, cond)
-        return b if shift == 0 else self._op("Mul", b, self._c(1 << shift, 64), 64)
+        return b if shift == 0 else self._op(BinaryOpKind.Mul, b, self._c(1 << shift, 64), 64)
 
     def _flags(self):
         # build the rflags of `cmp x, 5` in the form that the ccall rewriter emits
-        diff = self._op("Sub", self.x, self._c(5, 32), 32)
-        low = self._op("Xor", Convert(next(self.idx), 32, 8, False, diff), self._c(0, 8), 8)
-        lookup = self._op("Shr", self._c(38505, 64), self._op("And", low, self._c(15, 8), 8), 64)
-        pf = self._op("Mul", self._op("And", lookup, self._c(1, 64), 64), self._c(4, 64), 64)
-        af = self._op("And", self._op("Xor", diff, self.x, 32), self._c(16, 32), 32)
+        diff = self._op(BinaryOpKind.Sub, self.x, self._c(5, 32), 32)
+        low = self._op(BinaryOpKind.Xor, Convert(next(self.idx), 32, 8, False, diff), self._c(0, 8), 8)
+        lookup = self._op(BinaryOpKind.Shr, self._c(38505, 64), self._op(BinaryOpKind.And, low, self._c(15, 8), 8), 64)
+        pf = self._op(BinaryOpKind.Mul, self._op(BinaryOpKind.And, lookup, self._c(1, 64), 64), self._c(4, 64), 64)
+        af = self._op(BinaryOpKind.And, self._op(BinaryOpKind.Xor, diff, self.x, 32), self._c(16, 32), 32)
         af = Convert(next(self.idx), 32, 64, False, af)
         terms = [
-            self._flag(self._op("CmpLT", self.x, self._c(5, 32), 1), 0),
+            self._flag(self._op(BinaryOpKind.CmpLT, self.x, self._c(5, 32), 1), 0),
             pf,
             af,
-            self._flag(self._op("CmpEQ", self.x, self._c(5, 32), 1), 6),
-            self._flag(self._op("CmpLT", diff, self._c(0, 32), 1), 7),
+            self._flag(self._op(BinaryOpKind.CmpEQ, self.x, self._c(5, 32), 1), 6),
+            self._flag(self._op(BinaryOpKind.CmpLT, diff, self._c(0, 32), 1), 7),
         ]
         value = terms[0]
         for t in terms[1:]:
-            value = self._op("Or", value, t, 64)
+            value = self._op(BinaryOpKind.Or, value, t, 64)
         return value
 
     def _cond(self, mask, vm_deobfuscation=True):
         flags = VirtualVariable(next(self.idx), 2, 64, VirtualVariableCategory.TMP, oident=2)
         use = lambda: VirtualVariable(next(self.idx), 2, 64, VirtualVariableCategory.TMP, oident=2)
         test = self._op(
-            "CmpEQ",
-            self._op("And", Convert(next(self.idx), 64, 32, False, use()), self._c(mask, 32), 32),
+            BinaryOpKind.CmpEQ,
+            self._op(BinaryOpKind.And, Convert(next(self.idx), 64, 32, False, use()), self._c(mask, 32), 32),
             self._c(0, 32),
             1,
         )
@@ -92,7 +92,7 @@ class TestFlagBitsIntoConditions(unittest.TestCase):
 
     def test_possible_bits_of_mul_by_zero(self):
         # a Mul by 0 is not a shift, because `bit_length() - 1` is -1
-        bits = _possible_bits(self._op("Mul", self.x, self._c(0, 32), 32))
+        bits = _possible_bits(self._op(BinaryOpKind.Mul, self.x, self._c(0, 32), 32))
         assert bits == 0xFFFFFFFF
 
     def test_zero_flag_test_reads_its_term(self):

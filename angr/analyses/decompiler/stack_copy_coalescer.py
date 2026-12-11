@@ -6,7 +6,7 @@ import networkx
 
 from angr.ailment import AILBlockRewriter
 from angr.ailment.block_walker import AILBlockViewer
-from angr.ailment.expression import Const, Phi, VirtualVariable
+from angr.ailment.expression import BinaryOpKind, Const, Phi, UnaryOpKind, VirtualVariable
 from angr.ailment.statement import Assignment, SideEffectStatement
 
 l = logging.getLogger(name=__name__)
@@ -73,7 +73,7 @@ class StackCopyCoalescer:
 
         class _Scan(AILBlockViewer):
             def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-                if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable):
+                if expr.op == UnaryOpKind.Reference and isinstance(expr.operand, VirtualVariable):
                     found.add(expr.operand.varid)
                 return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
@@ -103,9 +103,9 @@ class StackCopyCoalescer:
         if isinstance(expr, (Const, VirtualVariable)):
             return True
         op = getattr(expr, "op", None)
-        if op == "Reference":
+        if op == UnaryOpKind.Reference:
             return True
-        if op in ("Add", "Sub"):
+        if op in (BinaryOpKind.Add, BinaryOpKind.Sub):
             # A constant displacement keeps the location fixed. Two unknown terms do not.
             non_const = [o for o in expr.operands if not isinstance(o, Const)]
             if len(non_const) <= 1:
@@ -116,7 +116,7 @@ class StackCopyCoalescer:
     def _mentions_reference(cls, expr, depth: int = 0) -> bool:
         if depth > 16 or expr is None:
             return False
-        if getattr(expr, "op", None) == "Reference":
+        if getattr(expr, "op", None) == UnaryOpKind.Reference:
             return True
         operands = getattr(expr, "operands", None)
         if operands is None:
@@ -302,7 +302,7 @@ class StackCopyCoalescer:
         class _Rewrite(AILBlockRewriter):
             def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
                 # `Reference(v)` is the address of the slot of v, so we do not substitute inside a Reference
-                if expr.op == "Reference":
+                if expr.op == UnaryOpKind.Reference:
                     return expr
                 return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
 

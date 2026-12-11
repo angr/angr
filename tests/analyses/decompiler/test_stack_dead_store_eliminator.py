@@ -13,12 +13,14 @@ from angr import ailment
 from angr.ailment.block import Block
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Insert,
     Load,
     StackBaseOffset,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -79,7 +81,7 @@ class TestFrameRegisterRewrite(unittest.TestCase):
             Assignment(
                 m.next_atom(),
                 sp(2),
-                BinaryOp(m.next_atom(), "Sub", [sp(1), const(224)], False, bits=64),
+                BinaryOp(m.next_atom(), BinaryOpKind.Sub, [sp(1), const(224)], False, bits=64),
                 ins_addr=0x1000,
             ),
             Store(m.next_atom(), sp(2), const(1), 8, arch.memory_endness, ins_addr=0x1004),
@@ -129,7 +131,7 @@ class TestForwardingThroughFrameSlots(unittest.TestCase):
         return Load(self.m.next_atom(), addr, 4, self.arch.memory_endness)
 
     def add(self, a, b):
-        return BinaryOp(self.m.next_atom(), "Add", [a, b], False, bits=32)
+        return BinaryOp(self.m.next_atom(), BinaryOpKind.Add, [a, b], False, bits=32)
 
     def run_graph(self, *blocks):
         graph = networkx.DiGraph()
@@ -285,7 +287,7 @@ class TestNegatedFrameValues(unittest.TestCase):
         return BinaryOp(self.m.next_atom(), op, [a, b], False, bits=64)
 
     def bnot(self, a):
-        return UnaryOp(self.m.next_atom(), "BitwiseNeg", a, bits=64)
+        return UnaryOp(self.m.next_atom(), UnaryOpKind.BitwiseNeg, a, bits=64)
 
     def read(self, off, ins):
         dst = VirtualVariable(self.m.next_atom(), 9, 64, VirtualVariableCategory.REGISTER, oident=16)
@@ -304,19 +306,19 @@ class TestNegatedFrameValues(unittest.TestCase):
             self.store(self.sbo(-8), self.sbo(0), 0x1000),
             self.store(
                 self.sbo(-16),
-                self.binop("And", self.bnot(self.load(self.sbo(-8))), self.bnot(self.load(self.sbo(-8)))),
+                self.binop(BinaryOpKind.And, self.bnot(self.load(self.sbo(-8))), self.bnot(self.load(self.sbo(-8)))),
                 0x1004,
             ),
-            self.store(self.sbo(-8), self.binop("Add", self.load(self.sbo(-16)), self.const(56)), 0x1008),
+            self.store(self.sbo(-8), self.binop(BinaryOpKind.Add, self.load(self.sbo(-16)), self.const(56)), 0x1008),
             self.store(
                 self.sbo(-8),
-                self.binop("Or", self.bnot(self.load(self.sbo(-8))), self.bnot(self.load(self.sbo(-8)))),
+                self.binop(BinaryOpKind.Or, self.bnot(self.load(self.sbo(-8))), self.bnot(self.load(self.sbo(-8)))),
                 0x100C,
             ),
         ]
 
     def test_not_add_not_through_slots_is_a_frame_address(self):
-        use = self.store(self.binop("Sub", self.load(self.sbo(-8)), self.const(8)), self.const(0), 0x1010)
+        use = self.store(self.binop(BinaryOpKind.Sub, self.load(self.sbo(-8)), self.const(8)), self.const(0), 0x1010)
         block = self.run_block(*self.vm_sp_prologue(), use, self.read(-64, 0x1014))
         addr = next(st.addr for st in block.statements if isinstance(st, Store) and st.tags.get("ins_addr") == 0x1010)
         assert isinstance(addr, StackBaseOffset) and addr.offset == -64, addr
@@ -331,9 +333,9 @@ class TestNegatedFrameValues(unittest.TestCase):
 
     def test_and_of_different_values_does_not_resolve(self):
         sdse = StackDeadStoreEliminator(self.arch, networkx.DiGraph(), ail_manager=self.m)
-        expr = self.binop("And", self.bnot(self.sbo(-8)), self.bnot(self.sbo(-16)))
+        expr = self.binop(BinaryOpKind.And, self.bnot(self.sbo(-8)), self.bnot(self.sbo(-16)))
         assert sdse.resolve_value(expr) is None
-        twice = self.bnot(self.binop("Add", self.bnot(self.sbo(-8)), self.const(56)))
+        twice = self.bnot(self.binop(BinaryOpKind.Add, self.bnot(self.sbo(-8)), self.const(56)))
         assert [(a.base, a.offset) for a in sdse.resolve(twice)] == [("sp", -64)]
         assert sdse.resolve(self.bnot(self.sbo(-8))) is None
 
@@ -370,18 +372,24 @@ class TestStackPointerAfterCall(unittest.TestCase):
             14,
             statements=[
                 Assignment(
-                    self.m.next_atom(), self.sp(2), self.binop("Sub", self.sp0, self.const(frame)), ins_addr=0x1000
+                    self.m.next_atom(),
+                    self.sp(2),
+                    self.binop(BinaryOpKind.Sub, self.sp0, self.const(frame)),
+                    ins_addr=0x1000,
                 ),
                 Store(
                     self.m.next_atom(),
-                    self.binop("Add", self.sp(2), self.const(store_at)),
+                    self.binop(BinaryOpKind.Add, self.sp(2), self.const(store_at)),
                     self.const(1),
                     n,
                     self.arch.memory_endness,
                     ins_addr=0x1004,
                 ),
                 Assignment(
-                    self.m.next_atom(), self.sp(3), self.binop("Sub", self.sp(2), self.const(n)), ins_addr=self.CALL
+                    self.m.next_atom(),
+                    self.sp(3),
+                    self.binop(BinaryOpKind.Sub, self.sp(2), self.const(n)),
+                    ins_addr=self.CALL,
                 ),
                 *extra,
                 SideEffectStatement(
@@ -390,7 +398,12 @@ class TestStackPointerAfterCall(unittest.TestCase):
             ],
         )
         dst = VirtualVariable(self.m.next_atom(), 9, self.bits, VirtualVariableCategory.REGISTER, oident=0)
-        load = Load(self.m.next_atom(), self.binop("Add", self.sp(3), self.const(read_at)), n, self.arch.memory_endness)
+        load = Load(
+            self.m.next_atom(),
+            self.binop(BinaryOpKind.Add, self.sp(3), self.const(read_at)),
+            n,
+            self.arch.memory_endness,
+        )
         b = Block(0x100E, 5, statements=[Assignment(self.m.next_atom(), dst, load, ins_addr=0x100E)])
         graph = networkx.DiGraph()
         graph.add_edge(a, b)
@@ -465,7 +478,9 @@ class TestLoopCarriedFramePointer(unittest.TestCase):
     def run_loop(self, step_back, body=()):
         """``sp2 = sp0 - 32``; loop: ``sp3 = phi(sp2, sp5); <body>; sp4 = sp3 + 8; sp5 = sp4 - step_back``"""
         a = Block(
-            0x1000, 4, statements=[self.assign(self.sp(2), self.binop("Sub", self.sp(1), self.const(32)), 0x1000)]
+            0x1000,
+            4,
+            statements=[self.assign(self.sp(2), self.binop(BinaryOpKind.Sub, self.sp(1), self.const(32)), 0x1000)],
         )
         phi = ailment.expression.Phi(self.m.next_atom(), 64, [((0x1000, 0), self.sp(2)), ((0x2000, 0), self.sp(5))])
         b = Block(
@@ -474,8 +489,8 @@ class TestLoopCarriedFramePointer(unittest.TestCase):
             statements=[
                 self.assign(self.sp(3), phi, 0x2000),
                 *body,
-                self.assign(self.sp(4), self.binop("Add", self.sp(3), self.const(8)), 0x2008),
-                self.assign(self.sp(5), self.binop("Sub", self.sp(4), self.const(step_back)), 0x200C),
+                self.assign(self.sp(4), self.binop(BinaryOpKind.Add, self.sp(3), self.const(8)), 0x2008),
+                self.assign(self.sp(5), self.binop(BinaryOpKind.Sub, self.sp(4), self.const(step_back)), 0x200C),
             ],
         )
         c = Block(0x3000, 1, statements=[])
@@ -496,8 +511,8 @@ class TestLoopCarriedFramePointer(unittest.TestCase):
         assert 3 not in sdse._vvar_addr and 5 not in sdse._vvar_addr
 
     def test_overwritten_junk_in_the_loop_is_removed(self):
-        junk = self.store(self.binop("Sub", self.sp(3), self.const(8)), 1, 0x2004)
-        again = self.store(self.binop("Sub", self.sp(3), self.const(8)), 2, 0x2006)
+        junk = self.store(self.binop(BinaryOpKind.Sub, self.sp(3), self.const(8)), 1, 0x2004)
+        again = self.store(self.binop(BinaryOpKind.Sub, self.sp(3), self.const(8)), 2, 0x2006)
         sdse, b = self.run_loop(8, body=(junk, again))
         assert junk not in b.statements and again not in b.statements, b.statements
         assert sdse.removed == 2
@@ -524,7 +539,7 @@ class TestLivenessWithUnplacedLoads(unittest.TestCase):
     def unplaced_read(self, ins):
         # `sp - 64 + idx` with an unbounded idx is on the frame, but it can be anywhere on the frame
         idx = VirtualVariable(self.m.next_atom(), 7, 64, VirtualVariableCategory.REGISTER, oident=16)
-        addr = BinaryOp(self.m.next_atom(), "Add", [self.sbo(-64), idx], False, bits=64)
+        addr = BinaryOp(self.m.next_atom(), BinaryOpKind.Add, [self.sbo(-64), idx], False, bits=64)
         dst = VirtualVariable(self.m.next_atom(), 9, 64, VirtualVariableCategory.REGISTER, oident=24)
         return Assignment(
             self.m.next_atom(), dst, Load(self.m.next_atom(), addr, 8, self.arch.memory_endness), ins_addr=ins
@@ -632,7 +647,7 @@ class TestEscapedFrameAddress(unittest.TestCase):
         neighbour = self.store(self.sbo(-0x38), self.const(5), 0x1004)
         # `*(*(0x600000) + 8)` reads the neighbouring slot through the escaped pointer
         ptr = Load(self.m.next_atom(), self.const(0x600000), 8, self.arch.memory_endness)
-        addr = BinaryOp(self.m.next_atom(), "Add", [ptr, self.const(8)], False, bits=64)
+        addr = BinaryOp(self.m.next_atom(), BinaryOpKind.Add, [ptr, self.const(8)], False, bits=64)
         dst = VirtualVariable(self.m.next_atom(), 9, 64, VirtualVariableCategory.REGISTER, oident=16)
         read = Assignment(
             self.m.next_atom(), dst, Load(self.m.next_atom(), addr, 8, self.arch.memory_endness), ins_addr=0x1008
@@ -666,8 +681,8 @@ class TestAlignedFrame(unittest.TestCase):
         return BinaryOp(self.m.next_atom(), op, [a, b], False, bits=64)
 
     def aligned(self, off, d=0):
-        a = self.binop("And", self.sbo(off), self.const(0xFFFF_FFFF_FFFF_FFF0))
-        return self.binop("Add", a, self.const(d)) if d else a
+        a = self.binop(BinaryOpKind.And, self.sbo(off), self.const(0xFFFF_FFFF_FFFF_FFF0))
+        return self.binop(BinaryOpKind.Add, a, self.const(d)) if d else a
 
     def store(self, addr, value, ins):
         return Store(self.m.next_atom(), addr, self.const(value), 8, self.arch.memory_endness, ins_addr=ins)
@@ -725,7 +740,7 @@ class TestAlignedFrame(unittest.TestCase):
         opt = TidyStackAddrExactAlignment(project, None, self.m)
         folded = opt.optimize(self.aligned(-36))
         assert isinstance(folded, StackBaseOffset) and folded.offset == -48
-        wide = self.binop("And", self.sbo(-36), self.const(0xFFFF_FFFF_FFFE_0000))
+        wide = self.binop(BinaryOpKind.And, self.sbo(-36), self.const(0xFFFF_FFFF_FFFE_0000))
         assert opt.optimize(wide) is None
 
 

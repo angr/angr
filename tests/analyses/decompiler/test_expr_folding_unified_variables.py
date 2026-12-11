@@ -7,7 +7,17 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 import unittest
 
 from angr.ailment import Block
-from angr.ailment.expression import BinaryOp, Call, Const, Load, UnaryOp, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import (
+    BinaryOp,
+    BinaryOpKind,
+    Call,
+    Const,
+    Load,
+    UnaryOp,
+    UnaryOpKind,
+    VirtualVariable,
+    VirtualVariableCategory,
+)
 from angr.ailment.statement import Assignment, SideEffectStatement, Store
 from angr.analyses.decompiler.region_simplifiers.expr_folding import InterferenceChecker
 from angr.analyses.decompiler.structurer_nodes import ConditionNode, LoopNode, SequenceNode
@@ -34,7 +44,7 @@ def _interfered(
     block_stmts = []
     for dst, src in stmts:
         if isinstance(src, tuple):
-            src_expr = BinaryOp(next(idx), "Add", [vv(src[0]), vv(src[1])], False, bits=32)
+            src_expr = BinaryOp(next(idx), BinaryOpKind.Add, [vv(src[0]), vv(src[1])], False, bits=32)
         else:
             src_expr = vv(src)
         block_stmts.append(Assignment(next(idx), vv(dst), src_expr))
@@ -102,7 +112,7 @@ def _loop_interfered(
         return Call(next(idx), name, args=[], bits=64)
 
     def cmp(vid):
-        return BinaryOp(next(idx), "CmpNE", [vv(vid), Const(next(idx), 0, 64)], False, bits=1)
+        return BinaryOp(next(idx), BinaryOpKind.CmpNE, [vv(vid), Const(next(idx), 0, 64)], False, bits=1)
 
     def stack_vv():
         return VirtualVariable(next(idx), 20, 64, VirtualVariableCategory.STACK, oident=-0x10)
@@ -112,7 +122,7 @@ def _loop_interfered(
         "load": lambda: Load(next(idx), vv(1), 8, "Iend_LE"),
         "call": lambda: call("f"),
         "stack": stack_vv,
-        "stack-addr": lambda: UnaryOp(next(idx), "Reference", stack_vv(), bits=64),
+        "stack-addr": lambda: UnaryOp(next(idx), UnaryOpKind.Reference, stack_vv(), bits=64),
     }
     def_stmt = Assignment(next(idx), vv(10), src[definition]())
 
@@ -123,7 +133,7 @@ def _loop_interfered(
         elif item == "store":
             stmt = Store(next(idx), vv(3), Const(next(idx), 0, 64), 8, "Iend_LE")
         elif item == "if-call":
-            cond = BinaryOp(next(idx), "CmpNE", [call("g"), Const(next(idx), 0, 64)], False, bits=1)
+            cond = BinaryOp(next(idx), BinaryOpKind.CmpNE, [call("g"), Const(next(idx), 0, 64)], False, bits=1)
             body_nodes.append(ConditionNode(0x3000, None, cond, Block(0x3000, 1, statements=[])))
             continue
         else:

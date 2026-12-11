@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from angr.ailment import Expr
-from angr.ailment.expression import Call, Convert, VirtualVariable
+from angr.ailment.expression import BinaryOpKind, Call, Convert, VirtualVariable
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.analyses.decompiler.x87_fsw import evaluate_over_fsw, fsw_predicate
 from angr.engines.vex.claripy.ccall import data
@@ -312,7 +312,7 @@ class X86CCallRewriter(CCallRewriterBase):
                         )
                         cmp = Expr.BinaryOp(
                             ccall.idx,
-                            "CmpEQ",
+                            BinaryOpKind.CmpEQ,
                             (dep_1, Expr.Const(self.ail_manager.next_atom(), 0, dep_1.bits, **ccall.tags)),
                             False,
                             bits=1,
