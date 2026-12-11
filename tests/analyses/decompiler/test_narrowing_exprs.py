@@ -35,6 +35,26 @@ l = logging.getLogger(__name__)
 
 
 class TestNarrowingExpressions(unittest.TestCase):
+    def test_masked_scalar_effective_bit_size(self):
+        # masked_scale multiplies only when bit 0 of its flag word is set: the flag is moved into an AVX-512 opmask,
+        # a one-bit use of the register. Narrowing that use to zero bytes made the condition test the whole low byte.
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "maskscale.o")
+        project = angr.Project(bin_path, auto_load_libs=False)
+        cfg = project.analyses.CFGFast(normalize=True)
+        function = cfg.kb.functions.function(name="masked_scale")
+
+        assert function is not None
+        decompiler = project.analyses.Decompiler(
+            function,
+            cfg=cfg.model,
+            fail_fast=True,  # pyright: ignore[reportCallIssue]
+        )
+        assert decompiler.codegen is not None
+        text = decompiler.codegen.text
+        assert text
+        assert "a0 & 1" in text, text
+        assert "(char)a0" not in text, text
+
     def test_effective_bit_size_rounds_up_to_bytes(self):
         bin_path = os.path.join(test_location, "x86_64", "true")
         project = angr.Project(bin_path, auto_load_libs=False)
