@@ -2155,7 +2155,7 @@ macro shiftresultflags(result,count) {
  
  local newPF = ((popcount(result & 0xff) & 1:1) == 0);
  PF = (!notzero & PF) | (notzero & newPF);
- # AF not implemented
+ AF = !notzero & AF;
 }
 
 macro subflags(op1,op2) {
