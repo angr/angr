@@ -1066,8 +1066,18 @@ impl WinVm {
 #[pymethods]
 impl WinVm {
     #[new]
-    #[pyo3(signature = (is_64bit, processors_path, enable_jit=true))]
-    pub fn new(is_64bit: bool, processors_path: String, enable_jit: bool) -> PyResult<Self> {
+    #[pyo3(signature = (ldefs_path, language_id, enable_jit=true))]
+    pub fn new(ldefs_path: String, language_id: String, enable_jit: bool) -> PyResult<Self> {
+        // The third field of a language id is the size of the language in bits
+        let is_64bit = match language_id.split(':').nth(2) {
+            Some("64") => true,
+            Some("32") => false,
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "{language_id} is not a 32-bit or 64-bit language"
+                )));
+            }
+        };
         let triple = if is_64bit { "x86_64-none" } else { "i686-none" };
         let mut config = icicle_vm::cpu::Config::from_target_triple(triple);
         config.shadow_stack = icicle_vm::cpu::ShadowStackState::Disabled;
@@ -1075,8 +1085,9 @@ impl WinVm {
         let optimize = std::env::var_os("ANGR_WINEMU_LIFT_OPT").is_some();
         config.optimize_block = optimize;
         config.optimize_instructions = optimize;
-        let mut vm = icicle_vm::build_with_path(&config, &PathBuf::from(processors_path))
-            .map_err(|e| PyRuntimeError::new_err(format!("Failed to build VM: {e}")))?;
+        let mut vm =
+            icicle_vm::build_with_language(&config, &PathBuf::from(ldefs_path), &language_id)
+                .map_err(|e| PyRuntimeError::new_err(format!("Failed to build VM: {e}")))?;
 
         // recompilation of the whole cache builds functions that are too large for cranelift on
         // protector code, so we disable recompilation
