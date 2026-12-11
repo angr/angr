@@ -6000,22 +6000,18 @@ define pcodeop fpatan;
     fpop(); 
 }
 
+define pcodeop fprem;
+define pcodeop fprem1;
 :FPREM          is vexMode=0 & byte=0xD9; byte=0xF8
 {
     FPUInstructionPointer = inst_start;
-    local tmp = ST0 f/ ST1;
-    tmp = trunc(tmp);
-    tmp = tmp f* ST1;
-    ST0 = ST0 f- tmp;
+    ST0 = fprem(ST0, ST1);
 }
 
 :FPREM1         is vexMode=0 & byte=0xD9; byte=0xF5
 {
     FPUInstructionPointer = inst_start;
-    local tmp = ST0 f/ ST1;
-    tmp = round(tmp);
-    tmp = tmp f* ST1;
-    ST0 = ST0 f- tmp;
+    ST0 = fprem1(ST0, ST1);
 }
 
 define pcodeop fptan;
