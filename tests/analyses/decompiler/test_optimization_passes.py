@@ -32,6 +32,7 @@ from angr.analyses.decompiler.optimization_passes import (
     ITERegionConverter,
     ReturnDeduplicator,
 )
+from angr.analyses.decompiler.region_simplifiers.if_ import IfSimplifier
 from angr.analyses.decompiler.structurer_nodes import ConditionNode, SequenceNode
 from tests.common import bin_location
 
@@ -335,6 +336,39 @@ class TestConditionalJumpWithNonConstTarget(unittest.TestCase):
 
     def test_return_deduplicator_skips_non_const_target(self):
         self._run_pass(ReturnDeduplicator)
+
+    def test_if_simplifier_skips_non_const_false_target(self):
+        cond = c(1)
+        false_target = VirtualVariable(0, 1, 32, VirtualVariableCategory.REGISTER, oident=68)
+        jump = ConditionalJump(1, cond, c(self.HEAD), false_target)
+        head = Block(self.HEAD, 4, statements=[jump])
+        successor = ConditionNode(
+            self.THEN,
+            None,
+            cond,
+            Block(self.THEN, 4, statements=[Return(2, [])]),
+            Block(self.TAIL, 4, statements=[Return(3, [])]),
+        )
+
+        IfSimplifier(SequenceNode(self.HEAD, nodes=[head, successor]))
+
+        assert head.statements == [jump]
+
+    def test_if_simplifier_removes_matching_const_false_target(self):
+        cond = c(1)
+        jump = ConditionalJump(1, cond, c(self.HEAD), c(self.TAIL))
+        head = Block(self.HEAD, 4, statements=[jump])
+        successor = ConditionNode(
+            self.THEN,
+            None,
+            cond,
+            Block(self.THEN, 4, statements=[Return(2, [])]),
+            Block(self.TAIL, 4, statements=[Return(3, [])]),
+        )
+
+        IfSimplifier(SequenceNode(self.HEAD, nodes=[head, successor]))
+
+        assert not head.statements
 
 
 if __name__ == "__main__":

@@ -116,7 +116,7 @@ class IfSimplifier(SequenceWalker):
                         )
                     )
                     or (
-                        cond_stmt.false_target is not None
+                        isinstance(cond_stmt.false_target, ailment.Expr.Const)
                         and (
                             (
                                 successor.false_node is not None
