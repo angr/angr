@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from angr.ailment.expression import (
+    FLOAT_OPS,
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Const,
     Convert,
     Expression,
@@ -10,6 +12,7 @@ from angr.ailment.expression import (
     Insert,
     Load,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
 )
 from angr.utils.ail import is_side_effect_free
@@ -53,9 +56,26 @@ def _const_ite(expr: Expression) -> tuple[Expression, int, int] | None:
     return None
 
 
-_COMMUTATIVE = frozenset({"Add", "Mul", "And", "Or", "Xor", "CmpEQ", "CmpNE", "LogicalAnd", "LogicalOr"})
+_COMMUTATIVE = frozenset(
+    {
+        BinaryOpKind.Add,
+        BinaryOpKind.Mul,
+        BinaryOpKind.And,
+        BinaryOpKind.Or,
+        BinaryOpKind.Xor,
+        BinaryOpKind.CmpEQ,
+        BinaryOpKind.CmpNE,
+        BinaryOpKind.LogicalAnd,
+        BinaryOpKind.LogicalOr,
+    }
+)
 # the comparison operator to use after we swap the two operands
-_SWAPPED_CMP = {"CmpLT": "CmpGT", "CmpGT": "CmpLT", "CmpLE": "CmpGE", "CmpGE": "CmpLE"}
+_SWAPPED_CMP = {
+    BinaryOpKind.CmpLT: BinaryOpKind.CmpGT,
+    BinaryOpKind.CmpGT: BinaryOpKind.CmpLT,
+    BinaryOpKind.CmpLE: BinaryOpKind.CmpGE,
+    BinaryOpKind.CmpGE: BinaryOpKind.CmpLE,
+}
 
 
 def same_value(a: Expression, b: Expression, depth: int = 0) -> bool:
@@ -64,7 +84,7 @@ def same_value(a: Expression, b: Expression, depth: int = 0) -> bool:
         return True
     if depth > 8 or not (isinstance(a, BinaryOp) and isinstance(b, BinaryOp)) or a.bits != b.bits:
         return False
-    if a.signed != b.signed or a.floating_point or b.floating_point:
+    if a.signed != b.signed or a.op in FLOAT_OPS or b.op in FLOAT_OPS:
         return False
     a0, a1 = a.operands
     b0, b1 = b.operands
@@ -112,7 +132,7 @@ def _same_through_defs(a: Expression, b: Expression, reader: VVarDefReader, use_
         )
     if not (isinstance(a, BinaryOp) and isinstance(b, BinaryOp)):
         return False
-    if a.signed != b.signed or a.floating_point or b.floating_point or a.vector_count or b.vector_count:
+    if a.signed != b.signed or a.op in FLOAT_OPS or b.op in FLOAT_OPS or a.vector_count or b.vector_count:
         return False
     a0, a1 = a.operands
     b0, b1 = b.operands
@@ -136,13 +156,13 @@ class _FormulaBitReader(_BitReader):
 
     def _bit(self, expr: Expression, k: int) -> Expression | None:
         r = super()._bit(expr, k)
-        if r is None and k == 0 and isinstance(expr, BinaryOp) and expr.op in {"Add", "Sub"}:
+        if r is None and k == 0 and isinstance(expr, BinaryOp) and expr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}:
             # no carry or borrow reaches bit 0
             op0, op1 = expr.operands
-            if not (expr.floating_point or expr.vector_count) and op0.bits == op1.bits == expr.bits:
+            if not expr.vector_count and op0.bits == op1.bits == expr.bits:
                 a, b = self.bit(op0, 0), self.bit(op1, 0)
                 if a is not None and b is not None:
-                    r = self._join("CmpNE", a, b)
+                    r = self._join(BinaryOpKind.CmpNE, a, b)
         if r is not None and isinstance(expr, VirtualVariable) and not _pure_vvars(r, []):
             return None
         return r
@@ -152,15 +172,15 @@ class _FormulaBitReader(_BitReader):
         if r is not None or expr.bits == 1 or not 0 <= k < expr.bits:
             return r
         mask = Const(self.manager.next_atom(), 1 << k, expr.bits)
-        word = BinaryOp(self.manager.next_atom(), "And", [expr, mask], False, bits=expr.bits, **self.tags)
+        word = BinaryOp(self.manager.next_atom(), BinaryOpKind.And, [expr, mask], False, bits=expr.bits, **self.tags)
         zero = Const(self.manager.next_atom(), 0, expr.bits)
-        return BinaryOp(self.manager.next_atom(), "CmpNE", [word, zero], False, bits=1, **self.tags)
+        return BinaryOp(self.manager.next_atom(), BinaryOpKind.CmpNE, [word, zero], False, bits=1, **self.tags)
 
 
-_BOOL_CHAINS = {"LogicalAnd": "and", "LogicalOr": "or", "CmpNE": "xor"}
+_BOOL_CHAINS = {BinaryOpKind.LogicalAnd: "and", BinaryOpKind.LogicalOr: "or", BinaryOpKind.CmpNE: "xor"}
 
 
-def _bool_chain(expr: Expression, op: str, out: list[Expression]) -> None:
+def _bool_chain(expr: Expression, op: BinaryOpKind, out: list[Expression]) -> None:
     if isinstance(expr, BinaryOp) and expr.op == op and all(o.bits == 1 for o in expr.operands):
         for o in expr.operands:
             _bool_chain(o, op, out)
@@ -229,7 +249,7 @@ def _f_chain(kind: str, terms: list):
 
 
 def _formula(expr: Expression):
-    if isinstance(expr, UnaryOp) and expr.op == "Not":
+    if isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Not:
         return _f_not(_formula(expr.operand))
     if isinstance(expr, BinaryOp) and expr.op in _BOOL_CHAINS and all(o.bits == 1 for o in expr.operands):
         terms: list[Expression] = []
@@ -262,40 +282,45 @@ def same_bit_formula(a: Expression, b: Expression, manager, block_defs, reader: 
     return _same_formula(formulas[0], formulas[1])
 
 
-def _eval_binop(op: str, a: int, b: int, bits: int, signed: bool) -> tuple[int, int] | None:
+def _eval_binop(op: BinaryOpKind, a: int, b: int, bits: int, signed: bool) -> tuple[int, int] | None:
     """Evaluate a non-float binary operator on two constants. Return `(value, result bits)`."""
     m = _mask(bits)
     a &= m
     b &= m
-    if op == "Add":
+    if op == BinaryOpKind.Add:
         return (a + b) & m, bits
-    if op == "Sub":
+    if op == BinaryOpKind.Sub:
         return (a - b) & m, bits
-    if op == "Mul":
+    if op == BinaryOpKind.Mul:
         return (a * b) & m, bits
-    if op == "And":
+    if op == BinaryOpKind.And:
         return a & b, bits
-    if op == "Or":
+    if op == BinaryOpKind.Or:
         return a | b, bits
-    if op == "Xor":
+    if op == BinaryOpKind.Xor:
         return a ^ b, bits
-    if op == "Shl":
+    if op == BinaryOpKind.Shl:
         return (a << b) & m if b < bits else 0, bits
-    if op == "Shr":
+    if op == BinaryOpKind.Shr:
         return (a >> b) if b < bits else 0, bits
-    if op == "Sar":
+    if op == BinaryOpKind.Sar:
         sa = _signed(a, bits)
         return (sa >> min(b, bits - 1)) & m, bits
-    if op in {"Rol", "Ror"}:
+    if op in {BinaryOpKind.Rol, BinaryOpKind.Ror}:
         b %= bits
-        if op == "Ror":
+        if op == BinaryOpKind.Ror:
             b = (bits - b) % bits
         return ((a << b) | (a >> (bits - b))) & m, bits
-    if op in {"CmpEQ", "CmpNE"}:
-        return int((a == b) == (op == "CmpEQ")), 1
-    if op in {"CmpLT", "CmpLE", "CmpGT", "CmpGE"}:
+    if op in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE}:
+        return int((a == b) == (op == BinaryOpKind.CmpEQ)), 1
+    if op in {BinaryOpKind.CmpLT, BinaryOpKind.CmpLE, BinaryOpKind.CmpGT, BinaryOpKind.CmpGE}:
         x, y = (_signed(a, bits), _signed(b, bits)) if signed else (a, b)
-        result = {"CmpLT": x < y, "CmpLE": x <= y, "CmpGT": x > y, "CmpGE": x >= y}[op]
+        result = {
+            BinaryOpKind.CmpLT: x < y,
+            BinaryOpKind.CmpLE: x <= y,
+            BinaryOpKind.CmpGT: x > y,
+            BinaryOpKind.CmpGE: x >= y,
+        }[op]
         return int(result), 1
     return None
 
@@ -312,7 +337,7 @@ class DisjointAddToOr(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op != "Add" or expr.floating_point:
+        if expr.op != BinaryOpKind.Add:
             return None
         op0, op1 = expr.operands
         if op0.bits != expr.bits or op1.bits != expr.bits:
@@ -322,7 +347,7 @@ class DisjointAddToOr(PeepholeOptimizationExprBase):
             return None
         if bit_support(op0) & bit_support(op1) != 0:
             return None
-        return BinaryOp(expr.idx, "Or", [op0, op1], expr.signed, bits=expr.bits, **expr.tags)
+        return BinaryOp(expr.idx, BinaryOpKind.Or, [op0, op1], expr.signed, bits=expr.bits, **expr.tags)
 
 
 class BoolMulXor(PeepholeOptimizationExprBase):
@@ -336,15 +361,15 @@ class BoolMulXor(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op != "Xor":
+        if expr.op != BinaryOpKind.Xor:
             return None
         s0, s1 = _bool_times_const(expr.operands[0]), _bool_times_const(expr.operands[1])
         if s0 is None or s1 is None or s0[1] != s1[1] or expr.operands[0].bits != expr.bits:
             return None
-        cond = BinaryOp(self.manager.next_atom(), "Xor", [s0[0], s1[0]], False, bits=1)
+        cond = BinaryOp(self.manager.next_atom(), BinaryOpKind.Xor, [s0[0], s1[0]], False, bits=1)
         return BinaryOp(
             expr.idx,
-            "Mul",
+            BinaryOpKind.Mul,
             [
                 Convert(self.manager.next_atom(), 1, expr.bits, False, cond),
                 Const(self.manager.next_atom(), s0[1], expr.bits),
@@ -366,12 +391,12 @@ class MulPow2ShrCancel(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op != "Shr" or expr.floating_point:
+        if expr.op != BinaryOpKind.Shr:
             return None
         inner, amount = expr.operands
         if not (isinstance(amount, Const) and isinstance(amount.value, int)):
             return None
-        if not (isinstance(inner, BinaryOp) and inner.op == "Mul" and inner.bits == expr.bits):
+        if not (isinstance(inner, BinaryOp) and inner.op == BinaryOpKind.Mul and inner.bits == expr.bits):
             return None
         split = _pow2_operand(inner)
         if split is None or split[1] != amount.value_int:
@@ -394,7 +419,7 @@ class BoolPlusConstToITE(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op != "Add" or expr.floating_point:
+        if expr.op != BinaryOpKind.Add:
             return None
         for conv, const in (expr.operands, expr.operands[::-1]):
             if (
@@ -469,7 +494,7 @@ class ITEConstArms(PeepholeOptimizationExprBase):
         if (iftrue, iffalse) == (1, 0):
             return cond
         if (iftrue, iffalse) == (0, 1):
-            return UnaryOp(expr.idx, "Not", cond, bits=1, **expr.tags)
+            return UnaryOp(expr.idx, UnaryOpKind.Not, cond, bits=1, **expr.tags)
         return None
 
     def _select(self, expr: Expression, reader: VVarDefReader, use) -> tuple[Expression, int, int] | None:
@@ -496,12 +521,12 @@ class ITEConstArms(PeepholeOptimizationExprBase):
         )
 
     def _complement(self, cond: Expression) -> Expression | None:
-        if isinstance(cond, UnaryOp) and cond.op == "Not" and cond.operand.bits == 1:
+        if isinstance(cond, UnaryOp) and cond.op == UnaryOpKind.Not and cond.operand.bits == 1:
             return cond.operand
-        if isinstance(cond, BinaryOp) and cond.op in {"CmpEQ", "CmpNE"} and cond.bits == 1:
+        if isinstance(cond, BinaryOp) and cond.op in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE} and cond.bits == 1:
             return BinaryOp(
                 self.manager.next_atom(),
-                "CmpNE" if cond.op == "CmpEQ" else "CmpEQ",
+                BinaryOpKind.CmpNE if cond.op == BinaryOpKind.CmpEQ else BinaryOpKind.CmpEQ,
                 list(cond.operands),
                 cond.signed,
                 bits=cond.bits,
@@ -510,7 +535,7 @@ class ITEConstArms(PeepholeOptimizationExprBase):
         return None
 
     def _optimize_binop(self, expr: BinaryOp, reader: VVarDefReader, use, block_defs=None):
-        if expr.floating_point:
+        if expr.op in FLOAT_OPS:
             return None
         op0, op1 = expr.operands
         s0, s1 = self._select(op0, reader, use), self._select(op1, reader, use)
@@ -548,11 +573,11 @@ class ITEConstArms(PeepholeOptimizationExprBase):
         if split is None or expr.operand.bits != expr.bits:
             return None
         cond, a, b = split
-        if expr.op == "BitwiseNeg":
+        if expr.op == UnaryOpKind.BitwiseNeg:
             return self._ite(expr, cond, ~a, ~b, expr.bits)
-        if expr.op == "Neg":
+        if expr.op == UnaryOpKind.Neg:
             return self._ite(expr, cond, -a, -b, expr.bits)
-        if expr.op == "Not" and expr.bits == 1:
+        if expr.op == UnaryOpKind.Not and expr.bits == 1:
             return self._ite(expr, cond, int(not a), int(not b), 1)
         return None
 

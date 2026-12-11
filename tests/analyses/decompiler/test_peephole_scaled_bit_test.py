@@ -2,6 +2,8 @@
 # pylint:disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
+from angr.ailment.expression import BinaryOpKind, UnaryOpKind
+
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import unittest
@@ -41,13 +43,13 @@ class TestScaledBitTest(unittest.TestCase):
         return BinaryOp(self.m.next_atom(), op, [a, b], False, bits=bits or a.bits)
 
     def _neg(self, a):
-        return UnaryOp(self.m.next_atom(), "BitwiseNeg", a, bits=a.bits)
+        return UnaryOp(self.m.next_atom(), UnaryOpKind.BitwiseNeg, a, bits=a.bits)
 
     def _v(self, varid, bits=64):
         return VirtualVariable(self.m.next_atom(), varid, bits, VirtualVariableCategory.REGISTER, oident=16 + 8 * varid)
 
-    def _test(self, e, bit, op="CmpEQ"):
-        return self._bin(op, self._bin("And", self._c(1 << bit, e.bits), e), self._c(0, e.bits), bits=1)
+    def _test(self, e, bit, op=BinaryOpKind.CmpEQ):
+        return self._bin(op, self._bin(BinaryOpKind.And, self._c(1 << bit, e.bits), e), self._c(0, e.bits), bits=1)
 
     def _inline(self, e, defs):
         if isinstance(e, VirtualVariable):
@@ -66,7 +68,7 @@ class TestScaledBitTest(unittest.TestCase):
 
     def _base_bit(self, out):
         # return the base, the bit and the polarity of a canonical test
-        assert out.op in ("CmpEQ", "CmpNE") and out.operands[1].value_int == 0
+        assert out.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE) and out.operands[1].value_int == 0
         base, mask = out.operands[0].operands
         return base, mask.value_int.bit_length() - 1, out.op
 
@@ -75,22 +77,24 @@ class TestScaledBitTest(unittest.TestCase):
         # We test every bit of every 8-bit shape in both polarities. The solver checks all 256 values of x.
         shapes = [
             ("neg", lambda: self._neg(x)),
-            ("mul", lambda: self._bin("Mul", x, self._c(8, 8))),
-            ("mul commuted", lambda: self._bin("Mul", self._c(4, 8), x)),
-            ("shl", lambda: self._bin("Shl", x, self._c(3, 8))),
-            ("shr", lambda: self._bin("Shr", x, self._c(2, 8))),
-            ("and", lambda: self._bin("And", x, self._c(0xA5, 8))),
-            ("or", lambda: self._bin("Or", self._c(0xA5, 8), x)),
-            ("xor", lambda: self._bin("Xor", x, self._c(0xA5, 8))),
+            ("mul", lambda: self._bin(BinaryOpKind.Mul, x, self._c(8, 8))),
+            ("mul commuted", lambda: self._bin(BinaryOpKind.Mul, self._c(4, 8), x)),
+            ("shl", lambda: self._bin(BinaryOpKind.Shl, x, self._c(3, 8))),
+            ("shr", lambda: self._bin(BinaryOpKind.Shr, x, self._c(2, 8))),
+            ("and", lambda: self._bin(BinaryOpKind.And, x, self._c(0xA5, 8))),
+            ("or", lambda: self._bin(BinaryOpKind.Or, self._c(0xA5, 8), x)),
+            ("xor", lambda: self._bin(BinaryOpKind.Xor, x, self._c(0xA5, 8))),
             (
                 "nested",
-                lambda: self._neg(self._bin("Mul", self._neg(self._bin("Shr", x, self._c(1, 8))), self._c(8, 8))),
+                lambda: self._neg(
+                    self._bin(BinaryOpKind.Mul, self._neg(self._bin(BinaryOpKind.Shr, x, self._c(1, 8))), self._c(8, 8))
+                ),
             ),
         ]
         fired = set()
         for name, build in shapes:
             for bit in range(8):
-                for op in ("CmpEQ", "CmpNE"):
+                for op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE):
                     expr = self._test(build(), bit, op)
                     out = self.opt.optimize(expr)
                     if out is None:
@@ -102,11 +106,11 @@ class TestScaledBitTest(unittest.TestCase):
         assert fired == {name for name, _ in shapes}
         # We leave alone a bit that the shift moved out, a bit that the mask fixed, and a scale that is not a power
         # of two.
-        assert self.opt.optimize(self._test(self._bin("Mul", x, self._c(8, 8)), 1)) is None
-        assert self.opt.optimize(self._test(self._bin("Shr", x, self._c(2, 8)), 7)) is None
-        assert self.opt.optimize(self._test(self._bin("And", x, self._c(0xA5, 8)), 1)) is None
-        assert self.opt.optimize(self._test(self._bin("Or", x, self._c(0xA5, 8)), 0)) is None
-        assert self.opt.optimize(self._test(self._bin("Mul", x, self._c(6, 8)), 1)) is None
+        assert self.opt.optimize(self._test(self._bin(BinaryOpKind.Mul, x, self._c(8, 8)), 1)) is None
+        assert self.opt.optimize(self._test(self._bin(BinaryOpKind.Shr, x, self._c(2, 8)), 7)) is None
+        assert self.opt.optimize(self._test(self._bin(BinaryOpKind.And, x, self._c(0xA5, 8)), 1)) is None
+        assert self.opt.optimize(self._test(self._bin(BinaryOpKind.Or, x, self._c(0xA5, 8)), 0)) is None
+        assert self.opt.optimize(self._test(self._bin(BinaryOpKind.Mul, x, self._c(6, 8)), 1)) is None
         assert self.opt.optimize(self._test(x, 3)) is None
 
     def test_conversions(self):
@@ -123,7 +127,7 @@ class TestScaledBitTest(unittest.TestCase):
         # an extension bit is not a bit of the operand
         assert self.opt.optimize(self._test(Convert(self.m.next_atom(), 8, 32, True, x), 8)) is None
         y = self._v(2, 32)
-        expr = self._test(Convert(self.m.next_atom(), 32, 8, False, self._bin("Shr", y, self._c(20, 8))), 3)
+        expr = self._test(Convert(self.m.next_atom(), 32, 8, False, self._bin(BinaryOpKind.Shr, y, self._c(20, 8))), 3)
         out = self.opt.optimize(expr)
         assert self._base_bit(out)[0].likes(y) and self._base_bit(out)[1] == 23
         assert equivalent(expr, out)
@@ -132,13 +136,17 @@ class TestScaledBitTest(unittest.TestCase):
         # `v = s * 8;  w = ~v;  c1 = (v & 8) != 0;  c2 = (8 & ~w) == 0`
         # c1 and c2 are the same test.
         a, v, w = self._v(1), self._v(3), self._v(4)
-        s = self._bin("Add", self._bin("Shr", a, self._c(7, 8)), self._bin("Shr", a, self._c(11, 8)))
-        _, defs = self._graph([(v, self._bin("Mul", s, self._c(8))), (w, self._neg(v))])
+        s = self._bin(
+            BinaryOpKind.Add,
+            self._bin(BinaryOpKind.Shr, a, self._c(7, 8)),
+            self._bin(BinaryOpKind.Shr, a, self._c(11, 8)),
+        )
+        _, defs = self._graph([(v, self._bin(BinaryOpKind.Mul, s, self._c(8))), (w, self._neg(v))])
         bd = BlockDefs((), all_defs=defs)
-        c1 = self._bin("CmpEQ", self._bin("And", v, self._c(8)), self._c(0), bits=1)
+        c1 = self._bin(BinaryOpKind.CmpEQ, self._bin(BinaryOpKind.And, v, self._c(8)), self._c(0), bits=1)
         c2 = self._test(self._neg(w), 3)
         out = self.opt.optimize(c2, block_defs=bd)
-        assert out is not None and out.op == "CmpEQ"
+        assert out is not None and out.op == BinaryOpKind.CmpEQ
         # the base is v, and the computed s stays behind v
         base, bit, _ = self._base_bit(out)
         assert bit == 3 and base.likes(v)
@@ -147,11 +155,11 @@ class TestScaledBitTest(unittest.TestCase):
         # the two selects now fold
         ite = ITEConstArms(self.proj, self.proj.kb, self.m)
         sel = lambda c, t, f: ITE(self.m.next_atom(), c, self._c(t, 8), self._c(f, 8))
-        folded = ite.optimize(self._bin("Xor", sel(c1, 180, 131), sel(out, 81, 209)), block_defs=bd)
+        folded = ite.optimize(self._bin(BinaryOpKind.Xor, sel(c1, 180, 131), sel(out, 81, 209)), block_defs=bd)
         assert isinstance(folded, ITE) and (folded.iftrue.value_int, folded.iffalse.value_int) == (180 ^ 81, 131 ^ 209)
         # a copy of a copy is followed to the first variable
         x = self._v(5)
-        _, defs = self._graph([(v, self._bin("Shl", x, self._c(3, 8))), (w, self._neg(v))])
+        _, defs = self._graph([(v, self._bin(BinaryOpKind.Shl, x, self._c(3, 8))), (w, self._neg(v))])
         out = self.opt.optimize(c2, block_defs=BlockDefs((), all_defs=defs))
         assert self._base_bit(out)[0].likes(x) and self._base_bit(out)[1] == 0
         # without the definition the variable is the base
@@ -164,8 +172,8 @@ class TestScaledBitTest(unittest.TestCase):
         blk, defs = self._graph(
             [
                 (f, a),
-                (v, self._bin("Mul", f, self._c(8))),
-                (w, self._bin("Add", a, self._c(8))),
+                (v, self._bin(BinaryOpKind.Mul, f, self._c(8))),
+                (w, self._bin(BinaryOpKind.Add, a, self._c(8))),
             ]
         )
         bd = BlockDefs((), all_defs=defs)
@@ -179,7 +187,7 @@ class TestScaledBitTest(unittest.TestCase):
         assert out is not None and self._base_bit(out)[0].likes(f) and self._base_bit(out)[1] == 0
         # a definition that reads memory is not in the definitions at all
         m = self._v(5)
-        _, defs = self._graph([(m, self._bin("Mul", Load(self.m.next_atom(), a, 8, "Iend_LE"), self._c(8)))])
+        _, defs = self._graph([(m, self._bin(BinaryOpKind.Mul, Load(self.m.next_atom(), a, 8, "Iend_LE"), self._c(8)))])
         assert self.opt.optimize(self._test(m, 3), block_defs=BlockDefs((), all_defs=defs)) is None
 
 

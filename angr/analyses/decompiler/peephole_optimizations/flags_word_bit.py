@@ -1,7 +1,18 @@
 from __future__ import annotations
 
 from angr.ailment import AILBlockViewer
-from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Expression, UnaryOp, VirtualVariable
+from angr.ailment.expression import (
+    FLOAT_OPS,
+    ITE,
+    BinaryOp,
+    BinaryOpKind,
+    Const,
+    Convert,
+    Expression,
+    UnaryOp,
+    UnaryOpKind,
+    VirtualVariable,
+)
 
 from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .bool_scaled_mask import _int_const, _log2
@@ -21,7 +32,7 @@ class _FlagConsumerFinder(AILBlockViewer):
         return super()._handle_Convert(expr_idx, expr, stmt_idx, stmt, block)
 
     def _handle_BinaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-        if expr.op == "And" and expr.bits > 1 and any(_int_const(o) == 1 for o in expr.operands):
+        if expr.op == BinaryOpKind.And and expr.bits > 1 and any(_int_const(o) == 1 for o in expr.operands):
             self.found = True
         return super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
@@ -131,22 +142,22 @@ class _BitReader:
     def _not(self, b: Expression) -> Expression:
         if isinstance(b, Const):
             return self._const(1 - b.value_int)
-        if isinstance(b, UnaryOp) and b.op == "Not":
+        if isinstance(b, UnaryOp) and b.op == UnaryOpKind.Not:
             return b.operand
-        return UnaryOp(self.manager.next_atom(), "Not", b, bits=1, **self.tags)
+        return UnaryOp(self.manager.next_atom(), UnaryOpKind.Not, b, bits=1, **self.tags)
 
-    def _join(self, op: str, a: Expression, b: Expression) -> Expression:
+    def _join(self, op: BinaryOpKind, a: Expression, b: Expression) -> Expression:
         # `op` is LogicalAnd, LogicalOr or CmpNE, and CmpNE is the xor of two 1-bit values
         for x, y in ((a, b), (b, a)):
             if isinstance(x, Const):
                 one = x.value_int & 1
-                if op == "LogicalAnd":
+                if op == BinaryOpKind.LogicalAnd:
                     return y if one else x
-                if op == "LogicalOr":
+                if op == BinaryOpKind.LogicalOr:
                     return x if one else y
                 return self._not(y) if one else y
         if a.likes(b):
-            return self._const(0) if op == "CmpNE" else a
+            return self._const(0) if op == BinaryOpKind.CmpNE else a
         return BinaryOp(self.manager.next_atom(), op, [a, b], False, bits=1, **self.tags)
 
     def _known_bits(self, expr: Expression) -> tuple[int, int]:
@@ -188,10 +199,10 @@ class _BitReader:
             if expr.from_type != Convert.TYPE_INT or expr.to_type != Convert.TYPE_INT:
                 return None
             return self.bit(expr.operand, 0)
-        if isinstance(expr, UnaryOp) and expr.op == "Not":
+        if isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Not:
             r = self._flag(expr.operand)
             return None if r is None else self._not(r)
-        if isinstance(expr, BinaryOp) and expr.op in {"CmpEQ", "CmpNE"}:
+        if isinstance(expr, BinaryOp) and expr.op in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE}:
             op0, op1 = expr.operands
             if isinstance(op0, Const):
                 op0, op1 = op1, op0
@@ -203,7 +214,7 @@ class _BitReader:
                     r = self.bit(op0, j)
                     if r is None:
                         return None
-                    return r if expr.op == "CmpNE" else self._not(r)
+                    return r if expr.op == BinaryOpKind.CmpNE else self._not(r)
         return expr if self._copyable(expr) else None
 
     def _copyable(self, expr: Expression) -> bool:
@@ -238,7 +249,7 @@ class _BitReader:
             self.path.discard(expr.varid)
             return r
         if isinstance(expr, UnaryOp):
-            if expr.op != "BitwiseNeg" or expr.operand.bits != expr.bits:
+            if expr.op != UnaryOpKind.BitwiseNeg or expr.operand.bits != expr.bits:
                 return None
             r = self.bit(expr.operand, k)
             return None if r is None else self._not(r)
@@ -260,14 +271,14 @@ class _BitReader:
             if c is None:
                 return None
             return c if t.value_int else self._not(c)
-        if not isinstance(expr, BinaryOp) or expr.floating_point or expr.vector_count:
+        if not isinstance(expr, BinaryOp) or expr.op in FLOAT_OPS or expr.vector_count:
             return None
         op0, op1 = expr.operands
         op = expr.op
-        if op in {"Shl", "Shr", "Sar", "Mul"}:
+        if op in {BinaryOpKind.Shl, BinaryOpKind.Shr, BinaryOpKind.Sar, BinaryOpKind.Mul}:
             if op0.bits != expr.bits:
                 return None
-            if op == "Mul":
+            if op == BinaryOpKind.Mul:
                 j = _log2(_int_const(op1))
                 if j is None:
                     op0, j = op1, _log2(_int_const(op0))
@@ -275,27 +286,31 @@ class _BitReader:
                 j = _int_const(op1)
             if j is None or j < 0 or op0.bits != expr.bits:
                 return None
-            if op in {"Shl", "Mul"}:
+            if op in {BinaryOpKind.Shl, BinaryOpKind.Mul}:
                 return self.bit(op0, k - j) if k >= j else self._const(0)
             if k + j < expr.bits:
                 return self.bit(op0, k + j)
-            return self.bit(op0, expr.bits - 1) if op == "Sar" else self._const(0)
+            return self.bit(op0, expr.bits - 1) if op == BinaryOpKind.Sar else self._const(0)
         if op0.bits != expr.bits or op1.bits != expr.bits:
             return None
-        if op == "Add":
+        if op == BinaryOpKind.Add:
             # a sum of words that share no possibly-set bit equals the OR of the words
             z0, _ = self._known_bits(op0)
             z1, _ = self._known_bits(op1)
             if (z0 | z1) != (1 << expr.bits) - 1:
                 return None
-            op = "Or"
-        join = {"And": "LogicalAnd", "Or": "LogicalOr", "Xor": "CmpNE"}.get(op)
+            op = BinaryOpKind.Or
+        join = {
+            BinaryOpKind.And: BinaryOpKind.LogicalAnd,
+            BinaryOpKind.Or: BinaryOpKind.LogicalOr,
+            BinaryOpKind.Xor: BinaryOpKind.CmpNE,
+        }.get(op)
         if join is None:
             return None
         a = self.bit(op0, k)
         if a is None:
             return None
-        if isinstance(a, Const) and op != "Xor" and a.value_int == (op == "Or"):
+        if isinstance(a, Const) and op != BinaryOpKind.Xor and a.value_int == (op == BinaryOpKind.Or):
             return a
         b = self.bit(op1, k)
         if b is None:
@@ -325,7 +340,7 @@ class FlagsWordBitThroughVVar(PeepholeOptimizationExprBase):
         op0, op1 = expr.operands
         if isinstance(op0, Const):
             op0, op1 = op1, op0
-        if _int_const(op1) != 0 or not isinstance(op0, BinaryOp) or op0.op != "And" or op0.floating_point:
+        if _int_const(op1) != 0 or not isinstance(op0, BinaryOp) or op0.op != BinaryOpKind.And:
             return None
         word, mask_expr = op0.operands
         if isinstance(word, Const):
@@ -351,23 +366,23 @@ class FlagsWordBitThroughVVar(PeepholeOptimizationExprBase):
             if finder.found:
                 return None
             flags += not isinstance(b, Const)
-            any_flag = b if any_flag is None else reader._join("LogicalOr", any_flag, b)
+            any_flag = b if any_flag is None else reader._join(BinaryOpKind.LogicalOr, any_flag, b)
         if any_flag is None or reader.hops == 0 or flags < 2:
             # the single-bit case handles a single flag behind the mask
             return None
-        r = any_flag if expr.op == "CmpNE" else reader._not(any_flag)
+        r = any_flag if expr.op == BinaryOpKind.CmpNE else reader._not(any_flag)
         if expr.bits != 1:
             r = Convert(self.manager.next_atom(), 1, expr.bits, False, r, **expr.tags)
         return r
 
     @skip_side_effects
     def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
-        if expr.floating_point or block_defs is None or block_defs.all_defs is None:
+        if expr.op in FLOAT_OPS or block_defs is None or block_defs.all_defs is None:
             return None
-        if expr.op in {"CmpEQ", "CmpNE"}:
+        if expr.op in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE}:
             use = None if block is None or stmt_idx is None else (block, stmt_idx)
             return self._mask_test(expr, block_defs, use)
-        if expr.op != "And":
+        if expr.op != BinaryOpKind.And:
             return None
         op0, op1 = expr.operands
         if isinstance(op0, Const):
@@ -393,7 +408,7 @@ class FlagsWordBitThroughVVar(PeepholeOptimizationExprBase):
             return conv
         return BinaryOp(
             expr.idx,
-            "Mul",
+            BinaryOpKind.Mul,
             [conv, Const(self.manager.next_atom(), 1 << k, expr.bits)],
             False,
             bits=expr.bits,

@@ -2,6 +2,8 @@
 # pylint:disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
+from angr.ailment.expression import BinaryOpKind
+
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import unittest
@@ -27,7 +29,11 @@ def _eval(expr, r: int) -> int:
             v -= 1 << expr.from_bits
         return v & mask
     a, b = (_eval(op, r) for op in expr.operands)
-    return {"And": lambda: a & b, "CmpNE": lambda: int(a != b), "CmpEQ": lambda: int(a == b)}[expr.op]()
+    return {
+        BinaryOpKind.And: lambda: a & b,
+        BinaryOpKind.CmpNE: lambda: int(a != b),
+        BinaryOpKind.CmpEQ: lambda: int(a == b),
+    }[expr.op]()
 
 
 class TestRemoveRedundantBitmasksBool(unittest.TestCase):
@@ -39,13 +45,15 @@ class TestRemoveRedundantBitmasksBool(unittest.TestCase):
     def _masked(self, bits, mask, signed=False):
         cond = BinaryOp(
             self.m.next_atom(),
-            "CmpNE",
+            BinaryOpKind.CmpNE,
             [Register(self.m.next_atom(), 16, 8), Const(self.m.next_atom(), 0, 8)],
             False,
             bits=1,
         )
         conv = Convert(self.m.next_atom(), 1, bits, signed, cond)
-        return BinaryOp(self.m.next_atom(), "And", [conv, Const(self.m.next_atom(), mask, bits)], False, bits=bits)
+        return BinaryOp(
+            self.m.next_atom(), BinaryOpKind.And, [conv, Const(self.m.next_atom(), mask, bits)], False, bits=bits
+        )
 
     def test_masks_exhaustively(self):
         for bits in (8, 16, 32, 64):

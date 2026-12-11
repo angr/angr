@@ -1,6 +1,17 @@
 from __future__ import annotations
 
-from angr.ailment.expression import ITE, BinaryOp, Call, Const, Convert, DirtyExpression, Expression, UnaryOp
+from angr.ailment.expression import (
+    ITE,
+    BinaryOp,
+    BinaryOpKind,
+    Call,
+    Const,
+    Convert,
+    DirtyExpression,
+    Expression,
+    UnaryOp,
+    UnaryOpKind,
+)
 
 from .base import PeepholeOptimizationExprBase
 
@@ -10,7 +21,7 @@ _MAX_PURITY_DEPTH = 64
 
 def _const_operand(expr: Expression) -> tuple[Expression, int] | None:
     """For an And with one constant operand, return `(other operand, constant)`."""
-    if not isinstance(expr, BinaryOp) or expr.op != "And":
+    if not isinstance(expr, BinaryOp) or expr.op != BinaryOpKind.And:
         return None
     op0, op1 = expr.operands
     if isinstance(op1, Const) and isinstance(op1.value, int):
@@ -35,22 +46,22 @@ def bit_support(expr: Expression, depth: int = 0) -> int:
         return bit_support(expr.operand, depth + 1) & full
     if isinstance(expr, BinaryOp):
         op0, op1 = expr.operands
-        if expr.op == "And":
+        if expr.op == BinaryOpKind.And:
             return bit_support(op0, depth + 1) & bit_support(op1, depth + 1) & full
-        if expr.op in {"Or", "Xor"}:
+        if expr.op in {BinaryOpKind.Or, BinaryOpKind.Xor}:
             return (bit_support(op0, depth + 1) | bit_support(op1, depth + 1)) & full
-        if expr.op in {"Shl", "Shr"} and isinstance(op1, Const) and isinstance(op1.value, int):
+        if expr.op in {BinaryOpKind.Shl, BinaryOpKind.Shr} and isinstance(op1, Const) and isinstance(op1.value, int):
             amount = op1.value_int
             if amount >= expr.bits:
                 # out-of-range shift amounts are architecture-dependent, so we return all bits
                 return full
             base = bit_support(op0, depth + 1)
-            return ((base << amount) if expr.op == "Shl" else (base >> amount)) & full
-        if expr.op == "Mul":
+            return ((base << amount) if expr.op == BinaryOpKind.Shl else (base >> amount)) & full
+        if expr.op == BinaryOpKind.Mul:
             shift = _pow2_operand(expr)
             if shift is not None:
                 return (bit_support(shift[0], depth + 1) << shift[1]) & full
-        if expr.op == "Add":
+        if expr.op == BinaryOpKind.Add:
             s0, s1 = bit_support(op0, depth + 1), bit_support(op1, depth + 1)
             if s0 & s1 == 0:
                 # disjoint supports produce no carries
@@ -72,7 +83,7 @@ def _pow2_operand(expr: BinaryOp) -> tuple[Expression, int] | None:
 
 def _bool_times_const(expr: Expression) -> tuple[Expression, int] | None:
     """For `Conv(1->n, c) * K` in either order, return `(c, K)`."""
-    if not isinstance(expr, BinaryOp) or expr.op != "Mul":
+    if not isinstance(expr, BinaryOp) or expr.op != BinaryOpKind.Mul:
         return None
     for const, other in ((expr.operands[1], expr.operands[0]), (expr.operands[0], expr.operands[1])):
         if (
@@ -130,20 +141,24 @@ class AndMaskPruning(PeepholeOptimizationExprBase):
             base, inner_mask = inner_split
             return BinaryOp(
                 expr.idx,
-                "And",
+                BinaryOpKind.And,
                 [base, Const(self.manager.next_atom(), mask & inner_mask, expr.bits)],
                 expr.signed,
                 **expr.tags,
             )
 
-        if isinstance(inner, UnaryOp) and inner.op == "BitwiseNeg" and inner.bits == expr.bits:
+        if isinstance(inner, UnaryOp) and inner.op == UnaryOpKind.BitwiseNeg and inner.bits == expr.bits:
             return self._optimize_complement(expr, inner.operand, mask)
 
         pruned = self._prune(inner, mask)
         if pruned is None:
             return None
         return BinaryOp(
-            expr.idx, "And", [pruned, Const(self.manager.next_atom(), mask, expr.bits)], expr.signed, **expr.tags
+            expr.idx,
+            BinaryOpKind.And,
+            [pruned, Const(self.manager.next_atom(), mask, expr.bits)],
+            expr.signed,
+            **expr.tags,
         )
 
     def _optimize_complement(self, expr: BinaryOp, negated: Expression, mask: int) -> Expression | None:
@@ -157,7 +172,7 @@ class AndMaskPruning(PeepholeOptimizationExprBase):
         if split is not None and mask & ~split[1] == 0:
             # `mask & ~(bool * D)` with mask inside D, where the mask bits are set exactly when bool is 0
             cond, _ = split
-            if isinstance(cond, UnaryOp) and cond.op == "Not":
+            if isinstance(cond, UnaryOp) and cond.op == UnaryOpKind.Not:
                 # `!!y` is y only for a 1-bit y. A wider y is tested as `y != 0`.
                 inner = cond.operand
                 negated_cond = (
@@ -165,17 +180,17 @@ class AndMaskPruning(PeepholeOptimizationExprBase):
                     if inner.bits == 1
                     else BinaryOp(
                         self.manager.next_atom(),
-                        "CmpNE",
+                        BinaryOpKind.CmpNE,
                         [inner, Const(self.manager.next_atom(), 0, inner.bits)],
                         False,
                         bits=1,
                     )
                 )
             else:
-                negated_cond = UnaryOp(self.manager.next_atom(), "Not", cond, bits=1)
+                negated_cond = UnaryOp(self.manager.next_atom(), UnaryOpKind.Not, cond, bits=1)
             return BinaryOp(
                 expr.idx,
-                "Mul",
+                BinaryOpKind.Mul,
                 [
                     Convert(self.manager.next_atom(), 1, expr.bits, False, negated_cond),
                     Const(self.manager.next_atom(), mask, expr.bits),
@@ -188,9 +203,9 @@ class AndMaskPruning(PeepholeOptimizationExprBase):
             return None
         return BinaryOp(
             expr.idx,
-            "And",
+            BinaryOpKind.And,
             [
-                UnaryOp(self.manager.next_atom(), "BitwiseNeg", pruned, bits=expr.bits),
+                UnaryOp(self.manager.next_atom(), UnaryOpKind.BitwiseNeg, pruned, bits=expr.bits),
                 Const(self.manager.next_atom(), mask, expr.bits),
             ],
             expr.signed,
@@ -208,7 +223,7 @@ class AndMaskPruning(PeepholeOptimizationExprBase):
             return Const(self.manager.next_atom(), 0, expr.bits)
         if not isinstance(expr, BinaryOp):
             return None
-        if expr.op in {"Or", "Xor"}:
+        if expr.op in {BinaryOpKind.Or, BinaryOpKind.Xor}:
             # a term with no bit under the mask contributes nothing to an Or or an Xor
             op0, op1 = expr.operands
             new0 = self._prune_complement(op0, mask, depth + 1)
@@ -232,7 +247,7 @@ class AndMaskPruning(PeepholeOptimizationExprBase):
         """Rebuild `expr` without the parts that the mask discards. None means that `expr` is unchanged."""
         if depth > _MAX_DEPTH or not isinstance(expr, BinaryOp):
             return None
-        if expr.op in {"Or", "Xor"}:
+        if expr.op in {BinaryOpKind.Or, BinaryOpKind.Xor}:
             op0, op1 = expr.operands
             if bit_support(op0) & mask == 0 and _is_pure(op0):
                 return self._prune(op1, mask, depth + 1) or op1
@@ -252,7 +267,7 @@ class AndMaskPruning(PeepholeOptimizationExprBase):
                 return None
             return BinaryOp(
                 expr.idx,
-                "And",
+                BinaryOpKind.And,
                 [new_base, Const(self.manager.next_atom(), inner_mask, expr.bits)],
                 expr.signed,
                 **expr.tags,

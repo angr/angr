@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 from angr.ailment.expression import (
+    FLOAT_OPS,
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Const,
     Convert,
     Expression,
     Extract,
     StackBaseOffset,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
 )
 from angr.utils.ail import BlockDefs
@@ -21,10 +24,10 @@ def _complemented(expr: Expression, bits: int) -> tuple[int, Expression] | None:
     Read `expr` as `k - x` modulo `2**bits`.
     `~x` and `x ^ allones` are `-1 - x`, and `-x` is `0 - x`.
     """
-    if isinstance(expr, UnaryOp) and expr.op in {"BitwiseNeg", "Neg"}:
+    if isinstance(expr, UnaryOp) and expr.op in {UnaryOpKind.BitwiseNeg, UnaryOpKind.Neg}:
         if expr.bits == bits and expr.operand.bits == bits:
-            return (-1 if expr.op == "BitwiseNeg" else 0), expr.operand
-    elif isinstance(expr, BinaryOp) and expr.op == "Xor" and expr.bits == bits and not expr.floating_point:
+            return (-1 if expr.op == UnaryOpKind.BitwiseNeg else 0), expr.operand
+    elif isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Xor and expr.bits == bits:
         for x, c in (expr.operands, expr.operands[::-1]):
             if isinstance(c, Const) and c.value == (1 << bits) - 1 and x.bits == bits:
                 return -1, x
@@ -61,9 +64,9 @@ class _LinearForms:
 
         def add(e: Expression, sign: int) -> None:
             nonlocal const
-            if isinstance(e, BinaryOp) and e.op in {"Add", "Sub"} and not e.floating_point and e.bits == self.bits:
+            if isinstance(e, BinaryOp) and e.op in {BinaryOpKind.Add, BinaryOpKind.Sub} and e.bits == self.bits:
                 add(e.operands[0], sign)
-                add(e.operands[1], sign if e.op == "Add" else -sign)
+                add(e.operands[1], sign if e.op == BinaryOpKind.Add else -sign)
             elif isinstance(e, Const) and isinstance(e.value, int):
                 const += sign * e.value
             elif self.complements and (compl := _complemented(e, self.bits)) is not None:
@@ -101,7 +104,7 @@ class _LinearForms:
         if (
             isinstance(src, (BinaryOp, VirtualVariable))
             and src.bits == self.bits
-            and (isinstance(src, VirtualVariable) or (src.op in {"Add", "Sub"} and not src.floating_point))
+            and (isinstance(src, VirtualVariable) or src.op in {BinaryOpKind.Add, BinaryOpKind.Sub})
         ):
             # this guard only stops a malformed graph, because SSA definitions do not depend on themselves
             self._visiting.add(vvar.varid)
@@ -138,12 +141,12 @@ def _structure(expr: Expression) -> tuple | None:
         ops = tuple(_structure(op) for op in expr.operands)
         if None in ops:
             return None
-        return ("b", expr.op, expr.bits, expr.signed, expr.floating_point, *ops)
+        return ("b", expr.op, expr.bits, expr.signed, expr.op in FLOAT_OPS, *ops)
     if isinstance(expr, UnaryOp):
         op = _structure(expr.operand)
         if op is None:
             return None
-        if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable):
+        if expr.op == UnaryOpKind.Reference and isinstance(expr.operand, VirtualVariable):
             return ("r", expr.operand.varid, expr.bits)
         return ("u", expr.op, expr.bits, op)
     if isinstance(expr, Convert):
@@ -179,7 +182,7 @@ class AffineVVarCancel(PeepholeOptimizationExprBase):
 
     @skip_side_effects
     def optimize(self, expr: BinaryOp, *, block_defs: BlockDefs | None = None, **kwargs):
-        if expr.op not in {"Add", "Sub"} or expr.floating_point or block_defs is None or block_defs.all_defs is None:
+        if expr.op not in {BinaryOpKind.Add, BinaryOpKind.Sub} or block_defs is None or block_defs.all_defs is None:
             return None
         bits = expr.bits
         for complements in (False, True):
@@ -214,12 +217,17 @@ class AffineVVarCancel(PeepholeOptimizationExprBase):
                 result = term
             else:
                 result = BinaryOp(
-                    self.manager.next_atom(), "Add" if sign > 0 else "Sub", [result, term], False, bits=bits, **tags
+                    self.manager.next_atom(),
+                    BinaryOpKind.Add if sign > 0 else BinaryOpKind.Sub,
+                    [result, term],
+                    False,
+                    bits=bits,
+                    **tags,
                 )
         if result is None:
             return Const(expr.idx, const, bits, **tags)
         if const:
-            op, value = ("Sub", (-const) & mask) if const >> (bits - 1) else ("Add", const)
+            op, value = (BinaryOpKind.Sub, (-const) & mask) if const >> (bits - 1) else (BinaryOpKind.Add, const)
             result = BinaryOp(
                 self.manager.next_atom(),
                 op,

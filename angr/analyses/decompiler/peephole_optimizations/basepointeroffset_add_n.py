@@ -33,7 +33,7 @@ class BasePointerOffsetAddN(PeepholeOptimizationExprBase):
             r.offset = offset
             return r
         if (
-            expr.op in ("Add")
+            expr.op == BinaryOpKind.Add
             and isinstance(expr.operands[1], BasePointerOffset)
             and isinstance(expr.operands[0], Const)
         ):

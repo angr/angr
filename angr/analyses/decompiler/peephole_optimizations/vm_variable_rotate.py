@@ -3,13 +3,13 @@ from __future__ import annotations
 from archinfo import Endness
 
 from angr.ailment.block_walker import AILBlockRewriter
-from angr.ailment.expression import BinaryOp, Const, Convert, Expression, Extract, UnaryOp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert, Expression, Extract, UnaryOp, UnaryOpKind
 
 from .base import PeepholeOptimizationExprBase, skip_side_effects
 
-_COMMUTATIVE = {"Add", "Mul", "And", "Or", "Xor"}
+_COMMUTATIVE = {BinaryOpKind.Add, BinaryOpKind.Mul, BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.Xor}
 # the low k bits of these operations depend only on the low k bits of their operands
-_LOW_BITS_OPS = _COMMUTATIVE | {"Sub"}
+_LOW_BITS_OPS = _COMMUTATIVE | {BinaryOpKind.Sub}
 
 
 def _int_convert(expr: Convert) -> bool:
@@ -29,11 +29,11 @@ def _low_bits(expr: Expression, k: int):
         if expr.endness == Endness.LE:
             return _low_bits(expr.base, k)
         return ("x", expr)
-    if isinstance(expr, UnaryOp) and expr.op in {"Neg", "BitwiseNeg"} and expr.bits >= k:
+    if isinstance(expr, UnaryOp) and expr.op in {UnaryOpKind.Neg, UnaryOpKind.BitwiseNeg} and expr.bits >= k:
         return (expr.op, _low_bits(expr.operand, k))
-    if isinstance(expr, BinaryOp) and expr.op in _LOW_BITS_OPS and expr.bits >= k and not expr.floating_point:
+    if isinstance(expr, BinaryOp) and expr.op in _LOW_BITS_OPS and expr.bits >= k:
         a, b = (_low_bits(o, k) for o in expr.operands)
-        if expr.op == "And":
+        if expr.op == BinaryOpKind.And:
             # this mask keeps all low k bits
             full = ("c", (1 << k) - 1)
             if a == full:
@@ -60,9 +60,9 @@ def _same_form(a, b) -> bool:
 
 def _is_negation(a, b) -> bool:
     """Check whether form `a` is `-b` modulo 2**k, which is written as `0 - b` or `Neg b`."""
-    if a[0] == "Sub" and a[1] == ("c", 0):
+    if a[0] == BinaryOpKind.Sub and a[1] == ("c", 0):
         return _same_form(a[2], b)
-    return a[0] == "Neg" and _same_form(a[1], b)
+    return a[0] == UnaryOpKind.Neg and _same_form(a[1], b)
 
 
 def _bounded_amount(expr: Expression, bits: int) -> Expression | None:
@@ -71,7 +71,7 @@ def _bounded_amount(expr: Expression, bits: int) -> Expression | None:
         if expr.is_signed:
             return None
         expr = expr.operand
-    if isinstance(expr, BinaryOp) and expr.op == "And":
+    if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.And:
         for op in expr.operands:
             if isinstance(op, Const) and isinstance(op.value, int) and op.value == bits - 1:
                 return expr
@@ -95,7 +95,7 @@ class VariableRotateFromShifts(PeepholeOptimizationExprBase):
 
     @skip_side_effects
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op != "Or" or expr.floating_point:
+        if expr.op != BinaryOpKind.Or:
             return None
         op0, op1 = expr.operands
         if not (isinstance(op0, BinaryOp) and isinstance(op1, BinaryOp)):
@@ -104,9 +104,9 @@ class VariableRotateFromShifts(PeepholeOptimizationExprBase):
         const = self._const_rotate(op0, op1, bits)
         if const is not None:
             return BinaryOp(expr.idx, const[0], [const[1], const[2]], False, bits=bits, **expr.tags)
-        if (op0.op, op1.op) == ("Shr", "Shl"):
+        if (op0.op, op1.op) == (BinaryOpKind.Shr, BinaryOpKind.Shl):
             right, left = op0, op1
-        elif (op0.op, op1.op) == ("Shl", "Shr"):
+        elif (op0.op, op1.op) == (BinaryOpKind.Shl, BinaryOpKind.Shr):
             left, right = op0, op1
         else:
             return None
@@ -122,9 +122,9 @@ class VariableRotateFromShifts(PeepholeOptimizationExprBase):
             return None
         l_form, r_form = _low_bits(l_amount, k), _low_bits(r_amount, k)
         if _is_negation(r_form, l_form):
-            return BinaryOp(expr.idx, "Rol", [x, l_amount], False, bits=bits, **expr.tags)
+            return BinaryOp(expr.idx, BinaryOpKind.Rol, [x, l_amount], False, bits=bits, **expr.tags)
         if _is_negation(l_form, r_form):
-            return BinaryOp(expr.idx, "Ror", [x, r_amount], False, bits=bits, **expr.tags)
+            return BinaryOp(expr.idx, BinaryOpKind.Ror, [x, r_amount], False, bits=bits, **expr.tags)
         return None
 
     def _const_rotate(self, op0: BinaryOp, op1: BinaryOp, bits: int):
@@ -132,8 +132,8 @@ class VariableRotateFromShifts(PeepholeOptimizationExprBase):
         Match `(x << c) | (x >> (w-c))` inside an expression.
         The result uses the same form as RolRorRewriter, so that two copies of one rotate compare equal.
         """
-        left, right = (op0, op1) if op1.op == "Shr" else (op1, op0)
-        if right.op != "Shr" or left.op not in {"Shl", "Mul"} or left.floating_point:
+        left, right = (op0, op1) if op1.op == BinaryOpKind.Shr else (op1, op0)
+        if right.op != BinaryOpKind.Shr or left.op not in {BinaryOpKind.Shl, BinaryOpKind.Mul}:
             return None
         x = left.operands[0]
         if x.bits != bits or left.bits != bits or right.bits != bits or not x.likes(right.operands[0]):
@@ -143,7 +143,7 @@ class VariableRotateFromShifts(PeepholeOptimizationExprBase):
             return None
         if not (isinstance(l_amount.value, int) and isinstance(r_amount.value, int)):
             return None
-        if left.op == "Mul":
+        if left.op == BinaryOpKind.Mul:
             if l_amount.value <= 0 or l_amount.value & (l_amount.value - 1):
                 return None
             c = l_amount.value.bit_length() - 1
@@ -153,8 +153,8 @@ class VariableRotateFromShifts(PeepholeOptimizationExprBase):
             return None
         if left is op0:
             # we use a new atom because the variable map may attach a variable to an idx of None
-            return "Rol", x, Const(self.manager.next_atom(), c, 8, **l_amount.tags)
-        return "Ror", x, r_amount
+            return BinaryOpKind.Rol, x, Const(self.manager.next_atom(), c, 8, **l_amount.tags)
+        return BinaryOpKind.Ror, x, r_amount
 
 
 class VariableRotateRewriter(AILBlockRewriter):

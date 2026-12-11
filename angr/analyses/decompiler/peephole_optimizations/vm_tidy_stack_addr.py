@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Expression, StackBaseOffset
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Expression, StackBaseOffset
 
 from .tidy_stack_addr import TidyStackAddr
 
@@ -14,7 +14,7 @@ class TidyStackAddrExactAlignment(TidyStackAddr):
     __slots__ = ()
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op == "And":
+        if expr.op == BinaryOpKind.And:
             return self._align(expr)
         return super().optimize(expr, **kwargs)
 

@@ -9,6 +9,7 @@ from angr import claripy
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -17,6 +18,7 @@ from angr.ailment.expression import (
     Load,
     Register,
     UnaryOp,
+    UnaryOpKind,
     VEXCCallExpression,
     VirtualVariable,
 )
@@ -42,7 +44,9 @@ def to_claripy(expr):
         return (v.sign_extend if expr.is_signed else v.zero_extend)(expr.to_bits - expr.from_bits)
     if isinstance(expr, UnaryOp):
         v = to_claripy(expr.operand)
-        return {"BitwiseNeg": lambda: ~v, "Neg": lambda: -v, "Not": lambda: v ^ 1}[expr.op]()
+        return {UnaryOpKind.BitwiseNeg: lambda: ~v, UnaryOpKind.Neg: lambda: -v, UnaryOpKind.Not: lambda: v ^ 1}[
+            expr.op
+        ]()
     if isinstance(expr, VEXCCallExpression):
         platform = {"x86g_calculate_eflags_all": "X86", "amd64g_calculate_rflags_all": "AMD64"}[expr.callee]
         op = expr.operands[0].value_int
@@ -71,38 +75,38 @@ def to_claripy(expr):
         return claripy.Reverse(to_claripy(expr.args[0]))
     if isinstance(expr, BinaryOp):
         a, b = to_claripy(expr.operands[0]), to_claripy(expr.operands[1])
-        if expr.op == "Concat":
+        if expr.op == BinaryOpKind.Concat:
             return claripy.Concat(a, b)
-        if expr.op in ("Shl", "Shr", "Sar", "Rol", "Ror"):
+        if expr.op in (BinaryOpKind.Shl, BinaryOpKind.Shr, BinaryOpKind.Sar, BinaryOpKind.Rol, BinaryOpKind.Ror):
             b = b.zero_extend(a.size() - b.size()) if b.size() < a.size() else b[a.size() - 1 : 0]
             return {
-                "Shl": lambda: a << b,
-                "Shr": lambda: claripy.LShR(a, b),
-                "Sar": lambda: a >> b,
-                "Rol": lambda: claripy.RotateLeft(a, b),
-                "Ror": lambda: claripy.RotateRight(a, b),
+                BinaryOpKind.Shl: lambda: a << b,
+                BinaryOpKind.Shr: lambda: claripy.LShR(a, b),
+                BinaryOpKind.Sar: lambda: a >> b,
+                BinaryOpKind.Rol: lambda: claripy.RotateLeft(a, b),
+                BinaryOpKind.Ror: lambda: claripy.RotateRight(a, b),
             }[expr.op]()
-        if expr.op.startswith("Cmp"):
+        if expr.op.name.startswith("Cmp"):
             signed = expr.signed
             hit = {
-                "CmpEQ": lambda: a == b,
-                "CmpNE": lambda: a != b,
-                "CmpLT": lambda: claripy.SLT(a, b) if signed else claripy.ULT(a, b),
-                "CmpLE": lambda: claripy.SLE(a, b) if signed else claripy.ULE(a, b),
-                "CmpGT": lambda: claripy.SGT(a, b) if signed else claripy.UGT(a, b),
-                "CmpGE": lambda: claripy.SGE(a, b) if signed else claripy.UGE(a, b),
+                BinaryOpKind.CmpEQ: lambda: a == b,
+                BinaryOpKind.CmpNE: lambda: a != b,
+                BinaryOpKind.CmpLT: lambda: claripy.SLT(a, b) if signed else claripy.ULT(a, b),
+                BinaryOpKind.CmpLE: lambda: claripy.SLE(a, b) if signed else claripy.ULE(a, b),
+                BinaryOpKind.CmpGT: lambda: claripy.SGT(a, b) if signed else claripy.UGT(a, b),
+                BinaryOpKind.CmpGE: lambda: claripy.SGE(a, b) if signed else claripy.UGE(a, b),
             }[expr.op]()
             return claripy.If(hit, claripy.BVV(1, 1), claripy.BVV(0, 1))
         return {
-            "And": lambda: a & b,
-            "Or": lambda: a | b,
+            BinaryOpKind.And: lambda: a & b,
+            BinaryOpKind.Or: lambda: a | b,
             # the logical operators take 1-bit operands
-            "LogicalAnd": lambda: a & b,
-            "LogicalOr": lambda: a | b,
-            "Xor": lambda: a ^ b,
-            "Add": lambda: a + b,
-            "Sub": lambda: a - b,
-            "Mul": lambda: a * b,
+            BinaryOpKind.LogicalAnd: lambda: a & b,
+            BinaryOpKind.LogicalOr: lambda: a | b,
+            BinaryOpKind.Xor: lambda: a ^ b,
+            BinaryOpKind.Add: lambda: a + b,
+            BinaryOpKind.Sub: lambda: a - b,
+            BinaryOpKind.Mul: lambda: a * b,
         }[expr.op]()
     raise NotImplementedError(type(expr))
 

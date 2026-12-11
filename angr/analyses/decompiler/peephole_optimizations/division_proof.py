@@ -16,7 +16,7 @@ piece, and `_floor_eq` decides this exactly. We leave a sequence alone when we c
 
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Convert, Expression, UnaryOp
+from angr.ailment.expression import FLOAT_OPS, BinaryOp, BinaryOpKind, Const, Convert, Expression, UnaryOp, UnaryOpKind
 
 NEG, ZERO, POS = 0, 1, 2
 
@@ -164,26 +164,26 @@ class _Prover:
             f = self._read(f, e.from_bits, bool(e.is_signed))
             return None if f is None else _Form(f.a, f.b, f.k, e.to_bits)
         if isinstance(e, UnaryOp):
-            if e.op != "Neg":
+            if e.op != UnaryOpKind.Neg:
                 return None
             f = self.eval(e.operand)
             return None if f is None else self._neg(f)
-        if not isinstance(e, BinaryOp) or e.floating_point:
+        if not isinstance(e, BinaryOp) or e.op in FLOAT_OPS:
             return None
         op = e.op
         o0, o1 = e.operands
-        if op in {"Add", "Sub"}:
-            r = self._add(self.eval(o0), self.eval(o1), op == "Sub")
-            if r is None and op == "Add":
+        if op in {BinaryOpKind.Add, BinaryOpKind.Sub}:
+            r = self._add(self.eval(o0), self.eval(o1), op == BinaryOpKind.Sub)
+            if r is None and op == BinaryOpKind.Add:
                 r = self._add_back(o0, o1) or self._add_back(o1, o0)
             return r
-        if op in {"Mul", "Mull"}:
+        if op in {BinaryOpKind.Mul, BinaryOpKind.Mull}:
             if isinstance(o0, Const):
                 o0, o1 = o1, o0
             if not isinstance(o1, Const) or not isinstance(o1.value, int):
                 return None
             f = self.eval(o0)
-            if op == "Mull":
+            if op == BinaryOpKind.Mull:
                 # We read the operands in the same way as the multiplication. The product is exact.
                 signed = bool(e.signed)
                 f = self._read(f, o0.bits, signed)
@@ -196,14 +196,14 @@ class _Prover:
                 c -= 1 << o1.bits
             if c <= 0 or c & (c - 1):
                 self.pow2_factors = False
-            return _Form(f.a * c, (f.b[0] * c, f.b[1] * c, f.b[2] * c), 0, w if op == "Mull" else f.m)
-        if op in {"Shr", "Sar"}:
+            return _Form(f.a * c, (f.b[0] * c, f.b[1] * c, f.b[2] * c), 0, w if op == BinaryOpKind.Mull else f.m)
+        if op in {BinaryOpKind.Shr, BinaryOpKind.Sar}:
             if not isinstance(o1, Const) or not isinstance(o1.value, int) or not 0 <= o1.value < w:
                 return None
             # the shift divides all bits of its operand, which it reads as an unsigned or a signed integer
-            f = self._read(self.eval(o0), w, op == "Sar")
+            f = self._read(self.eval(o0), w, op == BinaryOpKind.Sar)
             return None if f is None else self._norm(self._shift(f, o1.value, w))
-        if op == "And":
+        if op == BinaryOpKind.And:
             if isinstance(o0, Const):
                 o0, o1 = o1, o0
             if not isinstance(o1, Const) or not isinstance(o1.value, int):
@@ -235,7 +235,7 @@ class _Prover:
             if isinstance(half, Convert) and half.to_bits < half.from_bits:
                 # the sum is taken modulo 2**m, so its terms may be truncated to m bits
                 half = half.operand
-            elif isinstance(half, BinaryOp) and half.op == "And" and isinstance(half.operands[1], Const):
+            elif isinstance(half, BinaryOp) and half.op == BinaryOpKind.And and isinstance(half.operands[1], Const):
                 # a mask that keeps every bit of what it masks
                 mask = half.operands[1].value
                 j = mask.bit_length() if isinstance(mask, int) else 0
@@ -247,7 +247,7 @@ class _Prover:
                 break
         while isinstance(q, Convert) and q.to_bits < q.from_bits:
             q = q.operand
-        if not (isinstance(half, BinaryOp) and half.op == "Shr" and isinstance(half.operands[1], Const)):
+        if not (isinstance(half, BinaryOp) and half.op == BinaryOpKind.Shr and isinstance(half.operands[1], Const)):
             return None
         if half.operands[1].value != 1:
             return None
@@ -256,14 +256,14 @@ class _Prover:
         if isinstance(sub, Convert) and sub.to_bits < sub.from_bits:
             # the difference truncated to its low bits before the shift
             sub = sub.operand
-        elif isinstance(sub, BinaryOp) and sub.op == "And" and isinstance(sub.operands[1], Const):
+        elif isinstance(sub, BinaryOp) and sub.op == BinaryOpKind.And and isinstance(sub.operands[1], Const):
             # the difference masked to its low bits before the shift
             mask = sub.operands[1].value
             bits = mask.bit_length() if isinstance(mask, int) else 0
             if bits == 0 or mask != (1 << bits) - 1:
                 return None
             sub = sub.operands[0]
-        if not (isinstance(sub, BinaryOp) and sub.op == "Sub"):
+        if not (isinstance(sub, BinaryOp) and sub.op == BinaryOpKind.Sub):
             return None
         subtrahend = sub.operands[1]
         while isinstance(subtrahend, Convert) and subtrahend.to_bits < subtrahend.from_bits:
@@ -341,7 +341,7 @@ def _find_multiplicand(e: Expression, depth: int = 0) -> Expression | None:
         return _find_multiplicand(e.operand, depth + 1)
     if not isinstance(e, BinaryOp):
         return None
-    if e.op in {"Mul", "Mull"}:
+    if e.op in {BinaryOpKind.Mul, BinaryOpKind.Mull}:
         o0, o1 = e.operands
         if isinstance(o0, Const):
             o0, o1 = o1, o0
@@ -350,7 +350,7 @@ def _find_multiplicand(e: Expression, depth: int = 0) -> Expression | None:
         while isinstance(o0, Convert) and o0.to_bits > o0.from_bits:
             o0 = o0.operand
         return o0
-    if e.op in {"Add", "Sub", "Shr", "Sar", "And"}:
+    if e.op in {BinaryOpKind.Add, BinaryOpKind.Sub, BinaryOpKind.Shr, BinaryOpKind.Sar, BinaryOpKind.And}:
         for o in e.operands:
             r = _find_multiplicand(o, depth + 1)
             if r is not None:
@@ -372,9 +372,9 @@ def _dividend_range(x: Expression, known_zeros=None) -> tuple[int, int]:
             return 0, ((1 << n) - 1) & ~zeros
     if isinstance(x, BinaryOp) and isinstance(x.operands[1], Const) and isinstance(x.operands[1].value, int):
         c = x.operands[1].value
-        if x.op == "Shr" and 0 < c < n:
+        if x.op == BinaryOpKind.Shr and 0 < c < n:
             return 0, (1 << (n - c)) - 1
-        if x.op == "And" and 0 < c < (1 << (n - 1)):
+        if x.op == BinaryOpKind.And and 0 < c < (1 << (n - 1)):
             return 0, c
     return -(1 << (n - 1)), (1 << (n - 1)) - 1
 
@@ -387,7 +387,7 @@ def prove_division(expr: Expression, manager, known_zeros=None) -> Expression | 
     variables.
     """
     if isinstance(expr, BinaryOp):
-        if expr.op not in {"Add", "Sub", "Shr", "Sar"}:
+        if expr.op not in {BinaryOpKind.Add, BinaryOpKind.Sub, BinaryOpKind.Shr, BinaryOpKind.Sar}:
             return None
     elif not isinstance(expr, Convert):
         return None
@@ -403,7 +403,9 @@ def prove_division(expr: Expression, manager, known_zeros=None) -> Expression | 
         n = x.bits
         if negated:
             d = (1 << n) - d
-        div: Expression = BinaryOp(expr.idx, "Div", [x, Const(manager.next_atom(), d, n)], signed, bits=n, **expr.tags)
+        div: Expression = BinaryOp(
+            expr.idx, BinaryOpKind.Div, [x, Const(manager.next_atom(), d, n)], signed, bits=n, **expr.tags
+        )
         if expr.bits != n:
             div = Convert(manager.next_atom(), n, expr.bits, signed, div, **expr.tags)
         return div

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import ITE, BinaryOp, Call, Const, Convert, UnaryOp
+from angr.ailment.expression import ITE, BinaryOp, BinaryOpKind, Call, Const, Convert, UnaryOp, UnaryOpKind
 from angr.utils.ail import is_side_effect_free
 
 from .base import PeepholeOptimizationExprBase
@@ -60,7 +60,7 @@ class ConstRotate(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op not in {"Rol", "Ror"}:
+        if expr.op not in {BinaryOpKind.Rol, BinaryOpKind.Ror}:
             return None
         a, b = expr.operands
         if not (isinstance(a, Const) and isinstance(b, Const)):
@@ -70,7 +70,7 @@ class ConstRotate(PeepholeOptimizationExprBase):
         bits = expr.bits
         mask = (1 << bits) - 1
         n = b.value_int % bits
-        if expr.op == "Ror":
+        if expr.op == BinaryOpKind.Ror:
             n = (bits - n) % bits
         v = a.value_int & mask
         return Const(expr.idx, ((v << n) | (v >> (bits - n))) & mask, bits, **expr.tags)
@@ -88,9 +88,9 @@ class ExpCmpNEToCmpNE(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op != "ExpCmpNE":
+        if expr.op != BinaryOpKind.ExpCmpNE:
             return None
-        return BinaryOp(expr.idx, "CmpNE", list(expr.operands), expr.signed, bits=expr.bits, **expr.tags)
+        return BinaryOp(expr.idx, BinaryOpKind.CmpNE, list(expr.operands), expr.signed, bits=expr.bits, **expr.tags)
 
 
 class ConstBitwiseNeg(PeepholeOptimizationExprBase):
@@ -104,7 +104,9 @@ class ConstBitwiseNeg(PeepholeOptimizationExprBase):
     expr_classes = (UnaryOp,)
 
     def optimize(self, expr: UnaryOp, **kwargs):
-        if expr.op != "BitwiseNeg" or not (isinstance(expr.operand, Const) and isinstance(expr.operand.value, int)):
+        if expr.op != UnaryOpKind.BitwiseNeg or not (
+            isinstance(expr.operand, Const) and isinstance(expr.operand.value, int)
+        ):
             return None
         if expr.operand.bits != expr.bits:
             return None
@@ -122,13 +124,13 @@ class XorAllOnes(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op != "Xor" or expr.floating_point or expr.vector_count:
+        if expr.op != BinaryOpKind.Xor or expr.vector_count:
             return None
         for x, c in (expr.operands, expr.operands[::-1]):
             if isinstance(c, Const) and c.value == (1 << expr.bits) - 1 and x.bits == expr.bits:
                 if isinstance(x, Const):
                     return None
-                return UnaryOp(expr.idx, "BitwiseNeg", x, bits=expr.bits, **expr.tags)
+                return UnaryOp(expr.idx, UnaryOpKind.BitwiseNeg, x, bits=expr.bits, **expr.tags)
         return None
 
 
@@ -192,7 +194,7 @@ class CarryOfConstAdd(PeepholeOptimizationExprBase):
         if value == 0:
             return Const(expr.idx, 0, expr.bits, **expr.tags) if is_side_effect_free(x) else None
         bound = Const(self.manager.next_atom(), (1 << bits) - value, bits, **c.tags)
-        cmp = BinaryOp(self.manager.next_atom(), "CmpGE", [x, bound], False, bits=1, **expr.tags)
+        cmp = BinaryOp(self.manager.next_atom(), BinaryOpKind.CmpGE, [x, bound], False, bits=1, **expr.tags)
         if expr.bits == 1:
             return cmp
         return Convert(expr.idx, 1, expr.bits, False, cmp, **expr.tags)

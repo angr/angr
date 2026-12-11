@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const
 
 from .base import PeepholeOptimizationExprBase
 
@@ -16,13 +16,13 @@ class DivModDivisorSize(PeepholeOptimizationExprBase):
         # change the size of the second argument to 128 bits as well, otherwise claripy complains
 
         if (
-            expr.op == "DivMod"
+            expr.op == BinaryOpKind.DivMod
             and isinstance(expr.operands[1], Const)
             and expr.operands[1].size < expr.operands[0].size
         ):
             return BinaryOp(
                 expr.idx,
-                "DivMod",
+                BinaryOpKind.DivMod,
                 [expr.operands[0], Const(None, expr.operands[1].value, expr.operands[0].bits, **expr.operands[1].tags)],
                 expr.signed,
                 **expr.tags,

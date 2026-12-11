@@ -2,6 +2,8 @@
 # pylint:disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
+from angr.ailment.expression import BinaryOpKind, UnaryOpKind
+
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import unittest
@@ -29,23 +31,25 @@ class TestScaledCmpZero(unittest.TestCase):
 
     def _flag(self):
         # ~x & 1
-        return self._bin("And", UnaryOp(self.m.next_atom(), "BitwiseNeg", self.x, bits=64), self._c(1))
+        return self._bin(
+            BinaryOpKind.And, UnaryOp(self.m.next_atom(), UnaryOpKind.BitwiseNeg, self.x, bits=64), self._c(1)
+        )
 
     def test_mul_ne_zero(self):
-        expr = self._bin("CmpNE", self._bin("Mul", self._flag(), self._c(8)), self._c(0), 1)
+        expr = self._bin(BinaryOpKind.CmpNE, self._bin(BinaryOpKind.Mul, self._flag(), self._c(8)), self._c(0), 1)
         out = self.opt.optimize(expr)
-        assert out is not None and out.op == "CmpNE" and out.operands[0].op == "And"
+        assert out is not None and out.op == BinaryOpKind.CmpNE and out.operands[0].op == BinaryOpKind.And
         assert equivalent(expr, out)
 
     def test_shl_eq_zero(self):
-        expr = self._bin("CmpEQ", self._bin("Shl", self._flag(), self._c(5, 8)), self._c(0), 1)
+        expr = self._bin(BinaryOpKind.CmpEQ, self._bin(BinaryOpKind.Shl, self._flag(), self._c(5, 8)), self._c(0), 1)
         out = self.opt.optimize(expr)
-        assert out is not None and out.op == "CmpEQ"
+        assert out is not None and out.op == BinaryOpKind.CmpEQ
         assert equivalent(expr, out)
 
     def test_bits_shifted_out_stays(self):
         # x * 8 == 0 does not imply x == 0
-        expr = self._bin("CmpEQ", self._bin("Mul", self.x, self._c(8)), self._c(0), 1)
+        expr = self._bin(BinaryOpKind.CmpEQ, self._bin(BinaryOpKind.Mul, self.x, self._c(8)), self._c(0), 1)
         assert self.opt.optimize(expr) is None
 
 

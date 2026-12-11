@@ -16,6 +16,7 @@ import unittest
 import angr
 from angr.ailment.block import Block
 from angr.ailment.expression import (
+    FLOAT_OPS,
     ITE,
     BinaryOp,
     BinaryOpKind,
@@ -353,12 +354,12 @@ class TestSSEScalarLowering(unittest.TestCase):
         `Extract(BitwiseNeg(x64), 32@0)` becomes `BitwiseNeg(Extract(x64, 32@0))`, which stays an integer operation.
         """
         x = VirtualVariable(1, 7, 64, VirtualVariableCategory.REGISTER, oident=16)
-        neg = UnaryOp(2, "BitwiseNeg", x, bits=64)
+        neg = UnaryOp(2, UnaryOpKind.BitwiseNeg, x, bits=64)
         result = self._opt(Extract(3, 32, neg, Const(4, 0, 64), "Iend_LE"))
         assert isinstance(result, UnaryOp)
-        assert result.op == "BitwiseNeg"
+        assert result.op == UnaryOpKind.BitwiseNeg
         assert result.bits == 32
-        assert not result.floating_point
+        assert result.op not in FLOAT_OPS
         assert isinstance(result.operand, Extract)
         assert result.operand.base.likes(x)
         assert result.operand.bits == 32

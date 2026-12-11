@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Call, DirtyExpression, Expression
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, DirtyExpression, Expression
 
 from .base import PeepholeOptimizationExprBase
 
@@ -22,7 +22,7 @@ class RemoveRedundantAnds(PeepholeOptimizationExprBase):
 
     def optimize(self, expr: BinaryOp, **kwargs):
         # And(a,a) => a
-        if expr.op == "And" and expr.operands[0].likes(expr.operands[1]):
+        if expr.op == BinaryOpKind.And and expr.operands[0].likes(expr.operands[1]):
             # `likes()` ignores idx, so the two operands may be distinct evaluations.
             # We only fold them when evaluating once instead of twice cannot be observed.
             # A call or a dirty helper that appears twice runs twice.

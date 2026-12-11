@@ -2,6 +2,8 @@
 # pylint:disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
+from angr.ailment.expression import BinaryOpKind, UnaryOpKind
+
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import unittest
@@ -28,35 +30,41 @@ class TestMaskedBoolOrCmpZero(unittest.TestCase):
         return BinaryOp(self.m.next_atom(), op, [a, b], signed, bits=bits or a.bits)
 
     def _flag(self, cond, value):
-        return self._bin("Mul", Convert(self.m.next_atom(), 1, 64, False, cond), self._c(value))
+        return self._bin(BinaryOpKind.Mul, Convert(self.m.next_atom(), 1, 64, False, cond), self._c(value))
 
     def _word(self):
         # The word has an SF-like bit 0, ZF at bit 6, and an unrelated term at bit 11 that is outside the mask.
-        sf = self._bin("CmpLT", UnaryOp(self.m.next_atom(), "BitwiseNeg", self.x, bits=64), self._c(0), 1, True)
-        zf = self._bin("CmpEQ", self.x, self._c(0), 1)
-        other = self._bin("And", Register(self.m.next_atom(), 24, 64), self._c(0x800))
-        return self._bin("Or", self._bin("Or", self._flag(sf, 1), self._flag(zf, 64)), other)
+        sf = self._bin(
+            BinaryOpKind.CmpLT,
+            UnaryOp(self.m.next_atom(), UnaryOpKind.BitwiseNeg, self.x, bits=64),
+            self._c(0),
+            1,
+            True,
+        )
+        zf = self._bin(BinaryOpKind.CmpEQ, self.x, self._c(0), 1)
+        other = self._bin(BinaryOpKind.And, Register(self.m.next_atom(), 24, 64), self._c(0x800))
+        return self._bin(BinaryOpKind.Or, self._bin(BinaryOpKind.Or, self._flag(sf, 1), self._flag(zf, 64)), other)
 
     def test_masked_word_ne_zero(self):
-        expr = self._bin("CmpNE", self._bin("And", self._word(), self._c(65)), self._c(0), 1)
+        expr = self._bin(BinaryOpKind.CmpNE, self._bin(BinaryOpKind.And, self._word(), self._c(65)), self._c(0), 1)
         out = self.opt.optimize(expr)
-        assert out is not None and out.op == "LogicalOr"
+        assert out is not None and out.op == BinaryOpKind.LogicalOr
         assert equivalent(expr, out)
 
     def test_masked_word_eq_zero(self):
-        expr = self._bin("CmpEQ", self._bin("And", self._word(), self._c(65)), self._c(0), 1)
+        expr = self._bin(BinaryOpKind.CmpEQ, self._bin(BinaryOpKind.And, self._word(), self._c(65)), self._c(0), 1)
         out = self.opt.optimize(expr)
-        assert out is not None and out.op == "LogicalAnd"
+        assert out is not None and out.op == BinaryOpKind.LogicalAnd
         assert equivalent(expr, out)
 
     def test_one_selected_bit(self):
-        expr = self._bin("CmpNE", self._bin("And", self._word(), self._c(64)), self._c(0), 1)
+        expr = self._bin(BinaryOpKind.CmpNE, self._bin(BinaryOpKind.And, self._word(), self._c(64)), self._c(0), 1)
         out = self.opt.optimize(expr)
-        assert out is not None and out.op == "CmpEQ"
+        assert out is not None and out.op == BinaryOpKind.CmpEQ
         assert equivalent(expr, out)
 
     def test_mask_overlapping_an_unknown_term_stays(self):
-        expr = self._bin("CmpNE", self._bin("And", self._word(), self._c(0x841)), self._c(0), 1)
+        expr = self._bin(BinaryOpKind.CmpNE, self._bin(BinaryOpKind.And, self._word(), self._c(0x841)), self._c(0), 1)
         assert self.opt.optimize(expr) is None
 
 

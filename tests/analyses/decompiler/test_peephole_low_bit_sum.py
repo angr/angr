@@ -2,6 +2,8 @@
 # pylint:disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
+from angr.ailment.expression import BinaryOpKind
+
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import unittest
@@ -33,24 +35,28 @@ class TestLowBitOfSum(unittest.TestCase):
         f, c = self._bin, self._c
         x, y = self._v(1), self._v(2)
         for expr in (
-            f("And", f("Add", f("Shr", x, c(11, 8)), f("Shr", x, c(7, 8))), c(1)),
-            f("And", c(1), f("Sub", x, y)),
-            f("And", f("Add", f("Add", x, y), f("Mul", x, y)), c(1)),
+            f(
+                BinaryOpKind.And,
+                f(BinaryOpKind.Add, f(BinaryOpKind.Shr, x, c(11, 8)), f(BinaryOpKind.Shr, x, c(7, 8))),
+                c(1),
+            ),
+            f(BinaryOpKind.And, c(1), f(BinaryOpKind.Sub, x, y)),
+            f(BinaryOpKind.And, f(BinaryOpKind.Add, f(BinaryOpKind.Add, x, y), f(BinaryOpKind.Mul, x, y)), c(1)),
         ):
             out = self.opt.optimize(expr)
-            assert out is not None and out.op == "And", expr
-            assert any(isinstance(o, BinaryOp) and o.op == "Xor" for o in out.operands)
+            assert out is not None and out.op == BinaryOpKind.And, expr
+            assert any(isinstance(o, BinaryOp) and o.op == BinaryOpKind.Xor for o in out.operands)
             assert equivalent(expr, out), expr
 
     def test_other_masks_and_constants_are_kept(self):
         f, c = self._bin, self._c
         x, y = self._v(1), self._v(2)
         for expr in (
-            f("And", f("Add", x, y), c(3)),
-            f("And", f("Add", x, y), c(2)),
-            f("And", f("Add", x, c(1)), c(1)),
-            f("And", f("Mul", x, y), c(1)),
-            f("Or", f("Add", x, y), c(1)),
+            f(BinaryOpKind.And, f(BinaryOpKind.Add, x, y), c(3)),
+            f(BinaryOpKind.And, f(BinaryOpKind.Add, x, y), c(2)),
+            f(BinaryOpKind.And, f(BinaryOpKind.Add, x, c(1)), c(1)),
+            f(BinaryOpKind.And, f(BinaryOpKind.Mul, x, y), c(1)),
+            f(BinaryOpKind.Or, f(BinaryOpKind.Add, x, y), c(1)),
         ):
             assert self.opt.optimize(expr) is None, expr
 

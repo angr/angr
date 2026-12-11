@@ -2,6 +2,8 @@
 # pylint:disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
+from angr.ailment.expression import BinaryOpKind, UnaryOpKind
+
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import unittest
@@ -28,14 +30,14 @@ class TestSingleBitZeroTest(unittest.TestCase):
         return BinaryOp(self.m.next_atom(), op, [a, b], False, bits=bits or a.bits)
 
     def _not(self, a):
-        return UnaryOp(self.m.next_atom(), "BitwiseNeg", a, bits=a.bits)
+        return UnaryOp(self.m.next_atom(), UnaryOpKind.BitwiseNeg, a, bits=a.bits)
 
     def _v(self, bits=32):
         return VirtualVariable(self.m.next_atom(), 7, bits, VirtualVariableCategory.STACK, oident=-744)
 
     def _nonzero_word(self, v, bits=32):
         # v | (v + 0x7f..f)
-        return self._bin("Or", v, self._bin("Add", v, self._c((1 << (bits - 1)) - 1, bits)))
+        return self._bin(BinaryOpKind.Or, v, self._bin(BinaryOpKind.Add, v, self._c((1 << (bits - 1)) - 1, bits)))
 
     def test_msb_idiom_is_nonzero(self):
         # we check 8 bits exhaustively, and 32 and 64 bits with the solver
@@ -47,18 +49,20 @@ class TestSingleBitZeroTest(unittest.TestCase):
             msb = claripy.LShR(w, bits - 1) == 1
             assert not claripy.Solver().satisfiable(extra_constraints=[msb != (v != 0)])
 
-    def _vmp_zf_test(self, v, op="CmpEQ"):
+    def _vmp_zf_test(self, v, op=BinaryOpKind.CmpEQ):
         # VMProtect 3.10 tests `(8 & ~(Concat(0x7fffffff | w, 0x80000000 & ~w) >> 28)) == 0` with
         # `w = v | (v + 0x7fffffff)`.
         w = self._nonzero_word(v)
-        hi = self._bin("Or", self._c(0x7FFFFFFF), w)
-        lo = self._bin("And", self._c(0x80000000), self._not(w))
-        cat = self._bin("Concat", hi, lo, bits=64)
-        e = self._bin("And", self._c(8, 64), self._not(self._bin("Shr", cat, self._c(28, 8), bits=64)))
+        hi = self._bin(BinaryOpKind.Or, self._c(0x7FFFFFFF), w)
+        lo = self._bin(BinaryOpKind.And, self._c(0x80000000), self._not(w))
+        cat = self._bin(BinaryOpKind.Concat, hi, lo, bits=64)
+        e = self._bin(
+            BinaryOpKind.And, self._c(8, 64), self._not(self._bin(BinaryOpKind.Shr, cat, self._c(28, 8), bits=64))
+        )
         return BinaryOp(self.m.next_atom(), op, [e, self._c(0, 64)], False, bits=1)
 
     def test_vmp_zero_flag_branch(self):
-        for op, expect in (("CmpEQ", "CmpEQ"), ("CmpNE", "CmpNE")):
+        for op, expect in ((BinaryOpKind.CmpEQ, BinaryOpKind.CmpEQ), (BinaryOpKind.CmpNE, BinaryOpKind.CmpNE)):
             expr = self._vmp_zf_test(self._v(), op)
             out = self.opt.optimize(expr)
             assert out is not None and out.op == expect
@@ -69,41 +73,62 @@ class TestSingleBitZeroTest(unittest.TestCase):
         v = self._v()
         w = self._nonzero_word(v)
         # bit 30 of w is not the zero test
-        e = self._bin("And", self._c(1 << 30), w)
-        assert self.opt.optimize(BinaryOp(self.m.next_atom(), "CmpEQ", [e, self._c(0)], False, bits=1)) is None
+        e = self._bin(BinaryOpKind.And, self._c(1 << 30), w)
+        assert (
+            self.opt.optimize(BinaryOp(self.m.next_atom(), BinaryOpKind.CmpEQ, [e, self._c(0)], False, bits=1)) is None
+        )
         # the mask has two bits
-        e = self._bin("And", self._c(0x80000001), w)
-        assert self.opt.optimize(BinaryOp(self.m.next_atom(), "CmpEQ", [e, self._c(0)], False, bits=1)) is None
+        e = self._bin(BinaryOpKind.And, self._c(0x80000001), w)
+        assert (
+            self.opt.optimize(BinaryOp(self.m.next_atom(), BinaryOpKind.CmpEQ, [e, self._c(0)], False, bits=1)) is None
+        )
         # v | (v + 0x7ffffffe) is not the idiom
-        w2 = self._bin("Or", v, self._bin("Add", v, self._c(0x7FFFFFFE)))
-        e = self._bin("And", self._c(0x80000000), w2)
-        assert self.opt.optimize(BinaryOp(self.m.next_atom(), "CmpEQ", [e, self._c(0)], False, bits=1)) is None
+        w2 = self._bin(BinaryOpKind.Or, v, self._bin(BinaryOpKind.Add, v, self._c(0x7FFFFFFE)))
+        e = self._bin(BinaryOpKind.And, self._c(0x80000000), w2)
+        assert (
+            self.opt.optimize(BinaryOp(self.m.next_atom(), BinaryOpKind.CmpEQ, [e, self._c(0)], False, bits=1)) is None
+        )
         # the MSB of w through an And with 0 is a constant, not a test
-        e = self._bin("And", self._c(0x80000000), self._bin("And", w, self._c(0)))
-        assert self.opt.optimize(BinaryOp(self.m.next_atom(), "CmpEQ", [e, self._c(0)], False, bits=1)) is None
+        e = self._bin(BinaryOpKind.And, self._c(0x80000000), self._bin(BinaryOpKind.And, w, self._c(0)))
+        assert (
+            self.opt.optimize(BinaryOp(self.m.next_atom(), BinaryOpKind.CmpEQ, [e, self._c(0)], False, bits=1)) is None
+        )
 
     def test_folded_offsets(self):
         # `w = (a - 5) | (a + 0x7ffffffa)` is the idiom with `v = a - 5` after constant folding merged `v + 0x7fffffff`
         a = self._v()
-        v = self._bin("Sub", a, self._c(5))
-        for s in (self._bin("Add", a, self._c(0x7FFFFFFA)), self._bin("Add", self._c(0x7FFFFFFA), a)):
-            for w in (self._bin("Or", v, s), self._bin("Or", s, v)):
-                e = self._bin("And", self._c(0x80000000), self._not(w))
-                expr = BinaryOp(self.m.next_atom(), "CmpEQ", [e, self._c(0)], False, bits=1)
+        v = self._bin(BinaryOpKind.Sub, a, self._c(5))
+        for s in (
+            self._bin(BinaryOpKind.Add, a, self._c(0x7FFFFFFA)),
+            self._bin(BinaryOpKind.Add, self._c(0x7FFFFFFA), a),
+        ):
+            for w in (self._bin(BinaryOpKind.Or, v, s), self._bin(BinaryOpKind.Or, s, v)):
+                e = self._bin(BinaryOpKind.And, self._c(0x80000000), self._not(w))
+                expr = BinaryOp(self.m.next_atom(), BinaryOpKind.CmpEQ, [e, self._c(0)], False, bits=1)
                 out = self.opt.optimize(expr)
-                assert out is not None and out.op == "CmpNE" and out.operands[0].likes(v)
+                assert out is not None and out.op == BinaryOpKind.CmpNE and out.operands[0].likes(v)
                 assert equivalent(expr, out)
         # `v = a`, and the sum `a + 0x7fffffff` is written `a - 0x80000001`
-        w = self._bin("Or", a, self._bin("Sub", a, self._c(0x80000001)))
+        w = self._bin(BinaryOpKind.Or, a, self._bin(BinaryOpKind.Sub, a, self._c(0x80000001)))
         expr = BinaryOp(
-            self.m.next_atom(), "CmpEQ", [self._bin("And", self._c(0x80000000), w), self._c(0)], False, bits=1
+            self.m.next_atom(),
+            BinaryOpKind.CmpEQ,
+            [self._bin(BinaryOpKind.And, self._c(0x80000000), w), self._c(0)],
+            False,
+            bits=1,
         )
         out = self.opt.optimize(expr)
-        assert out is not None and out.op == "CmpEQ" and out.operands[0].likes(a) and equivalent(expr, out)
+        assert out is not None and out.op == BinaryOpKind.CmpEQ and out.operands[0].likes(a) and equivalent(expr, out)
         # offsets one apart from 0x7fffffff, or different bases, are not the idiom
-        for s in (self._bin("Add", a, self._c(0x7FFFFFF9)), self._bin("Add", self._v2(), self._c(0x7FFFFFFA))):
-            e = self._bin("And", self._c(0x80000000), self._bin("Or", v, s))
-            assert self.opt.optimize(BinaryOp(self.m.next_atom(), "CmpEQ", [e, self._c(0)], False, bits=1)) is None
+        for s in (
+            self._bin(BinaryOpKind.Add, a, self._c(0x7FFFFFF9)),
+            self._bin(BinaryOpKind.Add, self._v2(), self._c(0x7FFFFFFA)),
+        ):
+            e = self._bin(BinaryOpKind.And, self._c(0x80000000), self._bin(BinaryOpKind.Or, v, s))
+            assert (
+                self.opt.optimize(BinaryOp(self.m.next_atom(), BinaryOpKind.CmpEQ, [e, self._c(0)], False, bits=1))
+                is None
+            )
 
     def _v2(self, bits=32):
         return VirtualVariable(self.m.next_atom(), 8, bits, VirtualVariableCategory.STACK, oident=-752)
@@ -112,13 +137,17 @@ class TestSingleBitZeroTest(unittest.TestCase):
         v = self._v()
         w = self._nonzero_word(v)
         e = self._bin(
-            "And",
+            BinaryOpKind.And,
             self._c(1, 64),
-            self._bin("Shr", BinaryOp(self.m.next_atom(), "Concat", [self._c(0), w], False, bits=64), self._c(31, 8)),
+            self._bin(
+                BinaryOpKind.Shr,
+                BinaryOp(self.m.next_atom(), BinaryOpKind.Concat, [self._c(0), w], False, bits=64),
+                self._c(31, 8),
+            ),
         )
-        expr = BinaryOp(self.m.next_atom(), "CmpNE", [e, self._c(0, 64)], False, bits=1)
+        expr = BinaryOp(self.m.next_atom(), BinaryOpKind.CmpNE, [e, self._c(0, 64)], False, bits=1)
         out = self.opt.optimize(expr)
-        assert out is not None and out.op == "CmpNE" and equivalent(expr, out)
+        assert out is not None and out.op == BinaryOpKind.CmpNE and equivalent(expr, out)
 
 
 if __name__ == "__main__":

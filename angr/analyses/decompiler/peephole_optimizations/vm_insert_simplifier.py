@@ -4,7 +4,18 @@ import itertools
 
 import archinfo
 
-from angr.ailment.expression import BinaryOp, Const, Convert, Expression, Extract, Insert, UnaryOp
+from angr.ailment.expression import (
+    FLOAT_OPS,
+    BinaryOp,
+    BinaryOpKind,
+    Const,
+    Convert,
+    Expression,
+    Extract,
+    Insert,
+    UnaryOp,
+    UnaryOpKind,
+)
 
 from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .known_bits import block_defs_resolver, frame_regs, known_bits
@@ -61,7 +72,7 @@ class _Lifter:
         if c is not None:
             self.free += 1
             return ("C", c & _mask(self.width))
-        if isinstance(v, UnaryOp) and v.op == "BitwiseNeg" and v.bits == self.width:
+        if isinstance(v, UnaryOp) and v.op == UnaryOpKind.BitwiseNeg and v.bits == self.width:
             child = self.scan(v.operand, depth + 1)
             if child is None:
                 return None
@@ -69,8 +80,7 @@ class _Lifter:
             return ("N", child)
         if (
             isinstance(v, BinaryOp)
-            and v.op in {"And", "Or", "Xor"}
-            and not v.floating_point
+            and v.op in {BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.Xor}
             and v.operands[0].bits == v.operands[1].bits == self.width
         ):
             a = self.scan(v.operands[0], depth + 1)
@@ -97,7 +107,7 @@ class _Lifter:
             return child ^ choice.pop()
         a = _Lifter._eval(node[1], x, choice)
         b = _Lifter._eval(node[2], x, choice)
-        return {"And": a & b, "Or": a | b, "Xor": a ^ b}[kind]
+        return {BinaryOpKind.And: a & b, BinaryOpKind.Or: a | b, BinaryOpKind.Xor: a ^ b}[kind]
 
     def solve(self, skeleton) -> list[int] | None:
         for bits in itertools.product((0, 1), repeat=self.free):
@@ -117,7 +127,9 @@ class _Lifter:
             if t.bits < self.bits:
                 t = Convert(m.next_atom(), t.bits, self.bits, False, t, **t.tags)
             if self.shift:
-                t = BinaryOp(m.next_atom(), "Shl", [t, Const(m.next_atom(), self.shift, 8)], False, bits=self.bits)
+                t = BinaryOp(
+                    m.next_atom(), BinaryOpKind.Shl, [t, Const(m.next_atom(), self.shift, 8)], False, bits=self.bits
+                )
             return t
         if kind == "C":
             outside = full & ~hole if choice.pop() else 0
@@ -125,8 +137,10 @@ class _Lifter:
         if kind == "N":
             child = self.build(node[1], choice)
             if choice.pop():
-                return UnaryOp(m.next_atom(), "BitwiseNeg", child, bits=self.bits)
-            return BinaryOp(m.next_atom(), "Xor", [child, Const(m.next_atom(), hole, self.bits)], False, bits=self.bits)
+                return UnaryOp(m.next_atom(), UnaryOpKind.BitwiseNeg, child, bits=self.bits)
+            return BinaryOp(
+                m.next_atom(), BinaryOpKind.Xor, [child, Const(m.next_atom(), hole, self.bits)], False, bits=self.bits
+            )
         a = self.build(node[1], choice)
         b = self.build(node[2], choice)
         return BinaryOp(m.next_atom(), kind, [a, b], False, bits=self.bits)
@@ -158,7 +172,7 @@ class VMInsertSimplifier(PeepholeOptimizationExprBase):
             return self._optimize_insert(expr, block_defs, (block, stmt_idx))
         if isinstance(expr, Convert):
             return self._optimize_convert(expr)
-        if isinstance(expr, BinaryOp) and expr.op == "Concat":
+        if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Concat:
             return self._optimize_concat(expr)
         return None
 
@@ -192,10 +206,10 @@ class VMInsertSimplifier(PeepholeOptimizationExprBase):
                     return self.part(expr.value, shift - i_shift, width, depth + 1)
                 if shift + width <= i_shift or i_shift + v_bits <= shift:
                     return self.part(expr.base, shift, width, depth + 1)
-        elif isinstance(expr, BinaryOp) and not expr.floating_point:
+        elif isinstance(expr, BinaryOp) and expr.op not in FLOAT_OPS:
             op0, op1 = expr.operands
             amount = _const_int(op1)
-            if expr.op in {"And", "Or", "Xor"} and op0.bits == op1.bits == expr.bits:
+            if expr.op in {BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.Xor} and op0.bits == op1.bits == expr.bits:
                 p0 = self.part(op0, shift, width, depth + 1)
                 p1 = self.part(op1, shift, width, depth + 1)
                 if p0 is None or p1 is None:
@@ -204,32 +218,32 @@ class VMInsertSimplifier(PeepholeOptimizationExprBase):
                 if c1 is not None and c0 is None:
                     p0, p1, c0, c1 = p1, p0, c1, c0
                 if c0 is not None and c1 is not None:
-                    value = {"And": c0 & c1, "Or": c0 | c1, "Xor": c0 ^ c1}[expr.op]
+                    value = {BinaryOpKind.And: c0 & c1, BinaryOpKind.Or: c0 | c1, BinaryOpKind.Xor: c0 ^ c1}[expr.op]
                     return Const(None, value, width)
                 if c0 is not None:
                     if c0 == 0:
-                        return Const(None, 0, width) if expr.op == "And" else p1
-                    if c0 == _mask(width) and expr.op == "And":
+                        return Const(None, 0, width) if expr.op == BinaryOpKind.And else p1
+                    if c0 == _mask(width) and expr.op == BinaryOpKind.And:
                         return p1
-                    if c0 == _mask(width) and expr.op == "Or":
+                    if c0 == _mask(width) and expr.op == BinaryOpKind.Or:
                         return Const(None, c0, width)
                 return BinaryOp(None, expr.op, [p0, p1], False, bits=width)
-            if expr.op == "Shl" and amount is not None and op0.bits == expr.bits:
+            if expr.op == BinaryOpKind.Shl and amount is not None and op0.bits == expr.bits:
                 if shift + width <= amount:
                     return Const(None, 0, width)
                 if shift >= amount:
                     return self.part(op0, shift - amount, width, depth + 1)
-            elif expr.op == "Shr" and amount is not None and op0.bits == expr.bits:
+            elif expr.op == BinaryOpKind.Shr and amount is not None and op0.bits == expr.bits:
                 if shift + amount + width <= expr.bits:
                     return self.part(op0, shift + amount, width, depth + 1)
-            elif expr.op == "Concat":
+            elif expr.op == BinaryOpKind.Concat:
                 low = op1.bits
                 if shift + width <= low:
                     return self.part(op1, shift, width, depth + 1)
                 if shift >= low:
                     return self.part(op0, shift - low, width, depth + 1)
         if shift:
-            expr = BinaryOp(None, "Shr", [expr, Const(None, shift, 8)], False, bits=expr.bits)
+            expr = BinaryOp(None, BinaryOpKind.Shr, [expr, Const(None, shift, 8)], False, bits=expr.bits)
         return Convert(None, expr.bits, width, False, expr)
 
     def is_part(self, candidate: Expression, low: Expression) -> bool:
@@ -254,12 +268,12 @@ class VMInsertSimplifier(PeepholeOptimizationExprBase):
         full = _mask(expr.bits)
 
         # `Insert(Concat(a, b), off, v)` where the hole is exactly a or b becomes the Concat with that half replaced
-        if isinstance(base, BinaryOp) and base.op == "Concat" and not _visibly_fp(value):
+        if isinstance(base, BinaryOp) and base.op == BinaryOpKind.Concat and not _visibly_fp(value):
             hi, lo = base.operands
             if shift == 0 and width == lo.bits:
-                return BinaryOp(expr.idx, "Concat", [hi, value], False, bits=expr.bits, **expr.tags)
+                return BinaryOp(expr.idx, BinaryOpKind.Concat, [hi, value], False, bits=expr.bits, **expr.tags)
             if shift == lo.bits and width == hi.bits:
-                return BinaryOp(expr.idx, "Concat", [value, lo], False, bits=expr.bits, **expr.tags)
+                return BinaryOp(expr.idx, BinaryOpKind.Concat, [value, lo], False, bits=expr.bits, **expr.tags)
 
         # `Insert(Insert(b, o1, v1), o2, v2)` where the hole of v1 is inside the hole of v2
         if isinstance(base, Insert):
@@ -281,7 +295,11 @@ class VMInsertSimplifier(PeepholeOptimizationExprBase):
 
         # `Insert(x ^ K, off, v)` equals `Insert(x, off, v)` xor the part of K outside the hole.
         # The same holds for `|` and `&`.
-        if isinstance(base, BinaryOp) and base.op in {"Xor", "Or", "And"} and base.bits == expr.bits:
+        if (
+            isinstance(base, BinaryOp)
+            and base.op in {BinaryOpKind.Xor, BinaryOpKind.Or, BinaryOpKind.And}
+            and base.bits == expr.bits
+        ):
             for x, k in (base.operands, base.operands[::-1]):
                 kv = _const_int(k)
                 if kv is None or x.bits != expr.bits:
@@ -290,8 +308,8 @@ class VMInsertSimplifier(PeepholeOptimizationExprBase):
                 simplified = self._optimize_insert(inner, block_defs, use)
                 if simplified is None:
                     break
-                kv = (kv | hole) & full if base.op == "And" else kv & full & ~hole
-                if kv == (full if base.op == "And" else 0):
+                kv = (kv | hole) & full if base.op == BinaryOpKind.And else kv & full & ~hole
+                if kv == (full if base.op == BinaryOpKind.And else 0):
                     return self._with_idx(simplified, expr)
                 k = Const(self.manager.next_atom(), kv, expr.bits)
                 return BinaryOp(expr.idx, base.op, [simplified, k], False, bits=expr.bits, **expr.tags)
@@ -303,12 +321,14 @@ class VMInsertSimplifier(PeepholeOptimizationExprBase):
             if part.bits < expr.bits:
                 part = Convert(m.next_atom(), part.bits, expr.bits, False, part, **expr.tags)
             if shift:
-                part = BinaryOp(m.next_atom(), "Shl", [part, Const(m.next_atom(), shift, 8)], False, bits=expr.bits)
+                part = BinaryOp(
+                    m.next_atom(), BinaryOpKind.Shl, [part, Const(m.next_atom(), shift, 8)], False, bits=expr.bits
+                )
             k = ones & full & ~hole
             if k == 0:
                 return self._with_idx(part, expr)
             k_expr = Const(m.next_atom(), k, expr.bits)
-            return BinaryOp(expr.idx, "Or", [part, k_expr], False, bits=expr.bits, **expr.tags)
+            return BinaryOp(expr.idx, BinaryOpKind.Or, [part, k_expr], False, bits=expr.bits, **expr.tags)
         return None
 
     @staticmethod

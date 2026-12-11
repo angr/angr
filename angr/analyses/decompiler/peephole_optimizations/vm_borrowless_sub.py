@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Expression
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Expression
 
 from .base import PeepholeOptimizationExprBase
 from .bool_scaled_mask import _int_const
@@ -13,10 +13,10 @@ def _ones(e: Expression, must: bool) -> int:
     c = _int_const(e)
     if c is not None:
         return c & mask
-    for op in ("And", "Or"):
+    for op in (BinaryOpKind.And, BinaryOpKind.Or):
         if _bitwise(e, op):
             x, y = (_ones(o, must) for o in e.operands)
-            return x & y if op == "And" else x | y
+            return x & y if op == BinaryOpKind.And else x | y
     return 0 if must else mask
 
 
@@ -34,7 +34,7 @@ class BorrowlessSub(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if not _bitwise(expr, "Sub"):
+        if not _bitwise(expr, BinaryOpKind.Sub):
             return None
         a, b = expr.operands
         if _int_const(a) is not None or _int_const(b) is not None:
@@ -42,4 +42,4 @@ class BorrowlessSub(PeepholeOptimizationExprBase):
         may = _ones(b, False)
         if may & ~_ones(a, True):
             return None
-        return BinaryOp(expr.idx, "Xor", [a, b], False, bits=expr.bits, **expr.tags)
+        return BinaryOp(expr.idx, BinaryOpKind.Xor, [a, b], False, bits=expr.bits, **expr.tags)

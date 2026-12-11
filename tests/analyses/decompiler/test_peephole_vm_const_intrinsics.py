@@ -2,6 +2,8 @@
 # pylint:disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
+from angr.ailment.expression import BinaryOpKind, UnaryOpKind
+
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import random
@@ -49,7 +51,7 @@ class TestConstBswap(unittest.TestCase):
                 assert equivalent(expr, out)
             cond = BinaryOp(
                 m.next_atom(),
-                "CmpEQ",
+                BinaryOpKind.CmpEQ,
                 [Register(m.next_atom(), 16, bits), Const(m.next_atom(), 3, bits)],
                 False,
                 bits=1,
@@ -71,7 +73,7 @@ class TestConstBswap(unittest.TestCase):
         opt = ConstRotate(proj, proj.kb, m)
         rng = random.Random(1)
         for bits in (8, 16, 32, 64):
-            for op in ("Rol", "Ror"):
+            for op in (BinaryOpKind.Rol, BinaryOpKind.Ror):
                 for n in (0, 1, 3, bits - 1, bits, bits + 5):
                     v = rng.getrandbits(bits)
                     expr = BinaryOp(
@@ -84,18 +86,22 @@ class TestConstBswap(unittest.TestCase):
         proj = angr.load_shellcode(b"\x90", "AMD64")
         m = Manager()
         a = BinaryOp(
-            m.next_atom(), "And", [Register(m.next_atom(), 16, 64), Const(m.next_atom(), 0xFFFF, 64)], False, bits=64
+            m.next_atom(),
+            BinaryOpKind.And,
+            [Register(m.next_atom(), 16, 64), Const(m.next_atom(), 0xFFFF, 64)],
+            False,
+            bits=64,
         )
-        expr = BinaryOp(m.next_atom(), "ExpCmpNE", [a, Const(m.next_atom(), 0, 64)], False, bits=1)
+        expr = BinaryOp(m.next_atom(), BinaryOpKind.ExpCmpNE, [a, Const(m.next_atom(), 0, 64)], False, bits=1)
         out = ExpCmpNEToCmpNE(proj, proj.kb, m).optimize(expr)
-        assert isinstance(out, BinaryOp) and out.op == "CmpNE" and out.operands[0].likes(a)
+        assert isinstance(out, BinaryOp) and out.op == BinaryOpKind.CmpNE and out.operands[0].likes(a)
 
     def test_complement_of_constant(self):
         proj = angr.load_shellcode(b"\x90", "AMD64")
         m = Manager()
         opt = ConstBitwiseNeg(proj, proj.kb, m)
         for bits, v in ((8, 0), (8, 0xFF), (32, 203), (64, 0x8000000000000001)):
-            expr = UnaryOp(m.next_atom(), "BitwiseNeg", Const(m.next_atom(), v, bits), bits=bits)
+            expr = UnaryOp(m.next_atom(), UnaryOpKind.BitwiseNeg, Const(m.next_atom(), v, bits), bits=bits)
             out = opt.optimize(expr)
             assert isinstance(out, Const) and equivalent(expr, out)
 

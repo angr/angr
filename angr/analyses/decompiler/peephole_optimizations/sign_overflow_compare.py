@@ -1,13 +1,45 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Convert, Expression, UnaryOp, VirtualVariable
+from angr.ailment.expression import (
+    FLOAT_OPS,
+    BinaryOp,
+    BinaryOpKind,
+    Const,
+    Convert,
+    Expression,
+    UnaryOp,
+    UnaryOpKind,
+    VirtualVariable,
+)
 
 from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .flags_word_bit import VVarDefReader, _pure_vvars, frame_regs
 
-_COMMUTATIVE = frozenset({"Add", "And", "Or", "Xor", "Mul", "CmpEQ", "CmpNE", "LogicalAnd", "LogicalOr"})
-_MIRROR = {"CmpLT": "CmpGT", "CmpGT": "CmpLT", "CmpLE": "CmpGE", "CmpGE": "CmpLE"}
-_NEGATED = {"CmpLT": "CmpGE", "CmpGE": "CmpLT", "CmpLE": "CmpGT", "CmpGT": "CmpLE"}
+_COMMUTATIVE = frozenset(
+    {
+        BinaryOpKind.Add,
+        BinaryOpKind.And,
+        BinaryOpKind.Or,
+        BinaryOpKind.Xor,
+        BinaryOpKind.Mul,
+        BinaryOpKind.CmpEQ,
+        BinaryOpKind.CmpNE,
+        BinaryOpKind.LogicalAnd,
+        BinaryOpKind.LogicalOr,
+    }
+)
+_MIRROR = {
+    BinaryOpKind.CmpLT: BinaryOpKind.CmpGT,
+    BinaryOpKind.CmpGT: BinaryOpKind.CmpLT,
+    BinaryOpKind.CmpLE: BinaryOpKind.CmpGE,
+    BinaryOpKind.CmpGE: BinaryOpKind.CmpLE,
+}
+_NEGATED = {
+    BinaryOpKind.CmpLT: BinaryOpKind.CmpGE,
+    BinaryOpKind.CmpGE: BinaryOpKind.CmpLT,
+    BinaryOpKind.CmpLE: BinaryOpKind.CmpGT,
+    BinaryOpKind.CmpGT: BinaryOpKind.CmpLE,
+}
 
 
 def _same(a: Expression, b: Expression) -> bool:
@@ -17,7 +49,7 @@ def _same(a: Expression, b: Expression) -> bool:
     if a.bits != b.bits:
         return False
     if isinstance(a, UnaryOp) and isinstance(b, UnaryOp):
-        return a.op == b.op == "BitwiseNeg" and _same(a.operand, b.operand)
+        return a.op == b.op == UnaryOpKind.BitwiseNeg and _same(a.operand, b.operand)
     if isinstance(a, Convert) and isinstance(b, Convert):
         return (
             a.from_bits == b.from_bits
@@ -27,7 +59,7 @@ def _same(a: Expression, b: Expression) -> bool:
             and _same(a.operand, b.operand)
         )
     if isinstance(a, BinaryOp) and isinstance(b, BinaryOp):
-        if a.op != b.op or a.signed != b.signed or a.floating_point != b.floating_point:
+        if a.op != b.op or a.signed != b.signed:
             return False
         a0, a1 = a.operands
         b0, b1 = b.operands
@@ -43,7 +75,7 @@ def _const(e: Expression) -> int | None:
 
 def _strip(e: Expression) -> Expression:
     """a & a ==> a"""
-    while isinstance(e, BinaryOp) and e.op in ("And", "Or") and _same(*e.operands):
+    while isinstance(e, BinaryOp) and e.op in (BinaryOpKind.And, BinaryOpKind.Or) and _same(*e.operands):
         e = e.operands[0]
     return e
 
@@ -51,9 +83,9 @@ def _strip(e: Expression) -> Expression:
 def _complemented(e: Expression) -> Expression | None:
     """Return `x` when `e` is `~x`."""
     e = _strip(e)
-    if isinstance(e, UnaryOp) and e.op == "BitwiseNeg" and e.operand.bits == e.bits:
+    if isinstance(e, UnaryOp) and e.op == UnaryOpKind.BitwiseNeg and e.operand.bits == e.bits:
         return _strip(e.operand)
-    if isinstance(e, BinaryOp) and e.op == "Xor":
+    if isinstance(e, BinaryOp) and e.op == BinaryOpKind.Xor:
         for i in (0, 1):
             if _const(e.operands[i]) == (1 << e.bits) - 1:
                 return _strip(e.operands[1 - i])
@@ -62,7 +94,7 @@ def _complemented(e: Expression) -> Expression | None:
 
 def _xor(e: Expression) -> tuple[Expression, Expression] | None:
     e = _strip(e)
-    if isinstance(e, BinaryOp) and e.op == "Xor" and e.operands[0].bits == e.operands[1].bits == e.bits:
+    if isinstance(e, BinaryOp) and e.op == BinaryOpKind.Xor and e.operands[0].bits == e.operands[1].bits == e.bits:
         return e.operands[0], e.operands[1]
     return None
 
@@ -88,13 +120,13 @@ class _Linear:
         if inner is not None:
             # ~x == -x - 1
             return _Linear.of(inner).scaled(-1).plus(_Linear(bits, -1))
-        if isinstance(e, UnaryOp) and e.op == "Neg" and not e.floating_point and e.operand.bits == bits:
+        if isinstance(e, UnaryOp) and e.op == UnaryOpKind.Neg and e.operand.bits == bits:
             return _Linear.of(e.operand).scaled(-1)
-        if isinstance(e, BinaryOp) and not e.floating_point and e.operands[0].bits == e.operands[1].bits == bits:
-            if e.op in ("Add", "Sub"):
+        if isinstance(e, BinaryOp) and e.op not in FLOAT_OPS and e.operands[0].bits == e.operands[1].bits == bits:
+            if e.op in (BinaryOpKind.Add, BinaryOpKind.Sub):
                 rhs = _Linear.of(e.operands[1])
-                return _Linear.of(e.operands[0]).plus(rhs if e.op == "Add" else rhs.scaled(-1))
-            if e.op == "Mul":
+                return _Linear.of(e.operands[0]).plus(rhs if e.op == BinaryOpKind.Add else rhs.scaled(-1))
+            if e.op == BinaryOpKind.Mul:
                 for i in (0, 1):
                     c = _const(e.operands[i])
                     if c is not None:
@@ -141,27 +173,27 @@ def _sign_test(e: Expression) -> tuple[Expression, bool] | None:
     ):
         # zext(p) == zext(q) iff p == q
         e = e.operand
-    if not (isinstance(e, BinaryOp) and e.signed and not e.floating_point):
+    if not (isinstance(e, BinaryOp) and e.signed and e.op not in FLOAT_OPS):
         return None
     w, c = e.operands
-    if e.op in ("CmpLT", "CmpGE") and _const(c) == 0:
-        return w, e.op == "CmpGE"
-    if e.op in ("CmpLE", "CmpGT") and _const(c) == (1 << c.bits) - 1:
-        return w, e.op == "CmpGT"
+    if e.op in (BinaryOpKind.CmpLT, BinaryOpKind.CmpGE) and _const(c) == 0:
+        return w, e.op == BinaryOpKind.CmpGE
+    if e.op in (BinaryOpKind.CmpLE, BinaryOpKind.CmpGT) and _const(c) == (1 << c.bits) - 1:
+        return w, e.op == BinaryOpKind.CmpGT
     return None
 
 
 def _sign_xor(e: BinaryOp) -> tuple[Expression, Expression, bool] | None:
     """Return `(v, w, negated)` when `e` is `(v <s 0) != (w <s 0)` or its negation."""
-    if e.floating_point:
+    if e.op in FLOAT_OPS:
         return None
-    if e.op in ("CmpNE", "CmpEQ", "Xor") and e.bits == 1:
+    if e.op in (BinaryOpKind.CmpNE, BinaryOpKind.CmpEQ, BinaryOpKind.Xor) and e.bits == 1:
         p, q = _sign_test(e.operands[0]), _sign_test(e.operands[1])
         if p is None or q is None:
             return None
-        return p[0], q[0], p[1] ^ q[1] ^ (e.op == "CmpEQ")
+        return p[0], q[0], p[1] ^ q[1] ^ (e.op == BinaryOpKind.CmpEQ)
     # `(p || q) && (!p || !q)` is `p != q`, and `(p && q) || (!p && !q)` is `p == q`
-    inner = {"LogicalAnd": "LogicalOr", "LogicalOr": "LogicalAnd"}.get(e.op)
+    inner = {BinaryOpKind.LogicalAnd: BinaryOpKind.LogicalOr, BinaryOpKind.LogicalOr: BinaryOpKind.LogicalAnd}.get(e.op)
     if inner is None:
         return None
     tests = []
@@ -177,7 +209,7 @@ def _sign_xor(e: BinaryOp) -> tuple[Expression, Expression, bool] | None:
         p1, q1 = q1, p1
     if not (_same(p0[0], p1[0]) and _same(q0[0], q1[0])) or p0[1] == p1[1] or q0[1] == q1[1]:
         return None
-    return p0[0], q0[0], p0[1] ^ q0[1] ^ (e.op == "LogicalOr")
+    return p0[0], q0[0], p0[1] ^ q0[1] ^ (e.op == BinaryOpKind.LogicalOr)
 
 
 class SignOverflowCompare(PeepholeOptimizationExprBase):
@@ -209,10 +241,10 @@ class SignOverflowCompare(PeepholeOptimizationExprBase):
                 return self._cmp(_NEGATED[op] if signs[2] else op, a, b, expr)
         return None
 
-    def _less(self, res: _Linear, ov: Expression) -> tuple[str, Expression, Expression] | None:
+    def _less(self, res: _Linear, ov: Expression) -> tuple[BinaryOpKind, Expression, Expression] | None:
         """Return `(op, a, b)` where `sign(res) != sign(ov)` is `a op b`, when `ov` is the overflow of `res`."""
         ov = _strip(ov)
-        if not (isinstance(ov, BinaryOp) and ov.op == "And" and ov.operands[0].bits == ov.operands[1].bits):
+        if not (isinstance(ov, BinaryOp) and ov.op == BinaryOpKind.And and ov.operands[0].bits == ov.operands[1].bits):
             return None
         for p, q in (ov.operands, ov.operands[::-1]):
             # `q` is an operand xored with the result, and `p` says that the operands differ in sign
@@ -235,10 +267,10 @@ class SignOverflowCompare(PeepholeOptimizationExprBase):
                     lo, lr = _Linear.of(operand), _Linear.of(result)
                     # `a - b` overflows when the sign of `a` differs from the signs of `b` and of the result
                     if lr.equals(la.minus(lb)) and lo.equals(la):
-                        op = "CmpLT"
+                        op = BinaryOpKind.CmpLT
                     # for `a + ~b`, the true sum is negative iff `a <= b`
                     elif lr.equals(la.plus(lb.complement())) and (lo.equals(la) or lo.equals(lb.complement())):
-                        op = "CmpLE"
+                        op = BinaryOpKind.CmpLE
                     else:
                         continue
                     if res.equals(lr):
@@ -254,9 +286,9 @@ class SignOverflowCompare(PeepholeOptimizationExprBase):
         inner = _complemented(x)
         if inner is not None:
             return inner
-        return UnaryOp(self.manager.next_atom(), "BitwiseNeg", x, bits=x.bits, **x.tags)
+        return UnaryOp(self.manager.next_atom(), UnaryOpKind.BitwiseNeg, x, bits=x.bits, **x.tags)
 
-    def _cmp(self, op: str, a: Expression, b: Expression, expr: BinaryOp) -> BinaryOp:
+    def _cmp(self, op: BinaryOpKind, a: Expression, b: Expression, expr: BinaryOp) -> BinaryOp:
         # `~a op ~b` is `b op a`
         if (_complemented(a) is not None or _complemented(b) is not None) and all(
             _const(e) is not None or _complemented(e) is not None for e in (a, b)
@@ -309,7 +341,7 @@ class SignOverflowCompareOfCopies(SignOverflowCompare):
             return roots.get(e.varid, e)
         if isinstance(e, BinaryOp):
             ops = [self._renamed(o, roots) for o in e.operands]
-            return BinaryOp(e.idx, e.op, ops, e.signed, bits=e.bits, floating_point=e.floating_point, **e.tags)
+            return BinaryOp(e.idx, e.op, ops, e.signed, bits=e.bits, **e.tags)
         if isinstance(e, UnaryOp):
             return UnaryOp(e.idx, e.op, self._renamed(e.operand, roots), bits=e.bits, **e.tags)
         if isinstance(e, Convert):
@@ -339,8 +371,14 @@ class OrderedOrEqual(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     _RULES = {
-        "LogicalOr": ("CmpEQ", {"CmpLT": "CmpLE", "CmpGT": "CmpGE"}),
-        "LogicalAnd": ("CmpNE", {"CmpGE": "CmpGT", "CmpLE": "CmpLT"}),
+        BinaryOpKind.LogicalOr: (
+            BinaryOpKind.CmpEQ,
+            {BinaryOpKind.CmpLT: BinaryOpKind.CmpLE, BinaryOpKind.CmpGT: BinaryOpKind.CmpGE},
+        ),
+        BinaryOpKind.LogicalAnd: (
+            BinaryOpKind.CmpNE,
+            {BinaryOpKind.CmpGE: BinaryOpKind.CmpGT, BinaryOpKind.CmpLE: BinaryOpKind.CmpLT},
+        ),
     }
 
     @skip_side_effects
@@ -351,9 +389,9 @@ class OrderedOrEqual(PeepholeOptimizationExprBase):
         eq_op, merged = rule
         for i in (0, 1):
             order, eq = expr.operands[i], expr.operands[1 - i]
-            if not (isinstance(order, BinaryOp) and order.op in merged and not order.floating_point):
+            if not (isinstance(order, BinaryOp) and order.op in merged):
                 continue
-            if not (isinstance(eq, BinaryOp) and eq.op == eq_op and not eq.floating_point):
+            if not (isinstance(eq, BinaryOp) and eq.op == eq_op):
                 continue
             a, b = order.operands
             p, q = eq.operands
@@ -382,7 +420,7 @@ class ComplementCompare(PeepholeOptimizationExprBase):
 
     @skip_side_effects
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op not in _MIRROR or expr.floating_point:
+        if expr.op not in _MIRROR:
             return None
         a, b = expr.operands
         if a.bits != b.bits:

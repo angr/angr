@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, UnaryOp
+from angr.ailment.expression import FLOAT_OPS, BinaryOp, BinaryOpKind, Const, UnaryOp, UnaryOpKind
 from angr.utils.ail import is_side_effect_free
 
 from .base import PeepholeOptimizationExprBase
@@ -15,10 +15,10 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
     def optimize(self, expr: BinaryOp, **kwargs):
         if not self._can_reassociate(expr):
             return None
-        if expr.op == "Xor":
+        if expr.op == BinaryOpKind.Xor:
             return self._optimize_xor(expr)
-        if expr.op in {"Add", "Sub"}:
-            if expr.op == "Add":
+        if expr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}:
+            if expr.op == BinaryOpKind.Add:
                 r = self._optimize_add_of_disjoint_ands(expr)
                 if r is not None:
                     return r
@@ -40,7 +40,7 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
 
     @staticmethod
     def _can_reassociate(expr: BinaryOp) -> bool:
-        return expr.bits is not None and not expr.floating_point and expr.rounding_mode is None
+        return expr.bits is not None and expr.op not in FLOAT_OPS and expr.rounding_mode is None
 
     @staticmethod
     def _has_same_bits(expr, bits: int) -> bool:
@@ -62,7 +62,7 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
         terms.append(term)
         return False
 
-    def _build_binary_expr(self, expr: BinaryOp, op: str, operands):
+    def _build_binary_expr(self, expr: BinaryOp, op: BinaryOpKind, operands):
         """Return the expression and whether we built it here. False means that it is one of the operands."""
         if not operands:
             return self._const(0, expr), True
@@ -83,11 +83,17 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
         if isinstance(operand_0, Const) and isinstance(operand_1, Const):
             return ((operand_0.value ^ operand_1.value) & ((1 << bits) - 1)) == (1 << bits) - 1
 
-        if isinstance(operand_0, UnaryOp) and operand_0.op == "BitwiseNeg" and operand_0.operand.likes(operand_1):
+        if (
+            isinstance(operand_0, UnaryOp)
+            and operand_0.op == UnaryOpKind.BitwiseNeg
+            and operand_0.operand.likes(operand_1)
+        ):
             return True
 
         return bool(
-            isinstance(operand_1, UnaryOp) and operand_1.op == "BitwiseNeg" and operand_1.operand.likes(operand_0)
+            isinstance(operand_1, UnaryOp)
+            and operand_1.op == UnaryOpKind.BitwiseNeg
+            and operand_1.operand.likes(operand_0)
         )
 
     def _optimize_xor(self, expr: BinaryOp):
@@ -100,7 +106,7 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
                 return False
             if (
                 isinstance(item, BinaryOp)
-                and item.op == "Xor"
+                and item.op == BinaryOpKind.Xor
                 and item.bits == expr.bits
                 and BinaryOpCanonicalization._can_reassociate(item)
             ):
@@ -133,7 +139,7 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
         if not (flattened or canceled or const_count > 1 or (const_count == 1 and const_value == 0)):
             return None
 
-        new_expr, built = self._build_binary_expr(expr, "Xor", terms)
+        new_expr, built = self._build_binary_expr(expr, BinaryOpKind.Xor, terms)
         return None if new_expr.likes(expr) else self._with_root_idx(new_expr, expr, built)
 
     @staticmethod
@@ -142,8 +148,8 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
         if not (
             isinstance(operand_0, BinaryOp)
             and isinstance(operand_1, BinaryOp)
-            and operand_0.op == "And"
-            and operand_1.op == "And"
+            and operand_0.op == BinaryOpKind.And
+            and operand_1.op == BinaryOpKind.And
             and operand_0.bits == expr.bits
             and operand_1.bits == expr.bits
             and BinaryOpCanonicalization._can_reassociate(operand_0)
@@ -156,7 +162,7 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
             for left_operand in operand_0.operands
             for right_operand in operand_1.operands
         ):
-            return BinaryOp(expr.idx, "Or", [operand_0, operand_1], expr.signed, bits=expr.bits, **expr.tags)
+            return BinaryOp(expr.idx, BinaryOpKind.Or, [operand_0, operand_1], expr.signed, bits=expr.bits, **expr.tags)
 
         return None
 
@@ -173,12 +179,12 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
                 return False
             if (
                 isinstance(item, BinaryOp)
-                and item.op in {"Add", "Sub"}
+                and item.op in {BinaryOpKind.Add, BinaryOpKind.Sub}
                 and item.bits == expr.bits
                 and BinaryOpCanonicalization._can_reassociate(item)
             ):
                 return collect(item.operands[0], sign) and collect(
-                    item.operands[1], sign if item.op == "Add" else -sign
+                    item.operands[1], sign if item.op == BinaryOpKind.Add else -sign
                 )
             if isinstance(item, Const):
                 const_sum += sign * item.value
@@ -200,7 +206,7 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
             negative.append(item)
             return True
 
-        if not (collect(expr.operands[0], 1) and collect(expr.operands[1], 1 if expr.op == "Add" else -1)):
+        if not (collect(expr.operands[0], 1) and collect(expr.operands[1], 1 if expr.op == BinaryOpKind.Add else -1)):
             return None
 
         if expr.bits is not None:
@@ -223,16 +229,18 @@ class BinaryOpCanonicalization(PeepholeOptimizationExprBase):
             return None
 
         if positive:
-            new_expr, built = self._build_binary_expr(expr, "Add", positive)
+            new_expr, built = self._build_binary_expr(expr, BinaryOpKind.Add, positive)
         else:
             new_expr, built = self._const(0, expr), True
 
         for term in negative:
-            new_expr = BinaryOp(self._new_idx(), "Sub", [new_expr, term], expr.signed, bits=expr.bits, **expr.tags)
+            new_expr = BinaryOp(
+                self._new_idx(), BinaryOpKind.Sub, [new_expr, term], expr.signed, bits=expr.bits, **expr.tags
+            )
             built = True
 
         if const_value != 0:
-            op = "Add" if const_sign > 0 else "Sub"
+            op = BinaryOpKind.Add if const_sign > 0 else BinaryOpKind.Sub
             new_expr = BinaryOp(
                 self._new_idx(),
                 op,

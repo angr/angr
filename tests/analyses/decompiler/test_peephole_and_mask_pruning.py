@@ -2,6 +2,8 @@
 # pylint:disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
+from angr.ailment.expression import BinaryOpKind
+
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import unittest
@@ -29,12 +31,14 @@ def _to_claripy(expr):
         return extend(expr.to_bits - expr.from_bits)
     if isinstance(expr, BinaryOp):
         a, b = _to_claripy(expr.operands[0]), _to_claripy(expr.operands[1])
-        if expr.op in ("Shl", "Shr"):
+        if expr.op in (BinaryOpKind.Shl, BinaryOpKind.Shr):
             b = b.zero_extend(a.size() - b.size()) if b.size() < a.size() else b[a.size() - 1 : 0]
-            return a << b if expr.op == "Shl" else claripy.LShR(a, b)
-        if expr.op == "CmpEQ":
+            return a << b if expr.op == BinaryOpKind.Shl else claripy.LShR(a, b)
+        if expr.op == BinaryOpKind.CmpEQ:
             return claripy.If(a == b, claripy.BVV(1, 1), claripy.BVV(0, 1))
-        return {"And": lambda: a & b, "Or": lambda: a | b, "Xor": lambda: a ^ b}[expr.op]()
+        return {BinaryOpKind.And: lambda: a & b, BinaryOpKind.Or: lambda: a | b, BinaryOpKind.Xor: lambda: a ^ b}[
+            expr.op
+        ]()
     raise NotImplementedError(type(expr))
 
 
@@ -48,18 +52,21 @@ class TestAndMaskPruning(unittest.TestCase):
         return Const(self.m.next_atom(), v, bits)
 
     def _and(self, a, b):
-        return BinaryOp(self.m.next_atom(), "And", [a, b], False, bits=a.bits)
+        return BinaryOp(self.m.next_atom(), BinaryOpKind.And, [a, b], False, bits=a.bits)
 
     def _or(self, a, b):
-        return BinaryOp(self.m.next_atom(), "Or", [a, b], False, bits=a.bits)
+        return BinaryOp(self.m.next_atom(), BinaryOpKind.Or, [a, b], False, bits=a.bits)
 
     def _shl(self, a, n):
-        return BinaryOp(self.m.next_atom(), "Shl", [a, self._const(n, 8)], False, bits=a.bits)
+        return BinaryOp(self.m.next_atom(), BinaryOpKind.Shl, [a, self._const(n, 8)], False, bits=a.bits)
 
     def _flag_bit(self, reg_offset, shift):
         """Build a single positioned flag bit in the shape that the rflags_all rewriter emits."""
         bit = BinaryOp(
-            self.m.next_atom(), "CmpEQ", [Register(self.m.next_atom(), reg_offset, 64), self._const(0)], False
+            self.m.next_atom(),
+            BinaryOpKind.CmpEQ,
+            [Register(self.m.next_atom(), reg_offset, 64), self._const(0)],
+            False,
         )
         return self._shl(Convert(self.m.next_atom(), 1, 64, False, bit), shift)
 
@@ -77,7 +84,7 @@ class TestAndMaskPruning(unittest.TestCase):
     def test_merges_nested_masks(self):
         x = Register(self.m.next_atom(), 16, 64)
         out = self.opt.optimize(self._and(self._and(x, self._const(0xFFFFF7EA)), self._const(64)))
-        assert isinstance(out, BinaryOp) and out.op == "And"
+        assert isinstance(out, BinaryOp) and out.op == BinaryOpKind.And
         assert out.operands[0].likes(x)
         assert out.operands[1].value_int == 64
 
@@ -85,12 +92,12 @@ class TestAndMaskPruning(unittest.TestCase):
         # (ZF<<6 | SF<<7) & 0x40  ==>  (ZF<<6) & 0x40
         zf, sf = self._flag_bit(16, 6), self._flag_bit(24, 7)
         out = self.opt.optimize(self._and(self._or(zf, sf), self._const(64)))
-        assert isinstance(out, BinaryOp) and out.op == "And"
+        assert isinstance(out, BinaryOp) and out.op == BinaryOpKind.And
         assert out.operands[0].likes(zf)
 
     def test_handles_the_constant_on_either_side(self):
         zf, sf = self._flag_bit(16, 6), self._flag_bit(24, 7)
-        flipped = BinaryOp(self.m.next_atom(), "And", [self._const(64), self._or(zf, sf)], False, bits=64)
+        flipped = BinaryOp(self.m.next_atom(), BinaryOpKind.And, [self._const(64), self._or(zf, sf)], False, bits=64)
         out = self.opt.optimize(flipped)
         assert isinstance(out, BinaryOp) and out.operands[0].likes(zf)
 

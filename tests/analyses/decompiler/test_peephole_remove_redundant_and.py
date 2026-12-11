@@ -2,6 +2,8 @@
 # pylint:disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
+from angr.ailment.expression import BinaryOpKind, UnaryOpKind
+
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import unittest
@@ -19,7 +21,7 @@ class TestRemoveRedundantAnds(unittest.TestCase):
         self.opt = RemoveRedundantAnds(self.proj, self.proj.kb, self.manager)
 
     def _neg(self, inner):
-        return UnaryOp(self.manager.next_atom(), "Not", inner)
+        return UnaryOp(self.manager.next_atom(), UnaryOpKind.Not, inner)
 
     def test_registered(self):
         # The angr 9.3.4 port dropped this optimization, which left `~(v) & ~(v)` in the output.
@@ -29,15 +31,15 @@ class TestRemoveRedundantAnds(unittest.TestCase):
     def test_folds_two_identical_negations(self):
         # `~(x) & ~(x)  ==>  ~(x)`. The two operands are separate atoms, as they are in real AIL.
         x = Register(self.manager.next_atom(), 16, 64)
-        expr = BinaryOp(self.manager.next_atom(), "And", [self._neg(x), self._neg(x)], False, bits=64)
+        expr = BinaryOp(self.manager.next_atom(), BinaryOpKind.And, [self._neg(x), self._neg(x)], False, bits=64)
         out = self.opt.optimize(expr)
-        assert isinstance(out, UnaryOp) and out.op == "Not"
+        assert isinstance(out, UnaryOp) and out.op == UnaryOpKind.Not
         assert out.operand.likes(x)
 
     def test_leaves_differing_operands_alone(self):
         x = Register(self.manager.next_atom(), 16, 64)
         y = Register(self.manager.next_atom(), 24, 64)
-        expr = BinaryOp(self.manager.next_atom(), "And", [self._neg(x), self._neg(y)], False, bits=64)
+        expr = BinaryOp(self.manager.next_atom(), BinaryOpKind.And, [self._neg(x), self._neg(y)], False, bits=64)
         assert self.opt.optimize(expr) is None
 
     def test_leaves_a_repeated_call_alone(self):
@@ -45,18 +47,18 @@ class TestRemoveRedundantAnds(unittest.TestCase):
         def call():
             return Call(self.manager.next_atom(), "f", args=[], bits=64)
 
-        expr = BinaryOp(self.manager.next_atom(), "And", [call(), call()], False, bits=64)
+        expr = BinaryOp(self.manager.next_atom(), BinaryOpKind.And, [call(), call()], False, bits=64)
         assert self.opt.optimize(expr) is None
 
     def test_leaves_a_call_nested_in_an_operand_alone(self):
         inner = BinaryOp(
             self.manager.next_atom(),
-            "Add",
+            BinaryOpKind.Add,
             [Call(self.manager.next_atom(), "f", args=[], bits=64), Const(self.manager.next_atom(), 1, 64)],
             False,
             bits=64,
         )
-        expr = BinaryOp(self.manager.next_atom(), "And", [inner, inner], False, bits=64)
+        expr = BinaryOp(self.manager.next_atom(), BinaryOpKind.And, [inner, inner], False, bits=64)
         assert self.opt.optimize(expr) is None
 
 

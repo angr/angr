@@ -2,6 +2,8 @@
 # pylint:disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
+from angr.ailment.expression import BinaryOpKind, UnaryOpKind
+
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import unittest
@@ -32,25 +34,29 @@ class TestBorrowlessSub(unittest.TestCase):
         return VirtualVariable(self.m.next_atom(), varid, bits, VirtualVariableCategory.REGISTER, oident=16 + 8 * varid)
 
     def _n(self, e):
-        return UnaryOp(self.m.next_atom(), "BitwiseNeg", e, bits=e.bits)
+        return UnaryOp(self.m.next_atom(), UnaryOpKind.BitwiseNeg, e, bits=e.bits)
 
     def test_subtrahend_under_the_ones_of_the_minuend(self):
         f, c, n = self._bin, self._c, self._n
         x, y, z = self._v(1), self._v(2), self._v(3)
         cases = [
-            f("Sub", f("Or", c(K), n(x)), f("And", c(K), y)),
-            f("Sub", f("Or", n(x), c(K)), f("And", y, c(0x14))),
+            f(BinaryOpKind.Sub, f(BinaryOpKind.Or, c(K), n(x)), f(BinaryOpKind.And, c(K), y)),
+            f(BinaryOpKind.Sub, f(BinaryOpKind.Or, n(x), c(K)), f(BinaryOpKind.And, y, c(0x14))),
             # The known ones come through both arms of an And. The possible ones come through both arms of an Or.
             f(
-                "Sub",
-                f("And", f("Or", x, c(0xFF)), f("Or", z, c(0x3F))),
-                f("Or", f("And", y, c(0x30)), f("And", z, c(7))),
+                BinaryOpKind.Sub,
+                f(BinaryOpKind.And, f(BinaryOpKind.Or, x, c(0xFF)), f(BinaryOpKind.Or, z, c(0x3F))),
+                f(BinaryOpKind.Or, f(BinaryOpKind.And, y, c(0x30)), f(BinaryOpKind.And, z, c(7))),
             ),
-            f("Sub", f("Or", f("Or", x, c(0xF0)), c(0xF)), f("And", f("Add", y, z), c(0x81))),
+            f(
+                BinaryOpKind.Sub,
+                f(BinaryOpKind.Or, f(BinaryOpKind.Or, x, c(0xF0)), c(0xF)),
+                f(BinaryOpKind.And, f(BinaryOpKind.Add, y, z), c(0x81)),
+            ),
         ]
         for expr in cases:
             out = self.opt.optimize(expr)
-            assert out is not None and out.op == "Xor", expr
+            assert out is not None and out.op == BinaryOpKind.Xor, expr
             assert out.operands[0].likes(expr.operands[0]) and out.operands[1].likes(expr.operands[1])
             assert equivalent(expr, out), expr
 
@@ -58,12 +64,12 @@ class TestBorrowlessSub(unittest.TestCase):
         f, c, n = self._bin, self._c, self._n
         x, y = self._v(1), self._v(2)
         for expr in (
-            f("Sub", f("Or", c(K), n(x)), f("And", c(K | 2), y)),
-            f("Sub", f("Or", c(K), x), y),
-            f("Sub", f("And", c(K), x), f("And", c(K), y)),
-            f("Sub", f("Xor", c(K), x), f("And", c(K), y)),
-            f("Sub", x, c(0)),
-            f("Add", f("Or", c(K), x), f("And", c(K), y)),
+            f(BinaryOpKind.Sub, f(BinaryOpKind.Or, c(K), n(x)), f(BinaryOpKind.And, c(K | 2), y)),
+            f(BinaryOpKind.Sub, f(BinaryOpKind.Or, c(K), x), y),
+            f(BinaryOpKind.Sub, f(BinaryOpKind.And, c(K), x), f(BinaryOpKind.And, c(K), y)),
+            f(BinaryOpKind.Sub, f(BinaryOpKind.Xor, c(K), x), f(BinaryOpKind.And, c(K), y)),
+            f(BinaryOpKind.Sub, x, c(0)),
+            f(BinaryOpKind.Add, f(BinaryOpKind.Or, c(K), x), f(BinaryOpKind.And, c(K), y)),
         ):
             assert self.opt.optimize(expr) is None, expr
 

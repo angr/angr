@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Expression, UnaryOp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Expression, UnaryOp, UnaryOpKind
 
 from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .bool_scaled_mask import _int_const
@@ -10,7 +10,7 @@ _Lit = tuple[Expression | None, int]
 
 
 def _is_not(e: Expression) -> bool:
-    return isinstance(e, UnaryOp) and e.op == "BitwiseNeg" and e.operand.bits == e.bits
+    return isinstance(e, UnaryOp) and e.op == UnaryOpKind.BitwiseNeg and e.operand.bits == e.bits
 
 
 def _lit(e: Expression) -> _Lit:
@@ -34,22 +34,21 @@ def _complements(a: _Lit, b: _Lit, bits: int) -> bool:
     return a[1] != b[1] and a[0].likes(b[0])
 
 
-def _bitwise(e: Expression, op: str) -> bool:
+def _bitwise(e: Expression, op: BinaryOpKind) -> bool:
     return (
         isinstance(e, BinaryOp)
         and e.op == op
-        and not e.floating_point
         and not e.vector_count
         and e.operands[0].bits == e.bits
         and e.operands[1].bits == e.bits
     )
 
 
-def _pair(e: Expression, op: str) -> tuple[_Lit, _Lit] | None:
+def _pair(e: Expression, op: BinaryOpKind) -> tuple[_Lit, _Lit] | None:
     """Get the two literals of `l0 op l1`, also when it is spelled `~(~l0 dual ~l1)`."""
     if _bitwise(e, op):
         return _lit(e.operands[0]), _lit(e.operands[1])
-    dual = "And" if op == "Or" else "Or"
+    dual = BinaryOpKind.And if op == BinaryOpKind.Or else BinaryOpKind.Or
     if _is_not(e) and _bitwise(e.operand, dual):
         a, b = e.operand.operands
         return _flip(_lit(a), e.bits), _flip(_lit(b), e.bits)
@@ -66,7 +65,7 @@ class _Base(PeepholeOptimizationExprBase):
             v = n ^ ((1 << like.bits) - 1) if flip else n
             return Const(self.manager.next_atom(), v, like.bits, **like.tags)
         if n ^ flip:
-            return UnaryOp(self.manager.next_atom(), "BitwiseNeg", e, bits=e.bits, **like.tags)
+            return UnaryOp(self.manager.next_atom(), UnaryOpKind.BitwiseNeg, e, bits=e.bits, **like.tags)
         return e
 
 
@@ -85,9 +84,9 @@ class XorFromAndOr(_Base):
 
     @skip_side_effects
     def optimize(self, expr: BinaryOp, **kwargs):
-        if not (_bitwise(expr, "And") or _bitwise(expr, "Or")):
+        if not (_bitwise(expr, BinaryOpKind.And) or _bitwise(expr, BinaryOpKind.Or)):
             return None
-        inner = "Or" if expr.op == "And" else "And"
+        inner = BinaryOpKind.Or if expr.op == BinaryOpKind.And else BinaryOpKind.And
         p, q = _pair(expr.operands[0], inner), _pair(expr.operands[1], inner)
         if p is None or q is None:
             return None
@@ -103,13 +102,15 @@ class XorFromAndOr(_Base):
         if a[0] is None:
             return None
         # `p0 ^ p1`, complemented for the or-of-ands spelling
-        flip = a[1] ^ (0 if b[0] is None else b[1]) ^ (expr.op == "Or")
+        flip = a[1] ^ (0 if b[0] is None else b[1]) ^ (expr.op == BinaryOpKind.Or)
         if b[0] is None:
-            return BinaryOp(expr.idx, "Xor", [a[0], self._value(b, flip, expr)], False, bits=bits, **expr.tags)
+            return BinaryOp(
+                expr.idx, BinaryOpKind.Xor, [a[0], self._value(b, flip, expr)], False, bits=bits, **expr.tags
+            )
         if not flip:
-            return BinaryOp(expr.idx, "Xor", [a[0], b[0]], False, bits=bits, **expr.tags)
-        xor = BinaryOp(self.manager.next_atom(), "Xor", [a[0], b[0]], False, bits=bits, **expr.tags)
-        return UnaryOp(expr.idx, "BitwiseNeg", xor, bits=bits, **expr.tags)
+            return BinaryOp(expr.idx, BinaryOpKind.Xor, [a[0], b[0]], False, bits=bits, **expr.tags)
+        xor = BinaryOp(self.manager.next_atom(), BinaryOpKind.Xor, [a[0], b[0]], False, bits=bits, **expr.tags)
+        return UnaryOp(expr.idx, UnaryOpKind.BitwiseNeg, xor, bits=bits, **expr.tags)
 
 
 class XorAbsorb(_Base):
@@ -126,13 +127,13 @@ class XorAbsorb(_Base):
 
     @skip_side_effects
     def optimize(self, expr: BinaryOp, **kwargs):
-        if not (_bitwise(expr, "And") or _bitwise(expr, "Or")):
+        if not (_bitwise(expr, BinaryOpKind.And) or _bitwise(expr, BinaryOpKind.Or)):
             return None
         for t, u in (expr.operands, expr.operands[::-1]):
             neg = 0
             if _is_not(t):
                 t, neg = t.operand, 1
-            if not _bitwise(t, "Xor"):
+            if not _bitwise(t, BinaryOpKind.Xor):
                 continue
             lit = _lit(u)
             if lit[0] is None:
@@ -141,7 +142,7 @@ class XorAbsorb(_Base):
                 if not b.likes(lit[0]):
                     continue
                 # The result only matters where `u` is set for And, or clear for Or. `b` is known there.
-                b_value = 1 - lit[1] if expr.op == "And" else lit[1]
+                b_value = 1 - lit[1] if expr.op == BinaryOpKind.And else lit[1]
                 other = self._value(_lit(a), neg ^ b_value, expr)
                 return BinaryOp(expr.idx, expr.op, [other, u], False, bits=expr.bits, **expr.tags)
         return None

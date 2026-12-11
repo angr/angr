@@ -1,6 +1,17 @@
 from __future__ import annotations
 
-from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Expression, UnaryOp, VirtualVariable
+from angr.ailment.expression import (
+    FLOAT_OPS,
+    ITE,
+    BinaryOp,
+    BinaryOpKind,
+    Const,
+    Convert,
+    Expression,
+    UnaryOp,
+    UnaryOpKind,
+    VirtualVariable,
+)
 
 from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .bool_scaled_mask import _int_const, _log2
@@ -16,11 +27,11 @@ Bit = int | tuple[Expression, bool]
 
 def _base_and_offset(expr: Expression) -> tuple[Expression, int]:
     """Split `a + c`, `a - c` or `c + a` into `(a, c)`, and anything else into `(expr, 0)`."""
-    if isinstance(expr, BinaryOp) and expr.op in {"Add", "Sub"} and not expr.floating_point:
+    if isinstance(expr, BinaryOp) and expr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}:
         a, c = expr.operands
         if isinstance(c, Const) and isinstance(c.value, int) and a.bits == expr.bits:
-            return a, c.value_int if expr.op == "Add" else -c.value_int
-        if expr.op == "Add" and isinstance(a, Const) and isinstance(a.value, int) and c.bits == expr.bits:
+            return a, c.value_int if expr.op == BinaryOpKind.Add else -c.value_int
+        if expr.op == BinaryOpKind.Add and isinstance(a, Const) and isinstance(a.value, int) and c.bits == expr.bits:
             return c, a.value_int
     return expr, 0
 
@@ -31,7 +42,7 @@ def _nonzero_msb_operand(expr: Expression) -> Expression | None:
     `v` may be `a + c1` and the sum `a + c2` with `c2 - c1 == 2^(n-1) - 1` modulo `2^n`, which is the shape after
     constants are folded.
     """
-    if not (isinstance(expr, BinaryOp) and expr.op == "Or") or expr.floating_point:
+    if not (isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Or):
         return None
     mask = (1 << expr.bits) - 1
     k = (1 << (expr.bits - 1)) - 1
@@ -51,7 +62,7 @@ def bit_of(expr: Expression, j: int, depth: int = 0) -> Bit | None:
         return None
     if isinstance(expr, Const):
         return (expr.value_int >> j) & 1 if isinstance(expr.value, int) else None
-    if isinstance(expr, UnaryOp) and expr.op == "BitwiseNeg" and expr.operand.bits == expr.bits:
+    if isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.BitwiseNeg and expr.operand.bits == expr.bits:
         b = bit_of(expr.operand, j, depth + 1)
         if b is None:
             return None
@@ -64,26 +75,31 @@ def bit_of(expr: Expression, j: int, depth: int = 0) -> Bit | None:
         if expr.to_bits > expr.from_bits and not expr.is_signed:
             return 0
         return None
-    if not isinstance(expr, BinaryOp) or expr.floating_point:
+    if not isinstance(expr, BinaryOp) or expr.op in FLOAT_OPS:
         return None
     op0, op1 = expr.operands
-    if expr.op == "Concat":
+    if expr.op == BinaryOpKind.Concat:
         if j < op1.bits:
             return bit_of(op1, j, depth + 1)
         return bit_of(op0, j - op1.bits, depth + 1)
-    if expr.op in {"Shr", "Shl"} and isinstance(op1, Const) and isinstance(op1.value, int) and op0.bits == expr.bits:
-        src = j + op1.value_int if expr.op == "Shr" else j - op1.value_int
+    if (
+        expr.op in {BinaryOpKind.Shr, BinaryOpKind.Shl}
+        and isinstance(op1, Const)
+        and isinstance(op1.value, int)
+        and op0.bits == expr.bits
+    ):
+        src = j + op1.value_int if expr.op == BinaryOpKind.Shr else j - op1.value_int
         if not 0 <= src < expr.bits:
             return 0
         return bit_of(op0, src, depth + 1)
-    if expr.op in {"And", "Or"} and op0.bits == expr.bits and op1.bits == expr.bits:
+    if expr.op in {BinaryOpKind.And, BinaryOpKind.Or} and op0.bits == expr.bits and op1.bits == expr.bits:
         for c, other in ((op0, op1), (op1, op0)):
             if isinstance(c, Const) and isinstance(c.value, int):
                 cb = (c.value_int >> j) & 1
-                if expr.op == "And":
+                if expr.op == BinaryOpKind.And:
                     return bit_of(other, j, depth + 1) if cb else 0
                 return 1 if cb else bit_of(other, j, depth + 1)
-        if expr.op == "Or" and j == expr.bits - 1:
+        if expr.op == BinaryOpKind.Or and j == expr.bits - 1:
             v = _nonzero_msb_operand(expr)
             if v is not None:
                 return v, False
@@ -104,12 +120,12 @@ class SingleBitZeroTest(PeepholeOptimizationExprBase):
 
     @skip_side_effects
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op not in {"CmpEQ", "CmpNE"}:
+        if expr.op not in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE}:
             return None
         op0, op1 = expr.operands
         if isinstance(op0, Const):
             op0, op1 = op1, op0
-        if not (isinstance(op1, Const) and op1.value == 0 and isinstance(op0, BinaryOp) and op0.op == "And"):
+        if not (isinstance(op1, Const) and op1.value == 0 and isinstance(op0, BinaryOp) and op0.op == BinaryOpKind.And):
             return None
         for c, e in (op0.operands, op0.operands[::-1]):
             if isinstance(c, Const) and isinstance(c.value, int) and e.bits == op0.bits:
@@ -123,10 +139,10 @@ class SingleBitZeroTest(PeepholeOptimizationExprBase):
             return None
         v, negated = bit
         # the test is `bit == 0` for CmpEQ, and the bit is `(v != 0) ^ negated`
-        nonzero = (expr.op == "CmpNE") != negated
+        nonzero = (expr.op == BinaryOpKind.CmpNE) != negated
         return BinaryOp(
             expr.idx,
-            "CmpNE" if nonzero else "CmpEQ",
+            BinaryOpKind.CmpNE if nonzero else BinaryOpKind.CmpEQ,
             [v, Const(self.manager.next_atom(), 0, v.bits)],
             False,
             bits=1,
@@ -169,18 +185,18 @@ def _peel_bit(expr: Expression, k: int, reader: VVarDefReader, use) -> tuple[Exp
 
 def _peel_step(expr: Expression, k: int) -> tuple[Expression, int, bool] | None:
     if isinstance(expr, UnaryOp):
-        if expr.op == "BitwiseNeg" and expr.operand.bits == expr.bits:
+        if expr.op == UnaryOpKind.BitwiseNeg and expr.operand.bits == expr.bits:
             return expr.operand, k, True
         return None
     if isinstance(expr, Convert):
         if expr.from_type == Convert.TYPE_INT and expr.to_type == Convert.TYPE_INT and k < expr.from_bits:
             return expr.operand, k, False
         return None
-    if not isinstance(expr, BinaryOp) or expr.floating_point or expr.vector_count:
+    if not isinstance(expr, BinaryOp) or expr.op in FLOAT_OPS or expr.vector_count:
         return None
     op0, op1 = expr.operands
-    if expr.op in {"Shl", "Shr", "Mul"}:
-        if expr.op == "Mul":
+    if expr.op in {BinaryOpKind.Shl, BinaryOpKind.Shr, BinaryOpKind.Mul}:
+        if expr.op == BinaryOpKind.Mul:
             j = _log2(_int_const(op1))
             if j is None:
                 op0, j = op1, _log2(_int_const(op0))
@@ -188,20 +204,24 @@ def _peel_step(expr: Expression, k: int) -> tuple[Expression, int, bool] | None:
             j = _int_const(op1)
         if j is None or j <= 0 or op0.bits != expr.bits:
             return None
-        src = k + j if expr.op == "Shr" else k - j
+        src = k + j if expr.op == BinaryOpKind.Shr else k - j
         if not 0 <= src < expr.bits:
             return None
         return op0, src, False
-    if expr.op in {"And", "Or", "Xor"} and op0.bits == expr.bits and op1.bits == expr.bits:
+    if (
+        expr.op in {BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.Xor}
+        and op0.bits == expr.bits
+        and op1.bits == expr.bits
+    ):
         for c, other in ((op0, op1), (op1, op0)):
             v = _int_const(c)
             if v is None:
                 continue
             cb = (v >> k) & 1
-            if expr.op == "Xor":
+            if expr.op == BinaryOpKind.Xor:
                 return other, k, bool(cb)
             # the constant must let the bit through
-            if cb == (expr.op == "And"):
+            if cb == (expr.op == BinaryOpKind.And):
                 return other, k, False
     return None
 
@@ -221,12 +241,12 @@ class ScaledBitTest(PeepholeOptimizationExprBase):
 
     @skip_side_effects
     def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
-        if expr.op not in {"CmpEQ", "CmpNE"}:
+        if expr.op not in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE}:
             return None
         op0, op1 = expr.operands
         if isinstance(op0, Const):
             op0, op1 = op1, op0
-        if _int_const(op1) != 0 or not isinstance(op0, BinaryOp) or op0.op != "And" or op0.floating_point:
+        if _int_const(op1) != 0 or not isinstance(op0, BinaryOp) or op0.op != BinaryOpKind.And:
             return None
         e, mask_expr = op0.operands
         if isinstance(e, Const):
@@ -242,14 +262,14 @@ class ScaledBitTest(PeepholeOptimizationExprBase):
         if peeled is None or peeled[0] is e:
             return None
         base, m, negated = peeled
-        nonzero = (expr.op == "CmpNE") != negated
+        nonzero = (expr.op == BinaryOpKind.CmpNE) != negated
         return BinaryOp(
             expr.idx,
-            "CmpNE" if nonzero else "CmpEQ",
+            BinaryOpKind.CmpNE if nonzero else BinaryOpKind.CmpEQ,
             [
                 BinaryOp(
                     self.manager.next_atom(),
-                    "And",
+                    BinaryOpKind.And,
                     [base, Const(self.manager.next_atom(), 1 << m, base.bits)],
                     False,
                     bits=base.bits,
@@ -276,7 +296,7 @@ class BitMinusOneToITE(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
-        if expr.op != "Add" or expr.floating_point or expr.vector_count:
+        if expr.op != BinaryOpKind.Add or expr.vector_count:
             return None
         full = (1 << expr.bits) - 1
         for b, const in (expr.operands, expr.operands[::-1]):
@@ -287,11 +307,11 @@ class BitMinusOneToITE(PeepholeOptimizationExprBase):
                 continue
             cond = BinaryOp(
                 self.manager.next_atom(),
-                "CmpNE",
+                BinaryOpKind.CmpNE,
                 [
                     BinaryOp(
                         self.manager.next_atom(),
-                        "And",
+                        BinaryOpKind.And,
                         [b, Const(self.manager.next_atom(), 1, b.bits)],
                         False,
                         bits=b.bits,
@@ -326,12 +346,17 @@ class OneLiveBitZeroTest(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
-        if expr.op not in {"CmpEQ", "CmpNE"} or block_defs is None or block is None or stmt_idx is None:
+        if (
+            expr.op not in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE}
+            or block_defs is None
+            or block is None
+            or stmt_idx is None
+        ):
             return None
         op0, op1 = expr.operands
         if isinstance(op0, Const):
             op0, op1 = op1, op0
-        if _int_const(op1) != 0 or not (isinstance(op0, UnaryOp) and op0.op == "BitwiseNeg"):
+        if _int_const(op1) != 0 or not (isinstance(op0, UnaryOp) and op0.op == UnaryOpKind.BitwiseNeg):
             return None
         if not isinstance(op0.operand, VirtualVariable) or op0.operand.bits != op0.bits:
             return None
@@ -342,7 +367,7 @@ class OneLiveBitZeroTest(PeepholeOptimizationExprBase):
             return None
         bit = BinaryOp(
             self.manager.next_atom(),
-            "And",
+            BinaryOpKind.And,
             [op0, Const(self.manager.next_atom(), 1 << k, op0.bits)],
             False,
             bits=op0.bits,

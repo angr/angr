@@ -272,10 +272,10 @@ class TestPeepholeOptimizations(unittest.TestCase):
         def const():
             return Const(manager.next_atom(), 18, 64)
 
-        folded = opt.optimize(BinaryOp(manager.next_atom(), "Sub", [sbo(), const()], False, bits=64))
+        folded = opt.optimize(BinaryOp(manager.next_atom(), BinaryOpKind.Sub, [sbo(), const()], False, bits=64))
         assert isinstance(folded, StackBaseOffset) and folded.offset == -482
         # `18 - (sp - 464)` is `482 - sp`, which is not a stack address
-        folded = opt.optimize(BinaryOp(manager.next_atom(), "Sub", [const(), sbo()], False, bits=64))
+        folded = opt.optimize(BinaryOp(manager.next_atom(), BinaryOpKind.Sub, [const(), sbo()], False, bits=64))
         assert not isinstance(folded, StackBaseOffset)
 
     def test_eager_eval_ite(self):
@@ -429,12 +429,12 @@ class TestPeepholeOptimizations(unittest.TestCase):
         d = Register(manager.next_atom(), 40, 32)
 
         def xor(x, y, bits=32):
-            return BinaryOp(manager.next_atom(), "Xor", [x, y], False, bits=bits)
+            return BinaryOp(manager.next_atom(), BinaryOpKind.Xor, [x, y], False, bits=bits)
 
         # `(a ^ b) ^ (a ^ c) ==> b ^ c`, wherever a is in either operand
         for lhs, rhs in itertools.product((xor(a, b), xor(b, a)), (xor(a, c), xor(c, a))):
             out = opt.optimize(xor(lhs, rhs))
-            assert isinstance(out, BinaryOp) and out.op == "Xor" and out.bits == 32, f"{lhs} ^ {rhs}"
+            assert isinstance(out, BinaryOp) and out.op == BinaryOpKind.Xor and out.bits == 32, f"{lhs} ^ {rhs}"
             assert out.operands[0].likes(b) and out.operands[1].likes(c), f"{lhs} ^ {rhs} -> {out}"
 
         # a constant ends up on the right
@@ -451,7 +451,9 @@ class TestPeepholeOptimizations(unittest.TestCase):
         # the inner xor is narrower than the outer xor
         assert opt.optimize(xor(xor(a, b, bits=16), xor(a, c))) is None
         # one side is not an xor
-        assert opt.optimize(xor(xor(a, b), BinaryOp(manager.next_atom(), "Or", [a, c], False, bits=32))) is None
+        assert (
+            opt.optimize(xor(xor(a, b), BinaryOp(manager.next_atom(), BinaryOpKind.Or, [a, c], False, bits=32))) is None
+        )
 
     def test_eager_eval_neg_plus_self(self):
         proj = angr.load_shellcode(b"\x90", "AMD64")
@@ -461,10 +463,10 @@ class TestPeepholeOptimizations(unittest.TestCase):
         y = Register(manager.next_atom(), 24, 32)
 
         def add(p, q):
-            return BinaryOp(manager.next_atom(), "Add", [p, q], False, bits=32)
+            return BinaryOp(manager.next_atom(), BinaryOpKind.Add, [p, q], False, bits=32)
 
         def neg(p):
-            return UnaryOp(manager.next_atom(), "Neg", p)
+            return UnaryOp(manager.next_atom(), UnaryOpKind.Neg, p)
 
         # -x + x ==> 0 and x + -x ==> 0
         for expr in (add(neg(x), x), add(x, neg(x))):
@@ -474,7 +476,7 @@ class TestPeepholeOptimizations(unittest.TestCase):
         # the operands are different
         assert opt.optimize(add(neg(x), y)) is None
         # ~x + x is -1, not 0
-        assert opt.optimize(add(UnaryOp(manager.next_atom(), "BitwiseNeg", x), x)) is None
+        assert opt.optimize(add(UnaryOp(manager.next_atom(), UnaryOpKind.BitwiseNeg, x), x)) is None
         # -eax + Convert(ax) does not cancel
         ax = Register(manager.next_atom(), 16, 16)
         assert opt.optimize(add(neg(x), Convert(manager.next_atom(), 16, 32, False, ax))) is None
@@ -677,14 +679,16 @@ class TestPeepholeOptimizations(unittest.TestCase):
                 shr = BinaryOp(mgr.next_atom(), BinaryOpKind.Shr, [mul, Const(mgr.next_atom(), shift, 8)], False)
                 expr = Convert(mgr.next_atom(), 64, 32, False, shr)
                 r = OptimizedDivisionSimplifier(None, None, mgr).optimize(expr)
-                assert isinstance(r, BinaryOp) and r.op == BinaryOpKind.Div and not r.signed and r.bits == expr.bits == 32
+                assert (
+                    isinstance(r, BinaryOp) and r.op == BinaryOpKind.Div and not r.signed and r.bits == expr.bits == 32
+                )
                 assert r.operands[0].likes(x)
                 divisor_operand = r.operands[1]
                 assert isinstance(divisor_operand, Const) and divisor_operand.value == divisor
                 # a 64-bit register is multiplied as it is, and nothing says that its high half is zero
                 reg = Register(mgr.next_atom(), 16, 64)
-                mul = BinaryOp(mgr.next_atom(), "Mul", [Const(mgr.next_atom(), magic, 64), reg], False)
-                shr = BinaryOp(mgr.next_atom(), "Shr", [mul, Const(mgr.next_atom(), shift, 8)], False)
+                mul = BinaryOp(mgr.next_atom(), BinaryOpKind.Mul, [Const(mgr.next_atom(), magic, 64), reg], False)
+                shr = BinaryOp(mgr.next_atom(), BinaryOpKind.Shr, [mul, Const(mgr.next_atom(), shift, 8)], False)
                 expr = Convert(mgr.next_atom(), 64, 32, False, shr)
                 assert OptimizedDivisionSimplifier(None, None, mgr).optimize(expr) is None
 
@@ -734,17 +738,34 @@ class TestPeepholeOptimizations(unittest.TestCase):
         edge = [0, 1, 6, 7, 62, 63, 620535794, 625349402, 50000000, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF]
         # In `(x * 7) / 7` and `(x * 7) / 63` at 32 bits the product wraps, so we cannot cancel the gcd.
         for c1, c0 in ((7, 7), (7, 63), (100, 1000)):
-            run(lambda m, x, c1=c1, c0=c0: op(m, "Div", op(m, "Mul", x, c(m, c1)), c(m, c0)), edge)
-            run(lambda m, x, c1=c1, c0=c0: op(m, "Div", op(m, "Mul", x, c(m, c1)), c(m, c0), True), edge)
+            run(
+                lambda m, x, c1=c1, c0=c0: op(m, BinaryOpKind.Div, op(m, BinaryOpKind.Mul, x, c(m, c1)), c(m, c0)), edge
+            )
+            run(
+                lambda m, x, c1=c1, c0=c0: op(
+                    m, BinaryOpKind.Div, op(m, BinaryOpKind.Mul, x, c(m, c1)), c(m, c0), True
+                ),
+                edge,
+            )
         # we can cancel the gcd when the multiplicand is known to be small enough
-        out = run(lambda m, x: op(m, "Div", op(m, "Mul", op(m, "And", x, c(m, 0xFFFF)), c(m, 100)), c(m, 1000)), edge)
-        assert out.op == "Div" and out.operands[1].value == 10, out
+        out = run(
+            lambda m, x: op(
+                m,
+                BinaryOpKind.Div,
+                op(m, BinaryOpKind.Mul, op(m, BinaryOpKind.And, x, c(m, 0xFFFF)), c(m, 100)),
+                c(m, 1000),
+            ),
+            edge,
+        )
+        assert out.op == BinaryOpKind.Div and out.operands[1].value == 10, out
         # `(x /u 7) >> 62` at 64 bits is 0, not a division by a constant that does not fit
         edge64 = [0, 7, (1 << 62) * 7, (1 << 64) - 1, 0x8000000000000000]
-        out = run(lambda m, x: op(m, "Shr", op(m, "Div", x, c(m, 7, 64)), c(m, 62, 8)), edge64, 64)
+        out = run(
+            lambda m, x: op(m, BinaryOpKind.Shr, op(m, BinaryOpKind.Div, x, c(m, 7, 64)), c(m, 62, 8)), edge64, 64
+        )
         assert isinstance(out, Const) and out.value == 0, out
-        out = run(lambda m, x: op(m, "Shr", op(m, "Div", x, c(m, 7, 64)), c(m, 3, 8)), edge64, 64)
-        assert out.op == "Div" and out.operands[1].value == 56
+        out = run(lambda m, x: op(m, BinaryOpKind.Shr, op(m, BinaryOpKind.Div, x, c(m, 7, 64)), c(m, 3, 8)), edge64, 64)
+        assert out.op == BinaryOpKind.Div and out.operands[1].value == 56
         # an arithmetic shift of a constant fills with its sign bit, as in `mov rax, 0x8000000000000000; cqto`
         mgr = Manager()
         opt = EagerEvaluation(proj, proj.kb, mgr)
@@ -753,45 +774,45 @@ class TestPeepholeOptimizations(unittest.TestCase):
             (0xF000000000000000, 4, 0xFF00000000000000),
             (0x7000000000000000, 4, 0x0700000000000000),
         ):
-            out = opt.optimize(op(mgr, "Sar", c(mgr, value, 64), c(mgr, amount, 8)))
+            out = opt.optimize(op(mgr, BinaryOpKind.Sar, c(mgr, value, 64), c(mgr, amount, 8)))
             assert isinstance(out, Const) and out.value == want, out
-        out = opt.optimize(op(mgr, "Shr", c(mgr, 0x8000000000000000, 64), c(mgr, 63, 8)))
+        out = opt.optimize(op(mgr, BinaryOpKind.Shr, c(mgr, 0x8000000000000000, 64), c(mgr, 63, 8)))
         assert isinstance(out, Const) and out.value == 1, out
         # `-1:c` is the sign extension of c. A division of `-1:c` by a sign-extended divisor is the narrow division.
-        wide = op(mgr, "Concat", c(mgr, 0xFFFFFFFFFFFFFFFF, 64), c(mgr, 0x8000000000000000, 64))
+        wide = op(mgr, BinaryOpKind.Concat, c(mgr, 0xFFFFFFFFFFFFFFFF, 64), c(mgr, 0x8000000000000000, 64))
         wide.bits = 128
         out = ConcatSimplifier(proj, proj.kb, mgr).optimize(wide)
         assert isinstance(out, Convert) and out.is_signed and out.operand.value == 0x8000000000000000, out
         divisor = Register(mgr.next_atom(), 16, 64)
         div = BinaryOp(
             mgr.next_atom(),
-            "Div",
+            BinaryOpKind.Div,
             [Const(mgr.next_atom(), (1 << 128) - (1 << 63), 128), Convert(mgr.next_atom(), 64, 128, True, divisor)],
             True,
             bits=128,
         )
         rrc = RemoveRedundantConversions(proj, proj.kb, mgr)
         out = rrc.optimize(Convert(mgr.next_atom(), 128, 64, False, div))
-        assert isinstance(out, BinaryOp) and out.op == "Div" and out.signed and out.bits == 64, out
+        assert isinstance(out, BinaryOp) and out.op == BinaryOpKind.Div and out.signed and out.bits == 64, out
         assert out.operands[0].value == 0x8000000000000000 and out.operands[1].likes(divisor)
         # a dividend that is not the extension of a 64-bit value stays wide
         div = BinaryOp(
             mgr.next_atom(),
-            "Div",
+            BinaryOpKind.Div,
             [Const(mgr.next_atom(), 1 << 63, 128), Convert(mgr.next_atom(), 64, 128, True, divisor)],
             True,
             bits=128,
         )
         assert rrc.optimize(Convert(mgr.next_atom(), 128, 64, False, div)) is None
         # `(x >> 1) >>a 2` is `x >> 3`
-        run(lambda m, x: op(m, "Sar", op(m, "Shr", x, c(m, 1, 8)), c(m, 2, 8)), edge)
-        run(lambda m, x: op(m, "Shr", op(m, "Shr", x, c(m, 20, 8)), c(m, 20, 8)), edge)
+        run(lambda m, x: op(m, BinaryOpKind.Sar, op(m, BinaryOpKind.Shr, x, c(m, 1, 8)), c(m, 2, 8)), edge)
+        run(lambda m, x: op(m, BinaryOpKind.Shr, op(m, BinaryOpKind.Shr, x, c(m, 20, 8)), c(m, 20, 8)), edge)
 
     def test_widened_narrow_operation_is_the_wide_one_only_without_a_carry(self):
         # `add edi, eax; movslq` gives `sext64(trunc32(a) + trunc32(b))`, which is not the 64-bit `a + b`
         proj = angr.load_shellcode(b"\x90", "AMD64")
         opt = RemoveRedundantConversions(proj, proj.kb, Manager())
-        for op in ("Add", "Sub", "Mul"):
+        for op in (BinaryOpKind.Add, BinaryOpKind.Sub, BinaryOpKind.Mul):
             mgr = Manager()
             a = Register(mgr.next_atom(), 16, 64)
             b = Convert(mgr.next_atom(), 32, 64, False, Register(mgr.next_atom(), 24, 32))
@@ -818,7 +839,7 @@ class TestPeepholeOptimizations(unittest.TestCase):
         # the 32-bit sum and product of zero-extended 16-bit values cannot carry
         mgr = Manager()
         a = Convert(mgr.next_atom(), 16, 64, False, Register(mgr.next_atom(), 16, 16))
-        for op in ("Add", "Mul"):
+        for op in (BinaryOpKind.Add, BinaryOpKind.Mul):
             narrow = BinaryOp(
                 mgr.next_atom(),
                 op,
@@ -835,7 +856,12 @@ class TestPeepholeOptimizations(unittest.TestCase):
         # `movsx eax, byte; add eax, 241`
         # `sext(x) + 241` at 32 bits is not `sext(x + 241)` at 8 bits.
         proj = angr.load_shellcode(b"\x90", "AMD64")
-        for signed, op, const in ((True, "Add", 241), (False, "Add", 128), (True, "Sub", 48), (False, "Sub", 1)):
+        for signed, op, const in (
+            (True, BinaryOpKind.Add, 241),
+            (False, BinaryOpKind.Add, 128),
+            (True, BinaryOpKind.Sub, 48),
+            (False, BinaryOpKind.Sub, 1),
+        ):
             mgr = Manager()
             x = Register(mgr.next_atom(), 16, 8)
             wide = Convert(mgr.next_atom(), 8, 32, signed, x)
@@ -853,7 +879,7 @@ class TestPeepholeOptimizations(unittest.TestCase):
                         r -= 1 << e.from_bits
                     return r & ((1 << e.to_bits) - 1)
                 a, b = (value(o, v) for o in e.operands)
-                return (a + b if e.op == "Add" else a - b) & ((1 << e.bits) - 1)
+                return (a + b if e.op == BinaryOpKind.Add else a - b) & ((1 << e.bits) - 1)
 
             bad = [v for v in range(256) if value(out, v) != value(expr, v)]
             assert not bad, f"{expr} => {out} differs at {bad[:4]}"
@@ -877,7 +903,7 @@ class TestPeepholeOptimizations(unittest.TestCase):
             )
             return opt.optimize(Convert(mgr.next_atom(), 64, 32, False, wide))
 
-        for op in ("Div", "Mod"):
+        for op in (BinaryOpKind.Div, BinaryOpKind.Mod):
             r = narrowed(op, True, True, True)
             assert isinstance(r, BinaryOp) and r.op == op and r.bits == 32 and r.signed
             r = narrowed(op, False, False, False)
@@ -885,8 +911,8 @@ class TestPeepholeOptimizations(unittest.TestCase):
             # differently extended operands or an unsigned division of sign-extended operands is not a 32-bit division
             assert narrowed(op, True, False, True) is None
             assert narrowed(op, True, True, False) is None
-        r = narrowed("Add", True, False, False)
-        assert isinstance(r, BinaryOp) and r.op == "Add" and r.bits == 32
+        r = narrowed(BinaryOpKind.Add, True, False, False)
+        assert isinstance(r, BinaryOp) and r.op == BinaryOpKind.Add and r.bits == 32
 
     def test_remove_redundant_shifts_preserves_sign_extension(self):
         # (x << N) Sar N is a sign-extension of the low (bits - N) bits and must NOT be turned into a

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Expression, UnaryOp
+from angr.ailment.expression import ITE, BinaryOp, BinaryOpKind, Const, Convert, Expression, UnaryOp, UnaryOpKind
 
 from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .bool_scaled_mask import _int_const, _log2
@@ -9,7 +9,7 @@ from .vm_bool_select import same_value
 
 def _shifted(expr: Expression) -> tuple[Expression, int]:
     """Split `x >> k` into `(x, k)`, and anything else into `(expr, 0)`. Bit 0 of `expr` is bit `k` of `x`."""
-    if isinstance(expr, BinaryOp) and expr.op == "Shr" and expr.operands[0].bits == expr.bits:
+    if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Shr and expr.operands[0].bits == expr.bits:
         k = _int_const(expr.operands[1])
         if k is not None and 0 <= k < expr.bits:
             return expr.operands[0], k
@@ -18,7 +18,7 @@ def _shifted(expr: Expression) -> tuple[Expression, int]:
 
 def _masked(expr: Expression) -> tuple[Expression, int] | None:
     """Split `x & c` into `(x, c)`."""
-    if isinstance(expr, BinaryOp) and expr.op == "And" and not expr.floating_point:
+    if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.And:
         for c, x in (expr.operands, expr.operands[::-1]):
             v = _int_const(c)
             if v is not None and x.bits == expr.bits:
@@ -35,7 +35,7 @@ def _tested_bit(cond: Expression) -> tuple[Expression, int] | None:
         if cond.to_bits != 1 or cond.from_type != Convert.TYPE_INT or cond.to_type != Convert.TYPE_INT:
             return None
         return _shifted(cond.operand)
-    if isinstance(cond, BinaryOp) and cond.op == "CmpNE":
+    if isinstance(cond, BinaryOp) and cond.op == BinaryOpKind.CmpNE:
         for z, e in (cond.operands, cond.operands[::-1]):
             if _int_const(z) == 0:
                 m = _masked(e)
@@ -76,9 +76,9 @@ class BitToMask(PeepholeOptimizationExprBase):
             k = _log2(_int_const(expr.iftrue))
             if k is not None and _int_const(expr.iffalse) == 0:
                 src = _tested_bit(expr.cond)
-        elif expr.op in {"Mul", "Shl"} and not expr.floating_point:
+        elif expr.op in {BinaryOpKind.Mul, BinaryOpKind.Shl}:
             op0, op1 = expr.operands
-            if expr.op == "Mul":
+            if expr.op == BinaryOpKind.Mul:
                 if isinstance(op0, Const):
                     op0, op1 = op1, op0
                 k = _log2(_int_const(op1))
@@ -92,7 +92,7 @@ class BitToMask(PeepholeOptimizationExprBase):
         if bit != k or x.bits != expr.bits or k >= expr.bits:
             return None
         mask = Const(self.manager.next_atom(), 1 << k, expr.bits)
-        return BinaryOp(expr.idx, "And", [x, mask], False, bits=expr.bits, **expr.tags)
+        return BinaryOp(expr.idx, BinaryOpKind.And, [x, mask], False, bits=expr.bits, **expr.tags)
 
 
 def _or_leaves(expr: BinaryOp) -> list[Expression] | None:
@@ -101,7 +101,7 @@ def _or_leaves(expr: BinaryOp) -> list[Expression] | None:
     stack: list[Expression] = [expr]
     while stack:
         e = stack.pop()
-        if isinstance(e, BinaryOp) and e.op == "Or" and not e.floating_point and e.bits == expr.bits:
+        if isinstance(e, BinaryOp) and e.op == BinaryOpKind.Or and e.bits == expr.bits:
             stack.extend(e.operands[::-1])
         elif e.bits != expr.bits:
             return None
@@ -128,7 +128,7 @@ class OrOfMasks(PeepholeOptimizationExprBase):
 
     @skip_side_effects
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op != "Or" or expr.floating_point:
+        if expr.op != BinaryOpKind.Or:
             return None
         leaves = _or_leaves(expr)
         if leaves is None:
@@ -158,7 +158,7 @@ class OrOfMasks(PeepholeOptimizationExprBase):
                 parts += 1
                 add(leaf, full, leaf.tags)
                 continue
-            inner = _or_leaves(m[0]) if isinstance(m[0], BinaryOp) and m[0].op == "Or" else None
+            inner = _or_leaves(m[0]) if isinstance(m[0], BinaryOp) and m[0].op == BinaryOpKind.Or else None
             for part in inner or [m[0]]:
                 parts += 1
                 c = _int_const(part)
@@ -179,12 +179,14 @@ class OrOfMasks(PeepholeOptimizationExprBase):
                 built.append(x)
             else:
                 c = Const(self.manager.next_atom(), mask, expr.bits)
-                built.append(BinaryOp(self.manager.next_atom(), "And", [x, c], False, bits=expr.bits, **tags))
+                built.append(
+                    BinaryOp(self.manager.next_atom(), BinaryOpKind.And, [x, c], False, bits=expr.bits, **tags)
+                )
         if not built:
             return Const(expr.idx, 0, expr.bits, **expr.tags)
         out = built[0]
         for t in built[1:]:
-            out = BinaryOp(self.manager.next_atom(), "Or", [out, t], False, bits=expr.bits, **expr.tags)
+            out = BinaryOp(self.manager.next_atom(), BinaryOpKind.Or, [out, t], False, bits=expr.bits, **expr.tags)
         return out
 
 
@@ -208,20 +210,20 @@ class InnerMaskUnderMask(PeepholeOptimizationExprBase):
         if inner is None:
             return None
         mask = Const(self.manager.next_atom(), m[1], expr.bits)
-        return BinaryOp(expr.idx, "And", [inner, mask], False, bits=expr.bits, **expr.tags)
+        return BinaryOp(expr.idx, BinaryOpKind.And, [inner, mask], False, bits=expr.bits, **expr.tags)
 
     def _under_mask(self, expr: Expression, c: int) -> Expression | None:
         """Rebuild `expr` for a reader of the bits `c` only, or return None when `expr` is unchanged."""
         if isinstance(expr, UnaryOp):
-            if expr.op != "BitwiseNeg" or expr.operand.bits != expr.bits:
+            if expr.op != UnaryOpKind.BitwiseNeg or expr.operand.bits != expr.bits:
                 return None
             inner = self._under_mask(expr.operand, c)
             if inner is None:
                 return None
-            return UnaryOp(self.manager.next_atom(), "BitwiseNeg", inner, bits=expr.bits, **expr.tags)
-        if not isinstance(expr, BinaryOp) or expr.op not in {"And", "Or", "Xor"}:
+            return UnaryOp(self.manager.next_atom(), UnaryOpKind.BitwiseNeg, inner, bits=expr.bits, **expr.tags)
+        if not isinstance(expr, BinaryOp) or expr.op not in {BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.Xor}:
             return None
-        if expr.floating_point or expr.vector_count:
+        if expr.vector_count:
             return None
         op0, op1 = expr.operands
         if op0.bits != expr.bits or op1.bits != expr.bits:
@@ -232,8 +234,8 @@ class InnerMaskUnderMask(PeepholeOptimizationExprBase):
                 continue
             v &= (1 << expr.bits) - 1
             # the bits of `c` that the constant leaves to `x`
-            seen = c & v if expr.op == "And" else c & ~v if expr.op == "Or" else c
-            if seen == c and (expr.op == "And" or not c & v):
+            seen = c & v if expr.op == BinaryOpKind.And else c & ~v if expr.op == BinaryOpKind.Or else c
+            if seen == c and (expr.op == BinaryOpKind.And or not c & v):
                 return self._under_mask(x, c) or x
             inner = self._under_mask(x, seen)
             if inner is None:

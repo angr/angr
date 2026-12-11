@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, UnaryOp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, UnaryOp, UnaryOpKind
 
 from .base import PeepholeOptimizationExprBase
 
@@ -18,7 +18,7 @@ class SignedRemainderFixup(PeepholeOptimizationExprBase):
     expr_classes = (UnaryOp,)
 
     def optimize(self, expr: UnaryOp, **kwargs):
-        if expr.op != "Neg" or not isinstance(expr.operand, BinaryOp) or expr.operand.op != "And":
+        if expr.op != UnaryOpKind.Neg or not isinstance(expr.operand, BinaryOp) or expr.operand.op != BinaryOpKind.And:
             return None
         bits = expr.bits
         allones = (1 << bits) - 1
@@ -28,23 +28,28 @@ class SignedRemainderFixup(PeepholeOptimizationExprBase):
             m = mask.value
             if not (0 < m < allones and m & (m + 1) == 0):
                 continue
-            if not (isinstance(compl, UnaryOp) and compl.op == "BitwiseNeg" and compl.bits == bits):
+            if not (isinstance(compl, UnaryOp) and compl.op == UnaryOpKind.BitwiseNeg and compl.bits == bits):
                 continue
             y = compl.operand
-            if not (isinstance(y, BinaryOp) and y.op in {"Add", "Sub"} and y.bits == bits and not y.floating_point):
+            if not (isinstance(y, BinaryOp) and y.op in {BinaryOpKind.Add, BinaryOpKind.Sub} and y.bits == bits):
                 continue
             c = y.operands[1]
-            if not (isinstance(c, Const) and c.value == (1 if y.op == "Sub" else allones)):
+            if not (isinstance(c, Const) and c.value == (1 if y.op == BinaryOpKind.Sub else allones)):
                 continue
             high = BinaryOp(
                 self.manager.next_atom(),
-                "Or",
+                BinaryOpKind.Or,
                 [y, Const(self.manager.next_atom(), allones ^ m, bits)],
                 False,
                 bits=bits,
                 **expr.operand.tags,
             )
             return BinaryOp(
-                expr.idx, "Add", [high, Const(self.manager.next_atom(), 1, bits)], False, bits=bits, **expr.tags
+                expr.idx,
+                BinaryOpKind.Add,
+                [high, Const(self.manager.next_atom(), 1, bits)],
+                False,
+                bits=bits,
+                **expr.tags,
             )
         return None

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, UnaryOp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, UnaryOp, UnaryOpKind
 from angr.utils.ail import is_side_effect_free
 
 from .base import PeepholeOptimizationExprBase
@@ -14,18 +14,18 @@ class XorSimplifications(PeepholeOptimizationExprBase):
 
     def optimize(self, expr: BinaryOp, **kwargs):
         if (
-            expr.op == "Xor"
+            expr.op == BinaryOpKind.Xor
             and isinstance(expr.operands[0], BinaryOp)
-            and expr.operands[0].op == "Xor"
+            and expr.operands[0].op == BinaryOpKind.Xor
             and expr.operands[1].likes(expr.operands[0].operands[1])
             and is_side_effect_free(expr.operands[1])
         ):
             return expr.operands[0].operands[0]
         # (a | b) & (~a | ~b) ==> a ^ b
         # (a & ~b) | (~a & b) ==> a ^ b
-        if expr.op in {"And", "Or"} and not expr.floating_point:
+        if expr.op in {BinaryOpKind.And, BinaryOpKind.Or}:
             op0, op1 = expr.operands
-            inner = "Or" if expr.op == "And" else "And"
+            inner = BinaryOpKind.Or if expr.op == BinaryOpKind.And else BinaryOpKind.And
             if (
                 isinstance(op0, BinaryOp)
                 and isinstance(op1, BinaryOp)
@@ -33,14 +33,18 @@ class XorSimplifications(PeepholeOptimizationExprBase):
                 and op1.op == inner
                 and op0.bits == op1.bits == expr.bits
             ):
-                pair = self._xor_operands(op0, op1) if expr.op == "And" else self._xor_operands_disjunctive(op0, op1)
+                pair = (
+                    self._xor_operands(op0, op1)
+                    if expr.op == BinaryOpKind.And
+                    else self._xor_operands_disjunctive(op0, op1)
+                )
                 if pair is not None and is_side_effect_free(pair[0]) and is_side_effect_free(pair[1]):
-                    return BinaryOp(expr.idx, "Xor", list(pair), expr.signed, bits=expr.bits, **expr.tags)
+                    return BinaryOp(expr.idx, BinaryOpKind.Xor, list(pair), expr.signed, bits=expr.bits, **expr.tags)
         return None
 
     @staticmethod
     def _negated(expr):
-        return expr.operand if isinstance(expr, UnaryOp) and expr.op == "BitwiseNeg" else None
+        return expr.operand if isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.BitwiseNeg else None
 
     @classmethod
     def _xor_operands(cls, op0: BinaryOp, op1: BinaryOp):

@@ -1,6 +1,16 @@
 from __future__ import annotations
 
-from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Expression, UnaryOp
+from angr.ailment.expression import (
+    FLOAT_OPS,
+    ITE,
+    BinaryOp,
+    BinaryOpKind,
+    Const,
+    Convert,
+    Expression,
+    UnaryOp,
+    UnaryOpKind,
+)
 
 from .base import PeepholeOptimizationExprBase
 
@@ -45,10 +55,10 @@ def scaled_bool(expr: Expression, depth: int = 0) -> tuple[Expression, int, bool
         if t == 0 and (k := _log2(f)) is not None and k < expr.bits:
             return expr.cond, k, True
         return None
-    if not isinstance(expr, BinaryOp) or expr.floating_point:
+    if not isinstance(expr, BinaryOp) or expr.op in FLOAT_OPS:
         return None
     op0, op1 = expr.operands
-    if expr.op == "Mul":
+    if expr.op == BinaryOpKind.Mul:
         for base, factor in ((op0, op1), (op1, op0)):
             j = _log2(_int_const(factor))
             if j is None or base.bits != expr.bits:
@@ -57,16 +67,16 @@ def scaled_bool(expr: Expression, depth: int = 0) -> tuple[Expression, int, bool
             if inner is not None and inner[1] + j < expr.bits:
                 return inner[0], inner[1] + j, inner[2]
         return None
-    if expr.op in {"Shl", "Shr"} and op0.bits == expr.bits:
+    if expr.op in {BinaryOpKind.Shl, BinaryOpKind.Shr} and op0.bits == expr.bits:
         j = _int_const(op1)
         if j is None:
             return None
         inner = scaled_bool(op0, depth + 1)
         if inner is None:
             return None
-        k = inner[1] + j if expr.op == "Shl" else inner[1] - j
+        k = inner[1] + j if expr.op == BinaryOpKind.Shl else inner[1] - j
         return (inner[0], k, inner[2]) if 0 <= k < expr.bits else None
-    if expr.op == "And" and op0.bits == expr.bits:
+    if expr.op == BinaryOpKind.And and op0.bits == expr.bits:
         for value, mask in ((op0, op1), (op1, op0)):
             m = _int_const(mask)
             if m is None:
@@ -96,10 +106,10 @@ class BoolScaledMask(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.floating_point:
+        if expr.op in FLOAT_OPS:
             return None
         op0, op1 = expr.operands
-        if expr.op == "And":
+        if expr.op == BinaryOpKind.And:
             for value, mask in ((op0, op1), (op1, op0)):
                 m = _int_const(mask)
                 if m is None or value.bits != expr.bits:
@@ -108,7 +118,7 @@ class BoolScaledMask(PeepholeOptimizationExprBase):
                 if inner is not None and (m >> inner[1]) & 1:
                     return value
             return None
-        if expr.op == "Shr":
+        if expr.op == BinaryOpKind.Shr:
             j = _int_const(op1)
             if j is None or j == 0 or op0.bits != expr.bits:
                 return None
@@ -116,7 +126,7 @@ class BoolScaledMask(PeepholeOptimizationExprBase):
             if inner is None or inner[1] < j:
                 return None
             return self._scaled(expr, self._bool(inner), inner[1] - j)
-        if expr.op in {"CmpEQ", "CmpNE"} and _int_const(op1) == 0:
+        if expr.op in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE} and _int_const(op1) == 0:
             if isinstance(op0, Convert) and op0.from_bits == 1:
                 # the conversion peepholes handle this case
                 return None
@@ -124,14 +134,14 @@ class BoolScaledMask(PeepholeOptimizationExprBase):
             if inner is None:
                 return None
             b, _, negated = inner
-            if negated == (expr.op == "CmpNE"):
-                return UnaryOp(expr.idx, "Not", b, bits=1, **expr.tags)
+            if negated == (expr.op == BinaryOpKind.CmpNE):
+                return UnaryOp(expr.idx, UnaryOpKind.Not, b, bits=1, **expr.tags)
             return b
         return None
 
     def _bool(self, inner: tuple[Expression, int, bool]) -> Expression:
         b, _, negated = inner
-        return UnaryOp(self.manager.next_atom(), "Not", b, bits=1, **b.tags) if negated else b
+        return UnaryOp(self.manager.next_atom(), UnaryOpKind.Not, b, bits=1, **b.tags) if negated else b
 
     def _scaled(self, expr: Expression, b: Expression, k: int) -> Expression:
         conv = Convert(self.manager.next_atom(), 1, expr.bits, False, b, **expr.tags)
@@ -139,7 +149,7 @@ class BoolScaledMask(PeepholeOptimizationExprBase):
             return conv
         return BinaryOp(
             expr.idx,
-            "Mul",
+            BinaryOpKind.Mul,
             [conv, Const(self.manager.next_atom(), 1 << k, expr.bits)],
             False,
             bits=expr.bits,

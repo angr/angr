@@ -1,6 +1,16 @@
 from __future__ import annotations
 
-from angr.ailment.expression import ITE, BinaryOp, Const, Convert, Expression, UnaryOp, VirtualVariable
+from angr.ailment.expression import (
+    ITE,
+    BinaryOp,
+    BinaryOpKind,
+    Const,
+    Convert,
+    Expression,
+    UnaryOp,
+    UnaryOpKind,
+    VirtualVariable,
+)
 
 from .base import PeepholeOptimizationExprBase, skip_side_effects
 from .bool_scaled_mask import _int_const, _log2
@@ -38,14 +48,14 @@ class _RootBitReader(_BitReader):
                 return None
         bit = BinaryOp(
             self.manager.next_atom(),
-            "And",
+            BinaryOpKind.And,
             [expr, Const(self.manager.next_atom(), 1 << k, expr.bits)],
             False,
             bits=expr.bits,
             **self.tags,
         )
         zero = Const(self.manager.next_atom(), 0, expr.bits)
-        leaf = BinaryOp(self.manager.next_atom(), "CmpNE", [bit, zero], False, bits=1, **self.tags)
+        leaf = BinaryOp(self.manager.next_atom(), BinaryOpKind.CmpNE, [bit, zero], False, bits=1, **self.tags)
         self.leaves.append(leaf)
         return leaf
 
@@ -65,12 +75,12 @@ class BitTestOfRootVariable(PeepholeOptimizationExprBase):
 
     @skip_side_effects
     def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
-        if expr.op not in {"CmpEQ", "CmpNE"} or block_defs is None or block_defs.all_defs is None:
+        if expr.op not in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE} or block_defs is None or block_defs.all_defs is None:
             return None
         op0, op1 = expr.operands
         if isinstance(op0, Const):
             op0, op1 = op1, op0
-        if _int_const(op1) != 0 or not isinstance(op0, BinaryOp) or op0.op != "And" or op0.floating_point:
+        if _int_const(op1) != 0 or not isinstance(op0, BinaryOp) or op0.op != BinaryOpKind.And:
             return None
         word, mask = op0.operands
         if isinstance(word, Const):
@@ -84,11 +94,18 @@ class BitTestOfRootVariable(PeepholeOptimizationExprBase):
         b = reader.bit(word, k)
         if b is None or reader.hops == 0:
             return None
-        negated = isinstance(b, UnaryOp) and b.op == "Not"
+        negated = isinstance(b, UnaryOp) and b.op == UnaryOpKind.Not
         if negated:
             b = b.operand
         # there must be one leaf, and the leaf must not be the tested word
         if not any(b.likes(leaf) for leaf in reader.leaves) or b.operands[0].likes(op0):
             return None
-        is_set = (expr.op == "CmpNE") != negated
-        return BinaryOp(expr.idx, "CmpNE" if is_set else "CmpEQ", b.operands, False, bits=expr.bits, **expr.tags)
+        is_set = (expr.op == BinaryOpKind.CmpNE) != negated
+        return BinaryOp(
+            expr.idx,
+            BinaryOpKind.CmpNE if is_set else BinaryOpKind.CmpEQ,
+            b.operands,
+            False,
+            bits=expr.bits,
+            **expr.tags,
+        )

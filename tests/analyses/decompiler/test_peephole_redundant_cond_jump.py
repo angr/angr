@@ -2,6 +2,8 @@
 # pylint:disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
+from angr.ailment.expression import BinaryOpKind
+
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import unittest
@@ -42,14 +44,16 @@ class TestRedundantCondJump(unittest.TestCase):
     def _call_cond(self):
         m = self.manager
         call = Call(m.next_atom(), Const(m.next_atom(), 0x500000, 64), args=[], bits=64, ins_addr=0x400000)
-        return BinaryOp(m.next_atom(), "CmpEQ", [call, Const(m.next_atom(), 0, 64)], ins_addr=0x400000)
+        return BinaryOp(m.next_atom(), BinaryOpKind.CmpEQ, [call, Const(m.next_atom(), 0, 64)], ins_addr=0x400000)
 
     def test_vm_only(self):
         assert RemoveRedunCondJumpKeepCalls in vm_peephole_optimizations()
 
     def test_plain_condition_becomes_jump(self):
         m = self.manager
-        cond = BinaryOp(m.next_atom(), "CmpEQ", [Register(m.next_atom(), 16, 64), Const(m.next_atom(), 0, 64)])
+        cond = BinaryOp(
+            m.next_atom(), BinaryOpKind.CmpEQ, [Register(m.next_atom(), 16, 64), Const(m.next_atom(), 0, 64)]
+        )
         block = self._block(cond)
         stmts, _ = peephole_optimize_stmts(block, [RemoveRedunCondJump(self.proj, self.proj.kb, m)])
         assert len(stmts) == 1 and isinstance(stmts[0], Jump)
@@ -57,7 +61,9 @@ class TestRedundantCondJump(unittest.TestCase):
     def test_copies_at_one_address_are_different_targets(self):
         # when a return is duplicated into .3 and .4, the branch still decides between the two copies
         m = self.manager
-        cond = BinaryOp(m.next_atom(), "CmpEQ", [Register(m.next_atom(), 16, 64), Const(m.next_atom(), 0, 64)])
+        cond = BinaryOp(
+            m.next_atom(), BinaryOpKind.CmpEQ, [Register(m.next_atom(), 16, 64), Const(m.next_atom(), 0, 64)]
+        )
         for opt in (RemoveRedunCondJump, RemoveRedunCondJumpKeepCalls):
             block = self._block(cond if opt is RemoveRedunCondJump else self._call_cond(), 3, 4)
             run = peephole_optimize_stmts if opt is RemoveRedunCondJump else peephole_optimize_multistmts

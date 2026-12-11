@@ -47,6 +47,8 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
         BinaryOpKind.CmpLE,
         BinaryOpKind.CmpGT,
         BinaryOpKind.CmpGE,
+        BinaryOpKind.LogicalAnd,
+        BinaryOpKind.LogicalOr,
         UnaryOpKind.Neg,
     )
 
@@ -73,9 +75,9 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
         if isinstance(x, Convert) and x.to_bits > x.from_bits and not x.is_signed:
             zeros = ((1 << bits) - 1) & ~((1 << x.from_bits) - 1)
         elif isinstance(x, BinaryOp) and isinstance(x.operands[1], Const) and isinstance(x.operands[1].value, int):
-            if x.op == "And":
+            if x.op == BinaryOpKind.And:
                 zeros = ((1 << bits) - 1) & ~x.operands[1].value
-            elif x.op == "Shr" and 0 < x.operands[1].value < bits:
+            elif x.op == BinaryOpKind.Shr and 0 < x.operands[1].value < bits:
                 zeros = ((1 << bits) - 1) & ~((1 << (bits - x.operands[1].value)) - 1)
         block_defs = getattr(self, "_block_defs", None)
         if block_defs is not None:
@@ -142,7 +144,7 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
             for neg, other in ((op0, op1), (op1, op0)):
                 if (
                     isinstance(neg, UnaryOp)
-                    and neg.op == "Neg"
+                    and neg.op == UnaryOpKind.Neg
                     and neg.operand.bits == other.bits == expr.bits
                     and neg.operand.likes(other)
                 ):
@@ -307,7 +309,7 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
             if op0.likes(op1):
                 return op0
 
-        elif expr.op in {"LogicalAnd", "LogicalOr"}:
+        elif expr.op in {BinaryOpKind.LogicalAnd, BinaryOpKind.LogicalOr}:
             op0, op1 = expr.operands
             if op0.likes(op1):
                 return op0
@@ -396,7 +398,7 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
                 total = const_a.value + const_b.value
                 if total >= expr.bits:
                     return Const(expr.idx, 0, expr.bits, **expr.tags)
-                op = expr.op if const_a.value == 0 else "Shr"
+                op = expr.op if const_a.value == 0 else BinaryOpKind.Shr
                 const = Const(const_b.idx, total, const_b.bits, **const_b.tags)
                 return BinaryOp(expr.idx, op, (expr0.operands[0], const), False, bits=expr.bits, **expr.tags)
 
@@ -418,12 +420,14 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
                     # the divisor is larger than every dividend of this width
                     return Const(expr.idx, 0, expr.bits, **expr.tags)
                 const = Const(const_m0.idx, divisor, const_m0.bits, **const_m0.tags)
-                return BinaryOp(expr.idx, BinaryOpKind.Div, (expr0.operands[0], const), False, bits=expr.bits, **expr.tags)
+                return BinaryOp(
+                    expr.idx, BinaryOpKind.Div, (expr0.operands[0], const), False, bits=expr.bits, **expr.tags
+                )
 
             if isinstance(expr0, Const) and isinstance(expr0.value, int):
                 mask = (2**expr0.bits) - 1
                 const_a = expr0.value & mask
-                if expr.op == "Sar" and const_a >> (expr0.bits - 1):
+                if expr.op == BinaryOpKind.Sar and const_a >> (expr0.bits - 1):
                     # an arithmetic shift fills with the sign bit
                     const_a -= 1 << expr0.bits
                 return Const(expr0.idx, (const_a >> expr1.value) & mask, expr0.bits, **expr0.tags)
@@ -469,9 +473,9 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
                 return Const(expr.idx, op0.value ^ op1.value, expr.bits, **expr.tags)
             if (
                 isinstance(op0, BinaryOp)
-                and op0.op == "Xor"
+                and op0.op == BinaryOpKind.Xor
                 and isinstance(op1, BinaryOp)
-                and op1.op == "Xor"
+                and op1.op == BinaryOpKind.Xor
                 and op0.bits == op1.bits == expr.bits
             ):
                 for a0, b in (op0.operands, op0.operands[::-1]):
@@ -480,7 +484,9 @@ class EagerEvaluation(PeepholeOptimizationExprBase):
                             # (a ^ b) ^ (a ^ c)  ==>  b ^ c
                             if isinstance(b, Const) and not isinstance(c, Const):
                                 b, c = c, b
-                            return BinaryOp(expr.idx, "Xor", [b, c], expr.signed, bits=expr.bits, **expr.tags)
+                            return BinaryOp(
+                                expr.idx, BinaryOpKind.Xor, [b, c], expr.signed, bits=expr.bits, **expr.tags
+                            )
 
         elif expr.op in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpLE, BinaryOpKind.CmpGE}:
             if op0.likes(op1):

@@ -1,12 +1,19 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const
 
 from .base import PeepholeOptimizationExprBase
 from .bool_scaled_mask import _int_const
 from .known_bits import block_defs_resolver, frame_regs, known_bits
 
-_UNSIGNED_OK = {"CmpEQ", "CmpNE", "CmpLT", "CmpLE", "CmpGT", "CmpGE"}
+_UNSIGNED_OK = {
+    BinaryOpKind.CmpEQ,
+    BinaryOpKind.CmpNE,
+    BinaryOpKind.CmpLT,
+    BinaryOpKind.CmpLE,
+    BinaryOpKind.CmpGT,
+    BinaryOpKind.CmpGE,
+}
 
 
 class ShiftedCmpZero(PeepholeOptimizationExprBase):
@@ -23,28 +30,33 @@ class ShiftedCmpZero(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
-        if expr.op not in _UNSIGNED_OK or expr.floating_point:
+        if expr.op not in _UNSIGNED_OK:
             return None
         op0, op1 = expr.operands
         c = _int_const(op1)
         if c is None or isinstance(op0, Const):
             return None
         op = expr.op
-        if c == 0 and isinstance(op0, BinaryOp) and op0.op in {"Shr", "Sar"} and op0.operands[0].bits == op0.bits:
+        if (
+            c == 0
+            and isinstance(op0, BinaryOp)
+            and op0.op in {BinaryOpKind.Shr, BinaryOpKind.Sar}
+            and op0.operands[0].bits == op0.bits
+        ):
             k = _int_const(op0.operands[1])
             if k is None or not 0 < k < op0.bits:
                 return None
-            if expr.signed and op0.op == "Shr":
+            if expr.signed and op0.op == BinaryOpKind.Shr:
                 # a logical shift clears the sign bit
                 return None
             x = op0.operands[0]
-        elif not expr.signed and op in {"CmpLE", "CmpGT"} and c > 0 and (c + 1) & c == 0:
+        elif not expr.signed and op in {BinaryOpKind.CmpLE, BinaryOpKind.CmpGT} and c > 0 and (c + 1) & c == 0:
             # x <=u 2**k - 1
             k = c.bit_length()
             if k >= op0.bits:
                 return None
             x = op0
-            op = "CmpEQ" if op == "CmpLE" else "CmpNE"
+            op = BinaryOpKind.CmpEQ if op == BinaryOpKind.CmpLE else BinaryOpKind.CmpNE
         else:
             return None
         resolver = block_defs_resolver(block_defs, (block, stmt_idx), frame_regs(self))

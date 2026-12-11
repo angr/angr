@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, UnaryOp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, UnaryOp, UnaryOpKind
 
 from .base import PeepholeOptimizationExprBase
 
@@ -11,20 +11,20 @@ def _as_constant_minus(expr, bits: int) -> tuple[int, object] | None:
 
     `-x` is `0 - x` and `~x` is `-1 - x`. A constant displacement under the negation shifts `K`.
     """
-    if not isinstance(expr, UnaryOp) or expr.op not in ("Neg", "BitwiseNeg"):
+    if not isinstance(expr, UnaryOp) or expr.op not in (UnaryOpKind.Neg, UnaryOpKind.BitwiseNeg):
         return None
-    base = -1 if expr.op == "BitwiseNeg" else 0
+    base = -1 if expr.op == UnaryOpKind.BitwiseNeg else 0
     inner = expr.operand
     if getattr(inner, "bits", None) != bits:
         return None
 
-    if isinstance(inner, BinaryOp) and inner.op in ("Add", "Sub"):
+    if isinstance(inner, BinaryOp) and inner.op in (BinaryOpKind.Add, BinaryOpKind.Sub):
         left, right = inner.operands
         if isinstance(right, Const) and isinstance(right.value, int):
             # `-(y - c)` is `c - y` and `-(y + c)` is `-c - y`. BitwiseNeg lowers both constants by one.
-            displacement = right.value if inner.op == "Sub" else -right.value
+            displacement = right.value if inner.op == BinaryOpKind.Sub else -right.value
             return base + displacement, left
-        if inner.op == "Add" and isinstance(left, Const) and isinstance(left.value, int):
+        if inner.op == BinaryOpKind.Add and isinstance(left, Const) and isinstance(left.value, int):
             return base - left.value, right
     return base, inner
 
@@ -42,12 +42,12 @@ class NegPlusConstToSub(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op not in ("Add", "Sub") or len(expr.operands) != 2:
+        if expr.op not in (BinaryOpKind.Add, BinaryOpKind.Sub) or len(expr.operands) != 2:
             return None
 
         op0, op1 = expr.operands
         # `C - negation` does not match because the negation must be the displaced operand
-        candidates = ((op0, op1), (op1, op0)) if expr.op == "Add" else ((op0, op1),)
+        candidates = ((op0, op1), (op1, op0)) if expr.op == BinaryOpKind.Add else ((op0, op1),)
         for negated, other in candidates:
             if not isinstance(other, Const) or not isinstance(other.value, int):
                 continue
@@ -55,7 +55,7 @@ class NegPlusConstToSub(PeepholeOptimizationExprBase):
             if split is None:
                 continue
             constant, inner = split
-            displacement = other.value if expr.op == "Add" else -other.value
+            displacement = other.value if expr.op == BinaryOpKind.Add else -other.value
             total = (constant + displacement) & ((1 << expr.bits) - 1)
             if expr.bits > 16 and total >= 1 << (expr.bits - 1):
                 # A negative constant prints as a full-width hex literal, which is longer than the
@@ -64,7 +64,7 @@ class NegPlusConstToSub(PeepholeOptimizationExprBase):
                 continue
             return BinaryOp(
                 expr.idx,
-                "Sub",
+                BinaryOpKind.Sub,
                 [Const(self.manager.next_atom(), total, expr.bits), inner],
                 expr.signed,
                 bits=expr.bits,

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Tmp, VEXCCallExpression, VirtualVariable
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Tmp, VEXCCallExpression, VirtualVariable
 from angr.utils.ail import BlockDefs, is_side_effect_free
 
 from .base import PeepholeOptimizationExprBase
@@ -25,7 +25,11 @@ class RemoveIdFlag(PeepholeOptimizationExprBase):
 
     def optimize(self, expr: BinaryOp, *, block=None, block_defs: BlockDefs | None = None, **kwargs):
         # amd64g_calculate_rflags_all(...) | (reg << N & MASK)  =>  amd64g_calculate_rflags_all(...)
-        if not (expr.op == "Or" and isinstance(expr.operands[1], BinaryOp) and expr.operands[1].op == "And"):
+        if not (
+            expr.op == BinaryOpKind.Or
+            and isinstance(expr.operands[1], BinaryOp)
+            and expr.operands[1].op == BinaryOpKind.And
+        ):
             return None
         mask = expr.operands[1].operands[1]
         if not (isinstance(mask, Const) and mask.is_int and mask.value_int in _ID_AC_D_MASKS):

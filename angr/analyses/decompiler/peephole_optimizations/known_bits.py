@@ -3,8 +3,10 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 
 from angr.ailment.expression import (
+    FLOAT_OPS,
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Const,
     Convert,
     Expression,
@@ -12,6 +14,7 @@ from angr.ailment.expression import (
     Phi,
     Tmp,
     UnaryOp,
+    UnaryOpKind,
     VEXCCallExpression,
     VirtualVariable,
 )
@@ -83,7 +86,7 @@ def known_bits(
         if o & sign:
             return z, o | high
         return z, o
-    if isinstance(expr, UnaryOp) and expr.op == "BitwiseNeg" and expr.operand.bits == expr.bits:
+    if isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.BitwiseNeg and expr.operand.bits == expr.bits:
         z, o = known_bits(expr.operand, resolve, depth + 1, tmps)
         return o, z
     if isinstance(expr, VEXCCallExpression):
@@ -115,13 +118,13 @@ def known_bits(
         zb, ob = known_bits(expr.base, resolve, depth + 1, tmps)
         zv, ov = known_bits(expr.value, resolve, depth + 1, tmps)
         return (zb & ~hole) | (zv << shift), (ob & ~hole) | (ov << shift)
-    if isinstance(expr, BinaryOp) and not expr.floating_point and not expr.vector_count:
+    if isinstance(expr, BinaryOp) and expr.op not in FLOAT_OPS and not expr.vector_count:
         op0, op1 = expr.operands
-        if expr.op == "Concat":
+        if expr.op == BinaryOpKind.Concat:
             z0, o0 = known_bits(op0, resolve, depth + 1, tmps)
             z1, o1 = known_bits(op1, resolve, depth + 1, tmps)
             return (z0 << op1.bits) | z1, (o0 << op1.bits) | o1
-        if expr.op in {"CmpEQ", "CmpNE"} and expr.bits == 1 and op1.bits == op0.bits:
+        if expr.op in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE} and expr.bits == 1 and op1.bits == op0.bits:
             z0, o0 = known_bits(op0, resolve, depth + 1, tmps)
             z1, o1 = known_bits(op1, resolve, depth + 1, tmps)
             if (z0 & o1) | (o0 & z1):
@@ -130,17 +133,17 @@ def known_bits(
                 differ = False
             else:
                 return 0, 0
-            return (0, 1) if differ == (expr.op == "CmpNE") else (1, 0)
+            return (0, 1) if differ == (expr.op == BinaryOpKind.CmpNE) else (1, 0)
         if op0.bits != expr.bits:
             return 0, 0
-        if expr.op in {"And", "Or", "Xor", "Add"} and op1.bits == expr.bits:
+        if expr.op in {BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.Xor, BinaryOpKind.Add} and op1.bits == expr.bits:
             z0, o0 = known_bits(op0, resolve, depth + 1, tmps)
             z1, o1 = known_bits(op1, resolve, depth + 1, tmps)
-            if expr.op == "And":
+            if expr.op == BinaryOpKind.And:
                 return z0 | z1, o0 & o1
-            if expr.op == "Or":
+            if expr.op == BinaryOpKind.Or:
                 return z0 & z1, o0 | o1
-            if expr.op == "Add":
+            if expr.op == BinaryOpKind.Add:
                 if (z0 | z1) & full != full:
                     # a carry may come out of some bit position
                     return 0, 0
@@ -148,16 +151,16 @@ def known_bits(
                 return z0 & z1, o0 | o1
             k = (z0 | o0) & (z1 | o1)
             return k & ~(o0 ^ o1), k & (o0 ^ o1)
-        if expr.op in {"Shl", "Shr", "Mul"}:
+        if expr.op in {BinaryOpKind.Shl, BinaryOpKind.Shr, BinaryOpKind.Mul}:
             amount = op1.value_int if isinstance(op1, Const) and isinstance(op1.value, int) else None
-            if expr.op == "Mul":
+            if expr.op == BinaryOpKind.Mul:
                 if amount is None or amount <= 0 or amount & (amount - 1):
                     return 0, 0
                 amount = amount.bit_length() - 1
             if amount is None or amount >= expr.bits:
                 return 0, 0
             z, o = known_bits(op0, resolve, depth + 1, tmps)
-            if expr.op == "Shr":
+            if expr.op == BinaryOpKind.Shr:
                 return (z >> amount) | (full & ~(full >> amount)), o >> amount
             return ((z << amount) | _mask(amount)) & full, (o << amount) & full
     return 0, 0
@@ -345,7 +348,7 @@ class KnownBitsAndMask(PeepholeOptimizationExprBase):
 
     @skip_side_effects
     def optimize(self, expr: BinaryOp, *, block_defs: BlockDefs | None = None, block=None, stmt_idx=None, **kwargs):
-        if expr.op != "And" or expr.floating_point or expr.vector_count:
+        if expr.op != BinaryOpKind.And or expr.vector_count:
             return None
         op0, op1 = expr.operands
         if isinstance(op0, Const) and not isinstance(op1, Const):

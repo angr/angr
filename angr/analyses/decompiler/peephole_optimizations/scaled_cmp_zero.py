@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const
+from angr.ailment.expression import FLOAT_OPS, BinaryOp, BinaryOpKind, Const
 
 from .base import PeepholeOptimizationExprBase
 from .bool_scaled_mask import _int_const, _log2
@@ -20,23 +20,23 @@ class ScaledCmpZero(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
-        if expr.op not in {"CmpEQ", "CmpNE"} or expr.floating_point:
+        if expr.op not in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE}:
             return None
         op0, op1 = expr.operands
         if _int_const(op0) == 0:
             op0, op1 = op1, op0
-        if _int_const(op1) != 0 or not isinstance(op0, BinaryOp) or op0.floating_point:
+        if _int_const(op1) != 0 or not isinstance(op0, BinaryOp) or op0.op in FLOAT_OPS:
             return None
         bits = op0.bits
         b = None
         k = None
-        if op0.op == "Mul":
+        if op0.op == BinaryOpKind.Mul:
             for base, factor in (op0.operands, op0.operands[::-1]):
                 j = _log2(_int_const(factor))
                 if j is not None and base.bits == bits and not isinstance(base, Const):
                     b, k = base, j
                     break
-        elif op0.op == "Shl" and op0.operands[0].bits == bits:
+        elif op0.op == BinaryOpKind.Shl and op0.operands[0].bits == bits:
             b, k = op0.operands[0], _int_const(op0.operands[1])
         if b is None or k is None or not 0 < k < bits:
             return None

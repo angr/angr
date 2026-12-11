@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from angr.ailment import AILBlockViewer
-from angr.ailment.expression import BinaryOp, Const, VirtualVariable
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, VirtualVariable
 from angr.ailment.statement import Assignment, ConditionalJump, Label
 from angr.analyses.decompiler.ccall_rewriters.flags_word import FlagsWordBuilder, flag_bits, flags_word_ccall
 from angr.utils.ail import BlockDefs
@@ -37,7 +37,7 @@ def _is_branch_test(block, stmt_idx, expr) -> bool:
         return False
     cond = block.statements[stmt_idx].condition
     tests = [cond]
-    if isinstance(cond, BinaryOp) and cond.op in {"CmpEQ", "CmpNE"}:
+    if isinstance(cond, BinaryOp) and cond.op in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE}:
         a, b = cond.operands
         tests += [x for x, y in ((a, b), (b, a)) if isinstance(y, Const) and y.value == 0]
     return any(t.likes(expr) for t in tests)
@@ -84,7 +84,7 @@ def _through_graph_defs(word, mask: int, defs, pending: list):
     """
     seen = set()
     while True:
-        if isinstance(word, BinaryOp) and word.op == "Or" and not word.floating_point:
+        if isinstance(word, BinaryOp) and word.op == BinaryOpKind.Or:
             a, b = word.operands
             if isinstance(a, Const):
                 a, b = b, a
@@ -127,7 +127,7 @@ class ExpandMaskedFlagsWord(PeepholeOptimizationExprBase):
 
     @skip_side_effects
     def optimize(self, expr: BinaryOp, *, stmt_idx=None, block=None, block_defs: BlockDefs | None = None, **kwargs):
-        if expr.op != "And" or expr.floating_point:
+        if expr.op != BinaryOpKind.And:
             return None
         op0, op1 = expr.operands
         if isinstance(op0, Const):
@@ -175,4 +175,4 @@ class ExpandMaskedFlagsWord(PeepholeOptimizationExprBase):
         built = builder.build(split[1], *word.operands[1:], self.manager.next_atom())
         if built is None:
             return None
-        return BinaryOp(expr.idx, "And", [built, op1], expr.signed, bits=expr.bits, **expr.tags)
+        return BinaryOp(expr.idx, BinaryOpKind.And, [built, op1], expr.signed, bits=expr.bits, **expr.tags)

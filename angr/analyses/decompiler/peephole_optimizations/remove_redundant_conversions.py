@@ -86,7 +86,7 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
         """
         Get the low `bits` bits of `Add/Sub(Conv(bits->N, x), A)`, which is the sum of `x` and `A` at that width.
         """
-        if not (isinstance(expr, BinaryOp) and expr.op in {"Add", "Sub"} and not expr.floating_point):
+        if not (isinstance(expr, BinaryOp) and expr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}):
             return None
         op0, op1 = expr.operands
         if not (
@@ -102,7 +102,11 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
         return BinaryOp(expr.idx, expr.op, [op0.operand, con], expr.signed, bits=bits, **expr.tags)
 
     def _optimize_BinaryOp(self, expr: BinaryOp):
-        if expr.op == "And" and isinstance(expr.operands[1], Const) and isinstance(expr.operands[1].value, int):
+        if (
+            expr.op == BinaryOpKind.And
+            and isinstance(expr.operands[1], Const)
+            and isinstance(expr.operands[1].value, int)
+        ):
             # (Conv(n->N, x) + A) & (2**n - 1)  ==>  Conv(n->N, x + A)
             mask = expr.operands[1].value
             bits = mask.bit_length()
@@ -251,7 +255,7 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
 
         return None
 
-    def _wide_op_fits(self, op: str, op0: Convert, op1: Convert, expr: Convert) -> bool:
+    def _wide_op_fits(self, op: BinaryOpKind, op0: Convert, op1: Convert, expr: Convert) -> bool:
         """
         Check whether `ext(trunc_n(a) op trunc_n(b))` equals `a op b` at the wide width.
         This holds when `a` and `b` are n-bit values extended the way the result is, and the result fits n bits.
@@ -275,9 +279,9 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
             if bound >= limit:
                 return False
             bounds.append(bound)
-        if op == "Add" or (op == "Sub" and expr.is_signed):
+        if op == BinaryOpKind.Add or (op == BinaryOpKind.Sub and expr.is_signed):
             return bounds[0] + bounds[1] < limit
-        if op == "Mul":
+        if op == BinaryOpKind.Mul:
             return bounds[0] * bounds[1] < limit
         return False
 
