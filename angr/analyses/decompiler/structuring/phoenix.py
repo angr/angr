@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections import OrderedDict, defaultdict
+from collections import OrderedDict, defaultdict, deque
 from enum import StrEnum
 from types import EllipsisType
 from typing import TYPE_CHECKING, Any, cast
@@ -1363,22 +1363,36 @@ class PhoenixStructurer(StructurerBase):
     def _refine_cyclic_determine_loop_body(
         graph, fullgraph, loop_head, loop_heads, region_head, successor=None, nested: bool = False
     ) -> set[BaseNode]:
-        # determine the loop body: all nodes that have paths going to loop_head
-        # networkx.has_path(graph, node, loop_head) is too expensive though.
-        loop_body = {loop_head}
-        loop_head_ancestors = networkx.ancestors(graph, loop_head)
-        for node in networkx.descendants(fullgraph, loop_head):
-            if node in loop_head_ancestors:
-                loop_body.add(node)
-
         # the loop body cannot contain other loop heads (the loops are not nested then). compare by address: loop_heads
         # may hold nodes that structuring has since replaced. the region head counts as a loop head.
         other_head_addrs = {other.addr for other in loop_heads if other.addr != loop_head.addr}
         if region_head.addr != loop_head.addr:
             other_head_addrs.add(region_head.addr)
-        if any(node.addr in other_head_addrs for node in loop_body):
-            if not nested:
-                return set()
+
+        # determine the loop body: all nodes that have paths going to loop_head
+        # networkx.has_path(graph, node, loop_head) is too expensive though.
+        has_other_head = False
+        loop_head_ancestors = networkx.ancestors(graph, loop_head)
+        loop_head_descendants = set()
+        visited = {loop_head}
+        queue = deque([loop_head])
+        while queue:
+            for node in fullgraph.successors(queue.popleft()):
+                if node in visited:
+                    continue
+                visited.add(node)
+                queue.append(node)
+                loop_head_descendants.add(node)
+                if node.addr in other_head_addrs and node in loop_head_ancestors:
+                    if not nested:
+                        return set()
+                    has_other_head = True
+        loop_body = {loop_head}
+        for node in loop_head_descendants:
+            if node in loop_head_ancestors:
+                loop_body.add(node)
+
+        if has_other_head:
             # the strongly connected component holds a loop nest (the regions of the nested loops dissolved into this
             # one). restrict the body to the natural loop of loop_head: the nodes that reach a back edge of loop_head
             # (an edge from a node that loop_head dominates) without passing through loop_head. the innermost loop is
