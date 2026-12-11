@@ -99,6 +99,12 @@ define register offset=0x1150 size=10  [ ST5 ];
 define register offset=0x1160 size=10  [ ST6 ];
 define register offset=0x1170 size=10  [ ST7 ];
 
+# Exact 80-bit shadows of x87 values held as doubles: the double a slot was filled for (X87Kn),
+# its 80-bit value (X87Vn) and the next slot to fill (X87XN)
+define register offset=0x7000 size=8 [ X87K0 X87K1 X87K2 X87K3 X87K4 X87K5 X87K6 X87K7 X87K8 X87K9 X87K10 X87K11 X87K12 X87K13 X87K14 X87K15 ];
+define register offset=0x7100 size=10 [ X87V0 X87V1 X87V2 X87V3 X87V4 X87V5 X87V6 X87V7 X87V8 X87V9 X87V10 X87V11 X87V12 X87V13 X87V14 X87V15 ];
+define register offset=0x7200 size=1 [ X87XN ];
+
 # NOTE: The upper 16-bits of the x87 ST registers go unused in MMX.
 # These upper 16-bits should be set to all ones by any MMX instruction, which correspond to the 
 # floating-point representation of NaNs or infinities.  
@@ -5423,14 +5429,16 @@ define pcodeop from_bcd;
 { 
     FPUInstructionPointer = inst_start;
     fdec(); 
-    ST0 = from_bcd(m80); 
+    local raw:10 = m80;
+    ST0 = from_bcd(raw);
 }
 
 define pcodeop to_bcd;
 :FBSTP m80     is vexMode=0 & byte=0xDF; reg_opcode=6 ... & m80            
 { 
     FPUInstructionPointer = inst_start;
-    m80 = to_bcd(ST0); 
+    local raw:10 = to_bcd(ST0);
+    m80 = raw;
     fpop(); 
 }
 
@@ -5775,11 +5783,15 @@ define pcodeop ffree;
     ST0 = int2float(m32); 
 }         
 
+# 64-bit integers do not fit a double: x87_from_int / x87_to_int(value, truncate) keep them exact
+define pcodeop x87_from_int;
+define pcodeop x87_to_int;
 :FILD m64      is vexMode=0 & byte=0xDF; reg_opcode=5 ... & m64
 { 
     FPUInstructionPointer = inst_start;
     fdec(); 
-    ST0 = int2float(m64); 
+    local wide:8 = m64;
+    ST0 = x87_from_int(wide);
 }         
                                                                   
 :FINCSTP            is vexMode=0 & byte=0xD9; byte=0xF7                 
@@ -5849,9 +5861,9 @@ define pcodeop ffree;
 :FISTP m64      is vexMode=0 & byte=0xDF; reg_opcode=7 ... & m64  
 {
     FPUInstructionPointer = inst_start;
-    tmp:10 = round(ST0); 
-    fpop(); 
-    m64 = trunc(tmp); 
+    local wide:8 = x87_to_int(ST0, 0:1);
+    m64 = wide;
+    fpop();
 }                
 
 :FISTTP m16     is vexMode=0 & byte=0xDF; reg_opcode=1 ... & m16 
@@ -5871,7 +5883,8 @@ define pcodeop ffree;
 :FISTTP m64     is vexMode=0 & byte=0xDD; reg_opcode=1 ... & m64
 { 
     FPUInstructionPointer = inst_start;
-    m64 = trunc(ST0); 
+    local wide:8 = x87_to_int(ST0, 1:1);
+    m64 = wide;
     fpop(); 
 }                 
                                                                       
@@ -5889,10 +5902,14 @@ define pcodeop ffree;
     ST0 = float2float(m64fp);
 }            
 
+# f80_decode / f80_encode: convert between the 80-bit memory format and the x87 register content
+define pcodeop f80_decode;
+define pcodeop f80_encode;
 :FLD m80fp        is vexMode=0 & byte=0xDB; reg_opcode=5 ... & m80fp
 {
     FPUInstructionPointer = inst_start;
-    fpushv(m80fp); 
+    fpushv(m80fp);
+    ST0 = f80_decode(ST0);
 }                      
 
 # Be careful that you don't clobber freg during fpushv, need a tmp to hold the value
@@ -6198,7 +6215,10 @@ define pcodeop fsin;
 :FSTP m80fp  is vexMode=0 & byte=0xDB; reg_opcode=7 ... & m80fp
 {
     FPUInstructionPointer = inst_start;
-    fpopv(m80fp); 
+    local ext:10;
+    fpopv(ext);
+    local raw:10 = f80_encode(ext);
+    m80fp = raw;
 }             
 
 :FSTP freg      is vexMode=0 & byte=0xDD; frow=13 & fpage=1 & freg 
