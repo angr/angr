@@ -16,6 +16,8 @@ from angr.ailment.expression import Const
 from angr.ailment.statement import Jump, Label
 from angr.analyses import Decompiler
 from angr.analyses.decompiler.decompilation_options import get_structurer_option
+from angr.analyses.decompiler.optimization_passes import LoweredSwitchSimplifier
+from angr.analyses.decompiler.structured_codegen.c import CStructuredCodeGenerator
 from angr.analyses.decompiler.structurer_nodes import IncompleteSwitchCaseNode, SequenceNode
 from angr.analyses.decompiler.structuring import DreamStructurer, PhoenixStructurer
 from angr.analyses.decompiler.structuring.structurer_base import StructurerBase
@@ -444,6 +446,64 @@ class TestStructurer(unittest.TestCase):
         dec = proj.analyses[Decompiler].prep(fail_fast=True)(0x43A8F0, cfg=cfg.model)
         # it should not raise any exceptions
         assert dec.codegen is not None and dec.codegen.text is not None
+
+    def test_phoenix_loop_exit_falling_out_of_an_if_becomes_a_break(self):
+        # filippo.io/age/plugin.(*Identity).Unwrap: in the stanza loop, both outcomes of the test after fmt.Errorf
+        # (cbnz x0 at 0x100158634) leave the loop for the deferred return at 0x10015866c. The non-nil outcome leaves
+        # through the end of "if (err == nil) { ...; break; }", so it needs a break of its own; without one it runs
+        # into (*ClientUI).handle()
+        bin_path = os.path.join(test_location, "aarch64", "go", "corpus", "age-v1.3.1-darwin-arm64")
+        proj, cfg = load_project_with_scoped_cfg(
+            bin_path, 0x100157F10, window=0xA60, expand_call_tree=False, run_ccc=False
+        )
+        # keep the comparison cascade an if-chain, which is the shape that loses the exit
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(
+            0x100157F10, cfg=cfg.model, disable_opts=[LoweredSwitchSimplifier]
+        )
+        assert isinstance(dec.codegen, CStructuredCodeGenerator)
+        text = dec.codegen.text
+        assert text is not None
+        print_decompilation_result(dec)
+        lines = [line.rstrip() for line in text.splitlines()]
+        # "if (!err) { ...mallocgc...; break; }" right after a fmt.Errorf call: the error value is built and the loop
+        # is left. The line after it must leave the loop as well
+        in_loop_exits = 0
+        for idx, line in enumerate(lines):
+            if "fmt.errorf(" not in line or not lines[idx + 1].lstrip().startswith("if (!"):
+                continue
+            indent = lines[idx + 1][: len(lines[idx + 1]) - len(lines[idx + 1].lstrip())]
+            close = next(i for i in range(idx + 2, len(lines)) if lines[i] == indent + "}")
+            body = lines[idx + 2 : close]
+            if lines[close - 1].strip() == "break;" and any("mallocgcSmallScanNoHeaderSC2(" in b for b in body):
+                in_loop_exits += 1
+                assert lines[close + 1] == indent + "break;"
+        assert in_loop_exits == 1
+
+    def test_phoenix_loop_exit_after_a_noreturn_arm_gets_no_second_break(self):
+        # strings.Map: in the rune loop, one arm of the last bounds check calls runtime.panicBounds, which never
+        # returns, and the other leaves the loop. No path falls out of the end of that if, so no break may be appended
+        # after it; one would print as a second break once the panicking arm becomes a guard
+        bin_path = os.path.join(test_location, "aarch64", "go", "corpus", "age-v1.3.1-darwin-arm64")
+        proj, cfg = load_project_with_scoped_cfg(bin_path, 0x100093820, call_tree_depth=2)
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(0x100093820, cfg=cfg.model)
+        assert isinstance(dec.codegen, CStructuredCodeGenerator)
+        text = dec.codegen.text
+        assert text is not None
+        print_decompilation_result(dec)
+        lines = [line.rstrip() for line in text.splitlines()]
+        # "if (...) runtime.panicBounds(...); ...; break;"
+        guarded = [
+            i
+            for i, line in enumerate(lines)
+            if "runtime.panicBounds(" in line
+            and lines[i - 1].lstrip().startswith("if (")
+            and any(after.strip() == "break;" for after in lines[i + 1 : i + 7])
+        ]
+        assert guarded
+        for i in guarded:
+            brk = next(j for j in range(i + 1, i + 7) if lines[j].strip() == "break;")
+            assert lines[brk + 1] != lines[brk]
+        assert not any(line.strip() == "break;" and nxt == line for line, nxt in zip(lines, lines[1:]))
 
     def test_loop_breaks_not_created_inside_incomplete_switch_cases(self):
         manager = Manager()
