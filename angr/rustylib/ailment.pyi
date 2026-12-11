@@ -1601,6 +1601,15 @@ def block_tmp_defs_uses(block: Block) -> tuple[dict[int, int], dict[int, set[int
     its memoized def/use sites; None when the block defines no tmp.
     """
 
+def block_has_ccalls(block: Block) -> bool:
+    """Whether any statement of the block holds a VEX ccall, including nested statements and expressions."""
+
+def block_has_dirty_or_reinterpret(block: Block) -> bool:
+    """
+    Whether any statement of the block holds a dirty statement, a dirty expression or a Reinterpret, including nested
+    statements and expressions.
+    """
+
 class UsesDefs:
     """
     The def/use sites of a sequence of blocks (with distinct ``(addr, idx)``), taken from the sites memoized on

@@ -21,7 +21,7 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 
 use crate::ailment::ail_expr::{
-    AilExpression, CFGTarget, ExprHeader, ExprInner, Expression, OIdent,
+    AilExpression, CFGTarget, ExprHeader, ExprInner, Expression, OIdent, RoundingModeOrExpr,
 };
 use crate::ailment::ail_stmt::{AilStatement, Statement, StmtInner};
 use crate::ailment::block::Block;
@@ -684,6 +684,237 @@ fn stmt_defs(py: Python<'_>, raw: &mut Raw, stmt_idx: usize, stmt: &AilStatement
     Ok(())
 }
 
+/// Finds VEX ccalls, dirty helpers and ``Reinterpret`` expressions anywhere in a statement.
+#[derive(Default)]
+struct VexHelperFinder {
+    ccall: bool,
+    dirty_or_reinterpret: bool,
+}
+
+impl VexHelperFinder {
+    fn target(&mut self, target: &CFGTarget) {
+        if let CFGTarget::Expr(e) = target {
+            self.expr(e);
+        }
+    }
+
+    fn rounding_mode(&mut self, rm: &Option<RoundingModeOrExpr>) {
+        if let Some(RoundingModeOrExpr::Expr(e)) = rm {
+            self.expr(e);
+        }
+    }
+
+    fn stmt(&mut self, stmt: &AilStatement) {
+        match &stmt.inner {
+            StmtInner::Assignment { dst, src } | StmtInner::WeakAssignment { dst, src } => {
+                self.expr(dst);
+                self.expr(src);
+            }
+            StmtInner::Store {
+                addr, data, guard, ..
+            } => {
+                self.expr(addr);
+                self.expr(data);
+                if let Some(e) = guard {
+                    self.expr(e);
+                }
+            }
+            StmtInner::Jump { target, .. } => self.target(target),
+            StmtInner::ConditionalJump {
+                condition,
+                true_target,
+                false_target,
+                ..
+            } => {
+                self.expr(condition);
+                for t in [true_target, false_target].into_iter().flatten() {
+                    self.target(t);
+                }
+            }
+            StmtInner::SideEffectStatement {
+                expr,
+                ret_expr,
+                fp_ret_expr,
+            } => {
+                self.expr(expr);
+                for e in [ret_expr, fp_ret_expr].into_iter().flatten() {
+                    self.expr(e);
+                }
+            }
+            StmtInner::Return { ret_exprs } => {
+                for e in ret_exprs {
+                    self.expr(e);
+                }
+            }
+            StmtInner::CAS {
+                addr,
+                data_lo,
+                data_hi,
+                expd_lo,
+                expd_hi,
+                old_lo,
+                old_hi,
+                ..
+            } => {
+                for e in [addr, data_lo, expd_lo, old_lo] {
+                    self.expr(e);
+                }
+                for e in [data_hi, expd_hi, old_hi].into_iter().flatten() {
+                    self.expr(e);
+                }
+            }
+            StmtInner::DirtyStatement { dirty } => {
+                self.dirty_or_reinterpret = true;
+                self.expr(dirty);
+            }
+            StmtInner::IncompleteSwitchCaseHeadStatement {
+                switch_variable, ..
+            } => self.expr(switch_variable),
+            StmtInner::Label { .. } | StmtInner::NoOp => {}
+        }
+    }
+
+    fn expr(&mut self, e: &AilExpression) {
+        match &e.inner {
+            ExprInner::Const { .. }
+            | ExprInner::Tmp { .. }
+            | ExprInner::Register { .. }
+            | ExprInner::StringLiteral { .. }
+            | ExprInner::BasePointerOffset { .. }
+            | ExprInner::StackBaseOffset { .. }
+            | ExprInner::Macro { .. } => {}
+            ExprInner::ComboRegister { registers } => {
+                for r in registers {
+                    self.expr(r);
+                }
+            }
+            ExprInner::Phi { src_and_vvars } => {
+                for entry in src_and_vvars {
+                    if let Some(v) = &entry.vvar {
+                        self.expr(v);
+                    }
+                }
+            }
+            ExprInner::VirtualVariable { reg_vvars, .. } => {
+                for v in reg_vvars.iter().flatten() {
+                    self.expr(v);
+                }
+            }
+            ExprInner::UnaryOp { operand, .. } => self.expr(operand),
+            ExprInner::Convert {
+                operand,
+                rounding_mode,
+                ..
+            } => {
+                self.expr(operand);
+                self.rounding_mode(rounding_mode);
+            }
+            ExprInner::Reinterpret { operand, .. } => {
+                self.dirty_or_reinterpret = true;
+                self.expr(operand);
+            }
+            ExprInner::BinaryOp {
+                operands,
+                rounding_mode,
+                ..
+            } => {
+                self.expr(&operands[0]);
+                self.expr(&operands[1]);
+                self.rounding_mode(rounding_mode);
+            }
+            ExprInner::Load {
+                addr, guard, alt, ..
+            } => {
+                self.expr(addr);
+                for x in [guard, alt].into_iter().flatten() {
+                    self.expr(x);
+                }
+            }
+            ExprInner::Call {
+                target,
+                args,
+                arg_vvars,
+            } => {
+                self.target(target);
+                for a in [args, arg_vvars].into_iter().flatten().flatten() {
+                    self.expr(a);
+                }
+            }
+            ExprInner::DirtyExpression(d) => {
+                self.dirty_or_reinterpret = true;
+                for o in &d.operands {
+                    self.expr(o);
+                }
+                for x in [&d.guard, &d.maddr].into_iter().flatten() {
+                    self.expr(x);
+                }
+            }
+            ExprInner::VEXCCallExpression { operands, .. } => {
+                self.ccall = true;
+                for o in operands {
+                    self.expr(o);
+                }
+            }
+            ExprInner::MultiStatementExpression { stmts, expr } => {
+                for s in stmts {
+                    self.stmt(s);
+                }
+                self.expr(expr);
+            }
+            ExprInner::Struct(s) => {
+                for f in s.fields.values() {
+                    self.expr(f);
+                }
+            }
+            ExprInner::RustEnum { fields, .. } => {
+                for f in fields {
+                    self.expr(f);
+                }
+            }
+            ExprInner::Array { elements } => {
+                for f in elements {
+                    self.expr(f);
+                }
+            }
+            ExprInner::Let { defs, src } => {
+                for s in defs {
+                    self.stmt(s);
+                }
+                self.expr(src);
+            }
+            ExprInner::FunctionLikeMacro { args, .. } => {
+                for a in args.iter().flatten() {
+                    self.expr(a);
+                }
+            }
+            ExprInner::ITE {
+                cond,
+                iftrue,
+                iffalse,
+            } => {
+                self.expr(cond);
+                self.expr(iftrue);
+                self.expr(iffalse);
+            }
+            ExprInner::Extract { base, offset, .. } => {
+                self.expr(base);
+                self.expr(offset);
+            }
+            ExprInner::Insert {
+                base,
+                offset,
+                value,
+                ..
+            } => {
+                self.expr(base);
+                self.expr(offset);
+                self.expr(value);
+            }
+            ExprInner::IRegister { reg_offset, .. } => self.expr(reg_offset),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Memoized per-block result
 // ---------------------------------------------------------------------------
@@ -718,6 +949,10 @@ pub struct BlockDefUse {
     has_call: Vec<bool>,
     /// destinations of the assignments of a dirty expression or a ccall to a register or tmp vvar
     dirty_dsts: Vec<i64>,
+    /// whether any statement holds a VEX ccall
+    has_ccall: bool,
+    /// whether any statement holds a dirty helper or a ``Reinterpret``
+    has_dirty_or_reinterpret: bool,
 }
 
 impl BlockDefUse {
@@ -803,6 +1038,7 @@ fn scan_block(
     let mut assign_dsts: Vec<Option<i64>> = Vec::with_capacity(stmts.len());
     let mut has_call: Vec<bool> = Vec::with_capacity(stmts.len());
     let mut dirty_dsts = Vec::new();
+    let mut vex_helpers = VexHelperFinder::default();
     for (stmt_idx, item) in stmts.iter().enumerate() {
         let Ok(cell) = item.cast::<Statement>() else {
             ins_addrs.push(None);
@@ -814,6 +1050,7 @@ fn scan_block(
         let stmt = &guard.stmt;
         ins_addrs.push(stmt.header.tags.ins_addr);
         stmt_defs(py, &mut raw, stmt_idx, stmt)?;
+        vex_helpers.stmt(stmt);
         uses.has_call = false;
         uses.stmt(stmt_idx, stmt, true);
         has_call.push(uses.has_call);
@@ -868,6 +1105,8 @@ fn scan_block(
             assign_dsts,
             has_call,
             dirty_dsts,
+            has_ccall: vex_helpers.ccall,
+            has_dirty_or_reinterpret: vex_helpers.dirty_or_reinterpret,
         },
         cacheable,
     ))
@@ -1678,4 +1917,17 @@ pub fn block_defuse_is_cached(block: &Bound<'_, Block>) -> bool {
     cached
         .as_ref()
         .is_some_and(|c| c.matches(b.addr, b.idx, b.statements.bind(py)))
+}
+
+/// Whether any statement of the block holds a VEX ccall, including nested statements and expressions.
+#[pyfunction]
+pub fn block_has_ccalls(block: &Bound<'_, Block>) -> PyResult<bool> {
+    Ok(block_defuse(block)?.has_ccall)
+}
+
+/// Whether any statement of the block holds a dirty statement, a dirty expression or a ``Reinterpret``, including
+/// nested statements and expressions.
+#[pyfunction]
+pub fn block_has_dirty_or_reinterpret(block: &Bound<'_, Block>) -> PyResult<bool> {
+    Ok(block_defuse(block)?.has_dirty_or_reinterpret)
 }

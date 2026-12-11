@@ -12,16 +12,37 @@ from angr.ailment.expression import (
     BinaryOpKind,
     Call,
     Const,
+    DirtyExpression,
+    Expression,
+    Load,
     MultiStatementExpression,
     Phi,
+    Reinterpret,
     Tmp,
     UnaryOp,
     UnaryOpKind,
+    VEXCCallExpression,
     VirtualVariable,
     VirtualVariableCategory,
 )
-from angr.ailment.statement import Assignment, Label, Return, SideEffectStatement, Statement, Store
-from angr.rustylib.ailment import StatementList, UsesDefs, block_defuse_is_cached, block_tmp_defs_uses
+from angr.ailment.statement import (
+    Assignment,
+    ConditionalJump,
+    DirtyStatement,
+    Label,
+    Return,
+    SideEffectStatement,
+    Statement,
+    Store,
+)
+from angr.rustylib.ailment import (
+    StatementList,
+    UsesDefs,
+    block_defuse_is_cached,
+    block_has_ccalls,
+    block_has_dirty_or_reinterpret,
+    block_tmp_defs_uses,
+)
 from angr.utils.ssa import get_tmp_deflocs, get_tmp_uselocs, get_uses_defs, get_vvar_deflocs
 
 
@@ -268,6 +289,50 @@ class TestBlockDefUse(unittest.TestCase):
                 {tmp.tmp_idx: {stmt_idx for _, stmt_idx in sites} for tmp, sites in uses.items()},
             )
         assert block_tmp_defs_uses(make_blocks()[0]) == ({0: 2}, {0: {3}})
+
+    def test_block_has_ccalls(self):
+        ccall = VEXCCallExpression(80, "amd64g_calculate_condition", [vv(81, 1), Const(82, 4, 64)], 64)
+        nonzero = BinaryOp(83, BinaryOpKind.CmpNE, [ccall, Const(84, 0, 64)], False)
+        nested: list[tuple[Statement, ...]] = [
+            (ConditionalJump(85, nonzero, Const(86, 0x2000, 64), Const(87, 0x3000, 64)),),
+            (Store(85, Load(86, nonzero, 8, "Iend_LE"), Const(87, 0, 64), 8, "Iend_LE"),),
+            (SideEffectStatement(85, Call(86, Const(87, 0x2000, 64), args=[vv(88, 1), nonzero])),),
+            (Assignment(85, vv(86, 2), MultiStatementExpression(87, [Assignment(88, vv(89, 3), ccall)], vv(90, 3))),),
+            (Label(85, "label"), Return(86, [ccall])),
+        ]
+        for stmts in nested:
+            block = Block(0x1000, 16, statements=list(stmts))
+            assert block_has_ccalls(block) is True
+            assert block_has_dirty_or_reinterpret(block) is False
+
+        b0 = make_blocks()[0]
+        assert block_has_ccalls(b0) is False
+        b0.statements.append(Return(91, [ccall]))
+        assert block_has_ccalls(b0) is True
+        del b0.statements[-1]
+        assert block_has_ccalls(b0) is False
+
+    def test_block_has_dirty_or_reinterpret(self):
+        dirty = DirtyExpression(80, "amd64g_dirtyhelper_loadF80le", [vv(81, 1)], bits=64)
+        reinterpret = Reinterpret(82, 64, "I", 64, "F", Load(83, vv(84, 1), 8, "Iend_LE"))
+        exprs: list[Expression] = [dirty, reinterpret]
+        for expr in exprs:
+            add = BinaryOp(85, BinaryOpKind.Add, [expr, Const(86, 1, 64)], False)
+            nested: list[Statement] = [
+                Assignment(87, vv(88, 2), add),
+                Store(87, vv(88, 2), add, 8, "Iend_LE"),
+                SideEffectStatement(87, Call(88, Const(89, 0x2000, 64), args=[add])),
+                Assignment(87, vv(88, 2), MultiStatementExpression(89, [Assignment(90, vv(91, 3), add)], vv(92, 3))),
+            ]
+            for stmt in nested:
+                block = Block(0x1000, 16, statements=[stmt])
+                assert block_has_dirty_or_reinterpret(block) is True
+                assert block_has_ccalls(block) is False
+
+        block = Block(0x1000, 16, statements=[DirtyStatement(93, dirty)])
+        assert block_has_dirty_or_reinterpret(block) is True
+        for b in make_blocks():
+            assert block_has_dirty_or_reinterpret(b) is False
 
 
 if __name__ == "__main__":
