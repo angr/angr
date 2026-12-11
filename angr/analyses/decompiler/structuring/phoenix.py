@@ -12,8 +12,25 @@ import networkx
 
 from angr import claripy
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, MultiStatementExpression, UnaryOp, UnaryOpKind
-from angr.ailment.statement import ConditionalJump, IncompleteSwitchCaseHeadStatement, Jump, Label, Return, Statement
+from angr.ailment.expression import (
+    BinaryOp,
+    BinaryOpKind,
+    Call,
+    Const,
+    MultiStatementExpression,
+    UnaryOp,
+    UnaryOpKind,
+)
+from angr.ailment.statement import (
+    Assignment,
+    ConditionalJump,
+    IncompleteSwitchCaseHeadStatement,
+    Jump,
+    Label,
+    Return,
+    SideEffectStatement,
+    Statement,
+)
 from angr.analyses.decompiler.counters.call_counter import AILCallCounter
 from angr.analyses.decompiler.node_replacer import NodeReplacer
 from angr.analyses.decompiler.region_overlay import RegionOverlay, RegionOverlayGraph
@@ -1091,7 +1108,34 @@ class PhoenixStructurer(StructurerBase):
                     if src_block is None:
                         # we can't find the source block, which is probably because the source block is within another
                         # loop. keep that goto and remove the edge anyway
+                        # src may also be a structured node whose end falls through to dst, such as an if without an
+                        # else (_virtualize_edge has the same case). that fall-through leaves the loop too, so it must
+                        # become a jump to the successor, and then a break; removing the edge alone would let it run
+                        # into whatever follows src. a path that ends in a call to a non-returning function does not
+                        # fall through; a jump after it would only print as a second break after the hoisted arm.
+                        falls_through = (
+                            not isinstance(src, RegionOverlay)
+                            and list(self._region.view_with_successors().successors(src)) == [dst]
+                            and not self._all_paths_transfer_control(src, noreturn_calls=True)
+                        )
                         self._region.mark_edge(src, dst, cyclic_refinement_outgoing=True)
+                        if falls_through:
+                            assert successor.addr is not None
+                            break_stmt = Jump(
+                                self.ail_manager.next_atom(),
+                                Const(self.ail_manager.next_atom(), successor.addr, self.project.arch.bits),
+                                target_idx=successor.idx if isinstance(successor, (Block, MultiNode)) else 0,
+                                ins_addr=src.addr,
+                                stmt_idx=0,
+                            )
+                            new_src = SequenceNode(src.addr, nodes=[src, Block(src.addr, 0, statements=[break_stmt])])
+                            self.replace_nodes_both(src, new_src)
+                            if src is loop_head:
+                                loop_head = new_src
+                            if src is continue_node:
+                                continue_node = new_src
+                            self._replace_node_in_edge_list(outgoing_edges, src, new_src)
+                            self._replace_node_in_edge_list(continue_edges, src, new_src)
                     elif not isinstance(src_block, (Block, MultiNode)):
                         # it has probably been structured into BreakNode or ConditionalBreakNode
                         # just remove the edge
@@ -4307,8 +4351,11 @@ class PhoenixStructurer(StructurerBase):
         final_src = src if owner is not None else (new_src if new_src is not None else block)
         return not self._region.view_with_successors().has_edge(final_src, dst)
 
-    def _all_paths_transfer_control(self, node) -> bool:
-        """Whether every exit path of node ends with a return, an unconditional jump, a break, or a continue."""
+    def _all_paths_transfer_control(self, node, noreturn_calls: bool = False) -> bool:
+        """
+        Whether every exit path of node ends with a return, an unconditional jump, a break, or a continue. With
+        noreturn_calls, a call to a function that never returns ends a path as well.
+        """
         try:
             last_stmts = self.cond_proc.get_last_statements(node)
         except EmptyBlockNotice:
@@ -4316,8 +4363,24 @@ class PhoenixStructurer(StructurerBase):
         return bool(last_stmts) and all(
             isinstance(stmt, (Return, BreakNode, ContinueNode))
             or (isinstance(stmt, Jump) and isinstance(stmt.target, Const))
+            or (noreturn_calls and isinstance(stmt, Statement) and self._calls_noreturn_function(stmt))
             for stmt in last_stmts
         )
+
+    def _calls_noreturn_function(self, stmt: Statement) -> bool:
+        """Whether stmt calls a function that never returns, whether or not it assigns the call's result."""
+        if isinstance(stmt, Assignment):
+            call = stmt.src
+        elif isinstance(stmt, SideEffectStatement):
+            call = stmt.expr
+        else:
+            return False
+        if not isinstance(call, Call) or not isinstance(call.target, Const):
+            return False
+        try:
+            return self.kb.functions.get_by_addr(call.target.value).returning is False
+        except KeyError:
+            return False
 
     def _should_use_multistmtexprs(self, node: Block | BaseNode) -> bool:
         """
