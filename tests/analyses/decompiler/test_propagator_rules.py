@@ -23,6 +23,7 @@ from angr.ailment.expression import (
     StackBaseOffset,
     Tmp,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -176,7 +177,9 @@ class TestPropagatorRules(unittest.TestCase):
             8,
             statements=[
                 Assignment(0, tmp_vvar(), Const(90, 5213208, 32), ins_addr=BLOCK_A),
-                Assignment(1, reg(2), BinaryOp(91, "Xor", [tmp_vvar(), Const(92, 7, 32)]), ins_addr=BLOCK_A + 4),
+                Assignment(
+                    1, reg(2), BinaryOp(91, BinaryOpKind.Xor, [tmp_vvar(), Const(92, 7, 32)]), ins_addr=BLOCK_A + 4
+                ),
                 Jump(2, Const(93, BLOCK_B, 32), ins_addr=BLOCK_A + 8),
             ],
             idx=0,
@@ -185,7 +188,7 @@ class TestPropagatorRules(unittest.TestCase):
             BLOCK_B,
             8,
             statements=[
-                Assignment(0, reg(3), BinaryOp(94, "Add", [tmp_vvar(), reg(2)]), ins_addr=BLOCK_B),
+                Assignment(0, reg(3), BinaryOp(94, BinaryOpKind.Add, [tmp_vvar(), reg(2)]), ins_addr=BLOCK_B),
                 Return(1, [reg(3)], ins_addr=BLOCK_B + 4),
             ],
             idx=0,
@@ -230,7 +233,7 @@ class TestPropagatorRules(unittest.TestCase):
             return VirtualVariable(varid, varid, 64, VirtualVariableCategory.REGISTER, oident=sp)
 
         def slot(atom: int, ins: int) -> BinaryOp:
-            return BinaryOp(atom, "Sub", [rsp(1), Const(atom + 1, 8, 64)], False, ins_addr=ins)
+            return BinaryOp(atom, BinaryOpKind.Sub, [rsp(1), Const(atom + 1, 8, 64)], False, ins_addr=ins)
 
         block = Block(
             blk,
@@ -296,7 +299,7 @@ class TestPropagatorRules(unittest.TestCase):
                 Assignment(0, rsp(4), Phi(30, 64, [((BLOCK_A, 0), rsp(2)), ((c_addr, 0), rsp(3))]), ins_addr=BLOCK_B),
                 Store(
                     1,
-                    BinaryOp(31, "Add", [rsp(2), Const(32, 0x20, 64)], False),
+                    BinaryOp(31, BinaryOpKind.Add, [rsp(2), Const(32, 0x20, 64)], False),
                     Const(33, 5, 32),
                     4,
                     "Iend_LE",
@@ -350,7 +353,7 @@ class TestPropagatorRules(unittest.TestCase):
             return VirtualVariable(varid, varid, bits, VirtualVariableCategory.STACK, oident=offset)
 
         if src_kind == "stack_address":
-            src = UnaryOp(10, "Reference", slot(6, 0, 8), bits=64)
+            src = UnaryOp(10, UnaryOpKind.Reference, slot(6, 0, 8), bits=64)
         else:
             src = ITE(
                 10,
@@ -358,7 +361,7 @@ class TestPropagatorRules(unittest.TestCase):
                 Const(12, 1, 64),
                 Const(13, 2, 64),
             )
-        args = [UnaryOp(20, "Reference", slot(5, -24), bits=64)] if address_taken else []
+        args = [UnaryOp(20, UnaryOpKind.Reference, slot(5, -24), bits=64)] if address_taken else []
         block = Block(
             BLOCK_A,
             9,
@@ -403,7 +406,7 @@ class TestPropagatorRules(unittest.TestCase):
         assert len(stores) == 1, stores
         data = stores[0].data
         assert not isinstance(data, StackBaseOffset), data
-        assert not (isinstance(data, UnaryOp) and data.op == "Reference"), data
+        assert not (isinstance(data, UnaryOp) and data.op == UnaryOpKind.Reference), data
 
     def test_spropagator_vm_does_not_propagate_a_slot_whose_address_is_taken(self):
         # the callee may write the slot through its address, so the read after the call is not the definition

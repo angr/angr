@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from angr.ailment import Address, AILBlockRewriter, AILBlockViewer
 from angr.ailment.block import Block
-from angr.ailment.expression import Const, Extract, Phi, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import Const, Extract, Phi, UnaryOpKind, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label
 from angr.analyses.analysis import Analysis, register_analysis
 from angr.analyses.s_reaching_definitions import SRDAModel, SReachingDefinitions
@@ -576,7 +576,7 @@ class _ReferencedVVarsFinder(AILBlockViewer):
         self.referenced: set[int] = set()
 
     def _handle_UnaryOp(self, expr_idx: int, expr, stmt_idx: int, stmt, block):
-        if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable):
+        if expr.op == UnaryOpKind.Reference and isinstance(expr.operand, VirtualVariable):
             self.referenced.add(expr.operand.varid)
         return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
 

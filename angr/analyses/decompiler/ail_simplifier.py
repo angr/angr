@@ -401,34 +401,36 @@ def _possible_bits(expr: Expression, depth: int = 0) -> int:
             return 1
         return _possible_bits(expr.operand, depth + 1) & full
     if isinstance(expr, BinaryOp):
-        if expr.op.startswith("Cmp"):
+        if expr.op.name.startswith("Cmp"):
             return full & 1
         op0, op1 = expr.operands
-        if expr.op in {"Or", "Xor"}:
+        if expr.op in {BinaryOpKind.Or, BinaryOpKind.Xor}:
             return _possible_bits(op0, depth + 1) | _possible_bits(op1, depth + 1)
-        if expr.op == "And":
+        if expr.op == BinaryOpKind.And:
             return _possible_bits(op0, depth + 1) & _possible_bits(op1, depth + 1)
-        if expr.op == "Shr":
+        if expr.op == BinaryOpKind.Shr:
             bits = _possible_bits(op0, depth + 1)
             if isinstance(op1, Const) and isinstance(op1.value, int):
                 return bits >> op1.value
             return (1 << bits.bit_length()) - 1
-        if expr.op in {"Shl", "Mul"}:
+        # MulF is here because this code never told a floating-point Mul from an integer Mul
+        if expr.op in {BinaryOpKind.Shl, BinaryOpKind.Mul, BinaryOpKind.MulF}:
+            is_mul = expr.op != BinaryOpKind.Shl
             for value, other in ((op1, op0), (op0, op1)):
                 if isinstance(value, Const) and isinstance(value.value, int):
-                    if expr.op == "Mul" and value.value <= 0:
+                    if is_mul and value.value <= 0:
                         break  # not a power of two
-                    shift = value.value if expr.op == "Shl" else value.value.bit_length() - 1
-                    if expr.op == "Mul" and value.value != 1 << shift:
+                    shift = value.value.bit_length() - 1 if is_mul else value.value
+                    if is_mul and value.value != 1 << shift:
                         break
                     return (_possible_bits(other, depth + 1) << shift) & full
-                if expr.op == "Shl":
+                if expr.op == BinaryOpKind.Shl:
                     break
     return full
 
 
 def _or_terms(expr: Expression) -> list[Expression]:
-    if isinstance(expr, BinaryOp) and expr.op == "Or":
+    if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Or:
         return _or_terms(expr.operands[0]) + _or_terms(expr.operands[1])
     return [expr]
 
@@ -447,7 +449,11 @@ class FlagBitsToCondJumpRewriter(AILBlockRewriter):
     def _handle_BinaryOp(  # type: ignore
         self, expr_idx: int, expr: BinaryOp, stmt_idx: int, stmt: Statement, block: Block | None
     ):
-        if expr.op == "And" and isinstance(expr.operands[1], Const) and isinstance(expr.operands[1].value, int):
+        if (
+            expr.op == BinaryOpKind.And
+            and isinstance(expr.operands[1], Const)
+            and isinstance(expr.operands[1].value, int)
+        ):
             base = expr.operands[0]
             conv = None
             if isinstance(base, Convert) and not base.is_signed and base.to_bits < base.from_bits:
@@ -462,12 +468,17 @@ class FlagBitsToCondJumpRewriter(AILBlockRewriter):
                     value = kept[0] if kept else Const(self._ail_manager.next_atom(), 0, base.bits, **base.tags)
                     for term in kept[1:]:
                         value = BinaryOp(
-                            self._ail_manager.next_atom(), "Or", [value, term], False, bits=base.bits, **base.tags
+                            self._ail_manager.next_atom(),
+                            BinaryOpKind.Or,
+                            [value, term],
+                            False,
+                            bits=base.bits,
+                            **base.tags,
                         )
                     if conv is not None:
                         value = Convert(conv.idx, conv.from_bits, conv.to_bits, False, value, **conv.tags)
                     return BinaryOp(
-                        expr.idx, "And", [value, expr.operands[1]], expr.signed, bits=expr.bits, **expr.tags
+                        expr.idx, BinaryOpKind.And, [value, expr.operands[1]], expr.signed, bits=expr.bits, **expr.tags
                     )
         return super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
@@ -505,7 +516,7 @@ class _ReferencedStackVVars(AILBlockViewer):
         self.slots: set[tuple[int, int]] = set()
 
     def _handle_UnaryOp(self, expr_idx: int, expr: UnaryOp, stmt_idx: int, stmt, block):
-        if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable) and expr.operand.was_stack:
+        if expr.op == UnaryOpKind.Reference and isinstance(expr.operand, VirtualVariable) and expr.operand.was_stack:
             self.varids.add(expr.operand.varid)
             self.slots.add((expr.operand.stack_offset, expr.operand.stack_offset + expr.operand.size))
         return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
@@ -531,7 +542,7 @@ class _ExtraDefRefFinder(AILBlockViewer):
         self.has_dirty = False
 
     def _handle_UnaryOp(self, expr_idx: int, expr, stmt_idx: int, stmt, block):
-        if expr.op == "Reference" and expr.tags.get("extra_def", False):
+        if expr.op == UnaryOpKind.Reference and expr.tags.get("extra_def", False):
             self.refs.append(expr)
         return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
@@ -1790,7 +1801,7 @@ class AILSimplifier(Analysis):
         ):
             # the two values are the two halves of one variable
             return lo.base
-        return BinaryOp(self._ail_manager.next_atom(), "Concat", [hi, lo], False, bits=outer.bits, **tags)
+        return BinaryOp(self._ail_manager.next_atom(), BinaryOpKind.Concat, [hi, lo], False, bits=outer.bits, **tags)
 
     def _fold_single_use_insert_bases(self) -> bool:
         """
@@ -1896,7 +1907,7 @@ class AILSimplifier(Analysis):
                     isinstance(stmt, Assignment)
                     and isinstance(stmt.dst, VirtualVariable)
                     and isinstance(stmt.src, BinaryOp)
-                    and stmt.src.op == "Or"
+                    and stmt.src.op == BinaryOpKind.Or
                     and self._is_pure_timeless_expr(stmt.src)
                 ):
                     vvar_terms[stmt.dst.varid] = [(term, _possible_bits(term)) for term in _or_terms(stmt.src)]
@@ -3575,7 +3586,9 @@ class AILSimplifier(Analysis):
         :param dead_vvar_ids:   IDs of the vvars that are already dead.
         :return:                IDs of the vvars on cycles that nothing outside the cycles uses.
         """
-        return rd.current_sites.cyclic_phi_and_dirty_vvars(dead_vvar_ids, rd.implicit_use_ids)
+        # The Rust search, `rd.current_sites.cyclic_phi_and_dirty_vvars`, does not follow temporaries and does not keep
+        # the cycles of calls, of dirty helpers with side effects and of frame reads. We use the Python search.
+        return self._find_cyclic_dependent_phis_and_dirty_vvars_py(rd, dead_vvar_ids)
 
     def _find_cyclic_dependent_phis_and_dirty_vvars_py(self, rd: SRDAModel, dead_vvar_ids: set[int]) -> set[int]:
         blocks_dict: dict[tuple[int, int], Block] = {(bb.addr, bb.idx): bb for bb in self.func_graph}

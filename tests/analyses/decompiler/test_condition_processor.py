@@ -50,18 +50,18 @@ def _eval(e, env: dict[int, int]) -> int:
         return _eval(e.operand, env) & mask
     if isinstance(e, ailment.Expr.UnaryOp):
         v = _eval(e.operand, env)
-        return {"Not": int(v == 0), "BitwiseNeg": ~v & mask}[e.op]
+        return {UnaryOpKind.Not: int(v == 0), UnaryOpKind.BitwiseNeg: ~v & mask}[e.op]
     assert isinstance(e, BinaryOp), e
     a, b = (_eval(o, env) for o in e.operands)
     return {
-        "Shr": lambda: a >> b,
-        "And": lambda: a & b,
-        "Or": lambda: a | b,
-        "Xor": lambda: a ^ b,
-        "LogicalAnd": lambda: int(bool(a) and bool(b)),
-        "LogicalOr": lambda: int(bool(a) or bool(b)),
-        "CmpEQ": lambda: int(a == b),
-        "CmpNE": lambda: int(a != b),
+        BinaryOpKind.Shr: lambda: a >> b,
+        BinaryOpKind.And: lambda: a & b,
+        BinaryOpKind.Or: lambda: a | b,
+        BinaryOpKind.Xor: lambda: a ^ b,
+        BinaryOpKind.LogicalAnd: lambda: int(bool(a) and bool(b)),
+        BinaryOpKind.LogicalOr: lambda: int(bool(a) or bool(b)),
+        BinaryOpKind.CmpEQ: lambda: int(a == b),
+        BinaryOpKind.CmpNE: lambda: int(a != b),
     }[e.op]() & mask
 
 
@@ -219,11 +219,14 @@ class TestConditionProcessor(TestCase):
         arch = archinfo.ArchAMD64()
         cp = ConditionProcessor(arch, ailment.Manager())
         x = _vvar(1, 64, 16)
-        for op, mask, back in (("CmpNE", 64, "CmpEQ"), ("CmpEQ", 64, "CmpNE"), ("CmpNE", 1, "CmpEQ")):
-            neg = ailment.Expr.UnaryOp(2, "BitwiseNeg", x, bits=64)
-            cond = BinaryOp(
-                5, op, [BinaryOp(3, "And", [neg, Const(4, mask, 64)], False, bits=64), Const(6, 0, 64)], False, bits=1
-            )
+        for op, mask, back in (
+            (BinaryOpKind.CmpNE, 64, BinaryOpKind.CmpEQ),
+            (BinaryOpKind.CmpEQ, 64, BinaryOpKind.CmpNE),
+            (BinaryOpKind.CmpNE, 1, BinaryOpKind.CmpEQ),
+        ):
+            neg = ailment.Expr.UnaryOp(2, UnaryOpKind.BitwiseNeg, x, bits=64)
+            masked = BinaryOp(3, BinaryOpKind.And, [neg, Const(4, mask, 64)], False, bits=64)
+            cond = BinaryOp(5, op, [masked, Const(6, 0, 64)], False, bits=1)
             out = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(cond))
             assert "BitwiseNeg" not in str(out), out
             assert isinstance(out, BinaryOp) and out.op == back, out
@@ -271,10 +274,10 @@ class TestConditionProcessor(TestCase):
         # `if (x %s 90)` used to come back as an unsigned Mod, which is true for x = -90
         arch = archinfo.ArchAMD64()
         cp = ConditionProcessor(arch, ailment.Manager())
-        for op, claripy_op in (("Div", "SDiv"), ("Mod", "SMod")):
+        for op, claripy_op in ((BinaryOpKind.Div, "SDiv"), (BinaryOpKind.Mod, "SMod")):
             for signed in (True, False):
                 expr = BinaryOp(3, op, [_vvar(2, 32, 16), Const(4, 90, 32)], signed, bits=32)
-                cond = BinaryOp(5, "CmpNE", [expr, Const(6, 0, 32)], False, bits=1)
+                cond = BinaryOp(5, BinaryOpKind.CmpNE, [expr, Const(6, 0, 32)], False, bits=1)
                 ast = cp.claripy_ast_from_ail_condition(cond)
                 assert (ast.args[0].op == claripy_op) == signed, ast
                 out = cp.convert_claripy_bool_ast(ast)
@@ -282,7 +285,8 @@ class TestConditionProcessor(TestCase):
                 assert isinstance(back, BinaryOp) and back.op == op and bool(back.signed) == signed, out
         # check by value that `-90 %s 90 == 0`, whereas `-90 %u 90 != 0`
         ast = cp.claripy_ast_from_ail_condition(
-            BinaryOp(3, "Mod", [Const(2, -90 & 0xFFFFFFFF, 32), Const(4, 90, 32)], True, bits=32), nobool=True
+            BinaryOp(3, BinaryOpKind.Mod, [Const(2, -90 & 0xFFFFFFFF, 32), Const(4, 90, 32)], True, bits=32),
+            nobool=True,
         )
         assert claripy.simplify(ast).concrete_value == 0
 
@@ -292,11 +296,13 @@ class TestConditionProcessor(TestCase):
         cp = ConditionProcessor(archinfo.ArchAMD64(), ailment.Manager())
 
         def _flags_cond(idx, x, signed):
-            contradiction = BinaryOp(idx + 1, "And", [x, ailment.Expr.UnaryOp(idx + 2, "BitwiseNeg", x)], False)
-            sf = BinaryOp(idx + 3, "CmpLT", [x, Const(idx + 4, 0, x.bits)], True, bits=1)
-            tw = BinaryOp(idx + 5, "CmpLT", [contradiction, Const(idx + 6, 0, x.bits)], signed, bits=1)
-            zf = BinaryOp(idx + 7, "CmpEQ", [x, Const(idx + 8, 0, x.bits)], False, bits=1)
-            return BinaryOp(idx + 9, "LogicalOr", [BinaryOp(idx + 10, "CmpNE", [sf, tw], False, bits=1), zf], False)
+            not_x = ailment.Expr.UnaryOp(idx + 2, UnaryOpKind.BitwiseNeg, x)
+            contradiction = BinaryOp(idx + 1, BinaryOpKind.And, [x, not_x], False)
+            sf = BinaryOp(idx + 3, BinaryOpKind.CmpLT, [x, Const(idx + 4, 0, x.bits)], True, bits=1)
+            tw = BinaryOp(idx + 5, BinaryOpKind.CmpLT, [contradiction, Const(idx + 6, 0, x.bits)], signed, bits=1)
+            zf = BinaryOp(idx + 7, BinaryOpKind.CmpEQ, [x, Const(idx + 8, 0, x.bits)], False, bits=1)
+            of = BinaryOp(idx + 10, BinaryOpKind.CmpNE, [sf, tw], False, bits=1)
+            return BinaryOp(idx + 9, BinaryOpKind.LogicalOr, [of, zf], False)
 
         # the last two conditions only differ in the signedness of the folded comparison
         conds = [
@@ -318,8 +324,8 @@ class TestConditionProcessor(TestCase):
         y = _vvar(2, 32, 24)
         conds = []
         for idx, signed in ((10, True), (20, False), (30, True)):
-            ite = ailment.Expr.ITE(idx, BinaryOp(idx + 1, "CmpLT", [x, y], signed, bits=1), x, y, bits=32)
-            conds.append(BinaryOp(idx + 2, "CmpEQ", [ite, Const(idx + 3, 0, 32)], False, bits=1))
+            ite = ailment.Expr.ITE(idx, BinaryOp(idx + 1, BinaryOpKind.CmpLT, [x, y], signed, bits=1), x, y, bits=32)
+            conds.append(BinaryOp(idx + 2, BinaryOpKind.CmpEQ, [ite, Const(idx + 3, 0, 32)], False, bits=1))
         asts = [cp.claripy_ast_from_ail_condition(c) for c in conds]
         assert asts[0] is not asts[1] and asts[0] is asts[2]
         for cond, ast in zip(conds, asts):
@@ -333,8 +339,12 @@ class TestConditionProcessor(TestCase):
         sext = Convert(3, 8, 32, True, x)
         zext = Convert(4, 8, 32, False, x)
         to_fp = Convert(5, 8, 32, True, x, from_type=Convert.TYPE_INT, to_type=Convert.TYPE_FP)
-        assert not claripy.is_true(cp.claripy_ast_from_ail_condition(BinaryOp(6, "CmpEQ", [sext, zext], False, bits=1)))
-        asts = [cp.claripy_ast_from_ail_condition(BinaryOp(7, "CmpEQ", [e, y], False, bits=1)) for e in (sext, zext)]
+        both = BinaryOp(6, BinaryOpKind.CmpEQ, [sext, zext], False, bits=1)
+        assert not claripy.is_true(cp.claripy_ast_from_ail_condition(both))
+        asts = [
+            cp.claripy_ast_from_ail_condition(BinaryOp(7, BinaryOpKind.CmpEQ, [e, y], False, bits=1))
+            for e in (sext, zext)
+        ]
         assert cp.convert_claripy_bool_ast(asts[0]).operands[0].likes(sext)
         assert cp.convert_claripy_bool_ast(asts[1]).operands[0].likes(zext)
         names = {cp.claripy_ast_from_ail_condition(e).args[0] for e in (sext, zext, to_fp)}

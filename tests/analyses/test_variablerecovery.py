@@ -13,7 +13,7 @@ import pyvex
 
 import angr
 from angr import ailment, claripy
-from angr.ailment.expression import BinaryOpKind
+from angr.ailment.expression import BinaryOpKind, UnaryOpKind
 from angr.analyses.typehoon.typevars import AddN, DerivedTypeVariable, SubN, TypeVariable, TypeVariableManager
 from angr.analyses.variable_recovery.engine_ail import SimEngineVRAIL
 from angr.analyses.variable_recovery.engine_base import RichR
@@ -633,8 +633,10 @@ class TestStackReferenceOffset(unittest.TestCase):
 
         part, wide = stack(1, -0x28, 4), stack(2, -0x30, 16)
         operands = [stack(1, -0x28, 4) if offset == -0x28 else stack(2, -0x30, 16) for offset in ref_offsets]
-        refs = [ailment.Expr.UnaryOp(m.next_atom(), "Reference", operand, bits=64) for operand in operands]
-        src = refs[0] if len(refs) == 1 else ailment.Expr.BinaryOp(m.next_atom(), "CmpEQ", refs, False, bits=1)
+        refs = [ailment.Expr.UnaryOp(m.next_atom(), UnaryOpKind.Reference, operand, bits=64) for operand in operands]
+        src = refs[0]
+        if len(refs) != 1:
+            src = ailment.Expr.BinaryOp(m.next_atom(), BinaryOpKind.CmpEQ, refs, False, bits=1)
         block = ailment.Block(
             0x400000,
             1,

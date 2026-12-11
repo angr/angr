@@ -682,10 +682,10 @@ class SimEngineSSARewriting(
             and next_vvar.stack_offset == start
         ):
             # we express this address relative to the stack object that it is used to access
-            refers = UnaryOp(expr.idx, "Reference", next_vvar, bits=expr.bits, **expr.tags)
+            refers = UnaryOp(expr.idx, UnaryOpKind.Reference, next_vvar, bits=expr.bits, **expr.tags)
             return BinaryOp(
                 expr.idx,
-                "Sub",
+                BinaryOpKind.Sub,
                 [refers, Const(self.ail_manager.next_atom(), start - expr.offset, refers.bits)],
             )
 

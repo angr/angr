@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from angr import ailment
 from angr.ailment import AILBlockRewriter, AILBlockViewer, Block, Expression
-from angr.ailment.expression import ITE, Atom, Call, Load, VirtualVariable
+from angr.ailment.expression import ITE, Atom, Call, Load, UnaryOpKind, VirtualVariable
 from angr.ailment.statement import Assignment, Return, Statement
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
 from angr.analyses.decompiler.structurer_nodes import (
@@ -442,7 +442,7 @@ class ExpressionSpotter(VVarUsesCollector):
         return super()._handle_VirtualVariable(expr_idx, expr, stmt_idx, stmt, block)
 
     def _handle_UnaryOp(self, expr_idx: int, expr, stmt_idx: int, stmt: Statement | None, block: Block | None):
-        if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable):
+        if expr.op == UnaryOpKind.Reference and isinstance(expr.operand, VirtualVariable):
             stack_reads = self.has_stack_reads
             r = super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
             self.has_stack_reads = stack_reads

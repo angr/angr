@@ -482,7 +482,7 @@ def _stack_vvar_read_ranges(node, varid: int, size: int, out: list[tuple[int, in
         if node.varid == varid:
             out.append((0, size))
         return
-    if isinstance(node, ailment.Expr.UnaryOp) and node.op == "Reference":
+    if isinstance(node, ailment.Expr.UnaryOp) and node.op == UnaryOpKind.Reference:
         return
     if isinstance(node, ailment.Expr.Extract) and isinstance(node.offset, ailment.Expr.Const):
         base = node.base
@@ -562,7 +562,7 @@ class _StackReferenceCollector(AILBlockViewer):
         self.values: set[int] = set()
 
     def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-        if expr.op == "Reference" and isinstance(expr.operand, ailment.Expr.VirtualVariable):
+        if expr.op == UnaryOpKind.Reference and isinstance(expr.operand, ailment.Expr.VirtualVariable):
             self.varids.add(expr.operand.varid)
             return None
         return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
@@ -1743,13 +1743,13 @@ class Clinic(Analysis, Serializable):
                 return set().union(*(_offsets(vvar, seen) for _, vvar in expr.src_and_vvars if vvar is not None))
             if isinstance(expr, ailment.Expr.Convert):
                 return _offsets(expr.operand, seen) if expr.to_bits >= expr.from_bits else set()
-            if isinstance(expr, ailment.Expr.BinaryOp) and expr.op in ("Add", "Sub"):
+            if isinstance(expr, ailment.Expr.BinaryOp) and expr.op in (BinaryOpKind.Add, BinaryOpKind.Sub):
                 op0, op1 = expr.operands
-                if expr.op == "Add" and isinstance(op0, ailment.Expr.Const):
+                if expr.op == BinaryOpKind.Add and isinstance(op0, ailment.Expr.Const):
                     op0, op1 = op1, op0
                 if isinstance(op1, ailment.Expr.Const) and isinstance(op1.value, int):
                     delta = _signed(op1.value, op1.bits)
-                    return {o + delta if expr.op == "Add" else o - delta for o in _offsets(op0, seen)}
+                    return {o + delta if expr.op == BinaryOpKind.Add else o - delta for o in _offsets(op0, seen)}
             return set()
 
         arg_ty = (SimTypeInt if arch.bits == 32 else SimTypeLongLong)().with_arch(arch)
@@ -4171,7 +4171,7 @@ class Clinic(Analysis, Serializable):
         AILGraphWalker(self._ail_graph, _handler, replace_nodes=True).walk()
         if changed:
             self._stackarg_offset_manager.update_stackoff_vvars(
-                self._compute_reaching_definitions(func_args=self.func_args)
+                VVarLocator.from_project(self.project, self._ail_graph, self.func_args)
             )
 
     def _fix_fp_call_return_values(self, ail_graph: networkx.DiGraph) -> None:

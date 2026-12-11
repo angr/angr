@@ -14,7 +14,16 @@ import networkx
 
 import angr
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Phi, UnaryOp, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import (
+    BinaryOp,
+    BinaryOpKind,
+    Const,
+    Phi,
+    UnaryOp,
+    UnaryOpKind,
+    VirtualVariable,
+    VirtualVariableCategory,
+)
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Return
 from angr.analyses.decompiler.clinic import Clinic
@@ -252,7 +261,7 @@ class TestDephicationAddressTaken(unittest.TestCase):
             4,
             statements=[
                 Assignment(0, self._stack(2, -32), Const(0, 5, 64), ins_addr=0x400020),
-                Assignment(1, reg, UnaryOp(1, "Reference", self._stack(2, -32), bits=64), ins_addr=0x400021),
+                Assignment(1, reg, UnaryOp(1, UnaryOpKind.Reference, self._stack(2, -32), bits=64), ins_addr=0x400021),
                 Jump(2, Const(2, 0x400030, 64), ins_addr=0x400022),
             ],
         )
@@ -293,7 +302,7 @@ class TestDephicationAddressTaken(unittest.TestCase):
             4,
             statements=[
                 Assignment(0, s(2, -32), Const(0, 5, 64), ins_addr=0x400000),
-                Assignment(1, reg, UnaryOp(1, "Reference", s(2, -32), bits=64), ins_addr=0x400001),
+                Assignment(1, reg, UnaryOp(1, UnaryOpKind.Reference, s(2, -32), bits=64), ins_addr=0x400001),
                 ConditionalJump(2, Const(2, 1, 1), Const(2, 0x400010, 64), Const(2, 0x400020, 64)),
             ],
         )

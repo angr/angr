@@ -13,6 +13,7 @@ from angr.ailment.block_walker import AILBlockViewer
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -485,7 +486,7 @@ class _StackVVarReadCollector(AILBlockViewer):
         self.vvars: list[VirtualVariable] = []
 
     def _handle_UnaryOp(self, expr_idx: int, expr: UnaryOp, stmt_idx: int, stmt, block):
-        if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable):
+        if expr.op == UnaryOpKind.Reference and isinstance(expr.operand, VirtualVariable):
             return None
         return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
@@ -630,14 +631,14 @@ def is_stack_address_expr(expr) -> bool:
     """
     Check whether `expr` is the address of a stack slot, which is a Reference plus or minus a constant.
     """
-    if isinstance(expr, UnaryOp) and expr.op == "Reference":
+    if isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Reference:
         return True
     if isinstance(expr, Convert):
         return is_stack_address_expr(expr.operand)
-    if isinstance(expr, BinaryOp) and expr.op in ("Add", "Sub"):
+    if isinstance(expr, BinaryOp) and expr.op in (BinaryOpKind.Add, BinaryOpKind.Sub):
         op0, op1 = expr.operands
         return (is_stack_address_expr(op0) and isinstance(op1, Const)) or (
-            expr.op == "Add" and isinstance(op0, Const) and is_stack_address_expr(op1)
+            expr.op == BinaryOpKind.Add and isinstance(op0, Const) and is_stack_address_expr(op1)
         )
     return False
 

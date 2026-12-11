@@ -14,6 +14,7 @@ from angr.ailment.expression import (
     Register,
     StackBaseOffset,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -407,7 +408,7 @@ class _PhiVVarUses(AILBlockViewer):
         return super().walk_statement(stmt, block, stmt_idx)
 
     def _handle_UnaryOp(self, expr_idx, expr: UnaryOp, stmt_idx, stmt, block):
-        if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable):
+        if expr.op == UnaryOpKind.Reference and isinstance(expr.operand, VirtualVariable):
             if expr.operand.varid in self.phi_ids:
                 self.referenced_in.setdefault(id(self._cur_stmt), set()).add(expr.operand.varid)
             return None

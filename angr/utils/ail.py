@@ -500,12 +500,16 @@ class GraphVVarDefs(Mapping[int, Expression]):
             if isinstance(expr, StackBaseOffset):
                 return expr.offset, 0
             if isinstance(expr, UnaryOp):
-                if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable) and expr.operand.was_stack:
+                if (
+                    expr.op == UnaryOpKind.Reference
+                    and isinstance(expr.operand, VirtualVariable)
+                    and expr.operand.was_stack
+                ):
                     return expr.operand.stack_offset, 0
                 return None
             if expr.bits != bits:
                 return None
-            if isinstance(expr, BinaryOp) and expr.op == "Add":
+            if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Add:
                 a, b = (split(op) for op in expr.operands)
                 if a is None or b is None or (a[0] is not None and b[0] is not None):
                     return None
@@ -532,7 +536,7 @@ class GraphVVarDefs(Mapping[int, Expression]):
                 return {expr.value_int & mask} if isinstance(expr.value, int) else None
             if isinstance(expr, StackBaseOffset):
                 return {expr.offset & mask}
-            if isinstance(expr, UnaryOp) and expr.op == "Reference":
+            if isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Reference:
                 operand = expr.operand
                 if isinstance(operand, VirtualVariable) and operand.was_stack:
                     return {operand.stack_offset & mask}
@@ -542,11 +546,11 @@ class GraphVVarDefs(Mapping[int, Expression]):
             if isinstance(expr, ITE):
                 t, f = values(expr.iftrue, seen), values(expr.iffalse, seen)
                 return None if t is None or f is None else t | f
-            if isinstance(expr, BinaryOp) and expr.op in {"Add", "Sub"}:
+            if isinstance(expr, BinaryOp) and expr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}:
                 a, b = (values(op, seen) for op in expr.operands)
                 if a is None or b is None:
                     return None
-                sign = 1 if expr.op == "Add" else -1
+                sign = 1 if expr.op == BinaryOpKind.Add else -1
                 return {(x + sign * y) & mask for x in a for y in b}
             if isinstance(expr, VirtualVariable) and not expr.was_stack and expr.varid not in seen:
                 src = self.get(expr.varid)

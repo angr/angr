@@ -13,6 +13,7 @@ from angr import claripy
 from angr.ailment.block import Block
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Load,
@@ -78,14 +79,12 @@ class TestFlagsWord(unittest.TestCase):
             ccall = VEXCCallExpression(
                 m.next_atom(), "x86g_calculate_eflags_all", (Const(m.next_atom(), op_v, 32), *deps), 32
             )
-            expr = BinaryOp(m.next_atom(), "And", [ccall, Const(m.next_atom(), 0x40, 32)], False, bits=32)
+            expr = BinaryOp(m.next_atom(), BinaryOpKind.And, [ccall, Const(m.next_atom(), 0x40, 32)], False, bits=32)
             out = opt.optimize(expr)
             assert out is not None and equivalent(expr, out), op_v
         # the whole word and bits outside the flags stay a ccall
-        assert (
-            opt.optimize(BinaryOp(m.next_atom(), "And", [ccall, Const(m.next_atom(), 0x10000, 32)], False, bits=32))
-            is None
-        )
+        outside = BinaryOp(m.next_atom(), BinaryOpKind.And, [ccall, Const(m.next_atom(), 0x10000, 32)], False, bits=32)
+        assert opt.optimize(outside) is None
 
     def test_masked_flags_word_from_block_local_definition(self):
         proj = angr.load_shellcode(b"\x90", "X86")
@@ -100,10 +99,10 @@ class TestFlagsWord(unittest.TestCase):
 
         def run(d1, between=(), cond_extra=None):
             ccall = VEXCCallExpression(m.next_atom(), "x86g_calculate_eflags_all", (c(6), d1, c(0), c(0)), 32)
-            masked = BinaryOp(m.next_atom(), "And", [vvar, c(0x40)], False, bits=32)
-            cond = BinaryOp(m.next_atom(), "CmpEQ", [masked, c(0)], False, bits=1)
+            masked = BinaryOp(m.next_atom(), BinaryOpKind.And, [vvar, c(0x40)], False, bits=32)
+            cond = BinaryOp(m.next_atom(), BinaryOpKind.CmpEQ, [masked, c(0)], False, bits=1)
             if cond_extra is not None:
-                cond = BinaryOp(m.next_atom(), "LogicalAnd", [cond, cond_extra], False, bits=1)
+                cond = BinaryOp(m.next_atom(), BinaryOpKind.LogicalAnd, [cond, cond_extra], False, bits=1)
             stmts = [Assignment(m.next_atom(), vvar, ccall), *between, ConditionalJump(m.next_atom(), cond, c(1), c(2))]
             block = Block(0x1000, 1, statements=stmts)
             out = opt.optimize(masked, stmt_idx=len(stmts) - 1, block=block, block_defs=BlockDefs(stmts))
@@ -111,7 +110,7 @@ class TestFlagsWord(unittest.TestCase):
 
         ccall, out = run(reg)
         assert out is not None
-        assert equivalent(BinaryOp(m.next_atom(), "And", [ccall, c(0x40)], False, bits=32), out)
+        assert equivalent(BinaryOp(m.next_atom(), BinaryOpKind.And, [ccall, c(0x40)], False, bits=32), out)
         # a load in the definition reads the same memory if no write precedes the use
         assert run(load)[1] is not None
         assert run(load, between=[Assignment(m.next_atom(), Register(m.next_atom(), 24, 32), reg)])[1] is not None
@@ -121,7 +120,7 @@ class TestFlagsWord(unittest.TestCase):
         # the store may be removed later, so the use is not at its fixpoint
         assert opt.fixpoint_reached is False
         assert run(load, between=[Assignment(m.next_atom(), Register(m.next_atom(), 24, 32), call)])[1] is None
-        assert run(load, cond_extra=BinaryOp(m.next_atom(), "CmpEQ", [call, c(0)], False, bits=1))[1] is None
+        assert run(load, cond_extra=BinaryOp(m.next_atom(), BinaryOpKind.CmpEQ, [call, c(0)], False, bits=1))[1] is None
         # we do not copy a definition that contains a call
         assert run(call)[1] is None
 
@@ -135,8 +134,8 @@ class TestFlagsWord(unittest.TestCase):
         ccall = VEXCCallExpression(m.next_atom(), "x86g_calculate_eflags_all", (c(6), v(1), c(1), c(0)), 32)
         image = BinaryOp(
             m.next_atom(),
-            "Or",
-            [BinaryOp(m.next_atom(), "Or", [v(2), c(0x202)], False, bits=32), c(0x200000)],
+            BinaryOpKind.Or,
+            [BinaryOp(m.next_atom(), BinaryOpKind.Or, [v(2), c(0x202)], False, bits=32), c(0x200000)],
             False,
             bits=32,
         )
@@ -155,11 +154,13 @@ class TestFlagsWord(unittest.TestCase):
         graph = networkx.DiGraph([(a, b), (a, j), (b, j)])
         bd = BlockDefs([], all_defs=GraphVVarDefs(graph))
         for mask in (0x40, 0x80, 0x800):
-            masked = BinaryOp(m.next_atom(), "And", [v(6), c(mask)], False, bits=32)
+            masked = BinaryOp(m.next_atom(), BinaryOpKind.And, [v(6), c(mask)], False, bits=32)
             out = opt.optimize(masked, block_defs=bd)
-            assert out is not None and equivalent(BinaryOp(m.next_atom(), "And", [ccall, c(mask)], False, bits=32), out)
+            want = BinaryOp(m.next_atom(), BinaryOpKind.And, [ccall, c(mask)], False, bits=32)
+            assert out is not None and equivalent(want, out)
         # the pushfd image sets bit 9, so a test of bit 9 is not a flag of the ccall
-        assert opt.optimize(BinaryOp(m.next_atom(), "And", [v(6), c(0x200)], False, bits=32), block_defs=bd) is None
+        bit9 = BinaryOp(m.next_atom(), BinaryOpKind.And, [v(6), c(0x200)], False, bits=32)
+        assert opt.optimize(bit9, block_defs=bd) is None
 
     def test_x86_rewriter_folds_constant_thunk(self):
         proj = angr.load_shellcode(b"\x90", "X86")

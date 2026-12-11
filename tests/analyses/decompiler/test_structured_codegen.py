@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import archinfo
 
 import angr
-from angr.ailment import Expr, Stmt
+from angr.ailment import BinaryOpKind, Expr, Stmt, UnaryOpKind
 from angr.analyses.decompiler.optimization_passes import LoopConditionMSERewriter
 from angr.analyses.decompiler.structured_codegen.c import (
     CITE,
@@ -102,17 +102,17 @@ class TestConvertRendering(unittest.TestCase):
     def test_division_reads_its_operands_with_its_own_signedness(self):
         # A register reads as an int. An unsigned division of the register needs a cast, and a signed division of the
         # register does not.
-        def render(div_signed: bool, op: str) -> str:
+        def render(div_signed: bool, op: BinaryOpKind) -> str:
             div = Expr.BinaryOp(2, op, [Expr.Register(1, 16, 32), Expr.Const(3, 10, 32)], div_signed, bits=32)
             return MakeTypecastsImplicit().handle(self.codegen._handle(div)).c_repr()
 
-        for op, c_op in (("Div", "/"), ("Mod", "%")):
+        for op, c_op in ((BinaryOpKind.Div, "/"), (BinaryOpKind.Mod, "%")):
             assert render(True, op) == f"eax {c_op} 10"
             assert render(False, op) == f"(unsigned int)eax {c_op} 10"
         # a negative divisor is printed as a negative value at every width
         for bits, reg in ((8, "al"), (16, "ax"), (32, "eax")):
             operands = [Expr.Register(1, 16, bits), Expr.Const(3, (1 << bits) - 3, bits)]
-            div = Expr.BinaryOp(2, "Div", operands, True, bits=bits)
+            div = Expr.BinaryOp(2, BinaryOpKind.Div, operands, True, bits=bits)
             assert MakeTypecastsImplicit().handle(self.codegen._handle(div)).c_repr().endswith(f"{reg} / -3")
 
     def test_widening_multiplication_does_not_widen_its_operand(self):
@@ -131,18 +131,21 @@ class TestConvertRendering(unittest.TestCase):
     def test_division_on_the_right_of_a_multiplication_is_parenthesised(self):
         # `100 * (x / 100)` is not `100 * x / 100`
         x = Expr.Register(1, 16, 32)
-        for op, c_op in (("Div", "/"), ("Mod", "%")):
+        for op, c_op in ((BinaryOpKind.Div, "/"), (BinaryOpKind.Mod, "%")):
             div = Expr.BinaryOp(3, op, [x, Expr.Const(2, 100, 32)], True, bits=32)
-            mul = Expr.BinaryOp(5, "Mul", [Expr.Const(4, 100, 32), div], False, bits=32)
+            mul = Expr.BinaryOp(5, BinaryOpKind.Mul, [Expr.Const(4, 100, 32), div], False, bits=32)
             assert self.codegen._handle(mul).c_repr() == f"100 * (eax {c_op} 100)"
-            mul = Expr.BinaryOp(5, "Mul", [div, Expr.Const(4, 100, 32)], False, bits=32)
+            mul = Expr.BinaryOp(5, BinaryOpKind.Mul, [div, Expr.Const(4, 100, 32)], False, bits=32)
             assert self.codegen._handle(mul).c_repr() == f"eax {c_op} 100 * 100"
         # a remainder has the same precedence as a division
-        mod = Expr.BinaryOp(3, "Mod", [x, Expr.Const(2, 7, 32)], True, bits=32)
-        assert self.codegen._handle(Expr.BinaryOp(5, "Div", [x, mod], True, bits=32)).c_repr() == "eax / (eax % 7)"
-        assert self.codegen._handle(Expr.BinaryOp(5, "Mod", [mod, x], True, bits=32)).c_repr() == "eax % 7 % eax"
-        add = Expr.BinaryOp(3, "Add", [x, Expr.Const(2, 7, 32)], False, bits=32)
-        assert self.codegen._handle(Expr.BinaryOp(5, "Mod", [add, x], True, bits=32)).c_repr() == "(eax + 7) % eax"
+        mod = Expr.BinaryOp(3, BinaryOpKind.Mod, [x, Expr.Const(2, 7, 32)], True, bits=32)
+        div = Expr.BinaryOp(5, BinaryOpKind.Div, [x, mod], True, bits=32)
+        assert self.codegen._handle(div).c_repr() == "eax / (eax % 7)"
+        mod2 = Expr.BinaryOp(5, BinaryOpKind.Mod, [mod, x], True, bits=32)
+        assert self.codegen._handle(mod2).c_repr() == "eax % 7 % eax"
+        add = Expr.BinaryOp(3, BinaryOpKind.Add, [x, Expr.Const(2, 7, 32)], False, bits=32)
+        mod2 = Expr.BinaryOp(5, BinaryOpKind.Mod, [add, x], True, bits=32)
+        assert self.codegen._handle(mod2).c_repr() == "(eax + 7) % eax"
 
     def test_high_bits_of_a_product_are_computed_at_its_width(self):
         # C multiplies two ints at 32 bits, so we keep the widening cast of the multiplicand, and we widen one
@@ -152,29 +155,29 @@ class TestConvertRendering(unittest.TestCase):
 
         x = Expr.Register(1, 16, 32)
         wide = Expr.Convert(2, 32, 64, True, x)
-        mul = Expr.BinaryOp(4, "Mul", [wide, Expr.Const(3, 1431655766, 64)], False, bits=64)
-        text = render(Expr.BinaryOp(6, "Sar", [mul, Expr.Const(5, 32, 8)], False, bits=64))
+        mul = Expr.BinaryOp(4, BinaryOpKind.Mul, [wide, Expr.Const(3, 1431655766, 64)], False, bits=64)
+        text = render(Expr.BinaryOp(6, BinaryOpKind.Sar, [mul, Expr.Const(5, 32, 8)], False, bits=64))
         assert text == "(long long)eax * 1431655766 >> 32", text
         # a 64-bit literal makes the multiplication 64 bits wide
         wide = Expr.Convert(2, 32, 64, False, x)
-        mul = Expr.BinaryOp(4, "Mul", [wide, Expr.Const(3, 2863311531, 64)], False, bits=64)
-        text = render(Expr.BinaryOp(6, "Shr", [mul, Expr.Const(5, 33, 8)], False, bits=64))
+        mul = Expr.BinaryOp(4, BinaryOpKind.Mul, [wide, Expr.Const(3, 2863311531, 64)], False, bits=64)
+        text = render(Expr.BinaryOp(6, BinaryOpKind.Shr, [mul, Expr.Const(5, 33, 8)], False, bits=64))
         assert text.endswith("eax * 2863311531 >> 33"), text
         # `mul ecx` computes the unsigned 32 x 32 -> 64 product
-        mull = Expr.BinaryOp(4, "Mull", [x, Expr.Const(3, 613566757, 32)], False, bits=64)
-        text = render(Expr.BinaryOp(6, "Shr", [mull, Expr.Const(5, 32, 8)], False, bits=64))
+        mull = Expr.BinaryOp(4, BinaryOpKind.Mull, [x, Expr.Const(3, 613566757, 32)], False, bits=64)
+        text = render(Expr.BinaryOp(6, BinaryOpKind.Shr, [mull, Expr.Const(5, 32, 8)], False, bits=64))
         assert text == "(unsigned long long)(unsigned int)eax * 613566757 >> 32", text
-        mull = Expr.BinaryOp(4, "Mull", [x, Expr.Const(3, 1431655766, 32)], True, bits=64)
-        text = render(Expr.BinaryOp(6, "Sar", [mull, Expr.Const(5, 32, 8)], True, bits=64))
+        mull = Expr.BinaryOp(4, BinaryOpKind.Mull, [x, Expr.Const(3, 1431655766, 32)], True, bits=64)
+        text = render(Expr.BinaryOp(6, BinaryOpKind.Sar, [mull, Expr.Const(5, 32, 8)], True, bits=64))
         assert text == "(long long)eax * 1431655766 >> 32", text
         # the low half of a widening product needs no widening cast
-        mull = Expr.BinaryOp(4, "Mull", [x, Expr.Const(3, 24, 32)], True, bits=64)
+        mull = Expr.BinaryOp(4, BinaryOpKind.Mull, [x, Expr.Const(3, 24, 32)], True, bits=64)
         text = render(Expr.Convert(5, 64, 32, False, mull))
         assert "long long" not in text and "eax * 24" in text, text
         # a logical shift of a signed product shifts the product as an unsigned value
         wide = Expr.Convert(2, 32, 64, True, x)
-        mul = Expr.BinaryOp(4, "Mul", [wide, Expr.Const(3, 1431655766, 64)], False, bits=64)
-        text = render(Expr.BinaryOp(6, "Shr", [mul, Expr.Const(5, 63, 8)], False, bits=64))
+        mul = Expr.BinaryOp(4, BinaryOpKind.Mul, [wide, Expr.Const(3, 1431655766, 64)], False, bits=64)
+        text = render(Expr.BinaryOp(6, BinaryOpKind.Shr, [mul, Expr.Const(5, 63, 8)], False, bits=64))
         assert text == "(unsigned long long)((long long)eax * 1431655766) >> 63", text
 
     def test_truncation_to_unrepresentable_width_is_masked(self):
@@ -397,7 +400,7 @@ class TestConvertRendering(unittest.TestCase):
             assert c_value(kept, env) == 4 * value
         # converting an 8-bit product to 32 bits extends its low 8 bits, regardless of the type of the product
         reg = Expr.Register(0, 16, 8)
-        mul = Expr.BinaryOp(1, "Mul", [reg, Expr.Const(2, 2, 8)], False)
+        mul = Expr.BinaryOp(1, BinaryOpKind.Mul, [reg, Expr.Const(2, 2, 8)], False)
         conv = self.codegen._handle(Expr.Convert(3, 8, 32, False, mul))
         stmt = CAssignment(x, CBinaryOp("Xor", x, conv, codegen=self.codegen), codegen=self.codegen)
         xor = MakeTypecastsImplicit().handle(stmt).rhs
@@ -433,7 +436,7 @@ class TestConvertRendering(unittest.TestCase):
         reg = Expr.Register(1, 16, 8)
         name = self.codegen._handle(reg).c_repr()
         for signed, mult in ((True, -109), (False, 0x93)):
-            mull = Expr.BinaryOp(3, "Mull", [reg, Expr.Const(2, 0x93, 8)], signed, bits=16)
+            mull = Expr.BinaryOp(3, BinaryOpKind.Mull, [reg, Expr.Const(2, 0x93, 8)], signed, bits=16)
             out = MakeTypecastsImplicit().handle(self.codegen._handle(mull))
             for value in (0, 1, 0x7F, -128, -2, -1) if signed else (0, 1, 0x7F, 0x80, 0xFE, 0xFF):
                 assert c_value(out, {name: value}, 16) == (value * mult) & 0xFFFF, out.c_repr()
@@ -484,7 +487,7 @@ class TestConvertRendering(unittest.TestCase):
         # `idiv cx` computes `sext64(dx:ax)`, where `dx:ax` is a 32-bit concatenation that the code generator types
         # as a short. The sign-fixing cast under the widening must not truncate `dx:ax = 0x00010000` to 16 bits.
         hi, lo = Expr.Register(1, 16, 16), Expr.Register(2, 24, 16)
-        concat = Expr.BinaryOp(3, "Concat", [hi, lo], False, bits=32)
+        concat = Expr.BinaryOp(3, BinaryOpKind.Concat, [hi, lo], False, bits=32)
         out = MakeTypecastsImplicit().handle(self.codegen._handle(Expr.Convert(4, 32, 64, True, concat)))
         leaf = out
         while isinstance(leaf, CTypeCast):
@@ -535,9 +538,11 @@ class TestConvertRendering(unittest.TestCase):
     def test_logical_shift_of_a_signed_product_stays_logical(self):
         # `movslq; imul; shr 33; add` shifts the high bits of a signed product logically as an operand of a sum
         x = Expr.Register(1, 16, 32)
-        prod = Expr.BinaryOp(2, "Mul", [Expr.Convert(3, 32, 64, True, x), Expr.Const(4, 0x66666667, 64)], True, bits=64)
-        shr = Expr.BinaryOp(5, "Shr", [prod, Expr.Const(6, 33, 8)], False, bits=64)
-        total = Expr.BinaryOp(7, "Add", [shr, Expr.Const(8, 1, 64)], False, bits=64)
+        prod = Expr.BinaryOp(
+            2, BinaryOpKind.Mul, [Expr.Convert(3, 32, 64, True, x), Expr.Const(4, 0x66666667, 64)], True, bits=64
+        )
+        shr = Expr.BinaryOp(5, BinaryOpKind.Shr, [prod, Expr.Const(6, 33, 8)], False, bits=64)
+        total = Expr.BinaryOp(7, BinaryOpKind.Add, [shr, Expr.Const(8, 1, 64)], False, bits=64)
         out = MakeTypecastsImplicit().handle(self.codegen._handle(total))
         int32 = SimTypeInt(signed=True).with_arch(self.codegen.project.arch)
         name = self.codegen._handle(x).c_repr()
@@ -588,7 +593,7 @@ class TestConvertRendering(unittest.TestCase):
             return Expr.Const(next(ids), v, bits)
 
         def op(name, a, b, signed=False):
-            return Expr.BinaryOp(next(ids), name, [a, b], signed, bits=a.bits)
+            return Expr.BinaryOp(next(ids), BinaryOpKind.from_name(name), [a, b], signed, bits=a.bits)
 
         def rol(v, k):
             return ((v << k) | (v >> (8 - k))) & 0xFF
@@ -598,7 +603,10 @@ class TestConvertRendering(unittest.TestCase):
                 op("Rol", op("Sub", op("Ror", op("Xor", c(205), x), c(1)), c(1)), c(1)),
                 lambda a, b: rol((rol(205 ^ a, 7) - 1) & 0xFF, 1),
             ),
-            (op("Shr", Expr.UnaryOp(next(ids), "BitwiseNeg", x, bits=8), c(4)), lambda a, b: (~a & 0xFF) >> 4),
+            (
+                op("Shr", Expr.UnaryOp(next(ids), UnaryOpKind.BitwiseNeg, x, bits=8), c(4)),
+                lambda a, b: (~a & 0xFF) >> 4,
+            ),
             (op("Shr", op("Add", op("Or", x, y), c(1)), c(4)), lambda a, b: (((a | b) + 1) & 0xFF) >> 4),
             (
                 op("Sar", op("Sub", x, c(3)), c(2)),
@@ -934,15 +942,16 @@ class TestConvertRendering(unittest.TestCase):
     def test_wrapping_arithmetic_in_a_narrow_equality_is_truncated(self):
         # The 8-bit `~(v + 92) == 0` holds for `v = 0xa3`. As ints the comparison never holds for an unsigned char `v`.
         v = Expr.Register(0, 16, 8)
-        add = Expr.BinaryOp(1, "Add", [v, Expr.Const(2, 92, 8)], False)
-        cmp = Expr.BinaryOp(4, "CmpEQ", [Expr.UnaryOp(3, "BitwiseNeg", add), Expr.Const(5, 0, 8)], False)
+        add = Expr.BinaryOp(1, BinaryOpKind.Add, [v, Expr.Const(2, 92, 8)], False)
+        inv = Expr.UnaryOp(3, UnaryOpKind.BitwiseNeg, add)
+        cmp = Expr.BinaryOp(4, BinaryOpKind.CmpEQ, [inv, Expr.Const(5, 0, 8)], False)
         ccmp = self.codegen._handle(cmp)
         assert isinstance(ccmp.lhs, CTypeCast) and ccmp.lhs.dst_type.size == 8 and not ccmp.lhs.dst_type.signed
         kept = MakeTypecastsImplicit().handle(ccmp)
         assert isinstance(kept.lhs, CTypeCast)
         # an ordering comparison also takes the low bits, as in the 8-bit `v * 2 <= v`
-        mul = Expr.BinaryOp(6, "Mul", [v, Expr.Const(7, 2, 8)], False)
-        cle = self.codegen._handle(Expr.BinaryOp(8, "CmpLE", [mul, v], False))
+        mul = Expr.BinaryOp(6, BinaryOpKind.Mul, [v, Expr.Const(7, 2, 8)], False)
+        cle = self.codegen._handle(Expr.BinaryOp(8, BinaryOpKind.CmpLE, [mul, v], False))
         assert isinstance(cle.lhs, CTypeCast) and cle.lhs.dst_type.size == 8
         assert isinstance(MakeTypecastsImplicit().handle(cle).lhs, CTypeCast)
 
@@ -978,7 +987,7 @@ class TestStackVVarReference(unittest.TestCase):
         manager.set_variable_type(var, ty.with_arch(self.proj.arch))
         vvar = Expr.VirtualVariable(next(self.idx), next(self.idx), 32, Expr.VirtualVariableCategory.STACK, oident=slot)
         self.codegen._variable_map.set_variable(vvar, var, offset)
-        return self.codegen._handle(Expr.UnaryOp(next(self.idx), "Reference", vvar, bits=64)).c_repr()
+        return self.codegen._handle(Expr.UnaryOp(next(self.idx), UnaryOpKind.Reference, vvar, bits=64)).c_repr()
 
     def test_offset_into_an_array(self):
         assert self._ref(SimTypeFixedSizeArray(SimTypeChar(), 16), -0x30, -0x28, 8) == "(uint32_t *)&v[8]"

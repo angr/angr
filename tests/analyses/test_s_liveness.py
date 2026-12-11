@@ -185,7 +185,7 @@ class TestPhiSourceLiveness(unittest.TestCase):
                 Jump(1, Const(1, head_addr, 64), ins_addr=0x400001),
             ],
         )
-        cond = BinaryOp(3, "CmpEQ", [v(2), Const(4, 0, 64)], bits=1)
+        cond = BinaryOp(3, BinaryOpKind.CmpEQ, [v(2), Const(4, 0, 64)], bits=1)
         head = Block(
             head_addr,
             2,

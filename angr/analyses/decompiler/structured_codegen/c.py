@@ -146,8 +146,25 @@ type RenderResult = tuple[str, PositionMapping, PositionMapping, InstructionMapp
 INDENT_DELTA = 4
 
 _ORDER_CMP_OPS = frozenset({BinaryOpKind.CmpLT, BinaryOpKind.CmpLE, BinaryOpKind.CmpGT, BinaryOpKind.CmpGE})
-# the operators of a CBinaryOp, which are strings
-_TRUTH_OPS = frozenset({"CmpLT", "CmpLE", "CmpGT", "CmpGE", "CmpEQ", "CmpNE", "LogicalAnd", "LogicalOr"})
+# the operators of a CBinaryOp, which are strings; a floating-point compare has its own name
+_TRUTH_OPS = frozenset(
+    {
+        "CmpLT",
+        "CmpLE",
+        "CmpGT",
+        "CmpGE",
+        "CmpEQ",
+        "CmpNE",
+        "CmpLTF",
+        "CmpLEF",
+        "CmpGTF",
+        "CmpGEF",
+        "CmpEQF",
+        "CmpNEF",
+        "LogicalAnd",
+        "LogicalOr",
+    }
+)
 _INT_TYPES = (SimTypeInt, SimTypeChar, SimTypeNum)
 _FP_TYPES_BY_BITS: dict[int, type[SimTypeFloat]] = {
     32: SimTypeFloat,
@@ -261,7 +278,7 @@ def compare_width_and_signedness(ty: SimType | None) -> tuple[int, bool] | None:
 
 
 # the low bits of the result only depend on the low bits of the operands, or of the lhs for Shl
-_LOW_BITS_OPS = {"Add", "Sub", "Mul", "And", "Or", "Xor", "Shl"}
+_LOW_BITS_OPS = {"Add", "Sub", "Mul", "AddF", "SubF", "MulF", "And", "Or", "Xor", "Shl"}
 
 
 def is_promoted_arithmetic(expr: CExpression) -> bool:
@@ -270,7 +287,7 @@ def is_promoted_arithmetic(expr: CExpression) -> bool:
     """
     if isinstance(expr, CBinaryOp):
         return expr.op not in _TRUTH_OPS
-    return isinstance(expr, CUnaryOp) and expr.op in {"Neg", "BitwiseNeg"}
+    return isinstance(expr, CUnaryOp) and expr.op in {"Neg", "NegF", "BitwiseNeg"}
 
 
 def is_wrapping_arithmetic(expr: CExpression) -> bool:
@@ -281,8 +298,8 @@ def is_wrapping_arithmetic(expr: CExpression) -> bool:
         if id(expr) in getattr(expr.codegen, "address_arithmetic", ()):
             # address arithmetic is computed at the width of the address
             return False
-        return expr.op in {"Add", "Sub", "Mul", "Shl"}
-    return isinstance(expr, CUnaryOp) and expr.op in {"Neg", "BitwiseNeg"}
+        return expr.op in {"Add", "Sub", "Mul", "AddF", "SubF", "MulF", "Shl"}
+    return isinstance(expr, CUnaryOp) and expr.op in {"Neg", "NegF", "BitwiseNeg"}
 
 
 def is_sign_fixing_cast(cast: CTypeCast, printed_type=None) -> bool:
@@ -2921,7 +2938,9 @@ class CBinaryOp(CExpression, BinaryOpNode):
         # a same-precedence rhs needs parentheses when the operator is not associative: a - (b - c), a < (b < c)
         # `a * (b / c)` is not `a * b / c` either
         tight = self.op in _NON_ASSOCIATIVE_OPS or (
-            self.op in {"Mul", "Mull"} and isinstance(self.rhs, CBinaryOp) and self.rhs.op in {"Div", "Mod"}
+            self.op in {"Mul", "Mull", "MulF"}
+            and isinstance(self.rhs, CBinaryOp)
+            and self.rhs.op in {"Div", "Mod", "DivF"}
         )
         if isinstance(self.rhs, CBinaryOp) and self.op_precedence > self.rhs.op_precedence - (1 if tight else 0):
             paren = CClosingObject("(")
@@ -2940,7 +2959,7 @@ class CBinaryOp(CExpression, BinaryOpNode):
             other = self.rhs if operand is self.lhs else self.lhs
             while isinstance(other, CTypeCast):
                 other = other.expr
-            if not (self.op == "And" and isinstance(other, CUnaryOp) and other.op == "Neg"):
+            if not (self.op == "And" and isinstance(other, CUnaryOp) and other.op in {"Neg", "NegF"}):
                 yield from operand.c_repr_chunks(bitwise=True)
                 return
         yield from self._try_c_repr_chunks(operand)
@@ -6303,7 +6322,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             lhs = self._fp_operand_bits(lhs, expr.operands[0].bits)
             rhs = self._fp_operand_bits(rhs, expr.operands[1].bits)
 
-        if expr.op == "Mull" and not expr.floating_point:
+        if expr.op == BinaryOpKind.Mull:
             # A widening multiplication reads its operands with its own signedness, e.g. `imul dil`.
             # A constant operand takes its value at that signedness, so 0x93 is -109.
             bits = expr.operands[0].bits
@@ -6319,7 +6338,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                     factors.append(factor)
                 lhs, rhs = factors
 
-        if expr.op == "Mull":
+        if expr.op == BinaryOpKind.Mull:
             # The operands of an n x n -> 2n bits multiplication are read with the signedness of the multiplication.
             # We widen one operand so that C computes the product at its width.
             bits = expr.operands[0].bits
@@ -6328,10 +6347,9 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             wide = self.default_simtype_from_bits(expr.bits, signed=bool(expr.signed))
             lhs = CKeptCast(None, wide, lhs, codegen=self)
         elif (
-            expr.op in {"Shr", "Sar"}
+            expr.op in {BinaryOpKind.Shr, BinaryOpKind.Sar}
             and isinstance(expr.operands[0], BinaryOp)
-            and expr.operands[0].op in {"Mul", "Mull"}
-            and not expr.operands[0].floating_point
+            and expr.operands[0].op in {BinaryOpKind.Mul, BinaryOpKind.Mull}
             and isinstance(lhs, CBinaryOp)
         ):
             # the code takes the high bits of a product, so we compute the product at its width
@@ -6356,15 +6374,18 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             factors = [lhs.lhs, lhs.rhs]
             typed = [f for f in factors if not isinstance(f, CConstant)] or factors
             signs = [int_width_and_signedness(unpack_typeref(f.type)) if f.type is not None else None for f in typed]
-            if signs and None not in signs and all(sg[1] for sg in signs) != (expr.op == "Sar"):
-                shifted = self.default_simtype_from_bits(bits, signed=expr.op == "Sar")
+            if signs and None not in signs and all(sg[1] for sg in signs) != (expr.op == BinaryOpKind.Sar):
+                shifted = self.default_simtype_from_bits(bits, signed=expr.op == BinaryOpKind.Sar)
                 lhs = CKeptCast(None, shifted, lhs, codegen=self)
 
-        if expr.op in {"Rol", "Ror", "Shr", "Sar"} and not expr.floating_point and expr.operands[0].bits in {8, 16}:
+        if (
+            expr.op in {BinaryOpKind.Rol, BinaryOpKind.Ror, BinaryOpKind.Shr, BinaryOpKind.Sar}
+            and expr.operands[0].bits in {8, 16}
+        ):
             lhs = self._narrow_shift_operand(expr.op, lhs, expr.operands[0].bits)
 
         div_signed = None
-        if expr.op in {"Div", "Mod"} and not expr.floating_point:
+        if expr.op in {BinaryOpKind.Div, BinaryOpKind.Mod}:
             # a division reads its operands with its own signedness
             div_signed = bool(expr.signed)
             bits = expr.operands[0].bits
@@ -6387,7 +6408,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                 lhs, rhs = (
                     CTypeCast(None, ty, o, codegen=self) if is_wrapping_arithmetic(o) else o for o in (lhs, rhs)
                 )
-        elif expr.op in {"CmpEQ", "CmpNE"} and not expr.floating_point:
+        elif expr.op in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE}:
             bits = expr.operands[0].bits
             truncated = False
             if bits in {8, 16}:
@@ -6485,7 +6506,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             return lhs, rhs
         return self._compare_operand(lhs, bits, signed), self._compare_operand(rhs, bits, signed)
 
-    def _narrow_shift_operand(self, op: str, operand: CExpression, bits: int) -> CExpression:
+    def _narrow_shift_operand(self, op: BinaryOpKind, operand: CExpression, bits: int) -> CExpression:
         """
         Get the operand of an 8-bit or 16-bit shift or rotation as C must read it.
 
@@ -6494,8 +6515,8 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         We cast the operand to the narrow width with the signedness of the shift, unless the operand is already
         printed with that type or, for a shift, the int value is the narrow value extended.
         """
-        signed = op == "Sar"
-        if op in {"Rol", "Ror"}:
+        signed = op == BinaryOpKind.Sar
+        if op in {BinaryOpKind.Rol, BinaryOpKind.Ror}:
             ws = int_width_and_signedness(unpack_typeref(operand.type)) if operand.type is not None else None
             if (
                 ws is not None
@@ -6578,7 +6599,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         child = self._handle(expr.operand)
         if (
             isinstance(expr.operand, BinaryOp)
-            and expr.operand.op == "Mull"
+            and expr.operand.op == BinaryOpKind.Mull
             and expr.to_bits <= expr.operand.operands[0].bits
             and isinstance(child, CBinaryOp)
         ):
@@ -7400,7 +7421,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         if obj.op == "Reference" and isinstance(obj.operand, CVariable):
             # the address is the same for every part of the variable
             return obj
-        if obj.op in {"Neg", "BitwiseNeg"}:
+        if obj.op in {"Neg", "NegF", "BitwiseNeg"}:
             outer = self._take_low_bits(obj)
             used = self._fewer_bits(outer, self._wrapping_width(obj))
             self._use_low_bits(obj.operand, used)
@@ -7681,7 +7702,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         if obj.op in {"LogicalAnd", "LogicalOr"}:
             self._mark_sign_blind(obj.lhs)
             self._mark_sign_blind(obj.rhs)
-        elif obj.op in {"CmpEQ", "CmpNE"}:
+        elif obj.op in {"CmpEQ", "CmpNE", "CmpEQF", "CmpNEF"}:
             # the read can hold this constant with either signedness
             for o, other in ((obj.lhs, obj.rhs), (obj.rhs, obj.lhs)):
                 ws = int_width_and_signedness(unpack_typeref(o.type)) if o.type is not None else None
@@ -7822,8 +7843,8 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             # the compare is unchanged when C reads both operands with the same signedness
             if not all(self._reads_as(o, a[1]) for o in after):
                 return False
-            return op in {"CmpEQ", "CmpNE"} or a[1] == b[1]
-        if op in {"Div", "Mod"}:
+            return op in {"CmpEQ", "CmpNE", "CmpEQF", "CmpNEF"} or a[1] == b[1]
+        if op in {"Div", "Mod", "DivF"}:
             # the division is unchanged when it also keeps its signedness
             return a[1] == b[1] and all(self._reads_as(o, a[1]) for o in after)
         if op in {"Shr", "Sar"}:

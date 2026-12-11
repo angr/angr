@@ -880,7 +880,7 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
             e = work.pop()
             value = None
             if isinstance(e, BinaryOp):
-                if e.op in {"Add", "Sub"}:
+                if e.op in {BinaryOpKind.Add, BinaryOpKind.Sub}:
                     work.extend(e.operands)
             elif isinstance(e, Convert):
                 work.append(e.operand)

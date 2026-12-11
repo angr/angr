@@ -1038,30 +1038,34 @@ def _to_claripy(expr):
         return extend(expr.to_bits - expr.from_bits)
     if isinstance(expr, Expr.UnaryOp):
         v = _to_claripy(expr.operand)
-        return {"BitwiseNeg": lambda: ~v, "Neg": lambda: -v}[expr.op]()
+        return {UnaryOpKind.BitwiseNeg: lambda: ~v, UnaryOpKind.Neg: lambda: -v}[expr.op]()
     if isinstance(expr, Expr.BinaryOp):
         a, b = _to_claripy(expr.operands[0]), _to_claripy(expr.operands[1])
-        if expr.op in ("Shl", "Shr", "Sar"):
+        if expr.op in (BinaryOpKind.Shl, BinaryOpKind.Shr, BinaryOpKind.Sar):
             b = b.zero_extend(a.size() - b.size()) if b.size() < a.size() else b[a.size() - 1 : 0]
-            return {"Shl": lambda: a << b, "Shr": lambda: claripy.LShR(a, b), "Sar": lambda: a >> b}[expr.op]()
+            return {
+                BinaryOpKind.Shl: lambda: a << b,
+                BinaryOpKind.Shr: lambda: claripy.LShR(a, b),
+                BinaryOpKind.Sar: lambda: a >> b,
+            }[expr.op]()
         assert a.size() == b.size(), f"{expr.op}: {a.size()} != {b.size()}"
         arith = {
-            "Add": lambda: a + b,
-            "Sub": lambda: a - b,
-            "And": lambda: a & b,
-            "Or": lambda: a | b,
-            "Xor": lambda: a ^ b,
+            BinaryOpKind.Add: lambda: a + b,
+            BinaryOpKind.Sub: lambda: a - b,
+            BinaryOpKind.And: lambda: a & b,
+            BinaryOpKind.Or: lambda: a | b,
+            BinaryOpKind.Xor: lambda: a ^ b,
         }
         if expr.op in arith:
             return arith[expr.op]()
         # claripy comparison operators are unsigned, so we use the S* helpers for signed ones
         cmps = {
-            "CmpEQ": lambda: a == b,
-            "CmpNE": lambda: a != b,
-            "CmpLT": lambda: claripy.SLT(a, b) if expr.signed else claripy.ULT(a, b),
-            "CmpLE": lambda: claripy.SLE(a, b) if expr.signed else claripy.ULE(a, b),
-            "CmpGT": lambda: claripy.SGT(a, b) if expr.signed else claripy.UGT(a, b),
-            "CmpGE": lambda: claripy.SGE(a, b) if expr.signed else claripy.UGE(a, b),
+            BinaryOpKind.CmpEQ: lambda: a == b,
+            BinaryOpKind.CmpNE: lambda: a != b,
+            BinaryOpKind.CmpLT: lambda: claripy.SLT(a, b) if expr.signed else claripy.ULT(a, b),
+            BinaryOpKind.CmpLE: lambda: claripy.SLE(a, b) if expr.signed else claripy.ULE(a, b),
+            BinaryOpKind.CmpGT: lambda: claripy.SGT(a, b) if expr.signed else claripy.UGT(a, b),
+            BinaryOpKind.CmpGE: lambda: claripy.SGE(a, b) if expr.signed else claripy.UGE(a, b),
         }
         return claripy.If(cmps[expr.op](), claripy.BVV(1, 1), claripy.BVV(0, 1))
     raise NotImplementedError(type(expr))
@@ -1095,7 +1099,7 @@ class TestAMD64RFlagsAll(unittest.TestCase):
 
     def test_copy_masks_the_modelled_flag_bits(self):
         result = _rewrite_vm(_make_rflags_all_ccall(AMD64_OpTypes["G_CC_OP_COPY"]))
-        assert isinstance(result, Expr.BinaryOp) and result.op == "And"
+        assert isinstance(result, Expr.BinaryOp) and result.op == BinaryOpKind.And
         assert result.operands[1].value_int == 0x8D5  # O | S | Z | A | P | C
 
     def test_logic_clears_carry_adjust_and_overflow(self):
@@ -1105,7 +1109,7 @@ class TestAMD64RFlagsAll(unittest.TestCase):
         stack = [result]
         while stack:
             item = stack.pop()
-            if isinstance(item, Expr.BinaryOp) and item.op == "Or":
+            if isinstance(item, Expr.BinaryOp) and item.op == BinaryOpKind.Or:
                 stack.extend(item.operands)
             else:
                 terms.append(item)
@@ -1197,7 +1201,7 @@ class TestX86CCallRewriterCondZShr(unittest.TestCase):
         op = Expr.Const(0, X86_OpTypes["G_CC_OP_SHRL"], 32)
         result = self._rewrite_x86(op, Expr.Register(1, 8, 32), Expr.Register(4, 12, 32))
         cmp = _unwrap_convert(result)
-        assert isinstance(cmp, Expr.BinaryOp) and cmp.op == "CmpEQ"
+        assert isinstance(cmp, Expr.BinaryOp) and cmp.op == BinaryOpKind.CmpEQ
         assert cmp.operands[0].likes(Expr.Register(1, 8, 32))
         assert cmp.operands[1].value_int == 0
         assert result.bits == 32
@@ -1205,7 +1209,7 @@ class TestX86CCallRewriterCondZShr(unittest.TestCase):
     def test_shift_by_maybe_zero_is_not_rewritten(self):
         # a shift by a variable amount keeps the old cc_op when the amount is 0, so VEX selects cc_op with an ITE
         amount = Expr.Register(2, 4, 8)
-        guard = Expr.BinaryOp(None, "CmpNE", [amount, Expr.Const(None, 0, 8)], False, bits=1)
+        guard = Expr.BinaryOp(None, BinaryOpKind.CmpNE, [amount, Expr.Const(None, 0, 8)], False, bits=1)
         op = Expr.ITE(None, guard, Expr.Const(None, X86_OpTypes["G_CC_OP_SHRL"], 32), Expr.Register(3, 40, 32))
         assert self._rewrite_x86(op, Expr.Register(1, 8, 32), Expr.Register(4, 12, 32)) is None
 

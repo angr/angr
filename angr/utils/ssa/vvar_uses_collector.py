@@ -4,7 +4,7 @@ from collections import defaultdict
 
 from angr.ailment import AILBlockViewer
 from angr.ailment.block import Block
-from angr.ailment.expression import Phi, UnaryOp, VirtualVariable
+from angr.ailment.expression import Phi, UnaryOp, UnaryOpKind, VirtualVariable
 from angr.ailment.statement import Assignment, Statement
 from angr.code_location import AILCodeLocation
 
@@ -79,6 +79,6 @@ class VVarValueUsesCollector(VVarUsesCollector):
     """
 
     def _handle_UnaryOp(self, expr_idx: int, expr: UnaryOp, stmt_idx: int, stmt: Statement | None, block: Block | None):
-        if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable) and expr.operand.was_stack:
+        if expr.op == UnaryOpKind.Reference and isinstance(expr.operand, VirtualVariable) and expr.operand.was_stack:
             return None
         return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)

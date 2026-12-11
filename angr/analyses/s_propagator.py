@@ -26,6 +26,7 @@ from angr.ailment.expression import (
     StackBaseOffset,
     Tmp,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -142,7 +143,7 @@ def _frame_addr(expr: Expression, sp_offsets: tuple[int, ...], sbo_vvars: Mappin
     if isinstance(expr, Convert):
         return _frame_addr(expr.operand, sp_offsets, sbo_vvars)
     if isinstance(expr, UnaryOp):
-        if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable) and expr.operand.was_stack:
+        if expr.op == UnaryOpKind.Reference and isinstance(expr.operand, VirtualVariable) and expr.operand.was_stack:
             return expr.operand.stack_offset, expr.operand.stack_offset
         return None
     if isinstance(expr, VirtualVariable):
@@ -152,17 +153,17 @@ def _frame_addr(expr: Expression, sp_offsets: tuple[int, ...], sbo_vvars: Mappin
             off = sbo_vvars[expr.varid]
             return off, off
         return None
-    if isinstance(expr, BinaryOp) and expr.op in ("Add", "Sub"):
+    if isinstance(expr, BinaryOp) and expr.op in (BinaryOpKind.Add, BinaryOpKind.Sub):
         op0, op1 = expr.operands
         a0 = _frame_addr(op0, sp_offsets, sbo_vvars)
         if a0 is not None:
             if isinstance(op1, Const) and isinstance(op1.value, int) and a0[0] is not None:
-                delta = op1.value if expr.op == "Add" else -op1.value
+                delta = op1.value if expr.op == BinaryOpKind.Add else -op1.value
                 if op1.value >= 1 << (op1.bits - 1):
-                    delta = delta - (1 << op1.bits) if expr.op == "Add" else delta + (1 << op1.bits)
+                    delta = delta - (1 << op1.bits) if expr.op == BinaryOpKind.Add else delta + (1 << op1.bits)
                 return a0[0] + delta, a0[1]
             return None, a0[1]
-        if expr.op == "Add":
+        if expr.op == BinaryOpKind.Add:
             a1 = _frame_addr(op1, sp_offsets, sbo_vvars)
             if a1 is not None:
                 if isinstance(op0, Const) and isinstance(op0.value, int) and a1[0] is not None:
@@ -243,7 +244,7 @@ class _FrameEscapeCollector(AILBlockViewer):
         self._walk_addr(expr.addr, stmt_idx, stmt, block)
 
     def _handle_BinaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-        if expr.op.startswith("Cmp"):
+        if expr.op.name.startswith("Cmp"):
             # a comparison result does not carry the address
             self._in_addr += 1
             super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
@@ -295,7 +296,7 @@ class _FrameReadCollector(AILBlockViewer):
             self.stack_vvars.append(expr)
 
     def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-        if expr.op == "Reference":
+        if expr.op == UnaryOpKind.Reference:
             # a reference is an address, not a read
             return None
         return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
@@ -551,7 +552,7 @@ class SPropagator:
             return Const(self._ail_manager.next_atom(), (value.value + adjustment) & mask, value.bits, **value.tags)
         return BinaryOp(
             self._ail_manager.next_atom(),
-            "Add",
+            BinaryOpKind.Add,
             [value, Const(self._ail_manager.next_atom(), adjustment, value.bits)],
             False,
             bits=value.bits,
@@ -877,9 +878,9 @@ class SPropagator:
             return [] if expr.was_stack else [frozenset((expr.varid,))]
         if isinstance(expr, Convert):
             return self._ptr_alternatives(expr.operand, sbo_vvars)
-        if isinstance(expr, BinaryOp) and expr.op in ("Add", "Sub"):
+        if isinstance(expr, BinaryOp) and expr.op in (BinaryOpKind.Add, BinaryOpKind.Sub):
             alts = self._ptr_alternatives(expr.operands[0], sbo_vvars)
-            if expr.op == "Add":
+            if expr.op == BinaryOpKind.Add:
                 alts = alts + self._ptr_alternatives(expr.operands[1], sbo_vvars)
             return alts
         return []
