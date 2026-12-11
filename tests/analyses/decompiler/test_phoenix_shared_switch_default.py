@@ -23,6 +23,19 @@ from tests.common import bin_location
 
 
 class TestPhoenixSharedSwitchDefault(unittest.TestCase):
+    def test_real_binary(self):
+        project = angr.Project(
+            os.path.join(bin_location, "tests", "x86_64", "decompiler", "phoenix_shared_switch_default"),
+            auto_load_libs=False,
+        )
+        cfg = project.analyses.CFGFast(normalize=True, data_references=True)
+        function = cfg.kb.functions["operand_class"]
+        decompiler = project.analyses.Decompiler(function, cfg=cfg.model)
+
+        assert not decompiler.errors
+        assert decompiler.codegen is not None
+        assert decompiler.codegen.text
+
     def test_two_switches_sharing_the_if_else_merge_point_as_default(self):
         # if (c) { switch (x) { case 0: return 10; case 1: return 20; } } else { switch (x) { case 0: f(); break;
         # case 1: g(); break; } return 30; } T: h(); return 0;
