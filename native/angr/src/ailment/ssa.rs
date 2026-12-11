@@ -12,10 +12,10 @@
 //! what a query returns.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use indexmap::IndexMap;
-use pyo3::exceptions::{PyAssertionError, PyTypeError};
+use pyo3::exceptions::{PyAssertionError, PyKeyError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PySet, PyTuple};
@@ -155,6 +155,138 @@ struct Raw {
 /// ``angr.analyses.decompiler.block_walkers.PURE_INTRINSIC_CALLS``
 const PURE_INTRINSIC_CALLS: [&str; 1] = ["__fxam"];
 
+/// Port of ``HasCallExprWalker.walk_statement``.
+fn stmt_has_call(stmt: &AilStatement) -> bool {
+    let target = |t: &CFGTarget| matches!(t, CFGTarget::Expr(e) if expr_has_call(e));
+    match &stmt.inner {
+        StmtInner::SideEffectStatement { .. } => true,
+        StmtInner::Assignment { dst, src } | StmtInner::WeakAssignment { dst, src } => {
+            expr_has_call(dst) || expr_has_call(src)
+        }
+        StmtInner::CAS {
+            addr,
+            data_lo,
+            data_hi,
+            expd_lo,
+            expd_hi,
+            old_lo,
+            old_hi,
+            ..
+        } => [
+            Some(addr),
+            Some(data_lo),
+            data_hi.as_ref(),
+            Some(expd_lo),
+            expd_hi.as_ref(),
+            Some(old_lo),
+            old_hi.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|e| expr_has_call(e)),
+        StmtInner::Store {
+            addr, data, guard, ..
+        } => {
+            expr_has_call(addr)
+                || expr_has_call(data)
+                || guard.as_ref().is_some_and(|g| expr_has_call(g))
+        }
+        StmtInner::Jump { target: t, .. } => target(t),
+        StmtInner::ConditionalJump {
+            condition,
+            true_target,
+            false_target,
+            ..
+        } => {
+            expr_has_call(condition)
+                || true_target.as_ref().is_some_and(target)
+                || false_target.as_ref().is_some_and(target)
+        }
+        StmtInner::Return { ret_exprs } => ret_exprs.iter().any(expr_has_call),
+        StmtInner::DirtyStatement { dirty } => expr_has_call(dirty),
+        StmtInner::Label { .. }
+        | StmtInner::NoOp
+        | StmtInner::IncompleteSwitchCaseHeadStatement { .. } => false,
+    }
+}
+
+/// Port of ``HasCallExprWalker.walk_expression``: the default viewer traversal, stopping at the first call.
+fn expr_has_call(e: &AilExpression) -> bool {
+    match &e.inner {
+        ExprInner::Call { target, args, .. } => {
+            match target {
+                CFGTarget::Symbol(name) if PURE_INTRINSIC_CALLS.contains(&name.as_str()) => {}
+                _ => return true,
+            }
+            args.as_ref().is_some_and(|a| a.iter().any(expr_has_call))
+        }
+        ExprInner::FunctionLikeMacro { .. } => true,
+        ExprInner::Const { .. }
+        | ExprInner::Tmp { .. }
+        | ExprInner::Register { .. }
+        | ExprInner::VirtualVariable { .. }
+        | ExprInner::StringLiteral { .. }
+        | ExprInner::BasePointerOffset { .. }
+        | ExprInner::StackBaseOffset { .. }
+        | ExprInner::Macro { .. }
+        | ExprInner::Let { .. } => false,
+        ExprInner::ComboRegister { registers } => registers.iter().any(expr_has_call),
+        ExprInner::Phi { src_and_vvars } => src_and_vvars
+            .iter()
+            .any(|entry| entry.vvar.as_ref().is_some_and(|v| expr_has_call(v))),
+        ExprInner::UnaryOp { operand, .. }
+        | ExprInner::Convert { operand, .. }
+        | ExprInner::Reinterpret { operand, .. } => expr_has_call(operand),
+        ExprInner::BinaryOp { operands, .. } => {
+            expr_has_call(&operands[0]) || expr_has_call(&operands[1])
+        }
+        ExprInner::Load { addr, .. } => expr_has_call(addr),
+        ExprInner::DirtyExpression(d) => {
+            d.operands.iter().any(expr_has_call)
+                || d.guard.as_ref().is_some_and(|g| expr_has_call(g))
+        }
+        ExprInner::VEXCCallExpression { operands, .. } => operands.iter().any(expr_has_call),
+        ExprInner::MultiStatementExpression { stmts, expr } => {
+            stmts.iter().any(stmt_has_call) || expr_has_call(expr)
+        }
+        ExprInner::Struct(s) => s.fields.values().any(|f| expr_has_call(f)),
+        ExprInner::RustEnum { fields, .. } => fields.iter().any(|f| expr_has_call(f)),
+        ExprInner::Array { elements } => elements.iter().any(|f| expr_has_call(f)),
+        ExprInner::ITE {
+            cond,
+            iftrue,
+            iffalse,
+        } => expr_has_call(cond) || expr_has_call(iftrue) || expr_has_call(iffalse),
+        ExprInner::Extract { base, offset, .. } => expr_has_call(base) || expr_has_call(offset),
+        ExprInner::Insert {
+            base,
+            offset,
+            value,
+            ..
+        } => expr_has_call(base) || expr_has_call(offset) || expr_has_call(value),
+        ExprInner::IRegister { reg_offset, .. } => expr_has_call(reg_offset),
+    }
+}
+
+/// Port of ``_is_flags_read_expr``: computed only from constants and argless ``__readeflags()`` calls.
+fn is_flags_read(e: &AilExpression) -> bool {
+    match &e.inner {
+        ExprInner::Call { target, args, .. } => {
+            matches!(target, CFGTarget::Symbol(name) if name == "__readeflags")
+                && args.as_ref().is_none_or(|a| a.is_empty())
+        }
+        ExprInner::Convert { operand, .. } | ExprInner::UnaryOp { operand, .. } => {
+            is_flags_read(operand)
+        }
+        ExprInner::BinaryOp { operands, .. } => {
+            let is_const = |op: &AilExpression| matches!(op.inner, ExprInner::Const { .. });
+            operands.iter().all(|op| is_const(op) || is_flags_read(op))
+                && !operands.iter().all(|op| is_const(op))
+        }
+        _ => false,
+    }
+}
+
 /// Port of ``VVarAndTmpUsesCollector``: explicit vvar uses (skipped inside nested ``MultiStatementExpression``
 /// statements, where the Python walker has no block) and tmp uses.
 struct Uses<'py> {
@@ -162,15 +294,10 @@ struct Uses<'py> {
     vvar_uses: Vec<VVarSite>,
     tmp_uses: Vec<TmpSite>,
     phi_dst_varid: Option<i64>,
-    /// set by what ``HasCallExprWalker`` stops at; the caller resets it per statement
-    has_call: bool,
 }
 
 impl Uses<'_> {
     fn stmt(&mut self, stmt_idx: usize, stmt: &AilStatement, in_block: bool) {
-        if matches!(stmt.inner, StmtInner::SideEffectStatement { .. }) {
-            self.has_call = true;
-        }
         match &stmt.inner {
             StmtInner::Assignment { dst, src } => {
                 let prev = self.phi_dst_varid;
@@ -251,16 +378,6 @@ impl Uses<'_> {
     }
 
     fn expr(&mut self, e: &AilExpression, stmt_idx: usize, in_block: bool) {
-        match &e.inner {
-            ExprInner::Call { target, .. } => {
-                if !matches!(target, CFGTarget::Symbol(name) if PURE_INTRINSIC_CALLS.contains(&name.as_str()))
-                {
-                    self.has_call = true;
-                }
-            }
-            ExprInner::FunctionLikeMacro { .. } => self.has_call = true,
-            _ => {}
-        }
         if tag_truthy(self.py, &e.header.tags, &TagKey::ExtraDef) {
             return;
         }
@@ -716,6 +833,10 @@ pub struct BlockDefUse {
     assign_dsts: Vec<Option<i64>>,
     /// per statement: whether ``HasCallExprWalker`` finds a call in it
     has_call: Vec<bool>,
+    /// per statement: whether dead assignment removal keeps it for its side effects
+    has_effects: Vec<bool>,
+    /// per statement: the stack offset of the stack vvar an ``Assignment`` copies
+    stack_copy_srcs: Vec<Option<i64>>,
     /// destinations of the assignments of a dirty expression or a ccall to a register or tmp vvar
     dirty_dsts: Vec<i64>,
 }
@@ -795,29 +916,53 @@ fn scan_block(
         vvar_uses: Vec::new(),
         tmp_uses: Vec::new(),
         phi_dst_varid: None,
-        has_call: false,
     };
     let cacheable = version != 0;
     let mut ins_addrs: Vec<Option<i64>> = Vec::with_capacity(stmts.len());
     let mut argless_calls = Vec::new();
     let mut assign_dsts: Vec<Option<i64>> = Vec::with_capacity(stmts.len());
     let mut has_call: Vec<bool> = Vec::with_capacity(stmts.len());
+    let mut has_effects: Vec<bool> = Vec::with_capacity(stmts.len());
+    let mut stack_copy_srcs: Vec<Option<i64>> = Vec::with_capacity(stmts.len());
     let mut dirty_dsts = Vec::new();
     for (stmt_idx, item) in stmts.iter().enumerate() {
         let Ok(cell) = item.cast::<Statement>() else {
             ins_addrs.push(None);
             assign_dsts.push(None);
             has_call.push(false);
+            has_effects.push(false);
+            stack_copy_srcs.push(None);
             continue;
         };
         let guard = cell.borrow();
         let stmt = &guard.stmt;
         ins_addrs.push(stmt.header.tags.ins_addr);
         stmt_defs(py, &mut raw, stmt_idx, stmt)?;
-        uses.has_call = false;
         uses.stmt(stmt_idx, stmt, true);
-        has_call.push(uses.has_call);
+        let stmt_has_call = stmt_has_call(stmt);
+        has_call.push(stmt_has_call);
         let mut assign_dst = None;
+        let mut stack_copy_src = None;
+        let mut flags_read = false;
+        if let StmtInner::Assignment { src, .. } = &stmt.inner {
+            flags_read = is_flags_read(src);
+            if let ExprInner::VirtualVariable {
+                category: VirtualVariableCategory::Stack,
+                oident: OIdent::Int(offset),
+                ..
+            } = &src.inner
+            {
+                stack_copy_src = Some(*offset);
+            }
+        }
+        stack_copy_srcs.push(stack_copy_src);
+        has_effects.push(
+            (stmt_has_call && !flags_read)
+                || matches!(
+                    stmt.inner,
+                    StmtInner::SideEffectStatement { .. } | StmtInner::DirtyStatement { .. }
+                ),
+        );
         if let StmtInner::Assignment { dst, src } = &stmt.inner
             && let ExprInner::VirtualVariable {
                 varid, category, ..
@@ -867,6 +1012,8 @@ fn scan_block(
             argless_calls,
             assign_dsts,
             has_call,
+            has_effects,
+            stack_copy_srcs,
             dirty_dsts,
         },
         cacheable,
@@ -1023,12 +1170,16 @@ type RegDefs = IndexMap<(i64, u32), (usize, i64)>;
 #[pyclass(name = "UsesDefs", module = "angr.rustylib.ailment")]
 pub struct UsesDefs {
     blocks: Vec<Arc<BlockDefUse>>,
+    /// ``(addr, idx)`` of each block -> its index in ``blocks``
+    block_index: HashMap<(i64, i64), u32>,
     defs: IndexMap<i64, SiteRef>,
     uses: IndexMap<i64, Vec<SiteRef>>,
     /// ``AILCodeLocation`` of the statements asked about so far, per block
     locs: Vec<Vec<Option<Py<PyAny>>>>,
     /// varid -> the list ``vvar_uses`` returned
     use_lists: Py<PyDict>,
+    /// phi varid -> ``(block, index in the phis of the block)``, built on the first phi query
+    phi_index: OnceLock<IndexMap<i64, SiteRef>>,
 }
 
 impl UsesDefs {
@@ -1070,15 +1221,42 @@ impl UsesDefs {
         PyTuple::new(py, [vvar.into_any(), loc])
     }
 
-    fn fill_phi_vvars<'py>(&self, py: Python<'py>, phi_vvars: &Bound<'py, PyDict>) -> PyResult<()> {
-        for du in &self.blocks {
-            for (dst, srcs) in &du.phis {
-                let s = PySet::empty(py)?;
-                for v in srcs {
-                    s.add(*v)?;
+    /// A later phi of a varid replaces an earlier one and keeps its position.
+    fn phis(&self) -> &IndexMap<i64, SiteRef> {
+        self.phi_index.get_or_init(|| {
+            let mut index = IndexMap::new();
+            for (bi, du) in self.blocks.iter().enumerate() {
+                for (i, (dst, _)) in du.phis.iter().enumerate() {
+                    index.insert(*dst, (bi as u32, i as u32));
                 }
-                phi_vvars.set_item(*dst, s)?;
             }
+            index
+        })
+    }
+
+    fn phi_source_set<'py>(
+        &self,
+        py: Python<'py>,
+        at: SiteRef,
+        with_unknown: bool,
+    ) -> PyResult<Bound<'py, PySet>> {
+        let s = PySet::empty(py)?;
+        for v in &self.blocks[at.0 as usize].phis[at.1 as usize].1 {
+            if with_unknown || v.is_some() {
+                s.add(*v)?;
+            }
+        }
+        Ok(s)
+    }
+
+    fn fill_phi_vvars<'py>(
+        &self,
+        py: Python<'py>,
+        phi_vvars: &Bound<'py, PyDict>,
+        with_unknown: bool,
+    ) -> PyResult<()> {
+        for (dst, at) in self.phis() {
+            phi_vvars.set_item(*dst, self.phi_source_set(py, *at, with_unknown)?)?;
         }
         Ok(())
     }
@@ -1101,10 +1279,12 @@ impl UsesDefs {
     fn from_sites(py: Python<'_>, sites: Vec<Arc<BlockDefUse>>) -> PyResult<Self> {
         let mut this = Self {
             blocks: Vec::with_capacity(sites.len()),
+            block_index: HashMap::with_capacity(sites.len()),
             defs: IndexMap::new(),
             uses: IndexMap::new(),
             locs: Vec::new(),
             use_lists: PyDict::new(py).unbind(),
+            phi_index: OnceLock::new(),
         };
         for du in sites {
             let bi = this.blocks.len() as u32;
@@ -1124,6 +1304,7 @@ impl UsesDefs {
                     .or_default()
                     .push((bi, i as u32));
             }
+            this.block_index.insert((du.addr, du.idx), bi);
             this.blocks.push(du);
         }
         this.locs.resize_with(this.blocks.len(), Vec::new);
@@ -1131,241 +1312,15 @@ impl UsesDefs {
     }
 }
 
-#[pymethods]
 impl UsesDefs {
-    #[new]
-    fn new(py: Python<'_>, blocks: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let mut sites = Vec::new();
-        for item in blocks.try_iter()? {
-            let item = item?;
-            let block = item.cast::<Block>().map_err(|_| {
-                PyTypeError::new_err(format!("UsesDefs: expected Block, got {}", item.get_type()))
-            })?;
-            sites.push(block_defuse(block)?);
-        }
-        Self::from_sites(py, sites)
-    }
-
-    /// ``{varid: (VirtualVariable, AILCodeLocation)}`` of every definition; fills ``phi_vvars`` with
-    /// ``{phi varid: {source varid or None}}`` when given.
-    #[pyo3(signature = (phi_vvars=None))]
-    fn vvar_defs<'py>(
-        &mut self,
-        py: Python<'py>,
-        phi_vvars: Option<&Bound<'py, PyDict>>,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        let d = PyDict::new(py);
-        for i in 0..self.defs.len() {
-            let (varid, at) = self
-                .defs
-                .get_index(i)
-                .map(|(k, v)| (*k, *v))
-                .expect("in range");
-            d.set_item(varid, self.entry(py, at, true)?)?;
-        }
-        if let Some(p) = phi_vvars {
-            self.fill_phi_vvars(py, p)?;
-        }
-        Ok(d)
-    }
-
-    /// Fill the dicts of a new ``SRDAModel``: ``varid_to_vvar`` and ``definitions`` (varid -> ``AILCodeLocation``)
-    /// for every definition, then for every function argument that is not defined in the blocks (at an extern
-    /// location); ``uses`` (varid -> ``[(VirtualVariable, AILCodeLocation)]``) for those of them that are used.
-    /// Returns ``{phi varid: {source varid or None}}``.
-    #[pyo3(signature = (varid_to_vvar, definitions, uses, func_args=None))]
-    fn fill_model<'py>(
-        &mut self,
-        py: Python<'py>,
-        varid_to_vvar: &Bound<'py, PyDict>,
-        definitions: &Bound<'py, PyDict>,
-        uses: &Bound<'py, PyDict>,
-        func_args: Option<&Bound<'py, PyAny>>,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        for i in 0..self.defs.len() {
-            let (varid, at) = self
-                .defs
-                .get_index(i)
-                .map(|(k, v)| (*k, *v))
-                .expect("in range");
-            let du = self.blocks[at.0 as usize].clone();
-            let site = &du.vvar_defs[at.1 as usize];
-            varid_to_vvar.set_item(varid, Bound::new(py, Expression::wrap(site.expr.clone()))?)?;
-            definitions.set_item(varid, self.loc(py, at.0, site.stmt_idx)?)?;
-            if let Some(sites) = self.uses.get(&varid).cloned() {
-                uses.set_item(varid, self.use_list(py, &sites)?)?;
-            }
-        }
-        if let Some(func_args) = func_args {
-            for arg in func_args.try_iter()? {
-                let arg = arg?;
-                let varid = varid_of(&arg.cast::<Expression>()?.borrow().expr)
-                    .ok_or_else(|| PyTypeError::new_err("function argument is not a vvar"))?;
-                if self.defs.contains_key(&varid) || definitions.contains(varid)? {
-                    continue;
-                }
-                varid_to_vvar.set_item(varid, &arg)?;
-                // AILCodeLocation.make_extern(varid)
-                definitions.set_item(varid, ail_code_location(py)?.call1((-1, 0, varid))?)?;
-                if let Some(sites) = self.uses.get(&varid).cloned() {
-                    uses.set_item(varid, self.use_list(py, &sites)?)?;
-                }
-            }
-        }
-        let phi_vvars = PyDict::new(py);
-        self.fill_phi_vvars(py, &phi_vvars)?;
-        Ok(phi_vvars)
-    }
-
-    /// ``[((addr, idx), stmt_idx)]`` of the calls without ``args``: call statements, assignments of a call and
-    /// returns of a call.
-    fn argless_call_stmts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
-        let out = PyList::empty(py);
-        for du in &self.blocks {
-            if du.argless_calls.is_empty() {
-                continue;
-            }
-            let block_loc = PyTuple::new(py, [du.addr, du.idx])?;
-            for stmt_idx in &du.argless_calls {
-                out.append((&block_loc, *stmt_idx))?;
-            }
-        }
-        Ok(out)
-    }
-
-    /// ``{(addr, idx): {(base register offset, size): varid}}``: the last definition of each register in each
-    /// block. ``base_of(reg_offset, size)`` gives the base register offset.
-    fn block_reg_defs<'py>(
-        &self,
-        py: Python<'py>,
-        base_of: &Bound<'py, PyAny>,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        let mut bases: HashMap<(i64, u32), i64> = HashMap::new();
-        // block -> (base, size) -> (stmt_idx, varid), both in first-seen order
-        let mut by_block: IndexMap<u32, RegDefs> = IndexMap::new();
-        for (varid, (bi, i)) in &self.defs {
-            let site = &self.blocks[*bi as usize].vvar_defs[*i as usize];
-            let ExprInner::VirtualVariable {
-                category: VirtualVariableCategory::Register,
-                oident: OIdent::Int(reg_offset),
-                ..
-            } = &site.expr.inner
-            else {
-                continue;
-            };
-            let size = site.expr.header.bits / 8;
-            let base = match bases.get(&(*reg_offset, size)) {
-                Some(b) => *b,
-                None => {
-                    let b: i64 = base_of.call1((*reg_offset, size))?.extract()?;
-                    bases.insert((*reg_offset, size), b);
-                    b
-                }
-            };
-            let defs = by_block.entry(*bi).or_default();
-            match defs.get_mut(&(base, size)) {
-                Some(cur) => {
-                    if site.stmt_idx > cur.0 {
-                        *cur = (site.stmt_idx, *varid);
-                    }
-                }
-                None => {
-                    defs.insert((base, size), (site.stmt_idx, *varid));
-                }
-            }
-        }
-        let out = PyDict::new(py);
-        for (bi, defs) in by_block {
-            let du = &self.blocks[bi as usize];
-            let d = PyDict::new(py);
-            for ((base, size), (_, varid)) in defs {
-                d.set_item((base, size), varid)?;
-            }
-            out.set_item((du.addr, du.idx), d)?;
-        }
-        Ok(out)
-    }
-
-    /// The varids that are used, in first-use order.
-    fn vvar_use_ids(&self) -> Vec<i64> {
-        self.uses.keys().copied().collect()
-    }
-
-    fn has_vvar_uses(&self, varid: i64) -> bool {
-        self.uses.contains_key(&varid)
-    }
-
-    /// ``[(VirtualVariable, AILCodeLocation)]`` of the uses of one vvar; the same list on every call.
-    fn vvar_uses<'py>(&mut self, py: Python<'py>, varid: i64) -> PyResult<Bound<'py, PyList>> {
-        if let Some(list) = self.use_lists.bind(py).get_item(varid)? {
-            return Ok(list.cast_into::<PyList>()?);
-        }
-        let sites = self.uses.get(&varid).cloned().unwrap_or_default();
-        let list = self.use_list(py, &sites)?;
-        self.use_lists.bind(py).set_item(varid, &list)?;
-        Ok(list)
-    }
-
-    /// ``{varid: [(VirtualVariable, AILCodeLocation)]}`` of every use.
-    fn all_vvar_uses<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let d = PyDict::new(py);
-        for i in 0..self.uses.len() {
-            let (varid, sites) = self
-                .uses
-                .get_index(i)
-                .map(|(k, v)| (*k, v.clone()))
-                .expect("in range");
-            d.set_item(varid, self.use_list(py, &sites)?)?;
-        }
-        Ok(d)
-    }
-
-    /// The sites of the same blocks with each of ``edited_blocks`` put in place of the block with its
-    /// ``(addr, idx)``. None if an edited block is not one of the blocks.
-    fn with_edited_blocks(
-        &self,
-        py: Python<'_>,
-        edited_blocks: &Bound<'_, PyAny>,
-    ) -> PyResult<Option<Self>> {
-        let mut blocks = self.blocks.clone();
-        let index: HashMap<(i64, i64), usize> = blocks
-            .iter()
-            .enumerate()
-            .map(|(i, du)| ((du.addr, du.idx), i))
-            .collect();
-        for item in edited_blocks.try_iter()? {
-            let item = item?;
-            let block = item.cast::<Block>().map_err(|_| {
-                PyTypeError::new_err(format!("UsesDefs: expected Block, got {}", item.get_type()))
-            })?;
-            let du = block_defuse(block)?;
-            let Some(i) = index.get(&(du.addr, du.idx)) else {
-                return Ok(None);
-            };
-            blocks[*i] = du;
-        }
-        Self::from_sites(py, blocks).map(Some)
-    }
-
     /// Port of ``AILSimplifier._find_cyclic_dependent_phis_and_dirty_vvars``: the vvars of every cycle of phi,
-    /// dirty/ccall and call-free register assignments that nothing outside the cycle uses. ``dead`` holds the
-    /// varids to leave out, ``implicit_uses`` the varids that are used without an expression.
-    fn cyclic_phi_and_dirty_vvars<'py>(
+    /// dirty/ccall and call-free register assignments that nothing outside the cycle uses. ``is_dead`` tells the
+    /// varids to leave out, ``has_implicit_use`` the varids that are used without an expression.
+    fn cyclic_vvars(
         &self,
-        py: Python<'py>,
-        dead: &Bound<'py, PySet>,
-        implicit_uses: &Bound<'py, PySet>,
-    ) -> PyResult<Bound<'py, PySet>> {
-        // dead varids looked up so far
-        let mut dead_memo: HashMap<i64, bool> = HashMap::new();
-        let mut is_dead = |varid: i64| -> PyResult<bool> {
-            if let Some(d) = dead_memo.get(&varid) {
-                return Ok(*d);
-            }
-            let d = dead.contains(varid)?;
-            dead_memo.insert(varid, d);
-            Ok(d)
-        };
+        is_dead: &mut dyn FnMut(i64) -> PyResult<bool>,
+        has_implicit_use: &dyn Fn(i64) -> PyResult<bool>,
+    ) -> PyResult<Vec<i64>> {
         let was_reg = |varid: i64| -> bool {
             self.defs.get(&varid).is_some_and(|(bi, i)| {
                 matches!(
@@ -1421,7 +1376,7 @@ impl UsesDefs {
             ($varid:expr) => {{
                 let varid: i64 = $varid;
                 let mut out: Vec<u32> = Vec::new();
-                if implicit_uses.contains(varid)? {
+                if has_implicit_use(varid)? {
                     out.push(OTHER);
                 }
                 if let Some(sites) = self.uses.get(&varid) {
@@ -1508,7 +1463,7 @@ impl UsesDefs {
         let mut work: Vec<(u32, usize)> = Vec::new();
         let mut counter = 0u32;
         let mut scc_count = 0u32;
-        let out = PySet::empty(py)?;
+        let mut out: Vec<i64> = Vec::new();
         let no_succs: Vec<u32> = Vec::new();
         for start in 0..n_nodes as u32 {
             if index[start as usize] != UNSEEN {
@@ -1572,14 +1527,709 @@ impl UsesDefs {
                         .all(|m| in_roots[*m as usize] || was_reg(nodes[*m as usize]))
                 {
                     for m in &members {
-                        out.add(nodes[*m as usize])?;
+                        out.push(nodes[*m as usize]);
                     }
                 }
             }
         }
         Ok(out)
     }
+}
 
+#[pymethods]
+impl UsesDefs {
+    #[new]
+    fn new(py: Python<'_>, blocks: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let mut sites = Vec::new();
+        for item in blocks.try_iter()? {
+            let item = item?;
+            let block = item.cast::<Block>().map_err(|_| {
+                PyTypeError::new_err(format!("UsesDefs: expected Block, got {}", item.get_type()))
+            })?;
+            sites.push(block_defuse(block)?);
+        }
+        Self::from_sites(py, sites)
+    }
+
+    /// ``{varid: (VirtualVariable, AILCodeLocation)}`` of every definition; fills ``phi_vvars`` with
+    /// ``{phi varid: {source varid or None}}`` when given.
+    #[pyo3(signature = (phi_vvars=None))]
+    fn vvar_defs<'py>(
+        &mut self,
+        py: Python<'py>,
+        phi_vvars: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let d = PyDict::new(py);
+        for i in 0..self.defs.len() {
+            let (varid, at) = self
+                .defs
+                .get_index(i)
+                .map(|(k, v)| (*k, *v))
+                .expect("in range");
+            d.set_item(varid, self.entry(py, at, true)?)?;
+        }
+        if let Some(p) = phi_vvars {
+            self.fill_phi_vvars(py, p, true)?;
+        }
+        Ok(d)
+    }
+
+    /// ``[((addr, idx), stmt_idx)]`` of the calls without ``args``: call statements, assignments of a call and
+    /// returns of a call.
+    fn argless_call_stmts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let out = PyList::empty(py);
+        for du in &self.blocks {
+            if du.argless_calls.is_empty() {
+                continue;
+            }
+            let block_loc = PyTuple::new(py, [du.addr, du.idx])?;
+            for stmt_idx in &du.argless_calls {
+                out.append((&block_loc, *stmt_idx))?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// ``{(addr, idx): {(base register offset, size): varid}}``: the last definition of each register in each
+    /// block. ``base_of(reg_offset, size)`` gives the base register offset.
+    fn block_reg_defs<'py>(
+        &self,
+        py: Python<'py>,
+        base_of: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let mut bases: HashMap<(i64, u32), i64> = HashMap::new();
+        // block -> (base, size) -> (stmt_idx, varid), both in first-seen order
+        let mut by_block: IndexMap<u32, RegDefs> = IndexMap::new();
+        for (varid, (bi, i)) in &self.defs {
+            let site = &self.blocks[*bi as usize].vvar_defs[*i as usize];
+            let ExprInner::VirtualVariable {
+                category: VirtualVariableCategory::Register,
+                oident: OIdent::Int(reg_offset),
+                ..
+            } = &site.expr.inner
+            else {
+                continue;
+            };
+            let size = site.expr.header.bits / 8;
+            let base = match bases.get(&(*reg_offset, size)) {
+                Some(b) => *b,
+                None => {
+                    let b: i64 = base_of.call1((*reg_offset, size))?.extract()?;
+                    bases.insert((*reg_offset, size), b);
+                    b
+                }
+            };
+            let defs = by_block.entry(*bi).or_default();
+            match defs.get_mut(&(base, size)) {
+                Some(cur) => {
+                    if site.stmt_idx > cur.0 {
+                        *cur = (site.stmt_idx, *varid);
+                    }
+                }
+                None => {
+                    defs.insert((base, size), (site.stmt_idx, *varid));
+                }
+            }
+        }
+        let out = PyDict::new(py);
+        for (bi, defs) in by_block {
+            let du = &self.blocks[bi as usize];
+            let d = PyDict::new(py);
+            for ((base, size), (_, varid)) in defs {
+                d.set_item((base, size), varid)?;
+            }
+            out.set_item((du.addr, du.idx), d)?;
+        }
+        Ok(out)
+    }
+
+    /// The varids that are used, in first-use order.
+    fn vvar_use_ids(&self) -> Vec<i64> {
+        self.uses.keys().copied().collect()
+    }
+
+    fn has_vvar_uses(&self, varid: i64) -> bool {
+        self.uses.contains_key(&varid)
+    }
+
+    fn has_vvar_def(&self, varid: i64) -> bool {
+        self.defs.contains_key(&varid)
+    }
+
+    fn vvar_def_count(&self) -> usize {
+        self.defs.len()
+    }
+
+    /// The varids that are defined, in definition order.
+    fn vvar_def_ids(&self) -> Vec<i64> {
+        self.defs.keys().copied().collect()
+    }
+
+    /// The varids that are used and not defined, in first-use order.
+    fn undefined_vvar_use_ids(&self) -> Vec<i64> {
+        self.uses
+            .keys()
+            .filter(|varid| !self.defs.contains_key(*varid))
+            .copied()
+            .collect()
+    }
+
+    /// The varids whose definitions are in one block.
+    fn vvar_def_ids_in_block(&self, addr: i64, idx: i64) -> Vec<i64> {
+        let Some(bi) = self.block_index.get(&(addr, idx)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (i, site) in self.blocks[*bi as usize].vvar_defs.iter().enumerate() {
+            if self.defs.get(&site.varid) == Some(&(*bi, i as u32)) {
+                out.push(site.varid);
+            }
+        }
+        out
+    }
+
+    /// ``VirtualVariable`` at the definition of one vvar. None if no block defines it.
+    fn vvar<'py>(&self, py: Python<'py>, varid: i64) -> PyResult<Option<Bound<'py, Expression>>> {
+        let Some(at) = self.defs.get(&varid) else {
+            return Ok(None);
+        };
+        let site = &self.blocks[at.0 as usize].vvar_defs[at.1 as usize];
+        Bound::new(py, Expression::wrap(site.expr.clone())).map(Some)
+    }
+
+    /// ``VirtualVariable`` at the first use of one vvar. None if no block uses it.
+    fn first_vvar_use<'py>(
+        &self,
+        py: Python<'py>,
+        varid: i64,
+    ) -> PyResult<Option<Bound<'py, Expression>>> {
+        let Some(at) = self.uses.get(&varid).and_then(|sites| sites.first()) else {
+            return Ok(None);
+        };
+        let site = &self.blocks[at.0 as usize].vvar_uses[at.1 as usize];
+        Bound::new(py, Expression::wrap(site.expr.clone())).map(Some)
+    }
+
+    /// ``(VirtualVariable, AILCodeLocation)`` of the definition of one vvar. None if no block defines it.
+    fn vvar_def<'py>(
+        &mut self,
+        py: Python<'py>,
+        varid: i64,
+    ) -> PyResult<Option<Bound<'py, PyTuple>>> {
+        match self.defs.get(&varid).copied() {
+            Some(at) => self.entry(py, at, true).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// ``AILCodeLocation`` of the definition of one vvar. None if no block defines it.
+    fn vvar_def_loc<'py>(
+        &mut self,
+        py: Python<'py>,
+        varid: i64,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let Some(at) = self.defs.get(&varid).copied() else {
+            return Ok(None);
+        };
+        let stmt_idx = self.blocks[at.0 as usize].vvar_defs[at.1 as usize].stmt_idx;
+        self.loc(py, at.0, stmt_idx).map(Some)
+    }
+
+    /// ``[AILCodeLocation]`` of the uses of one vvar, in the order of ``vvar_uses``.
+    fn vvar_use_locs<'py>(&mut self, py: Python<'py>, varid: i64) -> PyResult<Bound<'py, PyList>> {
+        let sites = self.uses.get(&varid).cloned().unwrap_or_default();
+        let list = PyList::empty(py);
+        for at in sites {
+            let stmt_idx = self.blocks[at.0 as usize].vvar_uses[at.1 as usize].stmt_idx;
+            list.append(self.loc(py, at.0, stmt_idx)?)?;
+        }
+        Ok(list)
+    }
+
+    /// The varids used at one statement, once per use.
+    fn uses_at(&self, addr: i64, idx: i64, stmt_idx: usize) -> Vec<i64> {
+        let Some(bi) = self.block_index.get(&(addr, idx)) else {
+            return Vec::new();
+        };
+        self.blocks[*bi as usize]
+            .vvar_uses
+            .iter()
+            .filter(|site| site.stmt_idx == stmt_idx)
+            .map(|site| site.varid)
+            .collect()
+    }
+
+    /// The varids defined at one statement.
+    fn defs_at(&self, addr: i64, idx: i64, stmt_idx: usize) -> Vec<i64> {
+        let Some(bi) = self.block_index.get(&(addr, idx)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (i, site) in self.blocks[*bi as usize].vvar_defs.iter().enumerate() {
+            if site.stmt_idx == stmt_idx
+                && self.defs.get(&site.varid) == Some(&(*bi, i as u32))
+                && !out.contains(&site.varid)
+            {
+                out.push(site.varid);
+            }
+        }
+        out
+    }
+
+    /// ``{phi varid: {source varid or None}}`` of every phi. The unknown sources are left out when
+    /// ``with_unknown`` is false.
+    #[pyo3(signature = (with_unknown=true))]
+    fn phi_vvars<'py>(&self, py: Python<'py>, with_unknown: bool) -> PyResult<Bound<'py, PyDict>> {
+        let phi_vvars = PyDict::new(py);
+        self.fill_phi_vvars(py, &phi_vvars, with_unknown)?;
+        Ok(phi_vvars)
+    }
+
+    fn is_phi(&self, varid: i64) -> bool {
+        self.phis().contains_key(&varid)
+    }
+
+    fn phi_count(&self) -> usize {
+        self.phis().len()
+    }
+
+    /// The varids of the phis, in the order of ``phi_vvars``.
+    fn phi_ids(&self) -> Vec<i64> {
+        self.phis().keys().copied().collect()
+    }
+
+    /// ``{source varid or None}`` of one phi. None if the varid is not a phi. The unknown sources are left out
+    /// when ``with_unknown`` is false.
+    #[pyo3(signature = (varid, with_unknown=true))]
+    fn phi_sources<'py>(
+        &self,
+        py: Python<'py>,
+        varid: i64,
+        with_unknown: bool,
+    ) -> PyResult<Option<Bound<'py, PySet>>> {
+        match self.phis().get(&varid) {
+            Some(at) => self.phi_source_set(py, *at, with_unknown).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// ``[(VirtualVariable, AILCodeLocation)]`` of the uses of one vvar; the same list on every call.
+    fn vvar_uses<'py>(&mut self, py: Python<'py>, varid: i64) -> PyResult<Bound<'py, PyList>> {
+        if let Some(list) = self.use_lists.bind(py).get_item(varid)? {
+            return Ok(list.cast_into::<PyList>()?);
+        }
+        let sites = self.uses.get(&varid).cloned().unwrap_or_default();
+        let list = self.use_list(py, &sites)?;
+        self.use_lists.bind(py).set_item(varid, &list)?;
+        Ok(list)
+    }
+
+    /// ``{varid: [(VirtualVariable, AILCodeLocation)]}`` of every use.
+    fn all_vvar_uses<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let d = PyDict::new(py);
+        for i in 0..self.uses.len() {
+            let (varid, sites) = self
+                .uses
+                .get_index(i)
+                .map(|(k, v)| (*k, v.clone()))
+                .expect("in range");
+            d.set_item(varid, self.use_list(py, &sites)?)?;
+        }
+        Ok(d)
+    }
+
+    /// The sites of the same blocks with each of ``edited_blocks`` put in place of the block with its
+    /// ``(addr, idx)``. Raises KeyError if an edited block is not one of the blocks.
+    fn with_edited_blocks(
+        &self,
+        py: Python<'_>,
+        edited_blocks: &Bound<'_, PyAny>,
+    ) -> PyResult<Self> {
+        let mut blocks = self.blocks.clone();
+        for item in edited_blocks.try_iter()? {
+            let item = item?;
+            let block = item.cast::<Block>().map_err(|_| {
+                PyTypeError::new_err(format!("UsesDefs: expected Block, got {}", item.get_type()))
+            })?;
+            let du = block_defuse(block)?;
+            let Some(i) = self.block_index.get(&(du.addr, du.idx)) else {
+                return Err(PyKeyError::new_err(format!(
+                    "UsesDefs: block {:#x}.{} is not one of the blocks",
+                    du.addr, du.idx
+                )));
+            };
+            blocks[*i as usize] = du;
+        }
+        Self::from_sites(py, blocks)
+    }
+
+    /// The vvars of every cycle of phi, dirty/ccall and call-free register assignments that nothing outside the
+    /// cycle uses. ``dead`` holds the varids to leave out, ``implicit_uses`` the varids that are used without an
+    /// expression.
+    fn cyclic_phi_and_dirty_vvars<'py>(
+        &self,
+        py: Python<'py>,
+        dead: &Bound<'py, PySet>,
+        implicit_uses: &Bound<'py, PySet>,
+    ) -> PyResult<Bound<'py, PySet>> {
+        let mut memo: HashMap<i64, bool> = HashMap::new();
+        let mut is_dead = |varid: i64| -> PyResult<bool> {
+            if let Some(d) = memo.get(&varid) {
+                return Ok(*d);
+            }
+            let d = dead.contains(varid)?;
+            memo.insert(varid, d);
+            Ok(d)
+        };
+        let vvars = self.cyclic_vvars(&mut is_dead, &|varid| implicit_uses.contains(varid))?;
+        PySet::new(py, vvars)
+    }
+
+    /// Port of the detection half of ``AILSimplifier._remove_dead_assignments``: the use-count worklist of
+    /// ``_find_dead_vvars``, the phis with removed sources and the cyclic vvars. Returns
+    /// ``({(addr, idx): {stmt_idx}}`` of the statements to remove, the same of the statements to keep, and the
+    /// dead varids``)``.
+    ///
+    /// ``implicit_uses`` holds ``(varid, block addr, block idx, stmt_idx)`` of the uses without an expression.
+    /// ``stackarg_vvars`` is None when there is no stack argument manager.
+    #[expect(clippy::too_many_arguments)]
+    #[pyo3(signature = (removed, propagator_dead, func_args, implicit_uses, retpoints, stackarg_vvars, remove_dead_memdefs))]
+    fn dead_statements<'py>(
+        &self,
+        py: Python<'py>,
+        removed: &Bound<'py, PySet>,
+        propagator_dead: &Bound<'py, PySet>,
+        func_args: Option<&Bound<'py, PyAny>>,
+        implicit_uses: Vec<(i64, i64, i64, usize)>,
+        retpoints: &Bound<'py, PySet>,
+        stackarg_vvars: Option<&Bound<'py, PySet>>,
+        remove_dead_memdefs: bool,
+    ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>, Bound<'py, PySet>)> {
+        const REMOVE: u8 = 1;
+        const KEEP: u8 = 2;
+        const DEAD_SITE: u8 = 4;
+        const NOT_A_CANDIDATE: u32 = u32::MAX;
+
+        fn vvar_info(expr: &AilExpression) -> (VirtualVariableCategory, Option<i64>) {
+            match &expr.inner {
+                ExprInner::VirtualVariable {
+                    category, oident, ..
+                } => {
+                    let stack_offset = match (category, oident) {
+                        (VirtualVariableCategory::Stack, OIdent::Int(offset)) => Some(*offset),
+                        _ => None,
+                    };
+                    (*category, stack_offset)
+                }
+                _ => (VirtualVariableCategory::Unknown, None),
+            }
+        }
+
+        // the vvars the model has definitions for: the ones defined in blocks, then the extern ones
+        let n_block_defs = self.defs.len();
+        let mut varids: Vec<i64> = Vec::with_capacity(n_block_defs);
+        let mut infos: Vec<(VirtualVariableCategory, Option<i64>)> =
+            Vec::with_capacity(n_block_defs);
+        for (varid, (bi, i)) in &self.defs {
+            varids.push(*varid);
+            infos.push(vvar_info(
+                &self.blocks[*bi as usize].vvar_defs[*i as usize].expr,
+            ));
+        }
+        let mut externs: HashMap<i64, usize> = HashMap::new();
+        if let Some(func_args) = func_args {
+            for arg in func_args.try_iter()? {
+                let arg = arg?;
+                let arg = arg.cast::<Expression>()?.borrow();
+                let ExprInner::VirtualVariable { varid, .. } = &arg.expr.inner else {
+                    continue;
+                };
+                if self.defs.contains_key(varid) || externs.contains_key(varid) {
+                    continue;
+                }
+                externs.insert(*varid, varids.len());
+                varids.push(*varid);
+                infos.push(vvar_info(&arg.expr));
+            }
+        }
+        for (varid, sites) in &self.uses {
+            if self.defs.contains_key(varid) || externs.contains_key(varid) {
+                continue;
+            }
+            let Some((bi, i)) = sites.first() else {
+                continue;
+            };
+            externs.insert(*varid, varids.len());
+            varids.push(*varid);
+            infos.push(vvar_info(
+                &self.blocks[*bi as usize].vvar_uses[*i as usize].expr,
+            ));
+        }
+        let var_of = |varid: i64| -> Option<usize> {
+            self.defs
+                .get_index_of(&varid)
+                .or_else(|| externs.get(&varid).copied())
+        };
+        // the statement that defines a vvar in a block
+        let site_of = |var: usize| -> Option<(usize, usize)> {
+            let (bi, i) = self.defs.get_index(var)?.1;
+            Some((
+                *bi as usize,
+                self.blocks[*bi as usize].vvar_defs[*i as usize].stmt_idx,
+            ))
+        };
+
+        // statements are numbered across blocks
+        let mut stmt_base: Vec<usize> = Vec::with_capacity(self.blocks.len());
+        let mut n_stmts = 0;
+        for du in &self.blocks {
+            stmt_base.push(n_stmts);
+            n_stmts += du.ins_addrs.len();
+        }
+        let mut flags: Vec<u8> = vec![0; n_stmts];
+
+        let mut implicit_counts: Vec<u32> = vec![0; varids.len()];
+        let mut implicit_at: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut implicit_ids: HashSet<i64> = HashSet::new();
+        if !implicit_uses.is_empty() {
+            let block_of: HashMap<(i64, i64), usize> = self
+                .blocks
+                .iter()
+                .enumerate()
+                .map(|(bi, du)| ((du.addr, du.idx), bi))
+                .collect();
+            for (varid, addr, idx, stmt_idx) in &implicit_uses {
+                implicit_ids.insert(*varid);
+                let Some(var) = var_of(*varid) else {
+                    continue;
+                };
+                implicit_counts[var] += 1;
+                if let Some(bi) = block_of.get(&(*addr, *idx))
+                    && *stmt_idx < self.blocks[*bi].ins_addrs.len()
+                {
+                    implicit_at
+                        .entry(stmt_base[*bi] + *stmt_idx)
+                        .or_default()
+                        .push(var);
+                }
+            }
+        }
+
+        let mut removed_memo: HashMap<i64, bool> = HashMap::new();
+        let no_removed = removed.is_empty();
+        let mut in_removed = |varid: i64| -> PyResult<bool> {
+            if no_removed {
+                return Ok(false);
+            }
+            if let Some(r) = removed_memo.get(&varid) {
+                return Ok(*r);
+            }
+            let r = removed.contains(varid)?;
+            removed_memo.insert(varid, r);
+            Ok(r)
+        };
+
+        let mut phi_srcs: HashMap<i64, &Vec<Option<i64>>> = HashMap::new();
+        for du in &self.blocks {
+            for (dst, srcs) in &du.phis {
+                phi_srcs.insert(*dst, srcs);
+            }
+        }
+
+        // count the uses of every vvar that may be removed
+        let mut dead: Vec<bool> = vec![false; varids.len()];
+        let mut counts: Vec<u32> = vec![NOT_A_CANDIDATE; varids.len()];
+        let mut worklist: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
+        let no_propagator_dead = propagator_dead.is_empty();
+        for (var, varid) in varids.iter().enumerate() {
+            if in_removed(*varid)? {
+                continue;
+            }
+            let (category, stack_offset) = infos[var];
+            let site = site_of(var);
+            let mut counted = !no_propagator_dead && propagator_dead.contains(*varid)?;
+            if !counted {
+                counted = matches!(
+                    category,
+                    VirtualVariableCategory::Tmp
+                        | VirtualVariableCategory::Register
+                        | VirtualVariableCategory::Parameter
+                ) || (category == VirtualVariableCategory::Stack
+                    && stack_offset.is_some()
+                    && site.is_some_and(|(bi, stmt_idx)| {
+                        self.blocks[bi].stack_copy_srcs[stmt_idx] == stack_offset
+                    }));
+            }
+            let count = if counted {
+                true
+            } else if category == VirtualVariableCategory::Stack {
+                if !remove_dead_memdefs && !phi_srcs.contains_key(varid) {
+                    let at_retpoint = match site {
+                        Some((bi, _)) => {
+                            let du = &self.blocks[bi];
+                            retpoints.contains((du.addr, du.idx))?
+                        }
+                        None => false,
+                    };
+                    if !at_retpoint {
+                        match stackarg_vvars {
+                            Some(stackarg_vvars) if stackarg_vvars.contains(*varid)? => {}
+                            _ => continue,
+                        }
+                    }
+                }
+                true
+            } else {
+                false
+            };
+            let n = if count {
+                self.uses.get(varid).map_or(0, |sites| sites.len() as u32) + implicit_counts[var]
+            } else {
+                0
+            };
+            counts[var] = n;
+            if n == 0 {
+                worklist.push_back(var);
+            }
+        }
+
+        // retire the vvars without uses. A dead definition no longer uses the vvars its statement reads
+        let mut users_by_block: Vec<Option<Vec<(usize, i64)>>> = vec![None; self.blocks.len()];
+        while let Some(var) = worklist.pop_front() {
+            if dead[var] {
+                continue;
+            }
+            dead[var] = true;
+            let Some((bi, stmt_idx)) = site_of(var) else {
+                continue;
+            };
+            let stmt = stmt_base[bi] + stmt_idx;
+            flags[stmt] |= REMOVE;
+            if flags[stmt] & DEAD_SITE != 0 {
+                continue;
+            }
+            flags[stmt] |= DEAD_SITE;
+            let du = &self.blocks[bi];
+            if du.has_effects[stmt_idx] {
+                continue;
+            }
+            let users = users_by_block[bi].get_or_insert_with(|| {
+                let mut users: Vec<(usize, i64)> = du
+                    .vvar_uses
+                    .iter()
+                    .map(|site| (site.stmt_idx, site.varid))
+                    .collect();
+                users.sort_by_key(|(stmt_idx, _)| *stmt_idx);
+                users
+            });
+            let start = users.partition_point(|(s, _)| *s < stmt_idx);
+            let explicit = users[start..]
+                .iter()
+                .take_while(|(s, _)| *s == stmt_idx)
+                .filter_map(|(_, varid)| var_of(*varid));
+            let implicit = implicit_at.get(&stmt).into_iter().flatten().copied();
+            for used in explicit.chain(implicit) {
+                if dead[used] || counts[used] == NOT_A_CANDIDATE {
+                    continue;
+                }
+                counts[used] -= 1;
+                if counts[used] == 0 {
+                    worklist.push_back(used);
+                }
+            }
+        }
+        for var in 0..n_block_defs {
+            if counts[var] != NOT_A_CANDIDATE
+                && !dead[var]
+                && let Some((bi, stmt_idx)) = site_of(var)
+            {
+                flags[stmt_base[bi] + stmt_idx] |= KEEP;
+            }
+        }
+
+        // the phi vvars with removed sources
+        if !no_removed {
+            let mut newly_removed: Option<HashSet<i64>> = None;
+            loop {
+                let mut found: HashSet<i64> = HashSet::new();
+                for (dst, srcs) in &phi_srcs {
+                    let Some(var) = var_of(*dst) else {
+                        continue;
+                    };
+                    if dead[var] || in_removed(*dst)? {
+                        continue;
+                    }
+                    let mut hit = false;
+                    for src in srcs.iter().flatten() {
+                        hit = match &newly_removed {
+                            Some(newly_removed) => newly_removed.contains(src),
+                            None => in_removed(*src)?,
+                        };
+                        if hit {
+                            break;
+                        }
+                    }
+                    if !hit {
+                        continue;
+                    }
+                    let Some((bi, stmt_idx)) = site_of(var) else {
+                        continue;
+                    };
+                    let stmt = stmt_base[bi] + stmt_idx;
+                    if flags[stmt] & REMOVE == 0 {
+                        flags[stmt] |= REMOVE;
+                        found.insert(*dst);
+                        dead[var] = true;
+                    }
+                }
+                if found.is_empty() {
+                    break;
+                }
+                newly_removed = Some(found);
+            }
+        }
+
+        // the vvars on cycles that nothing outside the cycles uses
+        let mut is_dead = |varid: i64| -> PyResult<bool> {
+            Ok(var_of(varid).is_some_and(|var| dead[var]) || in_removed(varid)?)
+        };
+        let cyclic = self.cyclic_vvars(&mut is_dead, &|varid| Ok(implicit_ids.contains(&varid)))?;
+        for varid in cyclic {
+            let Some((bi, stmt_idx)) = var_of(varid).and_then(site_of) else {
+                continue;
+            };
+            let stmt = stmt_base[bi] + stmt_idx;
+            if flags[stmt] & REMOVE == 0 {
+                flags[stmt] = (flags[stmt] | REMOVE) & !KEEP;
+            }
+        }
+
+        let to_remove = PyDict::new(py);
+        let to_keep = PyDict::new(py);
+        for (bi, du) in self.blocks.iter().enumerate() {
+            let block_flags = &flags[stmt_base[bi]..stmt_base[bi] + du.ins_addrs.len()];
+            for (bit, out) in [(REMOVE, &to_remove), (KEEP, &to_keep)] {
+                if block_flags.iter().any(|f| f & bit != 0) {
+                    let stmts = PySet::new(
+                        py,
+                        block_flags
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, f)| *f & bit != 0)
+                            .map(|(stmt_idx, _)| stmt_idx),
+                    )?;
+                    out.set_item((du.addr, du.idx), stmts)?;
+                }
+            }
+        }
+        let dead_ids = removed.call_method0("copy")?.cast_into::<PySet>()?;
+        for (var, varid) in varids.iter().enumerate() {
+            if dead[var] {
+                dead_ids.add(*varid)?;
+            }
+        }
+        Ok((to_remove, to_keep, dead_ids))
+    }
     /// The used varids, in first-use order, that are in ``also`` or whose definition or first use is a register vvar
     /// of one of ``reg_offsets``.
     fn register_use_ids(&self, reg_offsets: Vec<i64>, also: HashSet<i64>) -> Vec<i64> {

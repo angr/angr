@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
+from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from angr.ailment import Address
@@ -12,6 +13,8 @@ from angr.knowledge_plugins.key_definitions import Definition, atoms
 from angr.rustylib.ailment import UsesDefs  # pylint:disable=import-error
 from angr.utils.ssa import get_tmp_deflocs, get_tmp_uselocs
 
+from .s_rda_model_views import PhiSourceView, PhiVVarIdView, VVarDefinitionView, VVarUseView, VVarView
+
 if TYPE_CHECKING:
     from angr.calling_conventions import SimCC
     from angr.knowledge_plugins.functions.function_manager import FunctionManager
@@ -20,6 +23,11 @@ if TYPE_CHECKING:
 class SRDAModel:
     """
     The model for SRDA.
+
+    The vvar definitions, the explicit vvar uses, and the phi vvars are in the def/use sites of the model. The model
+    answers each query from the def/use sites and the implicit uses. `varid_to_vvar`, `all_vvar_definitions`,
+    `all_vvar_uses`, `phi_vvar_ids`, `phivarid_to_varids`, and `phivarid_to_varids_with_unknown` are read-only views
+    that forward each request to the model.
     """
 
     def __init__(
@@ -34,7 +42,8 @@ class SRDAModel:
         default_cc: type[SimCC] | None = None,
     ):
         self.func_graph = func_graph
-        self.func_args = func_args
+        self._func_args: set[VirtualVariable] | None = func_args
+        self._func_arg_by_id: dict[int, VirtualVariable] | None = None
         self.arch = arch
         self.platform = platform
         self.language = language
@@ -43,316 +52,389 @@ class SRDAModel:
         self.default_cc = default_cc
         self.variable_map = variable_map
         self.functions = functions
-        self.varid_to_vvar: dict[int, VirtualVariable] = {}
-        self.all_vvar_definitions: dict[int, AILCodeLocation] = {}
-        self.all_vvar_uses: dict[int, list[tuple[VirtualVariable | None, AILCodeLocation]]] = defaultdict(list)
         self.all_tmp_definitions: dict[Address, dict[atoms.Tmp, int]] = defaultdict(dict)
         self.all_tmp_uses: dict[Address, dict[atoms.Tmp, set[tuple[Tmp, int]]]] = defaultdict(dict)
-        self.phi_vvar_ids: set[int] = set()
-        self.phivarid_to_varids_with_unknown: dict[int, set[int | None]] = {}
-        self.phivarid_to_varids: dict[int, set[int]] = {}
-        # the def/use sites populate_model took the vvar definitions from; None once the definitions were edited
-        self.uses_defs: UsesDefs | None = None
+        # The def/use sites of the blocks with every block edit applied
+        self.current_sites: UsesDefs = UsesDefs(())
         # The implicit uses at calls without argument lists
         self.call_implicit_uses: list[tuple[int, AILCodeLocation]] = []
-        # The def/use sites of the blocks with every block edit applied. None when the sites are unknown
-        self.current_sites: UsesDefs | None = None
+        # Whether a vvar that is used and not defined in the blocks has an extern definition
+        self._fix_undefined_vvars = False
+        # The locations of the implicit uses of each vvar
+        self._implicit_use_locs: dict[int, list[AILCodeLocation]] = {}
         # IDs of the vvars that have implicit uses
         self.implicit_use_ids: set[int] = set()
-        # the by-location indexes. None after populate_model: they are then built from all_vvar_uses and
-        # all_vvar_definitions when first asked for
-        self._vvar_uses_by_loc: dict[AILCodeLocation, list[int]] | None = {}
-        self._vvar_defs_by_loc: dict[AILCodeLocation, int | set[int]] | None = {}
-        # uses added while _vvar_uses_by_loc was None, in order
-        self._late_vvar_uses: list[tuple[int, AILCodeLocation]] = []
+        # The implicit uses, each as (vvar ID, block addr, block idx, statement idx)
+        self.implicit_uses: list[tuple[int, int, int, int]] = []
 
     @property
-    def vvar_uses_by_loc(self) -> dict[AILCodeLocation, list[int]]:
-        by_loc = self._vvar_uses_by_loc
-        if by_loc is None:
-            # the uses of each vvar in the order of all_vvar_uses, then the late ones (the last of their lists)
-            by_loc = {}
-            late_counts = Counter(vvar_id for vvar_id, _ in self._late_vvar_uses)
-            for vvar_id, uses in self.all_vvar_uses.items():
-                for idx in range(len(uses) - late_counts[vvar_id]):
-                    loc = uses[idx][1]
-                    if loc not in by_loc:
-                        by_loc[loc] = []
-                    by_loc[loc].append(vvar_id)
-            for vvar_id, loc in self._late_vvar_uses:
-                if loc not in by_loc:
-                    by_loc[loc] = []
-                by_loc[loc].append(vvar_id)
-            self._late_vvar_uses = []
-            self._vvar_uses_by_loc = by_loc
-        return by_loc
+    def varid_to_vvar(self) -> Mapping[int, VirtualVariable]:
+        return VVarView(self)
 
     @property
-    def vvar_defs_by_loc(self) -> dict[AILCodeLocation, int | set[int]]:
-        """
-        The inverse index of all_vvar_definitions; a bare int for the common case of a location defining a single
-        vvar, a set when a statement defines more than one (e.g., a call defining both ret_expr and fp_ret_expr).
-        """
-        by_loc = self._vvar_defs_by_loc
-        if by_loc is None:
-            by_loc = self._vvar_defs_by_loc = {}
-            for vvar_id, loc in self.all_vvar_definitions.items():
-                self._link_vvar_def(vvar_id, loc)
-        return by_loc
+    def all_vvar_definitions(self) -> Mapping[int, AILCodeLocation]:
+        return VVarDefinitionView(self)
 
-    def defer_loc_indexes(self) -> None:
-        """
-        Drop the by-location indexes; they are rebuilt from all_vvar_uses and all_vvar_definitions when needed.
-        """
-        self._vvar_uses_by_loc = None
-        self._vvar_defs_by_loc = None
-        self._late_vvar_uses = []
+    @property
+    def all_vvar_uses(self) -> Mapping[int, list[tuple[VirtualVariable | None, AILCodeLocation]]]:
+        return VVarUseView(self)
 
-    def add_vvar_use(self, vvar_id: int, expr: VirtualVariable | None, loc: AILCodeLocation) -> None:
-        self.all_vvar_uses[vvar_id].append((expr, loc))
-        if expr is None:
-            self.implicit_use_ids.add(vvar_id)
-        by_loc = self._vvar_uses_by_loc
-        if by_loc is None:
-            self._late_vvar_uses.append((vvar_id, loc))
-            return
-        if loc not in by_loc:
-            by_loc[loc] = []
-        by_loc[loc].append(vvar_id)
+    @property
+    def phi_vvar_ids(self) -> AbstractSet[int]:
+        return PhiVVarIdView(self)
+
+    @property
+    def phivarid_to_varids_with_unknown(self) -> Mapping[int, set[int | None]]:
+        return PhiSourceView(self, True)
+
+    @property
+    def phivarid_to_varids(self) -> Mapping[int, set[int]]:
+        return PhiSourceView(self, False)  # type: ignore[return-value]
+
+    @property
+    def func_args(self) -> set[VirtualVariable] | None:
+        return self._func_args
+
+    @func_args.setter
+    def func_args(self, func_args: set[VirtualVariable] | None) -> None:
+        self._func_args = func_args
+        self._func_arg_by_id = None
+
+    def _func_args_by_id(self) -> dict[int, VirtualVariable]:
+        by_id = self._func_arg_by_id
+        if by_id is None:
+            by_id = self._func_arg_by_id = {}
+            for arg in self._func_args or ():
+                by_id.setdefault(arg.varid, arg)
+        return by_id
+
+    def _has_extern_def(self, sites: UsesDefs, varid: int) -> bool:
+        """
+        Whether a varid that is not defined in the blocks has an extern definition.
+        """
+        return varid in self._func_args_by_id() or (self._fix_undefined_vvars and sites.has_vvar_uses(varid))
+
+    def _extern_vvar(self, sites: UsesDefs, varid: int) -> VirtualVariable | None:
+        """
+        The vvar of a varid that is not defined in the blocks. None if the varid does not have an extern definition.
+        """
+        arg = self._func_args_by_id().get(varid)
+        if arg is not None:
+            return arg
+        if self._fix_undefined_vvars:
+            return sites.first_vvar_use(varid)
+        return None
+
+    def has_vvar(self, varid: int) -> bool:
+        """
+        Whether a varid has a definition.
+        """
+        sites = self.current_sites
+        return sites.has_vvar_def(varid) or self._has_extern_def(sites, varid)
+
+    def extern_vvar_ids(self) -> list[int]:
+        """
+        The IDs of the vvars with extern definitions.
+        """
+        sites = self.current_sites
+        func_args = self._func_args_by_id()
+        vvar_ids = [vvar_id for vvar_id in func_args if not sites.has_vvar_def(vvar_id)]
+        if self._fix_undefined_vvars:
+            undefined = sites.undefined_vvar_use_ids()
+            if func_args:
+                undefined = [vvar_id for vvar_id in undefined if vvar_id not in func_args]
+            vvar_ids += undefined
+        return vvar_ids
+
+    def vvar_ids(self) -> list[int]:
+        """
+        The IDs of the vvars with definitions. The vvars with extern definitions are at the end.
+        """
+        return self.current_sites.vvar_def_ids() + self.extern_vvar_ids()
+
+    def vvar_count(self) -> int:
+        """
+        The number of vvars with definitions.
+        """
+        return self.current_sites.vvar_def_count() + len(self.extern_vvar_ids())
+
+    def get_vvar(self, varid: int) -> VirtualVariable | None:
+        """
+        The vvar of a varid. None if the varid does not have a definition.
+        """
+        sites = self.current_sites
+        vvar = sites.vvar(varid)
+        if vvar is not None:
+            return vvar
+        return self._extern_vvar(sites, varid)
+
+    def get_vvar_def_loc(self, varid: int) -> AILCodeLocation | None:
+        """
+        The location of the definition of a vvar. None if the vvar does not have a definition.
+        """
+        sites = self.current_sites
+        loc = sites.vvar_def_loc(varid)
+        if loc is None and self._has_extern_def(sites, varid):
+            return AILCodeLocation.make_extern(varid)
+        return loc
+
+    def _shows_explicit_uses(self, sites: UsesDefs, varid: int) -> bool:
+        """
+        Whether the model reports the explicit uses of a varid. The model only reports the uses of the vvars with
+        definitions.
+        """
+        return self._fix_undefined_vvars or sites.has_vvar_def(varid) or varid in self._func_args_by_id()
+
+    def has_vvar_uses(self, varid: int) -> bool:
+        """
+        Whether a vvar has at least one use.
+        """
+        if varid in self._implicit_use_locs:
+            return True
+        sites = self.current_sites
+        return sites.has_vvar_uses(varid) and self._shows_explicit_uses(sites, varid)
+
+    def used_vvar_ids(self) -> list[int]:
+        """
+        The IDs of the vvars with at least one use.
+        """
+        sites = self.current_sites
+        vvar_ids = sites.vvar_use_ids()
+        if not self._fix_undefined_vvars:
+            vvar_ids = [vvar_id for vvar_id in vvar_ids if self._shows_explicit_uses(sites, vvar_id)]
+        if self._implicit_use_locs:
+            explicit = set(vvar_ids)
+            vvar_ids += [vvar_id for vvar_id in self._implicit_use_locs if vvar_id not in explicit]
+        return vvar_ids
+
+    def get_vvar_uses_and_exprs(self, varid: int) -> list[tuple[VirtualVariable | None, AILCodeLocation]]:
+        """
+        The uses of a vvar, each with the vvar expression at the use. An implicit use does not have an expression.
+        The explicit uses are in block order, and the implicit uses are at the end. The returned list must not be
+        modified.
+        """
+        sites = self.current_sites
+        uses = sites.vvar_uses(varid) if self._shows_explicit_uses(sites, varid) else []
+        implicit = self._implicit_use_locs.get(varid)
+        if implicit:
+            return [*uses, *((None, loc) for loc in implicit)]
+        return uses  # type: ignore[return-value]
+
+    def get_vvar_use_locs(self, varid: int) -> list[AILCodeLocation]:
+        """
+        The locations of the uses of a vvar, in the order of `get_vvar_uses_and_exprs`.
+        """
+        sites = self.current_sites
+        locs = sites.vvar_use_locs(varid) if self._shows_explicit_uses(sites, varid) else []
+        implicit = self._implicit_use_locs.get(varid)
+        if implicit:
+            locs += implicit
+        return locs
+
+    def get_vvar_ids_used_at(self, loc: AILCodeLocation) -> list[int]:
+        """
+        The IDs of the vvars used at a location, once per use.
+        """
+        if loc.is_extern:
+            return []
+        sites = self.current_sites
+        vvar_ids = sites.uses_at(loc.addr, loc.block_idx, loc.stmt_idx)
+        if not self._fix_undefined_vvars:
+            vvar_ids = [vvar_id for vvar_id in vvar_ids if self._shows_explicit_uses(sites, vvar_id)]
+        for vvar_id, addr, idx, stmt_idx in self.implicit_uses:
+            if addr == loc.addr and idx == loc.block_idx and stmt_idx == loc.stmt_idx:
+                vvar_ids.append(vvar_id)
+        return vvar_ids
+
+    def get_vvar_ids_defined_at(self, loc: AILCodeLocation) -> list[int]:
+        """
+        The IDs of the vvars defined at a location. An extern location defines the vvar with the extern definition.
+        """
+        sites = self.current_sites
+        if loc.is_extern:
+            varid = loc.stmt_idx
+            return [varid] if not sites.has_vvar_def(varid) and self._has_extern_def(sites, varid) else []
+        return sites.defs_at(loc.addr, loc.block_idx, loc.stmt_idx)
+
+    def _definition(self, sites: UsesDefs, varid: int) -> Definition[atoms.VirtualVariable, AILCodeLocation] | None:
+        def_ = sites.vvar_def(varid)
+        if def_ is not None:
+            vvar, loc = def_
+        else:
+            vvar = self._extern_vvar(sites, varid)
+            if vvar is None:
+                return None
+            loc = AILCodeLocation.make_extern(varid)
+        return Definition(atoms.VirtualVariable(varid, vvar.size, vvar.category, vvar.oident), loc)
+
+    def add_implicit_use(self, vvar_id: int, loc: AILCodeLocation) -> None:
+        """
+        Add a use of a vvar that does not have a vvar expression in the blocks.
+        """
+        self.implicit_use_ids.add(vvar_id)
+        if vvar_id not in self._implicit_use_locs:
+            self._implicit_use_locs[vvar_id] = []
+        self._implicit_use_locs[vvar_id].append(loc)
+        if not loc.is_extern:
+            self.implicit_uses.append((vvar_id, loc.addr, loc.block_idx, loc.stmt_idx))
 
     def add_call_implicit_use(self, vvar_id: int, loc: AILCodeLocation) -> None:
         """
         Add an implicit use of a vvar at a call without an argument list.
         """
-        self.add_vvar_use(vvar_id, None, loc)
+        self.add_implicit_use(vvar_id, loc)
         self.call_implicit_uses.append((vvar_id, loc))
 
     def remove_call_implicit_uses(self) -> None:
         """
         Remove every implicit use that `add_call_implicit_use` added.
         """
-        by_loc = self.vvar_uses_by_loc
         for vvar_id, loc in self.call_implicit_uses:
-            uses = self.all_vvar_uses.get(vvar_id)
-            if uses is None or (None, loc) not in uses:
+            implicit_locs = self._implicit_use_locs.get(vvar_id)
+            if implicit_locs is None or loc not in implicit_locs:
                 continue
-            uses.remove((None, loc))
-            if not uses:
-                del self.all_vvar_uses[vvar_id]
-            vvar_ids = by_loc[loc]
-            vvar_ids.remove(vvar_id)
-            if not vvar_ids:
-                del by_loc[loc]
+            implicit_locs.remove(loc)
+            if not implicit_locs:
+                del self._implicit_use_locs[vvar_id]
+            if not loc.is_extern:
+                self.implicit_uses.remove((vvar_id, loc.addr, loc.block_idx, loc.stmt_idx))
         self.call_implicit_uses = []
-
-    def add_vvar_def(self, vvar_id: int, loc: AILCodeLocation) -> None:
-        """
-        Record the definition of a vvar id, keeping all_vvar_definitions and vvar_defs_by_loc in sync.
-        """
-        self.uses_defs = None
-        if self._vvar_defs_by_loc is None:
-            # build the index before the definitions change
-            _ = self.vvar_defs_by_loc
-        old_loc = self.all_vvar_definitions.get(vvar_id)
-        self.all_vvar_definitions[vvar_id] = loc
-        if old_loc is not None:
-            if old_loc == loc:
-                return
-            self._unlink_vvar_def(self.vvar_defs_by_loc, vvar_id, old_loc)
-        self._link_vvar_def(vvar_id, loc)
-
-    def _link_vvar_def(self, vvar_id: int, loc: AILCodeLocation) -> None:
-        by_loc = self._vvar_defs_by_loc
-        assert by_loc is not None
-        existing = by_loc.get(loc)
-        if existing is None:
-            by_loc[loc] = vvar_id
-        elif isinstance(existing, int):
-            if existing != vvar_id:
-                by_loc[loc] = {existing, vvar_id}
-        else:
-            existing.add(vvar_id)
-
-    def remove_vvar_def(self, vvar_id: int) -> None:
-        """
-        Drop the definition of a vvar id from both all_vvar_definitions and vvar_defs_by_loc.
-        """
-        self.uses_defs = None
-        by_loc = self.vvar_defs_by_loc
-        loc = self.all_vvar_definitions.pop(vvar_id, None)
-        if loc is not None:
-            self._unlink_vvar_def(by_loc, vvar_id, loc)
-
-    @staticmethod
-    def _unlink_vvar_def(by_loc: dict[AILCodeLocation, int | set[int]], vvar_id: int, loc: AILCodeLocation) -> None:
-        existing = by_loc.get(loc)
-        if existing is None:
-            return
-        if isinstance(existing, int):
-            if existing == vvar_id:
-                del by_loc[loc]
-        else:
-            existing.discard(vvar_id)
-            if len(existing) == 1:
-                by_loc[loc] = next(iter(existing))
-            elif not existing:
-                del by_loc[loc]
+        self.implicit_use_ids = {use[0] for use in self.implicit_uses}
 
     def update_after_block_edits(self, edited_blocks) -> None:
         """
-        Incrementally update the model after the statements of ``edited_blocks`` were edited *in place* (statement
-        indices preserved, e.g. by replacing removed statements with ``NoOp`` placeholders). vvar definitions and
-        explicit vvar uses inside the edited blocks are recomputed from the edited blocks; implicit uses (``expr is
-        None``, e.g. call-site argument registers) and all unedited blocks are left untouched.
+        Update the model after the statements of ``edited_blocks`` were edited *in place* (statement indices
+        preserved, e.g. by replacing removed statements with ``NoOp`` placeholders). The def/use sites of the edited
+        blocks are taken from the edited blocks. Implicit uses and all unedited blocks are left untouched.
 
         This is designed to be equivalent to a full SRDA rebuild on the edited graph for the kind of edits performed
         by dead-assignment removal: statements are only removed (turned into NoOp) or rewritten in place, never
         inserted or reordered, and removed vvars are dead (so they are never used elsewhere, including by phi nodes or
         implicit call-site uses). Tmp tracking is not updated (AILSimplifier does not track tmps).
         """
+        old_sites = self.current_sites
+        new_sites = old_sites.with_edited_blocks(edited_blocks)
+        self.current_sites = new_sites
+        self._drop_implicit_uses_of_unused_extern_vvars(old_sites, new_sites)
 
-        edited_blocks = list(edited_blocks)
-        block_keys = {(b.addr, b.idx) for b in edited_blocks}
-        self.uses_defs = None
-        if self.current_sites is not None:
-            self.current_sites = self.current_sites.with_edited_blocks(edited_blocks)
-        # the indexes are updated in place below
-        vvar_uses_by_loc = self.vvar_uses_by_loc
-
-        def in_edited(loc: AILCodeLocation) -> bool:
-            return (loc.block_addr, loc.block_idx) in block_keys
-
-        # --- definitions ---
-        new_phi: dict[int, set[int | None]] = {}
-        uses_defs = UsesDefs(edited_blocks)
-        new_deflocs = uses_defs.vvar_defs(new_phi)
-
-        old_def_vids = {vid for vid, loc in self.all_vvar_definitions.items() if in_edited(loc)}
-        for vid in old_def_vids - set(new_deflocs):
-            # this definition no longer exists; keep its uses for now (if the vvar is still used elsewhere it becomes
-            # a used-but-undefined extern vvar, reconciled below)
-            self.varid_to_vvar.pop(vid, None)
-            self.remove_vvar_def(vid)
-            self.phi_vvar_ids.discard(vid)
-            self.phivarid_to_varids.pop(vid, None)
-            self.phivarid_to_varids_with_unknown.pop(vid, None)
-
-        # surviving defs keep their (index-stable) location; refresh vvar and phi info from the rescan
-        for vid, (vvar, defloc) in new_deflocs.items():
-            self.varid_to_vvar[vid] = vvar
-            self.add_vvar_def(vid, defloc)
-            if vid in new_phi:
-                src = new_phi[vid]
-                self.phi_vvar_ids.add(vid)
-                self.phivarid_to_varids_with_unknown[vid] = src
-                self.phivarid_to_varids[vid] = {x for x in src if x is not None} if None in src else set(src)  # type: ignore
-            else:
-                self.phi_vvar_ids.discard(vid)
-                self.phivarid_to_varids.pop(vid, None)
-                self.phivarid_to_varids_with_unknown.pop(vid, None)
-
-        # --- explicit uses ---
-        # drop explicit uses (expr is not None) located in edited blocks; keep implicit uses (expr is None)
-        for vid in list(self.all_vvar_uses):
-            entries = self.all_vvar_uses[vid]
-            kept = [(e, loc) for e, loc in entries if e is None or not in_edited(loc)]
-            if len(kept) != len(entries):
-                if kept:
-                    self.all_vvar_uses[vid] = kept
-                else:
-                    del self.all_vvar_uses[vid]
-        # re-add the recomputed explicit uses for the edited blocks
-        for vid, uses in uses_defs.all_vvar_uses().items():
-            for expr, loc in uses:
-                self.all_vvar_uses[vid].append((expr, loc))
-
-        # --- rebuild vvar_uses_by_loc for affected locations from the updated all_vvar_uses ---
-        for loc in [loc for loc in vvar_uses_by_loc if in_edited(loc)]:
-            del vvar_uses_by_loc[loc]
-        for vid, entries in self.all_vvar_uses.items():
-            for _expr, loc in entries:
-                if in_edited(loc):
-                    if loc not in vvar_uses_by_loc:
-                        vvar_uses_by_loc[loc] = []
-                    vvar_uses_by_loc[loc].append(vid)
-
-        # --- reconcile extern (used-but-undefined) definitions to match a full rebuild ---
-        # A vvar that is explicitly used but has no real definition (e.g. its defining statement was just removed) gets
-        # a synthetic extern definition; an extern, non-argument vvar that is no longer explicitly used is dropped.
-        func_arg_ids = {vvar.varid for vvar in self.func_args} if self.func_args else set()
-        explicit_use_repr: dict[int, VirtualVariable] = {}
-        for vid, entries in self.all_vvar_uses.items():
-            for expr, _loc in entries:
-                if expr is not None:
-                    explicit_use_repr[vid] = expr
-                    break
-        for vid, expr in explicit_use_repr.items():
-            if vid not in self.all_vvar_definitions:
-                self.varid_to_vvar[vid] = expr
-                self.add_vvar_def(vid, AILCodeLocation.make_extern(vid))
-        for vid in [
-            vid
-            for vid, loc in self.all_vvar_definitions.items()
-            if loc.is_extern and vid not in func_arg_ids and vid not in explicit_use_repr
-        ]:
-            self.varid_to_vvar.pop(vid, None)
-            self.remove_vvar_def(vid)
-            self.all_vvar_uses.pop(vid, None)
-            self.implicit_use_ids.discard(vid)
-            self.phi_vvar_ids.discard(vid)
-            self.phivarid_to_varids.pop(vid, None)
-            self.phivarid_to_varids_with_unknown.pop(vid, None)
+    def _drop_implicit_uses_of_unused_extern_vvars(self, old_sites: UsesDefs, new_sites: UsesDefs) -> None:
+        """
+        Drop the implicit uses of the vvars with extern definitions that lost their last explicit use.
+        """
+        if not self._fix_undefined_vvars:
+            return
+        func_args = self._func_args_by_id()
+        dropped = {
+            vvar_id
+            for vvar_id in self.implicit_use_ids
+            if not old_sites.has_vvar_def(vvar_id)
+            and vvar_id not in func_args
+            and old_sites.has_vvar_uses(vvar_id)
+            and not new_sites.has_vvar_uses(vvar_id)
+        }
+        if not dropped:
+            return
+        self.implicit_uses = [use for use in self.implicit_uses if use[0] not in dropped]
+        for vvar_id in dropped:
+            self._implicit_use_locs.pop(vvar_id, None)
+            self.implicit_use_ids.discard(vvar_id)
 
     def canonical_form(self):
         """
         An order-insensitive snapshot of the model's vvar-keyed data, for asserting equivalence between an
         incrementally-updated model and a freshly-rebuilt one (used by the incremental-update verification harness).
         """
+        definitions = dict(self.all_vvar_definitions)
+        uses_by_loc: dict[AILCodeLocation, Counter[int]] = defaultdict(Counter)
+        uses: dict[int, Counter[tuple[int | None, AILCodeLocation]]] = {}
+        for vid, lst in self.all_vvar_uses.items():
+            uses[vid] = Counter((e.varid if e is not None else None, loc) for e, loc in lst)
+            for _, loc in lst:
+                uses_by_loc[loc][vid] += 1
+        defs_by_loc: dict[AILCodeLocation, set[int]] = defaultdict(set)
+        for vid, loc in definitions.items():
+            defs_by_loc[loc].add(vid)
         return (
             set(self.varid_to_vvar),
-            dict(self.all_vvar_definitions),
-            {
-                vid: Counter((e.varid if e is not None else None, loc) for e, loc in lst)
-                for vid, lst in self.all_vvar_uses.items()
-                if lst
-            },
+            definitions,
+            uses,
             set(self.phi_vvar_ids),
-            {k: frozenset(v) for k, v in self.phivarid_to_varids.items()},
-            {k: frozenset(v) for k, v in self.phivarid_to_varids_with_unknown.items()},
-            {loc: Counter(vids) for loc, vids in self.vvar_uses_by_loc.items() if vids},
-            {
-                loc: frozenset(vids) if isinstance(vids, set) else frozenset((vids,))
-                for loc, vids in self.vvar_defs_by_loc.items()
-            },
+            dict(self.phivarid_to_varids.items()),
+            dict(self.phivarid_to_varids_with_unknown.items()),
+            dict(uses_by_loc),
+            dict(defs_by_loc),
         )
 
     @property
     def all_definitions(self) -> Iterator[Definition[atoms.VirtualVariable, AILCodeLocation]]:
-        for vvar_id, defloc in self.all_vvar_definitions.items():
-            vvar = self.varid_to_vvar[vvar_id]
+        sites = self.current_sites
+        for vvar_id, (vvar, defloc) in sites.vvar_defs().items():
             yield Definition(atoms.VirtualVariable(vvar_id, vvar.size, vvar.category, vvar.oident), defloc)
+        for vvar_id in self.extern_vvar_ids():
+            def_ = self._definition(sites, vvar_id)
+            assert def_ is not None
+            yield def_
 
     def get_definition_by_varid(self, varid: int) -> Definition[atoms.VirtualVariable, AILCodeLocation] | None:
         """
         The definition of a vvar id, or None if it has none.
         """
-        defloc = self.all_vvar_definitions.get(varid)
-        if defloc is None:
-            return None
-        vvar = self.varid_to_vvar[varid]
-        return Definition(atoms.VirtualVariable(varid, vvar.size, vvar.category, vvar.oident), defloc)
+        return self._definition(self.current_sites, varid)
 
     def is_phi_vvar_id(self, idx: int) -> bool:
-        return idx in self.phi_vvar_ids
+        return self.current_sites.is_phi(idx)
+
+    def phi_vvar_id_list(self) -> list[int]:
+        """
+        The IDs of the phi vvars.
+        """
+        return self.current_sites.phi_ids()
+
+    def phi_vvar_count(self) -> int:
+        return self.current_sites.phi_count()
+
+    @overload
+    def get_phi_sources(self, varid: int, with_unknown: Literal[False] = ...) -> set[int] | None: ...
+
+    @overload
+    def get_phi_sources(self, varid: int, with_unknown: Literal[True]) -> set[int | None] | None: ...
+
+    def get_phi_sources(self, varid: int, with_unknown: bool = False) -> set[int] | set[int | None] | None:
+        """
+        The IDs of the source vvars of a phi vvar. None if the vvar is not a phi vvar.
+
+        :param with_unknown: Whether the returned set has None for an unknown source.
+        """
+        return self.current_sites.phi_sources(varid, with_unknown)
+
+    @overload
+    def get_all_phi_sources(self, with_unknown: Literal[False] = ...) -> dict[int, set[int]]: ...
+
+    @overload
+    def get_all_phi_sources(self, with_unknown: Literal[True]) -> dict[int, set[int | None]]: ...
+
+    def get_all_phi_sources(self, with_unknown: bool = False) -> dict[int, set[int]] | dict[int, set[int | None]]:
+        """
+        Returns a new dict of phi vvar IDs -> the IDs of the source vvars.
+
+        :param with_unknown: Whether the sets have None for an unknown source.
+        """
+        return self.current_sites.phi_vvars(with_unknown)
 
     def get_all_definitions(
         self, block_loc: AILCodeLocation
     ) -> set[Definition[atoms.VirtualVariable | atoms.Tmp, AILCodeLocation]]:
+        sites = self.current_sites
+        extern = AILCodeLocation.make_extern(0)
+        if block_loc.addr == extern.addr and block_loc.block_idx == extern.block_idx:
+            vvar_ids = self.extern_vvar_ids()
+        else:
+            vvar_ids = sites.vvar_def_ids_in_block(block_loc.addr, block_loc.block_idx)
         s: set[Definition[atoms.VirtualVariable | atoms.Tmp, AILCodeLocation]] = set()
-        for vvar_id, codeloc in self.all_vvar_definitions.items():
-            vvar = self.varid_to_vvar[vvar_id]
-            if codeloc.addr == block_loc.addr and codeloc.block_idx == block_loc.block_idx:
-                s.add(Definition(atoms.VirtualVariable(vvar_id, vvar.size, vvar.category, vvar.oident), codeloc))
+        for vvar_id in vvar_ids:
+            def_ = self._definition(sites, vvar_id)
+            assert def_ is not None
+            s.add(def_)
         s.update(self.get_all_tmp_definitions((block_loc.addr, block_loc.block_idx)))  # type: ignore
         return s
 
@@ -384,35 +466,17 @@ class SRDAModel:
         :param loc:     The code location.
         :return:        A set of definitions that are used at the given location.
         """
-        if exprs:
-            def_with_exprs: set[tuple[Definition[atoms.VirtualVariable, AILCodeLocation], Any]] = set()
-            if loc not in self.vvar_uses_by_loc:
-                return def_with_exprs
-            for vvar_id in self.vvar_uses_by_loc[loc]:
-                vvar = self.varid_to_vvar[vvar_id]
-                def_with_exprs.add(
-                    (
-                        Definition(
-                            atoms.VirtualVariable(vvar_id, vvar.size, vvar.category, vvar.oident),
-                            self.all_vvar_definitions[vvar_id],
-                        ),
-                        vvar,
-                    )
-                )
-            return def_with_exprs
-
-        defs: set[Definition[atoms.VirtualVariable, AILCodeLocation]] = set()
-        if loc not in self.vvar_uses_by_loc:
-            return defs
-        for vvar_id in self.vvar_uses_by_loc[loc]:
-            vvar = self.varid_to_vvar[vvar_id]
-            defs.add(
-                Definition(
-                    atoms.VirtualVariable(vvar_id, vvar.size, vvar.category, vvar.oident),
-                    self.all_vvar_definitions[vvar_id],
-                )
-            )
-        return defs
+        sites = self.current_sites
+        used: set = set()
+        for vvar_id in self.get_vvar_ids_used_at(loc):
+            def_ = self._definition(sites, vvar_id)
+            if def_ is None:
+                continue
+            if exprs:
+                used.add((def_, self.get_vvar(vvar_id)))
+            else:
+                used.add(def_)
+        return used
 
     def get_defs_by_location(self, loc: AILCodeLocation) -> set[Definition[atoms.VirtualVariable, AILCodeLocation]]:
         """
@@ -421,33 +485,21 @@ class SRDAModel:
         :param loc:     The code location.
         :return:        A set of definitions that are defined at the given location.
         """
-        vvar_ids = self.vvar_defs_by_loc.get(loc)
-        if vvar_ids is None:
-            return set()
-        if isinstance(vvar_ids, int):
-            vvar_ids = (vvar_ids,)  # type: ignore
-        defs: set[Definition[atoms.VirtualVariable, AILCodeLocation]] = set()
-        for vvar_id in vvar_ids:  # type: ignore
-            vvar = self.varid_to_vvar[vvar_id]
-            defs.add(
-                Definition(
-                    atoms.VirtualVariable(vvar_id, vvar.size, vvar.category, vvar.oident),
-                    self.all_vvar_definitions[vvar_id],
-                )
-            )
-        return defs
+        sites = self.current_sites
+        defined: set[Definition[atoms.VirtualVariable, AILCodeLocation]] = set()
+        for vvar_id in self.get_vvar_ids_defined_at(loc):
+            def_ = self._definition(sites, vvar_id)
+            assert def_ is not None
+            defined.add(def_)
+        return defined
 
     def get_vvar_uses(self, obj: VirtualVariable | atoms.VirtualVariable) -> set[AILCodeLocation]:
-        if obj.varid in self.all_vvar_uses:
-            return {loc for _, loc in self.all_vvar_uses[obj.varid]}
-        return set()
+        return set(self.get_vvar_use_locs(obj.varid))
 
     def get_vvar_uses_with_expr(
         self, obj: VirtualVariable | atoms.VirtualVariable
     ) -> set[tuple[VirtualVariable | None, AILCodeLocation]]:
-        if obj.varid in self.all_vvar_uses:
-            return set(self.all_vvar_uses[obj.varid])
-        return set()
+        return set(self.get_vvar_uses_and_exprs(obj.varid))
 
     def get_tmp_uses(self, obj: atoms.Tmp, block_loc: Address) -> set[AILCodeLocation]:
         if block_loc not in self.all_tmp_uses:
@@ -481,34 +533,10 @@ def populate_model(
     scan over ``blocks``. An SRDAModel is never serialized; it is always rebuilt from an AIL graph through this
     function (via :class:`SReachingDefinitions` or directly)."""
 
-    assert not model.all_vvar_definitions and not model.all_vvar_uses, "populate_model() needs a new model"
-
-    uses_defs = UsesDefs(blocks.values())
-    # vvar definitions (function arguments included) and their explicit uses
-    phi_vvars = uses_defs.fill_model(model.varid_to_vvar, model.all_vvar_definitions, model.all_vvar_uses, func_args)
     if func_args:
         model.func_args = func_args
-
-    model.phi_vvar_ids = set(phi_vvars)
-    model.phivarid_to_varids = {}
-    for vvar_id, src_vvars in phi_vvars.items():
-        model.phivarid_to_varids_with_unknown[vvar_id] = src_vvars
-        model.phivarid_to_varids[vvar_id] = (  # type: ignore
-            {vvar_id for vvar_id in src_vvars if vvar_id is not None} if None in src_vvars else src_vvars
-        )
-
-    if fix_undefined_vvars:
-        # fix register definitions for arguments
-        undefined_vvarids = set(uses_defs.vvar_use_ids()).difference(model.all_vvar_definitions)
-        for vvar_id in undefined_vvarids:
-            uses = uses_defs.vvar_uses(vvar_id)
-            model.varid_to_vvar[vvar_id] = uses[0][0]
-            model.all_vvar_definitions[vvar_id] = AILCodeLocation.make_extern(vvar_id)
-            model.all_vvar_uses[vvar_id] = list(uses)
-
-    model.defer_loc_indexes()
-    model.uses_defs = uses_defs
-    model.current_sites = uses_defs
+    model._fix_undefined_vvars = fix_undefined_vvars  # pylint:disable=protected-access
+    model.current_sites = UsesDefs(blocks.values())
 
     if track_tmps:
         # track tmps

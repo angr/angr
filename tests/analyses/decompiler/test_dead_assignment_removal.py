@@ -10,15 +10,25 @@ import unittest
 from unittest import mock
 
 import archinfo
+import networkx
 
 import angr
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import (
+    BinaryOp,
+    BinaryOpKind,
+    Call,
+    Const,
+    Phi,
+    VirtualVariable,
+    VirtualVariableCategory,
+)
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, Return
 from angr.analyses.decompiler.ail_simplifier import AILSimplifier
 from angr.analyses.decompiler.clinic import Clinic
 from angr.analyses.s_reaching_definitions.s_rda_model import SRDAModel, populate_model
+from angr.code_location import AILCodeLocation
 from tests.common import bin_location, print_decompilation_result
 
 test_location = os.path.join(bin_location, "tests")
@@ -47,6 +57,124 @@ def _find_dead_vvars(statements):
 
     to_remove, to_keep, dead_vvar_ids = simplifier._find_dead_vvars(model, blocks, set())
     return to_remove[BLOCK_KEY], to_keep[BLOCK_KEY], dead_vvar_ids
+
+
+def _stack_vvar(varid: int, offset: int = -8) -> VirtualVariable:
+    return VirtualVariable(varid, varid, 32, VirtualVariableCategory.STACK, oident=offset)
+
+
+def _find_dead_statements(
+    statements,
+    *,
+    removed: set[int] | None = None,
+    implicit_uses: list[tuple[int, int]] | None = None,
+    retpoints: set[tuple[int, int]] | None = None,
+    remove_dead_memdefs: bool = False,
+):
+    """
+    Run AILSimplifier._find_dead_statements over a single block made of ``statements`` and check it against the
+    Python implementation. ``implicit_uses`` holds (vvar ID, statement index).
+    """
+    block = Block(BLOCK_ADDR, 1, statements=statements, idx=0)
+    blocks: dict[tuple[int, int], Block] = {BLOCK_KEY: block}
+    model = SRDAModel(None, None, archinfo.ArchAMD64())
+    populate_model(model, blocks, None)
+    for vvar_id, stmt_idx in implicit_uses or []:
+        model.add_implicit_use(vvar_id, AILCodeLocation(BLOCK_ADDR, 0, stmt_idx))
+
+    simplifier = AILSimplifier.__new__(AILSimplifier)
+    simplifier.func_graph = networkx.DiGraph()
+    simplifier.func_graph.add_node(block)
+    simplifier.blocks = {}
+    simplifier._dirty_vvar_scan_cache = {}
+    simplifier._removed_vvar_ids = removed or set()
+    simplifier._propagator_dead_vvar_ids = set()
+    simplifier._remove_dead_memdefs = remove_dead_memdefs
+    simplifier._stackarg_offset_manager = None
+
+    to_remove, to_keep, dead_vvar_ids = simplifier._find_dead_statements(model, blocks, retpoints or set())
+    expected = simplifier._find_dead_statements_py(model, blocks, retpoints or set())
+    assert (to_remove[BLOCK_KEY], to_keep[BLOCK_KEY], dead_vvar_ids) == (
+        expected[0][BLOCK_KEY],
+        expected[1][BLOCK_KEY],
+        expected[2],
+    )
+    return to_remove[BLOCK_KEY], to_keep[BLOCK_KEY], dead_vvar_ids
+
+
+class TestFindDeadStatements(unittest.TestCase):
+    def test_dead_copy_chain(self):
+        statements = [
+            Assignment(0, _vvar(1), _vvar(0), ins_addr=BLOCK_ADDR),
+            Assignment(1, _vvar(2), _vvar(1), ins_addr=BLOCK_ADDR + 1),
+            Assignment(2, _vvar(3), _vvar(0), ins_addr=BLOCK_ADDR + 2),
+            Return(3, [_vvar(3)], ins_addr=BLOCK_ADDR + 3),
+        ]
+        to_remove, to_keep, dead_vvar_ids = _find_dead_statements(statements)
+        assert to_remove == {0, 1}
+        assert to_keep == {2}
+        assert dead_vvar_ids == {1, 2}
+
+    def test_call_with_a_dead_return_value_keeps_its_arguments(self):
+        statements = [
+            Assignment(0, _vvar(1), _vvar(0), ins_addr=BLOCK_ADDR),
+            Assignment(
+                1,
+                _vvar(2),
+                Call(100, Const(101, 0x400500, 64), args=[_vvar(1)], bits=32, ins_addr=BLOCK_ADDR + 1),
+                ins_addr=BLOCK_ADDR + 1,
+            ),
+            Return(2, [], ins_addr=BLOCK_ADDR + 2),
+        ]
+        to_remove, to_keep, dead_vvar_ids = _find_dead_statements(statements)
+        assert to_remove == {1}
+        assert to_keep == {0}
+        assert dead_vvar_ids == {2}
+
+    def test_implicit_use_keeps_a_definition(self):
+        statements = [
+            Assignment(0, _vvar(1), Const(10, 1, 32), ins_addr=BLOCK_ADDR),
+            Assignment(1, _vvar(2), Const(11, 2, 32), ins_addr=BLOCK_ADDR + 1),
+            Return(2, [], ins_addr=BLOCK_ADDR + 2),
+        ]
+        to_remove, to_keep, dead_vvar_ids = _find_dead_statements(statements, implicit_uses=[(1, 2)])
+        assert to_remove == {1}
+        assert to_keep == {0}
+        assert dead_vvar_ids == {2}
+
+    def test_phi_with_a_removed_source(self):
+        phi = Phi(20, 32, [((BLOCK_ADDR - 8, 0), _vvar(7)), ((BLOCK_ADDR - 4, 0), _vvar(8))])
+        statements = [
+            Assignment(0, _vvar(1), phi, ins_addr=BLOCK_ADDR),
+            Return(1, [_vvar(1)], ins_addr=BLOCK_ADDR + 1),
+        ]
+        to_remove, to_keep, dead_vvar_ids = _find_dead_statements(statements)
+        assert not to_remove
+        assert to_keep == {0}
+        assert not dead_vvar_ids
+
+        to_remove, to_keep, dead_vvar_ids = _find_dead_statements(statements, removed={7})
+        assert to_remove == {0}
+        assert to_keep == {0}
+        assert dead_vvar_ids == {1, 7}
+
+    def test_unused_stack_vvars(self):
+        statements = [
+            Assignment(0, _stack_vvar(1), Const(10, 1, 32), ins_addr=BLOCK_ADDR),
+            Assignment(1, _stack_vvar(2), _stack_vvar(1), ins_addr=BLOCK_ADDR + 1),
+            Return(2, [], ins_addr=BLOCK_ADDR + 2),
+        ]
+        # only the copy of a stack vvar at the same offset can be removed
+        to_remove, to_keep, dead_vvar_ids = _find_dead_statements(statements)
+        assert to_remove == {1}
+        assert not to_keep
+        assert dead_vvar_ids == {2}
+
+        for result in (
+            _find_dead_statements(statements, retpoints={BLOCK_KEY}),
+            _find_dead_statements(statements, remove_dead_memdefs=True),
+        ):
+            assert result == ({0, 1}, set(), {1, 2})
 
 
 class TestDeadAssignmentRemoval(unittest.TestCase):

@@ -394,9 +394,8 @@ def is_expr_used_as_reg_base_value(stmt: Statement, expr: Expression, srda: SRDA
         return False
     if not expr.was_reg:
         return False
-    if expr.varid not in srda.phivarid_to_varids:
-        return False
-    if stmt.dst.varid not in srda.phivarid_to_varids[expr.varid]:
+    phi_sources = srda.get_phi_sources(expr.varid)
+    if phi_sources is None or stmt.dst.varid not in phi_sources:
         return False
 
     if not (isinstance(stmt.src, BinaryOp) and stmt.src.op == BinaryOpKind.Or):

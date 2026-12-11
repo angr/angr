@@ -1614,18 +1614,6 @@ class UsesDefs:
     ) -> dict[int, tuple[VirtualVariable, AILCodeLocation]]:
         """Every vvar definition. ``phi_vvars`` is filled with the source varids of each phi vvar."""
 
-    def fill_model(
-        self,
-        varid_to_vvar: dict[int, VirtualVariable],
-        definitions: dict[int, AILCodeLocation],
-        uses: dict[int, list[tuple[VirtualVariable | None, AILCodeLocation]]],
-        func_args: Iterable[VirtualVariable] | None = ...,
-    ) -> dict[int, set[int | None]]:
-        """
-        Fill the dicts of a new ``SRDAModel`` with every definition, the function arguments that are not defined
-        in the blocks (at an extern location), and the uses of both. Returns the source varids of each phi vvar.
-        """
-
     def argless_call_stmts(self) -> list[tuple[tuple[int, int], int]]:
         """``((addr, idx), stmt_idx)`` of the call statements, call assignments and call returns without ``args``."""
 
@@ -1639,16 +1627,81 @@ class UsesDefs:
         """The varids that are used, in first-use order."""
 
     def has_vvar_uses(self, varid: int) -> bool: ...
-    def with_edited_blocks(self, edited_blocks: Iterable[Block]) -> UsesDefs | None:
+    def has_vvar_def(self, varid: int) -> bool: ...
+    def vvar_def_count(self) -> int: ...
+    def vvar_def_ids(self) -> list[int]:
+        """The varids that are defined, in definition order."""
+
+    def undefined_vvar_use_ids(self) -> list[int]:
+        """The varids that are used and not defined, in first-use order."""
+
+    def vvar_def_ids_in_block(self, addr: int, idx: int) -> list[int]:
+        """The varids whose definitions are in one block."""
+
+    def vvar(self, varid: int) -> VirtualVariable | None:
+        """The vvar at the definition of one varid. None if no block defines it."""
+
+    def first_vvar_use(self, varid: int) -> VirtualVariable | None:
+        """The vvar at the first use of one varid. None if no block uses it."""
+
+    def vvar_def(self, varid: int) -> tuple[VirtualVariable, AILCodeLocation] | None:
+        """The definition of one vvar. None if no block defines it."""
+
+    def vvar_def_loc(self, varid: int) -> AILCodeLocation | None:
+        """The location of the definition of one vvar. None if no block defines it."""
+
+    def vvar_use_locs(self, varid: int) -> list[AILCodeLocation]:
+        """The locations of the uses of one vvar, in the order of ``vvar_uses``."""
+
+    def uses_at(self, addr: int, idx: int, stmt_idx: int) -> list[int]:
+        """The varids used at one statement, once per use."""
+
+    def defs_at(self, addr: int, idx: int, stmt_idx: int) -> list[int]:
+        """The varids defined at one statement."""
+
+    def phi_vvars(self, with_unknown: bool = ...) -> dict[int, set[int | None]]:
         """
-        The sites of the same blocks, with each edited block in place of the one with its ``(addr, idx)``. None if an
-        edited block is not one of the blocks.
+        The source varids of every phi vvar. None stands for an unknown source. The unknown sources are left out
+        when ``with_unknown`` is False.
+        """
+
+    def is_phi(self, varid: int) -> bool: ...
+    def phi_count(self) -> int: ...
+    def phi_ids(self) -> list[int]:
+        """The varids of the phi vvars, in the order of ``phi_vvars``."""
+
+    def phi_sources(self, varid: int, with_unknown: bool = ...) -> set[int | None] | None:
+        """
+        The source varids of one phi vvar. None if the varid is not a phi vvar. The unknown sources are left out
+        when ``with_unknown`` is False.
+        """
+
+    def with_edited_blocks(self, edited_blocks: Iterable[Block]) -> UsesDefs:
+        """
+        The sites of the same blocks, with each edited block in place of the one with its ``(addr, idx)``. Raises
+        KeyError if an edited block is not one of the blocks.
         """
 
     def cyclic_phi_and_dirty_vvars(self, dead: set[int], implicit_uses: set[int]) -> set[int]:
         """
         The vvars of every cycle of phi, dirty/ccall and call-free register assignments that nothing outside the
         cycle uses. ``dead`` holds the varids to leave out, ``implicit_uses`` those used without an expression.
+        """
+
+    def dead_statements(
+        self,
+        removed: set[int],
+        propagator_dead: set[int],
+        func_args: Iterable[VirtualVariable] | None,
+        implicit_uses: list[tuple[int, int, int, int]],
+        retpoints: set[tuple[int, int]],
+        stackarg_vvars: set[int] | None,
+        remove_dead_memdefs: bool,
+    ) -> tuple[dict[tuple[int, int], set[int]], dict[tuple[int, int], set[int]], set[int]]:
+        """
+        The statements that dead assignment removal removes and keeps, each as ``{(addr, idx): {stmt_idx}}``, and the
+        dead varids. ``implicit_uses`` holds ``(varid, block addr, block idx, stmt_idx)`` of the uses without an
+        expression. ``stackarg_vvars`` is None when there is no stack argument manager.
         """
 
     def vvar_uses(self, varid: int) -> list[tuple[VirtualVariable, AILCodeLocation]]:

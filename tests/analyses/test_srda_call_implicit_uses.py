@@ -82,6 +82,7 @@ class TestCallImplicitUses(unittest.TestCase):
         assert model.all_vvar_uses[1] == [(None, first)]
         refresh_call_implicit_uses(model, project, ADDR)
         assert model.all_vvar_uses[1] == [(None, second)]
+        assert model.implicit_uses == [(1, ADDR + 8, 0, 0)]
         assert model.canonical_form() == self._build(project, graph).canonical_form()
 
         tail.statements[0] = NoOp(7, ins_addr=ADDR + 8)
@@ -89,6 +90,8 @@ class TestCallImplicitUses(unittest.TestCase):
         refresh_call_implicit_uses(model, project, ADDR)
         assert 1 not in model.all_vvar_uses
         assert model.call_implicit_uses == []
+        assert model.implicit_uses == []
+        assert model.implicit_use_ids == set()
         assert model.canonical_form() == self._build(project, graph).canonical_form()
 
 

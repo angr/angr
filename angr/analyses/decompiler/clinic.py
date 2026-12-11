@@ -3050,8 +3050,12 @@ class Clinic(Analysis, Serializable):
         Simplify all function call statements.
         """
 
-        # Computing reaching definitions
-        rd = self._compute_reaching_definitions(func_args=func_args) if func_args is not None else None
+        # CallSiteMaker does not ask about uses, so we do not add uses of callee-saved registers at returns
+        rd = (
+            self._compute_reaching_definitions(func_args=func_args, use_callee_saved_regs_at_return=False)
+            if func_args is not None
+            else None
+        )
 
         stackarg_offset_manager = StackArgOffsetManager(self.project.arch.bits)
         removed_vvar_ids = set()
@@ -6258,15 +6262,19 @@ class Clinic(Analysis, Serializable):
                 ).with_arch(self.project.arch)
                 func.set_prototype(self.flavor, new_type, source=PrototypeSource.CALLSITE_DECOMPILER)
 
-    def _compute_reaching_definitions(self, func_args=None) -> SRDAModel:
+    def _compute_reaching_definitions(
+        self, func_args=None, use_callee_saved_regs_at_return: bool | None = None
+    ) -> SRDAModel:
         # Computing reaching definitions
         # TODO: Refactor this into a method of the upcoming AILFunctionGraph class.
+        if use_callee_saved_regs_at_return is None:
+            use_callee_saved_regs_at_return = not self._register_save_areas_removed
         return SReachingDefinitions(
             self.project,
             subject=self.function,
             func_graph=self._ail_graph,
             func_args=func_args if func_args is not None else self.func_args,
-            use_callee_saved_regs_at_return=not self._register_save_areas_removed,
+            use_callee_saved_regs_at_return=use_callee_saved_regs_at_return,
         ).model
 
     def resolve_peephole_optimizations(self) -> None:

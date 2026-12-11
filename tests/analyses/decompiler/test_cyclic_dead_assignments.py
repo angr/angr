@@ -53,7 +53,6 @@ def _cyclic_dead_vvars(
     simplifier = AILSimplifier.__new__(AILSimplifier)
     simplifier.func_graph = graph
     simplifier._dirty_vvar_scan_cache = {}
-    assert model.current_sites is not None
     result = simplifier._find_cyclic_dependent_phis_and_dirty_vvars(model, dead)
     # the Python implementation is the reference
     assert result == simplifier._find_cyclic_dependent_phis_and_dirty_vvars_py(model, dead)
@@ -143,7 +142,7 @@ class TestCyclicDeadAssignments(unittest.TestCase):
     def test_chain_with_an_implicit_use_is_kept(self):
         blocks = _loop_blocks([Return(None, [], ins_addr=EXIT)])
         model = _model(blocks)
-        model.add_vvar_use(2, None, AILCodeLocation(EXIT, 0, 0, EXIT))
+        model.add_implicit_use(2, AILCodeLocation(EXIT, 0, 0, EXIT))
         assert model.implicit_use_ids == {2}
         assert not _cyclic_dead_vvars(blocks, EDGES, model=model)
 
@@ -162,12 +161,12 @@ class TestCyclicDeadAssignments(unittest.TestCase):
         model.update_after_block_edits([exit_block])
         assert _cyclic_dead_vvars(blocks, EDGES, model=model) == {1, 2, 3}
 
-    def test_sites_are_dropped_for_an_unknown_block(self):
+    def test_an_unknown_block_is_rejected(self):
         blocks = _loop_blocks([Return(None, [], ins_addr=EXIT)])
         model = _model(blocks)
-        assert model.current_sites is not None
         unknown = Block(0x400030, 4, statements=[Return(None, [], ins_addr=0x400030)])
-        assert model.current_sites.with_edited_blocks([unknown]) is None
+        with self.assertRaises(KeyError):
+            model.current_sites.with_edited_blocks([unknown])
 
 
 if __name__ == "__main__":
