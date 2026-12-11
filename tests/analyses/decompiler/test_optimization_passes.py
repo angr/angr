@@ -26,12 +26,14 @@ from angr.ailment.expression import (
 )
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Return, Store, WeakAssignment
+from angr.analyses.decompiler import DECOMPILATION_PRESETS, Decompiler
 from angr.analyses.decompiler.optimization_passes import (
     DetermineLoadSizes,
     FlipBooleanCmp,
     ITERegionConverter,
     ReturnDeduplicator,
 )
+from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
 from angr.analyses.decompiler.structurer_nodes import ConditionNode, SequenceNode
 from tests.common import bin_location
 
@@ -335,6 +337,96 @@ class TestConditionalJumpWithNonConstTarget(unittest.TestCase):
 
     def test_return_deduplicator_skips_non_const_target(self):
         self._run_pass(ReturnDeduplicator)
+
+
+class _AddZeroToConstants(OptimizationPass):
+    """
+    Rewrite one `x = c` into `x = c + 0` in each block.
+    """
+
+    ARCHES = None
+    PLATFORMS = None
+    STAGE = OptimizationPassStage.AFTER_GLOBAL_SIMPLIFICATION
+    NAME = "Add zero to constants"
+
+    rewritten = 0
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.analyze()
+
+    def _check(self):
+        return True, None
+
+    def _analyze(self, cache=None):
+        for block in list(self._graph):
+            for idx, stmt in enumerate(block.statements):
+                if isinstance(stmt, Assignment) and isinstance(stmt.src, Const) and stmt.src.is_int:
+                    zero = Const(self.manager.next_atom(), 0, stmt.src.bits)
+                    src = BinaryOp(
+                        self.manager.next_atom(), BinaryOpKind.Add, [stmt.src, zero], bits=stmt.src.bits, **stmt.tags
+                    )
+                    new_block = block.copy()
+                    new_block.statements[idx] = Assignment(stmt.idx, stmt.dst, src, **stmt.tags)
+                    self._update_block(block, new_block)
+                    type(self).rewritten += 1
+                    break
+        if type(self).rewritten:
+            self.out_graph = self._graph
+
+
+class _RecordAdditions(OptimizationPass):
+    """
+    Record every assignment whose source is an addition.
+    """
+
+    ARCHES = None
+    PLATFORMS = None
+    STAGE = OptimizationPassStage.AFTER_GLOBAL_SIMPLIFICATION
+    NAME = "Record additions"
+
+    additions: list[str] = []
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.analyze()
+
+    def _check(self):
+        return True, None
+
+    def _analyze(self, cache=None):
+        for block in self._graph:
+            for stmt in block.statements:
+                if (
+                    isinstance(stmt, Assignment)
+                    and isinstance(stmt.src, BinaryOp)
+                    and stmt.src.op == BinaryOpKind.Add
+                    and isinstance(stmt.src.operands[0], Const)
+                ):
+                    type(self).additions.append(str(stmt))
+
+
+class TestBlocksAreSimplifiedAfterOptimizationPasses(unittest.TestCase):
+    """
+    Clinic simplifies the blocks that an optimization pass rewrote before it runs the next optimization pass.
+    """
+
+    def test_rewritten_blocks_are_simplified_before_the_next_pass(self):
+        proj = angr.Project(os.path.join(bin_location, "tests", "x86_64", "fauxware"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        passes = [
+            *DECOMPILATION_PRESETS["default"].get_optimization_passes(proj.arch, proj.simos.name),
+            _AddZeroToConstants,
+            _RecordAdditions,
+        ]
+        _AddZeroToConstants.rewritten = 0
+        _RecordAdditions.additions = []
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(
+            proj.kb.functions["authenticate"], cfg=cfg.model, optimization_passes=passes
+        )
+        assert dec.codegen is not None and dec.codegen.text is not None
+        assert _AddZeroToConstants.rewritten > 0
+        assert not _RecordAdditions.additions
 
 
 if __name__ == "__main__":
