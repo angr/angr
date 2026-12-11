@@ -140,6 +140,41 @@ class TestVariableUnification(unittest.TestCase):
         result = _unify_and_check(vm, interference)
         assert len(set(result.values())) == 3, f"All should be separate: {result}"
 
+    def test_merged_class_keeps_interference_of_members(self):
+        """a and b unify first. c interferes with b only, so c must stay out of the class that d later joins."""
+        vm = _make_vm()
+        _add_stack_var(vm, -8, 8, "is_0", vvar_id=10)
+        _add_stack_var(vm, -8, 8, "is_1", vvar_id=11)
+        _add_stack_var(vm, -8, 8, "is_2", vvar_id=12)
+        _add_stack_var(vm, -8, 8, "is_3", vvar_id=13)
+
+        interference = networkx.Graph()
+        interference.add_nodes_from([10, 11, 12, 13])
+        interference.add_edge(11, 12)  # b <-> c
+
+        result = _unify_and_check(vm, interference)
+        assert result["is_0"] == result["is_1"] == result["is_3"], f"a, b and d should be unified: {result}"
+        assert result["is_2"] != result["is_0"], f"c interferes with the class of b: {result}"
+
+    def test_interference_through_phi_class(self):
+        """a and its phi variable p share a class. b interferes with p only, so b must not unify with a."""
+        vm = _make_vm()
+        _add_stack_var(vm, -8, 8, "is_0", vvar_id=10)
+        _add_stack_var(vm, -8, 8, "is_1", vvar_id=11)
+        var_a = next(v for v in vm._variables if v.ident == "is_0")
+        phi = SimStackVariable(-8, 8, ident="is_2", region=vm.func_addr, base="bp")
+        vm._phi_variables[phi] = {var_a}
+        vm._variable_to_vvarids[phi] = {12}
+
+        interference = networkx.Graph()
+        interference.add_nodes_from([10, 11, 12])
+        interference.add_edge(11, 12)  # b <-> p
+
+        vm.unify_variables(interference)
+        assert vm.unified_variable(var_a) is vm.unified_variable(phi)
+        var_b = next(v for v in vm._variables if v.ident == "is_1")
+        assert vm.unified_variable(var_b) is not vm.unified_variable(var_a)
+
 
 if __name__ == "__main__":
     unittest.main()
