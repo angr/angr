@@ -24,8 +24,10 @@ from angr.ailment.expression import (
     Convert,
     Expression,
     Extract,
+    FunctionLikeMacro,
     Insert,
     Load,
+    Macro,
     Reinterpret,
     Tmp,
     UnaryOp,
@@ -37,6 +39,7 @@ from angr.ailment.expression import (
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, ConditionalJump, Store
 from angr.analyses.decompiler.ccall_rewriters import CCALL_REWRITERS, X86CCallRewriter
+from angr.analyses.decompiler.optimization_passes.fp_negation import FpNegation, _expr_subexprs, _stmt_subexprs
 from angr.analyses.decompiler.peephole_optimizations import SimplifyMaskedInsert, X87CmpF
 from angr.analyses.decompiler.peephole_optimizations.bitwise_inserts import SimplifyBitwiseInserts
 from angr.analyses.decompiler.peephole_optimizations.coalesce_adjacent_shrs import CoalesceAdjacentShiftRights
@@ -250,6 +253,31 @@ class TestRemoveRedundantConversions(unittest.TestCase):
 # pass (post variable-recovery, type-aware) rather than a peephole, so its
 # behavior is covered by the end-to-end negate_* cases in test_fp.py.
 # ======================================================================
+
+
+class TestFpNegationSubexprs(unittest.TestCase):
+    def test_nested_unary_exprs_are_visited_once(self):
+        depth = 64
+        expr: Expression = VirtualVariable(0, 10, 64, category=VirtualVariableCategory.REGISTER, oident=16)
+        for i in range(1, depth + 1):
+            expr = UnaryOp(i, UnaryOpKind.Not, expr, bits=64) if i % 2 == 0 else Convert(i, 64, 64, False, expr)
+        dst = VirtualVariable(depth + 1, 11, 64, category=VirtualVariableCategory.REGISTER, oident=24)
+        stmt = Assignment(depth + 2, dst, expr, ins_addr=0x400000)
+
+        visited = 0
+        stack = list(_stmt_subexprs(stmt))
+        while stack:
+            visited += 1
+            stack.extend(_expr_subexprs(stack.pop()))
+        assert visited == depth + 1
+
+        block = Block(0x400000, 1, statements=[stmt])
+        assert FpNegation._block_has_sign_xor(block) is False
+
+    def test_macros(self):
+        macro = Macro(1, "M", bits=64)
+        assert tuple(_expr_subexprs(macro)) == ()
+        assert tuple(_expr_subexprs(FunctionLikeMacro(2, "F", [macro], bits=64))) == (macro,)
 
 
 # ======================================================================
