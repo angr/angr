@@ -34,6 +34,8 @@ def makeFunction(function_manager, function_address, function_name):
 
 
 class MockFunctionManager:
+    tracks_x87_facts = False
+
     def __init__(self):
         self.callgraph = networkx.MultiDiGraph()
         self._function_map = {}

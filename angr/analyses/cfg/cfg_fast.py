@@ -1022,6 +1022,10 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         # constant-folded at lift time and consumed in _create_jobs without invoking indirect jump resolvers
         self._fold_ro_const_loads = False
 
+        # instruction addresses of the blocks that use the x87 register stack
+        self._x87_insn_addrs: set[int] = set()
+        self._has_input_model = model is not None
+
         self._initial_state = None
         self._next_addr: int | None = None
 
@@ -3058,6 +3062,35 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 key_func_addrs.add(func_addr)
                 changed = True
 
+    def _record_x87_block(self, irsb: pyvex.IRSB | PcodeIRSB | None) -> None:
+        if isinstance(irsb, pyvex.IRSB) and irsb.uses_x87_stack:
+            self._x87_insn_addrs.update(irsb.instruction_addresses)
+
+    def _mark_x87_functions(self) -> None:
+        """
+        Set `uses_x87_stack` in the info of each function. It is True when a block of the function reads or updates
+        the x87 register stack.
+        """
+        if "ftop" not in self.project.arch.registers:
+            return
+
+        x87_func_addrs: set[int] = set()
+        for insn_addr in self._x87_insn_addrs:
+            node = self.model.get_any_node(insn_addr, force_fastpath=True)
+            if node is not None and node.function_address is not None:
+                x87_func_addrs.add(node.function_address)
+
+        for func in self.functions.values():
+            # the scan results came with the info of the functions that we have rebuilt
+            func.info.pop("x87_ret_ftops", None)
+            if func.addr in x87_func_addrs:
+                func.info["uses_x87_stack"] = True
+            elif not self._has_input_model:
+                func.info["uses_x87_stack"] = False
+            else:
+                # we did not lift the blocks that came with the input model
+                func.info.pop("uses_x87_stack", None)
+
     def _post_analysis(self):
         self.stage = "Analysis (Stage 2)"
 
@@ -3124,6 +3157,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         # Revisit all edges and rebuild all functions to correctly handle returning/non-returning functions.
         self.make_functions()
         self._calculate_progress_and_notify(skip_percentage=True)
+
+        self._mark_x87_functions()
 
         # make_functions() built a brand new function manager, so the Go verdicts must be re-applied
         # before the returning fixpoint runs over it.
@@ -6420,6 +6455,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     initial_regs=initial_regs,
                 )
                 irsb = lifted_block.vex_nostmt  # may raise SimTranslationError
+                self._record_x87_block(irsb)
             except SimTranslationError:
                 nodecode = True
 
@@ -6465,6 +6501,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                             initial_regs=initial_regs,
                         )
                         irsb = lifted_block.vex_nostmt
+                        self._record_x87_block(irsb)
                     except SimTranslationError:
                         nodecode = True
 
