@@ -88,6 +88,14 @@ class TestSwitchInLoopStructuring(unittest.TestCase):
         # the default case falls through into the whitespace-skipping case: emitted last, it needs an explicit jump
         assert "goto LABEL_408d5f;" in text and "LABEL_408d5f:" in text
 
+    def test_cronie_parse_args_getopt_loop(self):
+        # the structurer inserts condition and continue nodes next to blocks of a MultiNode: they must not go into it,
+        # or rebuilding the MultiNode reads idx from a ConditionNode and the function gets no code
+        bin_path = os.path.join(test_location, "x86_64", "decbench_cronie_crond_O2_noinline_stripped")
+        text = _decompile(bin_path, 0x404F50, 0xFC)
+        assert '"hnfpsiPx:m:cV"' in text
+        assert "switch (" in text
+
 
 if __name__ == "__main__":
     unittest.main()
