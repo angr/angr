@@ -20,14 +20,17 @@ from angr.ailment.expression import (
     Load,
     Phi,
     Register,
+    StackBaseOffset,
     UnaryOp,
     UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Return, SideEffectStatement, Store
+from angr.analyses.calling_convention.utils import CALLSITE_PASSTHROUGH_LABEL
 from angr.errors import AngrVariableRecoveryError
 from angr.knowledge_plugins.variables.variable_access import VariableAccessSort
+from angr.sim_type import SimTypeFunction, SimTypeInt, SimTypePointer
 from angr.sim_variable import SimMemoryVariable, SimRegisterVariable, SimStackVariable
 from tests.common import bin_location
 
@@ -46,7 +49,7 @@ def const(value: int, bits: int = 64) -> Const:
     return Const(None, value, bits)
 
 
-def recover(blocks: list[Block], edges: list[tuple[int, int]], legacy: bool = False):
+def recover(blocks: list[Block], edges: list[tuple[int, int]], legacy: bool = False, **kwargs):
     proj = angr.load_shellcode(b"\x90" * 0x100, arch="AMD64", load_address=BASE)
     graph = networkx.DiGraph()
     graph.add_nodes_from(blocks)
@@ -56,7 +59,7 @@ def recover(blocks: list[Block], edges: list[tuple[int, int]], legacy: bool = Fa
     if legacy:
         vr = proj.analyses.VariableRecoveryFast(func, func_graph=graph, entry_node_addr=BASE)
     else:
-        vr = proj.analyses.VariableRecoverySSA(func, func_graph=graph, entry_node_addr=BASE)
+        vr = proj.analyses.VariableRecoverySSA(func, func_graph=graph, entry_node_addr=BASE, **kwargs)
     return vr, vr.variable_manager[BASE]
 
 
@@ -446,6 +449,179 @@ class TestTypeConstraints(unittest.TestCase):
         vr.project.analyses.VariableRecoverySSA(vr.function, func_graph=vr.func_graph, entry_node_addr=BASE)
         assert set(manager.get_variables()) == variables
         assert variable_of(manager, blocks[0], 0, v0) is first
+
+    def test_widening_product_has_its_own_integer_type(self):
+        v0, v1, v2 = reg_vvar(0, 72), reg_vvar(1, 24), reg_vvar(2, 16, bits=128)
+        blocks = [
+            Block(
+                BASE,
+                1,
+                statements=[
+                    Assignment(0, v2, BinaryOp(None, BinaryOpKind.Mull, [v0, v1], bits=128)),
+                    Return(1, [Convert(None, 128, 64, False, v2)]),
+                ],
+            )
+        ]
+        vr, _ = recover(blocks, [])
+        assert type_constraints_of(vr) == [
+            "int128 <: tv_400000_03",
+            "tv_400000_01 <: uint64",
+            "tv_400000_02 <: uint64",
+            "tv_400000_03 <: int128",
+        ]
+
+    def test_int80_stack_variable_is_not_a_long_double(self):
+        for tags, is_float in (({"int80": True}, False), ({}, True)):
+            s0 = VirtualVariable(None, 0, 80, VirtualVariableCategory.STACK, oident=-0x20, **tags)
+            blocks = [
+                Block(
+                    BASE,
+                    1,
+                    statements=[
+                        Assignment(0, s0, Const(None, 5, 80)),
+                        Assignment(1, reg_vvar(1), Convert(None, 80, 64, False, s0)),
+                        Return(2, []),
+                    ],
+                )
+            ]
+            vr, _ = recover(blocks, [])
+            assert any("float80" in c for c in type_constraints_of(vr)) is is_float
+
+    def test_callsite_passthrough_argument_gets_no_type_constraint(self):
+        for label, count in ((CALLSITE_PASSTHROUGH_LABEL, 1), (None, 2)):
+            proj = angr.load_shellcode(b"\x90" * 0x100, arch="AMD64", load_address=BASE)
+            callee = proj.kb.functions.function(addr=BASE + 0x80, name="callee", create=True)
+            assert callee is not None
+            args = [SimTypePointer(SimTypeInt()), SimTypePointer(SimTypeInt(), label=label)]
+            callee.prototype = SimTypeFunction(args, SimTypeInt()).with_arch(proj.arch)
+            v0, v1 = reg_vvar(0, 72), reg_vvar(1, 64)
+            block = Block(
+                BASE,
+                1,
+                statements=[
+                    Assignment(0, v0, const(0)),
+                    Assignment(1, v1, const(0)),
+                    SideEffectStatement(2, Call(None, const(BASE + 0x80), args=[v0, v1], bits=64)),
+                    Return(3, []),
+                ],
+            )
+            graph = networkx.DiGraph()
+            graph.add_node(block)
+            func = proj.kb.functions.function(addr=BASE, name="dummy", create=True)
+            vr = proj.analyses.VariableRecoverySSA(func, func_graph=graph, entry_node_addr=BASE)
+            assert sum("ptr64" in c for c in type_constraints_of(vr)) == count
+
+    def test_scanf_conversion_argument_points_to_one_object(self):
+        code = b"\x90" * 0x90 + b"%d %s\x00" + b"\x90" * 0x20
+        s0, s1 = stack_vvar(0, -0x20, bits=32), stack_vvar(1, -0x40)
+        refs = [UnaryOp(None, UnaryOpKind.Reference, s, bits=64) for s in (s0, s1)]
+        proj = angr.load_shellcode(code, arch="AMD64", load_address=BASE)
+        proj.kb.functions.function(addr=BASE + 0x80, name="scanf", create=True)
+        block = Block(
+            BASE,
+            1,
+            statements=[
+                Assignment(0, s0, Const(None, 0, 32)),
+                Assignment(1, s1, const(0)),
+                SideEffectStatement(2, Call(None, const(BASE + 0x80), args=[const(BASE + 0x90), *refs], bits=64)),
+                Return(3, []),
+            ],
+        )
+        graph = networkx.DiGraph()
+        graph.add_node(block)
+        func = proj.kb.functions.function(addr=BASE, name="dummy", create=True)
+        vr = proj.analyses.VariableRecoverySSA(func, func_graph=graph, entry_node_addr=BASE)
+        pointers = [c.split(" <: ")[1] for c in type_constraints_of(vr) if "<: ptr64" in c]
+        assert pointers == ["ptr64(sint32[1])", "ptr64(sint8)"]
+
+
+class TestVariables(unittest.TestCase):
+    def test_temporary_shared_by_vvars_of_different_sizes_has_the_widest_size(self):
+        t0 = VirtualVariable(None, 0, 32, VirtualVariableCategory.TMP, oident=5)
+        blocks = [Block(BASE, 1, statements=[Assignment(0, t0, Const(None, 1, 32)), Return(1, [])])]
+        _, manager = recover(blocks, [], vvar_sizes={0: 8})
+        assert variable_of(manager, blocks[0], 0, t0).size == 8
+
+        _, manager = recover(blocks, [])
+        assert variable_of(manager, blocks[0], 0, t0).size == 4
+
+    def test_stack_version_defined_by_a_call_keeps_the_variable(self):
+        s0, s1 = stack_vvar(0, -0x20), stack_vvar(1, -0x20)
+        v2, v3 = reg_vvar(2), reg_vvar(3)
+        ref = UnaryOp(None, UnaryOpKind.Reference, s0, bits=64)
+        blocks = [
+            Block(
+                BASE,
+                1,
+                statements=[
+                    Assignment(0, s0, const(0)),
+                    SideEffectStatement(
+                        1,
+                        Call(None, const(BASE + 0x80), args=[ref], bits=64),
+                        ret_expr=v2,
+                        clobber_stack_defs=[1, -0x20, 64],
+                        clobber_stack_reads=[0],
+                    ),
+                    Assignment(2, v3, s1),
+                    Return(3, [v3]),
+                ],
+            )
+        ]
+        _, manager = recover(blocks, [])
+        var = variable_of(manager, blocks[0], 0, s0)
+        assert variable_of(manager, blocks[0], 2, s1) is var
+        assert manager._vvarid_to_variable[1] is var
+        assert len(manager.get_variables(sort="stack")) == 2
+
+    def test_stack_address_records_the_offset_into_the_covering_variable(self):
+        s0 = stack_vvar(0, -0x20, bits=128)
+        v1 = reg_vvar(1)
+        addr = StackBaseOffset(None, 64, -0x18)
+        blocks = [
+            Block(
+                BASE,
+                1,
+                statements=[Assignment(0, s0, Const(None, 0, 128)), Assignment(1, v1, addr), Return(2, [v1])],
+            )
+        ]
+        _, manager = recover(blocks, [])
+        var = variable_of(manager, blocks[0], 0, s0)
+        assert (var, 8) in manager.find_variables_by_stmt(BASE, 1, "memory", block_idx=blocks[0].idx)
+
+    @staticmethod
+    def _recover_references(*ref_offsets: int):
+        # part = 1; wide = 2; reg = &a, or reg = &a == &b
+        part, wide = stack_vvar(1, -0x28, bits=32), stack_vvar(2, -0x30, bits=128)
+        operands = [
+            stack_vvar(1, -0x28, bits=32) if offset == -0x28 else stack_vvar(2, -0x30, bits=128)
+            for offset in ref_offsets
+        ]
+        refs = [UnaryOp(None, UnaryOpKind.Reference, operand, bits=64) for operand in operands]
+        src = refs[0] if len(refs) == 1 else BinaryOp(None, BinaryOpKind.CmpEQ, refs, bits=1)
+        block = Block(
+            BASE,
+            1,
+            statements=[
+                Assignment(0, part, Const(None, 1, 32)),
+                Assignment(1, wide, Const(None, 2, 128)),
+                Assignment(2, reg_vvar(3, bits=src.bits), src),
+            ],
+        )
+        _, manager = recover([block], [], unify_variables=False)
+        wide_var = variable_of(manager, block, 1, wide)
+        return wide_var, [manager.find_variables_by_atom(block.addr, 2, o, block_idx=block.idx) for o in operands]
+
+    def test_address_inside_a_wider_variable_keeps_its_offset(self):
+        wide_var, linked = self._recover_references(-0x28)
+        assert linked == [{(wide_var, 8)}]
+
+    def test_address_of_a_variable_has_no_offset(self):
+        wide_var, linked = self._recover_references(-0x30)
+        assert linked == [{(wide_var, None)}]
+
+    def test_offset_of_another_address_in_the_statement_is_not_reused(self):
+        wide_var, linked = self._recover_references(-0x28, -0x30)
+        assert linked == [{(wide_var, 8)}, {(wide_var, None)}]
 
 
 class TestBinaries(unittest.TestCase):

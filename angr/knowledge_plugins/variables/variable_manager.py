@@ -1679,10 +1679,17 @@ class VariableManagerInternal(Serializable):
                         if (
                             slot_vvars
                             and v1.size == v2.size
-                            and not class_sets(class1)[0].isdisjoint(slot_vvars)
-                            and not class_sets(class2)[0].isdisjoint(slot_vvars)
+                            and not vvarids_of_class(v1, interference)[0].isdisjoint(slot_vvars)
+                            and not vvarids_of_class(v2, interference)[0].isdisjoint(slot_vvars)
                         ):
                             # both variables are the slot as memory reads the slot, so we unify them
+                            if congruence_classes[v1] is not congruence_classes[v2]:
+                                ids1, interfering_ids1 = vvarids_of_class(v1, interference)
+                                ids2, interfering_ids2 = vvarids_of_class(v2, interference)
+                                ids1 |= ids2
+                                interfering_ids1 |= interfering_ids2
+                                for member in congruence_classes[v2]:
+                                    class_vvarids[member] = ids1, interfering_ids1
                             unify(v1, v2)
                             continue
                         # we must not merge interfering variables

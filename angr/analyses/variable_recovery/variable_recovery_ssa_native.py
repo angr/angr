@@ -2,13 +2,15 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from angr.ailment.expression import VirtualVariable, VirtualVariableCategory
+from angr.analyses.calling_convention.utils import CALLSITE_PASSTHROUGH_LABEL
 from angr.analyses.typehoon import typeconsts, typevars
 from angr.analyses.typehoon.typevars import DerivedTypeVariable, TypeVariable
-from angr.code_location import CodeLocation
+from angr.code_location import CodeLocation, ExternalCodeLocation
 from angr.errors import AngrVariableRecoveryError
 from angr.knowledge_plugins.variables.variable_access import VariableAccessSort
 from angr.rustylib.variable_recovery_ssa import ConstraintKind, LabelTag, TypeTag
-from angr.sim_type import SimTypeBottom, SimTypePointer
+from angr.sim_type import SimTypeArray, SimTypeBottom, SimTypePointer
 from angr.sim_variable import (
     SimComboRegisterVariable,
     SimConstantVariable,
@@ -176,6 +178,11 @@ class VariableRecoverySSANativeSupport:
                 _, var, block_addr, block_idx, stmt_idx, atom_hash = op
                 loc = CodeLocation(block_addr, stmt_idx, block_idx=block_idx)
                 manager.remove_variable_by_atom_hash(loc, var, atom_hash)
+            elif code == 8:
+                # a stack virtual variable that a call defines
+                _, var, offset, varid, stack_offset, bits = op
+                cvvar = VirtualVariable(None, varid, bits, VirtualVariableCategory.STACK, oident=stack_offset)
+                manager.record_variable(ExternalCodeLocation(), var, offset, atom=cvvar)
             else:
                 manager._phi_variables.setdefault(op[1], set()).add(op[2])
 
@@ -298,9 +305,13 @@ class VariableRecoverySSANativeSupport:
     def arg_info(self, prototype, libname: str | None, arg_idx: int):
         """
         :return:    The type of a parameter, whether the type is a pointer and a typed pointer, the lifted type, and the
-                    pointed-to struct of the lifted type with its size and whether it is a C++ class.
+                    pointed-to struct of the lifted type with its size and whether it is a C++ class. None for a
+                    parameter that gets no type constraint.
         """
         arg_type = prototype.args[arg_idx]
+        if arg_type.label == CALLSITE_PASSTHROUGH_LABEL:
+            # the call site did not set this register, so we ignore the type of the register
+            return None
         if libname:
             arg_type = dereference_simtype_by_lib(arg_type, libname)
         flags = 0
@@ -327,7 +338,12 @@ class VariableRecoverySSANativeSupport:
         typed_args = format_string_arg_types(self._project, func_name, arg_values)
         if not typed_args:
             return None
-        types = [ty for ty, _ in typed_args]
+        # C11 6.5.6p7 treats a pointer to one object as a pointer to an array of length one. The explicit length
+        # keeps the pointee from growing into an array that fills its stack slot.
+        types = [
+            ty if obj_ty is None else SimTypePointer(SimTypeArray(obj_ty, length=1)).with_arch(self._arch)
+            for ty, obj_ty in typed_args
+        ]
         if prototype is not None and prototype.variadic:
             return len(prototype.args), types
         for idx, value in enumerate(arg_values):

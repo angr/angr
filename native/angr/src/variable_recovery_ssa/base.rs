@@ -63,11 +63,12 @@ impl<'py> Engine<'py> {
             mgr = Mgr::Func;
             let stack_offset = self.stack_offset(data);
             let mut variable = None;
-            for (cand, off) in self.find_by_stmt(true)? {
+            for (cand, _) in self.find_by_stmt(true)? {
                 if let VarKind::Stack(o) = self.var_kind(cand)
                     && Some(o) == stack_offset
                 {
-                    existing.push((cand, off.unwrap_or(0)));
+                    // the recorded offset may belong to another address in this statement
+                    existing.push((cand, 0));
                 }
             }
             if let Some((v, _)) = existing.first() {
@@ -78,9 +79,16 @@ impl<'py> Engine<'py> {
                 let variable = match variable {
                     Some(v) => v,
                     None => {
-                        for (var_stack_offset, var) in
+                        for (mut var_stack_offset, var) in
                             self.stack_variables_at(stack_offset, 1).unwrap_or_default()
                         {
+                            if let VarKind::Stack(o) = self.var_kind(var)
+                                && 0 <= stack_offset - o
+                                && stack_offset - o < self.var_size(var)
+                            {
+                                // the annotation is the offset of the stored value, so we recompute it
+                                var_stack_offset = stack_offset - o;
+                            }
                             existing.push((var, var_stack_offset));
                         }
                         if existing.is_empty() {
@@ -134,11 +142,12 @@ impl<'py> Engine<'py> {
         if self.is_stack_address(data) {
             mgr = Mgr::Func;
             let stack_offset = self.stack_offset(data);
-            for (cand, off) in self.find_by_stmt(true)? {
+            for (cand, _) in self.find_by_stmt(true)? {
                 if let VarKind::Stack(o) = self.var_kind(cand)
                     && Some(o) == stack_offset
                 {
-                    existing.push((cand, off.unwrap_or(0)));
+                    // the recorded offset may belong to another address in this statement
+                    existing.push((cand, 0));
                 }
             }
         } else if let Some(addr) = self.global_address(data)? {
@@ -296,9 +305,13 @@ impl<'py> Engine<'py> {
                 *v
             }
             None => {
+                // we use the widest size of the vvars that share this variable
+                let size = vvar
+                    .size()
+                    .max(self.vvar_sizes.get(&vvar_id).copied().unwrap_or(0));
                 if vvar.was_reg() {
                     let reg = vvar.reg_offset()?;
-                    let v = self.new_register_var(reg, vvar.size())?;
+                    let v = self.new_register_var(reg, size)?;
                     self.fm_add_variable(1, reg, v)?;
                     v
                 } else if vvar.was_stack() {
@@ -332,7 +345,7 @@ impl<'py> Engine<'py> {
                             );
                         }
                     };
-                    self.new_register_var(4096 + tmp_idx, vvar.size())?
+                    self.new_register_var(4096 + tmp_idx, size)?
                 } else if vvar.was_combo_reg() {
                     self.new_combo_var(vvar.reg_offsets()?, vvar.size())?
                 } else {

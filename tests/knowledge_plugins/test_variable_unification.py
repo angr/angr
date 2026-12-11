@@ -311,6 +311,19 @@ class TestVariableUnification(unittest.TestCase):
             assert unified is not None
             assert result["is_0"] == unified.ident != result["is_1"], result
 
+    def test_slot_bound_variables_of_one_slot_are_unified(self):
+        # both variables hold a vvar that is read as the memory of the slot, so interference does not keep them apart
+        vm = _make_vm()
+        _add_stack_var(vm, -8, 8, "is_0", vvar_id=10)
+        _add_stack_var(vm, -8, 8, "is_1", vvar_id=11)
+        _add_stack_var(vm, -8, 8, "is_2", vvar_id=12)
+        interference = networkx.Graph()
+        interference.add_edges_from([(10, 11), (11, 12)])
+        vm.unify_variables(interference, slot_vvars={10, 11})
+        unified = {v.ident: vm.unified_variable(v) for v in vm._variables}
+        assert unified["is_0"] is unified["is_1"]
+        assert unified["is_2"] is not unified["is_1"]
+
     def test_matches_pairwise_reference(self):
         """Random offsets, multi-vvar variables, phi variables and duplicate idents give the pairwise result."""
         for seed in range(30):

@@ -65,6 +65,7 @@ def run(
     counters: tuple[int, int, int],
     tv_counter: int,
     records: list[tuple[int, int, int | None, Any, int | None]],
+    vvar_sizes: dict[int, int],
 ) -> tuple[Any, ...]:
     """
     Run the native engine of VariableRecoverySSA on the blocks of a function.
@@ -76,5 +77,7 @@ def run(
         reaches the block.
     :param records: The variables that the variable manager of the function already has at statements. Each record has
         the index of the block, the index of the statement, the hash of the atom, the variable and the offset.
+    :param vvar_sizes: A dict of mapped virtual variable IDs -> the widest sizes of the register or temporary
+        variables whose virtual variables differ in size.
     :return: The encoded type variables and type constraints for `VariableRecoverySSANativeSupport.apply_results`.
     """

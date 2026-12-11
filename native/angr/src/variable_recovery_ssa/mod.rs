@@ -261,6 +261,8 @@ impl<'py> Engine<'py> {
 /// :param records:     The variables that the variable manager of the function already has at statements. Each record
 ///                     has the index of the block, the index of the statement, the hash of the atom, the variable and
 ///                     the offset.
+/// :param vvar_sizes:  A dict of mapped virtual variable IDs -> the widest sizes of the register or temporary
+///                     variables whose virtual variables differ in size.
 #[pyfunction]
 #[expect(clippy::too_many_arguments, clippy::type_complexity)]
 fn run<'py>(
@@ -292,6 +294,7 @@ fn run<'py>(
     counters: (u32, u32, u32),
     tv_counter: u32,
     records: Vec<(usize, usize, Option<u32>, Bound<'py, PyAny>, Option<i64>)>,
+    vvar_sizes: HashMap<i64, i64>,
 ) -> PyResult<Bound<'py, PyTuple>> {
     let cfg = Config {
         bits: config.1,
@@ -336,6 +339,8 @@ fn run<'py>(
         counters,
         tv_counter,
     )?;
+
+    engine.vvar_sizes = vvar_sizes.into_iter().collect();
 
     // TODO: This is unnecessary once we port VariableManagerInternal into Rust.
     for (block, stmt_idx, atom_hash, var, offset) in &records {

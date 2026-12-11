@@ -40,6 +40,8 @@ class VariableRecoverySSA(VariableRecoveryBase):
     :param func:            The function to recover variables for.
     :param func_graph:      The AIL graph of the function. The graph must be in SSA form.
     :param flavor:          The decompilation flavor. Only `"rust"` lifts types through the Rust type translator.
+    :param vvar_sizes:      A dict of mapped virtual variable IDs -> the widest sizes of the register or temporary
+                            variables whose virtual variables differ in size.
     """
 
     def __init__(
@@ -57,6 +59,7 @@ class VariableRecoverySSA(VariableRecoveryBase):
         variable_map=None,
         flavor: str | None = None,
         multi_value_returns: bool = False,
+        vvar_sizes: dict[int, int] | None = None,
     ):
         self._variable_map = variable_map
         if not isinstance(func, Function):
@@ -102,13 +105,14 @@ class VariableRecoverySSA(VariableRecoveryBase):
         self.ret_val_size = None
         self.stack_offset_typevars: dict[int, TypeVariable] = {}
 
-        self._analyze(func_graph, stack_region_vars, multi_value_returns)
+        self._analyze(func_graph, stack_region_vars, multi_value_returns, vvar_sizes)
 
     def _analyze(
         self,
         func_graph: networkx.DiGraph[ailment.Block],
         stack_region_vars: dict[int, tuple[SimStackVariable, int]] | None,
         multi_value_returns: bool,
+        vvar_sizes: dict[int, int] | None,
     ) -> None:
         arch = self.project.arch
         blocks, revisited = self._traversal_order(func_graph)
@@ -193,6 +197,7 @@ class VariableRecoverySSA(VariableRecoveryBase):
             (counters["register"], counters["stack"], counters["constant"]),
             self.tv_manager._counter,
             records,
+            vvar_sizes or {},
         )
         support.apply_results(results)
         self._post_analysis()
@@ -208,8 +213,15 @@ class VariableRecoverySSA(VariableRecoveryBase):
             entry = next(
                 (block for block in func_graph if block.addr == entry_addr[0] and block.idx == entry_addr[1]), None
             )
+            if entry is None:
+                # a graph-rewriting pass may replace the entry block with a block of a different idx, so we fall
+                # back to matching the address alone
+                entry = next((block for block in func_graph if block.addr == entry_addr[0]), None)
         if entry is None:
-            return set(func_graph)
+            roots = [block for block in func_graph if func_graph.in_degree(block) == 0]
+            if len(roots) != 1:
+                return set(func_graph)
+            entry = roots[0]
         reachable = networkx.descendants(func_graph, entry)
         reachable.add(entry)
         return reachable

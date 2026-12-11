@@ -89,6 +89,22 @@ fn tag_truthy(tags: &Tags, key: &str) -> bool {
     }
 }
 
+/// Read a tag that holds a list of integers. The list is empty when the tag is absent or falsy.
+fn tag_int_list(py: Python<'_>, tags: &Tags, key: &str) -> PyResult<Vec<i64>> {
+    Ok(match tag(tags, key) {
+        Some(TagExtra::IntList(v)) => v.clone(),
+        Some(TagExtra::Opaque(o)) => {
+            let o = o.bind(py);
+            if o.is_truthy()? {
+                o.extract::<Vec<i64>>()?
+            } else {
+                Vec::new()
+            }
+        }
+        _ => Vec::new(),
+    })
+}
+
 fn tag_str<'a>(tags: &'a Tags, key: &str) -> Option<&'a str> {
     match tag(tags, key) {
         Some(TagExtra::Str(s)) => Some(s.as_str()),
@@ -276,6 +292,50 @@ impl<'py> Engine<'py> {
     }
 
     fn stmt(&mut self, s: &AilStatement) -> PyResult<()> {
+        self.stmt_inner(s)?;
+        let tags = &s.header.tags;
+        if tag(tags, "clobber_stack_defs").is_some() {
+            // a call that may write escaped stack variables defines new versions of these variables
+            let defs = tag_int_list(self.py, tags, "clobber_stack_defs")?;
+            let reads = tag_int_list(self.py, tags, "clobber_stack_reads")?;
+            for def in defs.chunks_exact(3) {
+                self.assign_clobbered_stack_vvar(def[0], def[1], def[2], &reads)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The call writes the variable that the ended version names, so the new version takes the value and the
+    /// variable of the ended version. A version without a variable stays so until its first use.
+    fn assign_clobbered_stack_vvar(
+        &mut self,
+        varid: i64,
+        stack_offset: i64,
+        bits: i64,
+        reads: &[i64],
+    ) -> PyResult<()> {
+        for read_id in reads {
+            let read_id = self.mapped_vvarid(*read_id).unwrap_or(*read_id);
+            let Some(value) = self.vvar_region.get(&read_id).cloned() else {
+                continue;
+            };
+            let found = self.extract(&value).into_iter().find(|(_, var)| {
+                matches!(self.var_kind(*var), VarKind::Stack(o)
+                    if o <= stack_offset && stack_offset < o + self.var_size(*var).max(1))
+            });
+            if let Some((off, variable)) = found {
+                let mapped = self.mapped_vvarid(varid).unwrap_or(varid);
+                self.vvar_region.insert(mapped, value);
+                // we bind the version to the variable without recording an access at the call, because the call
+                // statement writes its return value and not this variable
+                let off = if off == 0 { None } else { Some(off) };
+                return self.fm_bind_clobbered(variable, off, varid, stack_offset, bits);
+            }
+        }
+        Ok(())
+    }
+
+    fn stmt_inner(&mut self, s: &AilStatement) -> PyResult<()> {
         match &s.inner {
             StmtInner::Assignment { dst, src } => self.stmt_assignment(dst, src),
             StmtInner::WeakAssignment { dst, src } => {
@@ -580,18 +640,20 @@ impl<'py> Engine<'py> {
             if self.member_address_argument(atom)? {
                 continue;
             }
+            let arg_info = self.sup.call_method1(
+                intern!(self.py, "arg_info"),
+                (prototype, &info.libname, arg_idx),
+            )?;
+            if arg_info.is_none() {
+                // the call site did not set this register, so we ignore the type of the register
+                continue;
+            }
             let (arg_type, ptr_flags, lifted, struct_info): (
                 Bound<'py, PyAny>,
                 u8,
                 Bound<'py, PyAny>,
                 Option<(Bound<'py, PyAny>, i64, bool)>,
-            ) = self
-                .sup
-                .call_method1(
-                    intern!(self.py, "arg_info"),
-                    (prototype, &info.libname, arg_idx),
-                )?
-                .extract()?;
+            ) = arg_info.extract()?;
             let is_pointer = ptr_flags & 1 != 0;
             let pointee_known = ptr_flags & 2 != 0;
             if let Some(callee) = &info.refinable_addr {
@@ -997,6 +1059,7 @@ impl<'py> Engine<'py> {
                 // An 80-bit virtual variable can only come from an x87 long double
                 if bits == 80
                     && let Some(tv) = r.tv
+                    && !tag_truthy(&e.header.tags, "int80")
                 {
                     let c = Constraint::Sub(Self::float80(), tv);
                     self.add_constraint(c.clone());
@@ -1732,7 +1795,13 @@ impl<'py> Engine<'py> {
                     };
                     return Ok(R::typed(compute, Some(ty)));
                 }
-                Ok(R::typed(self.top(bits)?, r0.tv))
+                // the double-width product is a value of its own, so we do not give it the type of an operand
+                let ty = if signed {
+                    Self::signed_ty(bits)
+                } else {
+                    Self::unsigned_ty(bits)
+                };
+                Ok(R::typed(self.top(bits)?, Some(ty)))
             }
             AilBinaryOp::Div => {
                 let r0 = self.operand(arg0, true)?;
