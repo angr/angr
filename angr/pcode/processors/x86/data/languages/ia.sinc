@@ -1946,23 +1946,20 @@ macro ptr8(r,x) {
 
 macro push22(x) {
   mysave:2 = x;
-  SP = SP -2;
-  tmp:$(SIZE) = segment(SS,SP);
-  *:2 tmp = mysave;
+  $(STACKPTR) = $(STACKPTR) - 2;
+  *:2 $(STACKPTR) = mysave;
 }
 
 macro push24(x) {
   mysave:4 = x;
-  SP = SP-4;
-  tmp:$(SIZE) = segment(SS,SP);
-  *:4 tmp = mysave;
+  $(STACKPTR) = $(STACKPTR) - 4;
+  *:4 $(STACKPTR) = mysave;
 }
 
 macro push28(x) {
   mysave:8 = x;
-  SP = SP-8;
-  tmp:$(SIZE) = segment(SS,SP);
-  *:8 tmp = mysave;
+  $(STACKPTR) = $(STACKPTR) - 8;
+  *:8 $(STACKPTR) = mysave;
 }
 
 macro push42(x) {
@@ -2016,21 +2013,18 @@ macro pushseg88(x) {
 @endif
 
 macro pop22(x) {
-  tmp:$(SIZE) = segment(SS,SP);
-  x = *:2 tmp;
-  SP = SP+2;
+  x = *:2 $(STACKPTR);
+  $(STACKPTR) = $(STACKPTR) + 2;
 }
 
 macro pop24(x) {
-  tmp:$(SIZE) = segment(SS,SP);
-  x = *:4 tmp;
-  SP = SP+4;
+  x = *:4 $(STACKPTR);
+  $(STACKPTR) = $(STACKPTR) + 4;
 }
 
 macro pop28(x) {
-  tmp:$(SIZE) = segment(SS,SP);
-  x = *:8 tmp;
-  SP = SP+8;
+  x = *:8 $(STACKPTR);
+  $(STACKPTR) = $(STACKPTR) + 8;
 }
 
 macro pop42(x) {
