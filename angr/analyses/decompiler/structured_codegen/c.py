@@ -283,6 +283,8 @@ def extract_terms(expr: CExpression) -> tuple[int, list[tuple[int, CExpression]]
     # handle unnecessary type casts
     if isinstance(expr, CTypeCast):
         expr = MakeTypecastsImplicit.collapse(expr.dst_type, expr.expr)
+    # what expr is as a single term, if it does not split into a sum of terms
+    term = expr
     if (
         isinstance(expr, CTypeCast)
         and isinstance(expr.dst_type, SimTypeInt)
@@ -291,6 +293,8 @@ def extract_terms(expr: CExpression) -> tuple[int, list[tuple[int, CExpression]]
         and expr.dst_type.signed != expr.src_type.signed
     ):
         # (unsigned int)(a + 60)  ==>  a + 60, assuming a + 60 is an int
+        if not cast_changes_index(expr):
+            term = expr.expr
         expr = expr.expr
 
     if isinstance(expr, CConstant) and isinstance(expr.value, int):
@@ -311,13 +315,29 @@ def extract_terms(expr: CExpression) -> tuple[int, list[tuple[int, CExpression]]
         if isinstance(expr.rhs, CConstant) and isinstance(expr.rhs.value, int):
             c, t = extract_terms(expr.lhs)
             return c * expr.rhs.value, [(c1 * expr.rhs.value, t1) for c1, t1 in t]
-        return 0, [(1, expr)]
+        return 0, [(1, term)]
     if isinstance(expr, CBinaryOp) and expr.op == "Shl":
         if isinstance(expr.rhs, CConstant) and isinstance(expr.rhs.value, int):
             c, t = extract_terms(expr.lhs)
             return c << expr.rhs.value, [(c1 << expr.rhs.value, t1) for c1, t1 in t]
-        return 0, [(1, expr)]
-    return 0, [(1, expr)]
+        return 0, [(1, term)]
+    return 0, [(1, term)]
+
+
+def cast_changes_index(cast: CTypeCast) -> bool:
+    """
+    Whether removing an integer cast from an array index can change the element it selects. C widens an index narrower
+    than a pointer by the signedness of its own type, so p[(short)x] and p[x] differ for an unsigned short x >= 0x8000.
+    A cast between types that print alike, such as signed and unsigned char, changes nothing a reader can see.
+    """
+    s = int_width_and_signedness(cast.src_type)
+    d = int_width_and_signedness(cast.dst_type)
+    if s is None or d is None or d[0] >= cast.codegen.project.arch.bits:
+        return False
+    if cast.src_type.c_repr() == cast.dst_type.c_repr():
+        return False
+    keeps_every_value = s[0] <= d[0] and (s[1] == d[1] or (s[0] < d[0] and not s[1]))
+    return not keeps_every_value
 
 
 def is_machine_word_size_type(type_: SimType, arch: archinfo.Arch) -> bool:
@@ -6481,6 +6501,31 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             return obj
         if obj.src_type == obj.dst_type or qualifies_for_implicit_cast(obj.src_type, obj.dst_type):
             return obj.expr
+        return obj
+
+    def handle_CIndexedVariable(self, obj: CIndexedVariable):
+        obj.variable = self.handle(obj.variable)
+        # the casts on the index and on the operands of the arithmetic it is built from (c + term, k * term)
+        casts = []
+        todo: list[tuple[CExpression, str]] = [(obj, "index")]
+        while todo:
+            parent, attr = todo.pop()
+            child = getattr(parent, attr)
+            if isinstance(child, CTypeCast):
+                casts.append((parent, attr, child))
+            elif isinstance(child, CBinaryOp) and child.op in {"Add", "Sub", "Mul"}:
+                todo += [(child, "lhs"), (child, "rhs")]
+        obj.index = self.handle(obj.index)
+        # put back a cast the handlers dropped if the index reads its operand with another value; inside the arithmetic,
+        # only one that leaves it signed: unsigned int arithmetic wraps on the negative strides _access builds (-1 * x)
+        int_bits = obj.codegen.project.arch.sizeof["int"]
+        for parent, attr, cast in casts:
+            if getattr(parent, attr) is cast or cast.expr.type is None:
+                continue
+            cast.src_type = cast.expr.type
+            dst = int_width_and_signedness(cast.dst_type)
+            if cast_changes_index(cast) and dst is not None and (parent is obj or dst[1] or dst[0] < int_bits):
+                setattr(parent, attr, cast)
         return obj
 
 
