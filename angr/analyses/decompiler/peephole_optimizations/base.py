@@ -9,10 +9,13 @@ from angr.ailment.statement import Assignment, Statement
 from angr.knowledge_plugins.key_definitions import atoms
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from archinfo import Arch
 
     from angr.knowledge_base import KnowledgeBase
     from angr.project import Project
+    from angr.utils.ail import BlockDefs
 
 
 class PeepholeOptimizationStmtBase:
@@ -148,6 +151,8 @@ class PeepholeOptimizationExprBase:
     DESCRIPTION = "Peephole Optimization - Expression"
     expr_classes = None
     expr_ops: tuple[BinaryOpKind | UnaryOpKind, ...] | None = None
+    # Set to True if the optimizer implements `stmts_to_optimize`
+    gates_stmts = False
 
     def __init__(
         self,
@@ -175,6 +180,16 @@ class PeepholeOptimizationExprBase:
 
     def optimize(self, expr, *, stmt_idx: int | None = None, block=None, **kwargs) -> Expression | None:
         raise NotImplementedError("_optimize() is not implemented.")
+
+    def stmts_to_optimize(self, block: Block, block_defs: BlockDefs) -> Sequence[bool] | None:  # pylint:disable=unused-argument
+        """
+        The expression walker does not call this optimizer on the expressions of the other statements of the block.
+
+        :return:    For each statement of the block, whether this optimizer may optimize an expression of the
+                    statement. An empty sequence if it may not optimize any statement. None if it may optimize
+                    every statement.
+        """
+        return None
 
     #
     # Util methods
