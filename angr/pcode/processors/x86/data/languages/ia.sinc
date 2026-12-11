@@ -769,7 +769,7 @@ define pcodeop sysexit;
 define pcodeop syscall;
 define pcodeop sysret;
 define pcodeop swapgs;
-define pcodeop invlpg;
+define pcodeop invlpg;     # invlpg(0:1): privileged-instruction fault of CLI, STI, IN, OUT, INS, OUTS (CPL 3, IOPL 0)
 define pcodeop invlpga;
 define pcodeop invpcid;
 define pcodeop rdtscp;
@@ -2999,7 +2999,7 @@ define pcodeop clflush;
 # TODO: define the action.
 # CLGI:  clear global interrupt flag (GIF); while GIF is zero, all external interrupts are disabled.
 :CLGI                   is vexMode=0 & byte=0x0f; byte=0x01; byte=0xDD                      { clgi(); }
-:CLI			is vexMode=0 & byte=0xfa						{ IF = 0; }
+:CLI			is vexMode=0 & byte=0xfa						{ invlpg(0:1); }
 define pcodeop clts;
 :CLTS			is vexMode=0 & byte=0x0f; byte=0x06				{ CR0 = CR0 & ~(0x8); }
 
@@ -3665,17 +3665,17 @@ define pcodeop ibhf;
 #:IMUL Reg16,simm16 is vexMode=0 & opsize=0 & byte=0x69; Reg16; simm16
 #:IMUL Reg32,simm32 is vexMode=0 & opsize=1 & byte=0x69; Reg32; simm32
 
-:IN    AL, imm8     is vexMode=0 & AL & (byte=0xe4; imm8)               { tmp:1 = imm8; AL = in(tmp); }
-:IN    AX, imm8     is vexMode=0 & opsize=0 & AX & (byte=0xe5; imm8)    { tmp:1 = imm8; AX = in(tmp); }
-:IN    EAX, imm8    is vexMode=0 & opsize=1 & EAX & check_EAX_dest & (byte=0xe5; imm8)   { tmp:1 = imm8; EAX = in(tmp); build check_EAX_dest; }
+:IN    AL, imm8     is vexMode=0 & AL & (byte=0xe4; imm8)               { invlpg(0:1); }
+:IN    AX, imm8     is vexMode=0 & opsize=0 & AX & (byte=0xe5; imm8)    { invlpg(0:1); }
+:IN    EAX, imm8    is vexMode=0 & opsize=1 & EAX & check_EAX_dest & (byte=0xe5; imm8)   { invlpg(0:1); }
 @ifdef IA64
-:IN    RAX, imm8    is $(LONGMODE_ON) & vexMode=0 & opsize=2 & RAX & (byte=0xe5; imm8)   { tmp:1 = imm8; RAX = in(tmp); }
+:IN    RAX, imm8    is $(LONGMODE_ON) & vexMode=0 & opsize=2 & RAX & (byte=0xe5; imm8)   { invlpg(0:1); }
 @endif
-:IN    AL, DX       is vexMode=0 & AL & DX & (byte=0xec)                { AL  = in(DX); }
-:IN    AX, DX       is vexMode=0 & opsize=0 & AX & DX & (byte=0xed)     { AX  = in(DX); }
-:IN    EAX, DX      is vexMode=0 & opsize=1 & EAX & check_EAX_dest & DX & (byte=0xed)    { EAX = in(DX); build check_EAX_dest; }
+:IN    AL, DX       is vexMode=0 & AL & DX & (byte=0xec)                { invlpg(0:1); }
+:IN    AX, DX       is vexMode=0 & opsize=0 & AX & DX & (byte=0xed)     { invlpg(0:1); }
+:IN    EAX, DX      is vexMode=0 & opsize=1 & EAX & check_EAX_dest & DX & (byte=0xed)    { invlpg(0:1); }
 @ifdef IA64
-:IN    RAX, DX      is $(LONGMODE_ON) & vexMode=0 & opsize=2 & RAX & DX & (byte=0xed)    { RAX = in(DX); }
+:IN    RAX, DX      is $(LONGMODE_ON) & vexMode=0 & opsize=2 & RAX & DX & (byte=0xed)    { invlpg(0:1); }
 @endif
 
 # See 'lockable.sinc' for memory destination, lockable variants
@@ -3689,10 +3689,10 @@ define pcodeop ibhf;
 :INC          Rmr16	is $(LONGMODE_OFF) & vexMode=0 & opsize=0 & row = 4 & page = 0 & Rmr16 { OF = scarry(Rmr16,1);   Rmr16 =  Rmr16 + 1; resultflags( Rmr16); }
 :INC          Rmr32	is $(LONGMODE_OFF) & vexMode=0 & opsize=1 & row = 4 & page = 0 & Rmr32 { OF = scarry(Rmr32,1);   Rmr32 =  Rmr32 + 1; resultflags( Rmr32); }
 
-:INSB^rep^reptail eseDI1,DX is vexMode=0 & rep & reptail & byte=0x6c & eseDI1 & DX      { build rep; build eseDI1; eseDI1 = in(DX); build reptail; }
-:INSW^rep^reptail eseDI2,DX is vexMode=0 & rep & reptail & opsize=0 & byte=0x6d & eseDI2 & DX   { build rep; build eseDI2; eseDI2 = in(DX); build reptail; }
-:INSD^rep^reptail eseDI4,DX is vexMode=0 & rep & reptail & opsize=1 & byte=0x6d & eseDI4 & DX   { build rep; build eseDI4; eseDI4 = in(DX); build reptail; }
-:INSD^rep^reptail eseDI4,DX is vexMode=0 & rep & reptail & opsize=2 & byte=0x6d & eseDI4 & DX   { build rep; build eseDI4; eseDI4 = in(DX); build reptail; }
+:INSB eseDI1,DX is vexMode=0 & byte=0x6c & eseDI1 & DX      { invlpg(0:1); }
+:INSW eseDI2,DX is vexMode=0 & opsize=0 & byte=0x6d & eseDI2 & DX   { invlpg(0:1); }
+:INSD eseDI4,DX is vexMode=0 & opsize=1 & byte=0x6d & eseDI4 & DX   { invlpg(0:1); }
+:INSD eseDI4,DX is vexMode=0 & opsize=2 & byte=0x6d & eseDI4 & DX   { invlpg(0:1); }
 
 :INT1           is vexMode=0 & byte=0xf1                            { tmp:1 = 0x1; intloc:$(SIZE) = swi(tmp); call [intloc]; return [0:1]; }
 :INT3           is vexMode=0 & byte=0xcc                            { tmp:1 = 0x3; intloc:$(SIZE) = swi(tmp); call [intloc]; return [0:1]; }
@@ -4283,16 +4283,16 @@ define pcodeop TaskRegister;
 :OR  Reg64,rm64        is $(LONGMODE_ON) & vexMode=0 & opsize=2 & byte=0xb; rm64 & Reg64 ...     { logicalflags(); Reg64 = Reg64 |  rm64; resultflags(Reg64); }
 @endif
 
-:OUT imm8,AL        is vexMode=0 & byte=0xe6; imm8 & AL                 { tmp:1 = imm8; out(tmp,AL); }
-:OUT imm8,AX        is vexMode=0 & opsize=0 & byte=0xe7; imm8 & AX      { tmp:1 = imm8; out(tmp,AX); }
-:OUT imm8,EAX       is vexMode=0 &            byte=0xe7; imm8 & EAX     { tmp:1 = imm8; out(tmp,EAX); }
-:OUT DX,AL          is vexMode=0 & byte=0xee & DX & AL                  { out(DX,AL); }
-:OUT DX,AX          is vexMode=0 & opsize=0 & byte=0xef & DX & AX       { out(DX,AX); }
-:OUT DX,EAX         is vexMode=0 &            byte=0xef & DX & EAX      { out(DX,EAX); }
+:OUT imm8,AL        is vexMode=0 & byte=0xe6; imm8 & AL                 { invlpg(0:1); }
+:OUT imm8,AX        is vexMode=0 & opsize=0 & byte=0xe7; imm8 & AX      { invlpg(0:1); }
+:OUT imm8,EAX       is vexMode=0 &            byte=0xe7; imm8 & EAX     { invlpg(0:1); }
+:OUT DX,AL          is vexMode=0 & byte=0xee & DX & AL                  { invlpg(0:1); }
+:OUT DX,AX          is vexMode=0 & opsize=0 & byte=0xef & DX & AX       { invlpg(0:1); }
+:OUT DX,EAX         is vexMode=0 &            byte=0xef & DX & EAX      { invlpg(0:1); }
 
-:OUTSB^rep^reptail DX,dseSI1    is vexMode=0 & rep & reptail & byte=0x6e & DX & dseSI1      { build rep; build dseSI1; out(dseSI1,DX); build reptail;}
-:OUTSW^rep^reptail DX,dseSI2    is vexMode=0 & rep & reptail & opsize=0 & byte=0x6f & DX & dseSI2   { build rep; build dseSI2; out(dseSI2,DX); build reptail;}
-:OUTSD^rep^reptail DX,dseSI4    is vexMode=0 & rep & reptail &            byte=0x6f & DX & dseSI4   { build rep; build dseSI4; out(dseSI4,DX); build reptail;}
+:OUTSB DX,dseSI1    is vexMode=0 & byte=0x6e & DX & dseSI1      { invlpg(0:1); }
+:OUTSW DX,dseSI2    is vexMode=0 & opsize=0 & byte=0x6f & DX & dseSI2   { invlpg(0:1); }
+:OUTSD DX,dseSI4    is vexMode=0 &            byte=0x6f & DX & dseSI4   { invlpg(0:1); }
 
 :PAUSE          is vexMode=0 & opsize=0 & $(PRE_F3) & byte=0x90     {  }
 :PAUSE          is vexMode=0 & opsize=1 & $(PRE_F3) & byte=0x90     {  }
@@ -4900,7 +4900,7 @@ define pcodeop skinit;
 # TODO: define the action.
 # STGI:  set global interrupt flag (GIF); while GIF is zero, all external interrupts are disabled.
 :STGI           is vexMode=0 & byte=0x0f; byte=0x01; byte=0xdc              { stgi(); }
-:STI            is vexMode=0 & byte=0xfb                        { IF = 1; }
+:STI            is vexMode=0 & byte=0xfb                        { invlpg(0:1); }
 
 :STMXCSR m32        is vexMode=0 & byte=0xf; byte=0xae; ( mod != 0b11 & reg_opcode=3 ) ... & m32 { m32 = MXCSR; }
 
