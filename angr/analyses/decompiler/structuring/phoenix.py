@@ -2223,8 +2223,6 @@ class PhoenixStructurer(StructurerBase):
                 return False
             # update node_a
             node_a = next(iter(nn for nn in graph.nodes if nn.addr == target))
-            # graph is changed; update the graph helper cache
-            self._graph_helper.reset()
 
         better_node_a = node_a
         if isinstance(node_a, SequenceNode) and is_empty_or_label_only_node(node_a.nodes[0]) and len(node_a.nodes) == 2:
@@ -2388,9 +2386,6 @@ class PhoenixStructurer(StructurerBase):
                 return False
             # update node
             node = next(iter(nn for nn in graph.nodes if nn.addr == jump_table.addr))
-            # _unpack_incompleteswitchcasenode_overlay() unpacks a bunch of nodes.
-            # Reset the cache so it's rebuilt from the current graph.
-            self._graph_helper.reset()
 
         case_and_entry_addrs = self._find_case_and_entry_addrs(node, graph, cmp_lb, jump_table)
 
@@ -4529,6 +4524,9 @@ class PhoenixStructurer(StructurerBase):
             region.add_edge(incscnode.head, case_node)
             if non_case_succs:
                 region.add_edge(case_node, non_case_succs[0])
+        # The case nodes are new graph nodes, and the head of the unpacked node takes the place of the unpacked node
+        self._graph_helper.reset()
+        self._graph_helper.replace_node(incscnode, incscnode.head)
         return True
 
     @staticmethod

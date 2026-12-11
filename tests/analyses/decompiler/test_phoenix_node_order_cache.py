@@ -15,6 +15,8 @@ import unittest
 import networkx
 
 from angr.analyses.decompiler.region_overlay import OverlayManager
+from angr.analyses.decompiler.structurer_nodes import IncompleteSwitchCaseNode
+from angr.analyses.decompiler.structuring.phoenix import PhoenixStructurer
 from angr.utils.graph import DirectedGraphHelper
 
 
@@ -202,6 +204,35 @@ class TestStaleCacheLastResort(unittest.TestCase):
 
         g.add_edge(3, 4)  # type: ignore
         assert helper.loop_heads() == {1}  # used to raise KeyError on the (3, 4) edge
+
+
+class TestUnpackedRegionHead(unittest.TestCase):
+    """
+    PhoenixStructurer unpacks an IncompleteSwitchCaseNode into its head and its case nodes before it structures
+    the switch again. The graph helper must follow the region head when the unpacked node is the region head.
+    """
+
+    def test_unpacking_the_region_head_updates_the_helper_head(self):
+        h, c0, c1, latch, exit_node = (_Node(x) for x in (0x10, 0x20, 0x30, 0x40, 0x50))
+        incsc = IncompleteSwitchCaseNode(0x10, h, [c0, c1])
+        shared = networkx.DiGraph([(incsc, latch), (latch, incsc), (latch, exit_node)])
+        mgr = OverlayManager(shared)
+        region = mgr.root.create_subregion(incsc, {incsc, latch}, cyclic=True)
+
+        structurer = object.__new__(PhoenixStructurer)
+        structurer._region = region
+        helper = DirectedGraphHelper(region.graph_with_successors, True, incsc, graph_version=lambda: mgr.version)
+        structurer._graph_helper = helper  # type:ignore[reportAttributeAccessIssue]
+        assert list(helper.dfs_postorder_nodes_deterministic(incsc)) == [exit_node, latch, incsc]
+
+        assert structurer._unpack_incompleteswitchcasenode_overlay(incsc, [0x20, 0x30])
+
+        assert set(region.graph) == {h, c0, c1, latch}
+        # the helper used to start from the unpacked node, which raised NetworkXError
+        order = list(helper.dfs_postorder_nodes_deterministic(h))
+        assert order[-1] is h
+        assert set(order) == {h, c0, c1, latch, exit_node}
+        assert helper.loop_heads() == {h}
 
 
 if __name__ == "__main__":
