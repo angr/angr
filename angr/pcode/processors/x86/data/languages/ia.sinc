@@ -3792,10 +3792,36 @@ jccRel32: rel32, "bt"  is segover=3 & rel32 { export rel32; }
 # Initially disallowed in 64bit mode, but later reintroduced
 :LAHF           is vexMode=0 & byte=0x9f { AH=(SF<<7)|(ZF<<6)|(AF<<4)|(PF<<2)|2|CF; }
 
-:LAR Reg16,rm16     is vexMode=0 & opsize=0 & byte=0xf; byte=0x2; rm16 & Reg16 ...  { Reg16 = rm16 & 0xff00; ZF=1; }
-:LAR Reg32,rm32     is vexMode=0 & opsize=1 & byte=0xf; byte=0x2; rm32 & Reg32 ... & check_Reg32_dest ... { Reg32 = rm32 & 0xffff00; build check_Reg32_dest; ZF=1; }
+# SegmentLimit / SegmentRights: bits 0-31 are the limit / access rights, bit 32 says the selector is visible
+define pcodeop SegmentRights;
+:LAR Reg16,rm16     is vexMode=0 & opsize=0 & byte=0xf; byte=0x2; rm16 & Reg16 ...
+{
+  tmp:8 = SegmentRights(rm16);
+  ZF = tmp[32,1];
+  if (ZF == 0) goto <done>;
+  Reg16 = tmp:2;
+<done>
+}
+
+:LAR Reg32,rm32     is vexMode=0 & opsize=1 & byte=0xf; byte=0x2; rm32 & Reg32 ... & check_Reg32_dest ...
+{
+  tmp:8 = SegmentRights(rm32);
+  ZF = tmp[32,1];
+  if (ZF == 0) goto <done>;
+  Reg32 = tmp:4;
+  build check_Reg32_dest;
+<done>
+}
+
 @ifdef IA64
-:LAR Reg64,rm32     is $(LONGMODE_ON) & vexMode=0 & opsize=2 & byte=0xf; byte=0x2; rm32 & Reg64 ... { Reg64 = zext( rm32 & 0xffff00 ); ZF=1; }
+:LAR Reg64,rm32     is $(LONGMODE_ON) & vexMode=0 & opsize=2 & byte=0xf; byte=0x2; rm32 & Reg64 ...
+{
+  tmp:8 = SegmentRights(rm32);
+  ZF = tmp[32,1];
+  if (ZF == 0) goto <done>;
+  Reg64 = zext(tmp:4);
+<done>
+}
 @endif
 
 :LDMXCSR m32		is vexMode=0 & byte=0xf; byte=0xae; ( mod != 0b11 & reg_opcode=2 ) ... & m32 { MXCSR = m32; }
@@ -3934,25 +3960,31 @@ define pcodeop LocalDescriptorTableRegister;
 define pcodeop SegmentLimit;
 :LSL Reg16,rm16     is vexMode=0 & opsize=0 & byte=0xf; byte=0x3; rm16 & Reg16 ...
 {
-  tmp:3 = SegmentLimit(rm16);
+  tmp:8 = SegmentLimit(rm16);
+  ZF = tmp[32,1];
+  if (ZF == 0) goto <done>;
   Reg16 = tmp:2;
-  ZF = tmp[16,1];
+<done>
 }
 
 :LSL Reg32,rm32     is vexMode=0 & opsize=1 & byte=0xf; byte=0x3; rm32 & (Reg32 & check_Reg32_dest) ...
 {
-  tmp:3 = SegmentLimit(rm32);
-  Reg32 = zext(tmp:2);
+  tmp:8 = SegmentLimit(rm32);
+  ZF = tmp[32,1];
+  if (ZF == 0) goto <done>;
+  Reg32 = tmp:4;
   build check_Reg32_dest;
-  ZF = tmp[16,1];
+<done>
 }
 
 @ifdef IA64
 :LSL Reg64,rm32     is $(LONGMODE_ON) & vexMode=0 & opsize=2 & byte=0xf; byte=0x3; rm32 & Reg64 ...
 {
-  tmp:3 = SegmentLimit(rm32);
-  Reg64 = zext(tmp:2);
-  ZF = tmp[16,1];
+  tmp:8 = SegmentLimit(rm32);
+  ZF = tmp[32,1];
+  if (ZF == 0) goto <done>;
+  Reg64 = zext(tmp:4);
+<done>
 }
 @endif
 
