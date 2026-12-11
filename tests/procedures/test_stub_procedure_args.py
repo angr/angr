@@ -12,7 +12,7 @@ import archinfo
 import angr
 from angr.calling_conventions import SimCCStdcall, SimStackArg
 from angr.engines.successors import SimSuccessors
-from angr.sim_type import SimTypeChar, SimTypeFunction, SimTypeInt, SimTypePointer
+from angr.sim_type import SimTypeChar, SimTypeFunction, SimTypeInt, SimTypePointer, SimTypeShort
 from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")
@@ -49,6 +49,68 @@ class TestStubProcedureArgs(unittest.TestCase):
 
         succ = stub.successors.all_successors[0]
         assert state.solver.eval_one(succ.regs.sp - initial_sp) == 0x10
+
+    def test_libstdcxx_stub_wchar_t_is_32_bits(self):
+        # std::ctype<wchar_t>::do_toupper(wchar_t) const
+        lib = angr.SIM_LIBRARIES["libstdc++.so"][0]
+        for arch, signed in (
+            (archinfo.ArchAMD64(), True),
+            (archinfo.ArchX86(), True),
+            (archinfo.ArchARMHF(), False),
+            (archinfo.ArchAArch64(), False),
+        ):
+            prototype = lib.get_stub("_ZNKSt5ctypeIwE10do_toupperEw", arch).prototype
+            assert isinstance(prototype, SimTypeFunction)
+            wchar_t = prototype.args[1]
+            assert isinstance(wchar_t, SimTypeInt)
+            assert wchar_t.size == 32
+            assert wchar_t.signed is signed
+
+    def test_mingw_libstdcxx_imports_keep_16_bit_wchar_t(self):
+        # MinGW programs import std::wstring members from libstdc++-6.dll, and the project hooks them with the
+        # libstdc++ stubs: find(const wchar_t*, size_type, size_type) const and rfind(wchar_t, size_type) const
+        prefix = "_ZNKSt7__cxx1112basic_stringIwSt11char_traitsIwESaIwEE"
+        for arch_dir, size_type in (("x86_64", "y"), ("x86", "j")):
+            proj = angr.Project(
+                os.path.join(test_location, arch_dir, "windows", "wchar_libstdcxx_import.exe"), auto_load_libs=False
+            )
+            assert proj.simos is not None
+            assert proj.simos.name == "Win32"
+            find = self._import_prototype(proj, f"{prefix}4findEPKw{size_type}{size_type}")
+            rfind = self._import_prototype(proj, f"{prefix}5rfindEw{size_type}")
+            pointer = find.args[1]
+            assert isinstance(pointer, SimTypePointer)
+            for wchar_t in (pointer.pts_to, rfind.args[1]):
+                assert isinstance(wchar_t, SimTypeShort)
+                assert wchar_t.size == 16
+
+    @staticmethod
+    def _import_prototype(proj, name):
+        symbol = proj.loader.main_object.imports[name].resolvedby
+        assert symbol is not None
+        hook = proj.hooked_by(symbol.rebased_addr)
+        assert hook is not None
+        assert hook.library_name == "libstdc++.so"
+        assert isinstance(hook.prototype, SimTypeFunction)
+        return hook.prototype
+
+    def test_glibc_wchar_t_follows_the_target(self):
+        # wchar_t* wmemchr(const wchar_t* BLOCK, wchar_t WC, size_t SIZE)
+        lib = angr.SIM_LIBRARIES["libc.so.6"][0]
+        for arch, os_name, bits, signed in (
+            (archinfo.ArchAMD64(), None, 32, True),
+            (archinfo.ArchARMHF(), None, 32, False),
+            (archinfo.ArchAMD64(), "Win32", 16, True),
+        ):
+            prototype = lib.get_prototype("wmemchr", arch=arch, os_name=os_name)
+            assert prototype is not None
+            block, found = prototype.args[0], prototype.returnty
+            assert isinstance(block, SimTypePointer)
+            assert isinstance(found, SimTypePointer)
+            for wchar_t in (block.pts_to, prototype.args[1], found.pts_to):
+                assert isinstance(wchar_t, SimTypeInt)
+                assert wchar_t.size == bits
+                assert wchar_t.signed is signed
 
 
 if __name__ == "__main__":
