@@ -20,7 +20,7 @@ class DataSensitiveRdTmp(pyvex.expr.RdTmp):
         self.block_id = block_id
 
 
-# We register the class so that `IRExpr._to_c` can find it. libVEX has no such tag.
+# We register the class so that `tag_to_expr_class` can find it. libVEX has no such tag.
 pyvex.expr.tag_to_expr_mapping[DataSensitiveRdTmp.tag] = DataSensitiveRdTmp
 
 

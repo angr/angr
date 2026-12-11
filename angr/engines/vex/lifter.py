@@ -315,10 +315,8 @@ class VEXLifter(SimEngine):
         lookback = offset >= cls._LIFT_LOOKBEHIND
         start = offset - cls._LIFT_LOOKBEHIND if lookback else offset
         end = offset + size + cls._LIFT_LOOKAHEAD
-        if isinstance(buff, (bytes, bytearray, memoryview)):
-            return bytes(memoryview(buff)[start:end]), lookback
-        # cffi buffer over a clemory backer
-        return bytes(pyvex.ffi.buffer(buff + start, min(end, len(buff)) - start)), lookback
+        # clemory backers are plain buffers with the nanobind pyvex
+        return bytes(memoryview(buff)[start:end]), lookback
 
     def _clemory_has_lookbehind(self, addr: int) -> bool:
         # The loader memory path only gives libVEX the bytes before a block when the backer holds them.

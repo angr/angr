@@ -10,7 +10,7 @@ import networkx
 import angr
 from angr import ailment
 from angr.ailment.block import Block
-from angr.ailment.expression import Call, Const, UnaryOp, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import Call, Const, UnaryOp, UnaryOpKind, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, Return, SideEffectStatement
 from angr.analyses.calling_convention.calling_convention import CallingConventionAnalysis
 from angr.analyses.calling_convention.fact_collector import FactCollector
@@ -78,7 +78,10 @@ class TestVMDeobfuscationOptions(unittest.TestCase):
                     9,
                     statements=[
                         Assignment(
-                            0, slot(5, -24), UnaryOp(10, "Reference", slot(6, 0, 8), bits=64), ins_addr=0x401000
+                            0,
+                            slot(5, -24),
+                            UnaryOp(10, UnaryOpKind.Reference, slot(6, 0, 8), bits=64),
+                            ins_addr=0x401000,
                         ),
                         SideEffectStatement(1, Call(21, Const(22, 0x402000, 64), args=[]), ins_addr=0x401002),
                         Return(2, [slot(5, -24)], ins_addr=0x401007),
@@ -119,7 +122,11 @@ class TestVMDeobfuscationOptions(unittest.TestCase):
                         Assignment(0, slot(1), rdi, ins_addr=0x401000),
                         SideEffectStatement(
                             1,
-                            Call(11, Const(12, 0x402000, 64), args=[UnaryOp(13, "Reference", slot(2), bits=64)]),
+                            Call(
+                                11,
+                                Const(12, 0x402000, 64),
+                                args=[UnaryOp(13, UnaryOpKind.Reference, slot(2), bits=64)],
+                            ),
                             ins_addr=0x401004,
                         ),
                         Return(2, [slot(3)], ins_addr=0x40100C),

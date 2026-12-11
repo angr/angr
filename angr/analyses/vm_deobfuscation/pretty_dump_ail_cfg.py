@@ -8,6 +8,7 @@ from typing import Any
 import networkx as nx
 
 from angr import ailment
+from angr.ailment.expression import FLOAT_OPS
 
 l = logging.getLogger(__name__)
 
@@ -88,6 +89,7 @@ def string_at_addr(cfg, addr, project, max_size=50):
 # Pretty Printing Classes
 #
 
+# keyed by operator name; a signed integer operator has an "s" suffix
 OPSTR_MAP = {
     "Add": "+",
     "AddF": "+",
@@ -125,6 +127,17 @@ OPSTR_MAP = {
     "SCarry": "SCARRY",
     "SBorrow": "SBORROW",
 }
+
+
+def _op_name(op) -> str:
+    """Get the display name of an AIL operator. A float operator has the name of its integer counterpart."""
+    name = str(op)
+    if op in FLOAT_OPS:
+        if name.endswith("FV"):
+            return name[:-2] + "V"
+        if name.endswith("F"):
+            return name[:-1]
+    return name
 
 
 class OutputBuffer:
@@ -369,7 +382,7 @@ class PrettyAilUnaryOpObj(PrettyAilTextObj):
 
     def create_subobjs(self, obj: ailment.expression.UnaryOp):
         self.add_text("(")
-        self.add_text(obj.op + " ")
+        self.add_text(_op_name(obj.op) + " ")
         self.add_ailobj(obj.operand)
         self.add_text(")")
 
@@ -382,7 +395,10 @@ class PrettyAilBinaryOpObj(PrettyAilTextObj):
     def create_subobjs(self, obj: ailment.expression.BinaryOp):
         self.add_text("(")
         self.add_ailobj(obj.operands[0])
-        verbose_op = OPSTR_MAP.get(obj.verbose_op, obj.verbose_op)
+        verbose_op = _op_name(obj.op)
+        if obj.signed and obj.op not in FLOAT_OPS:
+            verbose_op += "s"
+        verbose_op = OPSTR_MAP.get(verbose_op, verbose_op)
         if verbose_op is None:
             verbose_op = "unknown_op"
         self.add_text(" " + verbose_op + " ")
