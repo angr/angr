@@ -1024,6 +1024,20 @@ def pc_calculate_rdata_c(state, cc_op, cc_dep1, cc_dep2, cc_ndep, platform: Plat
     return claripy.LShR(rdata_all, data[platform]["CondBitOffsets"]["G_CC_SHIFT_C"]) & 1
 
 
+def rotate_with_carry_count_is_zero(rot_amt, sz):
+    """
+    Return whether an RCL/RCR rotate count is zero once it has been masked to 5 bits (6 bits for 64-bit operands).
+    Such a rotate does nothing and affects no flags, so the incoming flags have to be kept as they are.
+    https://www.felixcloutier.com/x86/rcl:rcr:rol:ror#flags-affected
+
+    :param rot_amt: The rotate count.
+    :param sz:      The concrete operand size in bytes.
+    :return:        A claripy Bool that is true if the masked count is zero.
+    """
+    count_mask = 0x3F if sz.args[0] == 8 else 0x1F
+    return (rot_amt & count_mask) == 0
+
+
 def generic_rotate_with_carry(state, left, arg, rot_amt, carry_bit_in, sz):
     # returns cf, of, result
     # make sure sz is not symbolic
@@ -1157,7 +1171,7 @@ def amd64g_calculate_RCL(state, arg, rot_amt, eflags_in, sz):
         eflags_out |= (cf << data["AMD64"]["CondBitOffsets"]["G_CC_SHIFT_C"]) | (
             of << data["AMD64"]["CondBitOffsets"]["G_CC_SHIFT_O"]
         )
-        return eflags_out
+        return claripy.If(rotate_with_carry_count_is_zero(rot_amt, sz), eflags_in, eflags_out)
     return arg_out
 
 
@@ -1179,7 +1193,7 @@ def amd64g_calculate_RCR(state, arg, rot_amt, eflags_in, sz):
         eflags_out |= (cf << data["AMD64"]["CondBitOffsets"]["G_CC_SHIFT_C"]) | (
             of << data["AMD64"]["CondBitOffsets"]["G_CC_SHIFT_O"]
         )
-        return eflags_out
+        return claripy.If(rotate_with_carry_count_is_zero(rot_amt, sz), eflags_in, eflags_out)
     return arg_out
 
 
@@ -1234,6 +1248,7 @@ def x86g_calculate_RCL(state, arg, rot_amt, eflags_in, sz):
     eflags_out |= (cf << data["X86"]["CondBitOffsets"]["G_CC_SHIFT_C"]) | (
         of << data["X86"]["CondBitOffsets"]["G_CC_SHIFT_O"]
     )
+    eflags_out = claripy.If(rotate_with_carry_count_is_zero(rot_amt, sz), eflags_in, eflags_out)
 
     return eflags_out.concat(arg_out)
 
@@ -1249,6 +1264,7 @@ def x86g_calculate_RCR(state, arg, rot_amt, eflags_in, sz):
     eflags_out |= (cf << data["X86"]["CondBitOffsets"]["G_CC_SHIFT_C"]) | (
         of << data["X86"]["CondBitOffsets"]["G_CC_SHIFT_O"]
     )
+    eflags_out = claripy.If(rotate_with_carry_count_is_zero(rot_amt, sz), eflags_in, eflags_out)
 
     return eflags_out.concat(arg_out)
 
