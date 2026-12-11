@@ -7670,7 +7670,7 @@ define pcodeop movdir64b;
 # TODO: this vexMode=0 & is potentially wrong
 
 define pcodeop movdq2q;
-:MOVDQ2Q      mmxreg2, XmmReg1    is vexMode=0 &  $(PRE_F2) & byte=0x0F; byte=0xD6; XmmReg1 & mmxreg2 { mmxreg2 = movdq2q(mmxreg2, XmmReg1); }
+:MOVDQ2Q      mmxreg1, XmmReg2    is vexMode=0 &  $(PRE_F2) & byte=0x0F; byte=0xD6; xmmmod=3 & mmxreg1 & XmmReg2 { mmxreg1 = XmmReg2[0,64]; }
 
 :MOVHLPS      XmmReg1, XmmReg2    is vexMode=0 &  mandover=0 & byte=0x0F; byte=0x12; xmmmod=3 & XmmReg1 & XmmReg2 { XmmReg1[0,64] = XmmReg2[64,64]; }
 
