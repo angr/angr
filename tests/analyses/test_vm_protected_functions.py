@@ -99,7 +99,7 @@ def build_image(pdata: bool = True) -> bytes:
     k = TEXT + 0x300
     put(k, b"\xe9" + rel32(BASE + k, 5, BASE + THEMIDA))
     put(THEMIDA, b"\x9c" + PUSH_ALL + b"\xeb\xfe")
-    # m has an entry that saves the flags with `rep pushfq`, a junk-prefixed pushfq that VEX does not decode
+    # m has an entry that saves the flags with `rep pushfq`, a junk-prefixed pushfq
     m = TEXT + 0x400
     put(m, b"\xe9" + rel32(BASE + m, 5, BASE + VMP + 0x600))
     put(VMP + 0x600, PUSH_ALL[:7] + b"\xf3\x9c" + PUSH_ALL[7:] + b"\xeb\xfe")
@@ -190,7 +190,8 @@ class TestVMProtectedFunctions(unittest.TestCase):
         proj = self._project()
         a = proj.analyses.VMProtectedFunctions()
         r = a.register_save(BASE + TEXT + 0x400)
-        assert r["ok"] and BASE + VMP + 0x608 in r["trace"]
+        # VEX decodes `rep pushfq`, so the trace holds the address of the prefix
+        assert r["ok"] and BASE + VMP + 0x607 in r["trace"]
         m = next(f for f in a.functions if f.stub_start == BASE + TEXT + 0x400)
         assert (m.protector, m.vm_entry, m.whole_function) == ("vmprotect", BASE + VMP + 0x600, True)
         # prefixes that change the instruction are not skipped
