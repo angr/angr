@@ -10,7 +10,7 @@ from unittest import TestCase, main
 
 import archinfo
 
-from angr import Project, calling_conventions, claripy, load_shellcode, types
+from angr import Project, calling_conventions, claripy, load_shellcode, sim_type, types
 from angr.calling_conventions import (
     SimArrayArg,
     SimCC,
@@ -630,6 +630,79 @@ class TestCallingConvention(TestCase):
                 with self.assertRaises(AngrTypeError):
                     cc.return_val(unrepresentable)
                 assert cc.return_in_implicit_outparam(unrepresentable) is False
+
+    def test_armhf_vfp_argument_allocation(self):
+        arch = archinfo.ArchARMHF()
+        cc = SimCCARMHF(arch)
+
+        proto = SimTypeFunction(
+            [sim_type.SimTypeFloat(), SimTypeDouble(), sim_type.SimTypeFloat(), SimTypeInt()], SimTypeInt()
+        ).with_arch(arch)
+        first_float, double, backfilled_float, integer = cc.arg_locs(proto)
+        assert first_float == SimRegArg("s0", 4)
+        assert isinstance(double, SimComboArg)
+        assert double.locations == [SimRegArg("s2", 4), SimRegArg("s3", 4)]
+        assert backfilled_float == SimRegArg("s1", 4)
+        assert integer == SimRegArg("r0", 4)
+
+        proto = SimTypeFunction(
+            [
+                *[sim_type.SimTypeFloat() for _ in range(15)],
+                SimTypeDouble(),
+                sim_type.SimTypeFloat(),
+                SimTypeInt(),
+            ],
+            SimTypeInt(),
+        ).with_arch(arch)
+        locs = cc.arg_locs(proto)
+        assert locs[:15] == [SimRegArg(f"s{i}", 4) for i in range(15)]
+        assert isinstance(locs[15], SimComboArg)
+        assert [(loc.stack_offset, loc.size) for loc in locs[15].locations] == [(0, 4), (4, 4)]
+        assert locs[16] == SimStackArg(8, 4)
+        assert locs[16].size == 4
+        assert locs[17] == SimRegArg("r0", 4)
+
+        proto = SimTypeFunction(
+            [
+                SimTypeInt(),
+                *[sim_type.SimTypeFloat() for _ in range(15)],
+                SimTypeDouble(),
+                sim_type.SimTypeFloat(),
+                SimTypeInt(),
+            ],
+            SimTypeInt(),
+        ).with_arch(arch)
+        locs = cc.arg_locs(proto)
+        assert locs[0] == SimRegArg("r0", 4)
+        assert locs[1:16] == [SimRegArg(f"s{i}", 4) for i in range(15)]
+        assert isinstance(locs[16], SimComboArg)
+        assert [(loc.stack_offset, loc.size) for loc in locs[16].locations] == [(0, 4), (4, 4)]
+        assert locs[17] == SimStackArg(8, 4)
+        assert locs[18] == SimRegArg("r1", 4)
+
+        proto = SimTypeFunction(
+            [*[sim_type.SimTypeFloat() for _ in range(17)], SimTypeDouble()], SimTypeInt()
+        ).with_arch(arch)
+        locs = cc.arg_locs(proto)
+        assert locs[:16] == [SimRegArg(f"s{i}", 4) for i in range(16)]
+        assert locs[16] == SimStackArg(0, 4)
+        assert locs[16].size == 4
+        assert isinstance(locs[17], SimComboArg)
+        assert [(loc.stack_offset, loc.size) for loc in locs[17].locations] == [(8, 4), (12, 4)]
+
+        proto = SimTypeFunction(
+            [SimTypeDouble(), SimTypeInt(), SimTypeDouble(), sim_type.SimTypeFloat(), SimTypeInt()],
+            SimTypeInt(),
+            variadic=True,
+        ).with_arch(arch)
+        locs = cc.arg_locs(proto)
+        assert isinstance(locs[0], SimComboArg)
+        assert locs[0].locations == [SimRegArg("r0", 4), SimRegArg("r1", 4)]
+        assert locs[1] == SimRegArg("r2", 4)
+        assert isinstance(locs[2], SimComboArg)
+        assert [(loc.stack_offset, loc.size) for loc in locs[2].locations] == [(0, 4), (4, 4)]
+        assert locs[3] == SimStackArg(8, 4)
+        assert locs[4] == SimStackArg(12, 4)
 
     def test_microsoft_fastcall_aggregate_return(self):
         # Regression test: __fastcall changes how arguments are passed, not how values are returned.
