@@ -2074,6 +2074,12 @@ class TestX87LongDoubleClassification(unittest.TestCase):
         assert re.search(r"v\d+ = fabsl\(v\d+\);", text), text
         assert "fabsf(" not in text, text
 
+    def test_scalbl_finite(self):
+        # and ah, 0x47; cmp ah, 7 is a negative infinity
+        text = _decompile_scoped(_AMD64_LIBM, 0x416000)
+        assert re.search(r"if \(isinf\((v\d+)\) && signbit\(\1\)\)", text), text
+        assert "== 0x700" not in text, text
+
 
 class TestFPRegisterBitPatterns(unittest.TestCase):
     """

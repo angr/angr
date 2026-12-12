@@ -1187,11 +1187,26 @@ class TestX87Fxam(unittest.TestCase):
         self._assert_unary(self._masked_cmp(BinaryOpKind.CmpNE, 0x02, 0), UnaryOpKind.SignBit)
         self._assert_unary(self._masked_cmp(BinaryOpKind.CmpEQ, 0x02, 0), UnaryOpKind.SignBit, negated=True)
 
+    def _assert_class_and_sign(self, result, op, negative):
+        assert isinstance(result, BinaryOp) and result.op == BinaryOpKind.LogicalAnd, result
+        self._assert_unary(result.operands[0], op)
+        self._assert_unary(result.operands[1], UnaryOpKind.SignBit, negated=not negative)
+
+    def test_class_of_one_sign(self):
+        # and ah, 0x47; cmp ah, imm: the sign is C1
+        self._assert_class_and_sign(self._masked_cmp(BinaryOpKind.CmpEQ, 0x47, 0x07), UnaryOpKind.IsInf, True)
+        self._assert_class_and_sign(self._masked_cmp(BinaryOpKind.CmpEQ, 0x47, 0x05), UnaryOpKind.IsInf, False)
+        self._assert_class_and_sign(self._masked_cmp(BinaryOpKind.CmpEQ, 0x47, 0x03), UnaryOpKind.IsNaN, True)
+        zero = self._masked_cmp(BinaryOpKind.CmpEQ, 0x47, 0x42)
+        assert isinstance(zero, BinaryOp) and zero.op == BinaryOpKind.LogicalAnd, zero
+        assert zero.operands[0].op == BinaryOpKind.CmpEQF and zero.operands[0].operands[1].value == 0.0, zero
+        self._assert_unary(zero.operands[1], UnaryOpKind.SignBit)
+
     def test_unspellable_class_set(self):
         # test ah, 0x40 (C3): zero or denormal has no C predicate
         assert self._masked_cmp(BinaryOpKind.CmpNE, 0x40, 0) is None
-        # C0 and the sign together
-        assert self._masked_cmp(BinaryOpKind.CmpEQ, 0x03, 0x03) is None
+        # anything but a negative NaN or infinity
+        assert self._masked_cmp(BinaryOpKind.CmpNE, 0x03, 0x03) is None
         # the ftop bits are not known
         assert self._masked_cmp(BinaryOpKind.CmpEQ, 0x08, 0) is None
 

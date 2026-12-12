@@ -581,8 +581,8 @@ _FXAM_PREDICATES: dict[frozenset[int], UnaryOpKind | BinaryOpKind] = {
 }
 
 
-def fxam_predicate(
-    true_set: frozenset[int],
+def _fxam_class_predicate(
+    classes: frozenset[int],
     x: Expression,
     idx: int | None,
     ail_manager: Manager,
@@ -590,28 +590,17 @@ def fxam_predicate(
     tags: TagsView | dict[str, Any],
 ) -> Expression | None:
     """
-    Build the classification test of ``x`` that is exactly true for the fxam outcomes in ``true_set``. This includes
-    isnan, isinf, isfinite, isnormal, x == 0, signbit, and the negation of each one of them.
+    Build the test of ``x`` that is exactly true for the fxam classes in ``classes``, whatever the sign of ``x`` is.
     """
-    positive = frozenset(o for o in true_set if not o & FXAM_SIGN)
-    negative = frozenset(o & ~FXAM_SIGN for o in true_set if o & FXAM_SIGN)
-    if positive != negative:
-        if not positive and negative == FXAM_CLASSES:
-            return UnaryOp(idx, UnaryOpKind.SignBit, x, bits=bits, **tags)
-        if not negative and positive == FXAM_CLASSES:
-            inner = UnaryOp(ail_manager.next_atom(), UnaryOpKind.SignBit, x, bits=bits, **tags)
-            return UnaryOp(idx, UnaryOpKind.Not, inner, bits=bits, **tags)
-        return None
-
-    if not positive:
+    if not classes:
         return Const(idx, 0, bits, **tags)
-    if positive == FXAM_CLASSES:
+    if classes == FXAM_CLASSES:
         return Const(idx, 1, bits, **tags)
     negate = False
-    op = _FXAM_PREDICATES.get(positive)
+    op = _FXAM_PREDICATES.get(classes)
     if op is None:
         negate = True
-        op = _FXAM_PREDICATES.get(FXAM_CLASSES - positive)
+        op = _FXAM_PREDICATES.get(FXAM_CLASSES - classes)
         if op is None:
             return None
     if isinstance(op, BinaryOpKind):
@@ -624,6 +613,41 @@ def fxam_predicate(
         return UnaryOp(idx, op, x, bits=bits, **tags)
     pred = UnaryOp(ail_manager.next_atom(), op, x, bits=bits, **tags)
     return UnaryOp(idx, UnaryOpKind.Not, pred, bits=bits, **tags)
+
+
+def fxam_predicate(
+    true_set: frozenset[int],
+    x: Expression,
+    idx: int | None,
+    ail_manager: Manager,
+    bits: int,
+    tags: TagsView | dict[str, Any],
+) -> Expression | None:
+    """
+    Build the classification test of ``x`` that is exactly true for the fxam outcomes in ``true_set``. This includes
+    isnan, isinf, isfinite, isnormal, x == 0, signbit, and the negation of each one of them. A test that is only true
+    for one sign is the test of the classes combined with signbit, e.g., ``isinf(x) && signbit(x)``.
+    """
+    positive = frozenset(o for o in true_set if not o & FXAM_SIGN)
+    negative = frozenset(o & ~FXAM_SIGN for o in true_set if o & FXAM_SIGN)
+    if positive == negative:
+        return _fxam_class_predicate(positive, x, idx, ail_manager, bits, tags)
+    if positive and negative:
+        return None
+
+    classes = positive or negative
+    whole = classes == FXAM_CLASSES
+    sign: Expression = UnaryOp(
+        idx if whole and negative else ail_manager.next_atom(), UnaryOpKind.SignBit, x, bits=bits, **tags
+    )
+    if positive:
+        sign = UnaryOp(idx if whole else ail_manager.next_atom(), UnaryOpKind.Not, sign, bits=bits, **tags)
+    if whole:
+        return sign
+    pred = _fxam_class_predicate(classes, x, ail_manager.next_atom(), ail_manager, bits, tags)
+    if pred is None:
+        return None
+    return BinaryOp(idx, BinaryOpKind.LogicalAnd, [pred, sign], False, bits=bits, **tags)
 
 
 def fp_predicate_from_outcomes(
