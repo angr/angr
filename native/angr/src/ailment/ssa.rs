@@ -1615,8 +1615,8 @@ impl UsesDefs {
     }
 
     /// Port of ``AILSimplifier._find_cyclic_dependent_phis_and_dirty_vvars``: the vvars of every cycle of phi,
-    /// dirty/ccall and call-free register assignments that nothing outside the cycle uses. ``dead`` holds the
-    /// varids to leave out, ``implicit_uses`` the varids that are used without an expression.
+    /// dirty/ccall and call-free register or temporary assignments that nothing outside the cycle uses. ``dead``
+    /// holds the varids to leave out, ``implicit_uses`` the varids that are used without an expression.
     ///
     /// A cycle is not dead when a statement that is kept for its side effects defines a member of the cycle, because
     /// the kept statement reads the other members.
@@ -1636,12 +1636,12 @@ impl UsesDefs {
             dead_memo.insert(varid, d);
             Ok(d)
         };
-        let was_reg = |varid: i64| -> bool {
+        let was_reg_or_tmp = |varid: i64| -> bool {
             self.defs.get(&varid).is_some_and(|(bi, i)| {
                 matches!(
                     self.blocks[*bi as usize].vvar_defs[*i as usize].expr.inner,
                     ExprInner::VirtualVariable {
-                        category: VirtualVariableCategory::Register,
+                        category: VirtualVariableCategory::Register | VirtualVariableCategory::Tmp,
                         ..
                     }
                 )
@@ -1741,7 +1741,7 @@ impl UsesDefs {
             }
         }
 
-        // close the cycles that pass through register assignments without calls
+        // close the cycles that pass through register and temporary assignments without calls
         while let Some(n) = worklist.pop() {
             if n == OTHER || succs[n as usize].is_some() {
                 continue;
@@ -1752,14 +1752,14 @@ impl UsesDefs {
             };
             let du = &self.blocks[*bi as usize];
             let site = &du.vvar_defs[*i as usize];
-            let is_reg = matches!(
+            let is_reg_or_tmp = matches!(
                 site.expr.inner,
                 ExprInner::VirtualVariable {
-                    category: VirtualVariableCategory::Register,
+                    category: VirtualVariableCategory::Register | VirtualVariableCategory::Tmp,
                     ..
                 }
             );
-            if !is_reg || du.has_call[site.stmt_idx] {
+            if !is_reg_or_tmp || du.has_call[site.stmt_idx] {
                 continue;
             }
             let used_by = used_by!(varid);
@@ -1828,7 +1828,8 @@ impl UsesDefs {
                 if members.len() == 1 {
                     continue;
                 }
-                // nothing outside the cycle may use a member, and every member is a phi, dirty or register vvar
+                // nothing outside the cycle may use a member, and every member is a phi, dirty, register or
+                // temporary vvar
                 let closed = members.iter().all(|m| {
                     succs[*m as usize]
                         .as_ref()
@@ -1847,7 +1848,7 @@ impl UsesDefs {
                     && !kept
                     && members
                         .iter()
-                        .all(|m| in_roots[*m as usize] || was_reg(nodes[*m as usize]))
+                        .all(|m| in_roots[*m as usize] || was_reg_or_tmp(nodes[*m as usize]))
                 {
                     for m in &members {
                         out.add(nodes[*m as usize])?;
