@@ -1718,3 +1718,44 @@ class TestFswEvaluatorTmpCopies(unittest.TestCase):
         table = evaluate_over_fsw([expr], tmp_defs={30: x}, fp_compare_leaves=True)
         assert table is not None
         assert table.values == {o: ((o >> 5) & 3 | int(o == 1),) for o in CMPF_OUTCOMES}
+
+
+class TestFloatComparisonConstants(unittest.TestCase):
+    """Integer bit patterns in float comparisons, and narrowing of comparisons against exact constants."""
+
+    def _x(self, bits: int) -> VirtualVariable:
+        return VirtualVariable(None, 1, bits, category=VirtualVariableCategory.REGISTER, oident=16)
+
+    def test_integer_constant_is_a_bit_pattern(self):
+        from angr.analyses.decompiler.peephole_optimizations.float_const_bits import FloatCompareConstBits
+
+        opt = _make_peephole(FloatCompareConstBits)
+        # ucomiss xmm0, [FLT_MIN]
+        expr = BinaryOp(None, BinaryOpKind.CmpLTF, [self._x(32), Const(None, 0x800000, 32)], False, bits=1)
+        result = opt.optimize(expr)
+        assert isinstance(result, BinaryOp) and result.operands[1].value == struct.unpack("<f", b"\x00\x00\x80\x00")[0]
+        # an integer comparison is left alone
+        assert opt.optimize(BinaryOp(None, BinaryOpKind.CmpLT, [self._x(32), Const(None, 0, 32)], True, bits=1)) is None
+
+    def test_comparison_against_an_exact_constant_is_narrowed(self):
+        from angr.analyses.decompiler.peephole_optimizations.narrow_fp_ops import NarrowFPOperations
+
+        opt = _make_peephole(NarrowFPOperations)
+        wide = Convert(None, 32, 64, False, self._x(32), from_type=Convert.TYPE_FP, to_type=Convert.TYPE_FP)
+        flt_max = struct.unpack("<f", struct.pack("<I", 0x7F7FFFFF))[0]
+        result = opt.optimize(BinaryOp(None, BinaryOpKind.CmpLTF, [Const(None, flt_max, 64), wide], False, bits=1))
+        assert isinstance(result, BinaryOp) and result.operands[0].bits == 32 and result.operands[1].likes(self._x(32))
+        # 0.1 is not a float: (double)x < 0.1 and x < 0.1f differ
+        assert opt.optimize(BinaryOp(None, BinaryOpKind.CmpLTF, [wide, Const(None, 0.1, 64)], False, bits=1)) is None
+        # nor is an arithmetic operation narrowed against a constant
+        assert opt.optimize(BinaryOp(None, BinaryOpKind.AddF, [wide, Const(None, 1.0, 64)], False, bits=64)) is None
+
+    def test_nan_test_of_a_widened_value(self):
+        from angr.analyses.decompiler.peephole_optimizations.narrow_fp_ops import NarrowFPOperations
+
+        opt = _make_peephole(NarrowFPOperations)
+        wide = Convert(None, 32, 64, False, self._x(32), from_type=Convert.TYPE_FP, to_type=Convert.TYPE_FP)
+        result = opt.optimize(UnaryOp(None, UnaryOpKind.IsNaN, wide, bits=1))
+        assert isinstance(result, UnaryOp) and result.operand.likes(self._x(32))
+        # a float denormal is a normal double
+        assert opt.optimize(UnaryOp(None, UnaryOpKind.IsNormal, wide, bits=1)) is None

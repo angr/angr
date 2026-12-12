@@ -80,3 +80,56 @@ class FloatConstBits(PeepholeOptimizationExprBase):
             vector_size=expr.vector_size,
             **expr.tags,
         )
+
+
+_FLOAT_COMPARISONS = frozenset(
+    {
+        BinaryOpKind.CmpF,
+        BinaryOpKind.CmpEQF,
+        BinaryOpKind.CmpNEF,
+        BinaryOpKind.CmpLTF,
+        BinaryOpKind.CmpLEF,
+        BinaryOpKind.CmpGTF,
+        BinaryOpKind.CmpGEF,
+        BinaryOpKind.CmpUN,
+    }
+)
+
+
+def _float_from_bits(const: Const) -> float | None:
+    """The floating-point value of an integer constant read as a bit pattern of its width."""
+    if not isinstance(const.value, int):
+        return None
+    if const.bits == 32:
+        return struct.unpack("<f", struct.pack("<I", const.value & 0xFFFFFFFF))[0]
+    if const.bits == 64:
+        return struct.unpack("<d", struct.pack("<Q", const.value & 0xFFFFFFFFFFFFFFFF))[0]
+    return None
+
+
+class FloatCompareConstBits(PeepholeOptimizationExprBase):
+    """
+    An integer constant compared as a floating-point value is a bit pattern: ``ucomiss xmm0, [0x800000]`` compares
+    against FLT_MIN, not against 8388608.
+    """
+
+    __slots__ = ()
+
+    NAME = "Replace integer constants in floating-point comparisons with the values of their bit patterns"
+    expr_classes = (BinaryOp,)
+    expr_ops = tuple(_FLOAT_COMPARISONS)
+
+    def optimize(self, expr: BinaryOp, **kwargs):
+        if expr.op not in _FLOAT_COMPARISONS:
+            return None
+        operands = list(expr.operands)
+        changed = False
+        for i, operand in enumerate(operands):
+            if isinstance(operand, Const) and operand.bits == operands[1 - i].bits:
+                value = _float_from_bits(operand)
+                if value is not None:
+                    operands[i] = Const(operand.idx, value, operand.bits, **operand.tags)
+                    changed = True
+        if not changed:
+            return None
+        return BinaryOp(expr.idx, expr.op, operands, expr.signed, bits=expr.bits, **expr.tags)
