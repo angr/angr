@@ -1015,11 +1015,32 @@ class SimIROp:
         )
 
     def _op_fp_to_fp(self, args):
-        rm_exists = self._from_size != 32 or self._to_size != 64
-        rm = self._translate_rm(args[0] if rm_exists else claripy.BVV(0, 32))
-        arg = args[1 if rm_exists else 0].raw_to_fp()
+        output_type, operand_types = pyvex.expr.op_arg_types(self.name)
+        if len(args) != len(operand_types):
+            raise SimOperationError(f"{self.name} expected {len(operand_types)} operands, got {len(args)}")
 
-        return arg.raw_to_fp().to_fp(claripy.fp.FSort.from_size(self._output_size_bits), rm=rm)
+        # VEX identifies a rounding-mode operand by its type, not by the conversion widths.
+        if operand_types[0] == "Ity_I32":
+            rm = self._translate_rm(args[0])
+            value_args = args[1:]
+            value_types = operand_types[1:]
+        else:
+            rm = claripy.fp.RM.default()
+            value_args = args
+            value_types = operand_types
+
+        if (
+            len(value_args) != 1
+            or value_types[0] not in ("Ity_F32", "Ity_F64")
+            or output_type
+            not in (
+                "Ity_F32",
+                "Ity_F64",
+            )
+        ):
+            raise UnsupportedIROpError(f"unsupported floating-point conversion {self.name}")
+
+        return value_args[0].raw_to_fp().to_fp(claripy.fp.FSort.from_size(self._output_size_bits), rm=rm)
 
     def _op_fp_to_int(self, args):
         if self.name.endswith("_RZ"):
