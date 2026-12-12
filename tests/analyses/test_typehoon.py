@@ -43,6 +43,7 @@ from angr.analyses.typehoon.typeconsts import (
     Pointer32,
     Pointer64,
     SInt8,
+    SInt16,
     SInt32,
     SInt64,
     Struct,
@@ -1673,6 +1674,66 @@ class TestVariableSizedTypes(unittest.TestCase):
         assert Typehoon._at_least_variable_sized(SimRegisterVariable(16, 8), int_ty, self.arch) is int_ty
         char = SimTypeChar().with_arch(self.arch)
         assert Typehoon._at_least_variable_sized(SimRegisterVariable(16, 1), char, self.arch) is char
+
+
+class TestOneObjectTypes(unittest.TestCase):
+    """
+    Test the type of a variable whose solution is an array of length one, like the `x` of `scanf("%u", &x)`.
+    """
+
+    @staticmethod
+    def _variable_type(var_size: int, pointee):
+        proj = angr.load_shellcode(b"\x90\x90", "AMD64")
+        func_f = TypeVariable(name="F")
+        obj, p = TypeVariable(name="tv_obj"), TypeVariable(name="tv_p")
+        type_constraints = {
+            func_f: {
+                Subtype(obj, DerivedTypeVariable(p, None, labels=[Load(), HasField(MAX_POINTSTO_BITS, 0)])),
+                Subtype(p, Pointer64(pointee)),
+            }
+        }
+        var = SimStackVariable(-0x20, var_size, ident="is_0")
+        typehoon = proj.analyses.Typehoon(type_constraints, func_f, var_mapping={var: {obj}})
+        typehoon.update_variable_types(0, {var: {obj}})
+        return proj.kb.variables[0].get_variable_type(var)
+
+    def test_object_of_the_size_of_the_variable(self):
+        ty = self._variable_type(4, Array(UInt32(), count=1))
+        assert isinstance(ty, SimTypeInt) and ty.size == 32 and not ty.signed
+
+    def test_object_narrower_than_the_variable(self):
+        # The code also accesses the 8 bytes of the variable, so the variable is not one unsigned int
+        ty = self._variable_type(8, Array(UInt32(), count=1))
+        assert ty.size == 64 and not ty.signed
+
+    def test_char_object_is_widened_to_the_variable(self):
+        ty = self._variable_type(4, Array(UInt8(), count=1))
+        assert isinstance(ty, SimTypeInt) and ty.size == 32 and not ty.signed
+
+    def test_variable_as_wide_as_the_array_at_its_stack_offset_is_the_array(self):
+        # reduced from sub_4047fa in fmt_O0: a call fills the `short[2]` at a stack offset through its address, and
+        # the function reads the 4 bytes as an int
+        proj = angr.load_shellcode(b"\x90\x90", "AMD64")
+        func_f = TypeVariable(name="F")
+        value, obj = TypeVariable(name="tv_value"), TypeVariable(name="tv_obj")
+        type_constraints = {func_f: {Subtype(value, SInt32()), Subtype(obj, Array(SInt16(), count=2))}}
+        var = SimStackVariable(-0x20, 4, ident="is_0")
+        offset_tvs = {-0x20: obj}
+        typehoon = proj.analyses.Typehoon(
+            type_constraints, func_f, var_mapping={var: {value}}, stack_offset_tvs=offset_tvs
+        )
+        assert isinstance(typehoon.simtypes_solution[value], SimTypeInt)
+        typehoon.update_variable_types(0, {var: {value}}, offset_tvs)
+        ty = proj.kb.variables[0].get_variable_type(var)
+        assert isinstance(ty, SimTypeArray) and ty.length == 2 and ty.elem_type.size == 16
+        # a wider scalar is not replaced
+        wide = SimStackVariable(-0x20, 8, ident="is_1")
+        type_constraints = {func_f: {Subtype(value, SInt64()), Subtype(obj, Array(SInt16(), count=2))}}
+        typehoon = proj.analyses.Typehoon(
+            type_constraints, func_f, var_mapping={wide: {value}}, stack_offset_tvs=offset_tvs
+        )
+        typehoon.update_variable_types(0, {wide: {value}}, offset_tvs)
+        assert proj.kb.variables[0].get_variable_type(wide).size == 64
 
 
 class TestDFAConstraintSolver(unittest.TestCase):
