@@ -104,6 +104,8 @@ def _fp_ast_from_ail_expr(
     Convert an AIL expression that holds a floating-point value to a claripy FP AST, or return None if claripy has no
     floating-point sort of its width (an x87 long double).
     """
+    if expr.bits not in _FP_BITS:
+        return None
     if isinstance(expr, ailment.Expr.BinaryOp) and expr.op in _BITWISE_OPS:
         # bit operations on an FP operand (fabs as x & 0x7fff...) stay opaque: claripy would simplify them into
         # extracts and concatenations
