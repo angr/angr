@@ -624,6 +624,33 @@ class TestTypehoon(unittest.TestCase):
         sol = typehoon.solution[buf]
         assert isinstance(sol, Array) and isinstance(sol.element, Int8) and sol.count == 68, sol
 
+    def test_equivalent_stack_buffers_end_at_their_own_slots(self):
+        # reduced from print_long_double in od.o: two stack buffers are the pointees of equivalent pointers. The
+        # second buffer has 56 free bytes, but the first buffer ends after 16 bytes, where the second one begins.
+        proj = angr.load_shellcode(b"\x90\x90", "AMD64")
+        func_f = TypeVariable(name="F")
+        buf1, buf2 = TypeVariable(name="tv_buf1"), TypeVariable(name="tv_buf2")
+        p1, p2, p3, it = (TypeVariable(name=n) for n in ("tv_p1", "tv_p2", "tv_p3", "tv_it"))
+        whole = [Load(), HasField(MAX_POINTSTO_BITS, 0)]
+        type_constraints = {
+            func_f: {
+                Subtype(buf1, DerivedTypeVariable(p1, None, labels=whole)),
+                Subtype(p1, it),
+                Subtype(buf2, DerivedTypeVariable(p2, None, labels=whole)),
+                Equivalence(p2, it),
+                Subtype(buf2, DerivedTypeVariable(p3, None, labels=whole)),
+                Subtype(p3, Pointer64(SInt8())),
+            }
+        }
+        typehoon = proj.analyses.Typehoon(
+            type_constraints, func_f, var_mapping={None: {buf1, buf2}}, stackvar_max_sizes={buf1: 16, buf2: 56}
+        )
+
+        # the buffers share one type variable class, and the class is sized by the slot of its representative
+        sol1, sol2 = typehoon.solution[buf1], typehoon.solution[buf2]
+        assert isinstance(sol1, Array) and isinstance(sol1.element, Int8) and sol1.count == 16, sol1
+        assert isinstance(sol2, Array) and isinstance(sol2.element, Int8) and sol2.count in {16, 56}, sol2
+
     def _stack_object_through(self, pointee, max_size=24):
         proj = angr.load_shellcode(b"\x90\x90", "AMD64")
         func_f = TypeVariable(name="F")

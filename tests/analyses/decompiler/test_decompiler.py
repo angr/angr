@@ -4633,6 +4633,19 @@ class TestDecompiler(unittest.TestCase):
                     f"indent_size={width}: no 2x-nested statement (expected {2 * width}-space indent)"
                 )
 
+    def test_od_print_long_double_stack_buffers_do_not_overlap(self):
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "od.o")
+        p, cfg = load_project_with_scoped_cfg(bin_path, 0x400AA0)
+        dec = p.analyses[Decompiler].prep(fail_fast=True)(cfg.functions[0x400AA0], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        # the buffer at bp-0x88 ends where the buffer at bp-0x78 begins
+        first = re.search(r"char \w+\[(\d+)\];  // \[bp-0x88\]", dec.codegen.text)
+        second = re.search(r"char \w+\[(\d+)\];  // \[bp-0x78\]", dec.codegen.text)
+        assert first is not None and second is not None
+        assert int(first.group(1)) == 16
+        assert int(second.group(1)) == 56
+
     def _setup_multistatementexpression_od_read_char(self):
         bin_path = os.path.join(test_location, "x86_64", "decompiler", "od.o")
         p = angr.Project(bin_path, auto_load_libs=False)

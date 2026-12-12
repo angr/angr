@@ -982,9 +982,23 @@ class SimpleSolver:
 
         for tv, tv_eq in self._equivalence.items():
             if tv not in self.solution and tv_eq in self.solution:
-                self.solution[tv] = self.solution[tv_eq]
+                self.solution[tv] = self._fit_stack_slot(self.solution[tv_eq], tv)
         # The sketches refer to this solver.
         self._mirrored_node_groups_cache.clear()
+
+    def _fit_stack_slot(self, sol: TypeConstant, tv: TypeVariable) -> TypeConstant:
+        """
+        Shorten an array to the stack slot of the variable that the type variable stands for. Equivalent stack
+        variables share the array type, but each variable ends where the next stack variable begins.
+        """
+        max_size = self.stackvar_max_sizes.get(tv)
+        if not max_size or not isinstance(sol, Array) or sol.count is None or not self._is_scalar(sol.element):
+            return sol
+        size = sol.element.size
+        if not size or max_size // size >= sol.count:
+            return sol
+        count = max_size // size
+        return Array(sol.element, count=count) if count > 1 else sol.element
 
     def get_tv_max_stack_size(self, tv: TypeVariable) -> int | None:
         """
@@ -1262,7 +1276,7 @@ class SimpleSolver:
         # set solutions for non-representative type variables
         for tv, reptv in equiv_classes.items():
             if reptv in self.solution and tv not in self.solution:
-                self.solution[tv] = self.solution[reptv]
+                self.solution[tv] = self._fit_stack_slot(self.solution[reptv], tv)
         for tv, rebuilt in rebased.items():
             if rebuilt in self.solution:
                 self.solution[tv] = self.solution[rebuilt]
@@ -3114,7 +3128,7 @@ class SimpleSolver:
         if len(solution) >= len(self._equivalence):
             for tv, representative in self._equivalence.items():
                 if tv not in solution and representative in solution:
-                    solution[tv] = solution[representative]
+                    solution[tv] = self._fit_stack_slot(solution[representative], tv)
             return
 
         if self._aliases is None:
@@ -3130,7 +3144,7 @@ class SimpleSolver:
             i, tv = heappop(pending)
             if tv in solution:
                 continue
-            solution[tv] = solution[self._equivalence[tv]]
+            solution[tv] = self._fit_stack_slot(solution[self._equivalence[tv]], tv)
             for item in self._aliases.get(tv, ()):
                 if item[0] > i:
                     heappush(pending, item)
