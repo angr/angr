@@ -2448,11 +2448,11 @@ class CUnaryOp(CExpression, UnaryOpNode):
 
     def _is_single_precision(self) -> bool:
         ty = self.type
-        return isinstance(ty, SimTypeFloat) and not isinstance(ty, SimTypeDouble)
+        return isinstance(ty, SimTypeFloat) and not isinstance(ty, (SimTypeDouble, SimTypeLongDouble, SimTypeFloat128))
 
     def _c_repr_chunks_libm(self):
         fn = self._LIBM_FUNCS[self.op]
-        if isinstance(self.type, SimTypeFloat128):
+        if isinstance(self.type, (SimTypeLongDouble, SimTypeFloat128)):
             fn += "l"
         elif self._is_single_precision():
             fn += "f"
@@ -2909,7 +2909,9 @@ class CBinaryOp(CExpression, BinaryOpNode):
 
     def _c_repr_chunks_libm(self):
         fn = self._LIBM_FUNCS[self.op]
-        if isinstance(self.type, SimTypeFloat) and not isinstance(self.type, SimTypeDouble):
+        if isinstance(self.type, (SimTypeLongDouble, SimTypeFloat128)):
+            fn += "l"
+        elif isinstance(self.type, SimTypeFloat) and not isinstance(self.type, SimTypeDouble):
             fn += "f"
         yield from self._c_repr_chunks_opfirst(fn)
 
