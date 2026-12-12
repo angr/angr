@@ -6,7 +6,7 @@ import logging
 import networkx
 
 from angr import claripy
-from angr.ailment.expression import BinaryOpKind, Const
+from angr.ailment.expression import Const
 from angr.ailment.statement import ConditionalJump, Jump
 from angr.analyses.decompiler.condition_processor import ConditionProcessor
 from angr.utils.graph import to_acyclic_graph
@@ -82,7 +82,7 @@ class DeadblockRemover(OptimizationPass):
             # only syntactic contradictions with the jump into src: FP compares are modelled as bit-vector compares,
             # so range reasoning over them would be unsound
             in_cond = cond_proc.edge_conditions[(preds[0], src)]
-            conjuncts = in_cond.args if in_cond.op == BinaryOpKind.And else (in_cond,)
+            conjuncts = in_cond.args if in_cond.op == "And" else (in_cond,)
             for succ in succs:
                 neg_edge_cond = claripy.Not(cond_proc.edge_conditions[(src, succ)])
                 if any(c.hash() == neg_edge_cond.hash() for c in conjuncts):
