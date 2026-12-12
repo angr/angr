@@ -426,6 +426,12 @@ impl<'py> Engine<'py> {
     /// Whether an expression that derives a type variable from `base` builds an equal derived type variable every
     /// time the expression is evaluated.
     fn is_persistent_base(&self, base: TyKey) -> bool {
+        // VariableRecoveryFast created a new type variable for a constant on each visit
+        if let Some(var) = self.tv2var.get(&base)
+            && self.var_kind(*var) == VarKind::Const
+        {
+            return false;
+        }
         if self.carried_bases.contains(&base) {
             return true;
         }

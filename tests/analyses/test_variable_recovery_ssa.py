@@ -5,6 +5,7 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses"  # pylint:disable=redefined-builtin
 
 import os
+import re
 import unittest
 import warnings
 
@@ -534,6 +535,25 @@ class TestTypeConstraints(unittest.TestCase):
         pointers = [c.split(" <: ")[1] for c in type_constraints_of(vr) if "<: ptr64" in c]
         assert pointers == ["ptr64(sint32[1])", "ptr64(sint8)"]
 
+    def test_value_loaded_from_a_constant_address_in_a_loop_keeps_its_signedness(self):
+        # the address is outside of the binary, like the memory of a devirtualized VM
+        v0 = reg_vvar(0, bits=8)
+        block = Block(
+            BASE,
+            1,
+            statements=[
+                Assignment(0, v0, Load(None, const(0xC0000220), 1, "Iend_LE")),
+                Store(1, const(BASE + 0x90), Convert(None, 8, 32, True, v0), 4, "Iend_LE"),
+                Jump(2, const(BASE)),
+            ],
+        )
+        vr, manager = recover([block], [(0, 0)])
+
+        (tv,) = vr.var_to_typevars[variable_of(manager, block, 0, v0)]
+        constraints = type_constraints_of(vr)
+        assert f"{tv!r} <: sint8" in constraints
+        assert f"{tv!r} <: {tv!r}" not in constraints
+
 
 class TestVariables(unittest.TestCase):
     def test_temporary_shared_by_vvars_of_different_sizes_has_the_widest_size(self):
@@ -633,6 +653,34 @@ class TestBinaries(unittest.TestCase):
         assert dec.codegen is not None and dec.codegen.text is not None
         r9b = [line for line in dec.codegen.text.splitlines() if line.endswith("// r9b")]
         assert len(r9b) == 1, dec.codegen.text
+
+
+class TestDecompiledBinaries(unittest.TestCase):
+    @staticmethod
+    def _decompile(binary: str, addr: int) -> str:
+        proj = angr.Project(os.path.join(bin_location, "tests", "x86_64", "decompiler", binary), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, data_references=True)
+        proj.analyses.CompleteCallingConventions(cfg=cfg.model, recover_variables=False)
+        dec = proj.analyses.Decompiler(proj.kb.functions[addr], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        return dec.codegen.text
+
+    def test_read_of_an_array_that_a_call_fills_is_not_the_array(self):
+        # a call fills the wide character at bp-0x74 through its address, and iswprint() takes its 4 bytes
+        text = self._decompile("fmt_O0", 0x4047FA)
+        decl = re.search(r"^\s*(.*\b(\w+)(\[\d+\])?);  // \[bp-0x74\]", text, re.M)
+        assert decl is not None
+        if decl.group(3) is not None:
+            assert f"iswprint({decl.group(2)})" not in text
+            assert f"iswprint(*(uint32_t *){decl.group(2)})" in text
+
+    def test_scanf_into_a_part_of_a_wider_variable(self):
+        # sscanf("%u-%u") fills the two halves of the 8-byte variable at bp-0x580, which get_be64() also fills
+        text = self._decompile("iprule.o", 0x400200)
+        decl = re.search(r"^\s*(.*?)\b(\w+);  // \[bp-0x580\]", text, re.M)
+        assert decl is not None
+        assert decl.group(1).strip() in {"unsigned long", "unsigned long long", "long", "long long"}
+        assert f"&{decl.group(2)} + 1" not in text
 
 
 if __name__ == "__main__":
