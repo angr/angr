@@ -1162,10 +1162,10 @@ class AILSimplifier(Analysis):
         effective_bits_by_occurrence = walker.vvar_effective_bits.get(expr.varid)
         if effective_bits_by_occurrence:
             highest_bit = max(hi_bits for _, hi_bits in effective_bits_by_occurrence.values())
-            return highest_bit // self.project.arch.byte_width, "expr"
+            return (highest_bit + self.project.arch.byte_width - 1) // self.project.arch.byte_width, "expr"
         call_arg_bits = walker.vvar_call_arg_effective_bits.get(expr.varid)
         if call_arg_bits is not None:
-            return call_arg_bits[1] // self.project.arch.byte_width, "call-arg"
+            return (call_arg_bits[1] + self.project.arch.byte_width - 1) // self.project.arch.byte_width, "call-arg"
         if expr.varid in walker.vvars_used_as_insert_base:
             return None, "insert-base"
 
