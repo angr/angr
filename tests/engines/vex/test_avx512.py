@@ -138,6 +138,20 @@ class TestAVX512Ops(unittest.TestCase):
         got = calc("Iop_Perm32x16", (pack([16 + 5] * 16, 32), 512), (pack(values, 32), 512))
         assert unpack(got, 32, 16) == [values[5]] * 16
 
+    def test_generic_perm_vs_perm_or_zero(self):
+        # Iop_Perm* wraps by the low index bits and must not zero on MSB=1
+        values = [0x10 + i for i in range(8)]
+        indices = [0x80000000 | (7 - i) for i in range(8)]
+        got = calc("Iop_Perm32x8", (pack(values, 32), 256), (pack(indices, 32), 256))
+        assert unpack(got, 32, 8) == list(reversed(values))
+
+        # Iop_PermOrZero* still zeroes lanes whose control byte has bit 7 set
+        src_bytes = list(range(1, 17))
+        ctrl_bytes = [0x80 | i if i % 2 == 0 else (15 - i) for i in range(16)]
+        got = calc("Iop_PermOrZero8x16", (pack(src_bytes, 8), 128), (pack(ctrl_bytes, 8), 128))
+        expected = [0 if i % 2 == 0 else src_bytes[15 - i] for i in range(16)]
+        assert unpack(got, 8, 16) == expected
+
     def test_zmm_slices(self):
         lanes = [i + 1 for i in range(8)]
         packed = pack(lanes, 64)
@@ -239,6 +253,18 @@ class TestAVX512Execution(unittest.TestCase):
         state = run_insn(bytes.fromhex("62f2754836c2"), setup)
         got = state.solver.eval(state.registers.load("zmm0"))
         assert unpack(got, 32, 16) == list(reversed([100 + i for i in range(16)]))
+
+    def test_vpermd_evex_256_high_index_bit(self):
+        # vpermd %ymm16, %ymm17, %ymm18 (EVEX.256): high index bits including bit 31 are ignored
+        values = [0x10 + i for i in range(8)]
+
+        def setup(state):
+            state.registers.store("ymm16", claripy.BVV(pack(values, 32), 256))
+            state.registers.store("ymm17", claripy.BVV(pack([0x80000000 | (7 - i) for i in range(8)], 32), 256))
+
+        state = run_insn(bytes.fromhex("62a2752036d0"), setup)
+        got = state.solver.eval(state.registers.load("ymm18"))
+        assert unpack(got, 32, 8) == list(reversed(values))
 
     def test_vpternlogd(self):
         # vpternlogd $0xca, %zmm2, %zmm1, %zmm0
