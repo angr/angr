@@ -55,6 +55,7 @@ from angr.knowledge_plugins.key_definitions import atoms
 from angr.knowledge_plugins.key_definitions.definition import Definition
 from angr.knowledge_plugins.propagations.states import Equivalence
 from angr.rustylib.ailment import (  # pylint:disable=import-error
+    UsesDefs,
     block_has_ccalls,
     block_has_dirty_or_reinterpret,
 )
@@ -101,58 +102,6 @@ _l = logging.getLogger(__name__)
 # When enabled (env var VERIFY_INCREMENTAL_RD), every incremental reaching-definitions update is checked against a
 # full rebuild. Used to validate the incremental update; off by default because the full rebuild defeats its purpose.
 _VERIFY_INCREMENTAL_RD = os.environ.get("VERIFY_INCREMENTAL_RD", "").lower() not in {"", "0", "no", "false"}
-
-
-def _strongly_connected_components(succs: dict[int, set[int]]):
-    """
-    Iterative Tarjan SCC over a plain adjacency map. Yields sets of node IDs, like
-    networkx.strongly_connected_components().
-    """
-    index_of: dict[int, int] = {}
-    lowlink: dict[int, int] = {}
-    on_stack: set[int] = set()
-    stack: list[int] = []
-    counter = 0
-
-    for root, root_succs in succs.items():
-        if root in index_of:
-            continue
-        work = [(root, iter(root_succs))]
-        index_of[root] = lowlink[root] = counter
-        counter += 1
-        stack.append(root)
-        on_stack.add(root)
-
-        while work:
-            node, it = work[-1]
-            advanced = False
-            for succ in it:
-                if succ not in index_of:
-                    index_of[succ] = lowlink[succ] = counter
-                    counter += 1
-                    stack.append(succ)
-                    on_stack.add(succ)
-                    work.append((succ, iter(succs[succ])))
-                    advanced = True
-                    break
-                if succ in on_stack and index_of[succ] < lowlink[node]:
-                    lowlink[node] = index_of[succ]
-            if advanced:
-                continue
-
-            work.pop()
-            if work:
-                parent = work[-1][0]
-                lowlink[parent] = min(lowlink[parent], lowlink[node])
-            if lowlink[node] == index_of[node]:
-                scc = set()
-                while True:
-                    member = stack.pop()
-                    on_stack.discard(member)
-                    scc.add(member)
-                    if member == node:
-                        break
-                yield scc
 
 
 class HasVVarNotification(Exception):
@@ -635,8 +584,6 @@ class AILSimplifier(Analysis):
         self._propagator_dead_vvar_ids: set[int] = set()
         # assignments with dead destinations that we reduce to the Reference that defines a stack variable
         self._dead_dst_carriers: dict[tuple[int, int | None, int], Expression] = {}
-        # per-block cache of dirty/ccall-defined vvar IDs, keyed by block key, validated by block identity
-        self._dirty_vvar_scan_cache: dict[tuple[int, int], tuple[Block, set[int]]] = {}
         # only set to True when any simplification pass has modified the graph or updated any blocks.
         # skips _remove_dead_assignments if this flag is False.
         self._should_eliminate_dead_assignments: bool = True
@@ -3553,31 +3500,6 @@ class AILSimplifier(Analysis):
             or (stmt.src.tags.get("ins_addr"), stmt.src.tags.get("vex_stmt_idx")) not in finder.found
         }
 
-    @staticmethod
-    def _get_vvar_used_by(vvar_id: int, rd: SRDAModel, blocks_dict: dict[tuple[int, int], Block]) -> set[int | None]:
-        """
-        Get all atoms that use a specified virtual variable. The atoms are in the form of virtual variable ID or None
-        (indicating the virtual variable is used by another statement like Store).
-
-        :param vvar_id:     ID of the virtual variable.
-        :param rd:          The SRDA model.
-        :return:            The set of vvar use atoms.
-        """
-
-        used_by: set[int | None] = set()
-        for used_vvar, loc in rd.all_vvar_uses[vvar_id]:
-            if used_vvar is None:
-                # no explicit reference
-                used_by.add(None)
-            elif loc.block_addr is not None:
-                assert loc.stmt_idx is not None
-                stmt = blocks_dict[(loc.block_addr, loc.block_idx)].statements[loc.stmt_idx]
-                if isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable):
-                    used_by.add(stmt.dst.varid)
-                else:
-                    used_by.add(None)
-        return used_by
-
     def _find_cyclic_dependent_phis_and_dirty_vvars(self, rd: SRDAModel, dead_vvar_ids: set[int]) -> set[int]:
         """
         Find the phi, dirty, register, and temporary vvars that only depend on each other in cycles.
@@ -3586,9 +3508,11 @@ class AILSimplifier(Analysis):
         :param dead_vvar_ids:   IDs of the vvars that are already dead.
         :return:                IDs of the vvars on cycles that nothing outside the cycles uses.
         """
-        # The Rust search, `rd.current_sites.cyclic_phi_and_dirty_vvars`, does not follow temporaries and does not keep
-        # the cycles of calls, of dirty helpers with side effects and of frame reads. We use the Python search.
-        return self._find_cyclic_dependent_phis_and_dirty_vvars_py(rd, dead_vvar_ids)
+        sites = rd.current_sites
+        if sites is None:
+            sites = UsesDefs(self.func_graph)
+        frame_reads = self._frame_read_vvar_ids if self._options.refine_dead_cycles else None
+        return sites.cyclic_phi_and_dirty_vvars(dead_vvar_ids, rd.implicit_use_ids, frame_reads)
 
     def _find_cyclic_dependent_phis_and_dirty_vvars_py(self, rd: SRDAModel, dead_vvar_ids: set[int]) -> set[int]:
         blocks_dict: dict[tuple[int, int], Block] = {(bb.addr, bb.idx): bb for bb in self.func_graph}
@@ -3700,7 +3624,7 @@ class AILSimplifier(Analysis):
                 ):
                     bail = True
                     break
-            if bail or not self._frame_read_vvar_ids.isdisjoint(scc):
+            if bail or (self._options.refine_dead_cycles and not self._frame_read_vvar_ids.isdisjoint(scc)):
                 continue
 
             if all(

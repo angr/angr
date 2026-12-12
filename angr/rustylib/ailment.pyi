@@ -25,7 +25,7 @@ attribute is dispatched on the variant tag and raises
 ``AttributeError`` when called on the wrong variant.
 """
 
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from typing import Any, ClassVar, Self
 
 from angr.code_location import AILCodeLocation
@@ -1737,12 +1737,18 @@ class UsesDefs:
         block that is not one of the blocks is added after the blocks.
         """
 
-    def cyclic_phi_and_dirty_vvars(self, dead: set[int], implicit_uses: set[int]) -> set[int]:
+    def cyclic_phi_and_dirty_vvars(
+        self,
+        dead: set[int],
+        implicit_uses: set[int],
+        frame_reads: Collection[int] | None = None,
+    ) -> set[int]:
         """
         The vvars of every cycle of phi, dirty/ccall and call-free register assignments that nothing outside the
         cycle uses. ``dead`` holds the varids to leave out, ``implicit_uses`` those used without an expression.
 
-        A cycle is not dead when a statement that is kept for its side effects defines a member of the cycle.
+        A cycle is not dead when a statement that is kept for its side effects defines a member of the cycle, or when
+        a member of the cycle is in `frame_reads`.
         """
 
     def dead_statements(

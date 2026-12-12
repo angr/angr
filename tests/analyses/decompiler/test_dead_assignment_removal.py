@@ -31,6 +31,7 @@ from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, ConditionalJump, IncompleteSwitchCaseHeadStatement, Return, Store
 from angr.analyses.decompiler.ail_simplifier import AILSimplifier
 from angr.analyses.decompiler.clinic import Clinic
+from angr.analyses.decompiler.simplification_options import SimplificationOptions
 from angr.analyses.s_reaching_definitions.s_rda_model import SRDAModel, populate_model
 from angr.code_location import AILCodeLocation
 from tests.common import bin_location, load_project_with_scoped_cfg, print_decompilation_result
@@ -305,7 +306,8 @@ class TestDeadAssignmentRemoval(unittest.TestCase):
         assert to_keep == set()
         assert dead_vvar_ids == {0, 1, 2}
 
-def _loop_carried_cycle(middle_src):
+
+def _loop_carried_cycle(middle_src, refine_dead_cycles=True):
     """
     entry: rax0 = 0; rbx0 = 0
     loop:  rax1 = phi(rax0, rax3); rbx1 = phi(rbx0, rbx2); rdi = (rax1 & 0xff) | 1; rax3 = middle_src(rdi);
@@ -380,7 +382,13 @@ def _loop_carried_cycle(middle_src):
     graph.add_edge(blocks[0], blocks[1])
     graph.add_edge(blocks[1], blocks[1])
     graph.add_edge(blocks[1], blocks[2])
-    simp = proj.analyses.AILSimplifier(func, func_graph=graph, ail_manager=Manager(), fold_expressions=False)
+    simp = proj.analyses.AILSimplifier(
+        func,
+        func_graph=graph,
+        ail_manager=Manager(),
+        fold_expressions=False,
+        simplification_options=SimplificationOptions(refine_dead_cycles=refine_dead_cycles),
+    )
     loop_block = next(b for b in simp.func_graph if b.addr == loop)
     return loop_block.statements
 
@@ -419,11 +427,15 @@ class TestDeadCycleRemoval(unittest.TestCase):
         assert len(re.findall(rf"\b{call.group(1)} = ", text)) == 2, text
 
     def test_a_cycle_without_a_call_is_removed(self):
-        stmts = _loop_carried_cycle(lambda t: BinaryOp(None, BinaryOpKind.Add, [t, Const(None, 3, 32)], False, bits=32))
-        rax_defs = {1, 2, 3}
-        assert not any(
-            isinstance(s, Assignment) and isinstance(s.dst, VirtualVariable) and s.dst.varid in rax_defs for s in stmts
-        )
+        for refine in (True, False):
+            stmts = _loop_carried_cycle(
+                lambda t: BinaryOp(None, BinaryOpKind.Add, [t, Const(None, 3, 32)], False, bits=32), refine
+            )
+            rax_defs = {1, 2, 3}
+            assert not any(
+                isinstance(s, Assignment) and isinstance(s.dst, VirtualVariable) and s.dst.varid in rax_defs
+                for s in stmts
+            )
 
 
 def _loop_carried_cycle_through_a_temporary(extra_loop_stmts=()):

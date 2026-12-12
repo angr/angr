@@ -598,6 +598,16 @@ options = [
         default_value=False,
     ),
     O(
+        "Refine dead definition cycles",
+        "Follow cycles of dead definitions through temporaries. Keep the cycles that pass through calls, dirty helpers "
+        "with side effects, or frame reads.",
+        bool,
+        "simplification",
+        "refine_dead_cycles",
+        category="Data flows",
+        default_value=False,
+    ),
+    O(
         "Seed initial values",
         "Add the initial values of registers and stack slots that the caller specified as statements at the top of "
         "the entry block.",

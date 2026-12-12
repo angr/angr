@@ -64,6 +64,7 @@ VM_SIMPLIFICATION_OPTIONS = (
     "keep_flags_thunk_operands",
     "returns_read_globals",
     "rewrite_flags_all",
+    "refine_dead_cycles",
 )
 
 

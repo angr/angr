@@ -16,6 +16,8 @@ class SimplificationOptions:
     :ivar keep_flags_thunk_operands:    Keep a call result that a flags thunk reads as a variable.
     :ivar returns_read_globals:         Treat a return as a read of every global variable.
     :ivar rewrite_flags_all:            Rewrite the ccalls that compute a whole flags word.
+    :ivar refine_dead_cycles:           Follow cycles of dead definitions through temporaries. Keep the cycles that pass
+                                        through calls, dirty helpers with side effects, or frame reads.
     :ivar flatten_guard_chains:         Structure a chain of guards that jump to the same target as consecutive if
                                         statements when an optimization pass structures the graph.
     """
@@ -27,6 +29,7 @@ class SimplificationOptions:
     keep_flags_thunk_operands: bool = False
     returns_read_globals: bool = False
     rewrite_flags_all: bool = False
+    refine_dead_cycles: bool = False
     flatten_guard_chains: bool = False
 
 

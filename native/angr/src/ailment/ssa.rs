@@ -1215,20 +1215,19 @@ const PURE_DIRTY_HELPERS: [&str; 2] =
     ["x86g_dirtyhelper_loadF80le", "amd64g_dirtyhelper_loadF80le"];
 
 /// Check if dead assignment removal keeps a statement for its side effects when the vvar that the statement defines
-/// is dead. Dead assignment removal keeps a statement with a call, and an assignment of a dirty helper with side
-/// effects. `has_call` is what `HasCallExprWalker` finds in the statement.
+/// is dead. Dead assignment removal keeps a statement with a call that is not a flags read, and an assignment of a
+/// dirty helper with side effects. `has_call` is what `HasCallExprWalker` finds in the statement.
 fn is_kept_for_side_effects(stmt: &AilStatement, has_call: bool) -> bool {
-    if has_call {
+    let StmtInner::Assignment { src, .. } = &stmt.inner else {
+        return has_call;
+    };
+    if has_call && !is_flags_read(src) {
         return true;
     }
     matches!(
-        &stmt.inner,
-        StmtInner::Assignment { src, .. }
-            if matches!(
-                &src.inner,
-                ExprInner::DirtyExpression(dirty)
-                    if dirty.mfx.is_some() && !PURE_DIRTY_HELPERS.contains(&dirty.callee.as_str())
-            )
+        &src.inner,
+        ExprInner::DirtyExpression(dirty)
+            if dirty.mfx.is_some() && !PURE_DIRTY_HELPERS.contains(&dirty.callee.as_str())
     )
 }
 
@@ -1663,11 +1662,13 @@ impl UsesDefs {
     /// tells the varids to leave out, ``has_implicit_use`` the varids that are used without an expression.
     ///
     /// A cycle is not dead when a statement that is kept for its side effects defines a member of the cycle, because
-    /// the kept statement reads the other members.
+    /// the kept statement reads the other members. A cycle is not dead either when `is_frame_read` holds for a
+    /// member.
     fn cyclic_vvars(
         &self,
         is_dead: &mut dyn FnMut(i64) -> PyResult<bool>,
         has_implicit_use: &dyn Fn(i64) -> PyResult<bool>,
+        is_frame_read: &dyn Fn(i64) -> PyResult<bool>,
     ) -> PyResult<Vec<i64>> {
         let was_reg_or_tmp = |varid: i64| -> bool {
             self.defs.get(&varid).is_some_and(|(bi, i)| {
@@ -1871,12 +1872,20 @@ impl UsesDefs {
                         .all(|t| scc_of[*t as usize] == scc_count - 1)
                 });
                 // We keep a cycle when a statement that is kept for its side effects defines a member
-                let kept = members.iter().any(|m| {
+                let mut kept = members.iter().any(|m| {
                     self.defs.get(&nodes[*m as usize]).is_some_and(|(bi, i)| {
                         let du = &self.blocks[*bi as usize];
                         du.kept_for_side_effects[du.vvar_defs[*i as usize].stmt_idx]
                     })
                 });
+                if closed && !kept {
+                    for m in &members {
+                        if is_frame_read(nodes[*m as usize])? {
+                            kept = true;
+                            break;
+                        }
+                    }
+                }
                 if closed
                     && !kept
                     && members
@@ -2236,12 +2245,14 @@ impl UsesDefs {
     /// without an expression.
     ///
     /// A cycle is not dead when a statement that is kept for its side effects defines a member of the cycle, because
-    /// the kept statement reads the other members.
+    /// the kept statement reads the other members. A cycle with a member in `frame_reads` is not dead either.
+    #[pyo3(signature = (dead, implicit_uses, frame_reads=None))]
     fn cyclic_phi_and_dirty_vvars<'py>(
         &self,
         py: Python<'py>,
         dead: &Bound<'py, PySet>,
         implicit_uses: &Bound<'py, PySet>,
+        frame_reads: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PySet>> {
         let mut memo: HashMap<i64, bool> = HashMap::new();
         let mut is_dead = |varid: i64| -> PyResult<bool> {
@@ -2252,7 +2263,14 @@ impl UsesDefs {
             memo.insert(varid, d);
             Ok(d)
         };
-        let vvars = self.cyclic_vvars(&mut is_dead, &|varid| implicit_uses.contains(varid))?;
+        let vvars = self.cyclic_vvars(
+            &mut is_dead,
+            &|varid| implicit_uses.contains(varid),
+            &|varid| match frame_reads {
+                Some(frame_reads) => frame_reads.contains(varid),
+                None => Ok(false),
+            },
+        )?;
         PySet::new(py, vvars)
     }
 
@@ -2565,7 +2583,11 @@ impl UsesDefs {
         let mut is_dead = |varid: i64| -> PyResult<bool> {
             Ok(var_of(varid).is_some_and(|var| dead[var]) || in_removed(varid)?)
         };
-        let cyclic = self.cyclic_vvars(&mut is_dead, &|varid| Ok(implicit_ids.contains(&varid)))?;
+        let cyclic = self.cyclic_vvars(
+            &mut is_dead,
+            &|varid| Ok(implicit_ids.contains(&varid)),
+            &|_| Ok(false),
+        )?;
         for varid in cyclic {
             let Some((bi, stmt_idx)) = var_of(varid).and_then(site_of) else {
                 continue;
