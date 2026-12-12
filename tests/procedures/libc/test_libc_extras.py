@@ -80,6 +80,28 @@ class TestLibcExtras(unittest.TestCase):
         assert self._ret(st) == DST + 3
 
     #
+    # strnlen
+    #
+
+    def test_strnlen_stops_at_n(self):
+        state = self.proj.factory.blank_state()
+        state.memory.store(BUF, b"hello\x00")
+        st = self._call("strnlen", BUF, 3, state=state)
+        assert self._ret(st) == 3
+
+    def test_strnlen_zero_length(self):
+        state = self.proj.factory.blank_state()
+        state.memory.store(BUF, b"hello\x00")
+        st = self._call("strnlen", BUF, 0, state=state)
+        assert self._ret(st) == 0
+
+    def test_strnlen_shorter_string(self):
+        state = self.proj.factory.blank_state()
+        state.memory.store(BUF, b"hi\x00")
+        st = self._call("strnlen", BUF, 8, state=state)
+        assert self._ret(st) == 2
+
+    #
     # memrchr / rawmemchr / strchrnul
     #
 
