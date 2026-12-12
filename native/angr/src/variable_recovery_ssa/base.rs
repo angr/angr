@@ -979,9 +979,22 @@ impl<'py> Engine<'py> {
         offset: i64,
         size: i64,
         expr: Option<Atom<'_>>,
+        vvar_id: Option<i64>,
     ) -> PyResult<R> {
         let bits = size as u32 * self.cfg.byte_width;
-        let values = self.register_load(offset, size)?;
+        let mut values = self.register_load(offset, size)?;
+
+        // An undefined virtual variable has one value, so we give every read of the virtual variable the variable of
+        // its first read. We also store the variable to the register for the blocks that this block reaches.
+        if let Some(first) = vvar_id.and_then(|id| self.undefined_vvars.get(&id))
+            && first.size() == bits
+        {
+            let first = first.clone();
+            if values.is_none() {
+                self.register_store(offset, first.clone());
+            }
+            values = Some(first);
+        }
 
         if self.is_special_register(offset, false) {
             let v = match values {
@@ -1012,6 +1025,11 @@ impl<'py> Engine<'py> {
                 value
             }
         };
+        if let Some(id) = vvar_id {
+            self.undefined_vvars
+                .entry(id)
+                .or_insert_with(|| value.clone());
+        }
 
         let mut read_vars = Vec::new();
         for (_, var) in self.extract(&value) {
@@ -1054,6 +1072,7 @@ impl<'py> Engine<'py> {
                 vvar.reg_offset()?,
                 vvar.size(),
                 Some(Atom::Expr(vvar.expr)),
+                Some(vvar_id),
             );
         }
         if vvar.was_reg() && self.is_special_register(vvar.reg_offset()?, false) {

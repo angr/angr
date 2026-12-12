@@ -4,6 +4,7 @@ from __future__ import annotations
 
 __package__ = __package__ or "tests.analyses"  # pylint:disable=redefined-builtin
 
+import os
 import unittest
 import warnings
 
@@ -28,6 +29,7 @@ from angr.ailment.statement import Assignment, ConditionalJump, Jump, Return, Si
 from angr.errors import AngrVariableRecoveryError
 from angr.knowledge_plugins.variables.variable_access import VariableAccessSort
 from angr.sim_variable import SimMemoryVariable, SimRegisterVariable, SimStackVariable
+from tests.common import bin_location
 
 BASE = 0x400000
 
@@ -193,6 +195,68 @@ class TestVariableRecoverySSA(unittest.TestCase):
         assert stored.addr == BASE + 0x80
         assert stored is loaded
 
+    @staticmethod
+    def _diamond(left: list, right: list, tail: list) -> tuple[list[Block], list[tuple[int, int]]]:
+        v0 = reg_vvar(0, 72)
+        cond = BinaryOp(None, BinaryOpKind.CmpEQ, [v0, const(0)], bits=1)
+        blocks = [
+            Block(
+                BASE,
+                1,
+                statements=[
+                    Assignment(0, v0, const(5)),
+                    ConditionalJump(1, cond, const(BASE + 0x10), const(BASE + 0x20)),
+                ],
+            ),
+            Block(BASE + 0x10, 1, statements=[*left, Jump(len(left), const(BASE + 0x30))]),
+            Block(BASE + 0x20, 1, statements=[*right, Jump(len(right), const(BASE + 0x30))]),
+            Block(BASE + 0x30, 1, statements=[*tail, Return(len(tail), [])]),
+        ]
+        return blocks, [(0, 1), (0, 2), (1, 3), (2, 3)]
+
+    def test_undefined_register_read_in_sibling_branches_has_one_variable(self):
+        # no statement defines live_in, and neither branch reaches the other
+        live_in = reg_vvar(9, 24)
+        blocks, edges = self._diamond(
+            [Store(0, live_in, const(0), 8, "Iend_LE")],
+            [Store(0, live_in, const(1), 8, "Iend_LE")],
+            [Store(0, live_in, const(2), 8, "Iend_LE")],
+        )
+        _, manager = recover(blocks, edges)
+
+        variables = {variable_of(manager, block, 0, live_in) for block in blocks[1:]}
+        assert len(variables) == 1
+        assert len([var for var in manager.get_variables(sort="reg") if var.reg == 24]) == 1
+
+    def test_undefined_register_read_by_a_phi_in_a_sibling_branch_has_one_variable(self):
+        live_in, v1, v2 = reg_vvar(9, 24), reg_vvar(1, 32), reg_vvar(2, 32)
+        phi = Phi(None, 64, [((BASE + 0x10, 0), live_in), ((BASE + 0x20, 0), v1)])
+        blocks, edges = self._diamond(
+            [Store(0, live_in, const(0), 8, "Iend_LE")],
+            [Assignment(0, v1, live_in)],
+            [Assignment(0, v2, phi)],
+        )
+        _, manager = recover(blocks, edges)
+
+        var = variable_of(manager, blocks[1], 0, live_in)
+        assert variable_of(manager, blocks[2], 0, live_in) is var
+        assert var in manager.get_phi_subvariables(variable_of(manager, blocks[3], 0, v2))
+        assert len([v for v in manager.get_variables(sort="reg") if v.reg == 24]) == 1
+
+    def test_second_reader_of_an_undefined_register_passes_the_variable_on(self):
+        # other and live_in are two undefined values of one register, like the values of a register after two calls
+        live_in, other = reg_vvar(9, 24), reg_vvar(10, 24)
+        blocks, edges = self._diamond(
+            [Store(0, live_in, const(0), 8, "Iend_LE")],
+            [Store(0, live_in, const(1), 8, "Iend_LE"), Store(1, other, const(2), 8, "Iend_LE")],
+            [],
+        )
+        _, manager = recover(blocks, edges)
+
+        var = variable_of(manager, blocks[1], 0, live_in)
+        assert variable_of(manager, blocks[2], 0, live_in) is var
+        assert variable_of(manager, blocks[2], 1, other) is var
+
     def test_every_block_is_processed_once(self):
         v0, v1, v2 = reg_vvar(0), reg_vvar(1), reg_vvar(2)
         blocks = [
@@ -356,6 +420,17 @@ class TestTypeConstraints(unittest.TestCase):
         vr.project.analyses.VariableRecoverySSA(vr.function, func_graph=vr.func_graph, entry_node_addr=BASE)
         assert set(manager.get_variables()) == variables
         assert variable_of(manager, blocks[0], 0, v0) is first
+
+
+class TestBinaries(unittest.TestCase):
+    def test_df_readable_reads_one_r9b_variable(self):
+        # both branches of df_readable test the same undefined r9b after the call to known_value
+        proj = angr.Project(os.path.join(bin_location, "tests", "x86_64", "decompiler", "df.o"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        dec = proj.analyses.Decompiler(proj.kb.functions["df_readable"], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        r9b = [line for line in dec.codegen.text.splitlines() if line.endswith("// r9b")]
+        assert len(r9b) == 1, dec.codegen.text
 
 
 if __name__ == "__main__":
