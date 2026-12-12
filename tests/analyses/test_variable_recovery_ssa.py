@@ -336,6 +336,32 @@ class TestTypeConstraints(unittest.TestCase):
             "tv_400000_09.store.<64 bits>@0 <: TOP",
         ]
 
+    def test_constant_too_far_for_a_member_is_not_a_member_offset(self):
+        # the constants beyond 4 MB and the mapped addresses are not offsets of members of the object at v0
+        far = 0x7FF5D0549553
+        for op, offset, derived in (
+            (BinaryOpKind.Add, 0x10, True),
+            (BinaryOpKind.Sub, 0x10, True),
+            (BinaryOpKind.Add, far, False),
+            (BinaryOpKind.Sub, far, False),
+            (BinaryOpKind.Add, BASE + 0x80, False),
+        ):
+            v0, v1 = reg_vvar(0), reg_vvar(1)
+            blocks = [
+                Block(
+                    BASE,
+                    1,
+                    statements=[
+                        Assignment(0, v0, Load(None, const(BASE + 0x80), 8, "Iend_LE")),
+                        Assignment(1, v1, BinaryOp(None, op, [v0, const(offset)], bits=64)),
+                        Return(2, [v1]),
+                    ],
+                )
+            ]
+            vr, _ = recover(blocks, [])
+            sign = "+" if op == BinaryOpKind.Add else "-"
+            assert any(f".{sign}{offset}" in c for c in type_constraints_of(vr)) is derived, type_constraints_of(vr)
+
     def test_second_run_reuses_the_variables_of_the_manager(self):
         v0, v1 = reg_vvar(0), reg_vvar(1)
         blocks = [
