@@ -599,7 +599,7 @@ options = [
     ),
     O(
         "Refine dead definition cycles",
-        "Follow cycles of dead definitions through temporaries. Keep the cycles that pass through frame reads.",
+        "Keep the cycles of dead definitions that pass through frame reads.",
         bool,
         "simplification",
         "refine_dead_cycles",
