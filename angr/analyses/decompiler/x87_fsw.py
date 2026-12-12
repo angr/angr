@@ -543,7 +543,17 @@ def fsw_predicate(
     bits: int,
     tags: TagsView | dict[str, Any],
 ) -> Expression | None:
-    """Convert `true_set` to a corresponding AIL expression. Returns None if no such expression exists."""
+    """
+    Convert `true_set` to a corresponding AIL expression. Returns None if no such expression exists. A predicate is
+    1-bit; for a wider `bits` it is zero-extended.
+    """
+    if bits != 1:
+        pred = fsw_predicate(table, true_set, ail_manager.next_atom(), ail_manager, 1, tags)
+        if pred is None:
+            return None
+        if isinstance(pred, Const):
+            return Const(idx, pred.value, bits, **tags)
+        return Convert(idx, 1, bits, False, pred, **tags)
     if table.source == SOURCE_CMPF:
         a, b = table.operands
         return fp_predicate_from_outcomes(true_set, (a, b), idx, ail_manager, bits, tags)
@@ -658,7 +668,7 @@ def fp_predicate_from_outcomes(
 def fold_fp_logic(
     expr: Expression,
     ail_manager: Manager,
-    vvar_defs: dict[int, Expression] | None = None,
+    vvar_defs: Mapping[int, Expression] | None = None,
     tmp_defs: dict[int, Expression] | None = None,
 ) -> Expression | None:
     """

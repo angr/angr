@@ -52,6 +52,7 @@ from angr.analyses.decompiler.optimization_passes import (
     WinStackCanarySimplifier,
     X86GccGetPcSimplifier,
     X87FpremLoopSimplifier,
+    X87StatusWordSimplifier,
 )
 
 from .preset import DecompilationPreset
@@ -96,6 +97,7 @@ preset_full = DecompilationPreset(
         InlinedMemsetSimplifierLate,
         InlinedStrcpySimplifierLate,
         InlinedWcscpySimplifierLate,
+        X87StatusWordSimplifier,
         InlinedStrlenSimplifier,
         X87FpremLoopSimplifier,
         FpNegation,

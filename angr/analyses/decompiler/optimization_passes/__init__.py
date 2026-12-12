@@ -59,6 +59,7 @@ from .tag_slicer import TagSlicer
 from .win_stack_canary_simplifier import WinStackCanarySimplifier
 from .x86_gcc_getpc_simplifier import X86GccGetPcSimplifier
 from .x87_fprem_loop import X87FpremLoopSimplifier
+from .x87_status_word_simplifier import X87StatusWordSimplifier
 
 if TYPE_CHECKING:
     from angr.analyses.decompiler.presets import DecompilationPreset
@@ -114,6 +115,7 @@ ALL_OPTIMIZATION_PASSES = [
     RegisterSaveAreaSimplifierAdvanced,
     InlinedStrlenSimplifier,
     X87FpremLoopSimplifier,
+    X87StatusWordSimplifier,
     FpNegation,
     Float128PairCoalescer,
     KnownPatternOutliner,
@@ -219,6 +221,7 @@ __all__ = (
     "WinStackCanarySimplifier",
     "X86GccGetPcSimplifier",
     "X87FpremLoopSimplifier",
+    "X87StatusWordSimplifier",
     "get_optimization_passes",
     "register_optimization_pass",
 )

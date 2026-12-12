@@ -90,6 +90,8 @@ pub fn ailment(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ssa::block_tmp_defs_uses, m)?)?;
     m.add_function(wrap_pyfunction!(ssa::block_has_ccalls, m)?)?;
     m.add_function(wrap_pyfunction!(ssa::block_has_dirty_or_reinterpret, m)?)?;
+    m.add_function(wrap_pyfunction!(ssa::block_fp_source_stmts, m)?)?;
+    m.add_function(wrap_pyfunction!(ssa::expr_has_fp_source, m)?)?;
     m.add_class::<ssa::UsesDefs>()?;
     m.add_function(wrap_pyfunction!(spropagator::spropagator_run, m)?)?;
     m.add_function(wrap_pyfunction!(replace_and_build::replace_and_build, m)?)?;

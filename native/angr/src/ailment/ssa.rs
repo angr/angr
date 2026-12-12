@@ -25,8 +25,9 @@ use crate::ailment::ail_expr::{
 };
 use crate::ailment::ail_stmt::{AilStatement, Statement, StmtInner};
 use crate::ailment::block::Block;
+use crate::ailment::const_value::ConstValue;
 use crate::ailment::enums::VirtualVariableCategory;
-use crate::ailment::ops::AilUnaryOp;
+use crate::ailment::ops::{AilBinaryOp, AilUnaryOp};
 use crate::ailment::stmt_list::StatementList;
 use crate::ailment::tags::{TagExtra, TagKey, Tags};
 
@@ -801,11 +802,70 @@ fn stmt_defs(py: Python<'_>, raw: &mut Raw, stmt_idx: usize, stmt: &AilStatement
     Ok(())
 }
 
-/// Finds VEX ccalls, dirty helpers and ``Reinterpret`` expressions anywhere in a statement.
+/// The expression is a source of ``_KnownBitsEvaluator`` in ``angr.analyses.decompiler.x87_fsw``: ``CmpF``,
+/// ``__fxam``, an fprem helper, a C2 boolean or an unrewritten fxam ccall.
+const FP_STATUS_SOURCE: u8 = 1;
+/// The expression is a float comparison or a NaN test, which ``fold_fp_logic`` combines.
+const FP_PREDICATE: u8 = 2;
+
+/// ``x87_fsw._FPREM_SOURCES``
+const FPREM_CALLEES: [&str; 2] = ["x87_fprem_c3210", "x87_fprem1_c3210"];
+
+/// ``Conv(1->N, cond) * 0x400`` or ``Conv(1->N, cond) << 10``. ``_KnownBitsEvaluator._c2_bool`` also checks ``cond``.
+fn is_c2_bool(op: &AilBinaryOp, operands: &[Arc<AilExpression>; 2]) -> bool {
+    let amount = match op {
+        AilBinaryOp::Mul => 0x400,
+        AilBinaryOp::Shl => 10,
+        _ => return false,
+    };
+    matches!(&operands[1].inner, ExprInner::Const { value: ConstValue::Int(v) } if *v == amount)
+        && matches!(&operands[0].inner, ExprInner::Convert { from_bits: 1, .. })
+}
+
+/// The ``FP_*`` flags of one expression, without its operands.
+fn fp_flags(e: &AilExpression) -> u8 {
+    match &e.inner {
+        ExprInner::BinaryOp { op, operands, .. } => match op {
+            AilBinaryOp::CmpF => FP_STATUS_SOURCE,
+            AilBinaryOp::CmpUN
+            | AilBinaryOp::CmpEQF
+            | AilBinaryOp::CmpNEF
+            | AilBinaryOp::CmpLTF
+            | AilBinaryOp::CmpLEF
+            | AilBinaryOp::CmpGTF
+            | AilBinaryOp::CmpGEF => FP_PREDICATE,
+            _ if is_c2_bool(op, operands) => FP_STATUS_SOURCE,
+            _ => 0,
+        },
+        ExprInner::UnaryOp {
+            op: AilUnaryOp::IsNaN,
+            ..
+        } => FP_PREDICATE,
+        ExprInner::DirtyExpression(d) if FPREM_CALLEES.contains(&d.callee.as_str()) => {
+            FP_STATUS_SOURCE
+        }
+        ExprInner::Call {
+            target: CFGTarget::Symbol(name),
+            ..
+        } if name == "__fxam" => FP_STATUS_SOURCE,
+        // a ccall that no rewriter handled is renamed to ``_ccall`` and keeps its callee in a tag
+        ExprInner::VEXCCallExpression { callee, .. }
+            if callee == "_ccall" || callee.ends_with("_calculate_FXAM") =>
+        {
+            FP_STATUS_SOURCE
+        }
+        _ => 0,
+    }
+}
+
+/// Finds VEX ccalls, dirty helpers and ``Reinterpret`` expressions anywhere in a statement, and the ``FP_*`` flags of
+/// the statement.
 #[derive(Default)]
 struct VexHelperFinder {
     ccall: bool,
     dirty_or_reinterpret: bool,
+    /// the ``FP_*`` flags of the statement; the caller resets it per statement
+    fp: u8,
 }
 
 impl VexHelperFinder {
@@ -892,6 +952,7 @@ impl VexHelperFinder {
     }
 
     fn expr(&mut self, e: &AilExpression) {
+        self.fp |= fp_flags(e);
         match &e.inner {
             ExprInner::Const { .. }
             | ExprInner::Tmp { .. }
@@ -1076,6 +1137,8 @@ pub struct BlockDefUse {
     has_ccall: bool,
     /// whether any statement holds a dirty helper or a ``Reinterpret``
     has_dirty_or_reinterpret: bool,
+    /// ``(statement index, FP_* flags)`` of the statements with nonzero flags
+    fp_stmts: Vec<(usize, u8)>,
 }
 
 impl BlockDefUse {
@@ -1186,6 +1249,7 @@ fn scan_block(
     let mut dirty_dsts = Vec::new();
     let mut kept_for_side_effects: Vec<bool> = Vec::with_capacity(stmts.len());
     let mut vex_helpers = VexHelperFinder::default();
+    let mut fp_stmts = Vec::new();
     for (stmt_idx, item) in stmts.iter().enumerate() {
         let Ok(cell) = item.cast::<Statement>() else {
             ins_addrs.push(None);
@@ -1200,7 +1264,11 @@ fn scan_block(
         let stmt = &guard.stmt;
         ins_addrs.push(stmt.header.tags.ins_addr);
         stmt_defs(py, &mut raw, stmt_idx, stmt)?;
+        vex_helpers.fp = 0;
         vex_helpers.stmt(stmt);
+        if vex_helpers.fp != 0 {
+            fp_stmts.push((stmt_idx, vex_helpers.fp));
+        }
         uses.stmt(stmt_idx, stmt, true);
         let stmt_has_call = stmt_has_call(stmt);
         has_call.push(stmt_has_call);
@@ -1282,6 +1350,7 @@ fn scan_block(
             kept_for_side_effects,
             has_ccall: vex_helpers.ccall,
             has_dirty_or_reinterpret: vex_helpers.dirty_or_reinterpret,
+            fp_stmts,
         },
         cacheable,
     ))
@@ -2635,4 +2704,20 @@ pub fn block_has_ccalls(block: &Bound<'_, Block>) -> PyResult<bool> {
 #[pyfunction]
 pub fn block_has_dirty_or_reinterpret(block: &Bound<'_, Block>) -> PyResult<bool> {
     Ok(block_defuse(block)?.has_dirty_or_reinterpret)
+}
+
+/// ``(statement index, flags)`` of the statements of a block that hold an x87 status word source (flag 1) or a float
+/// comparison or NaN test (flag 2), including nested statements and expressions.
+#[pyfunction]
+pub fn block_fp_source_stmts(block: &Bound<'_, Block>) -> PyResult<Vec<(usize, u8)>> {
+    Ok(block_defuse(block)?.fp_stmts.clone())
+}
+
+/// Whether an expression holds an x87 status word source, a float comparison or a NaN test, including nested
+/// statements and expressions.
+#[pyfunction]
+pub fn expr_has_fp_source(expr: &Bound<'_, Expression>) -> bool {
+    let mut finder = VexHelperFinder::default();
+    finder.expr(&expr.borrow().expr);
+    finder.fp != 0
 }

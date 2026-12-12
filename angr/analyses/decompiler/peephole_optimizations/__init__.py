@@ -79,7 +79,7 @@ from .sse_scalar_lowering import SSEScalarLowering, SSEVectorConvertLowering
 from .sse_vector_lane_lowering import SSEVectorLaneLowering
 from .tidy_stack_addr import TidyStackAddr
 from .vector_rol_ror import VectorRolRorRewriter
-from .x87_cmpf import X87CmpF
+from .x87_cmpf import X87CmpF, X87FpLogicFold
 from .x87_narrowing_store import X87NarrowingStore
 
 ALL_PEEPHOLE_OPTS: list[Any] = [
@@ -92,7 +92,7 @@ ALL_PEEPHOLE_OPTS: list[Any] = [
     ModuloSimplifier,
     ASubAShrConstShrConst,
     ARMCmpF,
-    X87CmpF,
+    X87FpLogicFold,
     Bswap,
     BTRflagsMergeBitExtraction,
     CASIntrinsics,
@@ -179,4 +179,5 @@ __all__ = (
     "EXPR_OPTS",
     "MULTI_STMT_OPTS",
     "STMT_OPTS",
+    "X87CmpF",
 )
