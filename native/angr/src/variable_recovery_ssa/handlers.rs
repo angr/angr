@@ -1566,6 +1566,14 @@ impl<'py> Engine<'py> {
         }
     }
 
+    /// Whether a type is derived through a load or a store.
+    fn is_memory_access(&self, ty: &Ty) -> bool {
+        self.tvs
+            .labels_of(ty)
+            .iter()
+            .any(|l| matches!(l, Label::Load | Label::Store))
+    }
+
     fn cmp_equivalence(&mut self, r0: &R, r1: &R) {
         if let (Some(t0), Some(t1)) = (r0.tv, r1.tv)
             && (t0.is_typevar() || t1.is_typevar())
@@ -1884,7 +1892,20 @@ impl<'py> Engine<'py> {
             | AilBinaryOp::CmpGEF => {
                 let r0 = self.operand(arg0, true)?;
                 let r1 = self.operand(arg1, true)?;
-                self.cmp_equivalence(&r0, &r1);
+                if let (Some(t0), Some(t1)) = (r0.tv, r1.tv)
+                    && ((self.is_memory_access(&t0) && t1.is_const())
+                        || (t0.is_const() && self.is_memory_access(&t1)))
+                {
+                    // Typehoon replaces a load-derived type variable that is equivalent to a type constant with the
+                    // constant and loses the pointer, e.g., in `*p < 0.5`, so we use a type variable bounded by the
+                    // constant instead
+                    let (tv, ty) = if t0.is_typevar() { (t0, t1) } else { (t1, t0) };
+                    let fresh = self.tvs.new_tv();
+                    self.sub(ty, fresh);
+                    self.add_constraint(Constraint::Equiv(tv, fresh));
+                } else {
+                    self.cmp_equivalence(&r0, &r1);
+                }
                 if let Some(ft) = self.fp_type(bits0) {
                     self.constrain_as_float(&r0, ft);
                     self.constrain_as_float(&r1, ft);

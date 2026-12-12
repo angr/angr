@@ -426,6 +426,30 @@ class TestTypeConstraints(unittest.TestCase):
             sign = "+" if op == BinaryOpKind.Add else "-"
             assert any(f".{sign}{offset}" in c for c in type_constraints_of(vr)) is derived, type_constraints_of(vr)
 
+    def test_float_constant_in_a_comparison_types_a_load_through_a_type_variable(self):
+        # *p < 0.5: Typehoon does not carry an equivalence with a bare type constant to a derived type variable
+        v0 = reg_vvar(0)
+        cond = BinaryOp(None, BinaryOpKind.CmpLTF, [Load(None, v0, 8, "Iend_LE"), Const(None, 0.5, 64)], False, bits=1)
+        blocks = [
+            Block(
+                BASE,
+                1,
+                statements=[
+                    Assignment(0, v0, Load(None, const(BASE + 0x80), 8, "Iend_LE")),
+                    ConditionalJump(1, cond, const(BASE + 0x10), const(BASE + 0x20)),
+                ],
+            ),
+            Block(BASE + 0x10, 1, statements=[Return(0, [])]),
+            Block(BASE + 0x20, 1, statements=[Return(0, [])]),
+        ]
+
+        vr, _ = recover(blocks, [(0, 1), (0, 2)])
+        constraints = type_constraints_of(vr)
+        assert not any(c.endswith("== float64") or c.startswith("float64 ==") for c in constraints), constraints
+        equiv = [c for c in constraints if "@0.load.<64 bits>@0 ==" in c]
+        assert len(equiv) == 1, constraints
+        assert f"float64 <: {equiv[0].split(' == ')[1]}" in constraints, constraints
+
     def test_second_run_reuses_the_variables_of_the_manager(self):
         v0, v1 = reg_vvar(0), reg_vvar(1)
         blocks = [
