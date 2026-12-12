@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+# pylint:disable=missing-class-docstring,no-self-use
+from __future__ import annotations
+
+__package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
+
+import unittest
+from collections import defaultdict
+
+import networkx
+
+import angr
+from angr.ailment.block import Block
+from angr.ailment.expression import (
+    BinaryOp,
+    BinaryOpKind,
+    Const,
+    Extract,
+    Insert,
+    VirtualVariable,
+    VirtualVariableCategory,
+)
+from angr.ailment.manager import Manager
+from angr.ailment.statement import Assignment, Return
+from angr.analyses.decompiler.optimization_passes.insert_extract_reverter import InsertExtractReverter
+
+A = 0x1000
+
+
+def _stack_vv(varid: int) -> VirtualVariable:
+    return VirtualVariable(None, varid, 64, category=VirtualVariableCategory.STACK, oident=-20)
+
+
+class TestInsertExtractReverter(unittest.TestCase):
+    def test_halves_separated_by_a_register_copy(self):
+        # i386 O0 copy of a double argument: the high half also goes through edx before it is stored
+        project = angr.load_shellcode(b"\x90", arch="x86", load_address=A)
+        function = project.kb.functions.function(addr=A, create=True)
+        arg = VirtualVariable(
+            None, 1, 64, category=VirtualVariableCategory.PARAMETER, oident=(VirtualVariableCategory.STACK, 8)
+        )
+        edx = VirtualVariable(None, 13, 32, category=VirtualVariableCategory.REGISTER, oident=16)
+        lo = Extract(None, 32, arg, Const(None, 0, 64), "Iend_LE")
+        hi = Extract(None, 32, arg, Const(None, 4, 64), "Iend_LE")
+        stmts = [
+            Assignment(None, _stack_vv(55), Insert(None, Const(None, 0, 64), Const(None, 0, 64), lo, "Iend_LE")),
+            Assignment(None, edx, hi),
+            Assignment(None, _stack_vv(56), Insert(None, _stack_vv(55), Const(None, 4, 64), edx, "Iend_LE")),
+            Return(None, [BinaryOp(None, BinaryOpKind.CmpEQF, [_stack_vv(56), arg], False, bits=1)]),
+        ]
+        block = Block(A, 0x10, statements=stmts, idx=0)
+        graph = networkx.DiGraph()
+        graph.add_node(block)
+        blocks_by_addr = defaultdict(set)
+        blocks_by_addr[A].add(block)
+        reverter = InsertExtractReverter(
+            function,
+            Manager(),
+            graph=graph,
+            blocks_by_addr=blocks_by_addr,
+            blocks_by_addr_and_idx={(A, 0): block},
+        )
+        assert reverter.out_graph is not None
+        new_stmts = next(iter(reverter.out_graph)).statements
+        copies = [s for s in new_stmts if isinstance(s, Assignment) and s.dst.varid == 56]
+        assert len(copies) == 1 and copies[0].src.likes(arg), new_stmts
+        assert not any(isinstance(s, Assignment) and s.dst.varid in (13, 55) for s in new_stmts), new_stmts
+
+
+if __name__ == "__main__":
+    unittest.main()
