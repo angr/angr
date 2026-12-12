@@ -253,15 +253,7 @@ UNSUPPORTED_EVEX_OPS = frozenset(
     # Float compares returning an opmask. The generic float-compare handler
     # produces a full-width vector, not the mask libVEX declares, and the
     # 32 AVX predicates have NaN behaviour the generic path does not model.
-    [f"Iop_Cmp32Fx{n}" for n in (4, 8, 16)]
-    + [f"Iop_Cmp64Fx{n}" for n in (2, 4, 8)]
-    # Two-source permutes (VPERMI2*/VPERMT2*): the generic Perm handler
-    # implements AltiVec semantics over a single source.
-    + [
-        f"Iop_PermI{w}x{c}"
-        for w, counts in ((8, (16, 32, 64)), (16, (8, 16, 32)), (32, (4, 8, 16)), (64, (2, 4, 8)))
-        for c in counts
-    ]
+    [f"Iop_Cmp32Fx{n}" for n in (4, 8, 16)] + [f"Iop_Cmp64Fx{n}" for n in (2, 4, 8)]
 )
 
 
@@ -1372,6 +1364,33 @@ class SimIROp:
             lanes.append(lane)
         return claripy.Concat(*reversed(lanes))
 
+    def _op_evex_permi2(self, args):
+        """PermI<size>x<count>: two-source variable permute (VPERMI2*/VPERMT2*).
+
+        args: (index vector, src1 vector, src2 vector). Lane i of the result
+        selects from [src1, src2] using the low bits of index lane i.
+        """
+        index, src1, src2 = args
+        elem_bits = self._vector_size
+        count = self._vector_count
+        assert elem_bits is not None and count is not None
+        sel_bits = (2 * count).bit_length() - 1
+
+        table = [src1[(j + 1) * elem_bits - 1 : j * elem_bits] for j in range(count)] + [
+            src2[(j + 1) * elem_bits - 1 : j * elem_bits] for j in range(count)
+        ]
+        lanes = []
+        for i in range(count):
+            sel = index[(i + 1) * elem_bits - 1 : i * elem_bits][sel_bits - 1 : 0]
+            if sel.concrete:
+                lanes.append(table[sel.concrete_value])
+            else:
+                lane = table[0]
+                for j in range(1, 2 * count):
+                    lane = claripy.If(sel == j, table[j], lane)
+                lanes.append(lane)
+        return claripy.Concat(*reversed(lanes))
+
     def _op_Iop_MAddF64(self, args):
         """
         Fused multiply-add: arg1 * arg2 + arg3, rounded once by the rounding mode in arg0.
@@ -1550,6 +1569,14 @@ def _bind_evex_handlers():
                 for c in counts
             ],
             SimIROp._op_evex_perm,
+        ),
+        (
+            [
+                f"Iop_PermI{w}x{c}"
+                for w, counts in ((8, (16, 32, 64)), (16, (8, 16, 32)), (32, (4, 8, 16)), (64, (2, 4, 8)))
+                for c in counts
+            ],
+            SimIROp._op_evex_permi2,
         ),
     ]
     for names, impl in families:
