@@ -138,6 +138,35 @@ class TestAVX512Ops(unittest.TestCase):
         got = calc("Iop_Perm32x16", (pack([16 + 5] * 16, 32), 512), (pack(values, 32), 512))
         assert unpack(got, 32, 16) == [values[5]] * 16
 
+    def test_permute_two_source(self):
+        for elem_bits, counts in ((8, (16, 32, 64)), (16, (8, 16, 32)), (32, (4, 8, 16)), (64, (2, 4, 8))):
+            for count in counts:
+                vec_bits = elem_bits * count
+                src1 = [(10 + i) & ((1 << elem_bits) - 1) for i in range(count)]
+                src2 = [(100 + i) & ((1 << elem_bits) - 1) for i in range(count)]
+                table = src1 + src2
+                # interleave from both sources and set the MSB to verify high index bits are ignored
+                high_bit = 1 << (elem_bits - 1)
+                indices = [high_bit | ((2 * i + (i % 2) * count) % (2 * count)) for i in range(count)]
+                got = calc(
+                    f"Iop_PermI{elem_bits}x{count}",
+                    (pack(indices, elem_bits), vec_bits),
+                    (pack(src1, elem_bits), vec_bits),
+                    (pack(src2, elem_bits), vec_bits),
+                )
+                expected = [table[idx % (2 * count)] for idx in indices]
+                assert unpack(got, elem_bits, count) == expected, f"Iop_PermI{elem_bits}x{count}"
+
+        # symbolic index selects across both sources
+        sel = claripy.BVS("sel", 32)
+        idx = claripy.Concat(claripy.BVV(0, 512 - 32), sel)
+        src1 = claripy.BVV(pack([100 + i for i in range(16)], 32), 512)
+        src2 = claripy.BVV(pack([200 + i for i in range(16)], 32), 512)
+        simop = irop.operations["Iop_PermI32x16"]
+        res = simop._calculate([idx, src1, src2])  # pylint:disable=protected-access
+        solver = claripy.Solver()
+        assert solver.eval(res[31:0], 1, extra_constraints=[sel == 21])[0] == 205
+
     def test_zmm_slices(self):
         lanes = [i + 1 for i in range(8)]
         packed = pack(lanes, 64)
@@ -155,7 +184,7 @@ class TestAVX512Ops(unittest.TestCase):
 
     def test_deliberately_unsupported_ops(self):
         """Ops we refuse rather than implement incorrectly."""
-        for op in ("Iop_Cmp32Fx16", "Iop_Cmp64Fx8", "Iop_PermI32x16", "Iop_PermI8x64"):
+        for op in ("Iop_Cmp32Fx16", "Iop_Cmp64Fx8"):
             with self.assertRaises(UnsupportedIROpError):
                 irop.vexop_to_simop(op)
 
@@ -239,6 +268,67 @@ class TestAVX512Execution(unittest.TestCase):
         state = run_insn(bytes.fromhex("62f2754836c2"), setup)
         got = state.solver.eval(state.registers.load("zmm0"))
         assert unpack(got, 32, 16) == list(reversed([100 + i for i in range(16)]))
+
+    def test_vpermi2_and_vpermt2(self):
+        src1 = [100 + i for i in range(16)]
+        src2 = [200 + i for i in range(16)]
+        table = src1 + src2
+        indices = [31 - 2 * i for i in range(16)]
+        want = [table[idx] for idx in indices]
+
+        # vpermi2d %zmm2, %zmm1, %zmm0 -- zmm0 holds indices, zmm1=src1, zmm2=src2
+        def setup_i2(state):
+            state.registers.store("zmm0", claripy.BVV(pack(indices, 32), 512))
+            state.registers.store("zmm1", claripy.BVV(pack(src1, 32), 512))
+            state.registers.store("zmm2", claripy.BVV(pack(src2, 32), 512))
+            state.registers.store("k1", claripy.BVV(0b1010101010101010, 64))
+
+        state = run_insn(bytes.fromhex("62f2754876c2"), setup_i2)
+        assert unpack(state.solver.eval(state.registers.load("zmm0")), 32, 16) == want
+
+        # merge-masking keeps the old index lanes where k1 bit is 0
+        state = run_insn(bytes.fromhex("62f2754976c2"), setup_i2)
+        expected_merge = [want[i] if i % 2 == 1 else indices[i] for i in range(16)]
+        assert unpack(state.solver.eval(state.registers.load("zmm0")), 32, 16) == expected_merge
+
+        # zero-masking clears unselected lanes
+        state = run_insn(bytes.fromhex("62f275c976c2"), setup_i2)
+        expected_zero = [want[i] if i % 2 == 1 else 0 for i in range(16)]
+        assert unpack(state.solver.eval(state.registers.load("zmm0")), 32, 16) == expected_zero
+
+        # vpermt2d %zmm2, %zmm1, %zmm0 -- zmm1 holds indices, zmm0=src1, zmm2=src2
+        def setup_t2(state):
+            state.registers.store("zmm0", claripy.BVV(pack(src1, 32), 512))
+            state.registers.store("zmm1", claripy.BVV(pack(indices, 32), 512))
+            state.registers.store("zmm2", claripy.BVV(pack(src2, 32), 512))
+
+        state = run_insn(bytes.fromhex("62f275487ec2"), setup_t2)
+        assert unpack(state.solver.eval(state.registers.load("zmm0")), 32, 16) == want
+
+        # vpermi2d %ymm2, %ymm1, %ymm0 (EVEX.256) zeroes upper 256 bits
+        indices_256 = [15 - i for i in range(8)]
+        want_256 = [(src1[:8] + src2[:8])[idx] for idx in indices_256]
+
+        def setup_256(state):
+            state.registers.store("zmm0", claripy.BVV(pack(indices_256 + [0xDEAD] * 8, 32), 512))
+            state.registers.store("zmm1", claripy.BVV(pack(src1, 32), 512))
+            state.registers.store("zmm2", claripy.BVV(pack(src2, 32), 512))
+
+        state = run_insn(bytes.fromhex("62f2752876c2"), setup_256)
+        assert unpack(state.solver.eval(state.registers.load("zmm0")), 32, 16) == want_256 + [0] * 8
+
+        # vpermi2q %zmm2, %zmm1, %zmm0 (64-bit lanes)
+        q1 = [1000 + i for i in range(8)]
+        q2 = [2000 + i for i in range(8)]
+        qidx = [15 - 2 * i for i in range(8)]
+
+        def setup_q(state):
+            state.registers.store("zmm0", claripy.BVV(pack(qidx, 64), 512))
+            state.registers.store("zmm1", claripy.BVV(pack(q1, 64), 512))
+            state.registers.store("zmm2", claripy.BVV(pack(q2, 64), 512))
+
+        state = run_insn(bytes.fromhex("62f2f54876c2"), setup_q)
+        assert unpack(state.solver.eval(state.registers.load("zmm0")), 64, 8) == [(q1 + q2)[idx] for idx in qidx]
 
     def test_vpternlogd(self):
         # vpternlogd $0xca, %zmm2, %zmm1, %zmm0
