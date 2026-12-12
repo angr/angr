@@ -17,7 +17,7 @@ class SimplificationOptions:
     :ivar returns_read_globals:         Treat a return as a read of every global variable.
     :ivar rewrite_flags_all:            Rewrite the ccalls that compute a whole flags word.
     :ivar refine_dead_cycles:           Follow cycles of dead definitions through temporaries. Keep the cycles that pass
-                                        through calls, dirty helpers with side effects, or frame reads.
+                                        through frame reads.
     :ivar flatten_guard_chains:         Structure a chain of guards that jump to the same target as consecutive if
                                         statements when an optimization pass structures the graph.
     """
