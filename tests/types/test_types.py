@@ -396,6 +396,26 @@ class TestTypes(unittest.TestCase):
             (1, 7),
         ]
 
+    def test_struct_size_includes_trailing_padding(self):
+        arch = archinfo.ArchAMD64()
+        s = angr.types.parse_type("struct s { long a; char b; }").with_arch(arch)
+        assert s.size == 16 * 8
+
+        outer = SimStruct({"in": s, "c": angr.types.parse_type("char")}, name="outer").with_arch(arch)
+        assert outer.offsets == {"in": 0, "c": 16}
+        assert outer.size == 24 * 8
+
+        # an array of structs strides by sizeof(struct)
+        proj = angr.load_shellcode(b"\xc3", arch="amd64")
+        state = proj.factory.blank_state()
+        state.memory.store(0x1000, b"A" * 8 + b"B" + b"\x00" * 7 + b"C" * 8 + b"D" + b"\x00" * 7)
+        arr = state.mem[0x1000].with_type(SimTypeFixedSizeArray(s, 2)).resolved
+        assert state.solver.eval(arr[1]["b"]) == ord("D")
+
+        # packed structs are not padded
+        packed = SimStruct(dict(s.fields), name="packed", pack=True).with_arch(arch)
+        assert packed.size == 9 * 8
+
     def test_sub_byte_types_align_to_one_byte(self):
         # SimTypeNum is sized in bits, so a type narrower than a byte used to report an
         # alignment of zero -- the truncated quotient -- and every struct laying such a

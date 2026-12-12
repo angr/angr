@@ -1996,7 +1996,15 @@ class SimStruct(NamedTypeMixin, SimType):
         self._size_memo.remove(id(self))
         if not self._size_memo:
             self._size_memo = None
-        return last_off * self._arch.byte_width + last_type.size
+        size = last_off * self._arch.byte_width + last_type.size
+        if not self._pack:
+            # pad the end of the struct to its alignment, like a C compiler does, so that arrays of this struct and
+            # fields following it in an enclosing struct land at the right offsets
+            align = self.alignment
+            if align is not NotImplemented and align > 0:
+                align_bits = align * self._arch.byte_width
+                size = (size + align_bits - 1) // align_bits * align_bits
+        return size
 
     @property
     def alignment(self):
