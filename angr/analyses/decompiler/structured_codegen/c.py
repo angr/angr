@@ -7304,8 +7304,24 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
 
     def handle_CIndexedVariable(self, obj):
         obj.variable = self._access_base(self.handle(obj.variable), obj.type)
-        obj.index = self._handle_promoted_operand(obj.index)
+        if self._is_index_sign_cast(obj.index):
+            obj.index = self._collapse_cast(obj.index, under_extension=True)
+        else:
+            obj.index = self._handle_promoted_operand(obj.index)
         return obj
+
+    def _is_index_sign_cast(self, index: CExpression) -> bool:
+        # The address arithmetic extends an index to the pointer width, so a sign-fixing cast to a narrower type
+        # decides between the zero-extension and the sign-extension.
+        if not isinstance(index, CTypeCast) or self._is_sign_blind(index):
+            return False
+        d = int_width_and_signedness(unpack_typeref(index.dst_type))
+        return (
+            d is not None
+            and d[0] < index.codegen.project.arch.bits
+            and self._is_sign_fixing_cast(index)
+            and not self._is_truth_value(index.expr)
+        )
 
     def handle_CSwitchCase(self, obj):
         obj.switch = self._handle_promoted_operand(obj.switch)

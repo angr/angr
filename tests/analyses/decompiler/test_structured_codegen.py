@@ -728,6 +728,31 @@ class TestConvertRendering(unittest.TestCase):
         same_g = CTypeCast(g.type, SimTypeChar(signed=False).with_arch(arch), g, codegen=self.codegen)
         assert extract_terms(CBinaryOp("Sub", p, same_g, codegen=self.codegen))[1] == [(1, p), (-1, g)]
 
+    def test_sign_fixing_cast_on_an_index_narrower_than_a_pointer_stays(self):
+        # `i` is an int in `p[(unsigned int)i]` from a zero-extension, and `p[i]` would sign-extend `i`
+        arch = self.codegen.project.arch
+        p = CVariable(
+            SimRegisterVariable(16, 8),
+            variable_type=SimTypePointer(SimTypeChar()).with_arch(arch),
+            codegen=self.codegen,
+        )
+        for signed in (True, False):
+            int_ty = SimTypeInt(signed=signed).with_arch(arch)
+            i = CVariable(SimRegisterVariable(48, 4), variable_type=int_ty, codegen=self.codegen)
+            fixed = CTypeCast(i.type, SimTypeInt(signed=not signed).with_arch(arch), i, codegen=self.codegen)
+            elem = MakeTypecastsImplicit().handle(CIndexedVariable(p, fixed, codegen=self.codegen))
+            assert isinstance(elem.index, CTypeCast) and elem.index.dst_type.signed is not signed
+            assert elem.index.expr is i
+            # we drop a cast that does not change how the index is extended
+            same = CTypeCast(i.type, SimTypeInt(signed=signed).with_arch(arch), i, codegen=self.codegen)
+            assert MakeTypecastsImplicit().handle(CIndexedVariable(p, same, codegen=self.codegen)).index is i
+        # a 64-bit index is not extended
+        q = CVariable(
+            SimRegisterVariable(56, 8), variable_type=SimTypeLongLong(signed=True).with_arch(arch), codegen=self.codegen
+        )
+        wide = CTypeCast(q.type, SimTypeLongLong(signed=False).with_arch(arch), q, codegen=self.codegen)
+        assert MakeTypecastsImplicit().handle(CIndexedVariable(p, wide, codegen=self.codegen)).index is q
+
     def test_divided_parameter_declared_with_the_other_signedness_is_cast(self):
         # The header declares a parameter with the type in the prototype. A signed division of a parameter declared
         # unsigned must not divide unsigned, regardless of the type of this occurrence.
