@@ -102,6 +102,14 @@ class Typehoon(Analysis):
 
         manager = self._variable_manager_for(func_addr, flavor)
         manual = manager.variables_with_manual_types
+        if stack_offset_tvs and func_addr != "global":
+            # The stack variables at one offset are versions of one variable. A version without a type variable takes
+            # the type of the stack offset, like the versions with type variables.
+            typed_offsets = {var.offset for var in var_to_typevars if isinstance(var, SimStackVariable)}
+            var_to_typevars = dict(var_to_typevars)
+            for var in manager.get_variables(sort="stack"):
+                if var.offset in stack_offset_tvs and var.offset in typed_offsets:
+                    var_to_typevars.setdefault(var, set())
         for var, typevars in var_to_typevars.items():
             if var in manual:
                 # a type an analysis or the user set is ground truth; the solution never replaces it
