@@ -908,6 +908,92 @@ class TestExtractOffsetIsNotATruncation(unittest.TestCase):
         assert isinstance(optimized, Const) and optimized.value == 0
 
 
+class TestNarrowedExtensionCompare(unittest.TestCase):
+    """Cmp(Conv(8->32, x), c) is narrowed to an 8-bit compare only when that compare agrees for every x."""
+
+    @staticmethod
+    def _holds(op, signed, a, b, bits):
+        if signed:
+            a -= (a >> (bits - 1)) << bits
+            b -= (b >> (bits - 1)) << bits
+        return {
+            BinaryOpKind.CmpEQ: a == b,
+            BinaryOpKind.CmpNE: a != b,
+            BinaryOpKind.CmpLT: a < b,
+            BinaryOpKind.CmpLE: a <= b,
+            BinaryOpKind.CmpGT: a > b,
+            BinaryOpKind.CmpGE: a >= b,
+        }[op]
+
+    def test_narrowed_compare_agrees_for_every_byte(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        manager = Manager()
+        opt = RemoveRedundantConversions(proj, proj.kb, manager, 0)
+        constants = (0, 0x40, 0x7F, 0x80, 0xC0, 0xFF, 0x100, 0xFFFFFF7F, 0xFFFFFF80, 0xFFFFFFC0, 0xFFFFFFFF)
+        narrowed = 0
+        for signed_ext in (False, True):
+            for op in (
+                BinaryOpKind.CmpEQ,
+                BinaryOpKind.CmpNE,
+                BinaryOpKind.CmpLT,
+                BinaryOpKind.CmpLE,
+                BinaryOpKind.CmpGT,
+                BinaryOpKind.CmpGE,
+            ):
+                for signed in (False, True):
+                    for c in constants:
+                        x = VirtualVariable(manager.next_atom(), 1, 8, VirtualVariableCategory.REGISTER)
+                        ext = Convert(manager.next_atom(), 8, 32, signed_ext, x)
+                        expr = BinaryOp(
+                            manager.next_atom(), op, (ext, Const(manager.next_atom(), c, 32)), signed, bits=1
+                        )
+                        result = opt.optimize(expr)
+                        if result is None:
+                            continue
+                        narrowed += 1
+                        assert isinstance(result, BinaryOp)
+                        const = result.operands[1]
+                        assert isinstance(const, Const)
+                        assert const.bits == 8 and const.value < 0x100, (signed_ext, op, signed, hex(c))
+                        for b in range(0x100):
+                            wide = b | 0xFFFFFF00 if signed_ext and b & 0x80 else b
+                            assert self._holds(op, signed, wide, c, 32) == self._holds(
+                                op, result.signed, b, const.value, 8
+                            ), (signed_ext, op, signed, hex(c), hex(b))
+        # Sign-extended bytes against -64 (`cmn w8, #0x40`) and zero-extended bytes in unsigned compares still narrow.
+        assert narrowed > 0
+        x = VirtualVariable(manager.next_atom(), 1, 8, VirtualVariableCategory.REGISTER)
+        ext = Convert(manager.next_atom(), 8, 32, True, x)
+        expr = BinaryOp(
+            manager.next_atom(),
+            BinaryOpKind.CmpGE,
+            (ext, Const(manager.next_atom(), 0xFFFFFFC0, 32)),
+            True,
+            bits=1,
+        )
+        result = opt.optimize(expr)
+        assert isinstance(result, BinaryOp)
+        const = result.operands[1]
+        assert isinstance(const, Const) and const.value == 0xC0 and const.bits == 8
+
+        x = VirtualVariable(manager.next_atom(), 1, 8, VirtualVariableCategory.REGISTER)
+        ext = Convert(manager.next_atom(), 8, 32, False, x)
+        expr = BinaryOp(
+            manager.next_atom(), BinaryOpKind.CmpLT, (ext, Const(manager.next_atom(), 0xC0, 32)), False, bits=1
+        )
+        result = opt.optimize(expr)
+        assert isinstance(result, BinaryOp)
+        const = result.operands[1]
+        assert isinstance(const, Const) and const.value == 0xC0 and const.bits == 8
+
+        x = VirtualVariable(manager.next_atom(), 1, 8, VirtualVariableCategory.REGISTER)
+        ext = Convert(manager.next_atom(), 8, 32, True, x)
+        expr = BinaryOp(
+            manager.next_atom(), BinaryOpKind.CmpEQ, (ext, Const(manager.next_atom(), 1.0, 32)), False, bits=1
+        )
+        assert opt.optimize(expr) is None
+
+
 class TestPeepholeBlockContextFixpoint(unittest.TestCase):
     """
     Statements that BlockSimplifier judged to be at peephole fixpoint get flagged (``Statement.peephole_optimized``)
