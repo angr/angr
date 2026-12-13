@@ -9,12 +9,56 @@ import unittest
 
 import angr
 from angr import claripy
+from angr.procedures.stubs.format_parser import FormatParser, ScanfFormatParser
 from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")
 
 
 class TestSprintf(unittest.TestCase):
+    def test_literal_grouping_is_specific_to_printf(self):
+        state = angr.load_shellcode(b"abc%sxyz" + bytes(129), arch="AMD64").factory.blank_state()
+        for parser in (FormatParser(), ScanfFormatParser()):
+            parser.state = state
+            parser.arch = state.arch
+            components = parser._parse(claripy.BVV(0, 64)).components
+            if isinstance(parser, ScanfFormatParser):
+                assert components[:3] == [b"a", b"b", b"c"]
+                assert components[-3:] == [b"x", b"y", b"z"]
+            else:
+                assert len(components) == 3
+                assert components[0] == b"abc" and components[-1] == b"xyz"
+
+    def test_literal_runs_and_consecutive_specifiers(self):
+        project = angr.load_shellcode(b"\x90", arch="AMD64")
+        state = project.factory.blank_state()
+        fmt = b"prefix \xff %% %08x%u end%%!"
+        state.memory.store(0x200000, fmt + bytes(129))
+        args = [0x300000, 0x200000, claripy.BVV(0xC0DE, 64), claripy.BVV(23, 64)]
+        result = angr.SIM_PROCEDURES["libc"]["sprintf"]().execute(state, arguments=args)
+        expected = fmt % (0xC0DE, 23)
+        assert state.solver.eval(result.ret_expr) == len(expected)
+        assert state.solver.eval(state.memory.load(0x300000, len(expected) + 1), cast_to=bytes) == expected + b"\0"
+
+    def test_literal_percent_and_unknown_specifiers(self):
+        assert self._sprintf(b"value%%:%u%%", 5) == b"value%:5%"
+        assert self._sprintf(b"unknown%Q %% trailing%", 0) == b"unknown% % trailing%"
+        assert self._sprintf(b"no substitutions", 0) == b"no substitutions"
+
+    def test_literal_runs_with_empty_and_symbolic_arguments(self):
+        state = angr.load_shellcode(b"\0", arch="AMD64").factory.blank_state()
+        state.memory.store(0x10000, b"first[%s] next[%s] done\0" + bytes(128))
+        state.memory.store(0x20000, bytes(129))
+        x = claripy.BVS("letter", 8)
+        state.add_constraints(claripy.Or(x == ord("A"), x == ord("B")))
+        state.memory.store(0x30000, x.concat(claripy.BVV(0, 1024)))
+        args = [0x40000, 0x10000, 0x20000, 0x30000]
+        result = angr.SIM_PROCEDURES["libc"]["sprintf"]().execute(state, arguments=args)
+        expected = b"first[] next[A] done\0"
+        assert state.solver.eval_one(result.ret_expr) == len(expected) - 1
+        choices = state.solver.eval_upto(state.memory.load(0x40000, len(expected)), 3, cast_to=bytes)
+        assert set(choices) == {expected, expected.replace(b"A", b"B")}
+
     def test_sprintf(self):
         p = angr.Project(
             os.path.join(test_location, "x86_64", "sprintf_test"),
