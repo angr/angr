@@ -51,7 +51,7 @@ from angr.go.sim_type import GoSimTypeFunction
 l = logging.getLogger(__name__)
 
 _FENCE = "MBusEvent-Imbe_Fence"
-_LLSC = ("LDle-Linked", "STle-Cond")
+_LLSC = ("__load_exclusive", "__store_exclusive")
 _ALIGN_MASKS = frozenset({1, 3, 7, 15})
 # the operations of a compare-and-swap loop that sync/atomic has a function for
 _ATOMIC_OP_KINDS = {BinaryOpKind.Add: "add", BinaryOpKind.And: "and", BinaryOpKind.Or: "or"}
@@ -294,8 +294,10 @@ class GoAtomicRewriter(OptimizationPass, CFGTransformationMixin):
                 for stmt in block.statements:
                     if isinstance(stmt, CAS):
                         return "lse"
-                    if isinstance(stmt, DirtyStatement) and any(
-                        m in cast(DirtyExpression, stmt.dirty).callee for m in _LLSC
+                    if (
+                        isinstance(stmt, Assignment)
+                        and isinstance(stmt.src, DirtyExpression)
+                        and stmt.src.callee in _LLSC
                     ):
                         return "llsc"
                 for succ in self._graph.successors(block):

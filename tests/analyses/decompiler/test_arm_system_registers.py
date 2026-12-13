@@ -57,6 +57,14 @@ class TestArmSystemRegisters(unittest.TestCase):
         text = self._decompile(NUTTX, 0x800C2F5)
         assert text.count("__DMB();") == 2
 
+    def test_exclusive_accesses_become_dirty_helpers(self):
+        # nxsem_trywait in NuttX: ldrex r3, [r4]; cmp r3, r5; bne ...; strex r2, r0, [r4]; dmb ish; cmp r2, #0
+        # the ldrex and strex used to be unsupported statements, and the loaded value was never assigned
+        text = self._decompile(NUTTX, 0x8004EDD)
+        self._assert_in_order(text, ["= __load_exclusive(a0);", "__store_exclusive(a0, ", "__DMB();"])
+        assert text.count("__load_exclusive(a0)") == 2 and text.count("__store_exclusive(a0, ") == 2
+        assert "unsupported" not in text
+
 
 if __name__ == "__main__":
     unittest.main()
