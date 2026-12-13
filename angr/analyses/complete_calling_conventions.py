@@ -472,7 +472,7 @@ class CompleteCallingConventionsAnalysis(Analysis):
                 cc_analysis.cc,
                 cc_analysis.prototype,
                 cc_analysis.prototype_libname if cc_analysis.prototype_libname is not None else func.prototype_libname,
-                PrototypeSource.SIMPROC if cc_analysis.proto_from_symbol else PrototypeSource.CCA_LOW,
+                cc_analysis.prototype_source,
                 self._variable_manager_of(func_addr),
             )
         _l.info("Cannot determine calling convention for %r.", func)
