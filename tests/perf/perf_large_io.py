@@ -38,7 +38,9 @@ def copy_through_cat(data: bytes) -> bytes:
         project, "safe_read", 0, len(data), stdin=stdin, add_options={angr.options.SYMBOL_FILL_UNCONSTRAINED_REGISTERS}
     )
     state = call_io(project, "full_write", 1, len(data), base_state=state)
-    return state.posix.dumps(1)
+    output = state.posix.dumps(1)
+    assert isinstance(output, bytes)
+    return output
 
 
 def main():
