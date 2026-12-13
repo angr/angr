@@ -14,6 +14,7 @@ test_location = os.path.join(bin_location, "tests", "armel")
 
 SDRAM = os.path.join("decbench", "libopencm3_sdram_O2_noinline_stripped.elf")
 MSC = "decbench_libopencm3_msc_O2_noinline_stripped.elf"
+FREERTOS = "decbench_freertos_RTOSDemo_O2_noinline_stripped.out"
 
 
 def decompile(binary: str, func_addr: int, window: int = 0x100) -> str:
@@ -41,6 +42,18 @@ class TestThumbITBlockITEs(unittest.TestCase):
         text = decompile(SDRAM, 0x800020D)
         assert re.search(r"= \(int\)\(\w+ \+ 1\) % 128;", text) is not None
         assert "?" not in text
+
+    def test_conditional_load(self):
+        # usart_set_baudrate in libopencm3: cmp ip, r2; ldr r3, [r3]; itt eq; ldreq r3, [pc, #24]; ldreq r3, [r3]
+        text = decompile(SDRAM, 0x8000CE1)
+        assert re.search(r"\w+ == 0x40011000 \? ", text) is not None
+        # the clock of the other USARTs is only replaced when the comparison holds
+        assert "g_2000001c" in text and "g_20000020" in text
+
+    def test_conditional_store(self):
+        # uxListRemove in FreeRTOS: cmp r4, r3; it eq; streq r1, [r2, #4]
+        text = decompile(FREERTOS, 0x18F5)
+        assert re.search(r"v\d+->field_4 = \(v\d+ == a0 \? v\d+ : v\d+->field_4\);", text) is not None
 
 
 if __name__ == "__main__":

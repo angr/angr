@@ -857,6 +857,10 @@ class Clinic(Analysis, Serializable):
         self._update_progress(22.0, text="Optimizing fresh ailment graph")
         _, ail_graph = self._run_simplification_passes(ail_graph, OptimizationPassStage.AFTER_AIL_GRAPH_CREATION)
 
+        for block in ail_graph:
+            self._lower_guarded_memory_accesses(block)
+        if is_arm_arch(self.project.arch):
+            self._rewrite_thumb_skip_exits(ail_graph)
         if self._rewrite_ites_to_diamonds:
             self._rewrite_ite_expressions(ail_graph)
 
@@ -4747,6 +4751,80 @@ class Clinic(Analysis, Serializable):
             if changed:
                 block.statements = stmts
 
+    def _lower_guarded_memory_accesses(self, block: ailment.Block) -> None:
+        """
+        Rewrite guarded loads and guarded stores into ITE expressions. VEX lifts conditional load and store
+        instructions of ARM into guarded loads and stores, and the rest of the decompiler does not read the guards.
+        """
+        for idx, stmt in enumerate(block.statements):
+            if isinstance(stmt, ailment.Stmt.Store) and stmt.guard is not None:
+                old_value = ailment.Expr.Load(
+                    self._ail_manager.next_atom(), stmt.addr, stmt.size, stmt.endness, **stmt.tags
+                )
+                data = ailment.Expr.ITE(self._ail_manager.next_atom(), stmt.guard, stmt.data, old_value, **stmt.tags)
+                block.statements[idx] = ailment.Stmt.Store(
+                    stmt.idx, stmt.addr, data, stmt.size, stmt.endness, **stmt.tags
+                )
+            elif isinstance(stmt, Assignment):
+                src = stmt.src
+                load = src.operand if isinstance(src, ailment.Expr.Convert) else src
+                if not (isinstance(load, ailment.Expr.Load) and load.guard is not None and load.alt is not None):
+                    continue
+                value: Expression = ailment.Expr.Load(load.idx, load.addr, load.size, load.endness, **stmt.tags)
+                if isinstance(src, ailment.Expr.Convert):
+                    value = ailment.Expr.Convert(src.idx, src.from_bits, src.to_bits, src.is_signed, value, **stmt.tags)
+                ite = ailment.Expr.ITE(self._ail_manager.next_atom(), load.guard, value, load.alt, **stmt.tags)
+                block.statements[idx] = Assignment(stmt.idx, stmt.dst, ite, **stmt.tags)
+
+    def _rewrite_thumb_skip_exits(self, ail_graph) -> None:
+        """
+        VEX lifts a conditional THUMB instruction that it cannot express with ITE expressions, such as `vldrgt`,
+        into a conditional exit to the next instruction. The next instruction is in the same block when the CFG does
+        not split the block there, and then the exit has no target block. We rewrite the register writes that the exit
+        skips into ITE expressions and remove the exit.
+        """
+        for block in ail_graph:
+            block_end = block.addr + block.original_size
+            idx = 0
+            while idx < len(block.statements) - 1:
+                stmt = block.statements[idx]
+                idx += 1
+                if not (
+                    isinstance(stmt, ailment.Stmt.ConditionalJump)
+                    and isinstance(stmt.true_target, ailment.Expr.Const)
+                    and block.addr & 1
+                ):
+                    continue
+                ins_addr = stmt.tags["ins_addr"]
+                target = stmt.true_target.value
+                if not ins_addr < target < block_end:
+                    continue
+                # the skipped statements are the remaining statements of this instruction
+                end = idx
+                while end < len(block.statements) and block.statements[end].tags["ins_addr"] == ins_addr:
+                    end += 1
+                if end == len(block.statements) or block.statements[end].tags["ins_addr"] != target:
+                    continue
+                skipped = block.statements[idx:end]
+                if not all(
+                    isinstance(s, Assignment) and isinstance(s.dst, (Tmp, ailment.Expr.Register)) for s in skipped
+                ):
+                    continue
+                new_stmts = []
+                for s in skipped:
+                    assert isinstance(s, Assignment)
+                    if isinstance(s.dst, ailment.Expr.Register):
+                        old_value = ailment.Expr.Register(
+                            self._ail_manager.next_atom(), s.dst.reg_offset, s.dst.bits, **s.dst.tags
+                        )
+                        ite = ailment.Expr.ITE(
+                            self._ail_manager.next_atom(), stmt.condition, old_value, s.src, **s.tags
+                        )
+                        s = Assignment(s.idx, s.dst, ite, **s.tags)
+                    new_stmts.append(s)
+                block.statements = block.statements[: idx - 1] + new_stmts + block.statements[end:]
+                idx -= 1
+
     def _rewrite_ite_expressions(self, ail_graph):
         cfg = self._cfg
         self._fold_bool_ites(ail_graph)
@@ -4810,12 +4888,15 @@ class Clinic(Analysis, Serializable):
         """
         if not (is_arm_arch(self.project.arch) and start & 1):
             vex_block = self.project.factory.block(start, size=end - start, cross_insn_opt=False)
-            return ailment.IRSBConverter.convert(vex_block.vex, self._ail_manager)
+            block = ailment.IRSBConverter.convert(vex_block.vex, self._ail_manager)
+            self._lower_guarded_memory_accesses(block)
+            return block
 
         vex_block = self.project.factory.block(ctx_addr, size=end - ctx_addr, cross_insn_opt=False)
         if vex_block.size != end - ctx_addr:
             return None
         full = ailment.IRSBConverter.convert(vex_block.vex, self._ail_manager)
+        self._lower_guarded_memory_accesses(full)
         first = next((i for i, stmt in enumerate(full.statements) if stmt.tags["ins_addr"] >= start), None)
         if first is None:
             return None
