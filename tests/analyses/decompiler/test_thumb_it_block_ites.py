@@ -15,6 +15,7 @@ test_location = os.path.join(bin_location, "tests", "armel")
 SDRAM = os.path.join("decbench", "libopencm3_sdram_O2_noinline_stripped.elf")
 MSC = "decbench_libopencm3_msc_O2_noinline_stripped.elf"
 FREERTOS = "decbench_freertos_RTOSDemo_O2_noinline_stripped.out"
+RIOT = os.path.join("decbench", "riot-os_hello-world_O2_stripped.elf")
 
 
 def decompile(binary: str, func_addr: int, window: int = 0x100) -> str:
@@ -58,7 +59,22 @@ class TestThumbITBlockITEs(unittest.TestCase):
     def test_conditional_store_of_conditional_value(self):
         # usb_standard_get_configuration in libopencm3: ldrh r1, [r3]; cmp r1, #1; itt hi; movhi r1, #1; strhhi r1, [r3]
         text = decompile(MSC, 0x8001491)
-        assert re.search(r"if \(1 < v\d+\)\n\s+\*a3 = 1;", text) is not None
+        assert re.search(r"if \(1 < \*a3\)\n\s+\*a3 = 1;", text) is not None
+
+    def test_two_byte_it_instructions_form_if_else(self):
+        # sched_set_status in RIOT: ldr r4, [r3]; cmp r3, r4; itete eq; moveq r3, #0; ldrne r4, [r4];
+        # streq.w r3, [r2, r5, lsl #2]; strne r4, [r3]
+        text = decompile(RIOT, 0x8000299)
+        assert (
+            re.search(r"if \((v\d+) == \*\1\)\n\s+g_2000026c\[\w+\] = 0;\n\s+else\n\s+\*\1 = [^;?]+;", text) is not None
+        )
+        assert "?" not in text
+
+    def test_register_shift_stays_an_expression(self):
+        # nvic_enable_irq in libopencm3: movs r2, #1; lsls r2, r0; str r2, [r3]
+        text = decompile(SDRAM, 0x8000E95)
+        assert "1 << " in text
+        assert "if (" not in text
 
 
 if __name__ == "__main__":
