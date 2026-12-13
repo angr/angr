@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+# pylint:disable=missing-class-docstring,no-self-use
+from __future__ import annotations
+
+__package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
+
+import os
+import re
+import unittest
+
+from tests.common import bin_location, load_project_with_scoped_cfg
+
+test_location = os.path.join(bin_location, "tests", "armel")
+
+SDRAM = os.path.join("decbench", "libopencm3_sdram_O2_noinline_stripped.elf")
+MSC = "decbench_libopencm3_msc_O2_noinline_stripped.elf"
+
+
+def decompile(binary: str, func_addr: int, window: int = 0x100) -> str:
+    proj, cfg = load_project_with_scoped_cfg(
+        os.path.join(test_location, binary), func_addr, window=window, call_tree_depth=1
+    )
+    dec = proj.analyses.Decompiler(cfg.functions[func_addr], cfg=cfg, fail_fast=True)
+    assert dec.codegen is not None and dec.codegen.text is not None
+    return dec.codegen.text
+
+
+class TestThumbITBlockITEs(unittest.TestCase):
+    def test_both_arms_modify_register(self):
+        # usart_set_databits in libopencm3: cmp r1, #8; ite eq; biceq r3, #0x1000; orrne r3, #0x1000; str r3, [r0, #12]
+        text = decompile(SDRAM, 0x8000D0D)
+        assert "a1 == 8 ? a0->field_c & 0xffffefff : a0->field_c | 0x1000" in text.replace("(unsigned int)", "")
+
+    def test_both_arms_load_constant(self):
+        # dwc_poll in libopencm3: cmp r0, #0; ite eq; moveq.w r0, #0x84000000; movne.w r0, #0x88000000
+        text = decompile(MSC, 0x8001DF5, window=0x200)
+        assert re.search(r"\? 0x88000000 : 0x84000000|\? 0x84000000 : 0x88000000", text) is not None
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypeGuard, cast
 import capstone
 import networkx
 import pyvex
+from archinfo.arch_arm import is_arm_arch
 
 from angr import ailment
 from angr.ailment import AILBlockRewriter, Assignment, BinaryOpKind, Block, Statement, UnaryOpKind
@@ -270,6 +271,55 @@ class ComboRegReferenceWalker(AILBlockRewriter):
                 self.project.arch.memory_endness,
             )
         return expr
+
+
+class OuterTmpInliner(AILBlockRewriter):
+    """
+    Replace the tmps that statements before index `first` define with their definitions, so that the statements from
+    index `first` can form a block of their own. We only replace a tmp whose definition is register arithmetic and
+    whose registers are not overwritten before the use. `failed` is True if a tmp could not be replaced.
+    """
+
+    def __init__(self, statements: list[Statement], first: int):
+        super().__init__()
+        self._defs: dict[int, tuple[int, Expression]] = {}
+        self._reg_writes: list[tuple[int, int, int]] = []
+        self.failed = False
+        for idx, stmt in enumerate(statements):
+            if not isinstance(stmt, Assignment):
+                continue
+            if isinstance(stmt.dst, Tmp):
+                if idx < first:
+                    self._defs[stmt.dst.tmp_idx] = idx, stmt.src
+            elif isinstance(stmt.dst, AILRegister):
+                self._reg_writes.append((idx, stmt.dst.reg_offset, stmt.dst.size))
+
+    def _inlinable(self, expr: Expression, def_idx: int, use_idx: int) -> bool:
+        if isinstance(expr, ailment.Expr.Const):
+            return True
+        if isinstance(expr, AILRegister):
+            return not any(
+                def_idx < idx < use_idx and off < expr.reg_offset + expr.size and expr.reg_offset < off + size
+                for idx, off, size in self._reg_writes
+            )
+        if isinstance(expr, Tmp):
+            if expr.tmp_idx not in self._defs:
+                return False
+            inner_idx, inner = self._defs[expr.tmp_idx]
+            return self._inlinable(inner, inner_idx, use_idx)
+        if isinstance(expr, ailment.Expr.BinaryOp):
+            return all(self._inlinable(operand, def_idx, use_idx) for operand in expr.operands)
+        if isinstance(expr, (ailment.Expr.UnaryOp, ailment.Expr.Convert)):
+            return self._inlinable(expr.operand, def_idx, use_idx)
+        return False
+
+    def _handle_Tmp(self, expr_idx: int, expr: Tmp, stmt_idx: int, stmt: Statement | None, block: Block | None):
+        if expr.tmp_idx not in self._defs:
+            return expr
+        if not self._inlinable(expr, stmt_idx, stmt_idx):
+            self.failed = True
+            return expr
+        return self._defs[expr.tmp_idx][1]
 
 
 class _VLABufferBinder(AILBlockViewer):
@@ -4741,13 +4791,109 @@ class Clinic(Analysis, Serializable):
             if ite_ins_addrs:
                 block_addr = block.addr
                 for ite_ins_addr in ite_ins_addrs:
-                    block_addr = self._create_triangle_for_ite_expression(ail_graph, block_addr, ite_ins_addr)
+                    if ite_ins_addr < block_addr:
+                        # already part of the arms of the previous triangle
+                        continue
+                    block_addr = self._create_triangle_for_ite_expression(
+                        ail_graph, block_addr, ite_ins_addr, block.addr
+                    )
                     if block_addr is None or block_addr >= block.addr + block.original_size:
                         break
         # a triangle relifts its head from the binary, which brings a folded ITE back
         self._fold_bool_ites(ail_graph)
 
-    def _create_triangle_for_ite_expression(self, ail_graph, block_addr: int, ite_ins_addr: int):
+    def _relift_range(self, ctx_addr: int, start: int, end: int) -> ailment.Block | None:
+        """
+        Lift [start, end) into an AIL block. A THUMB instruction that is lifted without its IT instruction loses its
+        condition, so we lift THUMB code from `ctx_addr`, which is the start of the enclosing block, and drop the
+        statements before `start`.
+        """
+        if not (is_arm_arch(self.project.arch) and start & 1):
+            vex_block = self.project.factory.block(start, size=end - start, cross_insn_opt=False)
+            return ailment.IRSBConverter.convert(vex_block.vex, self._ail_manager)
+
+        vex_block = self.project.factory.block(ctx_addr, size=end - ctx_addr, cross_insn_opt=False)
+        if vex_block.size != end - ctx_addr:
+            return None
+        full = ailment.IRSBConverter.convert(vex_block.vex, self._ail_manager)
+        first = next((i for i, stmt in enumerate(full.statements) if stmt.tags["ins_addr"] >= start), None)
+        if first is None:
+            return None
+        inliner = OuterTmpInliner(full.statements, first)
+        stmts = [inliner.walk_statement(stmt, None, first + i) for i, stmt in enumerate(full.statements[first:])]
+        if inliner.failed:
+            return None
+        return ailment.Block(start, end - start, statements=stmts)
+
+    @staticmethod
+    def _same_condition(ref: Expression, cond: Expression) -> bool | None:
+        """
+        True if cond is the comparison ref, False if it is the negation of ref, None if the two are unrelated.
+        """
+        if not (isinstance(ref, ailment.Expr.BinaryOp) and isinstance(cond, ailment.Expr.BinaryOp)):
+            return None
+        negated_op = ailment.Expr.BinaryOp.COMPARISON_NEGATION.get(ref.op)
+        if negated_op is None or not all(a.likes(b) for a, b in zip(ref.operands, cond.operands)):
+            return None
+        if cond.op == ref.op:
+            return True
+        return False if cond.op == negated_op else None
+
+    @staticmethod
+    def _ite_condition(ite: ailment.Expr.ITE, tmp_defs: dict[int, Expression]) -> Expression:
+        if isinstance(ite.cond, Tmp):
+            return tmp_defs.get(ite.cond.tmp_idx, ite.cond)
+        return ite.cond
+
+    def _it_arms_end(self, ctx_addr: int, ite_ins_addr: int, first_insn_end: int, block_end: int) -> int:
+        """
+        Find the end of the run of THUMB instructions after ite_ins_addr that are predicated on the condition of the
+        ITE at ite_ins_addr or on its negation.
+        """
+        block = self._relift_range(ctx_addr, ite_ins_addr, block_end)
+        if block is None:
+            return first_insn_end
+        tmp_defs = BlockDefs(block.statements).tmps
+        conds_by_insn: dict[int, list[Expression]] = {}
+        for stmt in block.statements:
+            conds = conds_by_insn.setdefault(stmt.tags["ins_addr"], [])
+            if isinstance(stmt, Assignment) and isinstance(stmt.src, ailment.Expr.ITE):
+                conds.append(self._ite_condition(stmt.src, tmp_defs))
+        ref = None
+        for ins_addr, conds in conds_by_insn.items():
+            if ins_addr == ite_ins_addr:
+                if not conds:
+                    return first_insn_end
+                ref = conds[0]
+            elif ref is None or len(conds) != 1 or self._same_condition(ref, conds[0]) is None:
+                return ins_addr
+        return block_end
+
+    def _select_ite_arms(self, block: ailment.Block, take_true: bool, all_related: bool) -> bool:
+        """
+        Replace the first ITE of the block with its true or false value. With all_related, do the same for the later
+        ITEs on the same or the negated condition.
+        """
+        tmp_defs = BlockDefs(block.statements).tmps
+        ref = None
+        for idx, stmt in enumerate(block.statements):
+            if not (isinstance(stmt, Assignment) and isinstance(stmt.src, ailment.Expr.ITE)):
+                continue
+            cond = self._ite_condition(stmt.src, tmp_defs)
+            if ref is None:
+                ref = cond
+                same = True
+            elif not all_related:
+                break
+            else:
+                same = self._same_condition(ref, cond)
+                if same is None:
+                    continue
+            src = stmt.src.iftrue if same == take_true else stmt.src.iffalse
+            block.statements[idx] = Assignment(stmt.idx, stmt.dst, src, **stmt.tags)
+        return ref is not None
+
+    def _create_triangle_for_ite_expression(self, ail_graph, block_addr: int, ite_ins_addr: int, ctx_addr: int):
         ite_insn_only_block = self.project.factory.block(ite_ins_addr, num_inst=1)
         ite_insn_size = ite_insn_only_block.size
         assert ite_insn_size is not None
@@ -4757,10 +4903,9 @@ class Clinic(Analysis, Serializable):
             return None
 
         # relift the head and the ITE instruction
-        new_head = self.project.factory.block(
-            block_addr, size=ite_ins_addr - block_addr + ite_insn_size, cross_insn_opt=False
-        )
-        new_head_ail = ailment.IRSBConverter.convert(new_head.vex, self._ail_manager)
+        new_head_ail = self._relift_range(ctx_addr, block_addr, ite_ins_addr + ite_insn_size)
+        if new_head_ail is None:
+            return None
         # remove all statements between the ITE expression and the very end of the block. Earlier instructions in
         # the head may keep ITEs of their own (x87 fptag checks), so match on the instruction address.
         ite_expr_stmt_idx = None
@@ -4796,60 +4941,35 @@ class Clinic(Analysis, Serializable):
         )
         new_head_ail.statements.append(cond_jump_stmt)
 
-        # build the true block
-        true_block = self.project.factory.block(ite_ins_addr, num_inst=1)
-        true_block_ail = ailment.IRSBConverter.convert(true_block.vex, self._ail_manager)
-        true_block_ail.addr = true_block_addr
-
-        ite_expr_stmt_idx = None
-        ite_expr_stmt = None
-        for idx, stmt in enumerate(true_block_ail.statements):
-            if isinstance(stmt, ailment.Stmt.Assignment) and isinstance(stmt.src, ailment.Expr.ITE):
-                ite_expr_stmt_idx = idx
-                ite_expr_stmt = stmt
-                break
-        if ite_expr_stmt_idx is None:
-            return None
-        assert ite_expr_stmt is not None and isinstance(ite_expr_stmt.src, ailment.Expr.ITE)
-
-        true_block_ail.statements[ite_expr_stmt_idx] = ailment.Stmt.Assignment(
-            ite_expr_stmt.idx, ite_expr_stmt.dst, ite_expr_stmt.src.iftrue, **ite_expr_stmt.tags
-        )
-
-        # build the false block
-        false_block = self.project.factory.block(ite_ins_addr, num_inst=1, cross_insn_opt=False)
-        false_block_ail = ailment.IRSBConverter.convert(false_block.vex, self._ail_manager)
-        false_block_ail.addr = false_block_addr
-
-        ite_expr_stmt_idx = None
-        ite_expr_stmt = None
-        for idx, stmt in enumerate(false_block_ail.statements):
-            if isinstance(stmt, ailment.Stmt.Assignment) and isinstance(stmt.src, ailment.Expr.ITE):
-                ite_expr_stmt_idx = idx
-                ite_expr_stmt = stmt
-                break
-        if ite_expr_stmt_idx is None:
-            return None
-        assert ite_expr_stmt is not None and isinstance(ite_expr_stmt.src, ailment.Expr.ITE)
-
-        false_block_ail.statements[ite_expr_stmt_idx] = ailment.Stmt.Assignment(
-            ite_expr_stmt.idx, ite_expr_stmt.dst, ite_expr_stmt.src.iffalse, **ite_expr_stmt.tags
-        )
-
         original_block = next(iter(b for b in ail_graph if b.addr == block_addr))
+        original_block_end = block_addr + original_block.original_size
+        arms_end = ite_ins_addr + ite_insn_size
+        in_thumb = is_arm_arch(self.project.arch) and bool(ite_ins_addr & 1)
+        if in_thumb:
+            # the following instructions of the same IT block belong to the two arms as well
+            arms_end = self._it_arms_end(ctx_addr, ite_ins_addr, arms_end, original_block_end)
+
+        # build the true block and the false block
+        true_block_ail = self._relift_range(ctx_addr, ite_ins_addr, arms_end)
+        false_block_ail = self._relift_range(ctx_addr, ite_ins_addr, arms_end)
+        if true_block_ail is None or false_block_ail is None:
+            return None
+        true_block_ail.addr = true_block_addr
+        false_block_ail.addr = false_block_addr
+        if not self._select_ite_arms(true_block_ail, True, in_thumb) or not self._select_ite_arms(
+            false_block_ail, False, in_thumb
+        ):
+            return None
 
         original_block_in_edges = list(ail_graph.in_edges(original_block, data=True))
         original_block_out_edges = list(ail_graph.out_edges(original_block, data=True))
 
         # build the target block if the target block does not exist in the current function
-        end_block_addr = ite_ins_addr + ite_insn_size
-        if block_addr < end_block_addr < block_addr + original_block.original_size:
-            end_block = self.project.factory.block(
-                ite_ins_addr + ite_insn_size,
-                size=block_addr + original_block.original_size - (ite_ins_addr + ite_insn_size),
-                cross_insn_opt=False,
-            )
-            end_block_ail = ailment.IRSBConverter.convert(end_block.vex, self._ail_manager)
+        end_block_addr = arms_end
+        if block_addr < end_block_addr < original_block_end:
+            end_block_ail = self._relift_range(ctx_addr, end_block_addr, original_block_end)
+            if end_block_ail is None:
+                return None
         else:
             try:
                 end_block_ail = next(iter(b for b in ail_graph if b.addr == end_block_addr))
