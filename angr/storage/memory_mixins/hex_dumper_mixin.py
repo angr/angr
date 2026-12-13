@@ -3,8 +3,22 @@ from __future__ import annotations
 import contextlib
 import string
 
+from angr import sim_options, storage
 from angr.errors import SimValueError
 from angr.storage.memory_mixins.memory_mixin import MemoryMixin
+
+_PRINTABLE = bytes(i if chr(i) in string.printable[:-5] else 0 for i in range(256))
+
+
+def _format_concrete(data: bytes, start: int, word_size: int, line_size: int, end: int, unprintable_char: str) -> str:
+    text = data.translate(_PRINTABLE).decode("ascii").replace("\0", unprintable_char)
+    rows = []
+    for pos in range(0, len(data), line_size):
+        row = data[pos : pos + line_size]
+        if end == -1 and word_size > 1:
+            row = b"".join(row[i : i + word_size][::-1] for i in range(0, line_size, word_size))
+        rows.append(f"{start + pos:x}: {row.hex(' ', word_size)} {text[pos : pos + line_size]}\n")
+    return "".join(rows)
 
 
 class HexDumperMixin(MemoryMixin):
@@ -50,8 +64,32 @@ class HexDumperMixin(MemoryMixin):
         # round up size so that chop() works
         line_size = word_size * words_per_row
         size = size if size % line_size == 0 else size + line_size - size % line_size
-        raw_mem = super().load(start, size=size, inspect=inspect, disable_actions=disable_actions)
 
+        # An uninstrumented dump of ordinary concrete memory needs no bitvector.
+        # The ordinary load below remains authoritative for short or symbolic reads.
+        if (
+            not inspect
+            and disable_actions
+            and not extra_constraints
+            and type(self) is storage.DefaultMemory
+            and self.id == "mem"
+            and self.endness == "Iend_BE"
+            and not self.state.supports_inspect
+            and sim_options.MEMORY_CHUNK_INDIVIDUAL_READS not in self.state.options
+            and self.state.arch.byte_width == 8
+            and type(start) is int
+            and type(size) is int
+            and 0 <= start < start + size <= 1 << self.state.arch.bits
+            and word_size > 0
+            and words_per_row > 0
+            and isinstance(unprintable_char, str)
+            and len(unprintable_char) == 1
+        ):
+            view = self.concrete_load(start, size)
+            if len(view) == size:
+                return _format_concrete(bytes(view), start, word_size, line_size, end, unprintable_char)
+
+        raw_mem = super().load(start, size=size, inspect=inspect, disable_actions=disable_actions)
         i = start
         dump_str = ""
         for line in raw_mem.chop(line_size * self.state.arch.byte_width):
