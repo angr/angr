@@ -47,6 +47,7 @@ from .pattern_outliner import PatternOutliner
 from .peephole_simplifier import PostStructuringPeepholeOptimizationPass
 from .register_save_area_simplifier import RegisterSaveAreaSimplifier
 from .register_save_area_simplifier_adv import RegisterSaveAreaSimplifierAdvanced
+from .rep_string_simplifier import RepStringSimplifier
 from .ret_addr_save_simplifier import RetAddrSaveSimplifier
 from .ret_deduplicator import ReturnDeduplicator
 from .return_duplicator_high import ReturnDuplicatorHigh
@@ -114,6 +115,7 @@ ALL_OPTIMIZATION_PASSES = [
     CmpFValueLowering,
     RegisterSaveAreaSimplifierAdvanced,
     InlinedStrlenSimplifier,
+    RepStringSimplifier,
     X87FpremLoopSimplifier,
     X87StatusWordSimplifier,
     FpNegation,
@@ -209,6 +211,7 @@ __all__ = (
     "PatternOutliner",
     "RegisterSaveAreaSimplifier",
     "RegisterSaveAreaSimplifierAdvanced",
+    "RepStringSimplifier",
     "RetAddrSaveSimplifier",
     "ReturnDeduplicator",
     "ReturnDuplicatorHigh",
