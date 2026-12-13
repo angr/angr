@@ -5,6 +5,7 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import os.path
+import re
 import unittest
 
 from angr.sim_type import SimTypeBottom
@@ -58,6 +59,34 @@ class TestGoStackCheckPreamble(unittest.TestCase):
                 text = dec.codegen.text
                 assert "while (" in text
                 assert "runtime.morestack();" in text
+
+    def test_morestack_does_not_return_a_value(self):
+        bin_path = os.path.join(test_location, "x86_64", "go", "go1.22.5", "builtins_stripped")
+        # angr takes rax for live after the preamble of runtime.checkfds, and the preamble does not reload rax
+        func_addr = 0x4099C0
+        proj, cfg = load_project_with_scoped_cfg(bin_path, func_addr, window=0x400, expand_call_tree=False)
+        dec = proj.analyses.Decompiler(proj.kb.functions[func_addr], cfg=cfg.model, update_cache=False)
+        assert dec.codegen is not None
+        text = dec.codegen.text
+        assert re.search(r"^\s*runtime\.morestack_noctxt\(\);$", text, re.MULTILINE)
+        assert re.search(r"=[^;\n]*runtime\.morestack_noctxt\(\)", text) is None
+
+    def test_read_of_the_return_register_after_morestack_survives(self):
+        bin_path = os.path.join(test_location, "x86_64", "go", "go1.4.3", "basics")
+        # type..hash.runtime.mcache stores eax to the address 0 when its argument is nil, and no instruction between
+        # the preamble and the store writes eax
+        func_addr = 0x4173F0
+        proj, cfg = load_project_with_scoped_cfg(bin_path, func_addr, window=0x400, expand_call_tree=False)
+        dec = proj.analyses.Decompiler(proj.kb.functions[func_addr], cfg=cfg.model, update_cache=False)
+        assert dec.codegen is not None
+        text = dec.codegen.text
+        assert re.search(r"^\s*runtime\.morestack_noctxt\(\);$", text, re.MULTILINE)
+        assert re.search(r"=[^;\n]*runtime\.morestack_noctxt\(\)", text) is None
+        # the store is still there, and it stores the register that the call clobbers
+        assert "while (" in text
+        store = re.search(r"g_0 = (\w+);", text)
+        assert store is not None
+        assert re.search(rf"\b{store.group(1)} = ", text) is None
 
 
 if __name__ == "__main__":
