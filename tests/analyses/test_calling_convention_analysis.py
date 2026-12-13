@@ -936,6 +936,36 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         is_match = ret_type == expected_type_cls()
         self.assertTrue(is_match)
 
+    def test_argument_passed_on_to_an_indirect_tail_jump(self):
+        # uart_irq(name, irq) passes name to serial_pointer_get_index() and leaves irq in r1 for the handler that it
+        # jumps to through a pointer. Its callers pass both, as in `uart_irq(0x4000c400, 0)`.
+        bin_path = os.path.join(test_location, "armel", "efm32gg.elf")
+        proj, cfg = load_project_with_scoped_cfg(
+            bin_path,
+            0x17C9,
+            extra_func_addrs=[0x1771, 0x17ED, 0x1805, 0x1811, 0x1829],
+            window=0x100,
+            expand_call_tree=False,
+        )
+        func = cfg.functions[0x17C9]
+        proj.analyses[Decompiler].prep(fail_fast=True)(func, cfg=cfg.model)
+        assert func.prototype is not None
+        assert len(func.prototype.args) == 2
+
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(cfg.functions[0x1829], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        assert "uart_irq(1073792000, 0);" in dec.codegen.text
+
+    def test_leftover_register_at_a_call_to_a_plt_stub(self):
+        # sub_107a4 is the PLT stub of socket(). Its only caller increments r3 and stores it right before the call,
+        # which leaves a value in r3 that is no fourth argument.
+        bin_path = os.path.join(test_location, "armel", "dbus-cleanup-sockets_stripped")
+        proj, cfg = load_project_with_scoped_cfg(bin_path, 0x107A4, extra_func_addrs=[0x108B8], include_plt=True)
+        func = cfg.functions[0x107A4]
+        proj.analyses[Decompiler].prep(fail_fast=True)(func, cfg=cfg.model)
+        assert func.prototype is not None
+        assert len(func.prototype.args) == 3
+
     def test_return_typecheck(self):
         for arch in ["x86_64", "riscv64", "aarch64"]:
             binary_path = os.path.join(test_location, arch, f"test_return_type_{arch}.elf")

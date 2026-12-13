@@ -134,6 +134,8 @@ class CallSiteFact:
         self.args = []
         # the index of the first argument that the caller passes through
         self.passthrough_from: int | None = None
+        # register arguments whose value the call block also uses for itself
+        self.kept_args: set[SimRegArg] = set()
 
 
 class UpdateArgumentsOption:
@@ -144,6 +146,8 @@ class UpdateArgumentsOption:
     DoNotUpdate = 0
     AlwaysUpdate = 1
     UpdateWhenCCHasNoArgs = 2
+    # also append the arguments that every caller passes beyond the ones the function reads
+    ExtendWithCallerArgs = 3
 
 
 class CallingConventionAnalysis(Analysis):
@@ -440,10 +444,11 @@ class CallingConventionAnalysis(Analysis):
                 # only take the first 3 because running reaching definition analysis on all functions is costly
                 # the function body reads no argument register, so we do not accept passed-through arguments
                 callsite_facts = self._extract_and_analyze_callsites(max_analyzing_callsites=3, passthrough_args=False)
+                update_arguments = UpdateArgumentsOption.UpdateWhenCCHasNoArgs
+                if prototype is not None and prototype.args and self._hands_off_to_unseen_callee():
+                    update_arguments = UpdateArgumentsOption.ExtendWithCallerArgs
                 prototype = (
-                    self._adjust_prototype(
-                        prototype, callsite_facts, update_arguments=UpdateArgumentsOption.UpdateWhenCCHasNoArgs
-                    )
+                    self._adjust_prototype(prototype, callsite_facts, update_arguments=update_arguments)
                     if prototype is not None
                     else None
                 )
@@ -1222,6 +1227,9 @@ class CallingConventionAnalysis(Analysis):
         else:
             fact.args = temp_args
 
+        if isinstance(caller_block, BlockNode):
+            fact.kept_args = self._args_kept_by_caller(caller_block, fact.args, defs_by_reg_offset)
+
         if len(fact.args) == 1 and isinstance(fact.args[0], SimRegArg) and isinstance(caller_block, BlockNode):
             # A sole register argument whose value is used in an arithmetic operation before the call is likely a
             # leftover value, so we do not treat it as an argument
@@ -1499,7 +1507,11 @@ class CallingConventionAnalysis(Analysis):
 
         if (
             update_arguments == UpdateArgumentsOption.AlwaysUpdate
-            or (update_arguments == UpdateArgumentsOption.UpdateWhenCCHasNoArgs and not proto.args)
+            or (
+                update_arguments
+                in (UpdateArgumentsOption.UpdateWhenCCHasNoArgs, UpdateArgumentsOption.ExtendWithCallerArgs)
+                and not proto.args
+            )
         ) and len({len(fact.args) for fact in facts}) == 1:
             fact = next(iter(facts))
             arg_types = [
@@ -1511,8 +1523,75 @@ class CallingConventionAnalysis(Analysis):
                 for ty in arg_types[fact.passthrough_from :]:
                     ty.label = CALLSITE_PASSTHROUGH_LABEL
             proto.args = tuple(arg_types)
+        elif (
+            update_arguments == UpdateArgumentsOption.ExtendWithCallerArgs
+            and facts
+            and len({len(fact.args) for fact in facts}) == 1
+            and len(facts[0].args) > len(proto.args)
+            and not proto.arg_names
+        ):
+            extra = facts[0].args[len(proto.args) :]
+            if all(
+                isinstance(arg, SimRegArg)
+                and not self._writes_register(arg)
+                and not any(arg in fact.kept_args for fact in facts)
+                for arg in extra
+            ):
+                proto.args = tuple(proto.args) + tuple(self._guess_arg_type(arg) for arg in extra)
 
         return proto
+
+    def _hands_off_to_unseen_callee(self) -> bool:
+        """
+        Check if the function ends in a jump to code whose arguments FactCollector cannot see: an indirect jump out of
+        the function or a tail jump to a function without a prototype. A register that the function leaves alone may
+        reach that code as an argument.
+        """
+        func = self._function
+        if func is None:
+            return False
+        for node in func.graph.nodes:
+            if not isinstance(node, BlockNode) or node.size == 0:
+                continue
+            for _, dst, data in func.transition_graph.out_edges(node, data=True):
+                if data.get("type") == "transition" and data.get("outside", False):
+                    if not self.kb.functions.contains_addr(dst.addr):
+                        return True
+                    callee = self.kb.functions.get_by_addr(dst.addr)
+                    if callee.get_prototype(self._flavor) is None and not callee.is_simprocedure:
+                        return True
+            if func.graph.out_degree[node] != 0:
+                continue
+            try:
+                vex = self.project.factory.block(node.addr, size=node.size).vex
+            except SimTranslationError:
+                continue
+            if vex.jumpkind == "Ijk_Boring" and not isinstance(vex.next, VexConst):
+                return True
+        return False
+
+    def _writes_register(self, arg: SimRegArg) -> bool:
+        """
+        Check if any block of the function writes to an argument register.
+        """
+        func = self._function
+        assert func is not None
+        lo, size = self.project.arch.registers[arg.reg_name]
+        for node in func.graph.nodes:
+            if not isinstance(node, BlockNode) or node.size == 0:
+                continue
+            try:
+                vex = self.project.factory.block(node.addr, size=node.size).vex
+            except SimTranslationError:
+                continue
+            for stmt in vex.statements:
+                if (
+                    isinstance(stmt, Put)
+                    and stmt.offset < lo + size
+                    and lo < stmt.offset + stmt.data.result_size(vex.tyenv) // self.project.arch.byte_width
+                ):
+                    return True
+        return False
 
     def _args_from_vars(self, variables: list, var_manager: VariableManagerInternal):
         """
@@ -2960,6 +3039,53 @@ class CallingConventionAnalysis(Analysis):
                                 has_f64_roundtrip = True
 
         return has_loadF80le and not has_f64_roundtrip
+
+    def _args_kept_by_caller(
+        self, caller_block: BlockNode, args: list, defs_by_reg_offset: dict[int, list[Definition]]
+    ) -> set[SimRegArg]:
+        """
+        Find the register arguments that the call block defines and then reads again itself, or whose value it also
+        stores or copies to another register. Such a value has a purpose of its own in the caller and is likely not
+        meant for the callee.
+        """
+        try:
+            vex_block = self.project.factory.block(
+                caller_block.addr, caller_block.size, opt_level=1, cross_insn_opt=False
+            ).vex
+        except SimTranslationError:
+            return set()
+        kept = set()
+        for arg in args:
+            if not isinstance(arg, SimRegArg):
+                continue
+            reg_offset, reg_size = self.project.arch.registers[arg.reg_name]
+            defs = defs_by_reg_offset.get(reg_offset, [])
+            if not defs or not all(
+                d.codeloc.block_addr == caller_block.addr and d.codeloc.stmt_idx is not None for d in defs
+            ):
+                continue
+            for d in defs:
+                if not 0 <= d.codeloc.stmt_idx < len(vex_block.statements):
+                    continue
+                def_stmt = vex_block.statements[d.codeloc.stmt_idx]
+                tmp = def_stmt.data.tmp if isinstance(def_stmt, Put) and isinstance(def_stmt.data, RdTmp) else None
+                for stmt in vex_block.statements[d.codeloc.stmt_idx + 1 :]:
+                    if (
+                        isinstance(stmt, WrTmp)
+                        and isinstance(stmt.data, Get)
+                        and stmt.data.offset < reg_offset + reg_size
+                        and reg_offset
+                        < stmt.data.offset + stmt.data.result_size(vex_block.tyenv) // self.project.arch.byte_width
+                    ) or (
+                        tmp is not None
+                        and isinstance(stmt, (Store, Put))
+                        and isinstance(stmt.data, RdTmp)
+                        and stmt.data.tmp == tmp
+                        and not (isinstance(stmt, Put) and stmt.offset == self.project.arch.ip_offset)
+                    ):
+                        kept.add(arg)
+                        break
+        return kept
 
     def _is_register_used_in_arithmetic(self, vex_block, reg_offset: int, reg_size: int, def_stmt_idx: int) -> bool:
         """
