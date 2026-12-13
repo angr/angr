@@ -505,6 +505,10 @@ class SimPackets(SimFileBase):
 
     def set_state(self, state):
         super().set_state(state)
+        if not self.content:
+            self.sanitized = 0
+            return
+
         # sanitize the lengths in self.content now that we know the wordsize
         # getattr because we want to support old pickles without this attribute (TODO remove this)
         for i in range(getattr(self, "sanitized", 0), len(self.content)):
@@ -717,7 +721,7 @@ class SimPackets(SimFileBase):
             name=self.name, write_mode=self.write_mode, content=self.content, ident=self.ident, concrete=self.concrete
         )
         o.sanitized = getattr(self, "sanitized", 0)
-        if type(o.content) is _PacketList:
+        if o.content and type(o.content) is _PacketList:
             # Cached pairs already have word-sized lengths. Do not rescan them on a fork.
             o.sanitized = max(o.sanitized, o.content.prefix[0])
         return o
