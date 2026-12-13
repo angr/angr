@@ -130,6 +130,19 @@ mod tests {
     }
 
     #[test]
+    fn test_to_biguint_word_order_and_padding() {
+        let words = [0x0123_4567_89ab_cdef, 0, 0xfedc_ba98_7654_3210, 0x1f];
+        let value = BitVec::new(SmallVec::from_slice(&words), 197).unwrap();
+        assert_eq!(value.to_biguint().to_u64_digits(), words);
+
+        // High zero words are padding, but an interior zero keeps its place.
+        let padded = BitVec::new(SmallVec::from_slice(&words), 4096).unwrap();
+        assert_eq!(padded.to_biguint(), value.to_biguint());
+        assert_eq!(BitVec::from((u64::MAX, 4096)).to_biguint(), u64::MAX.into());
+        assert_eq!(BitVec::zeros(4096).to_biguint(), BigUint::zero());
+    }
+
+    #[test]
     fn test_from_biguint() {
         use num_bigint::BigUint;
         use num_traits::One;
