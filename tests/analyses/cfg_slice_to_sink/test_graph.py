@@ -29,11 +29,22 @@ def _a_graph_and_its_nodes():
 
 class TestGraph(unittest.TestCase):
     def test_slice_membership_tracks_current_transitions(self):
+        class CountingSlice(CFGSliceToSink):
+            """Detect repeated membership construction without relying on a timer."""
+
+            node_reads = 0
+
+            @property
+            def nodes(self) -> list[int]:
+                self.node_reads += 1
+                return super().nodes
+
         transitions = {0: [1, 1], 2: []}
-        query = CFGSliceToSink(None, transitions)
+        query = CountingSlice(None, transitions)
         graph, nodes = _a_graph_and_its_nodes()
         self.assertListEqual(query.transitions_as_tuples, [(0, 1), (0, 1)])
         slice_cfg_graph(graph, query)
+        self.assertEqual(query.node_reads, 1)
         self.assertListEqual(list(graph), nodes[:3])
         self.assertListEqual(list(graph.edges()), [(nodes[0], nodes[1])])
 
@@ -41,6 +52,7 @@ class TestGraph(unittest.TestCase):
         transitions[0][:] = [3]
         graph, nodes = _a_graph_and_its_nodes()
         slice_cfg_graph(graph, query)
+        self.assertEqual(query.node_reads, 2)
         self.assertListEqual(list(graph), [nodes[0], nodes[2], nodes[3]])
         self.assertListEqual(list(graph.edges()), [(nodes[0], nodes[3])])
 
