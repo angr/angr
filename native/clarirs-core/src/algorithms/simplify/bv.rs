@@ -1261,16 +1261,20 @@ pub(crate) fn simplify_bv<'c>(
             // Merge adjacent constants and adjacent extracts of the same source.
             let mut merged: Vec<AstRef<'c>> = Vec::new();
             let mut merged_extracts = false;
-            for arg in flattened {
-                // Concat(.., BVV(a), BVV(b)) -> Concat(.., BVV(a .. b))
-                if let (Some(last), AstOp::BVV(curr_val)) = (merged.last(), arg.op())
-                    && let AstOp::BVV(last_val) = last.op()
-                {
-                    let merged_val = last_val.concat(curr_val)?;
-                    merged.pop();
-                    merged.push(ctx.bvv(merged_val)?);
+            // Fold each run of constants in one pass. A multi-page load can
+            // otherwise copy and hash the entire prefix once per page.
+            for group in flattened
+                .chunk_by(|a, b| matches!((a.op(), b.op()), (AstOp::BVV(_), AstOp::BVV(_))))
+            {
+                if group.len() > 1 {
+                    let values = group.iter().map(|arg| match arg.op() {
+                        AstOp::BVV(value) => value,
+                        _ => unreachable!(),
+                    });
+                    merged.push(ctx.bvv(BitVec::concat_many(values)?)?);
                     continue;
                 }
+                let arg = &group[0];
                 // Concat(.., Extract(hi, mid + 1, x), Extract(mid, lo, x))
                 //   -> Concat(.., Extract(hi, lo, x))
                 // Reassembles a value that was split into adjacent pieces, e.g. a
@@ -1289,7 +1293,7 @@ pub(crate) fn simplify_bv<'c>(
                     merged_extracts = true;
                     continue;
                 }
-                merged.push(arg);
+                merged.push(arg.clone());
             }
 
             // Concat(BVV(0, N), rest...) -> ZeroExt(N, Concat(rest...))
