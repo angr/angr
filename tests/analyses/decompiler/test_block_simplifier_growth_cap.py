@@ -30,6 +30,14 @@ def _wide(manager, leaves):
     return level[0]
 
 
+def _registers(expr) -> set[Register]:
+    if isinstance(expr, Register):
+        return {expr}
+    if isinstance(expr, BinaryOp):
+        return _registers(expr.operands[0]) | _registers(expr.operands[1])
+    return set()
+
+
 class TestBlockSimplifierReplacementGrowthCap(unittest.TestCase):
     """One statement absorbing many replacements must not grow without bound."""
 
@@ -72,6 +80,26 @@ class TestBlockSimplifierReplacementGrowthCap(unittest.TestCase):
         _, new_block = BlockSimplifier.replace_and_build(block, replacements, manager, max_stmt_size=2000)
         # something was substituted: the statement is no longer the bare register chain
         assert len(str(new_block.statements[0])) > len(str(block.statements[0]))
+
+    def test_the_cap_reports_the_replacements_that_it_rejects(self):
+        block, replacements, manager = self._case()
+        rejections = []
+        _, new_block = BlockSimplifier.replace_and_build(
+            block, replacements, manager, max_stmt_size=2000, limit_rejections=rejections
+        )
+        assert {loc for loc, _ in rejections} == {AILCodeLocation(0x1000, 0, 0)}
+        rejected = {old for _, old in rejections}
+        assert 0 < len(rejected) < LEAVES
+        assert rejected == _registers(new_block.statements[0].src)
+
+    def test_a_too_large_statement_reports_every_replacement(self):
+        block, replacements, manager = self._case()
+        rejections = []
+        changed, _ = BlockSimplifier.replace_and_build(
+            block, replacements, manager, max_stmt_size=10, limit_rejections=rejections
+        )
+        assert not changed
+        assert {old for _, old in rejections} == set(replacements[AILCodeLocation(0x1000, 0, 0)])
 
 
 class TestAILStatementTextSize(unittest.TestCase):

@@ -347,10 +347,13 @@ class BlockSimplifier:
         replace_registers: bool = True,
         max_expr_depth: int | None = 13,
         max_stmt_size: int = 20_000,
+        limit_rejections: list[tuple[AILCodeLocation, Expression]] | None = None,
     ) -> tuple[bool, Block]:
         """
         Apply replacements to a block.
 
+        :param limit_rejections: Records the location and the replaced expression of each replacement that is rejected
+                                 by the depth limit or the statement size limit. None to disable the recording.
         :return: A tuple of (True if any replacement is applied, the new block or the original block).
         """
         return replace_and_build_rust(
@@ -364,6 +367,7 @@ class BlockSimplifier:
             max_expr_depth,
             max_stmt_size,
             _STMT_GROWTH_WATCH_MIN_REPLACEMENTS,
+            limit_rejections,
         )
 
     @staticmethod
@@ -377,6 +381,7 @@ class BlockSimplifier:
         replace_registers: bool = True,
         max_expr_depth: int | None = 13,
         max_stmt_size: int = 20_000,
+        limit_rejections: list[tuple[AILCodeLocation, Expression]] | None = None,
     ) -> tuple[bool, Block]:
         """
         The Python implementation of `replace_and_build`, which no longer runs.
@@ -407,13 +412,18 @@ class BlockSimplifier:
             watch_growth = len(items) >= _STMT_GROWTH_WATCH_MIN_REPLACEMENTS
             if watch_growth and _rendering_size_of(stmt_idx) > max_stmt_size:
                 # statement is too large; skip future replacements
+                if limit_rejections is not None:
+                    limit_rejections.extend((codeloc, old) for codeloc, old, _ in items)
                 continue
 
-            for codeloc, old, new in items:
+            for item_idx, (codeloc, old, new) in enumerate(items):
                 if watch_growth and (stmt_idx in saturated_stmts or _rendering_size_of(stmt_idx) > max_stmt_size):
                     # checked before any work is done, so a saturated statement costs nothing
+                    if limit_rejections is not None:
+                        limit_rejections.extend((codeloc_, old_) for codeloc_, old_, _ in items[item_idx:])
                     break
                 new = new.deep_copy(ail_manager)
+                limit_rejected = False
                 stmt = new_statements[codeloc.stmt_idx]
                 if (
                     not replace_loads
@@ -474,6 +484,7 @@ class BlockSimplifier:
                                 # avoid replacing if the new expression is too deep, to prevent exponential blowup.
                                 # atoms (depth <= 1) never cause blowups and are always replaced.
                                 r = False
+                                limit_rejected = True
                         if r:
                             new_stmt = Assignment(stmt.idx, stmt.dst, new_src, **stmt.tags)
                     else:
@@ -488,6 +499,7 @@ class BlockSimplifier:
                             # avoid replacing if the new statement is too deep, to prevent exponential blowup.
                             # atoms (depth <= 1) never cause blowups and are always replaced.
                             r = False
+                            limit_rejected = True
 
                 if r and watch_growth:
                     assert new_stmt is not None
@@ -495,9 +507,13 @@ class BlockSimplifier:
                     if grown > max_stmt_size:
                         # reject and mark the statement as saturated, so we don't try to replace it again.
                         r = False
+                        limit_rejected = True
                         saturated_stmts.add(codeloc.stmt_idx)
                     else:
                         sizes[codeloc.stmt_idx] = grown
+
+                if limit_rejected and limit_rejections is not None:
+                    limit_rejections.append((codeloc, old))
 
                 if r:
                     assert new_stmt is not None

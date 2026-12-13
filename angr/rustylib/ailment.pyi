@@ -1621,10 +1621,14 @@ def replace_and_build(
     max_expr_depth: int | None,
     max_stmt_size: int,
     growth_watch_min_replacements: int,
+    limit_rejections: list[tuple[Any, Expression]] | None = None,
 ) -> tuple[bool, Block]:
     """
     Apply the replacements of ``SPropagator`` to a block. Returns ``(replaced, block)``. Raises ValueError on an input
     that the implementation does not support.
+
+    ``limit_rejections`` records ``(location, old expression)`` of each replacement that the depth limit or the
+    statement size limit rejects.
     """
 
 def block_defuse_is_cached(block: Block) -> bool:
