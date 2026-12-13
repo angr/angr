@@ -154,20 +154,15 @@ class CompleteCallingConventionsAnalysis(Analysis):
         Infer calling conventions for all functions in the current project.
         """
 
-        # special case: if both _prioritize_func_addrs and _skip_other_funcs are set, we only need to sort part of
-        # the call graph; even better, if there is only one function set, we don't need to sort the call graph at all!
+        # The sorter reads successor addresses, which are unique even with parallel call edges.
+        # Use the call graph directly so a small selection never copies the entire program.
+        directed_callgraph = self.kb.functions.callgraph
         if self._prioritize_func_addrs and self._skip_other_funcs:
             if len(self._prioritize_func_addrs) == 1:
                 self._func_addrs = list(self._prioritize_func_addrs)
                 self._total_funcs = 1
                 return
-            directed_callgraph = networkx.DiGraph(self.kb.functions.callgraph)
             directed_callgraph = directed_callgraph.subgraph(self._prioritize_func_addrs)
-        else:
-            # get an ordering of functions based on the call graph
-            # note that the call graph is a multi-digraph. we convert it to a digraph to speed up topological sort
-            directed_callgraph = networkx.DiGraph(self.kb.functions.callgraph)
-        assert isinstance(directed_callgraph, networkx.DiGraph)
         sorted_funcs = GraphUtils.quasi_topological_sort_nodes(directed_callgraph)
 
         total_funcs = 0
