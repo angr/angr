@@ -54,6 +54,24 @@ def test_last_occurrences_across_pages():
         assert state.solver.eval_one(_search(state, addr, claripy.BVV(value, 32), n)) == expected
 
 
+def test_search_across_wrapping_address():
+    state = angr.load_shellcode(b"ca", arch="X86").factory.blank_state()
+    addr = claripy.BVV(0xFFFFFFFE, 32)
+    state.memory.store(addr, b"ab")
+    needle = claripy.BVV(ord("a"), 32)
+    assert state.solver.eval_one(_search(state, addr, needle, 2)) == 0xFFFFFFFE
+    assert state.solver.eval_one(_search(state, addr, needle, 4)) == 1
+
+
+def test_search_from_symbolic_address():
+    state = angr.load_shellcode(b"aaab", arch="AMD64", load_address=0x1000).factory.blank_state()
+    addr = claripy.BVS("addr", 64)
+    state.add_constraints(claripy.Or(addr == 0x1000, addr == 0x1002))
+    found = _search(state, addr, claripy.BVV(ord("a"), 32), 2)
+    assert state.solver.eval_one(found, extra_constraints=[addr == 0x1000]) == 0x1001
+    assert state.solver.eval_one(found, extra_constraints=[addr == 0x1002]) == 0x1002
+
+
 def test_symbolic_tail_after_concrete_match():
     state = angr.load_shellcode(b"abca", arch="AMD64", load_address=0x1FFD).factory.blank_state()
     state.memory.store(0x2000, claripy.BVS("tail", 8))
