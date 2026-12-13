@@ -46,6 +46,17 @@ class TestArmSystemRegisters(unittest.TestCase):
         text = self._decompile(RIOT, 0x8000739)
         self._assert_in_order(text, ["sub_8000eb9()", "__enable_irq();", "__disable_irq();"])
 
+    def test_barriers_become_intrinsic_calls(self):
+        # pm_set in RIOT: mrs r2, primask; cpsid i; dsb sy; wfi; isb sy; msr primask, r2
+        # VEX lifts each barrier into a fence, which used to be printed as an unsupported instruction
+        text = self._decompile(RIOT, 0x8000CB5)
+        self._assert_in_order(text, ["__disable_irq();", "__DSB();", "__ISB();", "__set_PRIMASK("])
+        assert "unsupported" not in text
+
+        # inode_addref in NuttX: dmb ish; ...; dmb ish
+        text = self._decompile(NUTTX, 0x800C2F5)
+        assert text.count("__DMB();") == 2
+
 
 if __name__ == "__main__":
     unittest.main()

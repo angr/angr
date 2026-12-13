@@ -5,6 +5,9 @@ VEX lifts `mrs` and `msr` into reads and writes of registers such as basepri and
 back a write to a system register, so dead assignment elimination used to remove the write, even though the write
 changes how the processor handles interrupts. VEX also drops `cpsid` and `cpsie` entirely.
 We turn each access into a call, which the decompiler always keeps.
+
+We also turn memory barriers such as `dmb`, `dsb` and `isb` into their CMSIS intrinsics, because VEX lifts all of them
+into the same fence.
 """
 
 from __future__ import annotations
@@ -12,12 +15,21 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import networkx
+from archinfo.arch_arm import is_arm_arch
 
 from angr import sim_type
 from angr.ailment import AILBlockRewriter
 from angr.ailment.block import Block
-from angr.ailment.expression import Call, Expression, Register, Tmp
-from angr.ailment.statement import Assignment, ConditionalJump, Jump, Return, SideEffectStatement, Statement
+from angr.ailment.expression import Call, DirtyExpression, Expression, Register, Tmp
+from angr.ailment.statement import (
+    Assignment,
+    ConditionalJump,
+    DirtyStatement,
+    Jump,
+    Return,
+    SideEffectStatement,
+    Statement,
+)
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.utils.ssa.tmp_user_finder import TmpUserFinder
 
@@ -36,6 +48,12 @@ SYSTEM_REGISTERS = {
     "psp": "PSP",
     "cpsr": "xPSR",
 }
+
+# mnemonic -> the CMSIS intrinsic of a barrier
+_BARRIER_INTRINSICS = {"dmb": "__DMB", "dsb": "__DSB", "isb": "__ISB"}
+
+# the label of the DirtyStatement that a VEX memory fence becomes
+_MEMORY_FENCE = "MBusEvent-Imbe_Fence"
 
 # (mnemonic, operand) -> the CMSIS intrinsic
 _CPS_INTRINSICS = {
@@ -87,14 +105,16 @@ def rewrite_system_register_accesses(
     Rewrite accesses to system registers and `cps` instructions in every block of `ail_graph` into intrinsic calls.
     """
     arch = project.arch
-    if arch.name != "ARMCortexM":
+    if not is_arm_arch(arch):
         return
+    cortex_m = arch.name == "ARMCortexM"
     reg_names: dict[int, str] = {}
-    for reg_name, cmsis_name in SYSTEM_REGISTERS.items():
-        if reg_name in arch.registers:
-            reg_names[arch.registers[reg_name][0]] = cmsis_name
+    if cortex_m:
+        for reg_name, cmsis_name in SYSTEM_REGISTERS.items():
+            if reg_name in arch.registers:
+                reg_names[arch.registers[reg_name][0]] = cmsis_name
 
-    cps_insns = _cps_instructions(func)
+    cps_insns, barrier_insns = _special_instructions(func, cortex_m)
     rewriter = _SystemRegisterRewriter(project, manager, reg_names)
     for block in ail_graph:
         statements: list[Statement] = []
@@ -105,6 +125,17 @@ def rewrite_system_register_accesses(
             while cps_calls and ins_addr is not None and cps_calls[0][0] < ins_addr & ~1:
                 statements.append(cps_calls.pop(0)[1])
                 changed = True
+            if (
+                isinstance(stmt, DirtyStatement)
+                and isinstance(stmt.dirty, DirtyExpression)
+                and stmt.dirty.callee == _MEMORY_FENCE
+                and ins_addr is not None
+                and ins_addr & ~1 in barrier_insns
+            ):
+                call = make_intrinsic_call(project, manager, barrier_insns[ins_addr & ~1], (), None, stmt.tags)
+                statements.append(SideEffectStatement(stmt.idx, call, **stmt.tags))
+                changed = True
+                continue
             if isinstance(stmt, Assignment) and isinstance(stmt.dst, Register) and stmt.dst.reg_offset in reg_names:
                 rewriter.changed = False
                 src = rewriter.walk_expression(stmt.src, stmt_idx=stmt_idx, stmt=stmt, block=block)
@@ -158,17 +189,22 @@ def _fold_getter_tmps(statements: list[Statement]) -> None:
         i += 1
 
 
-def _cps_instructions(func: Function) -> dict[int, str]:
+def _special_instructions(func: Function, cortex_m: bool) -> tuple[dict[int, str], dict[int, str]]:
     """
-    For `cps` instructions in the function, returns a dict of instruction addresses -> CMSIS intrinsics.
+    For `cps` and barrier instructions in the function, returns two dicts of instruction addresses -> CMSIS
+    intrinsics. We only collect `cps` instructions on Cortex-M.
     """
-    insns = {}
+    cps_insns = {}
+    barrier_insns = {}
     for vex_block in func.blocks:
         for insn in vex_block.capstone.insns:
-            name = _CPS_INTRINSICS.get((insn.mnemonic, insn.op_str.strip()))
+            name = _CPS_INTRINSICS.get((insn.mnemonic, insn.op_str.strip())) if cortex_m else None
             if name is not None:
-                insns[insn.address & ~1] = name
-    return insns
+                cps_insns[insn.address & ~1] = name
+            name = _BARRIER_INTRINSICS.get(insn.mnemonic)
+            if name is not None:
+                barrier_insns[insn.address & ~1] = name
+    return cps_insns, barrier_insns
 
 
 def _cps_calls(
