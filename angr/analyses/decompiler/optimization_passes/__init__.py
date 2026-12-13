@@ -16,6 +16,7 @@ from .const_derefs import ConstantDereferencesSimplifier
 from .const_prop_reverter import ConstPropOptReverter
 from .cross_jump_reverter import CrossJumpReverter
 from .deadblock_remover import DeadblockRemover
+from .defortify_calls import DefortifyCalls
 from .determine_load_sizes import DetermineLoadSizes
 from .div_simplifier import DivSimplifier
 from .duplication_reverter import DuplicationReverter
@@ -119,6 +120,7 @@ ALL_OPTIMIZATION_PASSES = [
     InlinedStrlenSimplifier,
     RepStringSimplifier,
     MemsetLoopSimplifier,
+    DefortifyCalls,
     X87FpremLoopSimplifier,
     X87StatusWordSimplifier,
     ExclusiveAccessLoopSimplifier,
@@ -183,6 +185,7 @@ __all__ = (
     "ConstantDereferencesSimplifier",
     "CrossJumpReverter",
     "DeadblockRemover",
+    "DefortifyCalls",
     "DivSimplifier",
     "DuplicationReverter",
     "EagerStdStringConcatenationPass",
