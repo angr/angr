@@ -114,6 +114,12 @@ class FactCollectorCore:
     @property
     def retval_incidental(self) -> bool: ...
     @property
+    def retval_after_void_call(self) -> bool:
+        """
+        Whether a path to a return ends in a call to a known void callee and does not write the return register after
+        it, and no path to a return ends in a call to another callee.
+        """
+    @property
     def callsites(self) -> list[tuple[int, int, list[Fact]]]:
         """
         A list of (call site, callee address, argument values).

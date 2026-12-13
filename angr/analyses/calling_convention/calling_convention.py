@@ -778,6 +778,12 @@ class CallingConventionAnalysis(Analysis):
 
         # guess the type of the return value -- it's going to be a wild guess...
         ret_type = self._guess_retval_type(cc, retval_size)
+        if (
+            not isinstance(ret_type, (SimTypeBottom, SimTypeFloat, SimTypeDouble, SimTypeLongDouble))
+            and not self._returns_hidden_result_pointer
+            and self._returns_leftover_of_void_call(cc)
+        ):
+            ret_type = SimTypeBottom(label="void")
         if self._function.name == "main" and self.project.arch.bits == 64 and isinstance(ret_type, SimTypeLongLong):
             # hack - main must return an int even in 64-bit binaries
             ret_type = SimTypeInt()
@@ -2473,6 +2479,45 @@ class CallingConventionAnalysis(Analysis):
             )
         return self._retval_incidental
 
+    def _returns_leftover_of_void_call(self, cc: SimCC) -> bool:
+        """
+        Check if the function returns nothing because a path returns right after a call to a known void function, no
+        path returns right after a call to another function, every write of the return register is a leftover, and no
+        caller reads the return register after a call to the function.
+        """
+        assert self._function is not None
+        if self._cfg is None or not isinstance(cc.RETURN_VAL, SimRegArg):
+            return False
+        if cc.RETURN_VAL.reg_name not in self.project.arch.registers:
+            return False
+        if self._facts is None:
+            self._facts = self.project.analyses[FactCollector].prep(kb=self.kb)(self._function, flavor=self._flavor)
+        if not self._facts.retval_after_void_call or not self._is_retval_incidental():
+            return False
+        reg_offset = self.project.arch.registers[cc.RETURN_VAL.reg_name][0]
+        return not self._callers_read_return_value(reg_offset)
+
+    def _callers_read_return_value(self, reg_offset: int, max_depth: int = 3) -> bool:
+        """
+        Check if a caller uses the return value of a call to the function. A caller that returns right after the call
+        passes the value on, so its own callers are checked too.
+        """
+        assert self._function is not None
+        seen = {self._function.addr}
+        todo = [self._function.addr]
+        for _ in range(max_depth):
+            passers: set[int] = set()
+            for func_addr in todo:
+                if any(
+                    self._callsite_return_value_uses(reg_offset, max_callsites=8, func_addr=func_addr, passers=passers)
+                ):
+                    return True
+            todo = sorted(passers - seen)
+            if not todo:
+                break
+            seen.update(todo)
+        return False
+
     def _shows_return_value(self, cc: SimCC, prototype: SimTypeFunction) -> bool | None:
         """
         Check if the function shows that it returns a value of the type in the prototype. It does if it writes the
@@ -2495,24 +2540,34 @@ class CallingConventionAnalysis(Analysis):
         uses = self._callsite_return_value_uses(reg_offset)
         return any(uses) if uses else None
 
-    def _callsite_return_value_uses(self, reg_offset: int, max_callsites: int = 3) -> list[bool]:
+    def _callsite_return_value_uses(
+        self,
+        reg_offset: int,
+        max_callsites: int = 3,
+        func_addr: int | None = None,
+        passers: set[int] | None = None,
+    ) -> list[bool]:
         """
         Check if callers use the return value of a call to the function, or of a call to a function such as a PLT stub
         that jumps to the function at its end.
 
         :param reg_offset:  The offset of the return register.
+        :param func_addr:   The address of the called function. The function under analysis by default.
+        :param passers:     A set that collects the callers that return the value right after the call.
         :return:            Whether each analyzed call site uses the return value. A caller that returns the value
                             right after the call is not counted.
         """
         assert self._function is not None
         if self._cfg is None:
             return []
-        node = self._cfg.get_any_node(self._function.addr)
+        if func_addr is None:
+            func_addr = self._function.addr
+        node = self._cfg.get_any_node(func_addr)
         if node is None:
             return []
         targets = [node]
         for src, _, data in self._cfg.graph.in_edges(node, data=True):
-            if data.get("jumpkind") == "Ijk_Boring" and src.function_address not in {None, self._function.addr}:
+            if data.get("jumpkind") == "Ijk_Boring" and src.function_address not in {None, func_addr}:
                 jumper = self._cfg.get_any_node(src.function_address)
                 if jumper is not None:
                     targets.append(jumper)
@@ -2539,6 +2594,8 @@ class CallingConventionAnalysis(Analysis):
                 continue
             if fact.return_value_used or not self._returns_after_call(block_addr, reg_offset):
                 uses.append(fact.return_value_used)
+            elif passers is not None:
+                passers.add(caller_addr)
         return uses
 
     def _returns_after_call(self, call_block_addr: int, reg_offset: int, max_blocks: int = 2) -> bool:

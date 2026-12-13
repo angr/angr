@@ -142,6 +142,8 @@ struct Callee {
     ret_kind: RetKind,
     proto_guessed: bool,
     is_security_check_cookie: bool,
+    /// The callee returns nothing by a declaration or by an analysis of its body
+    void_known: bool,
 }
 
 impl Callee {
@@ -179,6 +181,7 @@ struct RetvalFacts {
     propagated_retval_size: Option<u32>,
     overflow_retval_size: u32,
     incidental: bool,
+    after_void_call: bool,
 }
 
 /// Collect facts of one function. `FactCollector` wraps this class.
@@ -492,15 +495,16 @@ impl FactCollectorCore {
         let callee = if r.is_none() {
             None
         } else {
-            let (has_cc, proto_trusted, is_syscall, never_returns, ret_kind, proto_guessed, cookie): (
-                bool,
-                bool,
-                bool,
-                bool,
-                u8,
-                bool,
-                bool,
-            ) = r.extract()?;
+            let (
+                has_cc,
+                proto_trusted,
+                is_syscall,
+                never_returns,
+                ret_kind,
+                proto_guessed,
+                cookie,
+                void_known,
+            ): (bool, bool, bool, bool, u8, bool, bool, bool) = r.extract()?;
             Some(Arc::new(Callee {
                 has_cc,
                 proto_trusted,
@@ -515,6 +519,7 @@ impl FactCollectorCore {
                 },
                 proto_guessed,
                 is_security_check_cookie: cookie,
+                void_known,
             }))
         };
         self.callees.insert(addr, callee.clone());
@@ -1033,7 +1038,15 @@ impl FactCollectorCore {
         let mut propagated_retval_sizes: Vec<u32> = Vec::new();
         let mut overflow_retval_sizes: Vec<u32> = Vec::new();
         let mut incidental_flags: Vec<bool> = Vec::new();
+        // Whether a path to a return ends in a call to a known void callee, and whether one ends in a call to any other
+        // callee
+        let mut after_void_call = false;
+        let mut after_other_call = false;
+        let mut returning: FxHashSet<u32> = FxHashSet::default();
+        returning.extend(graph.endpoints(EndpointKind::Return));
+        returning.extend(graph.endpoints(EndpointKind::Transition));
         for endpoint in endpoint_nodes(&graph) {
+            let returns = returning.contains(&endpoint);
             let mut traversed: FxHashSet<u32> = FxHashSet::default();
             let mut queue: VecDeque<(u32, u32)> = VecDeque::new();
             queue.push_back((0, endpoint));
@@ -1056,6 +1069,13 @@ impl FactCollectorCore {
                     let Some(func) = self.callee(py, addr)? else {
                         continue;
                     };
+                    if returns {
+                        if func.void_known {
+                            after_void_call = true;
+                        } else {
+                            after_other_call = true;
+                        }
+                    }
                     if func.has_cc && func.ret_kind == RetKind::Other {
                         // We assume that the function overwrites the return register
                         let bits = self.callee_ret_bits(py, addr, false)?.ok_or_else(|| {
@@ -1085,6 +1105,13 @@ impl FactCollectorCore {
                     && let Some(func_succ) = self.callee(py, succ_addr)?
                     && !func_succ.is_security_check_cookie
                 {
+                    if returns {
+                        if func_succ.void_known {
+                            after_void_call = true;
+                        } else {
+                            after_other_call = true;
+                        }
+                    }
                     if func_succ.has_cc && func_succ.ret_kind == RetKind::Other {
                         let retval_size = match self.callee_ret_bits(py, succ_addr, true)? {
                             Some(bits) => bits / 8,
@@ -1205,6 +1232,7 @@ impl FactCollectorCore {
             propagated_retval_size: propagated_retval_sizes.iter().copied().max(),
             overflow_retval_size: overflow_retval_sizes.iter().copied().max().unwrap_or(0),
             incidental: !incidental_flags.is_empty() && incidental_flags.iter().all(|f| *f),
+            after_void_call: after_void_call && !after_other_call,
         };
         Ok(())
     }
@@ -1480,6 +1508,13 @@ impl FactCollectorCore {
     #[getter]
     fn retval_incidental(&self) -> bool {
         self.retval.incidental
+    }
+
+    /// Whether a path to a return ends in a call to a known void callee and does not write the return register after
+    /// it, and no path to a return ends in a call to another callee.
+    #[getter]
+    fn retval_after_void_call(&self) -> bool {
+        self.retval.after_void_call
     }
 
     /// A list of (call site, callee address, argument values).

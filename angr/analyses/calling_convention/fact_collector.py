@@ -218,6 +218,13 @@ class FactCollectorCallbacks:
                 ret_kind,
                 func.is_prototype_guessed_for(self._flavor),
                 func.name == "_security_check_cookie",
+                # A guessed void is known only when it comes from the body of the function. A PLT stub or an external
+                # function has no body, and the void of its prototype may be a placeholder.
+                ret_kind in (_RET_VOID, _RET_BOTTOM)
+                and (
+                    not func.is_prototype_guessed_for(self._flavor)
+                    or not (func.is_plt or func.is_simprocedure or func.is_syscall)
+                ),
             )
         if query == _QUERY_ARGS:
             return self._callee_arg_locs(func)
@@ -316,6 +323,10 @@ class FactCollector(Analysis):
         #: this is the one local hint that it is not, and CallingConventionAnalysis only lets call-site evidence
         #: demote a prototype to void when it is set.
         self.retval_incidental: bool = False
+        #: True when a path to a return ends in a call to a known void callee and does not write the return register
+        #: after the call, and no path to a return ends in a call to another callee. Whatever the register holds on such
+        #: a path is a leftover of the callee.
+        self.retval_after_void_call: bool = False
         self.pointer_arg_derefs: defaultdict[FactData, int] = defaultdict(int)
         self.pointer_arg_deref_sizes: dict[FactData, int] = {}
         # the input argument register whose value is stored in the return register at every return site (e.g., a hidden
@@ -507,6 +518,7 @@ class FactCollector(Analysis):
                 overflow_retval_size = self.project.arch.bytes
 
         self.retval_incidental = self._core.retval_incidental
+        self.retval_after_void_call = self._core.retval_after_void_call
         retval_sizes = []
         if retval_size is not None:
             retval_sizes.append(retval_size + overflow_retval_size)
