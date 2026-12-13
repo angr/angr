@@ -44,7 +44,7 @@ from angr.rustylib.function_graph import (  # pylint:disable=import-error,no-nam
     SiteKind,
 )
 from angr.serializable import Serializable
-from angr.sim_type import SimTypeFunction, parse_defns
+from angr.sim_type import SimTypeFunction, cpp_decl_specifies_arguments_only, parse_defns
 from angr.utils.library import get_cpp_function_name_and_metadata
 from angr.utils.types import dereference_simtype, find_type_refs, type_collections_for_lib
 from angr.utils.vex import block_branch_ins_addr
@@ -694,18 +694,37 @@ class Function(Serializable):
             and self.get_prototype_source(flavor) > PrototypeSource.CCA_DECOMPILER
         )
 
+    def is_prototype_args_groundtruth_for(self, flavor: str | None) -> bool:
+        """
+        Check if the argument types of the prototype may be fed back into type inference as ground truth. They may if
+        the whole prototype is ground truth, or if the prototype is a guess only in its return type: the demangled
+        Itanium name of a function that is neither a member nor a template states its arguments but not its return
+        type, and CallingConventionAnalysis guesses only the return type of such a function.
+
+        :param flavor: The decompilation flavor of the prototype.
+        """
+        if self.is_prototype_groundtruth_for(flavor):
+            return True
+        if self.get_prototype(flavor) is None or self.is_plt or self.is_simprocedure or self.is_syscall:
+            return False
+        name = self.demangled_name
+        return name != self.name and cpp_decl_specifies_arguments_only(name)
+
     def is_prototype_refinable_for(self, flavor: str | None) -> bool:
         """
         Check if the decompiler may refine the prototype of this function with the type evidence from its call sites.
 
         Only functions in the main binary are refinable. PLT stubs, SimProcedures, and syscalls are not refinable. A
-        prototype that comes from a library definition, a signature match, or the user is not refinable either.
+        prototype that comes from a library definition, a signature match, or the user is not refinable either, and
+        neither is a prototype with arguments from the demangled name of the function.
 
         :param flavor: The decompilation flavor of the prototype.
         """
         if self.is_plt or self.is_simprocedure or self.is_syscall:
             return False
         if self.get_prototype_source(flavor) >= PrototypeSource.SIMPROC:
+            return False
+        if self.is_prototype_args_groundtruth_for(flavor):
             return False
         project = self.project
         if project is not None:

@@ -24,7 +24,7 @@ from angr.sim_type import (
     SimType,
     SimTypeBottom,
     SimTypeFunction,
-    cpp_decl_states_return_type,
+    cpp_decl_specifies_return_type,
     mangled_long_double_as_double,
     parse_cpp_file,
     parse_file,
@@ -521,7 +521,7 @@ class SimCppLibrary(SimLibrary):
             if stub.prototype is not None:
                 stub.prototype = mangled_long_double_as_double(stub.prototype, arch).with_arch(arch)
                 # The return type is a placeholder when the name does not state it
-                stub.guessed_prototype = not cpp_decl_states_return_type(demangled_name)
+                stub.guessed_prototype = not cpp_decl_specifies_return_type(demangled_name)
                 if not stub.ARGS_MISMATCH:
                     stub.num_args = len(stub.prototype.args)
         return stub

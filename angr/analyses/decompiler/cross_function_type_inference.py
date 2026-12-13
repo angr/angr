@@ -279,7 +279,7 @@ class CrossFunctionTypeInference:
         if not arg_vvars:
             return
         proto = self.function.get_prototype(self.flavor)
-        pinned = proto is not None and self.function.is_prototype_groundtruth_for(self.flavor)
+        pinned = proto is not None and self.function.is_prototype_args_groundtruth_for(self.flavor)
         for arg_idx, (_, variable) in arg_vvars.items():
             if vr is not None:
                 accessed = self._accessed_fields(vr, variable)

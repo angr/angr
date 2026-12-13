@@ -60,7 +60,7 @@ from angr.sim_type import (
     SimTypePointer,
     SimTypeReg,
     SimTypeShort,
-    cpp_decl_states_return_type,
+    cpp_decl_specifies_return_type,
     mangled_long_double_as_double,
     parse_cpp_file,
 )
@@ -164,6 +164,7 @@ class CallingConventionAnalysis(Analysis):
         self._unused_args: list[SimRegArg] = []
         self._retval_size = retval_size
         self._retval_incidental: bool | None = None
+        self._facts: FactCollector | None = None
         # x87 stack pointer at each return site and x87 arguments, computed on demand by _x87_scan
         self._x87_ret_ftops: dict[int, int | None] | None = None
         self._x87_args: tuple[int, bool] | None = None
@@ -239,10 +240,9 @@ class CallingConventionAnalysis(Analysis):
                 demangled_cc, demangled_proto, demangled_libname = r_demangled
                 if isinstance(demangled_proto, SimTypeCppFunction) and demangled_proto.convention is None:
                     cpp_symbol_result = demangled_cc, demangled_proto, demangled_libname
-                elif (self._function.is_simprocedure or self._function.is_plt) and not cpp_decl_states_return_type(
-                    demangled_name
-                ):
-                    # The return type is a placeholder, and there is no body that tells it. Call sites will.
+                elif not cpp_decl_specifies_return_type(demangled_name):
+                    # the demangled function name does not contain a return type, so CCA should analyze this
+                    # function to determine its return type.
                     cpp_symbol_result = demangled_cc, demangled_proto, demangled_libname
                 else:
                     self.cc, self.prototype, self.prototype_libname = r_demangled
@@ -344,6 +344,7 @@ class CallingConventionAnalysis(Analysis):
                 track_arg_passthru=self._collect_facts_arg_passthru or self.project.arch.name == "X86",
                 flavor=self._flavor,
             )
+            self._facts = facts
             self._input_args = facts.input_args
             self._retval_size = facts.retval_size
             self._retval_incidental = facts.retval_incidental
@@ -361,10 +362,31 @@ class CallingConventionAnalysis(Analysis):
             l.warning("Cannot determine calling convention for %r.", self._function)
             if cpp_symbol_result is not None:
                 self.cc, self.prototype, self.prototype_libname = cpp_symbol_result
-                self.proto_from_symbol = True
+                # The placeholder return type makes the prototype of a function that is not a member a guess, and its
+                # arguments stay declared
+                self.proto_from_symbol = isinstance(
+                    cpp_symbol_result[1], SimTypeCppFunction
+                ) or cpp_decl_specifies_return_type(demangled_name)
         else:
             # adjust prototype if needed
             cc, prototype = r
+            returnty = None
+            if (
+                cpp_symbol_result is not None
+                and not isinstance(cpp_symbol_result[1], SimTypeCppFunction)
+                and prototype is not None
+            ):
+                # The name of a function that is not a member states the arguments, which keep the default calling
+                # convention because a tail jump can look like another one. The function has to show its return type.
+                cc = cpp_symbol_result[0]
+                returnty = prototype.returnty
+                if not isinstance(returnty, SimTypeBottom):
+                    shown = self._shows_return_value(cc, prototype)
+                    if shown is None:
+                        # Neither the function nor its callers tell, so the placeholder of the name stays
+                        returnty = cpp_symbol_result[1].returnty
+                    elif not shown:
+                        returnty = SimTypeBottom(label="void")
             if self.analyze_callsites:
                 # only take the first 3 because running reaching definition analysis on all functions is costly
                 callsite_facts = self._extract_and_analyze_callsites(max_analyzing_callsites=3)
@@ -378,15 +400,15 @@ class CallingConventionAnalysis(Analysis):
 
             if cpp_symbol_result is not None and prototype is not None:
                 prototype = self._refine_cpp_symbol_prototype(prototype, cpp_symbol_result[1])
+                if returnty is not None:
+                    prototype.returnty = returnty
             if prototype is not None:
                 prototype = self._apply_x87_args(cc, prototype)
             self.cc = cc
             self.prototype = prototype
 
     @staticmethod
-    def _refine_cpp_symbol_prototype(
-        machine_proto: SimTypeFunction, symbol_proto: SimTypeCppFunction
-    ) -> SimTypeFunction:
+    def _refine_cpp_symbol_prototype(machine_proto: SimTypeFunction, symbol_proto: SimTypeFunction) -> SimTypeFunction:
         """Merge encoded C++ types only where machine ABI arity disambiguates them.
 
         The parser's first pointer is a *possible* ``this``.  If machine facts recover
@@ -395,6 +417,14 @@ class CallingConventionAnalysis(Analysis):
         keeps the machine-derived arguments.  A non-Bottom encoded template return may
         refine the return type; ordinary Itanium names keep the machine-derived return.
         """
+        if not isinstance(symbol_proto, SimTypeCppFunction):
+            # The name of a function that is not a member states every argument
+            return SimTypeFunction(
+                symbol_proto.args,
+                machine_proto.returnty,
+                arg_names=symbol_proto.arg_names,
+                variadic=machine_proto.variadic,
+            )
         machine_args = tuple(machine_proto.args or ())
         symbol_args = tuple(symbol_proto.args or ())
         if len(symbol_args) == len(machine_args):
@@ -1982,6 +2012,100 @@ class CallingConventionAnalysis(Analysis):
                 .retval_incidental
             )
         return self._retval_incidental
+
+    def _shows_return_value(self, cc: SimCC, prototype: SimTypeFunction) -> bool | None:
+        """
+        Check if the function shows that it returns a value of the type in the prototype. It does if it writes the
+        return register on every path to every return and the value is not a leftover, or if a caller uses the return
+        value of a call to the function. It does not if the callers ignore the return value.
+
+        :return:    None if neither the function nor its callers tell.
+        """
+        assert self._function is not None
+        is_fp = isinstance(prototype.returnty, (SimTypeFloat, SimTypeDouble, SimTypeLongDouble))
+        ret_loc = cc.FP_RETURN_VAL if is_fp else cc.RETURN_VAL
+        if not isinstance(ret_loc, SimRegArg) or ret_loc.reg_name not in self.project.arch.registers:
+            return True
+        if self._facts is None:
+            self._facts = self.project.analyses[FactCollector].prep(kb=self.kb)(self._function, flavor=self._flavor)
+        reg_offset = self.project.arch.registers[ret_loc.reg_name][0]
+        # pylint:disable=protected-access
+        if not self._facts.retval_incidental and self._facts._reg_defined_at_all_rets(reg_offset):
+            return True
+        uses = self._callsite_return_value_uses(reg_offset)
+        return any(uses) if uses else None
+
+    def _callsite_return_value_uses(self, reg_offset: int, max_callsites: int = 3) -> list[bool]:
+        """
+        Check if callers use the return value of a call to the function, or of a call to a function such as a PLT stub
+        that jumps to the function at its end.
+
+        :param reg_offset:  The offset of the return register.
+        :return:            Whether each analyzed call site uses the return value. A caller that returns the value
+                            right after the call is not counted.
+        """
+        assert self._function is not None
+        if self._cfg is None:
+            return []
+        node = self._cfg.get_any_node(self._function.addr)
+        if node is None:
+            return []
+        targets = [node]
+        for src, _, data in self._cfg.graph.in_edges(node, data=True):
+            if data.get("jumpkind") == "Ijk_Boring" and src.function_address not in {None, self._function.addr}:
+                jumper = self._cfg.get_any_node(src.function_address)
+                if jumper is not None:
+                    targets.append(jumper)
+        callsites = set()
+        for target in targets:
+            for src, _, data in self._cfg.graph.in_edges(target, data=True):
+                if (
+                    data.get("jumpkind") == "Ijk_Call"
+                    and src.instruction_addrs
+                    and self.kb.functions.contains_addr(src.function_address)
+                    and not self.kb.functions[src.function_address].is_simprocedure
+                ):
+                    callsites.add((src.function_address, src.addr, src.instruction_addrs[-1]))
+        uses = []
+        for caller_addr, block_addr, insn_addr in sorted(callsites)[:max_callsites]:
+            fact = self._analyze_callsite(caller_addr, block_addr, insn_addr)
+            if fact is None:
+                continue
+            if fact.return_value_used or not self._returns_after_call(block_addr, reg_offset):
+                uses.append(fact.return_value_used)
+        return uses
+
+    def _returns_after_call(self, call_block_addr: int, reg_offset: int, max_blocks: int = 2) -> bool:
+        """
+        Check if a caller returns right after a call without writing the return register, which passes the return value
+        of the call on to its own caller.
+        """
+        assert self._cfg is not None
+        call_node = self._cfg.get_any_node(call_block_addr)
+        if call_node is None:
+            return False
+        node = next(
+            (
+                dst
+                for _, dst, data in self._cfg.graph.out_edges(call_node, data=True)
+                if data.get("jumpkind") == "Ijk_FakeRet"
+            ),
+            None,
+        )
+        for _ in range(max_blocks):
+            if node is None or not node.size:
+                return False
+            try:
+                vex = self.project.factory.block(node.addr, size=node.size).vex
+            except SimTranslationError:
+                return False
+            if any(isinstance(stmt, Put) and stmt.offset == reg_offset for stmt in vex.statements):
+                return False
+            if vex.jumpkind == "Ijk_Ret":
+                return True
+            succs = list(self._cfg.graph.successors(node))
+            node = succs[0] if vex.jumpkind == "Ijk_Boring" and len(succs) == 1 else None
+        return False
 
     def _guess_retval_type(self, cc: SimCC, ret_val_size: int | None) -> SimType:
         assert self._function is not None
