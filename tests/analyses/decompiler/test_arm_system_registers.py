@@ -65,6 +65,14 @@ class TestArmSystemRegisters(unittest.TestCase):
         assert text.count("__load_exclusive(a0)") == 2 and text.count("__store_exclusive(a0, ") == 2
         assert "unsupported" not in text
 
+    def test_exclusive_increment_loop_becomes_atomic_call(self):
+        # inode_addref in NuttX: dmb ish; adds r0, #12; L: ldrex r3, [r0]; adds r3, #1; strex r2, r3, [r0];
+        # cmp r2, #0; bne L; dmb ish
+        text = self._decompile(NUTTX, 0x800C2F5)
+        self._assert_in_order(text, ["__DMB();", "atomic_fetch_add(a0 + 3, 1);", "__DMB();"])
+        assert "while" not in text
+        assert "exclusive" not in text
+
 
 if __name__ == "__main__":
     unittest.main()
