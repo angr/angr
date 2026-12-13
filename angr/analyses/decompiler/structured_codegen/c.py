@@ -5875,7 +5875,9 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             signed=op_signed,
             tags=expr.tags,
             codegen=self,
-            collapsed=expr.depth > self.binop_depth_cutoff,
+            # a chain of && and || is long, not deep; its operands collapse on their own
+            collapsed=expr.depth > self.binop_depth_cutoff
+            and expr.op not in {BinaryOpKind.LogicalAnd, BinaryOpKind.LogicalOr},
         )
 
     def _signed_operand(self, operand: CExpression, bits: int, signed: bool) -> CExpression:
