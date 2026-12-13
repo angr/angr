@@ -9,8 +9,8 @@ import unittest
 import networkx
 
 from angr.ailment import Block
-from angr.ailment.expression import Const
-from angr.ailment.statement import Jump, Label, Return
+from angr.ailment.expression import Call, Const, VirtualVariable, VirtualVariableCategory
+from angr.ailment.statement import Assignment, Jump, Label, Return
 from angr.analyses.decompiler.optimization_passes.return_duplicator_base import ReturnDuplicatorBase
 
 
@@ -49,6 +49,40 @@ class TestReturnDuplicatorStatementlessGraph(unittest.TestCase):
         graph.add_node(block)
 
         assert ReturnDuplicatorBase._is_simple_return_graph(graph) is False
+
+    def test_a_call_with_a_result_ahead_of_a_void_return_is_not_a_return_graph(self):
+        # v = f(); return; is the tail of a void function, and duplicating it repeats the call at every predecessor
+        result = VirtualVariable(1, 1, 64, VirtualVariableCategory.REGISTER, oident=16)
+        call = Call(2, Const(3, 0x400300, 64), args=[], bits=64, ins_addr=0x400100)
+        block = Block(
+            0x400100,
+            8,
+            statements=[
+                _label(0x400100),
+                Assignment(4, result, call, ins_addr=0x400100),
+                Return(5, [], ins_addr=0x400105),
+            ],
+        )
+        graph = networkx.DiGraph()
+        graph.add_node(block)
+
+        assert ReturnDuplicatorBase._is_simple_return_graph(graph) is False
+
+    def test_a_constant_assignment_ahead_of_a_void_return_is_still_a_return_graph(self):
+        result = VirtualVariable(1, 1, 64, VirtualVariableCategory.REGISTER, oident=16)
+        block = Block(
+            0x400100,
+            8,
+            statements=[
+                _label(0x400100),
+                Assignment(4, result, Const(2, 0, 64), ins_addr=0x400100),
+                Return(5, [], ins_addr=0x400105),
+            ],
+        )
+        graph = networkx.DiGraph()
+        graph.add_node(block)
+
+        assert ReturnDuplicatorBase._is_simple_return_graph(graph) is True
 
 
 if __name__ == "__main__":
