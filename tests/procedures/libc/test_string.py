@@ -85,6 +85,13 @@ class TestStringSimProcedures(unittest.TestCase):
         s.memory.store(b, b"[\0")
         assert compare(make_func("strcasecmp"), a, b) == 0xFFFFFFFF
 
+        # A case-only difference in one chunk must not hide a mismatch in the next.
+        s.memory.store(a, b"a" * 1024 + b"\xff" + bytes(129))
+        s.memory.store(b, b"A" * 1024 + b"\x80" + bytes(129))
+        strncasecmp = make_func("strncasecmp")
+        assert compare(strncasecmp, a, b, claripy.BVV(1024, 64)) == 0
+        assert compare(strncasecmp, a, b, claripy.BVV(1025, 64)) == 1
+
     def test_strlen(self):
         s = SimState(project=minimal_project("AMD64"), mode="symbolic")
 

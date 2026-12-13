@@ -84,7 +84,6 @@ class strncmp(angr.SimProcedure):
         b_bytes = self.state.memory.load(b_addr, max_byte_len, endness="Iend_BE")
 
         # The two loads already cover exactly the bytes this comparison can observe.
-        # bytes compares unsigned octets, and upper() folds only ASCII a-z, like the loop below.
         if (
             concrete_run
             and type(a_bytes) is claripy.ast.BV
@@ -95,11 +94,21 @@ class strncmp(angr.SimProcedure):
             and self.state.arch.byte_width == 8
             and len(a_bytes) == len(b_bytes) == max_byte_len * 8
         ):
-            left = self.state.solver.eval(a_bytes, cast_to=bytes)
-            right = self.state.solver.eval(b_bytes, cast_to=bytes)
-            if ignore_case:
-                left, right = left.upper(), right.upper()
-            return claripy.BVV((left > right) - (left < right), 32)
+            # Equal-width big-endian bit-vectors have the same unsigned order as their bytes.
+            if claripy.is_true(a_bytes == b_bytes):
+                return claripy.BVV(0, 32)
+            if not ignore_case:
+                return claripy.BVV(-1 if claripy.is_true(claripy.ULT(a_bytes, b_bytes)) else 1, 32)
+
+            # Fold only ASCII a-z. Bound conversion work when the first mismatch is early.
+            chunk_size = 1024
+            for start in range(0, max_byte_len, chunk_size):
+                size = min(chunk_size, max_byte_len - start)
+                left = self.state.solver.eval(a_bytes.get_bytes(start, size), cast_to=bytes).upper()
+                right = self.state.solver.eval(b_bytes.get_bytes(start, size), cast_to=bytes).upper()
+                if left != right:
+                    return claripy.BVV(-1 if left < right else 1, 32)
+            return claripy.BVV(0, 32)
 
         # TODO: deps
 
