@@ -36,6 +36,12 @@ class TestThumbITBlockITEs(unittest.TestCase):
         text = decompile(MSC, 0x8001DF5, window=0x200)
         assert re.search(r"\? 0x88000000 : 0x84000000|\? 0x84000000 : 0x88000000", text) is not None
 
+    def test_signed_modulo_power_of_two(self):
+        # console_getc in libopencm3: rsbs r2, r3, #0; and r2, #0x7f; and r3, #0x7f; it pl; rsbpl r3, r2, #0
+        text = decompile(SDRAM, 0x800020D)
+        assert re.search(r"= \(int\)\(\w+ \+ 1\) % 128;", text) is not None
+        assert "?" not in text
+
 
 if __name__ == "__main__":
     unittest.main()
