@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+# pylint: disable=missing-class-docstring,no-self-use
+from __future__ import annotations
+
+__package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
+
+import os
+import unittest
+
+from tests.common import bin_location, load_project_with_scoped_cfg
+
+test_location = os.path.join(bin_location, "tests", "armel")
+
+NUTTX = "nuttx_cortexm_stripped"
+RIOT = os.path.join("decbench", "riot-os_hello-world_O2_stripped.elf")
+
+
+class TestArmSystemRegisters(unittest.TestCase):
+    @staticmethod
+    def _decompile(binary: str, func_addr: int, window: int = 0x100) -> str:
+        proj, cfg = load_project_with_scoped_cfg(
+            os.path.join(test_location, binary), func_addr, window=window, call_tree_depth=1
+        )
+        dec = proj.analyses.Decompiler(cfg.functions[func_addr], cfg=cfg, fail_fast=True)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        return dec.codegen.text
+
+    @staticmethod
+    def _assert_in_order(text: str, snippets: list[str]) -> None:
+        pos = 0
+        for snippet in snippets:
+            pos = text.find(snippet, pos)
+            assert pos != -1, f"{snippet} is missing or out of order:\n{text}"
+            pos += len(snippet)
+
+    def test_system_register_accesses_become_intrinsic_calls(self):
+        # nxsched_process_scheduler in NuttX: mrs r4, basepri; movs r3, #0x80; msr basepri, r3; bl ...; msr basepri, r4
+        # the writes to basepri used to be removed as dead assignments
+        text = self._decompile(NUTTX, 0x80100F1)
+        self._assert_in_order(text, ["= __get_BASEPRI();", "__set_BASEPRI(128);", "sub_80100d5()", "__set_BASEPRI(v"])
+        assert "basepri" not in text
+
+    def test_interrupt_masking_becomes_intrinsic_calls(self):
+        # sched_arch_idle in RIOT: bl pm_set_lowest; cpsie i; isb; cpsid i
+        # cpsie and cpsid used to be dropped
+        text = self._decompile(RIOT, 0x8000739)
+        self._assert_in_order(text, ["sub_8000eb9()", "__enable_irq();", "__disable_irq();"])
+
+
+if __name__ == "__main__":
+    unittest.main()

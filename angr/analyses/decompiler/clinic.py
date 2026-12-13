@@ -127,6 +127,7 @@ from angr.utils.vex import block_branch_ins_addr
 
 from .ail_simplifier import AILSimplifier
 from .ailgraph_walker import AILGraphWalker, RemoveNodeNotice
+from .arm_system_registers import rewrite_system_register_accesses
 from .cross_function_type_inference import CrossFunctionTypeInference
 from .decompilation_options import DEFAULT_MAX_AIL_STATEMENTS
 from .edits.cache import restore_user_edits, snapshot_user_edits
@@ -883,6 +884,7 @@ class Clinic(Analysis, Serializable):
         # ITE-to-diamond rewriting and other fixups above re-lift blocks from VEX, which can reintroduce raw
         # IRegisters. Resolve them again now, while index registers (x87 ftop) are still plain registers.
         ail_graph = self._rewrite_indirect_register_accesses(ail_graph)
+        rewrite_system_register_accesses(self.project, self.function, ail_graph, self._ail_manager)
 
         return self._apply_callsite_prototype_and_calling_convention(ail_graph)
 
