@@ -6,7 +6,7 @@ from angr import claripy
 from angr import sim_options as options
 from angr.errors import SimMemoryError, SimMergeError, SimPosixError, SimSolverError
 from angr.sim_state import SimState
-from angr.storage.file import Flags, SimFile, SimFileDescriptor, SimFileDescriptorDuplex, SimPacketsStream
+from angr.storage.file import Flags, SimFile, SimFileDescriptor, SimFileDescriptorDuplex, SimPackets, SimPacketsStream
 
 from .filesystem import SimMount, Stat
 from .plugin import SimStatePlugin, SupportsMerge
@@ -683,7 +683,10 @@ class SimSystemPosix(SimStatePlugin, SupportsMerge):
         :rtype:     str
         """
         if 0 <= fd <= 2:
-            data = [self.stdin, self.stdout, self.stderr][fd].concretize(**kwargs)
+            stream = (self.stdin, self.stdout, self.stderr)[fd]
+            if not kwargs and type(stream) in (SimPackets, SimPacketsStream):
+                return stream.concretize_flat()
+            data = stream.concretize(**kwargs)
             if type(data) is list:
                 data = b"".join(data)
             return data

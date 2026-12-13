@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import itertools
 import logging
+from collections.abc import Callable
+from functools import wraps
+from typing import cast
 
 from angr import claripy, sim_options
 from angr.errors import SimFileError, SimMergeError, SimSolverError
 from angr.state_plugins.plugin import SimStatePlugin, SupportsMerge
 from angr.state_plugins.sim_action_object import SimActionObject
+from angr.state_plugins.solver import SimSolver
 
 from .memory_mixins import DefaultMemory
 
@@ -402,6 +406,47 @@ class SimFileStream(SimFile):
         return super().merge(others, merge_conditions, common_ancestor=common_ancestor)
 
 
+def _invalidates_prefix[F: Callable](method: F) -> F:
+    @wraps(method)
+    def invalidate(packets, *args, **kwargs):
+        try:
+            return method(packets, *args, **kwargs)
+        finally:
+            packets.prefix = (0, b"")
+
+    return cast(F, invalidate)
+
+
+class _PacketList(list):
+    """Packet history with an immutable concrete prefix, shared safely across state copies."""
+
+    __slots__ = ("prefix",)
+
+    def __init__(self, packets=()):
+        super().__init__(packets)
+        self.prefix: tuple[int, bytes] = packets.prefix if type(packets) is _PacketList else (0, b"")
+
+    def __reduce__(self):
+        # Keep the original wire format and shared references, without the cached bytes.
+        # A restored plain list uses ordinary reads until the stream is copied.
+        return list, (), None, iter(self)
+
+    # append, extend and += preserve the prefix. Merge and user edits may replace it.
+    __setitem__ = _invalidates_prefix(list.__setitem__)
+    __delitem__ = _invalidates_prefix(list.__delitem__)
+    __imul__ = _invalidates_prefix(list.__imul__)
+    clear = _invalidates_prefix(list.clear)
+    insert = _invalidates_prefix(list.insert)
+    pop = _invalidates_prefix(list.pop)
+    remove = _invalidates_prefix(list.remove)
+    reverse = _invalidates_prefix(list.reverse)
+    sort = _invalidates_prefix(list.sort)
+
+
+def _is_literal(expr) -> bool:
+    return type(expr) is claripy.ast.BV and expr.op == "BVV" and not expr.annotations
+
+
 class SimPackets(SimFileBase):
     """
     The SimPackets is meant to model inputs whose content is delivered a series of asynchronous chunks. The data is
@@ -427,13 +472,16 @@ class SimPackets(SimFileBase):
         super().__init__(name, writable=writable, ident=ident, **kwargs)
 
         self.write_mode = write_mode
-        self.content = content
+        self.content: list
         self.sanitized = 0
 
-        if self.content is None:
-            self.content = []
+        if content is None:
+            self.content = _PacketList()
+        elif type(content) is _PacketList and content.prefix[0] == len(content):
+            # All entries are already validated, immutable pairs of bitvectors.
+            self.content = _PacketList(content)
         else:
-            self.content = [
+            packets = [
                 (
                     x
                     if type(x) is tuple
@@ -449,10 +497,11 @@ class SimPackets(SimFileBase):
                         )
                     )
                 )
-                for x in self.content
+                for x in content
             ]
-            if any(x is None for x in self.content):
+            if any(x is None for x in packets):
                 raise TypeError("Bad type in initial SimPacket content")
+            self.content = _PacketList(packets)
 
     def set_state(self, state):
         super().set_state(state)
@@ -476,13 +525,59 @@ class SimPackets(SimFileBase):
         """
         Returns a list of the packets read or written as bytestrings.
         """
-        lengths = [self.state.solver.eval(x[1], **kwargs) for x in self.content]
+        return self._concretize_packets(self.content, **kwargs)
+
+    def _concretize_packets(self, packets, /, **kwargs):
+        lengths = [self.state.solver.eval(x[1], **kwargs) for x in packets]
         kwargs["cast_to"] = bytes
-        sizes = [x[0].size() for x in self.content]
+        sizes = [x[0].size() for x in packets]
         return [
             b"" if i == 0 else self.state.solver.eval(x[0][: size - i * self.state.arch.byte_width], **kwargs)
-            for i, size, x in zip(lengths, sizes, self.content)
+            for i, size, x in zip(lengths, sizes, packets)
         ]
+
+    def concretize_flat(self) -> bytes:
+        """Flatten the stream, reevaluating symbolic packets under the current state's constraints."""
+        packets = self.content
+        if not packets:
+            return b""
+        if (
+            type(packets) is not _PacketList
+            or self.state.arch.byte_width != 8
+            or type(self.state.solver) is not SimSolver
+        ):
+            return b"".join(self.concretize())
+
+        count, prefix = packets.prefix
+        if count == len(packets):
+            return prefix
+
+        chunks = []
+        end = count
+        while end < len(packets):
+            packet = packets[end]
+            if type(packet) is not tuple or len(packet) != 2:
+                break
+            data, length = packet
+            if not _is_literal(length) or len(length) != self.state.arch.bits or not _is_literal(data) or len(data) % 8:
+                break
+            size = length.concrete_value
+            skip = len(data) - size * 8
+            if skip < 0:
+                break
+            # Slice before conversion. A short write may reference a very large buffer.
+            if size:
+                value = data if not skip else data[:skip]
+                chunks.append(value.concrete_value.to_bytes(size, "big"))
+            end += 1
+        if end > count:
+            prefix += b"".join(chunks)
+            packets.prefix = end, prefix
+        if end == len(packets):
+            return prefix
+        if end == 0:
+            return b"".join(self.concretize())
+        return prefix + b"".join(self._concretize_packets(packets[end:]))
 
     def read(self, pos, size, **kwargs):
         """
@@ -622,6 +717,9 @@ class SimPackets(SimFileBase):
             name=self.name, write_mode=self.write_mode, content=self.content, ident=self.ident, concrete=self.concrete
         )
         o.sanitized = getattr(self, "sanitized", 0)
+        if type(o.content) is _PacketList:
+            # Cached pairs already have word-sized lengths. Do not rescan them on a fork.
+            o.sanitized = max(o.sanitized, o.content.prefix[0])
         return o
 
     def merge(self, others, merge_conditions, common_ancestor=None):  # pylint: disable=unused-argument
