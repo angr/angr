@@ -81,11 +81,10 @@ class FunctionManagerSerializer:
 
         db_funcs = session.query(DbFunction).filter_by(kb=db_kb)
 
-        # when every serialized CFG node record already carries a function_address (which is the case for all
-        # databases that angr dumps), on-demand node deserialization restores it, so there is no need to fill in
-        # CFGNode.function_address here; doing so would materialize every CFG node
+        # Looking up each block here would materialize the entire spilled CFG. Only older or incomplete
+        # records need the function manager to supply missing addresses.
         fill_cfg_model = cfg_model
-        if cfg_model is not None and cfg_model._node_function_addrs_complete is False:
+        if cfg_model is not None and cfg_model._node_function_addrs_complete:
             fill_cfg_model = None
 
         function_map = funcs._function_map
@@ -167,7 +166,7 @@ class FunctionManagerSerializer:
     def _set_cfg_node_function_addresses(cfg_model, func_addr: int, block_addrs) -> None:
         for block_addr in block_addrs:
             node = cfg_model.get_any_node(block_addr)
-            if node is not None:
+            if node is not None and node.function_address is None:
                 node.function_address = func_addr
 
     @staticmethod

@@ -121,9 +121,7 @@ class CFGModel(Serializable):
 
         self.edges_to_repair = []
 
-        # True if this model was deserialized through the spilled fast path and every serialized node record
-        # carried a function_address; in that case, filling in CFGNode.function_address after loading functions is
-        # unnecessary (on-demand node deserialization restores it), and FunctionManagerSerializer skips it
+        # If every node carried its function address, the function loader can leave the CFG untouched.
         self._node_function_addrs_complete: bool = False
 
     #
@@ -302,9 +300,11 @@ class CFGModel(Serializable):
             if not has_blobs:
                 AngrDbV2.parse_cfg_edges_spilled(cmsg, model.graph)
         else:
-            # nodes
+            model._node_function_addrs_complete = True
             for node_pb2 in cmsg.nodes:
                 node = CFGNode.parse_from_cmessage(node_pb2, cfg=model)
+                if node.function_address is None:
+                    model._node_function_addrs_complete = False
                 node.dirty = True  # mark dirty so the node is saved to LMDB if evicted from the spilling cache
                 model.graph.add_node(node)
 
