@@ -104,6 +104,7 @@ class Ssailification(Analysis):  # pylint:disable=abstract-method
             ail_manager=self._ail_manager,
             start_state_blocks=frontier_blocks,
             flavor=self._flavor,
+            entry=self._entry,
         )
 
         # calculate virtual variables and phi nodes
@@ -200,6 +201,7 @@ class Ssailification(Analysis):  # pylint:disable=abstract-method
             stackvars=self._ssa_stackvars,
             fail_fast=self._fail_fast,
             clobber_defs_by_loc=traversal.clobber_defs_by_loc,
+            entry=self._entry,
         )
         self.out_graph = rewriter.out_graph
         self.max_vvar_id: int = rewriter.max_vvar_id if rewriter.max_vvar_id is not None else 0
