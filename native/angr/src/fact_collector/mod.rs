@@ -593,6 +593,7 @@ impl FactCollectorCore {
             traversed.insert(node);
 
             if depth > self.max_depth {
+                state.settle_call_ret(config.ret_offset, config.bytes);
                 self.end_states.push(state);
                 break;
             }
@@ -647,6 +648,8 @@ impl FactCollectorCore {
                 {
                     Self::clobber(&mut state, clobbers);
                 }
+                // the callee has read its arguments, which may include the return register
+                state.settle_call_ret(config.ret_offset, config.bytes);
                 match retnode {
                     Some(retnode) if !func.never_returns => {
                         if config.call_pushes_ret && !func.is_syscall {
@@ -662,6 +665,7 @@ impl FactCollectorCore {
                 continue;
             }
 
+            state.settle_call_ret(config.ret_offset, config.bytes);
             let block = self.lift(py, addr, size, false)?;
             Engine {
                 config,
@@ -724,7 +728,8 @@ impl FactCollectorCore {
                 };
                 queue.push_back((depth + 1, succ_state, succ, retnode, is_tail));
             }
-            if let Some(state) = state {
+            if let Some(mut state) = state {
+                state.settle_call_ret(config.ret_offset, config.bytes);
                 self.end_states.push(state);
             }
         }

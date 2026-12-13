@@ -86,9 +86,21 @@ pub struct State {
     pub pointer_arg_deref_sizes: IndexMap<Value, u32>,
     pub sp_value: i128,
     pub bp_value: i128,
+    /// The block ends with a call, and the call writes the return register once the callee has read its arguments.
+    pub call_ret_pending: bool,
 }
 
 impl State {
+    /// Write the return register of a call that the state has passed.
+    pub fn settle_call_ret(&mut self, ret_offset: Option<i64>, size: u32) {
+        if self.call_ret_pending {
+            self.call_ret_pending = false;
+            if let Some(ret_offset) = ret_offset {
+                self.register_written(ret_offset, size);
+            }
+        }
+    }
+
     pub fn register_read(&mut self, offset: i64, size: u32) {
         *self.reg_reads_count.entry(offset).or_insert(0) += 1;
         if self.reg_writes.contains(&offset) {
@@ -205,10 +217,8 @@ impl Engine<'_> {
                 Stmt::NoOp | Stmt::AbiHint { .. } | Stmt::Exit { .. } | Stmt::Other { .. } => {}
             }
         }
-        if block.jumpkind == JumpKind::Call
-            && let Some(ret_offset) = self.config.ret_offset
-        {
-            state.register_written(ret_offset, self.config.bytes);
+        if block.jumpkind == JumpKind::Call {
+            state.call_ret_pending = true;
         }
     }
 

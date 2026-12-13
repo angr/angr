@@ -74,6 +74,45 @@ class TestFactCollector(unittest.TestCase):
         self.assertEqual(project.analyses.FunctionFactCollector(caller).retval_size, 4)
         self.assertIsNone(project.analyses.FunctionFactCollector(caller, flavor=Flavors.RUST_FLAVOR).retval_size)
 
+    def test_first_argument_passed_on_to_a_callee(self):
+        # f: x = g(x, 1). On these architectures the first argument and the return value share a register, which the
+        # call writes after g reads it.
+        words = {
+            # f: stp x29, x30, [sp, -16]!; mov w1, #1; bl g; ldp x29, x30, [sp], 16; ret; nop * 3
+            # g: add w0, w0, w1; ret
+            "aarch64": [0xA9BF7BFD, 0x52800021, 0x94000006, 0xA8C17BFD, 0xD65F03C0] + [0xD503201F] * 3,
+            # f: push {r4, lr}; mov r1, #1; bl g; pop {r4, pc}; g: add r0, r0, r1; bx lr
+            "armel": [0xE92D4010, 0xE3A01001, 0xEB000004, 0xE8BD8010] + [0xE320F000] * 4,
+            # f: addi sp, sp, -16; sd ra, 8(sp); li a1, 1; jal ra, g; ld ra, 8(sp); addi sp, sp, 16; ret; nop
+            # g: addw a0, a0, a1; ret
+            "riscv64": [0xFF010113, 0x00113423, 0x00100593, 0x014000EF, 0x00813083, 0x01010113, 0x00008067, 0x13],
+        }
+        g_words = {
+            "aarch64": [0x0B010000, 0xD65F03C0],
+            "armel": [0xE0800001, 0xE12FFF1E],
+            "riscv64": [0x00B5053B, 0x00008067],
+        }
+        for arch, f_words in words.items():
+            code = b"".join(w.to_bytes(4, "little") for w in f_words + g_words[arch])
+            base_addr = 0x400000
+            project = angr.load_shellcode(code, arch=arch, load_address=base_addr)
+            cfg = project.analyses.CFGFast(
+                normalize=True,
+                regions=[(base_addr, base_addr + len(code))],
+                function_starts=[base_addr, base_addr + 0x20],
+                start_at_entry=False,
+                symbols=False,
+                force_smart_scan=False,
+            )
+            caller, callee = cfg.kb.functions[base_addr], cfg.kb.functions[base_addr + 0x20]
+            cc = default_cc(project.arch.name, platform="Linux")(project.arch)
+            callee.calling_convention = cc
+            callee.prototype = SimTypeFunction([SimTypeInt(), SimTypeInt()], SimTypeInt()).with_arch(project.arch)
+            facts = project.analyses.FunctionFactCollector(caller)
+            regs = project.arch.registers
+            read = {get_reg_offset_base(regs[a.reg_name][0], project.arch) for a in facts.input_args}
+            assert regs[cc.ARG_REGS[0]][0] in read, arch
+
     def test_known_void_callee_ends_the_retval_search(self):
         # caller: mov rax, [rdi]; jmp next; next: call callee; ret. callee: ret
         code = bytes.fromhex("488b07eb00e806000000c3") + b"\xcc" * 5 + bytes.fromhex("c3")
