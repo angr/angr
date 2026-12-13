@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from .decompiler.binary_decompiler import BinaryDecompiler
     from .decompiler.clinic import Clinic
     from .decompiler.decompiler import Decompiler
+    from .decompiler.movfuscator import MovfuscatorDecompiler
     from .disassembly import Disassembly
     from .identifier import Identifier
     from .loopfinder import LoopFinder
@@ -171,6 +172,7 @@ class KnownAnalysesPlugin(typing.Protocol):
     CallingConvention: type[CallingConventionAnalysis]
     Decompiler: type[Decompiler]
     BinaryDecompiler: type[BinaryDecompiler]
+    MovfuscatorDecompiler: type[MovfuscatorDecompiler]
     XRefs: type[XRefsAnalysis]
     SLiveness: type[SLivenessAnalysis]
     SReachingDefinitions: type[SReachingDefinitionsAnalysis]

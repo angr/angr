@@ -11,6 +11,7 @@ from .decompilation_options import options, options_by_category
 from .decompiler import DecompilationStage, Decompiler
 from .dephication import GraphDephication, SeqNodeDephication
 from .known_patterns import KnownPattern, KnownPatternFinder, KnownPatternMatch
+from .movfuscator import MovfuscatorDecompiler
 from .presets import DECOMPILATION_PRESETS
 from .region_identifier import RegionIdentifier
 from .region_overlay import RegionOverlay
@@ -42,6 +43,7 @@ __all__ = (
     "KnownPattern",
     "KnownPatternFinder",
     "KnownPatternMatch",
+    "MovfuscatorDecompiler",
     "RegionIdentifier",
     "RegionOverlay",
     "RegionSimplifier",

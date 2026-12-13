@@ -316,6 +316,18 @@ def decompile(args):
     # Load binary
     proj = angr.Project(args.binary, auto_load_libs=False, main_opts=loader_main_opts_kwargs)
 
+    if args.movfuscator:
+        # The MOV stream implements its own control flow. Recover it before
+        # CFGFast can split its internal return labels into separate functions.
+        result = proj.analyses.MovfuscatorDecompiler()
+        if result.text is None:
+            raise SystemExit(f"MOVfuscator recovery failed: {result.reason}")
+        if should_highlight:
+            Console(highlight=False).print(Syntax(result.text, "python", theme=args.theme))
+        else:
+            print(result.text, end="")
+        return
+
     if rust_mode and show_status and not proj.is_rust_binary:
         err.print(
             "[yellow]Warning:[/yellow] --rust was supplied but the binary does not appear to be a Rust binary. "
@@ -615,6 +627,11 @@ def main():
         default=False,
     )
     decompile_cmd_parser.add_argument(
+        "--movfuscator",
+        help="Recover approximate Python from a MOVfuscator i386 ELF entry point. Skips normal CFG recovery.",
+        action="store_true",
+    )
+    decompile_cmd_parser.add_argument(
         "--rust",
         help="Decompile to Rust pseudocode (Oxidizer). Implies full-binary calling-convention recovery and runs the "
         "Rust symbol-recovery and type-database analyses before decompilation. Intended for binaries built from Rust "
@@ -660,6 +677,14 @@ def main():
     )
 
     args = parser.parse_args()
+
+    if args.func is decompile and args.movfuscator:
+        if args.rust or args.go or args.llm:
+            parser.error("--movfuscator cannot be combined with --rust, --go or --llm")
+        if args.functions or args.scope_to_functions:
+            parser.error("--movfuscator analyzes the whole entry point and does not accept a function selection")
+        if args.blob:
+            parser.error("--movfuscator requires an i386 ELF file")
 
     if args.blob:
         if args.arch is None:
