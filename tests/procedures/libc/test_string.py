@@ -8,6 +8,7 @@ import logging
 import random
 import unittest
 from itertools import combinations
+from unittest.mock import patch
 
 import angr
 from angr import SIM_LIBRARIES, SimState, claripy
@@ -50,6 +51,40 @@ wcscmp = make_func("wcscmp")
 
 
 class TestStringSimProcedures(unittest.TestCase):
+    def test_strncmp_avoids_per_byte_solver_queries(self):
+        s = SimState(project=minimal_project("AMD64"), mode="symbolic")
+        a, b = claripy.BVV(0x20000, 64), claripy.BVV(0x30000, 64)
+        data = b"x" * 128
+        for addr in (a, b):
+            s.memory.store(addr, data + bytes(129))
+        with patch.object(s.solver, "single_valued", wraps=s.solver.single_valued) as single_valued:
+            result = strncmp(s, [a, b, claripy.BVV(len(data), 64)])
+            assert single_valued.call_count < len(data)
+        assert isinstance(result, claripy.ast.BV)
+        assert s.solver.eval_one(result) == 0
+
+    def test_strncmp_concrete_bytes(self):
+        s = SimState(project=minimal_project("AMD64"), mode="symbolic")
+
+        def compare(proc, *args):
+            result = proc(s, list(args))
+            assert isinstance(result, claripy.ast.BV) and len(result) == 32
+            return s.solver.eval_one(result)
+
+        a = claripy.BVV(0x20000, 64)
+        b = claripy.BVV(0x30000, 64)
+        s.memory.store(a, b"abc\x80\0left" + bytes(128))
+        s.memory.store(b, b"abc\x7f\0right" + bytes(128))
+        assert compare(strncmp, a, b, claripy.BVV(3, 64)) == 0
+        assert compare(strncmp, a, b, claripy.BVV(4, 64)) == 1
+        assert compare(strncmp, b, a, claripy.BVV(4, 64)) == 0xFFFFFFFF
+        s.memory.store(b, b"abc\x80")
+        assert compare(strcmp, a, b) == 0
+        # ASCII case folding is to uppercase. '[' lies between 'A' and 'a'.
+        s.memory.store(a, b"a\0")
+        s.memory.store(b, b"[\0")
+        assert compare(make_func("strcasecmp"), a, b) == 0xFFFFFFFF
+
     def test_strlen(self):
         s = SimState(project=minimal_project("AMD64"), mode="symbolic")
 
