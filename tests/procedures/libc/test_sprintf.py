@@ -45,6 +45,19 @@ class TestSprintf(unittest.TestCase):
         assert self._sprintf(b"unknown%Q %% trailing%", 0) == b"unknown% % trailing%"
         assert self._sprintf(b"no substitutions", 0) == b"no substitutions"
 
+    def test_symbolic_literal_in_format(self):
+        state = angr.load_shellcode(b"\0", arch="AMD64").factory.blank_state()
+        letter = claripy.BVS("label", 8)
+        state.add_constraints(claripy.Or(letter == ord("X"), letter == ord("Y")))
+        fmt = claripy.Concat(claripy.BVV(b"tag="), letter, claripy.BVV(b" [%u] %%" + bytes(129)))
+        state.memory.store(0x20000, fmt)
+        args = [0x30000, 0x20000, claripy.BVV(123, 64)]
+        out = angr.SIM_PROCEDURES["libc"]["sprintf"]().execute(state, arguments=args)
+        expected = b"tag=X [123] %\0"
+        assert state.solver.eval_one(out.ret_expr) == len(expected) - 1
+        value = state.memory.load(0x30000, len(expected))
+        assert set(state.solver.eval_upto(value, 3, cast_to=bytes)) == {expected, b"tag=Y [123] %\0"}
+
     def test_literal_runs_with_empty_and_symbolic_arguments(self):
         state = angr.load_shellcode(b"\0", arch="AMD64").factory.blank_state()
         state.memory.store(0x10000, b"first[%s] next[%s] done\0" + bytes(128))
