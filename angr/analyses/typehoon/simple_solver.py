@@ -7,6 +7,7 @@ from bisect import bisect_right
 from collections import defaultdict, deque
 from collections.abc import Callable, Collection, Iterable, Sequence
 from contextlib import suppress
+from heapq import heapify, heappop, heappush
 from typing import TYPE_CHECKING, Any
 
 import networkx
@@ -955,7 +956,8 @@ class SimpleSolver:
         #
         # Solving state
         #
-        self._equivalence = defaultdict(dict)
+        self._equivalence: dict[TypeVariable | TypeConstant, TypeVariable | TypeConstant] = {}
+        self._aliases: dict[TypeVariable | TypeConstant, list[tuple[int, TypeVariable | TypeConstant]]] | None = None
         for func_tv in list(self._constraints):
             if self._constraints[func_tv]:
                 self.processed_constraints_count += len(self._constraints[func_tv])
@@ -1013,6 +1015,7 @@ class SimpleSolver:
         )
         self._constraints[func_tv] |= self._discover_equivalence(self._constraints[func_tv])
         new_constraints, replacements = self._handle_equivalence(self._constraints[func_tv])
+        self._aliases = None
         self._equivalence |= replacements
         for tv, opaque in opaque_sums.items():
             self._equivalence[tv] = replacements.get(opaque, opaque)
@@ -2543,11 +2546,14 @@ class SimpleSolver:
         if eq_constraints:
             degraded_constraints, eq_replacements = self._handle_equivalence(degraded_constraints | eq_constraints)
             self._equivalence |= eq_replacements
+            self._aliases = None
 
         # filter them
         degraded_constraints = self._filter_constraints(degraded_constraints)
 
-        self._equivalence |= replacements
+        if replacements:
+            self._equivalence |= replacements
+            self._aliases = None
         return degraded_constraints
 
     @staticmethod
@@ -3079,9 +3085,36 @@ class SimpleSolver:
             self._solution_cache = {}
             self._determine(typevar, sketches[typevar], equivalence_classes, solution, nodes=nodes)
 
-        for v, eq in self._equivalence.items():
-            if v not in solution and eq in solution:
-                solution[v] = solution[eq]
+        self._propagate_equivalences(solution)
+
+    def _propagate_equivalences(self, solution: dict) -> None:
+        # Most calls solve a small, independent constraint subset. Avoid scanning every alias in
+        # the function for each subset. The final solution is usually large enough to scan directly.
+        if not solution:
+            return
+        if len(solution) >= len(self._equivalence):
+            for tv, representative in self._equivalence.items():
+                if tv not in solution and representative in solution:
+                    solution[tv] = solution[representative]
+            return
+
+        if self._aliases is None:
+            self._aliases = defaultdict(list)
+            for i, (tv, representative) in enumerate(self._equivalence.items()):
+                self._aliases[representative].append((i, tv))
+
+        # Preserve the original single pass in insertion order, including chains. A newly solved
+        # variable only supplies aliases that occur later in the pass.
+        pending = [item for tv in solution for item in self._aliases.get(tv, ())]
+        heapify(pending)
+        while pending:
+            i, tv = heappop(pending)
+            if tv in solution:
+                continue
+            solution[tv] = solution[self._equivalence[tv]]
+            for item in self._aliases.get(tv, ()):
+                if item[0] > i:
+                    heappush(pending, item)
 
     def _determine(
         self,
