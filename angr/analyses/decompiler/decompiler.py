@@ -47,6 +47,7 @@ from .notes import DecompilationNote
 from .optimization_passes.optimization_pass import OptimizationPassStage
 from .presets import DECOMPILATION_PRESETS, DecompilationPreset
 from .region_identifier import RegionIdentifier
+from .region_simplifiers.conditional_update import ConditionalUpdateUnfolder
 from .sequence_walker import SequenceWalker
 from .structured_codegen import DummyStructuredCodeGenerator
 from .structured_codegen.c import CStructuredCodeGenerator
@@ -749,6 +750,7 @@ class Decompiler(Analysis):
 
             # rewrite the sequence node to remove phi expressions
             seq_node = self.transform_seqnode_from_ssa(seq_node)
+            ConditionalUpdateUnfolder(seq_node, clinic._ail_manager)
 
             # update memory data
             if self._cfg is not None and self._update_memory_data:
