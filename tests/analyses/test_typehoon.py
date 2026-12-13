@@ -215,7 +215,7 @@ class TestTypehoon(unittest.TestCase):
         # Aliases are copied in one pass, including through a chain, without replacing existing solutions.
         func = TypeVariable(name="F")
         solver = SimpleSolver(64, {func: set()}, {func: set()})
-        a, b, c, d, e, f, g = [TypeVariable(name=name) for name in "abcdefg"]
+        a, b, c, d, e, f, g = (TypeVariable(name=name) for name in "abcdefg")
         solver._equivalence.update({a: b, b: c, d: f, e: b, f: d, g: e})
         solution = {c: Int32(), f: Int8()}
         solver.determine({}, [], {}, solution)
