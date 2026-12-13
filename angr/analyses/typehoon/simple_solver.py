@@ -3077,7 +3077,11 @@ class SimpleSolver:
 
         for typevar in tvs:
             self._solution_cache = {}
-            self._determine(typevar, sketches[typevar], equivalence_classes, solution, nodes=nodes)
+            # Recursive placeholder fixups only need to visit results from this sketch. A freshly
+            # allocated placeholder cannot already occur in solutions from an earlier traversal.
+            current = {}
+            self._determine(typevar, sketches[typevar], equivalence_classes, current, nodes=nodes)
+            solution.update(current)
 
         for v, eq in self._equivalence.items():
             if v not in solution and eq in solution:
@@ -3362,7 +3366,8 @@ class SimpleSolver:
                 for node in nodes:
                     solution[node.typevar] = result
 
-        if not path_and_successors or result in {Top_, None}:
+        # A set membership test hashes the entire reachable structure of a resolved pointer.
+        if not path_and_successors or result is None or isinstance(result, TopType):
             # this is probably a primitive variable
             lower_bound = Bottom_
             upper_bound = Top_
