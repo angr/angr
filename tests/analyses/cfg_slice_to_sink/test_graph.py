@@ -28,6 +28,22 @@ def _a_graph_and_its_nodes():
 
 
 class TestGraph(unittest.TestCase):
+    def test_slice_membership_tracks_current_transitions(self):
+        transitions = {0: [1, 1], 2: []}
+        query = CFGSliceToSink(None, transitions)
+        graph, nodes = _a_graph_and_its_nodes()
+        self.assertListEqual(query.transitions_as_tuples, [(0, 1), (0, 1)])
+        slice_cfg_graph(graph, query)
+        self.assertListEqual(list(graph), nodes[:3])
+        self.assertListEqual(list(graph.edges()), [(nodes[0], nodes[1])])
+
+        # Callers can change the exposed destination lists between queries.
+        transitions[0][:] = [3]
+        graph, nodes = _a_graph_and_its_nodes()
+        slice_cfg_graph(graph, query)
+        self.assertListEqual(list(graph), [nodes[0], nodes[2], nodes[3]])
+        self.assertListEqual(list(graph.edges()), [(nodes[0], nodes[3])])
+
     def test_slice_callgraph_remove_content_not_in_a_cfg_slice_to_sink(self):
         my_callgraph, nodes = _a_graph_and_its_nodes()
 
