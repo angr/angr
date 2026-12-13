@@ -4778,22 +4778,38 @@ def normalize_cpp_function_name(name: str) -> str:
 
 
 @lru_cache(maxsize=32768)
-def _parse_cpp_decl(s: str) -> cxxheaderparser.simple.ParsedData | None:
+def _parse_cpp_decl(s: str) -> tuple[cxxheaderparser.simple.ParsedData | None, bool]:
     """
-    Run cxxheaderparser on a normalized C++ declaration and return its parse tree, or None if it cannot be parsed.
+    Run cxxheaderparser on a normalized C++ declaration and return its parse tree, or None if it cannot be parsed. The
+    second value is True if the declaration only parses with a placeholder return type.
 
     This method is cached to avoid re-parsing of the same declaration, which happens a lot during decompilation.
     """
     try:
-        return cxxheaderparser.simple.parse_string(s)
+        return cxxheaderparser.simple.parse_string(s), False
     except cxxheaderparser.errors.CxxParseError:
         # GCC-mangled (and thus, demangled) function names do not have return types encoded; let's try to prefix s with
         # "void" and try again
         try:
-            return cxxheaderparser.simple.parse_string("void " + s)
+            return cxxheaderparser.simple.parse_string("void " + s), True
         except cxxheaderparser.errors.CxxParseError:
             # if it still fails, we give up
-            return None
+            return None, False
+
+
+def cpp_decl_states_return_type(cpp_decl: str) -> bool:
+    """
+    Check if a C++ function declaration states the return type of the function. The demangled Itanium name of a
+    function that is not a template does not, and parse_cpp_file() gives such a function a placeholder return type.
+    """
+    if cxxheaderparser is None:
+        raise ImportError("Please install cxxheaderparser to parse C++ definitions")
+
+    s = normalize_cpp_function_name(cpp_decl)
+    if s.startswith("int operator") and "int operator" not in cpp_decl:
+        # normalize_cpp_function_name() added the return type
+        return False
+    return not _parse_cpp_decl(s + "\n\n{}")[1]
 
 
 def parse_cpp_file(cpp_decl, with_param_names: bool = False):  # pylint: disable=unused-argument
@@ -4810,7 +4826,7 @@ def parse_cpp_file(cpp_decl, with_param_names: bool = False):  # pylint: disable
     # CppHeaderParser does not like missing function body
     s += "\n\n{}"
 
-    h = _parse_cpp_decl(s)
+    h, _ = _parse_cpp_decl(s)
 
     if h is None or not h.namespace:
         return None, None
