@@ -33,14 +33,19 @@ def measure(db_path: str) -> tuple[float, float]:
     return end - start, end - clear_start
 
 
-def main():
-    binary = Path(bin_location) / "tests" / "x86_64" / "tar_gcc17_O2"
+def run(binary: Path, repeats: int) -> list[tuple[float, float]]:
+    """Reopen the same saved graph for each independent edit and check the affected blocks."""
     project = angr.Project(str(binary), auto_load_libs=False)
     project.analyses.CFGFast(normalize=True)
     with tempfile.TemporaryDirectory() as tmp:
         db_path = str(Path(tmp) / "tar.adb")
         AngrDB(project, nullpool=True).dump(db_path)
-        samples = [measure(db_path) for _ in range(5)]
+        return [measure(db_path) for _ in range(repeats)]
+
+
+def main():
+    binary = Path(bin_location) / "tests" / "x86_64" / "tar_gcc17_O2"
+    samples = run(binary, repeats=5)
     print(f"Median load and clear {median(total for total, _ in samples):.6f} s")
     print(f"Median clear alone    {median(clear for _, clear in samples):.6f} s")
 
