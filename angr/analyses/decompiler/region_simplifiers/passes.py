@@ -37,6 +37,7 @@ from .goto import GotoSimplifier
 from .if_ import IfSimplifier
 from .ifelse import IfElseFlattener
 from .loop import LoopSimplifier
+from .loop_rotation import RotatedLoopSimplifier
 from .switch_cluster_simplifier import SwitchClusterFinder, simplify_lowered_switches, simplify_switch_clusters
 from .switch_expr_simplifier import SwitchExpressionSimplifier
 
@@ -303,6 +304,25 @@ class CascadingIfsRemoval(RegionSimplificationPass):
         return region
 
 
+class LoopRotationSimplification(RegionSimplificationPass):
+    """
+    Rewrite guarded bottom-tested loops into while loops.
+    """
+
+    name = "LoopRotationSimplification"
+    changes_structure = True
+
+    def run(self, simplifier: RegionSimplifier, region: SequenceNode) -> SequenceNode:
+        RotatedLoopSimplifier(
+            region,
+            simplifier.ail_manager,
+            simplifier.kb.functions,
+            simplifier.variable_manager,
+            variable_map_of(simplifier.ail_manager),
+        )
+        return region
+
+
 class LoopSimplification(RegionSimplificationPass):
     """
     Recognize for-loops and adjust do-while conditions.
@@ -377,6 +397,7 @@ REGION_SIMPLIFICATION_PASSES: tuple[RegionSimplificationPass, ...] = (
     EmptyNodeRemoval(),
     IfElseFlattening(when=_ifelse),
     CascadingIfsRemoval(),
+    LoopRotationSimplification(),
     LoopSimplification(),
     LoopCounterNaming(when=_loopctr_naming),
     EmptyNodeRemoval(),
