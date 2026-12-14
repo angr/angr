@@ -27,13 +27,16 @@ target_link_libraries(unicornlib PRIVATE "${PYVEX_LIBRARY}" ${CMAKE_DL_LIBS})
 # sim_unicorn.cpp relies on assert() for its sanity checks, so keep them in optimized builds.
 target_compile_options(unicornlib PRIVATE -UNDEBUG)
 
-# Generate the type stubs out of the module that was just built. Stub generation imports it, and it links against
-# libpyvex, which only "import pyvex" is sure to have loaded on every platform.
+# Generate the type stubs out of the module that was just built, imported as angr.unicornlib so that the stubs name
+# it as installed. Stub generation imports it, and it links against libpyvex, which only "import pyvex" is sure to
+# have loaded on every platform.
 set(UNICORNLIB_STUB "${CMAKE_CURRENT_BINARY_DIR}/unicornlib.pyi")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/stubgen/angr/__init__.py" "")
 add_custom_command(
     TARGET unicornlib POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:unicornlib>" "${CMAKE_CURRENT_BINARY_DIR}/stubgen/angr"
     COMMAND "${Python_EXECUTABLE}" -c "import pyvex; from nanobind.stubgen import main; main()"
-            -q -i "$<TARGET_FILE_DIR:unicornlib>" -m unicornlib -o "${UNICORNLIB_STUB}"
+            -q -i "${CMAKE_CURRENT_BINARY_DIR}/stubgen" -m angr.unicornlib -o "${UNICORNLIB_STUB}"
     COMMENT "Generating unicornlib.pyi"
     VERBATIM
 )
