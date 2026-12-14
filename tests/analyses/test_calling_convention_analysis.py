@@ -11,6 +11,7 @@ import unittest
 from functools import wraps
 
 import archinfo
+import networkx
 
 import angr
 from angr.analyses import Decompiler
@@ -44,6 +45,7 @@ from angr.sim_type import (
     SimTypeLongLong,
     SimTypePointer,
 )
+from angr.utils.graph import GraphUtils
 from angr.utils.ssa import get_reg_offset_base
 from tests.common import bin_location, load_project_with_scoped_cfg, requires_binaries_private
 
@@ -74,6 +76,27 @@ def _reg_names(locs: list[SimFunctionArgument]) -> list[str]:
 # pylint: disable=missing-class-docstring
 # pylint: disable=no-self-use
 class TestCallingConventionAnalysis(unittest.TestCase):
+    def test_schedule_parallel_calls_and_recursion(self):
+        # pylint: disable=protected-access
+        proj = angr.load_shellcode(b"\xc3" * 8, arch="amd64")
+        for addr in range(8):
+            proj.kb.functions.function(addr=addr, create=True)
+        graph = proj.kb.functions.callgraph
+        graph.add_edges_from([(0, 1), (0, 1), (1, 2), (2, 1), (2, 3), (3, 3), (3, 5), (5, 6)])
+        before = list(graph.edges(keys=True))
+        # Include an isolated function, an absent address, parallel edges, and a recursive pair.
+        for selected in (None, {0, 1, 2, 3, 4, 42}):
+            with self.subTest(selected=selected):
+                simple = networkx.DiGraph(graph)
+                if selected:
+                    simple = simple.subgraph(selected)
+                expected = GraphUtils.quasi_topological_sort_nodes(simple)
+                analysis = proj.analyses.CompleteCallingConventions(
+                    prioritize_func_addrs=selected, skip_other_funcs=bool(selected), force=True, auto_start=False
+                )
+                assert analysis._func_addrs == expected[::-1]
+                assert list(graph.edges(keys=True)) == before
+
     def test_itanium_qualified_free_function_does_not_gain_this(self):
         """Machine facts must disambiguate namespace functions from members."""
         binary = os.path.join(test_location, "x86_64", "cpp_qualified_symbols.so")
