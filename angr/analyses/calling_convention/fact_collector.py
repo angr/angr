@@ -497,12 +497,21 @@ class FactCollector(Analysis):
         ):
             # A Go result may be the unchanged first argument, or be written too far from the return for the endpoint
             # scan. A compiled-Go caller that reads a result register immediately after the call proves the result:
-            # the second register means two words, while the first alone means one.
+            # the second register means two words, while the first alone means one. When the function writes the
+            # second register on its way to a return, a caller that reads a later result register proves the same two
+            # words (`k, v, ok := f(s)` with k unused and the first result left in place).
             go_callers = {
                 "other_results": frozenset(cc.ARG_REGS),
                 "skip_caller": lambda caller: not self._is_compiled_go(caller),
             }
-            if self._callers_read_reg_after_call(overflow_retreg_offset, **go_callers):
+            if self._callers_read_reg_after_call(overflow_retreg_offset, **go_callers) or (
+                overflow_retval_size
+                and any(
+                    self._callers_read_reg_after_call(self.project.arch.registers[reg][0], **go_callers)
+                    for reg in cc.ARG_REGS[2:]
+                    if reg in self.project.arch.registers
+                )
+            ):
                 retval_size = self.project.arch.bytes
                 overflow_retval_size = self.project.arch.bytes
             elif self._callers_read_reg_after_call(retreg_offset, **go_callers):
