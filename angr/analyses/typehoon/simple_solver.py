@@ -982,6 +982,8 @@ class SimpleSolver:
         for tv, tv_eq in self._equivalence.items():
             if tv not in self.solution and tv_eq in self.solution:
                 self.solution[tv] = self.solution[tv_eq]
+        # The sketches refer to this solver.
+        self._mirrored_node_groups_cache.clear()
 
     def get_tv_max_stack_size(self, tv: TypeVariable) -> int | None:
         """
@@ -1905,26 +1907,32 @@ class SimpleSolver:
         A path can only return to nodes of the strongly connected component it is in, so the subtree below a node
         depends only on the node and the members of its component on the path, which is what is memoized.
         """
+        return self._unrolled_subtree_size(graph, root, frozenset((root,)), scc_ids, sorted_out_edges, {})
+
+    def _unrolled_subtree_size(
+        self,
+        graph: networkx.DiGraph[TypeVariable | DerivedTypeVariable],
+        node: TypeVariable | DerivedTypeVariable,
+        on_path: frozenset,
+        scc_ids: dict,
+        sorted_out_edges: dict,
+        memo: dict[tuple, int],
+    ) -> int:
+        key = node, on_path
+        if key in memo:
+            return memo[key]
         limit = self.SKETCH_UNROLL_LIMIT
-        memo: dict[tuple, int] = {}
-
-        def count(node, on_path: frozenset) -> int:
-            key = node, on_path
-            if key in memo:
-                return memo[key]
-            total = 0
-            for _, succ, _ in self._sorted_out_edges(graph, node, sorted_out_edges):
-                if succ in on_path:
-                    continue
-                succ_path = on_path | {succ} if scc_ids[succ] == scc_ids[node] else frozenset((succ,))
-                total += 1 + count(succ, succ_path)
-                if total > limit:
-                    total = limit + 1
-                    break
-            memo[key] = total
-            return total
-
-        return count(root, frozenset((root,)))
+        total = 0
+        for _, succ, _ in self._sorted_out_edges(graph, node, sorted_out_edges):
+            if succ in on_path:
+                continue
+            succ_path = on_path | {succ} if scc_ids[succ] == scc_ids[node] else frozenset((succ,))
+            total += 1 + self._unrolled_subtree_size(graph, succ, succ_path, scc_ids, sorted_out_edges, memo)
+            if total > limit:
+                total = limit + 1
+                break
+        memo[key] = total
+        return total
 
     def _build_shared_sketch(
         self,
