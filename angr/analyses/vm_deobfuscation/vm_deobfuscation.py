@@ -3075,7 +3075,7 @@ class VMDeobfuscation(Analysis):
             if cur_node.block_id in end_node_block_ids or cur_node.block_id in visited_nodes:
                 continue
             visited_nodes[cur_node.block_id] = True
-            succs = new_cfg.get_successors(cur_node)
+            succs = VMDeobfuscation._drop_lock_retry_successors(cur_node, new_cfg.get_successors(cur_node))
             node_stack = succs + node_stack
 
             # Don't add sim procs
@@ -3404,6 +3404,49 @@ class VMDeobfuscation(Analysis):
         irsb = getattr(node, "irsb", None)
         return irsb is not None and irsb.jumpkind == "Ijk_Ret" and getattr(node.block_id, "vm_vpc", None) is None
 
+    @staticmethod
+    def _drop_lock_retry_successors(node, successors):
+        """
+        Remove the successors that only the retry exits of lock-prefixed instructions reach. VEX lifts a lock-prefixed
+        instruction into a CAS statement and an exit statement that retries the instruction when the CAS fails. The
+        instruction is atomic, so the retry exit is never taken, and CFGFast does not create an edge for it either.
+        CASIntrinsics removes the retry exit together with the CAS statement, so we only drop the successors of retry
+        exits whose CAS statement is still in the block.
+        """
+        irsb = getattr(node, "irsb", None)
+        if irsb is None:
+            return successors
+        cas_old = set()
+        cas_failed = set()
+        retry_targets = set()
+        other_targets = set()
+        for stmt in irsb.statements:
+            if isinstance(stmt, pyvex.stmt.CAS):
+                cas_old.add(stmt.oldLo)
+            elif (
+                isinstance(stmt, pyvex.stmt.WrTmp)
+                and isinstance(stmt.data, pyvex.expr.Binop)
+                and stmt.data.op.startswith("Iop_CasCmpNE")
+                and any(isinstance(arg, pyvex.expr.RdTmp) and arg.tmp in cas_old for arg in stmt.data.args)
+            ):
+                cas_failed.add(stmt.tmp)
+            elif isinstance(stmt, pyvex.stmt.Exit):
+                target = stmt.dst.value, getattr(stmt.dst, "block_id", None)
+                if isinstance(stmt.guard, pyvex.expr.RdTmp) and stmt.guard.tmp in cas_failed:
+                    retry_targets.add(target)
+                else:
+                    other_targets.add(target)
+        if isinstance(irsb.next, pyvex.expr.Const):
+            other_targets.add((irsb.next.con.value, getattr(irsb.next.con, "block_id", None)))
+        retry_targets -= other_targets
+        if not retry_targets:
+            return successors
+        return [
+            succ
+            for succ in successors
+            if (succ.addr, succ.block_id) not in retry_targets and (succ.addr, None) not in retry_targets
+        ]
+
     def _retarget_early_exits(self, irsb, last_exit_idx, successors):
         """
         Point each exit statement before the last exit statement at the synthetic address of the successor that it
@@ -3452,7 +3495,8 @@ class VMDeobfuscation(Analysis):
         if old_node.is_simprocedure:
             return old_node, calls_as_rets
 
-        successors = list(old_graph.graph.successors(old_node))
+        all_successors = list(old_graph.graph.successors(old_node))
+        successors = VMDeobfuscation._drop_lock_retry_successors(old_node, all_successors)
         is_ret_node = False
         if old_node.block_id in end_node_block_ids:
             is_ret_node = True
@@ -3608,11 +3652,12 @@ class VMDeobfuscation(Analysis):
 
         # A block that falls through to one successor still carries the original jump target. The structuring of angr
         # reads the jump target to tell which successor a branch reaches, so we replace the jump target with the
-        # synthetic address of the successor.
+        # synthetic address of the successor. A ret or an indirect jump whose other successor was the retry of a
+        # lock-prefixed instruction also jumps to its one successor.
         if (
             new_jumpkind == "Ijk_Boring"
             and len(successors) == 1
-            and isinstance(new_next, pyvex.expr.Const)
+            and (isinstance(new_next, pyvex.expr.Const) or len(successors) < len(all_successors))
             and not successors[0].is_simprocedure
             and successors[0].addr not in decomp_function_addresses
         ):

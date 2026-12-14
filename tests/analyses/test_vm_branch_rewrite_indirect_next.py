@@ -40,8 +40,8 @@ class _Node:
 
 class TestVMBranchRewriteIndirectNext(TestCase):
     """
-    A lock-prefixed instruction lifts to a CAS and an exit that retries the instruction. When a ret follows in the
-    same block, the block has an exit statement and a jump target that is a tmp.
+    A lock-prefixed instruction lifts to a CAS and an exit that retries the instruction. The retry exit is never taken,
+    so the decompilation graph does not have an edge for it, and the retry exit keeps its original target.
     """
 
     RETRY_ADDR = 0x401005
@@ -75,12 +75,12 @@ class TestVMBranchRewriteIndirectNext(TestCase):
         )
         return new_node.irsb
 
-    def test_exit_and_ret_with_two_successors(self):
+    def test_retry_exit_and_ret(self):
         for order in (lambda retry, ret_site: [retry, ret_site], lambda retry, ret_site: [ret_site, retry]):
             irsb = self._rewrite(lambda retry: retry.block_id, order)
             exits = [stmt for stmt in irsb.statements if isinstance(stmt, pyvex.stmt.Exit)]
             assert len(exits) == 1
-            assert exits[0].dst.value == self.RETRY_ADDR + 0x7000_0000
+            assert exits[0].dst.value == self.RETRY_ADDR
             assert isinstance(irsb.next, pyvex.expr.Const)
             assert irsb.next.con.value == self.RET_SITE + 0x7000_0000
             assert irsb.jumpkind == "Ijk_Boring"
@@ -115,8 +115,38 @@ class TestVMBranchRewriteIndirectNext(TestCase):
             analysis, node, None, SimpleNamespace(graph=graph), {}, set()
         )
         exits = [stmt.dst.value for stmt in new_node.irsb.statements if isinstance(stmt, pyvex.stmt.Exit)]
-        assert exits == [retry.addr + 0x7000_0000, taken.addr + 0x7000_0000]
+        assert exits == [retry.addr, taken.addr + 0x7000_0000]
         assert new_node.irsb.next.con.value == fallthrough.addr + 0x7000_0000
+        assert VMDeobfuscation._drop_lock_retry_successors(node, [taken, retry, fallthrough]) == [taken, fallthrough]
+
+    def test_retry_target_that_the_jump_also_reaches(self):
+        arch = archinfo.ArchAMD64()
+        # lock xadd dword ptr [rcx+0x15c], eax; jmp 0x401000
+        irsb = pyvex.lift(bytes.fromhex("f00fc1815c010000ebf6"), 0x401000, arch)
+        node = _Node(0x401000, irsb)
+        irsb.next = pyvex.expr.Const(DataSensitiveU64(node.addr, node.block_id))
+        for idx, stmt in enumerate(irsb.statements):
+            if isinstance(stmt, pyvex.stmt.Exit):
+                irsb.statements[idx] = pyvex.stmt.Exit(
+                    stmt.guard, DataSensitiveU64(node.addr, node.block_id), stmt.jk, stmt.offsIP
+                )
+        # the loop edge is also the edge of the jump, so we keep it
+        assert VMDeobfuscation._drop_lock_retry_successors(node, [node]) == [node]
+
+    def test_retry_exit_without_cas(self):
+        arch = archinfo.ArchAMD64()
+        # xchg dword ptr [rcx+0x15c], eax; jmp 0x401020
+        irsb = pyvex.lift(bytes.fromhex("87815c010000eb12"), 0x401000, arch)
+        retry, target = _Node(0x401000), _Node(0x401020)
+        # CAS_to_mov_simplification turns the CAS of an xchg into a load and a store
+        cas_idx, cas = next((i, s) for i, s in enumerate(irsb.statements) if isinstance(s, pyvex.stmt.CAS))
+        irsb.statements[cas_idx : cas_idx + 1] = [
+            pyvex.stmt.WrTmp(cas.oldLo, pyvex.expr.Load(cas.endness, irsb.tyenv.lookup(cas.oldLo), cas.addr)),
+            pyvex.stmt.Store(cas.addr, cas.dataLo, cas.endness),
+        ]
+        node = _Node(0x401000, irsb)
+        # the retry exit stays in the block, so we keep its edge
+        assert VMDeobfuscation._drop_lock_retry_successors(node, [retry, target]) == [retry, target]
 
 
 if __name__ == "__main__":
