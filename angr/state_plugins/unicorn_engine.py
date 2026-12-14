@@ -186,21 +186,11 @@ _unicorn_tls = threading.local()
 _unicorn_tls.uc = None
 
 
-def _load_native():
-    if unicorn is None:
-        raise ImportError("Unicorn is not installed")
-
-    if not unicornlib.setup_imports(unicorn.unicorn_py3.unicorn.uclib._name):
-        raise ImportError("Unicorn engine has an incompatible API.")
-
+# unicornlib resolves the API of unicorn when it is imported
+if unicornlib.available:
     l.info("native plugin is enabled")
-
-    return unicornlib
-
-
-try:
-    _UC_NATIVE = _load_native()
-except ImportError:
+    _UC_NATIVE = unicornlib
+else:
     _UC_NATIVE = None
     unicorn = None
 
