@@ -325,6 +325,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             cooldown_nonunicorn_blocks=self.cooldown_nonunicorn_blocks,
             cooldown_symbolic_stop=self.cooldown_symbolic_stop,
             cooldown_unsupported_stop=self.cooldown_unsupported_stop,
+            cooldown_stop_point=self.cooldown_stop_point,
             max_steps=self.max_steps,
             hide_hypervisor=self.hide_hypervisor,
         )
@@ -383,12 +384,12 @@ class Unicorn(SimStatePlugin, SupportsMerge):
 
         # these are sets of names of variables that should either always or never
         # be concretized
-        self.always_concretize.union(*[o.always_concretize for o in others])
-        self.never_concretize.union(*[o.never_concretize for o in others])
-        self.concretize_at.union(*[o.concretize_at for o in others])
+        self.always_concretize.update(*[o.always_concretize for o in others])
+        self.never_concretize.update(*[o.never_concretize for o in others])
+        self.concretize_at.update(*[o.concretize_at for o in others])
 
         # intersect these so that we know to add future constraints properly
-        self._concretized_asts.intersection(*[o._concretized_asts for o in others])
+        self._concretized_asts.intersection_update(*[o._concretized_asts for o in others])
 
         # I guess always lie to the static analysis?
         return False
