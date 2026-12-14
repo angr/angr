@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import string
 from collections.abc import Callable, Iterator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import cle
 import networkx
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from angr.knowledge_plugins.xrefs import XRef, XRefManager
     from angr.rustylib import SegmentList
 
-    from .types import CFG_ADDR_TYPES
+    from .types import CFG_ADDR_TYPES, CFGNODE_K
 
 l = logging.getLogger(name=__name__)
 
@@ -505,8 +505,14 @@ class CFGModel(Serializable):
 
         :param addr:       Address of the node
         :param is_syscall: True returns the syscall node, False returns the normal CFGNode, None returns both
+        :param anyaddr:    Also include blocks containing addr in their interior.
         :return:           all CFGNodes
         """
+        # The integer address index preserves graph insertion order, including blocks of different sizes at
+        # the same address. A graph-wide scan here would reload every spilled node for each block of a reflow.
+        if not anyaddr and isinstance(self.graph, SpillingCFG) and self.graph.addr_type == "int":
+            return [n for n in self.graph.nodes_by_addr(addr) if is_syscall is None or n.is_syscall == is_syscall]
+
         results = []
 
         for cfg_node in self.graph.nodes():
@@ -526,6 +532,18 @@ class CFGModel(Serializable):
         :param size: Size of region, in bytes.
         """
         end_addr = addr + size
+        if isinstance(self.graph, SpillingCFG) and self.graph.addr_type == "int":
+            # Test the extents in the block keys before loading any spilled nodes.
+            matches = set()
+            for key in cast("Iterator[CFGNODE_K]", self.graph.node_keys):
+                start, length = key
+                if length == -1:  # Unknown size. Fall back to the node-based check.
+                    break
+                if start < end_addr and addr < start + length:
+                    matches.add(self.graph.get_node_by_key(key))
+            else:
+                return matches
+
         return {n for n in self.nodes() if not (addr >= (n.addr + n.size) or n.addr >= end_addr)}
 
     def floor_addr(self, addr: int) -> int | None:
