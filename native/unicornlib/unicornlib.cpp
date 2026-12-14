@@ -83,10 +83,9 @@ struct PyState: State {
 	// descriptors. Hold on to those buffers so that the memory cannot go away under it.
 	std::vector<Bytes> borrowed;
 
-	PyState(uintptr_t uc, uint64_t cache_key, simos_t simos, bool handle_symbolic_addrs, bool handle_symbolic_conditions,
+	PyState(uintptr_t uc, simos_t simos, bool handle_symbolic_addrs, bool handle_symbolic_conditions,
 	  bool handle_symbolic_syscalls):
-	  State((uc_engine *)uc, cache_key, simos, handle_symbolic_addrs, handle_symbolic_conditions,
-	  handle_symbolic_syscalls) {
+	  State((uc_engine *)uc, simos, handle_symbolic_addrs, handle_symbolic_conditions, handle_symbolic_syscalls) {
 		py_mem_callback = [this](uc_mem_type type, uint64_t address, int size, int64_t value) {
 			return call_map_callback(type, address, size, value);
 		};
@@ -300,8 +299,8 @@ NB_MODULE(unicornlib, m) {
 		.def_ro("register_values", &BlockDetails::register_values);
 
 	nb::class_<PyState>(m, "State", nb::type_slots(state_slots), "The native side of a run of a state in unicorn.")
-		.def(nb::init<uintptr_t, uint64_t, simos_t, bool, bool, bool>(),
-			"uc"_a, "cache_key"_a, "simos"_a, "handle_symbolic_addrs"_a, "handle_symbolic_conditions"_a,
+		.def(nb::init<uintptr_t, simos_t, bool, bool, bool>(),
+			"uc"_a, "simos"_a, "handle_symbolic_addrs"_a, "handle_symbolic_conditions"_a,
 			"handle_symbolic_syscalls"_a,
 			"``uc`` is the address of the uc_engine to run in, which has to outlive the state.")
 		.def("hook", [](PyState &state) { state.hook(); })
@@ -317,7 +316,6 @@ NB_MODULE(unicornlib, m) {
 		.def("step", [](PyState &state) { return state.cur_steps; }, "The number of blocks executed.")
 		.def("bbl_addrs", [](PyState &state) { return state.bbl_addrs; })
 		.def("stack_pointers", [](PyState &state) { return state.stack_pointers; })
-		.def("bbl_addr_count", [](PyState &state) { return state.bbl_addrs.size(); })
 		.def("syscall_count", [](PyState &state) { return state.syscall_count; })
 		.def("executed_pages", [](PyState &state) {
 			return std::vector<address_t>(state.executed_pages.begin(), state.executed_pages.end());
@@ -357,21 +355,6 @@ NB_MODULE(unicornlib, m) {
 			return (int)uc_mem_write(state.uc, address, data.data(), data.size());
 		}, "address"_a, "data"_a,
 			"Write ``data`` to unicorn's memory, without copying it first. Returns the uc_err of unicorn.")
-		.def("cache_page", [](PyState &state, address_t address, Bytes bytes, uint64_t permissions) {
-			if (address % ANGR_PAGE_SIZE != 0 || bytes.size() % ANGR_PAGE_SIZE != 0) {
-				throw nb::value_error("the address and size of cached pages must be page-aligned");
-			}
-			auto actual = state.cache_page(address, bytes.size(), (char *)bytes.data(), permissions);
-			return state.map_cache(actual.first, actual.second);
-		}, "address"_a, "bytes"_a, "permissions"_a)
-		.def("uncache_pages_touching_region", [](PyState &state, address_t address, uint64_t length) {
-			state.uncache_pages_touching_region(address, length);
-		}, "address"_a, "length"_a)
-		.def("clear_page_cache", [](PyState &state) { state.clear_page_cache(); })
-		.def("in_cache", [](PyState &state, address_t address) { return state.in_cache(address); }, "address"_a)
-		.def("get_count_of_writes_to_reexecute", [](PyState &state) {
-			return state.concrete_writes_to_reexecute.size();
-		})
 		.def("get_concrete_writes_to_reexecute", [](PyState &state) {
 			return std::vector<std::pair<uint64_t, uint8_t>>(
 				state.concrete_writes_to_reexecute.begin(), state.concrete_writes_to_reexecute.end());
@@ -437,9 +420,6 @@ NB_MODULE(unicornlib, m) {
 		}, "start_offset"_a, "size"_a, "ops"_a)
 
 		// VEX re-execution data
-		.def("get_count_of_blocks_with_symbolic_vex_stmts", [](PyState &state) {
-			return state.block_details_to_return.size();
-		})
 		.def("get_details_of_blocks_with_symbolic_vex_stmts", [](PyState &state) {
 			std::vector<BlockDetails> result;
 			result.reserve(state.block_details_to_return.size());
