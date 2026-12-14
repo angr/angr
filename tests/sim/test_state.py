@@ -18,6 +18,36 @@ test_location = os.path.join(bin_location, "tests")
 
 
 class TestState(unittest.TestCase):
+    def test_dirty_address_ranges(self):
+        state = minimal_project("AMD64").factory.blank_state()
+        state.scratch.clear()
+        state.memory.store(0x2000, b"A" * 8192)
+        state.memory.store(0x1000, b"B" * 5000)
+        state.memory.store(0x5000, b"C")
+        expected = set(range(0x1000, 0x4000)) | {0x5000}
+        # Keep bulk writes compact until somebody needs the actual set.
+        assert "dirty_addrs" not in vars(state.scratch)
+        self.assertEqual(pickle.loads(pickle.dumps(state.scratch)).dirty_addrs, expected)
+        assert not state.copy().scratch.dirty_addrs
+        observed = state.scratch.dirty_addrs
+        assert observed == expected
+        observed.clear()
+        state.memory.store(0x6000, b"abc")
+        self.assertIs(observed, state.scratch.dirty_addrs)
+        assert observed == {0x6000, 0x6001, 0x6002}
+        state.scratch.clear()
+        assert not state.scratch.dirty_addrs
+
+    def test_dirty_address_limit(self):
+        state = minimal_project("AMD64").factory.blank_state()
+        state.scratch.clear()
+        state.memory.store(0x1000, b"A")
+        last = (1 << 64) - 1
+        state.scratch.mark_dirty(last, 0)
+        assert "dirty_addrs" not in vars(state.scratch)
+        state.memory.store(last, b"B")
+        self.assertEqual(state.scratch.dirty_addrs, {0x1000, last})
+
     def test_state(self):
         s = SimState(project=minimal_project("AMD64"))
         s.registers.store("sp", 0x7FFFFFFFFFF0000)
