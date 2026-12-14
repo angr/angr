@@ -80,6 +80,20 @@ class TestLibcExtras(unittest.TestCase):
         assert self._ret(st) == DST + 3
 
     #
+    # strndup
+    #
+
+    def test_strndup_nul_terminates_copy(self):
+        for n in (5, 10):
+            state = self.proj.factory.blank_state()
+            state.memory.store(BUF, b"hello\x00")
+            st = self._call("strndup", BUF, n, state=state)
+            new_s = self._ret(st)
+            terminator = st.memory.load(new_s + 5, 1)
+            assert st.solver.unique(terminator), f"strndup(s, {n}) leaves the terminator unconstrained"
+            assert self._bytes(st, new_s, 6) == b"hello\x00"
+
+    #
     # memrchr / rawmemchr / strchrnul
     #
 
