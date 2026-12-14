@@ -96,10 +96,10 @@ class FunctionManagerSerializer:
         ):
             # Move the serialized function bytes directly into the LMDB backing store and register all functions as
             # spilled, instead of deserializing every function and thrashing the LRU cache.
-            FunctionManagerSerializer._load_spilled(db_funcs, funcs, function_map, kb._project, fill_cfg_model)
+            FunctionManagerSerializer._load_spilled(db_funcs, funcs, function_map, kb.project, fill_cfg_model)
         else:
             for db_func in db_funcs:
-                func = Function.parse(db_func.blob, function_manager=funcs, project=kb._project)
+                func = Function.parse(db_func.blob, function_manager=funcs, project=kb.project)
                 # Mark as dirty so SpillingFunctionDict will save it to LMDB upon eviction.
                 func.mark_dirty()
                 funcs[func.addr] = func

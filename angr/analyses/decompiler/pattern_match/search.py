@@ -520,7 +520,7 @@ def _symbol_addr_fn(kb: KnowledgeBase | None) -> Callable[[str], int | None]:
     """Where a named symbol lives in this binary."""
 
     def resolve(name: str) -> int | None:
-        return symbol_addr(kb._project.loader, name) if kb is not None else None
+        return symbol_addr(kb.project.loader, name) if kb is not None else None
 
     return resolve
 

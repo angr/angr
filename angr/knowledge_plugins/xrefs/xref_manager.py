@@ -126,7 +126,7 @@ class XRefManager(KnowledgeBasePlugin, Serializable):
     @classmethod
     def parse_from_cmessage(cls, cmsg, cfg_model=None, kb=None, **kwargs):  # pylint:disable=arguments-differ
         model = XRefManager(kb)
-        bits = kb._project.arch.bits
+        bits = kb.project.arch.bits
 
         # references
         for xref_pb2 in cmsg.xrefs:

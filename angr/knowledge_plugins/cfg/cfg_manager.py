@@ -31,8 +31,8 @@ class CFGManager(KnowledgeBasePlugin):
 
     def __getitem__(self, ident) -> CFGModel:
         if ident not in self.cfgs:
-            if self._kb is not None and self._kb._project is not None:
-                project = self._kb._project
+            if self._kb is not None and self._kb.project is not None:
+                project = self._kb.project
                 is_arm = is_arm_arch(project.arch)
                 cache_limit = project.get_cfg_node_cache_limit()
                 segment_budget = project.get_cfg_segment_budget()
