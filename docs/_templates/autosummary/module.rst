@@ -11,7 +11,7 @@ API Reference
 {%- endif %}
 
 {% block modules %}
-{#- angr.unicornlib is the native library that angr loads with ctypes, not a Python module. #}
+{#- angr.unicornlib is a native extension module that only exists in a built tree; it is documented by its stubs. #}
 {%- set modules = modules | reject("in", ["unicornlib"] if fullname == "angr" else []) | list %}
 {% if modules %}
 .. rubric:: Submodules

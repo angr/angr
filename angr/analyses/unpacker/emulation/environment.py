@@ -32,7 +32,7 @@ from angr.errors import (
 )
 from angr.procedures.definitions import SIM_LIBRARIES, load_win32api_definitions
 from angr.simos.windows import SecurityCookieInit
-from angr.state_plugins.unicorn_engine import STOP
+from angr.unicornlib import StopReason as UnicornStopReason
 
 from .apis import (
     API_HANDLERS,
@@ -1773,7 +1773,10 @@ class WindowsEmulator:
 
     @staticmethod
     def _take_unmapped_fault(state: SimState) -> int | None:
-        if state.unicorn.stop_reason not in (STOP.STOP_ERROR, STOP.STOP_SEGFAULT) or not state.unicorn.error:
+        if (
+            state.unicorn.stop_reason not in (UnicornStopReason.STOP_ERROR, UnicornStopReason.STOP_SEGFAULT)
+            or not state.unicorn.error
+        ):
             return None
         match = _UNMAPPED_RE.search(state.unicorn.error)
         state.unicorn.error = None
@@ -1903,7 +1906,7 @@ class WindowsEmulator:
             fault = None
             if successors.sort == "Unicorn":
                 fault = self._take_unmapped_fault(new_state)
-                if new_state.unicorn.stop_reason in (STOP.STOP_ERROR, STOP.STOP_SEGFAULT):
+                if new_state.unicorn.stop_reason in (UnicornStopReason.STOP_ERROR, UnicornStopReason.STOP_SEGFAULT):
                     # The engine never retries a block natively once the block faulted. Our faults come from lazy
                     # commits and execution traps and are transient, so we forget them.
                     self._forget_native_failures()
@@ -1916,7 +1919,7 @@ class WindowsEmulator:
             if (
                 len(self.threads) > 1
                 and successors.sort == "Unicorn"
-                and new_state.unicorn.stop_reason == STOP.STOP_NORMAL
+                and new_state.unicorn.stop_reason == UnicornStopReason.STOP_NORMAL
                 and new_state.addr not in self.api_slots
                 and new_state.addr not in self._continuations
             ):
