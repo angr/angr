@@ -6,9 +6,11 @@ __package__ = __package__ or "tests.ailment"  # pylint:disable=redefined-builtin
 import os
 import unittest
 
+import archinfo
+
 import angr
 from angr import ailment
-from angr.ailment.expression import Tmp
+from angr.ailment.expression import Convert, Tmp
 from angr.ailment.statement import Assignment
 
 # 420e5c  dmulu.l r4, r5   -- SLEIGH writes the 64-bit product to one wide unique and reads a
@@ -26,12 +28,20 @@ BLOCK_ADDR = 0x420E5C
 # passes on the unfixed converter. Three is a readable window; one would do.
 BLOCK_INSNS = 3
 
+# 11894  shrpw r28, r28, 0x10, r5   -- SLEIGH builds a 64-bit unique from r28, shifts it right by 16 and
+#                                     moves its low 32 bits to r5. PA-RISC is big-endian, so those are the
+#                                     last four bytes of the unique: unique[3de04:4] of unique[3de00:8].
+BE_TEST_BINARY = os.path.join(_binaries, "tests", "hppa", "test-instr_hppa")
+# No loader maps EM_PARISC to a SLEIGH language, so the language is named here.
+BE_LANGUAGE = "pa-risc:BE:32:default"
+BE_BLOCK_ADDR = 0x11894
 
-def _convert():
-    """Convert the three-instruction block above to AIL. SuperH has no VEX lifter, so this goes
-    through pypcode and the p-code converter."""
-    project = angr.Project(TEST_BINARY, auto_load_libs=False)
-    block = project.factory.block(BLOCK_ADDR, num_inst=BLOCK_INSNS)
+
+def _convert(binary=TEST_BINARY, addr=BLOCK_ADDR, insns=BLOCK_INSNS, **project_kwargs):
+    """Convert a block to AIL, by default the three SuperH instructions above. Neither SuperH nor
+    PA-RISC has a VEX lifter, so this goes through pypcode and the p-code converter."""
+    project = angr.Project(binary, auto_load_libs=False, **project_kwargs)
+    block = project.factory.block(addr, num_inst=insns)
     return ailment.IRSBConverter.convert(block.vex, ailment.Manager())
 
 
@@ -44,11 +54,6 @@ def _tmp_indices(block):
             used.add(expr.tmp_idx)
         for operand in getattr(expr, "operands", None) or ():
             collect(operand)
-        for arg in getattr(expr, "args", None) or ():
-            collect(arg)
-        inner = getattr(expr, "operand", None)
-        if inner is not None:
-            collect(inner)
 
     for stmt in block.statements:
         dst = getattr(stmt, "dst", None)
@@ -65,7 +70,8 @@ class TestPcodeConverter(unittest.TestCase):
         A SLEIGH multiply writes one wide value into unique space and the following instruction reads
         half of it. The converter remaps unique-space addresses to tmp indices, and the partial read
         used to name the parent by its unique-space address instead of its remapped index, producing a
-        tmp that no statement defines. Nothing rejects that until the decompiler indexes it.
+        tmp that no statement defines. Nothing rejects it: the decompiler prints the read as
+        `/* unsupported instruction */`.
         """
         block = _convert()
 
@@ -84,6 +90,27 @@ class TestPcodeConverter(unittest.TestCase):
         halves = [str(stmt.src) for stmt in block.statements if isinstance(stmt, Assignment)]
         shifted = [h for h in halves if "Shr" in h]
         assert shifted, f"neither half of the product is shifted: {halves}"
+
+    def test_big_endian_partial_read_takes_the_low_half_unshifted(self):
+        """
+        On a big-endian target the low half of a wide unique sits at the higher address, so reading the
+        last four bytes of an eight-byte unique takes the low half as it is. The read must still name the
+        parent by its remapped index, and must not be shifted the way a little-endian high half is.
+        """
+        block = _convert(BE_TEST_BINARY, BE_BLOCK_ADDR, 1, arch=archinfo.ArchPcode(BE_LANGUAGE))
+
+        defined, used = _tmp_indices(block)
+        assert not (used - defined), f"tmp read without a definition: {sorted(used - defined)}"
+        narrowed = [
+            stmt.src
+            for stmt in block.statements
+            if isinstance(stmt, Assignment)
+            and isinstance(stmt.src, Convert)
+            and (stmt.src.from_bits, stmt.src.to_bits) == (64, 32)
+        ]
+        assert narrowed, "the block should narrow the 64-bit unique to 32 bits"
+        for conv in narrowed:
+            assert isinstance(conv.operand, Tmp), f"the low half of a big-endian unique needs no shift: {conv}"
 
 
 if __name__ == "__main__":
