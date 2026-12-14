@@ -110,6 +110,7 @@ from .base import (
     VariableFieldNode,
     VariableNode,
     register_display_name,
+    tie_break_type_name,
     variable_display_name,
     vector_convert_name,
 )
@@ -146,6 +147,7 @@ INDENT_DELTA = 4
 _SIGNED_INT_OPS = frozenset(
     {BinaryOpKind.CmpLT, BinaryOpKind.CmpLE, BinaryOpKind.CmpGT, BinaryOpKind.CmpGE, BinaryOpKind.Div, BinaryOpKind.Mod}
 )
+_EQ_CMP_OPS = frozenset({BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE})
 _INT_TYPES = (SimTypeInt, SimTypeChar, SimTypeNum)
 _FP_TYPES_BY_BITS: dict[int, type[SimTypeFloat]] = {
     32: SimTypeFloat,
@@ -249,6 +251,63 @@ def is_sign_fixing_cast(cast: CTypeCast) -> bool:
         return False
     sign = int_operand_signedness(cast.expr)
     return sign is not None and sign != d[1]
+
+
+# operators whose result is a truth value, integer and floating-point compares alike (CmpF yields condition codes and the
+# lane-wise compares yield lane masks, so neither is here); a CBinaryOp holds its operator as a string
+_BOOLEAN_BINARY_OPS = frozenset(
+    str(op)
+    for op in (
+        BinaryOpKind.CmpEQ,
+        BinaryOpKind.CmpNE,
+        BinaryOpKind.CmpLT,
+        BinaryOpKind.CmpLE,
+        BinaryOpKind.CmpGT,
+        BinaryOpKind.CmpGE,
+        BinaryOpKind.CmpEQF,
+        BinaryOpKind.CmpNEF,
+        BinaryOpKind.CmpLTF,
+        BinaryOpKind.CmpLEF,
+        BinaryOpKind.CmpGTF,
+        BinaryOpKind.CmpGEF,
+        BinaryOpKind.CmpUN,
+        BinaryOpKind.LogicalAnd,
+        BinaryOpKind.LogicalOr,
+        BinaryOpKind.LogicalXor,
+    )
+)
+
+
+def top_bit_clear(expr: CExpression) -> bool:
+    """Whether a byte-wide expression is known to be below 0x80: a truth value, or a mask with a constant below 0x80."""
+    if isinstance(expr, CUnaryOp):
+        return expr.op == "Not"
+    if not isinstance(expr, CBinaryOp):
+        return False
+    if expr.op in _BOOLEAN_BINARY_OPS:
+        return True
+    return expr.op == "And" and any(
+        isinstance(o, CConstant) and isinstance(o.value, int) and 0 <= o.value < 0x80 for o in (expr.lhs, expr.rhs)
+    )
+
+
+def widens_byte_sign_cast(cast: CTypeCast) -> bool:
+    """
+    Whether an integer cast widens a byte whose signedness a same-width cast changes, e.g. (int)(char)x for an unsigned
+    char x. The inner cast decides whether the widening sign- or zero-extends the byte, so it is not implicit, unless
+    the byte is known to be below 0x80 and both extensions agree, or the byte is the result of an add or a subtract.
+    """
+    inner = cast.expr
+    if not isinstance(inner, CTypeCast) or not is_sign_fixing_cast(inner) or top_bit_clear(inner.expr):
+        return False
+    if isinstance(inner.expr, CBinaryOp) and inner.expr.op in {"Add", "Sub"}:
+        # RemoveRedundantConversions turns Sub(Conv(8->32, x), 3) into Conv(8->32, Sub8(x, 3)) even where the binary
+        # subtracted in 32 bits; kept, the byte cast would wrap there, while C adds narrow operands in int as the
+        # binary did
+        return False
+    d = int_width_and_signedness(cast.dst_type)
+    s = int_width_and_signedness(inner.dst_type)
+    return d is not None and s is not None and s[0] == 8 and d[0] > s[0]
 
 
 def qualifies_for_implicit_cast(ty1, ty2):
@@ -920,13 +979,17 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
             # sort by the following:
             #   * if it's a a non-basic type
             #   * the number of occurrences
-            #   * the repr of the type itself
+            #   * the type's name (tie_break_type_name)
             # TODO: The type selection should actually happen during variable unification
             vartypes = [x[1] for x in cvar_and_vartypes]
             count = Counter(vartypes)
             vartypes = sorted(
                 count.copy(),
-                key=lambda x, ct=count: (isinstance(x, (SimTypeChar, SimTypeInt, SimTypeFloat)), ct[x], repr(x)),
+                key=lambda x, ct=count: (
+                    isinstance(x, (SimTypeChar, SimTypeInt, SimTypeFloat)),
+                    ct[x],
+                    tie_break_type_name(x),
+                ),
             )
 
             vla_dim = self.codegen._array_length_cexprs.get(variable)
@@ -2564,7 +2627,8 @@ class CBinaryOp(CExpression, BinaryOpNode):
         self.op = str(op)
         self.lhs = lhs
         self.rhs = rhs
-        # signedness of an integer ordering compare, division, or remainder; None when unknown
+        # the signedness an integer ordering compare, division or remainder, or a narrow equality compare of mixed
+        # signedness, reads its operands with; None when unknown or not enforced
         self.signed = signed
         self._cstyle_null_cmp = self.codegen.cstyle_null_cmp
 
@@ -4598,11 +4662,20 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
 
         o_constant, o_terms = extract_terms(expr)
 
+        # bail_out casts each byte pointer to char * and the sum to data_type *. SimTypeChar equality ignores
+        # signedness, so through a pointer to unsigned char MakeTypecastsImplicit drops both casts as identities and
+        # the printed dereference reads the pointer's own byte type; dereference as that type, so that the type a
+        # compare reads from this node is the one C reads from the text
+        bail_type = data_type
+        pointee = unpack_typeref(base_type)
+        if isinstance(data_type, SimTypeChar) and isinstance(pointee, SimTypeChar) and data_type.size == pointee.size:
+            bail_type = pointee
+
         def bail_out():
             if len(o_terms) == 0:
                 # probably a plain integer, return as *(int_type*)expr
                 return CUnaryOp(
-                    "Dereference", CTypeCast(expr.type, SimTypePointer(data_type), expr, codegen=self), codegen=self
+                    "Dereference", CTypeCast(expr.type, SimTypePointer(bail_type), expr, codegen=self), codegen=self
                 )
             result = None
             pointer_length_int_type = (
@@ -4643,7 +4716,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                     result = CBinaryOp("Add", result, CConstant(o_constant, SimTypeInt(), codegen=self), codegen=self)
 
             return CUnaryOp(
-                "Dereference", CTypeCast(result.type, SimTypePointer(data_type), result, codegen=self), codegen=self
+                "Dereference", CTypeCast(result.type, SimTypePointer(bail_type), result, codegen=self), codegen=self
             )
 
         # pain.
@@ -5811,11 +5884,19 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             rhs = self._fp_operand_bits(rhs, expr.operands[1].bits)
 
         op_signed = None
+        bits = expr.operands[0].bits
         if expr.op in _SIGNED_INT_OPS:
             op_signed = expr.signed
-            bits = expr.operands[0].bits
             lhs = self._signed_operand(lhs, bits, op_signed)
             rhs = self._signed_operand(rhs, bits, op_signed)
+        elif expr.op in _EQ_CMP_OPS:
+            mixed = self._mixed_narrow_equality_operands(expr, lhs, rhs)
+            if mixed is not None:
+                lhs, rhs, bits = mixed
+                # either common signedness compares the bits; read both as signed
+                op_signed = True
+                lhs = self._signed_operand(lhs, bits, op_signed)
+                rhs = self._signed_operand(rhs, bits, op_signed)
 
         return CBinaryOp(
             expr.op,
@@ -5826,6 +5907,48 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             codegen=self,
             collapsed=expr.depth > self.binop_depth_cutoff,
         )
+
+    def _mixed_narrow_equality_operands(
+        self, expr: Expr.BinaryOp, lhs: CExpression, rhs: CExpression
+    ) -> tuple[CExpression, CExpression, int] | None:
+        """
+        The operands of an equality compare and the width it compares them at, when that width is narrower than int
+        and the two operands read with different signedness; otherwise None. C promotes an operand narrower than int
+        to int by its own signedness, so a char and an unsigned char holding the same byte of 0x80 or more compare
+        unequal; from int width up, C converts a mixed pair to unsigned and equal bits compare equal. Operands widened
+        from one narrower width the same way (both zero- or both sign-extended) compare at that width, and same-width
+        casts are looked through: neither changes which bits are equal, and MakeTypecastsImplicit can drop both later.
+        """
+        bits = expr.operands[0].bits
+        a, b = expr.operands
+        if (
+            isinstance(a, Expr.Convert)
+            and isinstance(b, Expr.Convert)
+            and isinstance(lhs, CTypeCast)
+            and isinstance(rhs, CTypeCast)
+            and a.from_type == a.to_type == b.from_type == b.to_type == Expr.ConvertType.TYPE_INT
+            and a.from_bits == b.from_bits < a.to_bits
+            and a.is_signed == b.is_signed
+        ):
+            lhs, rhs, bits = lhs.expr, rhs.expr, a.from_bits
+        if bits >= self.project.arch.sizeof.get("int", 32):
+            return None
+        operands = []
+        for operand in (lhs, rhs):
+            while isinstance(operand, CTypeCast):
+                src = int_width_and_signedness(unpack_typeref(operand.src_type))
+                dst = int_width_and_signedness(unpack_typeref(operand.dst_type))
+                if src is None or dst is None or not src[0] == dst[0] == bits:
+                    break
+                operand = operand.expr
+            ws = int_width_and_signedness(unpack_typeref(operand.type))
+            if ws is None or ws[0] != bits:
+                return None
+            operands.append(operand)
+        signs = [int_operand_signedness(operand) for operand in operands]
+        if None in signs or signs[0] == signs[1]:
+            return None
+        return operands[0], operands[1], bits
 
     def _signed_operand(self, operand: CExpression, bits: int, signed: bool) -> CExpression:
         """
@@ -6372,6 +6495,10 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
     @classmethod
     def collapse(cls, dst_ty: SimType, child: CExpression) -> CExpression:
         result = child
+        if isinstance(child, CTypeCast) and widens_byte_sign_cast(child):
+            # _collapse_cast drops the widening but keeps the byte cast. Dropped here, the widening would leave the
+            # byte cast on its own, where it reads as an implicit same-width conversion and is dropped as well
+            return child
         if isinstance(child, CTypeCast):
             intermediate_ty = child.dst_type
             start_ty = child.src_type
@@ -6469,6 +6596,14 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
     def _collapse_cast(self, obj: CTypeCast, under_fp_cast: bool) -> CExpression:
         if isinstance(obj.dst_type, SimTypeFloat) and isinstance(obj.expr, CTypeCast):
             obj.expr = self._collapse_cast(obj.expr, under_fp_cast=True)
+        elif widens_byte_sign_cast(obj):
+            byte_cast = obj.expr
+            assert isinstance(byte_cast, CTypeCast)
+            byte_cast.expr = self.collapse(byte_cast.dst_type, self.handle(byte_cast.expr))
+            if byte_cast.expr.type is not None:
+                byte_cast.src_type = byte_cast.expr.type
+            if not is_sign_fixing_cast(byte_cast):
+                obj.expr = self._collapse_cast(byte_cast, under_fp_cast=False)
         else:
             obj.expr = self.handle(obj.expr)
         inner = self.collapse(obj.dst_type, obj.expr)
