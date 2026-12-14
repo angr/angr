@@ -17,6 +17,7 @@ pub mod convert_vex;
 pub mod enums;
 pub mod manager;
 pub mod ops;
+pub mod spropagator;
 pub mod ssa;
 pub mod stmt_list;
 pub mod tags;
@@ -90,6 +91,7 @@ pub fn ailment(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ssa::block_has_ccalls, m)?)?;
     m.add_function(wrap_pyfunction!(ssa::block_has_dirty_or_reinterpret, m)?)?;
     m.add_class::<ssa::UsesDefs>()?;
+    m.add_function(wrap_pyfunction!(spropagator::spropagator_run, m)?)?;
 
     // Manager.
     m.add_class::<manager::Manager>()?;
