@@ -39,6 +39,7 @@ from .ite_simplifier import ITESimplifier
 from .known_pattern_outliner import KnownPatternOutliner
 from .loop_condition_mse_rewriter import LoopConditionMSERewriter
 from .lowered_switch_simplifier import LoweredSwitchSimplifier
+from .memset_loop_simplifier import MemsetLoopSimplifier
 from .mips_gp_setting_simplifier import MipsGpSettingSimplifier
 from .mod_simplifier import ModSimplifier
 from .nan_guard_remover import NaNGuardRemover
@@ -116,6 +117,7 @@ ALL_OPTIMIZATION_PASSES = [
     RegisterSaveAreaSimplifierAdvanced,
     InlinedStrlenSimplifier,
     RepStringSimplifier,
+    MemsetLoopSimplifier,
     X87FpremLoopSimplifier,
     X87StatusWordSimplifier,
     FpNegation,
@@ -204,6 +206,7 @@ __all__ = (
     "KnownPatternOutliner",
     "LoopConditionMSERewriter",
     "LoweredSwitchSimplifier",
+    "MemsetLoopSimplifier",
     "MipsGpSettingSimplifier",
     "ModSimplifier",
     "NaNGuardRemover",
