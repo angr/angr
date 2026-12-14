@@ -879,12 +879,13 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
             if var in arg_set or cvar.unified_variable in arg_set:
                 continue
 
-            unified_var = self.variable_manager.unified_variable(var)
-            if unified_var is not None:
-                key = unified_var
-                var_type = self.variable_manager.get_variable_type(var)  # FIXME
-            else:
+            if self.variable_manager is None or (isinstance(var, SimTemporaryVariable) and var.name):
+                # Synthetic temporaries are typed by the renderer. A saved
+                # function may also lack a matching native variable manager.
                 key = var
+                var_type = cvar.variable_type
+            else:
+                key = self.variable_manager.unified_variable(var) or var
                 var_type = self.variable_manager.get_variable_type(var)
 
             if var_type is None:
@@ -941,7 +942,11 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
                         yield "]", None
                     else:
                         yield from type_to_c_repr_chunks(var_type, name=name, name_type=cvariable)
-                    yield ";  // ", None
+                    yield ";", None
+                    if isinstance(variable, SimTemporaryVariable):
+                        # A named AIL temporary has no physical storage location.
+                        continue
+                    yield "  // ", None
                     if vla_dim is not None:
                         # the buffer lives at a synthesized register slot; show its origin instead
                         yield "alloca", None
@@ -991,8 +996,13 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
         # Declared variables (locals, args, globals) that are actually used in the body. This
         # covers variable declarations and, transitively, the struct types dereferenced by field
         # accesses on those variables.
-        for var in self.variables_in_use:
-            _recursively_collect_referenced_structs(self.variable_manager.get_variable_type(var), referenced)
+        for var, cvar in self.variables_in_use.items():
+            ty = (
+                self.variable_manager.get_variable_type(var)
+                if self.variable_manager is not None
+                else cvar.variable_type
+            )
+            _recursively_collect_referenced_structs(ty, referenced)
         for cvar_and_types in self.unified_local_vars.values():
             for _cvar, vartype in cvar_and_types:
                 _recursively_collect_referenced_structs(vartype, referenced)
@@ -1021,7 +1031,7 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
         referenced_struct_names = {s.name for s in referenced_structs.values() if s.name}
 
         name_to_structtypes = {}
-        if self.codegen.show_local_types:
+        if self.codegen.show_local_types and self.variable_manager is not None:
             local_types = [unpack_typeref(ty) for ty in self.variable_manager.types.iter_own()]
             # First, discover all (possibly nested) struct types. This must run to completion before emitting,
             # so that emission can be reordered without disturbing discovery.
@@ -1217,7 +1227,7 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
         # - SimRegisterVariable, ordered based on their identifiers
         # - SimStackVariables, ordered based on their stack offsets
         # - SimMemoryVariable (but not stack variables)  - we should not have global variables anyway
-        reg_vars, stack_vars, mem_vars = [], [], []
+        reg_vars, stack_vars, mem_vars, temps = [], [], [], []
         for var in local_vars:
             match var:
                 case SimRegisterVariable() | SimComboRegisterVariable():
@@ -1226,13 +1236,15 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
                     stack_vars.append(var)
                 case SimMemoryVariable():
                     mem_vars.append(var)
+                case SimTemporaryVariable() if var.name:
+                    temps.append(var)
                 case _:
                     pass
 
         reg_vars = sorted(reg_vars, key=lambda v: v.ident)
         stack_vars = sorted(stack_vars, key=lambda v: (v.offset, v.ident))
         mem_vars = sorted(mem_vars, key=lambda v: (v.addr if isinstance(v.addr, int) else -1, v.ident))
-        return reg_vars + stack_vars + mem_vars
+        return reg_vars + stack_vars + mem_vars + sorted(temps, key=lambda v: v.tmp_id)
 
 
 class CStatement(CConstruct):  # pylint:disable=abstract-method
@@ -3239,6 +3251,17 @@ class CConstant(CExpression, ConstantNode):
             base_str = base_str.replace('"', '\\"')
         return f'{prefix}"{base_str}"'
 
+    @staticmethod
+    def bytes_to_c_str(data: bytes, maxlen: int | None = None) -> str:
+        """Spell byte literals without recoding high bytes or swallowing later hex digits."""
+        escaped = {9: r"\t", 10: r"\n", 13: r"\r", 34: r"\"", 92: r"\\"}
+        if b"??" in data:
+            escaped[63] = r"\?"
+        pieces = [escaped.get(c, chr(c) if 32 <= c < 127 else f"\\{c:03o}") for c in data[:maxlen]]
+        if maxlen is not None and len(data) > maxlen:
+            pieces.append("...")
+        return '"' + "".join(pieces) + '"'
+
     def c_repr_chunks(self, indent=0, asexpr=False):
         def _default_output(v) -> str | None:
             if isinstance(v, MemoryData) and v.sort == MemoryDataSort.String and v.content is not None:
@@ -3283,6 +3306,9 @@ class CConstant(CExpression, ConstantNode):
                     if isinstance(refval, MemoryData):
                         v = refval.content.decode("utf-8") if refval.content else f"<unknown@{refval.addr:#x}>"
                     elif isinstance(refval, bytes):
+                        if self.tags.get("display_hint") == "byte_string":
+                            yield self.bytes_to_c_str(refval, maxlen=self.codegen.max_str_len), self
+                            return
                         v = refval.decode("latin1")
                     else:
                         # it must be a string
@@ -4595,6 +4621,19 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         if base_type is None:
             # use the fallback from above
             return self._access_constant_offset(expr, 0, data_type, lvalue, renegotiate_type)
+
+        # Preserve a byte array's complete subscript. Splitting buf + (n - 1)
+        # into terms loses the array when the constant part is negative.
+        if (
+            isinstance(expr, CBinaryOp)
+            and expr.op == "Add"
+            and isinstance(expr.lhs, CVariable)
+            and isinstance(expr.lhs.variable, SimTemporaryVariable)
+            and isinstance(expr.lhs.type, SimTypeArray)
+            and isinstance(expr.rhs.type, (SimTypeInt, SimTypeNum))
+            and expr.lhs.type.elem_type.size == data_type.size == self.project.arch.byte_width
+        ):
+            return CIndexedVariable(expr.lhs, expr.rhs, codegen=self)
 
         o_constant, o_terms = extract_terms(expr)
 
