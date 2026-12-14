@@ -11,13 +11,12 @@
 //! only the IR-reading layer differs.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyList;
 
-use crate::ailment::CachedHash;
 use crate::ailment::ail_expr::{
     AilExpression, CFGTarget, DirtyExpr, ExprHeader, ExprInner, RoundingModeOrExpr,
 };
@@ -2132,7 +2131,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
             original_size: self.reader.block_size(),
             statements: crate::ailment::stmt_list::StatementList::of(py_stmts.as_any())?.unbind(),
             idx: 0,
-            cached_hash: CachedHash::new(),
+            cached_hash: OnceLock::new(),
             defuse: std::sync::Mutex::new(None),
         })
     }
