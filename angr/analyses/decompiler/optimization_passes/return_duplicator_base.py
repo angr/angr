@@ -8,7 +8,7 @@ import networkx
 from angr import ailment
 from angr.ailment import AILBlockRewriter, Block
 from angr.ailment.expression import Const, Phi, VirtualVariable
-from angr.ailment.statement import Assignment, Jump, Label, Return
+from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label, Return
 from angr.analyses.decompiler.region_identifier import RegionIdentifier
 from angr.analyses.decompiler.region_overlay import RegionOverlay
 from angr.analyses.decompiler.structurer_nodes import ConditionNode, MultiNode
@@ -158,14 +158,10 @@ class ReturnDuplicatorBase:
             dup_count = len(dup_pred_nodes)
             dup_all = dup_count >= len(in_edges) - 2 > 0
             if dup_all:
-                for pred_node in sorted((in_edge[0] for in_edge in in_edges), key=lambda x: x.addr):
-                    # every eligible pred gets a new region copy
-                    self._copy_region([pred_node], region_head, region, graph)
-                    graph_changed = True
-            else:
-                for pred_node in dup_pred_nodes:
-                    self._copy_region([pred_node], region_head, region, graph)
-                    graph_changed = True
+                dup_pred_nodes = sorted((in_edge[0] for in_edge in in_edges), key=lambda x: x.addr)
+            for pred_nodes in self._group_branch_arms(graph, dup_pred_nodes):
+                self._copy_region(pred_nodes, region_head, region, graph)
+                graph_changed = True
 
             if region_head in graph and graph.in_degree(region_head) == 0:
                 graph.remove_nodes_from(region)
@@ -215,6 +211,11 @@ class ReturnDuplicatorBase:
             # a jump-table dispatch cannot be retargeted to a copy; duplicate only for the direct predecessors
             in_edges = [(src, dst) for src, dst in in_edges if not self._is_indirect_jump_ailblock(src)]
             if not in_edges:
+                continue
+            # the two arms of one conditional jump are a single in-edge, and copying the region for each arm would give
+            # the conditional jump two copies of the region as its targets
+            groups = self._group_branch_arms(graph, [src for src, _ in in_edges])
+            if len(groups) == 1 and len(groups[0]) > 1:
                 continue
 
             # to assure we are not copying like crazy, set a max amount of code (which is estimated in calls)
@@ -525,6 +526,47 @@ class ReturnDuplicatorBase:
             region_head = pred_node
 
         return region, region_head
+
+    @staticmethod
+    def _group_branch_arms(graph: networkx.DiGraph, pred_nodes: list[Block]) -> list[list[Block]]:
+        """
+        Group the predecessors of a region so that the two arms of one conditional jump form one group. An arm is the
+        block with the conditional jump itself or a chain of blocks that only jump. Every other predecessor forms a
+        group of its own.
+        """
+        by_source: dict[Any, list[Block]] = {}
+        for pred in pred_nodes:
+            by_source.setdefault(ReturnDuplicatorBase._branch_source(graph, pred), []).append(pred)
+        groups = []
+        for source, preds in by_source.items():
+            if (
+                len(preds) == 2
+                and graph.out_degree(source) == 2
+                and source.statements
+                and isinstance(source.statements[-1], ConditionalJump)
+            ):
+                groups.append(preds)
+            else:
+                groups.extend([pred] for pred in preds)
+        return groups
+
+    @staticmethod
+    def _branch_source(graph: networkx.DiGraph, node: Block) -> Block:
+        """
+        Get the block that reaches `node` through blocks that only jump to their single successor.
+        """
+        seen = set()
+        while (
+            node not in seen
+            and graph.in_degree(node) == 1
+            and node.statements
+            and all(isinstance(stmt, Label) for stmt in node.statements[:-1])
+            and isinstance(node.statements[-1], Jump)
+            and isinstance(node.statements[-1].target, Const)
+        ):
+            seen.add(node)
+            node = next(iter(graph.predecessors(node)))
+        return node
 
     @staticmethod
     def _is_indirect_jump_ailblock(block: Block) -> bool:
