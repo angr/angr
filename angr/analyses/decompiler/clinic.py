@@ -678,6 +678,11 @@ class Clinic(Analysis, Serializable):
     # Public methods
     #
 
+    @property
+    def ail_manager(self) -> ailment.Manager:
+        """The AIL manager that owns the AIL graphs of this Clinic."""
+        return self._ail_manager
+
     def block(self, addr, size):
         """
         Get the converted block at the given specific address with the given size.
