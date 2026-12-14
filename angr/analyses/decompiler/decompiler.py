@@ -223,7 +223,7 @@ class Decompiler(Analysis):
         self._flavor = flavor
 
         if cfg is None:
-            cfg = self.func._function_manager._kb.cfgs.get_most_accurate()
+            cfg = self.func._function_manager.kb.cfgs.get_most_accurate()
         self._cfg = cfg.model if isinstance(cfg, CFGFast) else cfg
         self._options = self._parse_options(options) if options else []
         self.options_by_class: defaultdict[str, list[tuple[DecompilationOption, Any]]] = defaultdict(list)

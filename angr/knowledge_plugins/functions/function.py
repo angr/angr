@@ -434,7 +434,7 @@ class Function(Serializable):
             self.previous_names.append(self._name)
         if self._function_manager is not None:
             self._function_manager.function_name_changed(self.addr, self._name, v)
-            self._function_manager._kb.labels[self.addr] = v
+            self._function_manager.kb.labels[self.addr] = v
         self._name = v
         self.mark_dirty()
 
@@ -457,7 +457,7 @@ class Function(Serializable):
     def project(self) -> Project | None:
         if self._project is None and self._function_manager is not None:
             # try to set it from function manager
-            self._project = self._function_manager._kb._project
+            self._project = self._function_manager.kb._project
         return self._project
 
     @property
@@ -1022,9 +1022,7 @@ class Function(Serializable):
         """
         assert self._function_manager is not None
         for block in self.blocks:
-            yield from self._function_manager._kb.xrefs.get_xrefs_by_ins_addr_region(
-                block.addr, block.addr + block.size
-            )
+            yield from self._function_manager.kb.xrefs.get_xrefs_by_ins_addr_region(block.addr, block.addr + block.size)
 
     @property
     def block_addrs(self):
@@ -1091,8 +1089,8 @@ class Function(Serializable):
     def has_unresolved_jumps(self):
         assert self._function_manager is not None
         for addr in self.block_addrs:
-            if addr in self._function_manager._kb.unresolved_indirect_jumps:
-                b = self._function_manager._kb._project.factory.block(addr)
+            if addr in self._function_manager.kb.unresolved_indirect_jumps:
+                b = self._function_manager.kb._project.factory.block(addr)
                 if b.vex.jumpkind == "Ijk_Boring":
                     return True
         return False
@@ -1101,8 +1099,8 @@ class Function(Serializable):
     def has_unresolved_calls(self):
         assert self._function_manager is not None
         for addr in self.block_addrs:
-            if addr in self._function_manager._kb.unresolved_indirect_jumps:
-                b = self._function_manager._kb._project.factory.block(addr)
+            if addr in self._function_manager.kb.unresolved_indirect_jumps:
+                b = self._function_manager.kb._project.factory.block(addr)
                 if b.vex.jumpkind == "Ijk_Call":
                     return True
         return False
@@ -1148,7 +1146,7 @@ class Function(Serializable):
         """
 
         assert self._function_manager is not None
-        cfg = self._function_manager._kb.cfgs.get_most_accurate()
+        cfg = self._function_manager.kb.cfgs.get_most_accurate()
         if cfg is None:
             return
 
@@ -1443,7 +1441,7 @@ class Function(Serializable):
             l.error("Cannot generate pseudocode because the function is not associated with any angr project.")
             return None
         assert self._function_manager is not None
-        dec = self.project.analyses.Decompiler(self, cfg=self._function_manager._kb.cfgs.get_most_accurate())
+        dec = self.project.analyses.Decompiler(self, cfg=self._function_manager.kb.cfgs.get_most_accurate())
         return dec.codegen.text if dec.codegen else None
 
     @property
@@ -1500,8 +1498,8 @@ class Function(Serializable):
 
         self.is_default_name = False
         # Try to get a name from existing labels
-        if self._function_manager is not None and addr in self._function_manager._kb.labels:
-            name = self._function_manager._kb.labels[addr]
+        if self._function_manager is not None and addr in self._function_manager.kb.labels:
+            name = self._function_manager.kb.labels[addr]
 
         # try to get the name from a hook
         if name is None and self.project is not None:
