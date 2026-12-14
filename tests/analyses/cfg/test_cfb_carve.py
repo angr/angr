@@ -212,6 +212,32 @@ class TestCFBlanketCarve(unittest.TestCase):
             assert ev_new == ev_ref
             assert [(a, _desc(o)) for a, o in new._blanket.items()] == [(a, _desc(o)) for a, o in ref._blanket.items()]
 
+    def test_adjacent_runs_and_carve_order(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        events: list = []
+        cfb = self._blanket(CFBlanket, proj, events)
+        cfb._store.clear()
+        cfb._on_object_added_callback = lambda a, obj: events.append((a, obj.size))
+        for addr in (0, 8, 16, 24, 40, 48, 72):
+            cfb.add_obj(addr, Unknown(addr, 8))
+
+        events.clear()
+        cfb.add_obj(4, Unknown(4, 16))
+        assert events == [(0, 4), (20, 4), (4, 16)]
+        events.clear()
+        cfb._mark_unknowns_core(0, 60)
+        # After a gap inside the region the old walk fills up to the next key, even past 60.
+        assert events == [(32, 8), (56, 16)]
+        assert list(cfb._blanket) == [0, 4, 20, 24, 32, 40, 48, 56, 72]
+
+        # The exclusive end of the carve can be one past the largest address.
+        top = 2**64 - 1
+        cfb.add_obj(top - 7, Unknown(top - 7, 8))
+        events.clear()
+        cfb.add_obj(top - 3, Unknown(top - 3, 4))
+        assert events == [(top - 7, 4), (top - 3, 4)]
+        assert cfb.floor_addr(top) == top - 3
+
     def test_mark_unknowns_matches_reference(self):
         for binary in ("x86_64/fauxware", "armel/fauxware"):
             proj = angr.Project(os.path.join(test_location, binary), auto_load_libs=False)

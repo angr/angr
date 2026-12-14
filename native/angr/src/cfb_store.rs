@@ -2,7 +2,7 @@
 //!
 //! Address-keyed records in a `BTreeMap`. Most records are native (an `Unknown` gap piece, a trimmed `Block`, a
 //! `MemoryData` of the CFG model, a trim of a Python object) and are materialized by the Python façade on access;
-//! `PYOBJ` records pin the object passed to `add_obj`. `add_obj`, `carve` and `mark_unknowns` are line-by-line ports
+//! `PYOBJ` records pin the object passed to `add_obj`. `add_obj`, `carve` and `mark_unknowns` preserve the behavior
 //! of the SortedDict implementation, quirks included (see `tests/analyses/cfg/cfb_reference.py`).
 //!
 //! The state sits behind a mutex taken with `lock_py_attached`, and no Python code runs while it is held: objects
@@ -277,23 +277,24 @@ impl Inner {
     fn carve(&mut self, py: Python<'_>, start: u64, end: u128, want: bool, grave: &mut Vec<Src>) {
         let mut keys = std::mem::take(&mut self.scratch);
         keys.clear();
-        if let Some((&k, r)) = self.map.range(..start).next_back()
-            && k as u128 + r.span() > start as u128
-        {
-            keys.push(k);
-        }
         let upper = if end > u64::MAX as u128 {
             RangeBound::Unbounded
         } else {
             RangeBound::Excluded(end as u64)
         };
-        keys.extend(
-            self.map
-                .range((RangeBound::Included(start), upper))
-                .map(|(&k, _)| k),
-        );
+        // One descent finds the starts in [start, end) and the only earlier record to check.
+        for (&k, r) in self.map.range((RangeBound::Unbounded, upper)).rev() {
+            if k < start {
+                if k as u128 + r.span() > start as u128 {
+                    keys.push(k);
+                }
+                break;
+            }
+            keys.push(k);
+        }
 
-        for &key in &keys {
+        // Trim from left to right to preserve event and replacement order.
+        for &key in keys.iter().rev() {
             let rec = self.map[&key];
             let obj_end = key as u128 + rec.span();
             let left = if key < start {
@@ -361,7 +362,7 @@ impl Inner {
         want: bool,
         grave: &mut Vec<Src>,
     ) -> PyResult<()> {
-        if !self.floor_key(min_addr).is_some_and(|k| k >= min_addr) {
+        if !self.map.contains_key(&min_addr) {
             let next_addr = match self.ceiling_key(min_addr) {
                 Some(k) if (k as u128) < max_addr => k as u128,
                 _ => max_addr,
@@ -372,27 +373,33 @@ impl Inner {
 
         let mut addr = min_addr as u128;
         while addr < max_addr {
-            // addr is always a key: see the Python implementation
-            let Some(&rec) = self.map.get(&(addr as u64)) else {
-                return Err(PyKeyError::new_err(addr));
-            };
-            let size: i128 = if !rec.sized() || rec.size == 0 {
-                1
-            } else {
-                rec.size as i128
-            };
-            let end_addr = addr as i128 + size;
-            if end_addr < max_addr as i128 {
-                let next_key = self.ceiling_key(end_addr.max(0) as u64);
-                let next_addr = next_key.map_or(max_addr, |k| k as u128);
-                if next_addr as i128 > end_addr {
-                    let rec = Self::unknown(region, (next_addr as i128 - end_addr) as u128);
-                    self.add(py, end_addr as u64, rec, None, want, grave);
+            // Walk adjacent entries in one pass. Filling a gap can trim overlapping objects,
+            // so resume from the updated map after each insertion.
+            let mut entries = self.map.range(addr as u64..).peekable();
+            let end_addr = loop {
+                let Some((&key, rec)) = entries.next() else {
+                    return Err(PyKeyError::new_err(addr));
+                };
+                if key as u128 != addr {
+                    return Err(PyKeyError::new_err(addr));
                 }
-                addr = next_addr;
-            } else {
-                addr = max_addr;
+                let size = rec.size_opt().filter(|&n| n != 0).unwrap_or(1);
+                let end = addr as i128 + size as i128;
+                if end >= max_addr as i128 {
+                    return Ok(());
+                }
+                if !entries.peek().is_some_and(|&(&k, _)| k as i128 == end) {
+                    break end;
+                }
+                addr = end as u128;
+            };
+            let next_key = self.ceiling_key(end_addr.max(0) as u64);
+            let next_addr = next_key.map_or(max_addr, |k| k as u128);
+            if next_addr as i128 > end_addr {
+                let rec = Self::unknown(region, (next_addr as i128 - end_addr) as u128);
+                self.add(py, end_addr as u64, rec, None, want, grave);
             }
+            addr = next_addr;
         }
         Ok(())
     }
