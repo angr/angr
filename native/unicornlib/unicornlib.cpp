@@ -260,9 +260,18 @@ NB_MODULE(unicornlib, m) {
 			new (&details) stop_details_t{std::get<0>(state), std::get<1>(state), std::get<2>(state)};
 		});
 
-	m.def("setup_imports", [](const std::string &uc_path) {
-		return simunicorn_setup_imports(uc_path.c_str());
-	}, "uc_path"_a, "Resolve the API of unicorn out of the library at ``uc_path``. Must succeed before a State is made.");
+	// Resolve the API of unicorn out of the library that the unicorn package loaded. unicorn is optional, so the
+	// module still imports without it.
+	bool available = false;
+	try {
+		nb::object uclib = nb::module_::import_("unicorn.unicorn_py3.unicorn").attr("uclib");
+		available = simunicorn_setup_imports(nb::cast<std::string>(uclib.attr("_name")).c_str());
+	} catch (nb::python_error &e) {
+		if (!e.matches(PyExc_ImportError)) {
+			throw;
+		}
+	}
+	m.attr("available") = available;
 
 	nb::class_<memory_value_t>(m, "MemoryValue", "A byte of memory that a symbolic VEX statement depends on.")
 		.def_ro("address", &memory_value_t::address)
