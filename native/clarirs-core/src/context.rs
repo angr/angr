@@ -1,6 +1,6 @@
 use ahash::{AHasher, RandomState};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashSet},
     fmt::Debug,
     hash::{BuildHasher, Hash, Hasher},
     sync::{Arc, RwLock},
@@ -101,7 +101,7 @@ impl PartialOrd for InternedString {
 #[derive(Debug, Default)]
 pub struct Context<'c> {
     pub(crate) ast_cache: AstCache<'c>,
-    string_interner: RwLock<HashMap<Arc<str>, Arc<str>>>,
+    string_interner: RwLock<HashSet<Arc<str>>>,
 }
 
 impl PartialEq for Context<'_> {
@@ -141,7 +141,7 @@ impl Context<'_> {
         }
 
         let arc: Arc<str> = Arc::from(s);
-        interner.insert(Arc::clone(&arc), Arc::clone(&arc));
+        interner.insert(Arc::clone(&arc));
         InternedString(arc)
     }
 }
