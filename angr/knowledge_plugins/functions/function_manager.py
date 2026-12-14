@@ -624,7 +624,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
                 func = Function.parse_from_cmessage(
                     cmsg,
                     function_manager=self._backref,
-                    project=self._backref._kb._project,
+                    project=self._backref.kb._project,
                     meta_only=meta_only,
                 )
 

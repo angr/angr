@@ -88,8 +88,8 @@ class CFGModel(Serializable):
         # The graph - uses SpillingCFGGraph which stores nodes internally
         # When cache_limit is None, spilling is disabled (regular dict for nodes)
         rtdb = None
-        if cfg_manager is not None and hasattr(cfg_manager, "_kb") and cfg_manager._kb is not None:
-            rtdb = cfg_manager._kb.rtdb
+        if cfg_manager is not None and hasattr(cfg_manager, "kb") and cfg_manager.kb is not None:
+            rtdb = cfg_manager.kb.rtdb
 
         self.graph: SpillingCFG = SpillingCFG(
             rtdb=rtdb,
@@ -144,7 +144,7 @@ class CFGModel(Serializable):
     def project(self):
         if self._cfg_manager is None:
             return None
-        return self._cfg_manager._kb._project
+        return self._cfg_manager.kb._project
 
     @property
     def _nodes(self):
