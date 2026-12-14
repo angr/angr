@@ -647,6 +647,30 @@ class TestCallingConventionAnalysis(unittest.TestCase):
             assert retval_size is None or retval_size <= proj.arch.bytes, func_name
             assert func.prototype is not None and not isinstance(func.prototype.returnty, SimTypeInt128), func_name
 
+    def test_function_that_never_gets_back_to_its_caller_returns_no_float(self):
+        # glibc's err and errx are variadic and never return. On AArch64 each saves q0..q7 for its va_list, so q0 is
+        # among its inputs, and its only exit is a call to verr (verrx), which never returns either. With no ret and no
+        # tail jump there is no way back to hand q0 through, so the prototype is void, not double. Go's
+        # runtime.callbackasm on Windows is a table of calls into runtime.callbackasm1 and has no ret either
+        libc_path = os.path.join(test_location, "aarch64", "libc.so.6")
+        loader = cle.Loader(libc_path, auto_load_libs=False)
+        for func_name in ("err", "errx"):
+            sym = loader.find_symbol(func_name)
+            assert sym is not None, func_name
+            proj, _ = load_project_with_scoped_cfg(libc_path, sym.rebased_addr, include_plt=True)
+            func = proj.kb.functions[sym.rebased_addr]
+            assert not func.ret_sites and not func.jumpout_sites, func_name
+            assert func.prototype is not None and isinstance(func.prototype.returnty, SimTypeBottom), func_name
+
+        go_path = os.path.join(test_location, "x86_64", "windows", "langdetect_go.exe")
+        loader = cle.Loader(go_path, auto_load_libs=False)
+        sym = loader.find_symbol("runtime.callbackasm")
+        assert sym is not None
+        proj, _ = load_project_with_scoped_cfg(go_path, sym.rebased_addr, call_tree_depth=1)
+        func = proj.kb.functions[sym.rebased_addr]
+        assert func.prototype is not None
+        assert not isinstance(func.prototype.returnty, (SimTypeDouble, SimTypeFloat))
+
     def test_armhf_thumb_movcc(self):
         binary_path = os.path.join(test_location, "armhf", "amp_challenge_07.gcc")
         proj = angr.Project(binary_path, auto_load_libs=False)
