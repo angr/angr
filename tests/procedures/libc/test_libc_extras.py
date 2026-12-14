@@ -5,6 +5,7 @@ from __future__ import annotations
 __package__ = __package__ or "tests.procedures.libc"  # pylint:disable=redefined-builtin
 
 import unittest
+from unittest.mock import patch
 
 from cle.backends.externs.simdata.io_file import io_file_data_for_arch
 
@@ -190,6 +191,129 @@ class TestLibcExtras(unittest.TestCase):
         assert self._ret(st) == 3
         line = self._load_ptr(st, PTR_SLOTS)
         assert self._bytes(st, line, 4) == b"ab;\x00"
+
+    def test_getdelim_exact_capacity(self):
+        state = self._stdin_state(b"x" * 119 + b"\xffnext")
+        st = self._call("getdelim", PTR_SLOTS, PTR_SLOTS + 8, 255, FILE_PTR, state=state)
+        assert self._ret(st) == 120
+        assert self._load_ptr(st, PTR_SLOTS + 8) == 241
+        line = self._load_ptr(st, PTR_SLOTS)
+        assert self._bytes(st, line, 121) == b"x" * 119 + b"\xff\0"
+        assert st.solver.eval_one(st.posix.stdin.pos) == 120
+
+    def test_fgets_batched_reads(self):
+        state = self._stdin_state(b"x" * 4096 + b"z\ntrailing")
+        reads = []
+        original = angr.SimFileStream.read
+
+        def record_read(stream, pos, size, **kwargs):
+            reads.append(size)
+            return original(stream, pos, size, **kwargs)
+
+        with patch.object(angr.SimFileStream, "read", record_read):
+            st = self._call("fgets", DST, 8192, FILE_PTR, state=state)
+        assert reads == [4096, 2]
+        assert self._bytes(st, DST, 4099) == b"x" * 4096 + b"z\n\0"
+        assert st.solver.eval_one(st.posix.stdin.pos) == 4098
+
+    def test_gets_limit_and_newline(self):
+        state = self._stdin_state(b"abcdef\nnext")
+        state.libc.max_gets_size = 5
+        st = self._call("gets", DST, state=state)
+        assert self._ret(st) == DST
+        assert self._bytes(st, DST, 5) == b"abcd\0"
+        st = self._call("gets", DST, state=st)
+        assert self._bytes(st, DST, 4) == b"ef\n\0"
+        assert st.solver.eval_one(st.posix.stdin.pos) == 7
+
+    def test_fgets_at_file_offset(self):
+        # The descriptor tracks the position when reading from a regular file.
+        stdin = angr.SimFile(name="stdin", content=b"skip\0first\nsecond\n", has_end=True)
+        state = self.proj.factory.blank_state(stdin=stdin)
+        state.mem[FILE_PTR + io_file_data_for_arch(state.arch)["fd"] :].int = 0
+        fd = state.posix.get_fd(0)
+        assert fd is not None
+        fd.read_data(5)
+        st = self._call("fgets", DST, 64, FILE_PTR, state=state)
+        assert self._bytes(st, DST, 7) == b"first\n\0"
+        fd = st.posix.get_fd(0)
+        assert fd is not None
+        assert st.solver.eval_one(fd.read_pos) == 11
+
+    def test_fgets_limit_and_eof(self):
+        state = self._stdin_state(b"ab\x00cd\nef")
+        st = self._call("fgets", DST, 4, FILE_PTR, state=state)
+        assert self._bytes(st, DST, 4) == b"ab\x00\x00"
+        assert st.solver.eval_one(st.posix.stdin.pos) == 3
+        st = self._call("fgets", DST, 8, FILE_PTR, state=st)
+        assert self._bytes(st, DST, 4) == b"cd\n\x00"
+        st = self._call("fgets", DST, 8, FILE_PTR, state=st)
+        assert self._bytes(st, DST, 3) == b"ef\x00"
+        assert st.solver.eval_one(st.posix.stdin.pos) == 8
+
+    def test_getline_mostly_concrete_file(self):
+        state = self._stdin_state(b"abc?def\nmore")
+        byte = claripy.BVS("byte", 8)
+        state.posix.stdin.store(3, byte)
+        st = self._call("getline", PTR_SLOTS, PTR_SLOTS + 8, FILE_PTR, state=state)
+        line = self._load_ptr(st, PTR_SLOTS)
+        assert self._ret(st) == 8
+        assert st.memory.load(line + 3, 1) is byte
+        assert self._bytes(st, line + 4, 5) == b"def\n\0"
+        assert st.solver.eval_one(st.posix.stdin.pos) == 8
+
+    def test_fgets_write_breakpoint(self):
+        state = self._stdin_state(b"abc\nmore")
+        writes = []
+
+        def record_write(st):
+            writes.append((st.solver.eval_one(st.inspect.attrs.mem_write_address), st.posix.stdin.pos.concrete_value))
+
+        state.inspect.b("mem_write", when=angr.BP_BEFORE, action=record_write)
+        self._call("fgets", DST, 10, FILE_PTR, state=state)
+        assert writes == [(DST, 1), (DST + 1, 2), (DST + 2, 3), (DST + 3, 4), (DST + 4, 4)]
+
+    def test_fgets_reverse_hash_mapping(self):
+        state = self._stdin_state(b"aba\nnext")
+        state.options.add(angr.options.REVERSE_MEMORY_HASH_MAP)
+        st = self._call("fgets", DST, 10, FILE_PTR, state=state)
+        assert set(st.memory.addrs_for_hash(claripy.BVV(b"a").hash())) == {DST, DST + 2}
+
+    def test_fgets_fault_keeps_read_position(self):
+        state = self._stdin_state(b"abcdef\n")
+        addr = DST + 4094
+        state.memory.store(addr, b"..")
+        state.options.add(angr.options.STRICT_PAGE_ACCESS)
+        proc = angr.SIM_PROCEDURES["libc"]["fgets"]()
+        with self.assertRaises(angr.errors.SimSegfaultException):
+            proc.execute(state, arguments=[claripy.BVV(addr, 64), claripy.BVV(8, 32), claripy.BVV(FILE_PTR, 64)])
+        assert self._bytes(state, addr, 2) == b"ab"
+        # The third byte was read before the store faulted.
+        assert state.solver.eval_one(state.posix.stdin.pos) == 3
+
+    def test_fgets_symbolic_destination(self):
+        state = self._stdin_state(b"abc\nnext")
+        addr = claripy.BVS("dst", state.arch.bits)
+        state.add_constraints(addr == DST)
+        proc = angr.SIM_PROCEDURES["libc"]["fgets"]()
+        proc.execute(state, arguments=[addr, claripy.BVV(8, 32), claripy.BVV(FILE_PTR, 64)])
+        assert self._bytes(state, DST, 5) == b"abc\n\0"
+        assert state.solver.eval_one(state.posix.stdin.pos) == 4
+
+    def test_fgets_negative_destination(self):
+        # A failed store should consume only the byte that would have been stored.
+        state = self._stdin_state(b"abc\nnext")
+        proc = angr.SIM_PROCEDURES["libc"]["fgets"]()
+        with self.assertRaises(ValueError):
+            proc.execute(state, arguments=[-1, claripy.BVV(8, 32), claripy.BVV(FILE_PTR, 64)])
+        assert state.solver.eval_one(state.posix.stdin.pos) == 1
+
+    def test_fgets_narrow_destination(self):
+        state = self._stdin_state(b"abc\nnext")
+        proc = angr.SIM_PROCEDURES["libc"]["fgets"]()
+        proc.execute(state, arguments=[claripy.BVV(0xFE, 8), claripy.BVV(8, 32), claripy.BVV(FILE_PTR, 64)])
+        assert self._bytes(state, 0xFE, 2) == b"ab"
+        assert self._bytes(state, 0, 3) == b"c\n\0"
 
     def test_getline_symbolic_input(self):
         state = self._stdin_state(claripy.BVS("line", 8 * 8))
