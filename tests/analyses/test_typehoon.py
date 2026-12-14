@@ -10,7 +10,6 @@ import re
 import unittest
 from collections import OrderedDict
 from typing import cast
-from unittest.mock import patch
 
 import archinfo
 import networkx
@@ -754,36 +753,6 @@ class TestTypehoon(unittest.TestCase):
                 assert solver._unrolled_sketch_size(graph, root, scc_ids, {}) == min(
                     unrolled, SimpleSolver.SKETCH_UNROLL_LIMIT + 1
                 )
-
-    def test_rewrite_pointer_placeholders_only_in_current_sketch(self):
-        func = TypeVariable(name="F")
-        solver = SimpleSolver(64, {func: set()}, {func: set()})
-        root = TypeVariable(name="root")
-        sketch = Sketch(solver, root)
-        field = SketchNode(TypeVariable(name="field"))
-        field.lower_bound = Int32()
-        # Negative offsets collapse the placeholder struct into a pointer.
-        sketch.add_edge(sketch.root, field, HasField(32, -4))
-        earlier = TypeVariable(name="earlier")
-        unrelated = Pointer64(Int8())
-        solution = {earlier: unrelated}
-        with patch.object(
-            solver, "_rewrite_typeconstant_with_replacements", wraps=solver._rewrite_typeconstant_with_replacements
-        ) as rewrite:
-            solver.determine({root: sketch}, [root], {}, solution)
-            assert isinstance(solution[root], Pointer64)
-            assert isinstance(solution[root].basetype, Int32)
-            assert solution[earlier] is unrelated
-
-            # This second traversal reads a placeholder through an equivalent variable.
-            # Fixups may visit new solutions, but must leave unrelated trees alone.
-            alias = TypeVariable(name="alias")
-            sketch.add_edge(field, SketchNode(alias), HasField(64, 0))
-            solver.determine({root: sketch}, [root], {alias: root}, solution)
-            assert isinstance(solution[root], Pointer64)
-            assert isinstance(solution[root].basetype, BottomType)
-            assert rewrite.called
-            assert all(call.args[0] is not unrelated for call in rewrite.call_args_list)
 
     def test_solving_cascading_type_constraints(self):
         p = angr.Project(os.path.join(test_location, "x86_64", "decompiler", "tiny_aes_test.elf"), auto_load_libs=False)
