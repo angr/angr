@@ -324,7 +324,7 @@ class TestVMDeobfuscationDriverPhases(unittest.TestCase):
             "remove_segment_selector_vex_inst",
             DECOMPILATION,
         )
-        assert trace.digest() == "0bebfe72a93c3d75"
+        assert trace.digest() == "47bdd6096af337bc"
         assert "calls_as_rets" in trace.files
         assert analysis.function is None
 
@@ -355,7 +355,7 @@ class TestVMDeobfuscationDriverPhases(unittest.TestCase):
             "run_pre_decompilation_vex_simplifications",
             DECOMPILATION,
         )
-        assert trace.digest() == "0fa091c51df817be"
+        assert trace.digest() == "02a98bd3ec164666"
 
     def test_loop_head_run(self):
         trace, _ = _trace(symbolize_loop_heads=True)
@@ -370,7 +370,7 @@ class TestVMDeobfuscationDriverPhases(unittest.TestCase):
             "remove_segment_selector_vex_inst",
             DECOMPILATION,
         )
-        assert trace.digest() == "d9918cc41bac9b7a"
+        assert trace.digest() == "44b6ddf1a65e8bbd"
 
     def test_resumed_run(self):
         trace, _ = _trace(resume_symbolizer_checkpoint=True)
@@ -383,7 +383,7 @@ class TestVMDeobfuscationDriverPhases(unittest.TestCase):
             "remove_segment_selector_vex_inst",
             DECOMPILATION,
         )
-        assert trace.digest() == "3c098c60fce6886b"
+        assert trace.digest() == "d141041344cc5878"
 
     def _phases(self, **kwargs):
         calls = []
@@ -432,7 +432,7 @@ class TestVMDeobfuscationDriverPhases(unittest.TestCase):
         assert files == []
         assert "artifacts" not in attrs
         # the run is the run of the constructor
-        assert trace.digest() == "0bebfe72a93c3d75"
+        assert trace.digest() == "47bdd6096af337bc"
         assert "calls_as_rets" in trace.files
         with self.assertRaisesRegex(AngrAnalysisError, "only be called once"):
             analysis.run()

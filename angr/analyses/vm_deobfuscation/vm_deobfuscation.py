@@ -49,6 +49,7 @@ from angr.analyses.vm_deobfuscation.vex_tmps import (
     join_irsb_chain,
     join_irsbs,
 )
+from angr.calling_conventions import SimRegArg
 from angr.code_location import CodeLocation, ExternalCodeLocation
 from angr.engines.failure import SimEngineFailure
 from angr.engines.hook import HooksMixin
@@ -60,7 +61,15 @@ from angr.engines.vex import HeavyResilienceMixin, SimInspectMixin, SuperFastpat
 from angr.engines.vex.data_sensitive import DataSensitiveRdTmp, DataSensitiveU32, DataSensitiveU64, is_same_ip_branch
 from angr.engines.vm_deobfuscation import VMHeavyMixin, VMPointerTrackingMixin, VMStateStorageMixin
 from angr.engines.vm_deobfuscation.state_options import VM_RUN_STATE_OPTIONS, vm_deobfuscation_state_options
-from angr.errors import AngrAnalysisError, AngrRuntimeError, SimMemoryMissingError, SimSolverError, SimValueError
+from angr.errors import (
+    AngrAnalysisError,
+    AngrRuntimeError,
+    SimEngineError,
+    SimMemoryError,
+    SimMemoryMissingError,
+    SimSolverError,
+    SimValueError,
+)
 from angr.knowledge_plugins import Function
 from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.knowledge_plugins.key_definitions import atoms
@@ -926,6 +935,43 @@ def logtime(func):
     return timed_func
 
 
+def reads_reg_after(project, addr: int, offset: int, size: int, max_blocks: int = 16) -> bool:
+    """
+    Check if native code that starts at `addr` may read a register before it writes the whole register. We answer
+    True for code that we do not follow, such as calls, rets, and indirect jumps.
+    """
+    todo, seen = [addr], set()
+    while todo:
+        block_addr = todo.pop()
+        if block_addr in seen:
+            continue
+        if len(seen) >= max_blocks:
+            return True
+        seen.add(block_addr)
+        try:
+            irsb = project.factory.block(block_addr).vex
+        except (SimEngineError, SimMemoryError):
+            return True
+        written = False
+        for stmt in irsb.statements:
+            for expr in stmt.expressions:
+                if isinstance(expr, pyvex.expr.Get) and expr.offset < offset + size:
+                    if expr.offset + expr.result_size(irsb.tyenv) // project.arch.byte_width > offset:
+                        return True
+            if isinstance(stmt, pyvex.stmt.Exit) and stmt.jumpkind == "Ijk_Boring":
+                todo.append(stmt.dst.value)
+            elif isinstance(stmt, pyvex.stmt.Put) and stmt.offset == offset:
+                if stmt.data.result_size(irsb.tyenv) // project.arch.byte_width >= size:
+                    written = True
+                    break
+        if written:
+            continue
+        if irsb.jumpkind != "Ijk_Boring" or not isinstance(irsb.next, pyvex.expr.Const):
+            return True
+        todo.append(irsb.next.con.value)
+    return False
+
+
 def mark_return_endpoints(func, addrs) -> None:
     """
     Mark the nodes at `addrs` that have no successors as return endpoints of a devirtualized function, so that
@@ -1373,6 +1419,7 @@ class VMDeobfuscation(Analysis):
             decomp_main_func_prototype=decomp_main_func_prototype,
             allow_global_dead_ass_elim=allow_global_dead_ass_elim,
             ail_propagator_init_values=ail_propagator_init_values,
+            native_cfg=cfg_fast_graph,
         )
 
     def _phase_setup(
@@ -2170,6 +2217,7 @@ class VMDeobfuscation(Analysis):
         decomp_main_func_prototype,
         allow_global_dead_ass_elim,
         ail_propagator_init_values,
+        native_cfg=None,
     ):
         """
         Decompile the devirtualized function.
@@ -2195,6 +2243,7 @@ class VMDeobfuscation(Analysis):
             calls_as_rets=calls_as_rets,
             allow_global_dead_ass_elim=allow_global_dead_ass_elim,
             ail_propagator_init_values=ail_propagator_init_values,
+            native_cfg=native_cfg,
         )
 
         self.draw_graph(new_cfg, self.artifacts.path("final_result_enc_addr.svg"))
@@ -2859,6 +2908,7 @@ class VMDeobfuscation(Analysis):
         "semantically_same_branch_points",
         "updated_block_id_map",
         "existing_vpc_values",
+        "joined_chain_tails",
         "composite_vpc_values",
         "composite_vpc_by_pair",
         "composite_vpc_owners",
@@ -2987,7 +3037,12 @@ class VMDeobfuscation(Analysis):
         calls_as_rets=None,
         allow_global_dead_ass_elim=False,
         ail_propagator_init_values=None,
+        native_cfg=None,
     ):
+        """
+        :param native_cfg:  A CFG of the binary, whose call sites of the protected function tell if the function returns
+                            a value.
+        """
         calls_as_rets = calls_as_rets if calls_as_rets is not None else {}
         decomp_function_addresses = decomp_function_addresses if decomp_function_addresses is not None else {}
         decomp_function_prototypes = decomp_function_prototypes if decomp_function_prototypes is not None else {}
@@ -3214,7 +3269,9 @@ class VMDeobfuscation(Analysis):
                     decomp_function_addresses=decomp_function_addresses,
                     calls_as_rets=calls_as_rets,
                 )
-                if succ.block_id in end_node_block_ids and self._is_native_ret(succ):
+                if succ.block_id in end_node_block_ids and self._is_native_ret(
+                    succ, vm_context(self.project).joined_chain_tails
+                ):
                     native_ret_addrs.add(new_succ.addr)
                 VM_1_func.transit_to(new_cur_node, new_succ)
 
@@ -3226,6 +3283,8 @@ class VMDeobfuscation(Analysis):
                 if len(list(VM_1_func.transition_graph.predecessors(node))) > 0:
                     VM_1_func.mark_ret_site(next(iter(VM_1_func.transition_graph.predecessors(node))))
 
+        if native_ret_addrs and self._native_callers_ignore_return_value(native_cfg):
+            native_ret_addrs = set()
         mark_return_endpoints(VM_1_func, native_ret_addrs)
         l.info(
             "VM_1: return endpoints %s; other end nodes %s",
@@ -3394,15 +3453,46 @@ class VMDeobfuscation(Analysis):
                 return stmt, stmt_idx
         return None, None
 
+    def _native_callers_ignore_return_value(self, native_cfg) -> bool:
+        """
+        Check if the protected function has native call sites in `native_cfg` and none of them uses the return register.
+
+        The deobfuscation folds the code that writes the return register at the exit of the VM. A leftover, such as the
+        result of a stack cookie check or the VPC that the exit handler stores back, becomes a constant, and the body of
+        the devirtualized function no longer shows that the value is a leftover. Only the callers tell.
+        """
+        model = getattr(native_cfg, "model", None)
+        ret_loc = self.project.factory.cc().RETURN_VAL
+        if model is None or not isinstance(ret_loc, SimRegArg):
+            return False
+        node = model.get_any_node(self.start_addr)
+        if node is None:
+            return False
+        call_sites = [
+            src
+            for src, _, data in model.graph.in_edges(node, data=True)
+            if data.get("jumpkind") == "Ijk_Call" and not src.is_simprocedure and src.size
+        ]
+        if not call_sites:
+            return False
+        project = getattr(native_cfg, "project", None) or self.project
+        offset, size = project.arch.registers[ret_loc.reg_name]
+        uses = [reads_reg_after(project, src.addr + src.size, offset, size) for src in call_sites]
+        l.info("VM_1: return value uses at the native call sites of %#x: %s", self.start_addr, uses)
+        return not any(uses)
+
     @staticmethod
-    def _is_native_ret(node) -> bool:
+    def _is_native_ret(node, joined_chain_tails=None) -> bool:
         """
         Check whether an end node is a ret of the native code of the protected function.
         A VM handler, which is a block with a VPC, leaves the VM instead of returning. So does a block that is cut off
         at a VM exit.
+        A node that joining built from several blocks ends with the jump of its last block, so we check the VPC of the
+        last block.
         """
         irsb = getattr(node, "irsb", None)
-        return irsb is not None and irsb.jumpkind == "Ijk_Ret" and getattr(node.block_id, "vm_vpc", None) is None
+        block_id = (joined_chain_tails or {}).get(node.block_id, node.block_id)
+        return irsb is not None and irsb.jumpkind == "Ijk_Ret" and getattr(block_id, "vm_vpc", None) is None
 
     @staticmethod
     def _drop_lock_retry_successors(node, successors):
@@ -4149,6 +4239,10 @@ class VMDeobfuscation(Analysis):
         l.debug("Done")
         return new_model
 
+    def _joined_chain_tails(self) -> dict:
+        # an analysis without a project does not record the last blocks of joined nodes
+        return vm_context(self.project).joined_chain_tails if self.project is not None else {}
+
     def _join_chain(self, new_model, cfg, node, skip_call_ret):
         """
         Join a node with its successors repeatedly, like `_join_with_successor`, and concatenate the IRSBs once.
@@ -4157,6 +4251,8 @@ class VMDeobfuscation(Analysis):
             return
         pieces, locs = [node.irsb], [(node.addr, node.block_id)]
         jumpkind = node.irsb.jumpkind
+        tails = self._joined_chain_tails()
+        tail = None
         while len(list(new_model.graph.successors(node))) == 1:
             if skip_call_ret and jumpkind in ["Ijk_Call", "Ijk_Ret"]:
                 break
@@ -4166,6 +4262,7 @@ class VMDeobfuscation(Analysis):
             pieces.append(succ.irsb)
             locs.append((succ.addr, succ.block_id))
             jumpkind = succ.irsb.jumpkind
+            tail = tails.pop(succ.block_id, succ.block_id)
             self._note_change(node)
             for succ_of_succ in new_model.graph.successors(succ):
                 edge_data = cfg.graph.get_edge_data(node, succ)
@@ -4173,6 +4270,7 @@ class VMDeobfuscation(Analysis):
             new_model.graph.remove_node(succ)
         if len(pieces) == 1:
             return
+        tails[node.block_id] = tail
         new_stmts, new_types_list, new_next = join_irsb_chain(pieces, locs)
         node.irsb = pyvex.IRSB.empty_block(
             node.irsb.arch,
@@ -4200,6 +4298,8 @@ class VMDeobfuscation(Analysis):
         new_stmts, new_types_list, new_next = join_irsbs(
             node.irsb, succ.irsb, (node.addr, node.block_id), (succ.addr, succ.block_id)
         )
+        tails = self._joined_chain_tails()
+        tails[node.block_id] = tails.pop(succ.block_id, succ.block_id)
 
         node.irsb = pyvex.IRSB.empty_block(
             node.irsb.arch,

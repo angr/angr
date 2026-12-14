@@ -109,6 +109,8 @@ class VMDeobfuscationContext:
     # value sets of the address expressions of bounded loads, by their variable-renamed form
     vm_bounded_load_memo: dict = field(default_factory=dict)
     vm_call_by_ret_callees: dict = field(default_factory=dict)
+    # A dict of the block IDs of joined nodes -> the block IDs of the last blocks that joining appended to them
+    joined_chain_tails: dict = field(default_factory=dict)
     vm_ambiguous_successor_blocks: list = field(default_factory=list)
 
     def set_kb(self, kb):

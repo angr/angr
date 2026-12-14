@@ -4,8 +4,11 @@ import gzip
 import json
 import os
 import tempfile
+from io import BytesIO
+from types import SimpleNamespace
 from unittest import TestCase, main
 
+import networkx
 import pyvex
 
 import angr
@@ -13,7 +16,7 @@ from angr.analyses.calling_convention.fact_collector import FactCollector
 from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.analyses.vm_deobfuscation.deobf_reader import load_decompilation_input, project_options_from_dump, read_dump
 from angr.analyses.vm_deobfuscation.deobf_writer import dump_decompilation_input
-from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation, mark_return_endpoints
+from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation, mark_return_endpoints, reads_reg_after
 from angr.engines.vm_deobfuscation.context import vm_context
 from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.knowledge_plugins.functions.function import Function
@@ -89,6 +92,76 @@ class TestVMReturnEndpoints(TestCase):
         assert not VMDeobfuscation._is_native_ret(node(0x4F1000))
         jmp = pyvex.lift(bytes.fromhex("eb00"), A, project.arch)
         assert not VMDeobfuscation._is_native_ret(node(None, jmp))
+
+    def test_native_ret_joined_into_vm_handler(self):
+        # VMDeobfuscation joins the native epilogue after a VM exit into the VM handler that exits the VM
+        project = angr.Project(BINARY, auto_load_libs=False)
+        model = project.kb.cfgs.new_model("t")
+        analysis = VMDeobfuscation.__new__(VMDeobfuscation)
+        analysis.project = project
+        analysis._note_change = lambda node: None
+        for join in (VMDeobfuscation._join_chain, VMDeobfuscation._join_with_successor):
+            vm_context(project).joined_chain_tails.clear()
+            handler_irsb = pyvex.lift(bytes.fromhex("4883c408"), A, project.arch)
+            handler_irsb.next = pyvex.expr.Const(pyvex.const.U64(A + 0x10000))
+            handler = VMCFGENode(
+                A, handler_irsb.size, model, irsb=handler_irsb, block_id=BlockID.new(A, (), "normal", 0x4F1000)
+            )
+            epilogue_irsb = pyvex.lift(RET0, A + 0x10000, project.arch)
+            epilogue = VMCFGENode(
+                A + 0x10000,
+                epilogue_irsb.size,
+                model,
+                irsb=epilogue_irsb,
+                block_id=BlockID.new(A + 0x10000, (), "normal", None),
+            )
+            cfg = SimpleNamespace(graph=networkx.DiGraph())
+            cfg.graph.add_edge(handler, epilogue, jumpkind="Ijk_Boring")
+            join(analysis, cfg, cfg, handler, False)
+            assert list(cfg.graph.nodes) == [handler]
+            assert handler.irsb.jumpkind == "Ijk_Ret"
+            assert VMDeobfuscation._is_native_ret(handler, vm_context(project).joined_chain_tails)
+
+    @staticmethod
+    def _native_caller(after_call: bytes):
+        # call 0x20 / <after_call> / ... / 0x20: mov eax, 1; ret
+        code = bytes.fromhex("e81b000000") + after_call
+        code = code.ljust(0x20, b"\x90") + bytes.fromhex("b801000000c3")
+        project = angr.Project(
+            BytesIO(code),
+            main_opts={"backend": "blob", "arch": "amd64", "base_addr": 0x400000, "entry_point": 0x400000},
+        )
+        cfg = project.analyses.CFGFast(normalize=True)
+        analysis = VMDeobfuscation.__new__(VMDeobfuscation)
+        analysis.project = project
+        analysis.start_addr = 0x400020
+        return analysis, cfg
+
+    def test_native_callers_ignore_return_value(self):
+        # Tigress: main stores 0 over the leftover of the VM exit after `call SECRET`
+        analysis, cfg = self._native_caller(bytes.fromhex("b800000000c3"))
+        assert analysis._native_callers_ignore_return_value(cfg)
+        assert not analysis._native_callers_ignore_return_value(None)
+        analysis.start_addr = 0x400000
+        assert not analysis._native_callers_ignore_return_value(cfg)
+
+    def test_native_callers_use_return_value(self):
+        # test eax, eax / je +0 / xor eax, eax / ret
+        analysis, cfg = self._native_caller(bytes.fromhex("85c0740031c0c3"))
+        assert not analysis._native_callers_ignore_return_value(cfg)
+        # a caller that returns right after the call passes the value on
+        analysis, cfg = self._native_caller(bytes.fromhex("c3"))
+        assert not analysis._native_callers_ignore_return_value(cfg)
+
+    def test_reads_reg_after(self):
+        analysis, _ = self._native_caller(bytes.fromhex("b001" + "85c0" + "c3"))
+        rax = analysis.project.arch.registers["rax"]
+        # mov al, 1 leaves the upper bytes of rax, which test eax, eax reads
+        assert reads_reg_after(analysis.project, 0x400005, *rax)
+        # je 0x40000d / mov eax, 0 / ret / 0x40000d: test eax, eax / ret
+        analysis, _ = self._native_caller(bytes.fromhex("7406b800000000c385c0c3"))
+        assert reads_reg_after(analysis.project, 0x400005, *rax)
+        assert not reads_reg_after(analysis.project, 0x400007, *rax)
 
     def test_dump_round_trips_endpoints(self):
         assert self._round_trip(old_format=False, exclude={A + 0x20000}) == [A + 0x10000]
