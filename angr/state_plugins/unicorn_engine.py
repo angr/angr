@@ -186,15 +186,6 @@ _unicorn_tls = threading.local()
 _unicorn_tls.uc = None
 
 
-# unicornlib resolves the API of unicorn when it is imported
-if unicornlib.available:
-    l.info("native plugin is enabled")
-    _UC_NATIVE = unicornlib
-else:
-    _UC_NATIVE = None
-    unicorn = None
-
-
 class Unicorn(SimStatePlugin, SupportsMerge):
     """
     setup the unicorn engine for a state
@@ -837,7 +828,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         handle_symb_addrs = options.UNICORN_HANDLE_SYMBOLIC_ADDRESSES in self.state.options
         handle_symb_conds = options.UNICORN_HANDLE_SYMBOLIC_CONDITIONS in self.state.options
         handle_symbolic_syscalls = options.UNICORN_HANDLE_SYMBOLIC_SYSCALLS in self.state.options
-        self._uc_state = _UC_NATIVE.State(
+        self._uc_state = unicornlib.State(
             self.uc._uch.value,
             self.cache_key,
             simos_val,

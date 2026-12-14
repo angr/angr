@@ -7,13 +7,11 @@ import logging
 import archinfo
 
 import angr
-from angr import claripy
+from angr import claripy, unicornlib
 from angr import sim_options as o
 from angr.errors import SimIRSBError, SimIRSBNoDecodeError, SimValueError
 from angr.misc.ux import once
 from angr.state_plugins.inspect import BP_AFTER, BP_BEFORE
-from angr.state_plugins.unicorn_engine import _UC_NATIVE
-from angr.state_plugins.unicorn_engine import unicorn as uc_module
 from angr.unicornlib import StopReason
 from angr.utils.constants import DEFAULT_STATEMENT
 
@@ -73,7 +71,7 @@ class SimEngineUnicorn(SuccessorsEngine):
             l.debug("Unicorn-engine is not enabled.")
             return False
 
-        if uc_module is None or _UC_NATIVE is None:
+        if not unicornlib.available:
             if once("unicorn_install_warning"):
                 l.error(
                     "You are attempting to use unicorn engine support even though it or the angr native layer "
