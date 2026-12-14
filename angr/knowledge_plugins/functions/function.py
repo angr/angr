@@ -834,6 +834,39 @@ class Function(Serializable):
     def _predecessors_of(self, node: CodeNode) -> list[CodeNode]:
         return self._node_objs_of(self._graph.predecessors(self._node_index(node)))
 
+    def first_non_block_successor(self, node: CodeNode) -> CodeNode | None:
+        """First function, hook or syscall successor in transition graph order."""
+        if not isinstance(self.addr, int):
+            return next(
+                (s for s in self.transition_graph.successors(node) if isinstance(s, (FuncNode, HookNode))), None
+            )
+        idx = self._find_node(node)
+        if idx is None or not self._graph.contains_node(idx):
+            return None
+        target = self._graph.first_non_block_successor(idx)
+        return self._node_obj(target) if target is not None else None
+
+    def local_successors(self, node: CodeNode) -> list[tuple[CodeNode, str]]:
+        """Successors and edge kinds in the local graph, in traversal order."""
+        if not isinstance(self.addr, int):
+            return [(dst, data["type"]) for _, dst, data in self.graph.out_edges(node, data=True)]
+        idx = self._find_node(node)
+        if idx is None:
+            return []
+        return [(self._node_obj(dst), _EDGE_KIND_NAMES[kind]) for dst, kind in self._graph.local_successors(idx)]
+
+    def local_predecessors(self, node: CodeNode) -> list[CodeNode]:
+        """Predecessors in the local graph, in traversal order."""
+        if not isinstance(self.addr, int):
+            return list(self.graph.predecessors(node))
+        idx = self._find_node(node)
+        return [] if idx is None else self._node_objs_of(self._graph.local_predecessors(idx))
+
+    def local_rpo_dependencies(self, targets: set[int]) -> Iterator[tuple[CodeNode, list[CodeNode]]]:
+        """Nodes and their earlier predecessors needed for one reverse-postorder pass to the target addresses."""
+        for idx, preds in self._graph.local_rpo_dependencies(list(targets)):
+            yield self._node_obj(idx), self._node_objs_of(preds)
+
     def transition_out_edges(self, node: CodeNode) -> list[tuple[CodeNode, Mapping[str, Any]]]:
         """
         (successor, edge data) pairs of a node, in the order of ``transition_graph.out_edges(node, data=True)``,
