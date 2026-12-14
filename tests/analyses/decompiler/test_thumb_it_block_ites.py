@@ -31,7 +31,9 @@ class TestThumbITBlockITEs(unittest.TestCase):
     def test_both_arms_modify_register(self):
         # usart_set_databits in libopencm3: cmp r1, #8; ite eq; biceq r3, #0x1000; orrne r3, #0x1000; str r3, [r0, #12]
         text = decompile(SDRAM, 0x8000D0D)
-        assert "a1 == 8 ? a0->field_c & 0xffffefff : a0->field_c | 0x1000" in text.replace("(unsigned int)", "")
+        text = text.replace("(unsigned int)", "")
+        assert re.search(r"if \(a1 == 8\)\s+a0->field_c = a0->field_c & 0xffffefff;\s+else", text) is not None
+        assert "a0->field_c = a0->field_c | 0x1000;" in text
 
     def test_both_arms_load_constant(self):
         # dwc_poll in libopencm3: cmp r0, #0; ite eq; moveq.w r0, #0x84000000; movne.w r0, #0x88000000
