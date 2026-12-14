@@ -18,15 +18,17 @@ from angr.__main__ import main
 from angr.analyses.decompiler.decompilation_cache import DecompilationCache
 from angr.analyses.decompiler.movfuscator import decompiler as mov
 from angr.analyses.decompiler.movfuscator.libc import Event
-from angr.analyses.decompiler.movfuscator.lifter import Branch, Program
-from angr.analyses.decompiler.movfuscator.values import Expr
+from angr.analyses.decompiler.movfuscator.lifter import Branch, Operand, Program
+from angr.analyses.decompiler.movfuscator.tables import Unsupported
+from angr.analyses.decompiler.movfuscator.values import Expr, lookup, part
+from angr.analyses.decompiler.movfuscator.values import binary as binop
 from angr.analyses.decompiler.printf_format import parse_format
 from angr.analyses.decompiler.structured_codegen.c import CStructuredCodeGenerator
 from angr.analyses.decompiler.structurer_nodes import LoopNode
 from angr.enums import Flavors
 from angr.errors import AngrDecompilationComplexityError
 
-from .test_movfuscator import _fixture
+from .test_movfuscator import Calls, _byte, _eq, _fixture
 
 MOMO = Path(__file__).resolve().parents[4] / "angr-examples/examples/0ctf_momo_3/momo"
 FAUXWARE = Path(__file__).resolve().parents[4] / "binaries/tests/i386/fauxware"
@@ -47,7 +49,7 @@ def _project(base=0x340000, expected=65):
 
 
 def _render(monkeypatch, *body):
-    p = angr.load_shellcode(b"\xc3", arch="x86")
+    p, _, _ = _project()
     monkeypatch.setattr(mov, "lift_entry", lambda *_args, **_kwargs: Program(body, frozenset()))
     result = p.analyses.MovfuscatorDecompiler()
     assert result.text, result.reason
@@ -152,11 +154,10 @@ def _format_event(addr, fmt, *args):
 
 
 def test_native_integer_formats(monkeypatch, tmp_path):
-    result = _render(
-        monkeypatch,
-        _format_event(1, "%.4d %#o %hhd %hu %.0u\n", 9, 10, 255, 65537, 0),
-        Event(2, "exit", 0),
-    )
+    calls = Calls()
+    calls("printf", b"%.4d %#o %hhd %hu %.0u\n", 9, 10, 255, 65537, 0)
+    calls("exit", 0)
+    result = _render(monkeypatch, *calls.events)
     assert result.text and "%.4d %#o %hhd %hu %.0u" in result.text
     run = _compile(tmp_path, result.text)
     assert run().stdout == b"0009 012 -1 1 \n"
@@ -186,19 +187,17 @@ def test_signed_constants_percent_and_output_loop(monkeypatch, tmp_path):
 
 
 def test_short_read_guard_and_literal_prompts(monkeypatch, tmp_path):
+    calls = Calls()
+    calls("printf", b"Username: ")
+    calls("read", 0, calls.buf, 4)
+    calls("read", 0, calls.buf + 16, 1)
+    fd = calls("open", calls.buf, 0)
+    calls("read", fd, calls.buf + 32, 4)
+    result_code = calls("strcmp", calls.buf + 32, b"abc")
     result = _render(
         monkeypatch,
-        Event(1, "printf", "Username: "),
-        Event(2, "read", "chunk", (0, 4)),
-        Event(3, "read", "chunk_2", (0, 1)),
-        Event(4, "open", "file", Expr("cstring", "chunk")),
-        Event(5, "read", "file_data", (Expr("file", "file"), 4)),
-        Branch(
-            6,
-            Expr("==", Expr("strcmp", Expr("partial_string", "file_data", 4), b"abc"), 0),
-            (Event(7, "exit", 0),),
-            (Event(8, "exit", 1),),
-        ),
+        *calls.events,
+        Branch(6, _eq(result_code), (Event(7, "exit", 0),), (Event(8, "exit", 1),)),
     )
     assert result.text is not None
     assert "open(username, 0)" in result.text
@@ -234,11 +233,20 @@ def test_binary_prefix_and_high_bytes(monkeypatch, tmp_path):
         assert run(data).returncode == expected
 
 
-@pytest.mark.skipif(not MOMO.is_file(), reason="angr-examples corpus unavailable")
-def test_momo_native_decompiler():
-    project = angr.Project(MOMO, auto_load_libs=False)
-    cfg = project.analyses.CFGFast(normalize=True)
-    func = cfg.functions[project.entry]
+@pytest.mark.parametrize(
+    "binary",
+    [None, pytest.param(MOMO, marks=pytest.mark.skipif(not MOMO.is_file(), reason="angr-examples corpus unavailable"))],
+)
+def test_native_decompiler_and_cache(binary):
+    if binary is None:
+        project, _, _ = _project()
+        cfg = None
+        func = project.kb.functions.function(addr=project.entry, create=True, name="_start")
+    else:
+        project = angr.Project(binary, auto_load_libs=False)
+        cfg = project.analyses.CFGFast(normalize=True)
+        func = cfg.functions[project.entry]
+    assert func is not None
     name, proto = func.name, func.prototype
     decompile = project.analyses[angr.analyses.Decompiler].prep(fail_fast=True)
     result = decompile(func, cfg=cfg, options=[("display_notes", False)])
@@ -254,9 +262,12 @@ def test_momo_native_decompiler():
     assert saved.codegen.text == result.codegen.text and "movfuscator" in saved.notes
     saved.codegen.regenerate_text()
     assert saved.codegen.text == result.codegen.text
-    assert "password[strlen(password) - 1] = 0;" in result.codegen.text
-    assert 'strcmp(password, "0ctf{m0V_I5_tUr1N9_c0P1Et3!}")' in result.codegen.text
-    assert "return argc;" in result.codegen.text
+    if binary is None:
+        assert "line[1] == 'A'" in result.codegen.text
+    else:
+        assert "password[strlen(password) - 1] = 0;" in result.codegen.text
+        assert 'strcmp(password, "0ctf{m0V_I5_tUr1N9_c0P1Et3!}")' in result.codegen.text
+        assert "return argc;" in result.codegen.text
     with pytest.raises(AngrDecompilationComplexityError, match="max_ail_statements"):
         decompile(func, cfg=cfg, options=[("max_ail_statements", 1)])
 
@@ -278,6 +289,20 @@ def test_regular_i386_cli():
     strict = _cli(FAUXWARE, "--movfuscator", check=False)
     assert strict.returncode == 1 and "MOVfuscator recovery failed" in strict.stderr
     assert not strict.stdout.strip()
+
+
+def test_strict_cli_needs_no_cfg(monkeypatch, capsys):
+    project, _, _ = _project()
+    monkeypatch.setattr(angr, "Project", lambda *_, **__: project)
+    args = ["angr", "decompile", "synthetic-mov", "--no-colors"]
+    monkeypatch.setattr(sys, "argv", [*args, "--movfuscator"])
+    main()
+    assert capsys.readouterr().out == project.analyses.MovfuscatorDecompiler().text
+    assert not project.kb.functions
+    monkeypatch.setattr(sys, "argv", [*args, "--movfuscator-budget", "2"])
+    with pytest.raises(SystemExit, match="instruction budget"):
+        main()
+    assert not capsys.readouterr().out
 
 
 @pytest.mark.skipif(not MOMO.is_file(), reason="angr-examples corpus unavailable")
@@ -318,13 +343,11 @@ def test_stripped_variants(tmp_path, options):
 
 
 def test_eof_and_sliced_input(monkeypatch, tmp_path):
-    value = Expr("getc", "char")
-    result = _render(
-        monkeypatch,
-        Event(10, "getchar", "char"),
-        _format_event(11, "0x%02x\n", Expr("part", value, (0, 1))),
-        Event(12, "exit", Expr("==", value, 0xFFFFFFFF)),
-    )
+    calls = Calls()
+    value = calls("getchar")
+    calls("printf", b"0x%02x\n", part(value, 0, 1))
+    calls("exit", Expr("==", value, 0xFFFFFFFF))
+    result = _render(monkeypatch, *calls.events)
     assert result.text is not None and "ch & 0xff" in result.text and "ch == -1" in result.text
     run = _compile(tmp_path, result.text)
     for data, text, code in ((b"", b"0xff\n", 1), (b"\xff", b"0xff\n", 0), (b"A", b"0x41\n", 0)):
@@ -332,11 +355,102 @@ def test_eof_and_sliced_input(monkeypatch, tmp_path):
         assert (completed.stdout, completed.returncode) == (text, code)
 
 
+def test_trim_and_match_whole_line(monkeypatch, tmp_path):
+    calls = Calls()
+    calls("printf", b"Enter a tag: ")
+    line = calls("fgets", calls.buf, 8, 0x4000)
+    assert isinstance(line, int)
+    length = calls("strlen", line)
+    calls.state.regs["eax"] = binop("+", length, line - 1)
+    dst = Operand(1, base="eax")
+    trim = calls.state.write(dst, 0, 3)
+    assert trim == Event(3, "trim", "line")
+    calls.events.append(trim)
+    with pytest.raises(Unsupported, match="mismatched"):
+        calls.state.write(dst, 0, 4)
+    # The byte checks and the length must refer to the same version of the buffer.
+    length = calls("strlen", line)
+    calls.state.regs["eax"] = binop("+", length, line - 1)
+    with pytest.raises(Unsupported, match="repeated"):
+        calls.state.write(dst, 0, 4)
+    tail = Event(8, "exit", Expr("argc", 0))
+    ok = (Event(6, "puts", b"yes"), tail)
+    bad = (Event(7, "puts", b"no"), tail)
+    match = Branch(5, Expr("==", length, 2), ok, bad)
+    a, b = (calls.state.mem.load(line + i, 1) for i in range(2))
+    check = _eq(binop("|", binop("^", a, ord("o")), binop("^", b, ord("k"))))
+    result = _render(monkeypatch, *calls.events, Branch(4, check, (match,), bad))
+    assert result.text and 'strcmp(tag, "ok")' in result.text and "tag[strlen(tag) - 1]" in result.text
+    assert result.text.count("return argc;") == 1
+    run = _compile(tmp_path, result.text)
+    for data in (b"ok\n", b"okay\n", b"ok", b"", b"\n"):
+        completed = run(data)
+        assert completed.stdout == b"Enter a tag: " + (b"yes\n" if data == b"ok\n" else b"no\n")
+        assert completed.returncode == 1
+
+
+def test_guarded_last_byte_and_early_return(monkeypatch, tmp_path):
+    calls = Calls()
+    size = calls("read", 0, calls.buf, 4)
+    guard = Expr("positive", size)
+    calls.state.mem.facts[guard] = 1
+    last = calls.state.mem.load(binop("+", size, calls.buf - 1), 1)
+    calls("printf", b"%d:%c\n", size, lookup("signed", last))
+    read, output = calls.events[0], calls.events[1]
+    done = Event(4, "exit", 0)
+    result = _render(monkeypatch, read, Branch(3, guard, (output, done), (done,)))
+    assert result.text and "chunk_size > 0" in result.text and "chunk[chunk_size - 1]" in result.text
+    run = _compile(tmp_path, result.text)
+    for data, expected in ((b"", b""), (b"A", b"1:A\n"), (b"abcde", b"4:d\n"), (b"\xff", b"1:\xff\n")):
+        assert run(data).stdout == expected
+
+
+def test_shared_tail_after_nested_guard(monkeypatch, tmp_path):
+    calls = Calls()
+    first = calls("getchar")
+    second = calls("getchar")
+    a, b = calls.events[0], calls.events[1]
+    tail = (Event(6, "puts", b"done"), Event(7, "exit", 0))
+    fail = (Event(5, "exit", 1),)
+    check = Branch(4, Expr("==", second, ord("!")), tail, fail)
+    result = _render(monkeypatch, a, Branch(3, Expr("==", first, ord("A")), (b, check), tail))
+    assert result.text and result.text.count('puts("done")') == 1
+    assert result.ail_graph is not None
+    _assert_graph(result.project, result.ail_graph)
+    run = _compile(tmp_path, result.text)
+    for data, expected in ((b"B", 0), (b"A", 1), (b"A!", 0)):
+        completed = run(data)
+        assert (completed.returncode, completed.stdout) == (expected, b"" if expected else b"done\n")
+
+
+def test_byte_ranges_and_coupled_inputs(monkeypatch, tmp_path):
+    calls = Calls()
+    calls("read", 0, calls.buf, 2)
+    a, b = _byte(0, "chunk"), _byte(1, "chunk")
+    done = Event(8, "exit", 0)
+    same = (Event(5, "puts", b"same"), done)
+    digit = (Event(6, "puts", b"digit"), done)
+    other = (Event(7, "puts", b"other"), done)
+    pair = _eq(binop("^", lookup("signed", a), lookup("signed", b)))
+    in_range = Expr("<", binop("-", a, ord("0")), 10)
+    result = _render(monkeypatch, *calls.events, Branch(2, pair, same, (Branch(3, in_range, digit, other),)))
+    assert result.text and "== chunk[1]" in result.text and "else if" in result.text
+    assert ">= '0'" in result.text and "<= '9'" in result.text
+    assert result.text.count("return 0;") == 1
+    run = _compile(tmp_path, result.text)
+    for data, expected in ((b"00", b"same"), (b"\xff\xff", b"same"), (b"90", b"digit"), (b":0", b"other")):
+        assert run(data).stdout == expected + b"\n"
+
+
 def test_unsupported_value_or_branch_does_not_publish_partial_text(monkeypatch):
     p = angr.load_shellcode(b"\xc3", arch="x86")
     for body in (
         (Event(10, "puts", b"first"), Event(11, "exit", Expr("unknown", 12))),
         (Event(10, "puts", b"first"),),
+        (Event(10, "exit", Expr("part", Expr("argc", 0), (4, 1))),),
+        (Event(10, "read", "chunk", (0, 0)), Event(11, "exit", 0)),
+        (Event(10, "read", "chunk", (0, 4)), Event(11, "exit", _byte(5, "chunk"))),
+        (Event(10, "puts", Expr("cstring", "unknown")), Event(11, "exit", 0)),
     ):
         monkeypatch.setattr(mov, "lift_entry", lambda *_, body=body, **_kw: Program(body, frozenset()))
         result = p.analyses.MovfuscatorDecompiler()

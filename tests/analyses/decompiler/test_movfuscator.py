@@ -12,11 +12,29 @@ import pytest
 from cle import ELF, Clemory
 
 from angr.analyses.decompiler.movfuscator.conditions import _conjunction, decision
-from angr.analyses.decompiler.movfuscator.libc import Event
-from angr.analyses.decompiler.movfuscator.lifter import Branch, Lifter, Operand, State, _jump_test
+from angr.analyses.decompiler.movfuscator.libc import Event, external_call
+from angr.analyses.decompiler.movfuscator.lifter import (
+    Branch,
+    Instruction,
+    Lifter,
+    Operand,
+    State,
+    _jump_test,
+    lift_entry,
+)
 from angr.analyses.decompiler.movfuscator.memory import Memory
 from angr.analyses.decompiler.movfuscator.tables import Tables, Unsupported
-from angr.analyses.decompiler.movfuscator.values import MASK, Expr, binary, combine, is_op, lookup, part, read_guard
+from angr.analyses.decompiler.movfuscator.values import (
+    MASK,
+    Expr,
+    binary,
+    combine,
+    invert,
+    is_op,
+    lookup,
+    part,
+    read_guard,
+)
 
 
 def _u32(value):
@@ -57,6 +75,38 @@ def test_rows_are_followed_and_fully_verified(name, op):
     assert invalid.operations[address, 4] is None
 
 
+@pytest.mark.parametrize(
+    ("op", "width", "data", "index", "expected"),
+    [
+        ("signed", 4, struct.pack("<256i", *range(128), *range(-128, 0)), 255, MASK),
+        ("sign", 4, struct.pack("<256I", *([0] * 128 + [1] * 128)), 128, 1),
+        ("invert", 2, struct.pack("<65536H", *range(65535, -1, -1)), 0xFF00, 255),
+        ("not", 4, struct.pack("<II", 1, 0), 1, 0),
+        ("not", 1, b"\x01\x00", 0, 1),
+        ("nonzero", 1, b"\0" + b"\x01" * 256, 255, 1),
+    ],
+    ids=["sign-extend", "sign-bit", "complement", "word-not", "byte-not", "nonzero"],
+)
+def test_unary_tables_protect_their_exact_extent(op, width, data, index, expected):
+    addr = 0x10000
+    image = Clemory(archinfo.ArchX86())
+    image.add_backer(addr, data)
+    tables = Tables(image)
+    tables.classify(addr, width)
+    tables.classify(addr, width)
+    tables.seal()
+    assert tables.operations[addr, width] == op
+    state = State(Memory(image, tables, ()))
+    state.regs["eax"] = index
+    operand = (
+        Operand(width, base="eax", disp=addr) if width == 1 else Operand(width, index="eax", scale=width, disp=addr)
+    )
+    assert state.read(operand) == expected
+    with pytest.raises(Unsupported, match="aliases"):
+        tables.check_store(addr + len(data) - 1, 1)
+    tables.check_store(addr + len(data), 1)
+
+
 def test_overlapping_addition_table_and_last_carry_entry():
     image = Clemory(archinfo.ArchX86())
     rows, address = 0x10000, 0x150000
@@ -87,7 +137,14 @@ def test_half_words_require_matching_carry(subtract):
 
     low = lane(0, int(subtract))
     high = lane(2, part(low, 2, 2))
-    assert combine([part(low, 0, 2), part(high, 0, 2)]) == binary("-" if subtract else "+", x, y)
+    result = binary("-" if subtract else "+", x, y)
+    assert combine([part(low, 0, 2), part(high, 0, 2)]) == result
+    # A four-byte nonzero reduction must use the same verified carry.
+    accumulator = 0
+    for word in (low, high):
+        for offset in (0, 1):
+            accumulator = lookup("nonzero", accumulator, part(word, offset, 1))
+    assert accumulator == binary("!=", result, 0)
     with pytest.raises(Unsupported, match="carry"):
         combine([part(low, 0, 2), part(lane(2, 0), 0, 2)])
 
@@ -132,6 +189,22 @@ def test_exact_comparison_needs_matching_length_and_same_failure_path():
         assert (yes, no, suffix) == (ok, bad, ())
     inner = Branch(3, Expr("==", Expr("length", "line"), 1), ok, (Event(5, "exit", 2),))
     assert decision(Branch(4, comparison, (inner,), bad))[1] == (inner,)
+
+
+def test_zero_reduction_requires_all_four_lanes():
+    word = Expr("length", "line")
+    accumulator = 0
+    for i in range(4):
+        accumulator = lookup("nonzero", part(word, i, 1), accumulator)
+    assert accumulator == Expr("!=", word, 0)
+    with pytest.raises(Unsupported, match="accumulator"):
+        lookup("nonzero", _byte(0), 1)
+
+
+def test_selector_simplifies_over_the_complete_byte_domain():
+    byte = _byte(0)
+    test = Expr("choice", lookup("sign", byte), (binary("==", byte, 65), binary("==", byte, 193)))
+    assert _conjunction([test]) == [Expr("in", byte, b"A\xc1")]
 
 
 class R_386_COPY:
@@ -202,6 +275,55 @@ def _fixture(base, expected):
     return project, branch, ptrs
 
 
+class Calls:
+    """Model an i386 caller using the same stack and image as the MOV interpreter."""
+
+    def __init__(self):
+        project, _, _ = _fixture(0x340000, 65)
+        lifter = Lifter(project)
+        self.obj = lifter.obj
+        self.state = State(Memory(lifter.image, lifter.tables, lifter.writable))
+        self.sp = project.entry + 0x5100
+        self.buf = self.sp + 0x100
+        self.state.regs["esp"] = self.sp
+        self.state.stack_top = self.buf + 0x100
+        self.events = []
+        self.image = lifter.image
+        self.literal = self.sp + 0x300
+
+    def __call__(self, name, *args):
+        for i, arg in enumerate(args):
+            if isinstance(arg, bytes):
+                self.image.store(self.literal, arg + b"\0")
+                arg, self.literal = self.literal, self.literal + len(arg) + 1
+            self.state.mem.store(self.sp + 4 * i, 4, arg)
+        external_call(self.obj, self.state, len(self.events) + 1, name, self.events)
+        return self.state.regs["eax"]
+
+
+@pytest.mark.parametrize("fmt", [b"%n", b"%.4100s", b"%5000d", b"%f", b"%lld", b"%ls", b"%#d", b"%+u", b"%1234567d"])
+def test_unsupported_format_does_not_publish_a_call(fmt):
+    calls = Calls()
+    with pytest.raises(Unsupported, match="printf"):
+        calls("printf", fmt, 1)
+    assert not calls.events
+
+
+def test_terminated_and_partial_strings():
+    calls = Calls()
+    assert calls("strlen", b"hello") == 5
+    assert calls("strcmp", b"same", b"same") == 0
+    assert calls("printf", b"100%%") == 4
+    descriptor = calls("open", b"input", 0)
+    assert calls("read", descriptor, calls.buf, 8) == Expr("size", "file_data", 8)
+    with pytest.raises(Unsupported, match="uninitialized"):
+        calls("strlen", calls.buf)
+    with pytest.raises(Unsupported, match="input capacity"):
+        calls("read", 0, calls.buf, 0)
+    with pytest.raises(Unsupported, match="unknown library"):
+        calls("open", b"output", 1)
+
+
 def test_verified_return_through_signal_trampoline():
     # pylint: disable=protected-access
     base = 0x340000
@@ -219,15 +341,29 @@ def test_verified_return_through_signal_trampoline():
     image.store(msg, b"hi\0")
     lifter = Lifter(project)
     state = State(Memory(image, lifter.tables, lifter.writable))
-    state.handlers[11] = handler
     events = []
-    assert not lifter._fault(state, base, events, resume)
-    assert events == [Event(base, "puts", b"hi")]
-    assert state.regs["esp"] == stack + 4
+    # Register the trampoline using a separate signal-action record and stack.
+    action, sp = slots + 16, stack + 32
+    state.regs["esp"] = sp
+    for addr, value in ((action, handler), (sp, 11), (sp + 4, action), (sp + 8, 0)):
+        state.mem.store(addr, 4, value)
+    external_call(obj, state, base, "sigaction", events)
+    with pytest.raises(Unsupported, match="signal setup"):
+        external_call(obj, state, base, "sigaction", events)
+    assert not events
+    # A fault dispatches puts. Its verified return slot must be consumed
+    # before reaching the ordinary exit call.
+    state.regs["ebx"] = 0
+    lifter.code[base] = Instruction(resume, "mov", (Operand(4, reg="eax"), Operand(4, base="ebx")))
+    lifter.code[resume] = Instruction(resume + 5, "call", (Operand(4, imm=obj.plt["exit"]),))
+    assert lifter._path(state, base) == (Event(base, "puts", b"hi"), Event(resume, "exit", msg))
+    assert state.regs["esp"] == stack + 4 and lifter.handlers == {handler}
     state.mem.store(stack, 4, resume + 1)
     with pytest.raises(Unsupported, match="return address"):
-        lifter._fault(state, base, events, resume)
-    assert len(events) == 1
+        lifter._path(state, base)
+    image.store(handler, b"\x90")
+    with pytest.raises(Unsupported, match="unknown fault handler"):
+        lifter._path(state, base)
 
 
 def test_overlay_and_packed_input_bytes_are_path_local():
@@ -359,3 +495,55 @@ def test_nested_selector_and_invalid_base():
     )
     with pytest.raises(Unsupported, match="selector base"):
         memory.select(Expr("unknown", 10), column, 1)
+    with pytest.raises(Unsupported, match="unbounded"):
+        memory.select(address, _byte(0), 1)
+    assert memory.choice(row, 0, column) == Expr("bool&", row, column)
+    assert memory.choice(row, column, 1) == Expr("bool|", row, column)
+    assert memory.choice(row, 0, 1) == row
+    assert memory.choice(row, 1, 0) == invert(row)
+    assert memory.load(choice, 1) == memory.choice(row, 2, 4)
+    memory.facts[row] = 1
+    assert memory.load(choice, 1) == 4
+
+
+def test_indirect_write_forks_before_modifying_memory():
+    project, branch, _ = _fixture(0x540000, 65)
+    image = project.loader.memory
+    table = project.entry + 0x5300
+    image.store(table, _u32(table + 8) + _u32(project.entry + 0x5100))
+    # Replace the conditional jump with a write to either a scratch slot or
+    # the exit argument. EBX holds the result of the matrix comparison.
+    code = b"\xc7\x04\x24" + _u32(7)  # mov dword [esp], 7
+    code += b"\x8b\x3c\x9d" + _u32(table)  # mov edi, [ebx*4 + table]
+    code += b"\xc7\x07" + _u32(3)  # mov dword [edi], 3
+    image.store(branch - 3, code + b"\x89\xc0" * 2)
+    node = lift_entry(project).body[-1]
+    assert isinstance(node, Branch)
+    assert node.test == Expr("==", _byte(1), 65)
+    assert (node.yes[0].value, node.no[0].value) == (3, 7)
+    image.store(table, _u32(project.entry))
+    with pytest.raises(Unsupported, match="write outside private data"):
+        lift_entry(project)
+
+
+def test_unmodeled_entry_effects_abort_recovery():
+    project, branch, _ = _fixture(0x340000, 65)
+    obj = project.loader.main_object
+    obj.initializers = [project.entry + 1]
+    with pytest.raises(Unsupported, match="callbacks"):
+        lift_entry(project)
+    obj.initializers = []
+    obj.relocs = []
+    with pytest.raises(Unsupported, match="unknown input stream"):
+        lift_entry(project)
+    obj.relocs = [R_386_COPY(project.entry + 0x5020)]
+    project.is_hooked = lambda addr: addr == obj.plt["fgets"]
+    with pytest.raises(Unsupported, match="unverified external call"):
+        lift_entry(project)
+    project.is_hooked = lambda addr: addr == project.entry
+    with pytest.raises(Unsupported, match="hooked instruction"):
+        lift_entry(project)
+    project.is_hooked = lambda _: False
+    project.loader.memory.store(branch, b"\x74\x0d")  # target inside an instruction
+    with pytest.raises(Unsupported, match="unresolved MOV operation"):
+        lift_entry(project)
