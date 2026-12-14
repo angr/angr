@@ -6,7 +6,16 @@ from typing import TYPE_CHECKING
 
 from angr.ailment import AILBlockRewriter, BinaryOpKind, Block
 from angr.ailment.expression import BinaryOp, Const, Expression, MultiStatementExpression, Phi, VirtualVariable, negate
-from angr.ailment.statement import Assignment, Label, Return, SideEffectStatement, Statement, Store
+from angr.ailment.statement import (
+    Assignment,
+    ConditionalJump,
+    Jump,
+    Label,
+    Return,
+    SideEffectStatement,
+    Statement,
+    Store,
+)
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
 from angr.analyses.decompiler.structurer_nodes import (
     BreakNode,
@@ -27,12 +36,16 @@ from angr.analyses.decompiler.utils import (
     is_statement_terminating,
     sequence_to_blocks,
 )
+from angr.errors import UnsupportedNodeTypeError
 
 if TYPE_CHECKING:
     from angr.ailment import Manager
     from angr.analyses.decompiler.variable_map import VariableMap
     from angr.knowledge_plugins.variables.variable_manager import VariableManagerInternal
     from angr.sim_variable import SimVariable
+
+_SWAPPED_RELATIONS = {BinaryOpKind.CmpLT: BinaryOpKind.CmpGT, BinaryOpKind.CmpLE: BinaryOpKind.CmpGE}
+_RELATIONS = {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE, BinaryOpKind.CmpGT, BinaryOpKind.CmpGE}
 
 
 def _has_jump(body: SequenceNode, *jump_types: type) -> bool:
@@ -60,7 +73,9 @@ class _Substitution(AILBlockRewriter):
     Replace virtual variables, and expressions that equal the definition of a virtual variable, with loop variables.
     """
 
-    def __init__(self, vvars: dict[int, VirtualVariable], patterns: list[tuple[Expression, Expression]]):
+    def __init__(
+        self, vvars: dict[int, VirtualVariable] | dict[int, Const], patterns: list[tuple[Expression, Expression]]
+    ):
         super().__init__(update_block=False)
         self.vvars = vvars
         self.patterns = patterns
@@ -82,6 +97,81 @@ class _Substitution(AILBlockRewriter):
     def stmt(self, stmt: Statement) -> Statement:
         new = self.walk_statement(stmt)
         return stmt if new is None else new
+
+
+def _canonical_test(expr: Expression) -> tuple[BinaryOpKind, Expression, Expression | int, bool] | bool | None:
+    """
+    A comparison as (op, lhs, rhs, signed) with `<` and `<=` swapped and an unsigned `x > 0` or `x >= 1` as `x != 0`;
+    its value if both sides are constants.
+    """
+    if not isinstance(expr, BinaryOp):
+        return None
+    op = expr.op
+    lhs, rhs = expr.operands
+    if op in _SWAPPED_RELATIONS:
+        op = _SWAPPED_RELATIONS[op]
+        lhs, rhs = rhs, lhs
+    if op not in _RELATIONS or lhs.bits != rhs.bits:
+        return None
+    signed = expr.signed and op in (BinaryOpKind.CmpGT, BinaryOpKind.CmpGE)
+    if isinstance(lhs, Const) and not isinstance(rhs, Const) and op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE):
+        lhs, rhs = rhs, lhs
+    if not isinstance(rhs, Const):
+        return op, lhs, rhs, signed
+    if not isinstance(rhs.value, int):
+        return None
+    mask = (1 << rhs.bits) - 1
+    sign = 1 << (rhs.bits - 1)
+
+    def _value(const: Const) -> int:
+        value = const.value & mask
+        return value - (mask + 1) if signed and value & sign else value
+
+    b = _value(rhs)
+    if isinstance(lhs, Const):
+        if not isinstance(lhs.value, int):
+            return None
+        a = _value(lhs)
+        if op == BinaryOpKind.CmpEQ:
+            return a == b
+        if op == BinaryOpKind.CmpNE:
+            return a != b
+        return a > b if op == BinaryOpKind.CmpGT else a >= b
+    if not signed and ((op == BinaryOpKind.CmpGT and b == 0) or (op == BinaryOpKind.CmpGE and b == 1)):
+        return BinaryOpKind.CmpNE, lhs, 0, False
+    return op, lhs, b, signed
+
+
+def _same_test(a: Expression, b: Expression) -> bool:
+    """
+    Whether two comparisons are the same test.
+    """
+    test_a = _canonical_test(a)
+    test_b = _canonical_test(b)
+    if test_a is None or test_b is None or isinstance(test_a, bool) or isinstance(test_b, bool):
+        return False
+    if test_a[0] != test_b[0] or test_a[3] != test_b[3] or not test_a[1].likes(test_b[1]):
+        return False
+    rhs_a, rhs_b = test_a[2], test_b[2]
+    if isinstance(rhs_a, int) or isinstance(rhs_b, int):
+        return rhs_a == rhs_b
+    return rhs_a.likes(rhs_b)
+
+
+def _conjuncts(cond: Expression) -> list[Expression]:
+    if isinstance(cond, BinaryOp) and cond.op == BinaryOpKind.LogicalAnd:
+        return [c for operand in cond.operands for c in _conjuncts(operand)]
+    return [cond]
+
+
+def _single_block(node) -> Block | None:
+    while True:
+        if isinstance(node, CodeNode):
+            node = node.node
+        elif isinstance(node, (SequenceNode, MultiNode)) and len(node.nodes) == 1:
+            node = node.nodes[0]
+        else:
+            return node if isinstance(node, Block) else None
 
 
 def _has_side_effect(stmt: Statement) -> bool:
@@ -158,6 +248,51 @@ class _ExitReplacer(SequenceWalker):
         return super()._handle_Condition(node, **kwargs)
 
 
+class _GotoFinder(SequenceWalker):
+    """
+    For each goto to a label, collect the conditions that hold when it jumps. Raises UnsupportedNodeTypeError on unknown
+    nodes, which may hide a goto.
+    """
+
+    def __init__(self, target: int, target_idx: int | None):
+        super().__init__(
+            handlers={Block: self._handle_Block, BreakNode: self._handle_Noop, ContinueNode: self._handle_Noop},
+            exception_on_unsupported=True,
+        )
+        self._target = target
+        self._target_idx = target_idx
+        self.sites: list[list[Expression]] = []
+        self.has_indirect_jump = False
+
+    def _is_target(self, expr: Expression | None, idx: int | None) -> bool:
+        return isinstance(expr, Const) and expr.value == self._target and idx == self._target_idx
+
+    def _handle(self, node, **kwargs):
+        return None if isinstance(node, (Expression, Statement)) else super()._handle(node, **kwargs)
+
+    def _handle_Block(self, node: Block, facts: list[Expression] | None = None, **kwargs):
+        for stmt in node.statements:
+            if isinstance(stmt, Jump):
+                if not isinstance(stmt.target, Const):
+                    self.has_indirect_jump = True
+                elif self._is_target(stmt.target, stmt.target_idx):
+                    self.sites.append(facts if facts is not None and len(node.statements) == 1 else [])
+            elif isinstance(stmt, ConditionalJump) and (
+                self._is_target(stmt.true_target, stmt.true_target_idx)
+                or self._is_target(stmt.false_target, stmt.false_target_idx)
+            ):
+                self.sites.append([])
+
+    def _handle_Condition(self, node: ConditionNode, **kwargs):
+        block = _single_block(node.true_node)
+        if block is None or not is_pure(node.condition, True):
+            return super()._handle_Condition(node, **kwargs)
+        self._handle_Block(block, facts=_conjuncts(node.condition))
+        if node.false_node is not None:
+            self._handle(node.false_node, parent=node, index=1)
+        return None
+
+
 @dataclass
 class _LoopVariables:
     """
@@ -184,7 +319,8 @@ class RotatedLoopSimplifier(SequenceWalker):
         if (!c) return x; while (1) { body; if (!c) return x; }   ==>  while (c) { body } return x;
 
     The rewrite happens when the guard is the loop condition at the entry values of the loop variables, or when both
-    bound a counter that steps by one.
+    bound a counter that steps by one. A bottom-tested loop also becomes a while loop, with the guard kept, when its
+    condition at the entry values is one of the conditions of the enclosing guard.
     """
 
     def __init__(
@@ -212,8 +348,19 @@ class RotatedLoopSimplifier(SequenceWalker):
         super()._handle_Sequence(node, **kwargs)
         i = 0
         while i < len(node.nodes):
-            if not self._derotate_at(node, i):
-                i += 1
+            if self._derotate_at(node, i):
+                continue
+            child = node.nodes[i]
+            if isinstance(child, ConditionNode):
+                # the guard stays, so we only rewrite the loop in its branch
+                self._derotate_in_branch(child)
+            i += 1
+
+    def _handle_Condition(self, node: ConditionNode, parent=None, **kwargs):
+        super()._handle_Condition(node, **kwargs)
+        # _handle_Sequence() first tries to remove the guard
+        if not isinstance(parent, SequenceNode):
+            self._derotate_in_branch(node)
 
     def _derotate_at(self, seq: SequenceNode, i: int) -> bool:
         node = seq.nodes[i]
@@ -305,6 +452,86 @@ class RotatedLoopSimplifier(SequenceWalker):
             return False
         seq.nodes[i : i + 1] = [*inits, self._while_loop(loop, cond, extra)]
         return True
+
+    def _derotate_entered(self, loop: LoopNode, pre: list[Block], facts: list[Expression]) -> LoopNode | None:
+        """
+        `do { body } while (c)` is `while (c) { body }` when `c` for the entry values of the loop variables is one of
+        `facts`.
+        """
+        bottom = self._bottom_test(loop)
+        if bottom is None:
+            return None
+        bottom_cond, latch, extra = bottom
+        lv = self._loop_variables(loop, extra)
+        if lv is None:
+            return None
+        if _definition_patterns(latch, lv.latch) and _has_jump(loop.sequence_node, ContinueNode):
+            # A continue skips the block whose definitions rewrite the test
+            return None
+        head_cond = self._head_condition(bottom_cond, lv, latch)
+        if head_cond is None:
+            return None
+        entry_cond = self._at_entry(head_cond, lv, pre)
+        if not any(_same_test(entry_cond, fact) for fact in facts):
+            return None
+        return self._while_loop(loop, head_cond, extra)
+
+    def _derotate_in_branch(self, guard: ConditionNode) -> None:
+        """
+        `if (a && c) { init; do { body } while (c); .. }`: the guard stays and the loop becomes a while loop.
+        """
+        if guard.true_node is None or not is_pure(guard.condition, True):
+            return
+        facts = _conjuncts(guard.condition)
+        body = guard.true_node
+        while isinstance(body, CodeNode):
+            body = body.node
+        if isinstance(body, LoopNode):
+            new_loop = self._derotate_entered(body, [], facts)
+            if new_loop is not None:
+                guard.true_node = new_loop
+        elif isinstance(body, SequenceNode):
+            pre: list[Block] = []
+            for i, child in enumerate(body.nodes):
+                if isinstance(child, LoopNode):
+                    new_loop = self._derotate_entered(child, pre, facts)
+                    if new_loop is not None:
+                        body.nodes[i] = new_loop
+                    return
+                blocks = _plain_blocks([child])
+                if blocks is None or not all(self._keeps_facts(block, facts) for block in blocks):
+                    return
+                pre += blocks
+
+    def _keeps_facts(self, block: Block, facts: list[Expression]) -> bool:
+        """
+        Whether some facts that hold before a block hold after it. Removes the others from `facts`.
+        """
+        for stmt in block.statements:
+            if isinstance(stmt, Label):
+                # Control also reaches the label from gotos
+                sites = self._goto_facts(stmt)
+                if sites is None:
+                    return False
+                facts[:] = [fact for fact in facts if all(any(fact.likes(other) for other in site) for site in sites)]
+            elif not (
+                isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable) and is_pure(stmt.src, True)
+            ):
+                return False
+        return bool(facts)
+
+    def _goto_facts(self, label: Label) -> list[list[Expression]] | None:
+        """
+        For each goto to a label, the conditions that hold when it jumps; None if the jumps cannot all be found.
+        """
+        if "ins_addr" not in label.tags:
+            return None
+        finder = _GotoFinder(label.tags["ins_addr"], label.tags.get("block_idx"))
+        try:
+            finder.walk(self._region)
+        except UnsupportedNodeTypeError:
+            return None
+        return None if finder.has_indirect_jump else finder.sites
 
     def _derotate_endless(
         self, guard: Expression, exit_node, inits: list[Block], loop, pre: list[Block]
@@ -446,7 +673,24 @@ class RotatedLoopSimplifier(SequenceWalker):
         head_guard = _Substitution(lv.entry, _definition_patterns(pre, lv.entry)).expr(guard)
         if head_guard.likes(head_bottom):
             return head_guard
-        return self._counter_condition(head_guard, head_bottom, lv, pre)
+        cond = self._counter_condition(head_guard, head_bottom, lv, pre)
+        if cond is None and _same_test(self._at_entry(head_bottom, lv, pre), self._at_entry(head_guard, lv, pre)):
+            # `i = 0; if (n != 0) do { .. } while (n > i)`, unsigned
+            return head_bottom
+        return cond
+
+    def _at_entry(self, cond: Expression, lv: _LoopVariables, pre: list[Block]) -> Expression:
+        """
+        A head test with the loop variables that enter the loop as constants replaced by them.
+        """
+        consts: dict[int, Const] = {}
+        for phi_id in lv.latch_sources:
+            phi_var = next((var for var in lv.entry.values() if var.varid == phi_id), None)
+            if phi_var is not None:
+                const = self._constant_entry_value(phi_var, lv, pre)
+                if const is not None:
+                    consts[phi_id] = const
+        return _Substitution(consts, []).expr(cond) if consts else cond
 
     def _head_condition(self, bottom: Expression, lv: _LoopVariables, latch: list[Block]) -> Expression | None:
         """
