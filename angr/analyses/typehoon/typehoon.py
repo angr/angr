@@ -351,7 +351,7 @@ class Typehoon(Analysis):
         if not self.solution:
             return
 
-        memo = set()
+        memo: set[int] = set()
         for tv in list(self.solution.keys()):
             if self._must_struct and tv in self._must_struct:
                 continue
@@ -359,8 +359,6 @@ class Typehoon(Analysis):
             specialized = self._specialize_struct(sol, memo=memo)
             if specialized is not None:
                 self.solution[tv] = specialized
-            else:
-                memo.add(sol)
 
         # special handling for function argument types; replace ptr(array[N]) with ptr(element)
         if self._var_mapping is not None:
@@ -377,13 +375,19 @@ class Typehoon(Analysis):
                         if isinstance(sol, Pointer) and isinstance(sol.basetype, Array):
                             self.solution[tv] = sol.__class__(sol.basetype.element)
 
-    def _specialize_struct(self, tc, memo: set | None = None):
+    def _specialize_struct(self, tc, memo: set[int] | None = None):
         if isinstance(tc, Pointer):
-            if memo is not None and tc in memo:
+            # Only pointers recurse. Track them by identity: hashing one walks its entire pointee graph.
+            # Leave failed attempts in the memo, but allow every alias of a successful one to specialize.
+            if memo is None:
+                memo = set()
+            if id(tc) in memo:
                 return None
-            specialized = self._specialize_struct(tc.basetype, memo={tc} if memo is None else memo | {tc})
+            memo.add(id(tc))
+            specialized = self._specialize_struct(tc.basetype, memo=memo)
             if specialized is None:
                 return None
+            memo.remove(id(tc))
             return tc.new(specialized)
 
         if isinstance(tc, Struct) and tc.is_cppclass:

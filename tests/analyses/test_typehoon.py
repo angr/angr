@@ -1144,6 +1144,29 @@ class TestTypeTranslator(unittest.TestCase):
         assert isinstance(restored, SimStruct)
         assert restored.offsets == {"field_0": 0, "field_1": 1, "field_2": 2}
 
+    def test_specialize_shared_and_recursive_pointers(self):
+        typehoon = Typehoon.__new__(Typehoon)
+        typehoon._must_struct = None
+        typehoon._var_mapping = None
+        shared = Pointer64(Pointer64(Struct(fields={0: Int32(), 4: Int32()})))
+        recursive = Pointer64(None)
+        recursive.basetype = recursive
+        a, b, c = (TypeVariable(name=name) for name in "abc")
+        typehoon.solution = {a: shared, b: shared, c: recursive}
+        typehoon._specialize()
+        for tv in (a, b):
+            assert typehoon.solution[tv] == Pointer64(Pointer64(Array(Int32(), count=2)))
+        assert typehoon.solution[c] is recursive
+
+    def test_compare_struct_identity_before_layout(self):
+        first = Struct(fields={0: Int32()})
+        second = Struct(fields={0: Int32()})
+        assert first != second
+        assert first._cached_hash is None
+        assert second._cached_hash is None
+        assert first == Struct(fields={0: Int32()}, idx=first.idx)
+        assert first != Struct(fields={0: Int8()}, idx=first.idx)
+
     def test_zero_sized_homogeneous_struct_is_not_specialized(self):
         typehoon = Typehoon.__new__(Typehoon)
 
