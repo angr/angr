@@ -399,6 +399,7 @@ class TestTypes(unittest.TestCase):
     def test_struct_size_includes_trailing_padding(self):
         arch = archinfo.ArchAMD64()
         s = angr.types.parse_type("struct s { long a; char b; }").with_arch(arch)
+        assert isinstance(s, SimStruct)
         assert s.size == 16 * 8
 
         outer = SimStruct({"in": s, "c": angr.types.parse_type("char")}, name="outer").with_arch(arch)
