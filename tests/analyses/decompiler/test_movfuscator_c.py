@@ -77,8 +77,11 @@ def _compile(tmp_path, text):
     source = tmp_path / "output.c"
     source.write_text(HEADERS + text, encoding="ascii")
     binary = tmp_path / "output"
+    # Fortified libc warns when the original program discards a read or fgets
+    # result. Keep that warning visible without requiring a synthetic assignment.
+    flags = ["-std=c11", "-O1", "-Werror", "-Wformat", "-Wno-error=unused-result"]
     subprocess.run(
-        [compiler, "-std=c11", "-Werror", "-Wformat", "-O1", str(source), "-o", str(binary)],
+        [compiler, *flags, str(source), "-o", str(binary)],
         check=True,
         timeout=30,
     )
