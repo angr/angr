@@ -238,6 +238,31 @@ class TestBlockDefUse(unittest.TestCase):
         assert ud.register_use_ids([16], {9, 777}) == [2, 9]
         assert ud.register_use_ids([], set()) == []
 
+    def test_dirty_memory_address_extra_def(self):
+        extra_def = UnaryOp(90, UnaryOpKind.Reference, vv(91, 3), extra_def=True)
+        block = Block(
+            0x3000,
+            8,
+            statements=[
+                Assignment(
+                    1,
+                    vv(92, 4),
+                    DirtyExpression(
+                        93,
+                        "memory_effect",
+                        [],
+                        mfx="Ifx_Read",
+                        maddr=extra_def,
+                        msize=8,
+                        bits=64,
+                    ),
+                    extra_defs=[3],
+                )
+            ],
+        )
+
+        assert set(get_vvar_deflocs([block])) == {3, 4}
+
     def test_uses_defs_argless_call_stmts(self):
         call = Call(70, Const(71, 0x2000, 64))
         block = Block(

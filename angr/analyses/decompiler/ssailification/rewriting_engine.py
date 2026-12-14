@@ -573,11 +573,19 @@ class SimEngineSSARewriting(
             else:
                 new_operands.append(operand)
 
-        new_guard = None
+        new_guard = expr.guard
         if expr.guard is not None:
-            new_guard = self._expr(expr.guard)
-            if new_guard is not None:
+            rewritten_guard = self._expr(expr.guard)
+            if rewritten_guard is not None:
                 updated = True
+                new_guard = rewritten_guard
+
+        new_maddr = expr.maddr
+        if expr.maddr is not None:
+            rewritten_maddr = self._expr(expr.maddr)
+            if rewritten_maddr is not None:
+                updated = True
+                new_maddr = rewritten_maddr
 
         if updated:
             return DirtyExpression(
@@ -586,7 +594,7 @@ class SimEngineSSARewriting(
                 new_operands,
                 guard=new_guard,
                 mfx=expr.mfx,
-                maddr=expr.maddr,
+                maddr=new_maddr,
                 msize=expr.msize,
                 bits=expr.bits,
                 **expr.tags,

@@ -43,6 +43,7 @@ from angr.ailment.statement import (
     Statement,
     Store,
 )
+from angr.ailment.utils import is_llsc_expression
 from angr.analyses.decompiler.mixins.cfg_transformation_mixin import CFGTransformationMixin
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
 from angr.analyses.decompiler.variable_map import variable_map_of
@@ -294,6 +295,8 @@ class GoAtomicRewriter(OptimizationPass, CFGTransformationMixin):
                 for stmt in block.statements:
                     if isinstance(stmt, CAS):
                         return "lse"
+                    if isinstance(stmt, Assignment) and is_llsc_expression(stmt.src):
+                        return "llsc"
                     if isinstance(stmt, DirtyStatement) and any(
                         m in cast(DirtyExpression, stmt.dirty).callee for m in _LLSC
                     ):
