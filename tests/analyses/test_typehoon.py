@@ -211,6 +211,32 @@ class TestTypehoon(unittest.TestCase):
 
         assert isinstance(typehoon.solution[v0], Int32)
 
+    def test_equivalence_propagation_order(self):
+        # Aliases are copied in one pass, including through a chain, without replacing existing solutions.
+        func = TypeVariable(name="F")
+        solver = SimpleSolver(64, {func: set()}, {func: set()})
+        a, b, c, d, e, f, g = (TypeVariable(name=name) for name in "abcdefg")
+        solver._equivalence.update({a: b, b: c, d: f, e: b, f: d, g: e})
+        solution = {c: Int32(), f: Int8()}
+        solver.determine({}, [], {}, solution)
+        assert list(solution) == [c, f, b, d, e, g]
+        assert solution[b] is solution[e] is solution[g] is solution[c]
+        assert solution[d] is solution[f]
+
+        solution = {b: UInt16(), f: Int8(), c: Int32()}
+        solver.determine({}, [], {}, solution)
+        assert list(solution) == [b, f, c, a, d, e, g]
+        assert solution[a] is solution[g] is solution[b]
+        assert solution[b] is not solution[c]
+
+        # Constraint degradation can discover new aliases after the first query.
+        x, y = TypeVariable(name="x"), TypeVariable(name="y")
+        solver._degrade_constraint_set({Subtype(x, y), Subtype(y, x)})
+        representative = x if y in solver._equivalence else y
+        solution = {representative: Int8()}
+        solver.determine({}, [], {}, solution)
+        assert solution[x] is solution[y]
+
     def test_signed_and_unsigned_uses_meet_at_the_plain_integer(self):
         # a value compared both as signed and as unsigned is an integer of that width, not a contradiction
         proj = angr.load_shellcode(b"\x90\x90", "AMD64")
