@@ -1610,6 +1610,23 @@ def spropagator_run(
     an input that the implementation does not support.
     """
 
+def replace_and_build(
+    block: Block,
+    replacements: Mapping[Any, Mapping[Expression, Expression]],
+    ail_manager: Manager,
+    replace_assignment_dsts: bool,
+    replace_loads: bool,
+    gp: int | None,
+    replace_registers: bool,
+    max_expr_depth: int | None,
+    max_stmt_size: int,
+    growth_watch_min_replacements: int,
+) -> tuple[bool, Block]:
+    """
+    Apply the replacements of ``SPropagator`` to a block. Returns ``(replaced, block)``. Raises ValueError on an input
+    that the implementation does not support.
+    """
+
 def block_defuse_is_cached(block: Block) -> bool:
     """Whether the block's memoized def/use lists are present and still valid."""
 
