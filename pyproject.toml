@@ -11,7 +11,7 @@ requires = [
     "pyvex==10.0.9.dev0",
     "grpcio-tools>=1.80,<1.87",
     "protobuf>=6.31.1,<8",
-    "z3-solver==5.4.2.0",
+    "z3-solver==5.5.0.0",
     "pefile; sys_platform == 'win32'",
 ]
 build-backend = "scikit_build_core.setuptools.build_meta"
@@ -52,7 +52,7 @@ dependencies = [
     "rich>=13.1.0",
     "sortedcontainers~=2.4.0",
     "typing-extensions",
-    "z3-solver==5.4.2.0",
+    "z3-solver==5.5.0.0",
     "colorama;platform_system=='Windows'",
 ]
 dynamic = ["version"]
