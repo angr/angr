@@ -6,6 +6,7 @@ import unittest
 
 from angr import SimFile, SimState, claripy
 from tests.common import minimal_project
+from tests.perf.perf_large_io import copy_through_cat
 
 
 class TestPosix(unittest.TestCase):
@@ -33,6 +34,11 @@ class TestPosix(unittest.TestCase):
         data = state.memory.load(0xC0000000, content_size)
 
         assert data is content
+
+    def test_cat_round_trip_across_pages(self):
+        # Distinct pages with leading zeros and a partial final page exercise concatenation order and padding.
+        data = bytes(range(256)) * 16 + bytes(4096) + b"\x00angr\xff"
+        assert copy_through_cat(data) == data
 
     def test_file_seek(self):
         # TODO: Make this test more complete

@@ -38,7 +38,9 @@ class SAILRStructurer(PhoenixStructurer):
             **kwargs,
         )
 
-    def _order_virtualizable_edges(self, graph: networkx.DiGraph, edges: list, node_seq: dict[Any, int]) -> list:
+    def _order_virtualizable_edges(
+        self, graph: networkx.DiGraph, edges: list, node_seq: dict[Any, int], entry_node: Any | None
+    ) -> list:
         """
         The criteria for "best" is defined by a variety of heuristics described below.
         """
@@ -46,11 +48,6 @@ class SAILRStructurer(PhoenixStructurer):
             return edges
 
         # TODO: the graph we have here is not an accurate graph and can have no "entry node". We need a better graph.
-        try:
-            entry_node = next(node for node in graph.nodes if graph.in_degree(node) == 0)
-        except StopIteration:
-            entry_node = None
-
         edges = sorted(edges, key=lambda edge: (edge[0].addr, edge[1].addr))
         best_edges = edges
         if entry_node is not None:
@@ -120,4 +117,4 @@ class SAILRStructurer(PhoenixStructurer):
                 best_edges = candidate_edges
 
         # if we have another tie, or we never used improved heuristics, then we do the default ordering.
-        return super()._order_virtualizable_edges(graph, best_edges, node_seq)
+        return super()._order_virtualizable_edges(graph, best_edges, node_seq, entry_node)

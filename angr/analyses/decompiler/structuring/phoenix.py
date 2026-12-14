@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections import OrderedDict, defaultdict
+from collections import OrderedDict, defaultdict, deque
 from enum import StrEnum
 from types import EllipsisType
 from typing import TYPE_CHECKING, Any, cast
@@ -157,6 +157,8 @@ class PhoenixStructurer(StructurerBase):
         self._committed_loop_successors: dict[int, int] = {}
         # The version of the region graph at which every cyclic schema failed. None if no failure is recorded.
         self._cyclic_match_failed_version: int | None = None
+        # The version of the region graph and whether the region graph had a cycle at this version.
+        self._has_cycle_at_version: tuple[int, bool] | None = None
 
         # in reimplementing the core phoenix algorithm from the phoenix decompiler paper, two types of changes were
         # made to the algorithm:
@@ -288,6 +290,16 @@ class PhoenixStructurer(StructurerBase):
                 self._region.manager.rollback(pre_refinement_checkpoint)
 
             self.result = None  # the actual result is in self._region.graph and self._region.graph_with_successors
+
+    def _has_cycle(self) -> bool:
+        version = self._region.manager.version
+        cached = self._has_cycle_at_version
+        if cached is not None and cached[0] == version:
+            assert not self.is_debug or cached[1] == super()._has_cycle(), "The region graph changed at one version"
+            return cached[1]
+        has_cycle = super()._has_cycle()
+        self._has_cycle_at_version = version, has_cycle
+        return has_cycle
 
     def _virtualize_abnormal_entries(self) -> None:
         """
@@ -1351,22 +1363,36 @@ class PhoenixStructurer(StructurerBase):
     def _refine_cyclic_determine_loop_body(
         graph, fullgraph, loop_head, loop_heads, region_head, successor=None, nested: bool = False
     ) -> set[BaseNode]:
-        # determine the loop body: all nodes that have paths going to loop_head
-        # networkx.has_path(graph, node, loop_head) is too expensive though.
-        loop_body = {loop_head}
-        loop_head_ancestors = networkx.ancestors(graph, loop_head)
-        for node in networkx.descendants(fullgraph, loop_head):
-            if node in loop_head_ancestors:
-                loop_body.add(node)
-
         # the loop body cannot contain other loop heads (the loops are not nested then). compare by address: loop_heads
         # may hold nodes that structuring has since replaced. the region head counts as a loop head.
         other_head_addrs = {other.addr for other in loop_heads if other.addr != loop_head.addr}
         if region_head.addr != loop_head.addr:
             other_head_addrs.add(region_head.addr)
-        if any(node.addr in other_head_addrs for node in loop_body):
-            if not nested:
-                return set()
+
+        # determine the loop body: all nodes that have paths going to loop_head
+        # networkx.has_path(graph, node, loop_head) is too expensive though.
+        has_other_head = False
+        loop_head_ancestors = networkx.ancestors(graph, loop_head)
+        loop_head_descendants = set()
+        visited = {loop_head}
+        queue = deque([loop_head])
+        while queue:
+            for node in fullgraph.successors(queue.popleft()):
+                if node in visited:
+                    continue
+                visited.add(node)
+                queue.append(node)
+                loop_head_descendants.add(node)
+                if node.addr in other_head_addrs and node in loop_head_ancestors:
+                    if not nested:
+                        return set()
+                    has_other_head = True
+        loop_body = {loop_head}
+        for node in loop_head_descendants:
+            if node in loop_head_ancestors:
+                loop_body.add(node)
+
+        if has_other_head:
             # the strongly connected component holds a loop nest (the regions of the nested loops dissolved into this
             # one). restrict the body to the natural loop of loop_head: the nodes that reach a back edge of loop_head
             # (an edge from a node that loop_head dominates) without passing through loop_head. the innermost loop is
@@ -4039,11 +4065,13 @@ class PhoenixStructurer(StructurerBase):
         # for each of the 2*|E| queries below
         dominance_intervals = compute_dominance_intervals(idoms, head)
         graph_is_dag = networkx.is_directed_acyclic_graph(full_graph)
-        # acyclic_graph is read-only here (edges, in_degree, has_edge, iteration), so use a zero-copy overlay view
+        # acyclic_graph is read-only here (edges, has_edge, iteration), so use a zero-copy overlay view
         # instead of materializing the whole region graph on every last-resort attempt.
         acyclic_graph = full_graph if graph_is_dag else self._graph_helper.to_acyclic_by_order(full_graph)
         switch_head_cache: dict[Any, bool] = {}
+        nodes_with_preds: set[int] = set()
         for src, dst in acyclic_graph.edges:
+            nodes_with_preds.add(id(dst))
             if src is dst:
                 continue
             if src not in graph:
@@ -4077,7 +4105,7 @@ class PhoenixStructurer(StructurerBase):
         # acyclic_graph may contain more than one entry node. Cover every entry in the post-order without mutating the
         # graph via a deterministic multi-source DFS seeded with all entries -- this reproduces the old
         # synthetic-head traversal (entries visited in _sort_node order) with no temporary node.
-        graph_entries = [nn for nn in acyclic_graph if acyclic_graph.in_degree[nn] == 0]
+        graph_entries = [nn for nn in acyclic_graph if id(nn) not in nodes_with_preds]
         if len(graph_entries) > 1:
             ordered_nodes = list(
                 reversed(list(GraphUtils.dfs_postorder_nodes_deterministic_multi(acyclic_graph, graph_entries)))
@@ -4099,7 +4127,14 @@ class PhoenixStructurer(StructurerBase):
 
         def _pick_edge(edges: list) -> tuple[Any, Any]:
             preferred = [edge for edge in edges if edge not in switch_head_edges]
-            edges = self._order_virtualizable_edges(full_graph, preferred or edges, node_seq)
+            if graph_is_dag:
+                full_graph_nodes_with_preds = nodes_with_preds
+            else:
+                assert isinstance(full_graph, RegionOverlayGraph) and isinstance(acyclic_graph, RegionOverlayGraph)
+                back_edges = acyclic_graph.blacklisted_edges - full_graph.blacklisted_edges
+                full_graph_nodes_with_preds = nodes_with_preds.union(id(dst) for _, dst in back_edges)
+            entry_node = next((nn for nn in full_graph if id(nn) not in full_graph_nodes_with_preds), None)
+            edges = self._order_virtualizable_edges(full_graph, preferred or edges, node_seq, entry_node)
             if dom_graph is full_graph:
                 full_graph_intervals = dominance_intervals
             else:
@@ -4712,9 +4747,13 @@ class PhoenixStructurer(StructurerBase):
         return None
 
     # pylint: disable=unused-argument,no-self-use
-    def _order_virtualizable_edges(self, graph: networkx.DiGraph, edges: list, node_seq: dict[Any, int]) -> list:
+    def _order_virtualizable_edges(
+        self, graph: networkx.DiGraph, edges: list, node_seq: dict[Any, int], entry_node: Any | None
+    ) -> list:
         """
         Returns a list of edges that are ordered by the best edges to virtualize first.
+
+        :param entry_node: The first node of the graph that has no predecessors. None if every node has a predecessor.
         """
         return PhoenixStructurer._chick_order_edges(edges, node_seq)
 

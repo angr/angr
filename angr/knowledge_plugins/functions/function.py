@@ -7,6 +7,8 @@ import json
 import logging
 import os
 import re
+import weakref
+from bisect import bisect_right
 from collections import UserDict, defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from enum import Enum
@@ -146,7 +148,28 @@ class FunctionInfo(UserDict):
 
     def __init__(self, func: Function):
         super().__init__()
-        self._func = func
+        self._func_ref: weakref.ref[Function] | None = weakref.ref(func)
+
+    @property
+    def _func(self) -> Function | None:
+        return None if self._func_ref is None else self._func_ref()
+
+    @_func.setter
+    def _func(self, func: Function) -> None:
+        self._func_ref = weakref.ref(func)
+
+    def _mark_dirty(self) -> None:
+        func = self._func
+        if func is not None:
+            func._dirty = True
+
+    def __getstate__(self):
+        return {"data": self.data}
+
+    def __setstate__(self, state):
+        # The owner function sets itself as the owner when it is unpickled.
+        self.data = state["data"]
+        self._func_ref = None
 
     def __setitem__(self, key, value):
         if not isinstance(value, (str, int, float, bool, list, dict)):
@@ -155,11 +178,11 @@ class FunctionInfo(UserDict):
             )
         if not isinstance(key, str):
             raise TypeError("FunctionInfo only supports str keys.")
-        self._func._dirty = True
+        self._mark_dirty()
         super().__setitem__(key, value)
 
     def __delitem__(self, key):
-        self._func._dirty = True
+        self._mark_dirty()
         super().__delitem__(key)
 
     def copy(self, owner: Function) -> FunctionInfo:  # type: ignore[reportIncompatibleMethodOverride]
@@ -191,6 +214,7 @@ class Function(Serializable):
         "_argument_registers",
         "_argument_stack_variables",
         "_block_addrs_cache",
+        "_block_ranges",
         "_calling_convention",
         "_cyclomatic_complexity",
         "_dirty",
@@ -371,6 +395,7 @@ class Function(Serializable):
         # CodeNode objects, created on demand
         self._node_objs: dict[int, CodeNode] = {}
         self._block_addrs_cache: set[int] | None = None
+        self._block_ranges: tuple[list[tuple[int, int, int, int]], list[int]] | None = None
         self._local_transition_graph = None
         self.normalized = False
 
@@ -834,6 +859,39 @@ class Function(Serializable):
     def _predecessors_of(self, node: CodeNode) -> list[CodeNode]:
         return self._node_objs_of(self._graph.predecessors(self._node_index(node)))
 
+    def first_non_block_successor(self, node: CodeNode) -> CodeNode | None:
+        """First function, hook or syscall successor in transition graph order."""
+        if not isinstance(self.addr, int):
+            return next(
+                (s for s in self.transition_graph.successors(node) if isinstance(s, (FuncNode, HookNode))), None
+            )
+        idx = self._find_node(node)
+        if idx is None or not self._graph.contains_node(idx):
+            return None
+        target = self._graph.first_non_block_successor(idx)
+        return self._node_obj(target) if target is not None else None
+
+    def local_successors(self, node: CodeNode) -> list[tuple[CodeNode, str]]:
+        """Successors and edge kinds in the local graph, in traversal order."""
+        if not isinstance(self.addr, int):
+            return [(dst, data["type"]) for _, dst, data in self.graph.out_edges(node, data=True)]
+        idx = self._find_node(node)
+        if idx is None:
+            return []
+        return [(self._node_obj(dst), _EDGE_KIND_NAMES[kind]) for dst, kind in self._graph.local_successors(idx)]
+
+    def local_predecessors(self, node: CodeNode) -> list[CodeNode]:
+        """Predecessors in the local graph, in traversal order."""
+        if not isinstance(self.addr, int):
+            return list(self.graph.predecessors(node))
+        idx = self._find_node(node)
+        return [] if idx is None else self._node_objs_of(self._graph.local_predecessors(idx))
+
+    def local_rpo_dependencies(self, targets: set[int]) -> Iterator[tuple[CodeNode, list[CodeNode]]]:
+        """Nodes and their earlier predecessors needed for one reverse-postorder pass to the target addresses."""
+        for idx, preds in self._graph.local_rpo_dependencies(list(targets)):
+            yield self._node_obj(idx), self._node_objs_of(preds)
+
     def transition_out_edges(self, node: CodeNode) -> list[tuple[CodeNode, Mapping[str, Any]]]:
         """
         (successor, edge data) pairs of a node, in the order of ``transition_graph.out_edges(node, data=True)``,
@@ -980,7 +1038,10 @@ class Function(Serializable):
         :return: angr.lifter.Block instances.
         """
 
-        for block_addr, idx in self._graph.local_items():
+        yield from self._lift_local_blocks(self._graph.local_items())
+
+    def _lift_local_blocks(self, items: Iterable[tuple[int, int]]):
+        for block_addr, idx in items:
             node = self._node_objs.get(idx)
             # bytestr is only set for user-supplied bytes
             bytestr = node._bytestr if isinstance(node, BlockNode) else None
@@ -1299,6 +1360,7 @@ class Function(Serializable):
         return f"<Function {self.name} ({hex(self.addr) if isinstance(self.addr, int) else self.addr})>"
 
     def __setstate__(self, state):
+        self._block_ranges = None
         if "_prototype" in state:
             # pickled before prototypes became per-flavor
             state["_prototypes"] = {Flavors.DEFAULT_FLAVOR: state.pop("_prototype")}
@@ -1308,9 +1370,10 @@ class Function(Serializable):
             state.pop("_prototype_resolved", None)
         if "_graph" not in state:
             self._set_legacy_state(state)
-            return
-        for k, v in state.items():
-            setattr(self, k, v)
+        else:
+            for k, v in state.items():
+                setattr(self, k, v)
+        self._info._func = self
 
     def _set_legacy_state(self, state: dict) -> None:
         """
@@ -1367,7 +1430,8 @@ class Function(Serializable):
 
     def __getstate__(self):
         # the networkx views and node objects are caches. don't pickle them
-        d = {k: getattr(self, k) for k in self.__slots__ if k != "__weakref__"}
+        # Omit the new index slot entirely so earlier readers can still restore the function.
+        d = {k: getattr(self, k) for k in self.__slots__ if k not in {"__weakref__", "_block_ranges"}}
         d["_local_transition_graph"] = None
         d["_transition_graph"] = None
         d["_node_objs"] = {}
@@ -1604,6 +1668,7 @@ class Function(Serializable):
         self._transition_graph = None
         self._node_objs = {}
         self._block_addrs_cache = None
+        self._block_ranges = None
         self._local_transition_graph = None
 
     @dirty_func
@@ -1785,6 +1850,7 @@ class Function(Serializable):
         self.mark_dirty()
         self._local_transition_graph = None
         if new_local:
+            self._block_ranges = None
             if self._block_addrs_cache is not None:
                 self._block_addrs_cache.add(addr)
             if update_func_block_count:
@@ -2126,6 +2192,34 @@ class Function(Serializable):
 
         return g
 
+    def _blocks_covering(self, addr: int):
+        """Lift only candidate blocks, preserving the graph's order for overlapping ranges."""
+        if type(self) is not Function or type(addr) is not int or self._graph.local_count() < 2:
+            return self.blocks
+        if self._block_ranges is None:
+            # A one-off query at the entry point usually needs only the first block.
+            if addr == self.addr:
+                return self.blocks
+            # Index the graph's bounds, not decoded instructions. The underlying bytes can change.
+            ranges = sorted(
+                (start, start + self._graph.node_size(idx), pos, idx)
+                for pos, (start, idx) in enumerate(self._graph.local_items())
+            )
+            # Even an earlier, longer block may extend past addr.
+            ends = list(itertools.accumulate((end for _, end, _, _ in ranges), max))
+            self._block_ranges = ranges, ends
+
+        ranges, ends = self._block_ranges
+        candidates = []
+        for i in range(bisect_right(ends, addr), len(ranges)):
+            start, end, pos, idx = ranges[i]
+            if start > addr:
+                break
+            if addr < end:
+                candidates.append((pos, start, idx))
+        candidates.sort()
+        return self._lift_local_blocks((start, idx) for _, start, idx in candidates)
+
     def instruction_size(self, insn_addr):
         """
         Get the size of the instruction specified by `insn_addr`.
@@ -2134,7 +2228,7 @@ class Function(Serializable):
         :return int: Size of the instruction in bytes, or None if the instruction is not found.
         """
 
-        for block in self.blocks:
+        for block in self._blocks_covering(insn_addr):
             if insn_addr in block.instruction_addrs:
                 index = block.instruction_addrs.index(insn_addr)
                 if index == len(block.instruction_addrs) - 1:
@@ -2156,8 +2250,7 @@ class Function(Serializable):
         :rtype:             int or None
         """
 
-        # TODO: Replace the linear search with binary search
-        for b in self.blocks:
+        for b in self._blocks_covering(addr):
             if b.addr <= addr < b.addr + b.size:
                 # found it
                 for i, instr_addr in enumerate(b.instruction_addrs):
@@ -2238,6 +2331,7 @@ class Function(Serializable):
         self._transition_graph = None
         self._local_transition_graph = None
         self._block_addrs_cache = None
+        self._block_ranges = None
 
     @dirty_func
     def normalize(self):

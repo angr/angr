@@ -39,6 +39,17 @@ class TestFCP(unittest.TestCase):
             prop = p.analyses.FastConstantPropagation(func)
             assert not prop.replacements
 
+    def test_restricted_propagation_avoids_graph_views(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        func = proj.analyses.CFGFast(normalize=True).functions["main"]
+        expected = proj.analyses.FastConstantPropagation(func).replacements
+        blocks = set(func.graph)
+        assert expected
+        func.clear_cache()
+        actual = proj.analyses.FastConstantPropagation(func, blocks=blocks).replacements
+        assert not func.has_cached_transition_graphs
+        assert actual == expected
+
     def test_register_propagation_across_calls(self):
         call_targets = [
             "syscall",

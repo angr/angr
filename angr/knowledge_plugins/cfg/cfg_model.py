@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import string
 from collections.abc import Callable, Iterator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import cle
 import networkx
@@ -19,7 +19,7 @@ from angr.utils.enums_conv import cfg_jumpkind_to_pb
 from .cfg_node import CFGNode
 from .indirect_jump import IndirectJump
 from .memory_data import MemoryData, MemoryDataSort
-from .spilling_cfg import SpillingCFG, get_block_key
+from .spilling_cfg import SpillingCFG, block_key_to_size, get_block_key
 
 if TYPE_CHECKING:
     from archinfo.arch_soot import SootAddressDescriptor
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from angr.knowledge_plugins.xrefs import XRef, XRefManager
     from angr.rustylib import SegmentList
 
-    from .types import CFG_ADDR_TYPES
+    from .types import CFG_ADDR_TYPES, CFGNODE_K
 
 l = logging.getLogger(name=__name__)
 
@@ -121,9 +121,7 @@ class CFGModel(Serializable):
 
         self.edges_to_repair = []
 
-        # True if this model was deserialized through the spilled fast path and every serialized node record
-        # carried a function_address; in that case, filling in CFGNode.function_address after loading functions is
-        # unnecessary (on-demand node deserialization restores it), and FunctionManagerSerializer skips it
+        # If every node carried its function address, the function loader can leave the CFG untouched.
         self._node_function_addrs_complete: bool = False
 
     #
@@ -302,9 +300,11 @@ class CFGModel(Serializable):
             if not has_blobs:
                 AngrDbV2.parse_cfg_edges_spilled(cmsg, model.graph)
         else:
-            # nodes
+            model._node_function_addrs_complete = True
             for node_pb2 in cmsg.nodes:
                 node = CFGNode.parse_from_cmessage(node_pb2, cfg=model)
+                if node.function_address is None:
+                    model._node_function_addrs_complete = False
                 node.dirty = True  # mark dirty so the node is saved to LMDB if evicted from the spilling cache
                 model.graph.add_node(node)
 
@@ -447,56 +447,48 @@ class CFGModel(Serializable):
                                 None means get either, True means get a syscall node, False means get something that
                                 isn't a syscall node.
         :param anyaddr:         If anyaddr is True, then addr doesn't have to be the beginning address of a basic
-                                block. By default the entire graph.nodes() will be iterated, and the first node
-                                containing the specific address is returned, which can be slow.
+                                block. Prefer an exact match, then the first block containing the address.
         :param force_fastpath:  If force_fastpath is True, it will only perform a dict lookup in the
                                 graph._keys_by_addr dict.
         :return:                A CFGNode if there is any that satisfies given conditions, or None otherwise
         """
 
-        # fastpath: directly look in the nodes list
-        if not anyaddr or self.graph.has_node_addr(addr):
-            try:
-                if is_syscall is None:
-                    return next(self.graph.nodes_by_addr(addr))
-                return next(iter(node for node in self.graph.nodes_by_addr(addr) if node.is_syscall == is_syscall))
-            except (KeyError, IndexError, StopIteration):
-                pass
+        try:
+            if is_syscall is None:
+                key = self.graph.first_key_at_addr(addr)
+                if key is not None:
+                    return self.graph.get_node_by_key(key)
+            else:
+                for node in self.graph.nodes_by_addr(addr):
+                    if node.is_syscall == is_syscall:
+                        return node
+        except (KeyError, IndexError):
+            # Keep treating missing records in the backing store as a failed direct lookup.
+            pass
 
-        if force_fastpath:
+        # Only ARM can have a different start address for an exact match (the Thumb bit).
+        if force_fastpath or not isinstance(addr, int) or (not anyaddr and not self.is_arm):
             return None
 
-        if isinstance(addr, int):
-            if self._node_addrs is None:
-                self._build_node_addr_index()
-                assert self._node_addrs is not None
+        # Keep the original order for overlapping blocks and multiple contexts. A block key carries
+        # the size, so we can reject unrelated blocks without deserializing them from the spill store.
+        for start in self.node_addrs.irange(minimum=max(addr - VEX_IRSB_MAX_SIZE, 0)):
+            actual = start & 0xFFFF_FFFE if self.is_arm else start
+            if actual > addr:
+                break
+            key = self.graph.first_key_at_addr(start)
+            if key is None:
+                continue
+            if actual != addr:
+                size = block_key_to_size(key)
+                if not anyaddr or size is None or addr >= actual + size:
+                    continue
 
-            # slower path
-            # find all potential addresses that the block may cover
-            pos = self._node_addrs.bisect_left(max(addr - VEX_IRSB_MAX_SIZE, 0))
-
-            is_cfgemulated = self.ident == "CFGEmulated"
-
-            while pos < len(self._node_addrs):
-                node_addr = self._node_addrs[pos]
-                actual_addr = node_addr if not self.is_arm else node_addr & 0xFFFF_FFFE
-                if actual_addr > addr:
-                    break
-
-                n = next(self.graph.nodes_by_addr(node_addr))
-                cond = n.looping_times == 0 if is_cfgemulated else True
-                if anyaddr and n.size is not None:
-                    cond = cond and (addr == actual_addr or actual_addr <= addr < actual_addr + n.size)
-                else:
-                    cond = cond and (addr == actual_addr)
-                if cond:
-                    if is_syscall is None:
-                        return n
-                    if n.is_syscall == is_syscall:
-                        return n
-
-                pos += 1
-
+            node = self.graph.get_node_by_key(key)
+            if self.ident == "CFGEmulated" and node.looping_times != 0:
+                continue
+            if is_syscall is None or node.is_syscall == is_syscall:
+                return node
         return None
 
     def get_all_nodes(self, addr: int, is_syscall: bool | None = None, anyaddr: bool = False) -> list[CFGNode]:
@@ -505,8 +497,14 @@ class CFGModel(Serializable):
 
         :param addr:       Address of the node
         :param is_syscall: True returns the syscall node, False returns the normal CFGNode, None returns both
+        :param anyaddr:    Also include blocks containing addr in their interior.
         :return:           all CFGNodes
         """
+        # The integer address index preserves graph insertion order, including blocks of different sizes at
+        # the same address. A graph-wide scan here would reload every spilled node for each block of a reflow.
+        if not anyaddr and isinstance(self.graph, SpillingCFG) and self.graph.addr_type == "int":
+            return [n for n in self.graph.nodes_by_addr(addr) if is_syscall is None or n.is_syscall == is_syscall]
+
         results = []
 
         for cfg_node in self.graph.nodes():
@@ -526,6 +524,18 @@ class CFGModel(Serializable):
         :param size: Size of region, in bytes.
         """
         end_addr = addr + size
+        if isinstance(self.graph, SpillingCFG) and self.graph.addr_type == "int":
+            # Test the extents in the block keys before loading any spilled nodes.
+            matches = set()
+            for key in cast("Iterator[CFGNODE_K]", self.graph.node_keys):
+                start, length = key
+                if length == -1:  # Unknown size. Fall back to the node-based check.
+                    break
+                if start < end_addr and addr < start + length:
+                    matches.add(self.graph.get_node_by_key(key))
+            else:
+                return matches
+
         return {n for n in self.nodes() if not (addr >= (n.addr + n.size) or n.addr >= end_addr)}
 
     def floor_addr(self, addr: int) -> int | None:

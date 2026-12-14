@@ -9,6 +9,7 @@ import re
 from collections import ChainMap, OrderedDict, defaultdict
 from collections.abc import Iterable, MutableMapping
 from functools import lru_cache
+from struct import unpack
 from typing import TYPE_CHECKING, Any, Literal, Self, cast, overload
 
 import cxxheaderparser.errors
@@ -1206,10 +1207,49 @@ class SimTypeArray(SimType):
             return []
         if self.elem_type.size is None:
             return None
+        if concrete and type(self.length) is int and self.length > 1:
+            values = self._extract_concrete(state, addr, self.length)
+            if values is not None:
+                return values
         return [
             self.elem_type.extract(state, addr + i * (self.elem_type.size // state.arch.byte_width), concrete)
             for i in range(self.length)
         ]
+
+    def _extract_concrete(self, state: SimState, addr, length: int) -> list[Any] | None:
+        # Only the built-in scalar types below have these exact extraction semantics.
+        # In particular, subclasses may implement bit fields or convert the result.
+        elem = self.elem_type
+        bits = elem.size
+        if bits is None:
+            return None
+        if type(elem) is SimTypeChar and bits == 8:
+            code = "c"
+        elif type(elem) in (SimTypeNum, SimTypeInt, SimTypeShort, SimTypeLong, SimTypeLongLong):
+            code = {8: "b", 16: "h", 32: "i", 64: "q"}.get(bits)
+            if code is None:
+                return None
+            if not cast(SimTypeNum | SimTypeInt, elem).signed:
+                code = code.upper()
+        elif type(elem) in (SimTypePointer, SimTypeReference) and bits in (32, 64):
+            code = "I" if bits == 32 else "Q"
+        else:
+            return None
+
+        bounds = _concrete_read_bounds(state, addr)
+        if bounds is None or state.arch.memory_endness not in (Endness.LE, Endness.BE):
+            return None
+        start, limit = bounds
+        size = length * (bits // 8)
+        if start + size > limit:
+            return None
+        data = state.memory.concrete_load(start, size)
+        if len(data) != size:
+            return None
+        if code in ("b", "B"):
+            return data.cast(code).tolist()
+        order = "<" if state.arch.memory_endness == Endness.LE else ">"
+        return list(unpack(f"{order}{length}{code}", data))
 
     def store(self, state, addr, value: list[StoreType]):
         if self.elem_type.size is None:
@@ -1227,6 +1267,31 @@ class SimTypeArray(SimType):
 
 
 SimTypeFixedSizeArray = SimTypeArray
+
+
+def _concrete_read_bounds(state: SimState, addr) -> tuple[int, int] | None:
+    """Return the concrete address and its wrap limit if individual loads have no observable effects."""
+    from angr.storage import DefaultMemory  # pylint: disable=import-outside-toplevel
+
+    memory = state.memory
+    if (
+        type(memory) is not DefaultMemory
+        or memory.id != "mem"
+        or state.supports_inspect
+        or angr.options.AUTO_REFS in state.options
+        or angr.options.MEMORY_CHUNK_INDIVIDUAL_READS in state.options
+        or state.arch.byte_width != 8
+        or memory.endness != Endness.BE
+    ):
+        return None
+
+    limit = 1 << state.arch.bits
+    if type(addr) is claripy.ast.BV and addr.op == "BVV" and not addr.annotations:
+        limit = min(limit, 1 << len(addr))
+        addr = addr.concrete_value
+    if type(addr) is not int or addr < 0:
+        return None
+    return addr, limit
 
 
 class SimTypeString(NamedTypeMixin, SimType):

@@ -2216,6 +2216,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         pass
 
     def _function_completed(self, func_addr: int):
+        # drop the propagation result that ConstantResolver cached for this function
+        self.kb.propagations.discard(("FCP", func_addr))
+
         if self.project.arch.name == "AMD64":
             func_block_count = self.kb.functions.get_func_block_count(func_addr)
 

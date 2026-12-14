@@ -211,6 +211,32 @@ class TestTypehoon(unittest.TestCase):
 
         assert isinstance(typehoon.solution[v0], Int32)
 
+    def test_equivalence_propagation_order(self):
+        # Aliases are copied in one pass, including through a chain, without replacing existing solutions.
+        func = TypeVariable(name="F")
+        solver = SimpleSolver(64, {func: set()}, {func: set()})
+        a, b, c, d, e, f, g = (TypeVariable(name=name) for name in "abcdefg")
+        solver._equivalence.update({a: b, b: c, d: f, e: b, f: d, g: e})
+        solution = {c: Int32(), f: Int8()}
+        solver.determine({}, [], {}, solution)
+        assert list(solution) == [c, f, b, d, e, g]
+        assert solution[b] is solution[e] is solution[g] is solution[c]
+        assert solution[d] is solution[f]
+
+        solution = {b: UInt16(), f: Int8(), c: Int32()}
+        solver.determine({}, [], {}, solution)
+        assert list(solution) == [b, f, c, a, d, e, g]
+        assert solution[a] is solution[g] is solution[b]
+        assert solution[b] is not solution[c]
+
+        # Constraint degradation can discover new aliases after the first query.
+        x, y = TypeVariable(name="x"), TypeVariable(name="y")
+        solver._degrade_constraint_set({Subtype(x, y), Subtype(y, x)})
+        representative = x if y in solver._equivalence else y
+        solution = {representative: Int8()}
+        solver.determine({}, [], {}, solution)
+        assert solution[x] is solution[y]
+
     def test_signed_and_unsigned_uses_meet_at_the_plain_integer(self):
         # a value compared both as signed and as unsigned is an integer of that width, not a contradiction
         proj = angr.load_shellcode(b"\x90\x90", "AMD64")
@@ -1143,6 +1169,29 @@ class TestTypeTranslator(unittest.TestCase):
         assert not has_nonexistent_ref
         assert isinstance(restored, SimStruct)
         assert restored.offsets == {"field_0": 0, "field_1": 1, "field_2": 2}
+
+    def test_specialize_shared_and_recursive_pointers(self):
+        typehoon = Typehoon.__new__(Typehoon)
+        typehoon._must_struct = None
+        typehoon._var_mapping = None
+        shared = Pointer64(Pointer64(Struct(fields={0: Int32(), 4: Int32()})))
+        recursive = Pointer64(None)
+        recursive.basetype = recursive
+        a, b, c = (TypeVariable(name=name) for name in "abc")
+        typehoon.solution = {a: shared, b: shared, c: recursive}
+        typehoon._specialize()
+        for tv in (a, b):
+            assert typehoon.solution[tv] == Pointer64(Pointer64(Array(Int32(), count=2)))
+        assert typehoon.solution[c] is recursive
+
+    def test_compare_struct_identity_before_layout(self):
+        first = Struct(fields={0: Int32()})
+        second = Struct(fields={0: Int32()})
+        assert first != second
+        assert first._cached_hash is None
+        assert second._cached_hash is None
+        assert first == Struct(fields={0: Int32()}, idx=first.idx)
+        assert first != Struct(fields={0: Int8()}, idx=first.idx)
 
     def test_zero_sized_homogeneous_struct_is_not_specialized(self):
         typehoon = Typehoon.__new__(Typehoon)

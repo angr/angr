@@ -900,6 +900,9 @@ impl Store {
                 let window = self.slot_windows[i];
                 self.backend.as_mut().unwrap().put(window, data)?;
                 self.slots[i] = Slot::Evicted;
+            } else if let Slot::Resident(seg) = &mut self.slots[i] {
+                // A clean segment in a graph copy has no backing blob in this new backend yet.
+                seg.dirty = true;
             }
         }
         self.evict_beyond_budget(&[])

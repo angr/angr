@@ -2,7 +2,10 @@
 # pylint:disable=missing-class-docstring,protected-access,no-self-use
 from __future__ import annotations
 
+import gc
 import os
+import pickle
+import weakref
 from unittest import TestCase, main
 
 import archinfo
@@ -19,7 +22,13 @@ test_location = os.path.join(bin_location, "tests")
 
 def makeFunction(function_manager, function_address, function_name):
     # Fill some value that are not relevant for the tests, but help circumvent a lot of mocking.
-    f = Function(
+    f = makeUnregisteredFunction(function_manager, function_address, function_name)
+    function_manager._function_map[function_address] = f
+    return f
+
+
+def makeUnregisteredFunction(function_manager, function_address, function_name):
+    return Function(
         function_manager,
         function_address,
         name=function_name,
@@ -29,8 +38,6 @@ def makeFunction(function_manager, function_address, function_name):
         binary_name="rpaulson.bin",
         returning=True,
     )
-    function_manager._function_map[function_address] = f
-    return f
 
 
 class MockFunctionManager:
@@ -151,6 +158,28 @@ class TestFunction(TestCase):
 
         function.prototype = None
         self.assertEqual(str(function), original)
+
+    def test_function_is_freed_without_garbage_collection(self):
+        gc_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            function = makeUnregisteredFunction(self.function_manager, 0x42, "function")
+            function.info["key"] = 1
+            function_ref = weakref.ref(function)
+            del function
+            assert function_ref() is None
+        finally:
+            if gc_enabled:
+                gc.enable()
+
+    def test_unpickled_function_owns_its_info(self):
+        function = makeUnregisteredFunction(self.function_manager, 0x42, "function")
+        function.info["key"] = 1
+        unpickled = pickle.loads(pickle.dumps(function))
+        unpickled._dirty = False
+        unpickled.info["other"] = 2
+        assert dict(unpickled.info) == {"key": 1, "other": 2}
+        assert unpickled._dirty
 
 
 if __name__ == "__main__":

@@ -691,6 +691,36 @@ class TestCfgfast(unittest.TestCase):
     # CFG with patches
     #
 
+    def test_constant_resolver_cache_is_discarded(self):
+        path = os.path.join(test_location, "x86_64", "fauxware")
+        proj = angr.Project(path, auto_load_libs=False)
+        propagations = proj.kb.propagations
+
+        cached_func_addrs: set[int] = set()
+        discarded_func_addrs: set[int] = set()
+        update = propagations.update
+        discard = propagations.discard
+
+        def record_update(prop_key, model):
+            if prop_key[0] == "FCP":
+                cached_func_addrs.add(prop_key[1])
+            update(prop_key, model)
+
+        def record_discard(prop_key):
+            if prop_key[0] == "FCP" and propagations.exists(prop_key):
+                discarded_func_addrs.add(prop_key[1])
+            discard(prop_key)
+
+        propagations.update = record_update
+        propagations.discard = record_discard
+        proj.analyses.CFGFast()
+
+        assert cached_func_addrs
+        # the cached result of each function is discarded when the function is completed
+        assert discarded_func_addrs == cached_func_addrs
+        for func_addr in cached_func_addrs:
+            assert not propagations.exists(("FCP", func_addr))
+
     def test_unresolvable_targets(self):
         path = os.path.join(test_location, "cgc", "CADET_00002")
         proj = angr.Project(path, auto_load_libs=False)

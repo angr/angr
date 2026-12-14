@@ -386,6 +386,8 @@ class CFGBase(Analysis):
 
         # drop all propagation results that start with "cfg_intermediate"
         self.kb.propagations.discard_by_prefix("cfg_intermediate")
+        # drop the propagation results that ConstantResolver cached for functions that were never completed
+        self.kb.propagations.discard_by_prefix("FCP")
 
     def make_copy(self, copy_to):
         """

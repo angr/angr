@@ -146,6 +146,24 @@ fn regression_rotate_zero_length_does_not_panic() {
 // ----------------------------------------------------------------------------
 
 #[test]
+fn reference_concat_many() {
+    let mut rng = Rng(0x1234_5678_9abc_def0);
+    // Vary the low part to place each boundary at every possible bit offset.
+    for low_width in 0..64 {
+        let mut expected = BigUint::zero();
+        let mut parts = Vec::new();
+        for width in WIDTHS.iter().copied().chain([0, low_width]) {
+            let value = rand_biguint(&mut rng, width);
+            parts.push(bv_u(&value, width));
+            expected = (expected << width) | value;
+        }
+        let result = BitVec::concat_many(parts.iter()).unwrap();
+        assert_eq!(result.len(), WIDTHS.iter().sum::<u32>() + low_width);
+        assert_eq!(result.to_biguint(), expected);
+    }
+}
+
+#[test]
 fn reference_sweep_unsigned() {
     let mut rng = Rng(0x1234_5678_9abc_def1);
 

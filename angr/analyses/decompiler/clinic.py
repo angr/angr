@@ -1227,7 +1227,10 @@ class Clinic(Analysis, Serializable):
         # Run simplification passes
         self._update_progress(49.0, text="Running simplifications 1.5")
         _, self._ail_graph = self._run_simplification_passes(
-            self._ail_graph, stage=OptimizationPassStage.AFTER_SSA_LEVEL1_TRANSFORMATION, arg_vvars=self.arg_vvars
+            self._ail_graph,
+            stage=OptimizationPassStage.AFTER_SSA_LEVEL1_TRANSFORMATION,
+            arg_vvars=self.arg_vvars,
+            simplify_changed_blocks=True,
         )
 
         # register save area has been removed at this point - we should no longer use callee-saved registers in RDA
@@ -1257,6 +1260,7 @@ class Clinic(Analysis, Serializable):
             stack_pointer_tracker=self._spt,
             stack_items=self.stack_items,
             stage=OptimizationPassStage.AFTER_SINGLE_BLOCK_SIMPLIFICATION,
+            simplify_changed_blocks=True,
         )
 
         # Make call-sites again so we may identify variadic function arguments
@@ -1284,7 +1288,9 @@ class Clinic(Analysis, Serializable):
         # Run simplification passes
         self._update_progress(47.0, text="Running simplifications 2")
         simplified, self._ail_graph = self._run_simplification_passes(
-            self._ail_graph, stage=OptimizationPassStage.BEFORE_SSA_LEVEL1_TRANSFORMATION
+            self._ail_graph,
+            stage=OptimizationPassStage.BEFORE_SSA_LEVEL1_TRANSFORMATION,
+            simplify_changed_blocks=True,
         )
 
         # If the call above reached a fixed point and no optimization pass has touched the graph since, simplifying
@@ -1321,7 +1327,10 @@ class Clinic(Analysis, Serializable):
         # Run simplification passes
         self._update_progress(53.0, text="Running simplifications 2.5")
         _, self._ail_graph = self._run_simplification_passes(
-            self._ail_graph, stage=OptimizationPassStage.AFTER_MAKING_CALLSITES, arg_vvars=self.arg_vvars
+            self._ail_graph,
+            stage=OptimizationPassStage.AFTER_MAKING_CALLSITES,
+            arg_vvars=self.arg_vvars,
+            simplify_changed_blocks=True,
         )
 
         # Simplify the entire function for the second time
@@ -1345,6 +1354,7 @@ class Clinic(Analysis, Serializable):
             stack_items=self.stack_items,
             stage=OptimizationPassStage.AFTER_GLOBAL_SIMPLIFICATION,
             arg_vvars=self.arg_vvars,
+            simplify_changed_blocks=True,
         )
 
         # Simplify the entire function for the third time.
@@ -2720,11 +2730,18 @@ class Clinic(Analysis, Serializable):
         stage: OptimizationPassStage = OptimizationPassStage.AFTER_GLOBAL_SIMPLIFICATION,
         stack_items: dict[int, StackItem] | None = None,
         stack_pointer_tracker=None,
+        simplify_changed_blocks: bool = False,
         **kwargs,
     ) -> tuple[bool, networkx.DiGraph]:
         """
+        :param simplify_changed_blocks: Simplify the blocks that each pass changed. Only use it once all blocks
+                                        have been simplified.
         :return: A tuple of (any simplifications were made and the graph was changed, the resulting AIL graph).
         """
+
+        stmts_before: dict[ailment.Address, list[ailment.Statement]] | None = None
+        if simplify_changed_blocks:
+            stmts_before = {(block.addr, block.idx): list(block.statements) for block in ail_graph}
 
         addr_and_idx_to_blocks: dict[ailment.Address, ailment.Block] = {}
         addr_to_blocks: dict[int, set[ailment.Block]] = defaultdict(set)
@@ -2780,10 +2797,44 @@ class Clinic(Analysis, Serializable):
                 ail_graph = a.out_graph
                 self.vvar_id_start = a.vvar_id_start
                 simplified = True
+                if stmts_before is not None:
+                    changed_blocks = self._blocks_with_changed_statements(ail_graph, stmts_before)
+                    if changed_blocks:
+                        self._simplify_blocks(
+                            ail_graph,
+                            stack_pointer_tracker=self._spt,
+                            preserve_vvar_ids=self._preserve_vvar_ids,
+                            type_hints=self._type_hints,
+                            only_blocks=changed_blocks,
+                        )
+                        addr_and_idx_to_blocks.clear()
+                        addr_to_blocks.clear()
+                        AILGraphWalker(ail_graph, _updatedict_handler).walk()
+                    stmts_before = {(block.addr, block.idx): list(block.statements) for block in ail_graph}
             if stack_items is not None and a.stack_items:
                 stack_items.update(a.stack_items)
 
         return simplified, ail_graph
+
+    @staticmethod
+    def _blocks_with_changed_statements(
+        ail_graph: networkx.DiGraph, stmts_before: dict[ailment.Address, list[ailment.Statement]]
+    ) -> set[ailment.Address]:
+        """
+        Find the blocks that are new or whose statements are no longer the same objects as in `stmts_before`.
+        """
+
+        changed: set[ailment.Address] = set()
+        for block in ail_graph:
+            key = block.addr, block.idx
+            before = stmts_before.get(key)
+            if (
+                before is None
+                or len(before) != len(block.statements)
+                or any(a is not b for a, b in zip(before, block.statements))
+            ):
+                changed.add(key)
+        return changed
 
     @timethis
     def _create_function_argument_vvars(self, arg_list) -> dict[int, tuple[ailment.Expr.VirtualVariable, SimVariable]]:
