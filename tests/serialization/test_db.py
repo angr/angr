@@ -268,7 +268,8 @@ class TestDb(unittest.TestCase):
             new_proj = AngrDB(nullpool=True).load(db_file)
 
         new_cfg = new_proj.kb.cfgs["CFGFast"]
-        assert new_cfg.graph.spilled_count > 0
+        assert new_cfg.graph.cached_count == 0
+        assert new_cfg.graph.spilled_count == cfg.model.graph.number_of_nodes()
 
         assert new_cfg.graph.number_of_nodes() == cfg.model.graph.number_of_nodes()
         assert new_cfg.graph.number_of_edges() == cfg.model.graph.number_of_edges()
@@ -310,6 +311,32 @@ class TestDb(unittest.TestCase):
                 if old_node is not None:
                     assert node is not None
                     assert node.function_address == old_node.function_address
+
+    def test_angrdb_restore_missing_cfg_function_addresses(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        main = proj.kb.functions["main"]
+        other = next(addr for addr in main.block_addrs_set if addr != main.addr)
+        # Simulate an older record without an owner alongside an explicit override.
+        entry = cfg.model.get_any_node(main.addr)
+        block = cfg.model.get_any_node(other)
+        assert entry is not None and block is not None
+        entry.function_address = None
+        block.function_address = 0
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "incomplete.adb")
+            AngrDB(proj, nullpool=True).dump(path)
+            for limit in (5, None):
+                with (
+                    self.subTest(limit=limit),
+                    mock.patch.object(angr.Project, "get_cfg_node_cache_limit", return_value=limit),
+                ):
+                    model = AngrDB(nullpool=True).load(path).kb.cfgs["CFGFast"]
+                    restored = model.get_any_node(main.addr)
+                    preserved = model.get_any_node(other)
+                    assert restored is not None and restored.function_address == main.addr
+                    assert preserved is not None and preserved.function_address == 0
 
     def test_angrdb_dump_byte_copies_clean_spilled_cfg_nodes(self):
         # When dumping a spilling CFG whose nodes are spilled to LMDB and clean, the serialized node bytes are
