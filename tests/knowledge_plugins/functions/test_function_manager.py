@@ -126,7 +126,7 @@ class TestFunctionManager(unittest.TestCase):
     def test_call_to(self):
         self.project.arch = ArchAMD64()
 
-        self.project.kb.functions._add_call_to(0x400000, 0x400410, 0x400420, 0x400414)
+        self.project.kb.functions.add_call_to(0x400000, 0x400410, 0x400420, 0x400414)
         assert 0x400000 in self.project.kb.functions
         assert 0x400420 in self.project.kb.functions
 

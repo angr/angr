@@ -42,7 +42,7 @@ class FunctionManagerSerializer:
         session.flush()
         assert db_kb.id is not None
 
-        function_map = func_manager._function_map
+        function_map = func_manager.function_map
         if isinstance(function_map, SpillingFunctionDict):
             # Copy the serialized bytes of functions directly out of the LMDB backing store instead of deserializing
             # and re-serializing every function.
@@ -87,7 +87,7 @@ class FunctionManagerSerializer:
         if cfg_model is not None and cfg_model._node_function_addrs_complete:
             fill_cfg_model = None
 
-        function_map = funcs._function_map
+        function_map = funcs.function_map
         if (
             isinstance(function_map, SpillingFunctionDict)
             and function_map.rtdb is not None
@@ -149,7 +149,7 @@ class FunctionManagerSerializer:
             block_addrs = FunctionParser.local_block_addrs_from_cmsg(cmsg)
             funcs.set_func_block_count(addr, len(block_addrs))
 
-            funcs._func_name_to_addrs[cmsg.name].add(addr)
+            funcs.function_name_changed(addr, None, cmsg.name)
 
             if cmsg.info:
                 info = json.loads(cmsg.info.decode("utf-8"))

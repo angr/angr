@@ -1343,9 +1343,9 @@ class BinDiff(Analysis):
                 continue
 
             # are there any functions in between?
-            main_funcaddrs = list(self.funcs_a._function_map.irange(minimum=addr1_main + 1, maximum=addr2_main - 1))
+            main_funcaddrs = list(self.funcs_a.function_map.irange(minimum=addr1_main + 1, maximum=addr2_main - 1))
             secondary_funcaddrs = list(
-                self.funcs_b._function_map.irange(minimum=addr1_secondary + 1, maximum=addr2_secondary - 1)
+                self.funcs_b.function_map.irange(minimum=addr1_secondary + 1, maximum=addr2_secondary - 1)
             )
             # eliminate bad funcs
             main_funcs = [self.funcs_a.get_by_addr(addr) for addr in main_funcaddrs]

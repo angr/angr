@@ -2296,7 +2296,7 @@ class Function(Serializable):
         :param reg_offset:          The offset of the register to register.
         """
         assert self._function_manager is not None
-        if reg_offset in self._function_manager._arg_registers and reg_offset not in self._argument_registers:
+        if reg_offset in self._function_manager.arg_registers and reg_offset not in self._argument_registers:
             self._argument_registers.append(reg_offset)
 
     @dirty_func
