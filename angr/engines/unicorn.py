@@ -107,7 +107,7 @@ class SimEngineUnicorn(SuccessorsEngine):
             return False
         if unicorn.countdown_stop_point > 0:
             l.info("not enough blocks since stop point (%d more)", unicorn.countdown_stop_point)
-        elif o.UNICORN_SYM_REGS_SUPPORT not in state.options and not unicorn._check_registers():
+        elif o.UNICORN_SYM_REGS_SUPPORT not in state.options and not unicorn.check_registers():
             l.info("failed register check")
             return False
 
@@ -177,7 +177,7 @@ class SimEngineUnicorn(SuccessorsEngine):
         stop_details = None
 
         self._instr_mem_write_addrs = set()  # pylint:disable=attribute-defined-outside-init
-        for block_details in self.state.unicorn._get_details_of_blocks_with_symbolic_vex_stmts():
+        for block_details in self.state.unicorn.get_details_of_blocks_with_symbolic_vex_stmts():
             self.state.scratch.guard = claripy.true()
             try:
                 if self.state.os_name == "CGC" and block_details["block_addr"] in {
@@ -476,7 +476,7 @@ class SimEngineUnicorn(SuccessorsEngine):
             l.info(state.unicorn.stop_message)
 
         if state.unicorn.jumpkind.startswith("Ijk_Sys"):
-            state.ip = state.unicorn._syscall_pc
+            state.ip = state.unicorn.syscall_pc
         successors.add_successor(state, state.ip, claripy.true(), state.unicorn.jumpkind)
 
         successors.description = description
