@@ -413,9 +413,18 @@ class TestTypes(unittest.TestCase):
         arr = state.mem[0x1000].with_type(SimTypeFixedSizeArray(s, 2)).resolved
         assert state.solver.eval(arr[1]["b"]) == ord("D")
 
-        # packed structs are not padded
+        # packed structs disregard the alignment of their fields, so they are not padded
         packed = SimStruct(dict(s.fields), name="packed", pack=True).with_arch(arch)
+        assert packed.alignment == 1
         assert packed.size == 9 * 8
+        holder = SimStruct({"c": SimTypeChar(), "p": packed}, name="holder").with_arch(arch)
+        assert holder.offsets == {"c": 0, "p": 1}
+        assert holder.size == 10 * 8
+
+        # packed and aligned: laid out packed, then padded to the given alignment
+        packed_aligned = SimStruct(dict(s.fields), name="packed_aligned", pack=True, align=4).with_arch(arch)
+        assert packed_aligned.alignment == 4
+        assert packed_aligned.size == 12 * 8
 
     def test_sub_byte_types_align_to_one_byte(self):
         # SimTypeNum is sized in bits, so a type narrower than a byte used to report an
