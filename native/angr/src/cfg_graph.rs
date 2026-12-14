@@ -23,7 +23,6 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyType};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
@@ -143,23 +142,16 @@ fn nx(local: u32) -> NodeIndex<u32> {
 
 // --- errors ------------------------------------------------------------------------------------
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    #[error("no node with id {0}")]
     NotLive(u64),
+    #[error("CFG segment backend: {0}")]
     Backend(String),
+    #[error("corrupt CfgGraph payload: {0}")]
     Corrupt(String),
+    #[error("{0}")]
     Range(String),
-}
-
-impl fmt::Display for StoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            StoreError::NotLive(id) => write!(f, "no node with id {id}"),
-            StoreError::Backend(s) => write!(f, "CFG segment backend: {s}"),
-            StoreError::Corrupt(s) => write!(f, "corrupt CfgGraph payload: {s}"),
-            StoreError::Range(s) => write!(f, "{s}"),
-        }
-    }
 }
 
 impl From<StoreError> for PyErr {
