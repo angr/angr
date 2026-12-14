@@ -23,7 +23,7 @@ from angr.ailment.expression import (
     VirtualVariableCategory,
 )
 from angr.ailment.manager import Manager
-from angr.ailment.statement import Assignment, ConditionalJump, Jump
+from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label
 from angr.analyses.decompiler.optimization_pass_registry import name_to_pass
 from angr.analyses.decompiler.optimization_passes import VM_OPTIMIZATION_PASSES
 from angr.analyses.decompiler.optimization_passes.vm_equivalent_definition_sinker import (
@@ -124,6 +124,19 @@ class TestEquivalenceAwareCodeMotion(unittest.TestCase):
         src = _join_def(repl[join]).src
         # we cannot use the expression of either arm at the join, so we rebuild the frame address
         assert isinstance(src, UnaryOp) and src.op == UnaryOpKind.Reference and src.operand.stack_offset == FRAME
+
+    def test_sunk_value_follows_the_label(self):
+        # a goto to the join lands on its label, so the definition that replaces the phi comes after the label
+        label = Label(42, "LABEL_40", ins_addr=0x40, block_idx=0)
+        graph, head, join = _diamond(
+            [Assignment(21, _slot(20, SP_SLOT), Const(22, 0, 64), ins_addr=0x20)],
+            [Assignment(31, _slot(30, SP_SLOT), Const(32, 0, 64), ins_addr=0x30)],
+            join_extra=(label,),
+        )
+        _, repl = _sink(graph, head)
+        stmts = repl[join].statements
+        assert isinstance(stmts[0], Label)
+        assert stmts[1] is _join_def(repl[join])
 
     def test_different_values_are_left_alone(self):
         graph, head, _ = _diamond(

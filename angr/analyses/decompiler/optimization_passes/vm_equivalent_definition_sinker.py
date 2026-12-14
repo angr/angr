@@ -22,7 +22,7 @@ from angr.ailment.expression import (
     VirtualVariable,
     VirtualVariableCategory,
 )
-from angr.ailment.statement import Assignment, Statement
+from angr.ailment.statement import Assignment, Label, Statement
 from angr.utils.ssa import get_vvar_deflocs
 
 from .optimization_pass import OptimizationPass, OptimizationPassStage
@@ -170,11 +170,14 @@ class EquivalentDefinitionSinker:
         if not sunk:
             return None
 
-        # phis must stay at the top of the block, so we put the new definitions after the remaining phis
-        last_phi = phis[-1]
-        new_stmts = [s for i, s in enumerate(block.statements[: last_phi + 1]) if i not in sunk]
+        # phis must stay at the top of the block, and a jump to the block lands on its label, so we put the new
+        # definitions after the remaining phis and the label
+        insert_at = phis[-1] + 1
+        while insert_at < len(block.statements) and isinstance(block.statements[insert_at], Label):
+            insert_at += 1
+        new_stmts = [s for i, s in enumerate(block.statements[:insert_at]) if i not in sunk]
         new_stmts += [sunk[i] for i in phis if i in sunk]
-        new_stmts += block.statements[last_phi + 1 :]
+        new_stmts += block.statements[insert_at:]
         self.sunk += len(sunk)
         return new_stmts
 
