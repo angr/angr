@@ -629,6 +629,47 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         assert proj.analyses[FactCollector].prep()(callee).retval_size == 8
         assert callee.prototype is not None and not isinstance(callee.prototype.returnty, SimTypeInt128)
 
+    def test_go_second_result_fills_the_first_result_register(self):
+        # Go gives each result a register of its own. unicode/utf8.decodeRuneInStringSlow returns (rune, int) and its
+        # rets write only the low halves (`mov eax, 0xfffd; mov ebx, 1; ret`). internal/poll.(*errNetClosing).Error
+        # returns a string whose pointer is below 4 GiB in this non-PIE binary (`lea rax, [rip + ...]; mov ebx, 0x20;
+        # ret`). On AArch64, runtime.allGsSnapshotSortedForGC returns ([]*g, int): the slice pointer is
+        # runtime.makeslice's result, and x1 is written after that call
+        for arch, binary, func_name in (
+            ("x86_64", "age-keygen-v1.3.1-linux-amd64", "unicode/utf8.decodeRuneInStringSlow"),
+            ("x86_64", "age-keygen-v1.3.1-linux-amd64", "internal/poll.(*errNetClosing).Error"),
+            ("aarch64", "age-v1.3.1-darwin-arm64", "runtime.allGsSnapshotSortedForGC"),
+        ):
+            binary_path = os.path.join(test_location, arch, "go", "corpus", binary)
+            loader = cle.Loader(binary_path, auto_load_libs=False)
+            sym = loader.find_symbol(func_name)
+            assert sym is not None, func_name
+            proj, _ = load_project_with_scoped_cfg(binary_path, sym.rebased_addr, call_tree_depth=1)
+            func = proj.kb.functions[sym.rebased_addr]
+            retval_size = proj.analyses[FactCollector].prep()(func).retval_size
+            assert retval_size is not None and retval_size > proj.arch.bytes, func_name
+            assert func.prototype is not None and isinstance(func.prototype.returnty, SimTypeInt128), func_name
+
+    def test_go_second_register_written_on_the_way_to_a_ret_is_not_a_second_result(self):
+        # rbx is scratch as well as Go's second result register. internal/runtime/maps.checkMasksAndShiftsAlignment
+        # and internal/bisect.(*dedup).seenLossy return a bool: the first does `lea rbx, [...]; or rax, rbx; sete al;
+        # ret`, the second uses ebx as a loop counter and a hash. runtime.addExtraM returns nothing and leaves an
+        # address in rbx (`lea rbx, [...]; lock xadd [rbx], edx`). Go's signature database declares one result or none
+        binary_path = os.path.join(test_location, "x86_64", "go", "corpus", "age-keygen-v1.3.1-linux-amd64")
+        loader = cle.Loader(binary_path, auto_load_libs=False)
+        for func_name in (
+            "internal/runtime/maps.checkMasksAndShiftsAlignment",
+            "internal/bisect.(*dedup).seenLossy",
+            "runtime.addExtraM",
+        ):
+            sym = loader.find_symbol(func_name)
+            assert sym is not None, func_name
+            proj, _ = load_project_with_scoped_cfg(binary_path, sym.rebased_addr, call_tree_depth=1)
+            func = proj.kb.functions[sym.rebased_addr]
+            retval_size = proj.analyses[FactCollector].prep()(func).retval_size
+            assert retval_size is None or retval_size <= proj.arch.bytes, func_name
+            assert func.prototype is not None and not isinstance(func.prototype.returnty, SimTypeInt128), func_name
+
     def test_armhf_thumb_movcc(self):
         binary_path = os.path.join(test_location, "armhf", "amp_challenge_07.gcc")
         proj = angr.Project(binary_path, auto_load_libs=False)

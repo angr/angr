@@ -16,6 +16,7 @@ from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.calling_conventions import (
     SimCC,
     SimCCGoAMD64,
+    SimCCGoStackABI0,
     SimRegArg,
     SimStackArg,
     default_cc_for_project,
@@ -529,6 +530,22 @@ class FactCollector(Analysis):
                 or self._go_declares_int_result(cc)
             ):
                 self.retval_incidental = False
+        if (
+            overflow_retval_size
+            and self.project.is_go_binary
+            and isinstance(cc, SimCCGoAMD64)
+            and not isinstance(cc, SimCCGoStackABI0)
+            and (self._go_int_result_regs(cc) or 0) >= 2
+        ):
+            # Go gives each result a register of its own, so with a second result in the overflow register the first
+            # fills its register: even when only its low half was written (`mov eax, 0xfffd; mov ebx, 1; ret`), and
+            # when it is a call's result that the function returns as it is, with the second written after the call.
+            # A write to the overflow register alone is no proof of a second result, since the register is also
+            # scratch (`lea rbx, [...]; or rax, rbx; sete al; ret`), so Go's own record must declare two.
+            if retval_size is not None:
+                retval_size = max(retval_size, self.project.arch.bytes)
+            elif propagated_retval_size is not None:
+                propagated_retval_size = max(propagated_retval_size, self.project.arch.bytes + overflow_retval_size)
         retval_sizes = []
         if retval_size is not None:
             retval_sizes.append(retval_size + overflow_retval_size)
@@ -659,37 +676,41 @@ class FactCollector(Analysis):
         return False
 
     def _go_declares_int_result(self, cc: SimCC) -> bool:
-        """Whether Go's own record of the function declares a result passed in integer registers. The record is the
-        binary's DWARF, angr's standard-library signature database for the closest Go release, or the method table of a
-        runtime type descriptor, so a function reached only through an interface or a function value still has one.
-        Results are assigned to registers in order; one that does not fit in the registers left goes on the stack."""
+        """Whether Go's own record of the function declares a result passed in integer registers."""
+        return bool(self._go_int_result_regs(cc))
+
+    def _go_int_result_regs(self, cc: SimCC) -> int | None:
+        """How many integer registers the results take in Go's own record of the function, or None without a record.
+        The record is the binary's DWARF, angr's standard-library signature database for the closest Go release, or the
+        method table of a runtime type descriptor, so a function reached only through an interface or a function value
+        still has one. Results are assigned to registers in order; one that does not fit in the registers left goes on
+        the stack."""
         if not isinstance(cc, SimCCGoAMD64):
-            return False
+            return None
         arch = self.project.arch
         sigs = self.kb.go_signatures
         try:
             sigs.load_sources()
             proto = sigs.prototype(self.function.name) or sigs.prototype_at(self.function.addr)
             if proto is None or proto.returnty is None:
-                return False
+                return None
             returnty = proto.returnty.with_arch(arch)
             results = list(returnty.elems) if isinstance(returnty, GoSimTypeTuple) else [returnty]
             # Use the convention's own classifier; it returns None for a value passed on the stack.
             classes = [cc._go_classify(result.with_arch(arch)) for result in results]  # pylint:disable=protected-access
         except Exception:  # pylint:disable=broad-exception-caught
             l.debug("No Go signature for %r", self.function, exc_info=True)
-            return False
-        used_fp = 0
+            return None
+        used_int = used_fp = 0
         for result_classes in classes:
             if result_classes is None:
                 continue
             ints, fps = result_classes.count("INTEGER"), result_classes.count("SSE")
-            if ints > len(cc.ARG_REGS) or used_fp + fps > len(cc.FP_ARG_REGS):
+            if used_int + ints > len(cc.ARG_REGS) or used_fp + fps > len(cc.FP_ARG_REGS):
                 continue
-            if ints:
-                return True
+            used_int += ints
             used_fp += fps
-        return False
+        return used_int
 
     def _is_compiled_go(self, func: Function) -> bool:
         """Whether the Go pclntab lists ``func`` and does not mark it as written in assembly."""
