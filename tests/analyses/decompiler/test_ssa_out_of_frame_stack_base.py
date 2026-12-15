@@ -9,7 +9,6 @@ import unittest
 
 import angr
 from angr.sim_variable import SimStackVariable
-
 from tests.common import WORKER, bin_location, print_decompilation_result
 
 test_location = os.path.join(bin_location, "tests")
