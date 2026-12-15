@@ -915,6 +915,69 @@ mod tests {
     /// The model cache must never change an answer: a cached and a cacheless
     /// Z3 solver agree on satisfiability and evaluation.
     #[test]
+    fn product_model_is_verified_before_use() -> Result<(), ClarirsError> {
+        let ctx = Context::new();
+        let x = ctx.bvs("x", 32)?;
+        let k = |n: u64, width| ctx.bvv(BitVec::from((n, width)));
+        let product = ctx.mul(&x, k(37, 32)?)?;
+        let lo = ctx.byte_reverse(ctx.extract(&product, 23, 0)?)?;
+        let hi = ctx.extract(ctx.byte_reverse(&product)?, 7, 0)?;
+        let square = ctx.mul(&x, &x)?;
+        let mut s = ModelCacheMixin::new(Z3Solver::new(&ctx));
+        let id = s.inner().cache_id;
+        let cached = || SOLVER_CACHE.with_borrow(|cache| cache.contains_key(&id));
+        s.add(&ctx.eq_(k(0x563412, 24)?, &lo)?)?;
+        s.add(&ctx.or2(
+            ctx.and2(ctx.uge(&hi, k(16, 8)?)?, ctx.ule(&hi, k(18, 8)?)?)?,
+            ctx.eq_(&hi, k(255, 8)?)?,
+        )?)?;
+        s.add(&ctx.ult(&square, k(1 << 31, 32)?)?)?;
+        let value = s.eval(&x)?;
+        assert!(!cached());
+        assert!(s.satisfiable()?);
+        assert!(!cached());
+        let mut reference = s.inner().clone();
+        reference.add(&ctx.eq_(&x, value)?)?;
+        assert!(reference.satisfiable()?);
+        // The same filter can still succeed after a conflicting addition.
+        // The candidate cannot answer UNSAT, so the backend must run.
+        s.add(&ctx.uge(&square, k(1 << 31, 32)?)?)?;
+        assert!(!s.satisfiable()?);
+        assert!(cached());
+        Ok(())
+    }
+
+    #[test]
+    fn linear_witness_checks_side_conditions_and_all_equations() -> Result<(), ClarirsError> {
+        let ctx = Context::new();
+        let x = ctx.bvs("x", 8)?;
+        let y = ctx.bvs("y", 8)?;
+        let byte = |n: u64| ctx.bvv(BitVec::from((n, 8)));
+        let mut s = ModelCacheMixin::new(Z3Solver::new(&ctx));
+        fn cached<'c>(s: &ModelCacheMixin<'c, Z3Solver<'c>>) -> bool {
+            SOLVER_CACHE.with_borrow(|cache| cache.contains_key(&s.inner().cache_id))
+        }
+        // The first pivot needs a column swap. The second is even, so
+        // there are two solutions modulo 256.
+        s.add(&ctx.eq_(ctx.add(ctx.mul(byte(2)?, &x)?, &y)?, byte(11)?)?)?;
+        s.add(&ctx.eq_(byte(17)?, ctx.add(ctx.mul(&x, byte(4)?)?, &y)?)?)?;
+        assert!(s.satisfiable()?);
+        assert_eq!(s.batch_eval(&[x.clone(), y.clone()])?, [byte(3)?, byte(5)?]);
+        assert!(!cached(&s));
+        let mut other = s.clone();
+        other.add(&ctx.ugt(&x, byte(100)?)?)?;
+        assert!(other.satisfiable()?);
+        assert!(cached(&other));
+        assert_eq!(other.eval(&x)?, byte(131)?);
+        let mut conflict = s.clone();
+        conflict.add(&ctx.eq_(ctx.add(&x, &y)?, byte(9)?)?)?;
+        assert!(!conflict.satisfiable()?);
+        assert!(cached(&conflict));
+        assert_eq!(s.batch_eval_n(&[x, y], 3)?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn test_model_cache_matches_cacheless() -> Result<(), ClarirsError> {
         let ctx = Context::new();
         let mut cached = ModelCacheMixin::new(Z3Solver::new(&ctx));

@@ -1,6 +1,7 @@
 use std::{collections::HashSet, sync::Arc};
 
 use super::scalar_bounds::{self, Extremum};
+use super::{linear, product};
 use crate::algorithms::collect_vars::collect_vars;
 use crate::algorithms::replace::Replacements;
 use crate::prelude::*;
@@ -157,6 +158,34 @@ impl<'c> Model<'c> {
         }
         Ok(true)
     }
+
+    fn from_arithmetic(ctx: &'c Context<'c>, constraints: &[AstRef<'c>]) -> Option<Self> {
+        if let Some(assignments) = linear::candidate(ctx, constraints) {
+            let model = Self::new(assignments);
+            return model.satisfies(constraints).ok()?.then_some(model);
+        }
+        let candidates = product::candidates(constraints)?;
+        let input = candidates.input;
+        // An unselective set of filters should not cause thousands of
+        // evaluations of the entire path. Limit both kinds of work.
+        let mut filter_checks = 8192usize;
+        let mut full_checks = 32usize;
+        'search: for word in candidates.values {
+            let k = ctx.bvv(BitVec::from((word, input.size()))).ok()?;
+            let model = Self::new([(input.clone(), k)].into_iter().collect());
+            for c in &candidates.filters {
+                filter_checks = filter_checks.checked_sub(1)?;
+                if !model.eval(c).ok()?.is_true() {
+                    continue 'search;
+                }
+            }
+            full_checks = full_checks.checked_sub(1)?;
+            if model.satisfies(constraints).ok()? {
+                return Some(model);
+            }
+        }
+        None
+    }
 }
 
 /// A mixin that caches satisfiability results and satisfying models, reusing
@@ -227,11 +256,12 @@ impl<'c, S: Solver<'c>> ModelCacheMixin<'c, S> {
         &self.models
     }
 
-    fn try_byte_model(&mut self, exprs: &[AstRef<'c>]) {
+    fn try_direct_model(&mut self, exprs: &[AstRef<'c>]) {
         if self.sat.is_none()
             && self.valid_models().is_empty()
             && let Some(constraints) = self.inner.plain_constraints()
             && let Some(model) = Model::from_bytes(self.context(), constraints, exprs)
+                .or_else(|| Model::from_arithmetic(self.context(), constraints))
         {
             self.sat = Some(true);
             self.models.push(Arc::new(model));
@@ -341,7 +371,7 @@ impl<'c, S: Solver<'c>> Solver<'c> for ModelCacheMixin<'c, S> {
         if let Some(sat) = self.sat {
             return Ok(sat);
         }
-        self.try_byte_model(&[]);
+        self.try_direct_model(&[]);
         let sat = if !self.models.is_empty() {
             true
         } else if let Some(result) = scalar_bounds::feasible(&self.inner, &[]) {
@@ -387,7 +417,7 @@ impl<'c, S: Solver<'c>> Solver<'c> for ModelCacheMixin<'c, S> {
         }
 
         if n == 1 {
-            self.try_byte_model(exprs);
+            self.try_direct_model(exprs);
         }
         // Try to answer entirely from cached models. Each row comes from a
         // model verified to satisfy the constraints, so it is a genuine,

@@ -1,5 +1,7 @@
 mod concrete_early_resolution;
+mod linear;
 mod model_cache;
+mod product;
 mod replacement;
 mod scalar_bounds;
 mod simplification;
