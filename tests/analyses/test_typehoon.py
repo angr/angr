@@ -73,12 +73,14 @@ from angr.sim_type import (
     SimTypeArray,
     SimTypeBottom,
     SimTypeChar,
+    SimTypeDouble,
     SimTypeFloat,
     SimTypeFunction,
     SimTypeInt,
     SimTypeNum,
     SimTypePointer,
 )
+from angr.sim_variable import SimStackVariable
 from angr.utils.constants import MAX_POINTSTO_BITS, MAX_TYPE_NESTING
 from tests.common import bin_location, print_decompilation_result
 
@@ -547,6 +549,31 @@ class TestTypehoon(unittest.TestCase):
 
         sol = typehoon.solution[ptr]
         assert isinstance(sol, Pointer64) and isinstance(sol.basetype, SInt8), sol
+
+    def test_stack_variable_without_type_variable_takes_the_type_of_its_offset(self):
+        # two versions of one stack variable, and only one of them has a type variable. Both take the type of the
+        # stack offset, so the declaration and the uses of the variable agree.
+        proj = angr.load_shellcode(b"\x90\x90", "AMD64")
+        func = proj.kb.functions.function(addr=0, name="f", create=True)
+        assert func is not None
+        manager = proj.kb.variables[func.addr]
+        typed = SimStackVariable(-0x34, 44, ident="is_0", region=func.addr)
+        untyped = SimStackVariable(-0x34, 40, ident="is_1", region=func.addr)
+        # a variable that is only an address does not have a version with a type variable
+        address = SimStackVariable(-0x60, 1, ident="is_2", region=func.addr)
+        for var in (typed, untyped, address):
+            manager.add_variable("stack", var.offset, var)
+        func_f = TypeVariable(name="F")
+        tv_typed, tv_slot, tv_addr = (TypeVariable(name=n) for n in ("tv_typed", "tv_slot", "tv_addr"))
+        type_constraints = {func_f: {Subtype(tv_slot, Float64()), Subtype(tv_addr, Float64())}}
+        var_mapping = {typed: {tv_typed}}
+        slots = {-0x34: tv_slot, -0x60: tv_addr}
+        typehoon = proj.analyses.Typehoon(type_constraints, func_f, var_mapping=var_mapping, stack_offset_tvs=slots)
+        typehoon.update_variable_types(func.addr, var_mapping, slots)
+
+        assert isinstance(manager.get_variable_type(typed), SimTypeDouble)
+        assert isinstance(manager.get_variable_type(untyped), SimTypeDouble)
+        assert address not in manager.variable_to_types
 
     def test_field_survives_equivalence_with_a_plain_type_variable(self):
         # ptr.load.<8 bits>@72 == byte: whichever of the two names sorts first becomes the representative of the
