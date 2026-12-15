@@ -949,6 +949,8 @@ pub struct BlockDefUse {
     has_call: Vec<bool>,
     /// destinations of the assignments of a dirty expression or a ccall to a register or tmp vvar
     dirty_dsts: Vec<i64>,
+    /// per statement: whether dead assignment removal keeps the statement for its side effects
+    kept_for_side_effects: Vec<bool>,
     /// whether any statement holds a VEX ccall
     has_ccall: bool,
     /// whether any statement holds a dirty helper or a ``Reinterpret``
@@ -1015,6 +1017,28 @@ fn is_argless_call(stmt: &AilStatement) -> bool {
     )
 }
 
+/// `angr.utils.ail._PURE_DIRTY_HELPERS`
+const PURE_DIRTY_HELPERS: [&str; 2] =
+    ["x86g_dirtyhelper_loadF80le", "amd64g_dirtyhelper_loadF80le"];
+
+/// Check if dead assignment removal keeps a statement for its side effects when the vvar that the statement defines
+/// is dead. Dead assignment removal keeps a statement with a call, and an assignment of a dirty helper with side
+/// effects. `has_call` is what `HasCallExprWalker` finds in the statement.
+fn is_kept_for_side_effects(stmt: &AilStatement, has_call: bool) -> bool {
+    if has_call {
+        return true;
+    }
+    matches!(
+        &stmt.inner,
+        StmtInner::Assignment { src, .. }
+            if matches!(
+                &src.inner,
+                ExprInner::DirtyExpression(dirty)
+                    if dirty.mfx.is_some() && !PURE_DIRTY_HELPERS.contains(&dirty.callee.as_str())
+            )
+    )
+}
+
 /// Scan a block from scratch. ``cacheable`` is false for a statements list that has no version. A non-``Statement``
 /// entry contributes nothing.
 fn scan_block(
@@ -1038,12 +1062,14 @@ fn scan_block(
     let mut assign_dsts: Vec<Option<i64>> = Vec::with_capacity(stmts.len());
     let mut has_call: Vec<bool> = Vec::with_capacity(stmts.len());
     let mut dirty_dsts = Vec::new();
+    let mut kept_for_side_effects: Vec<bool> = Vec::with_capacity(stmts.len());
     let mut vex_helpers = VexHelperFinder::default();
     for (stmt_idx, item) in stmts.iter().enumerate() {
         let Ok(cell) = item.cast::<Statement>() else {
             ins_addrs.push(None);
             assign_dsts.push(None);
             has_call.push(false);
+            kept_for_side_effects.push(false);
             continue;
         };
         let guard = cell.borrow();
@@ -1054,6 +1080,7 @@ fn scan_block(
         uses.has_call = false;
         uses.stmt(stmt_idx, stmt, true);
         has_call.push(uses.has_call);
+        kept_for_side_effects.push(is_kept_for_side_effects(stmt, uses.has_call));
         let mut assign_dst = None;
         if let StmtInner::Assignment { dst, src } = &stmt.inner
             && let ExprInner::VirtualVariable {
@@ -1105,6 +1132,7 @@ fn scan_block(
             assign_dsts,
             has_call,
             dirty_dsts,
+            kept_for_side_effects,
             has_ccall: vex_helpers.ccall,
             has_dirty_or_reinterpret: vex_helpers.dirty_or_reinterpret,
         },
@@ -1589,6 +1617,9 @@ impl UsesDefs {
     /// Port of ``AILSimplifier._find_cyclic_dependent_phis_and_dirty_vvars``: the vvars of every cycle of phi,
     /// dirty/ccall and call-free register assignments that nothing outside the cycle uses. ``dead`` holds the
     /// varids to leave out, ``implicit_uses`` the varids that are used without an expression.
+    ///
+    /// A cycle is not dead when a statement that is kept for its side effects defines a member of the cycle, because
+    /// the kept statement reads the other members.
     fn cyclic_phi_and_dirty_vvars<'py>(
         &self,
         py: Python<'py>,
@@ -1805,7 +1836,15 @@ impl UsesDefs {
                         .iter()
                         .all(|t| scc_of[*t as usize] == scc_count - 1)
                 });
+                // We keep a cycle when a statement that is kept for its side effects defines a member
+                let kept = members.iter().any(|m| {
+                    self.defs.get(&nodes[*m as usize]).is_some_and(|(bi, i)| {
+                        let du = &self.blocks[*bi as usize];
+                        du.kept_for_side_effects[du.vvar_defs[*i as usize].stmt_idx]
+                    })
+                });
                 if closed
+                    && !kept
                     && members
                         .iter()
                         .all(|m| in_roots[*m as usize] || was_reg(nodes[*m as usize]))

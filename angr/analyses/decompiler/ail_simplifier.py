@@ -2865,6 +2865,19 @@ class AILSimplifier(Analysis):
                 if any(succ_varid not in scc for succ_varid in succs_map[varid]):
                     bail = True
                     break
+                # a call or a dirty helper with side effects is kept as a statement that reads the other members
+                loc = rd.all_vvar_definitions[varid]
+                if loc.is_extern:
+                    continue
+                assert loc.block_addr is not None and loc.stmt_idx is not None
+                stmt = blocks_dict[(loc.block_addr, loc.block_idx)].statements[loc.stmt_idx]
+                if self._statement_has_call_exprs(stmt) or (
+                    isinstance(stmt, Assignment)
+                    and isinstance(stmt.src, DirtyExpression)
+                    and dirty_has_side_effects(stmt.src)
+                ):
+                    bail = True
+                    break
             if bail:
                 continue
 

@@ -1693,6 +1693,8 @@ class UsesDefs:
         """
         The vvars of every cycle of phi, dirty/ccall and call-free register assignments that nothing outside the
         cycle uses. ``dead`` holds the varids to leave out, ``implicit_uses`` those used without an expression.
+
+        A cycle is not dead when a statement that is kept for its side effects defines a member of the cycle.
         """
 
     def vvar_uses(self, varid: int) -> list[tuple[VirtualVariable, AILCodeLocation]]:
