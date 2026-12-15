@@ -887,6 +887,43 @@ class TestUnicorn(unittest.TestCase):
         rflags = successor.solver.eval_one(successor.regs.rax, extra_constraints=[x == 0])
         assert rflags & 0x240000 == 0x240000
 
+    def test_plugin_copy_and_merge_keep_settings(self):
+        p = angr.load_shellcode(b"\x90", "amd64")
+        state = p.factory.blank_state()
+        state.unicorn.cooldown_stop_point = 0
+        assert state.copy().unicorn.cooldown_stop_point == 0
+
+        other = state.copy()
+        state.unicorn.always_concretize.add("a")
+        other.unicorn.always_concretize.add("b")
+        other.unicorn.concretize_at.add(0x1000)
+        state.unicorn._concretized_asts.update((1, 2))
+        other.unicorn._concretized_asts.update((2, 3))
+        state.unicorn.merge([other.unicorn], [claripy.true(), claripy.true()])
+        assert state.unicorn.always_concretize == {"a", "b"}
+        assert state.unicorn.concretize_at == {0x1000}
+        assert state.unicorn._concretized_asts == {2}
+
+    def test_symbolic_exit_keeps_memory_write_breakpoints(self):
+        # test edx, edx; jz skip; nop; skip: nop; nop
+        code = bytes.fromhex("85d2 7401 90 9090")
+        p = angr.load_shellcode(code, "amd64", load_address=0x400000)
+        options = so.unicorn | {
+            so.UNICORN_HANDLE_SYMBOLIC_CONDITIONS,
+            so.ZERO_FILL_UNCONSTRAINED_MEMORY,
+            so.ZERO_FILL_UNCONSTRAINED_REGISTERS,
+        }
+        state = p.factory.blank_state(addr=0x400000, add_options=options)
+        state.regs.rdx = claripy.BVS("x", 32).zero_extend(32)
+        state.inspect.b("mem_read", when=angr.BP_BEFORE, action=lambda _: None)
+        state.unicorn.max_steps = 2
+        successors = state.step()
+        assert successors.description.startswith("Unicorn")
+        assert len(successors.successors) == 2
+        for successor in successors.successors:
+            assert len(successor.inspect._breakpoints["mem_read"]) == 1
+            assert not successor.inspect._breakpoints["mem_write"]
+
     def test_map_page_by_copy(self):
         """
         A page whose symbolic bitmap is read-only cannot be mapped into unicorn directly; it is copied in, and what
