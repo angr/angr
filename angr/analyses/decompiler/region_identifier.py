@@ -15,6 +15,7 @@ from angr.ailment.statement import ConditionalJump, IncompleteSwitchCaseHeadStat
 from angr.analyses.analysis import Analysis, register_analysis
 from angr.errors import AngrRuntimeError
 from angr.knowledge_plugins.functions.function import Function
+from angr.rustylib.graph_utils import select_loop_head
 from angr.utils.doms import IncrementalDominators
 from angr.utils.graph import GraphUtils, dfs_back_edges, dominates, immediate_dominators, subgraph_between_nodes
 
@@ -329,11 +330,12 @@ class RegionIdentifier(Analysis):
             if len(scc) < 2 or not scc & pseudo_heads:
                 continue
             entries = {n for n in scc if any(pred not in scc for pred in graph.predecessors(n))}
-            if len(entries) < 2 or any(self._can_head_loop(graph, scc, n) for n in entries):
+            if len(entries) < 2:
                 continue
-            # prefer a head that leaves as few nested loops as possible in the rest of the component
-            ordered = sorted(scc, key=lambda n, scc=scc: (self._nested_loop_count(graph, scc, n), self._node_order[n]))
-            head = next((n for n in ordered if self._can_head_loop(graph, scc, n)), None)
+            # Build the component once in tie-break order. Testing a candidate must
+            # account for all nested loops, but only edges internal to this SCC.
+            successors = {n: [s for s in graph.successors(n) if s in scc] for n in self._sort_nodes(scc)}
+            head = select_loop_head(successors, list(entries))
             if head is None:
                 continue
             heads -= pseudo_heads & scc
@@ -341,28 +343,6 @@ class RegionIdentifier(Analysis):
             self._irreducible_loop_bodies[head] = set(scc)
 
         return self._sort_nodes(heads)
-
-    @staticmethod
-    def _nested_loop_count(graph: TGraph, scc: set[TNode], head: TNode) -> int:
-        return sum(1 for c in networkx.strongly_connected_components(graph.subgraph(scc - {head})) if len(c) >= 2)
-
-    @classmethod
-    def _can_head_loop(cls, graph: TGraph, scc: set[TNode], head: TNode) -> bool:
-        """
-        Whether head can head the loop over the strongly connected component scc: every cycle of the component that
-        avoids head must belong to a nested loop, i.e. a component that the rest of scc enters at one node only, and
-        that node must be able to head it in turn.
-        """
-        rest = scc - {head}
-        for inner in networkx.strongly_connected_components(graph.subgraph(rest)):
-            if len(inner) < 2:
-                continue
-            inner_entries = {
-                n for n in inner if any(pred in scc and pred not in inner for pred in graph.predecessors(n))
-            }
-            if len(inner_entries) != 1 or not cls._can_head_loop(graph, inner, next(iter(inner_entries))):
-                return False
-        return True
 
     @staticmethod
     def _natural_loop_subgraph(graph: TGraph, head: TNode, latching_nodes: set[TNode]) -> TGraph:
