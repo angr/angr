@@ -1060,19 +1060,22 @@ pub(crate) fn simplify_bv<'c>(
                     state.rerun(ctx.extract(inner, new_high, new_low)?)
                 }
 
-                // Move a bit test back to the original value. Only the low
-                // 'kept' bits of a logical right shift come from the operand.
+                // A comparison result represented as 0 or 1 has a known zero sign bit.
+                // Fold only known zeros. Replacing other slices by extracts of the
+                // source loses the shifted index that VSA narrows for jump tables.
                 AstOp::LShR(value, amount) if let AstOp::BVV(n) = amount.op() => {
-                    let shift = n.to_shift_amount();
-                    let kept = value.size().saturating_sub(shift);
-                    if *low >= kept {
-                        return Ok(ctx.bvv(BitVec::zeros(high - low + 1))?);
-                    }
-                    let slice = ctx.extract(value, (*high).min(kept - 1) + shift, low + shift)?;
-                    if *high < kept {
-                        state.rerun(slice)
+                    let significant = match value.op() {
+                        AstOp::ITE(_, a, b)
+                            if let (AstOp::BVV(t), AstOp::BVV(f)) = (a.op(), b.op()) =>
+                        {
+                            t.bits().max(f.bits()) as u32
+                        }
+                        _ => value.size(),
+                    };
+                    if *low >= significant.saturating_sub(n.to_shift_amount()) {
+                        Ok(ctx.bvv(BitVec::zeros(high - low + 1))?)
                     } else {
-                        state.rerun(ctx.zero_ext(slice, high - kept + 1)?)
+                        Ok(ctx.extract(inner, *high, *low)?)
                     }
                 }
 

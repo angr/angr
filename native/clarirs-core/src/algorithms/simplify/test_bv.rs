@@ -980,7 +980,7 @@ fn test_concat_constant_runs_around_extracts() -> Result<(), ClarirsError> {
 }
 
 #[test]
-fn test_extract_lshr() -> Result<(), ClarirsError> {
+fn test_extract_lshr_known_zeros() -> Result<(), ClarirsError> {
     let ctx = Context::new();
     let x = ctx.bvs("x", 8)?;
     for n in (0u64..=8).chain([255]) {
@@ -1009,6 +1009,25 @@ fn test_extract_lshr() -> Result<(), ClarirsError> {
         ctx.extract(&sign, 0, 0)?.simplify()?,
         ctx.bvv(BitVec::zeros(1))?
     );
+    // Zero fill and leading zero bits both contribute. A slice that reaches
+    // a differing bit of the two arms must still depend on the condition.
+    let cond = ctx.bools("other")?;
+    let a = ctx.bvv(BitVec::from((0x08, 8)))?;
+    let b = ctx.bvv(BitVec::from((0x13, 8)))?;
+    let choice = ctx.ite(&cond, &a, &b)?;
+    let shifted = ctx.lshr(&choice, ctx.bvv(BitVec::from((2, 8)))?)?;
+    assert_eq!(
+        ctx.extract(&shifted, 6, 3)?.simplify()?,
+        ctx.bvv(BitVec::zeros(4))?
+    );
+    let slice = ctx.extract(&shifted, 6, 2)?.simplify()?;
+    for (truth, expected) in [(true, 0u64), (false, 1u64)] {
+        assert_eq!(
+            slice.replace(&cond, &ctx.boolv(truth)?)?.simplify()?,
+            ctx.bvv(BitVec::from((expected, 5)))?
+        );
+    }
+
     Ok(())
 }
 
