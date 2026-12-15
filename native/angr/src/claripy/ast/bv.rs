@@ -963,11 +963,23 @@ impl BV {
         py: Python<'py>,
         bits: u32,
     ) -> Result<Vec<Bound<'py, BV>>, ClaripyError> {
-        self_.get().inner.chop(bits).map(|r| {
-            r.into_iter()
-                .map(|r| BV::new(py, &r.simplify_ext(true, true)?))
-                .collect::<Result<Vec<_>, _>>()
-        })?
+        let inner = &self_.get().inner;
+        // Splitting an array of plain leaves back into its elements needs
+        // neither temporary Extract nodes nor annotation propagation.
+        if let AstOp::Concat(args) = inner.op()
+            && inner.annotations().is_empty()
+            && args
+                .iter()
+                .all(|a| a.is_leaf() && a.size() == bits && a.annotations().is_empty())
+        {
+            return args.iter().map(|a| BV::new(py, a)).collect();
+        }
+
+        inner
+            .chop(bits)?
+            .into_iter()
+            .map(|r| BV::new(py, &r.simplify_ext(true, true)?))
+            .collect()
     }
 
     // VSA Ops
