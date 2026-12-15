@@ -2,7 +2,8 @@
 
 Run with `python -m tests.perf.perf_interrupted_query`. A time limit is
 inherently machine dependent. Report whether the first check actually
-timed out, and include that check in the total. AMD64 code from GCC 14.2 -Os.
+timed out, and include that check in the total. Only the probe and follow-ups
+use the timeout. AMD64 code from GCC 14.2 -Os.
 """
 
 from __future__ import annotations
@@ -39,14 +40,20 @@ def benchmark(
     state.regs.rdi = x
     state.regs.rsi = rounds
     state.stack_push(end)
-    state.register_plugin("solver", angr.state_plugins.SimSolver(solver=claripy.Solver(timeout=timeout_ms)))
     state.add_constraints(x >= 3, x < 1 << 40)
     simgr = project.factory.simgr(state)
     while simgr.active:
         simgr.step()
         simgr.move("active", "returned", lambda s: s.addr == end)
+    assert not (simgr.errored or simgr.unconstrained or simgr.deadended)
     (out,) = simgr.stashes["returned"]
     value = out.regs.rax
+
+    # Do not let a short probe timeout interrupt execution before the function
+    # returns. Give the timed solver the entire path leading to the return.
+    solver = claripy.Solver(timeout=timeout_ms)
+    solver.add(out.solver.constraints)
+    out.register_plugin("solver", angr.state_plugins.SimSolver(solver=solver))
     ready = perf_counter()
 
     interrupted = False
@@ -70,7 +77,6 @@ def benchmark(
             unknown += 1
     finish = perf_counter()
 
-    assert not (simgr.errored or simgr.unconstrained or simgr.deadended)
     known = claripy.simplify(claripy.replace(value, x, claripy.BVV(11111035, 64)))
     assert isinstance(known, claripy.ast.BV)
     assert known.concrete and known.concrete_value == target
