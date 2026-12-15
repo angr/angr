@@ -53,6 +53,33 @@ class TestSolverCacheless(unittest.TestCase):
         self.assertEqual(s.eval(y, 1)[0], 8)
         self.assertTrue(s.satisfiable())
 
+    def test_cached_model_tracks_pending_constraints_across_branches(self):
+        x, y = claripy.BVS("x", 8), claripy.BVS("y", 8)
+        parent = claripy.Solver()
+        parent.add(x == 7)
+        self.assertEqual(parent.eval(x, 1), [7])
+        parent.add(x < 10)
+        child = parent.branch()
+        child.add(x != 7)
+        self.assertFalse(child.satisfiable(extra_constraints=[x < 20]))
+        self.assertEqual(child.eval(x, 1), [])
+        self.assertFalse(child.satisfiable())
+        self.assertFalse(parent.satisfiable(extra_constraints=[x == 8]))
+        self.assertTrue(parent.satisfiable(extra_constraints=[x == 7]))
+        parent.add(y == x + 1)
+        self.assertEqual(parent.eval(y, 1), [8])
+        self.assertEqual(parent.eval(x, 1), [7])
+
+    def test_eval_after_excluding_cached_value(self):
+        x = claripy.BVS("x", 8)
+        solver = claripy.Solver()
+        solver.add(x < 2)
+        first = solver.eval(x, 1)[0]
+        solver.add(x != first)
+        self.assertEqual(solver.eval(x, 1), [1 - first])
+        solver.add(x == first)
+        self.assertEqual(solver.eval(x, 1), [])
+
     def test_cacheless_extra_constraints(self):
         s = claripy.SolverCacheless()
         x = claripy.BVS("x", 32)

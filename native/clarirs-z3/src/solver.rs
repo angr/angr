@@ -656,6 +656,74 @@ mod tests {
     }
 
     #[test]
+    fn direct_models_require_plain_constraints() -> Result<(), ClarirsError> {
+        let ctx = Context::new();
+        for (timeout, core) in [(Some(10_000), false), (None, true)] {
+            let mut solver = Z3Solver::new_with_options(&ctx, timeout, core);
+            solver.add(&ctx.bools("flag")?)?;
+            assert!(solver.plain_constraints().is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn byte_models_are_verified_before_reuse() -> Result<(), ClarirsError> {
+        use clarirs_core::solver_mixins::ModelCacheMixin;
+
+        let ctx = Context::new();
+        let cache_size = || SOLVER_CACHE.with(|cache| cache.borrow().len());
+        let before = cache_size();
+        let mut s = ModelCacheMixin::new(Z3Solver::new(&ctx));
+        let packet = ctx.bvs("packet", 72)?;
+        let head = ctx.extract(&packet, 71, 64)?;
+        let tail = ctx.extract(&packet, 7, 0)?;
+        let value = ctx.bvv(BitVec::from((42, 8)))?;
+        s.add(&ctx.eq_(&value, &head)?)?;
+        s.add(&ctx.neq(&tail, &value)?)?;
+        assert!(s.satisfiable()?);
+        assert_eq!(s.eval(&head)?, value);
+        assert_ne!(s.eval(&tail)?, value);
+        assert_eq!(cache_size(), before);
+
+        let mut branch = s.clone();
+        branch.add(&ctx.eq_(&tail, &value)?)?;
+        assert!(!branch.satisfiable()?);
+        assert_eq!(cache_size(), before + 1);
+        drop(branch);
+        assert!(s.satisfiable()?);
+        assert_eq!(cache_size(), before);
+
+        // Neither complement works here, but the solver has other choices.
+        s.clear()?;
+        let x = ctx.bvs("x", 8)?;
+        s.add(&ctx.neq(&x, ctx.bvv(BitVec::zeros(8))?)?)?;
+        s.add(&ctx.neq(&x, ctx.bvv(BitVec::ones(8))?)?)?;
+        // A second variable rules out the independent scalar bounds shortcut.
+        s.add(&ctx.eq_(ctx.bvs("y", 8)?, &value)?)?;
+        assert!(s.satisfiable()?);
+        assert_eq!(cache_size(), before + 1);
+        Ok(())
+    }
+
+    #[test]
+    fn byte_model_answers_a_packet_query_without_a_prior_check() -> Result<(), ClarirsError> {
+        use clarirs_core::solver_mixins::ModelCacheMixin;
+
+        let ctx = Context::new();
+        let mut s = ModelCacheMixin::new(Z3Solver::new(&ctx));
+        let a = ctx.bvs("a", 8)?;
+        let b = ctx.bvs("b", 8)?;
+        s.add(&ctx.eq_(&a, ctx.bvv(BitVec::from((1, 8)))?)?)?;
+        s.add(&ctx.eq_(&b, ctx.bvv(BitVec::from((2, 8)))?)?)?;
+        let packet = ctx.concat([a, b, ctx.bvs("free", 8)?])?;
+        let before = SOLVER_CACHE.with(|cache| cache.borrow().len());
+        let model = s.eval(&packet)?;
+        assert_eq!(SOLVER_CACHE.with(|cache| cache.borrow().len()), before);
+        assert!(matches!(model.op(), AstOp::BVV(v) if v.to_u64().unwrap() >> 8 == 0x0102));
+        Ok(())
+    }
+
+    #[test]
     fn test_solver_simple() -> Result<(), ClarirsError> {
         let ctx = Context::new();
 
