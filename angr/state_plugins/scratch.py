@@ -155,7 +155,8 @@ class SimStateScratch(SimStatePlugin, SupportsMerge):
         :param simplify: simplify the tmp before returning it
         :returns: a Claripy expression of the tmp
         """
-        self.state._inspect("tmp_read", BP_BEFORE, tmp_read_num=tmp)
+        if self.state.supports_inspect:
+            self.state._inspect("tmp_read", BP_BEFORE, tmp_read_num=tmp)
         try:
             v = self.temps[tmp]
             if v is None:
@@ -164,7 +165,8 @@ class SimStateScratch(SimStatePlugin, SupportsMerge):
                 )
         except IndexError as err:
             raise SimMissingTempError("Accessing a temp that is illegal in this tyenv") from err
-        self.state._inspect("tmp_read", BP_AFTER, tmp_read_expr=v)
+        if self.state.supports_inspect:
+            self.state._inspect("tmp_read", BP_AFTER, tmp_read_expr=v)
         return v
 
     # pylint:disable=unused-argument
@@ -178,9 +180,10 @@ class SimStateScratch(SimStatePlugin, SupportsMerge):
         :param reg_deps: the register dependencies of the content
         :param tmp_deps: the temporary value dependencies of the content
         """
-        self.state._inspect("tmp_write", BP_BEFORE, tmp_write_num=tmp, tmp_write_expr=content)
-        tmp = self.state._inspect_getattr("tmp_write_num", tmp)
-        content = self.state._inspect_getattr("tmp_write_expr", content)
+        if self.state.supports_inspect:
+            self.state._inspect("tmp_write", BP_BEFORE, tmp_write_num=tmp, tmp_write_expr=content)
+            tmp = self.state._inspect_getattr("tmp_write_num", tmp)
+            content = self.state._inspect_getattr("tmp_write_expr", content)
 
         if o.SYMBOLIC_TEMPS not in self.state.options:
             # Non-symbolic

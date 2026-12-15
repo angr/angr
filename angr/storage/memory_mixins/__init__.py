@@ -89,7 +89,20 @@ class DefaultMemory(
     SymbolicMergerMixin,
     PagedMemoryMixin,
 ):
-    pass
+    def _concrete_register(self, offset: int, size: int):
+        """Read a known concrete register when actions and inspection are disabled."""
+        if self.id != "reg" or self.state.arch.byte_width != 8 or offset < 0:
+            return None
+        pageno, pageoff = self._divide_addr(offset)
+        page = self._pages.get(pageno)
+        if type(page) is UltraPage and size > 0 and pageoff + size <= self.page_size:
+            return page.load_concrete_bv(pageoff, size, self.endness)
+        return None
+
+    def _store_concrete_register(self, offset: int, data):
+        # The caller has already resolved the address and supplied a whole
+        # literal. Keep reverse mappings, page ownership and write history.
+        ConvenientMappingsMixin.store(self, offset, data, size=len(data) // 8)
 
 
 class AbstractRegistersMemory(
