@@ -49,6 +49,10 @@ impl<'c, S: Solver<'c>> Solver<'c> for ConcreteEarlyResolutionMixin<'c, S> {
         self.inner.constraints()
     }
 
+    fn plain_constraints(&self) -> Option<&[AstRef<'c>]> {
+        self.inner.plain_constraints()
+    }
+
     fn simplify(&mut self) -> Result<(), ClarirsError> {
         self.inner.simplify()
     }

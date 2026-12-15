@@ -352,6 +352,12 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
         Ok(self.assertions.clone())
     }
 
+    fn plain_constraints(&self) -> Option<&[AstRef<'c>]> {
+        // A direct search cannot participate in Z3's timeout or produce
+        // tracked assertions for an unsat core.
+        (self.timeout.is_none() && !self.unsat_core).then_some(&self.assertions)
+    }
+
     fn simplify(&mut self) -> Result<(), ClarirsError> {
         self.assertions = self
             .assertions
