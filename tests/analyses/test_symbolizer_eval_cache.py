@@ -12,6 +12,7 @@ from angr.analyses.symbolizer.symbolizer import PropagatorEmulatedEngine
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import AndingSimSolver
 from angr.errors import SimValueError
 from angr.state_plugins.solver import SimSolver
+from angr.engines.vm_deobfuscation.context import vm_context
 
 
 class TestSymbolizerEvalCache(unittest.TestCase):
@@ -96,7 +97,7 @@ class TestSymbolizerEvalCache(unittest.TestCase):
         self.engine.state = self.state
         solver = self._count(self.state)
         solver.add(x == 3)
-        self.proj.symbolizer_cache_evals = False
+        vm_context(self.proj).options.symbolizer_cache_evals = False
         assert self.engine._eval_one_cached(x) == 3
         assert self.engine._eval_one_cached(x) == 3
         assert self.calls == 4

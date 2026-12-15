@@ -402,6 +402,7 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
         # these are the instructions to remove cause they cause problems
         self.remove_insts = remove_insts if remove_insts is not None else []
         self.start_deobfuscation_immediately = start_deobfuscation_immediately
+        vm_context(self.project).adopt_project_attributes()
         self.deobfuscation_start_addr = deobfuscation_start_addr
         # we match `deobfuscation_start_addr` against block addresses, and we warn if no block matches
         self._deobfuscation_start_hit = False
@@ -948,7 +949,7 @@ class CFGVMDeobfuscation(CFGEmulated):  # pylint: disable=abstract-method
             "allow_initial": {"simfile_cursor"},
         }
 
-        return bool(getattr(project, f"ctf_vpc_fd_read_pos_{setting}", False)) or bool(
+        return bool(knob(project, f"ctf_vpc_fd_read_pos_{setting}")) or bool(
             modes & implied_settings.get(setting, set())
         )
 

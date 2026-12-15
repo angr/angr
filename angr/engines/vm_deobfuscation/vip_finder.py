@@ -196,7 +196,7 @@ class VMPointerTrackingMixin(VEXMixin):
             "allow_unconfirmed_store_only": {"store_only"},
         }
 
-        return bool(getattr(self.project, f"ctf_vpc_stack_store_ptr_{setting}", False)) or bool(
+        return bool(knob(self.project, f"ctf_vpc_stack_store_ptr_{setting}")) or bool(
             modes & implied_settings.get(setting, set())
         )
 
@@ -217,7 +217,7 @@ class VMPointerTrackingMixin(VEXMixin):
             "ignore_stores": {"simfile_cursor"},
         }
 
-        return bool(getattr(self.project, f"ctf_vpc_fd_read_pos_{setting}", False)) or bool(
+        return bool(knob(self.project, f"ctf_vpc_fd_read_pos_{setting}")) or bool(
             modes & implied_settings.get(setting, set())
         )
 
@@ -2165,11 +2165,9 @@ class VMPointerTrackingMixin(VEXMixin):
             return cached
 
         text_entropy = self._ctf_text_entropy()
-        delta_threshold = knob(
-            self.project,
-            "ctf_dynamic_entropy_delta_threshold",
-            default=min(knob(self.project, "ctf_entropy_delta_threshold"), 0.10),
-        )
+        delta_threshold = knob(self.project, "ctf_dynamic_entropy_delta_threshold")
+        if delta_threshold is None:
+            delta_threshold = min(knob(self.project, "ctf_entropy_delta_threshold"), 0.10)
         regions = []
 
         for region in vm_context(self.project).byte_code_regions or []:

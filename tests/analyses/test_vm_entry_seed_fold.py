@@ -110,7 +110,7 @@ class TestEntrySeedFold(unittest.TestCase):
             results = {}
             for enabled in (True, False):
                 fresh = _project()
-                fresh.vm_deob_entry_seeds = enabled
+                vm_context(fresh).options.vm_deob_entry_seeds = enabled
                 loaded, _ = load_decompilation_input(fresh, path)
                 (n,) = [x for x in loaded.transition_graph.nodes() if getattr(x, "irsb", None) is not None]
                 results[enabled] = _consts(n.irsb)

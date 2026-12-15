@@ -355,7 +355,7 @@ class VMPagedMemoryMixin(PagedMemoryMixin):
         concrete value.
         """
         # We decide once per distinct AST.
-        # Set `project.vm_deob_concretize_cache` to False to solve every page entry.
+        # Set the tuning option `vm_deob_concretize_cache` to False to solve every page entry.
         decisions = {} if knob(getattr(state, "project", None), "vm_deob_concretize_cache") else None
         for pageno in pages._pages:
             page = pages._get_page(pageno, writing=True)

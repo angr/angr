@@ -12,6 +12,7 @@ import angr
 from angr.analyses.cfg.vm_cfg_model import VMCFGModel
 from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
+from angr.engines.vm_deobfuscation.context import vm_context
 
 
 def _analysis(proj, start_addr):
@@ -72,7 +73,7 @@ class TestDaeBlockFixpoint(unittest.TestCase):
         ]
 
     def test_whole_chain_goes_in_one_round(self):
-        self.proj.vm_deob_dae_block_fixpoint = True
+        vm_context(self.proj).options.vm_deob_dae_block_fixpoint = True
         a = _analysis(self.proj, 0x1000)
         cfg, node = _cfg_with(self.proj, _dead_chain_block(self.proj, 0x1000))
         a._eliminate_dead_assignments(cfg, self.proj)
@@ -80,7 +81,7 @@ class TestDaeBlockFixpoint(unittest.TestCase):
         assert a._pass_changed
 
     def test_layered_mode_needs_a_round_per_layer(self):
-        self.proj.vm_deob_dae_block_fixpoint = False
+        vm_context(self.proj).options.vm_deob_dae_block_fixpoint = False
         a = _analysis(self.proj, 0x1000)
         cfg, node = _cfg_with(self.proj, _dead_chain_block(self.proj, 0x1000))
         lengths = []
@@ -92,7 +93,7 @@ class TestDaeBlockFixpoint(unittest.TestCase):
         assert self._stmts(node) == ["IMark", "PUT(rbx) = 0x0000000000000005"]
 
     def test_live_out_definition_stays(self):
-        self.proj.vm_deob_dae_block_fixpoint = True
+        vm_context(self.proj).options.vm_deob_dae_block_fixpoint = True
         a = _analysis(self.proj, 0x1000)
         irsb = _dead_chain_block(self.proj, 0x1000)
         irsb.statements = irsb.statements[:4]  # without the overwrite, `PUT(rbx) = t1` reaches the exit

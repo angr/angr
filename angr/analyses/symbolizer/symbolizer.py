@@ -86,7 +86,7 @@ class PropagatorEmulatedEngine(
         We use the hash of the AST and `solver.query_signature()` as the key of the cache.
         We also cache the failure of an AST that has no single solution.
 
-        Set `project.symbolizer_cache_evals` to False to disable the cache.
+        Set the tuning option `symbolizer_cache_evals` to False to disable the cache.
         We never cache the result of a solver that has no query signature.
         `state` defaults to the current state of the engine.
         """

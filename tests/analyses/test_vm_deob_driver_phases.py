@@ -36,7 +36,7 @@ hook_other_functions=False remove_vmp_semantically_same_branch=False use_ctf_vpc
 enable_pre_decompilation_vex_simplifications=False artifacts_dir=None symbolize_loop_heads=False
 clobber_volatile_regs=False * checkpoint_dir=None resume_symbolizer_checkpoint=False decompiler_fail_fast=False
 check_dangling_tmps=False write_result_files=True semantically_same_branch_points=None
-vip_candidate_exclusions=None virtualizer='other' run=True
+vip_candidate_exclusions=None virtualizer='other' run=True options=None
 """
 
 # every method that the driver calls on itself between the setup and the end of the run

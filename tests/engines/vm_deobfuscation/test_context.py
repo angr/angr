@@ -7,6 +7,7 @@ __package__ = __package__ or "tests.engines.vm_deobfuscation"  # pylint:disable=
 import ast
 import pathlib
 import pickle
+import re
 import unittest
 from collections import defaultdict
 
@@ -16,13 +17,13 @@ import angr
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation, _knob_bool, _knob_int
 from angr.engines.vm_deobfuscation.context import (
     CONTEXT_FIELDS,
-    KNOB_DEFAULTS,
     PLUGIN_NAME,
     existing_vm_context,
     knob,
     vm_context,
 )
 from angr.engines.vm_deobfuscation.heavy import _vm_deobfuscation_active
+from angr.engines.vm_deobfuscation.options import DEFAULT_OPTIONS, OPTION_NAMES, VMDeobfuscationOptions
 
 # the values that `Project.__init__` gave these attributes before the context existed
 _PROJECT_DEFAULTS = {
@@ -62,7 +63,7 @@ _PROJECT_DEFAULTS = {
     "synthetic_irsbs": {},
 }
 
-# file -> the attributes that the file reads from the project with `getattr` and that are not tuning options
+# file -> the attributes of the stock Project that the file reads with `getattr`
 _NON_KNOB_PROJECT_READS = {
     # `vm_context` reaches the knowledge base through the factory of the project
     "engines/vm_deobfuscation/context.py": {"factory", "__dict__"},
@@ -123,7 +124,8 @@ class TestVMDeobfuscationContext(unittest.TestCase):
             assert value == default, name
             if isinstance(default, defaultdict):
                 assert value.default_factory is default.default_factory, name
-        assert KNOB_DEFAULTS["enable_rep_movsb_shortcut"] is False
+        assert ctx.options == VMDeobfuscationOptions()
+        assert ctx.options.enable_rep_movsb_shortcut is False
 
     def test_project_has_no_context_before_the_first_use(self):
         proj = _project()
@@ -144,9 +146,24 @@ class TestVMDeobfuscationContext(unittest.TestCase):
 
         addrs = {0x1234}
         proj.bt_ins_addrs = addrs
-        ctx.adopt_project_attributes()
+        proj.ctf_vpc_max_index = 5
+        with self.assertLogs("angr.engines.vm_deobfuscation.context", level="WARNING") as logs:
+            ctx.adopt_project_attributes()
+        assert len(logs.records) == 2
         assert ctx.bt_ins_addrs is addrs
+        assert knob(proj, "ctf_vpc_max_index") == 5
         assert CONTEXT_FIELDS.isdisjoint(vars(proj))
+        assert OPTION_NAMES.isdisjoint(vars(proj))
+
+    def test_analysis_takes_options(self):
+        proj = _project()
+        proj.analyses.VMDeobfuscation(0, run=False, options={"vm_deob_draw_graphs": False})
+        assert knob(proj, "vm_deob_draw_graphs") is False
+        options = VMDeobfuscationOptions(ctf_vpc_max_index=7)
+        proj.analyses.VMDeobfuscation(0, run=False, options=options)
+        assert vm_context(proj).options is options
+        with self.assertRaises(AttributeError):
+            proj.analyses.VMDeobfuscation(0, run=False, options={"not_an_option": 1})
 
     def test_projects_do_not_share_state(self):
         ctx_a, ctx_b = vm_context(_project()), vm_context(_project())
@@ -192,30 +209,33 @@ class TestVMDeobfuscationContext(unittest.TestCase):
     def test_checkpoints_save_fields_of_the_context(self):
         assert set(VMDeobfuscation._CHECKPOINT_PROJECT_ATTRS) <= CONTEXT_FIELDS
 
-    def test_knob_reads_the_project_attribute_or_the_default(self):
+    def test_knob_reads_the_option_or_the_default(self):
         proj = _project()
         assert knob(proj, "ctf_vpc_max_index") == 0x100000
-        proj.ctf_vpc_max_index = 5
+        assert existing_vm_context(proj) is None
+        vm_context(proj).options.ctf_vpc_max_index = 5
         assert knob(proj, "ctf_vpc_max_index") == 5
-        assert CONTEXT_FIELDS.isdisjoint(KNOB_DEFAULTS)
+        assert knob(None, "ctf_vpc_max_index") == 0x100000
+        assert CONTEXT_FIELDS.isdisjoint(OPTION_NAMES)
 
-    def test_every_knob_reads_the_project_attribute_or_the_default(self):
+    def test_every_knob_reads_the_option_or_the_default(self):
         proj = _project()
-        assert len(KNOB_DEFAULTS) == 110
-        for name, default in KNOB_DEFAULTS.items():
-            assert not hasattr(proj, name), name
-            assert knob(proj, name) is default, name
+        assert len(OPTION_NAMES) == 122
+        for name in OPTION_NAMES:
+            assert knob(proj, name) is getattr(DEFAULT_OPTIONS, name), name
+        options = vm_context(proj).options
+        for name in OPTION_NAMES:
             value = object()
-            setattr(proj, name, value)
+            setattr(options, name, value)
             assert knob(proj, name) is value, name
-            assert knob(proj, name, default=1) is value, name
+        assert DEFAULT_OPTIONS == VMDeobfuscationOptions()
 
-    def test_knob_takes_the_default_of_the_caller(self):
+    def test_unknown_options_raise(self):
         proj = _project()
-        assert knob(proj, "ctf_dynamic_entropy_delta_threshold") is None
-        assert knob(proj, "ctf_dynamic_entropy_delta_threshold", default=0.1) == 0.1
-        with self.assertRaises(KeyError):
-            knob(proj, "not_a_knob", default=0)
+        with self.assertRaises(AttributeError):
+            knob(proj, "not_a_knob")
+        with self.assertRaises(AttributeError):
+            vm_context(proj).options.not_a_knob = 1
 
     def test_knob_coercions(self):
         proj = _project()
@@ -223,21 +243,32 @@ class TestVMDeobfuscationContext(unittest.TestCase):
         assert _knob_bool(proj, "vm_deob_draw_final_svg") is False
         assert _knob_bool(None, "vm_deob_gc_freeze_passes") is True
         for value, expected in (("0", False), ("off", False), ("No", False), ("", False), ("1", True), (0, False)):
-            proj.vm_deob_draw_graphs = value
+            vm_context(proj).options.vm_deob_draw_graphs = value
             assert _knob_bool(proj, "vm_deob_draw_graphs") is expected, value
         assert _knob_int(proj, "vm_deobf_post_sp_cleanup_dae_iterations") == 25
         assert _knob_int(None, "vm_deobf_post_store_load_dae_iterations") == 5
-        proj.vm_deobf_post_local_memory_dae_iterations = None
+        vm_context(proj).options.vm_deobf_post_local_memory_dae_iterations = None
         assert _knob_int(proj, "vm_deobf_post_local_memory_dae_iterations") == 15
-        proj.vm_deobf_post_local_memory_dae_iterations = "3"
+        vm_context(proj).options.vm_deobf_post_local_memory_dae_iterations = "3"
         assert _knob_int(proj, "vm_deobf_post_local_memory_dae_iterations") == 3
 
-    def test_project_attributes_are_read_as_declared_knobs(self):
+    def test_angr_does_not_keep_vm_deobfuscation_state_on_the_project(self):
+        root = pathlib.Path(angr.__file__).parent
+        names = "|".join(sorted(OPTION_NAMES | CONTEXT_FIELDS))
+        pattern = re.compile(rf"\b_?proj(?:ect)?\.(?:{names})\b")
+        hits = [
+            f"{path.relative_to(root)}: {match.group(0)}"
+            for path in sorted(root.rglob("*.py"))
+            for match in pattern.finditer(path.read_text())
+        ]
+        assert not hits, hits
+
+    def test_vm_deobfuscation_reads_no_attribute_that_it_added_to_the_project(self):
         reads = list(_project_getattr_reads())
         undeclared = [
             f"{path}:{lineno}: {name}"
             for path, lineno, name in reads
-            if name not in KNOB_DEFAULTS and name not in _NON_KNOB_PROJECT_READS.get(path, ())
+            if name not in _NON_KNOB_PROJECT_READS.get(path, ())
         ]
         assert not undeclared, undeclared
         # every entry of the allow-list is still in use

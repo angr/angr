@@ -721,7 +721,7 @@ depth = 0
 def _knob_int(project, name):
     value = knob(project, name)
     if value is None:
-        return KNOB_DEFAULTS[name]
+        return getattr(DEFAULT_OPTIONS, name)
     return int(value)
 
 
@@ -784,7 +784,7 @@ def skip_if_unchanged(func):
     A decorator that skips a pass when the pass made no change in its last run and the CFG has not changed since.
 
     This decorator only works for passes that return the CFG that they receive.
-    Set `project.vm_deob_skip_unchanged_passes` to False to disable this decorator.
+    Set the tuning option `vm_deob_skip_unchanged_passes` to False to disable this decorator.
     """
 
     @wraps(func)
@@ -834,7 +834,7 @@ def _call_with_frozen_heap(func, args, kwargs):
     """
     Run a top-level pass with the existing objects moved to the permanent generation of the GC.
     We unfreeze the existing objects after the pass.
-    Set `project.vm_deob_gc_freeze_passes` to False to disable the freezing.
+    Set the tuning option `vm_deob_gc_freeze_passes` to False to disable the freezing.
     """
     global _gc_frozen
     self = args[0] if args else None
@@ -1157,6 +1157,7 @@ class VMDeobfuscation(Analysis):
         vip_candidate_exclusions: Iterable[int] | None = None,
         virtualizer: Literal["themida", "vmprotect", "tigress", "other"] = _DEFAULT_VIRTUALIZER,
         run: bool = True,
+        options: VMDeobfuscationOptions | dict[str, Any] | None = None,
     ):
         """
         :param checkpoint_dir:                  Directory for the pickle checkpoints of the CFG phases. None disables
@@ -1176,6 +1177,8 @@ class VMDeobfuscation(Analysis):
                                                 `angr.engines.vm_deobfuscation.vip_finder`.
         :param virtualizer:                     The virtualizer that protects the function, which is one of
                                                 `VIRTUALIZERS`. The Themida cleanup passes only run for "themida".
+        :param options:                         The tuning options of VM deobfuscation for the project. A dict of
+                                                option names -> values only changes these options.
         :param run:                             Run the analysis in the constructor. When False, the constructor only
                                                 stores its arguments, and the caller calls `run()`.
         """
@@ -1269,6 +1272,10 @@ class VMDeobfuscation(Analysis):
             "resume_symbolizer_checkpoint": resume_symbolizer_checkpoint,
             "vip_candidate_exclusions": vip_candidate_exclusions,
         }
+        if isinstance(options, VMDeobfuscationOptions):
+            vm_context(self.project).options = options
+        elif options is not None:
+            vm_context(self.project).options.update(options)
         if run:
             self.run()
 
@@ -1440,10 +1447,10 @@ class VMDeobfuscation(Analysis):
         of the caller.
         """
         vm_context(self.project).active = True
-        # With this option, stubbed callees leave caller-saved registers at 0. Callers may also set
-        # `project.vm_deob_clobber_volatile` directly. `vm_deobfuscation_state_options` reads this attribute.
+        # With this option, stubbed callees leave caller-saved registers at 0. Callers may also set the tuning option
+        # `vm_deob_clobber_volatile` directly.
         if clobber_volatile_regs:
-            self.project.vm_deob_clobber_volatile = True
+            vm_context(self.project).options.vm_deob_clobber_volatile = True
         # the Windows targets reach msvcrt through imports that have no declarations
         msvcr_defs.publish_procedure_prototypes()
         vm_context(self.project).byte_code_regions = byte_code_regions
@@ -2410,8 +2417,8 @@ class VMDeobfuscation(Analysis):
     def _block_memo_key(self, irsb, extra, pass_name):
         """
         Get the key under which a per-block pass may reuse the result of an identical block.
-        We return None when `project.vm_deob_block_memo` is False, when the pass is not in
-        `project.vm_deob_block_memo_passes`, or when the block holds IR that the key cannot describe.
+        We return None when the tuning option `vm_deob_block_memo` is False, when the pass is not in
+        the tuning option `vm_deob_block_memo_passes`, or when the block holds IR that the key cannot describe.
         """
         if not _knob_bool(self.project, "vm_deob_block_memo"):
             return None
@@ -2427,7 +2434,7 @@ class VMDeobfuscation(Analysis):
     def _converged(self):
         """
         Check whether the round that just ran changed nothing.
-        Set `project.vm_deob_converge_loops` to False to keep running the full fixed counts.
+        Set the tuning option `vm_deob_converge_loops` to False to keep running the full fixed counts.
         """
         return not self._pass_changed and _knob_bool(self.project, "vm_deob_converge_loops")
 
@@ -2942,7 +2949,7 @@ class VMDeobfuscation(Analysis):
         if "vm_entry_seeds" not in saved["project_attrs"]:
             # the checkpoint has no entry seeds, so we turn off the seeded fold
             l.warning("checkpoint %r predates entry seeds; the seeded fold is off for this run", name)
-            self.project.vm_deob_entry_seeds = False
+            ctx.options.vm_deob_entry_seeds = False
         for addr, proc in saved["hooks"].items():
             if not self.project.is_hooked(addr):
                 self.project._sim_procedures[addr] = proc
@@ -6344,7 +6351,7 @@ class VMDeobfuscation(Analysis):
                 all_defs = rd.all_definitions
                 statements = cur_irsb.statements
                 next_tmp = node.irsb.next.tmp if isinstance(node.irsb.next, DataSensitiveRdTmp) else None
-                # This option is on by default, and `project.vm_deob_dae_block_fixpoint = False` restores one layer per
+                # This option is on by default, and `vm_deob_dae_block_fixpoint = False` restores one layer per
                 # round. We run reaching definitions once per block instead of once per removed layer. A definition
                 # whose only uses are in dead statements is also dead. Blocks shrink earlier with this option, so
                 # join_basic_blocks numbers tmps differently and the vvar ids in the comments of the decompiled output
@@ -7516,6 +7523,7 @@ class VMDeobfuscation(Analysis):
 
 
 from angr.analyses import AnalysesHub
-from angr.engines.vm_deobfuscation.context import KNOB_DEFAULTS, knob, vm_context
+from angr.engines.vm_deobfuscation.context import knob, vm_context
+from angr.engines.vm_deobfuscation.options import DEFAULT_OPTIONS, VMDeobfuscationOptions
 
 AnalysesHub.register_default("VMDeobfuscation", VMDeobfuscation)

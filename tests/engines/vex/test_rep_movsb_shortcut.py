@@ -23,7 +23,7 @@ class TestRepMovsbShortcut(unittest.TestCase):
         proj = angr.load_shellcode(
             code, arch, load_address=0x1000, selfmodifying_code=selfmodifying_code, engine=engine
         )
-        proj.enable_rep_movsb_shortcut = shortcut
+        vm_context(proj).options.enable_rep_movsb_shortcut = shortcut
         vm_context(proj).rep_movsb_addr = {0x1000 + rep_off}
         state = proj.factory.blank_state(addr=0x1000)
         state.register_plugin("partial_symbolic_constraint_solver", SimSolver(claripy.SolverReplacement()))

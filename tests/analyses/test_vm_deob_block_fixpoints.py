@@ -12,6 +12,7 @@ import angr
 from angr.analyses.cfg.vm_cfg_model import VMCFGModel
 from angr.analyses.cfg.vm_cfg_node import VMCFGENode
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import VMDeobfuscation
+from angr.engines.vm_deobfuscation.context import vm_context
 
 ADDR = 0x1000
 
@@ -114,7 +115,7 @@ class TestBlockFixpoints(unittest.TestCase):
         return node.irsb.statements[idx].pp_str(arch=self.proj.arch, tyenv=node.irsb.tyenv)
 
     def _store_load(self, fixpoint):
-        self.proj.vm_deob_store_load_block_fixpoint = fixpoint
+        vm_context(self.proj).options.vm_deob_store_load_block_fixpoint = fixpoint
         a = _analysis(self.proj)
         cfg, node = _cfg_with(_vm_stack_block(self.proj), self.proj)
         a.remove_redundant_store_load(cfg, self.proj)
@@ -132,7 +133,7 @@ class TestBlockFixpoints(unittest.TestCase):
         assert self._pp(node, 8) == "t5 = LDle:I64(t4)"
 
     def _arith(self, fixpoint, block=_add_chain_block):
-        self.proj.vm_deob_bas_block_fixpoint = fixpoint
+        vm_context(self.proj).options.vm_deob_bas_block_fixpoint = fixpoint
         a = _analysis(self.proj)
         cfg, node = _cfg_with(block(self.proj), self.proj)
         a.block_arithmetic_simplifications_using_dep_graph(cfg, self.proj)

@@ -80,14 +80,14 @@ class TestVMDeobfuscationStateOptions(unittest.TestCase):
     def test_project_options(self):
         proj = _project()
         assert vm_deobfuscation_state_options(proj) == VM_DEOBFUSCATION_STATE_OPTIONS
-        proj.vm_deob_clobber_volatile = True
+        vm_context(proj).options.vm_deob_clobber_volatile = True
         assert vm_deobfuscation_state_options(proj) == VM_DEOBFUSCATION_STATE_OPTIONS | {
             o.SIMPROCEDURES_ZERO_CALLER_SAVED_REGISTERS
         }
 
     def test_prepare_state(self):
         proj = _project()
-        proj.vm_deob_clobber_volatile = True
+        vm_context(proj).options.vm_deob_clobber_volatile = True
         state = proj.factory.blank_state(addr=0x1000)
         assert not any(option in state.options for option in vm_deobfuscation_state_options(proj))
         added = vm_deobfuscation.prepare_state_for_vm_deobfuscation(state)

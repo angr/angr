@@ -33,7 +33,7 @@ class TestClobberVolatile(unittest.TestCase):
         proj.hook(0x2005, _Stub(cc=SimCCMicrosoftAMD64(proj.arch)))
         vm_context(proj).active = True
         if flag is not None:
-            proj.vm_deob_clobber_volatile = flag
+            vm_context(proj).options.vm_deob_clobber_volatile = flag
         state = proj.factory.blank_state(addr=0x1000, add_options=add_options)
         state.regs.rdx, state.regs.r11, state.regs.rdi = 0x52F50, 7, 9
         for _ in range(2):
@@ -82,7 +82,7 @@ class TestClobberVolatile(unittest.TestCase):
                 proj.analyses.VMDeobfuscation(
                     None, start_addr=proj.entry, start_state=state, artifacts_dir=d, clobber_volatile_regs=asked
                 )
-            assert getattr(proj, "vm_deob_clobber_volatile", False) is asked
+            assert vm_context(proj).options.vm_deob_clobber_volatile is asked
 
 
 if __name__ == "__main__":

@@ -116,7 +116,7 @@ class TestJoinWholeChains(unittest.TestCase):
         return _cfg(self.proj, irsbs, edges)
 
     def test_whole_chain_join_equals_pairwise_rounds_to_fixpoint(self):
-        self.proj.vm_deob_join_whole_chains = False
+        vm_context(self.proj).options.vm_deob_join_whole_chains = False
         a = _analysis(self.proj, 0x1000)
         pair, _ = self._diamond_with_chains()
         rounds = 0
@@ -128,7 +128,7 @@ class TestJoinWholeChains(unittest.TestCase):
                 break
         assert rounds > 2
 
-        self.proj.vm_deob_join_whole_chains = True
+        vm_context(self.proj).options.vm_deob_join_whole_chains = True
         a = _analysis(self.proj, 0x1000)
         whole, _ = self._diamond_with_chains()
         a.join_basic_blocks(whole, self.proj, 0x1000, None)
@@ -155,10 +155,10 @@ class TestJoinWholeChains(unittest.TestCase):
     def test_block_dae_does_not_depend_on_block_boundaries(self):
         # `STle(GLOBAL) = 1` is overwritten by `STle(GLOBAL) = 2` before any load. The old scan for symbolic loads
         # went up to the last store of the block, so only the joined block kept the first store.
-        self.proj.vm_deob_dae_first_overwrite = False
+        vm_context(self.proj).options.vm_deob_dae_first_overwrite = False
         assert self._dae_then_join(True) != self._dae_then_join(False)
 
-        self.proj.vm_deob_dae_first_overwrite = True
+        vm_context(self.proj).options.vm_deob_dae_first_overwrite = True
         joined_first = self._dae_then_join(True)
         assert joined_first == self._dae_then_join(False)
         stores = [s for s in joined_first if s.startswith("STle")]
@@ -168,7 +168,7 @@ class TestJoinWholeChains(unittest.TestCase):
         ]
 
     def test_symbolic_load_before_the_overwrite_keeps_the_store(self):
-        self.proj.vm_deob_dae_first_overwrite = True
+        vm_context(self.proj).options.vm_deob_dae_first_overwrite = True
         arch = self.proj.arch
         # STle(GLOBAL) = 1; t1 = LDle(t0); ...; STle(GLOBAL) = 3
         # the load may read the first store
