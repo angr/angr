@@ -39,6 +39,11 @@ class TestPhoenixSwitchDispatch(unittest.TestCase):
         text = _decompile(os.path.join("x86_64", "decbench", "libbsd_O2_stripped.so"), 0x40DA10, None)
         assert set(re.findall(r"case (-?\d+):", text)) == {"-1", "0", "1", "2", "3"}
 
+    def test_case_that_goes_to_the_switch_successor_ends_with_a_break(self):
+        # The code of the last case ends with `test rax, rax; je 0x140001e5f`, and 0x140001e5f is after the switch
+        text = _decompile(os.path.join("x86_64", "windows", "delay_import.exe"), 0x140001DC0, 0x200)
+        assert re.search(r"\(4\);\s*return 0xffffffff;\s*\}\s*break;\s*default:\s*return 0xffffffff;", text)
+
 
 if __name__ == "__main__":
     unittest.main()

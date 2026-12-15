@@ -2929,6 +2929,39 @@ class PhoenixStructurer(StructurerBase):
         )
         case_node.nodes.append(Block(last.addr, 0, statements=[jump]))
 
+    def _switch_make_end_fallthrough_explicit(
+        self, cases: OrderedDict, node_default, end_node, out_edges: list[tuple[Any, Any]]
+    ) -> None:
+        """
+        Add a jump to the end of the switch-case to each case body that falls through to the successor of the
+        switch-case, so that the case body does not run into the case emitted after it. The last emitted case does
+        not need a jump.
+        """
+        case_nodes: list[SequenceNode] = list(cases.values())
+        if node_default is None:
+            case_nodes = case_nodes[:-1]
+        srcs = {src for src, dst in out_edges if dst is end_node}
+        for case_node in case_nodes:
+            if not case_node.nodes or not any(src.addr == case_node.addr for src in srcs):
+                continue
+            try:
+                last_stmts = self.cond_proc.get_last_statements(case_node)
+            except EmptyBlockNotice:
+                continue
+            if not any(
+                s is None or (isinstance(s, Statement) and not isinstance(s, (Jump, ConditionalJump, Return)))
+                for s in last_stmts
+            ):
+                continue
+            last = case_node.nodes[-1]
+            jump = Jump(
+                self.ail_manager.next_atom(),
+                Const(self.ail_manager.next_atom(), end_node.addr, self.project.arch.bits),
+                target_idx=end_node.idx if isinstance(end_node, (Block, MultiNode)) else 0,
+                ins_addr=last.addr,
+            )
+            case_node.nodes.append(Block(last.addr, 0, statements=[jump]))
+
     def _switch_default_node_needs_stub(self, graph: networkx.DiGraph, head_node, node_a, node_default) -> bool:
         """
         Check if we should create a goto stub node for the default node because we cannot absorb the default node into
@@ -3179,6 +3212,7 @@ class PhoenixStructurer(StructurerBase):
             end_node = out_dst_succ if out_dst_succ is not None else out_dst_succ_fullgraph
             if end_node is not None:
                 switch_end_addr = end_node.addr
+                self._switch_make_end_fallthrough_explicit(cases, node_default, end_node, other_out_edges)
             if out_dst_succ is not None:
                 self._region.add_edge(scnode, out_dst_succ)
                 kept_succs.append(out_dst_succ)
