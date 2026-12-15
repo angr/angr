@@ -431,6 +431,13 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         _unicorn_tls.uc = None
 
     @property
+    def syscall_pc(self):
+        """
+        The address to continue at after the syscall that stopped the last run, or None if there was none.
+        """
+        return self._syscall_pc
+
+    @property
     def _uc_regs(self):
         return self.state.arch.uc_regs
 
@@ -728,7 +735,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             self._mapped += 1
             self._uc_state.activate_page(addr, bitmap, data)
 
-    def _get_details_of_blocks_with_symbolic_vex_stmts(self):
+    def get_details_of_blocks_with_symbolic_vex_stmts(self):
         def _get_reg_values(register_values):
             for register_value in register_values:
                 # Convert the register value in bytes to number of appropriate size and endianness
@@ -1376,7 +1383,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             for o, r in saved_registers:
                 state.registers.store(o, r)
 
-    def _check_registers(self, report=True):
+    def check_registers(self, report=True):
         """check if this state might be used in unicorn (has no concrete register)"""
         for r in self.state.arch.uc_regs:
             v = getattr(self.state.regs, r)
