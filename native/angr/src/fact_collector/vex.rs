@@ -3,7 +3,7 @@
 //! A `VexBlock` is built from a C `IRSB` of libVEX or from a pyvex `IRSB`. It only keeps what `FactCollector` reads.
 
 use std::cell::RefCell;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use pyo3::prelude::*;
 use pyo3::types::{PyFloat, PyList, PyTuple};
@@ -58,9 +58,8 @@ pub struct OpInfo {
 }
 
 fn classify_op(name: &str, result_ty: u32) -> OpInfo {
-    static SCALAR_IN_VECTOR: OnceLock<Regex> = OnceLock::new();
-    let re = SCALAR_IN_VECTOR
-        .get_or_init(|| Regex::new(r"^Iop_[A-Za-z]+(\d+)F0x\d+$").expect("valid regex"));
+    static SCALAR_IN_VECTOR: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^Iop_[A-Za-z]+(\d+)F0x\d+$").expect("valid regex"));
     let prefix = if name.starts_with("Iop_Add") {
         OpPrefix::Add
     } else if name.starts_with("Iop_Sub") {
@@ -81,7 +80,7 @@ fn classify_op(name: &str, result_ty: u32) -> OpInfo {
         "Iop_32Uto64" => ExactOp::U32to64,
         _ => ExactOp::Other,
     };
-    let lane_bits = re
+    let lane_bits = SCALAR_IN_VECTOR
         .captures(name)
         .and_then(|c| c[1].parse::<u16>().ok())
         .unwrap_or(0);

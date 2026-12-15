@@ -13,7 +13,7 @@ from angr.analyses.decompiler.region_identifier import RegionIdentifier
 from angr.analyses.decompiler.region_overlay import RegionOverlay
 from angr.analyses.decompiler.structurer_nodes import ConditionNode, MultiNode
 from angr.analyses.decompiler.utils import calls_in_graph, remove_labels, to_ail_supergraph, update_jump_target_idx
-from angr.utils.ail import is_phi_assignment
+from angr.utils.ail import has_call, is_phi_assignment
 
 _l = logging.getLogger(name=__name__)
 
@@ -418,6 +418,9 @@ class ReturnDuplicatorBase:
         assignments = [s for s in stmts if isinstance(s, Assignment) and not is_phi_assignment(s)]
         has_assign = len(assignments) > 0
         if len(assignments) > max_assigns:
+            return False
+        # a call that assigns its result is work as well, even when the return statement does not use the result
+        if any(has_call(s) for s in assignments):
             return False
 
         # gather return stmts

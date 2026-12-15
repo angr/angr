@@ -147,6 +147,7 @@ class RecursiveStructurer(Analysis):
             # restore the complete graph and the overlay tree for post-structuring consumers of the region tree
             manager.rollback(checkpoint)
             manager.commit(checkpoint)
+            manager.drop_view_caches()
 
     def _post_process_result(self):
         if self.result is None:

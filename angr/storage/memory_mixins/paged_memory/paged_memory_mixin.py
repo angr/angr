@@ -514,7 +514,9 @@ class PagedMemoryMixin[PageType: PageBase](
 
         size -= subsize
 
-        physically_adjacent = True
+        # Keep a zero-copy view while pages are adjacent. After the first gap, grow a
+        # single buffer instead of copying the entire prefix for each subsequent page.
+        copied: bytearray | None = None
         while size:
             offset = 0
             max_pageno = (1 << self.state.arch.bits) // self.page_size
@@ -534,7 +536,7 @@ class PagedMemoryMixin[PageType: PageBase](
                 newdata = concrete_load(offset, subsize, **kwargs)
 
                 # magic: check if the memory regions are physically adjacent
-                if physically_adjacent and ffi.cast(ffi.BVoidP, ffi.from_buffer(data)) + len(data) == ffi.cast(
+                if copied is None and ffi.cast(ffi.BVoidP, ffi.from_buffer(data)) + len(data) == ffi.cast(
                     ffi.BVoidP, ffi.from_buffer(newdata)
                 ):
                     # magic: generate a new memoryview which contains the two physically adjacent regions
@@ -547,17 +549,16 @@ class PagedMemoryMixin[PageType: PageBase](
                     )
                     data = memoryview(obj)[data_offset : data_offset + len(data) + i]
                 else:
-                    # they are not adjacent - create a new bytearray to hold data
-                    physically_adjacent = False
-                    bytes_out = bytearray(data) + bytearray(newdata[:i])
-                    data = memoryview(bytes_out)
+                    if copied is None:
+                        copied = bytearray(data)
+                    copied.extend(newdata[:i])
 
                 if i != subsize:
                     break
 
                 size -= subsize
 
-        return data
+        return data if copied is None else memoryview(copied)
 
     def changed_bytes(self, other) -> set[int]:
         my_pages = set(self._pages)

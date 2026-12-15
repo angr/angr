@@ -146,6 +146,28 @@ class TestGlobalTypeInference(unittest.TestCase):
         # an imported array has no symbol size, so its length is unknown
         assert "extern unsigned int playeringame[];" in text, text
 
+    def test_offset_added_to_pe_image_base(self):
+        # the function adds e_lfanew, the 32-bit integer at 0x40003c, to the image base
+        bin_path = os.path.join(test_location, "i386", "windows", "2.exe")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        func_addr = 0x4011D0
+        cfg = proj.analyses.CFGFast(
+            show_progressbar=not WORKER,
+            normalize=True,
+            regions=[(func_addr, 0x4012B2)],
+            function_starts=[func_addr],
+        )
+
+        dec = proj.analyses.Decompiler(cfg.functions[func_addr], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        text = dec.codegen.text
+
+        # the image base is the pointer of the sum, and the loaded integer is the offset
+        assert "extern unsigned int g_40003c;" in text, text
+        assert "typedef struct" not in text, text
+        assert "g_40003c + (char *)&g_400000" in text, text
+
 
 if __name__ == "__main__":
     unittest.main()

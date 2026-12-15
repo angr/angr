@@ -53,6 +53,14 @@ class PropagationManager(KnowledgeBasePlugin):
         for k, v in self._propagations.items():
             o._propagations[k] = v
 
+    def discard(self, prop_key: tuple) -> None:
+        """
+        Remove a propagation result if it exists.
+
+        :param prop_key:    A key of the propagation result.
+        """
+        self._propagations.pop(prop_key, None)
+
     def discard_by_prefix(self, prefix: str):
         for key in list(self._propagations.keys()):
             if key[0] == prefix:

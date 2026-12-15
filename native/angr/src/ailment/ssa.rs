@@ -42,7 +42,7 @@ fn py_class<'py>(
     Ok(cls.bind(py).clone())
 }
 
-fn ail_code_location(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+pub(crate) fn ail_code_location(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     static CLS: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
     py_class(py, &CLS, "angr.code_location", "AILCodeLocation")
 }
@@ -62,7 +62,7 @@ fn tag_extra<'a>(tags: &'a Tags, key: &TagKey) -> Option<&'a TagExtra> {
 }
 
 /// Python truthiness of ``tags.get(key, False)``.
-fn tag_truthy(py: Python<'_>, tags: &Tags, key: &TagKey) -> bool {
+pub(crate) fn tag_truthy(py: Python<'_>, tags: &Tags, key: &TagKey) -> bool {
     match tag_extra(tags, key) {
         None => false,
         Some(TagExtra::Bool(b)) => *b,
@@ -116,22 +116,22 @@ fn clobber_vvar(varid: i64, reg_offset: i64, bits: i64) -> AilExpression {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug)]
-struct VVarSite {
-    varid: i64,
-    stmt_idx: usize,
-    expr: AilExpression,
+pub(crate) struct VVarSite {
+    pub(crate) varid: i64,
+    pub(crate) stmt_idx: usize,
+    pub(crate) expr: AilExpression,
 }
 
 #[derive(Debug)]
-struct TmpSite {
+pub(crate) struct TmpSite {
     tmp_idx: i64,
-    stmt_idx: usize,
+    pub(crate) stmt_idx: usize,
     /// header of the ``Tmp`` expression; with ``tmp_idx`` it is the whole expression
     header: ExprHeader,
 }
 
 impl TmpSite {
-    fn expr(&self) -> AilExpression {
+    pub(crate) fn expr(&self) -> AilExpression {
         AilExpression {
             header: self.header.clone(),
             inner: ExprInner::Tmp {
@@ -923,24 +923,24 @@ impl VexHelperFinder {
 /// garbage collector to track. ``collect_uses_defs`` builds the Python values on each request.
 #[derive(Debug)]
 pub struct BlockDefUse {
-    addr: i64,
-    idx: i64,
+    pub(crate) addr: i64,
+    pub(crate) idx: i64,
     /// version of the statements list the sites were taken from
     version: u64,
     /// ``ins_addr`` of every statement
-    ins_addrs: Vec<Option<i64>>,
+    pub(crate) ins_addrs: Vec<Option<i64>>,
     /// vvar definitions in traversal order
-    vvar_defs: Vec<VVarSite>,
+    pub(crate) vvar_defs: Vec<VVarSite>,
     /// vvar uses in traversal order
-    vvar_uses: Vec<VVarSite>,
+    pub(crate) vvar_uses: Vec<VVarSite>,
     /// ``(phi varid, [src varid or None, ...])`` in phi-entry order
-    phis: Vec<(i64, Vec<Option<i64>>)>,
+    pub(crate) phis: Vec<(i64, Vec<Option<i64>>)>,
     /// varids declared by ``extra_defs`` tags
-    extra_declared: Vec<i64>,
+    pub(crate) extra_declared: Vec<i64>,
     /// ``(tmp_idx, bits, stmt_idx)`` of every tmp definition
-    tmp_defs: Vec<(i64, u32, usize)>,
+    pub(crate) tmp_defs: Vec<(i64, u32, usize)>,
     /// tmp uses grouped by ``(tmp_idx, bits)`` in first-use order
-    tmp_use_groups: Vec<((i64, u32), Vec<TmpSite>)>,
+    pub(crate) tmp_use_groups: Vec<((i64, u32), Vec<TmpSite>)>,
     /// indices of the statements that are a call without ``args``
     argless_calls: Vec<usize>,
     /// per statement: the varid an ``Assignment`` writes to, if its destination is a vvar
@@ -949,6 +949,8 @@ pub struct BlockDefUse {
     has_call: Vec<bool>,
     /// destinations of the assignments of a dirty expression or a ccall to a register or tmp vvar
     dirty_dsts: Vec<i64>,
+    /// per statement: whether dead assignment removal keeps the statement for its side effects
+    kept_for_side_effects: Vec<bool>,
     /// whether any statement holds a VEX ccall
     has_ccall: bool,
     /// whether any statement holds a dirty helper or a ``Reinterpret``
@@ -1015,6 +1017,28 @@ fn is_argless_call(stmt: &AilStatement) -> bool {
     )
 }
 
+/// `angr.utils.ail._PURE_DIRTY_HELPERS`
+const PURE_DIRTY_HELPERS: [&str; 2] =
+    ["x86g_dirtyhelper_loadF80le", "amd64g_dirtyhelper_loadF80le"];
+
+/// Check if dead assignment removal keeps a statement for its side effects when the vvar that the statement defines
+/// is dead. Dead assignment removal keeps a statement with a call, and an assignment of a dirty helper with side
+/// effects. `has_call` is what `HasCallExprWalker` finds in the statement.
+fn is_kept_for_side_effects(stmt: &AilStatement, has_call: bool) -> bool {
+    if has_call {
+        return true;
+    }
+    matches!(
+        &stmt.inner,
+        StmtInner::Assignment { src, .. }
+            if matches!(
+                &src.inner,
+                ExprInner::DirtyExpression(dirty)
+                    if dirty.mfx.is_some() && !PURE_DIRTY_HELPERS.contains(&dirty.callee.as_str())
+            )
+    )
+}
+
 /// Scan a block from scratch. ``cacheable`` is false for a statements list that has no version. A non-``Statement``
 /// entry contributes nothing.
 fn scan_block(
@@ -1038,12 +1062,14 @@ fn scan_block(
     let mut assign_dsts: Vec<Option<i64>> = Vec::with_capacity(stmts.len());
     let mut has_call: Vec<bool> = Vec::with_capacity(stmts.len());
     let mut dirty_dsts = Vec::new();
+    let mut kept_for_side_effects: Vec<bool> = Vec::with_capacity(stmts.len());
     let mut vex_helpers = VexHelperFinder::default();
     for (stmt_idx, item) in stmts.iter().enumerate() {
         let Ok(cell) = item.cast::<Statement>() else {
             ins_addrs.push(None);
             assign_dsts.push(None);
             has_call.push(false);
+            kept_for_side_effects.push(false);
             continue;
         };
         let guard = cell.borrow();
@@ -1054,6 +1080,7 @@ fn scan_block(
         uses.has_call = false;
         uses.stmt(stmt_idx, stmt, true);
         has_call.push(uses.has_call);
+        kept_for_side_effects.push(is_kept_for_side_effects(stmt, uses.has_call));
         let mut assign_dst = None;
         if let StmtInner::Assignment { dst, src } = &stmt.inner
             && let ExprInner::VirtualVariable {
@@ -1105,6 +1132,7 @@ fn scan_block(
             assign_dsts,
             has_call,
             dirty_dsts,
+            kept_for_side_effects,
             has_ccall: vex_helpers.ccall,
             has_dirty_or_reinterpret: vex_helpers.dirty_or_reinterpret,
         },
@@ -1238,7 +1266,7 @@ pub fn collect_uses_defs<'py>(
 }
 
 /// The ``set`` of ``(Tmp, stmt_idx)`` of one tmp-use group.
-fn tmp_use_set<'py>(py: Python<'py>, sites: &[TmpSite]) -> PyResult<Bound<'py, PySet>> {
+pub(crate) fn tmp_use_set<'py>(py: Python<'py>, sites: &[TmpSite]) -> PyResult<Bound<'py, PySet>> {
     let s = PySet::empty(py)?;
     for site in sites {
         let tmp = Bound::new(py, Expression::wrap(site.expr()))?;
@@ -1587,8 +1615,11 @@ impl UsesDefs {
     }
 
     /// Port of ``AILSimplifier._find_cyclic_dependent_phis_and_dirty_vvars``: the vvars of every cycle of phi,
-    /// dirty/ccall and call-free register assignments that nothing outside the cycle uses. ``dead`` holds the
-    /// varids to leave out, ``implicit_uses`` the varids that are used without an expression.
+    /// dirty/ccall and call-free register or temporary assignments that nothing outside the cycle uses. ``dead``
+    /// holds the varids to leave out, ``implicit_uses`` the varids that are used without an expression.
+    ///
+    /// A cycle is not dead when a statement that is kept for its side effects defines a member of the cycle, because
+    /// the kept statement reads the other members.
     fn cyclic_phi_and_dirty_vvars<'py>(
         &self,
         py: Python<'py>,
@@ -1605,12 +1636,12 @@ impl UsesDefs {
             dead_memo.insert(varid, d);
             Ok(d)
         };
-        let was_reg = |varid: i64| -> bool {
+        let was_reg_or_tmp = |varid: i64| -> bool {
             self.defs.get(&varid).is_some_and(|(bi, i)| {
                 matches!(
                     self.blocks[*bi as usize].vvar_defs[*i as usize].expr.inner,
                     ExprInner::VirtualVariable {
-                        category: VirtualVariableCategory::Register,
+                        category: VirtualVariableCategory::Register | VirtualVariableCategory::Tmp,
                         ..
                     }
                 )
@@ -1710,7 +1741,7 @@ impl UsesDefs {
             }
         }
 
-        // close the cycles that pass through register assignments without calls
+        // close the cycles that pass through register and temporary assignments without calls
         while let Some(n) = worklist.pop() {
             if n == OTHER || succs[n as usize].is_some() {
                 continue;
@@ -1721,14 +1752,14 @@ impl UsesDefs {
             };
             let du = &self.blocks[*bi as usize];
             let site = &du.vvar_defs[*i as usize];
-            let is_reg = matches!(
+            let is_reg_or_tmp = matches!(
                 site.expr.inner,
                 ExprInner::VirtualVariable {
-                    category: VirtualVariableCategory::Register,
+                    category: VirtualVariableCategory::Register | VirtualVariableCategory::Tmp,
                     ..
                 }
             );
-            if !is_reg || du.has_call[site.stmt_idx] {
+            if !is_reg_or_tmp || du.has_call[site.stmt_idx] {
                 continue;
             }
             let used_by = used_by!(varid);
@@ -1797,7 +1828,8 @@ impl UsesDefs {
                 if members.len() == 1 {
                     continue;
                 }
-                // nothing outside the cycle may use a member, and every member is a phi, dirty or register vvar
+                // nothing outside the cycle may use a member, and every member is a phi, dirty, register or
+                // temporary vvar
                 let closed = members.iter().all(|m| {
                     succs[*m as usize]
                         .as_ref()
@@ -1805,10 +1837,18 @@ impl UsesDefs {
                         .iter()
                         .all(|t| scc_of[*t as usize] == scc_count - 1)
                 });
+                // We keep a cycle when a statement that is kept for its side effects defines a member
+                let kept = members.iter().any(|m| {
+                    self.defs.get(&nodes[*m as usize]).is_some_and(|(bi, i)| {
+                        let du = &self.blocks[*bi as usize];
+                        du.kept_for_side_effects[du.vvar_defs[*i as usize].stmt_idx]
+                    })
+                });
                 if closed
+                    && !kept
                     && members
                         .iter()
-                        .all(|m| in_roots[*m as usize] || was_reg(nodes[*m as usize]))
+                        .all(|m| in_roots[*m as usize] || was_reg_or_tmp(nodes[*m as usize]))
                 {
                     for m in &members {
                         out.add(nodes[*m as usize])?;

@@ -570,7 +570,8 @@ class ReachingDefinitionsAnalysis(
         pass
 
     def _post_analysis(self):
-        pass
+        # The states refer to this analysis.
+        self.downsize()
 
     def callsites_to(self, target: int | str | Function) -> Iterable[FunctionCallRelationships]:
         if isinstance(target, (str, int)):

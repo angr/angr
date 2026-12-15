@@ -21,7 +21,7 @@ test_location = os.path.join(bin_location, "tests")
 CHILD_TIMEOUT = 60
 
 # Common preamble for child scripts: create a RuntimeDb at an explicit path and force LMDB initialization.
-# A fake KnowledgeBase suffices because an explicit lmdb_path never touches kb._project.
+# A fake KnowledgeBase suffices because an explicit lmdb_path never touches kb.project.
 CHILD_PREAMBLE = """
 import os
 import sys

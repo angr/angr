@@ -294,6 +294,16 @@ def is_go_stack_growth_name(name: str) -> bool:
     return normalize_go_func_name(name) in GO_STACK_GROWTH_NAMES
 
 
+def is_go_stack_growth_function(project: Project, func) -> bool:
+    """
+    Check if a function is a goroutine stack-growth stub. We use the tag that CFG recovery sets, and the function
+    name for functions outside the recovered regions.
+    """
+    if func.info.get("is_go_stack_growth", False):
+        return True
+    return func.name is not None and is_go_stack_growth_name(func.name) and project.is_go_binary
+
+
 @dataclass
 class GoRuntimeFunctions:
     """

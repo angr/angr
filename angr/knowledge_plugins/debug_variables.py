@@ -192,7 +192,7 @@ class DebugVariableManager(KnowledgeBasePlugin):
         :param elf_object:  Optional, when only one elf object should be considered (e.g. p.loader.main_object)
         :param cu:          Optional, when only one compilation unit should be considered
         """
-        objs = [elf_object] if elf_object else self._kb._project.loader.all_elf_objects
+        objs = [elf_object] if elf_object else self._kb.project.loader.all_elf_objects
         for obj in objs:
             if cu:
                 if obj not in obj.compilation_units:

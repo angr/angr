@@ -7759,11 +7759,11 @@ class TestDecompiler(unittest.TestCase):
         fm.function(addr=func_addr, create=True)
         head = proj.factory.snippet(func_addr, size=0x17)
         dispatch = proj.factory.snippet(dispatch_addr, size=0x1E)
-        fm._add_node(func_addr, head)
-        fm._add_call_to(func_addr, head, 0x4028A0, retn_node=dispatch, stmt_idx=-2, ins_addr=0x4137D2)
-        fm._add_fakeret_to(func_addr, head, dispatch, confirmed=True)
+        fm.add_node(func_addr, head)
+        fm.add_call_to(func_addr, head, 0x4028A0, retn_node=dispatch, stmt_idx=-2, ins_addr=0x4137D2)
+        fm.add_fakeret_to(func_addr, head, dispatch, confirmed=True)
         for target in targets:
-            fm._add_outside_transition_to(
+            fm.add_outside_transition_to(
                 func_addr, dispatch, target, to_function_addr=target, ins_addr=0x4137EE, stmt_idx=-2
             )
         cfg.model.jump_tables[dispatch_addr] = IndirectJump(

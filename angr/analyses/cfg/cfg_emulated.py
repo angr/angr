@@ -2111,7 +2111,7 @@ class CFGEmulated(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-method
                 else None
             )
 
-            self.kb.functions._add_call_to(
+            self.kb.functions.add_call_to(
                 function_addr=src_node.function_address,
                 from_node=src_node.to_codenode(),
                 to_addr=dst_node_addr,
@@ -2122,7 +2122,7 @@ class CFGEmulated(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-method
             )
 
         if jumpkind.startswith("Ijk_Sys"):
-            self.kb.functions._add_call_to(
+            self.kb.functions.add_call_to(
                 function_addr=src_node.function_address,
                 from_node=src_node.to_codenode(),
                 to_addr=dst_node_addr,
@@ -2134,7 +2134,7 @@ class CFGEmulated(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-method
 
         elif jumpkind == "Ijk_Ret":
             # Create a return site for current function
-            self.kb.functions._add_return_from(
+            self.kb.functions.add_return_from(
                 function_addr=src_node.function_address,
                 from_node=src_node.to_codenode(),
                 to_node=dst_codenode,
@@ -2142,14 +2142,14 @@ class CFGEmulated(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-method
 
             if dst_node is not None:
                 # Create a returning edge in the caller function
-                self.kb.functions._add_return_from_call(
+                self.kb.functions.add_return_from_call(
                     function_addr=dst_node_func_addr,
                     src_function_addr=src_node.function_address,
                     to_node=dst_codenode,
                 )
 
         elif jumpkind == "Ijk_FakeRet":
-            self.kb.functions._add_fakeret_to(
+            self.kb.functions.add_fakeret_to(
                 function_addr=src_node.function_address,
                 from_node=src_node.to_codenode(),
                 to_node=dst_codenode,
@@ -2165,7 +2165,7 @@ class CFGEmulated(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-method
             to_outside = src_node.function_address != dst_node_func_addr if src_obj is dest_obj else True
 
             if not to_outside:
-                self.kb.functions._add_transition_to(
+                self.kb.functions.add_transition_to(
                     function_addr=src_node.function_address,
                     from_node=src_node.to_codenode(),
                     to_node=dst_codenode,
@@ -2174,7 +2174,7 @@ class CFGEmulated(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-method
                 )
 
             else:
-                self.kb.functions._add_outside_transition_to(
+                self.kb.functions.add_outside_transition_to(
                     function_addr=src_node.function_address,
                     from_node=src_node.to_codenode(),
                     to_node=dst_codenode,

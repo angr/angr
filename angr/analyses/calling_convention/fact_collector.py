@@ -203,7 +203,8 @@ class FactCollectorCallbacks:
                 ret_kind = _RET_OTHER
             return (
                 func.calling_convention is not None,
-                func.get_prototype_source(self._flavor) >= PrototypeSource.SIMPROC,
+                # A PLT stub does not have a body that tells its arguments, so its prototype is all we have
+                func.get_prototype_source(self._flavor) >= PrototypeSource.SIMPROC or func.is_plt,
                 func.is_syscall,
                 func.returning is False,
                 ret_kind,
