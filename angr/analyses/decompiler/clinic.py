@@ -118,6 +118,7 @@ from angr.utils.ail_serialization import (
     simvar_to_bytes_polymorphic,
 )
 from angr.utils.constants import DEFAULT_STATEMENT
+from angr.utils.go_runtime import is_go_stack_growth_function
 from angr.utils.graph import GraphUtils
 from angr.utils.ssa import is_phi_assignment
 from angr.utils.types import dereference_simtype_by_lib, unpack_typeref
@@ -1670,8 +1671,8 @@ class Clinic(Analysis, Serializable):
                         target_func.prototype_libname = cc.prototype_libname
                     continue
 
-            # case 3: the callee is a PLT function
-            if target_func.is_plt:
+            # case 3: the callee is a PLT function or a Go stack-growth stub
+            if target_func.is_plt or is_go_stack_growth_function(self.project, target_func):
                 cc = self.project.analyses.CallingConvention(
                     target_func,
                     fail_fast=self._fail_fast,  # type: ignore

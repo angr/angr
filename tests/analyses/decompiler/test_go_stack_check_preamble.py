@@ -7,6 +7,7 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 import os.path
 import unittest
 
+from angr.sim_type import SimTypeBottom
 from tests.common import bin_location, load_project_with_scoped_cfg
 
 test_location = os.path.join(bin_location, "tests")
@@ -26,11 +27,37 @@ class TestGoStackCheckPreamble(unittest.TestCase):
         text = dec.codegen.text
         # the stack-growth preamble is a loop back to the entry, not a recursive call
         assert "while (" in text
-        assert "runtime.morestack_noctxt" in text
+        # the stub is outside the recovered regions, and its call still takes no arguments
+        assert "runtime.morestack_noctxt.abi0();" in text
         assert "main.main(" not in text.split("\n{", 1)[1]
         # the body after the preamble is present
         for callee in ("main.parse(", "main.fib(", "main.manhattan(", "runtime.printunlock("):
             assert callee in text, f"{callee} missing from decompilation output"
+
+    def test_morestack_takes_no_arguments(self):
+        # the symbols of a stripped binary do not have the ".abi0" suffix
+        bin_path = os.path.join(test_location, "x86_64", "go", "go1.22.5", "maps_stripped")
+        # runtime.persistentalloc.func1 is a closure, so its preamble calls runtime.morestack
+        func_addr = 0x40DF00
+        # runtime.morestack, runtime.morestack_noctxt, runtime.morestackc and its ABI wrapper
+        stubs = (0x466BC0, 0x466C40, 0x465AE0, 0x46B120)
+        # we run CompleteCallingConventions without and with the stubs
+        for extra in ((), stubs):
+            with self.subTest(stubs_covered=bool(extra)):
+                proj, cfg = load_project_with_scoped_cfg(
+                    bin_path, func_addr, extra_func_addrs=extra, window=0x400, expand_call_tree=False
+                )
+                for addr in extra:
+                    proto = proj.kb.functions[addr].prototype
+                    assert proto is not None
+                    assert len(proto.args) == 0
+                    assert isinstance(proto.returnty, SimTypeBottom)
+
+                dec = proj.analyses.Decompiler(proj.kb.functions[func_addr], cfg=cfg.model, update_cache=False)
+                assert dec.codegen is not None
+                text = dec.codegen.text
+                assert "while (" in text
+                assert "runtime.morestack();" in text
 
 
 if __name__ == "__main__":
