@@ -304,7 +304,7 @@ class TestCFGModelIntegration(unittest.TestCase):
         right = CFGNode(0x1008, 4, model, block_id=0x1008)
         for node in (left, covering, inside, right):
             model.graph.add_node(node)
-        # the block keys live in the segments, so the query reads every segment
+        # Exercise the query with no resident segments.
         model.graph._graph.evict_all()
         assert model.graph.segment_stats()["resident_segments"] == 0
 
@@ -312,6 +312,42 @@ class TestCFGModelIntegration(unittest.TestCase):
         model.remove_node_and_graph_node(covering)
         self.assertEqual(model.get_all_nodes_intersecting_region(0x1004, 4), {inside})
         self.assertEqual(model.get_all_nodes(0x1000), [left])
+
+    def test_interior_lookups(self):
+        project = minimal_project(cache_limits={"cfg_segment_bytes": 1})
+        model = project.kb.cfgs["CFGFast"]
+        inner = CFGNode(0x100000, 8, model)
+        outer = CFGNode(0xFFFFC, 16, model, is_syscall=True)
+        distant = CFGNode(0x400000, 4, model)
+        for node in (inner, outer, distant):
+            model.graph.add_node(node)
+        model.graph._graph.evict_all()
+        # Exact starts win. Interior queries use address order for one result and graph order for all.
+        assert model.get_any_node(0x100000, anyaddr=True) == inner
+        assert model.get_any_node(0x100001, anyaddr=True) == outer
+        assert model.get_any_node(0x100001, anyaddr=True, force_fastpath=True) is None
+        assert model.get_any_node(0x100001, anyaddr=True, is_syscall=False) == inner
+        assert model.get_all_nodes(0x100001, anyaddr=True) == [inner, outer]
+        assert model.get_all_nodes(0x100001, is_syscall=True, anyaddr=True) == [outer]
+        assert model.get_all_nodes(0x10000C, anyaddr=True) == []
+        assert model.get_all_nodes_intersecting_region(0x100008, 4) == {outer}
+        assert model.get_all_nodes_intersecting_region(0x10000C) == set()
+        assert model.get_all_nodes_intersecting_region(0xFFFF0, 13) == {outer}
+
+    def test_overlap_order_after_removal(self):
+        model = CFGModel("CFGFast")
+        short = CFGNode(0x10, 2, model)
+        long = CFGNode(0x10, 10, model)
+        for node in (short, long):
+            model.graph.add_node(node)
+        assert model.get_all_nodes(0x10) == [short, long]
+        assert model.get_all_nodes(0x12, anyaddr=True) == [long]
+        # The single-node lookup checks just the first node per address.
+        assert model.get_any_node(0x12, anyaddr=True) is None
+        model.graph.remove_node(short)
+        assert model.get_any_node(0x12, anyaddr=True) == long
+        assert model.get_all_nodes(0x10) == [long]
+        assert model.get_all_nodes_intersecting_region(-1, 18) == {long}
 
     def test_get_any_node(self):
         model = self.model

@@ -1134,6 +1134,9 @@ pub struct Store {
     slots: Vec<Slot>,
     /// Node ids in insertion order; `NIL_ID` marks a removed node.
     order: Vec<u64>,
+    /// Conservative bound for overlap queries. Removing the longest block can
+    /// widen later searches, never truncate them. Rebuilt lazily on deserialization.
+    max_size: Option<u32>,
     n_live: usize,
     n_edges: usize,
     jumpkinds: Vec<String>,
@@ -1154,6 +1157,7 @@ impl Store {
             slot_windows: Vec::new(),
             slots: Vec::new(),
             order: Vec::new(),
+            max_size: Some(0),
             n_live: 0,
             n_edges: 0,
             jumpkinds: Vec::new(),
@@ -1598,6 +1602,9 @@ impl Store {
         }
         let id = node_id(slot, local);
         self.order.push(id);
+        if let Some(max_size) = &mut self.max_size {
+            *max_size = (*max_size).max(size.max(0) as u32);
+        }
         self.n_live += 1;
         self.finish(&[slot])?;
         Ok((id, true))
@@ -1894,6 +1901,113 @@ impl Store {
         };
         self.ensure(&[slot])?;
         Ok(self.seg(slot).by_addr.contains_key(&addr_lo))
+    }
+
+    fn max_node_size(&mut self) -> SResult<u32> {
+        if let Some(size) = self.max_size {
+            return Ok(size);
+        }
+        let mut longest = 0;
+        for slot in 0..self.slots.len() as u32 {
+            self.ensure(&[slot])?;
+            let seg = self.seg(slot);
+            for n in seg.g.node_indices() {
+                if let Some(NodeRec::Live { size, .. }) = seg.g.node(n) {
+                    longest = longest.max(*size);
+                }
+            }
+        }
+        self.max_size = Some(longest as u32);
+        Ok(longest as u32)
+    }
+
+    /// Visit each address in [lo, hi] once, starting at its first live node.
+    /// Probe the existing address table for small ranges, scan it for large
+    /// or sparse ranges. Only page in segments that intersect the window.
+    fn visit_starts(
+        &mut self,
+        lo: u64,
+        hi: u64,
+        mut visit: impl FnMut(u64, &Segment, u32),
+    ) -> SResult<()> {
+        let first = lo >> self.shift;
+        let last = hi >> self.shift;
+        let mut visit_slot = |store: &mut Store, slot: u32| -> SResult<()> {
+            store.ensure(&[slot])?;
+            let base = store.base(slot);
+            let start = lo.saturating_sub(base) as u32;
+            let end = (hi - base).min((1u64 << store.shift) - 1) as u32;
+            let seg = store.seg(slot);
+            if ((end - start) as usize) < seg.by_addr.len() {
+                for addr in start..=end {
+                    if let Some(&local) = seg.by_addr.get(&addr) {
+                        visit(base + addr as u64, seg, local);
+                    }
+                }
+            } else {
+                for (&addr, &local) in &seg.by_addr {
+                    if (start..=end).contains(&addr) {
+                        visit(base + addr as u64, seg, local);
+                    }
+                }
+            }
+            Ok(())
+        };
+        if last - first < self.slots.len() as u64 {
+            for window in first..=last {
+                if let Some(&slot) = self.windows.get(&window) {
+                    visit_slot(self, slot)?;
+                }
+            }
+        } else {
+            for slot in 0..self.slots.len() {
+                if (first..=last).contains(&self.slot_windows[slot]) {
+                    visit_slot(self, slot as u32)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Match CFGModel.get_any_node: the first node per address, in ascending
+    /// address order within the lifter's limit. Exact starts are handled first by the caller.
+    fn first_containing_node(&mut self, addr: u64, limit: u64) -> SResult<Option<u64>> {
+        let mut best = None;
+        self.visit_starts(addr.saturating_sub(limit), addr, |start, seg, local| {
+            let (_, size, seq, _) = seg.live_fields(local);
+            if (start == addr || addr - start < size.max(0) as u64)
+                && best.is_none_or(|(prev, _)| start < prev)
+            {
+                best = Some((start, seq));
+            }
+        })?;
+        Ok(best.map(|(_, seq)| self.order[seq as usize]))
+    }
+
+    /// A point lookup includes all exact starts, even zero-length blocks.
+    /// For a region preserve the half-open comparison, including for size zero.
+    fn intersecting_nodes(&mut self, addr: u64, size: Option<u64>) -> SResult<Vec<u64>> {
+        let lo = addr.saturating_sub(self.max_node_size()?.saturating_sub(1) as u64);
+        let hi = addr.saturating_add(size.unwrap_or(1).saturating_sub(1));
+        let mut hits = Vec::new();
+        self.visit_starts(lo, hi, |start, seg, mut local| {
+            while local != NIL {
+                let (_, len, seq, _) = seg.live_fields(local);
+                if (size.is_none() && start == addr)
+                    || (start as i128 + len as i128 > addr as i128
+                        && (size != Some(0) || start < addr))
+                {
+                    hits.push(seq);
+                }
+                local = seg.next_at_addr(local);
+            }
+        })?;
+        // CFGModel.get_all_nodes promises graph order, independent of paging.
+        hits.sort_unstable();
+        Ok(hits
+            .into_iter()
+            .map(|seq| self.order[seq as usize])
+            .collect())
     }
 
     pub fn addrs(&mut self) -> SResult<Vec<u64>> {
@@ -2277,6 +2391,7 @@ impl Store {
             slot_windows: self.slot_windows.clone(),
             slots,
             order: self.order.clone(),
+            max_size: self.max_size,
             n_live: self.n_live,
             n_edges: self.n_edges,
             jumpkinds: self.jumpkinds.clone(),
@@ -2395,6 +2510,7 @@ impl Store {
                 .collect::<SResult<Vec<Slot>>>()?
         };
         s.order = h.order;
+        s.max_size = None;
         s.n_live = h.n_live;
         s.n_edges = h.n_edges;
         Ok(s.with_resident_bytes())
@@ -2850,6 +2966,15 @@ impl CfgGraph {
     pub fn has_addr(&self, addr: u64) -> PyResult<bool> {
         let mut g = self.lock()?;
         Ok(g.store.has_addr(addr)?)
+    }
+
+    pub fn first_containing_node(&self, addr: u64, limit: u64) -> PyResult<Option<u64>> {
+        Ok(self.lock()?.store.first_containing_node(addr, limit)?)
+    }
+
+    #[pyo3(signature = (addr, size=None))]
+    pub fn intersecting_nodes(&self, addr: u64, size: Option<u64>) -> PyResult<Vec<u64>> {
+        Ok(self.lock()?.store.intersecting_nodes(addr, size)?)
     }
 
     /// Distinct addresses of live nodes.
@@ -3339,6 +3464,51 @@ mod tests {
     fn edge(g: &mut Store, a: u64, b: u64, jk: &str) -> bool {
         g.add_edge(a, b, PRESENT_JUMPKIND, Some(jk), None, None)
             .unwrap()
+    }
+
+    #[test]
+    fn range_queries_across_windows() -> SResult<()> {
+        let mut g = Store::new(4);
+        let (empty, _) = g.add_node(0x12, 0)?;
+        let (short, _) = g.add_node(0xe, 2)?;
+        let (long, _) = g.add_node(0xe, 9)?;
+        let (middle, _) = g.add_node(0x10, 5)?;
+        let (top, _) = g.add_node(u64::MAX - 1, 8)?;
+        let mut g = Store::from_bytes(&g.to_bytes()?)?;
+        // The first node at 0xe ends at 0x10 and hides the longer one for this lookup.
+        assert_eq!(g.first_containing_node(0x11, 8)?, Some(middle));
+        assert_eq!(g.intersecting_nodes(0x12, None)?, [empty, long, middle]);
+        assert_eq!(g.intersecting_nodes(0x12, Some(1))?, [long, middle]);
+        assert_eq!(g.intersecting_nodes(0x10, Some(0))?, [long]);
+        assert_eq!(g.intersecting_nodes(u64::MAX, Some(4))?, [top]);
+        assert_eq!(g.intersecting_nodes(0, Some(u64::MAX))?.len(), 5);
+
+        g.remove_node(short)?;
+        assert_eq!(g.first_containing_node(0x11, 8)?, Some(long));
+        assert_eq!(g.first_containing_node(0x11, 2)?, Some(middle));
+        let (wide, _) = g.add_node(0, 0x40)?;
+        assert_eq!(g.intersecting_nodes(0x20, Some(1))?, [wide]);
+        let mut copy = g.copy()?;
+        g.remove_node(wide)?;
+        assert!(g.intersecting_nodes(0x20, Some(1))?.is_empty());
+        assert_eq!(copy.intersecting_nodes(0x20, Some(1))?, [wide]);
+        Ok(())
+    }
+
+    #[test]
+    fn small_ranges_page_only_relevant_windows() -> SResult<()> {
+        let mut g = Store::new(8);
+        let mut ids = Vec::new();
+        for i in 0..128 {
+            ids.push(g.add_node((i << 8) + 0x40, 8)?.0);
+        }
+        g.attach_backend(Box::new(MemoryBackend::default()), 1)?;
+        g.evict_all()?;
+        let loads = g.stats().loads;
+        assert_eq!(g.intersecting_nodes(0x2342, None)?, [ids[0x23]]);
+        assert_eq!(g.intersecting_nodes(0x2345, Some(4))?, [ids[0x23]]);
+        assert_eq!(g.stats().loads - loads, 1);
+        Ok(())
     }
 
     #[test]
