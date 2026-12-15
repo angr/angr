@@ -29,15 +29,12 @@ extern "C" {
 
 
 #include "sim_unicorn.hpp"
-//#include "log.h"
 
-std::map<uint64_t, caches_t> global_cache;
-
-State::State(uc_engine *_uc, uint64_t cache_key, simos_t curr_os, bool symb_addrs, bool symb_cond, bool symb_syscalls):
+State::State(uc_engine *_uc, simos_t curr_os, bool symb_addrs, bool symb_cond, bool symb_syscalls):
   uc(_uc), simos(curr_os), handle_symbolic_addrs(symb_addrs), handle_symbolic_conditions(symb_cond),
   handle_symbolic_syscalls(symb_syscalls) {
 	hooked = false;
-	h_read = h_write = h_block = h_prot = 0;
+	h_read = h_write = h_block = h_prot = h_intr = 0;
 	max_steps = cur_steps = 0;
 	stopped = true;
 	stop_details.stop_reason = STOP_NOSTART;
@@ -50,14 +47,6 @@ State::State(uc_engine *_uc, uint64_t cache_key, simos_t curr_os, bool symb_addr
 	vex_guest = VexArch_INVALID;
 	syscall_count = 0;
 	uc_context_alloc(uc, &saved_regs);
-
-	auto it = global_cache.find(cache_key);
-	if (it == global_cache.end()) {
-		page_cache = new PageCache();
-		global_cache[cache_key] = {page_cache};
-	} else {
-		page_cache = it->second.page_cache;
-	}
 	arch = *((uc_arch*)uc); // unicorn hides all its internals...
 	unicorn_mode = *((uc_mode*)((uc_arch*)uc + 1));
 	curr_block_details.reset();
@@ -75,21 +64,13 @@ State::State(uc_engine *_uc, uint64_t cache_key, simos_t curr_os, bool symb_addr
  */
 void State::hook() {
 	if (hooked) {
-		//LOG_D("already hooked");
 		return ;
 	}
-	uc_err err;
-	err = uc_hook_add(uc, &h_read, UC_HOOK_MEM_READ, (void *)hook_mem_read, this, 1, 0);
-
-	err = uc_hook_add(uc, &h_write, UC_HOOK_MEM_WRITE, (void *)hook_mem_write, this, 1, 0);
-
-	err = uc_hook_add(uc, &h_block, UC_HOOK_BLOCK, (void *)hook_block, this, 1, 0);
-
-	err = uc_hook_add(uc, &h_prot, UC_HOOK_MEM_PROT, (void *)hook_mem_prot, this, 1, 0);
-
-	err = uc_hook_add(uc, &h_unmap, UC_HOOK_MEM_UNMAPPED, (void *)hook_mem_unmapped, this, 1, 0);
-
-	err = uc_hook_add(uc, &h_intr, UC_HOOK_INTR, (void *)hook_intr, this, 1, 0);
+	uc_hook_add(uc, &h_read, UC_HOOK_MEM_READ, (void *)hook_mem_read, this, 1, 0);
+	uc_hook_add(uc, &h_write, UC_HOOK_MEM_WRITE, (void *)hook_mem_write, this, 1, 0);
+	uc_hook_add(uc, &h_block, UC_HOOK_BLOCK, (void *)hook_block, this, 1, 0);
+	uc_hook_add(uc, &h_prot, UC_HOOK_MEM_PROT, (void *)hook_mem_prot, this, 1, 0);
+	uc_hook_add(uc, &h_intr, UC_HOOK_INTR, (void *)hook_intr, this, 1, 0);
 
 	hooked = true;
 }
@@ -98,16 +79,14 @@ void State::unhook() {
 	if (!hooked)
 		return ;
 
-	uc_err err;
-	err = uc_hook_del(uc, h_read);
-	err = uc_hook_del(uc, h_write);
-	err = uc_hook_del(uc, h_block);
-	err = uc_hook_del(uc, h_prot);
-	err = uc_hook_del(uc, h_unmap);
-	err = uc_hook_del(uc, h_intr);
+	uc_hook_del(uc, h_read);
+	uc_hook_del(uc, h_write);
+	uc_hook_del(uc, h_block);
+	uc_hook_del(uc, h_prot);
+	uc_hook_del(uc, h_intr);
 
 	hooked = false;
-	h_read = h_write = h_block = h_prot = h_unmap = 0;
+	h_read = h_write = h_block = h_prot = h_intr = 0;
 }
 
 uc_err State::start(address_t pc, uint64_t step) {
@@ -250,25 +229,6 @@ bool State::step(address_t current_address, int32_t size, bool check_stop_points
 }
 
 void State::commit() {
-	// mark memory sync status
-	// we might miss some dirty bits, this happens if hitting the memory
-	// write before mapping
-	/*  THIS SHOULDN'T BE REQUIRED, we have the same logic to do this in the page activation code
-	for (auto it = mem_writes.begin(); it != mem_writes.end(); it++) {
-		if (it->clean == -1) {
-			taint_t *bitmap = page_lookup(it->address);
-			if (it->is_symbolic) {
-				memset(&bitmap[it->address & 0xFFFULL], TAINT_SYMBOLIC, sizeof(taint_t) * it->size);
-			}
-			else {
-				memset(&bitmap[it->address & 0xFFFULL], TAINT_DIRTY, sizeof(taint_t) * it->size);
-				it->clean = (1 << it->size) - 1;
-				//LOG_D("commit: lazy initialize mem_write [%#lx, %#lx]", it->address, it->address + it->size);
-			}
-		}
-	}
-	*/
-
 	// clear memory rollback status
 	mem_writes.clear();
 	cur_steps++;
@@ -426,7 +386,6 @@ void State::rollback() {
 	for (auto rit = mem_writes.rbegin(); rit != mem_writes.rend(); rit++) {
 		uc_err err = uc_mem_write(uc, rit->address, rit->value.data(), rit->size);
 		if (err) {
-			//LOG_I("rollback: %s", uc_strerror(err));
 			break;
 		}
 		auto page = page_lookup(rit->address);
@@ -501,29 +460,6 @@ void State::page_activate(address_t address, uint8_t *taint, uint8_t *data) {
 			// I'm not 100% sure that this is necessarily a bug condition.
 		}
 	}
-
-	/*  SHOULD NOT BE NECESSARY
-	for (auto a = mem_writes.begin(); a != mem_writes.end(); a++)
-		if (a->clean == -1 && (a->address & ~0xFFFULL) == address) {
-			// This mapping was prompted by this write.
-			// initialize this memory access immediately so that the
-			// record is valid.
-			//printf("page_activate: lazy initialize mem_write [%#lx, %#lx]\n", a->address, a->address + a->size);
-			if (data == NULL) {
-				memset(&bitmap[a->address & 0xFFFULL], TAINT_DIRTY, sizeof(taint_t) * a->size);
-				a->clean = (1ULL << a->size) - 1;
-			} else {
-				a->clean = 0;
-				for (int i = 0; i < a->size; i++) {
-					if (bitmap[(a->address & 0xFFFULL) + i] == TAINT_SYMBOLIC) {
-						a->clean |= 1 << i;
-					}
-				}
-				memset(&bitmap[a->address & 0xFFFULL], TAINT_CLEAN, sizeof(taint_t) * a->size);
-				memcpy(a->value, &data[a->address & 0xFFFULL], a->size);
-			}
-		}
-	*/
 }
 
 std::vector<std::pair<address_t, uint64_t>> State::sync() {
@@ -558,99 +494,6 @@ void State::set_stops(uint64_t count, address_t *stops) {
 	for (auto i = 0; i < count; i++) {
 		stop_points.insert(stops[i]);
 	}
-}
-
-std::pair<address_t, size_t> State::cache_page(address_t address, size_t size, char* bytes, uint64_t permissions) {
-	assert(address % 0x1000 == 0);
-	assert(size % 0x1000 == 0);
-
-	for (auto offset = 0; offset < size; offset += 0x1000) {
-		auto page = page_cache->find(address+offset);
-		if (page != page_cache->end()) {
-			fprintf(stderr, "[%#" PRIx64 ", %#" PRIx64 "](%#zx) already in cache.\n", address+offset, address+offset + 0x1000, 0x1000lu);
-			assert(page->second.size == 0x1000);
-			assert(memcmp(page->second.bytes, bytes + offset, 0x1000) == 0);
-
-			continue;
-		}
-
-		uint8_t *copy = (uint8_t *)malloc(0x1000);
-		CachedPage cached_page = {
-			0x1000,
-			copy,
-			permissions
-		};
-		// address should be aligned to 0x1000
-		memcpy(copy, &bytes[offset], 0x1000);
-		page_cache->insert(std::pair<address_t, CachedPage>(address+offset, cached_page));
-	}
-	return std::make_pair(address, size);
-}
-
-void State::wipe_page_from_cache(address_t address) {
-	auto page = page_cache->find(address);
-	if (page != page_cache->end()) {
-		//printf("Internal: unmapping %#llx size %#x, result %#x", page->first, page->second.size, uc_mem_unmap(uc, page->first, page->second.size));
-		uc_err err = uc_mem_unmap(uc, page->first, page->second.size);
-		//if (err) {
-		//	fprintf(stderr, "wipe_page_from_cache [%#lx, %#lx]: %s\n", page->first, page->first + page->second.size, uc_strerror(err));
-		//}
-		free(page->second.bytes); // might explode
-		page_cache->erase(page);
-	}
-	else {
-		//printf("Uh oh! Couldn't find page at %#llx\n", address);
-	}
-}
-
-void State::uncache_pages_touching_region(address_t address, uint64_t length) {
-	address &= ~(0x1000-1);
-	for (auto offset = 0; offset < length; offset += 0x1000) {
-				wipe_page_from_cache(address + offset);
-	}
-
-}
-
-void State::clear_page_cache() {
-	while (!page_cache->empty()) {
-		wipe_page_from_cache(page_cache->begin()->first);
-	}
-}
-
-bool State::map_cache(address_t address, size_t size) {
-	assert(address % 0x1000 == 0);
-	assert(size % 0x1000 == 0);
-
-	bool success = true;
-
-	for (auto offset = 0; offset < size; offset += 0x1000) {
-		auto page = page_cache->find(address+offset);
-		if (page == page_cache->end())
-		{
-			success = false;
-			continue;
-		}
-
-		auto cached_page = page->second;
-		size_t page_size = cached_page.size;
-		uint8_t *bytes = cached_page.bytes;
-		uint64_t permissions = cached_page.perms;
-
-		assert(page_size == 0x1000);
-
-		//LOG_D("hit cache [%#lx, %#lx]", address, address + size);
-		uc_err err = uc_mem_map_ptr(uc, page->first, page_size, permissions, bytes);
-		if (err) {
-			fprintf(stderr, "map_cache [%#lx, %#lx]: %s\n", address, address + size, uc_strerror(err));
-			success = false;
-			continue;
-		}
-	}
-	return success;
-}
-
-bool State::in_cache(address_t address) const {
-	return page_cache->find(address) != page_cache->end();
 }
 
 // Finds tainted data in the provided range and returns the address.
@@ -2752,8 +2595,6 @@ void State::perform_cgc_receive() {
 }
 
 void State::perform_cgc_transmit() {
-	// basically an implementation of the cgc transmit syscall
-	//printf(".. TRANSMIT!\n");
 	uint32_t fd, buf, count, tx_bytes;
 	uc_err err;
 
@@ -2773,7 +2614,6 @@ void State::perform_cgc_transmit() {
 		if (err == UC_ERR_READ_UNMAPPED) {
 			py_mem_callback(UC_MEM_READ_UNMAPPED, buf, count, 0);
 			if (uc_mem_read(uc, buf, dup_buf, count) != UC_ERR_OK) {
-				//printf("... fault on buf\n");
 				free(dup_buf);
 				return;
 			}
@@ -2785,7 +2625,6 @@ void State::perform_cgc_transmit() {
 		}
 
 		if (!handle_symbolic_syscalls && (find_tainted(buf, count) != -1)) {
-			//printf("... symbolic data\n");
 			free(dup_buf);
 			return;
 		}
@@ -2793,7 +2632,6 @@ void State::perform_cgc_transmit() {
 		step(cgc_transmit_bbl, 0, false);
 		commit();
 		if (stopped) {
-			//printf("... stopped after step()\n");
 			free(dup_buf);
 			return;
 		}
@@ -2824,9 +2662,6 @@ void State::perform_cgc_transmit() {
 }
 
 static void hook_mem_read(uc_engine *uc, uc_mem_type type, uint64_t address, int size, int64_t value, void *user_data) {
-	// uc_mem_read(uc, address, &value, size);
-	// //LOG_D("mem_read [%#lx, %#lx] = %#lx", address, address + size);
-	//LOG_D("mem_read [%#lx, %#lx]", address, address + size);
 	State *state = (State *)user_data;
 	state->propagate_taint_of_mem_read_instr_and_continue(address, size);
 	return;
@@ -2842,7 +2677,6 @@ static void hook_mem_read(uc_engine *uc, uc_mem_type type, uint64_t address, int
  */
 
 static void hook_mem_write(uc_engine *uc, uc_mem_type type, uint64_t address, int size, int64_t value, void *user_data) {
-	//LOG_D("mem_write [%#lx, %#lx]", address, address + size);
 	State *state = (State *)user_data;
 
 	if (state->ignore_next_selfmod) {
@@ -2859,8 +2693,6 @@ static void hook_mem_write(uc_engine *uc, uc_mem_type type, uint64_t address, in
 }
 
 static void hook_block(uc_engine *uc, uint64_t address, int32_t size, void *user_data) {
-	//LOG_I("block [%#lx, %#lx]", address, address + size);
-
 	State *state = (State *)user_data;
 	if (state->ignore_next_block) {
 		state->ignore_next_block = false;
@@ -2896,7 +2728,6 @@ static void hook_intr(uc_engine *uc, uint32_t intno, void *user_data) {
 
 			uint32_t sysno;
 			uc_reg_read(uc, UC_X86_REG_EAX, &sysno);
-			//printf("SYSCALL: %d\n", sysno);
 			if ((sysno == state->cgc_transmit_sysno) && (state->cgc_transmit_bbl != 0)) {
 				state->perform_cgc_transmit();
 			}
@@ -2910,23 +2741,8 @@ static void hook_intr(uc_engine *uc, uint32_t intno, void *user_data) {
 	}
 }
 
-static bool hook_mem_unmapped(uc_engine *uc, uc_mem_type type, uint64_t address, int size, int64_t value, void *user_data) {
-	State *state = (State *)user_data;
-	uint64_t start = address & ~0xFFFULL;
-	uint64_t end = (address + size - 1) & ~0xFFFULL;
-
-	// only hook nonwritable pages
-	if (type != UC_MEM_WRITE_UNMAPPED && state->map_cache(start, 0x1000) && (start == end || state->map_cache(end, 0x1000))) {
-		//LOG_D("handle unmapped page natively");
-		return true;
-	}
-
-	return false;
-}
-
 static bool hook_mem_prot(uc_engine *uc, uc_mem_type type, uint64_t address, int size, int64_t value, void *user_data) {
 	State *state = (State *)user_data;
-	//printf("Segfault data: %d %#llx %d %#llx\n", type, address, size, value);
 	state->stop(STOP_SEGFAULT);
 	return false;
 }

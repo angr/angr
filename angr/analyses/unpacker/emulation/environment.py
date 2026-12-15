@@ -485,7 +485,6 @@ class WindowsEmulator:
         Write memory that may hold code that has already run.
         """
         self.write(addr, data)
-        self.state.unicorn.uncache_region(addr, len(data))
 
     def _commit(self, addr: int, size: int) -> bool:
         """
@@ -644,7 +643,6 @@ class WindowsEmulator:
         for page in range(start, end, PAGE):
             page_perms = perms & ~4 if self._is_watched(page) else perms
             self.state.memory.permissions(page, page_perms, priv=True)
-        self.state.unicorn.uncache_region(start, end - start)
 
     def add_stop_point(self, addr: int) -> None:
         """
@@ -1482,13 +1480,10 @@ class WindowsEmulator:
         self.state = state.copy()
         for page in pages:
             self.state.memory.permissions(page, self.perms(page) | 4, priv=True)
-            self.state.unicorn.uncache_region(page, PAGE)
         try:
             yield
         finally:
             self.state = state
-            for page in pages:
-                state.unicorn.uncache_region(page, PAGE)
 
     def _trace_step(self, max_blocks: int) -> bool:
         """
@@ -1572,7 +1567,6 @@ class WindowsEmulator:
         for page in range(begin, end, PAGE):
             perms = self.perms(page)
             self.state.memory.permissions(page, perms | 4 if executable else perms & ~4, priv=True)
-        self.state.unicorn.uncache_region(begin, end - begin)
 
     def watch_page_after_leaving(self, page: int) -> None:
         """

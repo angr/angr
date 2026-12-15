@@ -41,19 +41,7 @@ class MemoryMappingError(Exception):  # pylint: disable=missing-class-docstring
     pass
 
 
-class AccessingZeroPageError(MemoryMappingError):  # pylint: disable=missing-class-docstring
-    pass
-
-
-class FetchingZeroPageError(MemoryMappingError):  # pylint: disable=missing-class-docstring
-    pass
-
-
 class SegfaultError(MemoryMappingError):  # pylint: disable=missing-class-docstring
-    pass
-
-
-class MixedPermissonsError(MemoryMappingError):  # pylint: disable=missing-class-docstring
     pass
 
 
@@ -191,8 +179,6 @@ class Unicorn(SimStatePlugin, SupportsMerge):
     setup the unicorn engine for a state
     """
 
-    UC_CONFIG = {}  # config cache for each arch
-
     def __init__(
         self,
         syscall_hooks=None,
@@ -254,7 +240,6 @@ class Unicorn(SimStatePlugin, SupportsMerge):
 
         self.steps = 0
         self._mapped = 0
-        self._uncache_regions = []
         self._symbolic_offsets = set()
         self.gdt = None
 
@@ -335,7 +320,6 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         u.cgc_receive_addr = self.cgc_receive_addr
         u.cgc_random_addr = self.cgc_random_addr
         u.cgc_transmit_addr = self.cgc_transmit_addr
-        u._uncache_regions = list(self._uncache_regions)
         u.gdt = self.gdt
         return u
 
@@ -783,14 +767,6 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             entry["stmts"] = _get_vex_stmt_details(block_det.symbolic_vex_stmts)
             yield entry
 
-    def uncache_region(self, addr, length):
-        self._uncache_regions.append((addr, length))
-
-    def clear_page_cache(self):
-        self._uncache_regions = []  # this is no longer needed, everything has been uncached
-        if self._uc_state is not None:
-            self._uc_state.clear_page_cache()
-
     @property
     def _is_mips32(self):
         """
@@ -830,7 +806,6 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         handle_symbolic_syscalls = options.UNICORN_HANDLE_SYMBOLIC_SYSCALLS in self.state.options
         self._uc_state = unicornlib.State(
             self.uc._uch.value,
-            self.cache_key,
             simos_val,
             handle_symb_addrs,
             handle_symb_conds,
@@ -965,11 +940,6 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         self.jumpkind = "Ijk_Boring"
         self.countdown_nonunicorn_blocks = self.cooldown_nonunicorn_blocks
 
-        for addr, length in self._uncache_regions:
-            l.debug("Un-caching writable page region @ %#x of length %x", addr, length)
-            self._uc_state.uncache_pages_touching_region(addr, length)
-        self._uncache_regions = []
-
         addr = self.state.solver.eval(self.state.ip)
         l.info("started emulation at %#x (%d steps)", addr, self.max_steps if step is None else step)
         self.time = time.time()
@@ -1097,8 +1067,6 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         # get the address list out of the state
         if options.UNICORN_TRACK_BBL_ADDRS in state.options:
             bbl_addrs = self._uc_state.bbl_addrs()
-            # bbl_addr_count = self._uc_state.bbl_addr_count()
-            # why is bbl_addr_count unused?
             if unicorn_obj.steps:
                 state.history.recent_bbl_addrs = bbl_addrs[: unicorn_obj.steps]
         # get the stack pointers
