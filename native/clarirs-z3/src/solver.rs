@@ -3,6 +3,7 @@ use crate::rc::{RcAst, RcModel, RcOptimize, RcParamSet, RcSolver};
 use clarirs_core::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use z3_sys::{Z3_L_FALSE, Z3_L_TRUE, Z3_L_UNDEF, Z3_lbool};
 
@@ -24,10 +25,116 @@ struct CachedSolver {
     unsat_core: bool,
     /// Result of the last plain `check()` over the current assertions.
     last_check: Option<Z3_lbool>,
+    isolated_model: Option<RcModel>,
+}
+
+impl CachedSolver {
+    /// Only plain checks are reusable. An interrupted check must be retried.
+    fn check(&mut self) -> Result<Z3_lbool, ClarirsError> {
+        if let Some(result) = self.last_check {
+            return Ok(result);
+        }
+        let result = self.solver.check()?;
+        if result != Z3_L_UNDEF {
+            self.last_check = Some(result);
+        }
+        Ok(result)
+    }
+
+    fn model(&mut self) -> Result<RcModel, ClarirsError> {
+        if let Some(model) = &self.isolated_model {
+            return Ok(model.clone());
+        }
+        // A newly combined solver may share terms with a branch checker.
+        // Keep its first choice of model independent of sibling exploration.
+        if self.timeout.is_none()
+            && !self.unsat_core
+            && self.last_check.is_none()
+            && !self.roots.is_empty()
+            && BRANCH_CHECKER.with_borrow(|slot| {
+                slot.as_ref()
+                    .and_then(|checker| checker.roots.first())
+                    .is_some_and(|first| self.roots.iter().any(|root| **root == **first))
+            })
+            && let Some(model) = RcSolver::isolated_model(&self.roots)?
+        {
+            self.isolated_model = Some(model.clone());
+            return Ok(model);
+        }
+        match self.check()? {
+            Z3_L_TRUE => self.solver.model(),
+            Z3_L_FALSE => Err(ClarirsError::Unsat),
+            _ => Err(ClarirsError::SolverUnknown(self.solver.reason_unknown())),
+        }
+    }
+}
+
+/// A single incremental checker for related branches on this thread. Its
+/// assertions are always checked against the requested path before use. It
+/// never supplies models or unsat cores to an individual solver.
+struct BranchChecker {
+    family: u64,
+    solver: RcSolver,
+    roots: Vec<RcAst>,
+    /// Number of assertions preceding each push.
+    scopes: Vec<usize>,
+}
+
+impl BranchChecker {
+    fn check(&mut self, assertions: &[AstRef<'_>]) -> Result<Z3_lbool, ClarirsError> {
+        // Siblings differ most often in only the last condition. Make it
+        // temporary, committing it on the next call only if a child needs it.
+        let Some((branch, assertions)) = assertions.split_last() else {
+            return Ok(Z3_L_TRUE);
+        };
+        let mut common = 0;
+        for (old, new) in self.roots.iter().zip(assertions) {
+            // Both Z3 nodes are live in the same context. Compare the actual
+            // handles, not the length of the path or a digest of its terms.
+            if **old != *new.to_z3()? {
+                break;
+            }
+            common += 1;
+        }
+        let mut pops = 0;
+        while self.roots.len() > common {
+            self.roots.truncate(self.scopes.pop().unwrap());
+            pops += 1;
+        }
+        if pops > 0 {
+            self.solver.pop(pops)?;
+        }
+
+        let start = self.roots.len();
+        if start < assertions.len() {
+            self.solver.push()?;
+            self.scopes.push(start);
+            for assertion in &assertions[start..] {
+                let root = assertion.to_z3()?;
+                self.solver.assert(&root)?;
+                self.roots.push(root);
+            }
+        }
+        self.solver.check_assumptions(&[branch.to_z3()?])
+    }
+}
+
+#[derive(Debug)]
+struct BranchFamily(u64);
+
+impl Drop for BranchFamily {
+    fn drop(&mut self) {
+        let _ = BRANCH_CHECKER.try_with(|slot| {
+            if let Ok(mut checker) = slot.try_borrow_mut() {
+                checker.take_if(|c| c.family == self.0);
+            }
+        });
+    }
 }
 
 thread_local! {
     static SOLVER_CACHE: RefCell<HashMap<u64, CachedSolver>> = RefCell::new(HashMap::new());
+    static BRANCH_CHECKER: RefCell<Option<BranchChecker>> = const { RefCell::new(None) };
     // Keep at most one backend per thread alive solely for candidate queries.
     // A dropped solver's id is harmless here since ids are never reused.
     static CANDIDATE_ID: Cell<Option<u64>> = const { Cell::new(None) };
@@ -54,6 +161,9 @@ pub struct Z3Solver<'c> {
     tracking_vars: HashMap<usize, AstRef<'c>>,
     /// Identifies this solver's incremental z3 solver in [`SOLVER_CACHE`].
     cache_id: u64,
+    /// Created only after a successful plain check. Descendants can then
+    /// amortize the cost of solving their common constraints.
+    family: Option<Arc<BranchFamily>>,
 }
 
 impl<'c> Clone for Z3Solver<'c> {
@@ -65,6 +175,7 @@ impl<'c> Clone for Z3Solver<'c> {
             unsat_core: self.unsat_core,
             tracking_vars: self.tracking_vars.clone(),
             cache_id: next_solver_id(),
+            family: self.family.clone(),
         }
     }
 }
@@ -81,25 +192,11 @@ impl Drop for Z3Solver<'_> {
 
 impl<'c> Z3Solver<'c> {
     pub fn new(ctx: &'c Context<'c>) -> Self {
-        Self {
-            ctx,
-            assertions: vec![],
-            timeout: None,
-            unsat_core: false,
-            tracking_vars: HashMap::new(),
-            cache_id: next_solver_id(),
-        }
+        Self::new_with_options(ctx, None, false)
     }
 
     pub fn new_with_timeout(ctx: &'c Context<'c>, timeout: Option<u32>) -> Self {
-        Self {
-            ctx,
-            assertions: vec![],
-            timeout,
-            unsat_core: false,
-            tracking_vars: HashMap::new(),
-            cache_id: next_solver_id(),
-        }
+        Self::new_with_options(ctx, timeout, false)
     }
 
     pub fn new_with_options(ctx: &'c Context<'c>, timeout: Option<u32>, unsat_core: bool) -> Self {
@@ -110,6 +207,7 @@ impl<'c> Z3Solver<'c> {
             unsat_core,
             tracking_vars: HashMap::new(),
             cache_id: next_solver_id(),
+            family: None,
         }
     }
 
@@ -126,15 +224,14 @@ impl<'c> Z3Solver<'c> {
             ));
         }
 
-        self.with_checked_solver(|z3_solver, verdict| {
-            // Check if UNSAT
-            if verdict != Z3_L_FALSE {
+        self.with_cached_entry(CacheUse::Persistent, |cached| {
+            if cached.check()? != Z3_L_FALSE {
                 return Err(ClarirsError::UnsupportedOperation(
                     "Can only get unsat core after an UNSAT result".to_string(),
                 ));
             }
 
-            let core_vector = z3_solver.get_unsat_core()?;
+            let core_vector = cached.solver.get_unsat_core()?;
             let core_size = core_vector.size();
 
             let mut core_indices = Vec::new();
@@ -189,7 +286,7 @@ impl<'c> Z3Solver<'c> {
         // rounds and bit-blasts into an intractable SAT instance (claripy
         // sidesteps this by pinning z3-solver 4.13). One round keeps the
         // encoding compact; the same formula then solves faster than on 4.13.
-        params.set_u32("max_rounds", 1)?;
+        params.set_u32("max_rounds", RcSolver::MAX_ROUNDS)?;
         z3_solver.set_params(params)?;
         Ok(z3_solver)
     }
@@ -215,28 +312,6 @@ impl<'c> Z3Solver<'c> {
         }
         roots.push(converted);
         Ok(())
-    }
-
-    /// Run `f` with the result of `check()`, reusing the last one if it is
-    /// still current.
-    fn with_checked_solver<T>(
-        &self,
-        f: impl FnOnce(&mut RcSolver, Z3_lbool) -> Result<T, ClarirsError>,
-    ) -> Result<T, ClarirsError> {
-        self.with_cached_entry(CacheUse::Persistent, |cached| {
-            let verdict = match cached.last_check {
-                Some(v) => v,
-                None => {
-                    let v = cached.solver.check()?;
-                    // Don't keep an unknown, so a query after a timeout retries.
-                    if v != Z3_L_UNDEF {
-                        cached.last_check = Some(v);
-                    }
-                    v
-                }
-            };
-            f(&mut cached.solver, verdict)
-        })
     }
 
     /// Reuse the thread's backend and push only newly added assertions.
@@ -288,6 +363,7 @@ impl<'c> Z3Solver<'c> {
                         timeout: self.timeout,
                         unsat_core: self.unsat_core,
                         last_check: None,
+                        isolated_model: None,
                     },
                 );
             }
@@ -300,6 +376,7 @@ impl<'c> Z3Solver<'c> {
             while cached.asserted < self.assertions.len() {
                 let idx = cached.asserted;
                 cached.last_check = None;
+                cached.isolated_model = None;
                 self.assert_at(&mut cached.solver, &mut cached.roots, idx)?;
                 cached.asserted = idx + 1;
             }
@@ -313,6 +390,27 @@ impl<'c> Z3Solver<'c> {
         SOLVER_CACHE.with(|cell| {
             cell.borrow_mut().remove(&self.cache_id);
         });
+    }
+
+    fn check_branch(&self, family: u64) -> Result<Option<bool>, ClarirsError> {
+        // Take ownership until the check succeeds. An error discards the
+        // entire incremental state, including any partially filled scope.
+        let mut checker = match BRANCH_CHECKER.take() {
+            Some(checker) if checker.family == family => checker,
+            _ => BranchChecker {
+                family,
+                solver: self.new_z3_solver()?,
+                roots: Vec::new(),
+                scopes: Vec::new(),
+            },
+        };
+        let result = checker.check(&self.assertions)?;
+        if result == Z3_L_UNDEF {
+            // The regular solver may decide more theories in one-shot mode.
+            return Ok(None);
+        }
+        BRANCH_CHECKER.set(Some(checker));
+        Ok(Some(result == Z3_L_TRUE))
     }
 
     fn mk_filled_optimize(&self) -> Result<RcOptimize, ClarirsError> {
@@ -350,14 +448,7 @@ impl<'c> Z3Solver<'c> {
     }
 
     fn make_model(&self) -> Result<RcModel, ClarirsError> {
-        self.with_checked_solver(|z3_solver, verdict| {
-            match verdict {
-                Z3_L_TRUE => {}
-                Z3_L_FALSE => return Err(ClarirsError::Unsat),
-                _ => return Err(ClarirsError::SolverUnknown(z3_solver.reason_unknown())),
-            }
-            z3_solver.model()
-        })
+        self.with_cached_entry(CacheUse::Persistent, CachedSolver::model)
     }
 }
 
@@ -379,6 +470,7 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
     fn clear(&mut self) -> Result<(), ClarirsError> {
         self.assertions.clear();
         self.tracking_vars.clear();
+        self.family = None;
         self.invalidate_cache();
         Ok(())
     }
@@ -406,11 +498,28 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
     }
 
     fn satisfiable(&mut self) -> Result<bool, ClarirsError> {
-        self.with_checked_solver(|z3_solver, verdict| match verdict {
-            Z3_L_TRUE => Ok(true),
-            Z3_L_FALSE => Ok(false),
-            _ => Err(ClarirsError::SolverUnknown(z3_solver.reason_unknown())),
-        })
+        if let Some(family) = self.family.as_deref()
+            && family.0 != self.cache_id
+            && !SOLVER_CACHE.with(|cache| cache.borrow().contains_key(&self.cache_id))
+            && let Some(result) = self.check_branch(family.0)?
+        {
+            return Ok(result);
+        }
+        let result =
+            self.with_cached_entry(CacheUse::Persistent, |cached| match cached.check()? {
+                Z3_L_TRUE => Ok(true),
+                Z3_L_FALSE => Ok(false),
+                _ => Err(ClarirsError::SolverUnknown(cached.solver.reason_unknown())),
+            })?;
+        if result
+            && !self.assertions.is_empty()
+            && self.timeout.is_none()
+            && !self.unsat_core
+            && self.family.is_none()
+        {
+            self.family = Some(Arc::new(BranchFamily(self.cache_id)));
+        }
+        Ok(result)
     }
 
     fn satisfiable_with_extra(&mut self, extra: &[AstRef<'c>]) -> Result<bool, ClarirsError> {
@@ -649,6 +758,109 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
 mod tests {
     use super::*;
     use clarirs_core::solver_mixins::ModelCacheMixin;
+
+    #[test]
+    fn branch_checks_restore_the_exact_prefix() -> Result<(), ClarirsError> {
+        let ctx = Context::new();
+        let x = ctx.bvs("x", 8)?;
+        let byte = |n: u64| ctx.bvv(BitVec::from((n, 8)));
+        let mut parent = Z3Solver::new(&ctx);
+        parent.add(&ctx.ult(&x, byte(10)?)?)?;
+        assert!(parent.satisfiable()?);
+        let family = parent.cache_id;
+        let shared = || BRANCH_CHECKER.with_borrow(|slot| slot.as_ref().map(|c| c.family));
+
+        let mut left = parent.clone();
+        left.add(&ctx.ult(&x, byte(5)?)?)?;
+        left.add(&ctx.eq_(&x, byte(3)?)?)?;
+        assert!(left.satisfiable()?);
+        assert_eq!(shared(), Some(family));
+        let mut child = left.clone();
+        child.add(&ctx.neq(&x, byte(3)?)?)?;
+        assert!(!child.satisfiable()?);
+        child.add(&ctx.ult(&x, byte(8)?)?)?;
+        assert!(!child.satisfiable()?);
+
+        // Diverge inside the first push, then revisit a shorter path.
+        let mut right = parent.clone();
+        right.add(&ctx.uge(&x, byte(5)?)?)?;
+        right.add(&ctx.eq_(&x, byte(7)?)?)?;
+        assert!(right.satisfiable()?);
+        let mut outside = parent.clone();
+        outside.add(&ctx.eq_(&x, byte(12)?)?)?;
+        assert!(!outside.satisfiable()?);
+        assert!(left.satisfiable()?);
+        SOLVER_CACHE.with_borrow(|cache| {
+            assert!(cache.contains_key(&parent.cache_id));
+            for s in [&left, &right, &child, &outside] {
+                assert!(!cache.contains_key(&s.cache_id));
+            }
+        });
+
+        // Private model and assumption queries must use the requested path.
+        assert_eq!(right.eval(&x)?, byte(7)?);
+        assert!(!left.satisfiable_with_extra(&[ctx.eq_(&x, byte(7)?)?])?);
+        assert_eq!(left.eval(&x)?, byte(3)?);
+        child.simplify()?;
+        assert!(!child.satisfiable()?);
+        child.clear()?;
+        child.add(&ctx.eq_(&x, byte(12)?)?)?;
+        assert!(child.satisfiable()?);
+        assert_eq!(child.eval(&x)?, byte(12)?);
+        drop((left, right, parent));
+        assert_eq!(shared(), Some(family));
+        drop(outside);
+        assert_eq!(shared(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn branch_checks_respect_solver_options() -> Result<(), ClarirsError> {
+        let ctx = Context::new();
+        let flag = ctx.bools("flag")?;
+        for (timeout, core) in [(Some(10_000), false), (None, true)] {
+            let mut parent = Z3Solver::new_with_options(&ctx, timeout, core);
+            parent.add(&flag)?;
+            assert!(parent.satisfiable()?);
+            assert!(parent.family.is_none());
+            let mut branch = parent.clone();
+            branch.add(&ctx.not(&flag)?)?;
+            assert!(!branch.satisfiable()?);
+            if core {
+                let mut indices = branch.unsat_core()?;
+                indices.sort_unstable();
+                assert_eq!(indices, [0, 1]);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn branch_model_survives_assumptions_but_not_new_assertions() -> Result<(), ClarirsError> {
+        let ctx = Context::new();
+        let x = ctx.bvs("x", 8)?;
+        let byte = |n: u64| ctx.bvv(BitVec::from((n, 8)));
+        let mut parent = Z3Solver::new(&ctx);
+        parent.add(&ctx.ult(&x, byte(4)?)?)?;
+        assert!(parent.satisfiable()?);
+        let mut branch = parent.clone();
+        branch.add(&ctx.ugt(&x, byte(0)?)?)?;
+        assert!(branch.satisfiable()?);
+        let value = branch.eval(&x)?;
+        assert!(matches!(value.op(), AstOp::BVV(n) if (1..4).contains(&n.to_u64().unwrap())));
+        let id = branch.cache_id;
+        let isolated = || SOLVER_CACHE.with_borrow(|map| map[&id].isolated_model.is_some());
+        assert!(isolated());
+        let different = ctx.neq(&x, &value)?;
+        assert!(branch.satisfiable_with_extra(std::slice::from_ref(&different))?);
+        assert_eq!(branch.eval(&x)?, value);
+        branch.add(&different)?;
+        assert!(branch.satisfiable()?);
+        assert!(!isolated());
+        assert_ne!(branch.eval(&x)?, value);
+        assert!(parent.satisfiable_with_extra(&[ctx.eq_(&x, value)?])?);
+        Ok(())
+    }
 
     #[test]
     fn possibility_checks_reuse_the_solver_without_reusing_the_verdict() -> Result<(), ClarirsError>
