@@ -68,7 +68,7 @@ class KeyDefinitionManager(KnowledgeBasePlugin):
                 call_insn_addr = block.instruction_addrs[-1]
                 call_insn_addrs.add(call_insn_addr)
             observer = RDAObserverControl(func_addr, callsites, call_insn_addrs)
-            rda = self._kb._project.analyses.ReachingDefinitions(
+            rda = self._kb.project.analyses.ReachingDefinitions(
                 subject=self._kb.functions[func_addr], observe_callback=observer.rda_observe_callback
             )
             self.model_by_funcaddr[func_addr] = rda.model

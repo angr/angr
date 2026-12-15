@@ -482,7 +482,7 @@ class Function(Serializable):
     def project(self) -> Project | None:
         if self._project is None and self._function_manager is not None:
             # try to set it from function manager
-            self._project = self._function_manager.kb._project
+            self._project = self._function_manager.kb.project
         return self._project
 
     @property
@@ -1151,7 +1151,7 @@ class Function(Serializable):
         assert self._function_manager is not None
         for addr in self.block_addrs:
             if addr in self._function_manager.kb.unresolved_indirect_jumps:
-                b = self._function_manager.kb._project.factory.block(addr)
+                b = self._function_manager.kb.project.factory.block(addr)
                 if b.vex.jumpkind == "Ijk_Boring":
                     return True
         return False
@@ -1161,7 +1161,7 @@ class Function(Serializable):
         assert self._function_manager is not None
         for addr in self.block_addrs:
             if addr in self._function_manager.kb.unresolved_indirect_jumps:
-                b = self._function_manager.kb._project.factory.block(addr)
+                b = self._function_manager.kb.project.factory.block(addr)
                 if b.vex.jumpkind == "Ijk_Call":
                     return True
         return False

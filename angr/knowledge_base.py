@@ -64,6 +64,11 @@ class KnowledgeBase:
         object.__setattr__(self, "name", name or f"kb_{next(kb_ctr)}")
 
     @property
+    def project(self) -> Project:
+        """The project that this knowledge base belongs to."""
+        return self._project
+
+    @property
     def callgraph(self):
         return self.functions.callgraph
 

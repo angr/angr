@@ -342,7 +342,7 @@ class NormalizedFunction:
     def __init__(self, function: Function):
         # start by copying the graph
         self.graph: networkx.DiGraph = function.graph.copy()
-        self.project = function._function_manager.kb._project
+        self.project = function._function_manager.kb.project
         self.call_sites = {}
         self.startpoint = function.startpoint
         self.merged_blocks = {}

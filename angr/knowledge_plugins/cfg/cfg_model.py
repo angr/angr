@@ -144,7 +144,7 @@ class CFGModel(Serializable):
     def project(self):
         if self._cfg_manager is None:
             return None
-        return self._cfg_manager.kb._project
+        return self._cfg_manager.kb.project
 
     @property
     def _nodes(self):

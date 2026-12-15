@@ -105,14 +105,14 @@ class PatchManager(KnowledgeBasePlugin):
             patches = sorted(self._patches.values(), key=lambda x: x.addr)
 
         if binary_bytes is None:
-            with open(self._kb._project.loader.main_object.binary, "rb") as f:
+            with open(self._kb.project.loader.main_object.binary, "rb") as f:
                 binary_bytes = f.read()
         if not patches:
             return binary_bytes
 
         # Apply edits in order without copying the whole image for every patch.
         image = BytesIO(binary_bytes)
-        obj = self._kb._project.loader.main_object
+        obj = self._kb.project.loader.main_object
         size = len(binary_bytes)
         for patch in patches:
             file_offset = AddressTranslator.from_mva(patch.addr, obj).to_raw()
@@ -128,7 +128,7 @@ class PatchManager(KnowledgeBasePlugin):
     @property
     def patched_entry_state(self):
         if self._patched_entry_state is None:
-            self._patched_entry_state = self._kb._project.factory.entry_state()
+            self._patched_entry_state = self._kb.project.factory.entry_state()
             self.apply_patches_to_state(self._patched_entry_state)
         return self._patched_entry_state
 
