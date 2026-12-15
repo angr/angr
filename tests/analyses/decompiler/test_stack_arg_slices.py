@@ -58,6 +58,45 @@ class TestStackArgSlices(unittest.TestCase):
         assert state.stackvars[12] is arg
         assert state.stackvars[16].bits == 64
 
+    def test_stack_extern_def_inside_the_slot_of_a_narrow_argument(self):
+        bin_path = os.path.join(test_location, "i386", "decompiler", "straddling_stack_arg_read")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(fail_fast=True, normalize=True, data_references=True)
+
+        func = cfg.functions["straddle"]
+        manager = Manager()
+        block = Block(func.addr, 0, statements=[])
+        graph = networkx.DiGraph()
+        graph.add_node(block)
+        arg = VirtualVariable(
+            manager.next_atom(),
+            1,
+            8,
+            VirtualVariableCategory.PARAMETER,
+            (VirtualVariableCategory.STACK, 12),
+        )
+        rewriter = RewritingAnalysis(
+            proj,
+            func,
+            graph,
+            {},
+            {block: []},
+            False,
+            manager,
+            {arg},
+            {},
+            {("stack", 12, 4)},
+            set(),
+            stackvars=True,
+            fail_fast=True,
+        )
+
+        # the 4-byte read stays inside the stack slot of the argument, so the argument is widened
+        state = rewriter.out_states[(block.addr, block.idx)]
+        assert len(rewriter.resized_func_args) == 1
+        assert state.stackvars[12].bits == 32
+        assert state.stackvars[12].was_parameter
+
     def test_2ac79168_stack_arg_accessed_as_two_slices(self):
         # the function reads the 8-byte stack argument slot at sp+40 as two 4-byte slices (sp+40 and
         # sp+44). ssailification used to seed the initial rewriting state with the resized argument vvar
