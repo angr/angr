@@ -1753,7 +1753,7 @@ impl Statement {
 
     /// Assignment/WeakAssignment/Store/CJump/SES/Return/CAS/Dirty depth
     #[getter]
-    fn depth(&self) -> PyResult<u32> {
+    pub fn depth(&self) -> PyResult<u32> {
         match &self.stmt.inner {
             StmtInner::Assignment { dst, src } | StmtInner::WeakAssignment { dst, src } => {
                 Ok(dst.header.depth.max(src.header.depth) + 1)

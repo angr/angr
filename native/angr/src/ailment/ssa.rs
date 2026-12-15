@@ -42,7 +42,7 @@ fn py_class<'py>(
     Ok(cls.bind(py).clone())
 }
 
-fn ail_code_location(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+pub(crate) fn ail_code_location(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     static CLS: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
     py_class(py, &CLS, "angr.code_location", "AILCodeLocation")
 }
@@ -62,7 +62,7 @@ fn tag_extra<'a>(tags: &'a Tags, key: &TagKey) -> Option<&'a TagExtra> {
 }
 
 /// Python truthiness of ``tags.get(key, False)``.
-fn tag_truthy(py: Python<'_>, tags: &Tags, key: &TagKey) -> bool {
+pub(crate) fn tag_truthy(py: Python<'_>, tags: &Tags, key: &TagKey) -> bool {
     match tag_extra(tags, key) {
         None => false,
         Some(TagExtra::Bool(b)) => *b,
@@ -116,22 +116,22 @@ fn clobber_vvar(varid: i64, reg_offset: i64, bits: i64) -> AilExpression {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug)]
-struct VVarSite {
-    varid: i64,
-    stmt_idx: usize,
-    expr: AilExpression,
+pub(crate) struct VVarSite {
+    pub(crate) varid: i64,
+    pub(crate) stmt_idx: usize,
+    pub(crate) expr: AilExpression,
 }
 
 #[derive(Debug)]
-struct TmpSite {
+pub(crate) struct TmpSite {
     tmp_idx: i64,
-    stmt_idx: usize,
+    pub(crate) stmt_idx: usize,
     /// header of the ``Tmp`` expression; with ``tmp_idx`` it is the whole expression
     header: ExprHeader,
 }
 
 impl TmpSite {
-    fn expr(&self) -> AilExpression {
+    pub(crate) fn expr(&self) -> AilExpression {
         AilExpression {
             header: self.header.clone(),
             inner: ExprInner::Tmp {
@@ -923,24 +923,24 @@ impl VexHelperFinder {
 /// garbage collector to track. ``collect_uses_defs`` builds the Python values on each request.
 #[derive(Debug)]
 pub struct BlockDefUse {
-    addr: i64,
-    idx: i64,
+    pub(crate) addr: i64,
+    pub(crate) idx: i64,
     /// version of the statements list the sites were taken from
     version: u64,
     /// ``ins_addr`` of every statement
-    ins_addrs: Vec<Option<i64>>,
+    pub(crate) ins_addrs: Vec<Option<i64>>,
     /// vvar definitions in traversal order
-    vvar_defs: Vec<VVarSite>,
+    pub(crate) vvar_defs: Vec<VVarSite>,
     /// vvar uses in traversal order
-    vvar_uses: Vec<VVarSite>,
+    pub(crate) vvar_uses: Vec<VVarSite>,
     /// ``(phi varid, [src varid or None, ...])`` in phi-entry order
-    phis: Vec<(i64, Vec<Option<i64>>)>,
+    pub(crate) phis: Vec<(i64, Vec<Option<i64>>)>,
     /// varids declared by ``extra_defs`` tags
-    extra_declared: Vec<i64>,
+    pub(crate) extra_declared: Vec<i64>,
     /// ``(tmp_idx, bits, stmt_idx)`` of every tmp definition
-    tmp_defs: Vec<(i64, u32, usize)>,
+    pub(crate) tmp_defs: Vec<(i64, u32, usize)>,
     /// tmp uses grouped by ``(tmp_idx, bits)`` in first-use order
-    tmp_use_groups: Vec<((i64, u32), Vec<TmpSite>)>,
+    pub(crate) tmp_use_groups: Vec<((i64, u32), Vec<TmpSite>)>,
     /// indices of the statements that are a call without ``args``
     argless_calls: Vec<usize>,
     /// per statement: the varid an ``Assignment`` writes to, if its destination is a vvar
@@ -1238,7 +1238,7 @@ pub fn collect_uses_defs<'py>(
 }
 
 /// The ``set`` of ``(Tmp, stmt_idx)`` of one tmp-use group.
-fn tmp_use_set<'py>(py: Python<'py>, sites: &[TmpSite]) -> PyResult<Bound<'py, PySet>> {
+pub(crate) fn tmp_use_set<'py>(py: Python<'py>, sites: &[TmpSite]) -> PyResult<Bound<'py, PySet>> {
     let s = PySet::empty(py)?;
     for site in sites {
         let tmp = Bound::new(py, Expression::wrap(site.expr()))?;

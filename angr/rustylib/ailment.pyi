@@ -1592,6 +1592,41 @@ def collect_uses_defs(
     insertion order and overwrite semantics of the original whole-graph scan in ``angr.utils.ssa``.
     """
 
+def spropagator_run(
+    blocks: Iterable[Block],
+    func_graph: Any | None,
+    func_args: Iterable[Expression] | None,
+    only_consts: bool,
+    stack_arg_offsets: set[int] | None,
+    sp_tracker: Any | None,
+    arch_info: tuple[int | None, int | None, int | None, int | None, int] | None,
+    bp_as_gpr: Callable[[], bool],
+    func_addr: int | None,
+    ail_manager: Manager,
+    replacements: dict,
+) -> set[int]:
+    """
+    Run ``SPropagator`` over blocks and fill ``replacements``. Returns the set of dead vvar IDs. Raises ValueError on
+    an input that the implementation does not support.
+    """
+
+def replace_and_build(
+    block: Block,
+    replacements: Mapping[Any, Mapping[Expression, Expression]],
+    ail_manager: Manager,
+    replace_assignment_dsts: bool,
+    replace_loads: bool,
+    gp: int | None,
+    replace_registers: bool,
+    max_expr_depth: int | None,
+    max_stmt_size: int,
+    growth_watch_min_replacements: int,
+) -> tuple[bool, Block]:
+    """
+    Apply the replacements of ``SPropagator`` to a block. Returns ``(replaced, block)``. Raises ValueError on an input
+    that the implementation does not support.
+    """
+
 def block_defuse_is_cached(block: Block) -> bool:
     """Whether the block's memoized def/use lists are present and still valid."""
 
