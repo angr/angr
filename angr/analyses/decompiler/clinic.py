@@ -1666,7 +1666,7 @@ class Clinic(Analysis, Serializable):
                         target_func.set_prototype(
                             self.flavor,
                             cc.prototype,
-                            source=PrototypeSource.SIMPROC if cc.proto_from_symbol else PrototypeSource.CCA_LOW,
+                            source=cc.prototype_source,
                         )
                         target_func.prototype_libname = cc.prototype_libname
                     continue
@@ -1685,7 +1685,7 @@ class Clinic(Analysis, Serializable):
                         target_func.set_prototype(
                             self.flavor,
                             cc.prototype,
-                            source=PrototypeSource.SIMPROC if cc.proto_from_symbol else PrototypeSource.CCA_LOW,
+                            source=cc.prototype_source,
                         )
                         target_func.prototype_libname = cc.prototype_libname
                     continue

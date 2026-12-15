@@ -34,7 +34,7 @@ from angr.calling_conventions import (
 from angr.code_location import ExternalCodeLocation
 from angr.codenode import BlockNode
 from angr.errors import SimTranslationError
-from angr.knowledge_plugins.functions import Function
+from angr.knowledge_plugins.functions import Function, PrototypeSource
 from angr.knowledge_plugins.key_definitions.atoms import MemoryLocation, Register, SpOffset
 from angr.knowledge_plugins.key_definitions.constants import OP_AFTER, OP_BEFORE
 from angr.knowledge_plugins.key_definitions.rd_model import ReachingDefinitionsModel
@@ -190,6 +190,7 @@ class CallingConventionAnalysis(Analysis):
         self.prototype: SimTypeFunction | None = None
         self.prototype_libname: str | None = None
         self.proto_from_symbol: bool = False
+        self.prototype_source: PrototypeSource | None = None
 
         if self._cfg is None and "CFGFast" in self.kb.cfgs:
             self._cfg = self.kb.cfgs["CFGFast"]
@@ -211,6 +212,8 @@ class CallingConventionAnalysis(Analysis):
                 ' "callsite_block_addr" and "callsite_insn_addr" to only analyze a call site.'
             )
 
+        if self.prototype_source is None:
+            self.prototype_source = PrototypeSource.SIMPROC if self.proto_from_symbol else PrototypeSource.CCA_LOW
         if self.prototype is not None:
             self.prototype = self.prototype.with_arch(self.project.arch)
 
@@ -285,6 +288,10 @@ class CallingConventionAnalysis(Analysis):
             self.cc = self._function.calling_convention
             self.prototype = self._function.prototype
             self.prototype_libname = self._function.prototype_libname
+            # A prototype that find_declaration() took from a library definition is a declaration
+            self.proto_from_symbol = (
+                self.cc is not None and self.prototype is not None and self.prototype_libname is not None
+            )
 
             if self.cc is None or self.prototype is None:
                 for include_callsite_preds in [False, True]:
@@ -313,8 +320,8 @@ class CallingConventionAnalysis(Analysis):
         if self._function.is_plt:
             r_plt = self._analyze_plt()
             if r_plt is not None:
-                self.cc, self.prototype, self.prototype_libname, proto_guessed = r_plt
-                self.proto_from_symbol = not proto_guessed
+                self.cc, self.prototype, self.prototype_libname, self.prototype_source = r_plt
+                self.proto_from_symbol = self.prototype_source >= PrototypeSource.SIMPROC
             return
 
         # we gotta analyze the function properly
@@ -429,11 +436,13 @@ class CallingConventionAnalysis(Analysis):
         self.cc = cc
         self.prototype = prototype
 
-    def _analyze_plt(self) -> tuple[SimCC, SimTypeFunction | None, str | None, bool | None] | None:
+    def _analyze_plt(self) -> tuple[SimCC, SimTypeFunction | None, str | None, PrototypeSource] | None:
         """
         Get the calling convention for a PLT stub.
 
-        :return:    A calling convention, the function type, as well as the library name if available.
+        :return:    A calling convention, the function type, the library name if available, and the source of the
+                    function type. A function type that is copied from the jump target keeps the source that it has
+                    there.
         """
         assert self._function is not None
 
@@ -477,12 +486,15 @@ class CallingConventionAnalysis(Analysis):
                         # we only take the prototype from the SimProcedure if
                         # - the SimProcedure is a function
                         # - the prototype of the SimProcedure is not guessed
-                        return cc, hooker.prototype, hooker.library_name, False
+                        return cc, hooker.prototype, hooker.library_name, PrototypeSource.SIMPROC
                 real_proto = real_func.get_prototype(self._flavor)
                 if real_proto is not None:
-                    return cc, real_proto, real_func.prototype_libname, False
+                    real_source = real_func.get_prototype_source(self._flavor)
+                    return cc, real_proto, real_func.prototype_libname, real_source
             else:
-                return cc, real_func.get_prototype(self._flavor), real_func.prototype_libname, False
+                real_proto = real_func.get_prototype(self._flavor)
+                real_source = real_func.get_prototype_source(self._flavor)
+                return cc, real_proto, real_func.prototype_libname, real_source
 
         if self.analyze_callsites:
             # determine the calling convention by analyzing its callsites
@@ -496,7 +508,7 @@ class CallingConventionAnalysis(Analysis):
             prototype = self._adjust_prototype(
                 prototype, callsite_facts, update_arguments=UpdateArgumentsOption.AlwaysUpdate
             )
-            return cc, prototype, None, True
+            return cc, prototype, None, PrototypeSource.CCA_LOW
 
         return None
 
