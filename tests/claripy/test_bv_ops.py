@@ -28,6 +28,14 @@ class TestBVOperations(unittest.TestCase):
         self.z3 = claripy.SolverZ3()
         self.concrete = claripy.SolverConcrete()
 
+    def test_integer_literals_at_machine_word_boundary(self):
+        for width in (1, 8, 63, 64, 65, 129):
+            for value in (0, -1, 1 << 63, (1 << 64) - 1, 1 << 64, (1 << 126) + 47):
+                with self.subTest(width=width, value=value):
+                    literal = claripy.BVV(value, width)
+                    self.assertEqual(len(literal), width)
+                    self.assertEqual(literal.concrete_value, value % (1 << width))
+
     def _check_equal(self, expr, expected):
         """
         Helper to check equality of BV expressions.

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use num_bigint::{BigInt, BigUint, Sign};
 use num_traits::Euclid;
 use pyo3::exceptions::{PyTypeError, PyValueError};
-use pyo3::types::PySlice;
+use pyo3::types::{PyInt, PySlice};
 
 use crate::claripy::ast::fp::{PyFSort, PyRM};
 use crate::claripy::ast::{and, not, or, xor};
@@ -1025,6 +1025,17 @@ pub fn BVV<'py>(
     value: Bound<PyAny>,
     size: Option<u32>,
 ) -> Result<Bound<'py, BV>, PyErr> {
+    // Register reads and machine-word constants usually fit in one limb.
+    // Only probe built-in ints so a custom __index__ is never called twice.
+    if let Some(size) = size
+        && value.is_exact_instance_of::<PyInt>()
+        && let Ok(word) = value.extract::<u64>()
+    {
+        let a = GLOBAL_CONTEXT
+            .bvv(BitVec::from((word, size)))
+            .map_err(ClaripyError::from)?;
+        return Ok(BV::new(py, &a)?);
+    }
     if let Ok(int_val) = value.extract::<BigUint>() {
         if let Some(size) = size {
             let a = GLOBAL_CONTEXT
