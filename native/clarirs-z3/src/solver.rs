@@ -380,6 +380,15 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
     }
 
     fn satisfiable_with_extra(&mut self, extra: &[AstRef<'c>]) -> Result<bool, ClarirsError> {
+        // Repeated wide multiplications can be expensive to bit-blast even
+        // if the path constraints leave just a few possible input values.
+        if let [query] = extra
+            && self.timeout.is_none()
+            && !self.unsat_core
+            && let Some(answer) = crate::small_domain::check(&self.assertions, query)
+        {
+            return Ok(answer);
+        }
         // Check with the extra constraints as assumptions on the persistent
         // incremental solver: no clone, no from-scratch re-assertion. This is
         // angr's hottest solver call (every branch feasibility check).
