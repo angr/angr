@@ -53,6 +53,7 @@ from angr.analyses.decompiler.utils import (
     switch_extract_cmp_bounds_from_condition,
     switch_extract_switch_expr_from_jump_target,
     switch_jumptable_first_case,
+    switch_resolve_indirect_jump,
 )
 from angr.knowledge_plugins.cfg import IndirectJump, IndirectJumpType
 from angr.utils.ail import is_head_controlled_loop_block, is_phi_assignment
@@ -2429,7 +2430,9 @@ class PhoenixStructurer(StructurerBase):
         last_stmt = self.cond_proc.get_last_statement(node.head)
         if not isinstance(last_stmt, Jump):
             return False
-        cmp_expr = switch_extract_switch_expr_from_jump_target(last_stmt.target)
+        cmp_expr = switch_extract_switch_expr_from_jump_target(
+            self._switch_resolve_dispatch_jump(node.head, last_stmt).target
+        )
         if cmp_expr is None:
             return False
         cmp_lb = 0
@@ -2499,6 +2502,24 @@ class PhoenixStructurer(StructurerBase):
 
         return True
 
+    @staticmethod
+    def _switch_resolve_dispatch_jump(node, jump: Jump) -> Jump:
+        """
+        Replace the target variable of the indirect jump at the end of a switch dispatch node with the expression
+        that defines the target variable in the last block of the node.
+        """
+        last_block = last_node(node)
+        if isinstance(last_block, MultiNode):
+            last_block = last_block.nodes[-1]
+        if (
+            isinstance(last_block, Block)
+            and last_block.statements
+            and isinstance(last_block.statements[-1], Jump)
+            and last_block.statements[-1].idx == jump.idx
+        ):
+            return switch_resolve_indirect_jump(last_block, jump)
+        return jump
+
     def _match_acyclic_switch_cases_address_loaded_from_memory_no_ob_check(
         self, node, graph_raw, full_graph_raw
     ) -> bool:
@@ -2517,7 +2538,7 @@ class PhoenixStructurer(StructurerBase):
             return False
 
         # extract the index expression, lower-, and upper-bounds from the last statement
-        index = switch_extract_bitwiseand_jumptable_info(last_stmt)
+        index = switch_extract_bitwiseand_jumptable_info(self._switch_resolve_dispatch_jump(node, last_stmt))
         if not index:
             return False
         index_expr, cmp_lb, cmp_ub = index  # pylint:disable=unused-variable

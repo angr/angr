@@ -44,6 +44,14 @@ class TestPhoenixSwitchDispatch(unittest.TestCase):
         text = _decompile(os.path.join("x86_64", "windows", "delay_import.exe"), 0x140001DC0, 0x200)
         assert re.search(r"\(4\);\s*return 0xffffffff;\s*\}\s*break;\s*default:\s*return 0xffffffff;", text)
 
+    def test_switch_whose_jump_target_is_assigned_before_the_jump(self):
+        # The dispatch block ends with `rax = table[x & 7] + table; goto rax`, and the switch holds most of the function
+        binary = os.path.join("x86_64", "rust", "coreutils", "ubuntu-26.04-0.8.0", "false")
+        text = _decompile(binary, 0x79583C, 0x4000)
+        assert re.search(r"switch \(\(unsigned int\)\w+ & 7\)", text)
+        assert text.count("switch (") == 3
+        assert text.count("\n") > 1000
+
 
 if __name__ == "__main__":
     unittest.main()
