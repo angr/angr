@@ -15,6 +15,8 @@ class HistoryTrackingMixin(RefcountMixin, MemoryMixin):
     Tracks the history of memory writes.
     """
 
+    _owner: object | None = None
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._parent = None
@@ -29,9 +31,12 @@ class HistoryTrackingMixin(RefcountMixin, MemoryMixin):
     def copy(self, memo):
         return super().copy(memo)
 
-    def acquire_unique(self):
-        page = super().acquire_unique()
+    def acquire_unique(self, *, owner=None):
+        # An owner mismatch means a fork shared this page. It remains a
+        # snapshot even if other branches have since been discarded.
+        page = self.copy({}) if owner is not None and self._owner is not owner else super().acquire_unique()
         if page is not self:
+            page._owner = owner
             page._history_depth = self._history_depth + 1
             if page._history_depth > MAX_HISTORY_DEPTH:
                 # collapse

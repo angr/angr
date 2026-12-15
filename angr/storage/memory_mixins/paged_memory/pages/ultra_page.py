@@ -26,10 +26,12 @@ class UltraPage(MemoryObjectMixin, PageBase):
     """
 
     SUPPORTS_CONCRETE_LOAD = True
+    _symbolic_data_shared = False
 
     def __init__(self, memory=None, init_zero=False, **kwargs):
         super().__init__(**kwargs)
 
+        self._owner = getattr(memory, "_page_owner", None)
         self.concrete_data = None
         self.symbolic_bitmap = SymbolicBitmap(
             memory.page_size if memory is not None else DEFAULT_PAGE_SIZE, 0 if init_zero else 1
@@ -49,8 +51,17 @@ class UltraPage(MemoryObjectMixin, PageBase):
         o = super().copy(memo)
         o.concrete_data = None if self.concrete_data is None else bytearray(self.concrete_data)
         o.symbolic_bitmap = self.symbolic_bitmap.copy()
-        o.symbolic_data = SortedDict(self.symbolic_data)
+        # A concrete write (often just the IP) only changes the byte buffer
+        # and bitmap. Keep the sorted index shared until a symbolic update.
+        self._symbolic_data_shared = o._symbolic_data_shared = True
+        o.symbolic_data = self.symbolic_data
         return o
+
+    def _writable_symbolic_data(self):
+        if self._symbolic_data_shared:
+            self.symbolic_data = SortedDict(self.symbolic_data)
+            self._symbolic_data_shared = False
+        return self.symbolic_data
 
     def _concrete(self):
         """
@@ -89,7 +100,7 @@ class UltraPage(MemoryObjectMixin, PageBase):
                 **kwargs,
             )
             new_item = SimMemoryObject(new_ast, global_start_addr, endness=endness)
-            self.symbolic_data[global_start_addr - page_addr] = new_item
+            self._writable_symbolic_data()[global_start_addr - page_addr] = new_item
             result[-1] = (global_start_addr, new_item)
 
         subaddr = addr
@@ -198,22 +209,23 @@ class UltraPage(MemoryObjectMixin, PageBase):
         else:
             # mark range as symbolic
             self.symbolic_bitmap.set_range(addr, addr + size)
+            symbolic_data = self._writable_symbolic_data()
 
             # set ending object
             try:
-                endpiece = next(self.symbolic_data.irange(maximum=addr + size, reverse=True))
+                endpiece = next(symbolic_data.irange(maximum=addr + size, reverse=True))
             except StopIteration:
                 pass
             else:
                 if endpiece != addr + size and addr + size < memory.page_size:
-                    self.symbolic_data[addr + size] = self.symbolic_data[endpiece]
+                    symbolic_data[addr + size] = symbolic_data[endpiece]
 
             # clear range
-            for midpiece in self.symbolic_data.irange(maximum=addr + size - 1, minimum=addr, reverse=True):
-                del self.symbolic_data[midpiece]
+            for midpiece in symbolic_data.irange(maximum=addr + size - 1, minimum=addr, reverse=True):
+                del symbolic_data[midpiece]
 
             # set.
-            self.symbolic_data[addr] = data
+            symbolic_data[addr] = data
 
     def merge(
         self,
@@ -638,7 +650,7 @@ class UltraPage(MemoryObjectMixin, PageBase):
         )
         for k in list(self.symbolic_data):
             if self.symbolic_data[k] is old:
-                self.symbolic_data[k] = new
+                self._writable_symbolic_data()[k] = new
                 # record the write so that changed_bytes() sees it (merge/replace_all do not go through store())
                 self._changed_offsets.occupy(k, old.length, "")
 
