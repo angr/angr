@@ -894,6 +894,37 @@ mod tests {
     }
 
     #[test]
+    fn mixed_integer_bounds_can_avoid_the_backend() -> Result<(), ClarirsError> {
+        use clarirs_core::solver_mixins::ModelCacheMixin;
+
+        let ctx = Context::new();
+        let mut s = ModelCacheMixin::new(Z3Solver::new(&ctx));
+        let id = s.inner().cache_id;
+        let live = || SOLVER_CACHE.with(|solvers| solvers.borrow().contains_key(&id));
+        let x = ctx.bvs("x", 32)?;
+        let bv = |n: u64| ctx.bvv(BitVec::from((n, 32)));
+        s.add(&ctx.uge(&x, bv(16)?)?)?;
+        s.add(&ctx.slt(&x, bv(32)?)?)?;
+        s.add(&ctx.neq(&x, bv(16)?)?)?;
+        s.add(&ctx.neq(&x, bv(u32::MAX.into())?)?)?;
+        assert!(s.satisfiable()?);
+        assert_eq!(s.min_unsigned(&x)?, bv(17)?);
+        assert_eq!(s.max_unsigned(&x)?, bv(0xffff_fffe)?);
+        assert_eq!(s.min_signed(&x)?, bv(0x8000_0000)?);
+        assert_eq!(s.max_signed(&x)?, bv(31)?);
+        assert!(s.has_true(&ctx.eq_(&x, bv(31)?)?)?);
+        assert!(!s.satisfiable_with_extra(&[ctx.eq_(&x, bv(32)?)?])?);
+        assert!(!live());
+
+        // A second variable invalidates the single-variable proof.
+        let y = ctx.bvs("y", 32)?;
+        s.add(&ctx.eq_(&x, &y)?)?;
+        assert!(s.satisfiable()?);
+        assert!(live());
+        Ok(())
+    }
+
+    #[test]
     fn test_model_cache_unsat() -> Result<(), ClarirsError> {
         let ctx = Context::new();
         let mut cached = ModelCacheMixin::new(Z3Solver::new(&ctx));

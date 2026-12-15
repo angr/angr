@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use super::scalar_bounds::{self, Extremum};
 use crate::algorithms::collect_vars::collect_vars;
 use crate::algorithms::replace::Replacements;
 use crate::prelude::*;
@@ -265,6 +266,8 @@ impl<'c, S: Solver<'c>> Solver<'c> for ModelCacheMixin<'c, S> {
         let constraints = self.inner.constraints()?;
         let sat = if self.has_witness(&constraints) {
             true
+        } else if let Some(result) = scalar_bounds::feasible(&self.inner, &[]) {
+            result
         } else {
             self.inner.satisfiable()?
         };
@@ -283,6 +286,9 @@ impl<'c, S: Solver<'c>> Solver<'c> for ModelCacheMixin<'c, S> {
         let constraints = self.inner.constraints()?;
         if self.has_witness_with_extra(&constraints, extra) {
             return Ok(true);
+        }
+        if let Some(result) = scalar_bounds::feasible(&self.inner, extra) {
+            return Ok(result);
         }
         // Cache miss: defer to the inner solver, which can check the extra
         // constraints incrementally (e.g. via Z3 assumptions).
@@ -348,6 +354,9 @@ impl<'c, S: Solver<'c>> Solver<'c> for ModelCacheMixin<'c, S> {
     }
 
     fn has_true(&mut self, expr: &AstRef<'c>) -> Result<bool, ClarirsError> {
+        if let Some(result) = scalar_bounds::feasible(&self.inner, std::slice::from_ref(expr)) {
+            return Ok(result);
+        }
         self.inner.has_true(expr)
     }
 
@@ -356,19 +365,23 @@ impl<'c, S: Solver<'c>> Solver<'c> for ModelCacheMixin<'c, S> {
     }
 
     fn min_unsigned(&mut self, expr: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError> {
-        self.inner.min_unsigned(expr)
+        scalar_bounds::extreme(&self.inner, expr, Extremum::MinUnsigned)
+            .unwrap_or_else(|| self.inner.min_unsigned(expr))
     }
 
     fn max_unsigned(&mut self, expr: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError> {
-        self.inner.max_unsigned(expr)
+        scalar_bounds::extreme(&self.inner, expr, Extremum::MaxUnsigned)
+            .unwrap_or_else(|| self.inner.max_unsigned(expr))
     }
 
     fn min_signed(&mut self, expr: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError> {
-        self.inner.min_signed(expr)
+        scalar_bounds::extreme(&self.inner, expr, Extremum::MinSigned)
+            .unwrap_or_else(|| self.inner.min_signed(expr))
     }
 
     fn max_signed(&mut self, expr: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError> {
-        self.inner.max_signed(expr)
+        scalar_bounds::extreme(&self.inner, expr, Extremum::MaxSigned)
+            .unwrap_or_else(|| self.inner.max_signed(expr))
     }
 }
 
