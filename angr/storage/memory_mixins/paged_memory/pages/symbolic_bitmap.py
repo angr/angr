@@ -221,6 +221,14 @@ class SymbolicBitmap:
         """
         Return True if any byte in ``[start, stop)`` is symbolic.
         """
+        if start >= stop:
+            return False
+        bits = self._bits
+        if bits is None:
+            return bool(self._uniform)
+        # Most aligned register and word reads fit in one bitmap byte.
+        if start >> 3 == (stop - 1) >> 3:
+            return bool((bits[start >> 3] >> (start & 7)) & ((1 << (stop - start)) - 1))
         return self.next_set(start, stop) != stop
 
     #

@@ -62,6 +62,15 @@ class UltraPage(MemoryObjectMixin, PageBase):
             self.concrete_data = data
         return data
 
+    def load_concrete_bv(self, addr: int, size: int, endness: str) -> claripy.ast.BV | None:
+        """Read an initialized range of concrete bytes within this page, or defer to load()."""
+        data = self.concrete_data
+        end = addr + size
+        if data is None or self.symbolic_bitmap.any_set(addr, end):
+            return None
+        value = int.from_bytes(data[addr:end], "little" if endness == "Iend_LE" else "big")
+        return claripy.BVV(value, size * 8)
+
     def load(self, addr, size=None, page_addr=None, endness=None, memory=None, cooperate=False, **kwargs):  # pylint: disable=arguments-differ
         concrete_run = []
         symbolic_run = ...

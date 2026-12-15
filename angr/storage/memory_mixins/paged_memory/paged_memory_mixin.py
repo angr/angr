@@ -136,6 +136,14 @@ class PagedMemoryMixin[PageType: PageBase](
         # fasttrack basic case
         if pageoff + size <= self.page_size:
             page = self._get_page(pageno, False, **kwargs)
+            # A single concrete run needs neither a temporary SimMemoryObject
+            # nor cooperation with adjacent pages. Keep _get_page above this
+            # check so that backers and strict access permissions still apply.
+            if type(page) is UltraPage and size > 0 and self.state.arch.byte_width == 8:
+                concrete = page.load_concrete_bv(pageoff, size, endness)
+                if concrete is not None:
+                    l.debug("%s.load(%#x, %d, %s) = %s", self.id, addr, size, endness, concrete)
+                    return concrete
             vals.append(
                 page.load(
                     pageoff,
@@ -190,6 +198,33 @@ class PagedMemoryMixin[PageType: PageBase](
         # l.debug("%s.store(%#x, %s, %s)", self.id, addr, data, endness)
 
         pageno, pageoff = self._divide_addr(addr)
+        # UltraPage accepts whole integers directly. An exact-width,
+        # unannotated literal fits without creating an intermediate object.
+        # Go through page.store for write history and _get_page for COW.
+        if (
+            self.PAGE_TYPE is UltraPage
+            and size > 0
+            and pageoff + size <= self.page_size
+            and type(data) is claripy.ast.BV
+            and data.op == "BVV"
+            and not data.annotations
+            and len(data) == size * 8
+            and self.state.arch.byte_width == 8
+            and kwargs.get("label") is None
+        ):
+            page = self._get_page(pageno, True, **kwargs)
+            page.store(
+                pageoff,
+                data.args[0],
+                size=size,
+                endness=endness,
+                page_addr=pageno * self.page_size,
+                memory=self,
+                cooperate=True,
+                **kwargs,
+            )
+            return
+
         sub_gen = self.PAGE_TYPE._decompose_objects(addr, data, endness, memory=self, max_size=self.page_size, **kwargs)
         next(sub_gen)
 
