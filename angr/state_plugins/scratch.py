@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from functools import cached_property
 
 from angr import claripy
 from angr import sim_options as o
@@ -14,6 +13,8 @@ from .plugin import SimStatePlugin, SupportsMerge
 from .sim_action import SimActionData, SimActionObject
 
 l = logging.getLogger(name=__name__)
+
+_MAX_ADDR = (1 << 64) - 1
 
 
 class SimStateScratch(SimStatePlugin, SupportsMerge):
@@ -52,8 +53,7 @@ class SimStateScratch(SimStatePlugin, SupportsMerge):
         self.tyenv = None
 
         # dirtied addresses, for dealing with self-modifying code
-        self._dirty_ranges: SegmentList | None = None
-        self.__dict__.pop("dirty_addrs", None)  # clear() reinitializes this plugin
+        self.clear_dirty_addrs()
         self.num_insns = 0
 
         # pcode IR-relative jumps
@@ -94,28 +94,29 @@ class SimStateScratch(SimStatePlugin, SupportsMerge):
         # privileges
         self._priv_stack = [False]
 
-    def mark_dirty(self, addr: int, size: int) -> None:
-        """Track a store without allocating a Python integer for every byte written."""
-        if size <= 0:
-            return
-        # Once a caller has a reference to the set, keep updating that same object.
-        # SegmentList also needs both ends of the half-open range to fit in a u64.
-        if "dirty_addrs" in self.__dict__ or addr < 0 or addr + size >= 1 << 64:
-            self.dirty_addrs.update(range(addr, addr + size))
-            return
-        if self._dirty_ranges is None:
-            self._dirty_ranges = SegmentList()
-        self._dirty_ranges.occupy(addr, size, "")
+    def clear_dirty_addrs(self) -> None:
+        self.dirty_addrs = SegmentList()
+        self._dirty_last_byte = False
 
-    @cached_property
-    def dirty_addrs(self) -> set[int]:
-        """Materialize the mutable address set only if this block's writes are inspected."""
-        addrs: set[int] = set()
-        if self._dirty_ranges is not None:
-            for segment in self._dirty_ranges:
-                addrs.update(range(segment.start, segment.end))
-            self._dirty_ranges = None
-        return addrs
+    def mark_dirty(self, addr: int, size: int) -> None:
+        """Record the bytes written since the last lift."""
+        if size <= 0 or not 0 <= addr <= _MAX_ADDR:
+            return
+        if addr + size > _MAX_ADDR:
+            # SegmentList uses an exclusive u64 end. Remember the last byte separately.
+            self._dirty_last_byte = True
+            size = _MAX_ADDR - addr
+        self.dirty_addrs.occupy(addr, size, None)
+
+    def is_dirty(self, addr: int, size: int) -> bool:
+        """Whether any byte of the instruction overlaps a write since the last lift."""
+        if size <= 0 or not 0 <= addr <= _MAX_ADDR:
+            return False
+        if self._dirty_last_byte and addr + size > _MAX_ADDR:
+            return True
+        if not self.dirty_addrs:
+            return False
+        return self.dirty_addrs.next_pos_with_sort_not_in(addr, sorts=set(), max_distance=size) is not None
 
     @property
     def ail_block_idx(self):
