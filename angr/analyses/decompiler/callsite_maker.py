@@ -20,6 +20,7 @@ from angr.calling_conventions import (
     SimRegArg,
     SimStackArg,
     SimStructArg,
+    call_clobbered_regs,
 )
 from angr.enums import Flavors
 from angr.errors import AngrTypeError
@@ -35,6 +36,8 @@ from angr.sim_type import (
     SimTypeNum,
     SimTypePointer,
 )
+from angr.utils.go_runtime import is_go_stack_growth_function
+from angr.utils.ssa import get_reg_offset_base
 from angr.utils.types import dereference_simtype_by_lib
 
 from .stackarg_offset_manager import StackArgOffsetManager
@@ -400,6 +403,19 @@ class CallSiteMaker:
             else:
                 fp_ret_expr = None
 
+        if (
+            isinstance(ret_expr, Expr.Register)
+            and func is not None
+            and cc is not None
+            and prototype is not None
+            and isinstance(prototype.returnty, SimTypeBottom)
+            and self._is_declared_void(func)
+            and self._is_clobbered_by_call(ret_expr, cc, func)
+        ):
+            # A callee that is declared void does not define the return register. SSA will take the register for one
+            # more register that the call clobbers, so a later read will not see a result of the call
+            ret_expr = None
+
         if isinstance(ret_expr, Expr.Register) and cc is not None and prototype is not None:
             ret_expr = self._combo_ret_expr(ret_expr, cc, prototype)
 
@@ -438,6 +454,8 @@ class CallSiteMaker:
             arg_vvars=arg_vvars,
             **tags,
         )
+        # SSA lists the variables that a call statement defines in the tags of the statement
+        stmt_tags = tags | {k: v for k, v in last_stmt.tags.items() if k in {"extra_defs", "clobber_defs"}}
         vm = variable_map_of(self._ail_manager)
         vm.set_calling_convention(new_call, cc)
         vm.set_prototype(new_call, prototype)
@@ -461,7 +479,7 @@ class CallSiteMaker:
                 new_call,
                 size,
                 self.project.arch.memory_endness,
-                **tags,
+                **stmt_tags,
             )
         elif hidden_result is not None:
             # the callee writes its result in the hidden pointer and returns the pointer in the return register
@@ -475,7 +493,7 @@ class CallSiteMaker:
                 new_call,
                 size,
                 self.project.arch.memory_endness,
-                **tags,
+                **stmt_tags,
             )
         else:
             if not new_call.bits:
@@ -488,7 +506,7 @@ class CallSiteMaker:
                 new_call,
                 ret_expr=ret_expr,
                 fp_ret_expr=fp_ret_expr,
-                **tags,
+                **stmt_tags,
             )
 
         new_stmts.append(new_stmt)
@@ -496,6 +514,30 @@ class CallSiteMaker:
         new_block = self.block.copy(statements=new_stmts)
 
         self.result_block = new_block
+
+    def _is_declared_void(self, func: Function) -> bool:
+        """
+        Check if the void return type of a function comes from a declaration. A ground-truth prototype is not enough.
+        A PLT stub copies the guessed prototype of its target, and an Itanium symbol does not have a return type.
+        """
+        prototype = func.get_prototype(self.flavor)
+        if prototype is None or not isinstance(prototype.returnty, SimTypeBottom):
+            return False
+        if not func.is_prototype_groundtruth_for(self.flavor):
+            return False
+        return func.prototype_libname is not None or is_go_stack_growth_function(self.project, func)
+
+    def _is_clobbered_by_call(self, reg: Expr.Register, cc: SimCC, func: Function | None) -> bool:
+        """
+        Check if the calling convention lists a register as clobbered by a call to the function.
+        """
+        arch = self.project.arch
+        base_offset = get_reg_offset_base(reg.reg_offset, arch)
+        return any(
+            get_reg_offset_base(arch.registers[name][0], arch) == base_offset
+            for name in call_clobbered_regs(cc, func, arch)
+            if name in arch.registers
+        )
 
     def _stack_result_slot(self, cc, prototype, call_expr: Expr.Expression) -> tuple[int, int] | None:
         """(stack offset, size) of a result returned on the stack, relative to this function's stack base."""
