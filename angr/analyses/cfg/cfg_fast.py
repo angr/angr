@@ -5187,10 +5187,10 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                                 snippet = self._to_snippet(
                                     addr=next_node_addr, size=next_node_size, base_state=self._base_state
                                 )
-                                self.functions._add_node(next_node_addr, snippet)
+                                self.functions.add_node(next_node_addr, snippet)
                                 # create function edges going to the next node as outside transitions
                                 for _, dst, _ in all_out_edges:
-                                    self.functions._add_outside_transition_to(
+                                    self.functions.add_outside_transition_to(
                                         next_node_addr,
                                         snippet,
                                         dst.addr,
@@ -5549,7 +5549,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         else:
                             return_to_snippet = self._to_snippet(cfg_node=return_to_node)
 
-                        self.kb.functions._add_return_from_call(
+                        self.kb.functions.add_return_from_call(
                             fr.caller_func_addr, fr.callee_func_addr, return_to_snippet
                         )
 
@@ -5743,7 +5743,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         :return: None
         """
         snippet = self._to_snippet(cfg_node=cfg_node)
-        self.kb.functions._add_node(function_addr, snippet)
+        self.kb.functions.add_node(function_addr, snippet)
 
     def _function_add_transition_edge(
         self,
@@ -5776,11 +5776,11 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
             if src_node is None:
                 # Add this basic block into the function manager
-                self.kb.functions._add_node(src_func_addr, target_snippet)
+                self.kb.functions.add_node(src_func_addr, target_snippet)
             else:
                 src_snippet = self._to_snippet(cfg_node=src_node)
                 if not to_outside:
-                    self.kb.functions._add_transition_to(
+                    self.kb.functions.add_transition_to(
                         src_func_addr,
                         src_snippet,
                         target_snippet,
@@ -5789,7 +5789,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         is_exception=is_exception,
                     )
                 else:
-                    self.kb.functions._add_outside_transition_to(
+                    self.kb.functions.add_outside_transition_to(
                         src_func_addr,
                         src_snippet,
                         target_snippet,
@@ -5818,7 +5818,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         """
         try:
             if src_node is None:
-                self.kb.functions._add_node(function_addr, addr, syscall=syscall)
+                self.kb.functions.add_node(function_addr, addr, syscall=syscall)
             else:
                 src_snippet = self._to_snippet(cfg_node=src_node)
 
@@ -5826,7 +5826,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
                 ret_snippet = None
 
-                self.kb.functions._add_call_to(
+                self.kb.functions.add_call_to(
                     function_addr,
                     src_snippet,
                     addr,
@@ -5859,10 +5859,10 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             target_snippet = self._to_snippet(cfg_node=target_node)
 
         if src_node is None:
-            self.kb.functions._add_node(src_func_addr, target_snippet)
+            self.kb.functions.add_node(src_func_addr, target_snippet)
         else:
             src_snippet = self._to_snippet(cfg_node=src_node)
-            self.kb.functions._add_fakeret_to(src_func_addr, src_snippet, target_snippet, confirmed=confirmed)
+            self.kb.functions.add_fakeret_to(src_func_addr, src_snippet, target_snippet, confirmed=confirmed)
 
     def _function_add_return_site(self, addr, function_addr):
         """
@@ -5875,7 +5875,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         """
         node = next(self.model.nodes_by_addr(addr), None)
         target = self._to_snippet(node) if node is not None else addr
-        self.kb.functions._add_return_from(function_addr, target)
+        self.kb.functions.add_return_from(function_addr, target)
 
     def _function_add_return_edge(self, return_from_addr, return_to_addr, function_addr):
         """
@@ -5896,7 +5896,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             return_to_snippet = self._to_snippet(cfg_node=return_to_node)
             to_outside = return_to_node.function_address != function_addr
 
-        self.kb.functions._add_return_from_call(
+        self.kb.functions.add_return_from_call(
             function_addr, return_from_addr, return_to_snippet, to_outside=to_outside
         )
 

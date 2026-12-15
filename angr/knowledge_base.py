@@ -198,7 +198,7 @@ class KnowledgeBaseSnapshot:
 
     @staticmethod
     def _resident_functions(kb: KnowledgeBase) -> list[Function]:
-        fmap = kb.functions._function_map
+        fmap = kb.functions.function_map
         if isinstance(fmap, SpillingFunctionDict):
             return list(fmap.data.values())
         return list(fmap.values())

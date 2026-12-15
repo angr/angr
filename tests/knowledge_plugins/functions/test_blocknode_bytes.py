@@ -85,8 +85,8 @@ class TestBlockNodeBytes(unittest.TestCase):
         fm = proj.kb.functions
         func = fm.function(addr=0x500000, create=True)
         assert func is not None
-        fm._add_node(0x500000, supplied)
-        fm._add_transition_to(0x500000, supplied, unmapped, ins_addr=0x500003, stmt_idx=-2)
+        fm.add_node(0x500000, supplied)
+        fm.add_transition_to(0x500000, supplied, unmapped, ins_addr=0x500003, stmt_idx=-2)
         assert unmapped.owner is func and unmapped.bytestr(proj) is None
         assert func._graph.node_bytes(0) == b"\x90" * 4 and func._graph.node_bytes(1) is None
 
