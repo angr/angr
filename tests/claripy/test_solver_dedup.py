@@ -8,6 +8,20 @@ from angr import claripy
 class TestConstraintDedup(unittest.TestCase):
     """add() must not store a constraint that is already held (claripy's ConstraintDeduplicatorMixin)."""
 
+    def test_simplify_preserves_disjunction_order(self):
+        x, y = claripy.BVS("x", 32), claripy.BVS("y", 32)
+        a, b = x == 1, x == y
+        # Keep both operands live in Z3 so their internal ids are fixed.
+        other = claripy.SolverCacheless()
+        other.add([a, b])
+        self.assertTrue(other.satisfiable())
+        for clause in (claripy.Or(a, b), claripy.Or(b, a)):
+            solver = claripy.Solver()
+            solver.add(clause)
+            solver.simplify()
+            self.assertEqual(solver.add(clause), [])
+            self.assertEqual(len(solver.constraints), 1)
+
     def test_duplicate_add_is_not_stored(self):
         for make in (claripy.Solver, lambda: claripy.SolverReplacement(auto_replace=False)):
             s = make()

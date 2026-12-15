@@ -1,9 +1,14 @@
+use std::collections::HashMap;
 use std::ffi::CStr;
 
 use clarirs_core::{algorithms::walk, prelude::*};
 use regex::Regex;
 
-use crate::{Z3_AST_CACHE, Z3_CONTEXT, check_z3_error, rc::RcAst, require};
+use crate::{
+    Z3_AST_CACHE, Z3_CONTEXT, check_z3_error,
+    rc::{RcAst, RcParamSet},
+    require,
+};
 use z3_sys::*;
 
 #[cfg(test)]
@@ -103,14 +108,20 @@ fn decode_custom_unicode(input: &str) -> String {
 pub(crate) trait AstExtZ3<'c>: HasContext<'c> + Sized {
     fn to_z3(&self) -> Result<RcAst, ClarirsError>;
     fn from_z3(ctx: &'c Context<'c>, ast: impl Into<RcAst>) -> Result<Self, ClarirsError>;
-    fn simplify_z3(&self) -> Result<Self, ClarirsError>;
+    fn simplify_z3(&self) -> Result<Self, ClarirsError> {
+        self.simplify_z3_with(None)
+    }
+    fn simplify_z3_with(&self, params: Option<&RcParamSet>) -> Result<Self, ClarirsError>;
 }
 
 impl<'c> AstExtZ3<'c> for AstRef<'c> {
-    fn simplify_z3(&self) -> Result<Self, ClarirsError> {
+    fn simplify_z3_with(&self, params: Option<&RcParamSet>) -> Result<Self, ClarirsError> {
         let ast = self.simplify()?.to_z3()?;
         Z3_CONTEXT.with(|ctx| unsafe {
-            let simplified_ast = RcAst::try_from(Z3_simplify(*ctx, *ast))?;
+            let simplified_ast = RcAst::try_from(match params {
+                Some(params) => Z3_simplify_ex(*ctx, *ast, **params),
+                None => Z3_simplify(*ctx, *ast),
+            })?;
             Self::from_z3(self.context(), simplified_ast)
         })
     }
@@ -551,7 +562,71 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
     /// few kinds that span sorts (`Ite`, uninterpreted constants, numerals) pick
     /// the result sort from the Z3 sort kind.
     fn from_z3(ctx: &'c Context<'c>, ast: impl Into<RcAst>) -> Result<Self, ClarirsError> {
-        let ast = ast.into();
+        FromZ3 {
+            ctx,
+            built: HashMap::new(),
+        }
+        .convert(ast.into())
+    }
+}
+
+/// Scratch space for a single conversion. A Z3 expression is a DAG: a node
+/// such as the previous round of a calculation may be used many times.
+/// Keep the root alive while using its descendants' raw pointers as keys.
+struct FromZ3<'c> {
+    ctx: &'c Context<'c>,
+    built: HashMap<Z3_ast, AstRef<'c>>,
+}
+
+impl<'c> FromZ3<'c> {
+    fn convert(mut self, root: RcAst) -> Result<AstRef<'c>, ClarirsError> {
+        Z3_CONTEXT.with(|&z3_ctx| unsafe {
+            // Most model results are individual numerals.
+            if Z3_get_ast_kind(z3_ctx, *root) == AstKind::Numeral {
+                return self.build(root);
+            }
+            let mut stack = vec![(root.clone(), false)];
+            while let Some((node, ready)) = stack.pop() {
+                if self.built.contains_key(&*node) {
+                    continue;
+                }
+                if !ready && Z3_get_ast_kind(z3_ctx, *node) == AstKind::App {
+                    let app = require(Z3_to_app(z3_ctx, *node))?;
+                    let count = Z3_get_app_num_args(z3_ctx, app);
+                    if count > 0 {
+                        // Postorder, visiting arguments in their original order.
+                        stack.push((node, true));
+                        for i in (0..count).rev() {
+                            let arg = require(Z3_get_app_arg(z3_ctx, app, i))?;
+                            if self.built.contains_key(&arg) {
+                                continue;
+                            }
+                            // Integer wrappers for strings and FP rounding
+                            // modes are decoded by the parent, not standalone.
+                            let sort = require(Z3_get_sort(z3_ctx, arg))?;
+                            if !matches!(
+                                Z3_get_sort_kind(z3_ctx, sort),
+                                SortKind::Int | SortKind::RoundingMode
+                            ) {
+                                stack.push((RcAst::try_from(arg)?, false));
+                            }
+                        }
+                        continue;
+                    }
+                }
+                let key = *node;
+                let result = self.build(node)?;
+                if key == *root {
+                    return Ok(result);
+                }
+                self.built.insert(key, result);
+            }
+            Err(ClarirsError::EmptyTraversal)
+        })
+    }
+
+    fn build(&self, ast: RcAst) -> Result<AstRef<'c>, ClarirsError> {
+        let ctx = self.ctx;
         Z3_CONTEXT.with(|z3_ctx| unsafe {
             let z3_ctx = *z3_ctx;
             match Z3_get_ast_kind(z3_ctx, *ast) {
@@ -595,6 +670,14 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                     let decl = require(Z3_get_app_decl(z3_ctx, app))?;
                     let decl_kind = Z3_get_decl_kind(z3_ctx, decl);
                     let arg = |i| RcAst::try_from(Z3_get_app_arg(z3_ctx, app, i));
+                    let child = |i| {
+                        let raw = require(Z3_get_app_arg(z3_ctx, app, i))?;
+                        self.built.get(&raw).cloned().ok_or_else(|| {
+                            ClarirsError::ConversionError(format!(
+                                "missing argument {i} for {decl_kind:?}"
+                            ))
+                        })
+                    };
 
                     match decl_kind {
                         // String constants present as ordinary apps; catch them first.
@@ -609,7 +692,7 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                         DeclKind::True => ctx.true_(),
                         DeclKind::False => ctx.false_(),
                         DeclKind::Not => {
-                            let inner = AstRef::from_z3(ctx, arg(0)?)?;
+                            let inner = child(0)?;
                             // Not(Eq(a, b)) canonicalizes to Neq(a, b).
                             if let AstOp::Eq(a, b) = inner.op() {
                                 ctx.neq(a, b)
@@ -621,20 +704,17 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                             let num_args = Z3_get_app_num_args(z3_ctx, app);
                             let mut args = Vec::with_capacity(num_args as usize);
                             for i in 0..num_args {
-                                args.push(AstRef::from_z3(ctx, arg(i)?)?);
+                                args.push(child(i)?);
                             }
                             match decl_kind {
                                 DeclKind::And => ctx.and(args),
                                 _ => ctx.or(args),
                             }
                         }
-                        DeclKind::Xor => ctx.xor2(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
+                        DeclKind::Xor => ctx.xor2(child(0)?, child(1)?),
                         DeclKind::Eq => {
-                            let lhs = AstRef::from_z3(ctx, arg(0)?)?;
-                            let rhs = AstRef::from_z3(ctx, arg(1)?)?;
+                            let lhs = child(0)?;
+                            let rhs = child(1)?;
                             // eq_ picks the right per-sort equality from the operand type.
                             ctx.eq_(lhs, rhs)
                         }
@@ -644,80 +724,32 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                                     "Distinct with != 2 args not supported".to_string(),
                                 ));
                             }
-                            let lhs = AstRef::from_z3(ctx, arg(0)?)?;
-                            let rhs = AstRef::from_z3(ctx, arg(1)?)?;
+                            let lhs = child(0)?;
+                            let rhs = child(1)?;
                             ctx.neq(lhs, rhs)
                         }
-                        DeclKind::Ult => ctx.ult(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::Uleq => ctx.ule(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::Ugt => ctx.ugt(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::Ugeq => ctx.uge(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::Slt => ctx.slt(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::Sleq => ctx.sle(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::Sgt => ctx.sgt(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::Sgeq => ctx.sge(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::FpaEq => ctx.fp_eq(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::FpaLt => ctx.fp_lt(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::FpaLe => ctx.fp_leq(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::FpaGt => ctx.fp_gt(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::FpaGe => ctx.fp_geq(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::FpaIsNan => ctx.fp_is_nan(AstRef::from_z3(ctx, arg(0)?)?),
-                        DeclKind::FpaIsInf => ctx.fp_is_inf(AstRef::from_z3(ctx, arg(0)?)?),
-                        DeclKind::SeqContains => ctx.str_contains(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::SeqPrefix => ctx.str_prefix_of(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::SeqSuffix => ctx.str_suffix_of(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
+                        DeclKind::Ult => ctx.ult(child(0)?, child(1)?),
+                        DeclKind::Uleq => ctx.ule(child(0)?, child(1)?),
+                        DeclKind::Ugt => ctx.ugt(child(0)?, child(1)?),
+                        DeclKind::Ugeq => ctx.uge(child(0)?, child(1)?),
+                        DeclKind::Slt => ctx.slt(child(0)?, child(1)?),
+                        DeclKind::Sleq => ctx.sle(child(0)?, child(1)?),
+                        DeclKind::Sgt => ctx.sgt(child(0)?, child(1)?),
+                        DeclKind::Sgeq => ctx.sge(child(0)?, child(1)?),
+                        DeclKind::FpaEq => ctx.fp_eq(child(0)?, child(1)?),
+                        DeclKind::FpaLt => ctx.fp_lt(child(0)?, child(1)?),
+                        DeclKind::FpaLe => ctx.fp_leq(child(0)?, child(1)?),
+                        DeclKind::FpaGt => ctx.fp_gt(child(0)?, child(1)?),
+                        DeclKind::FpaGe => ctx.fp_geq(child(0)?, child(1)?),
+                        DeclKind::FpaIsNan => ctx.fp_is_nan(child(0)?),
+                        DeclKind::FpaIsInf => ctx.fp_is_inf(child(0)?),
+                        DeclKind::SeqContains => ctx.str_contains(child(0)?, child(1)?),
+                        DeclKind::SeqPrefix => ctx.str_prefix_of(child(0)?, child(1)?),
+                        DeclKind::SeqSuffix => ctx.str_suffix_of(child(0)?, child(1)?),
 
                         // Bitvectors
-                        DeclKind::Bnot => ctx.not(AstRef::from_z3(ctx, arg(0)?)?),
-                        DeclKind::Bneg => ctx.neg(AstRef::from_z3(ctx, arg(0)?)?),
+                        DeclKind::Bnot => ctx.not(child(0)?),
+                        DeclKind::Bneg => ctx.neg(child(0)?),
                         DeclKind::Band
                         | DeclKind::Bor
                         | DeclKind::Bxor
@@ -726,7 +758,7 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                             let num_args = Z3_get_app_num_args(z3_ctx, app);
                             let mut args = Vec::with_capacity(num_args as usize);
                             for i in 0..num_args {
-                                args.push(AstRef::from_z3(ctx, arg(i)?)?);
+                                args.push(child(i)?);
                             }
                             match decl_kind {
                                 DeclKind::Band => ctx.and(args),
@@ -736,59 +768,29 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                                 _ => ctx.mul_many(args),
                             }
                         }
-                        DeclKind::Bsub => ctx.sub(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
+                        DeclKind::Bsub => ctx.sub(child(0)?, child(1)?),
                         // z3's rewriter replaces these four with its internal
                         // total forms, so anything read back out of a solver
                         // carries the _i spelling rather than the base one.
-                        DeclKind::Budiv | DeclKind::BudivI => ctx.udiv(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::Bsdiv | DeclKind::BsdivI => ctx.sdiv(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::Burem | DeclKind::BuremI => ctx.urem(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::Bsrem | DeclKind::BsremI => ctx.srem(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::Bshl => ctx.shl(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::Blshr => ctx.lshr(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::Bashr => ctx.ashr(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::ExtRotateLeft => ctx.rotate_left(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::ExtRotateRight => ctx.rotate_right(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
+                        DeclKind::Budiv | DeclKind::BudivI => ctx.udiv(child(0)?, child(1)?),
+                        DeclKind::Bsdiv | DeclKind::BsdivI => ctx.sdiv(child(0)?, child(1)?),
+                        DeclKind::Burem | DeclKind::BuremI => ctx.urem(child(0)?, child(1)?),
+                        DeclKind::Bsrem | DeclKind::BsremI => ctx.srem(child(0)?, child(1)?),
+                        DeclKind::Bshl => ctx.shl(child(0)?, child(1)?),
+                        DeclKind::Blshr => ctx.lshr(child(0)?, child(1)?),
+                        DeclKind::Bashr => ctx.ashr(child(0)?, child(1)?),
+                        DeclKind::ExtRotateLeft => ctx.rotate_left(child(0)?, child(1)?),
+                        DeclKind::ExtRotateRight => ctx.rotate_right(child(0)?, child(1)?),
                         DeclKind::ZeroExt => {
-                            let inner = AstRef::from_z3(ctx, arg(0)?)?;
+                            let inner = child(0)?;
                             ctx.zero_ext(inner, Z3_get_decl_int_parameter(z3_ctx, decl, 0) as u32)
                         }
                         DeclKind::SignExt => {
-                            let inner = AstRef::from_z3(ctx, arg(0)?)?;
+                            let inner = child(0)?;
                             ctx.sign_ext(inner, Z3_get_decl_int_parameter(z3_ctx, decl, 0) as u32)
                         }
                         DeclKind::Extract => {
-                            let inner = AstRef::from_z3(ctx, arg(0)?)?;
+                            let inner = child(0)?;
                             let high = Z3_get_decl_int_parameter(z3_ctx, decl, 0) as u32;
                             let low = Z3_get_decl_int_parameter(z3_ctx, decl, 1) as u32;
                             ctx.extract(inner, high, low)
@@ -797,7 +799,7 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                             let num_args = Z3_get_app_num_args(z3_ctx, app);
                             let mut args = Vec::with_capacity(num_args as usize);
                             for i in 0..num_args {
-                                args.push(AstRef::from_z3(ctx, arg(i)?)?);
+                                args.push(child(i)?);
                             }
                             ctx.concat(args)
                         }
@@ -911,15 +913,15 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                                 ctx.fpv(Float::F64(f64::NAN))
                             }
                         }
-                        DeclKind::FpaNeg => ctx.fp_neg(AstRef::from_z3(ctx, arg(0)?)?),
-                        DeclKind::FpaAbs => ctx.fp_abs(AstRef::from_z3(ctx, arg(0)?)?),
+                        DeclKind::FpaNeg => ctx.fp_neg(child(0)?),
+                        DeclKind::FpaAbs => ctx.fp_abs(child(0)?),
                         DeclKind::FpaAdd
                         | DeclKind::FpaSub
                         | DeclKind::FpaMul
                         | DeclKind::FpaDiv => {
                             let rm = parse_fprm_from_z3(z3_ctx, *arg(0)?)?;
-                            let a = AstRef::from_z3(ctx, arg(1)?)?;
-                            let b = AstRef::from_z3(ctx, arg(2)?)?;
+                            let a = child(1)?;
+                            let b = child(2)?;
                             match decl_kind {
                                 DeclKind::FpaAdd => ctx.fp_add(a, b, rm),
                                 DeclKind::FpaSub => ctx.fp_sub(a, b, rm),
@@ -929,28 +931,17 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                         }
                         DeclKind::FpaSqrt => {
                             let rm = parse_fprm_from_z3(z3_ctx, *arg(0)?)?;
-                            ctx.fp_sqrt(AstRef::from_z3(ctx, arg(1)?)?, rm)
+                            ctx.fp_sqrt(child(1)?, rm)
                         }
-                        DeclKind::FpaMin => ctx.fp_min(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
-                        DeclKind::FpaMax => ctx.fp_max(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                        ),
+                        DeclKind::FpaMin => ctx.fp_min(child(0)?, child(1)?),
+                        DeclKind::FpaMax => ctx.fp_max(child(0)?, child(1)?),
                         DeclKind::FpaFma => {
                             let rm = parse_fprm_from_z3(z3_ctx, *arg(0)?)?;
-                            ctx.fp_fma(
-                                AstRef::from_z3(ctx, arg(1)?)?,
-                                AstRef::from_z3(ctx, arg(2)?)?,
-                                AstRef::from_z3(ctx, arg(3)?)?,
-                                rm,
-                            )
+                            ctx.fp_fma(child(1)?, child(2)?, child(3)?, rm)
                         }
                         DeclKind::FpaRoundToIntegral => {
                             let rm = parse_fprm_from_z3(z3_ctx, *arg(0)?)?;
-                            ctx.fp_round_to_integral(AstRef::from_z3(ctx, arg(1)?)?, rm)
+                            ctx.fp_round_to_integral(child(1)?, rm)
                         }
                         DeclKind::FpaToFp => {
                             let sort = require(Z3_get_sort(z3_ctx, *ast))?;
@@ -959,20 +950,16 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                                 Z3_fpa_get_sbits(z3_ctx, sort) - 1,
                             );
                             match Z3_get_app_num_args(z3_ctx, app) {
-                                1 => ctx.bv_to_fp(AstRef::from_z3(ctx, arg(0)?)?, fsort),
+                                1 => ctx.bv_to_fp(child(0)?, fsort),
                                 2 => {
                                     let rm = parse_fprm_from_z3(z3_ctx, *arg(0)?)?;
                                     let operand = arg(1)?;
                                     let operand_sort = require(Z3_get_sort(z3_ctx, *operand))?;
                                     match Z3_get_sort_kind(z3_ctx, operand_sort) {
                                         SortKind::FloatingPoint => {
-                                            ctx.fp_to_fp(AstRef::from_z3(ctx, operand)?, fsort, rm)
+                                            ctx.fp_to_fp(child(1)?, fsort, rm)
                                         }
-                                        SortKind::Bv => ctx.bv_to_fp_signed(
-                                            AstRef::from_z3(ctx, operand)?,
-                                            fsort,
-                                            rm,
-                                        ),
+                                        SortKind::Bv => ctx.bv_to_fp_signed(child(1)?, fsort, rm),
                                         _ => Err(ClarirsError::ConversionError(
                                             "FpaToFp: unexpected sort kind for operand".to_string(),
                                         )),
@@ -984,15 +971,15 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                             }
                         }
                         DeclKind::FpaFp => {
-                            let sign = AstRef::from_z3(ctx, arg(0)?)?;
-                            let exp = AstRef::from_z3(ctx, arg(1)?)?;
-                            let sig = AstRef::from_z3(ctx, arg(2)?)?;
+                            let sign = child(0)?;
+                            let exp = child(1)?;
+                            let sig = child(2)?;
                             ctx.fp_fp(sign, exp, sig)
                         }
-                        DeclKind::FpaToIeeeBv => ctx.fp_to_ieeebv(AstRef::from_z3(ctx, arg(0)?)?),
+                        DeclKind::FpaToIeeeBv => ctx.fp_to_ieeebv(child(0)?),
                         DeclKind::FpaToSbv | DeclKind::FpaToUbv => {
                             let rm = parse_fprm_from_z3(z3_ctx, *arg(0)?)?;
-                            let value = AstRef::from_z3(ctx, arg(1)?)?;
+                            let value = child(1)?;
                             let sort = require(Z3_get_sort(z3_ctx, *ast))?;
                             let width = Z3_get_bv_sort_size(z3_ctx, sort);
                             if decl_kind == DeclKind::FpaToSbv {
@@ -1008,7 +995,7 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                                 Z3_fpa_get_ebits(z3_ctx, sort),
                                 Z3_fpa_get_sbits(z3_ctx, sort) - 1,
                             );
-                            ctx.bv_to_fp_unsigned(AstRef::from_z3(ctx, arg(1)?)?, fsort, rm)
+                            ctx.bv_to_fp_unsigned(child(1)?, fsort, rm)
                         }
                         // Zero/infinity special values present as zero-argument
                         // apps, not numerals (e.g. in models: (_ -zero 8 24)).
@@ -1040,12 +1027,12 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                             let num_args = Z3_get_app_num_args(z3_ctx, app);
                             let mut args = Vec::with_capacity(num_args as usize);
                             for i in 0..num_args {
-                                args.push(AstRef::from_z3(ctx, arg(i)?)?);
+                                args.push(child(i)?);
                             }
                             ctx.str_concat(args)
                         }
                         DeclKind::SeqExtract => {
-                            let a = AstRef::from_z3(ctx, arg(0)?)?;
+                            let a = child(0)?;
                             let offset_bv = RcAst::try_from(Z3_mk_int2bv(z3_ctx, 64, *arg(1)?))?;
                             let offset = AstRef::from_z3(
                                 ctx,
@@ -1058,11 +1045,7 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                             )?;
                             ctx.str_substr(a, offset, len)
                         }
-                        DeclKind::SeqReplace => ctx.str_replace(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                            AstRef::from_z3(ctx, arg(2)?)?,
-                        ),
+                        DeclKind::SeqReplace => ctx.str_replace(child(0)?, child(1)?, child(2)?),
                         DeclKind::IntToStr => {
                             // int.to.str(bv2int(bv)) -> BVToStr(bv)
                             let inner_app = require(Z3_to_app(z3_ctx, *arg(0)?))?;
@@ -1080,11 +1063,7 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                         }
 
                         // Shared across sorts
-                        DeclKind::Ite => ctx.ite(
-                            AstRef::from_z3(ctx, arg(0)?)?,
-                            AstRef::from_z3(ctx, arg(1)?)?,
-                            AstRef::from_z3(ctx, arg(2)?)?,
-                        ),
+                        DeclKind::Ite => ctx.ite(child(0)?, child(1)?, child(2)?),
                         DeclKind::Uninterpreted => {
                             let sort = require(Z3_get_sort(z3_ctx, *ast))?;
                             let sym = require(Z3_get_decl_name(z3_ctx, decl))?;
@@ -1131,6 +1110,53 @@ mod cache_tests {
 
     use super::AstExtZ3;
     use crate::Z3_AST_CACHE;
+
+    #[test]
+    fn from_z3_preserves_shared_rounds() -> Result<(), ClarirsError> {
+        let source = Context::new();
+        let shift = source.bvv(BitVec::from((13, 32)))?;
+        let mut word = source.bvs("seed", 32)?;
+        // Each round uses the previous round twice. Expanding this DAG as a
+        // tree would visit the seed 2^32 times.
+        for _ in 0..32 {
+            word = source.xor2(&word, source.lshr(&word, &shift)?)?;
+        }
+        let z3 = word.to_z3()?;
+        // A conversion into a different context cannot reuse source ASTs.
+        let dest = Context::new();
+        let mut rebuilt = AstRef::from_z3(&dest, &z3)?;
+        for _ in 0..32 {
+            let AstOp::Xor(args) = rebuilt.op() else {
+                panic!("expected xor")
+            };
+            let AstOp::LShR(previous, amount) = args[1].op() else {
+                panic!("expected shift")
+            };
+            assert!(std::sync::Arc::ptr_eq(&args[0], previous));
+            assert_eq!(amount, &dest.bvv(BitVec::from((13, 32)))?);
+            rebuilt = previous.clone();
+        }
+        assert_eq!(rebuilt, dest.bvs("seed", 32)?);
+        assert!(std::ptr::eq(rebuilt.context(), &dest));
+        Ok(())
+    }
+
+    #[test]
+    fn from_z3_handles_deep_expressions() -> Result<(), ClarirsError> {
+        let ctx = Context::new();
+        let step = ctx.bvv(BitVec::from((1, 32)))?;
+        let mut terms = vec![ctx.bvs("counter", 32)?];
+        for _ in 0..1024 {
+            terms.push(ctx.sub(terms.last().unwrap(), &step)?);
+        }
+        let root = terms.last().unwrap();
+        let rebuilt = AstRef::from_z3(&ctx, root.to_z3()?)?;
+        assert_eq!(&rebuilt, root);
+        // Release the test's own chain from the top as well.
+        drop(rebuilt);
+        while terms.pop().is_some() {}
+        Ok(())
+    }
 
     #[test]
     fn subterm_entries_live_while_root_is_held() -> Result<(), ClarirsError> {
