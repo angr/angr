@@ -982,7 +982,7 @@ impl<'py> Engine<'py> {
                         "VariableRecoverySSA only works on SSA AIL, but found the register reg{reg_offset}<{bits}>."
                     )));
                 }
-                self.read_from_register(*reg_offset, (bits / 8) as i64, Some(Atom::Expr(e)))
+                self.read_from_register(*reg_offset, (bits / 8) as i64, Some(Atom::Expr(e)), None)
             }
             ExprInner::ComboRegister { registers } => {
                 for reg in registers {

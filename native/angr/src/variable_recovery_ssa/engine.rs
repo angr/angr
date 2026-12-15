@@ -330,6 +330,8 @@ pub struct Engine<'py> {
     registers: FxHashMap<i64, Vec<(Option<usize>, Val)>>,
     /// The block that is reading an undefined register. None to make every stored value visible.
     pub reg_read_block: Option<usize>,
+    /// A map of mapped virtual variable IDs -> the values of the first reads of undefined register virtual variables.
+    pub undefined_vvars: FxHashMap<i64, Val>,
     pub succs: Vec<Vec<usize>>,
     descendants: FxHashMap<usize, FixedBitSet>,
 
@@ -415,6 +417,7 @@ impl<'py> Engine<'py> {
             globals: Intervals::default(),
             registers: FxHashMap::default(),
             reg_read_block: None,
+            undefined_vvars: FxHashMap::default(),
             succs,
             descendants: FxHashMap::default(),
             var_tvs: IndexMap::new(),
