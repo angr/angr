@@ -953,6 +953,55 @@ mod tests {
     }
 
     #[test]
+    fn composite_checks_one_representative_per_predicate() -> Result<(), ClarirsError> {
+        let ctx = Context::new();
+        let mut s = CompositeSolver::new(&ctx, Z3Solver::new(&ctx));
+        let newline = ctx.bvv(BitVec::from((10, 8)))?;
+        let cache_size = || SOLVER_CACHE.with(|cache| cache.borrow().len());
+        let before = cache_size();
+        for i in 0..32 {
+            let byte = ctx.bvs(format!("byte_{i}"), 8)?;
+            s.add(&ctx.neq(&byte, &newline)?)?;
+            if i % 2 == 0 {
+                s.add(&ctx.ugt(&byte, &newline)?)?;
+            }
+        }
+        assert!(s.satisfiable()?);
+        assert_eq!(cache_size(), before + 2);
+
+        // A previously skipped child must open its own backend when needed.
+        let mut branch = s.clone();
+        let last = ctx.bvs("byte_31", 8)?;
+        branch.add(&ctx.eq_(&last, &newline)?)?;
+        assert!(!branch.satisfiable()?);
+        assert_eq!(cache_size(), before + 3);
+        drop(branch);
+        assert!(s.satisfiable()?);
+        assert_eq!(cache_size(), before + 2);
+        drop(s);
+        assert_eq!(cache_size(), before);
+        Ok(())
+    }
+
+    #[test]
+    fn composite_respects_name_specific_replacements() -> Result<(), ClarirsError> {
+        use clarirs_core::solver_mixins::ReplacementSolver;
+
+        let ctx = Context::new();
+        let x = ctx.bvs("x", 8)?;
+        let y = ctx.bvs("y", 8)?;
+        let four = ctx.bvv(BitVec::from((4, 8)))?;
+        let mut template = ReplacementSolver::new_with_options(Z3Solver::new(&ctx), false);
+        template.add_replacement(x.clone(), four.clone());
+        template.add_replacement(y.clone(), ctx.bvv(BitVec::from((5, 8)))?);
+        let mut s = CompositeSolver::new(&ctx, template);
+        s.add(&ctx.eq_(&x, &four)?)?;
+        s.add(&ctx.eq_(&y, &four)?)?;
+        assert!(!s.satisfiable()?);
+        Ok(())
+    }
+
+    #[test]
     fn test_solver_unsat() -> Result<(), ClarirsError> {
         let ctx = Context::new();
 
