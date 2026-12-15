@@ -187,9 +187,7 @@ ignore = [
     "N999",
 ]
 "angr/procedures/definitions/*" = [ # TODO: Move to exclude
-    "F601", # TODO: BUG! This hides bugs! See: https://github.com/angr/angr/issues/3685
     "E501", # No line length check
-    "F401",
 ]
 "angr/state_plugins/solver.py" = [
     "E501", # Long docstrings with examples
