@@ -1294,6 +1294,34 @@ def _concrete_read_bounds(state: SimState, addr) -> tuple[int, int] | None:
     return addr, limit
 
 
+def _concrete_c_string(state: SimState, addr, width: int) -> bytes | None:
+    """Scan concrete pages up to an aligned terminator, leaving unusual reads to the scalar path."""
+    bounds = _concrete_read_bounds(state, addr)
+    if bounds is None:
+        return None
+    start, limit = bounds
+    page_size = state.memory.page_size
+    terminator = bytes(width)
+    data = bytearray()
+    while start < limit:
+        # Do not touch the next page until we know the string extends into it.
+        size = min(page_size - start % page_size, limit - start)
+        chunk = state.memory.concrete_load(start, size)
+        # A wide code unit may straddle the page boundary.
+        offset = len(data) - len(data) % width
+        data.extend(chunk)
+        end = data.find(terminator, offset)
+        while end != -1 and end % width:
+            end = data.find(terminator, end + 1)
+        if end != -1:
+            return bytes(data[:end])
+        if len(chunk) < size:
+            # A symbolic or missing byte may require a solver query or a page fault.
+            return None
+        start += size
+    return None
+
+
 class SimTypeString(NamedTypeMixin, SimType):
     """
     SimTypeString is a type that represents a C-style string,
@@ -1337,6 +1365,10 @@ class SimTypeString(NamedTypeMixin, SimType):
 
     def extract(self, state: SimState, addr, concrete=False):
         if self.length is None:
+            data = _concrete_c_string(state, addr, 1)
+            if data is not None:
+                return data if concrete else claripy.BVV(data)
+
             out = None
             last_byte = state.memory.load(addr, size=1)
             # if we try to extract a symbolic string, it's likely that we are going to be trapped in a very large loop.
@@ -1415,6 +1447,14 @@ class SimTypeWString(NamedTypeMixin, SimType):
 
     def extract(self, state, addr, concrete=False):
         if self.length is None:
+            data = _concrete_c_string(state, addr, 2)
+            if data is not None:
+                if not concrete:
+                    return claripy.BVV(data)
+                # Preserve individual code units, including unpaired and adjacent surrogates.
+                order = "<" if state.arch.memory_endness == Endness.LE else ">"
+                return "".join(map(chr, unpack(f"{order}{len(data) // 2}H", data)))
+
             out = None
             last_byte = state.memory.load(addr, 2)
             # if we try to extract a symbolic string, it's likely that we are going to be trapped in a very large loop.
