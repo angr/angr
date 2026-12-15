@@ -350,6 +350,20 @@ impl Snapshot {
         self.backers.iter().position(|b| b.end() > addr)
     }
 
+    /// Borrow the part of [addr, end) in the current backer. With overlapping
+    /// backers the winner of the lookup can change at the very next byte.
+    fn contiguous_bytes(&self, addr: u64, end: u64) -> &[u8] {
+        let Some(b) = self.backer_containing(addr) else {
+            return &[];
+        };
+        let stop = if self.simple_backers {
+            end.min(b.end())
+        } else {
+            addr + 1
+        };
+        &b.bytes()[(addr - b.start) as usize..(stop - b.start) as usize]
+    }
+
     /// `loader.memory[addr]`.
     pub fn load_byte(&self, addr: u64) -> Option<u8> {
         let b = self.backer_containing(addr)?;
@@ -1510,6 +1524,38 @@ pub struct ByteSource<'a> {
 }
 
 impl ByteSource<'_> {
+    /// Consume one run, stopping at a gap, the region boundary or the first
+    /// rejected byte. Never read ahead when a base state overrides the snapshot.
+    fn scan_while(
+        &self,
+        addr: &mut u64,
+        end: u64,
+        mut accept: impl FnMut(u64, u8) -> bool,
+    ) -> PyResult<Option<u8>> {
+        while *addr < end {
+            let byte;
+            let chunk = if self.callback.is_some() {
+                let Some(value) = self.byte(*addr)? else {
+                    break;
+                };
+                byte = [value];
+                &byte[..]
+            } else {
+                self.snap.contiguous_bytes(*addr, end)
+            };
+            if chunk.is_empty() {
+                break;
+            }
+            for &b in chunk {
+                if !accept(*addr, b) {
+                    return Ok(Some(b));
+                }
+                *addr += 1;
+            }
+        }
+        Ok(None)
+    }
+
     pub fn byte(&self, addr: u64) -> PyResult<Option<u8>> {
         match self.callback {
             None => Ok(self.snap.load_byte(addr)),
@@ -1660,53 +1706,43 @@ impl Sweep {
         min_length_non_nullterminated: usize,
     ) -> PyResult<usize> {
         let mut addr = start_addr;
-        let mut sz: Vec<u8> = Vec::new();
-        let mut is_sz = true;
-        let mut region_end: Option<u64> = None;
-        loop {
-            let inside = match region_end {
-                Some(end) if addr < end => true,
-                _ => {
-                    region_end = self.region_end(addr);
-                    region_end.is_some()
+        let mut prev = 0;
+        let mut bx_offset = None;
+        let bx_lr = if self.snap.arch.big_endian {
+            b"\x47\x70"
+        } else {
+            b"\x70\x47"
+        };
+        let mut terminated = true;
+        while let Some(end) = self.region_end(addr) {
+            let stop = bytes.scan_while(&mut addr, end, |at, b| {
+                if self.is_arm && bx_offset.is_none() {
+                    // A bx lr can straddle two backers or two adjacent regions.
+                    if prev == bx_lr[0] && b == bx_lr[1] {
+                        bx_offset = Some((at - start_addr - 1) as usize);
+                    }
+                    prev = b;
                 }
-            };
-            if !inside {
+                PRINTABLE[b as usize]
+            })?;
+            if addr < end {
+                // An unmapped byte ends a string just like the end of a region.
+                terminated = stop.is_none_or(|b| b == 0);
                 break;
             }
-            let Some(val) = bytes.byte(addr)? else {
-                break;
-            };
-            if val == 0 {
-                break;
-            }
-            if !PRINTABLE[val as usize] {
-                is_sz = false;
-                break;
-            }
-            sz.push(val);
-            addr += 1;
         }
-
-        if !sz.is_empty()
-            && sz.len() >= min_length_nullterminated.min(min_length_non_nullterminated)
-        {
-            if self.is_arm {
-                let bx_lr: &[u8] = if self.snap.arch.big_endian {
-                    b"\x47\x70"
-                } else {
-                    b"\x70\x47"
-                };
-                if let Some(pos) = sz.windows(2).position(|w| w == bx_lr) {
-                    return Ok(pos);
-                }
-            }
-            if is_sz && sz.len() >= min_length_nullterminated {
-                return Ok(sz.len() + 1);
-            }
-            if !is_sz && sz.len() >= min_length_non_nullterminated {
-                return Ok(sz.len());
-            }
+        let len = (addr - start_addr) as usize;
+        if len == 0 || len < min_length_nullterminated.min(min_length_non_nullterminated) {
+            return Ok(0);
+        }
+        if let Some(offset) = bx_offset {
+            return Ok(offset);
+        }
+        if terminated && len >= min_length_nullterminated {
+            return Ok(len + 1);
+        }
+        if !terminated && len >= min_length_non_nullterminated {
+            return Ok(len);
         }
         Ok(0)
     }
@@ -1773,19 +1809,26 @@ impl Sweep {
         threshold: u64,
     ) -> PyResult<u64> {
         let mut addr = start_addr;
-        let mut repeating_length = 0u64;
-        let mut last_byte = repeating_byte;
-        while self.inside_regions(addr) {
-            let Some(val) = bytes.byte(addr)? else {
+        let mut expected = repeating_byte;
+        loop {
+            // Unlike string scans this classifier checks region membership
+            // at every address. A newer, shorter region may shadow this one.
+            let pos = self.regions.partition_point(|r| r.0 <= addr);
+            if pos == 0 || addr >= self.regions[pos - 1].1 {
                 break;
-            };
-            match last_byte {
-                None => last_byte = Some(val),
-                Some(b) if b == val => repeating_length += 1,
-                Some(_) => break,
             }
-            addr += 1;
+            let mut end = self.regions[pos - 1].1;
+            if let Some(&(next, _)) = self.regions.get(pos) {
+                end = end.min(next);
+            }
+            bytes.scan_while(&mut addr, end, |_, b| *expected.get_or_insert(b) == b)?;
+            if addr < end {
+                break;
+            }
         }
+        // With no explicit filler the first byte only seeds the comparison.
+        let repeating_length =
+            (addr - start_addr).saturating_sub(u64::from(repeating_byte.is_none()));
         Ok(if repeating_length >= threshold {
             repeating_length
         } else {
@@ -1803,35 +1846,42 @@ impl Sweep {
         let Some(region_end) = self.region_end(start_addr) else {
             return 0;
         };
-        if region_end - start_addr < min_length {
+        if min_length == 0 || region_end - start_addr < min_length {
             return 0;
         }
-        let Some(head) = self.snap.load_bytes(start_addr, min_length as usize) else {
-            return 0;
-        };
-        if (head.len() as u64) < min_length {
-            return 0;
-        }
-        let filler = head[0];
-        if ignore == Some(filler) || head.iter().any(|&b| b != filler) {
-            return 0;
-        }
-        let mut length = min_length;
-        while start_addr + length < region_end {
-            let n = 0x1000u64.min(region_end - start_addr - length) as usize;
-            let Some(chunk) = self.snap.load_bytes(start_addr + length, n) else {
-                break;
+        let mut addr = start_addr;
+        let mut expected = None;
+        while addr < region_end {
+            let owned;
+            let chunk = if self.snap.simple_backers {
+                self.snap.contiguous_bytes(addr, region_end)
+            } else {
+                // The bulk loader and individual byte reads can disagree when
+                // backers overlap. Keep the original read sizes in that case.
+                let n = if addr == start_addr {
+                    min_length
+                } else {
+                    (region_end - addr).min(0x1000)
+                };
+                let Some(data) = self.snap.load_bytes(addr, n as usize) else {
+                    break;
+                };
+                owned = data;
+                &owned
             };
-            if chunk.is_empty() {
-                break;
+            let Some(&first) = chunk.first() else { break };
+            let filler = *expected.get_or_insert(first);
+            if ignore == Some(filler) {
+                return 0;
             }
             let matched = chunk.iter().take_while(|&&b| b == filler).count();
-            length += matched as u64;
-            if matched < chunk.len() {
+            addr += matched as u64;
+            if matched != chunk.len() {
                 break;
             }
         }
-        length
+        let length = addr - start_addr;
+        if length >= min_length { length } else { 0 }
     }
 
     /// `CFGFast._scan_for_fp_constants`.
