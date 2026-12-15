@@ -548,6 +548,10 @@ class PagedMemoryMixin[PageType: PageBase](
                         ffi.BVoidP, ffi.from_buffer(obj)
                     )
                     data = memoryview(obj)[data_offset : data_offset + len(data) + i]
+                elif writing:
+                    # A copy would silently detach writes from the underlying pages.
+                    # Return the writable prefix so the caller can request the rest.
+                    break
                 else:
                     if copied is None:
                         copied = bytearray(data)
