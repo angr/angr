@@ -25,6 +25,22 @@ Or if using pytest, simply run:
 pytest
 ```
 
+## Benchmarking CFGFast
+
+Run this opt-in benchmark from the repository root. With no arguments it analyzes the x86-64
+`libc.so.6`, `libm.so.6`, `libstdc++.so.6`, and `msvcr120.dll` fixtures from angr/binaries.
+You can also pass individual fixture names or paths to other libraries.
+
+```sh
+python -m tests.perf.perf_cfgfast
+python -m tests.perf.perf_cfgfast --repeat 3 libc.so.6 libm.so.6
+```
+
+Each sample uses a fresh project with `auto_load_libs=False`. The timer covers only the default
+`project.analyses.CFGFast()` call. Repeated runs report the median time and check that block
+ownership, edges, and function addresses are stable. Compare the printed SHA-256 fingerprints
+when benchmarking the same binaries on different revisions.
+
 ## Writing new tests
 
 New tests should be written using unittest, part of Python's standard library.
