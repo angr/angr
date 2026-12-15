@@ -746,6 +746,27 @@ class TestUnicorn(unittest.TestCase):
             assert ecx[False] >> 31 == 1
             assert ecx[True] == ecx[False] & 0x7FFFFFFF
 
+    def test_x87_registers_enter_unicorn(self):
+        # fadd st0, st0; jmp next; next: nop; nop
+        code = bytes.fromhex("d8c0 eb00 9090")
+        for arch in ("x86", "amd64"):
+            p = angr.load_shellcode(code, arch, load_address=0x400000)
+            state = p.factory.blank_state(
+                addr=0x400000,
+                add_options={so.UNICORN, so.ZERO_FILL_UNCONSTRAINED_MEMORY, so.ZERO_FILL_UNCONSTRAINED_REGISTERS},
+            )
+            # st0 is the x87 register that ftop selects; mark every register as in use
+            state.regs.ftop = 7
+            state.registers.store(state.arch.registers["fpu_tags"][0], 0x0101010101010101, size=8)
+            fpu_reg = state.arch.registers["fpu_regs"][0] + 7 * 8
+            state.registers.store(fpu_reg, claripy.FPV(2.5, claripy.FSORT_DOUBLE).to_bv(), size=8)
+            state.unicorn.max_steps = 1
+            successors = state.step()
+            assert successors.description.startswith("Unicorn")
+            (successor,) = successors.successors
+            result = successor.registers.load(fpu_reg, size=8)
+            assert successor.solver.eval_one(result.raw_to_fp()) == 5.0
+
     def test_registers_survive_an_untranslatable_first_block(self):
         # mov eax, 0x11223344; mov ecx, 0x88776655; ret
         # The second instruction starts in an executable page and ends in a page that is not executable.

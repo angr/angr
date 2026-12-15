@@ -1196,7 +1196,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
                     if sign:
                         exponent |= 0x8000
 
-                    uc.reg_write(uc_offset, (exponent, mantissa))
+                    uc.reg_write(uc_offset, (mantissa, exponent))
 
                 uc_offset += 1
                 vex_offset += 8
