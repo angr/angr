@@ -2393,6 +2393,8 @@ class CFGBase(Analysis):
         for addr, info in infos:
             fm.index_key_func_info(addr, info)
             info_of[addr] = info
+        # Update CFGNode.function_address. The functions are not stored yet, so their x87 flags go into their records.
+        x87_funcs = dict(builder.update_node_functions("ftop" in self.project.arch.registers))
         # _post_analysis normalizes each function; one without blocks sharing an end address only gets the flag
         prenormalize = self._normalize and self.normalized
         project = self.project
@@ -2409,6 +2411,10 @@ class CFGBase(Analysis):
             )
             if normalized:
                 self._prenormalized_func_addrs.add(addr)
+            info = info_of.get(addr)
+            if addr in x87_funcs:
+                info = {} if info is None else dict(info)
+                info["uses_x87_stack"] = x87_funcs[addr]
             records.append(
                 FunctionRecord(
                     addr,
@@ -2417,7 +2423,7 @@ class CFGBase(Analysis):
                     is_simprocedure=simproc,
                     is_plt=plt,
                     returning=ret,
-                    info=info_of.get(addr),
+                    info=info,
                     normalized=normalized,
                 )
             )
@@ -2425,7 +2431,6 @@ class CFGBase(Analysis):
 
         # the PLT addresses are complete only if every function comes from the records
         self._remove_stub_and_empty_functions(builder.empty_functions(), plt_addrs if len(fm) == len(records) else None)
-        builder.update_node_functions()
 
     def _remove_stub_and_empty_functions(
         self, empty_functions: list[int] | None = None, plt_addrs: set[int] | None = None

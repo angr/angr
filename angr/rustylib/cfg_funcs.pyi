@@ -71,5 +71,6 @@ class FunctionsBuilder:
     def fill_callgraph(self, callgraph: Any) -> None:
         """Fill an empty networkx MultiDiGraph with the callgraph."""
 
-    def update_node_functions(self) -> None:
-        """Set the function address of every CFG node whose address is mapped."""
+    def update_node_functions(self, tracks_x87: bool = False) -> list[tuple[int, bool]]:
+        """Set the function address of every CFG node whose address is mapped. With tracks_x87, return
+        (function address, uses_x87_stack) of every function that has a node."""

@@ -74,6 +74,7 @@ pub struct VEXLiftResult {
     pub irsb: *mut IRSB,
     pub size: c_int,
     pub is_noop_block: u8,
+    pub uses_x87_stack: u8,
     pub exit_count: c_int,
     pub exits: [CExitInfo; MAX_EXITS],
     pub is_default_exit_constant: c_int,
@@ -87,6 +88,8 @@ pub struct VEXLiftResult {
 }
 
 const _: () = assert!(std::mem::size_of::<VEXLiftResult>() == 91264);
+const _: () = assert!(std::mem::offset_of!(VEXLiftResult, uses_x87_stack) == 13);
+const _: () = assert!(std::mem::offset_of!(VEXLiftResult, exit_count) == 16);
 const _: () = assert!(std::mem::offset_of!(VEXLiftResult, exits) == 24);
 const _: () = assert!(std::mem::offset_of!(VEXLiftResult, inst_addrs) == 9648);
 const _: () = assert!(std::mem::offset_of!(VEXLiftResult, data_refs) == 11256);
@@ -284,6 +287,9 @@ pub struct LiftSummary {
     pub next: NextExpr,
     #[pyo3(get)]
     pub is_noop_block: bool,
+    /// Whether the block reads or updates the x87 register stack (pyvex `IRSB.uses_x87_stack`).
+    #[pyo3(get)]
+    pub uses_x87_stack: bool,
     #[pyo3(get)]
     pub instructions: u32,
     pub instruction_addresses: Vec<u64>,
@@ -869,6 +875,7 @@ pub(crate) unsafe fn summarize(
         jumpkind,
         next,
         is_noop_block: r.is_noop_block != 0,
+        uses_x87_stack: r.uses_x87_stack != 0,
         instructions: r.insts.max(0) as u32,
         instruction_addresses,
         exits,

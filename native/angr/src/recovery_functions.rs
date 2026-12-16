@@ -42,6 +42,9 @@ pub const CG_EXCEPTION: u8 = 3;
 /// `(kind, addr, size, thumb)`: the identity of a CodeNode without the object.
 pub type NodeSpec = (NodeKind, u64, u32, bool);
 
+/// The `Function.info` key that tells whether a function uses the x87 register stack.
+pub const X87_INFO_KEY: &str = "uses_x87_stack";
+
 /// A JSON-able `Function.info` value; the typed variants are what the scan reads from Rust.
 #[derive(Clone)]
 pub enum InfoValue {
@@ -946,6 +949,19 @@ impl RecoveryFunctions {
             map.insert(k.extract::<String>()?, InfoValue::from_py(&v));
         }
         self.rec_mut(addr)?.info = map;
+        Ok(())
+    }
+
+    /// `CFGBase._function_add_x87_node`: update `info["uses_x87_stack"]` with the flag of a node of the function.
+    pub fn add_x87_node(&mut self, addr: u64, uses_x87_stack: Option<bool>) -> PyResult<()> {
+        let info = &mut self.rec_mut(addr)?.info;
+        if uses_x87_stack != Some(false) {
+            if !matches!(info.get(X87_INFO_KEY), Some(InfoValue::Bool(true))) {
+                info.insert(X87_INFO_KEY.to_owned(), InfoValue::Bool(true));
+            }
+        } else if !info.contains_key(X87_INFO_KEY) {
+            info.insert(X87_INFO_KEY.to_owned(), InfoValue::Bool(false));
+        }
         Ok(())
     }
 
