@@ -1961,9 +1961,7 @@ class CallingConventionAnalysis(Analysis):
     def _x87_scan(self) -> dict[int, int | None]:
         if self._x87_ret_ftops is None:
             assert self._function is not None
-            ret_ftops, depth = X87StackModel(self.project, self.kb, max_callee_blocks=32, assume_balanced=True).scan(
-                self._function
-            )
+            ret_ftops, depth = X87StackModel(self.project, self.kb).scan(self._function)
             self._x87_args = X87StackModel.classify_x87_args(ret_ftops, depth)
             if ret_ftops is None or (depth and self._x87_args is None):
                 # unknown, or values taken on the x87 stack with an inconsistent stack effect

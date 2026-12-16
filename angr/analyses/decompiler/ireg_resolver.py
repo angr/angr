@@ -58,7 +58,6 @@ class IRegisterResolver:
         kb: KnowledgeBase,
         function: Function,
         ail_graph: networkx.DiGraph,
-        callee_deltas: dict[int, int | None] | None = None,
         call_st0: dict[int, int] | None = None,
         call_ftop: dict[int, int] | None = None,
     ):
@@ -70,7 +69,6 @@ class IRegisterResolver:
         self._ftop_key: tuple[int, int] | None = self._arch.registers.get("ftop")
         self._fpreg_base: int | None = self._arch.registers["fpreg"][0] if "fpreg" in self._arch.registers else None
         self._fptag_base: int | None = self._arch.registers["fptag"][0] if "fptag" in self._arch.registers else None
-        self._stack_model = X87StackModel(project, kb, callee_deltas=callee_deltas)
         # call instruction address -> register offset of st(0) right after the call
         self._call_st0: dict[int, int] = call_st0 if call_st0 is not None else {}
         # call instruction address -> ftop right before the call (locates the callee's x87 stack arguments)
@@ -261,7 +259,9 @@ class IRegisterResolver:
             self._call_ftop[ins_addr] = ftop
         delta = None
         if isinstance(call.target, Const) and isinstance(call.target.value, int):
-            delta = self._stack_model.callee_delta(call.target.value)
+            callee = self.kb.functions.function(addr=call.target.value)
+            if callee is not None:
+                delta = X87StackModel.prototype_delta(callee)
         if delta is None:
             cache_key = ((block.addr, block.idx), stmt_idx)
             if cache_key not in self._caller_delta_cache:

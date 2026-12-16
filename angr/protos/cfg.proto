@@ -38,6 +38,7 @@ message CFGNode {
     bool            is_syscall = 12; // Whether this is a syscall node
     uint64          ins_base_addr = 13; // Base address for compact instruction address storage
     bytes           ins_sizes = 14; // Instruction sizes as bytestring (one byte per instruction)
+    optional bool   uses_x87_stack = 15; // Whether this node reads or updates the x87 register stack, if known
 }
 
 message CFGENode {

@@ -3594,6 +3594,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     simprocedure_name=name,
                     no_ret=procedure.NO_RET,
                     block_id=addr,
+                    uses_x87_stack=False,
                 )
                 self._model.add_node(addr, cfg_node)
 
@@ -5027,6 +5028,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             function_address=unresolvable_target_addr,
             simprocedure_name=simprocedure_name,
             block_id=unresolvable_target_addr,
+            uses_x87_stack=False,
         )
 
         # add the dst_node to self._nodes
@@ -5175,6 +5177,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                             thumb=a.thumb,
                             byte_string=None if a.byte_string is None else a.byte_string[nop_length:],
                             block_id=next_node_addr,
+                            uses_x87_stack=a.uses_x87_stack,
                         )
                         self.graph.add_node(next_node)
 
@@ -5362,6 +5365,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             thumb=node.thumb,
             byte_string=None if node.byte_string is None else node.byte_string[:new_size],
             block_id=node.addr,
+            uses_x87_stack=node.uses_x87_stack,
         )
 
         old_in_edges = self.graph.in_edges(node, data=True)
@@ -5382,6 +5386,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 instruction_addrs=[i for i in node.instruction_addrs if i >= node.addr + new_size],
                 thumb=node.thumb,
                 byte_string=None if node.byte_string is None else node.byte_string[new_size:],
+                uses_x87_stack=node.uses_x87_stack,
             )
         self.graph.add_edge(new_node, successor, jumpkind="Ijk_Boring")
 
@@ -5748,6 +5753,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         """
         snippet = self._to_snippet(cfg_node=cfg_node)
         self.kb.functions.add_node(function_addr, snippet)
+        self._function_add_x87_node(function_addr, cfg_node)
 
     def _function_add_transition_edge(
         self,
@@ -6673,6 +6679,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 irsb=irsb,
                 thumb=is_thumb,
                 byte_string=irsb_string,
+                uses_x87_stack=irsb.uses_x87_stack if isinstance(irsb, pyvex.IRSB) else None,
             )
             if self._cfb is not None:
                 self._cfb.add_obj(real_addr, lifted_block)

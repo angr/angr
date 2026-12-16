@@ -72,6 +72,7 @@ class CFGNode(Serializable):
         "irsb",
         "simprocedure_name",
         "soot_block",
+        "uses_x87_stack",
     )
 
     def __init__(
@@ -90,10 +91,15 @@ class CFGNode(Serializable):
         byte_string=None,
         is_syscall=None,
         name=None,
+        uses_x87_stack: bool | None = None,
     ):
         """
         Note: simprocedure_name is not used to recreate the SimProcedure object. It's only there for better
         __repr__.
+
+        :param uses_x87_stack: Whether the block reads or updates the x87 register stack. None means unknown.
+                               A node that is split from another node takes the flag of the other node, so True
+                               means that the block may use the x87 register stack. False is always exact.
         """
 
         self._addr: AddressType = addr
@@ -105,6 +111,7 @@ class CFGNode(Serializable):
         self._block_id: BlockID | int | None = block_id
         self._thumb = thumb
         self._byte_string: bytes | None = byte_string
+        self.uses_x87_stack = uses_x87_stack
 
         self._name = None
         if name is not None:
@@ -307,6 +314,8 @@ class CFGNode(Serializable):
         if self._name is not None:
             obj.name = self._name
         obj.is_syscall = self.is_syscall
+        if self.uses_x87_stack is not None:
+            obj.uses_x87_stack = self.uses_x87_stack
         return obj
 
     @classmethod
@@ -327,6 +336,7 @@ class CFGNode(Serializable):
             byte_string=cmsg.byte_string if cmsg.HasField("byte_string") else None,
             is_syscall=cmsg.is_syscall,
             name=cmsg.name if cmsg.HasField("name") else None,
+            uses_x87_stack=cmsg.uses_x87_stack if cmsg.HasField("uses_x87_stack") else None,
         )
         node._dirty = False
         return node
@@ -348,6 +358,7 @@ class CFGNode(Serializable):
             "_name": self._name,
             "instruction_addrs": self.instruction_addrs,
             "is_syscall": self.is_syscall,
+            "uses_x87_stack": self.uses_x87_stack,
         }
 
     def __setstate__(self, state):
@@ -364,6 +375,7 @@ class CFGNode(Serializable):
             name=state["_name"],
             instruction_addrs=state["instruction_addrs"],
             is_syscall=state["is_syscall"],
+            uses_x87_stack=state.get("uses_x87_stack"),
         )
 
     #
@@ -385,6 +397,7 @@ class CFGNode(Serializable):
             byte_string=self.byte_string,
             is_syscall=self.is_syscall,
             name=self._name,
+            uses_x87_stack=self.uses_x87_stack,
         )
 
     def merge(self, other):
@@ -392,6 +405,8 @@ class CFGNode(Serializable):
         Merges this node with the other, returning a new node that spans the both.
         """
         new_node = self.copy()
+        if other.uses_x87_stack is True or (other.uses_x87_stack is None and self.uses_x87_stack is False):
+            new_node.uses_x87_stack = other.uses_x87_stack
         new_node._size += other.size
         new_node.instruction_addrs.extend(other.instruction_addrs)
         # FIXME: byte_string should never be none, but it is sometimes
