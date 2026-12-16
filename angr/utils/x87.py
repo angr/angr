@@ -386,7 +386,7 @@ class X87StackModel:
         return jumpkind
 
     def _scan_blocks(self, func: Function) -> tuple[dict[int, int | None] | None, int]:
-        successors = func.local_successors()
+        successors = func.all_local_successors()
         entry_node = func.get_node(func.addr)
         if entry_node is None:
             return None, 0

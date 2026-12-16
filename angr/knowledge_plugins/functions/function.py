@@ -924,7 +924,7 @@ class Function(Serializable):
         objs = self._node_obj
         return [(objs(dst), g.edge_data(idx, dst) or {}) for dst in g.successors(idx)]
 
-    def local_successors(self) -> dict[CodeNode, list[CodeNode]]:
+    def all_local_successors(self) -> dict[CodeNode, list[CodeNode]]:
         """
         Get the successors of each node in the local transition graph without building the local transition graph.
 
