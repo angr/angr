@@ -1412,16 +1412,25 @@ class SimIROp:
         nbits = int(math.log2(self._vector_count))
         for pword in ordered_1:
             switch = pword[nbits - 1 : 0]
+            switched = claripy.ite_cases([(switch == i, v) for i, v in enumerate(ordered_0[:-1])], ordered_0[-1])
+            res.append(switched)
+
+        return claripy.Concat(*reversed(res))
+
+    @supports_vector
+    def _op_generic_PermOrZero(self, args):
+        ordered_0 = list(reversed(args[0].chop(self._vector_size)))
+        ordered_1 = list(reversed(args[1].chop(self._vector_size)))
+        res = []
+        nbits = int(math.log2(self._vector_count))
+        for pword in ordered_1:
+            switch = pword[nbits - 1 : 0]
             kill = pword[self._vector_size - 1]
             switched = claripy.ite_cases([(switch == i, v) for i, v in enumerate(ordered_0[:-1])], ordered_0[-1])
             killed = claripy.If(kill == 1, 0, switched)
             res.append(killed)
 
         return claripy.Concat(*reversed(res))
-
-    # libVEX split the zeroing behavior out of Perm into its own op; pshufb
-    # emits PermOrZero, which is what _op_generic_Perm already implements.
-    _op_generic_PermOrZero = _op_generic_Perm
 
     @supports_vector
     def _op_generic_CatEvenLanes(self, args):
