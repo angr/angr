@@ -1537,6 +1537,20 @@ def test_float_constant_that_looks_like_an_address_is_not_a_symbol_reference():
     assert "_rtld_global_ro" not in text, text
 
 
+def test_absolute_value_of_an_x87_long_double_is_fabsl():
+    # fldt ; fabs on both operands of a long double comparison
+    text = _decompile_scoped(os.path.join(bin_location, "tests", "x86_64", "libm.so.6"), 0x41A100)
+    assert "fabsl(" in text, text
+    assert "fabsf(" not in text, text
+
+
+def test_remainder_of_x87_long_doubles_is_fmodl():
+    # __fmodl_finite: fldt ; fldt ; fprem loop
+    text = _decompile_scoped(os.path.join(bin_location, "tests", "x86_64", "libm.so.6"), 0x412FE0)
+    assert "fmodl(" in text, text
+    assert "fmodf(" not in text, text
+
+
 if __name__ == "__main__":
     unittest.main()
 
