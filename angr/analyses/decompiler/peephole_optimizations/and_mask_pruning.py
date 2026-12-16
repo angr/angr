@@ -117,7 +117,7 @@ class AndMaskPruning(PeepholeOptimizationExprBase):
     - ``And(Or(a, b), C)``  => ``And(b, C)`` when no bit of ``a`` can survive ``C``
     - `And(~X, C)` is pruned in the same way under a complement. `C & ~(a | b)` is `C & ~b` when no bit of `a` can
       survive `C`. `C & ~(x & D)` is `C & ~x` when `C` is inside `D`. `C & ~(bool * D)` is `!bool * C` when `C` is
-      inside `D`.
+      inside `D`. `C & ~(x ^ K)` is `C & x` when `K` covers `C`.
 
     A packed flag word, such as the result of `amd64g_calculate_rflags_all`, is a disjunction of individually
     positioned bits. A single-flag test on a packed flag word becomes the flag that the test reads.
@@ -168,6 +168,17 @@ class AndMaskPruning(PeepholeOptimizationExprBase):
             # no bit of `negated` survives the mask
             return Const(expr.idx, mask, expr.bits, **expr.tags)
         target = negated if pruned is None else pruned
+        if isinstance(target, BinaryOp) and target.op == BinaryOpKind.Xor and target.bits == expr.bits:
+            for k, other in (target.operands, target.operands[::-1]):
+                if isinstance(k, Const) and isinstance(k.value, int) and mask & ~k.value_int == 0:
+                    # `~(x ^ K)` is `x ^ ~K`, and `~K` has no bit under the mask when K covers the mask
+                    return BinaryOp(
+                        expr.idx,
+                        BinaryOpKind.And,
+                        [other, Const(self.manager.next_atom(), mask, expr.bits)],
+                        expr.signed,
+                        **expr.tags,
+                    )
         split = _bool_times_const(target)
         if split is not None and mask & ~split[1] == 0:
             # `mask & ~(bool * D)` with mask inside D, where the mask bits are set exactly when bool is 0

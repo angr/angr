@@ -2,7 +2,7 @@
 # pylint:disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOpKind
+from angr.ailment.expression import BinaryOpKind, UnaryOpKind
 
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
@@ -10,7 +10,7 @@ import unittest
 
 import angr
 from angr import claripy
-from angr.ailment.expression import BinaryOp, Call, Const, Convert, Register
+from angr.ailment.expression import BinaryOp, Call, Const, Convert, Register, UnaryOp
 from angr.ailment.manager import Manager
 from angr.analyses.decompiler.peephole_optimizations import EXPR_OPTS, AndMaskPruning, vm_peephole_optimizations
 from angr.analyses.decompiler.peephole_optimizations.and_mask_pruning import bit_support
@@ -29,6 +29,8 @@ def _to_claripy(expr):
             return v[expr.to_bits - 1 : 0]
         extend = v.sign_extend if expr.is_signed else v.zero_extend
         return extend(expr.to_bits - expr.from_bits)
+    if isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.BitwiseNeg:
+        return ~_to_claripy(expr.operand)
     if isinstance(expr, BinaryOp):
         a, b = _to_claripy(expr.operands[0]), _to_claripy(expr.operands[1])
         if expr.op in (BinaryOpKind.Shl, BinaryOpKind.Shr):
@@ -129,6 +131,23 @@ class TestAndMaskPruning(unittest.TestCase):
             solver = claripy.Solver()
             solver.add(_to_claripy(expr) != _to_claripy(out))
             assert not solver.satisfiable(), f"mask {mask:#x}: rewrite is not equivalent"
+
+    def test_complement_of_a_xor_with_a_covering_constant(self):
+        # 64 & ~(ZF<<6 ^ 0x44)  ==>  64 & (ZF<<6)
+        zf = self._flag_bit(16, 6)
+        for k in (0x44, 0x40, 0xFFFFFFFFFFFFFFFF):
+            xor = BinaryOp(self.m.next_atom(), BinaryOpKind.Xor, [zf, self._const(k)], False, bits=64)
+            expr = self._and(self._const(64), UnaryOp(self.m.next_atom(), UnaryOpKind.BitwiseNeg, xor, bits=64))
+            out = self.opt.optimize(expr)
+            assert isinstance(out, BinaryOp) and out.op == BinaryOpKind.And and out.operands[0].likes(zf)
+            solver = claripy.Solver()
+            solver.add(_to_claripy(expr) != _to_claripy(out))
+            assert not solver.satisfiable()
+        # 0x04 does not cover the mask
+        xor = BinaryOp(self.m.next_atom(), BinaryOpKind.Xor, [zf, self._const(0x04)], False, bits=64)
+        expr = self._and(self._const(64), UnaryOp(self.m.next_atom(), UnaryOpKind.BitwiseNeg, xor, bits=64))
+        out = self.opt.optimize(expr)
+        assert out is None or not out.operands[0].likes(zf)
 
     def test_reaches_a_fixed_point(self):
         pf, zf, sf = self._flag_bit(16, 2), self._flag_bit(24, 6), self._flag_bit(32, 7)
