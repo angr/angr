@@ -11,8 +11,19 @@ import networkx
 import angr
 from angr import ailment
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert, VirtualVariable, VirtualVariableCategory
-from angr.ailment.statement import Assignment, ConditionalJump, Return, Store
+from angr.ailment.expression import (
+    BinaryOp,
+    BinaryOpKind,
+    Call,
+    Const,
+    Convert,
+    StackBaseOffset,
+    UnaryOp,
+    UnaryOpKind,
+    VirtualVariable,
+    VirtualVariableCategory,
+)
+from angr.ailment.statement import Assignment, ConditionalJump, Return, SideEffectStatement, Store
 from angr.analyses.decompiler.ail_simplifier import _possible_bits
 from angr.analyses.decompiler.presets.vm import vm_simplification_options
 from angr.knowledge_plugins.functions import Function
@@ -58,23 +69,35 @@ class TestFlagBitsIntoConditions(unittest.TestCase):
             value = self._op(BinaryOpKind.Or, value, t, 64)
         return value
 
-    def _cond(self, mask, vm_deobfuscation=True):
-        flags = VirtualVariable(next(self.idx), 2, 64, VirtualVariableCategory.TMP, oident=2)
-        use = lambda: VirtualVariable(next(self.idx), 2, 64, VirtualVariableCategory.TMP, oident=2)
-        test = self._op(
-            BinaryOpKind.CmpEQ,
-            self._op(BinaryOpKind.And, Convert(next(self.idx), 64, 32, False, use()), self._c(mask, 32), 32),
-            self._c(0, 32),
-            1,
-        )
+    def _cond(self, mask, vm_deobfuscation=True, test=None, negated=False, slot_escapes=None):
+        if slot_escapes is None:
+            flags = VirtualVariable(next(self.idx), 2, 64, VirtualVariableCategory.TMP, oident=2)
+            use = lambda: VirtualVariable(next(self.idx), 2, 64, VirtualVariableCategory.TMP, oident=2)
+        else:
+            # the flags value lives in a stack slot
+            flags = VirtualVariable(next(self.idx), 2, 64, VirtualVariableCategory.STACK, oident=-0x40)
+            use = lambda: VirtualVariable(next(self.idx), 2, 64, VirtualVariableCategory.STACK, oident=-0x40)
+        if test is None:
+            test = self._op(
+                BinaryOpKind.CmpEQ,
+                self._op(BinaryOpKind.And, Convert(next(self.idx), 64, 32, False, use()), self._c(mask, 32), 32),
+                self._c(0, 32),
+                1,
+            )
+        else:
+            test = test(use)
+        value = self._flags()
+        if negated:
+            value = UnaryOp(next(self.idx), UnaryOpKind.BitwiseNeg, value, bits=64)
         head = Block(
             0x401000,
             0x10,
             statements=[
-                Assignment(0, flags, self._flags(), ins_addr=0x401000),
+                Assignment(0, flags, value, ins_addr=0x401000),
                 # the VM saves the flags in its context, and this second use keeps the definition a variable
                 Store(1, self._c(0x500000, 64), use(), 8, "Iend_LE", ins_addr=0x401004),
-                ConditionalJump(2, test, self._c(0x402000, 64), self._c(0x403000, 64), ins_addr=0x401008),
+                *([] if not slot_escapes else [self._escape()]),
+                ConditionalJump(3, test, self._c(0x402000, 64), self._c(0x403000, 64), ins_addr=0x401008),
             ],
             idx=0,
         )
@@ -89,6 +112,20 @@ class TestFlagBitsIntoConditions(unittest.TestCase):
             simplification_options=vm_simplification_options() if vm_deobfuscation else None,
         )
         return next(b for b in simp.func_graph if b.addr == 0x401000).statements[-1]
+
+    def _escape(self):
+        # a call that receives the address of the stack slot of the flags value
+        addr = StackBaseOffset(next(self.idx), 64, -0x40)
+        return SideEffectStatement(
+            next(self.idx), Call(next(self.idx), "f", args=[addr], bits=64), ins_addr=0x401006
+        )
+
+    def test_flags_in_a_stack_slot(self):
+        cond = str(self._cond(64, slot_escapes=False).condition)
+        assert "vvar_2" not in cond and "CmpEQ 5" in cond
+        # a call may write the slot between the definition and the branch
+        cond = str(self._cond(64, slot_escapes=True).condition)
+        assert "vvar_2" in cond and "CmpEQ 5" not in cond
 
     def test_possible_bits_of_mul_by_zero(self):
         # a Mul by 0 is not a shift, because `bit_length() - 1` is -1
@@ -112,6 +149,80 @@ class TestFlagBitsIntoConditions(unittest.TestCase):
         # The lookup of PF shifts by a variable amount. The `& 1` of the lookup still confines PF to one bit.
         cond = str(self._cond(4).condition)
         assert "vvar_2" not in cond and "38505" in cond and "CmpEQ 5" not in cond
+
+    def test_complemented_zero_flag_test_reads_its_term(self):
+        # `v = ~flags` keeps the complement of every term, so a test of bit 6 reads the complement of ZF
+        cond = str(self._cond(64, negated=True).condition)
+        assert "vvar_2" not in cond
+        assert "5" in cond and "CmpLT" not in cond and "38505" not in cond
+
+    def test_complemented_test_of_two_flags_keeps_the_flags_value(self):
+        # `~flags & 0x41` reads the complements of CF and ZF, which no peephole simplifies
+        assert "vvar_2" in str(self._cond(0x41, negated=True).condition)
+        cond = str(self._cond(0x41).condition)
+        assert "vvar_2" not in cond and "CmpEQ 5" in cond and "38505" not in cond
+
+    def test_shifted_flag_test_is_left_to_the_bit_reader(self):
+        # FlagsWordBitThroughVVar reads `(flags >> 7) & 1` as a boolean
+        def test(use):
+            bit = self._op(BinaryOpKind.And, self._op(BinaryOpKind.Shr, use(), self._c(7, 8), 64), self._c(1, 64), 64)
+            return self._op(BinaryOpKind.CmpNE, bit, self._c(0, 64), 1)
+
+        cond = str(self._cond(0, test=test).condition)
+        assert "vvar_2" in cond
+
+    def test_masked_out_flags_value_is_dropped(self):
+        # `((~flags & 0xf7ea) & 0x8d5) >> 11 & 1` reads no bit of `~flags`
+        def test(use):
+            merged = self._op(
+                BinaryOpKind.And,
+                self._op(
+                    BinaryOpKind.And,
+                    UnaryOp(next(self.idx), UnaryOpKind.BitwiseNeg, use(), bits=64),
+                    self._c(0xFFFFFFFFFFFFF7EA, 64),
+                    64,
+                ),
+                self._c(0x8D5, 64),
+                64,
+            )
+            bit = self._op(BinaryOpKind.And, self._op(BinaryOpKind.Shr, merged, self._c(11, 8), 64), self._c(1, 64), 64)
+            return self._op(BinaryOpKind.CmpNE, bit, self._c(0, 64), 1)
+
+        cond = str(self._cond(0, test=test, negated=True).condition)
+        assert "vvar_2" not in cond and "CmpEQ 5" not in cond and "38505" not in cond
+
+    def test_merge_mask_keeps_the_flags_value(self):
+        # `((flags & ~0x815) | w) & 64` merges two flags words, and FlagsWordBitThroughVVar reads the merge
+        def test(use):
+            merged = self._op(
+                BinaryOpKind.Or,
+                self._op(BinaryOpKind.And, use(), self._c(0xFFFFFFFFFFFFF7EA, 64), 64),
+                VirtualVariable(next(self.idx), 3, 64, VirtualVariableCategory.TMP, oident=3),
+                64,
+            )
+            masked = self._op(BinaryOpKind.And, merged, self._c(64, 64), 64)
+            return self._op(BinaryOpKind.CmpNE, masked, self._c(0, 64), 1)
+
+        assert "vvar_2" in str(self._cond(0, test=test).condition)
+
+    def test_full_width_use_keeps_the_flags_value(self):
+        # every bit of `flags != 0` matters, so no term can be dropped
+        def test(use):
+            return self._op(BinaryOpKind.CmpNE, use(), self._c(0, 64), 1)
+
+        cond = str(self._cond(0, test=test).condition)
+        assert "vvar_2" in cond
+
+    def test_multi_bit_use_under_a_complement_keeps_the_flags_value(self):
+        # several bits of `~flags` reach a comparison, and the terms of these bits would not simplify
+        def test(use):
+            masked = self._op(
+                BinaryOpKind.And, UnaryOp(next(self.idx), UnaryOpKind.BitwiseNeg, use(), bits=64), self._c(0x15, 64), 64
+            )
+            return BinaryOp(next(self.idx), BinaryOpKind.CmpGE, [masked, self._c(0x11, 64)], False, bits=1)
+
+        cond = str(self._cond(0, test=test).condition)
+        assert "vvar_2" in cond
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import os
 from collections import defaultdict, deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
@@ -61,6 +61,7 @@ from angr.rustylib.ailment import (  # pylint:disable=import-error
 )
 from angr.sim_variable import SimMemoryVariable, SimStackVariable, SimVariable
 from angr.utils.ail import (
+    GraphVVarDefs,
     HasExprWalker,
     dirty_has_side_effects,
     is_expr_used_as_reg_base_value,
@@ -386,55 +387,163 @@ def _or_terms(expr: Expression) -> list[Expression]:
 
 class FlagBitsToCondJumpRewriter(AILBlockRewriter):
     """
-    This rewriter handles a bit test `v & C` in the condition of a ConditionalJump, where `v` is an Or of terms.
-    The rewriter reduces `v` to the terms that may set a bit of `C`.
+    This rewriter handles a use of a flags value `v` in the condition of a ConditionalJump, where `v` is an Or of terms
+    or the complement of an Or of terms.
+    When a mask tests `v` directly, as in `v & C`, we reduce `v` to the terms that may set a bit of `C`. When no bit of
+    `v` matters, as in `((v & 0x815) >> 7) & 1`, we drop `v`. FlagsWordBitThroughVVar reads the bits of `v` in other
+    uses.
     """
 
-    def __init__(self, vvar_terms: dict[int, list[tuple[Expression, int]]], ail_manager):
+    def __init__(
+        self,
+        vvar_terms: dict[int, tuple[bool, list[tuple[Expression, int]]]],
+        ail_manager,
+        stack_read_clobbered: Callable[[VirtualVariable, Block, int], bool],
+    ):
         super().__init__(update_block=False)
         self.vvar_terms = vvar_terms
         self._ail_manager = ail_manager
+        self._stack_read_clobbered = stack_read_clobbered
+        # The bits of the current expression that matter, and the mask that tests the expression directly or None.
+        # None means that all bits matter.
+        self._demanded: tuple[int, int | None] | None = None
+        self._operand_demanded: tuple[int, int | None] | None = None
+
+    def _handle_expr(self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement | None, block):
+        # a handler that does not set the demanded bits of an operand demands all of them
+        demanded = self._operand_demanded
+        self._operand_demanded = None
+        outer = self._demanded
+        self._demanded = demanded
+        try:
+            return super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
+        finally:
+            self._demanded = outer
+
+    def _handle_operand(
+        self, idx: int, operand: Expression, demanded: tuple[int, int | None], stmt_idx: int, stmt, block
+    ):
+        self._operand_demanded = demanded
+        return self._handle_expr(idx, operand, stmt_idx, stmt, block)
+
+    def _current_demanded(self, expr: Expression) -> int:
+        full = (1 << expr.bits) - 1
+        return full if self._demanded is None else self._demanded[0] & full
+
+    def _operand_demands(
+        self, expr: BinaryOp
+    ) -> tuple[tuple[int, int | None] | None, tuple[int, int | None] | None] | None:
+        op0, op1 = expr.operands
+        if op0.bits != expr.bits or expr.vector_count:
+            return None
+        demanded = self._current_demanded(expr)
+        full = (1 << expr.bits) - 1
+        if expr.op in {BinaryOpKind.Or, BinaryOpKind.Xor, BinaryOpKind.And} and op1.bits == expr.bits:
+            if expr.op == BinaryOpKind.And:
+                for i in (1, 0):
+                    const = expr.operands[i]
+                    if isinstance(const, Const) and isinstance(const.value, int):
+                        mask = const.value & full
+                        # a mask with bits that do not matter, such as the mask of a flags merge, is not a test
+                        operand = demanded & mask, mask if mask & ~demanded == 0 else None
+                        return (operand, None) if i == 1 else (None, operand)
+            return (demanded, None), (demanded, None)
+        if not (isinstance(op1, Const) and isinstance(op1.value, int)) or op1.value < 0:
+            return None
+        if expr.op == BinaryOpKind.Shr and op1.value < expr.bits:
+            return ((demanded << op1.value) & full, None), None
+        if expr.op == BinaryOpKind.Shl and op1.value < expr.bits:
+            return (demanded >> op1.value, None), None
+        if expr.op == BinaryOpKind.Mul and op1.value > 0 and op1.value & (op1.value - 1) == 0:
+            return (demanded >> (op1.value.bit_length() - 1), None), None
+        return None
 
     def _handle_BinaryOp(  # type: ignore
         self, expr_idx: int, expr: BinaryOp, stmt_idx: int, stmt: Statement, block: Block | None
     ):
-        if (
-            expr.op == BinaryOpKind.And
-            and isinstance(expr.operands[1], Const)
-            and isinstance(expr.operands[1].value, int)
-        ):
-            base = expr.operands[0]
-            conv = None
-            if isinstance(base, Convert) and not base.is_signed and base.to_bits < base.from_bits:
-                conv, base = base, base.operand
-            terms = self.vvar_terms.get(base.varid) if isinstance(base, VirtualVariable) else None
-            if terms is not None and terms[0][0].bits == base.bits:
-                mask = expr.operands[1].value
-                if conv is not None:
-                    mask &= (1 << conv.to_bits) - 1
-                kept = [term for term, bits in terms if bits & mask]
-                if len(kept) < len(terms):
-                    value = kept[0] if kept else Const(self._ail_manager.next_atom(), 0, base.bits, **base.tags)
-                    for term in kept[1:]:
-                        value = BinaryOp(
-                            self._ail_manager.next_atom(),
-                            BinaryOpKind.Or,
-                            [value, term],
-                            False,
-                            bits=base.bits,
-                            **base.tags,
-                        )
-                    if conv is not None:
-                        value = Convert(conv.idx, conv.from_bits, conv.to_bits, False, value, **conv.tags)
-                    return BinaryOp(
-                        expr.idx, BinaryOpKind.And, [value, expr.operands[1]], expr.signed, bits=expr.bits, **expr.tags
-                    )
-        return super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
+        demands = self._operand_demands(expr)
+        if demands is None:
+            return super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
+        old_operands = expr.operands
+        operands = []
+        for idx, (operand, demanded) in enumerate(zip(old_operands, demands)):
+            if demanded is None:
+                operands.append(self._handle_expr(idx, operand, stmt_idx, stmt, block))
+            else:
+                operands.append(self._handle_operand(idx, operand, demanded, stmt_idx, stmt, block))
+        if all(new is old for new, old in zip(operands, old_operands)):
+            return expr
+        new_expr = expr.copy()
+        new_expr.operands = tuple(operands)
+        new_expr.depth = max(operand.depth for operand in operands) + 1
+        return new_expr
 
-    def walk_statement(self, stmt: Statement, block: Block | None = None):  # type: ignore
+    def _handle_UnaryOp(  # type: ignore
+        self, expr_idx: int, expr: UnaryOp, stmt_idx: int, stmt: Statement, block: Block | None
+    ):
+        if expr.op != UnaryOpKind.BitwiseNeg or expr.operand.bits != expr.bits:
+            return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
+        old_operand = expr.operand
+        demanded = self._current_demanded(expr), None
+        operand = self._handle_operand(0, old_operand, demanded, stmt_idx, stmt, block)
+        if operand is old_operand:
+            return expr
+        new_expr = expr.copy()
+        new_expr.operand = operand
+        return new_expr
+
+    def _handle_Convert(  # type: ignore
+        self, expr_idx: int, expr: Convert, stmt_idx: int, stmt: Statement, block: Block | None
+    ):
+        if (
+            expr.from_type != Convert.TYPE_INT
+            or expr.to_type != Convert.TYPE_INT
+            or (expr.is_signed and expr.to_bits > expr.from_bits)
+        ):
+            return super()._handle_Convert(expr_idx, expr, stmt_idx, stmt, block)
+        low = (1 << min(expr.from_bits, expr.to_bits)) - 1
+        mask = None if self._demanded is None or self._demanded[1] is None else self._demanded[1] & low
+        demanded = self._current_demanded(expr) & ((1 << expr.from_bits) - 1), mask
+        old_operand = expr.operand
+        operand = self._handle_operand(expr_idx, old_operand, demanded, stmt_idx, stmt, block)
+        if operand is old_operand:
+            return expr
+        return Convert(expr.idx, expr.from_bits, expr.to_bits, expr.is_signed, operand, **expr.tags)
+
+    def _handle_VirtualVariable(  # type: ignore
+        self, expr_idx: int, expr: VirtualVariable, stmt_idx: int, stmt: Statement, block: Block | None
+    ):
+        entry = self.vvar_terms.get(expr.varid)
+        if entry is None or self._demanded is None:
+            return expr
+        negated, terms = entry
+        demanded = self._current_demanded(expr)
+        mask = self._demanded[1]
+        if terms[0][0].bits != expr.bits or (mask is None and demanded):
+            return expr
+        if demanded and expr.was_stack and (block is None or self._stack_read_clobbered(expr, block, stmt_idx)):
+            # a call may have written the slot through an escaped frame address since the definition
+            return expr
+        # `~(t0 | t1)` and `~t0` agree on every bit where `t1` is 0, so we reduce a complement in the same way
+        kept = [term for term, bits in terms if bits & mask] if demanded else []
+        if len(kept) == len(terms):
+            return expr
+        if negated and len(kept) > 1:
+            # no peephole simplifies the complement of several terms, and FlagsWordBitThroughVVar reads such a test
+            return expr
+        value = kept[0] if kept else Const(self._ail_manager.next_atom(), 0, expr.bits, **expr.tags)
+        for term in kept[1:]:
+            value = BinaryOp(
+                self._ail_manager.next_atom(), BinaryOpKind.Or, [value, term], False, bits=expr.bits, **expr.tags
+            )
+        if negated:
+            value = UnaryOp(self._ail_manager.next_atom(), UnaryOpKind.BitwiseNeg, value, bits=expr.bits, **expr.tags)
+        return value
+
+    def walk_statement(self, stmt: Statement, block: Block | None = None, stmt_idx: int = 0):  # type: ignore
         if not isinstance(stmt, ConditionalJump):
             return stmt
-        return super().walk_statement(stmt, block)
+        return super().walk_statement(stmt, block, stmt_idx)
 
 
 class _FPOpOriginFinder(AILBlockViewer):
@@ -1845,30 +1954,44 @@ class AILSimplifier(Analysis):
         Examples are the pushfq of a VM and a lowered rflags ccall.
         For a branch that tests some bits of the flags value, we substitute the terms that may set these bits.
         `(... | (x == 5) * 64 | ...) & 64` then simplifies to `x == 5`.
+        We handle a complemented flags value `vvar = ~(t0 | t1 | ...)` in the same way.
         """
 
-        vvar_terms: dict[int, list[tuple[Expression, int]]] = {}
+        vvar_terms: dict[int, tuple[bool, list[tuple[Expression, int]]]] = {}
         for block in self.func_graph:
             for stmt in block.statements:
+                if not (isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable)):
+                    continue
+                src = stmt.src
+                negated = (
+                    isinstance(src, UnaryOp) and src.op == UnaryOpKind.BitwiseNeg and src.operand.bits == src.bits
+                )
+                if negated:
+                    src = src.operand
                 if (
-                    isinstance(stmt, Assignment)
-                    and isinstance(stmt.dst, VirtualVariable)
-                    and isinstance(stmt.src, BinaryOp)
-                    and stmt.src.op == BinaryOpKind.Or
-                    and self._is_pure_timeless_expr(stmt.src)
+                    isinstance(src, BinaryOp)
+                    and src.op == BinaryOpKind.Or
+                    and src.bits == stmt.dst.bits
+                    and self._is_pure_timeless_expr(src)
                 ):
-                    vvar_terms[stmt.dst.varid] = [(term, _possible_bits(term)) for term in _or_terms(stmt.src)]
+                    vvar_terms[stmt.dst.varid] = negated, [(term, _possible_bits(term)) for term in _or_terms(src)]
 
         if not vvar_terms:
             return False
 
-        rewriter = FlagBitsToCondJumpRewriter(vvar_terms, self._ail_manager)
+        regs = self._frame_regs()
+        graph_defs = GraphVVarDefs(self.func_graph)
+
+        def stack_read_clobbered(vvar: VirtualVariable, block: Block, stmt_idx: int) -> bool:
+            return regs is None or graph_defs.stack_read_clobbered(vvar, block, stmt_idx, regs)
+
+        rewriter = FlagBitsToCondJumpRewriter(vvar_terms, self._ail_manager, stack_read_clobbered)
         changed = False
         for original_block in self.func_graph:
             block = self.blocks.get(original_block, original_block)
             if not block.statements or not isinstance(block.statements[-1], ConditionalJump):
                 continue
-            new_stmt = rewriter.walk_statement(block.statements[-1], block)
+            new_stmt = rewriter.walk_statement(block.statements[-1], block, len(block.statements) - 1)
             if new_stmt is not None and new_stmt is not block.statements[-1]:
                 statements = block.statements[::]
                 statements[-1] = new_stmt
