@@ -256,27 +256,31 @@ class TestCFGModelIntegration(unittest.TestCase):
             assert list(model.graph.nodes_by_addr(addr)) == []
 
     def test_get_all_nodes_spilled(self):
-        """Exact lookups should only load nodes at the requested address, in graph order."""
-        model = minimal_project().kb.cfgs["CFGFast"]
+        """Exact lookups should only load the segment of the requested address, in graph order."""
+        model = minimal_project(cache_limits={"cfg_segment_bytes": 1 << 20}).kb.cfgs["CFGFast"]
         first = CFGNode(0x1000, 8, model, block_id=0x1000)
         overlap = CFGNode(0x0FFC, 12, model, block_id=0x0FFC)
         syscall = CFGNode(0x1000, 0, model, block_id=0x1000, is_syscall=True)
-        for node in (first, overlap, syscall):
+        far = CFGNode(0x200000, 4, model, block_id=0x200000)
+        for node in (first, overlap, syscall, far):
             model.graph.add_node(node)
-        model.graph.evict_all_cached()
+        graph = model.graph
+        graph._graph.evict_all()
+        assert graph.paged and graph.segment_stats()["resident_segments"] == 0
 
         self.assertEqual(model.get_all_nodes(0x1001), [])
-        self.assertEqual(model.graph.cached_count, 0)
         self.assertEqual(model.get_all_nodes(0x1000), [first, syscall])
         self.assertEqual(model.get_all_nodes(0x1000, is_syscall=True), [syscall])
         self.assertEqual(model.get_all_nodes(0x1000, is_syscall=False), [first])
-        self.assertEqual(model.graph.cached_count, 2)
+        # the segment of the far node stays evicted
+        self.assertEqual(graph.segment_stats()["loads"], 1)
+        self.assertEqual(graph.segment_stats()["resident_segments"], 1)
         self.assertEqual(model.get_all_nodes(0x1000, anyaddr=True), [first, overlap, syscall])
         self.assertEqual(model.get_all_nodes(0x1001, anyaddr=True), [first, overlap])
 
     def test_repeated_reflow_from_saved_cfg(self):
         """Clearing main in a loaded graph must leave the same blocks available on the next load."""
-        perf_cfg_reflow.run(Path(self.bin_path), repeats=2)
+        perf_cfg_reflow.run(Path(FAUXWARE), repeats=2)
 
     def test_copy_after_indexed_lookup(self):
         """A copy must keep the clean segment left resident by an address lookup."""
@@ -293,17 +297,18 @@ class TestCFGModelIntegration(unittest.TestCase):
 
     def test_intersecting_region_spilled(self):
         """Overlaps can start before the region, but touching either endpoint does not count."""
-        model = minimal_project().kb.cfgs["CFGFast"]
+        model = minimal_project(cache_limits={"cfg_segment_bytes": 1 << 20}).kb.cfgs["CFGFast"]
         left = CFGNode(0x1000, 4, model, block_id=0x1000)
         covering = CFGNode(0x1000, 12, model, block_id=0x1000)
         inside = CFGNode(0x1006, 2, model, block_id=0x1006)
         right = CFGNode(0x1008, 4, model, block_id=0x1008)
         for node in (left, covering, inside, right):
             model.graph.add_node(node)
-        model.graph.evict_all_cached()
+        # the block keys live in the segments, so the query reads every segment
+        model.graph._graph.evict_all()
+        assert model.graph.segment_stats()["resident_segments"] == 0
 
         self.assertEqual(model.get_all_nodes_intersecting_region(0x1004, 4), {covering, inside})
-        self.assertEqual(model.graph.cached_count, 2)
         model.remove_node_and_graph_node(covering)
         self.assertEqual(model.get_all_nodes_intersecting_region(0x1004, 4), {inside})
         self.assertEqual(model.get_all_nodes(0x1000), [left])

@@ -85,10 +85,13 @@ class TestFunctionCycles(unittest.TestCase):
         # pickles: the owner re-attaches itself
         loaded = pickle.loads(pickle.dumps(func, -1))
         assert dict(loaded.info) == dict(func.info) and loaded.info._func is loaded
-        # states pickled with a strong back-reference
+        # states pickled with a strong back-reference: the owner is dropped until a function claims the info
         legacy = FunctionInfo.__new__(FunctionInfo)
         legacy.__setstate__({"data": {"a": 1}, "_func": func})
-        assert legacy._func is func and dict(legacy) == {"a": 1}
+        assert legacy._func is None and dict(legacy) == {"a": 1}
+        legacy["b"] = 2
+        legacy._func = func
+        assert legacy._func is func
         # an info that outlives its function only stops marking it dirty
         fm = proj.kb.functions
         tmp = fm.function(addr=0x500000, create=True)
