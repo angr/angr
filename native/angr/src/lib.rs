@@ -26,8 +26,8 @@ pub mod vexir;
 pub mod vexlift;
 pub mod winemu;
 pub mod x86_frame;
-pub mod xrefs;
 pub mod x87;
+pub mod xrefs;
 
 use pyo3::prelude::*;
 
