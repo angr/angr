@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 import networkx
 
@@ -10,20 +10,36 @@ from angr.ailment.block_walker import AILBlockRewriter, AILBlockViewer
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Call,
+    Const,
     Convert,
     DirtyExpression,
     Expression,
+    Extract,
+    Insert,
     Load,
     MultiStatementExpression,
     Phi,
     Register,
     UnaryOp,
+    UnaryOpKind,
     VEXCCallExpression,
     VirtualVariable,
 )
+from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label, Statement, Store
-from angr.analyses.decompiler.peephole_optimizations.x87_cmpf import X87CmpF
+from angr.ailment.utils import is_lsb_extract, is_lsb_overwrite
+from angr.analyses.decompiler.x87_fsw import (
+    LOGIC_OPS,
+    LoadResolver,
+    evaluate_over_fsw,
+    fsw_predicate,
+    ordered_eq,
+    resolve_vvar,
+    simplify_fp_logic,
+    store_forwarder,
+)
 from angr.rustylib.ailment import UsesDefs, block_fp_source_stmts  # pylint:disable=import-error
 from angr.utils.ail import BlockDefs, GraphVVarDefs, has_call
 from angr.utils.ssa import get_dirty_exprs
@@ -32,6 +48,277 @@ from .optimization_pass import OptimizationPass, OptimizationPassStage
 
 _BlockKey = tuple[int, int | None]
 _StmtKey = tuple[_BlockKey, int]
+
+
+_STATUS_WORD_TEST_OPS = frozenset(
+    {*LOGIC_OPS, BinaryOpKind.CmpUN, BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE, UnaryOpKind.IsNaN, UnaryOpKind.Not}
+)
+
+
+def _match_masked_cmpf(expr: Expression, mask: int, vvar_defs: Mapping[int, Expression]) -> Sequence[Expression] | None:
+    """
+    Match `CmpF(a, b) & mask`, which may be widened to 64 bits or truncated to 8 bits on AMD64.
+
+    :return: The operands of the CmpF, or None.
+    """
+    expr = resolve_vvar(expr, vvar_defs)
+    if isinstance(expr, Convert):
+        expr = resolve_vvar(expr.operand, vvar_defs)
+    if not (
+        isinstance(expr, BinaryOp)
+        and expr.op == BinaryOpKind.And
+        and isinstance(expr.operands[1], Const)
+        and expr.operands[1].value == mask
+    ):
+        return None
+    cmpf = resolve_vvar(expr.operands[0], vvar_defs)
+    if isinstance(cmpf, BinaryOp) and cmpf.op == BinaryOpKind.CmpF:
+        return cmpf.operands
+    return None
+
+
+def _match_masked_and_shifted(
+    masked: Expression, shifted: Expression, vvar_defs: Mapping[int, Expression]
+) -> tuple[Sequence[Expression], Sequence[Expression]] | None:
+    """
+    Match `CmpF & 0x45` as `masked` and `(CmpF & 0x45) >> 6` as `shifted`, which may be truncated on AMD64.
+
+    :return: The operands of the two CmpFs, or None.
+    """
+    cmpf_ops_masked = _match_masked_cmpf(masked, 0x45, vvar_defs)
+    if cmpf_ops_masked is None:
+        return None
+    if isinstance(shifted, Convert):
+        shifted = resolve_vvar(shifted.operand, vvar_defs)
+    if not (
+        isinstance(shifted, BinaryOp)
+        and shifted.op == BinaryOpKind.Shr
+        and isinstance(shifted.operands[1], Const)
+        and shifted.operands[1].value == 6
+    ):
+        return None
+    cmpf_ops_shifted = _match_masked_cmpf(shifted.operands[0], 0x45, vvar_defs)
+    if cmpf_ops_shifted is None:
+        return None
+    return cmpf_ops_masked, cmpf_ops_shifted
+
+
+def _match_not_gt_pattern(expr: Expression, vvar_defs: Mapping[int, Expression]) -> Sequence[Expression] | None:
+    """
+    Match `(CmpF(a, b) & 0x45 | (CmpF(a, b) & 0x45) >> 6) & 1`.
+
+    :return: The operands of the CmpF, or None.
+    """
+    if not (
+        isinstance(expr, BinaryOp)
+        and expr.op == BinaryOpKind.And
+        and isinstance(expr.operands[1], Const)
+        and expr.operands[1].value == 1
+    ):
+        return None
+    or_expr = resolve_vvar(expr.operands[0], vvar_defs)
+    if not (isinstance(or_expr, BinaryOp) and or_expr.op == BinaryOpKind.Or):
+        return None
+    masked = resolve_vvar(or_expr.operands[0], vvar_defs)
+    shifted = resolve_vvar(or_expr.operands[1], vvar_defs)
+    result = _match_masked_and_shifted(masked, shifted, vvar_defs)
+    if result is None:
+        result = _match_masked_and_shifted(shifted, masked, vvar_defs)
+    if result is None:
+        return None
+    cmpf_ops_left, cmpf_ops_right = result
+    if not (cmpf_ops_left[0].likes(cmpf_ops_right[0]) and cmpf_ops_left[1].likes(cmpf_ops_right[1])):
+        return None
+    return cmpf_ops_left
+
+
+def _match_bit_extraction(expr: Expression, mask: int, shift: int) -> Sequence[Expression] | None:
+    """
+    Match `(CmpF(a, b) & mask) >> shift & 1`.
+
+    :return: The operands of the CmpF, or None.
+    """
+    if not (
+        isinstance(expr, BinaryOp)
+        and expr.op == BinaryOpKind.And
+        and isinstance(expr.operands[1], Const)
+        and expr.operands[1].value == 1
+    ):
+        return None
+    shifted = expr.operands[0]
+    if not (
+        isinstance(shifted, BinaryOp)
+        and shifted.op == BinaryOpKind.Shr
+        and isinstance(shifted.operands[1], Const)
+        and shifted.operands[1].value == shift
+    ):
+        return None
+    return _match_masked_cmpf(shifted.operands[0], mask, {})
+
+
+def _match_double_masked_cmpf(expr: Expression, outer_mask: int, inner_mask: int) -> Sequence[Expression] | None:
+    """
+    Match `(CmpF(a, b) & inner_mask) & outer_mask`, which is how the AMD64 ccall rewriter extracts a bit.
+
+    :return: The operands of the CmpF, or None.
+    """
+    if not (
+        isinstance(expr, BinaryOp)
+        and expr.op == BinaryOpKind.And
+        and isinstance(expr.operands[1], Const)
+        and expr.operands[1].value == outer_mask
+    ):
+        return None
+    return _match_masked_cmpf(expr.operands[0], inner_mask, {})
+
+
+def _ieee_eq_of_status_bits(expr: ITE, manager: Manager) -> Expression | None:
+    """
+    Match `ITE((CmpF & 0x45) >> 6 & 1 == 0, 0, !((CmpF & 0x45) >> 2 & 1))`, which is how GCC tests that two floats
+    are equal and ordered, and rewrite it into `a == b`.
+    """
+    cond = expr.cond
+    if not (
+        isinstance(expr.iftrue, Const)
+        and expr.iftrue.value == 0
+        and isinstance(cond, BinaryOp)
+        and cond.op == BinaryOpKind.CmpEQ
+        and isinstance(cond.operands[1], Const)
+        and cond.operands[1].value == 0
+    ):
+        return None
+    cond_operand = cond.operands[0]
+    if isinstance(cond_operand, Extract) and is_lsb_extract(cond_operand):
+        cond_operand = cond_operand.base
+    bit6_cmpf = _match_bit_extraction(cond_operand, 0x45, 6)
+    if bit6_cmpf is None:
+        return None
+
+    # The parity test may be zero-extended, e.g., Conv(64->32, Insert(0, 0, Conv(1->8, ...))) on AMD64 at -O0
+    iffalse = expr.iffalse
+    for _ in range(4):
+        if isinstance(iffalse, Convert):
+            iffalse = iffalse.operand
+        elif isinstance(iffalse, Insert) and is_lsb_overwrite(iffalse):
+            iffalse = iffalse.value
+        elif isinstance(iffalse, Extract) and is_lsb_extract(iffalse):
+            iffalse = iffalse.base
+        else:
+            break
+    if not (
+        isinstance(iffalse, BinaryOp)
+        and iffalse.op == BinaryOpKind.CmpEQ
+        and isinstance(iffalse.operands[1], Const)
+        and iffalse.operands[1].value == 0
+    ):
+        return None
+    bit2_cmpf = _match_bit_extraction(iffalse.operands[0], 0x45, 2)
+    if bit2_cmpf is None:
+        bit2_cmpf = _match_double_masked_cmpf(iffalse.operands[0], 0x4, 0x45)
+    if bit2_cmpf is None:
+        return None
+    if not (bit6_cmpf[0].likes(bit2_cmpf[0]) and bit6_cmpf[1].likes(bit2_cmpf[1])):
+        return None
+    return ordered_eq(expr, bit6_cmpf[0], bit6_cmpf[1], manager)
+
+
+def _compare_status_word_to_const(
+    expr: BinaryOp, const_val: float, vvar_defs: Mapping[int, Expression]
+) -> Expression | None:
+    """Rewrite the comparisons of `CmpF(a, b) & 0x45` to a constant that GCC emits most often."""
+    is_eq = expr.op == BinaryOpKind.CmpEQ
+    if const_val in (0, 1):
+        # ((CmpF & 0x45 | (CmpF & 0x45) >> 6) & 1) is 1 unless a > b
+        operands = _match_not_gt_pattern(expr.operands[0], vvar_defs)
+        if operands is not None and all(o.bits for o in operands):
+            op = BinaryOpKind.CmpLEF if is_eq == (const_val == 1) else BinaryOpKind.CmpGTF
+            return BinaryOp(expr.idx, op, list(operands), False, **expr.tags)
+    if const_val in (0, 0x40):
+        operands = _match_masked_cmpf(expr.operands[0], 0x45, vvar_defs)
+        if operands is not None:
+            if const_val == 0:
+                op = BinaryOpKind.CmpGTF if is_eq else BinaryOpKind.CmpLEF
+            else:
+                op = BinaryOpKind.CmpEQF if is_eq else BinaryOpKind.CmpNEF
+            return BinaryOp(expr.idx, op, list(operands), False, **expr.tags)
+    return None
+
+
+def _status_word_predicate(
+    expr: Expression,
+    manager: Manager,
+    vvar_defs: Mapping[int, Expression],
+    tmp_defs: dict[int, Expression] | None,
+    load_resolver: LoadResolver | None,
+) -> Expression | None:
+    if isinstance(expr, Convert):
+        if expr.to_bits != 1 or expr.from_type != Convert.TYPE_INT:
+            return None
+        # a truncation to a boolean, e.g., of an NZCV value shifted to its tested bit
+        table = evaluate_over_fsw([expr], vvar_defs, load_resolver, tmp_defs, fp_compare_leaves=True)
+        if table is None:
+            return None
+        true_set = table.true_set(lambda vals: vals[0] == 1)
+        return fsw_predicate(table, true_set, expr.idx, manager, 1, expr.tags.copy())
+    if isinstance(expr, ITE) and (r := _ieee_eq_of_status_bits(expr, manager)) is not None:
+        return r
+    r = simplify_fp_logic(expr, manager, vvar_defs, tmp_defs)
+    if r is not None or not isinstance(expr, BinaryOp):
+        return r
+
+    if expr.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE):
+        const = expr.operands[1]
+        if not isinstance(const, Const):
+            return None
+        const_val = const.value
+        if (r := _compare_status_word_to_const(expr, const_val, vvar_defs)) is not None:
+            return r
+        if not isinstance(const_val, int):
+            return None
+        # We evaluate the tested value for each outcome of the source, which sees through fnstsw and sahf
+        table = evaluate_over_fsw([expr.operands[0]], vvar_defs, load_resolver, tmp_defs, fp_compare_leaves=True)
+        if table is None:
+            return None
+        is_eq = expr.op == BinaryOpKind.CmpEQ
+        true_set = table.true_set(lambda vals: (vals[0] == const_val) == is_eq)
+        return fsw_predicate(table, true_set, expr.idx, manager, expr.bits, expr.tags.copy())
+
+    if expr.op == BinaryOpKind.And and isinstance(expr.operands[1], Const) and expr.operands[1].value in (1, 4, 0x40):
+        # a test of one bit
+        table = evaluate_over_fsw([expr], vvar_defs, load_resolver, tmp_defs, fp_compare_leaves=True)
+        if table is None or any(vals[0] not in (0, 1) for vals in table.values.values()):
+            return None
+        true_set = table.true_set(lambda vals: vals[0] == 1)
+        return fsw_predicate(table, true_set, expr.idx, manager, expr.bits, expr.tags.copy())
+    return None
+
+
+def simplify_status_word_test(
+    expr: Expression,
+    manager: Manager,
+    vvar_defs: Mapping[int, Expression],
+    tmp_defs: dict[int, Expression] | None = None,
+    load_resolver: LoadResolver | None = None,
+) -> Expression | None:
+    """
+    Rewrite a test of an x87 status word, an fxam classification or comparison flags into a float comparison or a
+    classification test, e.g., `(CmpF(a, b) & 0x45) == 0x40` into `a == b`. Combinations of float comparisons and
+    NaN tests are folded as well.
+
+    :param vvar_defs:       The VirtualVariable definitions to see through.
+    :param tmp_defs:        The Tmp definitions to see through.
+    :param load_resolver:   Returns the expression that a Load reads, e.g., a status word that is stored earlier.
+    :return:                The new expression of the same width, or None.
+    """
+    r = _status_word_predicate(expr, manager, vvar_defs, tmp_defs, load_resolver)
+    if r is None or r.bits == expr.bits:
+        return r
+    if r.bits != 1:
+        return None
+    # a predicate in place of a wider test, e.g., of an 8-bit setcc value
+    if isinstance(r, Const):
+        return Const(r.idx, r.value, expr.bits, **r.tags)
+    return Convert(manager.next_atom(), 1, expr.bits, False, r, **expr.tags)
 
 
 class _LoadCollector(AILBlockViewer):
@@ -117,19 +404,19 @@ def _may_write(stmt: Statement) -> bool:
 
 class _StatusWordRewriter(AILBlockRewriter):
     """
-    Rewrites the expressions of some statements of a block with X87CmpF over whole-function definitions. The outermost
-    expression that X87CmpF rewrites wins, so a combination of status word tests becomes one comparison.
+    Rewrites the status word tests in some statements of a block over whole-function definitions. The outermost
+    expression that can be rewritten wins, so a combination of status word tests becomes one comparison.
     """
 
     def __init__(
         self,
-        x87_cmpf: X87CmpF,
+        manager: Manager,
         graph_defs: GraphVVarDefs,
         graph: networkx.DiGraph[Block],
         blocks: Mapping[_BlockKey, Block],
     ):
         super().__init__(update_block=False)
-        self._x87_cmpf = x87_cmpf
+        self._manager = manager
         self._graph_defs = graph_defs
         self._graph = graph
         self._blocks = blocks
@@ -234,26 +521,35 @@ class _StatusWordRewriter(AILBlockRewriter):
             self._depth -= 1
 
     def _try(self, expr: Expression, stmt_idx: int, block: Block | None) -> Expression | None:
+        load_resolver = None
         if isinstance(expr, (BinaryOp, UnaryOp)):
-            if expr.op not in X87CmpF.expr_ops:
+            if expr.op not in _STATUS_WORD_TEST_OPS:
                 return None
         elif isinstance(expr, Convert):
             if expr.to_bits != 1:
                 return None
         elif not isinstance(expr, ITE):
             return None
-        r = self._x87_cmpf.optimize(
-            expr,
-            stmt_idx=stmt_idx,
-            block=block,
-            block_defs=self._block_defs,
-            vvar_defs=self._vvar_defs,
-            block_loads=self._block_loads,
-        )
+        if block is not None and not isinstance(expr, UnaryOp):
+            load_resolver = self._load_resolver(block, stmt_idx)
+        r = simplify_status_word_test(expr, self._manager, self._vvar_defs, self._block_defs.tmps, load_resolver)
         if r is None or r.bits != expr.bits or not _valid_in_place_of(r, expr, self._available_at(self._stmt_idx)):
             return None
         self.rewrites += 1
         return r
+
+    def _load_resolver(self, block: Block, stmt_idx: int) -> LoadResolver:
+        """
+        Resolve a Load of the current block to the data of an earlier Store in the block. The definitions may hold
+        Loads of other blocks, which we do not resolve.
+        """
+        forward = store_forwarder(block.statements, stmt_idx, self._block_defs.stmt_has_call)
+        block_loads = self._block_loads
+
+        def resolve(load: Load) -> Expression | None:
+            return forward(load) if load.idx is not None and load.idx in block_loads else None
+
+        return resolve
 
     def _handle_expr(
         self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement | None, block: Block | None
@@ -271,8 +567,8 @@ class X87StatusWordSimplifier(OptimizationPass):
     """
     Rewrites tests of x87 status words, fxam classifications and comparison flags into float comparisons and
     classification tests. Starts from the statements with a CmpF, fxam, fprem or C2 boolean source, or a float
-    comparison or NaN test, and follows the vvars they define to every use. The uses are rewritten by X87CmpF, which
-    sees through the definitions of the whole function.
+    comparison or NaN test, and follows the vvars they define to every use. The uses are rewritten by
+    `simplify_status_word_test` with the definitions of the whole function.
     """
 
     ARCHES = None
@@ -327,8 +623,7 @@ class X87StatusWordSimplifier(OptimizationPass):
                     worklist.append((use_block, loc.stmt_idx, source))
 
         graph_defs = GraphVVarDefs(self._graph, portable=False)
-        x87_cmpf = X87CmpF(self.project, self.kb, self.manager, func_addr=self._func.addr)
-        rewriter = _StatusWordRewriter(x87_cmpf, graph_defs, self._graph, blocks_by_key)
+        rewriter = _StatusWordRewriter(self.manager, graph_defs, self._graph, blocks_by_key)
         updates: list[tuple[Block, Block]] = []
         for key, stmt_sources in reached.items():
             block = blocks_by_key[key]

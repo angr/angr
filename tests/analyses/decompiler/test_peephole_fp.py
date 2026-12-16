@@ -40,7 +40,8 @@ from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, ConditionalJump, Store
 from angr.analyses.decompiler.ccall_rewriters import CCALL_REWRITERS, X86CCallRewriter
 from angr.analyses.decompiler.optimization_passes.fp_negation import FpNegation, _expr_subexprs, _stmt_subexprs
-from angr.analyses.decompiler.peephole_optimizations import SimplifyMaskedInsert, X87CmpF
+from angr.analyses.decompiler.optimization_passes.x87_status_word_simplifier import simplify_status_word_test
+from angr.analyses.decompiler.peephole_optimizations import SimplifyMaskedInsert
 from angr.analyses.decompiler.peephole_optimizations.bitwise_inserts import SimplifyBitwiseInserts
 from angr.analyses.decompiler.peephole_optimizations.coalesce_adjacent_shrs import CoalesceAdjacentShiftRights
 from angr.analyses.decompiler.peephole_optimizations.eager_eval import EagerEvaluation
@@ -68,8 +69,9 @@ from angr.analyses.decompiler.peephole_optimizations.sse_vector_lane_lowering im
 from angr.analyses.decompiler.structured_codegen.c import _float32_repr
 from angr.analyses.decompiler.utils import _PeepholeExprsWalker, peephole_optimize_exprs
 from angr.analyses.decompiler.variable_map import variable_map_of
-from angr.analyses.decompiler.x87_fsw import CMPF_OUTCOMES, evaluate_over_fsw, lower_cmpf_value
+from angr.analyses.decompiler.x87_fsw import CMPF_OUTCOMES, evaluate_over_fsw, lower_cmpf_value, store_forwarder
 from angr.sim_type import SimTypeFloat, SimTypeFunction
+from angr.utils.ail import BlockDefs
 
 
 def _proj():
@@ -81,6 +83,20 @@ def _make_peephole(cls):
     proj = _proj()
     mgr = Manager()
     return cls(proj, proj.kb, ail_manager=mgr, func_addr=0x400000)
+
+
+class _StatusWordRules:
+    """Applies the status word rules of X87StatusWordSimplifier to an expression with the definitions of a block."""
+
+    def __init__(self):
+        self.manager = Manager()
+
+    def optimize(self, expr: Expression, stmt_idx: int | None = None, block: Block | None = None):
+        defs = BlockDefs.of(block)
+        load_resolver = None
+        if block is not None and stmt_idx is not None:
+            load_resolver = store_forwarder(block.statements, stmt_idx)
+        return simplify_status_word_test(expr, self.manager, defs.vvars, defs.tmps, load_resolver)
 
 
 # ======================================================================
@@ -722,7 +738,7 @@ if __name__ == "__main__":
 
 
 # ======================================================================
-# X87CmpF / X86CCallRewriter: fnstsw ax; test ah, imm / sahf / cmp ah idioms
+# X87StatusWordSimplifier / X86CCallRewriter: fnstsw ax; test ah, imm / sahf / cmp ah idioms
 # ======================================================================
 
 
@@ -875,7 +891,7 @@ class TestX87StatusWord(unittest.TestCase):
 
     def setUp(self):
 
-        self.opt = _make_peephole(X87CmpF)
+        self.opt = _StatusWordRules()
         self.a = Tmp(None, 1, 64)
         self.b = Tmp(None, 2, 64)
         self.ftop = Tmp(None, 3, 16)
@@ -1051,7 +1067,7 @@ class TestFPLogicFold(unittest.TestCase):
     """Combinations of a float comparison and the NaN test of the same operands fold into the ordered comparison."""
 
     def setUp(self):
-        self.opt = _make_peephole(X87CmpF)
+        self.opt = _StatusWordRules()
         self.a = Tmp(None, 1, 64)
         self.b = Tmp(None, 2, 64)
         self.un = BinaryOp(None, BinaryOpKind.CmpUN, [self.a, self.b], False, bits=1)
@@ -1154,7 +1170,7 @@ class TestX87Fxam(unittest.TestCase):
 
     def setUp(self):
 
-        self.opt = _make_peephole(X87CmpF)
+        self.opt = _StatusWordRules()
         self.x = Tmp(None, 1, 64)
         self.ftop = Tmp(None, 3, 16)
 
@@ -1522,7 +1538,7 @@ class TestX86FPConditionCCall(unittest.TestCase):
             mgr = Manager()
             carry = CCALL_REWRITERS[proj.arch.name](ccall, proj, mgr).result
             assert isinstance(carry, BinaryOp) and carry.op == BinaryOpKind.And and carry.bits == bits, carry
-            result = X87CmpF(proj, proj.kb, ail_manager=mgr, func_addr=0x400000).optimize(carry)
+            result = simplify_status_word_test(carry, mgr, {})
             assert isinstance(result, Convert) and result.from_bits == 1 and result.to_bits == bits, result
             pred = result.operand
             assert isinstance(pred, BinaryOp) and pred.op == BinaryOpKind.CmpLTF, pred

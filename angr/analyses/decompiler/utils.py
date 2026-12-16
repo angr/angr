@@ -1175,7 +1175,7 @@ class _PeepholeExprsWalker(ailment.AILBlockRewriter):
                     if r.bits > expr.bits:
                         # Widening a result is unsafe (a few optimizers don't preserve bits);
                         # log + skip until the optimizers are audited. Narrowing is allowed:
-                        # e.g. X87CmpF lowers a 32-bit status word to a 1-bit comparison.
+                        # e.g. a test of a 32-bit status word becomes a 1-bit comparison.
                         _l.warning(
                             "Peephole %s widened bits %s -> %s on %s; skipping",
                             type(expr_opt).__name__,
