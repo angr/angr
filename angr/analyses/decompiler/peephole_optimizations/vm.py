@@ -19,7 +19,7 @@ from .cmp_masked_shift import CmpMaskedShift
 from .constant_derefs import ConstantDereferences
 from .conv_load_64_to_32 import ConvLoad
 from .flags_word_bit import FlagsWordBitThroughVVar
-from .known_bits import KnownBitsAndMask, KnownBitsITECondition
+from .known_bits import KnownBitsAndMask, KnownBitsITECondition, KnownBitsOrUnderMask
 from .masked_bool_or import MaskedBoolOrCmpZero
 from .neg_plus_const import NegPlusConstToSub
 from .remove_id_ac_d_flags import RemoveIdFlag
@@ -88,6 +88,7 @@ VM_PEEPHOLE_OPTS: list[Any] = [
     # partial-register merges
     VMInsertSimplifier,
     KnownBitsAndMask,
+    KnownBitsOrUnderMask,
     KnownBitsITECondition,
     ExpandMaskedFlagsWord,
     AffineVVarCancel,
@@ -199,6 +200,7 @@ __all__ = (
     "InnerMaskUnderMask",
     "KnownBitsAndMask",
     "KnownBitsITECondition",
+    "KnownBitsOrUnderMask",
     "LowBitOfSum",
     "MaskedBoolOrCmpZero",
     "MulPow2ShrCancel",

@@ -136,6 +136,7 @@ VM_PEEPHOLES = [
     "SingleBoolToITE",
     "VMInsertSimplifier",
     "KnownBitsAndMask",
+    "KnownBitsOrUnderMask",
     "KnownBitsITECondition",
     "ExpandMaskedFlagsWord",
     "AffineVVarCancel",

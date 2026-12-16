@@ -363,6 +363,67 @@ class KnownBitsAndMask(PeepholeOptimizationExprBase):
         return Const(expr.idx, o & mask, expr.bits, **expr.tags)
 
 
+class KnownBitsOrUnderMask(PeepholeOptimizationExprBase):
+    """
+    Rewrite `(a | b) & C` to `b & C` when every bit of `C` is a known zero in `a`.
+    We look through the definitions of virtual variables.
+    A devirtualized VM merges flags words under a mask, such as `(_ccall(0, x, 0, 0) | v) & 0x200000`, where the copied
+    flags never have the ID bit.
+    """
+
+    __slots__ = ()
+
+    NAME = "(a | b) & C => b & C for known zero bits of a"
+    expr_classes = (BinaryOp,)
+
+    @skip_side_effects
+    def optimize(self, expr: BinaryOp, *, block_defs: BlockDefs | None = None, block=None, stmt_idx=None, **kwargs):
+        if expr.op != BinaryOpKind.And or expr.vector_count:
+            return None
+        op0, op1 = expr.operands
+        if isinstance(op0, Const) and not isinstance(op1, Const):
+            op0, op1 = op1, op0
+        if (
+            not (isinstance(op1, Const) and isinstance(op1.value, int))
+            or not (isinstance(op0, BinaryOp) and op0.op == BinaryOpKind.Or)
+            or op0.bits != expr.bits
+        ):
+            return None
+        mask = op1.value_int & _mask(expr.bits)
+        resolver = block_defs_resolver(block_defs, (block, stmt_idx), frame_regs(self))
+        tmps = block_defs.tmps if block_defs is not None else None
+        pruned = self._prune(op0, mask, resolver, tmps, 0)
+        if pruned is None:
+            return None
+        return BinaryOp(expr.idx, BinaryOpKind.And, [pruned, op1], expr.signed, **expr.tags)
+
+    def _prune(self, expr: Expression, mask: int, resolver, tmps, depth: int) -> Expression | None:
+        """Drop the operands of the Or tree `expr` that are zero under `mask`. None means that `expr` is unchanged."""
+        if (
+            depth > _MAX_DEPTH
+            or not (isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Or)
+            or any(operand.bits != expr.bits for operand in expr.operands)
+        ):
+            return None
+        kept = []
+        changed = False
+        for operand in expr.operands:
+            z, _ = known_bits(operand, resolver, tmps=tmps)
+            if z & mask == mask:
+                changed = True
+                continue
+            pruned = self._prune(operand, mask, resolver, tmps, depth + 1)
+            changed |= pruned is not None
+            kept.append(operand if pruned is None else pruned)
+        if not changed:
+            return None
+        if not kept:
+            return Const(expr.idx, 0, expr.bits, **expr.tags)
+        if len(kept) == 1:
+            return kept[0]
+        return BinaryOp(expr.idx, BinaryOpKind.Or, kept, expr.signed, **expr.tags)
+
+
 class KnownBitsITECondition(PeepholeOptimizationExprBase):
     """
     Rewrite `c ? a : b` to `a` or `b` when the known bits of `c` decide the condition.

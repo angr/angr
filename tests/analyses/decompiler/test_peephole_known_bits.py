@@ -25,12 +25,18 @@ from angr.ailment.expression import (
     Register,
     StackBaseOffset,
     UnaryOp,
+    VEXCCallExpression,
     VirtualVariable,
     VirtualVariableCategory,
 )
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, SideEffectStatement, Store
-from angr.analyses.decompiler.peephole_optimizations import KnownBitsAndMask, ScaledCmpZero, ShiftedCmpZero
+from angr.analyses.decompiler.peephole_optimizations import (
+    KnownBitsAndMask,
+    KnownBitsOrUnderMask,
+    ScaledCmpZero,
+    ShiftedCmpZero,
+)
 from angr.analyses.decompiler.peephole_optimizations.known_bits import known_bits
 from angr.utils.ail import BlockDefs, GraphVVarDefs
 
@@ -168,6 +174,35 @@ class TestKnownBits(unittest.TestCase):
         assert opt.optimize(self._bin(BinaryOpKind.And, self._vvar(2), self._c(0x40)), block_defs=defs) is None
         # we claim nothing without definitions
         assert opt.optimize(self._bin(BinaryOpKind.And, self._vvar(2), self._c(0x800))) is None
+
+    def test_or_operand_known_zero_under_the_mask(self):
+        opt = KnownBitsOrUnderMask(self.proj, self.proj.kb, self.m)
+        # CC_OP_COPY keeps the modelled flags 0x8d5 of its operand, so the copy has no ID bit
+        copy = VEXCCallExpression(
+            self.m.next_atom(), "x86g_calculate_eflags_all", (self._c(0), self._r(16), self._c(0), self._c(0)), 32
+        )
+        b0 = Block(0x1000, 1, statements=[Assignment(self.m.next_atom(), self._vvar(1), copy)])
+        b1 = Block(0x2000, 1, statements=[])
+        graph = networkx.DiGraph()
+        graph.add_edge(b0, b1)
+        defs = BlockDefs(b1.statements, all_defs=GraphVVarDefs(graph))
+        y = self._r(24)
+        merged = lambda: self._bin(BinaryOpKind.Or, self._vvar(1), self._bin(BinaryOpKind.Or, y, self._vvar(1)))
+        masked = lambda mask: self._bin(BinaryOpKind.And, merged(), self._c(mask))
+        out = opt.optimize(masked(0x200000), block_defs=defs)
+        assert out is not None and out.op == BinaryOpKind.And
+        assert out.operands[0].likes(y) and out.operands[1].value == 0x200000
+        # the copy may set the zero flag
+        assert opt.optimize(masked(0x200040), block_defs=defs) is None
+        # we claim nothing without definitions
+        assert opt.optimize(masked(0x200000)) is None
+        # the rewrite holds for every value that the copy can have
+        copied = claripy.BVS("copied", 32) & 0x8D5
+        subst = lambda e: to_claripy(e).replace(claripy.BVS("vvar1_32", 32, explicit_name=True), copied)
+        s = claripy.Solver()
+        for mask in (0x200000, 0x240400):
+            before, after = masked(mask), opt.optimize(masked(mask), block_defs=defs)
+            assert not s.satisfiable(extra_constraints=[subst(before) != subst(after)])
 
     def test_loop_carried_flags_word(self):
         # a VM saves the flags with ID set and DF clear, and merges new condition flags into them on every iteration
