@@ -1,10 +1,43 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable, Sequence
 
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, Convert, Expression, Extract, Phi, UnaryOp, VirtualVariable
-from angr.ailment.statement import Assignment, Statement
+from angr.ailment.expression import (
+    FLOAT_OPS,
+    ITE,
+    Atom,
+    BinaryOp,
+    BinaryOpKind,
+    Call,
+    Const,
+    Convert,
+    DirtyExpression,
+    Expression,
+    Extract,
+    FunctionLikeMacro,
+    Insert,
+    Let,
+    Load,
+    Macro,
+    Phi,
+    Reinterpret,
+    UnaryOp,
+    UnaryOpKind,
+    VEXCCallExpression,
+    VirtualVariable,
+)
+from angr.ailment.statement import (
+    CAS,
+    Assignment,
+    ConditionalJump,
+    Return,
+    SideEffectStatement,
+    Statement,
+    Store,
+    WeakAssignment,
+)
 from angr.ailment.utils import is_lsb_extract
 from angr.analyses.decompiler.ail_simplifier import AILBlockRewriter
 from angr.calling_conventions import SimRegArg
@@ -71,7 +104,7 @@ class _SignFlipRewriter(AILBlockRewriter):
         """Whether the operands of *expr* are read as integers: FP operations reset the context, integer operations
         set it, Extract passes it on, and everything else (stores, calls, phis, ITE) reads a value."""
         if isinstance(expr, (BinaryOp, UnaryOp)):
-            return not expr.floating_point
+            return expr.op not in FLOAT_OPS
         if isinstance(expr, Convert):
             return expr.from_type != Convert.TYPE_FP and expr.to_type != Convert.TYPE_FP
         if isinstance(expr, Extract):
@@ -85,20 +118,20 @@ class _SignFlipRewriter(AILBlockRewriter):
             if isinstance(xored, Convert) and xored.to_bits > xored.from_bits:
                 inner = xored.operand
                 if inner.bits == expr.bits and self._is_fp(inner):
-                    return UnaryOp(expr.idx, "Neg", inner, floating_point=True, **expr.tags)
+                    return UnaryOp(expr.idx, UnaryOpKind.NegF, inner, **expr.tags)
 
         # Scalar form: (x ^ sign_mask)  =>  Neg(x), for FP x of matching width.
         if isinstance(expr, BinaryOp):
             xored = self._match_xor_sign(expr)
             if xored is not None and xored.bits == expr.bits and self._is_fp(xored):
-                return UnaryOp(expr.idx, "Neg", xored, floating_point=True, **expr.tags)
+                return UnaryOp(expr.idx, UnaryOpKind.NegF, xored, **expr.tags)
 
         return None
 
     @staticmethod
     def _match_xor_sign(expr: Expression) -> Expression | None:
         """Match ``v ^ sign_mask`` at the FP width of *expr* and return ``v``."""
-        if not isinstance(expr, BinaryOp) or expr.op != "Xor":
+        if not isinstance(expr, BinaryOp) or expr.op != BinaryOpKind.Xor:
             return None
         masks = _FP_SIGN_MASKS_BY_WIDTH.get(expr.bits)
         if masks is None:
@@ -146,12 +179,14 @@ class FpNegation(OptimizationPass):
 
     @staticmethod
     def _block_has_sign_xor(block: Block) -> bool:
-        stack: list = list(block.statements)
+        stack: list[Expression] = []
+        for stmt in block.statements:
+            stack.extend(_stmt_subexprs(stmt))
         while stack:
-            node = stack.pop()
-            if _SignFlipRewriter._match_xor_sign(node) is not None:
+            expr = stack.pop()
+            if _SignFlipRewriter._match_xor_sign(expr) is not None:
                 return True
-            stack.extend(_subexprs(node))
+            stack.extend(_expr_subexprs(expr))
         return False
 
     def _analyze(self, cache=None):
@@ -194,12 +229,12 @@ class FpNegation(OptimizationPass):
         value_used: set[int] = set()
         int_used: set[int] = set()
 
-        def visit(node, int_ctx: bool) -> None:
-            for child in _subexprs(node):
-                if isinstance(child, VirtualVariable):
-                    (int_used if int_ctx else value_used).add(child.varid)
+        def visit(exprs: Iterable[Expression], int_ctx: bool) -> None:
+            for expr in exprs:
+                if isinstance(expr, VirtualVariable):
+                    (int_used if int_ctx else value_used).add(expr.varid)
                 else:
-                    visit(child, _SignFlipRewriter._consumes_bits(child, int_ctx))
+                    visit(_expr_subexprs(expr), _SignFlipRewriter._consumes_bits(expr, int_ctx))
 
         phis: list[Assignment] = []
         for block in self._graph.nodes():
@@ -207,7 +242,7 @@ class FpNegation(OptimizationPass):
                 if isinstance(stmt, Assignment) and isinstance(stmt.src, Phi):
                     phis.append(stmt)
                     continue
-                visit(stmt, False)
+                visit(_stmt_subexprs(stmt), False)
         # a phi reads its sources the way its own result is read
         changed = True
         while changed:
@@ -252,7 +287,7 @@ class FpNegation(OptimizationPass):
         # FP provenance in the expression itself.
         if isinstance(expr, Convert) and Convert.TYPE_FP in (expr.from_type, expr.to_type):
             return True
-        if isinstance(expr, (UnaryOp, BinaryOp)) and expr.floating_point:
+        if isinstance(expr, (UnaryOp, BinaryOp)) and expr.op in FLOAT_OPS:
             return True
 
         if isinstance(expr, VirtualVariable):
@@ -322,15 +357,41 @@ class FpNegation(OptimizationPass):
         return found_fp
 
 
-def _subexprs(node) -> list:
-    out = []
-    for attr in ("operands", "args"):
-        seq = getattr(node, attr, None)
-        if seq:
-            out.extend(seq)
-    for attr in ("src", "data", "condition", "operand", "base", "addr", "ret_expr", "cond", "iftrue", "iffalse"):
-        sub = getattr(node, attr, None)
-        if isinstance(sub, Expression):
-            out.append(sub)
-    out.extend(getattr(node, "ret_exprs", None) or [])
-    return out
+def _stmt_subexprs(stmt: Statement) -> Sequence[Expression]:
+    if isinstance(stmt, (Assignment, WeakAssignment)):
+        return (stmt.src,)
+    if isinstance(stmt, Store):
+        return (stmt.addr, stmt.data)
+    if isinstance(stmt, ConditionalJump):
+        return (stmt.condition,)
+    if isinstance(stmt, Return):
+        return stmt.ret_exprs
+    if isinstance(stmt, SideEffectStatement):
+        return () if stmt.ret_expr is None else (stmt.ret_expr,)
+    if isinstance(stmt, CAS):
+        return (stmt.addr,)
+    return ()
+
+
+def _expr_subexprs(expr: Expression) -> Sequence[Expression]:
+    if isinstance(expr, Atom):
+        return ()
+    if isinstance(expr, (BinaryOp, DirtyExpression, VEXCCallExpression)):
+        return expr.operands
+    if isinstance(expr, (UnaryOp, Convert, Reinterpret)):
+        return (expr.operand,)
+    if isinstance(expr, (Extract, Insert)):
+        return (expr.base,)
+    if isinstance(expr, Load):
+        return (expr.addr,)
+    if isinstance(expr, ITE):
+        return (expr.cond, expr.iftrue, expr.iffalse)
+    if isinstance(expr, FunctionLikeMacro):
+        return expr.args or ()
+    if isinstance(expr, Macro):
+        return ()
+    if isinstance(expr, Call):
+        return expr.args or ()
+    if isinstance(expr, Let):
+        return (expr.src,)
+    return ()

@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from angr.ailment.expression import BinaryOpKind
 from angr.procedures.definitions.types_stl import EXACTDIV_ELEMENT_SIZES, SHIFT_ELEMENT_SIZES
 
 from .context import CPP, INTEL, size_t_typename
@@ -72,12 +73,12 @@ def _sfield(cap: str, off: int) -> PStackField:
 def _byte_diff(ctx: PatternContext, minuend_offset: int) -> PBinOp:
     """``Load(v + minuend) - Load(v + _M_start)``, the byte extent."""
     ws = ctx.word_size
-    return PBinOp("Sub", (_vfield("v", minuend_offset, ws), _vfield("v", vector_begin_offset(ctx), ws)))
+    return PBinOp(BinaryOpKind.Sub, (_vfield("v", minuend_offset, ws), _vfield("v", vector_begin_offset(ctx), ws)))
 
 
 def _byte_diff_stack(ctx: PatternContext, minuend_offset: int) -> PBinOp:
     """``slot(v + minuend) - slot(v + _M_start)`` for a stack container."""
-    return PBinOp("Sub", (_sfield("v", minuend_offset), _sfield("v", vector_begin_offset(ctx))))
+    return PBinOp(BinaryOpKind.Sub, (_sfield("v", minuend_offset), _sfield("v", vector_begin_offset(ctx))))
 
 
 # The two accessors, as (name, the offset of the field the difference is taken
@@ -132,10 +133,12 @@ def _make_vector_div_template(
     def build(ctx: PatternContext) -> KnownPattern:
         diff = _byte_diff_stack(ctx, minuend(ctx)) if on_stack else _byte_diff(ctx, minuend(ctx))
         if is_pow2:
-            pattern = PBinOp(frozenset({"Sar", "Shr"}), (diff, PConst(elt_size.bit_length() - 1)))
+            pattern = PBinOp(frozenset({BinaryOpKind.Sar, BinaryOpKind.Shr}), (diff, PConst(elt_size.bit_length() - 1)))
         else:
             shift = exact_div_magic(elt_size, ctx.bits)[0]
-            scaled = diff if shift == 0 else PBinOp(frozenset({"Sar", "Shr"}), (diff, PConst(shift)))
+            scaled = (
+                diff if shift == 0 else PBinOp(frozenset({BinaryOpKind.Sar, BinaryOpKind.Shr}), (diff, PConst(shift)))
+            )
             # The multiply is as wide as the result the caller wanted, not as
             # wide as the pointer difference: clang narrows to 32 bits whenever
             # size() feeds an int, emitting `Mul(Conv(64->32, diff >> k), inv32)`
@@ -148,7 +151,7 @@ def _make_vector_div_template(
             # Convert itself needs no pattern node; structural matching skips
             # Convert wrappers.)
             magics = {exact_div_magic(elt_size, b)[1] for b in (ctx.bits, 32, 16, 8)}
-            pattern = PBinOp("Mul", (scaled, PConst(values=frozenset(magics))))
+            pattern = PBinOp(BinaryOpKind.Mul, (scaled, PConst(values=frozenset(magics))))
         return KnownPattern(
             name=name,
             display_name=call_name,

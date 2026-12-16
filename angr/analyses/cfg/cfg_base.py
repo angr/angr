@@ -386,6 +386,8 @@ class CFGBase(Analysis):
 
         # drop all propagation results that start with "cfg_intermediate"
         self.kb.propagations.discard_by_prefix("cfg_intermediate")
+        # drop the propagation results that ConstantResolver cached for functions that were never completed
+        self.kb.propagations.discard_by_prefix("FCP")
 
     def make_copy(self, copy_to):
         """
@@ -2386,7 +2388,7 @@ class CFGBase(Analysis):
             if isinstance(addr, SootAddressDescriptor):
                 addr = addr.method
 
-            self.kb.functions._add_node(addr, node, syscall=is_syscall)
+            self.kb.functions.add_node(addr, node, syscall=is_syscall)
             f = self.kb.functions.function(addr=addr)
             assert f is not None
             f_addr = f.addr
@@ -2511,7 +2513,7 @@ class CFGBase(Analysis):
                     if minaddr is not None and maxaddr is not None:
                         # are there other function in between?
                         funcaddrs_in_between = list(
-                            known_functions._function_map.irange(minimum=minaddr + 1, maximum=maxaddr - 1)
+                            known_functions.function_map.irange(minimum=minaddr + 1, maximum=maxaddr - 1)
                         )
                         funcs_in_between = [known_functions.get_by_addr(a) for a in funcaddrs_in_between]
                         funcs_in_between = [func for func in funcs_in_between if not func.is_alignment]
@@ -2619,7 +2621,7 @@ class CFGBase(Analysis):
         if src_addr not in src_function.block_addrs_set:
             n = self.model.get_any_node(src_addr, force_fastpath=True)
             node = src_addr if n is None else self._to_snippet(n)
-            self.kb.functions._add_node(src_function.addr, node)
+            self.kb.functions.add_node(src_function.addr, node)
 
         if data is None:
             # it's a single node only
@@ -2630,7 +2632,7 @@ class CFGBase(Analysis):
         if jumpkind == "Ijk_Ret":
             n = self.model.get_any_node(src_addr, force_fastpath=True)
             from_node = src_addr if n is None else self._to_snippet(n)
-            self.kb.functions._add_return_from(src_function.addr, from_node, None)
+            self.kb.functions.add_return_from(src_function.addr, from_node, None)
 
         if dst_node_key is None:
             return
@@ -2688,7 +2690,7 @@ class CFGBase(Analysis):
                 else:
                     returning_snippet = self._to_snippet(cfg_node=n)
 
-            self.kb.functions._add_call_to(
+            self.kb.functions.add_call_to(
                 src_function.addr,
                 src_snippet,
                 dst_addr,
@@ -2700,7 +2702,7 @@ class CFGBase(Analysis):
             )
 
             if returning_snippet is not None:
-                self.kb.functions._add_fakeret_to(
+                self.kb.functions.add_fakeret_to(
                     src_function.addr, src_snippet, returning_snippet, confirmed=True, to_outside=return_to_outside
                 )
 
@@ -2729,7 +2731,7 @@ class CFGBase(Analysis):
                 if blockaddr_to_funcaddr.get(dst_addr) != dst_addr:
                     blockaddr_to_funcaddr.pop(dst_addr, None)
                 self._addr_to_funcaddr(dst_addr, blockaddr_to_funcaddr, known_functions)
-                self.kb.functions._add_outside_transition_to(
+                self.kb.functions.add_outside_transition_to(
                     src_function.addr, src_node, dst_node, to_function_addr=dst_addr
                 )
                 self._tail_calls.add(dst_addr)
@@ -2746,7 +2748,7 @@ class CFGBase(Analysis):
                 # yes it is
                 dst_function_addr = blockaddr_to_funcaddr.get(dst_addr, dst_addr)
 
-                self.kb.functions._add_outside_transition_to(
+                self.kb.functions.add_outside_transition_to(
                     src_function.addr,
                     src_node,
                     dst_node,
@@ -2764,7 +2766,7 @@ class CFGBase(Analysis):
                 if dst_addr not in blockaddr_to_funcaddr:
                     blockaddr_to_funcaddr[dst_addr] = src_funcaddr
 
-                self.kb.functions._add_transition_to(
+                self.kb.functions.add_transition_to(
                     src_function.addr,
                     src_node,
                     dst_node,
@@ -2817,7 +2819,7 @@ class CFGBase(Analysis):
             to_outside = target_funcaddr != src_funcaddr
 
             confirmed = called_function is None or called_function.returning is True
-            self.kb.functions._add_fakeret_to(
+            self.kb.functions.add_fakeret_to(
                 src_function.addr,
                 src_node,
                 dst_node,
@@ -3167,7 +3169,7 @@ class CFGBase(Analysis):
         all_targets = set()
         idx: int
         jump: IndirectJump
-        for idx, jump in enumerate(self._indirect_jumps_to_resolve):
+        for idx, jump in enumerate(sorted(self._indirect_jumps_to_resolve, key=lambda j: j.addr)):
             if self.should_abort:
                 break
             if self._low_priority:

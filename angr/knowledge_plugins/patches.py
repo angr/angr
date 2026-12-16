@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from io import BytesIO
+
 from cle.address_translator import AddressTranslator
 from sortedcontainers import SortedDict
 
@@ -98,23 +100,26 @@ class PatchManager(KnowledgeBasePlugin):
         return a0 <= b0 < a1 or a0 <= b1 < a1 or b0 <= a0 < b1
 
     def apply_patches_to_binary(self, binary_bytes: bytes | None = None, patches: list[Patch] | None = None) -> bytes:
+        """Return the patched image without modifying the source file or the caller's bytes."""
         if patches is None:
             patches = sorted(self._patches.values(), key=lambda x: x.addr)
 
         if binary_bytes is None:
-            with open(self._kb._project.loader.main_object.binary, "rb") as f:
+            with open(self._kb.project.loader.main_object.binary, "rb") as f:
                 binary_bytes = f.read()
+        if not patches:
+            return binary_bytes
+
+        # Apply edits in order without copying the whole image for every patch.
+        image = BytesIO(binary_bytes)
+        obj = self._kb.project.loader.main_object
+        size = len(binary_bytes)
         for patch in patches:
-            # convert addr to file offset
-            at = AddressTranslator.from_mva(patch.addr, self._kb._project.loader.main_object)
-            file_offset = at.to_raw()
-
-            if file_offset < len(binary_bytes) and file_offset + len(patch.new_bytes) < len(binary_bytes):
-                binary_bytes = (
-                    binary_bytes[:file_offset] + patch.new_bytes + binary_bytes[file_offset + len(patch.new_bytes) :]
-                )
-
-        return binary_bytes
+            file_offset = AddressTranslator.from_mva(patch.addr, obj).to_raw()
+            if file_offset < size and file_offset + len(patch.new_bytes) < size:
+                image.seek(file_offset)
+                image.write(patch.new_bytes)
+        return image.getvalue()
 
     def apply_patches_to_state(self, state):
         for patch in self._patches.values():
@@ -123,7 +128,7 @@ class PatchManager(KnowledgeBasePlugin):
     @property
     def patched_entry_state(self):
         if self._patched_entry_state is None:
-            self._patched_entry_state = self._kb._project.factory.entry_state()
+            self._patched_entry_state = self._kb.project.factory.entry_state()
             self.apply_patches_to_state(self._patched_entry_state)
         return self._patched_entry_state
 

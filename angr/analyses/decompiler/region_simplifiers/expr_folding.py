@@ -591,8 +591,8 @@ class ExpressionReplacer(AILBlockRewriter):
                 isinstance(stmt_, Assignment)
                 and isinstance(stmt_.dst, ailment.Expr.VirtualVariable)
                 and stmt_.dst.was_reg
-                and self._variable_map.variable(stmt_.dst) is not None
-            ) and self._variable_map.variable(stmt_.dst) in self._assignments:
+                and stmt_.dst.varid in self._assignments
+            ):
                 # remove this statement
                 changed = True
                 continue

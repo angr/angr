@@ -1,7 +1,7 @@
 # pylint:disable=too-many-boolean-expressions
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Load
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Load
 from angr.utils.loader import is_in_readonly_section, is_in_readonly_segment, is_pc
 
 from .base import PeepholeOptimizationExprBase
@@ -16,10 +16,11 @@ class SimplifyPcRelativeLoads(PeepholeOptimizationExprBase):
 
     NAME = "Simplify PC-relative loads"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.Add,)
 
     def optimize(self, expr: BinaryOp, **kwargs):
         # Load(addr) + pc ==> Const()
-        if expr.op == "Add" and len(expr.operands) == 2 and isinstance(expr.operands[0], Load):
+        if expr.op == BinaryOpKind.Add and len(expr.operands) == 2 and isinstance(expr.operands[0], Load):
             op0, op1 = expr.operands
 
             assert self.project is not None

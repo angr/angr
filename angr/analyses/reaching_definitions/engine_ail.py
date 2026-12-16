@@ -29,6 +29,20 @@ from .subject import SubjectType
 l = logging.getLogger(name=__name__)
 
 
+def _msb_byte_offset(endness, outer_bits: int, offset: int, inner_bits: int) -> int | None:
+    """
+    Convert a byte offset in `endness` into a byte offset from the most significant byte.
+
+    :return: The converted offset. None if a size is not a multiple of 8 bits or the range is out of bounds.
+    """
+    if outer_bits % 8 or inner_bits % 8:
+        return None
+    outer, inner = outer_bits // 8, inner_bits // 8
+    if offset < 0 or offset + inner > outer:
+        return None
+    return outer - offset - inner if endness == archinfo.Endness.LE else offset
+
+
 class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, None, ReachingDefinitionsState]):
     def __init__(
         self,
@@ -597,11 +611,12 @@ class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, N
         self._expr(expr.operand)
         return self._top(expr.bits)
 
+    _handle_unop_AbsF = _handle_unop_Abs
+
     _handle_unop_Reference = _handle_unop_Default
     _handle_unop_Ctz = _handle_unop_Default
     _handle_unop_Dereference = _handle_unop_Default
     _handle_unop_GetMSBs = _handle_unop_Default
-    _handle_unop_unpack = _handle_unop_Default
     _handle_unop_Sqrt = _handle_unop_Default
     _handle_unop_RSqrtEst = _handle_unop_Default
 
@@ -622,7 +637,10 @@ class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, N
         if conc_offset is None:
             return self._top(expr.bits)
 
-        return base.extract(conc_offset, expr.offset.size, archinfo.Endness.BE)
+        start = _msb_byte_offset(expr.endness, expr.base.bits, conc_offset, expr.bits)
+        if start is None:
+            return self._top(expr.bits)
+        return base.extract(start, expr.bits // 8, archinfo.Endness.BE)
 
     def _handle_expr_Insert(self, expr: ailment.expression.Insert):
         base = self._expr(expr.base)
@@ -636,15 +654,26 @@ class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, N
         if conc_offset is None:
             return self._top(expr.bits)
 
-        return (
-            base.extract(0, conc_offset, archinfo.Endness.BE)
-            .concat(value)
-            .concat(
-                base.extract(
-                    conc_offset + expr.offset.size, len(base) // 8 - conc_offset - expr.offset.size, archinfo.Endness.BE
-                )
-            )
-        )
+        start = _msb_byte_offset(expr.endness, expr.bits, conc_offset, expr.value.bits)
+        if start is None:
+            return self._top(expr.bits)
+        one_base, one_value = base.one_value(), value.one_value()
+        if one_base is not None and one_value is not None and len(one_base) == expr.bits:
+            low = expr.bits - start * 8 - expr.value.bits
+            parts = []
+            if start:
+                parts.append(one_base[expr.bits - 1 : expr.bits - start * 8])
+            parts.append(one_value)
+            if low:
+                parts.append(one_base[low - 1 : 0])
+            return MultiValues(claripy.Concat(*parts) if len(parts) > 1 else parts[0])
+        # We concatenate the bytes above the value, the value, and the bytes below the value
+        end = start + expr.value.bits // 8
+        result = base.extract(0, start, archinfo.Endness.BE) if start else MultiValues(claripy.BVV(b""))
+        result = result.concat(value)
+        if end < expr.bits // 8:
+            result = result.concat(base.extract(end, expr.bits // 8 - end, archinfo.Endness.BE))
+        return result
 
     @ail_unop_handler
     def _handle_unop_Not(self, expr) -> MultiValues:
@@ -661,14 +690,16 @@ class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, N
     def _handle_unop_Neg(self, expr) -> MultiValues:
         operand: MultiValues = self._expr(expr.operand)
         bits = expr.bits
-        if expr.floating_point:
-            return self._fp_op(bits, operator.neg, operand)
 
         operand_v = operand.one_value()
 
         if operand_v is not None and operand_v.concrete:
             return MultiValues(-operand_v)  # pylint:disable=invalid-unary-operand-type
         return MultiValues(self.state.top(bits))
+
+    @ail_unop_handler
+    def _handle_unop_NegF(self, expr) -> MultiValues:
+        return self._fp_op(expr.bits, operator.neg, self._expr(expr.operand))
 
     @ail_unop_handler
     def _handle_unop_BitwiseNeg(self, expr) -> MultiValues:
@@ -685,8 +716,6 @@ class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, N
     def _handle_binop_Add(self, expr) -> MultiValues:
         expr0, expr1 = self._expr(expr.operands[0]), self._expr(expr.operands[1])
         bits = expr.bits
-        if expr.floating_point:
-            return self._fp_op(bits, operator.add, expr0, expr1)
 
         r: MultiValues | None = None
         expr0_v = expr0.one_value()
@@ -722,8 +751,6 @@ class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, N
     def _handle_binop_Sub(self, expr) -> MultiValues:
         expr0, expr1 = self._expr(expr.operands[0]), self._expr(expr.operands[1])
         bits = expr.bits
-        if expr.floating_point:
-            return self._fp_op(bits, operator.sub, expr0, expr1)
 
         r: MultiValues | None = None
         expr0_v = expr0.one_value()
@@ -755,6 +782,21 @@ class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, N
         return r
 
     @ail_binop_handler
+    def _handle_binop_AddF(self, expr) -> MultiValues:
+        expr0, expr1 = self._expr(expr.operands[0]), self._expr(expr.operands[1])
+        return self._fp_op(expr.bits, operator.add, expr0, expr1)
+
+    @ail_binop_handler
+    def _handle_binop_SubF(self, expr) -> MultiValues:
+        expr0, expr1 = self._expr(expr.operands[0]), self._expr(expr.operands[1])
+        return self._fp_op(expr.bits, operator.sub, expr0, expr1)
+
+    @ail_binop_handler
+    def _handle_binop_MulF(self, expr) -> MultiValues:
+        expr0, expr1 = self._expr(expr.operands[0]), self._expr(expr.operands[1])
+        return self._fp_op(expr.bits, operator.mul, expr0, expr1)
+
+    @ail_binop_handler
     def _handle_binop_Default(self, expr) -> MultiValues:
         arg0, arg1 = expr.operands
 
@@ -769,11 +811,8 @@ class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, N
     _handle_binop_MulV = _handle_binop_Default
     _handle_binop_MulHiV = _handle_binop_Default
     _handle_binop_Mod = _handle_binop_Default
-    _handle_binop_AddF = _handle_binop_Default
     _handle_binop_DivF = _handle_binop_Default
     _handle_binop_DivV = _handle_binop_Default
-    _handle_binop_MulF = _handle_binop_Default
-    _handle_binop_SubF = _handle_binop_Default
     _handle_binop_SubV = _handle_binop_Default
     _handle_binop_InterleaveLOV = _handle_binop_Default
     _handle_binop_InterleaveHIV = _handle_binop_Default
@@ -781,6 +820,8 @@ class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, N
     _handle_binop_CasCmpNE = _handle_binop_Default
     _handle_binop_SarNV = _handle_binop_Default
     _handle_binop_ShrNV = _handle_binop_Default
+    _handle_binop_RolNV = _handle_binop_Default
+    _handle_binop_RorNV = _handle_binop_Default
     _handle_binop_ShlNV = _handle_binop_Default
     _handle_binop_CmpEQV = _handle_binop_Default
     _handle_binop_CmpNEV = _handle_binop_Default
@@ -802,8 +843,6 @@ class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, N
         expr0 = self._expr(expr.operands[0])
         expr1 = self._expr(expr.operands[1])
         bits = expr.bits
-        if expr.floating_point:
-            return self._fp_op(bits, operator.mul, expr0, expr1)
 
         expr0_v = expr0.one_value()
         expr1_v = expr1.one_value()

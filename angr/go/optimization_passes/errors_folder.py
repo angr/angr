@@ -18,7 +18,17 @@ from collections import OrderedDict
 from typing import TYPE_CHECKING, cast
 
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Call, Const, Expression, Phi, StringLiteral, Struct, VirtualVariable
+from angr.ailment.expression import (
+    BinaryOp,
+    BinaryOpKind,
+    Call,
+    Const,
+    Expression,
+    Phi,
+    StringLiteral,
+    Struct,
+    VirtualVariable,
+)
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label, Statement, Store
 from angr.go.analyses.block_scan import allocator
 
@@ -114,7 +124,7 @@ class ErrorsFolder:
         """(nil arm, non-nil arm) of ``if err.tab == nil``."""
         cond_jump = cast(ConditionalJump, check.statements[-1])  # see _nil_check_block
         cond = cond_jump.condition
-        if not (isinstance(cond, BinaryOp) and cond.op in ("CmpEQ", "CmpNE")):
+        if not (isinstance(cond, BinaryOp) and cond.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)):
             return None
         a, b = cond.operands
         if isinstance(a, Const):
@@ -131,7 +141,7 @@ class ErrorsFolder:
         f = self.p._block_by_addr_and_idx.get((cond_jump.false_target.value_int, cond_jump.false_target_idx))
         if t is None or f is None or t is f:
             return None
-        return (t, f) if cond.op == "CmpEQ" else (f, t)
+        return (t, f) if cond.op == BinaryOpKind.CmpEQ else (f, t)
 
     def _fallback_chain(self, start: Block, join: Block) -> tuple[list[Block], Block | None] | None:
         """
@@ -217,7 +227,7 @@ class ErrorsFolder:
     def _offset_from(addr, base: VirtualVariable) -> int | None:
         if isinstance(addr, VirtualVariable):
             return 0 if addr.varid == base.varid else None
-        if isinstance(addr, BinaryOp) and addr.op == "Add":
+        if isinstance(addr, BinaryOp) and addr.op == BinaryOpKind.Add:
             x, k = addr.operands
             if isinstance(x, Const):
                 x, k = k, x

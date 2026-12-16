@@ -2,7 +2,18 @@ from __future__ import annotations
 
 import archinfo
 
-from angr.ailment.expression import BinaryOp, Const, Convert, Expression, Extract, Insert, Reinterpret, UnaryOp
+from angr.ailment.expression import (
+    FLOAT_OPS,
+    BinaryOp,
+    BinaryOpKind,
+    Const,
+    Convert,
+    Expression,
+    Extract,
+    Insert,
+    Reinterpret,
+    UnaryOp,
+)
 
 from .base import PeepholeOptimizationExprBase
 
@@ -37,7 +48,7 @@ def _visibly_fp(expr: Expression) -> bool:
     if isinstance(expr, Const):
         return isinstance(expr.value, float)
     if isinstance(expr, (BinaryOp, UnaryOp)):
-        return expr.floating_point
+        return expr.op in FLOAT_OPS
     if isinstance(expr, Convert):
         return expr.to_type == Convert.TYPE_FP
     if isinstance(expr, Reinterpret):
@@ -60,6 +71,7 @@ class SimplifyMaskedInsert(PeepholeOptimizationExprBase):
 
     NAME = "Simplify masked reads of Insert"
     expr_classes = (BinaryOp, Extract, Convert)
+    expr_ops = (BinaryOpKind.And,)
 
     def optimize(self, expr: BinaryOp | Extract | Convert, **kwargs):
         if isinstance(expr, BinaryOp):
@@ -69,13 +81,13 @@ class SimplifyMaskedInsert(PeepholeOptimizationExprBase):
         return self._optimize_convert(expr)
 
     def _optimize_and(self, expr: BinaryOp) -> Expression | None:
-        if expr.op != "And" or expr.floating_point or expr.vector_count:
+        if expr.op != BinaryOpKind.And or expr.vector_count:
             return None
         mask = (1 << expr.bits) - 1
         inner: Expression = expr
         while (
             isinstance(inner, BinaryOp)
-            and inner.op == "And"
+            and inner.op == BinaryOpKind.And
             and inner.bits == expr.bits
             and isinstance(inner.operands[1], Const)
             and isinstance(inner.operands[1].value, int)
@@ -97,7 +109,7 @@ class SimplifyMaskedInsert(PeepholeOptimizationExprBase):
             if shift:
                 part = BinaryOp(
                     self.manager.next_atom(),
-                    "Shl",
+                    BinaryOpKind.Shl,
                     [part, Const(self.manager.next_atom(), shift, 8)],
                     False,
                     bits=expr.bits,
@@ -109,7 +121,7 @@ class SimplifyMaskedInsert(PeepholeOptimizationExprBase):
             return None
         return BinaryOp(
             expr.idx,
-            "And",
+            BinaryOpKind.And,
             [part, Const(self.manager.next_atom(), mask, expr.bits)],
             False,
             bits=expr.bits,

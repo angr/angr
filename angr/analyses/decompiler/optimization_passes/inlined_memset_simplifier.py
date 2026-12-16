@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any, Literal
 
-from angr.ailment.expression import BinaryOp, Call, Const, StackBaseOffset, VirtualVariable
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, StackBaseOffset, VirtualVariable
 from angr.ailment.statement import Assignment, SideEffectStatement, Statement, Store
 from angr.ailment.utils import is_none_or_likeable
 from angr.analyses.decompiler.variable_map import variable_map_of
@@ -122,7 +122,7 @@ class InlinedMemsetSimplifier(OptimizationPass):
                         case "heap":
                             base_expr = BinaryOp(
                                 self.manager.next_atom(),
-                                "Add",
+                                BinaryOpKind.Add,
                                 [
                                     candidate.base,
                                     Const(self.manager.next_atom(), candidate.offset, self.project.arch.bits),
@@ -184,11 +184,11 @@ class InlinedMemsetSimplifier(OptimizationPass):
                 return ConstAssignmentInfo("stack", None, stmt.addr.offset, stmt.data.value_int, stmt.data.bits)
             if isinstance(stmt.addr, Const):
                 return ConstAssignmentInfo("global", stmt.addr.value_int, 0, stmt.data.value_int, stmt.data.bits)
-            if isinstance(stmt.addr, BinaryOp) and stmt.addr.op in {"Add", "Sub"}:
+            if isinstance(stmt.addr, BinaryOp) and stmt.addr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}:
                 base = stmt.addr.operands[0]
                 offset_expr = stmt.addr.operands[1]
                 if isinstance(offset_expr, Const):
-                    offset = offset_expr.value_int if stmt.addr.op == "Add" else -offset_expr.value_int
+                    offset = offset_expr.value_int if stmt.addr.op == BinaryOpKind.Add else -offset_expr.value_int
                     return ConstAssignmentInfo("heap", base, offset, stmt.data.value_int, stmt.data.bits)
             else:
                 base = stmt.addr

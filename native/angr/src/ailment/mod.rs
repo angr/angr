@@ -16,15 +16,18 @@ pub mod const_value;
 pub mod convert_vex;
 pub mod enums;
 pub mod manager;
+pub mod ops;
+pub mod replace_and_build;
+pub mod spropagator;
 pub mod ssa;
 pub mod stmt_list;
 pub mod tags;
 pub mod vex_ffi;
+pub mod vex_lift;
 pub mod vexop;
 pub mod vexop_names;
 
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyModule};
@@ -69,6 +72,8 @@ pub fn ailment(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<enums::RoundingMode>()?;
     m.add_class::<enums::ExpressionKind>()?;
     m.add_class::<enums::StatementKind>()?;
+    m.add_class::<ops::AilUnaryOp>()?;
+    m.add_class::<ops::AilBinaryOp>()?;
 
     // Fat-enum pyclasses. ``Expression`` wraps the ``AilExpression``
     // sum, ``Statement`` wraps the ``AilStatement`` sum. Per-variant
@@ -83,7 +88,11 @@ pub fn ailment(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ssa::collect_uses_defs, m)?)?;
     m.add_function(wrap_pyfunction!(ssa::block_defuse_is_cached, m)?)?;
     m.add_function(wrap_pyfunction!(ssa::block_tmp_defs_uses, m)?)?;
+    m.add_function(wrap_pyfunction!(ssa::block_has_ccalls, m)?)?;
+    m.add_function(wrap_pyfunction!(ssa::block_has_dirty_or_reinterpret, m)?)?;
     m.add_class::<ssa::UsesDefs>()?;
+    m.add_function(wrap_pyfunction!(spropagator::spropagator_run, m)?)?;
+    m.add_function(wrap_pyfunction!(replace_and_build::replace_and_build, m)?)?;
 
     // Manager.
     m.add_class::<manager::Manager>()?;
@@ -166,10 +175,10 @@ impl CmpMode {
 }
 
 // ---------------------------------------------------------------------------
-// Cross-module hashing utilities: the ``CachedHash`` slot used by the
-// ``ExprHeader`` / ``StmtHeader`` structs in ``ail_expr`` / ``ail_stmt``,
-// and the ``hash_of`` entry point that turns a ``Hash`` impl into the
-// ``i64`` Python's hash slot expects.
+// Cross-module hashing utilities: the ``hash_of`` entry point that turns
+// a ``Hash`` impl into the ``i64`` Python's hash slot expects. Nodes cache
+// the result in a ``cached_hash: OnceLock<i64>`` slot that is reset
+// (``take``) whenever the node is mutated.
 // ---------------------------------------------------------------------------
 
 /// Hash a value through its [`Hash`] impl and return the ``i64`` Python
@@ -180,11 +189,10 @@ impl CmpMode {
 ///
 /// - **Process-independent** -- for a given build, the same AIL node
 ///   hashes to the same value in every process, so hashes can be
-///   compared across e.g. multiprocessing workers. (Cached hashes --
-///   see [`CachedHash`] -- must in particular stay valid until the
-///   instance is mutated.) It is **not** required to be stable across
-///   builds: the value is never serialized, so a rebuild is free to
-///   change it.
+///   compared across e.g. multiprocessing workers. (Cached hashes must in
+///   particular stay valid until the instance is mutated.) It is **not**
+///   required to be stable across builds: the value is never serialized,
+///   so a rebuild is free to change it.
 /// - **Well-distributed** -- Python uses the result as a dict / set
 ///   key on every visit.
 /// - **Cheap to compute** -- decompiles hash millions of AIL nodes.
@@ -200,56 +208,6 @@ pub fn hash_of<T: Hash + ?Sized>(v: &T) -> i64 {
     let mut h = FxHasher::default();
     v.hash(&mut h);
     h.finish() as i64
-}
-
-/// Cached hash slot: an `i64` payload plus a separate presence flag.
-///
-/// The flag means the full `i64` range is a valid cached hash -- no value
-/// is reserved as an "unset" sentinel. (The previous implementation used
-/// `i64::MIN` as the sentinel and silently remapped a real hash of
-/// `i64::MIN` to `i64::MIN + 1`, colliding with the genuine hash of
-/// `i64::MIN + 1`.)
-#[derive(Debug, Default)]
-pub struct CachedHash {
-    hash: AtomicI64,
-    present: AtomicBool,
-}
-
-impl CachedHash {
-    pub fn new() -> Self {
-        Self {
-            hash: AtomicI64::new(0),
-            present: AtomicBool::new(false),
-        }
-    }
-
-    pub fn get(&self) -> Option<i64> {
-        // ``Acquire`` on the flag pairs with the ``Release`` in ``set`` so
-        // a reader that observes ``present`` also sees the hash write.
-        if self.present.load(Ordering::Acquire) {
-            Some(self.hash.load(Ordering::Relaxed))
-        } else {
-            None
-        }
-    }
-
-    pub fn set(&self, v: i64) {
-        self.hash.store(v, Ordering::Relaxed);
-        self.present.store(true, Ordering::Release);
-    }
-
-    pub fn clear(&self) {
-        self.present.store(false, Ordering::Release);
-    }
-}
-
-impl Clone for CachedHash {
-    fn clone(&self) -> Self {
-        Self {
-            hash: AtomicI64::new(self.hash.load(Ordering::Relaxed)),
-            present: AtomicBool::new(self.present.load(Ordering::Relaxed)),
-        }
-    }
 }
 
 // Convert an integer to a signed integer of a given bit width, wrapping as necessary.
@@ -271,11 +229,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unset_by_default() {
-        assert_eq!(CachedHash::new().get(), None);
-    }
-
-    #[test]
     fn to_signed_i_wraps_to_bit_width() {
         // Unsigned two's-complement forms normalize to negative values.
         assert_eq!(to_signed_i((1i128 << 64) - 8, 64), -8);
@@ -293,33 +246,5 @@ mod tests {
         assert_eq!(to_signed_i(-(1i128 << 32), 32), 0);
         assert_eq!(to_signed_i(-(1i128 << 32) - 8, 32), -8);
         assert_eq!(to_signed_i((1i128 << 33) + 8, 32), 8);
-    }
-
-    #[test]
-    fn every_i64_round_trips() {
-        // The full i64 range is storable, including the values the old
-        // i64::MIN-sentinel scheme corrupted.
-        for v in [0i64, 1, -1, i64::MAX, i64::MIN, i64::MIN + 1] {
-            let c = CachedHash::new();
-            c.set(v);
-            assert_eq!(c.get(), Some(v), "value {v} did not round-trip");
-        }
-    }
-
-    #[test]
-    fn clear_resets_presence() {
-        let c = CachedHash::new();
-        c.set(i64::MIN);
-        assert_eq!(c.get(), Some(i64::MIN));
-        c.clear();
-        assert_eq!(c.get(), None);
-    }
-
-    #[test]
-    fn clone_preserves_state() {
-        let set = CachedHash::new();
-        set.set(i64::MIN);
-        assert_eq!(set.clone().get(), Some(i64::MIN));
-        assert_eq!(CachedHash::new().clone().get(), None);
     }
 }

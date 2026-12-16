@@ -5,6 +5,7 @@ import logging
 
 from angr import ailment
 from angr.engines.light import SimEngineLightAIL, ail_binop_handler, ail_unop_handler
+from angr.rustylib.ailment import BinaryOpKind
 from angr.utils.ail import is_scalar_int_convert, same_statements
 
 _l = logging.getLogger(name=__name__)
@@ -221,7 +222,9 @@ class SimplifierAILEngine(
         operand_1 = self._expr(expr.operands[1])
 
         if (operand_0, operand_1) != (expr.operands[0], expr.operands[1]):
-            return ailment.expression.BinaryOp(expr.idx, "Mul", [operand_0, operand_1], expr.signed, **expr.tags)
+            return ailment.expression.BinaryOp(
+                expr.idx, ailment.expression.BinaryOpKind.Mul, [operand_0, operand_1], expr.signed, **expr.tags
+            )
         return expr
 
     @ail_binop_handler
@@ -230,7 +233,9 @@ class SimplifierAILEngine(
         operand_1 = self._expr(expr.operands[1])
 
         if (operand_0, operand_1) != (expr.operands[0], expr.operands[1]):
-            return ailment.expression.BinaryOp(expr.idx, "Mull", [operand_0, operand_1], expr.signed, **expr.tags)
+            return ailment.expression.BinaryOp(
+                expr.idx, ailment.expression.BinaryOpKind.Mull, [operand_0, operand_1], expr.signed, **expr.tags
+            )
         return expr
 
     def _handle_expr_Convert(self, expr):
@@ -286,12 +291,12 @@ class SimplifierAILEngine(
             and isinstance(operand_expr, ailment.expression.BinaryOp)
             and operand_expr.op
             in {
-                "Mul",
-                "Shl",
-                "Div",
-                "Mod",
-                "Add",
-                "Sub",
+                BinaryOpKind.Mul,
+                BinaryOpKind.Shl,
+                BinaryOpKind.Div,
+                BinaryOpKind.Mod,
+                BinaryOpKind.Add,
+                BinaryOpKind.Sub,
             }
         ):
             if isinstance(operand_expr.operands[1], ailment.expression.Const):
@@ -339,7 +344,7 @@ class SimplifierAILEngine(
                     operand_expr.idx,
                     operand_expr.op,
                     [operand_expr.operands[0].operand, operand_expr.operands[1].operand],
-                    expr.is_signed,
+                    expr.is_signed and operand_expr.op in {BinaryOpKind.Div, BinaryOpKind.Mod},
                     **operand_expr.tags,
                 )
 
@@ -425,7 +430,6 @@ class SimplifierAILEngine(
     _handle_unop_Clz = _handle_unop_Default
     _handle_unop_Ctz = _handle_unop_Default
     _handle_unop_GetMSBs = _handle_unop_Default
-    _handle_unop_unpack = _handle_unop_Default
     _handle_unop_Sqrt = _handle_unop_Default
     _handle_unop_RSqrtEst = _handle_unop_Default
 
@@ -440,7 +444,6 @@ class SimplifierAILEngine(
                 (lhs, rhs),
                 expr.signed,
                 bits=expr.bits,
-                floating_point=expr.floating_point,
                 rounding_mode=expr.rounding_mode,
                 vector_count=expr.vector_count,
                 vector_size=expr.vector_size,
@@ -531,6 +534,8 @@ class SimplifierAILEngine(
     _handle_binop_SarNV = _handle_binop_Default
 
     _handle_binop_ShrNV = _handle_binop_Default
+    _handle_binop_RolNV = _handle_binop_Default
+    _handle_binop_RorNV = _handle_binop_Default
 
     _handle_binop_ShlNV = _handle_binop_Default
 

@@ -11,7 +11,7 @@ import networkx
 
 import angr
 from angr.ailment import Block
-from angr.ailment.expression import BinaryOp, Const, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, VirtualVariable, VirtualVariableCategory
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, Return
 from angr.analyses.decompiler.known_patterns import KnownPattern, KnownPatternFinder, PAny, PBinOp, PChoice, PConst
@@ -24,33 +24,37 @@ test_location = os.path.join(bin_location, "tests")
 def _mul_pattern(name, const=None):
     operand = PAny() if const is None else PConst(values=frozenset({const}))
     return KnownPattern(
-        name=name, display_name=name, call_name=name, pattern=PBinOp("Mul", (PAny(), operand)), params=()
+        name=name, display_name=name, call_name=name, pattern=PBinOp(BinaryOpKind.Mul, (PAny(), operand)), params=()
     )
 
 
 class TestIndexKeys(unittest.TestCase):
     def test_a_constant_operand_becomes_part_of_the_key(self):
-        keys = pattern_index_keys(PBinOp("Mul", (PAny(), PConst(values=frozenset({3, 5})))))
-        assert keys == [("BinaryOp", "Mul", 3), ("BinaryOp", "Mul", 5)]
-        assert pattern_index_keys(PBinOp("Mul", (PAny(), PConst(value=7)))) == [("BinaryOp", "Mul", 7)]
+        keys = pattern_index_keys(PBinOp(BinaryOpKind.Mul, (PAny(), PConst(values=frozenset({3, 5})))))
+        assert keys == [("BinaryOp", BinaryOpKind.Mul, 3), ("BinaryOp", BinaryOpKind.Mul, 5)]
+        assert pattern_index_keys(PBinOp(BinaryOpKind.Mul, (PAny(), PConst(value=7)))) == [
+            ("BinaryOp", BinaryOpKind.Mul, 7)
+        ]
 
     def test_operator_sets_expand_instead_of_collapsing(self):
-        keys = pattern_index_keys(PBinOp(frozenset({"Shr", "Sar"}), (PAny(), PAny())))
-        assert keys == [("BinaryOp", "Sar", None), ("BinaryOp", "Shr", None)]
+        keys = pattern_index_keys(PBinOp(frozenset({BinaryOpKind.Shr, BinaryOpKind.Sar}), (PAny(), PAny())))
+        assert keys == [("BinaryOp", BinaryOpKind.Sar, None), ("BinaryOp", BinaryOpKind.Shr, None)]
 
     def test_a_choice_is_the_union_of_its_alternatives(self):
-        node = PChoice(PBinOp("Add", (PAny(), PAny())), PBinOp("Sub", (PAny(), PConst(value=1))))
-        assert pattern_index_keys(node) == [("BinaryOp", "Add", None), ("BinaryOp", "Sub", 1)]
-        assert pattern_index_keys(PChoice(PAny(), PBinOp("Add", (PAny(), PAny())))) is None
+        node = PChoice(PBinOp(BinaryOpKind.Add, (PAny(), PAny())), PBinOp(BinaryOpKind.Sub, (PAny(), PConst(value=1))))
+        assert pattern_index_keys(node) == [("BinaryOp", BinaryOpKind.Add, None), ("BinaryOp", BinaryOpKind.Sub, 1)]
+        assert pattern_index_keys(PChoice(PAny(), PBinOp(BinaryOpKind.Add, (PAny(), PAny())))) is None
 
     def test_a_predicate_constant_stays_unindexed(self):
-        keys = pattern_index_keys(PBinOp("Mul", (PAny(), PConst(pred=lambda v: v > 0))))
-        assert keys == [("BinaryOp", "Mul", None)], "a predicate cannot be enumerated, so the op alone is the key"
+        keys = pattern_index_keys(PBinOp(BinaryOpKind.Mul, (PAny(), PConst(pred=lambda v: v > 0))))
+        assert keys == [("BinaryOp", BinaryOpKind.Mul, None)], (
+            "a predicate cannot be enumerated, so the op alone is the key"
+        )
 
     def test_literal_operands_of_an_expression(self):
         manager = Manager()
         x = VirtualVariable(manager.next_atom(), 1, 64, VirtualVariableCategory.REGISTER, oident=16)
-        expr = BinaryOp(manager.next_atom(), "Mul", [x, Const(manager.next_atom(), 9, 64)], False)
+        expr = BinaryOp(manager.next_atom(), BinaryOpKind.Mul, [x, Const(manager.next_atom(), 9, 64)], False)
         assert expr_const_operands(expr) == (9,)
         assert expr_const_operands(x) == ()
 
@@ -72,7 +76,9 @@ class TestFinderIndex(unittest.TestCase):
             x = VirtualVariable(manager.next_atom(), 10 + i, 64, VirtualVariableCategory.REGISTER, oident=16)
             y = VirtualVariable(manager.next_atom(), 1000 + i, 64, VirtualVariableCategory.REGISTER, oident=24)
             # multiplies by a constant no pattern asks for
-            mul = BinaryOp(manager.next_atom(), "Mul", [x, Const(manager.next_atom(), 0x7777 + i, 64)], False)
+            mul = BinaryOp(
+                manager.next_atom(), BinaryOpKind.Mul, [x, Const(manager.next_atom(), 0x7777 + i, 64)], False
+            )
             stmts.append(Assignment(manager.next_atom(), y, mul))
         stmts.append(Return(manager.next_atom(), []))
         block = Block(self.func.addr, 1, statements=stmts)

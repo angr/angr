@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 
 import archinfo
 
-from angr.ailment.expression import VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import BinaryOpKind, UnaryOpKind, VirtualVariable, VirtualVariableCategory
 
 from .context import INTEL
 from .dsl import PBinOp, PChoice, PConst, PConv, PExtract, PReinterpret, PUnaryOp, PVVar
@@ -88,19 +88,19 @@ def _clear_sign(cap: str, mask: int) -> PBinOp:
     virtual variable rather than PAny: a call argument must bind a vvar, so
     matching a computed operand (``fabs(a - b)``) would only produce a match
     that cannot be outlined, silently consuming the site."""
-    return PBinOp("And", (_sse_operand(cap), _scalar_mask(mask)), commutative=True)
+    return PBinOp(BinaryOpKind.And, (_sse_operand(cap), _scalar_mask(mask)), commutative=True)
 
 
 def _unordered(x, y) -> PBinOp:
     """``((CmpF(x, y) & 69) >> 2) & 1``: the x86 ``ucomis[sd]`` result with the
     parity flag (unordered) extracted; 69 == ZF|PF|CF."""
     return PBinOp(
-        "And",
+        BinaryOpKind.And,
         (
             PBinOp(
-                "Shr",
+                BinaryOpKind.Shr,
                 (
-                    PBinOp("And", (PBinOp("CmpF", (x, y)), PConst(69)), commutative=True),
+                    PBinOp(BinaryOpKind.And, (PBinOp(BinaryOpKind.CmpF, (x, y)), PConst(69)), commutative=True),
                     PConst(2),
                 ),
             ),
@@ -144,8 +144,8 @@ def _flip_sign(cap: str, sign: int) -> PChoice:
     code, so the narrowed arm is only accepted for an operand that lives in a
     vector register (see ``_narrowed_in_vector_reg``)."""
     return PChoice(
-        PBinOp("Xor", (_sse_operand(cap), PConst(sign, bits=128)), commutative=True),
-        PBinOp("Xor", (PVVar(cap), _scalar_mask(sign)), commutative=True, name="narrowed"),
+        PBinOp(BinaryOpKind.Xor, (_sse_operand(cap), PConst(sign, bits=128)), commutative=True),
+        PBinOp(BinaryOpKind.Xor, (PVVar(cap), _scalar_mask(sign)), commutative=True, name="narrowed"),
     )
 
 
@@ -193,14 +193,14 @@ def _build_fnegf(ctx: PatternContext) -> KnownPattern:
 def _copysign_pattern(sign: int) -> PBinOp:
     """``(~signmask & x) | (signmask & y)``: andnpd / andpd / orpd."""
     return PBinOp(
-        "Or",
+        BinaryOpKind.Or,
         (
             PBinOp(
-                "And",
-                (PUnaryOp("BitwiseNeg", PConst(sign, bits=128)), _sse_operand("x")),
+                BinaryOpKind.And,
+                (PUnaryOp(UnaryOpKind.BitwiseNeg, PConst(sign, bits=128)), _sse_operand("x")),
                 commutative=True,
             ),
-            PBinOp("And", (PConst(sign, bits=128), _sse_operand("y")), commutative=True),
+            PBinOp(BinaryOpKind.And, (PConst(sign, bits=128), _sse_operand("y")), commutative=True),
         ),
         commutative=False,
     )
@@ -237,8 +237,8 @@ def _build_isnan(_ctx: PatternContext) -> KnownPattern:
         call_name="isnan",
         pattern=PChoice(
             _unordered(_cmpf_operand("x", 64), _cmpf_operand("x", 64)),
-            PBinOp("CmpLT", (PConst(INF64), _clear_sign("x", ABS64))),
-            PBinOp("CmpGT", (_clear_sign("x", ABS64), PConst(INF64))),
+            PBinOp(BinaryOpKind.CmpLT, (PConst(INF64), _clear_sign("x", ABS64))),
+            PBinOp(BinaryOpKind.CmpGT, (_clear_sign("x", ABS64), PConst(INF64))),
         ),
         params=(PatternParam("x", type="double"),),
         returnty="int",
@@ -272,7 +272,7 @@ def _build_isinf(_ctx: PatternContext) -> KnownPattern:
         name="libm_isinf",
         display_name="isinf",
         call_name="isinf",
-        pattern=PBinOp("CmpEQ", (_clear_sign("x", ABS64), PConst(INF64)), commutative=True),
+        pattern=PBinOp(BinaryOpKind.CmpEQ, (_clear_sign("x", ABS64), PConst(INF64)), commutative=True),
         params=(PatternParam("x", type="double"),),
         returnty="int",
     )

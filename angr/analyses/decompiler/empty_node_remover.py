@@ -60,6 +60,8 @@ class EmptyNodeRemover:
         }
         self._walker = SequenceWalker(handlers=handlers)
         r = self._walker.walk(self.root)
+        # We drop the walker, whose handlers reference this object, to avoid a reference cycle
+        del self._walker
         if r is None:
             self.result = SequenceNode(node.addr, nodes=[])
         else:

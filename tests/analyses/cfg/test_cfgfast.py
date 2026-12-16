@@ -691,6 +691,36 @@ class TestCfgfast(unittest.TestCase):
     # CFG with patches
     #
 
+    def test_constant_resolver_cache_is_discarded(self):
+        path = os.path.join(test_location, "x86_64", "fauxware")
+        proj = angr.Project(path, auto_load_libs=False)
+        propagations = proj.kb.propagations
+
+        cached_func_addrs: set[int] = set()
+        discarded_func_addrs: set[int] = set()
+        update = propagations.update
+        discard = propagations.discard
+
+        def record_update(prop_key, model):
+            if prop_key[0] == "FCP":
+                cached_func_addrs.add(prop_key[1])
+            update(prop_key, model)
+
+        def record_discard(prop_key):
+            if prop_key[0] == "FCP" and propagations.exists(prop_key):
+                discarded_func_addrs.add(prop_key[1])
+            discard(prop_key)
+
+        propagations.update = record_update
+        propagations.discard = record_discard
+        proj.analyses.CFGFast()
+
+        assert cached_func_addrs
+        # the cached result of each function is discarded when the function is completed
+        assert discarded_func_addrs == cached_func_addrs
+        for func_addr in cached_func_addrs:
+            assert not propagations.exists(("FCP", func_addr))
+
     def test_unresolvable_targets(self):
         path = os.path.join(test_location, "cgc", "CADET_00002")
         proj = angr.Project(path, auto_load_libs=False)
@@ -1231,6 +1261,26 @@ class TestCfgfast(unittest.TestCase):
         cfg = proj.analyses.CFGFast(normalize=True, data_references=False, show_progressbar=False)
         assert len(cfg.kb.functions) == 0
         assert cfg.graph.number_of_nodes() == 0
+
+    def test_spin_wait_hint_falls_through(self):
+        # Go's runtime.procyield spins on x86 `pause` and ARM `yield`, each of which ends a VEX block with Ijk_Yield.
+        # The loop after the hint must stay in procyield instead of becoming a function of its own.
+        for arch, binary in (("x86_64", "langdetect_go"), ("aarch64", os.path.join("go", "go1.22.5", "basics"))):
+            with self.subTest(arch=arch):
+                proj = angr.Project(os.path.join(test_location, arch, binary), auto_load_libs=False)
+                symbol = proj.loader.find_symbol("runtime.procyield.abi0")
+                assert symbol is not None
+                start = symbol.rebased_addr
+                hint_block = proj.factory.block(start)
+                assert hint_block.vex.jumpkind == "Ijk_Yield"
+                after_hint = hint_block.addr + hint_block.size
+
+                cfg = proj.analyses.CFGFast(regions=[(start, start + symbol.size)], normalize=True)
+
+                assert not cfg.kb.functions.contains_addr(after_hint)
+                func = cfg.kb.functions[start]
+                assert after_hint in func.block_addrs_set
+                assert func.ret_sites
 
 
 if __name__ == "__main__":

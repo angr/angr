@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import struct
 
-from angr.ailment.expression import BinaryOp, Const, Convert
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert
 
 from .base import PeepholeOptimizationExprBase
 
-_BITWISE_OPS = frozenset({"And", "Or", "Xor", "Shl", "Shr", "Sar"})
+_BITWISE_OPS = frozenset(
+    {BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.Xor, BinaryOpKind.Shl, BinaryOpKind.Shr, BinaryOpKind.Sar}
+)
 
 
 def _float_const_bits(const: Const) -> int | None:
@@ -30,6 +32,7 @@ class FloatConstBits(PeepholeOptimizationExprBase):
 
     NAME = "Replace floating-point constants under bitwise operations with their bit patterns"
     expr_classes = (BinaryOp, Convert)
+    expr_ops = tuple(_BITWISE_OPS)
 
     def optimize(self, expr: BinaryOp | Convert, **kwargs):
         if isinstance(expr, Convert):
@@ -72,7 +75,6 @@ class FloatConstBits(PeepholeOptimizationExprBase):
             operands,
             expr.signed,
             bits=expr.bits,
-            floating_point=expr.floating_point,
             rounding_mode=expr.rounding_mode,
             vector_count=expr.vector_count,
             vector_size=expr.vector_size,

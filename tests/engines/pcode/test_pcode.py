@@ -133,8 +133,8 @@ class TestPcodeEngine(TestCase):
         # verify that the corresponding node in function.graph also has outgoing edges.
         # A node with successors in cfg.graph but none in function.graph indicates
         # the bug where CALLLESS converts Ijk_Call to Ijk_Ret, causing
-        # _update_function_transition_graph to invoke _add_return_from instead of
-        # _add_fakeret_to, leaving call blocks disconnected in function.graph.
+        # _update_function_transition_graph to invoke add_return_from instead of
+        # add_fakeret_to, leaving call blocks disconnected in function.graph.
         for cfg_node in cfg.graph.nodes():
             cfg_out = cfg.graph.out_degree(cfg_node)
             if cfg_out == 0:

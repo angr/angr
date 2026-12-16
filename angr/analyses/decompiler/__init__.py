@@ -8,7 +8,7 @@ from .callsite_maker import CallSiteMaker
 from .clinic import Clinic, ClinicMode
 from .decompilation_cache import DecompilationCache
 from .decompilation_options import options, options_by_category
-from .decompiler import Decompiler
+from .decompiler import DecompilationStage, Decompiler
 from .dephication import GraphDephication, SeqNodeDephication
 from .known_patterns import KnownPattern, KnownPatternFinder, KnownPatternMatch
 from .presets import DECOMPILATION_PRESETS
@@ -33,6 +33,7 @@ __all__ = (
     "Clinic",
     "ClinicMode",
     "DecompilationCache",
+    "DecompilationStage",
     "DecompilationStatus",
     "Decompiler",
     "FunctionDecompilationRecord",

@@ -373,6 +373,16 @@ options = [
         convert=MultiStmtExprMode,
     ),
     O(
+        "Structurer debug mode",
+        "Run extra consistency checks during structuring. Structuring becomes slower.",
+        bool,
+        "recursive_structurer",
+        "is_debug",
+        category="Structuring",
+        default_value=False,
+        clears_cache=True,
+    ),
+    O(
         "Refine decompilation output with LLM",
         "Use a configured LLM (via pydantic-ai) to suggest improved variable names, function names, and variable types "
         "for the decompiled code. Requires an LLM client to be configured on the project.",

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+from collections import defaultdict
 from typing import TYPE_CHECKING
 
 from angr.analyses.analysis import Analysis, register_analysis
@@ -51,6 +52,8 @@ class RecursiveStructurer(Analysis):
         self.result_incomplete: bool = False
         # addresses of the top-level regions whose structuring failed; their output misses code blocks
         self.structuring_failures: list[int] = []
+        # The sums of the performance counters of all structurers
+        self.perf_counters: defaultdict[str, int] = defaultdict(int)
 
         self._analyze()
 
@@ -113,6 +116,8 @@ class RecursiveStructurer(Analysis):
                         ail_manager=self.ail_manager,
                         **self.structurer_options,
                     )
+                    for counter_name, count in st.perf_counters.items():
+                        self.perf_counters[counter_name] += count
                     if not parent_region:
                         # this is the top-level region. we are done!
                         if st.result is None:
@@ -142,6 +147,7 @@ class RecursiveStructurer(Analysis):
             # restore the complete graph and the overlay tree for post-structuring consumers of the region tree
             manager.rollback(checkpoint)
             manager.commit(checkpoint)
+            manager.drop_view_caches()
 
     def _post_process_result(self):
         if self.result is None:

@@ -453,8 +453,27 @@ class UltraPage(MemoryObjectMixin, PageBase):
         return data, self.symbolic_bitmap.view(addr, addr + size)
 
     def changed_bytes(self, other, page_addr=None) -> set[int]:
+        # Rewriting an input buffer can dirty an entire page without changing a single byte.
+        # Only a fully concrete page can be compared without consulting the symbolic objects.
+        concrete = self.symbolic_bitmap.uniform_value == other.symbolic_bitmap.uniform_value == 0
+        if concrete and self.concrete_data == other.concrete_data:
+            return set()
+
         changed_candidates = super().changed_bytes(other)
         if changed_candidates is None:
+            if concrete:
+                # Independent snapshots have no shared write history. Skip equal chunks
+                # before enumerating individual bytes, even for loader-backed pages.
+                left = self._concrete()
+                right = other._concrete()  # pylint: disable=protected-access
+                changed = set()
+                chunk_size = 128
+                for start in range(0, self.symbolic_bitmap.size, chunk_size):
+                    a = left[start : start + chunk_size]
+                    b = right[start : start + chunk_size]
+                    if a != b:
+                        changed.update(i for i, (x, y) in enumerate(zip(a, b), start) if x != y)
+                return changed
             changed_candidates = self._ultra_changed_candidates(other)
 
         changes: set[int] = set()

@@ -1,9 +1,14 @@
 # pylint:disable=too-many-boolean-expressions
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const, Load, VirtualVariable
+from typing import TYPE_CHECKING
+
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Load, VirtualVariable
 
 from .base import PeepholeOptimizationExprBase
+
+if TYPE_CHECKING:
+    from archinfo import Arch
 
 
 class RewriteMipsGpLoads(PeepholeOptimizationExprBase):
@@ -16,6 +21,10 @@ class RewriteMipsGpLoads(PeepholeOptimizationExprBase):
     NAME = "MIPS GP-based Loads Rewriter"
     expr_classes = (Load,)
 
+    @classmethod
+    def supports_arch(cls, arch: Arch) -> bool:
+        return arch.name in {"MIPS32", "MIPS64"}
+
     def optimize(self, expr: Load, **kwargs):
         # Load(addr=(gp<8> - 0x7fc0<64>), size=8, endness=Iend_LE) - replace it with gp for this function
         if self.project.arch.name not in {"MIPS32", "MIPS64"}:
@@ -27,7 +36,7 @@ class RewriteMipsGpLoads(PeepholeOptimizationExprBase):
         if (
             expr.size == self.project.arch.bytes
             and isinstance(expr.addr, BinaryOp)
-            and expr.addr.op in {"Add", "Sub"}
+            and expr.addr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}
             and len(expr.addr.operands) == 2
             and isinstance(expr.addr.operands[0], VirtualVariable)
             and expr.addr.operands[0].was_reg
@@ -36,7 +45,7 @@ class RewriteMipsGpLoads(PeepholeOptimizationExprBase):
         ):
             # just do the load...
             gp_value = self.project.kb.functions[self.func_addr].info["gp"]
-            if expr.addr.op == "Add":
+            if expr.addr.op == BinaryOpKind.Add:
                 addr = gp_value + expr.addr.operands[1].value
             else:  # Sub
                 addr = gp_value - expr.addr.operands[1].value

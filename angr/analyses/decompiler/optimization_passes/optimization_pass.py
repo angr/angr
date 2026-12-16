@@ -20,6 +20,7 @@ from angr.analyses.decompiler.counters import ControlFlowStructureCounter
 from angr.analyses.decompiler.goto_manager import Goto, GotoManager
 from angr.analyses.decompiler.structuring import RecursiveStructurer, SAILRStructurer
 from angr.analyses.decompiler.utils import add_labels, is_empty_node, remove_edges_in_ailgraph
+from angr.rustylib.ailment import BinaryOpKind
 
 if TYPE_CHECKING:
     from angr.analyses.decompiler.region_identifier import RegionIdentifier, RegionOverlay
@@ -333,11 +334,11 @@ class OptimizationPass(BaseOptimizationPass):
 
     @staticmethod
     def _is_add(expr):
-        return isinstance(expr, ailment.Expr.BinaryOp) and expr.op == "Add"
+        return isinstance(expr, ailment.Expr.BinaryOp) and expr.op == BinaryOpKind.Add
 
     @staticmethod
     def _is_sub(expr):
-        return isinstance(expr, ailment.Expr.BinaryOp) and expr.op == "Sub"
+        return isinstance(expr, ailment.Expr.BinaryOp) and expr.op == BinaryOpKind.Sub
 
     def _simplify_blocks(
         self,

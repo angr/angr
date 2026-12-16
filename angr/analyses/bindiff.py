@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import math
 import types
+from bisect import bisect_left
 from collections import defaultdict, deque
 from functools import partial
 from typing import TYPE_CHECKING
@@ -85,6 +86,48 @@ def _get_closest_matches(input_attributes, target_attributes):
         closest_matches[a] = best_matches
 
     return closest_matches
+
+
+def _group_functions(attributes, filter_set):
+    groups = defaultdict(list)
+    for addr, vector in attributes.items():
+        if filter_set is None or addr in filter_set:
+            groups[tuple(vector)].append(addr)
+    return groups
+
+
+def _nearest_function_vector(vector, ordered):
+    """Find the unique nearest (blocks, edges, calls) triple, or None for a tie."""
+    pivot = bisect_left(ordered, vector)
+    best = None
+    best_dist = math.inf
+    for indices in (range(pivot, len(ordered)), range(pivot - 1, -1, -1)):
+        for i in indices:
+            candidate = ordered[i]
+            # Block count alone bounds the distance. Check equality too, since ties disqualify a match.
+            if abs(vector[0] - candidate[0]) > best_dist:
+                break
+            dist = _euclidean_dist(vector, candidate)
+            if dist < best_dist:
+                best, best_dist = candidate, dist
+            elif dist == best_dist:
+                best = None
+    return best
+
+
+def _unique_function_matches(sources, targets):
+    """Find unambiguous nearest functions, comparing each distinct attribute vector only once."""
+    # Two functions with the same attributes can never be unique in the reverse direction.
+    # Keep their vectors as targets, though: they can still rule out another match.
+    ordered = sorted(targets)
+    matches = {}
+    for vector, addrs in sources.items():
+        if len(addrs) != 1:
+            continue
+        best = vector if vector in targets else _nearest_function_vector(vector, ordered)
+        if best is not None and len(targets[best]) == 1:
+            matches[addrs[0]] = targets[best][0]
+    return matches
 
 
 # from https://rosettacode.org/wiki/Levenshtein_distance
@@ -299,7 +342,7 @@ class NormalizedFunction:
     def __init__(self, function: Function):
         # start by copying the graph
         self.graph: networkx.DiGraph = function.graph.copy()
-        self.project = function._function_manager._kb._project
+        self.project = function._function_manager.kb.project
         self.call_sites = {}
         self.startpoint = function.startpoint
         self.merged_blocks = {}
@@ -346,7 +389,7 @@ class NormalizedFunction:
             call_targets = []
             if n.addr in self.orig_function.get_call_sites():
                 call_targets.append(self.orig_function.get_call_target(n.addr))
-            if n.addr in self.merged_blocks:
+            if n in self.merged_blocks:
                 for block in self.merged_blocks[n]:
                     if block.addr in self.orig_function.get_call_sites():
                         call_targets.append(self.orig_function.get_call_target(block.addr))
@@ -1300,9 +1343,9 @@ class BinDiff(Analysis):
                 continue
 
             # are there any functions in between?
-            main_funcaddrs = list(self.funcs_a._function_map.irange(minimum=addr1_main + 1, maximum=addr2_main - 1))
+            main_funcaddrs = list(self.funcs_a.function_map.irange(minimum=addr1_main + 1, maximum=addr2_main - 1))
             secondary_funcaddrs = list(
-                self.funcs_b._function_map.irange(minimum=addr1_secondary + 1, maximum=addr2_secondary - 1)
+                self.funcs_b.function_map.irange(minimum=addr1_secondary + 1, maximum=addr2_secondary - 1)
             )
             # eliminate bad funcs
             main_funcs = [self.funcs_a.get_by_addr(addr) for addr in main_funcaddrs]
@@ -1477,30 +1520,11 @@ class BinDiff(Analysis):
         :param filter_set_b:    A set to limit attributes_b to the functions in this set.
         :returns:               A list of tuples of matching objects.
         """
-        # get the attributes that are in the sets
-        if filter_set_a is None:
-            filtered_attributes_a = dict(attributes_a.items())
-        else:
-            filtered_attributes_a = {k: v for k, v in attributes_a.items() if k in filter_set_a}
-
-        if filter_set_b is None:
-            filtered_attributes_b = dict(attributes_b.items())
-        else:
-            filtered_attributes_b = {k: v for k, v in attributes_b.items() if k in filter_set_b}
-
-        # get closest
-        closest_a = _get_closest_matches(filtered_attributes_a, filtered_attributes_b)
-        closest_b = _get_closest_matches(filtered_attributes_b, filtered_attributes_a)
-
-        # a match (x,y) is good if x is the closest to y and y is the closest to x
-        matches = []
-        for a in closest_a:
-            if len(closest_a[a]) == 1:
-                match = closest_a[a][0]
-                if len(closest_b[match]) == 1 and closest_b[match][0] == a:
-                    matches.append((a, match))
-
-        return matches
+        groups_a = _group_functions(attributes_a, filter_set_a)
+        groups_b = _group_functions(attributes_b, filter_set_b)
+        closest_a = _unique_function_matches(groups_a, groups_b)
+        closest_b = _unique_function_matches(groups_b, groups_a)
+        return [(a, b) for a, b in closest_a.items() if b in closest_b and closest_b[b] == a]
 
 
 AnalysesHub.register_default("BinDiff", BinDiff)

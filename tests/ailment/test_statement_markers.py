@@ -61,7 +61,7 @@ class TestStatementMarkers(unittest.TestCase):
 
     def test_conditional_jump(self):
         dst, src, addr = self._atoms()
-        cond = eu.BinaryOp(0, "CmpEQ", (dst, src))
+        cond = eu.BinaryOp(0, eu.BinaryOpKind.CmpEQ, (dst, src))
         cj = su.ConditionalJump(1, cond, addr, addr)
         assert isinstance(cj, su.ConditionalJump)
         assert cj.true_target_idx == 0 and cj.false_target_idx == 0
@@ -132,7 +132,7 @@ class TestStatementMarkers(unittest.TestCase):
         """Every Statement variant must round-trip through to_bytes/from_bytes."""
         dst, src, addr = self._atoms()
         data = eu.Const(1, 7, 32)
-        cond = eu.BinaryOp(0, "CmpEQ", (dst, src))
+        cond = eu.BinaryOp(0, eu.BinaryOpKind.CmpEQ, (dst, src))
         dirty_e = eu.DirtyExpression(0, "h", [dst], bits=32)
 
         stmts = [

@@ -82,6 +82,9 @@ class StructurerBase(Analysis):
             else ConditionProcessor(self.project.arch, self.ail_manager)
         )
 
+        # A dict of performance counter names -> counts
+        self.perf_counters: defaultdict[str, int] = defaultdict(int)
+
         # intermediate states
         self._new_sequences = []
 
@@ -354,7 +357,9 @@ class StructurerBase(Analysis):
                             # remove the true target
                             this_node.statements[-1] = ailment.Stmt.ConditionalJump(
                                 jump_stmt.idx,
-                                ailment.Expr.UnaryOp(ail_manager.next_atom(), "Not", jump_stmt.condition),
+                                ailment.Expr.UnaryOp(
+                                    ail_manager.next_atom(), ailment.Expr.UnaryOpKind.Not, jump_stmt.condition
+                                ),
                                 jump_stmt.false_target,
                                 None,
                                 true_target_idx=jump_stmt.false_target_idx,
@@ -418,7 +423,9 @@ class StructurerBase(Analysis):
                             # remove the true target
                             this_node.statements[-1] = ailment.Stmt.ConditionalJump(
                                 jump_stmt.idx,
-                                ailment.Expr.UnaryOp(ail_manager.next_atom(), "Not", jump_stmt.condition),
+                                ailment.Expr.UnaryOp(
+                                    ail_manager.next_atom(), ailment.Expr.UnaryOpKind.Not, jump_stmt.condition
+                                ),
                                 jump_stmt.false_target,
                                 None,
                                 true_target_idx=jump_stmt.false_target_idx,
@@ -669,7 +676,7 @@ class StructurerBase(Analysis):
                 true_target_value is None or true_target_value not in loop_successor_addrs
             ):
                 assert last_stmt.false_target is not None
-                cond = ailment.Expr.UnaryOp(last_stmt.condition.idx, "Not", last_stmt.condition)
+                cond = ailment.Expr.UnaryOp(last_stmt.condition.idx, ailment.Expr.UnaryOpKind.Not, last_stmt.condition)
                 target = last_stmt.false_target.value
                 new_node = ConditionalBreakNode(
                     last_stmt.tags["ins_addr"], self.cond_proc.claripy_ast_from_ail_condition(cond), target
@@ -1078,7 +1085,9 @@ class StructurerBase(Analysis):
                 if isinstance(last_stmt.true_target, ailment.Expr.Const) and last_stmt.true_target.value == node_1.addr:
                     new_stmt = ailment.Stmt.ConditionalJump(
                         last_stmt.idx,
-                        ailment.Expr.UnaryOp(self.ail_manager.next_atom(), "Not", last_stmt.condition),
+                        ailment.Expr.UnaryOp(
+                            self.ail_manager.next_atom(), ailment.Expr.UnaryOpKind.Not, last_stmt.condition
+                        ),
                         last_stmt.false_target,
                         None,
                         true_target_idx=last_stmt.false_target_idx,

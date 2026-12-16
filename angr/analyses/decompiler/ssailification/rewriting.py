@@ -319,12 +319,11 @@ class RewritingAnalysis:
             if (
                 arg_vvar is not None
                 and category == VirtualVariableCategory.STACK
-                and offset > (arg_offset := arg_offset_by_varid[arg_vvar.varid])
+                and offset >= (arg_offset := arg_offset_by_varid[arg_vvar.varid])
                 and offset + size > arg_offset + arg_vvar.size
             ):
-                # the def starts inside the argument and runs past its end (an unaligned read across adjacent stack
-                # slots); neither the argument nor a resized copy of it holds all of its bytes, so it gets its own
-                # extern vvar
+                # the def starts at or inside the argument and runs past its end (a read across adjacent stack slots);
+                # resizing the argument would make it own adjacent stack storage, so the def gets its own extern vvar
                 arg_vvar = None
             if arg_vvar is not None:
                 unused_func_args.discard(combo_reg_vvar_to_arg.get(arg_vvar.varid, arg_vvar))

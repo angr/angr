@@ -18,7 +18,7 @@ import networkx
 import pyvex
 
 from angr import ailment
-from angr.ailment import AILBlockRewriter, Assignment, Block, Statement
+from angr.ailment import AILBlockRewriter, Assignment, BinaryOpKind, Block, Statement, UnaryOpKind
 from angr.ailment.block_walker import AILBlockViewer
 from angr.ailment.expression import (
     Array,
@@ -42,7 +42,7 @@ from angr.analyses.decompiler.block_simplifier import BlockSimplifier, PeepholeO
 from angr.analyses.decompiler.callsite_maker import CallSiteMaker
 from angr.analyses.decompiler.optimization_pass_registry import name_to_pass, pass_to_name
 from angr.analyses.s_liveness import SLivenessAnalysis
-from angr.analyses.s_reaching_definitions import SReachingDefinitions
+from angr.analyses.s_reaching_definitions import SReachingDefinitions, VVarLocator
 from angr.analyses.s_reaching_definitions.s_rda_model import SRDAModel
 from angr.analyses.stack_pointer_tracker import OffsetVal, Register, StackPointerTracker
 from angr.analyses.typehoon import Typehoon
@@ -118,6 +118,7 @@ from angr.utils.ail_serialization import (
     simvar_to_bytes_polymorphic,
 )
 from angr.utils.constants import DEFAULT_STATEMENT
+from angr.utils.go_runtime import is_go_stack_growth_function
 from angr.utils.graph import GraphUtils
 from angr.utils.ssa import is_phi_assignment
 from angr.utils.types import dereference_simtype_by_lib, unpack_typeref
@@ -253,12 +254,12 @@ class ComboRegReferenceWalker(AILBlockRewriter):
                 if reg_vvar.reg_offset == expr.reg_offset:
                     break
                 offset += reg_vvar.size
-            addr = ailment.Expr.UnaryOp(self._ail_manager.next_atom(), "Reference", combo_reg)
+            addr = ailment.Expr.UnaryOp(self._ail_manager.next_atom(), ailment.Expr.UnaryOpKind.Reference, combo_reg)
             if offset != 0:
                 offset_expr = ailment.Expr.Const(self._ail_manager.next_atom(), offset, self.project.arch.bits)
                 addr = ailment.Expr.BinaryOp(
                     self._ail_manager.next_atom(),
-                    "Add",
+                    ailment.Expr.BinaryOpKind.Add,
                     (addr, offset_expr),
                     bits=addr.bits,
                 )
@@ -676,6 +677,11 @@ class Clinic(Analysis, Serializable):
     #
     # Public methods
     #
+
+    @property
+    def ail_manager(self) -> ailment.Manager:
+        """The AIL manager that owns the AIL graphs of this Clinic."""
+        return self._ail_manager
 
     def block(self, addr, size):
         """
@@ -1227,7 +1233,10 @@ class Clinic(Analysis, Serializable):
         # Run simplification passes
         self._update_progress(49.0, text="Running simplifications 1.5")
         _, self._ail_graph = self._run_simplification_passes(
-            self._ail_graph, stage=OptimizationPassStage.AFTER_SSA_LEVEL1_TRANSFORMATION, arg_vvars=self.arg_vvars
+            self._ail_graph,
+            stage=OptimizationPassStage.AFTER_SSA_LEVEL1_TRANSFORMATION,
+            arg_vvars=self.arg_vvars,
+            simplify_changed_blocks=True,
         )
 
         # register save area has been removed at this point - we should no longer use callee-saved registers in RDA
@@ -1257,6 +1266,7 @@ class Clinic(Analysis, Serializable):
             stack_pointer_tracker=self._spt,
             stack_items=self.stack_items,
             stage=OptimizationPassStage.AFTER_SINGLE_BLOCK_SIMPLIFICATION,
+            simplify_changed_blocks=True,
         )
 
         # Make call-sites again so we may identify variadic function arguments
@@ -1284,7 +1294,9 @@ class Clinic(Analysis, Serializable):
         # Run simplification passes
         self._update_progress(47.0, text="Running simplifications 2")
         simplified, self._ail_graph = self._run_simplification_passes(
-            self._ail_graph, stage=OptimizationPassStage.BEFORE_SSA_LEVEL1_TRANSFORMATION
+            self._ail_graph,
+            stage=OptimizationPassStage.BEFORE_SSA_LEVEL1_TRANSFORMATION,
+            simplify_changed_blocks=True,
         )
 
         # If the call above reached a fixed point and no optimization pass has touched the graph since, simplifying
@@ -1315,13 +1327,16 @@ class Clinic(Analysis, Serializable):
         self._ail_graph = self._rewrite_windows_chkstk_call(self._ail_graph)
 
         self._update_progress(52.0, text="Updating function call stack argument vvars")
-        rd = self._compute_reaching_definitions(func_args=self.func_args)
-        self._stackarg_offset_manager.update_stackoff_vvars(rd)
+        locator = VVarLocator.from_project(self.project, self._ail_graph, self.func_args)
+        self._stackarg_offset_manager.update_stackoff_vvars(locator)
 
         # Run simplification passes
         self._update_progress(53.0, text="Running simplifications 2.5")
         _, self._ail_graph = self._run_simplification_passes(
-            self._ail_graph, stage=OptimizationPassStage.AFTER_MAKING_CALLSITES, arg_vvars=self.arg_vvars
+            self._ail_graph,
+            stage=OptimizationPassStage.AFTER_MAKING_CALLSITES,
+            arg_vvars=self.arg_vvars,
+            simplify_changed_blocks=True,
         )
 
         # Simplify the entire function for the second time
@@ -1345,6 +1360,7 @@ class Clinic(Analysis, Serializable):
             stack_items=self.stack_items,
             stage=OptimizationPassStage.AFTER_GLOBAL_SIMPLIFICATION,
             arg_vvars=self.arg_vvars,
+            simplify_changed_blocks=True,
         )
 
         # Simplify the entire function for the third time.
@@ -1397,9 +1413,7 @@ class Clinic(Analysis, Serializable):
 
         # Recover variables on AIL blocks
         self._update_progress(80.0, text="Recovering variables")
-        self._recover_and_link_variables(
-            self._ail_graph, self.arg_list, self.arg_vvars, self.vvar_to_vvar, self._type_hints
-        )
+        self._recover_and_link_variables(self._ail_graph, self.arg_vvars, self.vvar_to_vvar, self._type_hints)
 
         self._ail_graph = self._fix_combo_reg_references(self._ail_graph)
 
@@ -1657,13 +1671,13 @@ class Clinic(Analysis, Serializable):
                         target_func.set_prototype(
                             self.flavor,
                             cc.prototype,
-                            source=PrototypeSource.SIMPROC if cc.proto_from_symbol else PrototypeSource.CCA_LOW,
+                            source=cc.prototype_source,
                         )
                         target_func.prototype_libname = cc.prototype_libname
                     continue
 
-            # case 3: the callee is a PLT function
-            if target_func.is_plt:
+            # case 3: the callee is a PLT function or a Go stack-growth stub
+            if target_func.is_plt or is_go_stack_growth_function(self.project, target_func):
                 cc = self.project.analyses.CallingConvention(
                     target_func,
                     fail_fast=self._fail_fast,  # type: ignore
@@ -1676,7 +1690,7 @@ class Clinic(Analysis, Serializable):
                         target_func.set_prototype(
                             self.flavor,
                             cc.prototype,
-                            source=PrototypeSource.SIMPROC if cc.proto_from_symbol else PrototypeSource.CCA_LOW,
+                            source=cc.prototype_source,
                         )
                         target_func.prototype_libname = cc.prototype_libname
                     continue
@@ -1771,6 +1785,8 @@ class Clinic(Analysis, Serializable):
                 # it, and this is one function, so asking them is cheap
                 analyze_callsites=True,
                 flavor=self.flavor,
+                # Clinic still reads the graphs of this function, so we keep them
+                clear_func_graphs=False,
             )
 
             new_proto = self.function.get_prototype(self.flavor)
@@ -2116,8 +2132,6 @@ class Clinic(Analysis, Serializable):
         Returns ``None`` when the block was produced in a way the direct re-lift can't faithfully reproduce, e.g.,
         patched/self-modifying memory, the P-code engine, or a non-VEX/ARM-thumb edge case.
         """
-        if "vex" not in ailment.available_converters:
-            return None
         engine = self.project.factory.default_engine
         # Bail if the engine would instead read from patched/self-modifying state, or isn't VEX.
         if getattr(engine, "selfmodifying_code", False):
@@ -2722,11 +2736,18 @@ class Clinic(Analysis, Serializable):
         stage: OptimizationPassStage = OptimizationPassStage.AFTER_GLOBAL_SIMPLIFICATION,
         stack_items: dict[int, StackItem] | None = None,
         stack_pointer_tracker=None,
+        simplify_changed_blocks: bool = False,
         **kwargs,
     ) -> tuple[bool, networkx.DiGraph]:
         """
+        :param simplify_changed_blocks: Simplify the blocks that each pass changed. Only use it once all blocks
+                                        have been simplified.
         :return: A tuple of (any simplifications were made and the graph was changed, the resulting AIL graph).
         """
+
+        stmts_before: dict[ailment.Address, list[ailment.Statement]] | None = None
+        if simplify_changed_blocks:
+            stmts_before = {(block.addr, block.idx): list(block.statements) for block in ail_graph}
 
         addr_and_idx_to_blocks: dict[ailment.Address, ailment.Block] = {}
         addr_to_blocks: dict[int, set[ailment.Block]] = defaultdict(set)
@@ -2782,10 +2803,44 @@ class Clinic(Analysis, Serializable):
                 ail_graph = a.out_graph
                 self.vvar_id_start = a.vvar_id_start
                 simplified = True
+                if stmts_before is not None:
+                    changed_blocks = self._blocks_with_changed_statements(ail_graph, stmts_before)
+                    if changed_blocks:
+                        self._simplify_blocks(
+                            ail_graph,
+                            stack_pointer_tracker=self._spt,
+                            preserve_vvar_ids=self._preserve_vvar_ids,
+                            type_hints=self._type_hints,
+                            only_blocks=changed_blocks,
+                        )
+                        addr_and_idx_to_blocks.clear()
+                        addr_to_blocks.clear()
+                        AILGraphWalker(ail_graph, _updatedict_handler).walk()
+                    stmts_before = {(block.addr, block.idx): list(block.statements) for block in ail_graph}
             if stack_items is not None and a.stack_items:
                 stack_items.update(a.stack_items)
 
         return simplified, ail_graph
+
+    @staticmethod
+    def _blocks_with_changed_statements(
+        ail_graph: networkx.DiGraph, stmts_before: dict[ailment.Address, list[ailment.Statement]]
+    ) -> set[ailment.Address]:
+        """
+        Find the blocks that are new or whose statements are no longer the same objects as in `stmts_before`.
+        """
+
+        changed: set[ailment.Address] = set()
+        for block in ail_graph:
+            key = block.addr, block.idx
+            before = stmts_before.get(key)
+            if (
+                before is None
+                or len(before) != len(block.statements)
+                or any(a is not b for a, b in zip(before, block.statements))
+            ):
+                changed.add(key)
+        return changed
 
     @timethis
     def _create_function_argument_vvars(self, arg_list) -> dict[int, tuple[ailment.Expr.VirtualVariable, SimVariable]]:
@@ -2877,6 +2932,7 @@ class Clinic(Analysis, Serializable):
             ail_manager=self._ail_manager,
             ssa_tmps=True,
             ssa_stackvars=True,
+            stack_pointer_tracker=self._spt,
             func_args=func_args,
             vvar_id_start=self.vvar_id_start,
             flavor=self.flavor,
@@ -3052,8 +3108,11 @@ class Clinic(Analysis, Serializable):
         Simplify all function call statements.
         """
 
-        # Computing reaching definitions
-        rd = self._compute_reaching_definitions(func_args=func_args) if func_args is not None else None
+        rd = (
+            self._compute_reaching_definitions(func_args=func_args, use_callee_saved_regs_at_return=False)
+            if func_args is not None
+            else None
+        )
 
         stackarg_offset_manager = StackArgOffsetManager(self.project.arch.bits)
         removed_vvar_ids = set()
@@ -3665,7 +3724,6 @@ class Clinic(Analysis, Serializable):
     def _recover_and_link_variables(
         self,
         ail_graph,
-        arg_list: list,
         arg_vvars: dict[int, tuple[ailment.Expr.VirtualVariable, SimVariable]],
         vvar2vvar: dict[int, int],
         type_hints: list[tuple[atoms.VirtualVariable | atoms.MemoryLocation, str]],
@@ -3681,14 +3739,12 @@ class Clinic(Analysis, Serializable):
         stack_region_vars = self._seed_stack_regions(vvar2vvar, ail_graph, arg_vvars)
         cfti = CrossFunctionTypeInference(self.project, self.kb, self.function, self.flavor)
         cfti.populate_global_variables(tmp_kb.variables.get_global_manager(self.flavor))
-        vr = self.project.analyses.VariableRecoveryFast(
+        vr = self.project.analyses.VariableRecoverySSA(
             self.function,  # pylint:disable=unused-variable
             fail_fast=self._fail_fast,  # type: ignore
             func_graph=ail_graph,
             entry_node_addr=self.entry_node_addr,
             kb=tmp_kb,  # type: ignore
-            track_sp=False,
-            func_args=arg_list,
             func_ret_var=self.func_ret_var,
             unify_variables=False,
             func_arg_vvars=arg_vvars,
@@ -4160,7 +4216,7 @@ class Clinic(Analysis, Serializable):
                 self._set_expr_variable(expr, var, offset)
             else:
                 for operand in expr.operands:
-                    if expr.floating_point and isinstance(operand, ailment.Expr.Const):
+                    if expr.op in ailment.Expr.FLOAT_OPS and isinstance(operand, ailment.Expr.Const):
                         # floating point constants aren't addresses
                         continue
                     self._link_variables_on_expr(variable_manager, global_variables, block, stmt_idx, stmt, operand)
@@ -4552,7 +4608,7 @@ class Clinic(Analysis, Serializable):
         """Check if an expression tree (resolving Tmps) contains a CmpF operation."""
         if isinstance(expr, ailment.Expr.Tmp) and tmp_defs is not None:
             expr = Clinic._resolve_tmp(expr, tmp_defs, depth=depth)
-        if isinstance(expr, ailment.Expr.BinaryOp) and expr.op == "CmpF":
+        if isinstance(expr, ailment.Expr.BinaryOp) and expr.op == BinaryOpKind.CmpF:
             return True
         if isinstance(expr, ailment.Expr.BinaryOp):
             return any(Clinic._expr_contains_cmpf(op, tmp_defs, depth - 1) for op in expr.operands)
@@ -4602,7 +4658,7 @@ class Clinic(Analysis, Serializable):
         e = Clinic._resolve_tmp(expr, tmp_defs) if tmp_defs is not None else expr
         if isinstance(e, ailment.Expr.Register) and lo <= e.reg_offset < hi:
             return True
-        if isinstance(e, ailment.Expr.BinaryOp) and e.op.startswith("Cmp"):
+        if isinstance(e, ailment.Expr.BinaryOp) and e.op in ailment.Expr.COMPARISON_OPS:
             return any(Clinic._expr_reads_fptag(op, tmp_defs, arch) for op in e.operands)
         return False
 
@@ -4629,7 +4685,7 @@ class Clinic(Analysis, Serializable):
                     continue
                 cond = ite.cond
                 if arms == (0, 1):
-                    cond = ailment.Expr.UnaryOp(cond.idx, "Not", cond, bits=1, **cond.tags)
+                    cond = ailment.Expr.UnaryOp(cond.idx, ailment.Expr.UnaryOpKind.Not, cond, bits=1, **cond.tags)
                 conv = ailment.Expr.Convert(ite.idx, 1, ite.bits, False, cond, **ite.tags)
                 stmts[i] = ailment.Stmt.Assignment(stmt.idx, stmt.dst, conv, **stmt.tags)
                 changed = True
@@ -4803,7 +4859,7 @@ class Clinic(Analysis, Serializable):
             if (  # pylint:disable=no-member
                 isinstance(stmt, ailment.Stmt.Assignment)
                 and isinstance(stmt.src, ailment.Expr.BinaryOp)
-                and stmt.src.op == "Sar"
+                and stmt.src.op == BinaryOpKind.Sar
             ):
                 return None
 
@@ -5049,6 +5105,7 @@ class Clinic(Analysis, Serializable):
             last_cmp_stmt_0 is not None
             and last_cmp_stmt_1 is not None
             and last_cmp_stmt_0.src.op == last_cmp_stmt_1.src.op
+            and last_cmp_stmt_0.src.signed == last_cmp_stmt_1.src.signed
             and last_cmp_stmt_0.src.operands[1].likes(last_cmp_stmt_1.src.operands[1])
         )
 
@@ -5484,7 +5541,7 @@ class Clinic(Analysis, Serializable):
     def parse_variable_addr(self, addr: ailment.Expr.Expression) -> tuple[Any, Any]:
         if isinstance(addr, ailment.Expr.Const):
             return addr, 0
-        if isinstance(addr, ailment.Expr.BinaryOp) and addr.op == "Add":
+        if isinstance(addr, ailment.Expr.BinaryOp) and addr.op == BinaryOpKind.Add:
             op0, op1 = addr.operands
             if (
                 isinstance(op0, ailment.Expr.Const)
@@ -5832,7 +5889,7 @@ class Clinic(Analysis, Serializable):
                         and (
                             isinstance(last_stmt, ailment.Stmt.ConditionalJump)
                             and isinstance(last_stmt.condition, ailment.Expr.BinaryOp)
-                            and last_stmt.condition.op == "CmpEQ"
+                            and last_stmt.condition.op == BinaryOpKind.CmpEQ
                             and isinstance(last_stmt.condition.operands[0], ailment.Expr.StackBaseOffset)
                             and last_stmt.condition.operands[0].offset == -0x1000
                             and isinstance(last_stmt.condition.operands[1], ailment.Expr.Register)
@@ -5845,7 +5902,7 @@ class Clinic(Analysis, Serializable):
                         alloca_node = node
                         sp_equal_to = ailment.Expr.BinaryOp(
                             self._ail_manager.next_atom(),
-                            "Sub",
+                            ailment.Expr.BinaryOpKind.Sub,
                             [
                                 ailment.Expr.Register(
                                     self._ail_manager.next_atom(),
@@ -5897,7 +5954,7 @@ class Clinic(Analysis, Serializable):
             return True
         return (
             isinstance(expr, ailment.Expr.UnaryOp)
-            and expr.op == "Reference"
+            and expr.op == UnaryOpKind.Reference
             and isinstance(expr.operand, ailment.Expr.VirtualVariable)
             and expr.operand.was_stack
         )
@@ -5975,7 +6032,7 @@ class Clinic(Analysis, Serializable):
                     isinstance(stmt, ailment.Stmt.Assignment)
                     and self._is_sp_vvar(stmt.dst)
                     and isinstance(stmt.src, ailment.Expr.BinaryOp)
-                    and stmt.src.op == "Sub"
+                    and stmt.src.op == BinaryOpKind.Sub
                     and self._vla_is_stack_ref(stmt.src.operands[0])
                     and not isinstance(stmt.src.operands[1], ailment.Expr.Const)
                 ):
@@ -6006,7 +6063,7 @@ class Clinic(Analysis, Serializable):
                         ref = src.varid
                     elif (
                         isinstance(src, ailment.Expr.BinaryOp)
-                        and src.op in ("Add", "Sub")
+                        and src.op in (BinaryOpKind.Add, BinaryOpKind.Sub)
                         and isinstance(src.operands[0], ailment.Expr.VirtualVariable)
                         and isinstance(src.operands[1], ailment.Expr.Const)
                     ):
@@ -6159,7 +6216,7 @@ class Clinic(Analysis, Serializable):
 
                         if t is not None:
                             arg_type = t
-                    elif isinstance(arg_expr, ailment.Expr.UnaryOp) and arg_expr.op == "Reference":
+                    elif isinstance(arg_expr, ailment.Expr.UnaryOp) and arg_expr.op == UnaryOpKind.Reference:
                         # &a; the type becomes a pointer to type(a)
                         inner = arg_expr.operand
                         v = self.variable_map.variable(inner)
@@ -6262,15 +6319,19 @@ class Clinic(Analysis, Serializable):
                 ).with_arch(self.project.arch)
                 func.set_prototype(self.flavor, new_type, source=PrototypeSource.CALLSITE_DECOMPILER)
 
-    def _compute_reaching_definitions(self, func_args=None) -> SRDAModel:
+    def _compute_reaching_definitions(
+        self, func_args=None, use_callee_saved_regs_at_return: bool | None = None
+    ) -> SRDAModel:
         # Computing reaching definitions
         # TODO: Refactor this into a method of the upcoming AILFunctionGraph class.
+        if use_callee_saved_regs_at_return is None:
+            use_callee_saved_regs_at_return = not self._register_save_areas_removed
         return SReachingDefinitions(
             self.project,
             subject=self.function,
             func_graph=self._ail_graph,
             func_args=func_args if func_args is not None else self.func_args,
-            use_callee_saved_regs_at_return=not self._register_save_areas_removed,
+            use_callee_saved_regs_at_return=use_callee_saved_regs_at_return,
         ).model
 
     def resolve_peephole_optimizations(self) -> None:

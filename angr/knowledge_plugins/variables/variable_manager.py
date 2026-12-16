@@ -142,7 +142,7 @@ class VariableManagerInternal(Serializable):
         self._variables_to_phivars = defaultdict(set)
         self._phi_variables_by_block = defaultdict(set)
 
-        self.types = TypesStore(self.manager._kb)
+        self.types = TypesStore(self.manager.kb)
         self.variable_to_types: dict[SimVariable, SimType] = {}
         self.variables_with_manual_types = set()
 
@@ -194,7 +194,7 @@ class VariableManagerInternal(Serializable):
         ]
         d = {k: getattr(self, k) for k in attributes}
         d["manager"] = None
-        d["types"]._kb = None
+        d["types"].set_kb(None)
         return d
 
     def copy(self, manager: VariableManager) -> VariableManagerInternal:
@@ -254,7 +254,7 @@ class VariableManagerInternal(Serializable):
         new._phi_variables_by_block = defaultdict(
             set, {k: {var(v) for v in vs} for k, vs in self._phi_variables_by_block.items()}
         )
-        new.types = self.types.copy(manager._kb)
+        new.types = self.types.copy(manager.kb)
         new.variable_to_types = {var(v): t for v, t in self.variable_to_types.items()}
         new.variables_with_manual_types = {var(v) for v in self.variables_with_manual_types}
         new.array_length_exprs = {var(v): e for v, e in self.array_length_exprs.items()}
@@ -264,7 +264,7 @@ class VariableManagerInternal(Serializable):
 
     def set_manager(self, manager: VariableManager):
         self.manager = manager
-        self.types._kb = manager._kb
+        self.types.set_kb(manager.kb)
 
     @classmethod
     def _get_cmsg(cls):
@@ -552,7 +552,7 @@ class VariableManagerInternal(Serializable):
 
         # Types: variable_to_types (keyed by both regular and unified variables) + variables_with_manual_types.
         # Each pooled type JSON is parsed once and shared across the variables that reference it.
-        arch = model.manager._kb._project.arch if model.manager is not None else None
+        arch = model.manager.kb.project.arch if model.manager is not None else None
         type_by_ref: dict[int, SimType] = {}
         for ref, type_json in enumerate(cmsg.type_pool, start=1):
             var_type = SimType.from_json(json.loads(type_json))
@@ -752,11 +752,30 @@ class VariableManagerInternal(Serializable):
         atom: ailment.expression.Atom | None = None,
     ):
         atom_hash = (hash(atom) & 0xFFFF_FFFF) if atom is not None else None
+        vvar_id = atom.varid if isinstance(atom, ailment.Expr.VirtualVariable) else None
+        self.record_variable_access_by_hash(sort, variable, offset, location, atom_hash, vvar_id, overwrite=overwrite)
+
+    def record_variable_access_by_hash(
+        self,
+        sort: int,
+        variable,
+        offset,
+        location: CodeLocation,
+        atom_hash: int | None,
+        vvar_id: int | None,
+        overwrite=False,
+    ):
+        """
+        Record an access to a variable.
+
+        :param atom_hash:   The lower 32 bits of the hash of the atom that accesses the variable.
+        :param vvar_id:     The ID of the atom if the atom is a virtual variable.
+        """
         if overwrite:
             self._variable_accesses[variable] = {VariableAccess(variable, sort, location, offset, atom_hash=atom_hash)}
         else:
             self._variable_accesses[variable].add(VariableAccess(variable, sort, location, offset, atom_hash=atom_hash))
-        self.record_variable(location, variable, offset, overwrite=overwrite, atom=atom)
+        self.record_variable_by_hash(location, variable, offset, atom_hash, vvar_id, overwrite=overwrite)
         if sort == VariableAccessSort.WRITE and variable in self._variables_without_writes:
             self._variables_without_writes.discard(variable)
 
@@ -768,6 +787,25 @@ class VariableManagerInternal(Serializable):
         overwrite=False,
         atom: ailment.expression.Atom | None = None,
     ):
+        atom_hash = (hash(atom) & 0xFFFF_FFFF) if atom is not None else None
+        vvar_id = atom.varid if isinstance(atom, ailment.Expr.VirtualVariable) else None
+        self.record_variable_by_hash(location, variable, offset, atom_hash, vvar_id, overwrite=overwrite)
+
+    def record_variable_by_hash(
+        self,
+        location: CodeLocation,
+        variable,
+        offset: int | None,
+        atom_hash: int | None,
+        vvar_id: int | None,
+        overwrite=False,
+    ):
+        """
+        Record a variable at a location.
+
+        :param atom_hash:   The lower 32 bits of the hash of the atom that the variable is recorded for.
+        :param vvar_id:     The ID of the atom if the atom is a virtual variable.
+        """
         existing = self._ident_to_variable.get(variable.ident)
         if existing is None or existing != variable:
             if existing is not None:
@@ -775,7 +813,6 @@ class VariableManagerInternal(Serializable):
             self._ident_to_variable[variable.ident] = variable
             self._variables.add(variable)
         var_and_offset = variable, offset
-        atom_hash = (hash(atom) & 0xFFFF_FFFF) if atom is not None else None
         key = (
             (
                 (location.block_addr, location.stmt_idx)
@@ -794,9 +831,9 @@ class VariableManagerInternal(Serializable):
                 self._variable_to_stmt[variable].add(key)
                 if atom_hash is not None:
                     self._atom_to_variable[key][atom_hash] = {var_and_offset}
-            if isinstance(atom, ailment.Expr.VirtualVariable):
-                self._vvarid_to_variable[atom.varid] = variable
-                self._variable_to_vvarids[variable] = {atom.varid}
+            if vvar_id is not None:
+                self._vvarid_to_variable[vvar_id] = variable
+                self._variable_to_vvarids[variable] = {vvar_id}
         else:
             if location.ins_addr is not None:
                 self._insn_to_variable[location.ins_addr].add(var_and_offset)
@@ -805,11 +842,15 @@ class VariableManagerInternal(Serializable):
                 self._variable_to_stmt[variable].add(key)
                 if atom_hash is not None:
                     self._atom_to_variable[key][atom_hash].add(var_and_offset)
-            if isinstance(atom, ailment.Expr.VirtualVariable):
-                self._vvarid_to_variable[atom.varid] = variable
-                self._variable_to_vvarids[variable].add(atom.varid)
+            if vvar_id is not None:
+                self._vvarid_to_variable[vvar_id] = variable
+                self._variable_to_vvarids[variable].add(vvar_id)
 
     def remove_variable_by_atom(self, location: CodeLocation, variable: SimVariable, atom):
+        atom_hash = (hash(atom) & 0xFFFF_FFFF) if atom is not None else None
+        self.remove_variable_by_atom_hash(location, variable, atom_hash)
+
+    def remove_variable_by_atom_hash(self, location: CodeLocation, variable: SimVariable, atom_hash: int | None):
         assert location.block_addr is not None and location.stmt_idx is not None
         key = (
             (location.block_addr, location.stmt_idx)
@@ -823,7 +864,6 @@ class VariableManagerInternal(Serializable):
             if not self._stmt_to_variable[key]:
                 del self._stmt_to_variable[key]
 
-        atom_hash = (hash(atom) & 0xFFFF_FFFF) if atom is not None else None
         if key in self._atom_to_variable and atom_hash is not None and atom_hash in self._atom_to_variable[key]:
             for var_and_offset in list(self._atom_to_variable[key][atom_hash]):
                 if var_and_offset[0] == variable:
@@ -1007,7 +1047,7 @@ class VariableManagerInternal(Serializable):
 
     def find_variables_by_register(self, reg: str | int) -> set[SimVariable]:
         if type(reg) is str:
-            reg_ = self.manager._kb._project.arch.registers.get(reg)
+            reg_ = self.manager.kb.project.arch.registers.get(reg)
             if reg_ is None:
                 raise KeyError(reg)
             reg = reg_[0]
@@ -1337,7 +1377,7 @@ class VariableManagerInternal(Serializable):
             name = self.types.unique_type_name()
         if name in self.types:
             return cast(TypeRef, self.types[name])
-        ty_ref = TypeRef(name, ty).with_arch(self.manager._kb._project.arch)
+        ty_ref = TypeRef(name, ty).with_arch(self.manager.kb.project.arch)
         self.types[name] = ty_ref
         return ty_ref
 
@@ -1352,7 +1392,7 @@ class VariableManagerInternal(Serializable):
     ) -> None:
         # we fall back to assigning a default unsigned integer type for the variable
         if isinstance(ty, SimTypeBottom) and override_bot and var.size is not None:
-            arch = self.manager._kb._project.arch
+            arch = self.manager.kb.project.arch
             size_to_type = {
                 1: SimTypeChar,
                 2: SimTypeShort,
@@ -1368,14 +1408,14 @@ class VariableManagerInternal(Serializable):
 
         if name:
             if name not in self.types:
-                self.types[name] = TypeRef(name, ty).with_arch(self.manager._kb._project.arch)
+                self.types[name] = TypeRef(name, ty).with_arch(self.manager.kb.project.arch)
             ty = self.types[name]
         elif (inner_ty := unpack_pointer(ty, iterative=True)) and isinstance(inner_ty, SimStruct):
             typeref = self._register_struct_type(inner_ty)
             # rebuild the multi-layer pointer type
             replaced_ty = replace_pointer_pts_to(ty, inner_ty, typeref)
             assert replaced_ty is not None
-            ty = replaced_ty.with_arch(self.manager._kb._project.arch)
+            ty = replaced_ty.with_arch(self.manager.kb.project.arch)
         elif isinstance(ty, SimStruct):
             ty = self._register_struct_type(ty, name=name)
 
@@ -1413,24 +1453,6 @@ class VariableManagerInternal(Serializable):
                 for v in vs:
                     vvar_ids |= self._variable_to_vvarids[v]
         return vvar_ids
-
-    def _variables_interfere(self, interference: networkx.Graph[int], v0: SimVariable, v1: SimVariable) -> bool:
-        vvar_ids_0 = self._variable_to_vvarids[v0]
-        vvar_ids_1 = self._variable_to_vvarids[v1]
-        for vvar_id_0 in vvar_ids_0:
-            for vvar_id_1 in vvar_ids_1:
-                if interference.has_edge(vvar_id_0, vvar_id_1):
-                    return True
-        return False
-
-    def _classes_interfere(
-        self,
-        interference: networkx.Graph[int],
-        class1: set[SimVariable],
-        class2: set[SimVariable],
-    ) -> bool:
-        """Check whether any variable in *class1* interferes with any in *class2*."""
-        return any(self._variables_interfere(interference, m1, m2) for m1 in class1 for m2 in class2)
 
     def _stack_vars_are_slot_reuse(self, v1: SimVariable, v2: SimVariable) -> bool:
         """Detect stack slot reuse: two variables at the same offset that
@@ -1483,6 +1505,24 @@ class VariableManagerInternal(Serializable):
             for v in old_partition:
                 congruence_classes[v] = canon_partition
 
+        # the vvar IDs of the congruence class of each variable and the vvar IDs that interfere with the class
+        class_vvarids: dict[SimVariable, tuple[set[int], set[int]]] = {}
+
+        def vvarids_of_class(v: SimVariable, interference: networkx.Graph[int]) -> tuple[set[int], set[int]]:
+            cached = class_vvarids.get(v)
+            if cached is not None:
+                return cached
+            ids: set[int] = set()
+            for member in congruence_classes[v]:
+                ids |= self._variable_to_vvarids[member]
+            interfering_ids: set[int] = set()
+            for vvar_id in ids:
+                if vvar_id in interference:
+                    interfering_ids.update(interference.adj[vvar_id])
+            for member in congruence_classes[v]:
+                class_vvarids[member] = ids, interfering_ids
+            return ids, interfering_ids
+
         if interference is not None:
             # unify variables based on phi nodes
             for v, subvs in self._phi_variables.items():
@@ -1514,10 +1554,16 @@ class VariableManagerInternal(Serializable):
                             continue
                         # Check that merging v1's class with v2's class
                         # doesn't put interfering variables together.
-                        class1 = congruence_classes[v1]
                         class2 = congruence_classes[v2]
-                        if class1 is not class2 and self._classes_interfere(interference, class1, class2):
-                            continue
+                        if congruence_classes[v1] is not class2:
+                            ids1, interfering_ids1 = vvarids_of_class(v1, interference)
+                            ids2, interfering_ids2 = vvarids_of_class(v2, interference)
+                            if not interfering_ids1.isdisjoint(ids2):
+                                continue
+                            ids1 |= ids2
+                            interfering_ids1 |= interfering_ids2
+                            for member in class2:
+                                class_vvarids[member] = ids1, interfering_ids1
                         unify(v1, v2)
 
         classes_dedup = {
@@ -1778,8 +1824,8 @@ class VariableManager(KnowledgeBasePlugin):
             manager.add_variable(v.sort, v.addr, simv)
 
     def load_from_dwarf(self, cu_list: list[CompilationUnit] | None = None):
-        assert isinstance(self._kb._project.loader.main_object, cle.ELF)
-        cu_list = cu_list or self._kb._project.loader.main_object.compilation_units
+        assert isinstance(self._kb.project.loader.main_object, cle.ELF)
+        cu_list = cu_list or self._kb.project.loader.main_object.compilation_units
         if cu_list is None:
             l.warning("no CompilationUnit found")
             return

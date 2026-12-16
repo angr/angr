@@ -22,8 +22,11 @@ from typing import TYPE_CHECKING, Any
 import archinfo
 
 from angr.ailment.expression import (
+    COMPARISON_OPS,
+    FLOAT_OPS,
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -37,6 +40,7 @@ from angr.ailment.expression import (
     StackBaseOffset,
     Tmp,
     UnaryOp,
+    UnaryOpKind,
     VEXCCallExpression,
     VirtualVariable,
 )
@@ -85,30 +89,35 @@ _KnownBits = tuple[int, int]
 _UNKNOWN: _KnownBits = (0, 0)
 
 # outcomes for which a float comparison of the CmpF operands holds; CmpNE holds when unordered, as in C
-_FP_CMP_TRUTH: dict[str, frozenset[int]] = {
-    "CmpEQ": frozenset({CMPF_EQ}),
-    "CmpNE": frozenset({CMPF_LT, CMPF_GT, CMPF_UN}),
-    "CmpLT": frozenset({CMPF_LT}),
-    "CmpLE": frozenset({CMPF_LT, CMPF_EQ}),
-    "CmpGT": frozenset({CMPF_GT}),
-    "CmpGE": frozenset({CMPF_GT, CMPF_EQ}),
-    "CmpUN": frozenset({CMPF_UN}),
+_FP_CMP_TRUTH: dict[BinaryOpKind, frozenset[int]] = {
+    BinaryOpKind.CmpEQF: frozenset({CMPF_EQ}),
+    BinaryOpKind.CmpNEF: frozenset({CMPF_LT, CMPF_GT, CMPF_UN}),
+    BinaryOpKind.CmpLTF: frozenset({CMPF_LT}),
+    BinaryOpKind.CmpLEF: frozenset({CMPF_LT, CMPF_EQ}),
+    BinaryOpKind.CmpGTF: frozenset({CMPF_GT}),
+    BinaryOpKind.CmpGEF: frozenset({CMPF_GT, CMPF_EQ}),
+    BinaryOpKind.CmpUN: frozenset({CMPF_UN}),
 }
-_INT_ORDER_CMPS: dict[str, Callable[[int, int], bool]] = {
-    "CmpLT": lambda a, b: a < b,
-    "CmpLE": lambda a, b: a <= b,
-    "CmpGT": lambda a, b: a > b,
-    "CmpGE": lambda a, b: a >= b,
+_INT_ORDER_CMPS: dict[BinaryOpKind, Callable[[int, int], bool]] = {
+    BinaryOpKind.CmpLT: lambda a, b: a < b,
+    BinaryOpKind.CmpLE: lambda a, b: a <= b,
+    BinaryOpKind.CmpGT: lambda a, b: a > b,
+    BinaryOpKind.CmpGE: lambda a, b: a >= b,
 }
-_FP_CMP_MIRROR = {"CmpLT": "CmpGT", "CmpLE": "CmpGE", "CmpGT": "CmpLT", "CmpGE": "CmpLE"}
+_FP_CMP_MIRROR = {
+    BinaryOpKind.CmpLTF: BinaryOpKind.CmpGTF,
+    BinaryOpKind.CmpLEF: BinaryOpKind.CmpGEF,
+    BinaryOpKind.CmpGTF: BinaryOpKind.CmpLTF,
+    BinaryOpKind.CmpGEF: BinaryOpKind.CmpLEF,
+}
 
-_ORDERED_PREDICATES: dict[frozenset[int], str] = {
-    frozenset({CMPF_LT}): "CmpLT",
-    frozenset({CMPF_GT}): "CmpGT",
-    frozenset({CMPF_EQ}): "CmpEQ",
-    frozenset({CMPF_LT, CMPF_EQ}): "CmpLE",
-    frozenset({CMPF_GT, CMPF_EQ}): "CmpGE",
-    frozenset({CMPF_LT, CMPF_GT}): "CmpNE",
+_ORDERED_PREDICATES: dict[frozenset[int], BinaryOpKind] = {
+    frozenset({CMPF_LT}): BinaryOpKind.CmpLTF,
+    frozenset({CMPF_GT}): BinaryOpKind.CmpGTF,
+    frozenset({CMPF_EQ}): BinaryOpKind.CmpEQF,
+    frozenset({CMPF_LT, CMPF_EQ}): BinaryOpKind.CmpLEF,
+    frozenset({CMPF_GT, CMPF_EQ}): BinaryOpKind.CmpGEF,
+    frozenset({CMPF_LT, CMPF_GT}): BinaryOpKind.CmpNEF,
 }
 
 
@@ -298,10 +307,10 @@ class _KnownBitsEvaluator:
             return k, v_t & k
 
         if isinstance(expr, UnaryOp):
-            if expr.op == "Not":
+            if expr.op == UnaryOpKind.Not:
                 k, v = self.eval(expr.operand, depth + 1, care)
                 return k, ~v & mask
-            if expr.op == "IsNaN" and self.fp_compare_leaves:
+            if expr.op == UnaryOpKind.IsNaN and self.fp_compare_leaves:
                 return self._isnan_value(expr, mask)
             return _UNKNOWN
 
@@ -338,7 +347,7 @@ class _KnownBitsEvaluator:
         self, expr: BinaryOp, lhs: Expression, c: int, bits: int, mask: int, depth: int, care: int
     ) -> _KnownBits:
         """Shl/Shr/Sar/Mul by the constant ``c``."""
-        if expr.op == "Mul":
+        if expr.op == BinaryOpKind.Mul:
             if c == 0:
                 return mask, 0
             if c & (c - 1):
@@ -348,10 +357,10 @@ class _KnownBitsEvaluator:
             c = c.bit_length() - 1
         if c >= bits:
             return _UNKNOWN
-        if expr.op in {"Shl", "Mul"}:
+        if expr.op in {BinaryOpKind.Shl, BinaryOpKind.Mul}:
             k0, v0 = self.eval(lhs, depth + 1, care >> c)
             return ((k0 << c) | self._mask(c)) & mask, (v0 << c) & mask
-        if expr.op == "Shr":
+        if expr.op == BinaryOpKind.Shr:
             k0, v0 = self.eval(lhs, depth + 1, (care << c) & mask)
             return (k0 >> c) | (mask & ~(mask >> c)), v0 >> c
         # Sar
@@ -366,12 +375,12 @@ class _KnownBitsEvaluator:
     def _c2_bool(expr: BinaryOp) -> Expression | None:
         """The 1-bit comparison in ``Conv(1->N, cond) * 0x400`` (or ``<< 10``), else None."""
         lhs, rhs = expr.operands
-        if not (isinstance(rhs, Const) and rhs.value == (FSW_C2 if expr.op == "Mul" else 10)):
+        if not (isinstance(rhs, Const) and rhs.value == (FSW_C2 if expr.op == BinaryOpKind.Mul else 10)):
             return None
         if not (isinstance(lhs, Convert) and lhs.from_bits == 1 and lhs.from_type == Convert.TYPE_INT):
             return None
         cond = lhs.operand
-        if isinstance(cond, BinaryOp) and cond.bits == 1 and cond.op.startswith("Cmp") and cond.op != "CmpF":
+        if isinstance(cond, BinaryOp) and cond.bits == 1 and cond.op in COMPARISON_OPS and cond.op != BinaryOpKind.CmpF:
             return cond
         return None
 
@@ -403,53 +412,57 @@ class _KnownBitsEvaluator:
         return k | ext, (v | ext) if v & top else v
 
     def _eval_binop(self, expr: BinaryOp, bits: int, mask: int, depth: int, care: int) -> _KnownBits:  # pylint:disable=too-many-return-statements
-        if expr.op == "CmpF":
+        if expr.op == BinaryOpKind.CmpF:
             return self._source_value(SOURCE_CMPF, (expr.operands[0], expr.operands[1]), mask)
 
-        if self.fp_compare_leaves and expr.floating_point and not expr.vector_count and expr.op in _FP_CMP_TRUTH:
+        if self.fp_compare_leaves and not expr.vector_count and expr.op in _FP_CMP_TRUTH:
             return self._fp_compare_value(expr, mask)
 
-        if expr.floating_point or expr.vector_count:
+        if expr.op in FLOAT_OPS or expr.vector_count:
             return _UNKNOWN
 
         lhs, rhs = expr.operands
-        if expr.op in {"Mul", "Shl"} and (c2_bool := self._c2_bool(expr)) is not None:
+        if expr.op in {BinaryOpKind.Mul, BinaryOpKind.Shl} and (c2_bool := self._c2_bool(expr)) is not None:
             k_bool, v_bool = self.eval(c2_bool, depth + 1)
             if not k_bool & 1:
                 k_bool, v_bool = self._source_value(SOURCE_C2_BOOL, (c2_bool,), 1)
             return (mask & ~FSW_C2) | (k_bool & 1) << 10, (v_bool & 1) << 10
 
-        if expr.op in {"And", "Or"}:
+        if expr.op in {BinaryOpKind.And, BinaryOpKind.Or}:
             # bits the right operand fixes (known 0 for And, known 1 for Or) do not depend on the left operand
             k1, v1 = self.eval(rhs, depth + 1, care)
-            fixed = k1 & ~v1 if expr.op == "And" else k1 & v1
+            fixed = k1 & ~v1 if expr.op == BinaryOpKind.And else k1 & v1
             k0, v0 = self.eval(lhs, depth + 1, care & ~fixed)
-            if expr.op == "And":
+            if expr.op == BinaryOpKind.And:
                 return (k0 & k1) | (k0 & ~v0) | (k1 & ~v1), v0 & v1
             return (k0 & k1) | (k0 & v0) | (k1 & v1), v0 | v1
-        if expr.op == "Xor":
+        if expr.op == BinaryOpKind.Xor:
             k0, v0 = self.eval(lhs, depth + 1, care)
             k1, v1 = self.eval(rhs, depth + 1, care)
             return k0 & k1, v0 ^ v1
-        if expr.op in {"Shl", "Shr", "Sar", "Mul"} and isinstance(rhs, Const) and isinstance(rhs.value, int):
+        if (
+            expr.op in {BinaryOpKind.Shl, BinaryOpKind.Shr, BinaryOpKind.Sar, BinaryOpKind.Mul}
+            and isinstance(rhs, Const)
+            and isinstance(rhs.value, int)
+        ):
             return self._eval_shift(expr, lhs, rhs.value, bits, mask, depth, care)
 
         k0, v0 = self.eval(lhs, depth + 1)
 
-        if expr.op in {"CmpEQ", "CmpNE"}:
+        if expr.op in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE}:
             k1, v1 = self.eval(rhs, depth + 1)
             both = k0 & k1
             if (v0 ^ v1) & both:
-                return 1, int(expr.op == "CmpNE")
+                return 1, int(expr.op == BinaryOpKind.CmpNE)
             if both == self._mask(lhs.bits):
-                return 1, int(expr.op == "CmpEQ")
+                return 1, int(expr.op == BinaryOpKind.CmpEQ)
             return _UNKNOWN
 
-        if expr.op in {"LogicalAnd", "LogicalOr"} and self.fp_compare_leaves:
+        if expr.op in {BinaryOpKind.LogicalAnd, BinaryOpKind.LogicalOr} and self.fp_compare_leaves:
             k1, v1 = self.eval(rhs, depth + 1)
             if k0 != self._mask(lhs.bits) or k1 != self._mask(rhs.bits):
                 return _UNKNOWN
-            r = (v0 != 0 and v1 != 0) if expr.op == "LogicalAnd" else (v0 != 0 or v1 != 0)
+            r = (v0 != 0 and v1 != 0) if expr.op == BinaryOpKind.LogicalAnd else (v0 != 0 or v1 != 0)
             return mask, int(r)
         if expr.op in _INT_ORDER_CMPS and self.fp_compare_leaves:
             k1, v1 = self.eval(rhs, depth + 1)
@@ -461,19 +474,19 @@ class _KnownBitsEvaluator:
                 v0, v1 = (v0 ^ top) - top, (v1 ^ top) - top
             return mask, int(_INT_ORDER_CMPS[expr.op](v0, v1))
 
-        if expr.op in {"Shl", "Shr", "Sar", "Mul"}:
+        if expr.op in {BinaryOpKind.Shl, BinaryOpKind.Shr, BinaryOpKind.Sar, BinaryOpKind.Mul}:
             # shifts by a non-constant amount
             return _UNKNOWN
 
-        if expr.op == "Concat":
+        if expr.op == BinaryOpKind.Concat:
             k1, v1 = self.eval(rhs, depth + 1)
             return (k0 << rhs.bits | k1) & mask, (v0 << rhs.bits | v1) & mask
 
-        if expr.op in {"Add", "Sub"}:
+        if expr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}:
             k1, v1 = self.eval(rhs, depth + 1)
             if k0 != mask or k1 != mask:
                 return _UNKNOWN
-            return mask, (v0 + v1 if expr.op == "Add" else v0 - v1) & mask
+            return mask, (v0 + v1 if expr.op == BinaryOpKind.Add else v0 - v1) & mask
 
         return _UNKNOWN
 
@@ -541,18 +554,20 @@ def fsw_predicate(
             return Const(idx, int(bool(true_set)), bits, **tags)
         cond = table.operands[0]
         if 0 in true_set:
-            cond = UnaryOp(idx if cond.bits == bits else ail_manager.next_atom(), "Not", cond, bits=cond.bits, **tags)
+            cond = UnaryOp(
+                idx if cond.bits == bits else ail_manager.next_atom(), UnaryOpKind.Not, cond, bits=cond.bits, **tags
+            )
         return cond if cond.bits == bits else Convert(idx, cond.bits, bits, False, cond, **tags)
     return None
 
 
 # fxam class sets with a C spelling; the complement of each is spelled with a negation
-_FXAM_PREDICATES: dict[frozenset[int], str] = {
-    frozenset({FXAM_NAN}): "IsNaN",
-    frozenset({FXAM_INF}): "IsInf",
-    frozenset({FXAM_NORMAL, FXAM_ZERO, FXAM_DENORMAL}): "IsFinite",
-    frozenset({FXAM_NORMAL}): "IsNormal",
-    frozenset({FXAM_ZERO}): "CmpEQ",
+_FXAM_PREDICATES: dict[frozenset[int], UnaryOpKind | BinaryOpKind] = {
+    frozenset({FXAM_NAN}): UnaryOpKind.IsNaN,
+    frozenset({FXAM_INF}): UnaryOpKind.IsInf,
+    frozenset({FXAM_NORMAL, FXAM_ZERO, FXAM_DENORMAL}): UnaryOpKind.IsFinite,
+    frozenset({FXAM_NORMAL}): UnaryOpKind.IsNormal,
+    frozenset({FXAM_ZERO}): BinaryOpKind.CmpEQF,
 }
 
 
@@ -572,10 +587,10 @@ def fxam_predicate(
     negative = frozenset(o & ~FXAM_SIGN for o in true_set if o & FXAM_SIGN)
     if positive != negative:
         if not positive and negative == FXAM_CLASSES:
-            return UnaryOp(idx, "SignBit", x, bits=bits, **tags)
+            return UnaryOp(idx, UnaryOpKind.SignBit, x, bits=bits, **tags)
         if not negative and positive == FXAM_CLASSES:
-            inner = UnaryOp(ail_manager.next_atom(), "SignBit", x, bits=bits, **tags)
-            return UnaryOp(idx, "Not", inner, bits=bits, **tags)
+            inner = UnaryOp(ail_manager.next_atom(), UnaryOpKind.SignBit, x, bits=bits, **tags)
+            return UnaryOp(idx, UnaryOpKind.Not, inner, bits=bits, **tags)
         return None
 
     if not positive:
@@ -589,14 +604,16 @@ def fxam_predicate(
         op = _FXAM_PREDICATES.get(FXAM_CLASSES - positive)
         if op is None:
             return None
-    if op == "CmpEQ":
+    if isinstance(op, BinaryOpKind):
         zero = Const(ail_manager.next_atom(), 0.0, x.bits, **tags)
         # x != 0.0 is exactly the complement (NaN != 0.0 holds)
-        return BinaryOp(idx, "CmpNE" if negate else "CmpEQ", [x, zero], False, floating_point=True, bits=bits, **tags)
+        return BinaryOp(
+            idx, BinaryOpKind.CmpNEF if negate else BinaryOpKind.CmpEQF, [x, zero], False, bits=bits, **tags
+        )
     if not negate:
         return UnaryOp(idx, op, x, bits=bits, **tags)
     pred = UnaryOp(ail_manager.next_atom(), op, x, bits=bits, **tags)
-    return UnaryOp(idx, "Not", pred, bits=bits, **tags)
+    return UnaryOp(idx, UnaryOpKind.Not, pred, bits=bits, **tags)
 
 
 def fp_predicate_from_outcomes(
@@ -633,9 +650,9 @@ def fp_predicate_from_outcomes(
             return Const(idx, 0 if not ordered else 1, bits, **tags)
         if not ordered:
             return unordered
-        return UnaryOp(idx, "Not", unordered, bits=bits, **tags)
+        return UnaryOp(idx, UnaryOpKind.Not, unordered, bits=bits, **tags)
 
-    return BinaryOp(idx, _ORDERED_PREDICATES[ordered], [a, b], False, floating_point=True, bits=bits, **tags)
+    return BinaryOp(idx, _ORDERED_PREDICATES[ordered], [a, b], False, bits=bits, **tags)
 
 
 def fold_fp_logic(
@@ -675,14 +692,14 @@ def lower_cmpf_value(expr: Expression, ail_manager: Manager) -> Expression | Non
 
     :return:    The replacement, or None if expr is not such an expression.
     """
-    if isinstance(expr, BinaryOp) and expr.op == "Or":
+    if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Or:
         lhs, rhs = expr.operands
         if isinstance(lhs, Const) or isinstance(rhs, Const):
             const, other = (lhs, rhs) if isinstance(lhs, Const) else (rhs, lhs)
             lowered = lower_cmpf_value(other, ail_manager)
             if lowered is None:
                 return None
-            return BinaryOp(expr.idx, "Or", [const, lowered], False, bits=expr.bits, **expr.tags)
+            return BinaryOp(expr.idx, BinaryOpKind.Or, [const, lowered], False, bits=expr.bits, **expr.tags)
 
     table = evaluate_over_fsw([expr])
     if table is None or table.source != SOURCE_CMPF:
@@ -708,8 +725,8 @@ def lower_cmpf_value(expr: Expression, ail_manager: Manager) -> Expression | Non
             cond = _unordered(a, b, ail_manager.next_atom(), 1, tags)
             assert cond is not None
         else:
-            op = "CmpEQ" if o == CMPF_EQ else "CmpLT"
-            cond = BinaryOp(ail_manager.next_atom(), op, [a, b], False, floating_point=True, bits=1, **tags)
+            op = BinaryOpKind.CmpEQF if o == CMPF_EQ else BinaryOpKind.CmpLTF
+            cond = BinaryOp(ail_manager.next_atom(), op, [a, b], False, bits=1, **tags)
         if isinstance(result, Const) and result.value == 0 and v == 1:
             # c ? 1 : 0 -> c
             result = cond if expr.bits == 1 else Convert(ail_manager.next_atom(), 1, expr.bits, False, cond, **tags)
@@ -728,8 +745,8 @@ def _unordered(
     if not terms:
         return None
     if len(terms) == 1:
-        return UnaryOp(idx, "IsNaN", terms[0], bits=bits, **tags)
-    return BinaryOp(idx, "CmpUN", terms, False, floating_point=True, bits=bits, **tags)
+        return UnaryOp(idx, UnaryOpKind.IsNaN, terms[0], bits=bits, **tags)
+    return BinaryOp(idx, BinaryOpKind.CmpUN, terms, False, bits=bits, **tags)
 
 
 def _strip_fp_widening(expr: Expression) -> Expression:
@@ -798,12 +815,12 @@ def _split_addr(addr: Expression) -> tuple[Expression | None, int] | None:
         return (None, addr.offset) if isinstance(addr.offset, int) else None
     if (
         isinstance(addr, BinaryOp)
-        and addr.op in {"Add", "Sub"}
+        and addr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}
         and isinstance(addr.operands[1], Const)
         and isinstance(addr.operands[1].value, int)
     ):
         c = addr.operands[1].value
-        return addr.operands[0], c if addr.op == "Add" else -c
+        return addr.operands[0], c if addr.op == BinaryOpKind.Add else -c
     return addr, 0
 
 

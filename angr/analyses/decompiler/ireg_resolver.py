@@ -7,7 +7,7 @@ import networkx
 
 from angr.ailment.block import Block
 from angr.ailment.block_walker import AILBlockRewriter, AILBlockViewer
-from angr.ailment.expression import BinaryOp, Call, Const, Convert, Expression, IRegister, Register, Tmp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, Convert, Expression, IRegister, Register, Tmp
 from angr.ailment.statement import Assignment, Return, SideEffectStatement, Statement
 from angr.utils.x87 import X87StackModel
 
@@ -42,14 +42,14 @@ class IRegisterResolver:
     """
 
     _BINOPS = {
-        "Add": lambda a, b: a + b,
-        "Sub": lambda a, b: a - b,
-        "Mul": lambda a, b: a * b,
-        "And": lambda a, b: a & b,
-        "Or": lambda a, b: a | b,
-        "Xor": lambda a, b: a ^ b,
-        "Shl": lambda a, b: a << b,
-        "Shr": lambda a, b: a >> b,
+        BinaryOpKind.Add: lambda a, b: a + b,
+        BinaryOpKind.Sub: lambda a, b: a - b,
+        BinaryOpKind.Mul: lambda a, b: a * b,
+        BinaryOpKind.And: lambda a, b: a & b,
+        BinaryOpKind.Or: lambda a, b: a | b,
+        BinaryOpKind.Xor: lambda a, b: a ^ b,
+        BinaryOpKind.Shl: lambda a, b: a << b,
+        BinaryOpKind.Shr: lambda a, b: a >> b,
     }
 
     def __init__(
@@ -375,7 +375,7 @@ class IRegisterResolver:
     @staticmethod
     def _is_conditional_push(expr: BinaryOp, flag_tmps: set[int] | None) -> bool:
         # the maybe_fp_push shape: x Sub Conv(1->N, cond), possibly through a tmp
-        if expr.op != "Sub":
+        if expr.op != BinaryOpKind.Sub:
             return False
         rhs = expr.operands[1]
         if isinstance(rhs, Tmp):

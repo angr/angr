@@ -10,7 +10,20 @@ from angr.utils.constants import DEFAULT_STATEMENT
 
 from .block import Block
 from .converter_common import Converter
-from .expression import BinaryOp, Call, Const, Convert, DirtyExpression, Expression, Load, Register, Tmp, UnaryOp
+from .expression import (
+    BinaryOp,
+    BinaryOpKind,
+    Call,
+    Const,
+    Convert,
+    DirtyExpression,
+    Expression,
+    Load,
+    Register,
+    Tmp,
+    UnaryOp,
+    UnaryOpKind,
+)
 
 # FIXME: Convert, ITE
 from .manager import Manager
@@ -19,41 +32,41 @@ from .statement import Assignment, ConditionalJump, Jump, Return, SideEffectStat
 log = logging.getLogger(name=__name__)
 
 # FIXME: Not all ops are mapped to AIL expressions!
-opcode_to_generic_name = {
+opcode_to_generic_name: dict[OpCode, UnaryOpKind | BinaryOpKind] = {
     # OpCode.MULTIEQUAL        : '',
     # OpCode.INDIRECT          : '',
     # OpCode.PIECE             : '',
     # OpCode.SUBPIECE          : '',
-    OpCode.INT_EQUAL: "CmpEQ",
-    OpCode.INT_NOTEQUAL: "CmpNE",
-    OpCode.INT_SLESS: "CmpLTs",
-    OpCode.INT_SLESSEQUAL: "CmpLEs",
-    OpCode.INT_LESS: "CmpLT",
-    OpCode.INT_LESSEQUAL: "CmpLE",
+    OpCode.INT_EQUAL: BinaryOpKind.CmpEQ,
+    OpCode.INT_NOTEQUAL: BinaryOpKind.CmpNE,
+    OpCode.INT_SLESS: BinaryOpKind.CmpLT,
+    OpCode.INT_SLESSEQUAL: BinaryOpKind.CmpLE,
+    OpCode.INT_LESS: BinaryOpKind.CmpLT,
+    OpCode.INT_LESSEQUAL: BinaryOpKind.CmpLE,
     # OpCode.INT_ZEXT          : '',
     # OpCode.INT_SEXT          : '',
-    OpCode.INT_ADD: "Add",
-    OpCode.INT_SUB: "Sub",
-    OpCode.INT_CARRY: "Carry",
-    OpCode.INT_SCARRY: "SCarry",
-    OpCode.INT_SBORROW: "SBorrow",
+    OpCode.INT_ADD: BinaryOpKind.Add,
+    OpCode.INT_SUB: BinaryOpKind.Sub,
+    OpCode.INT_CARRY: BinaryOpKind.Carry,
+    OpCode.INT_SCARRY: BinaryOpKind.SCarry,
+    OpCode.INT_SBORROW: BinaryOpKind.SBorrow,
     # OpCode.INT_2COMP         : '',
-    OpCode.INT_NEGATE: "Neg",
-    OpCode.INT_XOR: "Xor",
-    OpCode.INT_AND: "And",
-    OpCode.INT_OR: "Or",
-    OpCode.INT_LEFT: "Shl",
-    OpCode.INT_RIGHT: "Shr",
-    OpCode.INT_SRIGHT: "Sar",
-    OpCode.INT_MULT: "Mul",
-    OpCode.INT_DIV: "Div",
+    OpCode.INT_NEGATE: UnaryOpKind.Neg,
+    OpCode.INT_XOR: BinaryOpKind.Xor,
+    OpCode.INT_AND: BinaryOpKind.And,
+    OpCode.INT_OR: BinaryOpKind.Or,
+    OpCode.INT_LEFT: BinaryOpKind.Shl,
+    OpCode.INT_RIGHT: BinaryOpKind.Shr,
+    OpCode.INT_SRIGHT: BinaryOpKind.Sar,
+    OpCode.INT_MULT: BinaryOpKind.Mul,
+    OpCode.INT_DIV: BinaryOpKind.Div,
     # OpCode.INT_SDIV          : '',
     # OpCode.INT_REM           : '',
     # OpCode.INT_SREM          : '',
-    OpCode.BOOL_NEGATE: "Not",
-    OpCode.BOOL_XOR: "Xor",
-    OpCode.BOOL_AND: "LogicalAnd",
-    OpCode.BOOL_OR: "LogicalOr",
+    OpCode.BOOL_NEGATE: UnaryOpKind.Not,
+    OpCode.BOOL_XOR: BinaryOpKind.Xor,
+    OpCode.BOOL_AND: BinaryOpKind.LogicalAnd,
+    OpCode.BOOL_OR: BinaryOpKind.LogicalOr,
     # OpCode.CAST              : '',
     # OpCode.PTRADD            : '',
     # OpCode.PTRSUB            : '',
@@ -63,9 +76,9 @@ opcode_to_generic_name = {
     # OpCode.FLOAT_LESSEQUAL   : '',
     # OpCode.FLOAT_NAN         : '',
     # OpCode.FLOAT_ADD         : '',
-    OpCode.FLOAT_DIV: "Div",
-    OpCode.FLOAT_MULT: "Mul",
-    OpCode.FLOAT_SUB: "Sub",
+    OpCode.FLOAT_DIV: BinaryOpKind.Div,
+    OpCode.FLOAT_MULT: BinaryOpKind.Mul,
+    OpCode.FLOAT_SUB: BinaryOpKind.Sub,
     # OpCode.FLOAT_NEG         : '',
     # OpCode.FLOAT_ABS         : '',
     # OpCode.FLOAT_SQRT        : '',
@@ -202,6 +215,7 @@ class PCodeIRSBConverter(Converter):
                 bits=self._current_op.output.size * 8 if self._current_op.output is not None else 1,
             )
         else:
+            assert isinstance(op, UnaryOpKind)
             out = UnaryOp(self._manager.next_atom(), op, in1, ins_addr=self._manager.ins_addr)
 
         stmt = self._set_value(self._current_op.output, out)
@@ -224,10 +238,8 @@ class PCodeIRSBConverter(Converter):
                 bits=self._current_op.output.size * 8 if self._current_op.output is not None else 1,
             )
         else:
-            # fix op name for signed comparisons
-            signed = op.startswith("Cmp") and op.endswith("s")
-            if signed and op.endswith("s"):
-                op = op[:-1]
+            assert isinstance(op, BinaryOpKind)
+            signed = opcode in {OpCode.INT_SLESS, OpCode.INT_SLESSEQUAL}
             out = BinaryOp(self._manager.next_atom(), op, [in1, in2], signed, ins_addr=self._manager.ins_addr)
 
         # Zero-extend 1-bit results
@@ -321,7 +333,7 @@ class PCodeIRSBConverter(Converter):
                 if right_shift_amount != 0:
                     t = BinaryOp(
                         self._manager.next_atom(),
-                        "Shr",
+                        BinaryOpKind.Shr,
                         [t, Const(self._manager.next_atom(), right_shift_amount * 8, 8)],
                         False,
                         ins_addr=self._manager.ins_addr,
@@ -431,7 +443,9 @@ class PCodeIRSBConverter(Converter):
 
         cval = Const(self._manager.next_atom(), 0, self._current_op.inputs[0].size * 8)
 
-        expr = BinaryOp(self._manager.next_atom(), "CmpEQ", [inp, cval], signed=False, ins_addr=self._manager.ins_addr)
+        expr = BinaryOp(
+            self._manager.next_atom(), BinaryOpKind.CmpEQ, [inp, cval], signed=False, ins_addr=self._manager.ins_addr
+        )
 
         stmt = self._set_value(out, expr)
         self._statements.append(stmt)
@@ -518,7 +532,7 @@ class PCodeIRSBConverter(Converter):
         dest_addr = self._current_op.inputs[0].offset
         cond = self._get_value(self._current_op.inputs[1])
         cval = Const(self._manager.next_atom(), 0, cond.bits)
-        condition = BinaryOp(self._manager.next_atom(), "CmpNE", [cond, cval], signed=False)
+        condition = BinaryOp(self._manager.next_atom(), BinaryOpKind.CmpNE, [cond, cval], signed=False)
         dest = Const(self._manager.next_atom(), dest_addr, self._irsb.arch.bits)
         if self._irsb._ops[-1] is self._current_op:
             # if the cbranch op is the last op, then we need to generate a fallthru target

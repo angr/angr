@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING
 from angr.ailment import Assignment, Expression
 from angr.ailment.expression import Call, FunctionLikeMacro, Phi, VirtualVariable
 from angr.analyses.s_reaching_definitions import SRDAView, SReachingDefinitions
-from angr.knowledge_plugins.key_definitions import atoms
 from angr.knowledge_plugins.key_definitions.constants import OP_BEFORE
 from angr.sim_type import SimType, SimTypeFunction
 
@@ -26,11 +25,9 @@ class SRDAMixin:
         if not vvar:
             return None
         # Fix the vvar value not found issue caused by unmatched expr idx
-        for key in self.srda.model.all_vvar_definitions:
-            key = self.srda.model.varid_to_vvar[key]
-            if key.likes(vvar):
-                vvar = key
-                break
+        key = self.srda.model.get_vvar(vvar.varid)
+        if key is not None and key.likes(vvar):
+            vvar = key
         return self.srda_view.get_vvar_value(vvar)
 
     def get_terminal_vvar_values(self, vvar, visited=None):
@@ -151,7 +148,4 @@ class SRDAMixin:
         return None
 
     def get_def_by_vvar(self, vvar):
-        for def_ in self.srda.model.all_definitions:
-            if isinstance(def_.atom, atoms.VirtualVariable) and def_.atom.varid == vvar.varid:
-                return def_
-        return None
+        return self.srda.model.get_definition_by_varid(vvar.varid)

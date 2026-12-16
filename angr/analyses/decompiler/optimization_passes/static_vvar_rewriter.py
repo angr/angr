@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from angr.ailment import Assignment, BinaryOp, Block, Statement
+from angr.ailment import Assignment, BinaryOp, BinaryOpKind, Block, Statement
 from angr.ailment.block_walker import AILBlockRewriter, AILBlockViewer
 from angr.ailment.expression import Call, Const, Load, VirtualVariable
 from angr.ailment.statement import SideEffectStatement
@@ -275,14 +275,14 @@ class VVarAliasVisitor(AILBlockViewer):
         op1 = self._handle_expr(1, expr.operands[1], stmt_idx, stmt, block)
         if op0 is None or op1 is None:
             return expr
-        if expr.op == "Add":
+        if expr.op == BinaryOpKind.Add:
             if isinstance(op0, FixedBufferPtr) and isinstance(op1, Offset):
                 return FixedBufferPtr(op0.buffer_ident, op0.offset + op1.value)
             if isinstance(op1, FixedBufferPtr) and isinstance(op0, Offset):
                 return FixedBufferPtr(op1.buffer_ident, op1.offset + op0.value)
-        elif expr.op == "Sub" and isinstance(op0, FixedBufferPtr) and isinstance(op1, Offset):
+        elif expr.op == BinaryOpKind.Sub and isinstance(op0, FixedBufferPtr) and isinstance(op1, Offset):
             return FixedBufferPtr(op0.buffer_ident, op0.offset - op1.value)
-        elif expr.op == "Mul" and isinstance(op0, Offset) and isinstance(op1, Offset):
+        elif expr.op == BinaryOpKind.Mul and isinstance(op0, Offset) and isinstance(op1, Offset):
             return Offset(op0.value * op1.value, expr.bits)
         return expr
 

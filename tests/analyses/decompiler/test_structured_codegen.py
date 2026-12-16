@@ -697,6 +697,15 @@ class TestCommonType(unittest.TestCase):
             assert common is expected, (lhs, rhs, common)
         assert CBinaryOp.compute_common_type("Mul", uint, sint) is uint
 
+    def test_floating_point_addition_is_not_pointer_arithmetic(self):
+        arch = archinfo.ArchX86()
+        ptr = SimTypePointer(SimTypeInt().with_arch(arch)).with_arch(arch)
+        sint = SimTypeInt().with_arch(arch)
+        for op in ("Add", "Sub"):
+            assert CBinaryOp.compute_common_type(op, ptr, sint) is ptr
+        for op in ("AddF", "SubF"):
+            assert not isinstance(CBinaryOp.compute_common_type(op, ptr, sint), SimTypePointer)
+
     def test_a_double_minus_an_integer_is_stored_as_a_double(self):
         # restore_fx subtracts an operand typed unsigned long long from the double g_acc and stores the difference
         # back; an integer type for the difference would write the store through *(unsigned long long *)&g_acc

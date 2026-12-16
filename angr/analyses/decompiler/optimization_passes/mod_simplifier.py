@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from angr.ailment import Expr
+from angr.ailment import BinaryOpKind, Expr
 from angr.engines.light import ail_binop_handler
 
 from .engine_base import SimplifierAILEngine, SimplifierAILState
@@ -21,12 +21,12 @@ class ModSimplifierAILEngine(SimplifierAILEngine):
         if (
             isinstance(operand_1, Expr.BinaryOp)
             and isinstance(operand_1.operands[1], Expr.Const)
-            and operand_1.op == "Mul"
+            and operand_1.op == BinaryOpKind.Mul
         ):
             if (
                 isinstance(operand_1.operands[0], Expr.BinaryOp)
                 and isinstance(operand_1.operands[0].operands[1], Expr.Const)
-                and operand_1.operands[0].op in ["Div", "Mod"]
+                and operand_1.operands[0].op in [BinaryOpKind.Div, BinaryOpKind.Mod]
             ):
                 x_0 = operand_1.operands[0].operands[0]
                 x_1 = operand_0
@@ -35,7 +35,7 @@ class ModSimplifierAILEngine(SimplifierAILEngine):
             elif (
                 isinstance(operand_1.operands[0], Expr.Convert)
                 and isinstance(operand_1.operands[0].operand, Expr.BinaryOp)
-                and operand_1.operands[0].operand.op in ["Div", "Mod"]
+                and operand_1.operands[0].operand.op in [BinaryOpKind.Div, BinaryOpKind.Mod]
             ):
                 x_0 = operand_1.operands[0].operand.operands[0]
                 x_1 = operand_0
@@ -51,10 +51,10 @@ class ModSimplifierAILEngine(SimplifierAILEngine):
                 and x_0.likes(x_1)
                 and c_0.value == c_1.value
             ):
-                return Expr.BinaryOp(expr.idx, "Mod", [x_0, c_0], expr.signed, **expr.tags)
+                return Expr.BinaryOp(expr.idx, Expr.BinaryOpKind.Mod, [x_0, c_0], expr.signed, **expr.tags)
 
         if (operand_0, operand_1) != (expr.operands[0], expr.operands[1]):
-            return Expr.BinaryOp(expr.idx, "Sub", [operand_0, operand_1], expr.signed, **expr.tags)
+            return Expr.BinaryOp(expr.idx, Expr.BinaryOpKind.Sub, [operand_0, operand_1], expr.signed, **expr.tags)
         return expr
 
 

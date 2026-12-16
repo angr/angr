@@ -1,4 +1,4 @@
-#![allow(clippy::mutable_key_type)]
+#![expect(clippy::mutable_key_type)]
 
 use std::cmp::Ordering;
 use std::collections::HashMap;

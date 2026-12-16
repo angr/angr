@@ -2,11 +2,13 @@ pub mod ailment;
 pub mod automaton;
 pub mod cfg_graph;
 pub mod claripy;
+pub mod fact_collector;
 pub mod function_graph;
 pub mod fuzzer;
 pub mod graph_utils;
 pub mod icicle;
 pub mod segmentlist;
+pub mod variable_recovery_ssa;
 pub mod winemu;
 
 use pyo3::prelude::*;
@@ -53,8 +55,22 @@ fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.py(),
         m,
         "angr.rustylib",
+        "variable_recovery_ssa",
+        variable_recovery_ssa::variable_recovery_ssa,
+    )?;
+    import_submodule(
+        m.py(),
+        m,
+        "angr.rustylib",
         "cfg_graph",
         cfg_graph::cfg_graph,
+    )?;
+    import_submodule(
+        m.py(),
+        m,
+        "angr.rustylib",
+        "fact_collector",
+        fact_collector::fact_collector,
     )?;
     import_submodule(
         m.py(),

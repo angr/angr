@@ -1,17 +1,16 @@
 //! Block class.
 
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList, PyType};
 
 use crate::ailment::ail_stmt::{AilStatement, Statement, StmtInner};
+use crate::ailment::hash_of;
 use crate::ailment::ssa::BlockDefUse;
 use crate::ailment::stmt_list::StatementList;
-use crate::ailment::{CachedHash, hash_of};
 
 #[pyclass(
     name = "Block",
@@ -30,7 +29,7 @@ pub struct Block {
     pub statements: Py<PyList>,
     #[pyo3(get)]
     pub idx: i64,
-    pub cached_hash: CachedHash,
+    pub cached_hash: OnceLock<i64>,
     /// Memoized def/use lists, valid while the statements list keeps its version (see ``ssa.rs``).
     pub defuse: Mutex<Option<Arc<BlockDefUse>>>,
 }
@@ -80,7 +79,7 @@ impl Block {
             original_size,
             statements: stmts_list.unbind(),
             idx,
-            cached_hash: CachedHash::new(),
+            cached_hash: OnceLock::new(),
             defuse: Mutex::new(None),
         })
     }
@@ -94,13 +93,13 @@ impl Block {
     #[setter]
     fn set_addr(&mut self, value: i64) {
         self.addr = value;
-        self.cached_hash.clear();
+        self.cached_hash.take();
         *self.defuse.lock().expect("defuse lock") = None;
     }
     #[setter]
     fn set_idx(&mut self, value: i64) {
         self.idx = value;
-        self.cached_hash.clear();
+        self.cached_hash.take();
         *self.defuse.lock().expect("defuse lock") = None;
     }
 
@@ -116,7 +115,7 @@ impl Block {
             original_size: self.original_size,
             statements: stmts_list.unbind(),
             idx: self.idx,
-            cached_hash: CachedHash::new(),
+            cached_hash: OnceLock::new(),
             defuse: Mutex::new(self.defuse.lock().expect("defuse lock").clone()),
         })
     }
@@ -136,7 +135,7 @@ impl Block {
             original_size: self.original_size,
             statements: StatementList::of(new_list.as_any())?.unbind(),
             idx: self.idx,
-            cached_hash: CachedHash::new(),
+            cached_hash: OnceLock::new(),
             defuse: Mutex::new(None),
         })
     }
@@ -264,27 +263,17 @@ impl Block {
         Ok(true)
     }
 
-    fn clear_hash(&self) {
-        self.cached_hash.clear();
+    fn clear_hash(&mut self) {
+        self.cached_hash.take();
     }
 
     fn __hash__(&self) -> i64 {
-        if let Some(h) = self.cached_hash.get() {
+        if let Some(&h) = self.cached_hash.get() {
             return h;
         }
         let h = hash_of(self);
-        self.cached_hash.set(h);
-        // suppress the unused-import lint for Ordering when atomic isn't used directly
-        let _ = Ordering::Relaxed;
+        let _ = self.cached_hash.set(h);
         h
-    }
-
-    fn __deepcopy__<'py>(slf: Bound<'py, Self>, memo: Bound<'py, PyAny>) -> PyResult<Py<PyAny>> {
-        let py = slf.py();
-        let helper = py
-            .import("angr.ailment._deepcopy")?
-            .getattr("deepcopy_via_deep_copy")?;
-        Ok(helper.call1((slf, memo))?.unbind())
     }
 
     fn __copy__<'py>(slf: Bound<'py, Self>) -> PyResult<Py<PyAny>> {
@@ -334,13 +323,13 @@ impl Block {
                 original_size,
                 statements: StatementList::of(list.as_any())?.unbind(),
                 idx,
-                cached_hash: CachedHash::new(),
+                cached_hash: OnceLock::new(),
                 defuse: Mutex::new(None),
             },
         )
     }
 
-    #[allow(clippy::type_complexity)]
+    #[expect(clippy::type_complexity)]
     fn __reduce__<'py>(
         slf: Bound<'py, Self>,
     ) -> PyResult<(

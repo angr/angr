@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from angr.ailment.expression import BinaryOp
+from angr.ailment.expression import BinaryOpKind
 
 from .context import INTEL
 from .dsl import PBinOp, PConst, PLoad, PVVar
@@ -21,33 +21,22 @@ from .pattern import KnownPattern, PatternParam
 from .templates import make_template
 
 if TYPE_CHECKING:
-    from angr.ailment.expression import Expression
-
     from .context import PatternContext
 
 _OPS = ("m0", "m1", "m2", "s0", "s1")
 
 
 def _f(cap: str, off: int) -> PLoad:
-    addr = PVVar(cap) if off == 0 else PBinOp("Add", (PVVar(cap), PConst(off)))
+    addr = PVVar(cap) if off == 0 else PBinOp(BinaryOpKind.Add, (PVVar(cap), PConst(off)))
     return PLoad(addr, size=4)
 
 
 def _mul(name: str, x: PLoad, y: PLoad) -> PBinOp:
-    return PBinOp("Mul", (x, y), commutative=True, name=name)
+    return PBinOp(BinaryOpKind.MulF, (x, y), commutative=True, name=name)
 
 
 def _add(name: str, x: PBinOp, y: PBinOp) -> PBinOp:
-    return PBinOp("Add", (x, y), commutative=True, name=name)
-
-
-def _all_fp(bindings: dict[str, Expression]) -> bool:
-    for n in _OPS:
-        op = bindings[n]
-        assert isinstance(op, BinaryOp)
-        if not op.floating_point:
-            return False
-    return True
+    return PBinOp(BinaryOpKind.AddF, (x, y), commutative=True, name=name)
 
 
 def _build_dot3(_ctx: PatternContext) -> KnownPattern:
@@ -62,7 +51,6 @@ def _build_dot3(_ctx: PatternContext) -> KnownPattern:
         ),
         params=(PatternParam("a"), PatternParam("b")),
         returnty="float",
-        where=_all_fp,
     )
 
 
@@ -78,7 +66,6 @@ def _build_length_sq(_ctx: PatternContext) -> KnownPattern:
         ),
         params=(PatternParam("a"),),
         returnty="float",
-        where=_all_fp,
     )
 
 

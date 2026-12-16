@@ -1,7 +1,7 @@
 # pylint:disable=no-self-use
 from __future__ import annotations
 
-from angr.ailment.expression import Call, Const, Load, StackBaseOffset, UnaryOp, VirtualVariable
+from angr.ailment.expression import Call, Const, Load, StackBaseOffset, UnaryOp, UnaryOpKind, VirtualVariable
 from angr.ailment.statement import Assignment, SideEffectStatement, Store
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.procedures import SIM_LIBRARIES
@@ -57,7 +57,7 @@ class InlinedMemcpySimplifier(OptimizationPass):
             store_size = stmt.dst.size
             if (
                 isinstance(stmt.src.addr, UnaryOp)
-                and stmt.src.addr.op == "Reference"
+                and stmt.src.addr.op == UnaryOpKind.Reference
                 and isinstance(stmt.src.addr.operand, VirtualVariable)
                 and stmt.src.addr.operand.was_stack
             ):
@@ -77,7 +77,7 @@ class InlinedMemcpySimplifier(OptimizationPass):
             store_size = stmt.size
             if (
                 isinstance(stmt.data.addr, UnaryOp)
-                and stmt.data.addr.op == "Reference"
+                and stmt.data.addr.op == UnaryOpKind.Reference
                 and isinstance(stmt.data.addr.operand, VirtualVariable)
             ):
                 should_replace = True

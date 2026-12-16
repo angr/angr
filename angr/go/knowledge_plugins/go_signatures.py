@@ -409,7 +409,7 @@ class GoSignatures(KnowledgeBasePlugin):
         if self._stdlib_loaded:
             return bool(self._sources)
         self._stdlib_loaded = True
-        project = self._kb._project
+        project = self._kb.project
         self.go_version = go_version or self.go_version or (identify_go_version(project) if project else None)
 
         if project is not None:
@@ -511,7 +511,7 @@ class GoSignatures(KnowledgeBasePlugin):
     @property
     def parser(self) -> GoTypeParser:
         if self._parser is None:
-            self._parser = GoTypeParser(self._kb._project.arch, self.named_type)
+            self._parser = GoTypeParser(self._kb.project.arch, self.named_type)
         return self._parser
 
     def type(self, type_str: str) -> SimType:
@@ -631,7 +631,7 @@ class GoSignatures(KnowledgeBasePlugin):
             return True
         # an inferred result list with words nobody typed yet may still gain from callees typed since
         rec = self.inferred_record(func.name)
-        arch = self._kb._project.arch
+        arch = self._kb.project.arch
         return rec is not None and any(
             is_placeholder_type(t) for t in rec.result_types(_word_count(proto.returnty, arch))
         )
@@ -673,7 +673,7 @@ class GoSignatures(KnowledgeBasePlugin):
         rec = self.inferred_record(name)
         if rec is None or (rec.params is None and not rec.has_results):
             return None
-        arch = self._kb._project.arch
+        arch = self._kb.project.arch
         try:
             if rec.params is not None:
                 args = [self.parser.parse(t) for t in rec.params]
@@ -711,7 +711,7 @@ class GoSignatures(KnowledgeBasePlugin):
         """The byte size of the parameters of the function at ``addr`` from the pclntab (results excluded)."""
         if self._arg_sizes is None:
             self._arg_sizes = {}
-            tab = self._kb._project.loader.main_object.gopclntab
+            tab = self._kb.project.loader.main_object.gopclntab
             for f in tab.functions if tab is not None else ():
                 if f.args >= 0:
                     self._arg_sizes[f.addr] = f.args
@@ -736,7 +736,7 @@ class GoSignatures(KnowledgeBasePlugin):
             fn = fn.signature
         if not isinstance(fn, GoSimTypeFunction):
             return None
-        arch = self._kb._project.arch
+        arch = self._kb.project.arch
         return GoSimTypeFunction(
             [recv_ty, *fn.args],
             fn.returnty,
@@ -763,7 +763,7 @@ class GoSignatures(KnowledgeBasePlugin):
             returnty = results[0]
         else:
             returnty = GoSimTypeTuple(results, [r.name for r in sig.results])
-        arch = self._kb._project.arch
+        arch = self._kb.project.arch
         return GoSimTypeFunction(args, returnty, arg_names=[p.name for p in params], variadic=variadic).with_arch(arch)
 
     def copy(self):

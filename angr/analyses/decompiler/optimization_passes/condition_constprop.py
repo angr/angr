@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
-from angr.ailment import AILBlockRewriter, Block, Expression
+from angr.ailment import AILBlockRewriter, BinaryOpKind, Block, Expression
 from angr.ailment.expression import BinaryOp, Const, VirtualVariable
 from angr.ailment.statement import Assignment, ConditionalJump, Statement
 from angr.analyses.decompiler.utils import first_nonlabel_nonphi_statement
@@ -147,7 +147,7 @@ class ConditionConstantPropagation(OptimizationPass):
                 continue
 
             for ccond in cconds:
-                for _, loc in rda.all_vvar_uses[ccond.vvar_id]:
+                for loc in rda.get_vvar_use_locs(ccond.vvar_id):
                     loc_block = self._get_block(loc.block_addr, idx=loc.block_idx)
                     if loc_block is None:
                         continue
@@ -199,7 +199,7 @@ class ConditionConstantPropagation(OptimizationPass):
             if isinstance(op0, Const):
                 op0, op1 = op1, op0
             if isinstance(op0, VirtualVariable) and isinstance(op1, Const) and op1.is_int:
-                if op == "CmpEQ":
+                if op == BinaryOpKind.CmpEQ:
                     ccond = ConstantCondition(
                         op0.varid,
                         op1,
@@ -207,7 +207,7 @@ class ConditionConstantPropagation(OptimizationPass):
                         stmt.true_target_idx,  # type: ignore
                     )
                     cconds.append(ccond)
-                elif op == "CmpNE":
+                elif op == BinaryOpKind.CmpNE:
                     ccond = ConstantCondition(
                         op0.varid,
                         op1,

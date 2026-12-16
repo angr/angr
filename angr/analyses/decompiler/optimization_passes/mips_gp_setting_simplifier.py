@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 
 from angr import ailment
+from angr.rustylib.ailment import BinaryOpKind
 
 from .optimization_pass import OptimizationPass, OptimizationPassStage
 
@@ -84,7 +85,7 @@ class MipsGpSettingSimplifier(OptimizationPass):
                 return first_block, idx
 
             # Pattern 2: t9 + offset (PIC-style GP computation)
-            if isinstance(src, ailment.Expr.BinaryOp) and src.op == "Add" and len(src.operands) == 2:
+            if isinstance(src, ailment.Expr.BinaryOp) and src.op == BinaryOpKind.Add and len(src.operands) == 2:
                 op0, op1 = src.operands
                 # Either order: Const + VVar{t9} or VVar{t9} + Const
                 const_op = None

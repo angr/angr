@@ -8,7 +8,7 @@ import re
 import unittest
 from unittest import mock
 
-from angr.ailment.expression import UnaryOp, VirtualVariable
+from angr.ailment.expression import UnaryOp, UnaryOpKind, VirtualVariable
 from angr.ailment.expression import VirtualVariableCategory as VVC
 from angr.ailment.statement import Assignment
 from angr.go.optimization_passes.runtime_rewriter import GoRuntimeRewriter
@@ -144,7 +144,7 @@ class TestStackClosureSelfReference(unittest.TestCase):
             if slot is not None and end is not None and stack_offset == slot.stack_offset + end:
                 o = state["rewriter"]
                 dst = VirtualVariable(o._new_idx(), o._new_varid(), slot.bits, VVC.STACK, oident=stack_offset)
-                ref = UnaryOp(o._new_idx(), "Reference", slot.copy(), bits=slot.bits)
+                ref = UnaryOp(o._new_idx(), UnaryOpKind.Reference, slot.copy(), bits=slot.bits)
                 return Assignment(o._new_idx(), dst, ref)
             return orig_slot(block, stack_offset, after_idx)
 

@@ -9,7 +9,7 @@ from unittest import TestCase
 import networkx
 
 import angr
-from angr.ailment.expression import BinaryOp, Const, Expression
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Expression
 from angr.analyses.decompiler.clinic import ClinicStage
 from angr.analyses.decompiler.decompiler import Decompiler
 from angr.analyses.decompiler.known_patterns import (
@@ -82,7 +82,7 @@ def _graph(dec: Decompiler) -> networkx.DiGraph:
 
 def _cmp(signed: bool) -> Expression:
     """A comparison expression with the given signedness, for exercising a pattern's ``where`` predicate."""
-    return BinaryOp(None, "CmpGT", (Const(None, 0, 32), Const(None, 1, 32)), signed=signed)
+    return BinaryOp(None, BinaryOpKind.CmpGT, (Const(None, 0, 32), Const(None, 1, 32)), signed=signed)
 
 
 def _decompile(bin_path: str, func_name: str | None = None, addr: int | None = None):

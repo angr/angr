@@ -48,7 +48,9 @@ repos:
     rev: v6.0.0
     hooks:
     -   id: mixed-line-ending
+        exclude: ^angr/pcode/processors/
     -   id: trailing-whitespace
+        exclude: ^angr/pcode/processors/
 
 -   repo: https://github.com/dannysepler/rm_unneeded_f_str
     rev: v0.2.0
@@ -62,7 +64,7 @@ repos:
         args: [--py310-plus]
 
 -   repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
+    rev: v0.17.7
     hooks:
     - id: ruff-check
       args: [--fix, --exit-non-zero-on-fix]

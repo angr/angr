@@ -10,7 +10,7 @@ import networkx
 
 import angr
 from angr.ailment import Block, Const
-from angr.ailment.expression import BinaryOp, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import BinaryOp, BinaryOpKind, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, Return
 from angr.sim_variable import SimConstantVariable
 from tests.common import bin_location, load_project_with_scoped_cfg, print_decompilation_result
@@ -49,15 +49,15 @@ class TestConstNotPointer(unittest.TestCase):
             0x400000,
             3,
             statements=[
-                Assignment(0, v(1), BinaryOp(0, "Or", [v(0), mask], bits=64), ins_addr=0x400000),
-                Assignment(1, v(2), BinaryOp(1, "Add", [v(0), ptr], bits=64), ins_addr=0x400001),
+                Assignment(0, v(1), BinaryOp(0, BinaryOpKind.Or, [v(0), mask], bits=64), ins_addr=0x400000),
+                Assignment(1, v(2), BinaryOp(1, BinaryOpKind.Add, [v(0), ptr], bits=64), ins_addr=0x400001),
                 Return(2, [v(1), v(2)], ins_addr=0x400002),
             ],
         )
         graph = networkx.DiGraph()
         graph.add_node(block)
         func = proj.kb.functions.function(addr=0x400000, name="dummy", create=True)
-        vr = proj.analyses.VariableRecoveryFast(func, func_graph=graph, entry_node_addr=0x400000)
+        vr = proj.analyses.VariableRecoverySSA(func, func_graph=graph, entry_node_addr=0x400000)
 
         global_manager = vr.variable_manager.global_manager
         assert global_manager.find_variables_by_atom(0x400000, 0, mask, block_idx=block.idx) == set()

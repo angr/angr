@@ -12,12 +12,63 @@ import cle
 
 import angr
 from angr import SimState, claripy
+from angr.rustylib import SegmentList
 from tests.common import bin_location, minimal_project
 
 test_location = os.path.join(bin_location, "tests")
 
 
 class TestState(unittest.TestCase):
+    def test_dirty_address_ranges(self):
+        state = minimal_project("AMD64").factory.blank_state()
+        scratch = state.scratch
+        scratch.clear()
+        dirty = scratch.dirty_addrs
+        assert isinstance(dirty, SegmentList)
+        state.memory.store(0x2000, b"A" * 8192)
+        state.memory.store(0x1000, b"B" * 5000)
+        state.memory.store(0x5000, b"C")
+        assert dirty is scratch.dirty_addrs
+        assert len(dirty) == 2
+        assert dirty.occupied_size == 0x3001
+        assert not scratch.is_dirty(0x0FFE, 2)
+        assert scratch.is_dirty(0x0FFF, 2)
+        assert not scratch.is_dirty(0x2000, 0)
+        assert scratch.is_dirty(0x3FFF, 1)
+        assert not scratch.is_dirty(0x4000, 0x1000)
+        assert scratch.is_dirty(0x4000, 0x1001)
+        assert not state.copy().scratch.dirty_addrs
+
+        restored = pickle.loads(pickle.dumps(scratch))
+        assert restored.dirty_addrs.occupied_size == 0x3001
+        scratch.clear_dirty_addrs()
+        assert not scratch.is_dirty(0x2000, 1)
+        state.memory.store(0x6000, b"abc")
+        assert scratch.dirty_addrs.occupied_size == 3
+        scratch.clear()
+        assert not scratch.dirty_addrs
+        assert restored.is_dirty(0x2000, 1)
+
+    def test_dirty_address_limit(self):
+        state = minimal_project("AMD64").factory.blank_state()
+        scratch = state.scratch
+        scratch.clear()
+        last = (1 << 64) - 1
+        scratch.mark_dirty(last, 0)
+        assert not scratch.is_dirty(last, 1)
+        state.memory.store(last, b"A")
+        assert scratch.is_dirty(last, 1)
+        assert not scratch.is_dirty(last - 1, 1)
+        scratch.clear_dirty_addrs()
+        state.memory.store(last - 1, b"AB")
+        assert not scratch.is_dirty(last - 2, 1)
+        assert scratch.is_dirty(last - 1, 1)
+        assert scratch.is_dirty(last, 1)
+        assert pickle.loads(pickle.dumps(scratch)).is_dirty(last, 1)
+        assert not state.copy().scratch.is_dirty(last, 1)
+        scratch.clear_dirty_addrs()
+        assert not scratch.is_dirty(last, 1)
+
     def test_state(self):
         s = SimState(project=minimal_project("AMD64"))
         s.registers.store("sp", 0x7FFFFFFFFFF0000)

@@ -12,6 +12,7 @@
 *.til
 *.swp
 *.dll
+*.pyd
 *.obj
 *.lib
 *.exp
@@ -41,4 +42,5 @@ target/
 .claude
 angr/protos/*_pb2.py
 angr/protos/*_pb2.pyi
+angr/unicornlib.pyi
 .z3-trace

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Const
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const
 
 from .base import PeepholeOptimizationExprBase
 
@@ -30,9 +30,10 @@ class CmpSubConst(PeepholeOptimizationExprBase):
 
     NAME = "(A - C1) cmp C2 => A cmp (C1 + C2)"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if expr.op not in ("CmpEQ", "CmpNE"):
+        if expr.op not in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE):
             return None
 
         op0, op1 = expr.operands
@@ -45,7 +46,7 @@ class CmpSubConst(PeepholeOptimizationExprBase):
         else:
             return None
 
-        if arith.op not in ("Add", "Sub"):
+        if arith.op not in (BinaryOpKind.Add, BinaryOpKind.Sub):
             return None
 
         a0, a1 = arith.operands
@@ -56,7 +57,7 @@ class CmpSubConst(PeepholeOptimizationExprBase):
         d = cmp_const.value_int & mask
 
         # Determine the variable side (var) and the folded constant (new_val).
-        if arith.op == "Add":
+        if arith.op == BinaryOpKind.Add:
             # a0 + a1 == d  ==>  var == d - k
             if isinstance(a1, Const) and a1.is_int and not isinstance(a0, Const):
                 var, k = a0, a1.value_int
@@ -87,7 +88,6 @@ class CmpSubConst(PeepholeOptimizationExprBase):
             (var, new_const),
             expr.signed,
             bits=expr.bits,
-            floating_point=expr.floating_point,
             rounding_mode=expr.rounding_mode,
             **expr.tags,
         )

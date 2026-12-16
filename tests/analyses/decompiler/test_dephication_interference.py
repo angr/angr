@@ -14,7 +14,7 @@ import networkx
 
 import angr
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, Phi, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Phi, VirtualVariable, VirtualVariableCategory
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Return
 from angr.analyses.decompiler.clinic import Clinic
@@ -150,7 +150,7 @@ class TestDephicationWithoutPhi(unittest.TestCase):
             0x400004,
             4,
             statements=[
-                Assignment(0, v(2), BinaryOp(0, "Add", [v(1), Const(0, 1, 64)], bits=64), ins_addr=0x400004),
+                Assignment(0, v(2), BinaryOp(0, BinaryOpKind.Add, [v(1), Const(0, 1, 64)], bits=64), ins_addr=0x400004),
                 Return(1, [v(2)], ins_addr=0x400005),
             ],
         )

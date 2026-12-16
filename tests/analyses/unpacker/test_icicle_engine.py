@@ -10,19 +10,19 @@ from unittest import mock
 
 from angr.analyses.unpacker.emulation import StopReason
 from angr.analyses.unpacker.emulation.apis import API_HANDLERS
-from angr.analyses.unpacker.emulation.icicle_environment import PROCESSORS_DIR, IcicleWindowsEmulator
+from angr.analyses.unpacker.emulation.icicle_environment import IcicleWindowsEmulator, create_vm
 from angr.rustylib import winemu
 from angr.rustylib.winemu import WinVm
 
 from . import test_emulation
-from .samples import IMAGE_BASE, needs_sleigh_fixes
+from .samples import IMAGE_BASE
 from .test_emulation import CODE_RVA, emulator
 
 CODE = 0x400000
 
 
 def _vm(is_64bit: bool = False) -> WinVm:
-    vm = WinVm(is_64bit, PROCESSORS_DIR)
+    vm = create_vm(is_64bit)
     vm.mem_map(CODE, 0x2000, 7)
     vm.mem_map(0x500000, 0x1000, 3)
     vm.reg_write("rsp" if is_64bit else "esp", 0x500F00)
@@ -58,7 +58,6 @@ class TestWinVm(unittest.TestCase):
         assert vm.mem_read(0x500100, 8) == struct.pack("<Q", 0x1122334455667788)
         assert vm.fixups == 1
 
-    @needs_sleigh_fixes
     def test_flags(self):
         vm = _vm()
         # mov eax, 0x80000001; shr eax, 1; pushfd
@@ -70,7 +69,6 @@ class TestWinVm(unittest.TestCase):
         _run(vm, bytes.fromhex("b00f 0401 9c"))
         assert struct.unpack("<I", vm.mem_read(vm.reg_read("esp"), 4))[0] & 0x10
 
-    @needs_sleigh_fixes
     def test_x64_zero_extension_and_shift_flags(self):
         vm = _vm(True)
         vm.mem_write(0x500100, struct.pack("<I", 0x11223344))
@@ -108,7 +106,6 @@ class TestWinVm(unittest.TestCase):
         assert vm.pc == CODE
         assert vm.reg_read("eax") == 0x80000000
 
-    @needs_sleigh_fixes
     def test_16bit_addressing(self):
         # An operand with the 0x67 prefix uses a 16-bit offset, which is relative to the FS base in this test.
         # The stack still uses the 32-bit esp.
@@ -121,7 +118,6 @@ class TestWinVm(unittest.TestCase):
         assert vm.reg_read("esp") == 0x500F00
         assert vm.mem_read(0x500040, 4) == struct.pack("<I", 0x11223344)
 
-    @needs_sleigh_fixes
     def test_descriptor_instructions(self):
         vm = _vm()
         # We run lsl and lar on the user data selector, and then lsl on the null selector, which must keep the
@@ -196,7 +192,6 @@ class TestWinVm(unittest.TestCase):
         assert first // 3_600_000 == 1000 and 0 < second - first < 100
         assert 0 <= third - second - 250 * 3_600_000 < 100
 
-    @needs_sleigh_fixes
     def test_user_mode_interrupt_flag(self):
         # push 0; popfd; pushfd; pop eax. IF must stay set, as in any user-mode thread.
         vm = _vm()
@@ -204,7 +199,6 @@ class TestWinVm(unittest.TestCase):
         assert _run(vm, bytes.fromhex("6a00 9d 9c 58"))[1] == winemu.FAULT_SYSCALL
         assert vm.reg_read("eax") == 0x202
 
-    @needs_sleigh_fixes
     def test_io_privileged_instructions(self):
         # cli, sti, in, out and the string forms of in and out need I/O privilege. Each instruction must fault and
         # change nothing.
@@ -272,7 +266,6 @@ class TestIcicleExceptions(test_emulation.TestExceptions):
     def test_engine(self):
         assert isinstance(emulator(), IcicleWindowsEmulator)
 
-    @needs_sleigh_fixes
     def test_cli_and_port_io_raise(self):
         # Each sample runs a nop and then cli, sti, `in al, dx` or `out dx, al`, which must raise
         # STATUS_PRIVILEGED_INSTRUCTION at the address of the instruction.

@@ -32,7 +32,7 @@ import archinfo
 import networkx
 
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, Expression, Extract, Insert, VirtualVariable
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Expression, Extract, Insert, VirtualVariable
 from angr.ailment.statement import Assignment, Statement
 from angr.utils.ssa import get_vvar_uselocs
 
@@ -217,7 +217,9 @@ class InsertExtractReverter(OptimizationPass):
             high, low = hi_ins.value, lo_ins.value
         else:
             high, low = lo_ins.value, hi_ins.value
-        concat = BinaryOp(outer_insert.idx, "Concat", [high, low], False, bits=outer_insert.bits, **outer_insert.tags)
+        concat = BinaryOp(
+            outer_insert.idx, BinaryOpKind.Concat, [high, low], False, bits=outer_insert.bits, **outer_insert.tags
+        )
         return [Assignment(stmt1.idx, stmt1.dst, concat, **stmt1.tags)]
 
     @staticmethod
@@ -225,7 +227,7 @@ class InsertExtractReverter(OptimizationPass):
         """The vvars of an Insert base built by ssailification (a vvar, possibly widened with a Concat)."""
         if isinstance(expr, VirtualVariable):
             return [expr]
-        if isinstance(expr, BinaryOp) and expr.op == "Concat":
+        if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Concat:
             return [vvar for op in expr.operands for vvar in InsertExtractReverter._vvars_in(op)]
         return []
 

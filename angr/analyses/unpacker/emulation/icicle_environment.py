@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import contextlib
-import os
 import time
 from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
-import pypcode
-
 from angr.errors import SimSegfaultException
+from angr.pcode import X86_LDEFS, x86_language
 from angr.rustylib import winemu
 from angr.rustylib.winemu import WinVm
 
@@ -27,7 +25,13 @@ from .threads import Thread
 if TYPE_CHECKING:
     from angr.project import Project
 
-PROCESSORS_DIR = os.path.join(os.path.dirname(pypcode.__file__), "processors")
+
+def create_vm(is_64bit: bool, jit: bool = True) -> WinVm:
+    """
+    Create a virtual machine that runs x86 code with the x86 language of angr.
+    """
+    return WinVm(X86_LDEFS, x86_language(64 if is_64bit else 32).id, jit)
+
 
 _PRIVILEGED_OPCODES = frozenset((0xF4, 0xFA, 0xFB, 0xE4, 0xE5, 0xE6, 0xE7, 0xEC, 0xED, 0xEE, 0xEF, 0x6C, 0x6D, 0x6E,
                                  0x6F))  # fmt: skip
@@ -97,7 +101,7 @@ class IcicleWindowsEmulator(WindowsEmulator):
         super().__init__(project, image_path, exports_dir)
 
     def _init_machine(self) -> None:
-        self.vm = WinVm(self.is_64bit, PROCESSORS_DIR, self.jit)
+        self.vm = create_vm(self.is_64bit, self.jit)
         self.vm.jit_threshold = self.jit_threshold
         self._stop_points = _StopPoints(self.vm)
         self.vm.pc = self.project.entry

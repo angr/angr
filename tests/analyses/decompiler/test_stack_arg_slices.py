@@ -8,12 +8,56 @@ import os
 import re
 import unittest
 
+import networkx
+
+import angr
+from angr.ailment import Block, Manager
+from angr.ailment.expression import VirtualVariable, VirtualVariableCategory
+from angr.analyses.decompiler.ssailification.rewriting import RewritingAnalysis
 from tests.common import bin_location, load_project_with_scoped_cfg, print_decompilation_result
 
 test_location = os.path.join(bin_location, "tests")
 
 
 class TestStackArgSlices(unittest.TestCase):
+    def test_stack_extern_def_overruns_argument_from_its_start(self):
+        bin_path = os.path.join(test_location, "i386", "decompiler", "straddling_stack_arg_read")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(fail_fast=True, normalize=True, data_references=True)
+
+        func = cfg.functions["straddle"]
+        manager = Manager()
+        block = Block(func.addr, 0, statements=[])
+        graph = networkx.DiGraph()
+        graph.add_node(block)
+        arg = VirtualVariable(
+            manager.next_atom(),
+            1,
+            32,
+            VirtualVariableCategory.PARAMETER,
+            (VirtualVariableCategory.STACK, 12),
+        )
+        rewriter = RewritingAnalysis(
+            proj,
+            func,
+            graph,
+            {},
+            {block: []},
+            False,
+            manager,
+            {arg},
+            {},
+            {("stack", 12, 8)},
+            set(),
+            stackvars=True,
+            fail_fast=True,
+        )
+
+        assert not rewriter.resized_func_args
+        state = rewriter.out_states[(block.addr, block.idx)]
+        assert state.stackvars[12] is arg
+        assert state.stackvars[16].bits == 64
+
     def test_2ac79168_stack_arg_accessed_as_two_slices(self):
         # the function reads the 8-byte stack argument slot at sp+40 as two 4-byte slices (sp+40 and
         # sp+44). ssailification used to seed the initial rewriting state with the resized argument vvar

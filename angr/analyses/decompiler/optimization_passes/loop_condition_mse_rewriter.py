@@ -6,7 +6,15 @@ from typing import TYPE_CHECKING
 
 from angr import ailment
 from angr.ailment.block_walker import AILBlockViewer
-from angr.ailment.expression import BinaryOp, Expression, MultiStatementExpression, UnaryOp, negate
+from angr.ailment.expression import (
+    BinaryOp,
+    BinaryOpKind,
+    Expression,
+    MultiStatementExpression,
+    UnaryOp,
+    UnaryOpKind,
+    negate,
+)
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
 from angr.analyses.decompiler.structurer_nodes import (
     ConditionalBreakNode,
@@ -124,7 +132,11 @@ class LoopConditionMSEWalker(SequenceWalker):
         # We keep the left operand of a conjunction in the loop condition when it has no multi-statement expression.
         kept: Expression | None = None
         rest = cond
-        if isinstance(cond, BinaryOp) and cond.op == "LogicalAnd" and not has_multistmtexpr(cond.operands[0]):
+        if (
+            isinstance(cond, BinaryOp)
+            and cond.op == BinaryOpKind.LogicalAnd
+            and not has_multistmtexpr(cond.operands[0])
+        ):
             kept, rest = cond.operands
 
         items = self._guard(rest, loop.addr, False)
@@ -161,13 +173,13 @@ class LoopConditionMSEWalker(SequenceWalker):
             items.append(_Guard(cond, break_on))
             return items
 
-        if isinstance(cond, UnaryOp) and cond.op == "Not":
+        if isinstance(cond, UnaryOp) and cond.op == UnaryOpKind.Not:
             inner = self._guard(cond.operand, addr, not break_on)
             return None if inner is None else items + inner
 
-        if isinstance(cond, BinaryOp) and cond.op in {"LogicalAnd", "LogicalOr"}:
+        if isinstance(cond, BinaryOp) and cond.op in {BinaryOpKind.LogicalAnd, BinaryOpKind.LogicalOr}:
             lhs, rhs = cond.operands
-            short_circuit_value = cond.op == "LogicalOr"
+            short_circuit_value = cond.op == BinaryOpKind.LogicalOr
             if short_circuit_value == break_on:
                 lhs_items = self._guard(lhs, addr, break_on)
                 rhs_items = self._guard(rhs, addr, break_on)
@@ -183,7 +195,7 @@ class LoopConditionMSEWalker(SequenceWalker):
             if rhs_items is None:
                 return None
             node_addr = cond.tags.get("ins_addr", addr)
-            node_cond = lhs if cond.op == "LogicalAnd" else negate(lhs, self.manager)
+            node_cond = lhs if cond.op == BinaryOpKind.LogicalAnd else negate(lhs, self.manager)
             body = SequenceNode(node_addr, nodes=self._materialize(rhs_items, addr))
             items.append(ConditionNode(node_addr, None, node_cond, body))
             return items
@@ -198,12 +210,12 @@ class LoopConditionMSEWalker(SequenceWalker):
         if isinstance(cond, MultiStatementExpression):
             stmts, inner = self._split_leading_statements(cond.expr)
             return list(cond.stmts) + stmts, inner
-        if isinstance(cond, UnaryOp) and cond.op == "Not":
+        if isinstance(cond, UnaryOp) and cond.op == UnaryOpKind.Not:
             stmts, inner = self._split_leading_statements(cond.operand)
             if not stmts:
                 return [], cond
-            return stmts, UnaryOp(cond.idx, "Not", inner, **dict(cond.tags))
-        if isinstance(cond, BinaryOp) and cond.op in {"LogicalAnd", "LogicalOr"}:
+            return stmts, UnaryOp(cond.idx, UnaryOpKind.Not, inner, **dict(cond.tags))
+        if isinstance(cond, BinaryOp) and cond.op in {BinaryOpKind.LogicalAnd, BinaryOpKind.LogicalOr}:
             stmts, inner = self._split_leading_statements(cond.operands[0])
             if not stmts:
                 return [], cond

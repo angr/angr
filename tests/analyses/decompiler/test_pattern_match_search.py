@@ -11,6 +11,7 @@ from collections import Counter
 from dataclasses import replace
 
 import angr
+from angr.ailment.expression import BinaryOpKind
 from angr.analyses.decompiler.known_patterns import (
     PAny,
     PAnyStmt,
@@ -34,7 +35,7 @@ BIN_PATH = os.path.join(bin_location, "tests")
 # a three-statement idiom and the shapes it renders to
 IDIOM = PStmtSeq(
     (
-        PAssign(PVVar(), PBinOp("Add", (PVVar(), PConst()))),
+        PAssign(PVVar(), PBinOp(BinaryOpKind.Add, (PVVar(), PConst()))),
         PStore(PVVar(), PVVar(), size=8),
         PAssign(PVVar(), PLoad(PVVar(), size=8)),
     )
@@ -150,7 +151,16 @@ class TestSearch(unittest.TestCase):
         search_mod = sys.modules["angr.analyses.decompiler.pattern_match.search"]
         # a 24-statement template of eight different shapes, one copy of it, and noise that
         # agrees with it one statement at a time on many diagonals
-        ops = ("Add", "Sub", "Mul", "And", "Or", "Xor", "Shl", "Shr")
+        ops = (
+            BinaryOpKind.Add,
+            BinaryOpKind.Sub,
+            BinaryOpKind.Mul,
+            BinaryOpKind.And,
+            BinaryOpKind.Or,
+            BinaryOpKind.Xor,
+            BinaryOpKind.Shl,
+            BinaryOpKind.Shr,
+        )
         template = PStmtSeq(tuple(PAssign(PVVar(), PBinOp(op, (PVVar(), PConst()))) for op in ops) * 3)
         shapes = [search_mod.shape_of(leaf) for leaf in template_leaves(template)][:8]
         noise = []
@@ -172,7 +182,16 @@ class TestSearch(unittest.TestCase):
         search_mod = sys.modules["angr.analyses.decompiler.pattern_match.search"]
         # a periodic template: its copy also agrees with itself shifted by one period, so the
         # diagonals a period either side are well voted and land on the same copy
-        ops = ("Add", "Sub", "Mul", "And", "Or", "Xor", "Shl", "Shr")
+        ops = (
+            BinaryOpKind.Add,
+            BinaryOpKind.Sub,
+            BinaryOpKind.Mul,
+            BinaryOpKind.And,
+            BinaryOpKind.Or,
+            BinaryOpKind.Xor,
+            BinaryOpKind.Shl,
+            BinaryOpKind.Shr,
+        )
         template = PStmtSeq(tuple(PAssign(PVVar(), PBinOp(op, (PVVar(), PConst()))) for op in ops) * 3)
         shapes = [search_mod.shape_of(leaf) for leaf in template_leaves(template)]
         stream = _stream(NOISE * 6 + shapes + NOISE * 6)

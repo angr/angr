@@ -138,6 +138,20 @@ class TestAVX512Ops(unittest.TestCase):
         got = calc("Iop_Perm32x16", (pack([16 + 5] * 16, 32), 512), (pack(values, 32), 512))
         assert unpack(got, 32, 16) == [values[5]] * 16
 
+    def test_generic_perm_vs_perm_or_zero(self):
+        # Iop_Perm* wraps by the low index bits and must not zero on MSB=1
+        values = [0x10 + i for i in range(8)]
+        indices = [0x80000000 | (7 - i) for i in range(8)]
+        got = calc("Iop_Perm32x8", (pack(values, 32), 256), (pack(indices, 32), 256))
+        assert unpack(got, 32, 8) == list(reversed(values))
+
+        # Iop_PermOrZero* still zeroes lanes whose control byte has bit 7 set
+        src_bytes = list(range(1, 17))
+        ctrl_bytes = [0x80 | i if i % 2 == 0 else (15 - i) for i in range(16)]
+        got = calc("Iop_PermOrZero8x16", (pack(src_bytes, 8), 128), (pack(ctrl_bytes, 8), 128))
+        expected = [0 if i % 2 == 0 else src_bytes[15 - i] for i in range(16)]
+        assert unpack(got, 8, 16) == expected
+
     def test_zmm_slices(self):
         lanes = [i + 1 for i in range(8)]
         packed = pack(lanes, 64)
@@ -240,6 +254,18 @@ class TestAVX512Execution(unittest.TestCase):
         got = state.solver.eval(state.registers.load("zmm0"))
         assert unpack(got, 32, 16) == list(reversed([100 + i for i in range(16)]))
 
+    def test_vpermd_evex_256_high_index_bit(self):
+        # vpermd %ymm16, %ymm17, %ymm18 (EVEX.256): high index bits including bit 31 are ignored
+        values = [0x10 + i for i in range(8)]
+
+        def setup(state):
+            state.registers.store("ymm16", claripy.BVV(pack(values, 32), 256))
+            state.registers.store("ymm17", claripy.BVV(pack([0x80000000 | (7 - i) for i in range(8)], 32), 256))
+
+        state = run_insn(bytes.fromhex("62a2752036d0"), setup)
+        got = state.solver.eval(state.registers.load("ymm18"))
+        assert unpack(got, 32, 8) == list(reversed(values))
+
     def test_vpternlogd(self):
         # vpternlogd $0xca, %zmm2, %zmm1, %zmm0
         a, b, c = 0xF0F0, 0xFF00, 0x00FF
@@ -275,6 +301,51 @@ class TestAVX512Execution(unittest.TestCase):
         state = run_insn(bytes.fromhex("62f17528fec2"), setup)
         got = state.solver.eval(state.registers.load("zmm0"))
         assert unpack(got, 32, 16) == [3] * 8 + [0] * 8
+
+    def test_immediate_rotates(self):
+        # vpror{d,q} and vprol{d,q} $imm, %zmm2, %zmm1 at EVEX.128/256/512, unmasked, with {%k1} and with {%k1}{z}
+        source = int.from_bytes(bytes(range(1, 65)), "little") * 0x9E3779B97F4A7C15 & ((1 << 512) - 1)
+        old = pack([0xDEADBEEF] * 16, 32)
+        opmask = 0b1011001110001101
+
+        cases = []
+        code = b""
+        for lane_bits in (32, 64):
+            for rotate_left in (False, True):
+                for vl, vector_bits in enumerate((128, 256, 512)):
+                    for masking in ("none", "merge", "zero"):
+                        for imm in (0, 1, 13, 32, 64, 203):
+                            p1 = 0x75 | (0x80 if lane_bits == 64 else 0)
+                            p2 = 0x08 | vl << 5 | (0x80 if masking == "zero" else 0) | (0 if masking == "none" else 1)
+                            modrm = 0xC2 | (8 if rotate_left else 0)
+                            cases.append((len(code), lane_bits, rotate_left, vector_bits, masking, imm))
+                            code += bytes([0x62, 0xF1, p1, p2, 0x72, modrm, imm])
+
+        proj = angr.load_shellcode(code, arch="AMD64")
+        base_state = proj.factory.blank_state(addr=0)
+        base_state.registers.store("zmm1", claripy.BVV(old, 512))
+        base_state.registers.store("zmm2", claripy.BVV(source, 512))
+        base_state.registers.store("k1", claripy.BVV(opmask, 64))
+
+        for addr, lane_bits, rotate_left, vector_bits, masking, imm in cases:
+            state = base_state.copy()
+            state.regs.rip = addr
+            succ = proj.factory.successors(state, num_inst=1).successors[0]
+            got = succ.solver.eval(succ.registers.load("zmm1"))
+
+            count = vector_bits // lane_bits
+            lane_mask = (1 << lane_bits) - 1
+            amount = imm % lane_bits
+            if rotate_left:
+                amount = (lane_bits - amount) % lane_bits
+            expected = []
+            for i, lane in enumerate(unpack(source, lane_bits, count)):
+                if masking != "none" and not (opmask >> i) & 1:
+                    expected.append(0 if masking == "zero" else unpack(old, lane_bits, count)[i])
+                else:
+                    expected.append((lane >> amount | lane << (lane_bits - amount)) & lane_mask)
+            # the bits above the vector length must be zero
+            assert got == pack(expected, lane_bits), (lane_bits, rotate_left, vector_bits, masking, imm)
 
 
 class TestAVX512Analyses(unittest.TestCase):

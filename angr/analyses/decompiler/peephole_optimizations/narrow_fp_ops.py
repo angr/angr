@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Convert
+from angr.ailment.expression import COMPARISON_OPS, FLOAT_OPS, BinaryOp, Convert
 
 from .base import PeepholeOptimizationExprBase
 
@@ -39,9 +39,10 @@ class NarrowFPOperations(PeepholeOptimizationExprBase):
 
     NAME = "Narrow FP operations with promoted float operands"
     expr_classes = (BinaryOp,)
+    expr_ops = tuple(FLOAT_OPS)
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if not expr.floating_point or len(expr.operands) != 2:
+        if expr.op not in FLOAT_OPS or len(expr.operands) != 2:
             return None
         w0 = _is_fp_widening(expr.operands[0])
         w1 = _is_fp_widening(expr.operands[1])
@@ -50,13 +51,12 @@ class NarrowFPOperations(PeepholeOptimizationExprBase):
         # For comparisons (CmpLE etc.), the result is boolean -- keep the
         # original result width.  For arithmetic (Add, Mul etc.), compute at
         # the operand width and widen the result back to the original width.
-        is_cmp = expr.op.startswith("Cmp")
+        is_cmp = expr.op in COMPARISON_OPS
         narrowed = BinaryOp(
             expr.idx if is_cmp else self.manager.next_atom(),
             expr.op,
             [expr.operands[0].operand, expr.operands[1].operand],
             expr.signed,
-            floating_point=True,
             bits=expr.bits if is_cmp else w0,
             **expr.tags,
         )

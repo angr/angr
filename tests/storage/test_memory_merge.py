@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from unittest import TestCase
 
-from angr import SimState, claripy
+from angr import SimState, claripy, load_shellcode
 from angr.claripy.annotation import UninitializedAnnotation
 from angr.storage.memory_mixins import (
     AddressConcretizationMixin,
@@ -47,6 +47,47 @@ class ListPageMemory(
 
 
 class TestMemoryMerge(TestCase):
+    def test_compare_independent_concrete_pages(self):
+        project = minimal_project("AMD64")
+        a = SimState(project=project)
+        b = SimState(project=project)
+        size = a.memory.page_size
+        addr = 0x80000
+        a.memory.store(addr, b"\x00" * (size * 2))
+        b.memory.store(addr, b"\x00" * (size * 2))
+        b.memory.store(addr + size - 1, b"XY")
+        assert a.memory.changed_bytes(b.memory) == {addr + size - 1, addr + size}
+        assert b.memory.changed_pages(a.memory) == {addr // size: {size - 1}, addr // size + 1: {0}}
+
+    def test_compare_rewritten_pages(self):
+        a = SimState(project=minimal_project("AMD64"))
+        size = a.memory.page_size
+        raw = bytes(range(256)) * (size // 256)
+        addr = 0x80000
+        a.memory.store(addr, raw)
+        b = a.copy()
+        b.memory.store(addr, raw)
+        assert not b.memory.changed_pages(a.memory)
+        b.memory.store(addr + size - 1, b"X")
+        assert a.memory.changed_bytes(b.memory) == {addr + size - 1}
+        b.memory.store(addr, raw)
+        # Equal concrete backing buffers can still hide different symbolic expressions.
+        a.memory.store(addr + 4, claripy.BVS("a", 8))
+        b.memory.store(addr + 4, claripy.BVS("b", 8))
+        assert a.memory.changed_bytes(b.memory) == {addr + 4}
+
+    def test_compare_loader_backed_pages(self):
+        addr = 0x80000
+        raw = bytes(range(256)) * 32
+        a = load_shellcode(raw, arch="AMD64", load_address=addr).factory.blank_state()
+        b = load_shellcode(raw, arch="AMD64", load_address=addr).factory.blank_state()
+        a.memory.concrete_load(addr, len(raw))
+        b.memory.concrete_load(addr, len(raw))
+        assert not a.memory.changed_pages(b.memory)
+        b.memory.store(addr + 127, b"\0\0")
+        b.memory.store(addr + len(raw) - 1, b"\0")
+        assert a.memory.changed_bytes(b.memory) == {addr + 127, addr + 128, addr + len(raw) - 1}
+
     @staticmethod
     def _static_state():
         return SimState(project=minimal_project("AMD64"), mode="static")

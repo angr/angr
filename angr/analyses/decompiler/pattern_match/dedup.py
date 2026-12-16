@@ -436,7 +436,7 @@ class PatternDeduplicator(Analysis):
             raise ValueError(f"unknown granularity {granularity!r}")
         if frontier_mode not in ("region", "fallback"):
             raise ValueError(f"unknown frontier_mode {frontier_mode!r}")
-        from angr.analyses.decompiler.clinic import Clinic
+        from angr.analyses.decompiler.utils import copy_graph
 
         self.func = func
         self.stream = stream
@@ -451,7 +451,7 @@ class PatternDeduplicator(Analysis):
         self.max_auto_blocks = max_auto_blocks
         self.min_auto_ratio = min_auto_ratio
 
-        graph = Clinic._copy_graph(ail_graph)
+        graph = copy_graph(ail_graph)
         self.result = DedupResult(graph=graph)
         self._outline_all(graph, patterns)
         if merge:

@@ -3,8 +3,8 @@ from __future__ import annotations
 from collections import OrderedDict
 
 from angr.ailment import Const
+from angr.analyses.decompiler.optimization_passes.rewriter_utils import extract_str_from_addr
 from angr.knowledge_plugins.plugin import KnowledgeBasePlugin
-from angr.rust.optimization_passes.utils import extract_str_from_addr
 from angr.rust.sim_type import RustSimStruct
 
 
@@ -84,7 +84,7 @@ class KnownStructs(KnowledgeBasePlugin):
         return item in self.known_struct_types
 
     def match_with_known_structs(self, fields) -> RustSimStruct | None:
-        return StructMatcher(self._kb._project).match(fields)
+        return StructMatcher(self._kb.project).match(fields)
 
 
 KnowledgeBasePlugin.register_default("known_structs", KnownStructs)

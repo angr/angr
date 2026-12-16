@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Call, Const, UnaryOp, VirtualVariable
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, UnaryOp, UnaryOpKind, VirtualVariable
 from angr.ailment.statement import (
     Assignment,
     ConditionalJump,
@@ -11,13 +11,13 @@ from angr.ailment.statement import (
     SideEffectStatement,
     Statement,
 )
+from angr.analyses.decompiler.mixins import CFAMixin, SSAVariableMixin
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
 from angr.analyses.decompiler.utils import copy_expr_with_tags
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.enums import Flavors
 from angr.knowledge_plugins.functions.function import PrototypeSource
 from angr.rust.analyses.rust_calling_convention import Pathfinder
-from angr.rust.mixins import CFAMixin, SSAVariableMixin
 from angr.rust.sim_type import RustSimEnum, RustSimTypeFunction, is_composite_type
 from angr.sim_type import SimTypeFunction
 
@@ -130,7 +130,7 @@ class FunctionPrototypeInference(OptimizationPass, CFAMixin, SSAVariableMixin):
         arg0 = call_expr.args[0] if call_expr.args else None
         if not (
             isinstance(arg0, UnaryOp)
-            and arg0.op == "Reference"
+            and arg0.op == UnaryOpKind.Reference
             and isinstance(arg0.operand, VirtualVariable)
             and arg0.operand.was_stack
         ):
@@ -185,7 +185,7 @@ class FunctionPrototypeInference(OptimizationPass, CFAMixin, SSAVariableMixin):
             return None
 
         cond = last_stmt.condition
-        if not (isinstance(cond, BinaryOp) and cond.op in ("CmpEQ", "CmpNE")):
+        if not (isinstance(cond, BinaryOp) and cond.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)):
             return None
 
         _, op1 = cond.operands
@@ -210,7 +210,7 @@ class FunctionPrototypeInference(OptimizationPass, CFAMixin, SSAVariableMixin):
 
         # CmpEQ: true branch → ret == X,  false branch → ret != X
         # CmpNE: true branch → ret != X,  false branch → ret == X
-        eq_is_early = true_early if cond.op == "CmpEQ" else false_early
+        eq_is_early = true_early if cond.op == BinaryOpKind.CmpEQ else false_early
         if eq_is_early:
             return (discriminant_value, True)  # ret == X → early return → X is Err
         return (discriminant_value, False)  # ret != X → early return → X is Ok

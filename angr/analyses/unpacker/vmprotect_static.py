@@ -9,6 +9,7 @@ import pefile
 from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.errors import AngrError
 
+from .binary_data import get_binary_data
 from .pe_rebuilder import rebuild_pe
 
 IMAGE_SCN_CNT_UNINITIALIZED_DATA = 0x80
@@ -43,11 +44,7 @@ class VMProtectStaticUnpacker(Analysis):
     """
 
     def __init__(self):
-        binary = self.project.loader.main_object.binary
-        if binary is None:
-            raise ValueError("VMProtectStaticUnpacker requires a file-backed main object")
-        with open(binary, "rb") as f:
-            data = f.read()
+        data = get_binary_data(self.project.loader.main_object)
         self.result = self.unpack(data)
         self.unpacked: bytes = rebuild_pe(self.result.image)
 

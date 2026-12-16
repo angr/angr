@@ -20,6 +20,7 @@ from angr.ailment import AILBlockRewriter, AILBlockViewer, Block
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -29,6 +30,7 @@ from angr.ailment.expression import (
     Register,
     Tmp,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
 )
 from angr.ailment.statement import (
@@ -51,6 +53,8 @@ l = logging.getLogger(__name__)
 _FENCE = "MBusEvent-Imbe_Fence"
 _LLSC = ("LDle-Linked", "STle-Cond")
 _ALIGN_MASKS = frozenset({1, 3, 7, 15})
+# the operations of a compare-and-swap loop that sync/atomic has a function for
+_ATOMIC_OP_KINDS = {BinaryOpKind.Add: "add", BinaryOpKind.And: "and", BinaryOpKind.Or: "or"}
 # sync/atomic names by operation and width; And/Or take a mask, so they get the unsigned flavors
 _NAMES = {
     ("add", 32): "atomic.AddInt32",
@@ -269,10 +273,14 @@ class GoAtomicRewriter(OptimizationPass, CFGTransformationMixin):
         values = _Values(stmts)
         # the caller checked the block ends in a conditional jump
         cond, pos = values.resolve(cast(ConditionalJump, stmts[-1]).condition, len(stmts))
-        if not (isinstance(cond, BinaryOp) and cond.op in ("CmpEQ", "CmpNE") and _const_value(cond.operands[1]) == 0):
+        if not (
+            isinstance(cond, BinaryOp)
+            and cond.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)
+            and _const_value(cond.operands[1]) == 0
+        ):
             return False
         test, pos = values.resolve(cond.operands[0], pos)
-        if not (isinstance(test, BinaryOp) and test.op == "And" and _const_value(test.operands[1]) == 1):
+        if not (isinstance(test, BinaryOp) and test.op == BinaryOpKind.And and _const_value(test.operands[1]) == 1):
             return False
         loaded, _ = values.resolve(test.operands[0], pos)
         return isinstance(loaded, Load) and loaded.size == 1
@@ -370,7 +378,7 @@ class GoAtomicRewriter(OptimizationPass, CFGTransformationMixin):
                 new[k] = Assignment(
                     cas.idx,
                     cas.old_lo,
-                    BinaryOp(self.manager.next_atom(), "Sub", [call, operand], False, bits=bits, **tags),
+                    BinaryOp(self.manager.next_atom(), BinaryOpKind.Sub, [call, operand], False, bits=bits, **tags),
                     **tags,
                 )
         else:
@@ -391,12 +399,12 @@ class GoAtomicRewriter(OptimizationPass, CFGTransformationMixin):
     def _classify(cas: CAS, expd_lo: Tmp, k: int, values: _Values) -> tuple[str | None, Expression | None, int]:
         """The operation and its operand (with the position the operand expression lives at)."""
         data, pos = values.resolve(cas.data_lo, k)
-        if isinstance(data, BinaryOp) and data.op in ("Add", "And", "Or"):
+        if isinstance(data, BinaryOp) and data.op in _ATOMIC_OP_KINDS:
             a, b = data.operands
             if values.is_tmp(a, pos, expd_lo):
-                return data.op.lower(), b, pos
+                return _ATOMIC_OP_KINDS[data.op], b, pos
             if values.is_tmp(b, pos, expd_lo):
-                return data.op.lower(), a, pos
+                return _ATOMIC_OP_KINDS[data.op], a, pos
             return None, None, pos
         if not values.mentions_tmp(cas.data_lo, expd_lo):
             return "swap", cas.data_lo, k
@@ -406,11 +414,11 @@ class GoAtomicRewriter(OptimizationPass, CFGTransformationMixin):
     def _undo_double_negation(operand: Expression, pos: int, values: _Values) -> Expression:
         # LDCLR clears the bits of ~mask; the compiler emits MVN for it, so ~~mask reads as the mask again
         outer, pos = values.resolve(operand, pos)
-        if isinstance(outer, UnaryOp) and outer.op in ("Not", "BitwiseNeg"):
+        if isinstance(outer, UnaryOp) and outer.op in (UnaryOpKind.Not, UnaryOpKind.BitwiseNeg):
             inner, _ = values.resolve(outer.operand, pos)
             if (
                 isinstance(inner, UnaryOp)
-                and inner.op in ("Not", "BitwiseNeg")
+                and inner.op in (UnaryOpKind.Not, UnaryOpKind.BitwiseNeg)
                 and not isinstance(inner.operand, Register)
             ):
                 return inner.operand
@@ -435,12 +443,16 @@ class GoAtomicRewriter(OptimizationPass, CFGTransformationMixin):
                 elif addr != next_ins:
                     break
             src = _strip_converts(stmt.src) if isinstance(stmt, Assignment) else None
-            if not (isinstance(stmt, Assignment) and isinstance(src, BinaryOp) and src.op in ("Add", "Sub")):
+            if not (
+                isinstance(stmt, Assignment)
+                and isinstance(src, BinaryOp)
+                and src.op in (BinaryOpKind.Add, BinaryOpKind.Sub)
+            ):
                 continue
             a, b = src.operands
-            for x, y in ((a, b), (b, a)) if src.op == "Add" else ((a, b),):
+            for x, y in ((a, b), (b, a)) if src.op == BinaryOpKind.Add else ((a, b),):
                 if values.is_tmp(x, j, old) and values.same_resolved(
-                    values.resolve(y, j), operand, negated=src.op == "Sub"
+                    values.resolve(y, j), operand, negated=src.op == BinaryOpKind.Sub
                 ):
                     stmts[j] = Assignment(stmt.idx, stmt.dst, self._to_bits(x, stmt.dst.bits), **stmt.tags)
                     return True
@@ -460,10 +472,14 @@ class GoAtomicRewriter(OptimizationPass, CFGTransformationMixin):
         if not isinstance(stmt, ConditionalJump) or _const_value(stmt.true_target) != stmt.tags.get("ins_addr"):
             return False
         cond, pos = values.resolve(stmt.condition, pos)
-        if not (isinstance(cond, BinaryOp) and cond.op == "CmpNE" and _const_value(cond.operands[1]) == 0):
+        if not (isinstance(cond, BinaryOp) and cond.op == BinaryOpKind.CmpNE and _const_value(cond.operands[1]) == 0):
             return False
         test, _ = values.resolve(cond.operands[0], pos)
-        return isinstance(test, BinaryOp) and test.op == "And" and _const_value(test.operands[1]) in _ALIGN_MASKS
+        return (
+            isinstance(test, BinaryOp)
+            and test.op == BinaryOpKind.And
+            and _const_value(test.operands[1]) in _ALIGN_MASKS
+        )
 
     @staticmethod
     def _is_retry_exit(stmt: Statement, cas: CAS) -> bool:
@@ -529,7 +545,7 @@ class _CasUseCensus(AILBlockViewer):
         self.uses[expr.varid] += 1
 
     def _handle_BinaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-        if expr.op in ("CmpEQ", "CmpNE"):
+        if expr.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE):
             a, b = expr.operands
             for side, other in ((a, b), (b, a)):
                 vvar = _strip_converts(side)
@@ -575,7 +591,7 @@ class _CasFolder(AILBlockRewriter):
     def _handle_BinaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
         new_expr = super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
         cmp = cast(BinaryOp, new_expr if new_expr is not None else expr)
-        if cmp.op not in ("CmpEQ", "CmpNE"):
+        if cmp.op not in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE):
             return new_expr
         a, b = cmp.operands
         for side, other in ((a, b), (b, a)):
@@ -583,9 +599,9 @@ class _CasFolder(AILBlockRewriter):
             if call is not None and _same_operand(other, call.args[1]):
                 self.changed = True
                 folded = self._o.cas_bool(call)
-                if cmp.op == "CmpEQ":
+                if cmp.op == BinaryOpKind.CmpEQ:
                     return folded
-                return UnaryOp(self._o.manager.next_atom(), "Not", folded, bits=1, **cmp.tags)
+                return UnaryOp(self._o.manager.next_atom(), UnaryOpKind.Not, folded, bits=1, **cmp.tags)
             vvar = _strip_converts(side)
             if (
                 isinstance(vvar, VirtualVariable)
@@ -599,9 +615,9 @@ class _CasFolder(AILBlockRewriter):
                     # the vvar now holds the bool: equal to the expected value means it is set (a conversion, so
                     # the rewritten test is not matched again)
                     test = Convert(self._o.manager.next_atom(), vvar.bits, 1, False, vvar, **cmp.tags)
-                if cmp.op == "CmpEQ":
+                if cmp.op == BinaryOpKind.CmpEQ:
                     return test
-                return UnaryOp(self._o.manager.next_atom(), "Not", test, bits=1, **cmp.tags)
+                return UnaryOp(self._o.manager.next_atom(), UnaryOpKind.Not, test, bits=1, **cmp.tags)
         return new_expr
 
     def _handle_Call(self, expr_idx, expr, stmt_idx, stmt, block):

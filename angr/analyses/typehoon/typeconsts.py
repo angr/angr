@@ -459,7 +459,8 @@ class Struct(TypeConstant):
         )
 
     def __eq__(self, other):
-        return type(other) is type(self) and hash(self) == hash(other) and self.idx == other.idx
+        # Different struct IDs cannot compare equal. Avoid hashing either reachable graph in this case.
+        return self is other or (type(other) is type(self) and self.idx == other.idx and hash(self) == hash(other))
 
     def __hash__(self):
         # cached per object: the walk over the reachable structure is O(graph) and every comparison needs it. only

@@ -862,25 +862,17 @@ class SimIROp:
     def _op_generic_CmpGT(self, args):
         return self.generic_compare(args, claripy.SGT if self.is_signed else claripy.UGT)
 
-    _op_generic_CasCmpGT = _op_generic_CmpGT
-
     @supports_vector
     def _op_generic_CmpGE(self, args):
         return self.generic_compare(args, claripy.SGE if self.is_signed else claripy.UGE)
-
-    _op_generic_CasCmpGE = _op_generic_CmpGE
 
     @supports_vector
     def _op_generic_CmpLT(self, args):
         return self.generic_compare(args, claripy.SLT if self.is_signed else claripy.ULT)
 
-    _op_generic_CasCmpLT = _op_generic_CmpLT
-
     @supports_vector
     def _op_generic_CmpLE(self, args):
         return self.generic_compare(args, claripy.SLE if self.is_signed else claripy.ULE)
-
-    _op_generic_CasCmpLE = _op_generic_CmpLE
 
     def _op_generic_CmpORD(self, args):
         x = args[0]
@@ -1420,16 +1412,25 @@ class SimIROp:
         nbits = int(math.log2(self._vector_count))
         for pword in ordered_1:
             switch = pword[nbits - 1 : 0]
+            switched = claripy.ite_cases([(switch == i, v) for i, v in enumerate(ordered_0[:-1])], ordered_0[-1])
+            res.append(switched)
+
+        return claripy.Concat(*reversed(res))
+
+    @supports_vector
+    def _op_generic_PermOrZero(self, args):
+        ordered_0 = list(reversed(args[0].chop(self._vector_size)))
+        ordered_1 = list(reversed(args[1].chop(self._vector_size)))
+        res = []
+        nbits = int(math.log2(self._vector_count))
+        for pword in ordered_1:
+            switch = pword[nbits - 1 : 0]
             kill = pword[self._vector_size - 1]
             switched = claripy.ite_cases([(switch == i, v) for i, v in enumerate(ordered_0[:-1])], ordered_0[-1])
             killed = claripy.If(kill == 1, 0, switched)
             res.append(killed)
 
         return claripy.Concat(*reversed(res))
-
-    # libVEX split the zeroing behavior out of Perm into its own op; pshufb
-    # emits PermOrZero, which is what _op_generic_Perm already implements.
-    _op_generic_PermOrZero = _op_generic_Perm
 
     @supports_vector
     def _op_generic_CatEvenLanes(self, args):

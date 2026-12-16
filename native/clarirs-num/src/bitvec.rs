@@ -92,17 +92,18 @@ impl BitVec {
     }
 
     pub fn to_biguint(&self) -> BigUint {
-        // Convert the BitVec to a BigUint
-        // The internal representation of BitVec uses little-endian word order
-        // (least significant word first)
-        let mut result = BigUint::from(0u32);
-        for (i, &word) in self.words.iter().enumerate() {
-            // Shift each word by its position (64 bits per word)
-            let word_value = BigUint::from(word);
-            let shifted = word_value << (i * 64);
-            result |= shifted;
+        // Both types store the least significant digit first. Split each word
+        // into BigUint's u32 digits once, avoiding a growing shift for every word.
+        match self.words.iter().rposition(|&word| word != 0) {
+            None => BigUint::ZERO,
+            Some(0) => BigUint::from(self.words[0]),
+            Some(last) => BigUint::new(
+                self.words[..=last]
+                    .iter()
+                    .flat_map(|&word| [word as u32, (word >> 32) as u32])
+                    .collect(),
+            ),
         }
-        result
     }
 
     pub fn to_bigint(&self) -> BigInt {
@@ -116,7 +117,7 @@ impl BitVec {
         }
     }
 
-    #[allow(clippy::len_without_is_empty)]
+    #[expect(clippy::len_without_is_empty)]
     pub fn len(&self) -> u32 {
         self.length
     }

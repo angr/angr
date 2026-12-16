@@ -14,7 +14,7 @@ import archinfo
 import pydemumble
 
 import angr
-from angr.calling_conventions import CC_NAMES, DEFAULT_CC, SimCC
+from angr.calling_conventions import ARCH_NAME_ALIASES, CC_NAMES, DEFAULT_CC, SimCC
 from angr.errors import AngrMissingTypeError
 from angr.misc import autoimport
 from angr.misc.ux import once
@@ -24,6 +24,7 @@ from angr.sim_type import (
     SimType,
     SimTypeBottom,
     SimTypeFunction,
+    cpp_decl_states_return_type,
     mangled_long_double_as_double,
     parse_cpp_file,
     parse_file,
@@ -238,9 +239,11 @@ class SimLibrary:
         :param arch_name:   The string name of the architecture, i.e. the ``.name`` field from archinfo.
         :parm cc_cls:       The SimCC class (not an instance!) to use
         """
-        if arch_name not in _ARCH_NAME_CACHE:
-            _ARCH_NAME_CACHE[arch_name] = archinfo.arch_from_id(arch_name).name
-        arch_name = _ARCH_NAME_CACHE[arch_name]
+        if arch_name not in ARCH_NAME_ALIASES:
+            # We only guess the architecture when the name is not an archinfo name
+            if arch_name not in _ARCH_NAME_CACHE:
+                _ARCH_NAME_CACHE[arch_name] = archinfo.arch_from_id(arch_name).name
+            arch_name = _ARCH_NAME_CACHE[arch_name]
         self.default_ccs[arch_name] = cc_cls
 
     def set_non_returning(self, *names):
@@ -517,7 +520,8 @@ class SimCppLibrary(SimLibrary):
             stub.prototype = self._proto_from_demangled_name(demangled_name)
             if stub.prototype is not None:
                 stub.prototype = mangled_long_double_as_double(stub.prototype, arch).with_arch(arch)
-                stub.guessed_prototype = False
+                # The return type is a placeholder when the name does not state it
+                stub.guessed_prototype = not cpp_decl_states_return_type(demangled_name)
                 if not stub.ARGS_MISMATCH:
                     stub.num_args = len(stub.prototype.args)
         return stub

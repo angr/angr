@@ -10,12 +10,12 @@ from angr.ailment.expression import Call, Const, VirtualVariable, VirtualVariabl
 from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.analyses.decompiler.clinic import ClinicStage
 from angr.analyses.decompiler.optimization_passes import CallStatementRewriter
+from angr.analyses.decompiler.optimization_passes.rewriter_utils import extract_str, extract_str_from_addr
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.calling_conventions import default_cc
 from angr.enums import Flavors
 from angr.knowledge_plugins.functions import Function
 from angr.rust.optimization_passes.cleanup_code_remover import CleanupCodeRemover
-from angr.rust.optimization_passes.utils import extract_str, extract_str_from_addr
 from angr.rust.sim_type import (
     EnumVariant,
     RustSimEnum,
@@ -31,9 +31,9 @@ from angr.rust.sim_type import (
     is_composite_type,
 )
 from angr.rust.typehoon.translator import RustTypeTranslator
-from angr.rust.utils.ail import CallVisitor
 from angr.rust.utils.demangler import demangle, normalize
 from angr.sim_type import SimTypeFunction
+from angr.utils.ail import CallVisitor
 
 from .fact_collector import FactCollector
 from .rust_calling_convention_model import RustCallingConventionModel

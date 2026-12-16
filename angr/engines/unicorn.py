@@ -7,13 +7,12 @@ import logging
 import archinfo
 
 import angr
-from angr import claripy
+from angr import claripy, unicornlib
 from angr import sim_options as o
 from angr.errors import SimIRSBError, SimIRSBNoDecodeError, SimValueError
 from angr.misc.ux import once
 from angr.state_plugins.inspect import BP_AFTER, BP_BEFORE
-from angr.state_plugins.unicorn_engine import _UC_NATIVE, STOP
-from angr.state_plugins.unicorn_engine import unicorn as uc_module
+from angr.unicornlib import StopReason
 from angr.utils.constants import DEFAULT_STATEMENT
 
 from .successors import SuccessorsEngine
@@ -41,19 +40,19 @@ class SimEngineUnicorn(SuccessorsEngine):
         # Addresses of basic blocks which native interface will not execute
         self._stop_block_addrs_cache = set()
         # Stop reasons to track and not switch to native interface for those basic blocks
-        self._stop_reasons_to_track = STOP.unsupported_reasons | {
-            STOP.STOP_STOPPOINT,
-            STOP.STOP_ERROR,
-            STOP.STOP_NODECODE,
-            STOP.STOP_SYSCALL,
-            STOP.STOP_EXECNONE,
-            STOP.STOP_ZEROPAGE,
-            STOP.STOP_NOSTART,
-            STOP.STOP_SEGFAULT,
-            STOP.STOP_ZERO_DIV,
-            STOP.STOP_HLT,
-            STOP.STOP_SYSCALL_ARM,
-            STOP.STOP_X86_CPUID,
+        self._stop_reasons_to_track = StopReason.unsupported_reasons | {
+            StopReason.STOP_STOPPOINT,
+            StopReason.STOP_ERROR,
+            StopReason.STOP_NODECODE,
+            StopReason.STOP_SYSCALL,
+            StopReason.STOP_EXECNONE,
+            StopReason.STOP_ZEROPAGE,
+            StopReason.STOP_NOSTART,
+            StopReason.STOP_SEGFAULT,
+            StopReason.STOP_ZERO_DIV,
+            StopReason.STOP_HLT,
+            StopReason.STOP_SYSCALL_ARM,
+            StopReason.STOP_X86_CPUID,
         }
 
     def __getstate__(self):
@@ -72,7 +71,7 @@ class SimEngineUnicorn(SuccessorsEngine):
             l.debug("Unicorn-engine is not enabled.")
             return False
 
-        if uc_module is None or _UC_NATIVE is None:
+        if not unicornlib.available:
             if once("unicorn_install_warning"):
                 l.error(
                     "You are attempting to use unicorn engine support even though it or the angr native layer "
@@ -108,7 +107,7 @@ class SimEngineUnicorn(SuccessorsEngine):
             return False
         if unicorn.countdown_stop_point > 0:
             l.info("not enough blocks since stop point (%d more)", unicorn.countdown_stop_point)
-        elif o.UNICORN_SYM_REGS_SUPPORT not in state.options and not unicorn._check_registers():
+        elif o.UNICORN_SYM_REGS_SUPPORT not in state.options and not unicorn.check_registers():
             l.info("failed register check")
             return False
 
@@ -169,7 +168,7 @@ class SimEngineUnicorn(SuccessorsEngine):
         # Restore breakpoints
         for succ_state in self.successors.successors:
             succ_state.inspect._breakpoints["mem_read"] = copy.copy(saved_mem_read_breakpoints)
-            succ_state.inspect._breakpoints["mem_write"] = copy.copy(saved_mem_read_breakpoints)
+            succ_state.inspect._breakpoints["mem_write"] = copy.copy(saved_mem_write_breakpoints)
 
         del self.stmt_idx
 
@@ -178,7 +177,7 @@ class SimEngineUnicorn(SuccessorsEngine):
         stop_details = None
 
         self._instr_mem_write_addrs = set()  # pylint:disable=attribute-defined-outside-init
-        for block_details in self.state.unicorn._get_details_of_blocks_with_symbolic_vex_stmts():
+        for block_details in self.state.unicorn.get_details_of_blocks_with_symbolic_vex_stmts():
             self.state.scratch.guard = claripy.true()
             try:
                 if self.state.os_name == "CGC" and block_details["block_addr"] in {
@@ -452,13 +451,13 @@ class SimEngineUnicorn(SuccessorsEngine):
             else:
                 self._stop_block_addrs_cache.add(state.unicorn.stop_details.block_addr)
 
-        if state.unicorn.steps == 0 or state.unicorn.stop_reason == STOP.STOP_NOSTART:
+        if state.unicorn.steps == 0 or state.unicorn.stop_reason == StopReason.STOP_NOSTART:
             # fail out, force fallback to next engine
             # TODO: idk what the consequences of this might be. If this failed step can actually change non-unicorn
             # state then this is bad news.
             return super().process_successors(successors, **kwargs)
 
-        description = f"Unicorn ({STOP.name_stop(state.unicorn.stop_reason)} after {state.unicorn.steps} steps)"
+        description = f"Unicorn ({StopReason.name_stop(state.unicorn.stop_reason)} after {state.unicorn.steps} steps)"
 
         state.history.recent_block_count += state.unicorn.steps
         state.history.recent_description = description
@@ -472,12 +471,12 @@ class SimEngineUnicorn(SuccessorsEngine):
                     break
 
         if state.unicorn.stop_reason in (
-            STOP.symbolic_stop_reasons | STOP.unsupported_reasons
-        ) or state.unicorn.stop_reason in (STOP.STOP_UNKNOWN_MEMORY_WRITE_SIZE, STOP.STOP_VEX_LIFT_FAILED):
+            StopReason.symbolic_stop_reasons | StopReason.unsupported_reasons
+        ) or state.unicorn.stop_reason in (StopReason.STOP_UNKNOWN_MEMORY_WRITE_SIZE, StopReason.STOP_VEX_LIFT_FAILED):
             l.info(state.unicorn.stop_message)
 
         if state.unicorn.jumpkind.startswith("Ijk_Sys"):
-            state.ip = state.unicorn._syscall_pc
+            state.ip = state.unicorn.syscall_pc
         successors.add_successor(state, state.ip, claripy.true(), state.unicorn.jumpkind)
 
         successors.description = description

@@ -6,7 +6,8 @@ import re
 import struct
 import time
 from dataclasses import dataclass, field
-from typing import Literal
+from io import BytesIO
+from typing import BinaryIO, Literal
 
 import capstone
 import pefile
@@ -14,6 +15,7 @@ import pefile
 from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.project import Project
 
+from .binary_data import get_binary_data
 from .emulation import EmulationStop, SimWindowsEmulated, StopReason, UnlistedExport, WindowsEmulator
 from .packer_identifier import call_target_score, entropy, section_name
 from .pe_rebuilder import RecoveredImport, import_section_rva, rebuild_pe
@@ -93,9 +95,9 @@ class GenericUnpackerCore:
 
     def __init__(
         self,
-        path: str,
+        path: str | BinaryIO,
         watch_sections: set[int] | None = None,
-        engine: Engine = "unicorn",
+        engine: Engine = "icicle",
         icicle_jit: bool = True,
         icicle_jit_threshold: int = 32,
         icicle_thread_slice: int = 4_000_000,
@@ -658,25 +660,21 @@ class EmulatingUnpacker(Analysis):
         self,
         timeout: float = 300.0,
         settle_timeout: float = 20.0,
-        engine: Engine = "unicorn",
+        engine: Engine = "icicle",
         icicle_jit: bool = True,
         icicle_jit_threshold: int = 32,
         icicle_thread_slice: int = 4_000_000,
         exports_dir: str | None = None,
         return_timeout: float = 20.0,
     ):
-        binary = self.project.loader.main_object.binary
-        if binary is None:
-            raise ValueError("Unpacking requires a file-backed main object")
-        self.binary: str = binary
+        self.binary: str | None = self.project.loader.main_object.binary
         self.engine: Engine = engine
         self.icicle_jit = icicle_jit
         self.icicle_jit_threshold = icicle_jit_threshold
         self.icicle_thread_slice = icicle_thread_slice
         self.exports_dir = exports_dir
         self.return_timeout = return_timeout
-        with open(binary, "rb") as f:
-            self.data: bytes = f.read()
+        self.data: bytes = get_binary_data(self.project.loader.main_object)
         self.layers: list[UnpackedLayer] = []
         self.stop: EmulationStop | None = None
         self.oep: int | None = None
@@ -695,7 +693,7 @@ class EmulatingUnpacker(Analysis):
 
     def _emulate(self, watch_sections: set[int] | None, timeout: float, settle_timeout: float) -> None:
         core = GenericUnpackerCore(
-            self.binary,
+            self.binary if self.binary is not None else BytesIO(self.data),
             watch_sections,
             self.engine,
             icicle_jit=self.icicle_jit,

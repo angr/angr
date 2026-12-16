@@ -5,9 +5,9 @@ from collections import OrderedDict
 from angr.ailment import AILBlockRewriter, Block
 from angr.ailment.expression import Const, StringLiteral, Struct
 from angr.ailment.statement import Assignment, Statement
+from angr.analyses.decompiler.mixins import DFAMixin, SSAVariableMixin
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
-from angr.rust.mixins import DFAMixin, SSAVariableMixin
-from angr.rust.optimization_passes.utils import extract_str
+from angr.analyses.decompiler.optimization_passes.rewriter_utils import extract_str
 
 
 class StringLiteralOutliner(OptimizationPass, DFAMixin, SSAVariableMixin):

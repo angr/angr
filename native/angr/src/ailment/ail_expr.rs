@@ -17,7 +17,7 @@
 //!   live in ``angr/ailment/expression.py``.
 
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyAttributeError, PyTypeError, PyValueError};
@@ -27,8 +27,9 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyNone, PyString, PyTuple};
 use crate::ailment::ail_stmt::{AilStatement, Statement};
 use crate::ailment::const_value::ConstValue;
 use crate::ailment::enums::{ConvertType, ExpressionKind, RoundingMode, VirtualVariableCategory};
+use crate::ailment::ops::{AilBinaryOp, AilUnaryOp};
 use crate::ailment::tags::{Tags, TagsView};
-use crate::ailment::{CachedHash, CmpMode, hash_of};
+use crate::ailment::{CmpMode, hash_of};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -45,7 +46,7 @@ pub struct ExprHeader {
     pub bits: u32,
     pub depth: u32,
     #[serde(skip)]
-    pub cached_hash: CachedHash,
+    pub cached_hash: OnceLock<i64>,
 }
 
 impl ExprHeader {
@@ -55,7 +56,7 @@ impl ExprHeader {
             tags,
             bits,
             depth,
-            cached_hash: CachedHash::new(),
+            cached_hash: OnceLock::new(),
         }
     }
 }
@@ -227,9 +228,8 @@ pub enum ExprInner {
         reg_vvars: Option<Vec<Arc<AilExpression>>>,
     },
     UnaryOp {
-        op: String,
+        op: AilUnaryOp,
         operand: Arc<AilExpression>,
-        floating_point: bool,
     },
     Convert {
         operand: Arc<AilExpression>,
@@ -250,10 +250,9 @@ pub enum ExprInner {
         to_type: String,
     },
     BinaryOp {
-        op: String,
+        op: AilBinaryOp,
         operands: [Arc<AilExpression>; 2],
         signed: bool,
-        floating_point: bool,
         rounding_mode: Option<RoundingModeOrExpr>,
         vector_count: Option<i64>,
         vector_size: Option<i64>,
@@ -825,15 +824,9 @@ impl Hash for AilExpression {
                 category.hash(h);
                 oident.hash(h);
             }
-            ExprInner::UnaryOp {
-                op,
-                operand,
-                floating_point,
-                ..
-            } => {
+            ExprInner::UnaryOp { op, operand, .. } => {
                 op.hash(h);
                 operand.cached_hash_or_compute().hash(h);
-                floating_point.hash(h);
                 bits.hash(h);
             }
             ExprInner::Convert {
@@ -874,7 +867,6 @@ impl Hash for AilExpression {
                 op,
                 operands,
                 signed,
-                floating_point,
                 rounding_mode,
                 ..
             } => {
@@ -883,7 +875,6 @@ impl Hash for AilExpression {
                 operands[1].cached_hash_or_compute().hash(h);
                 bits.hash(h);
                 signed.hash(h);
-                floating_point.hash(h);
                 rounding_mode.hash(h);
             }
             ExprInner::Load { addr, endness, .. } => {
@@ -1195,11 +1186,7 @@ impl AilExpression {
             }
         };
         match &self.inner {
-            ExprInner::UnaryOp {
-                op,
-                operand,
-                floating_point,
-            } => {
+            ExprInner::UnaryOp { op, operand } => {
                 let (c, r) = walk(operand);
                 if !c {
                     return (false, self.clone());
@@ -1207,9 +1194,8 @@ impl AilExpression {
                 (
                     true,
                     self.rebuilt(ExprInner::UnaryOp {
-                        op: op.clone(),
+                        op: *op,
                         operand: r,
-                        floating_point: *floating_point,
                     }),
                 )
             }
@@ -1267,7 +1253,6 @@ impl AilExpression {
                 op,
                 operands,
                 signed,
-                floating_point,
                 rounding_mode,
                 vector_count,
                 vector_size,
@@ -1280,10 +1265,9 @@ impl AilExpression {
                 (
                     true,
                     self.rebuilt(ExprInner::BinaryOp {
-                        op: op.clone(),
+                        op: *op,
                         operands: [rl, rr],
                         signed: *signed,
-                        floating_point: *floating_point,
                         rounding_mode: rounding_mode.clone(),
                         vector_count: *vector_count,
                         vector_size: *vector_size,
@@ -1805,14 +1789,9 @@ impl AilExpression {
                     .map(|vec| vec.iter().map(|b| recurse(b)).collect::<PyResult<Vec<_>>>())
                     .transpose()?,
             },
-            ExprInner::UnaryOp {
-                op,
-                operand,
-                floating_point,
-            } => ExprInner::UnaryOp {
-                op: op.clone(),
+            ExprInner::UnaryOp { op, operand } => ExprInner::UnaryOp {
+                op: *op,
                 operand: recurse(operand)?,
-                floating_point: *floating_point,
             },
             ExprInner::Convert {
                 operand,
@@ -1850,15 +1829,13 @@ impl AilExpression {
                 op,
                 operands,
                 signed,
-                floating_point,
                 rounding_mode,
                 vector_count,
                 vector_size,
             } => ExprInner::BinaryOp {
-                op: op.clone(),
+                op: *op,
                 operands: [recurse(&operands[0])?, recurse(&operands[1])?],
                 signed: *signed,
-                floating_point: *floating_point,
                 rounding_mode: rounding_mode.clone(),
                 vector_count: *vector_count,
                 vector_size: *vector_size,
@@ -2013,11 +1990,11 @@ impl AilExpression {
 
     /// Lazy-compute the cached hash and return it.
     pub fn cached_hash_or_compute(&self) -> i64 {
-        if let Some(h) = self.header.cached_hash.get() {
+        if let Some(&h) = self.header.cached_hash.get() {
             return h;
         }
         let h = hash_of(self);
-        self.header.cached_hash.set(h);
+        let _ = self.header.cached_hash.set(h);
         h
     }
 
@@ -2144,16 +2121,13 @@ impl AilExpression {
                 ExprInner::UnaryOp {
                     op: a_op,
                     operand: a_op_,
-                    floating_point: a_fp,
                 },
                 ExprInner::UnaryOp {
                     op: b_op,
                     operand: b_op_,
-                    floating_point: b_fp,
                 },
             ) => {
                 a_op == b_op
-                    && a_fp == b_fp
                     && self.header.bits == other.header.bits
                     && a_op_.cmp_ail::<MODE>(b_op_)
             }
@@ -2218,7 +2192,6 @@ impl AilExpression {
                     op: op_a,
                     operands: ops_a,
                     signed: s_a,
-                    floating_point: fp_a,
                     rounding_mode: rm_a,
                     ..
                 },
@@ -2226,14 +2199,12 @@ impl AilExpression {
                     op: op_b,
                     operands: ops_b,
                     signed: s_b,
-                    floating_point: fp_b,
                     rounding_mode: rm_b,
                     ..
                 },
             ) => {
                 op_a == op_b
                     && s_a == s_b
-                    && fp_a == fp_b
                     && self.header.bits == other.header.bits
                     && RoundingModeOrExpr::opt_cmp_ail::<MODE>(rm_a, rm_b)
                     && ops_a[0].cmp_ail::<MODE>(&ops_b[0])
@@ -2689,7 +2660,6 @@ impl Expression {
 
     #[staticmethod]
     #[pyo3(signature = (idx, varid, bits, category, oident=None, reg_vvars=None, **kwargs))]
-    #[allow(clippy::too_many_arguments)]
     fn _new_virtual_variable(
         idx: i64,
         varid: i64,
@@ -2793,7 +2763,7 @@ impl Expression {
 
     #[staticmethod]
     #[pyo3(signature = (idx, reg_offset, bits, *, array_base=0, array_bias=0, array_nElems=1, array_shift=0, **kwargs))]
-    #[allow(non_snake_case, clippy::too_many_arguments)]
+    #[expect(non_snake_case, clippy::too_many_arguments)]
     fn _new_iregister(
         idx: i64,
         reg_offset: AilExpression,
@@ -2824,13 +2794,12 @@ impl Expression {
     }
 
     #[staticmethod]
-    #[pyo3(signature = (idx, op, operand, *, bits=None, floating_point=false, **kwargs))]
+    #[pyo3(signature = (idx, op, operand, *, bits=None, **kwargs))]
     fn _new_unary_op(
         idx: i64,
-        op: String,
+        op: AilUnaryOp,
         operand: AilExpression,
         bits: Option<u32>,
-        floating_point: bool,
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
@@ -2841,7 +2810,6 @@ impl Expression {
             inner: ExprInner::UnaryOp {
                 op,
                 operand: Arc::new(operand),
-                floating_point,
             },
         }))
     }
@@ -2852,7 +2820,7 @@ impl Expression {
         from_type=None, to_type=None, rounding_mode=None, vector_count=None,
         **kwargs
     ))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn _new_convert(
         idx: i64,
         from_bits: u32,
@@ -2884,7 +2852,6 @@ impl Expression {
 
     #[staticmethod]
     #[pyo3(signature = (idx, from_bits, from_type, to_bits, to_type, operand, **kwargs))]
-    #[allow(clippy::too_many_arguments)]
     fn _new_reinterpret(
         idx: i64,
         from_bits: u32,
@@ -2911,18 +2878,16 @@ impl Expression {
     #[staticmethod]
     #[pyo3(signature = (
         idx, op, operands, signed=false, *,
-        bits=None, floating_point=false,
-        rounding_mode=None,
+        bits=None, rounding_mode=None,
         vector_count=None, vector_size=None, **kwargs
     ))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn _new_binary_op(
         idx: i64,
-        op: String,
+        op: AilBinaryOp,
         operands: [AilExpression; 2],
         signed: bool,
         bits: Option<u32>,
-        floating_point: bool,
         rounding_mode: Option<RoundingModeOrExpr>,
         vector_count: Option<i64>,
         vector_size: Option<i64>,
@@ -2941,7 +2906,6 @@ impl Expression {
                 op,
                 operands: [Arc::new(lhs_ail), Arc::new(rhs_ail)],
                 signed,
-                floating_point,
                 rounding_mode,
                 vector_count,
                 vector_size,
@@ -3075,7 +3039,6 @@ impl Expression {
 
     #[staticmethod]
     #[pyo3(signature = (idx, addr, size, endness, *, guard=None, alt=None, **kwargs))]
-    #[allow(clippy::too_many_arguments)]
     fn _new_load(
         idx: i64,
         addr: AilExpression,
@@ -3134,7 +3097,7 @@ impl Expression {
 
     #[staticmethod]
     #[pyo3(signature = (idx, callee, operands, *, guard=None, mfx=None, maddr=None, msize=None, bits, **kwargs))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn _new_dirty_expression(
         idx: i64,
         callee: String,
@@ -3342,7 +3305,7 @@ impl Expression {
     #[setter]
     fn set_idx(&mut self, v: i64) {
         self.expr.header.idx = v;
-        self.expr.header.cached_hash.clear();
+        self.expr.header.cached_hash.take();
     }
     #[getter]
     fn bits(&self) -> u32 {
@@ -3351,7 +3314,7 @@ impl Expression {
     #[setter]
     fn set_bits(&mut self, v: u32) {
         self.expr.header.bits = v;
-        self.expr.header.cached_hash.clear();
+        self.expr.header.cached_hash.take();
     }
     #[getter]
     fn depth(&self) -> u32 {
@@ -3360,7 +3323,7 @@ impl Expression {
     #[setter]
     fn set_depth(&mut self, v: u32) {
         self.expr.header.depth = v;
-        self.expr.header.cached_hash.clear();
+        self.expr.header.cached_hash.take();
     }
     #[getter]
     fn size(&self) -> u32 {
@@ -3376,7 +3339,7 @@ impl Expression {
     #[setter]
     fn set_tags(&mut self, value: Tags) -> PyResult<()> {
         self.expr.header.tags = value;
-        self.expr.header.cached_hash.clear();
+        self.expr.header.cached_hash.take();
         Ok(())
     }
     /// Variant discriminator. Python-side metaclass uses this for
@@ -3399,8 +3362,8 @@ impl Expression {
         self.pykind.clone_ref(py)
     }
 
-    fn clear_hash(&self) {
-        self.expr.header.cached_hash.clear();
+    fn clear_hash(&mut self) {
+        self.expr.header.cached_hash.take();
     }
 
     // --- Per-variant accessors ----------------------------------------
@@ -3428,13 +3391,13 @@ impl Expression {
         match &mut self.expr.inner {
             ExprInner::Const { value, .. } => {
                 let new = new_value.extract::<ConstValue>()?;
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *value = new;
                 Ok(())
             }
             ExprInner::Insert { value, .. } => {
                 let new = new_value.extract::<AilExpression>()?;
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *value = Arc::new(new);
                 Ok(())
             }
@@ -3569,7 +3532,7 @@ impl Expression {
     fn set_reg_offset(&mut self, value: AilExpression) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::IRegister { reg_offset, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *reg_offset = Arc::new(value);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -3602,7 +3565,7 @@ impl Expression {
     }
     /// IRegister.array_nElems
     #[getter]
-    #[allow(non_snake_case)]
+    #[expect(non_snake_case)]
     fn array_nElems(&self) -> PyResult<i64> {
         match &self.expr.inner {
             ExprInner::IRegister { array_n_elems, .. } => Ok(*array_n_elems),
@@ -3676,7 +3639,7 @@ impl Expression {
         let regs = value;
         match &mut self.expr.inner {
             ExprInner::ComboRegister { registers, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *registers = regs;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -3707,7 +3670,7 @@ impl Expression {
         let entries = extract_phi_entries(py, &value)?;
         match &mut self.expr.inner {
             ExprInner::Phi { src_and_vvars, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *src_and_vvars = entries;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -3882,60 +3845,13 @@ impl Expression {
         Err(PyTypeError::new_err("Is not a combo register"))
     }
 
-    /// UnaryOp.op / BinaryOp.op / Call.op (== "call") /
-    /// DirtyExpression.op / VEXCCallExpression.op (== callee) /
-    /// Let.op (== "let") / Macro.op + FunctionLikeMacro.op (== "call")
+    /// UnaryOp.op / BinaryOp.op (a ``UnaryOpKind`` / ``BinaryOpKind``)
     #[getter]
-    fn op(&self) -> PyResult<String> {
+    fn op(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match &self.expr.inner {
-            ExprInner::UnaryOp { op, .. } | ExprInner::BinaryOp { op, .. } => Ok(op.clone()),
-            ExprInner::Convert { .. } => Ok("Convert".to_string()),
-            ExprInner::Reinterpret { .. } => Ok("Reinterpret".to_string()),
-            ExprInner::Call { .. } => Ok("call".to_string()),
-            ExprInner::Macro { .. } | ExprInner::FunctionLikeMacro { .. } => {
-                Ok("macro_call".to_string())
-            }
-            ExprInner::DirtyExpression(d) => Ok(d.callee.clone()),
-            ExprInner::VEXCCallExpression { callee, .. } => Ok(callee.clone()),
-            ExprInner::Let { .. } => Ok("let".to_string()),
+            ExprInner::UnaryOp { op, .. } => Ok(op.into_pyobject(py)?.into_any().unbind()),
+            ExprInner::BinaryOp { op, .. } => Ok(op.into_pyobject(py)?.into_any().unbind()),
             _ => Err(PyAttributeError::new_err("no 'op' on this Expression")),
-        }
-    }
-
-    /// ``verbose_op`` -- defaults to ``op`` for the regular operator
-    /// variants (UnaryOp / BinaryOp / Convert / Reinterpret) so
-    /// callers that look up an op-handler via
-    /// ``mapping[expr.verbose_op]`` find a match regardless of variant.
-    /// A signed (non-floating-point) BinaryOp carries an ``s`` suffix
-    /// (``CmpLEs``), as the Python classes did before the port.
-    #[getter]
-    fn verbose_op(&self) -> PyResult<String> {
-        match &self.expr.inner {
-            ExprInner::Call { .. } => Ok("call".to_string()),
-            ExprInner::Macro { .. } | ExprInner::FunctionLikeMacro { .. } => {
-                Ok("macro_call".to_string())
-            }
-            ExprInner::DirtyExpression(d) => Ok(d.callee.clone()),
-            ExprInner::VEXCCallExpression { callee, .. } => Ok(callee.clone()),
-            ExprInner::Let { .. } => Ok("let".to_string()),
-            ExprInner::UnaryOp { op, .. } => Ok(op.clone()),
-            ExprInner::BinaryOp {
-                op,
-                signed,
-                floating_point,
-                ..
-            } => {
-                if *signed && !*floating_point {
-                    Ok(format!("{op}s"))
-                } else {
-                    Ok(op.clone())
-                }
-            }
-            ExprInner::Convert { .. } => Ok("Convert".to_string()),
-            ExprInner::Reinterpret { .. } => Ok("Reinterpret".to_string()),
-            _ => Err(PyAttributeError::new_err(
-                "no 'verbose_op' on this Expression",
-            )),
         }
     }
 
@@ -3952,12 +3868,12 @@ impl Expression {
     fn set_callee(&mut self, value: String) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::DirtyExpression(d) => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 d.callee = value;
                 Ok(())
             }
             ExprInner::VEXCCallExpression { callee, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *callee = value;
                 Ok(())
             }
@@ -4003,13 +3919,13 @@ impl Expression {
         let mut v = value;
         match &mut self.expr.inner {
             ExprInner::DirtyExpression(d) => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 d.operands = v;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
             }
             ExprInner::VEXCCallExpression { operands, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *operands = v;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4021,7 +3937,7 @@ impl Expression {
                         v.len()
                     )));
                 }
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 let rhs = Arc::new(v.pop().unwrap());
                 let lhs = Arc::new(v.pop().unwrap());
                 *operands = [lhs, rhs];
@@ -4076,7 +3992,7 @@ impl Expression {
         let v = value;
         match &mut self.expr.inner {
             ExprInner::MultiStatementExpression { stmts, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *stmts = v;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4125,7 +4041,7 @@ impl Expression {
                     .into_iter()
                     .map(|(k, v)| (k, Arc::new(v)))
                     .collect();
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *fields = decoded;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4136,7 +4052,7 @@ impl Expression {
                     .into_iter()
                     .map(Arc::new)
                     .collect();
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *fields = decoded;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4214,7 +4130,7 @@ impl Expression {
         match &mut self.expr.inner {
             ExprInner::Array { elements } => {
                 let decoded: Vec<Arc<AilExpression>> = value.into_iter().map(Arc::new).collect();
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *elements = decoded;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4290,14 +4206,14 @@ impl Expression {
     fn set_args(&mut self, value: Option<Vec<AilExpression>>) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::Call { args, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *args = value;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
             }
             ExprInner::FunctionLikeMacro { args, .. } => {
                 let new_vec = value.map(|v| v.into_iter().map(Arc::new).collect());
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *args = new_vec;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4318,7 +4234,7 @@ impl Expression {
     fn set_expr(&mut self, value: AilExpression) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::MultiStatementExpression { expr, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *expr = Arc::new(value);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4343,7 +4259,7 @@ impl Expression {
     fn set_target(&mut self, value: CFGTarget) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::Call { target, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *target = value;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4398,7 +4314,7 @@ impl Expression {
             ExprInner::UnaryOp { operand, .. }
             | ExprInner::Convert { operand, .. }
             | ExprInner::Reinterpret { operand, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *operand = Arc::new(value);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4408,7 +4324,7 @@ impl Expression {
     }
 
     /// Convert.from_bits / Reinterpret.from_bits
-    #[allow(clippy::wrong_self_convention)]
+    #[expect(clippy::wrong_self_convention)]
     #[getter]
     fn from_bits(&self) -> PyResult<u32> {
         match &self.expr.inner {
@@ -4444,7 +4360,7 @@ impl Expression {
     }
 
     /// Convert.from_type / Reinterpret.from_type (different types -- Reinterpret is a String)
-    #[allow(clippy::wrong_self_convention)]
+    #[expect(clippy::wrong_self_convention)]
     #[getter]
     fn from_type<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         match &self.expr.inner {
@@ -4487,18 +4403,6 @@ impl Expression {
         }
     }
 
-    /// BinaryOp.floating_point
-    #[getter]
-    fn floating_point(&self) -> PyResult<bool> {
-        match &self.expr.inner {
-            ExprInner::BinaryOp { floating_point, .. }
-            | ExprInner::UnaryOp { floating_point, .. } => Ok(*floating_point),
-            _ => Err(PyAttributeError::new_err(
-                "no 'floating_point' on this Expression",
-            )),
-        }
-    }
-
     /// BinaryOp.vector_count
     #[getter]
     fn vector_count(&self) -> PyResult<Option<i64>> {
@@ -4534,7 +4438,7 @@ impl Expression {
     fn set_addr(&mut self, value: AilExpression) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::Load { addr, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *addr = Arc::new(value);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4567,13 +4471,13 @@ impl Expression {
     fn set_guard(&mut self, value: Option<AilExpression>) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::Load { guard, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *guard = value.map(Arc::new);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
             }
             ExprInner::DirtyExpression(d) => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 d.guard = value.map(Arc::new);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4594,7 +4498,7 @@ impl Expression {
     fn set_cond(&mut self, value: AilExpression) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::ITE { cond, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *cond = Arc::new(value);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4615,7 +4519,7 @@ impl Expression {
     fn set_iftrue(&mut self, value: AilExpression) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::ITE { iftrue, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *iftrue = Arc::new(value);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4636,7 +4540,7 @@ impl Expression {
     fn set_iffalse(&mut self, value: AilExpression) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::ITE { iffalse, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *iffalse = Arc::new(value);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4668,7 +4572,7 @@ impl Expression {
         match &mut self.expr.inner {
             ExprInner::Extract { base, .. } | ExprInner::Insert { base, .. } => {
                 let ail = value.extract::<AilExpression>()?;
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *base = Arc::new(ail);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4677,7 +4581,7 @@ impl Expression {
                 let s: String = value
                     .extract()
                     .map_err(|_| PyTypeError::new_err("BasePointerOffset base must be a str"))?;
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *base = s;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4711,7 +4615,7 @@ impl Expression {
         match &mut self.expr.inner {
             ExprInner::Extract { offset, .. } | ExprInner::Insert { offset, .. } => {
                 let ail = value.extract::<AilExpression>()?;
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *offset = Arc::new(ail);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4720,13 +4624,13 @@ impl Expression {
                 let i: i64 = value
                     .extract()
                     .map_err(|_| PyTypeError::new_err("BasePointerOffset offset must be an int"))?;
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *offset = i;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
             }
             ExprInner::StackBaseOffset { offset } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *offset =
                     crate::ailment::to_signed_i(value.extract::<i128>()?, self.expr.header.bits)
                         as i64;
@@ -4828,7 +4732,6 @@ impl Expression {
     /// from ``manager.next_atom()`` at every node. Used by clinic to
     /// re-number atoms when cloning blocks.
     fn deep_copy(&self, manager: &Bound<'_, PyAny>) -> PyResult<AilExpression> {
-        // Untyped: copy.deepcopy passes _DeepcopyManager, not a Manager.
         self.expr.deep_copy_ail(manager)
     }
 
@@ -4837,19 +4740,8 @@ impl Expression {
         self.copy()
     }
 
-    /// Python ``copy.deepcopy`` protocol -- routes through ``deep_copy``
-    /// with a stand-in ``Manager`` from ``angr.ailment._deepcopy``.
-    fn __deepcopy__<'py>(slf: Bound<'py, Self>, memo: Bound<'py, PyAny>) -> PyResult<Py<PyAny>> {
-        let py = slf.py();
-        let helper = py
-            .import("angr.ailment._deepcopy")?
-            .getattr("deepcopy_via_deep_copy")?;
-        Ok(helper.call1((slf, memo))?.unbind())
-    }
-
     /// Python ``pickle`` protocol. Routes through ``to_bytes`` /
     /// ``from_bytes`` to preserve the full ``AilExpression`` shape.
-    #[allow(clippy::type_complexity)]
     fn __reduce__<'py>(
         slf: Bound<'py, Self>,
     ) -> PyResult<(Bound<'py, PyAny>, (Bound<'py, PyBytes>,))> {

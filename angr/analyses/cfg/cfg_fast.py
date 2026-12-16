@@ -1121,7 +1121,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         if size is None:
             size = len(data)
 
-        data = bytes(pyvex.ffi.buffer(data, size))  # type: ignore
+        data = bytes(memoryview(data)[:size])
         for x in range(256):
             p_x = float(data.count(x)) / size
             if p_x > 0:
@@ -2216,6 +2216,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         pass
 
     def _function_completed(self, func_addr: int):
+        # drop the propagation result that ConstantResolver cached for this function
+        self.kb.propagations.discard(("FCP", func_addr))
+
         if self.project.arch.name == "AMD64":
             func_block_count = self.kb.functions.get_func_block_count(func_addr)
 
@@ -3967,6 +3970,11 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         ):
             jumpkind = "Ijk_Boring"
 
+        # VEX ends a block at a spin-wait hint (x86 pause, ARM yield) with Ijk_Yield; execution continues at the next
+        # instruction.
+        if jumpkind == "Ijk_Yield":
+            jumpkind = "Ijk_Boring"
+
         if target_addr is None:
             # The target address is not a concrete value
             assert irsb is not None and stmt_idx is not None
@@ -5179,10 +5187,10 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                                 snippet = self._to_snippet(
                                     addr=next_node_addr, size=next_node_size, base_state=self._base_state
                                 )
-                                self.functions._add_node(next_node_addr, snippet)
+                                self.functions.add_node(next_node_addr, snippet)
                                 # create function edges going to the next node as outside transitions
                                 for _, dst, _ in all_out_edges:
-                                    self.functions._add_outside_transition_to(
+                                    self.functions.add_outside_transition_to(
                                         next_node_addr,
                                         snippet,
                                         dst.addr,
@@ -5541,7 +5549,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         else:
                             return_to_snippet = self._to_snippet(cfg_node=return_to_node)
 
-                        self.kb.functions._add_return_from_call(
+                        self.kb.functions.add_return_from_call(
                             fr.caller_func_addr, fr.callee_func_addr, return_to_snippet
                         )
 
@@ -5735,7 +5743,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         :return: None
         """
         snippet = self._to_snippet(cfg_node=cfg_node)
-        self.kb.functions._add_node(function_addr, snippet)
+        self.kb.functions.add_node(function_addr, snippet)
 
     def _function_add_transition_edge(
         self,
@@ -5768,11 +5776,11 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
             if src_node is None:
                 # Add this basic block into the function manager
-                self.kb.functions._add_node(src_func_addr, target_snippet)
+                self.kb.functions.add_node(src_func_addr, target_snippet)
             else:
                 src_snippet = self._to_snippet(cfg_node=src_node)
                 if not to_outside:
-                    self.kb.functions._add_transition_to(
+                    self.kb.functions.add_transition_to(
                         src_func_addr,
                         src_snippet,
                         target_snippet,
@@ -5781,7 +5789,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         is_exception=is_exception,
                     )
                 else:
-                    self.kb.functions._add_outside_transition_to(
+                    self.kb.functions.add_outside_transition_to(
                         src_func_addr,
                         src_snippet,
                         target_snippet,
@@ -5810,7 +5818,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         """
         try:
             if src_node is None:
-                self.kb.functions._add_node(function_addr, addr, syscall=syscall)
+                self.kb.functions.add_node(function_addr, addr, syscall=syscall)
             else:
                 src_snippet = self._to_snippet(cfg_node=src_node)
 
@@ -5818,7 +5826,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
                 ret_snippet = None
 
-                self.kb.functions._add_call_to(
+                self.kb.functions.add_call_to(
                     function_addr,
                     src_snippet,
                     addr,
@@ -5851,10 +5859,10 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             target_snippet = self._to_snippet(cfg_node=target_node)
 
         if src_node is None:
-            self.kb.functions._add_node(src_func_addr, target_snippet)
+            self.kb.functions.add_node(src_func_addr, target_snippet)
         else:
             src_snippet = self._to_snippet(cfg_node=src_node)
-            self.kb.functions._add_fakeret_to(src_func_addr, src_snippet, target_snippet, confirmed=confirmed)
+            self.kb.functions.add_fakeret_to(src_func_addr, src_snippet, target_snippet, confirmed=confirmed)
 
     def _function_add_return_site(self, addr, function_addr):
         """
@@ -5867,7 +5875,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         """
         node = next(self.model.nodes_by_addr(addr), None)
         target = self._to_snippet(node) if node is not None else addr
-        self.kb.functions._add_return_from(function_addr, target)
+        self.kb.functions.add_return_from(function_addr, target)
 
     def _function_add_return_edge(self, return_from_addr, return_to_addr, function_addr):
         """
@@ -5888,7 +5896,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             return_to_snippet = self._to_snippet(cfg_node=return_to_node)
             to_outside = return_to_node.function_address != function_addr
 
-        self.kb.functions._add_return_from_call(
+        self.kb.functions.add_return_from_call(
             function_addr, return_from_addr, return_to_snippet, to_outside=to_outside
         )
 
@@ -6071,9 +6079,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                             content = self.project.loader.memory.load(start, end - start)
                         except KeyError:
                             continue
-                        content_buf = pyvex.ffi.from_buffer(content)
-                        self._ro_region_cdata_cache.append(content_buf)
-                        pyvex.pvc.register_readonly_region(start, end - start, content_buf)
+                        self._ro_region_cdata_cache.append(content)
+                        pyvex.pvc.register_readonly_region(start, len(content), content)
 
             if self.project.arch.name in {"MIPS64", "MIPS32"}:
                 # also map .got
@@ -6083,9 +6090,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                             content = self.project.loader.memory.load(section.vaddr, section.memsize)
                         except KeyError:
                             continue
-                        content_buf = pyvex.ffi.from_buffer(content)
-                        self._ro_region_cdata_cache.append(content_buf)
-                        pyvex.pvc.register_readonly_region(section.vaddr, section.memsize, content_buf)
+                        self._ro_region_cdata_cache.append(content)
+                        pyvex.pvc.register_readonly_region(section.vaddr, len(content), content)
 
         elif self.project.arch.name in {"AMD64", "X86"} and isinstance(self.project.simos, SimWindows):
             # register sections that hold jump/call targets so that rip-relative import calls and jumps
@@ -6106,9 +6112,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         content = self.project.loader.memory.load(section.vaddr, section.memsize)
                     except KeyError:
                         continue
-                    content_buf = pyvex.ffi.from_buffer(content)
-                    self._ro_region_cdata_cache.append(content_buf)
-                    pyvex.pvc.register_readonly_region(section.vaddr, section.memsize, content_buf)
+                    self._ro_region_cdata_cache.append(content)
+                    pyvex.pvc.register_readonly_region(section.vaddr, len(content), content)
             self._fold_ro_const_loads = bool(self._ro_region_cdata_cache)
 
     @staticmethod
