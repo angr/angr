@@ -516,6 +516,22 @@ struct SegPayload {
     manual: Vec<(u32, Vec<u8>)>,
 }
 
+/// The leading field of `SegPayload`, for reading the node records of a blob without building its segment.
+#[derive(Deserialize)]
+struct SegNodesPrefix {
+    nodes: Vec<Option<NodeRec>>,
+}
+
+fn rec_has_func(rec: &NodeRec) -> bool {
+    !matches!(rec, NodeRec::Live { func: NO_FUNC, .. })
+}
+
+fn blob_has_all_funcs(data: &[u8]) -> SResult<bool> {
+    let (p, _) = postcard::take_from_bytes::<SegNodesPrefix>(data)
+        .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+    Ok(p.nodes.iter().flatten().all(rec_has_func))
+}
+
 #[derive(Deserialize)]
 struct SegPayloadV2 {
     nodes: Vec<Option<NodeRecV2>>,
@@ -2287,6 +2303,25 @@ impl Store {
         self
     }
 
+    /// True if every node record has a function address. No segment becomes resident.
+    pub fn node_functions_complete(&mut self) -> SResult<bool> {
+        for i in 0..self.slots.len() {
+            let complete = match &self.slots[i] {
+                Slot::Resident(s) => {
+                    s.g.node_indices()
+                        .filter_map(|n| s.g.node(n))
+                        .all(rec_has_func)
+                }
+                Slot::Cold(d) => blob_has_all_funcs(d)?,
+                Slot::Evicted => blob_has_all_funcs(&self.blob_of(i as u32)?)?,
+            };
+            if !complete {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The postcard blob of one segment (encoded, cloned or fetched; never decoded).
     fn blob_of(&mut self, slot: u32) -> SResult<Vec<u8>> {
         match &self.slots[slot as usize] {
@@ -3251,6 +3286,11 @@ impl CfgGraph {
         let header = PyBytes::new(py, &g.store.header_bytes()?);
         let list = PyList::new(py, blobs.iter().map(|b| PyBytes::new(py, b)))?;
         Ok((header, list))
+    }
+
+    /// True if every node record has a function address. No segment is loaded.
+    pub fn node_functions_complete(&self) -> PyResult<bool> {
+        Ok(self.lock()?.store.node_functions_complete()?)
     }
 
     /// The format version of a `to_blobs` header (readable versions only).
