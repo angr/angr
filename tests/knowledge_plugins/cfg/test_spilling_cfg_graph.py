@@ -169,6 +169,24 @@ class TestSegmentPaging(unittest.TestCase):
         graph._keys.detach_all()
         assert model.get_any_node(proj.entry).function_address == 0x1234
 
+        # the store tells whether every record has a function address without loading a segment
+        assert graph._graph.node_functions_complete()
+        node = model.get_any_node(proj.entry)
+        loads = graph.segment_stats()["loads"]
+        node.function_address = None
+        assert not graph._graph.node_functions_complete()
+        graph._graph.evict_all()
+        assert not graph._graph.node_functions_complete()
+        cold = type(graph._graph).from_blobs(*graph._graph.to_blobs())
+        assert not cold.node_functions_complete()
+        node.function_address = proj.entry
+        graph._graph.evict_all()
+        assert graph._graph.node_functions_complete()
+        assert type(graph._graph).from_blobs(*graph._graph.to_blobs()).node_functions_complete()
+        assert graph.segment_stats()["resident_segments"] == 0
+        # only the second write loaded a segment
+        assert graph.segment_stats()["loads"] == loads + 1
+
     def test_copy(self):
         copied = self.ref.copy()
         assert len(copied.graph) == len(self.ref.graph)

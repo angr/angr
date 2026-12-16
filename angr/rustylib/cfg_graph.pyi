@@ -193,6 +193,9 @@ class CfgGraph:
     def to_blobs(self) -> tuple[bytes, list[bytes]]:
         """(header, [segment blob, ...]); evicted segments are copied out of the backend without decoding."""
 
+    def node_functions_complete(self) -> bool:
+        """True if every node record has a function address. No segment is loaded."""
+
     @staticmethod
     def header_version(header: bytes) -> int:
         """The blob format version of a to_blobs header (2: graph only, 3: with node records)."""

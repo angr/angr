@@ -329,6 +329,14 @@ class TestDb(unittest.TestCase):
                     preserved = model.get_any_node(other)
                     assert restored is not None and restored.function_address == main.addr
                     assert preserved is not None and preserved.function_address == 0
+            # the node records are paged with the graph segments
+            with mock.patch.object(angr.Project, "get_cfg_segment_budget", return_value=1):
+                model = AngrDB(nullpool=True).load(path).kb.cfgs["CFGFast"]
+            assert model.graph.paged and not model._node_function_addrs_complete
+            restored = model.get_any_node(main.addr)
+            preserved = model.get_any_node(other)
+            assert restored is not None and restored.function_address == main.addr
+            assert preserved is not None and preserved.function_address == 0
 
     def test_angrdb_dump_paged_cfg_mutations(self):
         # Node mutations made while a graph is paged land in the segment records (evicted segments are written back)
