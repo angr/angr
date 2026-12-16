@@ -140,7 +140,8 @@ class ConstantValueManager:
         func = self.func
         graph = func._graph
         start = graph.startpoint
-        if start is None:
+        ij_block = graph.block_node_at(self.indirect_jump_addr)
+        if start is None or ij_block is None:
             return
 
         blocks: set[int] = set()
@@ -163,9 +164,6 @@ class ConstantValueManager:
             succ_and_levels = new_succs
 
         # - include at most six levels of predecessors from the indirect jump block
-        ij_block = graph.block_node_at(self.indirect_jump_addr)
-        if ij_block is None:
-            raise networkx.NetworkXError("The node None is not in the digraph.")
         preds = [ij_block]
         for _ in range(6):
             new_preds = []
