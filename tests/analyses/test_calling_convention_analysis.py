@@ -627,6 +627,40 @@ class TestCallingConventionAnalysis(unittest.TestCase):
             assert retval_size is not None and retval_size > proj.arch.bytes, func_name
             assert func.prototype is not None and isinstance(func.prototype.returnty, SimTypeInt128), func_name
 
+    def test_go_record_gives_a_second_result_the_return_block_does_not_write(self):
+        # Go's record declares two result registers or more for each of these, and none writes x1 in the block that
+        # returns. crypto/internal/fips140/sha256.(*Digest).AppendBinary returns ([]byte, error) and leaves the slice
+        # length in x1 from an earlier block; math/big.(*Int).QuoRem returns (*Int, *Int) and loads x1 in an earlier
+        # block; flag.funcValue.Set returns error, which is the result of the closure it calls (`blr x3; ret`)
+        binary_path = os.path.join(test_location, "aarch64", "go", "corpus", "age-v1.3.1-darwin-arm64")
+        loader = cle.Loader(binary_path, auto_load_libs=False)
+        for func_name in (
+            "crypto/internal/fips140/sha256.(*Digest).AppendBinary",
+            "math/big.(*Int).QuoRem",
+            "flag.funcValue.Set",
+        ):
+            sym = loader.find_symbol(func_name)
+            assert sym is not None, func_name
+            proj, _ = load_project_with_scoped_cfg(binary_path, sym.rebased_addr, call_tree_depth=1)
+            func = proj.kb.functions[sym.rebased_addr]
+            retval_size = proj.analyses[FactCollector].prep()(func).retval_size
+            assert retval_size is not None and retval_size > proj.arch.bytes, func_name
+            assert func.prototype is not None and isinstance(func.prototype.returnty, SimTypeInt128), func_name
+
+    def test_go_record_from_dwarf_counts_a_result_listed_twice_once(self):
+        # go1.22.5's DWARF lists the result of both functions twice. main.releaseAll is declared
+        # `func releaseAll(n int) int` (tests_src/go/defers.go) and runtime.(*_panic).nextFrame returns one bool
+        binary_path = os.path.join(test_location, "x86_64", "go", "go1.22.5", "defers")
+        loader = cle.Loader(binary_path, auto_load_libs=False)
+        for func_name in ("main.releaseAll", "runtime.(*_panic).nextFrame"):
+            sym = loader.find_symbol(func_name)
+            assert sym is not None, func_name
+            proj, _ = load_project_with_scoped_cfg(binary_path, sym.rebased_addr, call_tree_depth=1)
+            func = proj.kb.functions[sym.rebased_addr]
+            retval_size = proj.analyses[FactCollector].prep()(func).retval_size
+            assert retval_size is not None and retval_size <= proj.arch.bytes, func_name
+            assert func.prototype is not None and not isinstance(func.prototype.returnty, SimTypeInt128), func_name
+
     def test_go_second_register_written_on_the_way_to_a_ret_is_not_a_second_result(self):
         # rbx is scratch as well as Go's second result register. internal/runtime/maps.checkMasksAndShiftsAlignment
         # and internal/bisect.(*dedup).seenLossy return a bool: the first does `lea rbx, [...]; or rax, rbx; sete al;
