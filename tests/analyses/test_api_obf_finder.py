@@ -7,6 +7,7 @@ from unittest import TestCase, main
 
 import angr
 from angr.analyses.decompiler.decompilation_options import PARAM_TO_OPTION
+from angr.analyses.decompiler.presets import DECOMPILATION_PRESETS
 
 binaries_base = os.path.join(
     os.path.dirname(os.path.realpath(str(__file__))),
@@ -29,8 +30,19 @@ class TestAPIObfFinder(TestCase):
 
         proj.analyses.CompleteCallingConventions()
 
-        # it will update kb.obfuscations
-        finder = proj.analyses.APIObfuscationFinder(fail_fast=True)
+        # it will update kb.obfuscations; decompiler_kwargs must reach every internal Decompiler run so the
+        # finder does not overwrite malware-preset cache entries with default-preset ones (issue #8080)
+        for cache_key in list(proj.kb.decompilations.cached):
+            del proj.kb.decompilations.cached[cache_key]
+        finder = proj.analyses.APIObfuscationFinder(decompiler_kwargs={"preset": "malware"}, fail_fast=True)
+        malware_passes = DECOMPILATION_PRESETS["malware"].get_optimization_passes(proj.arch, proj.simos.name)
+        default_passes = DECOMPILATION_PRESETS["default"].get_optimization_passes(proj.arch, proj.simos.name)
+        cached_passes = [
+            proj.kb.decompilations.cached[key].parameters.get("optimization_passes")
+            for key in list(proj.kb.decompilations.cached)
+        ]
+        assert malware_passes in cached_passes
+        assert default_passes not in cached_passes
         assert finder.type1_candidates
         assert proj.kb.obfuscations.type1_deobfuscated_apis == {
             0x40A030: ("Advapi32.dll", "AllocateAndInitializeSid"),
