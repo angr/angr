@@ -26,6 +26,7 @@ class readv(angr.SimProcedure):
             tmpres = self.inline_call(read, fd, element.iov_base, element.iov_len).ret_expr
             if self.state.solver.is_true(claripy.SLT(tmpres, 0)):
                 return tmpres
+            res += tmpres
 
         return res
 
@@ -40,5 +41,6 @@ class writev(angr.SimProcedure):
             tmpres = self.inline_call(write, fd, element.iov_base, element.iov_len).ret_expr
             if self.state.solver.is_true(claripy.SLT(tmpres, 0)):
                 return tmpres
+            res += tmpres
 
         return res
