@@ -200,15 +200,17 @@ class TestX87StackModel(unittest.TestCase):
         proj.analyses.CFGFast(normalize=True)
         funcs = [f for f in proj.kb.functions.values() if not f.is_plt and not f.is_simprocedure and f.block_addrs_set]
 
-        # the x87 stack model walks each function with `all_local_successors` and `transition_out_edges`
+        # the x87 stack model walks each function with `local_successors` and `transition_out_edges`
         scanned = 0
         for func in funcs:
             nodes = list(func.transition_graph.nodes())
             func.clear_cache()
-            successors = func.all_local_successors()
+            successors = {node: [dst for dst, _ in func.local_successors(node)] for node in nodes}
             out_edges = {node: func.transition_out_edges(node) for node in nodes}
             assert not func.has_cached_transition_graphs
-            assert {n: list(func.graph.successors(n)) for n in func.graph if func.graph.out_degree(n)} == successors
+            assert {n: list(func.graph.successors(n)) for n in nodes if n in func.graph} == {
+                n: successors[n] for n in nodes if n in func.graph
+            }
             for node, edges in out_edges.items():
                 assert [(dst, dict(data)) for _, dst, data in func.transition_graph.out_edges(node, data=True)] == [
                     (dst, dict(data)) for dst, data in edges

@@ -158,13 +158,10 @@ class X87StackModel:
     read. A stored result holds while the graph of the function and these callee facts stay the same.
     """
 
-    def __init__(self, project: Project, kb: KnowledgeBase, max_blocks: int = MAX_FUNCTION_BLOCKS):
+    def __init__(self, project: Project, kb: KnowledgeBase):
         self.project = project
         self.kb = kb
         self._ftop: tuple[int, int] | None = project.arch.registers.get("ftop")
-        self._max_blocks = max_blocks
-        # callees in tail positions -> their net effects on ftop and their numbers of x87 arguments
-        self._tail_callees: dict[int, tuple[int | None, int]] = {}
         self._scanning_tail_callee = False
         # the callee facts that the running scan has read, as a dict of (kind, callee) -> facts
         self._callee_facts: dict[tuple[str, int], tuple[int | None, int]] | None = None
@@ -197,13 +194,6 @@ class X87StackModel:
             return None
         return x87_args - (1 if returns_x87 else 0)
 
-    def callee_delta(self, callee_addr: int) -> int | None:
-        """
-        The net effect on ftop that the prototype of a callee declares (-1: returns a value on the x87 stack; +1: pops
-        its x87 argument), or None when the prototype does not declare one.
-        """
-        return self._declared_callee_facts(callee_addr)[0]
-
     def _declared_callee_facts(self, target: int) -> tuple[int | None, int]:
         """
         :return: The net effect on ftop and the number of x87 arguments that the prototype of a callee declares.
@@ -226,26 +216,19 @@ class X87StackModel:
         """
         if self._scanning_tail_callee or target is None or target == func.addr:
             return None, 0
-        if target not in self._tail_callees:
-            facts: tuple[int | None, int] = (None, 0)
-            callee = self.kb.functions.function(addr=target)
-            if callee is not None and not callee.is_simprocedure and not callee.is_plt and callee.block_addrs_set:
-                self._scanning_tail_callee = True
-                try:
-                    ret_ftops, depth = self.scan(callee)
-                finally:
-                    self._scanning_tail_callee = False
-                x87_args = self.classify_x87_args(ret_ftops, depth)
-                facts = self._delta_of(ret_ftops), x87_args[0] if x87_args is not None else 0
-            self._tail_callees[target] = facts
-        facts = self._tail_callees[target]
+        facts: tuple[int | None, int] = (None, 0)
+        callee = self.kb.functions.function(addr=target)
+        if callee is not None and not callee.is_simprocedure and not callee.is_plt and callee.block_addrs_set:
+            self._scanning_tail_callee = True
+            try:
+                ret_ftops, depth = self.scan(callee)
+            finally:
+                self._scanning_tail_callee = False
+            x87_args = self.classify_x87_args(ret_ftops, depth)
+            facts = self._delta_of(ret_ftops), x87_args[0] if x87_args is not None else 0
         if self._callee_facts is not None:
             self._callee_facts.setdefault(("tail", target), facts)
         return facts
-
-    def function_delta(self, func: Function, max_blocks: int | None = None) -> int | None:
-        """The function's net effect on ftop, or None if unknown or path-dependent."""
-        return self._delta_of(self.ret_ftops(func, max_blocks))
 
     @staticmethod
     def _delta_of(ret_ftops: dict[int, int | None] | None) -> int | None:
@@ -277,13 +260,6 @@ class X87StackModel:
             return depth, True
         return None
 
-    def ret_ftops(self, func: Function, max_blocks: int | None = None) -> dict[int, int | None] | None:
-        """
-        ftop at each return site of the function (keyed by block address; None where unknown), or None when the
-        function is too large to scan.
-        """
-        return self.scan(func, max_blocks)[0]
-
     @staticmethod
     def _passed_incoming_depth(x87_args: int, ftop: int) -> int:
         """How many of our own incoming x87 slots a callee takes as its x87 arguments."""
@@ -305,14 +281,14 @@ class X87StackModel:
                 return dst.addr
         return None
 
-    def scan(self, func: Function, max_blocks: int | None = None) -> tuple[dict[int, int | None] | None, int]:
+    def scan(self, func: Function) -> tuple[dict[int, int | None] | None, int]:
         """
         :return: ftop at each return site (see ret_ftops), and how many x87 slots the function reads that it did not
                  push (values passed on the x87 stack, as by MSVC's _CI* and _ftol helpers).
         """
         if self._ftop is None:
             return None, 0
-        if len(func.block_addrs_set) > (self._max_blocks if max_blocks is None else max_blocks):
+        if len(func.block_addrs_set) > MAX_FUNCTION_BLOCKS:
             return None, 0
 
         outer_callee_facts = self._callee_facts
@@ -444,7 +420,6 @@ class X87StackModel:
         return jumpkind
 
     def _scan_blocks(self, func: Function) -> tuple[dict[int, int | None] | None, int]:
-        successors = func.all_local_successors()
         entry_node = func.get_node(func.addr)
         if entry_node is None:
             return None, 0
@@ -455,7 +430,7 @@ class X87StackModel:
         # call sites -> the effects and the x87 arguments of their callees that we found in the code of `func`
         found: dict[int, tuple[int, int]] = {}
         while True:
-            result = self._walk_blocks(func, entry_node, successors, graph_jumpkind, tracked_blocks, found)
+            result = self._walk_blocks(func, entry_node, graph_jumpkind, tracked_blocks, found)
             if isinstance(result, tuple):
                 return result
             found.update(result)
@@ -464,7 +439,6 @@ class X87StackModel:
         self,
         func: Function,
         entry_node: CodeNode,
-        successors: dict[CodeNode, list[CodeNode]],
         graph_jumpkind: Callable[[CodeNode], str | None] | None,
         tracked_blocks: dict[tuple[int, int | None], tuple[str, int | None, int] | None],
         found: dict[int, tuple[int, int]],
@@ -546,7 +520,7 @@ class X87StackModel:
             if exit_states.get(node.addr) == state:
                 continue
             exit_states[node.addr] = state
-            for succ in successors.get(node, ()):
+            for succ, _ in func.local_successors(node):
                 if succ.addr not in entry:
                     entry[succ.addr] = state
                     worklist.append(succ)
