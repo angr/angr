@@ -1044,15 +1044,36 @@ impl ResolverChain {
         Ok(true)
     }
 
-    /// Publish Rust-owned resolver state (``kb.propagations`` FCP models); call once when the run ends.
-    fn finish(&mut self, cfg: &Bound<'_, PyAny>) -> PyResult<()> {
+    /// Publish Rust-owned resolver state (``kb.propagations`` FCP models). CFGFast does not call it because it
+    /// discards these models. For tests.
+    fn publish(&mut self, cfg: &Bound<'_, PyAny>) -> PyResult<()> {
         let py = cfg.py();
         for e in self.timeless.iter_mut().chain(self.deferred.iter_mut()) {
             if let Entry::Rust { imp, .. } = e {
-                imp.finish(py, cfg)?;
+                imp.publish(py, cfg)?;
             }
         }
         Ok(())
+    }
+
+    /// `CFGFast._function_completed` for the resolvers: they drop what they cached for these functions.
+    fn functions_completed(&mut self, func_addrs: Vec<u64>) {
+        for e in self.timeless.iter_mut().chain(self.deferred.iter_mut()) {
+            if let Entry::Rust { imp, .. } = e {
+                imp.functions_completed(&func_addrs);
+            }
+        }
+    }
+
+    /// The functions that a resolver holds a cached result for. For tests.
+    fn cached_functions(&self) -> Vec<u64> {
+        let mut out = Vec::new();
+        for e in self.timeless.iter().chain(self.deferred.iter()) {
+            if let Entry::Rust { imp, .. } = e {
+                out.extend(imp.cached_functions());
+            }
+        }
+        out
     }
 
     /// FastConstantPropagation over a whole function (ConstantResolver's configuration) or over `blocks`, as table

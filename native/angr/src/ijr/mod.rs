@@ -116,9 +116,15 @@ pub trait Resolver {
     ) -> PyResult<()> {
         Ok(())
     }
-    /// When the chain is released: publish Rust-owned state the Python resolver would have left behind.
-    fn finish(&mut self, _py: Python<'_>, _cfg: &Bound<'_, PyAny>) -> PyResult<()> {
+    /// Publish the Rust-owned state that the Python resolver would have kept in the knowledge base.
+    fn publish(&mut self, _py: Python<'_>, _cfg: &Bound<'_, PyAny>) -> PyResult<()> {
         Ok(())
+    }
+    /// CFGFast completed these functions. A resolver drops what it cached for them.
+    fn functions_completed(&mut self, _funcs: &[u64]) {}
+    /// The functions that the resolver holds a cached result for.
+    fn cached_functions(&self) -> Vec<u64> {
+        Vec::new()
     }
     /// Shadow mode: a JSON description of the last answer; when Some, every shadowed call is recorded (classified
     /// offline) instead of comparing answers.

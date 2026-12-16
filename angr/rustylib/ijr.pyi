@@ -45,8 +45,14 @@ class ResolverChain:
         ``release_gil(idx, 50, 1e-6)`` is called before each one when given.
         """
 
-    def finish(self, cfg: Any) -> None:
-        """Publish Rust-owned resolver state (``kb.propagations`` FCP models)."""
+    def publish(self, cfg: Any) -> None:
+        """Publish Rust-owned resolver state (``kb.propagations`` FCP models). For tests."""
+
+    def functions_completed(self, func_addrs: list[int]) -> None:
+        """The resolvers drop what they cached for these functions."""
+
+    def cached_functions(self) -> list[int]:
+        """The functions that a resolver holds a cached result for. For tests."""
 
     def debug_fcp(
         self, cfg: Any, func_addr: int, blocks: list[int] | None = None, cross_insn_opt: bool = False

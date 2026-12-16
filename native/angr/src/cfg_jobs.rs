@@ -1162,15 +1162,16 @@ impl ScanState {
         self.accounting.has_jobs(func_addr)
     }
 
-    /// `_make_completed_functions` without the `_function_completed` calls: marks the finished functions completed,
-    /// cleans up their jobs, and returns the newly completed ones whose `_function_completed` can have an effect, in
-    /// finished order. `filter`: 0 none, 1 AMD64, 2 X86. None (nothing done) while kb.functions is not the store's.
+    /// `_make_completed_functions` without the `_function_completed` calls: marks the finished functions completed
+    /// and cleans up their jobs. Returns the newly completed ones whose `_function_completed` can have an effect,
+    /// and all newly completed ones, both in finished order. `filter`: 0 none, 1 AMD64, 2 X86. None (nothing done)
+    /// while kb.functions is not the store's.
     fn take_completed(
         &mut self,
         py: Python<'_>,
         snapshot: &Bound<'_, LoaderSnapshot>,
         filter: u8,
-    ) -> PyResult<Option<Vec<u64>>> {
+    ) -> PyResult<Option<(Vec<u64>, Vec<u64>)>> {
         let ScanState {
             accounting,
             completed,
@@ -1191,14 +1192,18 @@ impl ScanState {
         let finished = accounting.finished();
         let store = ctx.store.bind(py).borrow();
         let snap: &Snapshot = &snapshot.get().inner;
-        let mut out = Vec::new();
+        let mut candidates = Vec::new();
+        let mut newly_completed = Vec::new();
         for &f in &finished {
-            if completed.insert(f) && completed_candidate(py, &store, snap, f, filter) {
-                out.push(f);
+            if completed.insert(f) {
+                newly_completed.push(f);
+                if completed_candidate(py, &store, snap, f, filter) {
+                    candidates.push(f);
+                }
             }
         }
         accounting.cleanup(&finished);
-        Ok(Some(out))
+        Ok(Some((candidates, newly_completed)))
     }
 
     // --- FunctionReturns -------------------------------------------------------------------------------------

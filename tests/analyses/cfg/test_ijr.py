@@ -21,6 +21,7 @@ from angr.analyses.cfg.indirect_jump_resolvers.default_resolvers import default_
 from angr.analyses.cfg.indirect_jump_resolvers.propagator_utils import PropagatorLoadCallback
 from angr.analyses.propagator.vex_vars import VEXTmp
 from angr.blade import Blade
+from angr.knowledge_plugins.propagations.propagation_manager import PropagationManager
 from angr.rustylib import ijr
 from tests.common import bin_location
 
@@ -212,23 +213,49 @@ class TestResolverChain(unittest.TestCase):
         name = os.path.join(
             test_location, "x86_64/windows/1817a5bf9c01035bcf8a975c9f1d94b0ce7f6a200339485d8f93859f8f6d730c.exe"
         )
-        with mock.patch.object(CFGFast, "_rust_ijr", False):
+        release = CFGFast._release_ijr_chain
+        discard_by_prefix = PropagationManager.discard_by_prefix
+
+        def publish_and_release(cfg):
+            if cfg._ijr_chain is not None:
+                cfg._ijr_chain.publish(cfg)
+            release(cfg)
+
+        def keep_fcp(propagations, prefix):
+            if prefix != "FCP":
+                discard_by_prefix(propagations, prefix)
+
+        # CFGFast discards the FCP results of ConstantResolver, so we keep them to compare the two resolvers
+        with (
+            mock.patch.object(CFGFast, "_discard_constant_propagations", lambda cfg, func_addrs: None),
+            mock.patch.object(PropagationManager, "discard_by_prefix", keep_fcp),
+            mock.patch.object(CFGFast, "_release_ijr_chain", publish_and_release),
+        ):
+            with mock.patch.object(CFGFast, "_rust_ijr", False):
+                proj = angr.Project(name, auto_load_libs=False)
+                _cfg(proj)
+                base = {
+                    k: (m.function_block_count, dict(m.replacements))
+                    for k, m in proj.kb.propagations._propagations.items()
+                }
+            assert base
             proj = angr.Project(name, auto_load_libs=False)
-            _cfg(proj)
-            base = {
-                k: (m.function_block_count, dict(m.replacements)) for k, m in proj.kb.propagations._propagations.items()
-            }
+            cfg = _cfg(proj)
+            assert cfg._ijr_stats.get("ConstantResolver:resolved", 0) > 0
+            props = proj.kb.propagations._propagations
+            assert {k: (m.function_block_count, dict(m.replacements)) for k, m in props.items()} == base
+            model = next(iter(props.values()))
+            assert pickle.loads(pickle.dumps(model.replacements)) == dict(model.replacements)
+
+            # a second run on the same KB reuses those FCP results, so ConstantResolver stays in Python
+            cfg = _cfg(proj)
+            assert "ConstantResolver:rust" not in cfg._ijr_stats
+
+        # without the patches no FCP result outlives the run
         proj = angr.Project(name, auto_load_libs=False)
         cfg = _cfg(proj)
-        assert cfg._ijr_stats.get("ConstantResolver:resolved", 0) > 0
-        props = proj.kb.propagations._propagations
-        assert {k: (m.function_block_count, dict(m.replacements)) for k, m in props.items()} == base
-        model = next(iter(props.values()))
-        assert pickle.loads(pickle.dumps(model.replacements)) == dict(model.replacements)
-
-        # a second run on the same KB reuses those FCP results, so ConstantResolver stays in Python
-        cfg = _cfg(proj)
-        assert "ConstantResolver:rust" not in cfg._ijr_stats
+        assert cfg._ijr_stats.get("ConstantResolver:rust", 0) > 0
+        assert not proj.kb.propagations._propagations
 
     def test_cvm_kind(self):
         name = os.path.join(
