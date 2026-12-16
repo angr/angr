@@ -256,13 +256,13 @@ class TestFunctionGraphViews(unittest.TestCase):
             g, tg = f.graph, f.transition_graph
             assert f.local_dfs_postorder(f.startpoint) == list(networkx.dfs_postorder_nodes(g, f.startpoint))
             for node in g:
-                assert f.local_predecessors(node) == list(g.predecessors(node))
+                assert f.local_view_predecessors(node) == list(g.predecessors(node))
                 assert f.local_out_edges(node) == [(dst, dict(data)) for _, dst, data in g.out_edges(node, data=True)]
                 callees = [s for s in tg.successors(node) if isinstance(s, (FuncNode, HookNode))] if node in tg else []
                 assert f.first_callee_successor(node) == (callees[0] if callees else None)
-        assert func.local_predecessors(d) == [c, b]
+        assert func.local_view_predecessors(d) == [c, b]
         with self.assertRaises(networkx.NetworkXError):
-            func.local_predecessors(FuncNode(0x400800))
+            func.local_view_predecessors(FuncNode(0x400800))
 
 
 if __name__ == "__main__":

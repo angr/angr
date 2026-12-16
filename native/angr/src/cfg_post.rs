@@ -534,7 +534,7 @@ fn x86_alignment_verdict(
     if !g.in_local_view(node) {
         return Ok(None);
     }
-    let succs = g.local_successors(node)?;
+    let succs = g.local_view_successors(node)?;
     Ok(Some(
         succs.len() == 1 && g.node_addr(succs[0])? == g.node_addr(node)?,
     ))

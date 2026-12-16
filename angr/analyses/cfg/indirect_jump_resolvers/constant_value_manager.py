@@ -190,7 +190,7 @@ class ConstantValueManager:
                 blocks.add(node)
                 if not graph.in_local_view(node):
                     raise networkx.NetworkXError(f"The node {func._node_obj(node)} is not in the digraph.")
-                new_preds += graph.local_predecessors(node)
+                new_preds += graph.local_view_predecessors(node)
             preds = new_preds
             if not preds:
                 break

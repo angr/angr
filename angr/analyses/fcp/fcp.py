@@ -351,7 +351,7 @@ class FastConstantPropagation(Analysis):
             while worklist:
                 node = worklist.pop()
                 node_pos = pos[node]
-                preds_of[node] = preds = graph.local_predecessors(node)
+                preds_of[node] = preds = graph.local_view_predecessors(node)
                 for pred in preds:
                     if pred not in needed and pos.get(pred, node_pos) < node_pos:
                         needed.add(pred)
@@ -364,7 +364,7 @@ class FastConstantPropagation(Analysis):
         for node in sorted_nodes:
             preds = preds_of.get(node)
             if preds is None:
-                preds = graph.local_predecessors(node)
+                preds = graph.local_view_predecessors(node)
             input_states = [states[pred] for pred in preds if pred in states]
             state = init_state if not input_states else self._merge_states(input_states)
 

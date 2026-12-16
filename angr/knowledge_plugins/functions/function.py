@@ -1123,12 +1123,12 @@ class Function(FunctionCore, Serializable):
         graph = self._graph
         return self._node_objs_of(graph.local_dfs_postorder(self._local_view_index(graph, source)))
 
-    def local_predecessors(self, node: CodeNode) -> list[CodeNode]:
+    def local_view_predecessors(self, node: CodeNode) -> list[CodeNode]:
         """
         ``list(self.graph.predecessors(node))``.
         """
         graph = self._graph
-        return self._node_objs_of(graph.local_predecessors(self._local_view_index(graph, node)))
+        return self._node_objs_of(graph.local_view_predecessors(self._local_view_index(graph, node)))
 
     def local_out_edges(self, node: CodeNode) -> list[tuple[CodeNode, dict[str, Any]]]:
         """
