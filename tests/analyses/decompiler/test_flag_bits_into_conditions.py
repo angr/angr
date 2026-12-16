@@ -69,7 +69,17 @@ class TestFlagBitsIntoConditions(unittest.TestCase):
             value = self._op(BinaryOpKind.Or, value, t, 64)
         return value
 
-    def _cond(self, mask, vm_deobfuscation=True, test=None, negated=False, slot_escapes=None, before=(), after=()):
+    def _cond(
+        self,
+        mask,
+        vm_deobfuscation=True,
+        test=None,
+        negated=False,
+        slot_escapes=None,
+        before=(),
+        after=(),
+        value=None,
+    ):
         if slot_escapes is None:
             flags = VirtualVariable(next(self.idx), 2, 64, VirtualVariableCategory.TMP, oident=2)
             use = lambda: VirtualVariable(next(self.idx), 2, 64, VirtualVariableCategory.TMP, oident=2)
@@ -86,7 +96,8 @@ class TestFlagBitsIntoConditions(unittest.TestCase):
             )
         else:
             test = test(use)
-        value = self._flags()
+        if value is None:
+            value = self._flags()
         if negated:
             value = UnaryOp(next(self.idx), UnaryOpKind.BitwiseNeg, value, bits=64)
         head = Block(
@@ -154,6 +165,29 @@ class TestFlagBitsIntoConditions(unittest.TestCase):
         # a Mul by 0 is not a shift, because `bit_length() - 1` is -1
         bits = _possible_bits(self._op(BinaryOpKind.Mul, self.x, self._c(0, 32), 32))
         assert bits == 0xFFFFFFFF
+
+    def _cmpf(self):
+        a = VirtualVariable(next(self.idx), 6, 64, VirtualVariableCategory.REGISTER, oident=224)
+        b = VirtualVariable(next(self.idx), 7, 64, VirtualVariableCategory.REGISTER, oident=256)
+        return BinaryOp(next(self.idx), BinaryOpKind.CmpF, [a, b], False, bits=32)
+
+    def test_possible_bits_of_comparisons(self):
+        assert _possible_bits(self._cmpf()) == 0x45
+        cmpord = BinaryOp(next(self.idx), BinaryOpKind.CmpORD, [self.x, self._c(0, 32)], False, bits=32)
+        assert _possible_bits(cmpord) == 0xE
+        assert _possible_bits(self._op(BinaryOpKind.CmpEQ, self.x, self._c(5, 32), 1)) == 1
+
+    def test_flag_test_of_a_cmpf_term_reads_the_cmpf_term(self):
+        # CmpF may set bit 6, so `v & 64` reads the CmpF term
+        value = self._op(
+            BinaryOpKind.Or,
+            Convert(next(self.idx), 32, 64, False, self._cmpf()),
+            self._flag(self._op(BinaryOpKind.CmpEQ, self.x, self._c(5, 32), 1), 7),
+            64,
+        )
+        for negated in (False, True):
+            cond = str(self._cond(64, negated=negated, value=value).condition)
+            assert "CmpF" in cond and "CmpEQ 5" not in cond
 
     def test_zero_flag_test_reads_its_term(self):
         cond = str(self._cond(64).condition)

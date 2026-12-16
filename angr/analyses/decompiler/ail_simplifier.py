@@ -13,6 +13,7 @@ import networkx
 from angr.ailment import Address, AILBlockRewriter, AILBlockViewer, BinaryOpKind, UnaryOpKind
 from angr.ailment.block import Block
 from angr.ailment.expression import (
+    COMPARISON_OPS,
     FLOAT_OPS,
     ITE,
     BinaryOp,
@@ -352,8 +353,14 @@ def _possible_bits(expr: Expression, depth: int = 0) -> int:
             return 1
         return _possible_bits(expr.operand, depth + 1) & full
     if isinstance(expr, BinaryOp):
-        if expr.op.name.startswith("Cmp"):
-            return full & 1
+        if expr.op == BinaryOpKind.CmpF:
+            # CmpF yields 0x00, 0x01, 0x40 or 0x45
+            return full & 0x45
+        if expr.op == BinaryOpKind.CmpORD:
+            # CmpORD yields 2, 4 or 8
+            return full & 0xE
+        if expr.op in COMPARISON_OPS and expr.bits == 1:
+            return 1
         op0, op1 = expr.operands
         if expr.op in {BinaryOpKind.Or, BinaryOpKind.Xor}:
             return _possible_bits(op0, depth + 1) | _possible_bits(op1, depth + 1)
