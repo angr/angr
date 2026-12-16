@@ -14,6 +14,7 @@ from angr.analyses.decompiler.region_overlay import RegionOverlay
 from angr.analyses.decompiler.structurer_nodes import ConditionNode, MultiNode
 from angr.analyses.decompiler.utils import calls_in_graph, remove_labels, to_ail_supergraph, update_jump_target_idx
 from angr.utils.ail import has_call, is_phi_assignment
+from angr.utils.ssa import remove_phi_sources_of_predecessor
 
 _l = logging.getLogger(name=__name__)
 
@@ -283,21 +284,7 @@ class ReturnDuplicatorBase:
 
     @staticmethod
     def _update_phi_variables_after_removing_predecessor(node: Block, pred: Block) -> None:
-        for idx in range(len(node.statements)):  # pylint:disable=consider-using-enumerate
-            stmt = node.statements[idx]
-            if isinstance(stmt, Assignment) and isinstance(stmt.src, Phi) and isinstance(stmt.dst, VirtualVariable):
-                # remove the variable from the specified source
-                new_src_and_vvars = [
-                    (src, vvar) for src, vvar in stmt.src.src_and_vvars if src != (pred.addr, pred.idx)
-                ]
-                if len(new_src_and_vvars) == 1 and new_src_and_vvars[0][1] is not None:
-                    # a single remaining source is a plain copy, which later propagation can see through
-                    node.statements[idx] = Assignment(
-                        stmt.idx, stmt.dst, new_src_and_vvars[0][1], **stmt.tags, dephi=True
-                    )
-                    continue
-                new_phi = Phi(stmt.src.idx, stmt.src.bits, new_src_and_vvars, **stmt.src.tags)
-                node.statements[idx] = Assignment(stmt.idx, stmt.dst, new_phi, **stmt.tags)
+        remove_phi_sources_of_predecessor(node, pred)
 
     def _use_fresh_virtual_variables(self, node: Block, vvar_map: dict[int, int]) -> Block:
         rewriter = FreshVirtualVariableRewriter(self.vvar_id_start, vvar_map)

@@ -334,6 +334,23 @@ def has_load_expr(stmt: Statement, skip_if_contains_vvar: int | None = None) -> 
     return walker.has_blacklisted_exprs
 
 
+def remove_phi_sources_of_predecessor(node: Block, pred: Block) -> None:
+    """
+    Remove the sources that come from ``pred`` from the phis of ``node``, in place, after the edge from ``pred`` to
+    ``node`` is removed. A phi with one remaining source becomes a copy.
+    """
+    for idx in range(len(node.statements)):  # pylint:disable=consider-using-enumerate
+        stmt = node.statements[idx]
+        if isinstance(stmt, Assignment) and isinstance(stmt.src, Phi) and isinstance(stmt.dst, VirtualVariable):
+            new_src_and_vvars = [(src, vvar) for src, vvar in stmt.src.src_and_vvars if src != (pred.addr, pred.idx)]
+            if len(new_src_and_vvars) == 1 and new_src_and_vvars[0][1] is not None:
+                # a single remaining source is a plain copy, which later propagation can see through
+                node.statements[idx] = Assignment(stmt.idx, stmt.dst, new_src_and_vvars[0][1], **stmt.tags, dephi=True)
+                continue
+            new_phi = Phi(stmt.src.idx, stmt.src.bits, new_src_and_vvars, **stmt.src.tags)
+            node.statements[idx] = Assignment(stmt.idx, stmt.dst, new_phi, **stmt.tags)
+
+
 def phi_assignment_get_src(stmt: Statement) -> Phi | None:
     if isinstance(stmt, Assignment) and isinstance(stmt.src, Phi):
         return stmt.src
