@@ -156,6 +156,9 @@ class VEXLifter(SimEngine):
             opt_level = 1 if state and o.OPTIMIZE_IR in state.options else self._default_opt_level
         if cross_insn_opt is None:
             cross_insn_opt = not (state and o.NO_CROSS_INSN_OPT in state.options)
+        if self.selfmodifying_code:
+            # An instruction may overwrite a later instruction of the same block
+            cross_insn_opt = False
         if strict_block_end is None:
             strict_block_end = self.default_strict_block_end
         if skip_stmts is not True:
