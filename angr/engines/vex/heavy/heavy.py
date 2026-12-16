@@ -365,6 +365,13 @@ class HeavyVEXMixin(SuccessorsEngine, ClaripyDataMixin, SimStateStorageMixin, VE
             return symbol(ty, "ccall_ret")
         return super()._perform_vex_expr_CCall(func_name, ty, args, func=None)
 
+    def _handle_vex_defaultexit(self, expr, jumpkind):
+        if jumpkind == "Ijk_Sys_sysenter" and expr is not None:
+            # libVEX (x86 only) emits a bogus next of 0 and leaves the continuation to the client. sysenter always
+            # ends the block, so resume right after it, as the Unicorn engine does.
+            expr = pyvex.expr.Const(pyvex.const.U32(self.irsb.addr + self.irsb.size))
+        super()._handle_vex_defaultexit(expr, jumpkind)
+
     def _analyze_vex_defaultexit(self, expr):
         self.state.scratch.stmt_idx = DEFAULT_STATEMENT
         return super()._analyze_vex_defaultexit(expr)
