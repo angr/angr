@@ -295,9 +295,16 @@ class CFGModel(Serializable):
             graph._import_node_fields(cmsg.nodes)
             AngrDbV2.parse_cfg_edges_spilled(cmsg, graph)
         else:
+            model._node_function_addrs_complete = True
             for node_pb2 in cmsg.nodes:
-                graph.add_node(CFGNode.parse_from_cmessage(node_pb2, cfg=model))
+                node = CFGNode.parse_from_cmessage(node_pb2, cfg=model)
+                if node.function_address is None:
+                    model._node_function_addrs_complete = False
+                graph.add_node(node)
             AngrDbV2.parse_cfg_edges(cmsg, model)
+        if model.addr_type == "int":
+            # the store reads the node records without loading a segment
+            model._node_function_addrs_complete = graph._graph.node_functions_complete()
 
         model._node_addrs = None
 
