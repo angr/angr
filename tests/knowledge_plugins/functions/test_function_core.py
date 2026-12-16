@@ -109,8 +109,8 @@ class TestFunctionCore(unittest.TestCase):
     def test_bulk_import_store(self):
         proj = angr.Project(FAUXWARE, auto_load_libs=False)
         rec = RecoveryFunctionManager(proj.kb)
-        rec._add_node(0x400580, (NodeKind.BLOCK, 0x400580, 4, False))
-        rec._add_node(0x400600, (NodeKind.BLOCK, 0x400600, 8, False))
+        rec.add_node(0x400580, (NodeKind.BLOCK, 0x400580, 4, False))
+        rec.add_node(0x400600, (NodeKind.BLOCK, 0x400600, 8, False))
         rec[0x400600].name = "named"
         rec[0x400600].info["is_alloca_probe"] = True
         rec[0x400580].returning = False

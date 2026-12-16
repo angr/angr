@@ -774,11 +774,11 @@ class RecoveryFunctionManager(FunctionManager[int]):
             node = self._kb._project.factory.snippet(node, size=size)
         return _node_key(node)
 
-    def _add_node(self, function_addr, node, syscall=None, size=None):
+    def add_node(self, function_addr, node, syscall=None, size=None):
         spec = self._spec(node, size=size)
         self._store.add_node(function_addr, spec, syscall)
 
-    def _add_call_to(
+    def add_call_to(
         self,
         function_addr,
         from_node,
@@ -795,7 +795,7 @@ class RecoveryFunctionManager(FunctionManager[int]):
             function_addr, from_spec, to_addr, retn_spec, syscall, stmt_idx, ins_addr, return_to_outside
         )
 
-    def _add_fakeret_to(
+    def add_fakeret_to(
         self, function_addr, from_node, to_node, confirmed=None, syscall=None, to_outside=False, to_function_addr=None
     ):
         from_spec = self._spec(from_node)
@@ -808,16 +808,16 @@ class RecoveryFunctionManager(FunctionManager[int]):
         if not self._store.remove_fakeret(function_addr, from_spec, to_spec):
             raise networkx.NetworkXError(f"The edge {from_node}-{to_node} is not in the graph.")
 
-    def _add_return_from(self, function_addr, from_node, to_node=None):  # pylint:disable=unused-argument
+    def add_return_from(self, function_addr, from_node, to_node=None):  # pylint:disable=unused-argument
         from_spec = self._spec(from_node)
         self._store.add_return_from(function_addr, from_spec)
 
-    def _add_transition_to(self, function_addr, from_node, to_node, ins_addr=None, stmt_idx=None, is_exception=False):
+    def add_transition_to(self, function_addr, from_node, to_node, ins_addr=None, stmt_idx=None, is_exception=False):
         from_spec = self._spec(from_node)
         to_spec = self._spec(to_node)
         self._store.add_transition_to(function_addr, from_spec, to_spec, ins_addr, stmt_idx, is_exception)
 
-    def _add_outside_transition_to(
+    def add_outside_transition_to(
         self, function_addr, from_node, to_node, to_function_addr=None, ins_addr=None, stmt_idx=None, is_exception=False
     ):
         from_spec = self._spec(from_node)
@@ -830,7 +830,7 @@ class RecoveryFunctionManager(FunctionManager[int]):
             function_addr, from_spec, to_spec, to_function_addr, ins_addr, stmt_idx, is_exception
         )
 
-    def _add_return_from_call(self, function_addr, src_function_addr, to_node, to_outside=False):
+    def add_return_from_call(self, function_addr, src_function_addr, to_node, to_outside=False):
         to_spec = self._spec(to_node)
         self._store.add_return_from_call(function_addr, src_function_addr, to_spec, to_outside)
 
