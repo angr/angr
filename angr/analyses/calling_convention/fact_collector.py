@@ -540,10 +540,17 @@ class FactCollector(Analysis):
             ):
                 self.retval_incidental = False
         if (
-            overflow_retval_size
-            and self.project.is_go_binary
+            self.project.is_go_binary
             and isinstance(cc, SimCCGoAMD64)
             and not isinstance(cc, SimCCGoStackABI0)
+            and (
+                overflow_retval_size
+                or (
+                    (retval_size is not None or propagated_retval_size is not None)
+                    and self.function.ret_sites
+                    and self._is_compiled_go(self.function)
+                )
+            )
             and (self._go_int_result_regs(cc) or 0) >= 2
         ):
             # Go gives each result a register of its own, so with a second result in the overflow register the first
@@ -551,6 +558,12 @@ class FactCollector(Analysis):
             # when it is a call's result that the function returns as it is, with the second written after the call.
             # A write to the overflow register alone is no proof of a second result, since the register is also
             # scratch (`lea rbx, [...]; or rax, rbx; sete al; ret`), so Go's own record must declare two.
+            # The record is also enough without that write when a compiled-Go function returns a first result. The
+            # endpoint scan sees the overflow register only in the blocks it walks back through, and it stops at the
+            # first write to the first result register, so it misses a second result set in an earlier block (`mov
+            # x1, x2` before a check that branches to the `ret`) or left by a call the function returns after (`blr
+            # x3; ret`).
+            overflow_retval_size = overflow_retval_size or self.project.arch.bytes
             if retval_size is not None:
                 retval_size = max(retval_size, self.project.arch.bytes)
             elif propagated_retval_size is not None:
