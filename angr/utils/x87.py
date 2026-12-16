@@ -23,8 +23,6 @@ if TYPE_CHECKING:
 
 # functions larger than this are not scanned for their net x87 stack effect
 MAX_FUNCTION_BLOCKS = 256
-# nested function scans beyond this depth conservatively produce an unknown result
-MAX_INTERPROCEDURAL_DEPTH = 64
 
 # Dirty helpers after which ftop is unknown. Each name follows "dirtyhelper_" in the name of the callee.
 # Remember to update `UNKNOWN_HELPERS` in native/angr/src/x87.rs and `x87_state_helpers` in pyvex.
@@ -142,31 +140,25 @@ class X87Tracker:
 
 class X87StackModel:
     """
-    Net effects of functions and calls on the x87 stack pointer ``ftop`` (0 at a function entry), obtained by
-    forward-tracking ``ftop`` through VEX blocks. A callee's effect comes from its prototype (an x87 FP return
-    pushes one value) or, failing that, from its own code.
+    Net effects of functions and calls on the x87 stack pointer `ftop`, which is 0 at a function entry. We track
+    `ftop` forward through the blocks of one function and never scan the callees of the function.
 
-    :ivar assume_balanced:  Treat a callee whose effect cannot be determined as leaving the stack balanced.
+    The effect of a call comes from the prototype of the callee when the prototype declares an x87 return value or
+    x87 arguments. Otherwise the code after the call decides. A callee left a value on the x87 stack when the function
+    reads a slot that it did not push after the call. A call without such evidence does not change `ftop`.
+
+    A call or a jump whose effect reaches a return site unchanged is in a tail position. We scan the callee of a call
+    in a tail position once, without following the tail positions of the callee.
     """
 
-    def __init__(
-        self,
-        project: Project,
-        kb: KnowledgeBase,
-        callee_deltas: dict[int, int | None] | None = None,
-        max_blocks: int = MAX_FUNCTION_BLOCKS,
-        max_callee_blocks: int = MAX_FUNCTION_BLOCKS,
-        assume_balanced: bool = False,
-    ):
+    def __init__(self, project: Project, kb: KnowledgeBase, max_blocks: int = MAX_FUNCTION_BLOCKS):
         self.project = project
         self.kb = kb
-        self.assume_balanced = assume_balanced
         self._ftop: tuple[int, int] | None = project.arch.registers.get("ftop")
         self._max_blocks = max_blocks
-        self._max_callee_blocks = max_callee_blocks
-        self._callee_deltas: dict[int, int | None] = callee_deltas if callee_deltas is not None else {}
-        self._callee_x87_args_cache: dict[int, int] = {}
-        self._scan_depth = 0
+        # callees in tail positions -> their net effects on ftop and their numbers of x87 arguments
+        self._tail_callees: dict[int, tuple[int | None, int]] = {}
+        self._scanning_tail_callee = False
 
         self._block_tracker = _get_block_tracker(project)
         engine = project.factory.default_engine
@@ -198,24 +190,50 @@ class X87StackModel:
 
     def callee_delta(self, callee_addr: int) -> int | None:
         """
-        The callee's net effect on ftop (-1: returns a value on the x87 stack; +1: pops its x87 argument), or None
-        when it cannot be determined.
+        The net effect on ftop that the prototype of a callee declares (-1: returns a value on the x87 stack; +1: pops
+        its x87 argument), or None when the prototype does not declare one.
         """
-        if callee_addr in self._callee_deltas:
-            return self._callee_deltas[callee_addr]
-        self._callee_deltas[callee_addr] = None  # recursion guard
-        result: int | None = None
-        callee = self.kb.functions.function(addr=callee_addr)
-        if callee is not None:
-            result = self.prototype_delta(callee)
-            if result is None and not callee.is_simprocedure and not callee.is_plt and callee.block_addrs_set:
-                result = self.function_delta(callee, self._max_callee_blocks)
-        self._callee_deltas[callee_addr] = result
-        return result
+        return self._declared_callee_facts(callee_addr)[0]
+
+    def _declared_callee_facts(self, target: int) -> tuple[int | None, int]:
+        """
+        :return: The net effect on ftop and the number of x87 arguments that the prototype of a callee declares.
+        """
+        callee = self.kb.functions.function(addr=target)
+        if callee is None:
+            return None, 0
+        cc = callee.calling_convention
+        x87_args = cc.x87_args if cc is not None and callee.prototype is not None else 0
+        return self.prototype_delta(callee), x87_args
+
+    def _tail_callee_facts(self, func: Function, target: int | None) -> tuple[int | None, int]:
+        """
+        Scan the callee of a call in a tail position of `func`.
+
+        :return: The net effect of the callee on ftop and the number of x87 arguments of the callee.
+        """
+        if self._scanning_tail_callee or target is None or target == func.addr:
+            return None, 0
+        if target not in self._tail_callees:
+            facts: tuple[int | None, int] = (None, 0)
+            callee = self.kb.functions.function(addr=target)
+            if callee is not None and not callee.is_simprocedure and not callee.is_plt and callee.block_addrs_set:
+                self._scanning_tail_callee = True
+                try:
+                    ret_ftops, depth = self.scan(callee)
+                finally:
+                    self._scanning_tail_callee = False
+                x87_args = self.classify_x87_args(ret_ftops, depth)
+                facts = self._delta_of(ret_ftops), x87_args[0] if x87_args is not None else 0
+            self._tail_callees[target] = facts
+        return self._tail_callees[target]
 
     def function_delta(self, func: Function, max_blocks: int | None = None) -> int | None:
         """The function's net effect on ftop, or None if unknown or path-dependent."""
-        ret_ftops = self.ret_ftops(func, max_blocks)
+        return self._delta_of(self.ret_ftops(func, max_blocks))
+
+    @staticmethod
+    def _delta_of(ret_ftops: dict[int, int | None] | None) -> int | None:
         if ret_ftops is None or len(set(ret_ftops.values())) != 1:
             return None
         value = next(iter(ret_ftops.values()))
@@ -251,31 +269,11 @@ class X87StackModel:
         """
         return self.scan(func, max_blocks)[0]
 
-    def _apply_callee(self, target: int | None, ftop: int) -> int | None:
-        delta = self.callee_delta(target) if isinstance(target, int) else None
-        if delta is None and self.assume_balanced:
-            delta = 0
-        return None if delta is None else (ftop + delta) % 8
-
-    def _callee_x87_args(self, target: int) -> int:
-        if target in self._callee_x87_args_cache:
-            return self._callee_x87_args_cache[target]
-        self._callee_x87_args_cache[target] = 0  # recursion guard
-        n = 0
-        callee = self.kb.functions.function(addr=target)
-        if callee is not None:
-            if callee.calling_convention is not None and callee.prototype is not None:
-                n = callee.calling_convention.x87_args
-            elif not callee.is_simprocedure and not callee.is_plt and callee.block_addrs_set:
-                r = self.classify_x87_args(*self.scan(callee, self._max_callee_blocks))
-                n = r[0] if r is not None else 0
-        self._callee_x87_args_cache[target] = n
-        return n
-
-    def _passed_incoming_depth(self, target: int, ftop: int) -> int:
+    @staticmethod
+    def _passed_incoming_depth(x87_args: int, ftop: int) -> int:
         """How many of our own incoming x87 slots a callee takes as its x87 arguments."""
         depth = 0
-        for i in range(self._callee_x87_args(target)):
+        for i in range(x87_args):
             slot = (ftop + i) % 8
             if slot < 4:
                 depth = max(depth, slot + 1)
@@ -297,15 +295,6 @@ class X87StackModel:
         :return: ftop at each return site (see ret_ftops), and how many x87 slots the function reads that it did not
                  push (values passed on the x87 stack, as by MSVC's _CI* and _ftol helpers).
         """
-        if self._scan_depth >= MAX_INTERPROCEDURAL_DEPTH:
-            return None, 0
-        self._scan_depth += 1
-        try:
-            return self._scan(func, max_blocks)
-        finally:
-            self._scan_depth -= 1
-
-    def _scan(self, func: Function, max_blocks: int | None = None) -> tuple[dict[int, int | None] | None, int]:
         if self._ftop is None:
             return None, 0
         if len(func.block_addrs_set) > (self._max_blocks if max_blocks is None else max_blocks):
@@ -390,51 +379,124 @@ class X87StackModel:
         entry_node = func.get_node(func.addr)
         if entry_node is None:
             return None, 0
-        incoming_depth = 0
         # a function that does not use the x87 register stack only changes ftop through its callees, so we do not
         # lift its blocks
         graph_jumpkind = self._jumpkinds_from_graph(func) if func.info.get("uses_x87_stack") is False else None
+        tracked_blocks: dict[tuple[int, int | None], tuple[str, int | None, int] | None] = {}
+        # call sites -> the effects and the x87 arguments of their callees that we found in the code of `func`
+        found: dict[int, tuple[int, int]] = {}
+        while True:
+            result = self._walk_blocks(func, entry_node, successors, graph_jumpkind, tracked_blocks, found)
+            if isinstance(result, tuple):
+                return result
+            found.update(result)
 
-        # entry/exit ftop per block address; a block absent from `entry` is unvisited, None means unknown
-        entry: dict[int, int | None] = {entry_node.addr: 0}
-        exit_vals: dict[int, int | None] = {}
+    def _walk_blocks(
+        self,
+        func: Function,
+        entry_node: CodeNode,
+        successors: dict[CodeNode, list[CodeNode]],
+        graph_jumpkind: Callable[[CodeNode], str | None] | None,
+        tracked_blocks: dict[tuple[int, int | None], tuple[str, int | None, int] | None],
+        found: dict[int, tuple[int, int]],
+    ) -> tuple[dict[int, int | None], int] | dict[int, tuple[int, int]]:
+        """
+        Walk the blocks of `func` once.
+
+        :return: ftop at each return site and the number of incoming x87 slots that `func` reads. When the walk finds
+                 the effects of call sites that are not in `found`, it returns a dict of these call sites -> their
+                 effects and x87 arguments instead, and the caller walks the blocks again.
+        """
+        incoming_depth = 0
+        # Block addresses -> ftop at the entry of the block and the pending call sites. A pending call site is the
+        # last call on a path to the block, when we assumed that the call does not change ftop. An ftop of None means
+        # unknown.
+        State = tuple[int | None, frozenset[int]]
+        no_calls: frozenset[int] = frozenset()
+        entry: dict[int, State] = {entry_node.addr: (0, no_calls)}
+        exit_states: dict[int, State] = {}
         ret_vals: dict[int, int | None] = {}
+        # pending call sites -> ftop after the call and the callee
+        calls: dict[int, tuple[int, int | None]] = {}
         worklist: list[CodeNode] = [entry_node]
         while worklist:
             node = worklist.pop(0)
-            ftop = entry[node.addr]
+            ftop, pending = entry[node.addr]
             jumpkind = graph_jumpkind(node) if graph_jumpkind is not None else None
             if jumpkind is None:
-                tracked = self._track_block(node, ftop)
+                key = node.addr, ftop
+                if key not in tracked_blocks:
+                    tracked_blocks[key] = self._track_block(node, ftop)
+                tracked = tracked_blocks[key]
                 if tracked is None:
                     ftop = None
                 else:
                     jumpkind, ftop, block_depth = tracked
+                    if block_depth and pending:
+                        # the block reads a slot that `func` did not push, so the pending callees pushed it
+                        return dict.fromkeys(pending, (-1, 0))
                     incoming_depth = max(incoming_depth, block_depth)
+            if ftop is None:
+                pending = no_calls
+
             if jumpkind == "Ijk_Ret":
+                for site in pending:
+                    call_ftop, target = calls[site]
+                    if call_ftop == ftop:
+                        delta, x87_args = self._tail_callee_facts(func, target)
+                        if delta:
+                            return {site: (delta, x87_args)}
                 ret_vals[node.addr] = ftop
             elif jumpkind == "Ijk_Call" and ftop is not None:
                 target = func.get_call_target(node.addr)
-                if isinstance(target, int):
-                    incoming_depth = max(incoming_depth, self._passed_incoming_depth(target, ftop))
-                ftop = self._apply_callee(target, ftop)
+                if not isinstance(target, int):
+                    target = None
+                delta, x87_args = self._declared_callee_facts(target) if target is not None else (None, 0)
+                pending = no_calls
+                if node.addr in found:
+                    delta, x87_args = found[node.addr]
+                elif delta is None:
+                    delta = 0
+                    pending = frozenset((node.addr,))
+                    calls[node.addr] = ftop, target
+                incoming_depth = max(incoming_depth, self._passed_incoming_depth(x87_args, ftop))
+                ftop = (ftop + delta) % 8
             elif jumpkind == "Ijk_Boring":
                 tail_target = self._tail_call_target(func, node)
                 if tail_target is not None:
                     # a (possibly conditional) tail call returns to our caller
                     tail_ftop = None
                     if ftop is not None:
-                        incoming_depth = max(incoming_depth, self._passed_incoming_depth(tail_target, ftop))
-                        tail_ftop = self._apply_callee(tail_target, ftop)
+                        delta, x87_args = self._declared_callee_facts(tail_target)
+                        if delta is None:
+                            delta, x87_args = self._tail_callee_facts(func, tail_target)
+                        incoming_depth = max(incoming_depth, self._passed_incoming_depth(x87_args, ftop))
+                        tail_ftop = (ftop + (delta or 0)) % 8
                     ret_vals[node.addr] = tail_ftop
-            if node.addr in exit_vals and exit_vals[node.addr] == ftop:
+
+            state = ftop, pending
+            if exit_states.get(node.addr) == state:
                 continue
-            exit_vals[node.addr] = ftop
+            exit_states[node.addr] = state
             for succ in successors.get(node, ()):
                 if succ.addr not in entry:
-                    entry[succ.addr] = ftop
+                    entry[succ.addr] = state
                     worklist.append(succ)
-                elif entry[succ.addr] is not None and entry[succ.addr] != ftop:
-                    entry[succ.addr] = None
-                    worklist.append(succ)
+                    continue
+                other_ftop, other_pending = entry[succ.addr]
+                if other_ftop is None or (other_ftop == ftop and pending <= other_pending):
+                    continue
+                if ftop is None:
+                    merged: State = (None, no_calls)
+                elif other_ftop == ftop:
+                    merged = ftop, pending | other_pending
+                elif pending and (ftop - 1) % 8 == other_ftop:
+                    # the stack levels of two paths agree only if the pending callees pushed a value
+                    return dict.fromkeys(pending, (-1, 0))
+                elif other_pending and (other_ftop - 1) % 8 == ftop:
+                    return dict.fromkeys(other_pending, (-1, 0))
+                else:
+                    merged = None, no_calls
+                entry[succ.addr] = merged
+                worklist.append(succ)
         return ret_vals, incoming_depth

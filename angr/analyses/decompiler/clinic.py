@@ -597,8 +597,6 @@ class Clinic(Analysis, Serializable):
         self._inline_functions = inline_functions or set()
         self._inlined_counts = {} if inlined_counts is None else inlined_counts
         self._inlining_parents = inlining_parents or set()
-        # net x87 stack effect per callee, shared by the IRegisterResolver passes
-        self._x87_callee_deltas: dict[int, int | None] = {}
         # st(0) register offset after each call (by call instruction address), filled by IRegisterResolver
         self._x87_call_st0: dict[int, int] = {}
         # ftop right before each call (by call instruction address), filled by IRegisterResolver
@@ -5432,7 +5430,6 @@ class Clinic(Analysis, Serializable):
                 self.kb,
                 self.function,
                 ail_graph,
-                callee_deltas=self._x87_callee_deltas,
                 call_st0=self._x87_call_st0,
                 call_ftop=self._x87_call_ftop,
             ).resolve()

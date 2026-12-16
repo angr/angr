@@ -5,8 +5,8 @@ from __future__ import annotations
 import os
 import pickle
 import unittest
-from types import SimpleNamespace
-from typing import Any
+from typing import ClassVar
+from unittest import mock
 
 import archinfo
 import pyvex
@@ -14,7 +14,7 @@ import pyvex
 import angr
 from angr.codenode import BlockNode
 from angr.knowledge_plugins.cfg import CFGNode
-from angr.sim_type import SimTypeInt
+from angr.sim_type import SimTypeDouble, SimTypeFunction
 from angr.utils.x87 import X87StackModel, X87Tracker
 from tests.common import bin_location
 
@@ -44,78 +44,110 @@ class TestX87Tracker(unittest.TestCase):
 
 
 class TestX87StackModel(unittest.TestCase):
-    def test_deep_callee_chain(self):
-        class FunctionManager:
-            def __init__(self):
-                self.functions = {}
+    @staticmethod
+    def _load(funcs: dict[str, bytes]):
+        """
+        Load functions that are 0x10 bytes apart. `CALL` and `JMP` followed by a function name become a call and a
+        jump to the function.
+        """
+        base = 0x400000
+        addrs = {name: base + i * 0x10 for i, name in enumerate(funcs)}
+        code = bytearray()
+        for name, body in funcs.items():
+            parts = body.split(b"|")
+            out = bytearray()
+            for part in parts:
+                opcode = {b"CALL": 0xE8, b"JMP": 0xE9}.get(part.split(b" ")[0])
+                if opcode is None:
+                    out += part
+                else:
+                    target = addrs[part.split(b" ")[1].decode()]
+                    rel = target - (addrs[name] + len(out) + 5)
+                    out += bytes([opcode]) + rel.to_bytes(4, "little", signed=True)
+            assert len(out) <= 0x10
+            code += out.ljust(0x10, b"\xcc")
+        proj = angr.load_shellcode(bytes(code), "x86", load_address=base, start_offset=0)
+        proj.analyses.CFGFast(normalize=True, function_starts=list(addrs.values()), force_complete_scan=False)
+        return proj, {name: proj.kb.functions[addr] for name, addr in addrs.items()}
 
-            def function(self, addr):
-                return self.functions.get(addr)
+    _FUNCS: ClassVar[dict[str, bytes]] = {
+        "ret_float": b"\xd9\xe8\xc3",  # fld1; ret
+        "ret_int": b"\x31\xc0\xc3",  # xor eax, eax; ret
+        "unknown": b"\x31\xc0\xc3",
+        # call unknown; fstp qword ptr [esp-8]; ret
+        "stores_retval": b"CALL unknown|\xdd\x5c\x24\xf8\xc3",
+        # call unknown; fld1; faddp st(1); ret
+        "adds_to_retval": b"CALL unknown|\xd9\xe8\xde\xc1\xc3",
+        # call unknown; fld1; ret
+        "ignores_callee": b"CALL unknown|\xd9\xe8\xc3",
+        "calls_float": b"CALL ret_float|\xc3",
+        "calls_int": b"CALL ret_int|\xc3",
+        "jumps_to_float": b"JMP ret_float",
+        "calls_calls_float": b"CALL calls_float|\xc3",
+        # call ret_int; call ret_float; fstp st(0); ret
+        "pops_second_retval": b"CALL ret_int|CALL ret_float|\xdd\xd8\xc3",
+    }
 
-            def contains_addr(self, addr):
-                return addr in self.functions
+    def test_callee_effects_come_from_the_caller(self):
+        proj, funcs = self._load(self._FUNCS)
 
-        class Factory:
-            default_engine = None
+        def ret_ftops(name):
+            ftops, depth = X87StackModel(proj, proj.kb).scan(funcs[name])
+            assert ftops is not None
+            assert depth == 0
+            return set(ftops.values())
 
-            def __init__(self, functions):
-                self.functions = functions
+        assert ret_ftops("ret_float") == {7}
+        assert ret_ftops("ret_int") == {0}
+        # the code after the call uses a value that the function did not push, so the callee pushed the value
+        assert ret_ftops("stores_retval") == {0}
+        assert ret_ftops("adds_to_retval") == {7}
+        assert ret_ftops("pops_second_retval") == {0}
+        # the function does not use a value of the callee
+        assert ret_ftops("ignores_callee") == {7}
 
-            def block(self, addr, size=None):  # pylint: disable=unused-argument
-                jumpkind = "Ijk_Ret" if self.functions[addr].call_target is None else "Ijk_Call"
-                return SimpleNamespace(vex=SimpleNamespace(statements=(), jumpkind=jumpkind))
+    def test_tail_position_callees_are_scanned_once(self):
+        proj, funcs = self._load(self._FUNCS)
 
-        class Node:
-            def __init__(self, addr):
-                self.addr = addr
-                self.size = 1
+        def ret_ftops(name):
+            ftops, _ = X87StackModel(proj, proj.kb).scan(funcs[name])
+            assert ftops is not None
+            return set(ftops.values())
 
-        class Patches:
-            def has_patches(self):
-                return False
+        assert ret_ftops("calls_float") == {7}
+        assert ret_ftops("calls_int") == {0}
+        assert ret_ftops("jumps_to_float") == {7}
+        # we do not follow the tail position of a callee in a tail position
+        assert ret_ftops("calls_calls_float") == {0}
 
-        class Project:
-            def __init__(self, factory):
-                self.arch = archinfo.ArchX86()
-                self.factory = factory
-                self.kb = SimpleNamespace(patches=Patches())
+    def test_prototypes_decide_callee_effects(self):
+        proj, funcs = self._load(self._FUNCS)
+        funcs["calls_float"].prototype = SimTypeFunction([], SimTypeDouble()).with_arch(proj.arch)
+        ftops, _ = X87StackModel(proj, proj.kb).scan(funcs["calls_calls_float"])
+        assert ftops is not None
+        assert set(ftops.values()) == {7}
 
-        class Function:
-            def __init__(self, addr, call_target):
-                self.info = {}
-                self.addr = addr
-                self.call_target = call_target
-                self.block_addrs_set = {addr}
-                self.prototype = SimpleNamespace(returnty=SimTypeInt())
-                self.calling_convention = None
-                self.is_simprocedure = False
-                self.is_plt = False
-                self.node = Node(addr)
+        funcs["unknown"].prototype = SimTypeFunction([], SimTypeDouble()).with_arch(proj.arch)
+        ftops, _ = X87StackModel(proj, proj.kb).scan(funcs["ignores_callee"])
+        assert ftops is not None
+        assert set(ftops.values()) == {6}
 
-            def all_local_successors(self):
-                return {}
+    def test_scan_does_not_scan_callees(self):
+        proj, funcs = self._load(self._FUNCS)
+        model = X87StackModel(proj, proj.kb)
+        scanned = []
+        scan_blocks = model._scan_blocks
 
-            def transition_out_edges(self, node):  # pylint: disable=unused-argument
-                return []
+        def record(func):
+            scanned.append(func.name)
+            return scan_blocks(func)
 
-            def get_node(self, addr):
-                return self.node if addr == self.addr else None
-
-            def get_call_target(self, addr):
-                return self.call_target if addr == self.addr else None
-
-        manager = FunctionManager()
-        addresses = [0x1000 + i * 0x10 for i in range(2000)]
-        manager.functions = {
-            addr: Function(addr, addresses[i + 1] if i + 1 < len(addresses) else None)
-            for i, addr in enumerate(addresses)
-        }
-        project: Any = Project(Factory(manager.functions))
-        kb: Any = SimpleNamespace(functions=manager)
-        model = X87StackModel(project, kb, max_blocks=1, max_callee_blocks=1)
-
-        root: Any = manager.functions[addresses[0]]
-        assert model.scan(root) == ({}, 0)
+        with mock.patch.object(model, "_scan_blocks", record):
+            model.scan(funcs["stores_retval"])
+            assert scanned == [funcs["stores_retval"].name]
+            scanned.clear()
+            model.scan(funcs["calls_calls_float"])
+            assert scanned == [funcs["calls_calls_float"].name, funcs["calls_float"].name]
 
     def test_scan_does_not_build_function_graphs(self):
         proj = angr.Project(os.path.join(test_location, "i386", "manyfloatsum"), auto_load_libs=False)
