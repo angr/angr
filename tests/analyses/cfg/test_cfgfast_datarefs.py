@@ -11,11 +11,14 @@ import struct
 import time
 import unittest
 from io import BytesIO
+from unittest import mock
 
 import pyvex
 
 import angr
+from angr.analyses.cfg.cfg_fast import CFGFast
 from angr.knowledge_plugins.cfg import MemoryDataSort
+from tests.analyses.cfg.test_vexlift_summary import _make_lifter as _vex_lifter
 from tests.common import bin_location
 
 l = logging.getLogger(__name__)
@@ -480,6 +483,35 @@ class TestDataTidyRecorded(unittest.TestCase):
     def test_armel_blob(self):
         cfg = self._blob_cfg(_armel_data_blob(), "ARMEL")
         assert self._memory_data(cfg, BLOB_BASE) == BLOB_MEMORY_DATA["ARMEL"]
+
+    def test_collected_data_references_are_never_rescanned(self):
+        # the same block. libpyvex collects its data references for the Rust lifter, without the 0.0 constant, and
+        # neither scan may fall back to scanning statements, also for a block without any data reference
+        code = bytes.fromhex("c01ab5ee1eff2fe1")
+        results = []
+        for rust in (True, False):
+            proj = angr.Project(
+                BytesIO(code), main_opts={"backend": "blob", "arch": "ARMEL", "base_addr": 0, "entry_point": 0}
+            )
+            lifter = _vex_lifter(proj)
+            lifted = lifter.lift(0, 8)
+            assert lifted is not None
+            assert lifted[0].data_refs and all(ref.data_addr != 0 for ref in lifted[0].data_refs)
+            lifted = lifter.lift(4, 4)
+            assert lifted is not None and lifted[0].data_refs == []
+            with (
+                mock.patch.object(CFGFast, "_rust_block_scan", rust),
+                mock.patch.object(CFGFast, "_collect_data_references_by_scanning_stmts", side_effect=AssertionError),
+            ):
+                cfg = proj.analyses.CFGFast(data_references=True, function_starts=[0, 4])
+            assert 0 not in cfg.memory_data
+            results.append(
+                (
+                    sorted((addr, md.sort, md.size) for addr, md in cfg.memory_data.items()),
+                    sorted((x.ins_addr, x.dst, x.type) for x in proj.kb.xrefs.get_xrefs_by_ins_addr_region(0, 8)),
+                )
+            )
+        assert results[0] == results[1]
 
 
 if __name__ == "__main__":
