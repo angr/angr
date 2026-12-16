@@ -193,11 +193,11 @@ class ScanState:
     def finished_functions(self) -> list[int]: ...
     def cleanup_analysis_jobs(self, func_addrs: list[int]) -> None: ...
     def function_has_jobs(self, func_addr: int) -> bool: ...
-    def take_completed(self, snapshot: LoaderSnapshot, filter: int) -> list[int] | None:
+    def take_completed(self, snapshot: LoaderSnapshot, filter: int) -> tuple[list[int], list[int]] | None:
         """
         Mark the finished functions completed and clean up their jobs. Returns the newly completed ones whose
-        _function_completed can have an effect (filter: 0 none, 1 AMD64, 2 X86), or None if kb.functions is not the
-        store's manager.
+        _function_completed can have an effect (filter: 0 none, 1 AMD64, 2 X86) and all newly completed ones, or
+        None if kb.functions is not the store's manager.
         """
     def add_function_return(
         self, callee_func_addr: int | None, caller_func_addr: int, call_site_addr: int, return_to: int | None

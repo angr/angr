@@ -1909,12 +1909,29 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             and self._loader_snapshot is not None
             and not self.project.kb.patches.values()
         ):
-            candidates = scan.take_completed(self._loader_snapshot, self._completed_filter)
-            if candidates is not None:
+            completed = scan.take_completed(self._loader_snapshot, self._completed_filter)
+            if completed is not None:
+                candidates, newly_completed = completed
+                # the functions that are not candidates still lose their cached propagation results
+                self._discard_constant_propagations(newly_completed)
                 for func_addr in candidates:
                     self._function_completed(func_addr)
                 return
         super()._make_completed_functions()
+
+    def _discard_constant_propagations(self, func_addrs: list[int]) -> None:
+        """
+        Drop the propagation results that ConstantResolver cached for these functions, in kb.propagations and in the
+        Rust resolver chain.
+        """
+        if not func_addrs:
+            return
+        discard = self.kb.propagations.discard
+        for func_addr in func_addrs:
+            discard(("FCP", func_addr))
+        chain = self._ijr_chain
+        if chain is not None:
+            chain.functions_completed(func_addrs)
 
     def _rust_jt_in_front(self, resolver: JumpTableResolver) -> bool:
         """
@@ -2012,7 +2029,6 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         stats: dict[str, int] = {}
         mismatches: list[dict] = []
         if chain is not None:
-            chain.finish(self)
             stats.update(chain.stats())
             mismatches += [dict(m) for m in chain.mismatches()]
         if fcp is not None:
@@ -2417,7 +2433,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
     def _function_completed(self, func_addr: int):
         # drop the propagation result that ConstantResolver cached for this function
-        self.kb.propagations.discard(("FCP", func_addr))
+        self._discard_constant_propagations([func_addr])
 
         if self.project.arch.name == "AMD64":
             func_block_count = self.kb.functions.get_func_block_count(func_addr)
