@@ -202,6 +202,8 @@ class CFGNode(Serializable):
         node._block_id = addr
         node._store = store
         node._id = idx
+        # not in the node records yet; None means unknown
+        node.uses_x87_stack = None
         node._cfg_model = cfg_model
         node._hash = None
         node._dirty = False
