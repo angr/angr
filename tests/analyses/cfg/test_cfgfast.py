@@ -1262,6 +1262,15 @@ class TestCfgfast(unittest.TestCase):
         assert len(cfg.kb.functions) == 0
         assert cfg.graph.number_of_nodes() == 0
 
+    def test_remove_redundant_overlapping_blocks_with_cascading_removal(self):
+        # _remove_redundant_overlapping_blocks() calls _scan_block() when it truncates a block. On this binary, that
+        # removes other nodes in a cascade, including nodes whose keys the overlap pass has yet to visit (both as a and
+        # as b). CFGFast used to raise a KeyError on such a stale key.
+        path = os.path.join(test_location, "armel", "powerpanel_stripped")
+        proj = angr.Project(path, auto_load_libs=False, main_opts={"base_addr": 0})
+        cfg = proj.analyses.CFGFast()
+        assert proj.entry in cfg.kb.functions
+
     def test_spin_wait_hint_falls_through(self):
         # Go's runtime.procyield spins on x86 `pause` and ARM `yield`, each of which ends a VEX block with Ijk_Yield.
         # The loop after the hint must stay in procyield instead of becoming a function of its own.
