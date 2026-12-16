@@ -149,6 +149,19 @@ class TestAndMaskPruning(unittest.TestCase):
         out = self.opt.optimize(expr)
         assert out is None or not out.operands[0].likes(zf)
 
+    def test_complement_that_reduces_to_a_nonzero_constant(self):
+        # `64 & ~(K op (r16 & 1))` is `64 & ~K`, because `r16 & 1` has no bit under the mask
+        low = self._and(Register(self.m.next_atom(), 16, 64), self._const(1))
+        for op in (BinaryOpKind.Xor, BinaryOpKind.Or):
+            for k, expected in ((0x44, 0), (0x04, 64), (0, 64)):
+                inner = BinaryOp(self.m.next_atom(), op, [self._const(k), low], False, bits=64)
+                expr = self._and(self._const(64), UnaryOp(self.m.next_atom(), UnaryOpKind.BitwiseNeg, inner, bits=64))
+                out = self.opt.optimize(expr)
+                assert isinstance(out, Const) and out.value_int == expected, f"{op} {k:#x}: {out}"
+                solver = claripy.Solver()
+                solver.add(_to_claripy(expr) != _to_claripy(out))
+                assert not solver.satisfiable()
+
     def test_reaches_a_fixed_point(self):
         pf, zf, sf = self._flag_bit(16, 2), self._flag_bit(24, 6), self._flag_bit(32, 7)
         expr = self._and(self._and(self._or(self._or(pf, zf), sf), self._const(0xF7EA)), self._const(64))

@@ -164,9 +164,9 @@ class AndMaskPruning(PeepholeOptimizationExprBase):
     def _optimize_complement(self, expr: BinaryOp, negated: Expression, mask: int) -> Expression | None:
         """Optimize `And(~negated, mask)`."""
         pruned = self._prune_complement(negated, mask)
-        if pruned is not None and isinstance(pruned, Const):
-            # no bit of `negated` survives the mask
-            return Const(expr.idx, mask, expr.bits, **expr.tags)
+        if isinstance(pruned, Const) and isinstance(pruned.value, int):
+            # `mask & ~negated` is `mask & ~K` for the constant K that `negated` reduces to
+            return Const(expr.idx, mask & ~pruned.value_int & ((1 << expr.bits) - 1), expr.bits, **expr.tags)
         target = negated if pruned is None else pruned
         if isinstance(target, BinaryOp) and target.op == BinaryOpKind.Xor and target.bits == expr.bits:
             for k, other in (target.operands, target.operands[::-1]):
@@ -226,7 +226,8 @@ class AndMaskPruning(PeepholeOptimizationExprBase):
     def _prune_complement(self, expr: Expression, mask: int, depth: int = 0) -> Expression | None:
         """
         Rebuild `expr` so that `mask & ~expr` is unchanged but the parts that the mask cannot see are removed.
-        None means that `expr` is unchanged. A Const 0 means that no bit of `expr` reaches the mask.
+        None means that `expr` is unchanged. A Const 0 means that no bit of `expr` reaches the mask. Any other Const K
+        means that `mask & ~expr` is `mask & ~K`.
         """
         if depth > _MAX_DEPTH:
             return None
