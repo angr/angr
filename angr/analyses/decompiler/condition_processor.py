@@ -44,17 +44,21 @@ l = logging.getLogger(__name__)
 class AILExprIdAnnotation(claripy.Annotation):
     """
     An annotation that we use to annotate BVVs so that they are differentiable between other BVVs with the same value
-    and size.
+    and size. We keep floating-point constants and integer constants with the same bit pattern apart, so that each
+    one maps back to its own AIL constant.
     """
 
     eliminatable = True
     relocatable = False
 
+    def __init__(self, is_float: bool = False):
+        self.is_float = is_float
+
     def __hash__(self):
-        return 1
+        return 2 if self.is_float else 1
 
     def __eq__(self, other):
-        return isinstance(other, AILExprIdAnnotation)
+        return isinstance(other, AILExprIdAnnotation) and other.is_float == self.is_float
 
 
 #
@@ -104,6 +108,8 @@ def _fp_ast_from_ail_expr(
     Convert an AIL expression that holds a floating-point value to a claripy FP AST, or return None if claripy has no
     floating-point sort of its width (an x87 long double).
     """
+    if expr.bits not in _FP_BITS:
+        return None
     if isinstance(expr, ailment.Expr.BinaryOp) and expr.op in _BITWISE_OPS:
         # bit operations on an FP operand (fabs as x & 0x7fff...) stay opaque: claripy would simplify them into
         # extracts and concatenations
@@ -119,7 +125,7 @@ def _fp_ast_from_ail_expr(
         fp = claripy.simplify(fp)
         if expr.idx is not None:
             # we do not want to lose track of this constant when it has idx
-            fp = fp.annotate(AILExprIdAnnotation())
+            fp = fp.annotate(AILExprIdAnnotation(is_float=isinstance(expr.value, float)))
             condition_mapping[fp] = expr
     return fp
 
@@ -1175,7 +1181,7 @@ class ConditionProcessor:
             var = claripy.BVV(val, condition.bits)
             if condition.idx is not None:
                 # we do not want to lose track of this constant when it has idx
-                var = var.annotate(AILExprIdAnnotation())
+                var = var.annotate(AILExprIdAnnotation(is_float=isinstance(condition.value, float)))
                 self._condition_mapping[var] = condition
             if isinstance(var, claripy.ast.Bits) and var.size() == 1:
                 var = claripy.true() if var.concrete_value == 1 else claripy.false()

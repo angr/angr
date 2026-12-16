@@ -95,6 +95,25 @@ class TestConditionProcessor(TestCase):
         int_cmp = BinaryOp(4, BinaryOpKind.CmpLE, [Const(5, 0, 64), x], False, bits=1)
         assert cp.claripy_ast_from_ail_condition(int_cmp).op != "BoolS"
 
+    def test_long_double_comparison_with_a_long_double_constant_stays_as_written(self):
+        # fxam of a long double: x == 0.0 with an 80-bit float constant, which has no claripy bit pattern
+        arch = archinfo.ArchAMD64()
+        cp = ConditionProcessor(arch, ailment.Manager())
+        cmp = BinaryOp(2, BinaryOpKind.CmpEQF, [_vvar(1, 80, 16), Const(3, 0.0, 80)], False, bits=1)
+        back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(cmp))
+        assert back.likes(cmp), back
+
+    def test_float_and_integer_zero_stay_apart(self):
+        # 0.0f and 0 have the same bit pattern, so each one must convert back to its own constant
+        arch = archinfo.ArchAMD64()
+        cp = ConditionProcessor(arch, ailment.Manager())
+        f = BinaryOp(2, BinaryOpKind.CmpEQF, [_vvar(1, 32, 16), Const(3, 0.0, 32)], False, bits=1)
+        i = BinaryOp(5, BinaryOpKind.CmpLT, [_vvar(4, 32, 24), Const(6, 0, 32)], True, bits=1)
+        # the integer comparison first, so that the float constant would overwrite its mapping
+        cond = BinaryOp(7, BinaryOpKind.LogicalAnd, [i, f], False, bits=1)
+        back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(cond))
+        assert str(back.operands[0].operands[1]) == "0<32>" and str(back.operands[1].operands[1]) == "0.0<32>", back
+
     def test_bitwise_op_on_one_bit_operands_round_trips(self):
         # a 1-bit operand of a bitwise op must stay a bit-vector; as a Bool, claripy coerces it into If(b, 1, 0),
         # which has no AIL conversion
