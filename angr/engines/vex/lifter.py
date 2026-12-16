@@ -188,8 +188,49 @@ class VEXLifter(SimEngine):
             l.error("thumb=True passed on non-arm architecture!")
             thumb = 0
 
-        # phase 3: get bytes
-        # We use the bytes as a part of the cache key.
+        # phase 3: check the cache by address
+        # code bytes may change under self-modifying code, so we use the bytes as the key of the cache
+        cache_by_bytes = self.selfmodifying_code
+        cache_key = None
+        if use_cache and not cache_by_bytes:
+            cache_key = (addr, insn_bytes, size, num_inst, thumb, opt_level, strict_block_end, cross_insn_opt, cr0)
+            if cache_key in self._block_cache:
+                self._block_cache_hits += 1
+                l.debug("Cache hit IRSB of %s at %#x", arch, addr)
+                irsb = self._block_cache[cache_key]
+                stop_point = self._first_stoppoint(irsb, extra_stop_points)
+                if stop_point is None:
+                    return irsb
+                size = stop_point - addr
+                # check the cache again
+                cache_key = (addr, insn_bytes, size, num_inst, thumb, opt_level, strict_block_end, cross_insn_opt, cr0)
+                if cache_key in self._block_cache:
+                    self._block_cache_hits += 1
+                    return self._block_cache[cache_key]
+                self._block_cache_misses += 1
+            else:
+                # a special case: `size` is used as the maximum allowed size
+                tmp_cache_key = (
+                    addr,
+                    insn_bytes,
+                    self.irsb_max_size,
+                    num_inst,
+                    thumb,
+                    opt_level,
+                    strict_block_end,
+                    cross_insn_opt,
+                    cr0,
+                )
+                try:
+                    irsb = self._block_cache[tmp_cache_key]
+                    if irsb.size <= size:
+                        self._block_cache_hits += 1
+                        return self._block_cache[tmp_cache_key]
+                except KeyError:
+                    self._block_cache_misses += 1
+
+        # phase 4: get bytes
+        # vex_lift breakpoints are not triggered when the address cache hits
         buff = NO_OVERRIDE
         if state:
             state._inspect("vex_lift", BP_BEFORE, vex_lift_addr=addr, vex_lift_size=size, vex_lift_buff=NO_OVERRIDE)
@@ -207,13 +248,13 @@ class VEXLifter(SimEngine):
         if isinstance(buff, claripy.ast.BV):  # pylint:disable=isinstance-second-argument-not-valid-type
             if len(buff) == 0:
                 raise SimEngineError(f"No bytes in memory for block starting at {addr:#x}.")
-            use_cache = False
+            if cache_by_bytes:
+                use_cache = False
         elif not buff:
             raise SimEngineError(f"No bytes in memory for block starting at {addr:#x}.")
 
-        # phase 4: check cache
-        cache_key = None
-        if use_cache:
+        # phase 5: check the cache by bytes
+        if use_cache and cache_by_bytes:
             window, lookback = self._lift_window(buff, offset, size)
             cache_key = (
                 addr,
@@ -261,7 +302,7 @@ class VEXLifter(SimEngine):
                     return irsb
             self._block_cache_misses += 1
 
-        # phase 5: call into pyvex
+        # phase 6: call into pyvex
         buff: bytes | claripy.ast.BV
         l.debug("Creating IRSB of %s at %#x", arch, addr)
         try:
@@ -333,7 +374,14 @@ class VEXLifter(SimEngine):
         """
         Load the bytes of the block from the state, together with the surrounding bytes that libVEX may
         inspect. A lift from the state then gets the same IR and cache key as a lift from the loader memory.
+        We only load the surrounding bytes when the cache uses the bytes as the key.
         """
+        if not self.selfmodifying_code:
+            if state.memory.SUPPORTS_CONCRETE_LOAD:
+                buff = state.memory.concrete_load(addr, max_size)
+            else:
+                buff = state.solver.eval(state.memory.load(addr, max_size, inspect=False), cast_to=bytes)
+            return buff, len(buff), 0
         lb = self._LIFT_LOOKBEHIND if self._clemory_has_lookbehind(addr) else 0
         for lookbehind in (lb, 0) if lb else (0,):
             n = lookbehind + max_size + self._LIFT_LOOKAHEAD

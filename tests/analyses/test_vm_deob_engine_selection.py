@@ -4,6 +4,7 @@ from __future__ import annotations
 
 __package__ = __package__ or "tests.analyses"  # pylint:disable=redefined-builtin
 
+import logging
 import os
 import pickle
 import tempfile
@@ -49,6 +50,24 @@ class TestEngineClass(unittest.TestCase):
             for name in ("PushanUberEngine", "VMHeavyMixin", "VMStateStorageMixin", "VMPointerTrackingMixin"):
                 assert name in message
             assert engine.__qualname__ in message
+
+
+class TestSelfModifyingCodeWarning(unittest.TestCase):
+    def _warnings(self, proj) -> list[str]:
+        with self.assertLogs("angr.analyses.vm_deobfuscation.engine_selection", "WARNING") as cm:
+            with vm_default_engine(proj), vm_default_engine(proj):
+                pass
+            with vm_default_engine(proj):
+                pass
+            logging.getLogger("angr.analyses.vm_deobfuscation.engine_selection").warning("end")
+        return cm.output[:-1]
+
+    def test_warns_once_without_selfmodifying_code(self):
+        (message,) = self._warnings(angr.load_shellcode(b"\xc3", "amd64"))
+        assert "stale IRSBs" in message and "selfmodifying_code=True" in message
+
+    def test_silent_with_selfmodifying_code(self):
+        assert not self._warnings(angr.load_shellcode(b"\xc3", "amd64", selfmodifying_code=True))
 
 
 class TestDefaultEngineSwap(unittest.TestCase):

@@ -1,16 +1,22 @@
 from __future__ import annotations
 
+import logging
 import threading
 from contextlib import contextmanager
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, WeakSet
 
 from angr.engines import UberEngine
 from angr.engines.vm_deobfuscation import PushanUberEngine, VMHeavyMixin, VMPointerTrackingMixin, VMStateStorageMixin
+
+l = logging.getLogger(name=__name__)
 
 _VM_MIXINS = (VMHeavyMixin, VMStateStorageMixin, VMPointerTrackingMixin)
 
 # project -> the default engine class of the project that `vm_default_engine` replaced
 _USER_ENGINES: WeakKeyDictionary = WeakKeyDictionary()
+
+# the projects without self-modifying code that we already warned about
+_WARNED_PROJECTS: WeakSet = WeakSet()
 
 
 def vm_engine_class(engine_cls: type) -> type:
@@ -36,11 +42,27 @@ def user_default_engine(project) -> type:
     return _USER_ENGINES.get(project, project.factory.default_engine_factory)
 
 
+def warn_without_selfmodifying_code(project) -> None:
+    """
+    Warn once per project when VM deobfuscation runs on a project without self-modifying code.
+    """
+    if project.selfmodifying_code or project in _WARNED_PROJECTS:
+        return
+    _WARNED_PROJECTS.add(project)
+    l.warning(
+        "VM deobfuscation is running on a project without self-modifying code support. The IRSB cache of such a "
+        "project uses block addresses as keys, so the analysis may get stale IRSBs after it patches code bytes in a "
+        "state or when it lifts the same address from different states. Create the project with "
+        "angr.Project(..., selfmodifying_code=True) or angr.load_shellcode(..., selfmodifying_code=True)."
+    )
+
+
 @contextmanager
 def vm_default_engine(project):
     """
     Make the default engine of the project an engine with the VM deobfuscation mixins inside the `with` block.
     """
+    warn_without_selfmodifying_code(project)
     factory = project.factory
     user_cls = factory.default_engine_factory
     vm_cls = vm_engine_class(user_cls)
