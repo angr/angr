@@ -34,7 +34,7 @@ def _irsb(project, statements, addr=SYNTHETIC_ADDR):
 
 class TestVMDeobDataReferences(TestCase):
     def test_string_constant_in_deobfuscated_vex_becomes_string_memory_data(self):
-        project = angr.Project(BINARY, auto_load_libs=False)
+        project = angr.Project(BINARY, auto_load_libs=False, selfmodifying_code=True)
         model = project.kb.cfgs.new_model("deobf_graph")
         rdi = project.arch.registers["rdi"][0]
         rip = project.arch.registers["rip"][0]
@@ -59,7 +59,7 @@ class TestVMDeobDataReferences(TestCase):
         assert {x.block_addr for x in xrefs} == {SYNTHETIC_ADDR}
 
     def test_reader_recomputes_string_memory_data_and_hands_its_model_to_the_decompiler(self):
-        project = angr.Project(BINARY, auto_load_libs=False)
+        project = angr.Project(BINARY, auto_load_libs=False, selfmodifying_code=True)
         model = project.kb.cfgs.new_model("deobf_graph")
         rdi = project.arch.registers["rdi"][0]
         irsb = _irsb(project, [pyvex.stmt.Put(pyvex.expr.Const(pyvex.const.U64(WELCOME)), rdi)])
@@ -73,7 +73,7 @@ class TestVMDeobDataReferences(TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, "dump.json.gz")
             dump_decompilation_input(func, project, path, vm_deobfuscation=True)
-            fresh = angr.Project(BINARY, auto_load_libs=False)
+            fresh = angr.Project(BINARY, auto_load_libs=False, selfmodifying_code=True)
             loaded, kwargs = load_decompilation_input(fresh, path)
 
         assert loaded.addr == SYNTHETIC_ADDR

@@ -38,7 +38,7 @@ def _const_of_tmp_loaded_into(irsb, reg_name):
 class TestVexConcreteFold(unittest.TestCase):
     @staticmethod
     def _fold(code: bytes, volatile_pages=(), size=None):
-        proj = angr.load_shellcode(code, arch="amd64")
+        proj = angr.load_shellcode(code, arch="amd64", selfmodifying_code=True)
         irsb = proj.factory.block(0, size or len(code), opt_level=0).vex
         return irsb, fold_concrete_tmps(proj, irsb, volatile_pages)
 
@@ -87,7 +87,7 @@ class TestVexConcreteFold(unittest.TestCase):
         _, folded = self._fold(reader, size=8)
         assert folded is not None and _const_of_tmp_loaded_into(folded, "rax") == 0x11223344
         writer = bytes.fromhex("c704254000000001000000c3").ljust(0x48, b"\x00")  # mov dword [0x40], 1; ret
-        proj = angr.load_shellcode(writer, arch="amd64")
+        proj = angr.load_shellcode(writer, arch="amd64", selfmodifying_code=True)
         assert written_image_pages(proj, [proj.factory.block(0, 11, opt_level=0).vex]) == {0}
         _, folded = self._fold(reader, volatile_pages={0}, size=8)
         assert folded is None or _const_of_tmp_loaded_into(folded, "rax") is None
@@ -111,7 +111,7 @@ class TestVexConcreteFold(unittest.TestCase):
 
     def test_a_block_that_reads_the_entry_flags_has_known_writes(self):
         code = bytes.fromhex("9cc704254000000001000000c3").ljust(0x1100, b"\x00")  # pushfq; mov [0x40], 1
-        proj = angr.load_shellcode(code, arch="amd64")
+        proj = angr.load_shellcode(code, arch="amd64", selfmodifying_code=True)
         assert written_image_pages(proj, [proj.factory.block(0, 13, opt_level=0).vex]) == {0}
 
 
@@ -124,7 +124,7 @@ class TestUninitializedData(unittest.TestCase):
         return b"\x48\xa1" + addr.to_bytes(8, "little") + bytes.fromhex("4883f8000f95c1c3")
 
     def _check(self, path, expected):
-        proj = angr.Project(path, auto_load_libs=False)
+        proj = angr.Project(path, auto_load_libs=False, selfmodifying_code=True)
         assert uninitialized_data_ranges(proj) == expected
         addr = expected[0][0]
         code = self._guard_on_global(addr)

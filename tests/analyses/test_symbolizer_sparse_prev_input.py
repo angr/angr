@@ -24,7 +24,7 @@ class TestSymbolizerSparsePrevInput(unittest.TestCase):
         old = plugins["sym_memory"]
         plugins["sym_memory"] = DefaultListPagesMemory
         try:
-            proj = angr.load_shellcode(b"\xc3", arch="AMD64")
+            proj = angr.load_shellcode(b"\xc3", arch="AMD64", selfmodifying_code=True)
             return proj.factory.blank_state(addr=0)
         finally:
             plugins["sym_memory"] = old

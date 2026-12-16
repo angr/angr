@@ -82,7 +82,7 @@ def _producer(main_opts=None):
     kwargs = {"auto_load_libs": False}
     if main_opts is not None:
         kwargs["main_opts"] = main_opts
-    project = angr.Project(BINARY, **kwargs)
+    project = angr.Project(BINARY, **kwargs, selfmodifying_code=True)
     project.factory._default_cc = angr.calling_conventions.SimCCMicrosoftAMD64
     # the eval scripts hook printf with a stub that has a guessed prototype and a display name
     project.hook(PRINTF_HOOK, angr.SIM_LIBRARIES.get("msvcr100.dll")[0].get_stub("printf", project.arch))
@@ -229,7 +229,7 @@ class TestVMDeobFaithfulReplay(TestCase):
             legacy = os.path.join(tmpdir, "legacy.json.gz")
             with gzip.open(legacy, "wb") as fp:
                 fp.write(json.dumps(doc).encode())
-            fresh = angr.Project(BINARY, auto_load_libs=False)
+            fresh = angr.Project(BINARY, auto_load_libs=False, selfmodifying_code=True)
             func, kwargs = load_decompilation_input(fresh, legacy)
 
         assert func.addr == A

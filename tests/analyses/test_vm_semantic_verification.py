@@ -42,7 +42,7 @@ def _simplified_cfg(proj, code):
 
 class TestSemanticVerificationRun(unittest.TestCase):
     def _verify(self, pickles):
-        proj = angr.load_shellcode(CODE, "AMD64", load_address=0x1000)
+        proj = angr.load_shellcode(CODE, "AMD64", load_address=0x1000, selfmodifying_code=True)
         # the verification run reads the directory of the binary
         proj.filename = "/shellcode"
         state = proj.factory.blank_state(addr=0x1000)
@@ -96,7 +96,7 @@ def _branch_graph(proj, with_block_ids=True):
 
 class TestWalkSimplifiedGraph(unittest.TestCase):
     def _walk(self, rdi, with_block_ids=True):
-        proj = angr.load_shellcode(BRANCH_CODE, "AMD64", load_address=0x1000)
+        proj = angr.load_shellcode(BRANCH_CODE, "AMD64", load_address=0x1000, selfmodifying_code=True)
         model, nodes = _branch_graph(proj, with_block_ids=with_block_ids)
         state = proj.factory.blank_state(addr=0x1000, add_options={angr.sim_options.DO_CCALLS})
         state.regs.rdi = rdi

@@ -64,7 +64,7 @@ def _cfg_with(proj, irsb):
 
 class TestDaeBlockFixpoint(unittest.TestCase):
     def setUp(self):
-        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000)
+        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000, selfmodifying_code=True)
 
     def _stmts(self, node):
         return [

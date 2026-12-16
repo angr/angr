@@ -20,7 +20,7 @@ for _name in ("_vip_popped_regs", "_vip_block_reg_writes", "_vip_canonical_reg_n
 
 
 def _eng(arch, code, popped=()):
-    proj = angr.load_shellcode(code, arch, load_address=0x1000)
+    proj = angr.load_shellcode(code, arch, load_address=0x1000, selfmodifying_code=True)
     eng = _Eng()
     eng.project = proj
     eng.state = types.SimpleNamespace(globals={"cur_bbl": proj.factory.block(0x1000), "vip_popped_regs": popped})

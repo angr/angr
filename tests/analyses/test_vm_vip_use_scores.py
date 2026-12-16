@@ -119,7 +119,9 @@ for _name in (
 
 class TestVipUseScores(unittest.TestCase):
     def _check(self, arch_dir, regs):
-        proj = angr.Project(os.path.join(bin_location, "tests", arch_dir, "fauxware"), auto_load_libs=False)
+        proj = angr.Project(
+            os.path.join(bin_location, "tests", arch_dir, "fauxware"), auto_load_libs=False, selfmodifying_code=True
+        )
         text = proj.loader.main_object.sections_map[".text"]
         tups = [proj.arch.registers[r] for r in regs]
         subsets = [tuple(tups)] + [tuple(c) for c in itertools.combinations(tups, 2)][:20] + [(t,) for t in tups]

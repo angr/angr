@@ -17,7 +17,7 @@ class TestAndingMerge(unittest.TestCase):
     """A merge of VM states keeps the pin of a split condition only when every side pins the condition."""
 
     def setUp(self):
-        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000)
+        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000, selfmodifying_code=True)
         self.states = []
 
     def _solver(self, *pins):

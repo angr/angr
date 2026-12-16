@@ -14,7 +14,7 @@ class TestCallstackOptOut(unittest.TestCase):
     @staticmethod
     def _top_func_after_call(add_options=None) -> int:
         # call 0x6; ret | 0x6: ret
-        p = angr.load_shellcode(b"\xe8\x01\x00\x00\x00\xc3\xc3", "x86", load_address=0x1000)
+        p = angr.load_shellcode(b"\xe8\x01\x00\x00\x00\xc3\xc3", "x86", load_address=0x1000, selfmodifying_code=True)
         # the option alone selects the behaviour
         vm_context(p).active = True
         state = p.factory.blank_state(addr=0x1000, add_options=add_options)

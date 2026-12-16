@@ -19,7 +19,7 @@ START, OTHER, PLAIN = 0x1000, 0x1010, 0x1020
 
 def _hook(starts, enabled=True):
     code = FRAME.ljust(0x10, b"\xcc") + FRAME.ljust(0x10, b"\xcc") + b"\x90\xc3"
-    proj = angr.load_shellcode(code, arch="amd64", load_address=START)
+    proj = angr.load_shellcode(code, arch="amd64", load_address=START, selfmodifying_code=True)
     state = proj.factory.blank_state()
     with tempfile.TemporaryDirectory() as tmp:
         fake = types.SimpleNamespace(

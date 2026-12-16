@@ -21,7 +21,9 @@ class TestSymbolizerConstPropReplacements(unittest.TestCase):
     """Tests of the constant-propagation bookkeeping of `PropagatorEmulatedEngine._handle_vex_expr`."""
 
     def setUp(self):
-        self.proj = angr.load_shellcode(b"\x48\xc7\xc0\x05\x00\x00\x00\xc3", "amd64")  # mov rax, 5; ret
+        self.proj = angr.load_shellcode(
+            b"\x48\xc7\xc0\x05\x00\x00\x00\xc3", "amd64", selfmodifying_code=True
+        )  # mov rax, 5; ret
         self.engine = PropagatorEmulatedEngine(project=self.proj)
         state = self.proj.factory.blank_state()
         state.register_plugin(

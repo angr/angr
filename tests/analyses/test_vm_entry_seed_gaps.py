@@ -33,7 +33,7 @@ class _CFG:
 
 
 def _project():
-    return angr.load_shellcode(b"\x90" * 0x40, "AMD64", load_address=0x1000)
+    return angr.load_shellcode(b"\x90" * 0x40, "AMD64", load_address=0x1000, selfmodifying_code=True)
 
 
 def _analysis(project, checkpoint_dir):

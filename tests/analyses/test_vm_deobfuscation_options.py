@@ -67,7 +67,7 @@ class TestVMDeobfuscationOptions(unittest.TestCase):
         # s_24 = &s_0; call f(); return s_24
         for flag in (False, True):
             for option in (False, True):
-                proj = angr.load_shellcode(b"\xc3", "AMD64")
+                proj = angr.load_shellcode(b"\xc3", "AMD64", selfmodifying_code=True)
                 vm_context(proj).active = flag
 
                 def slot(varid: int, offset: int, bits: int = 64) -> VirtualVariable:
@@ -108,7 +108,7 @@ class TestVMDeobfuscationOptions(unittest.TestCase):
         # s = rdi; f(&s); return s
         for flag in (False, True):
             for option in (False, True):
-                proj = angr.load_shellcode(b"\xc3", "AMD64")
+                proj = angr.load_shellcode(b"\xc3", "AMD64", selfmodifying_code=True)
                 vm_context(proj).active = flag
                 rdi = VirtualVariable(5, 25, 64, VirtualVariableCategory.REGISTER, oident=proj.arch.registers["rdi"][0])
 
@@ -147,7 +147,7 @@ class TestVMDeobfuscationOptions(unittest.TestCase):
 
     def test_block_rda_seeds_bp_with_its_option(self):
         # mov rax, [rsp+8]; ret
-        proj = angr.load_shellcode(bytes.fromhex("488b442408c3"), "AMD64", load_address=0x1000)
+        proj = angr.load_shellcode(bytes.fromhex("488b442408c3"), "AMD64", load_address=0x1000, selfmodifying_code=True)
         for flag in (False, True):
             for option in (False, True):
                 vm_context(proj).active = flag
@@ -164,7 +164,7 @@ class TestVMDeobfuscationOptions(unittest.TestCase):
         code = bytes.fromhex("4889f8eb0b") + b"\xcc" * 11 + bytes.fromhex("4889f0c3")
         for flag in (False, True):
             for option in (False, True):
-                proj = angr.load_shellcode(code, "AMD64", load_address=0x1000)
+                proj = angr.load_shellcode(code, "AMD64", load_address=0x1000, selfmodifying_code=True)
                 vm_context(proj).active = flag
                 func = Function(proj.kb.functions, 0x1000)
                 proj.kb.functions[0x1000] = func
@@ -179,7 +179,9 @@ class TestVMDeobfuscationOptions(unittest.TestCase):
     def test_calling_convention_analyses_pass_their_option_on(self):
         for flag in (False, True):
             for option in (False, True):
-                proj = angr.load_shellcode(CALLER_AND_CALLEE, "AMD64", load_address=0x400000, start_offset=0)
+                proj = angr.load_shellcode(
+                    CALLER_AND_CALLEE, "AMD64", load_address=0x400000, start_offset=0, selfmodifying_code=True
+                )
                 proj.analyses.CFGFast(normalize=True, function_starts=[0x400000, 0x400006], show_progressbar=False)
                 vm_context(proj).active = flag
                 seen: list = []
@@ -201,7 +203,9 @@ class TestVMDeobfuscationOptions(unittest.TestCase):
     def test_decompiler_passes_its_option_on(self):
         for flag in (False, True):
             for option in (False, True):
-                proj = angr.load_shellcode(CALLER_AND_CALLEE, "AMD64", load_address=0x400000, start_offset=0)
+                proj = angr.load_shellcode(
+                    CALLER_AND_CALLEE, "AMD64", load_address=0x400000, start_offset=0, selfmodifying_code=True
+                )
                 cfg = proj.analyses.CFGFast(
                     normalize=True, function_starts=[0x400000, 0x400006], show_progressbar=False
                 )

@@ -39,7 +39,9 @@ class TestReentryRegionTags(unittest.TestCase):
 
     def test_a_jump_with_two_successors_is_flagged_not_resolved(self):
         # `jmp 0x1010` with two successors, like 0x23a82 -> 0x629b1 under the region tags ...985 and ...986
-        project = angr.load_shellcode(b"\xe9\x0b\x00\x00\x00" + b"\x90" * 0x20, arch="amd64", load_address=0x1000)
+        project = angr.load_shellcode(
+            b"\xe9\x0b\x00\x00\x00" + b"\x90" * 0x20, arch="amd64", load_address=0x1000, selfmodifying_code=True
+        )
         src = _Node(0x1000, None, project.factory.block(0x1000).vex)
         succs = [_Node(0x1010, 0x7E00000000000001), _Node(0x1010, 0x7E00000000000002)]
         cfg = types.SimpleNamespace(nodes=lambda: [src], get_successors=lambda n: succs if n is src else [])

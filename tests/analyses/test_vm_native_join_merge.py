@@ -55,7 +55,7 @@ class TestNativeJoinMerge(unittest.TestCase):
     """In CNICdriver halt_cleanup_helper, two native paths with different dil join at 0x25383 before VM4."""
 
     def test_widening_reaches_a_fixpoint(self):
-        project = angr.load_shellcode(b"\x90" * 16, arch="amd64", load_address=JOIN)
+        project = angr.load_shellcode(b"\x90" * 16, arch="amd64", load_address=JOIN, selfmodifying_code=True)
         cfg = _cfg(project)
         first = _job(project, 1)
         CFGVMDeobfuscation._merge_at_native_join(cfg, first, JOIN)
@@ -79,7 +79,7 @@ class TestNativeJoinMerge(unittest.TestCase):
     def test_a_page_only_one_state_touched_differs(self):
         # In CNICdriver sub_239a0, one arrival wrote the global g_69bab in page 0x69000. The other arrival never
         # touched the page.
-        project = angr.load_shellcode(b"\x00" * 0x2000, arch="amd64", load_address=0x68000)
+        project = angr.load_shellcode(b"\x00" * 0x2000, arch="amd64", load_address=0x68000, selfmodifying_code=True)
         untouched = project.factory.blank_state(addr=0x68000)
         written = untouched.copy()
         written.memory.store(0x69BAB, 0x56BB0, size=8, endness="Iend_LE")
@@ -92,7 +92,7 @@ class TestNativeJoinMerge(unittest.TestCase):
         # In CNICdriver sub_239a0, the first pass through the join read `g_69bab == 0` before any VM ran. Every
         # arrival after a VM exit has the lazily initialized pointer of the VM there. We only widen that image word,
         # and we do not widen the registers.
-        project = angr.load_shellcode(b"\x00" * 0x2000, arch="amd64", load_address=0x68000)
+        project = angr.load_shellcode(b"\x00" * 0x2000, arch="amd64", load_address=0x68000, selfmodifying_code=True)
         cfg = _cfg(project)
         cfg._traced_addrs[(None,)][JOIN] = 1
         pre = _job(project, 1)
@@ -144,7 +144,7 @@ class TestNativeJoinMerge(unittest.TestCase):
         assert not superseded(job)
 
     def test_successor_addrs(self):
-        project = angr.load_shellcode(b"\x90" * 16, arch="amd64", load_address=JOIN)
+        project = angr.load_shellcode(b"\x90" * 16, arch="amd64", load_address=JOIN, selfmodifying_code=True)
         a, b = project.factory.blank_state(addr=0x1000), project.factory.blank_state(addr=0x2000)
         succ = types.SimpleNamespace(successors=[a], all_successors=[a, b])
         assert CFGVMDeobfuscation._successor_addrs(succ) == {0x1000}  # the unsatisfiable arm does not count
@@ -154,7 +154,7 @@ class TestNativeJoinMerge(unittest.TestCase):
         assert CFGVMDeobfuscation._successor_addrs(None) is None
 
     def test_no_merge_inside_the_vm_or_outside_the_function(self):
-        project = angr.load_shellcode(b"\x90" * 16, arch="amd64", load_address=JOIN)
+        project = angr.load_shellcode(b"\x90" * 16, arch="amd64", load_address=JOIN, selfmodifying_code=True)
         cfg = _cfg(project)
         for job in (_job(project, 1), _job(project, 0)):
             job.vm_vpc = 0x1234

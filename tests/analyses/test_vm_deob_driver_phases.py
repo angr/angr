@@ -164,7 +164,7 @@ def _trace(run=True, **kwargs):
     :param run: False constructs the analysis with `run=False` and calls `run()` afterwards.
     :return:    The trace of the run and the analysis.
     """
-    proj = angr.load_shellcode(CODE, "AMD64", load_address=0x1000)
+    proj = angr.load_shellcode(CODE, "AMD64", load_address=0x1000, selfmodifying_code=True)
     named = {
         "proj": proj,
         "start_state": proj.factory.blank_state(addr=0x1000),
@@ -299,7 +299,7 @@ class TestVMDeobfuscationDriverPhases(unittest.TestCase):
             seen.update(vars(analysis))
             raise Stop
 
-        proj = angr.load_shellcode(CODE, "AMD64", load_address=0x1000)
+        proj = angr.load_shellcode(CODE, "AMD64", load_address=0x1000, selfmodifying_code=True)
         with (
             tempfile.TemporaryDirectory() as d,
             mock.patch.object(VMDeobfuscation, "data_sensitive_graph", stop),
@@ -395,7 +395,7 @@ class TestVMDeobfuscationDriverPhases(unittest.TestCase):
 
             return call
 
-        proj = angr.load_shellcode(CODE, "AMD64", load_address=0x1000)
+        proj = angr.load_shellcode(CODE, "AMD64", load_address=0x1000, selfmodifying_code=True)
         names = [name for name in vars(VMDeobfuscation) if name.startswith("_phase_")]
         with contextlib.ExitStack() as stack:
             for name in names:
@@ -444,7 +444,7 @@ class TestVMDeobfuscationDriverPhases(unittest.TestCase):
         def stop(analysis, *args, **kwargs):
             raise Stop
 
-        proj = angr.load_shellcode(CODE, "AMD64", load_address=0x1000)
+        proj = angr.load_shellcode(CODE, "AMD64", load_address=0x1000, selfmodifying_code=True)
         state = proj.factory.blank_state(addr=0x1000)
         with tempfile.TemporaryDirectory() as d, mock.patch.object(VMDeobfuscation, "data_sensitive_graph", stop):
             analysis = proj.analyses.VMDeobfuscation(

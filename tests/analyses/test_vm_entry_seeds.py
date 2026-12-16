@@ -38,7 +38,7 @@ class TestEntrySeedRecording(unittest.TestCase):
     def setUp(self):
         # the analyses run with linear simplification
         self.addCleanup(claripy.set_linear_simplification, claripy.set_linear_simplification(True))
-        self.proj = angr.load_shellcode(HANDLER, "AMD64", load_address=ADDR)
+        self.proj = angr.load_shellcode(HANDLER, "AMD64", load_address=ADDR, selfmodifying_code=True)
         self.irsb = self.proj.factory.block(ADDR).vex
         self.cfg = object.__new__(CFGVMDeobfuscation)
         self.cfg.project = self.proj
@@ -91,7 +91,7 @@ class TestEntrySeedRecording(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, "dump.json.gz")
             dump_decompilation_input(func, self.proj, path, vm_deobfuscation=True)
-            fresh = angr.load_shellcode(HANDLER, "AMD64", load_address=ADDR)
+            fresh = angr.load_shellcode(HANDLER, "AMD64", load_address=ADDR, selfmodifying_code=True)
             load_decompilation_input(fresh, path)
         assert vm_context(fresh).vm_entry_seeds == {BID: seeds}
 

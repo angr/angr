@@ -44,7 +44,7 @@ def _deobfuscated_cfg(proj):
 
 class TestVMDeobfuscationResults(unittest.TestCase):
     def _decompile(self, tmpdir, write_result_files):
-        proj = angr.load_shellcode(CODE, "AMD64", load_address=0x1000)
+        proj = angr.load_shellcode(CODE, "AMD64", load_address=0x1000, selfmodifying_code=True)
         analysis = VMDeobfuscation.__new__(VMDeobfuscation)
         analysis.project = proj
         analysis.kb = proj.kb
@@ -75,7 +75,7 @@ class TestVMDeobfuscationResults(unittest.TestCase):
 
     def _fauxware(self):
         path = os.path.join(bin_location, "tests", "x86_64", "windows", "fauxware.exe")
-        return angr.Project(path, auto_load_libs=False)
+        return angr.Project(path, auto_load_libs=False, selfmodifying_code=True)
 
     def test_results_are_none_after_failed_analysis(self):
         proj = self._fauxware()

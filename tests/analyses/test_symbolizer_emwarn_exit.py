@@ -11,7 +11,7 @@ from angr.analyses.symbolizer.symbolizer import drop_emulation_warning_exits
 class TestSymbolizerEmWarnExit(unittest.TestCase):
     def test_drops_the_warning_exit_of_popfd(self):
         # popfd ; ret
-        proj = angr.load_shellcode(bytes.fromhex("9dc3"), "x86", load_address=0x1000)
+        proj = angr.load_shellcode(bytes.fromhex("9dc3"), "x86", load_address=0x1000, selfmodifying_code=True)
         o = angr.sim_options
         state = proj.factory.blank_state(
             addr=0x1000, add_options={o.SYMBOL_FILL_UNCONSTRAINED_MEMORY, o.SYMBOL_FILL_UNCONSTRAINED_REGISTERS}

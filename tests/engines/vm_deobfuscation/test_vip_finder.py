@@ -23,7 +23,9 @@ RDI = (72, 8)
 
 class TestVipHelpers(unittest.TestCase):
     def test_entropy(self):
-        engine = angr.load_shellcode(b"\x90", "amd64", engine=PushanUberEngine).factory.default_engine
+        engine = angr.load_shellcode(
+            b"\x90", "amd64", engine=PushanUberEngine, selfmodifying_code=True
+        ).factory.default_engine
         assert engine._calc_entropy(b"") == 0
         assert engine._calc_entropy(b"\x00" * 16) == 0.0
         assert engine._calc_entropy(b"\x00\x01" * 8) == 1.0
@@ -33,7 +35,7 @@ class TestVipHelpers(unittest.TestCase):
         assert engine._calc_entropy(b"abcd", 8) == 1.5
 
     def test_register_names_amd64(self):
-        proj = angr.load_shellcode(b"\x90", "amd64", engine=PushanUberEngine)
+        proj = angr.load_shellcode(b"\x90", "amd64", engine=PushanUberEngine, selfmodifying_code=True)
         engine = proj.factory.default_engine
         names = ["rsi", "esi", "si", "sil", "r11d", "ah", None]
         assert [engine._vip_canonical_reg_name(n) for n in names] == ["rsi", "rsi", "rsi", "rsi", "r11", "rax", None]
@@ -42,14 +44,14 @@ class TestVipHelpers(unittest.TestCase):
         assert engine._vip_reg_name_from_tup((9999, 8)) is None
 
     def test_register_names_x86(self):
-        proj = angr.load_shellcode(b"\x90", "x86", engine=PushanUberEngine)
+        proj = angr.load_shellcode(b"\x90", "x86", engine=PushanUberEngine, selfmodifying_code=True)
         engine = proj.factory.default_engine
         names = ["si", "AH", "ebp", "bpl"]
         assert [engine._vip_canonical_reg_name(n) for n in names] == ["esi", "eax", "ebp", "ebp"]
         assert engine._vip_reg_name_from_tup(proj.arch.registers["si"]) == "esi"
 
     def test_branch_arm_vpc(self):
-        proj = angr.load_shellcode(b"\x90", "amd64")
+        proj = angr.load_shellcode(b"\x90", "amd64", selfmodifying_code=True)
         taken = branch_arm_vpc(proj, 0x1000, True, 0x500)
         assert taken == STRIDE + 0x500
         assert branch_arm_vpc(proj, 0x1000, False, 0x500) == 2 * STRIDE + 0x500
@@ -58,7 +60,7 @@ class TestVipHelpers(unittest.TestCase):
         assert vm_context(proj).composite_vpc_values == {STRIDE, STRIDE + 0x500, 2 * STRIDE + 0x500}
 
     def test_instance_vpc(self):
-        proj = angr.load_shellcode(b"\x90", "amd64")
+        proj = angr.load_shellcode(b"\x90", "amd64", selfmodifying_code=True)
         label = instance_vpc(proj, 0x2000, {1, 2}, 0x500)
         assert label == STRIDE + 0x500
         # the order of the successors does not matter
@@ -69,14 +71,14 @@ class TestVipHelpers(unittest.TestCase):
         assert branch_arm_vpc(proj, 0x1000, True, 0x500) == 3 * STRIDE + 0x500
 
     def test_engine_without_the_mixin(self):
-        engine = angr.load_shellcode(b"\x90", "amd64").factory.default_engine
+        engine = angr.load_shellcode(b"\x90", "amd64", selfmodifying_code=True).factory.default_engine
         assert type(engine) is UberEngine
         assert not hasattr(engine, "find_vip")
         assert not hasattr(engine, "find_ctf_vpc")
 
     def test_replaced_find_vip(self):
         # some evaluation scripts replace `VMPointerTrackingMixin.find_vip`
-        proj = angr.load_shellcode(b"\x90\xc3", "amd64", engine=PushanUberEngine)
+        proj = angr.load_shellcode(b"\x90\xc3", "amd64", engine=PushanUberEngine, selfmodifying_code=True)
         vm_context(proj).start_deobfuscation_immediately = True
         state = proj.factory.blank_state(addr=0)
         globals_ = {"vm_graph_exploration": True, "use_vip_finder": True, "start_deobfuscation": False}
@@ -94,7 +96,11 @@ class TestFindVip(unittest.TestCase):
     def setUp(self):
         bytecode = bytes((i * 167 + 13) % 256 for i in range(0x400))
         self.proj = angr.load_shellcode(
-            b"\x90" * 0x100 + bytecode + b"\x00" * 0x200, "amd64", load_address=BASE, engine=PushanUberEngine
+            b"\x90" * 0x100 + bytecode + b"\x00" * 0x200,
+            "amd64",
+            load_address=BASE,
+            engine=PushanUberEngine,
+            selfmodifying_code=True,
         )
         vm_context(self.proj).byte_code_regions = [(BASE + 0x100, BASE + 0x4FF)]
         vm_context(self.proj).min_entropy_threshold = 5.0

@@ -35,7 +35,7 @@ def _block(arch, addr, stmts, types, nxt, jumpkind):
 class TestWholeDaeAcrossHookedCalls(unittest.TestCase):
     def _run(self, exit_stmts, exit_types, entry_stmts, entry_types):
         """Build VM exit block -> hooked callee -> VM re-entry block, where the VM re-entry block is the last block."""
-        proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000)
+        proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000, selfmodifying_code=True)
         proj.hook(CALLEE, angr.SIM_PROCEDURES["stubs"]["Nop"](), replace=True)
         vm_context(proj).active = True
         arch = proj.arch

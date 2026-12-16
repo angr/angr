@@ -19,7 +19,7 @@ class TestSymbolizerEvalCache(unittest.TestCase):
     """The key of `_eval_one_cached` is the AST and the solver content, and the cache is shared across states."""
 
     def setUp(self):
-        self.proj = angr.load_shellcode(b"\x90", "amd64")
+        self.proj = angr.load_shellcode(b"\x90", "amd64", selfmodifying_code=True)
         self.engine = PropagatorEmulatedEngine(project=self.proj)
         self.state = self._fresh_state()
         self.engine.state = self.state

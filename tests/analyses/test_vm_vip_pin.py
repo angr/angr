@@ -31,7 +31,7 @@ class TestVipPin(unittest.TestCase):
     """The symbolizer pins a VM branch that the VM-CFG traced on one side only to the traced side."""
 
     def setUp(self):
-        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000)
+        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000, selfmodifying_code=True)
         self.rsi = self.proj.arch.registers["rsi"]
         self.bid = BlockID(0x236F4, (), "normal", 325143)
 
@@ -122,7 +122,7 @@ class TestSplitSelectedMerge(unittest.TestCase):
     """When paths join, a split-selected value is resolved under the pins of each path."""
 
     def setUp(self):
-        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000)
+        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000, selfmodifying_code=True)
         self.merger = EvalTopMergerMixin.__new__(EvalTopMergerMixin)
         self.merger.id = "mem"
 

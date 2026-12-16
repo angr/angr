@@ -19,7 +19,7 @@ class TestEntryVipConsistency(unittest.TestCase):
     """A block id that is entered with a VIP other than its traced VIP is another handler instance."""
 
     def setUp(self):
-        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000)
+        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000, selfmodifying_code=True)
         vm_context(self.proj).vip_at_block_entry = {}
         vm_context(self.proj).composite_vpc_values = set()
         self.cfg = object.__new__(CFGVMDeobfuscation)

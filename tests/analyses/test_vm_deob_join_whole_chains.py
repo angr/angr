@@ -102,7 +102,7 @@ def _shape(proj, model):
 
 class TestJoinWholeChains(unittest.TestCase):
     def setUp(self):
-        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000)
+        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000, selfmodifying_code=True)
         vm_context(self.proj).vm_select_load_deltas = {}
 
     def _diamond_with_chains(self):

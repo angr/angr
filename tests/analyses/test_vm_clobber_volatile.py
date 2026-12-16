@@ -29,7 +29,9 @@ class TestClobberVolatile(unittest.TestCase):
 
     def _after_call(self, add_options=None, engine=None, flag=None):
         # call 0x2005
-        proj = angr.load_shellcode(b"\xe8\x00\x10\x00\x00\xc3", arch="amd64", load_address=0x1000, engine=engine)
+        proj = angr.load_shellcode(
+            b"\xe8\x00\x10\x00\x00\xc3", arch="amd64", load_address=0x1000, engine=engine, selfmodifying_code=True
+        )
         proj.hook(0x2005, _Stub(cc=SimCCMicrosoftAMD64(proj.arch)))
         vm_context(proj).active = True
         if flag is not None:
@@ -72,7 +74,7 @@ class TestClobberVolatile(unittest.TestCase):
             raise _Stop
 
         for asked in (False, True):
-            proj = angr.Project(path, auto_load_libs=False)
+            proj = angr.Project(path, auto_load_libs=False, selfmodifying_code=True)
             state = proj.factory.blank_state(addr=proj.entry)
             with (
                 tempfile.TemporaryDirectory() as d,

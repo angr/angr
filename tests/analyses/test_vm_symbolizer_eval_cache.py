@@ -28,7 +28,9 @@ def _state(proj, *constraints):
 
 class TestSymbolizerEvalCache(unittest.TestCase):
     def test_eval_on_a_given_state(self):
-        proj = angr.Project(os.path.join(bin_location, "tests", "x86_64", "fauxware"), auto_load_libs=False)
+        proj = angr.Project(
+            os.path.join(bin_location, "tests", "x86_64", "fauxware"), auto_load_libs=False, selfmodifying_code=True
+        )
         eng = PropagatorEmulatedEngine(project=proj)
         x = claripy.BVS("x", 64)
         s1 = _state(proj, x == 5)
@@ -46,7 +48,9 @@ class TestSymbolizerEvalCache(unittest.TestCase):
         assert eng._eval_cache_hits == 2
 
     def test_target_reuses_ip_value_only_for_the_same_query(self):
-        proj = angr.Project(os.path.join(bin_location, "tests", "x86_64", "fauxware"), auto_load_libs=False)
+        proj = angr.Project(
+            os.path.join(bin_location, "tests", "x86_64", "fauxware"), auto_load_libs=False, selfmodifying_code=True
+        )
         x = claripy.BVS("x", 64)
         st = _state(proj, x == 5)
         solver = st.partial_symbolic_constraint_solver

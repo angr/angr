@@ -76,7 +76,7 @@ def _select_block(proj, addr, offset_from_stack=True, mask=8):
 
 class TestSelectLoadDae(unittest.TestCase):
     def setUp(self):
-        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000)
+        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000, selfmodifying_code=True)
         vm_context(self.proj).active = True  # with this flag, block-wise RDA seeds sp
 
     def _stores(self, node):
@@ -159,7 +159,7 @@ class TestSelectLoadDae(unittest.TestCase):
 class TestBoundedLoadOffsets(unittest.TestCase):
     def test_selector_read_back_from_memory(self):
         # in the loop exit of diskgen, the flags go through a VM stack slot before the select masks the flags
-        proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000)
+        proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000, selfmodifying_code=True)
         irsb = _select_block(proj, 0x1000)
         rd, rdi = pyvex.expr.RdTmp, proj.arch.registers["rdi"][0]
         slot = pyvex.expr.Binop("Iop_Sub64", [rd(0), _c(0x40)])
@@ -173,14 +173,14 @@ class TestBoundedLoadOffsets(unittest.TestCase):
 
     def test_unbounded_load_needs_no_solver(self):
         # random inputs already give the address more than four values
-        proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000)
+        proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000, selfmodifying_code=True)
         irsb = _select_block(proj, 0x1000, mask=0xFFFFFFFFFFFFFFFF)
         with mock.patch.object(SimSolver, "eval_upto", side_effect=AssertionError("solver queried")):
             assert bounded_load_offsets(proj, irsb, {9}) == {}
 
     def test_value_sets_are_reused_across_variable_names(self):
         # Each call gives new names to the entry registers of the block. The second call reuses the first proof.
-        proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000)
+        proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000, selfmodifying_code=True)
         irsb = _select_block(proj, 0x1000)
         assert bounded_load_offsets(proj, irsb, {9}) == {9: {-16, -8}}
         with mock.patch.object(SimSolver, "eval_upto", side_effect=AssertionError("solver queried")):

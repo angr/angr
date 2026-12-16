@@ -40,7 +40,9 @@ class TestAmbiguousSuccessorMarker(unittest.TestCase):
     """In CNICdriver sub_239a0, the jump at 0x23a82 has two successors, one per VM region tag."""
 
     def test_a_jump_with_two_successors_branches_on_the_marker(self):
-        project = angr.load_shellcode(b"\xe9\x0b\x00\x00\x00" + b"\x90" * 0x20, arch="amd64", load_address=0x1000)
+        project = angr.load_shellcode(
+            b"\xe9\x0b\x00\x00\x00" + b"\x90" * 0x20, arch="amd64", load_address=0x1000, selfmodifying_code=True
+        )
         src = _Node(0x1000, project.factory.block(0x1000).vex)
         succ_a, succ_b = _Node(0x2000), _Node(0x3000)
         graph = networkx.DiGraph()
@@ -64,7 +66,9 @@ class TestAmbiguousSuccessorMarker(unittest.TestCase):
         src.irsb.typecheck()
 
     def test_a_single_successor_or_a_branch_is_left_alone(self):
-        project = angr.load_shellcode(b"\xe9\x0b\x00\x00\x00" + b"\x90" * 0x20, arch="amd64", load_address=0x1000)
+        project = angr.load_shellcode(
+            b"\xe9\x0b\x00\x00\x00" + b"\x90" * 0x20, arch="amd64", load_address=0x1000, selfmodifying_code=True
+        )
         src = _Node(0x1000, project.factory.block(0x1000).vex)
         graph = networkx.DiGraph()
         graph.add_edge(src, _Node(0x2000), type="transition")
@@ -75,7 +79,9 @@ class TestAmbiguousSuccessorMarker(unittest.TestCase):
     def test_one_address_under_two_region_tags_is_two_targets(self):
         # In sub_239a0, 0x23a82 jumps to 0x629b1 under the region tags ...985 and ...986. The final graph gives each
         # pair of VPC and address its own synthetic address, so each exit names one of the two successors.
-        project = angr.load_shellcode(b"\xe9\x0b\x00\x00\x00" + b"\x90" * 0x20, arch="amd64", load_address=0x1000)
+        project = angr.load_shellcode(
+            b"\xe9\x0b\x00\x00\x00" + b"\x90" * 0x20, arch="amd64", load_address=0x1000, selfmodifying_code=True
+        )
         vm_context(project).enc_stmt_addr_to_original = {}
         deob = _deob(project)
         deob._synthetic_addrs = {}
@@ -97,7 +103,9 @@ class TestAmbiguousSuccessorMarker(unittest.TestCase):
 
     def test_successors_at_one_address_are_not_marked(self):
         # Two block ids share one address here. An exit names its successor by address, so we do not add the marker.
-        project = angr.load_shellcode(b"\xe9\x0b\x00\x00\x00" + b"\x90" * 0x20, arch="amd64", load_address=0x1000)
+        project = angr.load_shellcode(
+            b"\xe9\x0b\x00\x00\x00" + b"\x90" * 0x20, arch="amd64", load_address=0x1000, selfmodifying_code=True
+        )
         src = _Node(0x1000, project.factory.block(0x1000).vex)
         before = src.irsb
         graph = networkx.DiGraph()

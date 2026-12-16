@@ -17,7 +17,7 @@ class TestAndingSimSolver(unittest.TestCase):
     """Test the symbolic solver of VM states on fastpath states."""
 
     def setUp(self):
-        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000)
+        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000, selfmodifying_code=True)
         self.cond = claripy.BoolS("mba_state_split_cond_1")
         self.vip = claripy.If(self.cond, claripy.BVV(A, 64), claripy.BVV(B, 64))
 

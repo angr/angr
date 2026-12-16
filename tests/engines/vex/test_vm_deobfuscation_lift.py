@@ -17,7 +17,7 @@ NODECODE = b"\x90\x66\x0f\xb7\xc1\x90\xeb\x00\x90"
 
 
 def _step(code: bytes, vm_deobfuscation: bool, engine=PushanUberEngine):
-    proj = angr.load_shellcode(code, arch="amd64", load_address=0x1000, engine=engine)
+    proj = angr.load_shellcode(code, arch="amd64", load_address=0x1000, engine=engine, selfmodifying_code=True)
     vm_context(proj).active = vm_deobfuscation
     engine = proj.factory.default_engine
     state = proj.factory.blank_state(addr=0x1000)
@@ -31,7 +31,9 @@ class TestBlockSizeLimit(unittest.TestCase):
     CODE = b"\x48\xb8" + b"\x11" * 8
 
     def _block_size(self, engine, **kwargs):
-        proj = angr.load_shellcode(self.CODE * 80, arch="amd64", load_address=0x1000, engine=engine)
+        proj = angr.load_shellcode(
+            self.CODE * 80, arch="amd64", load_address=0x1000, engine=engine, selfmodifying_code=True
+        )
         return proj.factory.block(0x1000, **kwargs).vex.size
 
     def test_stock_engine_limits_blocks_to_400_bytes(self):
@@ -43,7 +45,7 @@ class TestBlockSizeLimit(unittest.TestCase):
         assert self._block_size(PushanUberEngine, size=600) == 600
 
     def test_vm_analyses_lift_on_the_vm_engine(self):
-        proj = angr.load_shellcode(self.CODE * 80, arch="amd64", load_address=0x1000)
+        proj = angr.load_shellcode(self.CODE * 80, arch="amd64", load_address=0x1000, selfmodifying_code=True)
         with vm_default_engine(proj):
             assert proj.factory.block(0x1000).size == 700
         assert proj.factory.block(0x1000).size == 400

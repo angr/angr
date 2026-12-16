@@ -53,7 +53,7 @@ class TestEngineClass(unittest.TestCase):
 
 class TestDefaultEngineSwap(unittest.TestCase):
     def test_swap_and_restore(self):
-        proj = angr.load_shellcode(b"\xc3", "amd64")
+        proj = angr.load_shellcode(b"\xc3", "amd64", selfmodifying_code=True)
         user_engine = proj.factory.default_engine
         with vm_default_engine(proj):
             assert proj.factory.default_engine_factory is PushanUberEngine
@@ -65,7 +65,7 @@ class TestDefaultEngineSwap(unittest.TestCase):
         assert user_default_engine(proj) is UberEngine
 
     def test_restore_after_exception(self):
-        proj = angr.load_shellcode(b"\xc3", "amd64")
+        proj = angr.load_shellcode(b"\xc3", "amd64", selfmodifying_code=True)
         with self.assertRaises(_Stop), vm_default_engine(proj):
             assert type(proj.factory.default_engine) is PushanUberEngine
             raise _Stop
@@ -73,7 +73,7 @@ class TestDefaultEngineSwap(unittest.TestCase):
         assert user_default_engine(proj) is UberEngine
 
     def test_engine_with_the_mixins_is_kept(self):
-        proj = angr.load_shellcode(b"\xc3", "amd64", engine=InputConcretizeEngine)
+        proj = angr.load_shellcode(b"\xc3", "amd64", engine=InputConcretizeEngine, selfmodifying_code=True)
         user_engine = proj.factory.default_engine
         with vm_default_engine(proj):
             assert proj.factory.default_engine is user_engine
@@ -83,7 +83,7 @@ class TestDefaultEngineSwap(unittest.TestCase):
 
     def test_project_pickled_during_the_swap(self):
         # nop; jmp 0
-        proj = angr.load_shellcode(b"\x90\xeb\xfd", "amd64")
+        proj = angr.load_shellcode(b"\x90\xeb\xfd", "amd64", selfmodifying_code=True)
         with vm_default_engine(proj):
             data = pickle.dumps(proj)
         loaded = pickle.loads(data)
@@ -108,12 +108,12 @@ class TestCFGVMDeobfuscationEngine(unittest.TestCase):
         return seen
 
     def test_standalone_run(self):
-        proj = angr.load_shellcode(b"\xc3", "amd64")
+        proj = angr.load_shellcode(b"\xc3", "amd64", selfmodifying_code=True)
         assert self._engine_seen(proj) == [PushanUberEngine]
         assert type(proj.factory.default_engine) is UberEngine
 
     def test_run_inside_the_swap(self):
-        proj = angr.load_shellcode(b"\xc3", "amd64")
+        proj = angr.load_shellcode(b"\xc3", "amd64", selfmodifying_code=True)
         with vm_default_engine(proj):
             vm_engine = proj.factory.default_engine
             assert self._engine_seen(proj) == [PushanUberEngine]
@@ -124,7 +124,7 @@ class TestCFGVMDeobfuscationEngine(unittest.TestCase):
 class TestVMDeobfuscationEngine(unittest.TestCase):
     def _project(self, **kwargs):
         path = os.path.join(bin_location, "tests", "x86_64", "windows", "fauxware.exe")
-        return angr.Project(path, auto_load_libs=False, **kwargs)
+        return angr.Project(path, auto_load_libs=False, **kwargs, selfmodifying_code=True)
 
     def _engine_seen(self, proj):
         seen = {}

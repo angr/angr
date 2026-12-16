@@ -17,7 +17,7 @@ class TestFindVipEvalCache(unittest.TestCase):
     """The `eval_upto` of `find_vip` on register values is cached per AST, constraints and replacements."""
 
     def setUp(self):
-        self.proj = angr.load_shellcode(b"\x90", "amd64", engine=PushanUberEngine)
+        self.proj = angr.load_shellcode(b"\x90", "amd64", engine=PushanUberEngine, selfmodifying_code=True)
         self.engine = self.proj.factory.default_engine
         self.engine._vip_eval_cache = {}
         self.state = self.proj.factory.blank_state()

@@ -31,7 +31,9 @@ class _CFG:
 
 
 def _project():
-    return angr.Project(os.path.join(bin_location, "tests", "x86_64", "fauxware"), auto_load_libs=False)
+    return angr.Project(
+        os.path.join(bin_location, "tests", "x86_64", "fauxware"), auto_load_libs=False, selfmodifying_code=True
+    )
 
 
 def _analysis(project, checkpoint_dir):

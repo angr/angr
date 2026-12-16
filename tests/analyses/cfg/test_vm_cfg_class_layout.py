@@ -370,7 +370,7 @@ class TestVMCFGClassLayout(unittest.TestCase):
         assert str(inspect.signature(CFGVMDeobfuscation.__init__)) == INIT_SIGNATURE
 
     def test_model_argument(self):
-        proj = angr.load_shellcode(b"\xc3", "AMD64")
+        proj = angr.load_shellcode(b"\xc3", "AMD64", selfmodifying_code=True)
 
         def build(**kwargs):
             return proj.analyses.CFGVMDeobfuscation(

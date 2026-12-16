@@ -28,7 +28,7 @@ SETB = b"\x0f\x92\xc0\xc3"
 
 
 def _project(code=b"\x90\xc3", engine=None):
-    proj = angr.load_shellcode(code, "amd64", load_address=0x1000, engine=engine)
+    proj = angr.load_shellcode(code, "amd64", load_address=0x1000, engine=engine, selfmodifying_code=True)
     # the state options alone select the behaviours
     vm_context(proj).active = True
     return proj

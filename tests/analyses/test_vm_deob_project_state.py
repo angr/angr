@@ -38,7 +38,7 @@ class _FauxwareTestCase(unittest.TestCase):
 
     def _project(self):
         path = os.path.join(bin_location, "tests", "x86_64", "windows", "fauxware.exe")
-        return angr.Project(path, auto_load_libs=False)
+        return angr.Project(path, auto_load_libs=False, selfmodifying_code=True)
 
 
 class TestVMDeobfuscationProjectState(_FauxwareTestCase):
@@ -134,7 +134,7 @@ class TestVMDeobfuscationProjectState(_FauxwareTestCase):
         assert claripy.get_linear_simplification() is False
 
     def test_cfg_runs_with_linear_simplification(self):
-        proj = angr.load_shellcode(b"\xc3", "AMD64")
+        proj = angr.load_shellcode(b"\xc3", "AMD64", selfmodifying_code=True)
         seen = {}
 
         def stop(cfg, *args, **kwargs):
@@ -234,7 +234,7 @@ class TestVMDeobfuscationSampleWorkarounds(_FauxwareTestCase):
         assert seen["vip_exclusions"] == [{0x2000}, {0x2000}]
 
     def test_fresh_vpc_block_addrs(self):
-        proj = angr.load_shellcode(b"\xc3", "AMD64")
+        proj = angr.load_shellcode(b"\xc3", "AMD64", selfmodifying_code=True)
         state = proj.factory.blank_state()
         cfg = proj.analyses.CFGVMDeobfuscation(no_construct=True, initial_state=state)
         assert cfg._fresh_vpc_block_addrs == {0x16B9BAB51A1}

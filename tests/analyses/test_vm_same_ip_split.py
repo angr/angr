@@ -69,7 +69,7 @@ def _split_cfg(proj):
 
 class TestSameIpSplit(unittest.TestCase):
     def setUp(self):
-        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000)
+        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=0x1000, selfmodifying_code=True)
         self.r11 = self.proj.arch.registers["r11"][0]
 
     def test_guard_names_successors_by_block_id(self):

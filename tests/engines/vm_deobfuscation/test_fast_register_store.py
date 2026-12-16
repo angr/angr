@@ -25,7 +25,7 @@ BLOCK = b"\x48\x89\xf8\x48\x83\xc0\x05\x89\xc1\x30\xff\x50\x5a\xeb\x00"
 
 
 def _state():
-    proj = angr.load_shellcode(b"\x90" * 16, arch="amd64")
+    proj = angr.load_shellcode(b"\x90" * 16, arch="amd64", selfmodifying_code=True)
     plugins = {"registers": DefaultListPagesMemory(memory_id="reg", endness=proj.arch.register_endness)}
     return angr.SimState(project=proj, plugins=plugins)
 
@@ -71,13 +71,13 @@ class TestFastRegisterStore(unittest.TestCase):
         assert fast_register_load(state, 16, 8, True) is NO_FAST_LOAD
         # symbolic offsets and non-default memories take the normal path
         assert not fast_register_store(_state(), claripy.BVS("o", 32), claripy.BVV(1, 64), True)
-        proj = angr.load_shellcode(b"\x90" * 16, arch="amd64")
+        proj = angr.load_shellcode(b"\x90" * 16, arch="amd64", selfmodifying_code=True)
         assert not fast_register_store(proj.factory.blank_state(), 16, claripy.BVV(1, 64), True)
 
 
 class TestEngines(unittest.TestCase):
     def _step(self, engine_cls):
-        proj = angr.load_shellcode(BLOCK, "amd64", load_address=0x1000)
+        proj = angr.load_shellcode(BLOCK, "amd64", load_address=0x1000, selfmodifying_code=True)
         plugins = {"registers": DefaultListPagesMemory(memory_id="reg", endness=proj.arch.register_endness)}
         state = proj.factory.blank_state(addr=0x1000, plugins=plugins)
         assert type(state.registers) is DefaultListPagesMemory

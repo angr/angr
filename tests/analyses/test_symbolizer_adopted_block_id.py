@@ -30,7 +30,7 @@ class TestSymbolizerAdoptedBlockId(unittest.TestCase):
     """A node adopted for a recomputed successor gets a block id of its own."""
 
     def _setup(self):
-        proj = angr.load_shellcode(b"\x90" * 0x30, "AMD64", load_address=0x1000)
+        proj = angr.load_shellcode(b"\x90" * 0x30, "AMD64", load_address=0x1000, selfmodifying_code=True)
         model = VMCFGModel("test", cfg_manager=proj.kb.cfgs, addr_type="block_id")
         pred_id = BlockID(0x1000, (0x0, 0x0), "normal", vm_vpc=388176)
         stale_id = BlockID(0x1020, (0x0, 0x0), "normal", vm_vpc=388177)

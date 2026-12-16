@@ -18,7 +18,7 @@ ENTRY_SP = 0x7FFF0000
 
 
 def _setup():
-    proj = angr.load_shellcode(b"\x90\xc3", arch="amd64", load_address=0x1000)
+    proj = angr.load_shellcode(b"\x90\xc3", arch="amd64", load_address=0x1000, selfmodifying_code=True)
     entry = proj.factory.blank_state(addr=0x1000)
     entry.regs.sp = ENTRY_SP
     fake = types.SimpleNamespace(

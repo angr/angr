@@ -37,7 +37,7 @@ BID = BlockID.new(ADDR, (), "normal", VIP)
 
 def _project():
     code = b"\x90" * 0x100 + b"\x5a" + b"\x00" * 0xFF
-    proj = angr.load_shellcode(code, "AMD64", load_address=ADDR)
+    proj = angr.load_shellcode(code, "AMD64", load_address=ADDR, selfmodifying_code=True)
     vm_context(proj).byte_code_regions = [(VIP, VIP + 0xFF)]
     return proj
 

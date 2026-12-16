@@ -109,7 +109,7 @@ def _add_chain_back_block(proj):
 
 class TestBlockFixpoints(unittest.TestCase):
     def setUp(self):
-        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=ADDR)
+        self.proj = angr.load_shellcode(b"\x90" * 16, "AMD64", load_address=ADDR, selfmodifying_code=True)
 
     def _pp(self, node, idx):
         return node.irsb.statements[idx].pp_str(arch=self.proj.arch, tyenv=node.irsb.tyenv)

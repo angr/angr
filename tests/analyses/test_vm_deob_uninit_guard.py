@@ -24,7 +24,7 @@ class TestExplorationUninitGuard(unittest.TestCase):
 
     def test_guard_on_uninitialized_global_keeps_both_successors(self):
         path = os.path.join(bin_location, "tests", "x86_64", "windows", "fauxware.exe")
-        proj = angr.Project(path, auto_load_libs=False)
+        proj = angr.Project(path, auto_load_libs=False, selfmodifying_code=True)
         bss = 0x14000C400  # .data past its file contents
         captured = {}
 

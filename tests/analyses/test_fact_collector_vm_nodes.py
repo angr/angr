@@ -41,7 +41,7 @@ def _vm_function(nodes, edges, cfgnodes=True, hooked=(), bodiless=(), call=None)
                         nodes are BlockNodes, as a Function has them after it is copied or pickled.
     :param call:        (the node that calls a hooked callee, the node that the callee returns to).
     """
-    project = angr.Project(BINARY, auto_load_libs=False)
+    project = angr.Project(BINARY, auto_load_libs=False, selfmodifying_code=True)
     ctx = vm_context(project)
     model = project.kb.cfgs.new_model("decomp_graph")
     objs = []

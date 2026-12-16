@@ -32,7 +32,7 @@ RET1 = bytes.fromhex("488b5c24304883c4205fb80d0000c0c3")
 
 def _vm_function(endpoints=True, exclude=()):
     """Build a devirtualized function like VM_1, with CFGENodes over synthetic IRSBs and two rets."""
-    project = angr.Project(BINARY, auto_load_libs=False)
+    project = angr.Project(BINARY, auto_load_libs=False, selfmodifying_code=True)
     project.factory._default_cc = angr.calling_conventions.SimCCMicrosoftAMD64
     vm_context(project).active = True
     model = project.kb.cfgs.new_model("decomp_graph")
@@ -80,7 +80,7 @@ class TestVMReturnEndpoints(TestCase):
         assert [n.addr for n in func.endpoints_with_type["return"]] == [A + 0x10000]
 
     def test_native_ret(self):
-        project = angr.Project(BINARY, auto_load_libs=False)
+        project = angr.Project(BINARY, auto_load_libs=False, selfmodifying_code=True)
         model = project.kb.cfgs.new_model("t")
         irsb = pyvex.lift(RET0, A, project.arch)
 
@@ -95,7 +95,7 @@ class TestVMReturnEndpoints(TestCase):
 
     def test_native_ret_joined_into_vm_handler(self):
         # VMDeobfuscation joins the native epilogue after a VM exit into the VM handler that exits the VM
-        project = angr.Project(BINARY, auto_load_libs=False)
+        project = angr.Project(BINARY, auto_load_libs=False, selfmodifying_code=True)
         model = project.kb.cfgs.new_model("t")
         analysis = VMDeobfuscation.__new__(VMDeobfuscation)
         analysis.project = project
@@ -130,6 +130,7 @@ class TestVMReturnEndpoints(TestCase):
         project = angr.Project(
             BytesIO(code),
             main_opts={"backend": "blob", "arch": "amd64", "base_addr": 0x400000, "entry_point": 0x400000},
+            selfmodifying_code=True,
         )
         cfg = project.analyses.CFGFast(normalize=True)
         analysis = VMDeobfuscation.__new__(VMDeobfuscation)

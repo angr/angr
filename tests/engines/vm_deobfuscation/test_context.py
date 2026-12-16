@@ -73,7 +73,7 @@ _NON_KNOB_PROJECT_READS = {
 
 
 def _project():
-    return angr.load_shellcode(b"\xc3", "amd64")
+    return angr.load_shellcode(b"\xc3", "amd64", selfmodifying_code=True)
 
 
 def _is_project(expr) -> bool:

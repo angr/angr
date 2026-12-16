@@ -28,7 +28,7 @@ CASES = [
 
 
 def _step(code, arch, engine, flag, **regs):
-    proj = angr.load_shellcode(code + b"\x90", arch, load_address=0x1000, engine=engine)
+    proj = angr.load_shellcode(code + b"\x90", arch, load_address=0x1000, engine=engine, selfmodifying_code=True)
     vm_context(proj).active = flag
     proj.hook(HOOKED, angr.SIM_PROCEDURES["stubs"]["ReturnUnconstrained"]())
     state = proj.factory.blank_state(addr=0x1000)
@@ -60,7 +60,7 @@ class TestVMHeavyMixins(unittest.TestCase):
             assert vendor == (b"Genu" if vm else b"Angr")
 
     def test_cpuid_symbolic(self):
-        proj = angr.load_shellcode(b"\x0f\xa2\x90", "amd64", engine=PushanUberEngine)
+        proj = angr.load_shellcode(b"\x0f\xa2\x90", "amd64", engine=PushanUberEngine, selfmodifying_code=True)
         vm_context(proj).active = True
         state = proj.factory.blank_state(addr=0, add_options={angr.options.CPUID_SYMBOLIC})
         succ = proj.factory.successors(state, num_inst=1).flat_successors[0]

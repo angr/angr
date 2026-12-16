@@ -13,7 +13,7 @@ from angr.analyses.cfg.cfg_vm_deobfuscation import CFGVMDeobfuscation
 
 def _setup():
     # 0x1000 has executable code, and 0x9000 and 0xa000 have concrete bytes in a plain backer
-    proj = angr.load_shellcode(b"\x90\xc3", arch="amd64", load_address=0x1000)
+    proj = angr.load_shellcode(b"\x90\xc3", arch="amd64", load_address=0x1000, selfmodifying_code=True)
     proj.loader.memory.add_backer(0x9000, b"\x00" * 0x10 + b"\x90" * 0x10)
     state = proj.factory.blank_state()
     fake = types.SimpleNamespace(project=proj, _executable_address_ranges=[(0x1000, 0x1002)])
