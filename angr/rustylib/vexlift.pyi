@@ -47,6 +47,7 @@ class LiftSummary:
     jumpkind: str
     next: int | None
     next_tmp: int | None
+    uses_x87_stack: bool
     is_noop_block: bool
     instructions: int
     instruction_addresses: tuple[int, ...]

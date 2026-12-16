@@ -45,6 +45,7 @@ pub const FLAG_THUMB: u16 = 1 << 1;
 pub const FLAG_SYSCALL: u16 = 1 << 2;
 const NORET_SHIFT: u16 = 3;
 const BYTES_SHIFT: u16 = 5;
+const X87_SHIFT: u16 = 7;
 const TWO_BITS: u16 = 3;
 const NO_FUNC: u64 = u64::MAX;
 
@@ -226,6 +227,8 @@ pub struct NodeFields {
     pub manual_bytes: Option<Vec<u8>>,
     pub name: Option<String>,
     pub simprocedure_name: Option<String>,
+    /// `CFGNode.uses_x87_stack`. None means unknown.
+    pub uses_x87_stack: Option<bool>,
 }
 
 impl Default for NodeFields {
@@ -242,7 +245,25 @@ impl Default for NodeFields {
             manual_bytes: None,
             name: None,
             simprocedure_name: None,
+            uses_x87_stack: None,
         }
+    }
+}
+
+/// The two bits of `uses_x87_stack`. Records written before the field existed have 0 there and read as unknown.
+fn x87_bits(value: Option<bool>) -> u16 {
+    match value {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    }
+}
+
+pub fn uses_x87_stack_of(flags: u16) -> Option<bool> {
+    match (flags >> X87_SHIFT) & TWO_BITS {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
     }
 }
 
@@ -257,6 +278,7 @@ fn pack_flags(call_dst: bool, f: &NodeFields) -> u16 {
         | ((f.is_syscall as u16) << 2)
         | (no_ret << NORET_SHIFT)
         | ((f.bytes_mode as u16 & TWO_BITS) << BYTES_SHIFT)
+        | (x87_bits(f.uses_x87_stack) << X87_SHIFT)
 }
 
 pub fn no_ret_of(flags: u16) -> Option<bool> {
@@ -651,6 +673,7 @@ impl Segment {
             manual_bytes: self.manual.get(&local).cloned(),
             name: self.names.get(&local).cloned(),
             simprocedure_name: self.spnames.get(&local).cloned(),
+            uses_x87_stack: uses_x87_stack_of(flags),
         }
     }
 
@@ -1632,6 +1655,14 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_node_uses_x87_stack(&mut self, id: u64, value: Option<bool>) -> SResult<()> {
+        let (slot, local) = self.check_live_loaded(id)?;
+        self.seg_mut(slot).update_flags(local, |f| {
+            (f & !(TWO_BITS << X87_SHIFT)) | (x87_bits(value) << X87_SHIFT)
+        });
+        Ok(())
+    }
+
     pub fn node_name(&mut self, id: u64) -> SResult<Option<String>> {
         let (slot, local) = self.check_live_loaded(id)?;
         Ok(self.seg(slot).names.get(&local).cloned())
@@ -2521,7 +2552,8 @@ impl Inner {
 }
 
 type EdgeTuple<'py> = (Option<Bound<'py, PyString>>, Option<u64>, Option<i64>);
-/// `(func, ins_base, ins_sizes, thumb, is_syscall, no_ret, bytes_mode, manual_bytes, name, simprocedure_name)`.
+/// `(func, ins_base, ins_sizes, thumb, is_syscall, no_ret, bytes_mode, manual_bytes, name, simprocedure_name,
+/// uses_x87_stack)`.
 type FieldsTuple<'py> = (
     Option<u64>,
     u64,
@@ -2533,6 +2565,7 @@ type FieldsTuple<'py> = (
     Option<Bound<'py, PyBytes>>,
     Option<String>,
     Option<String>,
+    Option<bool>,
 );
 type RecordRow<'py> = (u64, u64, i64, FieldsTuple<'py>);
 
@@ -2548,6 +2581,7 @@ fn fields_tuple<'py>(py: Python<'py>, f: NodeFields) -> FieldsTuple<'py> {
         f.manual_bytes.map(|b| PyBytes::new(py, &b)),
         f.name,
         f.simprocedure_name,
+        f.uses_x87_stack,
     )
 }
 
@@ -2563,6 +2597,7 @@ fn fields_of(
     manual_bytes: Option<&[u8]>,
     name: Option<&str>,
     simprocedure_name: Option<&str>,
+    uses_x87_stack: Option<bool>,
 ) -> PyResult<NodeFields> {
     if bytes_mode > BYTES_MANUAL {
         return Err(PyValueError::new_err("invalid bytes mode"));
@@ -2578,6 +2613,7 @@ fn fields_of(
         manual_bytes: manual_bytes.map(|b| b.to_vec()),
         name: name.map(str::to_owned),
         simprocedure_name: simprocedure_name.map(str::to_owned),
+        uses_x87_stack,
     })
 }
 type EdgeRow<'py> = (
@@ -2792,6 +2828,8 @@ impl CfgGraph {
     /// Insert `(addr, size)` with its CFGNode fields; an existing node's fields are overwritten (its edges and
     /// call-destination flag are kept). Returns `(id, created)`.
     #[expect(clippy::too_many_arguments)]
+    #[pyo3(signature = (addr, size, func, ins_base, ins_sizes, thumb, is_syscall, no_ret, bytes_mode, manual_bytes,
+                        name, simprocedure_name, uses_x87_stack=None))]
     pub fn add_node_rec(
         &self,
         addr: u64,
@@ -2806,6 +2844,7 @@ impl CfgGraph {
         manual_bytes: Option<&[u8]>,
         name: Option<&str>,
         simprocedure_name: Option<&str>,
+        uses_x87_stack: Option<bool>,
     ) -> PyResult<(u64, bool)> {
         let f = fields_of(
             func,
@@ -2818,6 +2857,7 @@ impl CfgGraph {
             manual_bytes,
             name,
             simprocedure_name,
+            uses_x87_stack,
         )?;
         let mut g = self.lock()?;
         Ok(g.store.add_node_rec(addr, size, &f)?)
@@ -2825,6 +2865,8 @@ impl CfgGraph {
 
     /// Overwrite every field of a live node.
     #[expect(clippy::too_many_arguments)]
+    #[pyo3(signature = (idx, func, ins_base, ins_sizes, thumb, is_syscall, no_ret, bytes_mode, manual_bytes, name,
+                        simprocedure_name, uses_x87_stack=None))]
     pub fn set_node_fields(
         &self,
         idx: u64,
@@ -2838,6 +2880,7 @@ impl CfgGraph {
         manual_bytes: Option<&[u8]>,
         name: Option<&str>,
         simprocedure_name: Option<&str>,
+        uses_x87_stack: Option<bool>,
     ) -> PyResult<()> {
         let f = fields_of(
             func,
@@ -2850,12 +2893,14 @@ impl CfgGraph {
             manual_bytes,
             name,
             simprocedure_name,
+            uses_x87_stack,
         )?;
         let mut g = self.lock()?;
         Ok(g.store.set_node_fields(idx, &f)?)
     }
 
-    /// `(func, ins_base, ins_sizes, thumb, is_syscall, no_ret, bytes_mode, manual_bytes, name, simprocedure_name)`.
+    /// `(func, ins_base, ins_sizes, thumb, is_syscall, no_ret, bytes_mode, manual_bytes, name, simprocedure_name,
+    /// uses_x87_stack)`.
     pub fn node_fields<'py>(&self, py: Python<'py>, idx: u64) -> PyResult<FieldsTuple<'py>> {
         let mut g = self.lock()?;
         let f = g.store.node_fields(idx)?;
@@ -2924,6 +2969,16 @@ impl CfgGraph {
     pub fn set_node_no_ret(&self, idx: u64, value: Option<bool>) -> PyResult<()> {
         let mut g = self.lock()?;
         Ok(g.store.set_node_no_ret(idx, value)?)
+    }
+
+    pub fn node_uses_x87_stack(&self, idx: u64) -> PyResult<Option<bool>> {
+        let mut g = self.lock()?;
+        Ok(uses_x87_stack_of(g.store.node_flags(idx)?))
+    }
+
+    pub fn set_node_uses_x87_stack(&self, idx: u64, value: Option<bool>) -> PyResult<()> {
+        let mut g = self.lock()?;
+        Ok(g.store.set_node_uses_x87_stack(idx, value)?)
     }
 
     pub fn node_name(&self, idx: u64) -> PyResult<Option<String>> {
@@ -3422,6 +3477,7 @@ mod tests {
             manual_bytes: Some(vec![1, 2, 3, 4]),
             name: Some("main".into()),
             simprocedure_name: None,
+            uses_x87_stack: Some(false),
         };
         let (a, created) = g.add_node_rec(0x10, 4, &f).unwrap();
         assert!(created);
@@ -3439,6 +3495,8 @@ mod tests {
         assert_eq!(g.node_fields(a).unwrap(), f2);
         assert!(g.is_call_destination(a).unwrap());
         g.set_node_func(a, None).unwrap();
+        g.set_node_uses_x87_stack(a, Some(true)).unwrap();
+        assert_eq!(g.node_fields(a).unwrap().uses_x87_stack, Some(true));
         g.set_node_no_ret(a, Some(true)).unwrap();
         g.set_node_ins(a, 0x11, &[1, 1, 1, 1, 0]).unwrap();
         g.set_node_name(a, None).unwrap();

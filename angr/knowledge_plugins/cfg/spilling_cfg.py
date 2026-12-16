@@ -853,6 +853,7 @@ class SpillingCFG:
                 manual,
                 pb.name if pb.HasField("name") else None,
                 pb.simprocedure_name if pb.HasField("simprocedure_name") else None,
+                pb.uses_x87_stack if pb.HasField("uses_x87_stack") else None,
             )
 
     @property

@@ -9,7 +9,9 @@ BYTES_LOADER: int
 BYTES_MANUAL: int
 
 # (func, ins_base, ins_sizes, thumb, is_syscall, no_ret, bytes_mode, manual_bytes, name, simprocedure_name)
-type NodeFieldsTuple = tuple[int | None, int, bytes, bool, bool, bool | None, int, bytes | None, str | None, str | None]
+type NodeFieldsTuple = tuple[
+    int | None, int, bytes, bool, bool, bool | None, int, bytes | None, str | None, str | None, bool | None
+]
 
 class SegmentBackend(Protocol):
     """Where evicted segment blobs go; windows are ``addr >> window_shift``."""
@@ -100,6 +102,7 @@ class CfgGraph:
         manual_bytes: bytes | None,
         name: str | None,
         simprocedure_name: str | None,
+        uses_x87_stack: bool | None = None,
     ) -> tuple[int, bool]:
         """Insert a node with its fields; an existing node's fields are overwritten (edges and the call-destination
         flag are kept). Returns (id, created)."""
@@ -117,6 +120,7 @@ class CfgGraph:
         manual_bytes: bytes | None,
         name: str | None,
         simprocedure_name: str | None,
+        uses_x87_stack: bool | None = None,
     ) -> None: ...
     def node_fields(self, idx: int) -> NodeFieldsTuple: ...
     def node_view(self, idx: int) -> tuple[int, int, str | None]:
@@ -138,6 +142,8 @@ class CfgGraph:
     def node_is_syscall(self, idx: int) -> bool: ...
     def node_no_ret(self, idx: int) -> bool | None: ...
     def set_node_no_ret(self, idx: int, value: bool | None) -> None: ...
+    def node_uses_x87_stack(self, idx: int) -> bool | None: ...
+    def set_node_uses_x87_stack(self, idx: int, value: bool | None) -> None: ...
     def node_name(self, idx: int) -> str | None: ...
     def set_node_name(self, idx: int, value: str | None) -> None: ...
     def node_simprocedure_name(self, idx: int) -> str | None: ...

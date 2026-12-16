@@ -108,10 +108,10 @@ class CFGNode(Serializable):
         "_size",
         "_store",
         "_thumb",
+        "_uses_x87_stack",
         "irsb",
         "simprocedure_name",
         "soot_block",
-        "uses_x87_stack",
     )
 
     def __init__(
@@ -150,7 +150,7 @@ class CFGNode(Serializable):
         self._block_id: BlockID | int | None = block_id
         self._thumb = thumb
         self._byte_string: bytes | None = byte_string
-        self.uses_x87_stack = uses_x87_stack
+        self._uses_x87_stack = uses_x87_stack
         self._store: CfgGraph | None = None
         self._id: int | None = None
 
@@ -202,8 +202,7 @@ class CFGNode(Serializable):
         node._block_id = addr
         node._store = store
         node._id = idx
-        # not in the node records yet; None means unknown
-        node.uses_x87_stack = None
+        node._uses_x87_stack = None
         node._cfg_model = cfg_model
         node._hash = None
         node._dirty = False
@@ -237,6 +236,7 @@ class CFGNode(Serializable):
             manual,
             self._name,
             self.simprocedure_name,
+            self._uses_x87_stack,
         )
 
     def _attach(self, store: CfgGraph, idx: int) -> None:
@@ -253,7 +253,9 @@ class CFGNode(Serializable):
         if store is None:
             return
         assert self._id is not None
-        func, ins_base, ins_sizes, thumb, is_syscall, no_ret, mode, manual, name, _ = store.node_fields(self._id)
+        func, ins_base, ins_sizes, thumb, is_syscall, no_ret, mode, manual, name, _, uses_x87_stack = store.node_fields(
+            self._id
+        )
         self._store = None
         self._id = None
         self._function_address = func
@@ -268,9 +270,25 @@ class CFGNode(Serializable):
         else:
             self._byte_string = None
         self._name = name
+        self._uses_x87_stack = uses_x87_stack
 
     def _loader_bytes(self, thumb: bool) -> bytes | None:
         return loader_bytes(self._cfg_model, self._addr, self._size, thumb)
+
+    @property
+    def uses_x87_stack(self) -> bool | None:
+        store = self._store
+        if store is None:
+            return self._uses_x87_stack
+        return store.node_uses_x87_stack(self._id)
+
+    @uses_x87_stack.setter
+    def uses_x87_stack(self, value: bool | None) -> None:
+        store = self._store
+        if store is None:
+            self._uses_x87_stack = value
+        else:
+            store.set_node_uses_x87_stack(self._id, value)
 
     @property
     def dirty(self):
