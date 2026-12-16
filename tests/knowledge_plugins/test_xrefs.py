@@ -121,7 +121,7 @@ class TestXRefManager(unittest.TestCase):
         assert [(x.ea, x.data_ea, x.operand_idx) for x in cmsg.xrefs][-1] == (0x40, 0x500, 1)
         # pylint:disable=no-member
         assert cmsg.xrefs[0].target_type == cmsg.xrefs[0].CodeTarget and cmsg.xrefs[0].location == 0
-        kb = SimpleNamespace(_project=SimpleNamespace(arch=SimpleNamespace(bits=64)))
+        kb = SimpleNamespace(project=SimpleNamespace(arch=SimpleNamespace(bits=64)))
         loaded = XRefManager.parse(xrefs.serialize(), cfg_model=model, kb=kb)
         unpickled = pickle.loads(pickle.dumps(xrefs))
 
