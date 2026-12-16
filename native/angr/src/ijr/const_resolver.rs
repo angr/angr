@@ -1,8 +1,9 @@
 //! `ConstantResolver` (const_resolver.py): an indirect jump or call whose target a whole-function constant
 //! propagation resolves.
 //!
-//! The FCP results are cached per function like `kb.propagations[("FCP", func)]`; the cache is authoritative during
-//! the run and published to `kb.propagations` when the chain is released.
+//! The FCP results are cached per function like `kb.propagations[("FCP", func)]`. The cache is authoritative during
+//! the run, and the result of a function is dropped when CFGFast completes the function, as CFGFast drops the
+//! Python results.
 
 use std::rc::Rc;
 
@@ -563,7 +564,19 @@ impl Resolver for ConstantResolver {
         Ok(())
     }
 
-    fn finish(&mut self, py: Python<'_>, cfg: &Bound<'_, PyAny>) -> PyResult<()> {
+    fn functions_completed(&mut self, funcs: &[u64]) {
+        for func in funcs {
+            self.cache.shift_remove(func);
+            self.models.remove(func);
+            self.rust_newer.shift_remove(func);
+        }
+    }
+
+    fn cached_functions(&self) -> Vec<u64> {
+        self.cache.keys().copied().collect()
+    }
+
+    fn publish(&mut self, py: Python<'_>, cfg: &Bound<'_, PyAny>) -> PyResult<()> {
         let funcs: Vec<u64> = self
             .cache
             .keys()
