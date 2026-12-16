@@ -1123,7 +1123,7 @@ impl RecoveryFunctions {
 
     // --- recovery API: the int-only `FunctionManager._add_*` ------------------------------------
 
-    /// `FunctionManager._add_node`. Like every `add_*` method, it creates missing functions through the factory.
+    /// `FunctionManager.add_node`. Like every `add_*` method, it creates missing functions through the factory.
     #[pyo3(signature = (function_addr, node, syscall=None))]
     pub fn add_node(
         slf: &Bound<'_, Self>,
@@ -1141,7 +1141,7 @@ impl RecoveryFunctions {
         Ok(())
     }
 
-    /// `FunctionManager._add_call_to`; the callee is created before the caller.
+    /// `FunctionManager.add_call_to`; the callee is created before the caller.
     #[expect(clippy::too_many_arguments)]
     #[pyo3(signature = (function_addr, from_node, to_addr, retn_node=None, syscall=false, stmt_idx=None, ins_addr=None, return_to_outside=false))]
     pub fn add_call_to(
@@ -1186,7 +1186,7 @@ impl RecoveryFunctions {
         Ok(())
     }
 
-    /// `FunctionManager._add_fakeret_to`
+    /// `FunctionManager.add_fakeret_to`
     #[expect(clippy::too_many_arguments)]
     #[pyo3(signature = (function_addr, from_node, to_node, confirmed=None, syscall=None, to_outside=false, to_function_addr=None))]
     pub fn add_fakeret_to(
@@ -1227,7 +1227,7 @@ impl RecoveryFunctions {
         Ok(this.ops(py, function_addr)?.remove_edge(from_node, to_node))
     }
 
-    /// `FunctionManager._add_return_from`
+    /// `FunctionManager.add_return_from`
     pub fn add_return_from(
         slf: &Bound<'_, Self>,
         function_addr: u64,
@@ -1240,7 +1240,7 @@ impl RecoveryFunctions {
         Ok(())
     }
 
-    /// `FunctionManager._add_transition_to`
+    /// `FunctionManager.add_transition_to`
     #[pyo3(signature = (function_addr, from_node, to_node, ins_addr=None, stmt_idx=None, is_exception=false))]
     pub fn add_transition_to(
         slf: &Bound<'_, Self>,
@@ -1265,7 +1265,7 @@ impl RecoveryFunctions {
         Ok(())
     }
 
-    /// `FunctionManager._add_outside_transition_to`. `to_node=None` is the "snippet could not be lifted"
+    /// `FunctionManager.add_outside_transition_to`. `to_node=None` is the "snippet could not be lifted"
     /// fallback that only records a jump-out site.
     #[expect(clippy::too_many_arguments)]
     #[pyo3(signature = (function_addr, from_node, to_node, to_function_addr=None, ins_addr=None, stmt_idx=None, is_exception=false))]
@@ -1308,7 +1308,7 @@ impl RecoveryFunctions {
         Ok(())
     }
 
-    /// `FunctionManager._add_return_from_call`
+    /// `FunctionManager.add_return_from_call`
     #[pyo3(signature = (function_addr, src_function_addr, to_node, to_outside=false))]
     pub fn add_return_from_call(
         slf: &Bound<'_, Self>,

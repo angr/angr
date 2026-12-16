@@ -101,7 +101,7 @@ class TestCFBFinalBuild(unittest.TestCase):
         fm = proj.kb.functions
         func = fm.function(addr=0x500000, create=True)
         assert func is not None
-        fm._add_node(0x500000, BlockNode(0x500000, 4, bytestr=b"\x90" * 4))
+        fm.add_node(0x500000, BlockNode(0x500000, 4, bytestr=b"\x90" * 4))
         # cached, with its CodeNode materialized: Function.blocks passes the user-supplied bytes on
         specs = dict(fm.iter_local_block_specs())
         assert specs[0x500000] == [(0x500000, 4, b"\x90" * 4)]
@@ -144,7 +144,7 @@ class TestCFBFinalBuild(unittest.TestCase):
         fm = proj.kb.functions
         func = fm.function(addr=0x500000, create=True)
         assert func is not None
-        fm._add_node(0x500000, BlockNode(0x500000, 4, bytestr=b"\x90" * 4))
+        fm.add_node(0x500000, BlockNode(0x500000, 4, bytestr=b"\x90" * 4))
         new, ref = self._both(proj)
         assert KIND_BLOCK_BYTES in _kinds(new)
         assert new[0x500000].bytes == b"\x90" * 4

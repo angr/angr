@@ -369,7 +369,7 @@ impl FunctionsBuilder {
         Ok(st.rec(func)?.graph.borrow(py).is_local(addr))
     }
 
-    /// `FunctionManager._add_node`
+    /// `FunctionManager.add_node`
     fn add_node(
         &mut self,
         py: Python<'_>,
@@ -387,7 +387,7 @@ impl FunctionsBuilder {
         Ok(())
     }
 
-    /// `FunctionManager._add_return_from`
+    /// `FunctionManager.add_return_from`
     fn add_return_from(&mut self, py: Python<'_>, func: u64, node: Snip) -> PyResult<()> {
         let spec = self.resolve(py, node)?;
         let mut st = self.store.bind(py).borrow_mut();
@@ -395,7 +395,7 @@ impl FunctionsBuilder {
         Ok(())
     }
 
-    /// `FunctionManager._add_call_to`
+    /// `FunctionManager.add_call_to`
     #[expect(clippy::too_many_arguments)]
     fn add_call_to(
         &mut self,
@@ -433,7 +433,7 @@ impl FunctionsBuilder {
         Ok(())
     }
 
-    /// `FunctionManager._add_fakeret_to`
+    /// `FunctionManager.add_fakeret_to`
     #[expect(clippy::too_many_arguments)]
     fn add_fakeret_to(
         &mut self,
@@ -456,7 +456,7 @@ impl FunctionsBuilder {
         Ok(())
     }
 
-    /// `FunctionManager._add_transition_to`
+    /// `FunctionManager.add_transition_to`
     #[expect(clippy::too_many_arguments)]
     fn add_transition_to(
         &mut self,
@@ -476,7 +476,7 @@ impl FunctionsBuilder {
         Ok(())
     }
 
-    /// `FunctionManager._add_outside_transition_to`
+    /// `FunctionManager.add_outside_transition_to`
     #[expect(clippy::too_many_arguments)]
     fn add_outside_transition_to(
         &mut self,

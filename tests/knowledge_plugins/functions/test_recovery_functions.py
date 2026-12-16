@@ -54,19 +54,19 @@ def _graph_state(func):
 def _drive(functions, fa, fb):
     """The same recovery sequence through either kind of FunctionManager."""
     a, b, c, d = 0x1000, 0x1010, 0x1020, 0x1030
-    functions._add_node(fa, _spec(a, 16))
-    functions._add_transition_to(fa, _spec(a, 16), _spec(b, 16), ins_addr=a + 12, stmt_idx=5)
-    functions._add_call_to(fa, _spec(b, 16), fb, None, stmt_idx=-2, ins_addr=b + 11)
-    functions._add_fakeret_to(fa, _spec(b, 16), _spec(c, 16), confirmed=None)
-    functions._add_node(fb, _spec(fb, 8))
-    functions._add_return_from(fb, _spec(fb, 8))
-    functions._add_return_from_call(fa, fb, _spec(c, 16))
-    functions._add_node(fa, _spec(c, 16))
-    functions._add_outside_transition_to(fa, _spec(c, 16), _spec(d, 4), to_function_addr=d, ins_addr=c + 12, stmt_idx=3)
-    functions._add_call_to(fa, _spec(d, 4), None, None)
-    functions._add_fakeret_to(fa, _spec(d, 4), _spec(d + 4, 4), confirmed=True, to_outside=True, to_function_addr=d)
+    functions.add_node(fa, _spec(a, 16))
+    functions.add_transition_to(fa, _spec(a, 16), _spec(b, 16), ins_addr=a + 12, stmt_idx=5)
+    functions.add_call_to(fa, _spec(b, 16), fb, None, stmt_idx=-2, ins_addr=b + 11)
+    functions.add_fakeret_to(fa, _spec(b, 16), _spec(c, 16), confirmed=None)
+    functions.add_node(fb, _spec(fb, 8))
+    functions.add_return_from(fb, _spec(fb, 8))
+    functions.add_return_from_call(fa, fb, _spec(c, 16))
+    functions.add_node(fa, _spec(c, 16))
+    functions.add_outside_transition_to(fa, _spec(c, 16), _spec(d, 4), to_function_addr=d, ins_addr=c + 12, stmt_idx=3)
+    functions.add_call_to(fa, _spec(d, 4), None, None)
+    functions.add_fakeret_to(fa, _spec(d, 4), _spec(d + 4, 4), confirmed=True, to_outside=True, to_function_addr=d)
     functions._remove_fakeret(fa, _spec(d, 4), _spec(d + 4, 4))
-    functions._add_return_from(fa, _spec(d + 4, 4))
+    functions.add_return_from(fa, _spec(d + 4, 4))
 
 
 class TestRecoveryFunctions(unittest.TestCase):
@@ -95,7 +95,7 @@ class TestRecoveryFunctions(unittest.TestCase):
         proj = angr.Project(FAUXWARE, auto_load_libs=False)
         rec = RecoveryFunctionManager(proj.kb)
         fa, fb = 0x1000, 0x2000
-        rec._add_node(fa, _spec(fa, 16))
+        rec.add_node(fa, _spec(fa, 16))
         func = rec.get_by_addr(fa)
         assert isinstance(func, RecoveryFunction)
         # materialize the caches, then keep mutating through the store
@@ -107,7 +107,7 @@ class TestRecoveryFunctions(unittest.TestCase):
         assert func.graph is not lg
 
         plain = FunctionManager(proj.kb)
-        plain._add_node(fa, _spec(fa, 16))
+        plain.add_node(fa, _spec(fa, 16))
         pf = plain.get_by_addr(fa)
         _ = pf.transition_graph
         _drive(plain, fa, fb)
@@ -122,14 +122,14 @@ class TestRecoveryFunctions(unittest.TestCase):
         rec = RecoveryFunctionManager(proj.kb)
         fa, fb = 0x1000, 0x2000
         _drive(rec, fa, fb)
-        rec._add_transition_to(fa, _spec(0x1020, 16), _spec(0x1000, 16))
-        rec._add_transition_to(fa, _spec(0x1010, 16), _spec(0x1040, 16))
-        rec._add_transition_to(fa, _spec(0x1000, 16), _spec(0x1040, 16))
+        rec.add_transition_to(fa, _spec(0x1020, 16), _spec(0x1000, 16))
+        rec.add_transition_to(fa, _spec(0x1010, 16), _spec(0x1040, 16))
+        rec.add_transition_to(fa, _spec(0x1000, 16), _spec(0x1040, 16))
         func = rec.get_by_addr(fa)
         g, tg = func.graph, func.transition_graph
         assert func.local_dfs_postorder(func.startpoint) == list(networkx.dfs_postorder_nodes(g, func.startpoint))
         for node in g:
-            assert func.local_predecessors(node) == list(g.predecessors(node))
+            assert func.local_view_predecessors(node) == list(g.predecessors(node))
             assert func.local_out_edges(node) == [(d, dict(data)) for _, d, data in g.out_edges(node, data=True)]
             callees = [s for s in tg.successors(node) if isinstance(s, (FuncNode, HookNode))]
             assert func.first_callee_successor(node) == (callees[0] if callees else None)
@@ -175,7 +175,7 @@ class TestRecoveryFunctions(unittest.TestCase):
         func.call_to(b, FuncNode(0x2000), None)
         assert func.get_node(0x1000) is a
         assert rec.get_func_block_count(0x1000) == 2
-        rec._add_transition_to(0x1000, _spec(0x1004, 4), _spec(0x1008, 4))
+        rec.add_transition_to(0x1000, _spec(0x1004, 4), _spec(0x1008, 4))
         assert set(func.block_addrs_set) == {0x1000, 0x1004, 0x1008}
         assert set(func.graph.successors(b)) == {func.get_node(0x1008)}
 
