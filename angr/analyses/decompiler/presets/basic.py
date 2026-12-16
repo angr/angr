@@ -26,6 +26,7 @@ from angr.analyses.decompiler.optimization_passes import (
     SwitchReusedEntryRewriter,
     WinStackCanarySimplifier,
     X86GccGetPcSimplifier,
+    X87StatusWordSimplifier,
 )
 
 from .preset import DecompilationPreset
@@ -50,6 +51,7 @@ preset_basic = DecompilationPreset(
         InlinedMemsetSimplifierLate,
         InlinedStrcpySimplifierLate,
         InlinedWcscpySimplifierLate,
+        X87StatusWordSimplifier,
         CallStatementRewriter,
         SwitchReusedEntryRewriter,
         PostStructuringPeepholeOptimizationPass,

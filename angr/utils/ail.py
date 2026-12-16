@@ -136,12 +136,16 @@ class GraphVVarDefs(Mapping[int, Expression]):
     something other than a phi. The defining block's Tmps are inlined; definitions that still depend on where they are
     evaluated (memory loads, calls, leftover Tmps, raw registers) are left out, so every expression returned is valid in
     any block the vvar is used in. Built on first lookup.
+
+    With `portable=False`, the definitions that depend on where they are evaluated are kept (leftover Tmps excepted).
+    Use it to reason about the value of a vvar, not to copy its definition elsewhere.
     """
 
-    __slots__ = ("_defs", "_graph", "_resolved")
+    __slots__ = ("_defs", "_graph", "_portable", "_resolved")
 
-    def __init__(self, graph: networkx.DiGraph):
+    def __init__(self, graph: networkx.DiGraph, portable: bool = True):
         self._graph = graph
+        self._portable = portable
         # varid -> (definition, Tmp definitions of its block, register offset of the vvar or None)
         self._defs: dict[int, tuple[Expression, dict[int, Expression], int | None]] | None = None
         self._resolved: dict[int, Expression | None] = {}
@@ -172,10 +176,14 @@ class GraphVVarDefs(Mapping[int, Expression]):
             src, tmps, _ = d
             inliner = _TmpInliner(tmps)
             src = inliner.walk_expression(src)
-            finder = _BlockBoundFinder()
-            finder.walk_expression(src)
-            if not inliner.unresolved and not finder.found:
-                expr = src
+            if not inliner.unresolved:
+                if self._portable:
+                    finder = _BlockBoundFinder()
+                    finder.walk_expression(src)
+                    if not finder.found:
+                        expr = src
+                else:
+                    expr = src
         self._resolved[varid] = expr
         return expr
 

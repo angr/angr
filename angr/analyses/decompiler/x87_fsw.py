@@ -46,6 +46,7 @@ from angr.ailment.expression import (
 )
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, Label, NoOp, Statement, Store
+from angr.ailment.utils import is_lsb_extract, is_lsb_overwrite
 
 from .block_walkers import HasCallExprWalker, HasCallNotification
 
@@ -119,6 +120,9 @@ _ORDERED_PREDICATES: dict[frozenset[int], BinaryOpKind] = {
     frozenset({CMPF_GT, CMPF_EQ}): BinaryOpKind.CmpGEF,
     frozenset({CMPF_LT, CMPF_GT}): BinaryOpKind.CmpNEF,
 }
+_FP_COMPARISONS = frozenset(_ORDERED_PREDICATES.values())
+# The operators that combine float comparisons and NaN tests
+LOGIC_OPS = frozenset({BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.LogicalAnd, BinaryOpKind.LogicalOr})
 
 
 class FswTable:
@@ -543,7 +547,17 @@ def fsw_predicate(
     bits: int,
     tags: TagsView | dict[str, Any],
 ) -> Expression | None:
-    """Convert `true_set` to a corresponding AIL expression. Returns None if no such expression exists."""
+    """
+    Convert `true_set` to a corresponding AIL expression. Returns None if no such expression exists. A predicate is
+    1-bit; for a wider `bits` it is zero-extended.
+    """
+    if bits != 1:
+        pred = fsw_predicate(table, true_set, ail_manager.next_atom(), ail_manager, 1, tags)
+        if pred is None:
+            return None
+        if isinstance(pred, Const):
+            return Const(idx, pred.value, bits, **tags)
+        return Convert(idx, 1, bits, False, pred, **tags)
     if table.source == SOURCE_CMPF:
         a, b = table.operands
         return fp_predicate_from_outcomes(true_set, (a, b), idx, ail_manager, bits, tags)
@@ -571,8 +585,8 @@ _FXAM_PREDICATES: dict[frozenset[int], UnaryOpKind | BinaryOpKind] = {
 }
 
 
-def fxam_predicate(
-    true_set: frozenset[int],
+def _fxam_class_predicate(
+    classes: frozenset[int],
     x: Expression,
     idx: int | None,
     ail_manager: Manager,
@@ -580,28 +594,17 @@ def fxam_predicate(
     tags: TagsView | dict[str, Any],
 ) -> Expression | None:
     """
-    Build the classification test of ``x`` that is exactly true for the fxam outcomes in ``true_set``. This includes
-    isnan, isinf, isfinite, isnormal, x == 0, signbit, and the negation of each one of them.
+    Build the test of ``x`` that is exactly true for the fxam classes in ``classes``, whatever the sign of ``x`` is.
     """
-    positive = frozenset(o for o in true_set if not o & FXAM_SIGN)
-    negative = frozenset(o & ~FXAM_SIGN for o in true_set if o & FXAM_SIGN)
-    if positive != negative:
-        if not positive and negative == FXAM_CLASSES:
-            return UnaryOp(idx, UnaryOpKind.SignBit, x, bits=bits, **tags)
-        if not negative and positive == FXAM_CLASSES:
-            inner = UnaryOp(ail_manager.next_atom(), UnaryOpKind.SignBit, x, bits=bits, **tags)
-            return UnaryOp(idx, UnaryOpKind.Not, inner, bits=bits, **tags)
-        return None
-
-    if not positive:
+    if not classes:
         return Const(idx, 0, bits, **tags)
-    if positive == FXAM_CLASSES:
+    if classes == FXAM_CLASSES:
         return Const(idx, 1, bits, **tags)
     negate = False
-    op = _FXAM_PREDICATES.get(positive)
+    op = _FXAM_PREDICATES.get(classes)
     if op is None:
         negate = True
-        op = _FXAM_PREDICATES.get(FXAM_CLASSES - positive)
+        op = _FXAM_PREDICATES.get(FXAM_CLASSES - classes)
         if op is None:
             return None
     if isinstance(op, BinaryOpKind):
@@ -614,6 +617,41 @@ def fxam_predicate(
         return UnaryOp(idx, op, x, bits=bits, **tags)
     pred = UnaryOp(ail_manager.next_atom(), op, x, bits=bits, **tags)
     return UnaryOp(idx, UnaryOpKind.Not, pred, bits=bits, **tags)
+
+
+def fxam_predicate(
+    true_set: frozenset[int],
+    x: Expression,
+    idx: int | None,
+    ail_manager: Manager,
+    bits: int,
+    tags: TagsView | dict[str, Any],
+) -> Expression | None:
+    """
+    Build the classification test of ``x`` that is exactly true for the fxam outcomes in ``true_set``. This includes
+    isnan, isinf, isfinite, isnormal, x == 0, signbit, and the negation of each one of them. A test that is only true
+    for one sign is the test of the classes combined with signbit, e.g., ``isinf(x) && signbit(x)``.
+    """
+    positive = frozenset(o for o in true_set if not o & FXAM_SIGN)
+    negative = frozenset(o & ~FXAM_SIGN for o in true_set if o & FXAM_SIGN)
+    if positive == negative:
+        return _fxam_class_predicate(positive, x, idx, ail_manager, bits, tags)
+    if positive and negative:
+        return None
+
+    classes = positive or negative
+    whole = classes == FXAM_CLASSES
+    sign: Expression = UnaryOp(
+        idx if whole and negative else ail_manager.next_atom(), UnaryOpKind.SignBit, x, bits=bits, **tags
+    )
+    if positive:
+        sign = UnaryOp(idx if whole else ail_manager.next_atom(), UnaryOpKind.Not, sign, bits=bits, **tags)
+    if whole:
+        return sign
+    pred = _fxam_class_predicate(classes, x, ail_manager.next_atom(), ail_manager, bits, tags)
+    if pred is None:
+        return None
+    return BinaryOp(idx, BinaryOpKind.LogicalAnd, [pred, sign], False, bits=bits, **tags)
 
 
 def fp_predicate_from_outcomes(
@@ -658,7 +696,7 @@ def fp_predicate_from_outcomes(
 def fold_fp_logic(
     expr: Expression,
     ail_manager: Manager,
-    vvar_defs: dict[int, Expression] | None = None,
+    vvar_defs: Mapping[int, Expression] | None = None,
     tmp_defs: dict[int, Expression] | None = None,
 ) -> Expression | None:
     """
@@ -681,6 +719,177 @@ def fold_fp_logic(
         return fp_predicate_from_outcomes(true_set, (a, b), expr.idx, ail_manager, 1, tags)
     pred = fp_predicate_from_outcomes(true_set, (a, b), ail_manager.next_atom(), ail_manager, 1, tags)
     return Convert(expr.idx, 1, expr.bits, False, pred, **tags)
+
+
+def resolve_vvar(expr: Expression, vvar_defs: Mapping[int, Expression], depth: int = 3) -> Expression:
+    """Follow a VirtualVariable through its definitions."""
+    while depth > 0 and isinstance(expr, VirtualVariable) and expr.varid in vvar_defs:
+        expr = vvar_defs[expr.varid]
+        depth -= 1
+    return expr
+
+
+def ordered_eq(expr: ITE, a: Expression, b: Expression, ail_manager: Manager) -> Expression:
+    """a == b, zero-extended to the width of the ITE that it replaces."""
+    if expr.bits == 1:
+        return BinaryOp(expr.idx, BinaryOpKind.CmpEQF, [a, b], False, bits=1, **expr.tags)
+    cmp = BinaryOp(ail_manager.next_atom(), BinaryOpKind.CmpEQF, [a, b], False, bits=1, **expr.tags)
+    return Convert(expr.idx, 1, expr.bits, False, cmp, **expr.tags)
+
+
+def _is_ordered_check(expr: Expression, a: Expression, b: Expression, vvar_defs: Mapping[int, Expression]) -> bool:
+    """Match !isunordered(a, b) (or !isnan(a) when a and b are the same) through value-preserving wrappers."""
+    for _ in range(6):
+        expr = resolve_vvar(expr, vvar_defs)
+        if isinstance(expr, Convert):
+            expr = expr.operand
+        elif isinstance(expr, Insert) and is_lsb_overwrite(expr):
+            expr = expr.value
+        elif isinstance(expr, Extract) and is_lsb_extract(expr):
+            expr = expr.base
+        elif (
+            isinstance(expr, BinaryOp)
+            and expr.op == BinaryOpKind.And
+            and isinstance(expr.operands[1], Const)
+            and expr.operands[1].value == 1
+        ):
+            expr = expr.operands[0]
+        else:
+            break
+    if not (isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Not):
+        return False
+    inner = resolve_vvar(expr.operand, vvar_defs)
+    if isinstance(inner, BinaryOp) and inner.op == BinaryOpKind.CmpUN:
+        return inner.operands[0].likes(a) and inner.operands[1].likes(b)
+    if isinstance(inner, UnaryOp) and inner.op == UnaryOpKind.IsNaN:
+        return inner.operand.likes(a) or inner.operand.likes(b)
+    return False
+
+
+def _flatten_chain(expr: BinaryOp) -> list[Expression]:
+    """The operands of a chain of expr's operator."""
+    terms: list[Expression] = []
+    stack: list[Expression] = [expr]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, BinaryOp) and node.op == expr.op and node.bits == expr.bits:
+            stack.extend(reversed(node.operands))
+        else:
+            terms.append(node)
+    return terms
+
+
+def _is_ordered_const(expr: Expression) -> bool:
+    """A non-NaN constant, possibly behind an FP widening."""
+    while isinstance(expr, Convert) and expr.from_type == Convert.TYPE_FP and expr.to_type == Convert.TYPE_FP:
+        expr = expr.operand
+    return isinstance(expr, Const) and not const_is_nan(expr)
+
+
+def _drop_redundant_unordered_guards(expr: BinaryOp, ail_manager: Manager) -> Expression | None:
+    """
+    A comparison is already false (==, <, <=, >, >=) or true (!=) when unordered, so an ordered/unordered guard on
+    the same operands is redundant: (a == b) & !isunordered(a, b) -> a == b, (a != b) | isunordered(a, b) -> a != b.
+    """
+    is_and = expr.op in (BinaryOpKind.And, BinaryOpKind.LogicalAnd)
+    terms = _flatten_chain(expr)
+    cmp_pairs: list[tuple[Expression, Expression]] = []
+    # (term index, x, y); y is None for a single-operand NaN test
+    guards: list[tuple[int, Expression, Expression | None]] = []
+    for i, term in enumerate(terms):
+        core = term.operand if isinstance(term, Convert) and term.from_bits == 1 else term
+        negated = isinstance(core, UnaryOp) and core.op == UnaryOpKind.Not
+        inner = core.operand if isinstance(core, UnaryOp) and negated else core
+        if isinstance(inner, UnaryOp) and inner.op == UnaryOpKind.IsNaN:
+            if negated == is_and:
+                guards.append((i, inner.operand, None))
+            continue
+        if not isinstance(inner, BinaryOp):
+            continue
+        a, b = inner.operands
+        if inner.op == BinaryOpKind.CmpUN or (inner.op in (BinaryOpKind.CmpEQF, BinaryOpKind.CmpNEF) and a.likes(b)):
+            # isunordered(a, b); a != a is isnan(a), a == a is !isnan(a)
+            tests_nan = (inner.op != BinaryOpKind.CmpEQF) != negated
+            if tests_nan != is_and:
+                guards.append((i, a, None if a.likes(b) else b))
+            continue
+        if inner.op not in _FP_COMPARISONS:
+            continue
+        true_if_unordered = (inner.op == BinaryOpKind.CmpNEF) != negated
+        if true_if_unordered != is_and:
+            cmp_pairs.append((a, b))
+    if not cmp_pairs or not guards:
+        return None
+
+    dropped: set[int] = set()
+    for a, b in cmp_pairs:
+        for i, x, y in guards:
+            if y is not None and ((x.likes(a) and y.likes(b)) or (x.likes(b) and y.likes(a))):
+                dropped.add(i)
+        # isnan(a) alone covers the pair when b cannot be NaN, else together with isnan(b)
+        nan_a = [i for i, x, y in guards if y is None and x.likes(a)]
+        nan_b = [i for i, x, y in guards if y is None and x.likes(b)]
+        if nan_a and (nan_b or _is_ordered_const(b)):
+            dropped.update(nan_a + nan_b)
+        elif nan_b and _is_ordered_const(a):
+            dropped.update(nan_b)
+    if not dropped:
+        return None
+    kept = [term for i, term in enumerate(terms) if i not in dropped]
+    result = kept[0]
+    for term in kept[1:]:
+        result = BinaryOp(ail_manager.next_atom(), expr.op, [result, term], False, bits=expr.bits, **expr.tags)
+    return result if result.bits == expr.bits else None
+
+
+def simplify_fp_logic(
+    expr: Expression,
+    ail_manager: Manager,
+    vvar_defs: Mapping[int, Expression] | None = None,
+    tmp_defs: dict[int, Expression] | None = None,
+) -> Expression | None:
+    """
+    Simplify a NaN test or a boolean combination of float comparisons and NaN tests, e.g., `a < b || isunordered(a,
+    b)` into `a < b`, `a == b && !isnan(a)` into `a == b`, and `isunordered(a, 1.0)` into `isnan(a)`.
+
+    :return:    The simplified expression of the same width, or None.
+    """
+    if isinstance(expr, UnaryOp):
+        if expr.op == UnaryOpKind.IsNaN and isinstance(expr.operand, Const):
+            return Const(expr.idx, 1 if const_is_nan(expr.operand) else 0, expr.bits, **expr.tags)
+        if expr.op == UnaryOpKind.Not:
+            return fold_fp_logic(expr, ail_manager, vvar_defs, tmp_defs)
+        return None
+    if isinstance(expr, ITE):
+        cond = expr.cond
+        if (
+            isinstance(expr.iftrue, Const)
+            and expr.iftrue.value == 0
+            and isinstance(cond, BinaryOp)
+            and cond.op == BinaryOpKind.CmpNEF
+        ):
+            # sete and setnp, folded into ITE(a != b, 0, !isunordered(a, b))
+            a, b = cond.operands
+            if _is_ordered_check(expr.iffalse, a, b, vvar_defs if vvar_defs is not None else {}):
+                return ordered_eq(expr, a, b, ail_manager)
+        return fold_fp_logic(expr, ail_manager, vvar_defs, tmp_defs)
+    if not isinstance(expr, BinaryOp):
+        return None
+    if expr.op in LOGIC_OPS:
+        r = _drop_redundant_unordered_guards(expr, ail_manager)
+        return r if r is not None else fold_fp_logic(expr, ail_manager, vvar_defs, tmp_defs)
+    if expr.op == BinaryOpKind.CmpUN:
+        if expr.operands[0].likes(expr.operands[1]):
+            # isunordered(x, x) -> isnan(x)
+            return UnaryOp(expr.idx, UnaryOpKind.IsNaN, expr.operands[0], bits=expr.bits, **expr.tags)
+        # isunordered(const, x) -> isnan(x)
+        consts = [isinstance(op, Const) and not const_is_nan(op) for op in expr.operands]
+        if all(consts):
+            return Const(expr.idx, 0, expr.bits, **expr.tags)
+        if any(consts):
+            other = expr.operands[0] if consts[1] else expr.operands[1]
+            return UnaryOp(expr.idx, UnaryOpKind.IsNaN, other, bits=expr.bits, **expr.tags)
+    return None
 
 
 def lower_cmpf_value(expr: Expression, ail_manager: Manager) -> Expression | None:

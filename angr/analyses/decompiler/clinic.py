@@ -4627,9 +4627,9 @@ class Clinic(Analysis, Serializable):
         """Check if an ITE's condition derives from a CmpF operation.
 
         CMOV instructions emitted by GCC for floating-point equality checks use
-        bit extractions from CmpF results as the condition.  The X87CmpF peephole
-        optimization can simplify these ITE expressions into CmpEQ, but only if
-        they remain as ITE expressions (not converted to diamond control flow).
+        bit extractions from CmpF results as the condition.  X87StatusWordSimplifier
+        can simplify these ITE expressions into CmpEQ, but only if they remain as
+        ITE expressions (not converted to diamond control flow).
         """
         if tmp_defs is None:
             return False

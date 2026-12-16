@@ -1649,6 +1649,19 @@ def block_has_dirty_or_reinterpret(block: Block) -> bool:
     statements and expressions.
     """
 
+def block_fp_source_stmts(block: Block) -> list[tuple[int, int]]:
+    """
+    ``(statement index, flags)`` of the statements of a block that hold an x87 status word source (flag 1: CmpF,
+    ``__fxam``, an fprem helper, a C2 boolean or an unrewritten fxam ccall) or a float comparison or NaN test (flag 2),
+    including nested statements and expressions.
+    """
+
+def expr_has_fp_source(expr: Expression) -> bool:
+    """
+    Whether an expression holds an x87 status word source, a float comparison or a NaN test, including nested
+    statements and expressions.
+    """
+
 class UsesDefs:
     """
     The def/use sites of a sequence of blocks (with distinct ``(addr, idx)``), taken from the sites memoized on
