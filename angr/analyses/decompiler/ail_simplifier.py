@@ -2923,17 +2923,12 @@ class AILSimplifier(Analysis):
 
         walker = AILBlockRewriter(update_block=False)
 
-        class _any_update:
-            """
-            Dummy class for storing if any result has been updated.
-            """
-
-            v = False
+        any_update = False
 
         def _handle_VEXCCallExpression(
             expr_idx: int, expr: VEXCCallExpression, stmt_idx: int, stmt: Statement | None, block: Block | None
         ) -> Expression:
-            nonlocal livein_vvar_ids
+            nonlocal livein_vvar_ids, any_update
             r_expr = AILBlockRewriter._handle_VEXCCallExpression(  # pylint:disable=protected-access
                 walker,
                 expr_idx,
@@ -2952,7 +2947,7 @@ class AILSimplifier(Analysis):
                 livein_vvar_ids=livein_vvar_ids,
             )
             if rewriter.result is not None:
-                _any_update.v = True
+                any_update = True
                 return rewriter.result
             return r_expr
 
@@ -2964,12 +2959,14 @@ class AILSimplifier(Analysis):
             # key by the graph node (not a pre-walk copy, which equals no node once rewritten) so _rebuild_func_graph
             # replaces the node and records the block in simplified_blocks
             block = self.blocks.get(node, node)
-            _any_update.v = False
+            any_update = False
             new_block = walker.walk(block)
-            if _any_update.v:
+            if any_update:
                 self.blocks[node] = new_block
                 updated = True
 
+        # The handlers refer to the walker.
+        walker.expr_handlers.clear()
         return updated
 
     def _livein_vvar_ids(self) -> set[int]:
@@ -3001,16 +2998,12 @@ class AILSimplifier(Analysis):
 
         walker = AILBlockRewriter(update_block=False)
 
-        class _any_update:
-            """
-            Dummy class for storing if any result has been updated.
-            """
-
-            v = False
+        any_update = False
 
         def _handle_DirtyStatement(  # pylint:disable=unused-argument
             stmt_idx: int, stmt: DirtyStatement, block: Block | None
         ) -> Statement:
+            nonlocal any_update
             # rewrite nested dirty expressions (e.g. IN as an operand of OUT) without dispatching the top-level one
             # to _handle_DirtyExpression, which would turn the statement's dirty into an expression
             assert isinstance(stmt.dirty, DirtyExpression)
@@ -3024,12 +3017,13 @@ class AILSimplifier(Analysis):
             result = rewriter.result if rewriter.result is not None else stmt
             assert isinstance(result, Statement)
             if rewriter.result is not None or r_expr is not stmt.dirty:
-                _any_update.v = True
+                any_update = True
             return result
 
         def _handle_DirtyExpression(
             expr_idx: int, expr: DirtyExpression, stmt_idx: int, stmt: Statement | None, block: Block | None
         ):
+            nonlocal any_update
             r_expr = AILBlockRewriter._handle_DirtyExpression(  # pylint:disable=protected-access
                 walker,
                 expr_idx,
@@ -3041,7 +3035,7 @@ class AILSimplifier(Analysis):
             assert isinstance(r_expr, DirtyExpression)
             rewriter = rewriter_cls(r_expr, self.project.arch, self._ail_manager)
             if rewriter.result is not None:
-                _any_update.v = True
+                any_update = True
                 result = rewriter.result
                 assert isinstance(result, Expression)
                 # loadF80le returns the double bits of a long double; when the rewritten Load is wider than the tmp
@@ -3070,6 +3064,7 @@ class AILSimplifier(Analysis):
         def _handle_Reinterpret(
             expr_idx: int, expr: Reinterpret, stmt_idx: int, stmt: Statement | None, block: Block | None
         ):
+            nonlocal any_update
             new_expr = AILBlockRewriter._handle_Reinterpret(walker, expr_idx, expr, stmt_idx, stmt, block)
             # After dirty rewriting, Reinterpret(I->F, Load) is a VEX artifact:
             # the dirty helper (e.g. loadF80le) returned I64 which VEX wrapped in
@@ -3083,7 +3078,7 @@ class AILSimplifier(Analysis):
                     and operand.to_type == Convert.TYPE_FP
                     and isinstance(operand.operand, Load)
                 ):
-                    _any_update.v = True
+                    any_update = True
                     return operand
             return new_expr
 
@@ -3096,12 +3091,15 @@ class AILSimplifier(Analysis):
             # rewrite the current version of the block: an earlier step of this round may have replaced it already,
             # and keying the result by the graph node is what the other steps expect
             block = self.blocks.get(node, node)
-            _any_update.v = False
+            any_update = False
             new_block = walker.walk(block)
-            if _any_update.v:
+            if any_update:
                 self.blocks[node] = new_block
                 updated = True
 
+        # The handlers refer to the walker.
+        walker.expr_handlers.clear()
+        walker.stmt_handlers.clear()
         return updated
 
     #
