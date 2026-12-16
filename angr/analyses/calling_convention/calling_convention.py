@@ -60,6 +60,7 @@ from angr.sim_type import (
     SimTypePointer,
     SimTypeReg,
     SimTypeShort,
+    cpp_decl_states_return_type,
     mangled_long_double_as_double,
     parse_cpp_file,
 )
@@ -224,7 +225,7 @@ class CallingConventionAnalysis(Analysis):
 
         assert self._function is not None
 
-        cpp_symbol_result: tuple[SimCC, SimTypeCppFunction, str | None] | None = None
+        cpp_symbol_result: tuple[SimCC, SimTypeFunction, str | None] | None = None
         demangled_name = self._function.demangled_name
         if demangled_name != self._function.name:
             r_demangled = self._analyze_demangled_name(demangled_name)
@@ -237,6 +238,11 @@ class CallingConventionAnalysis(Analysis):
                 # calling convention (such as Microsoft C++ symbols) remain authoritative.
                 demangled_cc, demangled_proto, demangled_libname = r_demangled
                 if isinstance(demangled_proto, SimTypeCppFunction) and demangled_proto.convention is None:
+                    cpp_symbol_result = demangled_cc, demangled_proto, demangled_libname
+                elif (self._function.is_simprocedure or self._function.is_plt) and not cpp_decl_states_return_type(
+                    demangled_name
+                ):
+                    # The return type is a placeholder, and there is no body that tells it. Call sites will.
                     cpp_symbol_result = demangled_cc, demangled_proto, demangled_libname
                 else:
                     self.cc, self.prototype, self.prototype_libname = r_demangled
@@ -303,14 +309,20 @@ class CallingConventionAnalysis(Analysis):
                     cc = cc_cls(self.project.arch) if cc_cls is not None else None
                     prototype = None
                     if callsite_facts:
-                        if self.prototype is None:
-                            proto = SimTypeFunction([], SimTypeBottom(label="void"))
-                        else:
+                        update_arguments = UpdateArgumentsOption.AlwaysUpdate
+                        if self.prototype is not None:
                             proto = self.prototype
+                        elif cpp_symbol_result is not None:
+                            # The name of a C++ function tells its arguments, and the call sites tell if it returns a
+                            # value
+                            proto = cpp_symbol_result[1].copy()
+                            update_arguments = UpdateArgumentsOption.DoNotUpdate
+                        else:
+                            proto = SimTypeFunction([], SimTypeBottom(label="void"))
                         prototype = self._adjust_prototype(
                             proto,
                             callsite_facts,
-                            update_arguments=UpdateArgumentsOption.AlwaysUpdate,
+                            update_arguments=update_arguments,
                         )
                         if prototype.args:
                             break
