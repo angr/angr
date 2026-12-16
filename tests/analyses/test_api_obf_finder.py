@@ -31,9 +31,8 @@ class TestAPIObfFinder(TestCase):
         proj.analyses.CompleteCallingConventions()
 
         # it will update kb.obfuscations; decompiler_kwargs must reach every internal Decompiler run so the
-        # finder does not overwrite malware-preset cache entries with default-preset ones (issue #8080)
-        for cache_key in list(proj.kb.decompilations.cached):
-            del proj.kb.decompilations.cached[cache_key]
+        # finder does not add default-preset cache entries next to malware-preset ones (issue #8080)
+        _ = proj.analyses.Decompiler(cfg.kb.functions[0x401530], cfg=cfg.model, preset="malware", fail_fast=True)
         finder = proj.analyses.APIObfuscationFinder(decompiler_kwargs={"preset": "malware"}, fail_fast=True)
         malware_passes = DECOMPILATION_PRESETS["malware"].get_optimization_passes(proj.arch, proj.simos.name)
         default_passes = DECOMPILATION_PRESETS["default"].get_optimization_passes(proj.arch, proj.simos.name)
@@ -102,6 +101,21 @@ class TestAPIObfFinder(TestCase):
             is None
         )
         assert not proj.kb.obfuscations.type3_deobfuscated_apis
+
+    def test_reserved_decompiler_kwargs_are_rejected(self):
+        # func, cfg, and fail_fast are set by the finder itself, so passing them
+        # through decompiler_kwargs would collide with its Decompiler calls
+        bin_path = os.path.join(binaries_base, "x86_64", "windows", "GetProcAddress.exe")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+
+        for reserved in ("func", "cfg", "fail_fast"):
+            with (
+                self.subTest(reserved=reserved),
+                self.assertRaisesRegex(
+                    TypeError, f"APIObfuscationFinder sets the Decompiler argument '{reserved}' itself"
+                ),
+            ):
+                proj.analyses.APIObfuscationFinder(decompiler_kwargs={reserved: None})
 
 
 if __name__ == "__main__":

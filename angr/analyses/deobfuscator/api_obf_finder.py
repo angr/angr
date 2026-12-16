@@ -105,6 +105,7 @@ class APIObfuscationFinder(Analysis):
         self,
         decompiler_options: list[tuple[DecompilationOption | str, Any]] | None = None,
         decompiler_kwargs: dict[str, Any] | None = None,
+        fail_fast: bool = False,
     ):
         """
         :param decompiler_options:  Options for the decompilations that the hash-lookup API deobfuscator runs. When
@@ -120,6 +121,7 @@ class APIObfuscationFinder(Analysis):
         self.type1_candidates = []
         self._decompiler_options = decompiler_options
         self._decompiler_kwargs = dict(decompiler_kwargs) if decompiler_kwargs else {}
+        self._fail_fast = fail_fast
         for reserved in ("func", "cfg", "fail_fast"):
             if reserved in self._decompiler_kwargs:
                 raise TypeError(f"APIObfuscationFinder sets the Decompiler argument {reserved!r} itself.")
