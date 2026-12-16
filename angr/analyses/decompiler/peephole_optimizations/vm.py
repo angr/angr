@@ -35,6 +35,7 @@ from .shifted_cmp_zero import ShiftedCmpZero
 from .sign_overflow_compare import ComplementCompare, OrderedOrEqual, SignOverflowCompare, SignOverflowCompareOfCopies
 from .tidy_stack_addr import TidyStackAddr
 from .vm_affine_cancel import AffineVVarCancel
+from .vm_and_of_copy import AndOfCopy
 from .vm_bit_mask import BitToMask, InnerMaskUnderMask, OrOfMasks
 from .vm_bit_test import BitMinusOneToITE, OneLiveBitZeroTest, ScaledBitTest, SingleBitZeroTest
 from .vm_bit_test_root import BitTestOfRootVariable
@@ -104,6 +105,7 @@ VM_PEEPHOLE_OPTS: list[Any] = [
     BitMinusOneToITE,
     OneLiveBitZeroTest,
     SignOverflowCompareOfCopies,
+    AndOfCopy,
     BitTestOfRootVariable,
     XorFromAndOr,
     XorAbsorb,
@@ -176,6 +178,7 @@ __all__ = (
     "VM_PEEPHOLE_OPTS",
     "AffineVVarCancel",
     "AndMaskPruning",
+    "AndOfCopy",
     "BinaryOpCanonicalization",
     "BitMinusOneToITE",
     "BitTestOfRootVariable",

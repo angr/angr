@@ -152,6 +152,7 @@ VM_PEEPHOLES = [
     "BitMinusOneToITE",
     "OneLiveBitZeroTest",
     "SignOverflowCompareOfCopies",
+    "AndOfCopy",
     "BitTestOfRootVariable",
     "XorFromAndOr",
     "XorAbsorb",
