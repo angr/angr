@@ -2707,6 +2707,7 @@ class Clinic(Analysis, Serializable):
             arg_vvars=arg_vvars,
             avoid_vvar_ids=preserve_vvar_ids,
             remove_dead_assignments=remove_dead_assignments,
+            keep_referenced_arg_copies=self.flavor != Flavors.GO_FLAVOR,
         )
         # cache the simplifier's RDA analysis
         self.reaching_definitions = simp._reaching_definitions

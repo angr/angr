@@ -346,6 +346,7 @@ class AILSimplifier(Analysis):
         avoid_vvar_ids: set[int] | None = None,
         secondary_stackvars: set[int] | None = None,
         remove_dead_assignments: bool | None = True,
+        keep_referenced_arg_copies: bool = False,
     ):
         self.func = func
         self.func_graph = func_graph
@@ -355,6 +356,8 @@ class AILSimplifier(Analysis):
         self._remove_dead_memdefs = remove_dead_memdefs
         self._stackarg_offset_manager = stackarg_offset_manager
         self._should_remove_dead_assignments = remove_dead_assignments
+        # a stack copy of an argument register whose address is taken is not replaced by the register
+        self._keep_referenced_arg_copies = keep_referenced_arg_copies
         self._unify_vars = unify_variables
         self._ail_manager = ail_manager
         self._gp = gp
@@ -1818,6 +1821,19 @@ class AILSimplifier(Analysis):
                     block = addr_and_idx_to_block[(use_loc.block_addr, use_loc.block_idx)]
                     stmt = block.statements[use_loc.stmt_idx]
                     if self._statement_uses_ref_vvar(stmt, to_replace.varid):
+                        to_replace_used_in_refs = True
+                        break
+            if (
+                def_eq_rel == DefEqRelation.DEF_IS_FUNCARG
+                and self._keep_referenced_arg_copies
+                and not (isinstance(replace_with, VirtualVariable) and replace_with.was_parameter)
+            ):
+                # A register does not have an address, so we keep a stack copy of an entry register when the address
+                # of the copy is taken
+                for use_def, (_, use_loc) in all_uses_with_def:
+                    assert use_loc.block_addr is not None and use_loc.stmt_idx is not None
+                    block = addr_and_idx_to_block[(use_loc.block_addr, use_loc.block_idx)]
+                    if self._statement_uses_ref_vvar(block.statements[use_loc.stmt_idx], use_def.atom.varid):
                         to_replace_used_in_refs = True
                         break
             if to_replace_used_in_refs:
