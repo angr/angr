@@ -1,6 +1,6 @@
 //! Direct libVEX lifting for CFGFast (`angr.rustylib.vexlift`).
 //!
-//! [`VexLifter::lift`] calls libpyvex's `vex_lift` on the loader's own backer buffers and reads the
+//! `VexLifter::lift` calls libpyvex's `vex_lift` on the loader's own backer buffers and reads the
 //! full `VEXLiftResult` into a compact, Rust-owned [`LiftSummary`]: everything CFGFast's main scan
 //! reads from a statement-less pyvex IRSB (size, jumpkind, next, instruction addresses, exits, data
 //! refs, const vals), without constructing pyvex IRSB / angr Block objects. The lifting policy
@@ -692,7 +692,7 @@ impl LifterCore {
         unsafe { summarize(r, insn_addr) }
     }
 
-    /// [`Self::lift_block`] plus [`mips32_gp_scan`] with `mips_gp` = ($gp offset, $t9 offset, function address).
+    /// [`Self::lift_block`] plus `mips32_gp_scan` with `mips_gp` = ($gp offset, $t9 offset, function address).
     pub fn lift_block_mips_gp(
         &self,
         addr: u64,
