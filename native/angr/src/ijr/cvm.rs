@@ -74,7 +74,7 @@ fn cvm_blocks(
             if !g.in_local_view(node) {
                 return Ok(Err("not_local"));
             }
-            for succ in g.local_successors(node)? {
+            for succ in g.local_view_successors(node)? {
                 let fake_ret = g.edge_kind(node, succ) == Some(EdgeKind::FakeReturn);
                 let new_level = if fake_ret { level } else { level + 1 };
                 if new_level <= 3 {
@@ -97,7 +97,7 @@ fn cvm_blocks(
             if !g.in_local_view(node) {
                 return Ok(Err("not_local"));
             }
-            new_preds.extend(g.local_predecessors(node)?);
+            new_preds.extend(g.local_view_predecessors(node)?);
         }
         preds = new_preds;
         if preds.is_empty() {

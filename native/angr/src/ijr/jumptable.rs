@@ -532,7 +532,7 @@ fn needs_block_local_bound(g: &FunctionGraph, fnode: u32) -> PyResult<bool> {
     }
     let mut succs: Vec<u32> = Vec::new();
     for &p in &preds {
-        for s in others(p, g.local_successors(p)?)? {
+        for s in others(p, g.local_view_successors(p)?)? {
             if !succs.contains(&s) {
                 succs.push(s);
             }
@@ -546,7 +546,7 @@ fn needs_block_local_bound(g: &FunctionGraph, fnode: u32) -> PyResult<bool> {
     };
     // the other successor must fall through to the jump block
     for _ in 0..g.number_of_nodes() {
-        let next = g.local_successors(n)?;
+        let next = g.local_view_successors(n)?;
         if next.len() != 1 {
             break;
         }
