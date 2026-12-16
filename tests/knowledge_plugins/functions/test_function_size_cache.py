@@ -127,7 +127,7 @@ class TestFunctionSizeCache(unittest.TestCase):
         fm = RecoveryFunctionManager(proj.kb)
         func = fm.function(addr=0x400580, create=True)
         assert func is not None
-        fm._add_node(0x400580, proj.factory.snippet(0x400580, size=4))
+        fm.add_node(0x400580, proj.factory.snippet(0x400580, size=4))
         assert fm.get_func_size(0x400580) == func.size == 4
         assert fm.get_func_cyclomatic_complexity(0x400580) == func.cyclomatic_complexity
         assert fm.get_func_size(0x12345) is None
