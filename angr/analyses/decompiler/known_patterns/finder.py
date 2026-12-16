@@ -1142,7 +1142,7 @@ class KnownPatternFinder(Analysis):
         def chase(varid: int) -> tuple[int, Expression] | None:
             if self._srda_model is None:
                 return None
-            defloc = self._srda_model.all_vvar_definitions.get(varid)
+            defloc = self._srda_model.get_vvar_def_loc(varid)
             if defloc is None or defloc.is_extern:
                 return None
             if (defloc.addr, defloc.block_idx) != (block.addr, block.idx):
@@ -1177,7 +1177,7 @@ class KnownPatternFinder(Analysis):
         """
         if _depth > self.MAX_REMOTE_CHASE_DEPTH or self._srda_model is None:
             return None
-        defloc = self._srda_model.all_vvar_definitions.get(varid)
+        defloc = self._srda_model.get_vvar_def_loc(varid)
         if defloc is None or defloc.is_extern:
             return None
         block = self._block_at((defloc.addr, defloc.block_idx))
@@ -1268,7 +1268,7 @@ class KnownPatternFinder(Analysis):
             return out
         if _depth > self.MAX_REMOTE_CHASE_DEPTH or self._srda_model is None:
             return None
-        defloc = self._srda_model.all_vvar_definitions.get(varid)
+        defloc = self._srda_model.get_vvar_def_loc(varid)
         if defloc is None or defloc.is_extern:
             return None
         block = self._block_at((defloc.addr, defloc.block_idx))
@@ -1331,7 +1331,7 @@ class KnownPatternFinder(Analysis):
         if _depth > self.MAX_REMOTE_CHASE_DEPTH or self._srda_model is None:
             return None
 
-        defloc = self._srda_model.all_vvar_definitions.get(varid)
+        defloc = self._srda_model.get_vvar_def_loc(varid)
         if defloc is None or defloc.is_extern:
             return None
         block = self._block_at((defloc.addr, defloc.block_idx))
@@ -1384,7 +1384,7 @@ class KnownPatternFinder(Analysis):
 
     def _all_uses_within(self, varid: int, block: Block, stmt_idxs: set[int] | frozenset[int]) -> bool:
         assert self._srda_model is not None
-        for _, loc in self._srda_model.all_vvar_uses.get(varid, []):
+        for loc in self._srda_model.get_vvar_use_locs(varid):
             if loc.is_extern:
                 return False
             if (loc.addr, loc.block_idx) != (block.addr, block.idx) or loc.stmt_idx not in stmt_idxs:
