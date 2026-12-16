@@ -572,7 +572,7 @@ pub fn run_fcp(
                     kind,
                     addr,
                     size,
-                    preds: g.local_predecessors(n)?,
+                    preds: g.local_view_predecessors(n)?,
                     callee,
                 },
             );

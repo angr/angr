@@ -983,13 +983,13 @@ impl FunctionGraph {
     }
 
     /// Local successors in `Function.graph.successors()` order.
-    pub fn local_successors(&self, idx: u32) -> PyResult<Vec<u32>> {
+    pub fn local_view_successors(&self, idx: u32) -> PyResult<Vec<u32>> {
         self.node_ref(idx)?;
         Ok(self.local_succs(idx).collect())
     }
 
     /// Local predecessors in `Function.graph.predecessors()` order (the view adds edges by source id).
-    pub fn local_predecessors(&self, idx: u32) -> PyResult<Vec<u32>> {
+    pub fn local_view_predecessors(&self, idx: u32) -> PyResult<Vec<u32>> {
         self.node_ref(idx)?;
         let mut preds: Vec<u32> = self.in_adj[idx as usize]
             .iter()
