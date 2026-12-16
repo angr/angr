@@ -130,7 +130,7 @@ class SootFunction(Function):
 
         self._info = FunctionInfo(self)
         self._dirty = False
-        self.tags = ()  # store function tags. can be set manually by performing CodeTagging analysis.
+        self._tags = ()  # store function tags. can be set manually by performing CodeTagging analysis.
 
     def normalize(self):
         # The Shimple CFG is already normalized.
