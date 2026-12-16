@@ -70,20 +70,21 @@ class TestStructMemberAccess(unittest.TestCase):
         assert ".b.b = 3" in text
 
     @staticmethod
-    def _decompile_shellcode_dec(code: bytes, *callee_addrs: int):
-        # we decompile the callees first so that the caller at 0x400000 sees their prototypes
-        proj = angr.load_shellcode(code, arch="amd64", load_address=0x400000)
-        cfg = proj.analyses.CFGFast(normalize=True, function_starts=[0x400000, *callee_addrs])
+    def _decompile_dec(func_name: str, *callee_names: str):
+        # we decompile the callees first so that the caller sees their prototypes
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "stack_composite_leading_member")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
         proj.analyses.CompleteCallingConventions(recover_variables=False)
-        for addr in callee_addrs:
-            proj.analyses.Decompiler(addr, cfg=cfg.model, fail_fast=True)
-        dec = proj.analyses.Decompiler(0x400000, cfg=cfg.model, fail_fast=True)
+        for name in callee_names:
+            proj.analyses.Decompiler(proj.kb.functions[name], cfg=cfg.model, fail_fast=True)
+        dec = proj.analyses.Decompiler(proj.kb.functions[func_name], cfg=cfg.model, fail_fast=True)
         assert dec.codegen is not None and dec.codegen.text is not None
         print_decompilation_result(dec)
         return proj, dec
 
-    def _decompile_shellcode(self, code: bytes, *callee_addrs: int) -> str:
-        return self._decompile_shellcode_dec(code, *callee_addrs)[1].codegen.text
+    def _decompile(self, func_name: str, *callee_names: str) -> str:
+        return self._decompile_dec(func_name, *callee_names)[1].codegen.text
 
     @staticmethod
     def _store_of_typed_zero(proj, dec, ty) -> str:
@@ -99,17 +100,8 @@ class TestStructMemberAccess(unittest.TestCase):
         return dec.codegen._handle_Stmt_Assignment(typed).c_repr().strip()
 
     def test_read_leading_member_of_stack_struct(self):
-        # caller:
-        #   push rbx; sub rsp, 0x20; mov rsi, rdi; mov rdi, rsp; call callee
-        #   mov rax, [rsp]; mov ebx, [rax+4]; xor esi, esi; mov rdi, rsp; call callee
-        #   mov eax, ebx; add rsp, 0x20; pop rbx; ret
-        # callee:
-        #   mov [rdi], rsi; mov dword ptr [rdi+8], 1; mov byte ptr [rdi+0xc], 2; ret
-        code = bytes.fromhex(
-            "534883ec204889fe4889e7e819000000488b04248b580431f64889e7e80800000089d84883c4205bc3"
-            "488937c7470801000000c6470c02c3"
-        )
-        text = self._decompile_shellcode(code, 0x400029)
+        # the function loads a pointer from the start of a stack struct and reads 4 bytes through the pointer
+        text = self._decompile("read_pointer_in_stack_struct", "init_record")
         m = re.search(r"^\s+st_\w+ (v\d+);", text, re.MULTILINE)
         assert m is not None, text
         var = m.group(1)
@@ -118,12 +110,8 @@ class TestStructMemberAccess(unittest.TestCase):
         assert re.search(rf"\)\s*{var}\b(?!\.)", text) is None, text
 
     def test_read_leading_element_of_stack_array(self):
-        # caller:
-        #   sub rsp, 0x28; mov rdi, rsp; call callee; mov rax, [rsp]; mov eax, [rax+4]; add rsp, 0x28; ret
-        # callee:
-        #   mov rax, [rdi+8]; add rax, [rdi+0x18]; ret
-        code = bytes.fromhex("4883ec284889e7e80c000000488b04248b40044883c428c3488b470848034718c3")
-        text = self._decompile_shellcode(code, 0x400018)
+        # the function loads a pointer from the start of a stack array and reads 4 bytes through the pointer
+        text = self._decompile("read_pointer_in_stack_array", "sum_elements")
         m = re.search(r"^\s+unsigned long long (v\d+)\[\d+\];", text, re.MULTILINE)
         assert m is not None, text
         var = m.group(1)
@@ -131,13 +119,8 @@ class TestStructMemberAccess(unittest.TestCase):
         assert re.search(rf"\((\*{var}|{var}\[0\]) \+ 4\)", text) is not None, text
 
     def test_write_leading_element_of_stack_array(self):
-        # caller:
-        #   push rbx; sub rsp, 0x20; mov rbx, rdi; mov rdi, rsp; call callee
-        #   mov [rsp], rbx; mov rdi, rsp; call callee; add rsp, 0x20; pop rbx; ret
-        # callee:
-        #   mov rax, [rdi+8]; add rax, [rdi+0x18]; ret
-        code = bytes.fromhex("534883ec204889fb4889e7e81200000048891c244889e7e8060000004883c4205bc3488b470848034718c3")
-        text = self._decompile_shellcode(code, 0x400022)
+        # the function stores its argument at the start of a stack array
+        text = self._decompile("write_stack_array_element", "sum_elements")
         m = re.search(r"^\s+unsigned long long (v\d+)\[\d+\];", text, re.MULTILINE)
         assert m is not None, text
         var = m.group(1)
@@ -146,17 +129,8 @@ class TestStructMemberAccess(unittest.TestCase):
         assert re.search(rf"^\s+{var} = ", text, re.MULTILINE) is None, text
 
     def test_read_stack_array_of_the_same_size(self):
-        # caller:
-        #   push rbx; sub rsp, 0x10; mov rbx, rdi; lea rdi, [rsp+8]; call callee
-        #   mov rax, [rsp+8]; mov [rsp+8], rbx; mov rbx, rax; lea rdi, [rsp+8]; call callee
-        #   mov rax, rbx; add rsp, 0x10; pop rbx; ret
-        # callee:
-        #   mov dword ptr [rdi], 1; mov dword ptr [rdi+4], 2; ret
-        code = bytes.fromhex(
-            "534883ec104889fb488d7c2408e820000000488b44240848895c24084889c3488d7c2408e8090000004889d84883c4105bc3"
-            "c70701000000c7470402000000c3"
-        )
-        text = self._decompile_shellcode(code, 0x400032)
+        # the function returns the 8 bytes of a stack array of two 4-byte elements
+        text = self._decompile("read_whole_stack_array", "init_int_pair")
         m = re.search(r"^\s+unsigned int (v\d+)\[2\];", text, re.MULTILINE)
         assert m is not None, text
         var = m.group(1)
@@ -164,16 +138,8 @@ class TestStructMemberAccess(unittest.TestCase):
         assert re.search(rf"return \*\(\w+ \*\){var};", text) is not None, text
 
     def test_write_stack_array_of_the_same_size(self):
-        # caller:
-        #   push rbx; sub rsp, 0x10; lea rdi, [rsp+8]; call callee; mov qword ptr [rsp+8], 0
-        #   lea rdi, [rsp+8]; call callee; add rsp, 0x10; pop rbx; ret
-        # callee:
-        #   mov dword ptr [rdi], 1; mov dword ptr [rdi+4], 2; ret
-        code = bytes.fromhex(
-            "534883ec10488d7c2408e81900000048c744240800000000488d7c2408e8060000004883c4105bc3"
-            "c70701000000c7470402000000c3"
-        )
-        proj, dec = self._decompile_shellcode_dec(code, 0x400028)
+        # the function stores an 8-byte zero to a stack array of two 4-byte elements
+        proj, dec = self._decompile_dec("zero_whole_stack_array", "init_int_pair")
         text = dec.codegen.text
         m = re.search(r"^\s+unsigned int (v\d+)\[2\];", text, re.MULTILINE)
         assert m is not None, text
@@ -183,30 +149,17 @@ class TestStructMemberAccess(unittest.TestCase):
         typed = self._store_of_typed_zero(proj, dec, SimTypeArray(SimTypeInt(signed=False), 2))
         assert re.fullmatch(rf"\*\(\w+ \*\){var} = 0;", typed) is not None, typed
 
-    # caller:
-    #   sub rsp, 0x28; mov rsi, rdi; mov rdi, rsp; call callee; mov <size> ptr [rsp], 0
-    #   xor esi, esi; mov rdi, rsp; call callee; add rsp, 0x28; ret
-    # callee:
-    #   mov [rdi], rsi; mov dword ptr [rdi+8], 1; mov byte ptr [rdi+0xc], 2; ret
-    STRUCT_WRITE_CALLEE = "488937c7470801000000c6470c02c3"
-
     def test_write_leading_member_of_stack_struct_composite_constant(self):
-        # mov qword ptr [rsp], 0
-        code = bytes.fromhex(
-            "4883ec284889fe4889e7e81700000048c704240000000031f64889e7e8050000004883c428c3" + self.STRUCT_WRITE_CALLEE
-        )
-        proj, dec = self._decompile_shellcode_dec(code, 0x400026)
+        # the function stores an 8-byte zero to the 8-byte leading member of a stack struct
+        proj, dec = self._decompile_dec("zero_stack_struct_member", "init_record")
         # a constant typed as a struct of the size of the store is still an integer
         pair = SimStruct({"x": SimTypeInt(), "y": SimTypeInt()}, name="P")
         typed = self._store_of_typed_zero(proj, dec, pair)
         assert re.fullmatch(r"v\d+\.field_0 = 0;", typed) is not None, typed
 
     def test_write_leading_member_of_stack_struct_narrow(self):
-        # mov byte ptr [rsp], 0
-        code = bytes.fromhex(
-            "4883ec284889fe4889e7e813000000c604240031f64889e7e8050000004883c428c3" + self.STRUCT_WRITE_CALLEE
-        )
-        proj, dec = self._decompile_shellcode_dec(code, 0x400022)
+        # the function stores a 1-byte zero to the 8-byte leading member of a stack struct
+        proj, dec = self._decompile_dec("zero_stack_struct_byte", "init_record")
         assert re.search(r"^\s+\*\(char \*\)&v\d+\.field_0 = 0;", dec.codegen.text, re.MULTILINE) is not None
         # one byte is written when the constant is typed as a struct of another size
         pair = SimStruct({"x": SimTypeInt(), "y": SimTypeInt()}, name="P")
@@ -214,16 +167,8 @@ class TestStructMemberAccess(unittest.TestCase):
         assert re.fullmatch(r"\*\(uint8_t \*\)&v\d+\.field_0 = 0;", typed) is not None, typed
 
     def test_write_leading_member_of_stack_struct_struct_source(self):
-        # caller:
-        #   push rbx; sub rsp, 0x20; mov rbx, rdi; mov rdi, rsp; call callee; mov [rsp], rbx
-        #   mov rdi, rsp; call callee; add rsp, 0x20; pop rbx; ret
-        # callee:
-        #   mov dword ptr [rdi], 1; mov dword ptr [rdi+4], 2; mov qword ptr [rdi+8], 3; mov byte ptr [rdi+0x10], 4; ret
-        code = bytes.fromhex(
-            "534883ec204889fb4889e7e81200000048891c244889e7e8060000004883c4205bc3"
-            "c70701000000c747040200000048c7470803000000c6471004c3"
-        )
-        proj, dec = self._decompile_shellcode_dec(code, 0x400022)
+        # the function stores its 8-byte argument over the two 4-byte leading members of a stack struct
+        proj, dec = self._decompile_dec("write_two_stack_struct_members", "init_wide_record")
         stmt = next(
             stmt
             for block in dec.clinic.graph.nodes
@@ -235,15 +180,14 @@ class TestStructMemberAccess(unittest.TestCase):
         codegen = dec.codegen
         pair = SimStruct({"x": SimTypeInt(), "y": SimTypeInt()}, name="P").with_arch(proj.arch)
         src_var = codegen._variable_map.variable(stmt.src)
-        proj.kb.dec_variables[0x400000].set_variable_type(src_var, pair)
+        proj.kb.dec_variables[codegen._func.addr].set_variable_type(src_var, pair)
         codegen.ailexpr2cnode.clear()
         text = codegen._handle_Stmt_Assignment(stmt).c_repr().strip()
         assert re.match(r"\*\(struct P \*\)&v\d+\.field_0 = ", text) is not None, text
 
     def test_leading_member_only_at_variable_base(self):
-        # the caller of test_read_leading_element_of_stack_array
-        code = bytes.fromhex("4883ec284889e7e80c000000488b04248b40044883c428c3488b470848034718c3")
-        _, dec = self._decompile_shellcode_dec(code, 0x400018)
+        # the function loads a pointer from the start of a stack array and reads 4 bytes through the pointer
+        _, dec = self._decompile_dec("read_pointer_in_stack_array", "sum_elements")
         ret = next(
             stmt
             for block in dec.clinic.graph.nodes
@@ -303,18 +247,8 @@ class TestStructMemberAccess(unittest.TestCase):
         assert re.search(r"\(\w+\[\d+\]\)", text) is None, text
 
     def test_extract_from_dereferenced_leading_member(self):
-        # caller:
-        #   push rbx; push rbp; sub rsp, 0x28; mov rdi, rsp; call callee; mov rbx, [rsp]; mov ebp, [rsp]
-        #   mov rdi, rsp; call callee; mov edi, ebp; call sink; add rax, rbx; add rsp, 0x28; pop rbp; pop rbx; ret
-        # callee:
-        #   mov dword ptr [rdi+0x10], 1; mov byte ptr [rdi+0x14], 2; ret
-        # sink:
-        #   lea eax, [rdi+1]; ret
-        code = bytes.fromhex(
-            "53554883ec284889e7e820000000488b1c248b2c244889e7e81100000089efe8160000004801d84883c4285d5bc3"
-            "c7471001000000c6471402c38d4701c3"
-        )
-        text = self._decompile_shellcode(code, 0x40002E, 0x40003A)
+        # the function reads the leading 8 bytes and the leading 4 bytes of a stack struct with 16 bytes of padding
+        text = self._decompile("read_stack_struct_padding", "init_record_tail", "add_one")
         m = re.search(r"^\s+st_\w+ (v\d+);", text, re.MULTILINE)
         assert m is not None, text
         var = m.group(1)
@@ -323,15 +257,8 @@ class TestStructMemberAccess(unittest.TestCase):
         assert "&*" not in text, text
 
     def test_extract_beyond_leading_array_member(self):
-        # caller:
-        #   push rbx; sub rsp, 0x20; mov rdi, rsp; call callee; mov ebx, [rsp]; shr ebx, 16
-        #   mov rdi, rsp; call callee; movzx eax, bl; add rsp, 0x20; pop rbx; ret
-        # callee:
-        #   mov byte ptr [rdi+2], 1; mov dword ptr [rdi+4], 2; ret
-        code = bytes.fromhex(
-            "534883ec204889e7e8170000008b1c24c1eb104889e7e8090000000fb6c34883c4205bc3c6470201c7470402000000c3"
-        )
-        _, dec = self._decompile_shellcode_dec(code, 0x400024)
+        # the function reads the leading 4 bytes of a stack struct with 2 bytes of padding and returns the third byte
+        _, dec = self._decompile_dec("read_byte_past_stack_struct_padding", "init_padded_record")
         text = dec.codegen.text
         assert re.search(r"^\s+char padding_0\[2\];", text, re.MULTILINE) is not None, text
         ret = next(
