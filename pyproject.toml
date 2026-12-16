@@ -108,7 +108,7 @@ exclude = ["tests*"]
 namespaces = true
 
 [tool.setuptools.package-data]
-angr = ["py.typed", "unicornlib.*", "rustylib.*", "**/*.pyi"]
+angr = ["py.typed", "unicornlib.*", "rustylib.*", "**/*.pyi", "pcode/processors/**/*"]
 
 [tool.setuptools.dynamic]
 version = { attr = "angr.__version__" }

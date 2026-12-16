@@ -48,7 +48,9 @@ repos:
     rev: v6.0.0
     hooks:
     -   id: mixed-line-ending
+        exclude: ^angr/pcode/processors/
     -   id: trailing-whitespace
+        exclude: ^angr/pcode/processors/
 
 -   repo: https://github.com/dannysepler/rm_unneeded_f_str
     rev: v0.2.0

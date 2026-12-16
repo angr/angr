@@ -8,13 +8,12 @@ import functools
 import struct
 import unittest
 
-from angr.analyses.unpacker.emulation.icicle_environment import PROCESSORS_DIR
+from angr.analyses.unpacker.emulation.icicle_environment import create_vm
 from angr.rustylib import winemu
 from angr.rustylib.winemu import WinVm
 
 from . import icicle_op_vectors as vectors
 from .icicle_op_vectors import CODE, DATA, DSIZE, P_OFF, Q_OFF
-from .samples import needs_sleigh_fixes
 
 GPR64 = ("rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15")
 GPR32 = ("eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi")
@@ -23,7 +22,7 @@ State = tuple[list[int], int, list[int], bytes]
 
 @functools.cache
 def _vm(is_64bit: bool, jit: bool) -> WinVm:
-    vm = WinVm(is_64bit, PROCESSORS_DIR, jit)
+    vm = create_vm(is_64bit, jit)
     # We compile each block on first use, so that the tests cover the path from the JIT to the helpers.
     vm.jit_threshold = 0
     vm.mem_map(CODE, 0x1000, 7)
@@ -88,14 +87,12 @@ class TestOpVectors(unittest.TestCase):
                 results = [_execute(vm, bytes.fromhex(code), state) for state in states]
                 assert vectors.digest(results, mask[0] if mask else 0x8D5) == expected, (code, is_64bit, jit)
 
-    @needs_sleigh_fixes
     def test_sse2(self):
         self._check(vectors.SSE2)
 
     def test_ssse3(self):
         self._check(vectors.SSSE3)
 
-    @needs_sleigh_fixes
     def test_sse41(self):
         self._check(vectors.SSE41)
 
@@ -105,18 +102,15 @@ class TestOpVectors(unittest.TestCase):
     def test_crypto(self):
         self._check(vectors.CRYPTO)
 
-    @needs_sleigh_fixes
     def test_x87(self):
         self._check(vectors.X87)
 
     def test_bmi(self):
         self._check(vectors.BMI)
 
-    @needs_sleigh_fixes
     def test_bit_scans(self):
         self._check(vectors.BITSCAN)
 
-    @needs_sleigh_fixes
     def test_multiply_flags(self):
         self._check(vectors.MULTIPLY)
 
@@ -143,7 +137,6 @@ class TestSse(unittest.TestCase):
             vm.run(10)
             assert vm.reg_read("eax") == expected
 
-    @needs_sleigh_fixes
     def test_movdq2q(self):
         # movdq2q mm3, xmm6; movq [edi], mm3; emms
         # movdq2q must read the low half of the XMM register that the r/m field names.
@@ -185,7 +178,6 @@ class TestProcessorState(unittest.TestCase):
         assert struct.unpack("<Q", vm.mem_read(DATA + Q_OFF + 512, 8))[0] == 3
         assert (vm.reg_read("eax"), vm.reg_read("edx")) == (3, 0)
 
-    @needs_sleigh_fixes
     def test_extended_precision_operands(self):
         # fld tbyte [esi]; fstp qword [edi]; fld qword [edi]; fstp tbyte [edi + 16]
         vm = _vm(False, False)
@@ -200,7 +192,6 @@ class TestProcessorState(unittest.TestCase):
         # The 80-bit value that we store back only has the 53 significant bits of the double.
         assert vm.mem_read(DATA + Q_OFF + 16, 10) == bytes.fromhex("00c06821a2da0fc90040")
 
-    @needs_sleigh_fixes
     def test_exact_64_bit_integers(self):
         # Values that a double cannot hold must survive fild and fistp, register moves, an 80-bit store and reload,
         # and BCD.
@@ -246,7 +237,6 @@ class TestProcessorState(unittest.TestCase):
         vm.run(100)
         assert vm.mem_read(DATA + Q_OFF, 8) == struct.pack("<Q", 1 << 63)
 
-    @needs_sleigh_fixes
     def test_small_instructions(self):
         # rdtscp; clflush [esi]; rdrand eax; pushfd. rdrand must set CF.
         vm = _run("0f01f9 0fae3e 0fc7f0 9c", ecx=5)
@@ -331,7 +321,6 @@ class TestInventory(unittest.TestCase):
         "from_bcd",
     ]
 
-    @needs_sleigh_fixes
     def test_user_ops(self):
         for is_64bit in (False, True):
             handled = dict(_vm(is_64bit, False).user_ops())
@@ -358,7 +347,6 @@ class TestInventory(unittest.TestCase):
 
 
 class TestDoubleShifts(unittest.TestCase):
-    @needs_sleigh_fixes
     def test_16_bit_counts_above_16(self):
         # On Intel processors and on QEMU, `shld bx, dx, 20` and `shrd bx, dx, 20` shift the 48-bit value bx:dx:bx.
         for jit in (False, True):
@@ -376,7 +364,6 @@ class TestDoubleShifts(unittest.TestCase):
 
 
 class TestBitScans(unittest.TestCase):
-    @needs_sleigh_fixes
     def test_zero_source_keeps_destination(self):
         for jit in (False, True):
             for code in ("0fbcc3", "0fbdc3", "660fbcc3", "660fbdc3", "480fbcc3", "480fbdc3"):
@@ -395,7 +382,7 @@ class TestBitScans(unittest.TestCase):
 
 class TestMemory(unittest.TestCase):
     def test_untouched_pages_are_mapped(self):
-        vm = WinVm(False, PROCESSORS_DIR, False)
+        vm = create_vm(False, False)
         vm.mem_map(0x600000, 0x2000, 5)
         assert vm.mem_perm(0x600000) == 5
         assert vm.mem_perm(0x601FFF) == 5
@@ -406,7 +393,7 @@ class TestMemory(unittest.TestCase):
     def test_write_after_failed_lift(self):
         # An instruction that does not decode leaves the page marked as code without a block. A write to the page must
         # still succeed.
-        vm = WinVm(False, PROCESSORS_DIR, False)
+        vm = create_vm(False, False)
         vm.mem_map(CODE, 0x1000, 7)
         vm.mem_write(CODE, bytes.fromhex("0f0b"))
         vm.pc = CODE
