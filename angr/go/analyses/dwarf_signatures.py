@@ -322,6 +322,7 @@ class _GoDwarfReader:
             if name is None:
                 return
         params: list[_RawParam] = []
+        result_names: set[str] = set()
         for pdie in param_dies:
             src = pdie
             pattrs = pdie.attributes
@@ -331,10 +332,18 @@ class _GoDwarfReader:
                     src = origin
                     pattrs = {**origin.attributes, **pattrs}
             vp = pattrs.get("DW_AT_variable_parameter")
+            is_result = bool(vp.value) if vp is not None else False
+            pname = _name(pattrs)
+            if is_result and pname is not None and pname != "_":
+                # Go's compiler can list a result twice, with the same name and type (some go1.18.10 to go1.26.5
+                # binaries do), and Go gives no two results the same name except `_`
+                if pname in result_names:
+                    continue
+                result_names.add(pname)
             params.append(
                 _RawParam(
-                    _name(pattrs) or f"p{len(params)}",
-                    bool(vp.value) if vp is not None else False,
+                    pname or f"p{len(params)}",
+                    is_result,
                     _ref_target(src, pattrs.get("DW_AT_type")),
                 )
             )
