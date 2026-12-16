@@ -4504,10 +4504,11 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         :return: None
         """
 
-        if irsb.data_refs:
+        if irsb.data_refs is not None:
+            # pyvex has collected data refs for us
             self._process_irsb_data_refs(irsb.addr, irsb.data_refs)
         elif irsb.statements:
-            # for each statement, collect all constants that are referenced or used.
+            # no data refs collected by pyvex, so we fall back to scanning the statements ourselves
             self._collect_data_references_by_scanning_stmts(irsb, irsb_addr)
 
     def _process_irsb_data_refs(self, irsb_addr, data_refs):
@@ -4637,6 +4638,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             """
             if type(data_) is pyvex.expr.Const:  # pylint: disable=unidiomatic-typecheck
                 val = data_.con.value
+                if not isinstance(val, int):
+                    # a floating-point immediate (e.g. VFP "vcmp s0, #0") is not an address
+                    return
             elif type(data_) is int:
                 val = data_
             else:
