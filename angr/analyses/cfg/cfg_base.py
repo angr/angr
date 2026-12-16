@@ -44,6 +44,7 @@ from angr.errors import (
 )
 from angr.knowledge_plugins.cfg import CFGENode, CFGModel, CFGNode, IndirectJump  # pylint:disable=unused-import
 from angr.knowledge_plugins.cfg.spilling_cfg import block_key_to_addr, block_key_to_size, get_block_key
+from angr.knowledge_plugins.functions.function import Function
 from angr.knowledge_plugins.functions.function_manager import FunctionManager
 from angr.procedures.procedure_dict import SIM_PROCEDURES
 from angr.procedures.stubs.UnresolvableJumpTarget import UnresolvableJumpTarget
@@ -1467,6 +1468,7 @@ class CFGBase(Analysis):
                         block_id=n.block_id,
                         instruction_addrs=instruction_addrs,
                         thumb=n.thumb,
+                        uses_x87_stack=n.uses_x87_stack,
                     )
                 elif self.tag == "CFGEmulated":
                     new_node = CFGENode(
@@ -1799,6 +1801,7 @@ class CFGBase(Analysis):
                 kf_meta = tmp_functions.get_by_addr(func_addr, meta_only=True)
                 func.is_plt = kf_meta.is_plt
                 func.info = kf_meta.info.copy(func)
+                self._clear_function_x87_info(func)
                 if kf_meta.returning:
                     func.returning = True
             blockaddr_to_funcaddr[func_addr] = func_addr
@@ -1904,9 +1907,36 @@ class CFGBase(Analysis):
             del self.kb.functions[addr]
 
         # Update CFGNode.function_address
+        tracks_x87 = "ftop" in self.project.arch.registers
+        x87_funcs: dict[int, bool] = {}
         for node in self._nodes.values():
             if node.addr in blockaddr_to_funcaddr:
-                node.function_address = blockaddr_to_funcaddr[node.addr]
+                func_addr = blockaddr_to_funcaddr[node.addr]
+                node.function_address = func_addr
+                if tracks_x87:
+                    x87_funcs[func_addr] = x87_funcs.get(func_addr, False) or node.uses_x87_stack is not False
+        for func_addr, uses_x87_stack in x87_funcs.items():
+            if self.kb.functions.contains_addr(func_addr):
+                self.kb.functions.get_by_addr(func_addr).info["uses_x87_stack"] = uses_x87_stack
+
+    @staticmethod
+    def _clear_function_x87_info(func: Function) -> None:
+        func.info.pop("uses_x87_stack", None)
+        func.info.pop("x87_ret_ftops", None)
+
+    def _function_add_x87_node(self, func_addr: int, cfg_node: CFGNode) -> None:
+        """
+        Update `uses_x87_stack` in the info of a function with a node of the function. It is True when a block of the
+        function reads or updates the x87 register stack, or when we do not know whether a block does.
+        """
+        if "ftop" not in self.project.arch.registers or not self.kb.functions.contains_addr(func_addr):
+            return
+        info = self.kb.functions.get_by_addr(func_addr).info
+        if cfg_node.uses_x87_stack is not False:
+            if info.get("uses_x87_stack") is not True:
+                info["uses_x87_stack"] = True
+        elif "uses_x87_stack" not in info:
+            info["uses_x87_stack"] = False
 
     def _remove_dummy_plt_stubs(self, functions):
         def _is_function_a_plt_stub(arch_, func):
@@ -2399,6 +2429,7 @@ class CFGBase(Analysis):
                 kf_meta = known_functions.get_by_addr(addr, meta_only=True)
                 f.is_plt = kf_meta.is_plt
                 f.info = kf_meta.info.copy(f)
+                self._clear_function_x87_info(f)
                 if kf_meta.returning:
                     f.returning = True
                     function_is_returning = True

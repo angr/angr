@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import pickle
 import unittest
 from types import SimpleNamespace
 from typing import Any
@@ -15,6 +16,7 @@ import pyvex
 import angr
 from angr.calling_conventions import SimCCCdecl
 from angr.codenode import BlockNode
+from angr.knowledge_plugins.cfg import CFGNode
 from angr.sim_type import SimTypeDouble, SimTypeFunction, SimTypeInt
 from angr.utils.x87 import MAX_INTERPROCEDURAL_DEPTH, X87StackModel, X87Tracker
 from tests.common import bin_location
@@ -113,7 +115,7 @@ def _fake_project(calls: dict[int, list[int]], x87_returns: tuple[int, ...] = ()
             self.is_simprocedure = False
             self.is_plt = False
 
-        def local_successors(self):
+        def all_local_successors(self):
             return {node: [succ] for node, succ in zip(self.nodes, self.nodes[1:], strict=False)}
 
         def transition_out_edges(self, node):  # pylint: disable=unused-argument
@@ -202,12 +204,12 @@ class TestX87StackModel(unittest.TestCase):
         proj.analyses.CFGFast(normalize=True)
         funcs = [f for f in proj.kb.functions.values() if not f.is_plt and not f.is_simprocedure and f.block_addrs_set]
 
-        # the x87 stack model walks each function with `local_successors` and `transition_out_edges`
+        # the x87 stack model walks each function with `all_local_successors` and `transition_out_edges`
         scanned = 0
         for func in funcs:
             nodes = list(func.transition_graph.nodes())
             func.clear_cache()
-            successors = func.local_successors()
+            successors = func.all_local_successors()
             out_edges = {node: func.transition_out_edges(node) for node in nodes}
             assert not func.has_cached_transition_graphs
             assert {n: list(func.graph.successors(n)) for n in func.graph if func.graph.out_degree(n)} == successors
@@ -382,6 +384,40 @@ class TestUsesX87Stack(unittest.TestCase):
         assert funcs["main"].info["uses_x87_stack"] is True
         assert funcs["_start"].info["uses_x87_stack"] is False
         assert funcs["__libc_csu_init"].info["uses_x87_stack"] is False
+
+    def test_cfg_nodes_keep_the_flag(self):
+        proj = angr.Project(os.path.join(test_location, "i386", "manyfloatsum"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        nodes = [n for n in cfg.model.nodes() if n.function_address == proj.kb.functions["sum_floats"].addr]
+        assert any(n.uses_x87_stack is True for n in nodes)
+        assert all(n.uses_x87_stack is False for n in cfg.model.nodes() if n.function_address == proj.entry)
+        for node in nodes:
+            assert CFGNode.parse_from_cmessage(node.serialize_to_cmessage()).uses_x87_stack is node.uses_x87_stack
+            assert pickle.loads(pickle.dumps(node)).uses_x87_stack is node.uses_x87_stack
+            assert node.copy().uses_x87_stack is node.uses_x87_stack
+
+    def test_adding_a_node_updates_the_function(self):
+        proj = angr.Project(os.path.join(test_location, "i386", "manyfloatsum"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        funcs = proj.kb.functions
+        start = funcs["_start"]
+        x87_node = next(n for n in cfg.model.nodes() if n.uses_x87_stack is True)
+        other_node = next(n for n in cfg.model.nodes() if n.uses_x87_stack is False)
+
+        del start.info["uses_x87_stack"]
+        cfg._function_add_x87_node(start.addr, other_node)
+        assert start.info["uses_x87_stack"] is False
+        cfg._function_add_x87_node(start.addr, x87_node)
+        assert start.info["uses_x87_stack"] is True
+        cfg._function_add_x87_node(start.addr, other_node)
+        assert start.info["uses_x87_stack"] is True
+
+        # a node that does not know whether it uses the x87 register stack counts as a node that does
+        unknown_node = other_node.copy()
+        unknown_node.uses_x87_stack = None
+        csu_init = funcs["__libc_csu_init"]
+        cfg._function_add_x87_node(csu_init.addr, unknown_node)
+        assert csu_init.info["uses_x87_stack"] is True
 
     def test_cfgfast_skips_other_architectures(self):
         proj = angr.Project(os.path.join(test_location, "armel", "fauxware"), auto_load_libs=False)
