@@ -3423,10 +3423,15 @@ class Clinic(Analysis, Serializable):
             return
 
         existing_proto = self.function.get_prototype(self.flavor)
+        # the arguments may be declared while the return type is a guess
+        args_declared = existing_proto is not None and self.function.is_prototype_args_groundtruth_for(self.flavor)
 
         variables = self.kb.dec_variables[self.function.addr]
         func_args: list[SimType] = []
         for idx, arg in enumerate(arg_list):
+            if args_declared and existing_proto is not None and idx < len(existing_proto.args):
+                func_args.append(existing_proto.args[idx])
+                continue
             func_arg = None
             arg_ty = variables.get_variable_type(arg)
             if arg_ty is not None and not type_fits_variable(arg_ty, arg, self.project.arch):
@@ -3473,7 +3478,7 @@ class Clinic(Analysis, Serializable):
         # the CC sees two separate int args instead of one double.  Merge adjacent
         # 4-byte int stack args into doubles when they are passed together to
         # callees expecting double parameters.
-        if self.project.arch.name == "X86":
+        if self.project.arch.name == "X86" and not args_declared:
             func_args, arg_list = self._merge_adjacent_stack_args_to_doubles(func_args, arg_list)
 
         returnty = variables.get_variable_type(self.func_ret_var)
@@ -3805,7 +3810,7 @@ class Clinic(Analysis, Serializable):
                     # decompiler's own earlier guess back would freeze it across re-decompilations). A guessed
                     # prototype still contributes its stack-passed FP argument types, whose widths the CC read
                     # reliably from the load size.
-                    if self.function.is_prototype_groundtruth_for(self.flavor) or (
+                    if self.function.is_prototype_args_groundtruth_for(self.flavor) or (
                         isinstance(arg_type, (SimTypeFloat, SimTypeDouble)) and not is_fp_reg_arg
                     ):
                         for tv in vr.var_to_typevars[variable]:
@@ -6263,7 +6268,7 @@ class Clinic(Analysis, Serializable):
             if not self.kb.functions.contains_addr(func_addr):
                 continue
             func = self.kb.functions.get_by_addr(func_addr)
-            if func.is_prototype_groundtruth_for(self.flavor):
+            if func.is_prototype_args_groundtruth_for(self.flavor):
                 # already has a "good" prototype; don't overwrite it
                 continue
             func_proto = func.get_prototype(self.flavor)

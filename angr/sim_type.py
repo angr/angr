@@ -4797,10 +4797,11 @@ def _parse_cpp_decl(s: str) -> tuple[cxxheaderparser.simple.ParsedData | None, b
             return None, False
 
 
-def cpp_decl_states_return_type(cpp_decl: str) -> bool:
+def cpp_decl_specifies_return_type(cpp_decl: str) -> bool:
     """
-    Check if a C++ function declaration states the return type of the function. The demangled Itanium name of a
-    function that is not a template does not, and parse_cpp_file() gives such a function a placeholder return type.
+    Check if a C++ function declaration specifies the function return type.
+    The demangled Itanium name of a non-template function does not contain its return type. In these cases,
+    parse_cpp_file() returns a placeholder return type.
     """
     if cxxheaderparser is None:
         raise ImportError("Please install cxxheaderparser to parse C++ definitions")
@@ -4846,6 +4847,18 @@ def parse_cpp_file(cpp_decl, with_param_names: bool = False):  # pylint: disable
             func_decls[func_name] = proto
 
     return func_decls, {}
+
+
+@lru_cache(maxsize=32768)
+def cpp_decl_specifies_arguments_only(cpp_decl: str) -> bool:
+    """
+    Check if a C++ function declaration specifies every argument of the function but not its return type.
+    This is the case for the demangled Itanium function name that is neither a member nor a template.
+    """
+    if cpp_decl_specifies_return_type(cpp_decl):
+        return False
+    parsed, _ = parse_cpp_file(cpp_decl)
+    return bool(parsed) and len(parsed) == 1 and not isinstance(next(iter(parsed.values())), SimTypeCppFunction)
 
 
 def mangled_long_double_as_double(proto: SimTypeFunction, arch: Arch) -> SimTypeFunction:

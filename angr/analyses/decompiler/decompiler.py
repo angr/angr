@@ -1053,7 +1053,7 @@ class Decompiler(Analysis):
                     for typevar in var_to_typevar[variable]:
                         groundtruth[typevar] = vartype
 
-        if self.func.is_prototype_groundtruth_for(self._flavor):
+        if self.func.is_prototype_args_groundtruth_for(self._flavor):
             func_proto = self.func.get_prototype(self._flavor)
             assert func_proto is not None
             for arg_i, (_, variable) in arg_vvars.items():
@@ -1105,7 +1105,7 @@ class Decompiler(Analysis):
             # update the function prototype if needed
             func_proto = self.func.get_prototype(self._flavor)
             if (
-                not self.func.is_prototype_groundtruth_for(self._flavor)
+                not self.func.is_prototype_args_groundtruth_for(self._flavor)
                 # an upgraded prototype may no longer match the decompiled arguments
                 and not (self.clinic is not None and self.clinic.hidden_result_pointer_upgraded)
                 and func_proto is not None
