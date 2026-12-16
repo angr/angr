@@ -11,7 +11,6 @@ from angr import claripy
 from angr import sim_options as o
 from angr.engines.engine import SimEngine
 from angr.errors import SimEngineError, SimError, SimTranslationError
-from angr.misc.ux import once
 from angr.state_plugins.inspect import BP_AFTER, BP_BEFORE, NO_OVERRIDE
 
 l = logging.getLogger(__name__)
@@ -159,15 +158,6 @@ class VEXLifter(SimEngine):
             cross_insn_opt = not (state and o.NO_CROSS_INSN_OPT in state.options)
         if strict_block_end is None:
             strict_block_end = self.default_strict_block_end
-        if self.selfmodifying_code and opt_level > 0:
-            if once("vex-engine-smc-opt-warning"):
-                l.warning(
-                    "Self-modifying code is not always correctly optimized by PyVEX. "
-                    "To guarantee correctness, VEX optimizations have been disabled."
-                )
-            opt_level = 0
-            if state and o.OPTIMIZE_IR in state.options:
-                state.options.remove(o.OPTIMIZE_IR)
         if skip_stmts is not True:
             skip_stmts = False
         if offset is None:

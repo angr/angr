@@ -5,7 +5,7 @@ from __future__ import annotations
 __package__ = __package__ or "tests.sim"  # pylint:disable=redefined-builtin
 
 import os
-from unittest import TestCase, main
+from unittest import TestCase, expectedFailure, main
 
 import angr
 from angr import claripy
@@ -103,6 +103,23 @@ class TestSelfModifyingCOde(TestCase):
         rbx = simgr.active[0].regs.rbx
         assert rbx.concrete
         assert rbx.concrete_value == 0x1234
+
+    @expectedFailure
+    def test_self_modifying_code_overwrite_later_instruction_optimized(self):
+        # mov eax, 1
+        # ; "b8" becomes "bb", so the next instruction becomes "mov ebx, 2"
+        # mov byte ptr [rip+0], 0xbb
+        # mov eax, 2
+        # ret
+        # VEX removes the write of `mov eax, 1` because `mov eax, 2` overwrites eax in the same block. The engine
+        # relifts the block at the modified instruction, so eax keeps its old value at opt_level 1.
+        code = b"\xb8\x01\x00\x00\x00\xc6\x05\x00\x00\x00\x00\xbb\xb8\x02\x00\x00\x00\xc3"
+        proj = angr.load_shellcode(code, "amd64", selfmodifying_code=True)
+        state = proj.factory.blank_state(addr=0)
+        state.regs.rax = 0x55
+        succ = proj.factory.successors(state, opt_level=1).all_successors[0]
+        assert succ.solver.eval_one(succ.regs.rbx) == 2
+        assert succ.solver.eval_one(succ.regs.rax) == 1
 
 
 if __name__ == "__main__":
