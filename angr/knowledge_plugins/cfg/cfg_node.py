@@ -98,6 +98,8 @@ class CFGNode(Serializable):
         __repr__.
 
         :param uses_x87_stack: Whether the block reads or updates the x87 register stack. None means unknown.
+                               A node that is split from another node takes the flag of the other node, so True
+                               means that the block may use the x87 register stack. False is always exact.
         """
 
         self._addr: AddressType = addr

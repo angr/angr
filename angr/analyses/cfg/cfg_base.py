@@ -1460,6 +1460,13 @@ class CFGBase(Analysis):
                         break
 
                 if self.tag == "CFGFast":
+                    # The new node takes `uses_x87_stack` of the node that we split. When the x87 instructions of the
+                    # node are all after the split point, the new node is marked True although it does not use the
+                    # x87 register stack. Most of these nodes are alignment padding that was lifted together with the
+                    # block after it, and each of them becomes a single-block function that is marked True.
+                    # We do not lift the new node again to get the exact flag. A True flag only makes X87StackModel
+                    # lift the blocks of the function, which gives the same scan result, and lifting each new node
+                    # here would cost more than lifting these few small functions later.
                     new_node = CFGNode(
                         n.addr,
                         new_size,
