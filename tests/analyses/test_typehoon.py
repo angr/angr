@@ -268,6 +268,18 @@ class TestTypehoon(unittest.TestCase):
         sol = typehoon.solution[p]
         assert isinstance(sol, Pointer32) and isinstance(sol.basetype, Struct), sol
 
+    def test_pointer_whose_pointee_equals_a_type_constant_stays_a_pointer(self):
+        # *p < 0.5: the equivalence replaces p.load with float64, and p must still be dereferenced afterwards
+        proj = angr.load_shellcode(b"\x90\x90", "AMD64")
+        func_f = TypeVariable(name="F")
+        p = TypeVariable(name="p")
+        pointee = DerivedTypeVariable(p, None, labels=[Load(), HasField(64, 0)])
+        type_constraints = {func_f: {Equivalence(pointee, Float64()), Subtype(Float64(), pointee), Subtype(p, Int64())}}
+        typehoon = proj.analyses.Typehoon(type_constraints, func_f, var_mapping={None: {p}})
+
+        sol = typehoon.solution[p]
+        assert isinstance(sol, Pointer64) and isinstance(sol.basetype, Float64), sol
+
     def test_narrow_integer_plus_constant_is_not_a_pointer_offset(self):
         # node->len + 1 with a 16-bit len, stored where pointers are also stored (a Rust enum returned in rax, issue
         # #7729): the sum shares a class with pointers, but len cannot be a pointer, so its class must not get the

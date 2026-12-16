@@ -1700,7 +1700,7 @@ class TestX87CallDelta:
         assert "1.0" in text
         # the value pop_arg consumes is its x87 stack argument
         text = _decompile_asm_func(_X87_CALL_DELTA_BIN, "caller_pop", cca=True)
-        assert re.search(r"pop_arg\(\*\(?\(double \*\)a0\)?\)", text), text
+        assert "caller_pop(double *a0)" in text and "pop_arg(*a0)" in text, text
 
     def test_extern_callee_inferred_from_caller(self):
         text = _decompile_asm_func(_X87_CALL_DELTA_BIN, "caller_extern")
@@ -1861,7 +1861,7 @@ class TestX87StackArgs:
 
     def test_in_place_return_is_used(self):
         text = self._text("caller_sin")
-        m = re.search(r"(\w+) = ci_sin\(\*", text)
+        m = re.search(r"(\w+) = ci_sin\(a0->field_0\);", text)
         assert m is not None, text
         assert f"{m.group(1)} + {m.group(1)};" in text, text
 

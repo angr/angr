@@ -2387,7 +2387,7 @@ class SimpleSolver:
         # load/store/field/offset structure, which only the consumed equivalence carried. bind the derived type
         # variable (with its base rewritten) to its replacement again.
         for old_tv, new_tv in replacements.items():
-            if isinstance(old_tv, DerivedTypeVariable) and isinstance(new_tv, TypeVariable):
+            if isinstance(old_tv, DerivedTypeVariable) and isinstance(new_tv, (TypeVariable, TypeConstant)):
                 new_base = replacements.get(old_tv.type_var, old_tv.type_var)
                 if not isinstance(new_base, TypeVariable):
                     continue
