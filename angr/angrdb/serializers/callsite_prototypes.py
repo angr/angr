@@ -39,7 +39,7 @@ class CallsitePrototypesSerializer:
     @staticmethod
     def load(session, db_kb, kb) -> CallsitePrototypes:  # pylint:disable=unused-argument
         callsite_prototypes = CallsitePrototypes(kb)
-        project = kb._project
+        project = kb.project
         if project is None:
             return callsite_prototypes
         type_collections = type_collections_for_lib(None)

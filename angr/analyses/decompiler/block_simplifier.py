@@ -24,6 +24,7 @@ from angr.analyses.s_propagator import SPropagator
 from angr.code_location import AILCodeLocation
 from angr.knowledge_plugins.key_definitions import atoms
 from angr.rustylib.ailment import block_tmp_defs_uses  # pylint:disable=import-error
+from angr.rustylib.ailment import replace_and_build as replace_and_build_rust  # pylint:disable=import-error
 from angr.utils.ail import GraphVVarDefs, dirty_has_side_effects
 from angr.utils.ssa import has_reference_to_vvar
 
@@ -347,6 +348,39 @@ class BlockSimplifier:
         max_expr_depth: int | None = 13,
         max_stmt_size: int = 20_000,
     ) -> tuple[bool, Block]:
+        """
+        Apply replacements to a block.
+
+        :return: A tuple of (True if any replacement is applied, the new block or the original block).
+        """
+        return replace_and_build_rust(
+            block,
+            replacements,
+            ail_manager,
+            replace_assignment_dsts,
+            replace_loads,
+            gp,
+            replace_registers,
+            max_expr_depth,
+            max_stmt_size,
+            _STMT_GROWTH_WATCH_MIN_REPLACEMENTS,
+        )
+
+    @staticmethod
+    def _replace_and_build_py(
+        block: Block,
+        replacements: Mapping[AILCodeLocation, Mapping[Expression, Expression]],
+        ail_manager: Manager,
+        replace_assignment_dsts: bool = False,
+        replace_loads: bool = False,
+        gp: int | None = None,
+        replace_registers: bool = True,
+        max_expr_depth: int | None = 13,
+        max_stmt_size: int = 20_000,
+    ) -> tuple[bool, Block]:
+        """
+        The Python implementation of `replace_and_build`, which no longer runs.
+        """
         new_statements = block.statements[::]
         replaced = False
 

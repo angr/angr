@@ -760,6 +760,24 @@ class TestVex(unittest.TestCase):
         a = load_shellcode(b"\x90\x90\x0f\xb9", "x86")
         assert a.factory.block(0).size == 2
 
+    def test_x86_sysenter_resumes_after_instruction(self):
+        # libVEX ends a sysenter block with a bogus next of 0; the system call must return behind the sysenter
+        # mov eax, 0x14; mov ebx, 7; sysenter; inc ebx; ret
+        code = bytes.fromhex("b814000000 bb07000000 0f34 43 c3")
+
+        p = load_shellcode(code, "x86", load_address=0x400000)
+        (succ,) = p.factory.blank_state(addr=0x400000).step().flat_successors
+        assert succ.history.jumpkind == "Ijk_Sys_sysenter"
+        assert succ.addr == 0x40000C
+        assert succ.solver.eval_one(succ.regs.ip_at_syscall) == 0x40000C
+
+        p = load_shellcode(code, "x86", load_address=0x400000, simos="linux")
+        (succ,) = p.factory.blank_state(addr=0x400000).step().flat_successors
+        assert p.simos.is_syscall_addr(succ.addr)
+        assert p.simos.syscall_from_addr(succ.addr).display_name == "getpid"
+        (ret,) = succ.step().flat_successors
+        assert ret.addr == 0x40000C
+
     def test_blsr(self):
         p = load_shellcode(bytes.fromhex("c4e2f8f3cf0f95c00fb6c0c3"), arch="amd64")
         # compiled form of !!(x & (x - 1))

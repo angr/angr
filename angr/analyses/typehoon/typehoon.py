@@ -102,6 +102,14 @@ class Typehoon(Analysis):
 
         manager = self._variable_manager_for(func_addr, flavor)
         manual = manager.variables_with_manual_types
+        if stack_offset_tvs and func_addr != "global":
+            # The stack variables at one offset are versions of one variable. A version without a type variable takes
+            # the type of the stack offset, like the versions with type variables.
+            typed_offsets = {var.offset for var in var_to_typevars if isinstance(var, SimStackVariable)}
+            var_to_typevars = dict(var_to_typevars)
+            for var in manager.get_variables(sort="stack"):
+                if var.offset in stack_offset_tvs and var.offset in typed_offsets:
+                    var_to_typevars.setdefault(var, set())
         for var, typevars in var_to_typevars.items():
             if var in manual:
                 # a type an analysis or the user set is ground truth; the solution never replaces it
@@ -351,7 +359,7 @@ class Typehoon(Analysis):
         if not self.solution:
             return
 
-        memo = set()
+        memo: set[int] = set()
         for tv in list(self.solution.keys()):
             if self._must_struct and tv in self._must_struct:
                 continue
@@ -359,8 +367,6 @@ class Typehoon(Analysis):
             specialized = self._specialize_struct(sol, memo=memo)
             if specialized is not None:
                 self.solution[tv] = specialized
-            else:
-                memo.add(sol)
 
         # special handling for function argument types; replace ptr(array[N]) with ptr(element)
         if self._var_mapping is not None:
@@ -377,13 +383,19 @@ class Typehoon(Analysis):
                         if isinstance(sol, Pointer) and isinstance(sol.basetype, Array):
                             self.solution[tv] = sol.__class__(sol.basetype.element)
 
-    def _specialize_struct(self, tc, memo: set | None = None):
+    def _specialize_struct(self, tc, memo: set[int] | None = None):
         if isinstance(tc, Pointer):
-            if memo is not None and tc in memo:
+            # Only pointers recurse. Track them by identity: hashing one walks its entire pointee graph.
+            # Leave failed attempts in the memo, but allow every alias of a successful one to specialize.
+            if memo is None:
+                memo = set()
+            if id(tc) in memo:
                 return None
-            specialized = self._specialize_struct(tc.basetype, memo={tc} if memo is None else memo | {tc})
+            memo.add(id(tc))
+            specialized = self._specialize_struct(tc.basetype, memo=memo)
             if specialized is None:
                 return None
+            memo.remove(id(tc))
             return tc.new(specialized)
 
         if isinstance(tc, Struct) and tc.is_cppclass:

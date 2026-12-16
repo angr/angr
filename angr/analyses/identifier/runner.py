@@ -58,10 +58,6 @@ class Runner:
             # map the place where I put arguments
             entry_state.memory.map_region(0x2000, 0x10000, 7)
 
-            entry_state.unicorn._register_check_count = 100
-            entry_state.unicorn._runs_since_symbolic_data = 100
-            entry_state.unicorn._runs_since_unicorn = 100
-
             # cooldowns
             entry_state.unicorn.cooldown_symbolic_stop = 2
             entry_state.unicorn.cooldown_unsupported_stop = 2
@@ -122,10 +118,6 @@ class Runner:
             r = getattr(entry_state.regs, k)
             if r.symbolic:
                 setattr(entry_state.regs, k, 0)
-
-        entry_state.unicorn._register_check_count = 100
-        entry_state.unicorn._runs_since_symbolic_data = 100
-        entry_state.unicorn._runs_since_unicorn = 100
 
         # cooldowns
         entry_state.unicorn.cooldown_symbolic_stop = 2

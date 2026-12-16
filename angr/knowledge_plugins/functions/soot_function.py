@@ -67,7 +67,7 @@ class SootFunction(Function):
         self._is_syscall = syscall
         self._from_signature = None
 
-        self._project = project = self._function_manager._kb._project
+        self._project = project = self._function_manager.kb.project
 
         self._is_plt = False
         self._is_simprocedure = False

@@ -69,16 +69,16 @@ class FormatString:
         :return:                The result formatted string
         """
 
-        sss = None
+        parts = []
 
         for component in self.components:
             # if this is just concrete data
             if isinstance(component, bytes):
-                sss = self._add_to_string(sss, claripy.BVV(component))
+                parts.append(claripy.BVV(component))
             elif isinstance(component, str):
                 assert False, "this branch should be impossible?"
             elif isinstance(component, claripy.ast.BV):  # pylint:disable=isinstance-second-argument-not-valid-type
-                sss = self._add_to_string(sss, component)
+                parts.append(component)
             else:
                 # okay now for the interesting stuff
                 # what type of format specifier is it?
@@ -90,7 +90,7 @@ class FormatString:
                     else:
                         str_length = fmt_spec.length_spec if precision else None
                     str_ptr = va_arg("char*")
-                    sss = self._add_to_string(sss, self._get_str_at(str_ptr, max_length=str_length))
+                    parts.append(self._get_str_at(str_ptr, max_length=str_length))
                 # integers, for most of these we'll end up concretizing values..
                 else:
                     # ummmmmmm this is a cheap translation but I think it should work
@@ -131,8 +131,17 @@ class FormatString:
                             s_val = s_val.rjust(fmt_spec.length_spec, fmt_spec.pad_chr)
 
                     # latin-1 maps %c of 0x80-0xff to a single byte
-                    sss = self._add_to_string(sss, claripy.BVV(s_val.encode("latin-1")))
+                    parts.append(claripy.BVV(s_val.encode("latin-1")))
 
+        # Concatenate concrete output once, instead of rebuilding every prefix. Keep the
+        # original expression construction for annotated, symbolic or empty components.
+        if len(parts) > 1 and all(
+            type(p) is claripy.ast.BV and p.op == "BVV" and not p.annotations and len(p) for p in parts
+        ):
+            return claripy.Concat(*parts)
+        sss = None
+        for part in parts:
+            sss = self._add_to_string(sss, part)
         return sss
 
     @staticmethod
@@ -611,43 +620,48 @@ class FormatParser(SimProcedure):
 
         return None
 
-    def extract_components(self, fmt: list) -> list[bytes | FormatSpecifier]:
+    def extract_components(self, fmt: list | bytes) -> list[bytes | FormatSpecifier]:
         """
         Extract the actual formats from the format string `fmt`.
 
-        :param fmt: A list of format chars.
-        :returns: a FormatString object
+        :param fmt: A list of format characters, or concrete bytes to group literal runs.
+        :returns: A list of literal components and specifiers.
         """
 
         # iterate over the format string looking for format specifiers
         components = []
         i = 0
         while i < len(fmt):
-            if type(fmt[i]) is bytes and fmt[i] == b"%":
-                # Note that we only support concrete format specifiers
-                # grab the specifier
-                # go to the space
-                specifier = b""
-                for c in fmt[i + 1 :]:
-                    if type(c) is bytes:
-                        specifier += c
-                    else:
-                        break
-
-                specifier = self._match_spec(specifier)
-                if specifier is not None:
-                    i += len(specifier)
-                    components.append(specifier)
-                else:
-                    # if we get here we didn't match any specs, the first char will be thrown away
-                    # and we'll add the percent
-                    i += 1
-                    components.append(b"%")
+            if isinstance(fmt, bytes):
+                marker = fmt.find(b"%", i)
+                if marker == -1:
+                    components.append(fmt[i:])
+                    break
+                if marker != i:
+                    components.append(fmt[i:marker])
+                i = marker
+                # A specifier cannot extend past the next percent sign.
+                stop = fmt.find(b"%", i + 1)
+                candidate = fmt[i + 1 : stop if stop != -1 else None]
+            elif type(fmt[i]) is bytes and fmt[i] == b"%":
+                # Symbolic characters cannot be part of a specifier.
+                stop = i + 1
+                while stop < len(fmt) and type(fmt[stop]) is bytes and fmt[stop] != b"%":
+                    stop += 1
+                candidate = b"".join(fmt[i + 1 : stop])
             else:
-                # claripy ASTs, which are usually symbolic variables
-                # They will be kept as they are - even if those chars can be evaluated to "%"
                 components.append(fmt[i])
-            i += 1
+                i += 1
+                continue
+
+            specifier = self._match_spec(candidate)
+            if specifier is not None:
+                i += len(specifier) + 1
+                components.append(specifier)
+            else:
+                # Keep the percent and skip the next character, including for %%.
+                i += 2
+                components.append(b"%")
 
         return components
 
@@ -655,7 +669,7 @@ class FormatParser(SimProcedure):
         """
         Extract the actual formats from the format string `fmt`.
 
-        :param list fmt: A list of format chars.
+        :param fmt: A list of format characters or a concrete byte string.
         :returns: a FormatString object
         """
         components = self.extract_components(fmt)
@@ -702,6 +716,16 @@ class FormatParser(SimProcedure):
             return FormatString(self, [b""])
 
         fmt_xpr = self.state.memory.load(fmtstr_ptr, length)
+
+        # Print literal runs as units. scanf needs individual characters for packet reads.
+        if (
+            not isinstance(self, ScanfFormatParser)
+            and type(fmt_xpr) is claripy.ast.BV
+            and fmt_xpr.op == "BVV"
+            and not fmt_xpr.annotations
+            and self.state.arch.byte_width == 8
+        ):
+            return self._get_fmt(self.state.solver.eval(fmt_xpr, cast_to=bytes))
 
         fmt = []
         for i in range(fmt_xpr.size(), 0, -8):

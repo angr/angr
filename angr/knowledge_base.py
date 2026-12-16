@@ -64,6 +64,11 @@ class KnowledgeBase:
         object.__setattr__(self, "name", name or f"kb_{next(kb_ctr)}")
 
     @property
+    def project(self) -> Project:
+        """The project that this knowledge base belongs to."""
+        return self._project
+
+    @property
     def callgraph(self):
         return self.functions.callgraph
 
@@ -198,7 +203,7 @@ class KnowledgeBaseSnapshot:
 
     @staticmethod
     def _resident_functions(kb: KnowledgeBase) -> list[Function]:
-        fmap = kb.functions._function_map
+        fmap = kb.functions.function_map
         if isinstance(fmap, SpillingFunctionDict):
             return list(fmap.data.values())
         return list(fmap.values())

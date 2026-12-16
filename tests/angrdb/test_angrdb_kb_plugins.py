@@ -74,6 +74,8 @@ class TestAngrDBKbPlugins(unittest.TestCase):
             cs2 = _roundtrip(proj, os.path.join(td, "test.adb")).kb.custom_strings
             assert cs2[first] == b"hello"
             assert cs2[second] == b"\x00w\x00s"
+            assert cs2.allocate(b"hello") == first
+            assert cs2.allocate(b"\x00w\x00s") == second
             # new strings must not reuse the IDs of loaded ones
             assert cs2.allocate(b"new") == cs.string_id
 

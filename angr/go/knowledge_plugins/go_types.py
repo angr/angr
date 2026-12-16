@@ -27,7 +27,7 @@ class GoTypes(KnowledgeBasePlugin):
     @property
     def descriptors(self) -> GoTypeDescriptors:
         if self._descriptors is None:
-            project = self._kb._project
+            project = self._kb.project
             if project is None:
                 self._descriptors = GoTypeDescriptors()
             else:

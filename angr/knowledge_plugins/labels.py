@@ -12,8 +12,8 @@ class Labels(KnowledgeBasePlugin):
         self._labels = {}
         self._reverse_labels = {}
 
-        is_arm = is_arm_arch(kb._project.arch)
-        for obj in kb._project.loader.all_objects:
+        is_arm = is_arm_arch(kb.project.arch)
+        for obj in kb.project.loader.all_objects:
             for v in obj.symbols:
                 if is_arm and v.name in {"$d", "$t", "$a"}:
                     continue
@@ -27,7 +27,7 @@ class Labels(KnowledgeBasePlugin):
                 pass
 
         # Artificial labels for the entry point
-        entry = kb._project.loader.main_object.entry
+        entry = kb.project.loader.main_object.entry
         if entry not in self._labels:
             lbl = "_start"
             self._labels[entry] = self.get_unique_label(lbl)

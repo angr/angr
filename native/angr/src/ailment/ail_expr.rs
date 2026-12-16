@@ -17,7 +17,7 @@
 //!   live in ``angr/ailment/expression.py``.
 
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyAttributeError, PyTypeError, PyValueError};
@@ -29,7 +29,7 @@ use crate::ailment::const_value::ConstValue;
 use crate::ailment::enums::{ConvertType, ExpressionKind, RoundingMode, VirtualVariableCategory};
 use crate::ailment::ops::{AilBinaryOp, AilUnaryOp};
 use crate::ailment::tags::{Tags, TagsView};
-use crate::ailment::{CachedHash, CmpMode, hash_of};
+use crate::ailment::{CmpMode, hash_of};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -46,7 +46,7 @@ pub struct ExprHeader {
     pub bits: u32,
     pub depth: u32,
     #[serde(skip)]
-    pub cached_hash: CachedHash,
+    pub cached_hash: OnceLock<i64>,
 }
 
 impl ExprHeader {
@@ -56,7 +56,7 @@ impl ExprHeader {
             tags,
             bits,
             depth,
-            cached_hash: CachedHash::new(),
+            cached_hash: OnceLock::new(),
         }
     }
 }
@@ -1990,11 +1990,11 @@ impl AilExpression {
 
     /// Lazy-compute the cached hash and return it.
     pub fn cached_hash_or_compute(&self) -> i64 {
-        if let Some(h) = self.header.cached_hash.get() {
+        if let Some(&h) = self.header.cached_hash.get() {
             return h;
         }
         let h = hash_of(self);
-        self.header.cached_hash.set(h);
+        let _ = self.header.cached_hash.set(h);
         h
     }
 
@@ -3305,7 +3305,7 @@ impl Expression {
     #[setter]
     fn set_idx(&mut self, v: i64) {
         self.expr.header.idx = v;
-        self.expr.header.cached_hash.clear();
+        self.expr.header.cached_hash.take();
     }
     #[getter]
     fn bits(&self) -> u32 {
@@ -3314,7 +3314,7 @@ impl Expression {
     #[setter]
     fn set_bits(&mut self, v: u32) {
         self.expr.header.bits = v;
-        self.expr.header.cached_hash.clear();
+        self.expr.header.cached_hash.take();
     }
     #[getter]
     fn depth(&self) -> u32 {
@@ -3323,7 +3323,7 @@ impl Expression {
     #[setter]
     fn set_depth(&mut self, v: u32) {
         self.expr.header.depth = v;
-        self.expr.header.cached_hash.clear();
+        self.expr.header.cached_hash.take();
     }
     #[getter]
     fn size(&self) -> u32 {
@@ -3339,7 +3339,7 @@ impl Expression {
     #[setter]
     fn set_tags(&mut self, value: Tags) -> PyResult<()> {
         self.expr.header.tags = value;
-        self.expr.header.cached_hash.clear();
+        self.expr.header.cached_hash.take();
         Ok(())
     }
     /// Variant discriminator. Python-side metaclass uses this for
@@ -3362,8 +3362,8 @@ impl Expression {
         self.pykind.clone_ref(py)
     }
 
-    fn clear_hash(&self) {
-        self.expr.header.cached_hash.clear();
+    fn clear_hash(&mut self) {
+        self.expr.header.cached_hash.take();
     }
 
     // --- Per-variant accessors ----------------------------------------
@@ -3391,13 +3391,13 @@ impl Expression {
         match &mut self.expr.inner {
             ExprInner::Const { value, .. } => {
                 let new = new_value.extract::<ConstValue>()?;
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *value = new;
                 Ok(())
             }
             ExprInner::Insert { value, .. } => {
                 let new = new_value.extract::<AilExpression>()?;
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *value = Arc::new(new);
                 Ok(())
             }
@@ -3532,7 +3532,7 @@ impl Expression {
     fn set_reg_offset(&mut self, value: AilExpression) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::IRegister { reg_offset, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *reg_offset = Arc::new(value);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -3639,7 +3639,7 @@ impl Expression {
         let regs = value;
         match &mut self.expr.inner {
             ExprInner::ComboRegister { registers, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *registers = regs;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -3670,7 +3670,7 @@ impl Expression {
         let entries = extract_phi_entries(py, &value)?;
         match &mut self.expr.inner {
             ExprInner::Phi { src_and_vvars, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *src_and_vvars = entries;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -3868,12 +3868,12 @@ impl Expression {
     fn set_callee(&mut self, value: String) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::DirtyExpression(d) => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 d.callee = value;
                 Ok(())
             }
             ExprInner::VEXCCallExpression { callee, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *callee = value;
                 Ok(())
             }
@@ -3919,13 +3919,13 @@ impl Expression {
         let mut v = value;
         match &mut self.expr.inner {
             ExprInner::DirtyExpression(d) => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 d.operands = v;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
             }
             ExprInner::VEXCCallExpression { operands, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *operands = v;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -3937,7 +3937,7 @@ impl Expression {
                         v.len()
                     )));
                 }
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 let rhs = Arc::new(v.pop().unwrap());
                 let lhs = Arc::new(v.pop().unwrap());
                 *operands = [lhs, rhs];
@@ -3992,7 +3992,7 @@ impl Expression {
         let v = value;
         match &mut self.expr.inner {
             ExprInner::MultiStatementExpression { stmts, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *stmts = v;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4041,7 +4041,7 @@ impl Expression {
                     .into_iter()
                     .map(|(k, v)| (k, Arc::new(v)))
                     .collect();
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *fields = decoded;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4052,7 +4052,7 @@ impl Expression {
                     .into_iter()
                     .map(Arc::new)
                     .collect();
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *fields = decoded;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4130,7 +4130,7 @@ impl Expression {
         match &mut self.expr.inner {
             ExprInner::Array { elements } => {
                 let decoded: Vec<Arc<AilExpression>> = value.into_iter().map(Arc::new).collect();
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *elements = decoded;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4206,14 +4206,14 @@ impl Expression {
     fn set_args(&mut self, value: Option<Vec<AilExpression>>) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::Call { args, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *args = value;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
             }
             ExprInner::FunctionLikeMacro { args, .. } => {
                 let new_vec = value.map(|v| v.into_iter().map(Arc::new).collect());
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *args = new_vec;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4234,7 +4234,7 @@ impl Expression {
     fn set_expr(&mut self, value: AilExpression) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::MultiStatementExpression { expr, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *expr = Arc::new(value);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4259,7 +4259,7 @@ impl Expression {
     fn set_target(&mut self, value: CFGTarget) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::Call { target, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *target = value;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4314,7 +4314,7 @@ impl Expression {
             ExprInner::UnaryOp { operand, .. }
             | ExprInner::Convert { operand, .. }
             | ExprInner::Reinterpret { operand, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *operand = Arc::new(value);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4438,7 +4438,7 @@ impl Expression {
     fn set_addr(&mut self, value: AilExpression) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::Load { addr, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *addr = Arc::new(value);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4471,13 +4471,13 @@ impl Expression {
     fn set_guard(&mut self, value: Option<AilExpression>) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::Load { guard, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *guard = value.map(Arc::new);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
             }
             ExprInner::DirtyExpression(d) => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 d.guard = value.map(Arc::new);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4498,7 +4498,7 @@ impl Expression {
     fn set_cond(&mut self, value: AilExpression) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::ITE { cond, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *cond = Arc::new(value);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4519,7 +4519,7 @@ impl Expression {
     fn set_iftrue(&mut self, value: AilExpression) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::ITE { iftrue, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *iftrue = Arc::new(value);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4540,7 +4540,7 @@ impl Expression {
     fn set_iffalse(&mut self, value: AilExpression) -> PyResult<()> {
         match &mut self.expr.inner {
             ExprInner::ITE { iffalse, .. } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *iffalse = Arc::new(value);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4572,7 +4572,7 @@ impl Expression {
         match &mut self.expr.inner {
             ExprInner::Extract { base, .. } | ExprInner::Insert { base, .. } => {
                 let ail = value.extract::<AilExpression>()?;
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *base = Arc::new(ail);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4581,7 +4581,7 @@ impl Expression {
                 let s: String = value
                     .extract()
                     .map_err(|_| PyTypeError::new_err("BasePointerOffset base must be a str"))?;
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *base = s;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4615,7 +4615,7 @@ impl Expression {
         match &mut self.expr.inner {
             ExprInner::Extract { offset, .. } | ExprInner::Insert { offset, .. } => {
                 let ail = value.extract::<AilExpression>()?;
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *offset = Arc::new(ail);
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
@@ -4624,13 +4624,13 @@ impl Expression {
                 let i: i64 = value
                     .extract()
                     .map_err(|_| PyTypeError::new_err("BasePointerOffset offset must be an int"))?;
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *offset = i;
                 self.expr.header.depth = self.expr.compute_depth();
                 Ok(())
             }
             ExprInner::StackBaseOffset { offset } => {
-                self.expr.header.cached_hash.clear();
+                self.expr.header.cached_hash.take();
                 *offset =
                     crate::ailment::to_signed_i(value.extract::<i128>()?, self.expr.header.bits)
                         as i64;

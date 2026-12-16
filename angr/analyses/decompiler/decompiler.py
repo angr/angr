@@ -14,7 +14,6 @@ from cle import SymbolType
 from angr import ailment
 from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.analyses.cfg import CFGFast
-from angr.analyses.s_propagator import sprop_cache_scope
 from angr.analyses.typehoon.typehoon import Typehoon
 from angr.analyses.typehoon.typevars import TypeVariableManager
 from angr.enums import Flavors
@@ -224,7 +223,7 @@ class Decompiler(Analysis):
         self._flavor = flavor
 
         if cfg is None:
-            cfg = self.func._function_manager._kb.cfgs.get_most_accurate()
+            cfg = self.func._function_manager.kb.cfgs.get_most_accurate()
         self._cfg = cfg.model if isinstance(cfg, CFGFast) else cfg
         self._options = self._parse_options(options) if options else []
         self.options_by_class: defaultdict[str, list[tuple[DecompilationOption, Any]]] = defaultdict(list)
@@ -341,11 +340,6 @@ class Decompiler(Analysis):
         self._force_single_loop_entry = False
         self._recursive_structurer_params = {}
 
-        # cache of reusable AILBlockWalker instances that are shared by all SPropagator instances created during
-        # decompilation. Owned here so all walkers are released when this Decompiler instance is garbage-collected.
-        # SPropagator picks up this cache (see walker_cache_scope).
-        self._sprop_walker_cache: dict = {}
-
         self._codegen_cls = CStructuredCodeGenerator
         self._typehoon_cls = Typehoon
         if self._flavor == Flavors.RUST_FLAVOR:
@@ -444,7 +438,7 @@ class Decompiler(Analysis):
                 resolve_pattern_selection(o.convert(v) if o.convert is not None else v)
 
     def _decompile_with_cache(self):
-        with sprop_cache_scope(self._sprop_walker_cache), large_young_generation():
+        with large_young_generation():
             self._decompile()
 
     def _reuse_cached_decompilation(self, cache, clinic, codegen) -> None:
@@ -666,7 +660,7 @@ class Decompiler(Analysis):
             )
         cond_proc = None
         if self._end_stage >= DecompilationStage.REGION_SIMPLIFICATION:
-            cond_proc = ConditionProcessor(self.project.arch, clinic._ail_manager)
+            cond_proc = ConditionProcessor(self.project.arch, clinic.ail_manager)
 
             clinic.graph = self._run_graph_simplification_passes(
                 clinic.graph,
@@ -719,7 +713,7 @@ class Decompiler(Analysis):
                 self.region_identifier.region,
                 cond_proc=cond_proc,
                 func=self.func,
-                ail_manager=clinic._ail_manager,
+                ail_manager=clinic.ail_manager,
                 **self._recursive_structurer_params,
             )
             self.structuring_failures = rs.structuring_failures
@@ -741,7 +735,7 @@ class Decompiler(Analysis):
                 s = self.project.analyses.RegionSimplifier(
                     self.func,
                     rs.result,
-                    self.clinic._ail_manager,
+                    self.clinic.ail_manager,
                     arg_vvars=set(self.clinic.arg_vvars)
                     if self.clinic is not None and self.clinic.arg_vvars is not None
                     else set(),
@@ -829,7 +823,7 @@ class Decompiler(Analysis):
             self.func,
             graph=graph,
             cond_proc=condition_processor,
-            ail_manager=self.clinic._ail_manager,
+            ail_manager=self.clinic.ail_manager,
             update_graph=update_graph,
             force_loop_single_exit=self._force_loop_single_exit,
             refine_loops_with_single_successor=self._refine_loops_with_single_successor,
@@ -875,7 +869,7 @@ class Decompiler(Analysis):
             assert self.clinic is not None
             a = pass_(
                 self.func,
-                self.clinic._ail_manager,
+                self.clinic.ail_manager,
                 blocks_by_addr=addr_to_blocks,
                 blocks_by_addr_and_idx=addr_and_idx_to_blocks,
                 graph=ail_graph,
@@ -943,7 +937,7 @@ class Decompiler(Analysis):
             assert self.clinic is not None
             a = pass_(
                 self.func,
-                self.clinic._ail_manager,
+                self.clinic.ail_manager,
                 blocks_by_addr=addr_to_blocks,
                 blocks_by_addr_and_idx=addr_and_idx_to_blocks,
                 graph=ail_graph,
@@ -973,7 +967,7 @@ class Decompiler(Analysis):
                 addr_to_blocks = defaultdict(set)
                 AILGraphWalker(ail_graph, _updatedict_handler).walk()
 
-                cond_proc = ConditionProcessor(self.project.arch, self.clinic._ail_manager)
+                cond_proc = ConditionProcessor(self.project.arch, self.clinic.ail_manager)
                 # always update RI on graph change
                 ri = self._recover_regions(ail_graph, cond_proc, update_graph=False)
 
@@ -994,7 +988,7 @@ class Decompiler(Analysis):
             assert self.clinic is not None
             a = pass_(
                 self.func,
-                self.clinic._ail_manager,
+                self.clinic.ail_manager,
                 seq=seq_node,
                 scratch=self._optimization_scratch,
                 peephole_optimizations=self._peephole_optimizations,

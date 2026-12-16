@@ -25,7 +25,7 @@ class ClinicFactory(KnowledgeBasePlugin):
         cfg = self._kb.cfgs.get_most_accurate()
         try:
             # runs on behalf of a Rust decompilation: prototypes it recovers belong to the Rust flavor
-            clinic = self._kb._project.analyses.Clinic(
+            clinic = self._kb.project.analyses.Clinic(
                 func,
                 cfg=cfg,
                 optimization_passes=optimization_passes,

@@ -525,6 +525,25 @@ class StackPointerTracker(Analysis, ForwardAnalysis):
             raise ValueError("inconsistent_for() is only supported in function mode")
         return any(self.offset_after_block(endpoint.addr, reg) is TOP for endpoint in self._func.endpoints)
 
+    def lowest_offset(self, reg) -> int | None:
+        """
+        The lowest (signed) offset ``reg`` takes relative to its own initial value anywhere in the function.
+        """
+        lowest = None
+        values = list(self.reg_values.get(reg, {}).values())
+        for block_deltas in self.reg_deltas.values():
+            for inner in block_deltas.values():
+                if reg in inner:
+                    values.append(inner[reg])
+        for v in values:
+            if type(v) is not OffsetVal or v.reg.offset != reg:
+                continue
+            bits = v.reg.bitlen
+            off = v.offset - (1 << bits) if v.offset >= 1 << (bits - 1) else v.offset
+            if lowest is None or off < lowest:
+                lowest = off
+        return lowest
+
     def offsets_for(self, reg):
         if self._func is None:
             raise ValueError("offsets_for() is only supported in function mode")
@@ -651,119 +670,126 @@ class StackPointerTracker(Analysis, ForwardAnalysis):
         output_state = state.freeze()
         return None, output_state
 
+    def _resolve_vex_expr(self, tmps: dict, state: StackPointerTrackerState, expr):
+        if type(expr) is pyvex.IRExpr.Binop:
+            arg0, arg1 = expr.args
+            if expr.op.startswith("Iop_Add"):
+                arg0_expr = self._resolve_vex_expr(tmps, state, arg0)
+                if arg0_expr is None:
+                    raise CouldNotResolveException
+                if arg0_expr is BOTTOM:
+                    return BOTTOM
+                arg1_expr = self._resolve_vex_expr(tmps, state, arg1)
+                if arg1_expr is None:
+                    raise CouldNotResolveException
+                if arg1_expr is BOTTOM:
+                    return BOTTOM
+                return arg0_expr + arg1_expr  # type: ignore
+            if expr.op.startswith("Iop_Sub"):
+                arg0_expr = self._resolve_vex_expr(tmps, state, arg0)
+                if arg0_expr is None:
+                    raise CouldNotResolveException
+                if arg0_expr is BOTTOM:
+                    return BOTTOM
+                arg1_expr = self._resolve_vex_expr(tmps, state, arg1)
+                if arg1_expr is None:
+                    raise CouldNotResolveException
+                if arg1_expr is BOTTOM:
+                    return BOTTOM
+                return arg0_expr - arg1_expr  # type: ignore
+            if expr.op.startswith("Iop_And"):
+                # handle stack pointer alignments
+                arg0_expr = self._resolve_vex_expr(tmps, state, arg0)
+                arg1_expr = self._resolve_vex_expr(tmps, state, arg1)
+                if (
+                    isinstance(arg1_expr, (Register, OffsetVal))
+                    and isinstance(arg0_expr, Constant)
+                    and is_alignment_mask(arg0_expr.val)
+                ):
+                    return arg1_expr
+                if (
+                    isinstance(arg0_expr, (Register, OffsetVal))
+                    and isinstance(arg1_expr, Constant)
+                    and is_alignment_mask(arg1_expr.val)
+                ):
+                    return arg0_expr
+                # also handle bitwise-and between constants
+                if isinstance(arg0_expr, Constant) and isinstance(arg1_expr, Constant):
+                    return Constant(arg0_expr.val & arg1_expr.val)
+            elif expr.op.startswith("Iop_Xor"):
+                # handle bitwise-xor between constants
+                arg0_expr = self._resolve_vex_expr(tmps, state, arg0)
+                arg1_expr = self._resolve_vex_expr(tmps, state, arg1)
+                if isinstance(arg0_expr, Constant) and isinstance(arg1_expr, Constant):
+                    return Constant(arg0_expr.val ^ arg1_expr.val)
+            elif expr.op.startswith("Iop_CmpEQ"):
+                arg0_expr = self._resolve_vex_expr(tmps, state, arg0)
+                arg1_expr = self._resolve_vex_expr(tmps, state, arg1)
+                if isinstance(arg0_expr, (Register, OffsetVal)) and isinstance(arg1_expr, (Register, OffsetVal)):
+                    return Eq(arg0_expr, arg1_expr)
+            elif expr.op.startswith("Iop_CmpNE"):
+                arg0_expr = self._resolve_vex_expr(tmps, state, arg0)
+                arg1_expr = self._resolve_vex_expr(tmps, state, arg1)
+                if isinstance(arg0_expr, Constant) and isinstance(arg1_expr, Constant):
+                    return Constant(1 if arg0_expr.val == arg1_expr.val else 0)
+            elif expr.op.startswith("Iop_Shr"):
+                arg0_expr = self._resolve_vex_expr(tmps, state, arg0)
+                arg1_expr = self._resolve_vex_expr(tmps, state, arg1)
+                if isinstance(arg0_expr, Constant) and isinstance(arg1_expr, Constant):
+                    return Constant(arg0_expr.val >> arg1_expr.val)
+            raise CouldNotResolveException
+        if type(expr) is pyvex.IRExpr.RdTmp and expr.tmp in tmps and tmps[expr.tmp] is not None:
+            return tmps[expr.tmp]
+        if type(expr) is pyvex.IRExpr.Const:
+            return Constant(expr.con.value)
+        if type(expr) is pyvex.IRExpr.Get:
+            if self._itstate_regoffset is not None and expr.offset == self._itstate_regoffset:
+                return Constant(0)
+            return state.get(expr.offset)
+        if type(expr) is pyvex.IRExpr.ITE:
+            cond = self._resolve_vex_expr(tmps, state, expr.cond)
+            if isinstance(cond, Constant):
+                return (
+                    self._resolve_vex_expr(tmps, state, expr.iftrue)
+                    if cond.val == 1
+                    else self._resolve_vex_expr(tmps, state, expr.iffalse)
+                )
+        if type(expr) is pyvex.IRExpr.Unop:
+            m = IROP_CONVERT_REGEX.match(expr.op)
+            if m is not None:
+                from_bits = int(m.group(1))
+                # from_unsigned = m.group(2) == "U"
+                to_bits = int(m.group(3))
+                # to_unsigned = m.group(4) == "U"
+                v = self._resolve_vex_expr_or_top(tmps, state, expr.args[0])
+                if isinstance(v, Constant):
+                    if from_bits > to_bits:
+                        # truncation
+                        mask = (1 << to_bits) - 1
+                        return Constant(v.val & mask)
+                    return v
+                if isinstance(v, Eq):
+                    return v
+                return TOP
+        elif type(expr) is pyvex.IRExpr.CCall and expr.callee.name == "armg_calculate_condition":
+            # this is a hack for handling ARM THUMB conditional instructions and may not always work...
+            return Constant(0)
+        elif self.track_mem and type(expr) is pyvex.IRExpr.Load:
+            return state.load(self._resolve_vex_expr(tmps, state, expr.addr))
+        raise CouldNotResolveException
+
+    def _resolve_vex_expr_or_top(self, tmps: dict, state: StackPointerTrackerState, expr):
+        try:
+            return self._resolve_vex_expr(tmps, state, expr)
+        except CouldNotResolveException:
+            return TOP
+
     def _process_vex_irsb(self, node, vex_block: pyvex.IRSB, state: StackPointerTrackerState) -> int | None:
         tmps = {}
         curr_stmt_start_addr = None
 
-        def _resolve_expr(expr):
-            if type(expr) is pyvex.IRExpr.Binop:
-                arg0, arg1 = expr.args
-                if expr.op.startswith("Iop_Add"):
-                    arg0_expr = _resolve_expr(arg0)
-                    if arg0_expr is None:
-                        raise CouldNotResolveException
-                    if arg0_expr is BOTTOM:
-                        return BOTTOM
-                    arg1_expr = _resolve_expr(arg1)
-                    if arg1_expr is None:
-                        raise CouldNotResolveException
-                    if arg1_expr is BOTTOM:
-                        return BOTTOM
-                    return arg0_expr + arg1_expr  # type: ignore
-                if expr.op.startswith("Iop_Sub"):
-                    arg0_expr = _resolve_expr(arg0)
-                    if arg0_expr is None:
-                        raise CouldNotResolveException
-                    if arg0_expr is BOTTOM:
-                        return BOTTOM
-                    arg1_expr = _resolve_expr(arg1)
-                    if arg1_expr is None:
-                        raise CouldNotResolveException
-                    if arg1_expr is BOTTOM:
-                        return BOTTOM
-                    return arg0_expr - arg1_expr  # type: ignore
-                if expr.op.startswith("Iop_And"):
-                    # handle stack pointer alignments
-                    arg0_expr = _resolve_expr(arg0)
-                    arg1_expr = _resolve_expr(arg1)
-                    if (
-                        isinstance(arg1_expr, (Register, OffsetVal))
-                        and isinstance(arg0_expr, Constant)
-                        and is_alignment_mask(arg0_expr.val)
-                    ):
-                        return arg1_expr
-                    if (
-                        isinstance(arg0_expr, (Register, OffsetVal))
-                        and isinstance(arg1_expr, Constant)
-                        and is_alignment_mask(arg1_expr.val)
-                    ):
-                        return arg0_expr
-                    # also handle bitwise-and between constants
-                    if isinstance(arg0_expr, Constant) and isinstance(arg1_expr, Constant):
-                        return Constant(arg0_expr.val & arg1_expr.val)
-                elif expr.op.startswith("Iop_Xor"):
-                    # handle bitwise-xor between constants
-                    arg0_expr = _resolve_expr(arg0)
-                    arg1_expr = _resolve_expr(arg1)
-                    if isinstance(arg0_expr, Constant) and isinstance(arg1_expr, Constant):
-                        return Constant(arg0_expr.val ^ arg1_expr.val)
-                elif expr.op.startswith("Iop_CmpEQ"):
-                    arg0_expr = _resolve_expr(arg0)
-                    arg1_expr = _resolve_expr(arg1)
-                    if isinstance(arg0_expr, (Register, OffsetVal)) and isinstance(arg1_expr, (Register, OffsetVal)):
-                        return Eq(arg0_expr, arg1_expr)
-                elif expr.op.startswith("Iop_CmpNE"):
-                    arg0_expr = _resolve_expr(arg0)
-                    arg1_expr = _resolve_expr(arg1)
-                    if isinstance(arg0_expr, Constant) and isinstance(arg1_expr, Constant):
-                        return Constant(1 if arg0_expr.val == arg1_expr.val else 0)
-                elif expr.op.startswith("Iop_Shr"):
-                    arg0_expr = _resolve_expr(arg0)
-                    arg1_expr = _resolve_expr(arg1)
-                    if isinstance(arg0_expr, Constant) and isinstance(arg1_expr, Constant):
-                        return Constant(arg0_expr.val >> arg1_expr.val)
-                raise CouldNotResolveException
-            if type(expr) is pyvex.IRExpr.RdTmp and expr.tmp in tmps and tmps[expr.tmp] is not None:
-                return tmps[expr.tmp]
-            if type(expr) is pyvex.IRExpr.Const:
-                return Constant(expr.con.value)
-            if type(expr) is pyvex.IRExpr.Get:
-                if self._itstate_regoffset is not None and expr.offset == self._itstate_regoffset:
-                    return Constant(0)
-                return state.get(expr.offset)
-            if type(expr) is pyvex.IRExpr.ITE:
-                cond = _resolve_expr(expr.cond)
-                if isinstance(cond, Constant):
-                    return _resolve_expr(expr.iftrue) if cond.val == 1 else _resolve_expr(expr.iffalse)
-            if type(expr) is pyvex.IRExpr.Unop:
-                m = IROP_CONVERT_REGEX.match(expr.op)
-                if m is not None:
-                    from_bits = int(m.group(1))
-                    # from_unsigned = m.group(2) == "U"
-                    to_bits = int(m.group(3))
-                    # to_unsigned = m.group(4) == "U"
-                    v = resolve_expr(expr.args[0])
-                    if isinstance(v, Constant):
-                        if from_bits > to_bits:
-                            # truncation
-                            mask = (1 << to_bits) - 1
-                            return Constant(v.val & mask)
-                        return v
-                    if isinstance(v, Eq):
-                        return v
-                    return TOP
-            elif type(expr) is pyvex.IRExpr.CCall and expr.callee.name == "armg_calculate_condition":
-                # this is a hack for handling ARM THUMB conditional instructions and may not always work...
-                return Constant(0)
-            elif self.track_mem and type(expr) is pyvex.IRExpr.Load:
-                return state.load(_resolve_expr(expr.addr))
-            raise CouldNotResolveException
-
         def resolve_expr(expr):
-            try:
-                return _resolve_expr(expr)
-            except CouldNotResolveException:
-                return TOP
+            return self._resolve_vex_expr_or_top(tmps, state, expr)
 
         def resolve_stmt(stmt):
             if type(stmt) is pyvex.IRStmt.WrTmp:

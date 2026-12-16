@@ -32,8 +32,8 @@ class TestAddCallToEvictedCaller(unittest.TestCase):
         assert sfd.is_cached(caller_addr)
         assert callee_addr in sfd._spilled_keys
 
-        # loading the callee inside _add_call_to evicts the caller; the new edge must not be lost
-        fm._add_call_to(caller_addr, block_addr, callee_addr, None)
+        # loading the callee inside add_call_to evicts the caller; the new edge must not be lost
+        fm.add_call_to(caller_addr, block_addr, callee_addr, None)
 
         sfd._evict_n(sfd.cached_count)
         caller = fm[caller_addr]

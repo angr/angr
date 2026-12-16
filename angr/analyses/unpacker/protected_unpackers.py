@@ -69,7 +69,7 @@ class VMProtectUnpacker(EmulatingUnpacker):
     def __init__(
         self,
         timeout: float = 600.0,
-        engine: Engine = "unicorn",
+        engine: Engine = "icicle",
         icicle_jit: bool = True,
         icicle_jit_threshold: int = 32,
         icicle_thread_slice: int = 4_000_000,
@@ -103,7 +103,7 @@ class ThemidaUnpacker(EmulatingUnpacker):
     def __init__(
         self,
         timeout: float = 1800.0,
-        engine: Engine = "unicorn",
+        engine: Engine = "icicle",
         icicle_jit: bool = True,
         icicle_jit_threshold: int = 32,
         icicle_thread_slice: int = 4_000_000,
@@ -153,7 +153,7 @@ class Unpacker(Analysis):
     def __init__(
         self,
         timeout: float | None = None,
-        engine: Engine = "unicorn",
+        engine: Engine = "icicle",
         icicle_jit: bool = True,
         icicle_jit_threshold: int = 32,
         icicle_thread_slice: int = 4_000_000,

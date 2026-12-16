@@ -6,8 +6,8 @@ use pyo3::exceptions::PyKeyError;
 use pyo3::intern;
 
 use super::engine::{
-    Atom, CONST_ACCEPTED, Engine, MAX_ACCESS_SIZE, PendingPhi, R, UNDETERMINED_SIZE, VVar, Val,
-    VarKind, ce,
+    Atom, CONST_ACCEPTED, Engine, MAX_ACCESS_SIZE, MAX_FIELD_OFFSET, PendingPhi, R,
+    UNDETERMINED_SIZE, VVar, Val, VarKind, ce,
 };
 use super::types::{ConstKey, Constraint, Label, Ty, TyKey};
 use crate::ailment::ail_expr::{AilExpression, CFGTarget, ExprInner};
@@ -982,7 +982,7 @@ impl<'py> Engine<'py> {
                         "VariableRecoverySSA only works on SSA AIL, but found the register reg{reg_offset}<{bits}>."
                     )));
                 }
-                self.read_from_register(*reg_offset, (bits / 8) as i64, Some(Atom::Expr(e)))
+                self.read_from_register(*reg_offset, (bits / 8) as i64, Some(Atom::Expr(e)), None)
             }
             ExprInner::ComboRegister { registers } => {
                 for reg in registers {
@@ -1612,7 +1612,11 @@ impl<'py> Engine<'py> {
                         } else {
                             Label::SubN(-n)
                         };
-                        typevar = Some(self.tvs.new_dtv_merged(r0_tv, label));
+                        typevar = Some(if self.beyond_object(n)? {
+                            self.tvs.new_tv()
+                        } else {
+                            self.tvs.new_dtv_merged(r0_tv, label)
+                        });
                     }
                 } else if let Some(t1) = r1.tv {
                     let tv = self.tvs.new_tv();
@@ -1664,7 +1668,11 @@ impl<'py> Engine<'py> {
                         } else {
                             Label::AddN(-n)
                         };
-                        self.tvs.new_dtv_merged(t0, label)
+                        if self.beyond_object(-n)? {
+                            self.tvs.new_tv()
+                        } else {
+                            self.tvs.new_dtv_merged(t0, label)
+                        }
                     }
                     _ => {
                         let tv = self.tvs.new_tv();
@@ -1897,6 +1905,19 @@ impl<'py> Engine<'py> {
                 }
             }
         }
+    }
+
+    /// Check if a constant that is added to a pointer is too far to be the offset of a member of the object that the
+    /// pointer points to. `access_tv` applies the same bounds to loads and stores.
+    fn beyond_object(&mut self, n: i128) -> PyResult<bool> {
+        if n < 0 {
+            if self.likely_pointer(n + (1i128 << self.cfg.bits))? {
+                return Ok(true);
+            }
+        } else if n >= 4096 && self.likely_pointer(n)? {
+            return Ok(true);
+        }
+        Ok(!(-MAX_FIELD_OFFSET..=MAX_FIELD_OFFSET).contains(&n))
     }
 
     /// The value of a concrete operand as a signed integer of its own width.

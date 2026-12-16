@@ -191,7 +191,7 @@ class RuntimeDb(KnowledgeBasePlugin):
         if self._lmdb_env is not None:
             return None
 
-        main_binary_path = self._kb._project.loader.main_object.binary
+        main_binary_path = self._kb.project.loader.main_object.binary
         basename = os.path.basename(main_binary_path) if isinstance(main_binary_path, str) else "angr_proj"
 
         basedir = os.environ.get("RTDB_BASE")

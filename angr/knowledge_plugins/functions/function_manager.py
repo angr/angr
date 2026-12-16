@@ -624,7 +624,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
                 func = Function.parse_from_cmessage(
                     cmsg,
                     function_manager=self._backref,
-                    project=self._backref._kb._project,
+                    project=self._backref.kb.project,
                     meta_only=meta_only,
                 )
 
@@ -768,8 +768,8 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
 
     def __init__(self, kb: KnowledgeBase, cache_limit: int | None = None):
         super().__init__(kb=kb)
-        self.function_address_types = self._kb._project.arch.function_address_types
-        self.address_types = self._kb._project.arch.address_types
+        self.function_address_types = self._kb.project.arch.function_address_types
+        self.address_types = self._kb.project.arch.address_types
 
         if cache_limit is None and USE_SPILLING_FUNCTION_DICT:
             cache_limit = self.get_default_cache_limit()
@@ -786,7 +786,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         self.callgraph: networkx.MultiDiGraph[int] = networkx.MultiDiGraph()
 
         # Registers used for passing arguments around
-        self._arg_registers = kb._project.arch.argument_registers
+        self._arg_registers = kb.project.arch.argument_registers
 
         # local PLT dictionary cache
         self._rplt_cache_ranges: list[tuple[int, int]] | None = None
@@ -912,15 +912,25 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         self._old_func_name_to_addrs = defaultdict(set)
         self._key_func_addrs = defaultdict(set)
 
+    @property
+    def function_map(self) -> FunctionDict[K] | SpillingFunctionDict[K]:
+        """The underlying mapping from function addresses to Function instances."""
+        return self._function_map
+
+    @property
+    def arg_registers(self):
+        """Offsets of the registers that the architecture uses for passing arguments."""
+        return self._arg_registers
+
     def get_default_cache_limit(self, max_limit: int = 5000) -> int | None:
         """
         Get the default function cache limit based on the size of the binary.
 
         :return: The default cache limit; None means unlimited.
         """
-        if self._kb is None or self._kb._project is None:
+        if self._kb is None or self._kb.project is None:
             return max_limit
-        project = self._kb._project
+        project = self._kb.project
         return project.get_function_cache_limit()
 
     def _generate_callmap_sif(self, filepath):
@@ -943,7 +953,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         # check if the addr is in the cache range
         if not self._addr_in_plt_cached_ranges(addr):
             # find the object containing this addr
-            obj = self._kb._project.loader.find_object_containing(addr, membership_check=False)
+            obj = self._kb.project.loader.find_object_containing(addr, membership_check=False)
             if obj is None:
                 return False
             if self._rplt_cache_ranges is None:
@@ -972,7 +982,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         base_addr = self._binname_cache_get_addr_base(addr)
         if base_addr is None:
             # not cached; cache it first
-            obj = self._kb._project.loader.find_object_containing(addr, membership_check=False)
+            obj = self._kb.project.loader.find_object_containing(addr, membership_check=False)
             if obj is None:
                 return None
             if self._binname_cache is None:
@@ -999,15 +1009,15 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         self._func_name_to_addrs[new_name].add(addr)
         self._func_names[addr] = new_name
 
-    def _add_node(self, function_addr, node, syscall=None, size=None):
+    def add_node(self, function_addr, node, syscall=None, size=None):
         if isinstance(node, self.address_types):
-            node = self._kb._project.factory.snippet(node, size=size)
+            node = self._kb.project.factory.snippet(node, size=size)
         dst_func = self._function_map[function_addr]
         if syscall in (True, False):
             dst_func.is_syscall = syscall
         dst_func.register_node(True, node)
 
-    def _add_call_to(
+    def add_call_to(
         self,
         function_addr,
         from_node,
@@ -1034,9 +1044,9 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         """
 
         if isinstance(from_node, self.address_types):
-            from_node = self._kb._project.factory.snippet(from_node)
+            from_node = self._kb.project.factory.snippet(from_node)
         if isinstance(retn_node, self.address_types):
-            retn_node = self._kb._project.factory.snippet(retn_node)
+            retn_node = self._kb.project.factory.snippet(retn_node)
         if to_addr is not None:
             # load or create the callee before fetching the caller: loading it may evict the caller, and a caller
             # fetched earlier would then be mutated after it was written out
@@ -1068,13 +1078,13 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         ):
             self.callgraph.add_edge(function_addr, to_addr, **edge_data)
 
-    def _add_fakeret_to(
+    def add_fakeret_to(
         self, function_addr, from_node, to_node, confirmed=None, syscall=None, to_outside=False, to_function_addr=None
     ):
         if isinstance(from_node, self.address_types):
-            from_node = self._kb._project.factory.snippet(from_node)
+            from_node = self._kb.project.factory.snippet(from_node)
         if isinstance(to_node, self.address_types):
-            to_node = self._kb._project.factory.snippet(to_node)
+            to_node = self._kb.project.factory.snippet(to_node)
         src_func = self._function_map[function_addr]
 
         if syscall in (True, False):
@@ -1094,33 +1104,33 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
 
     def _remove_fakeret(self, function_addr, from_node, to_node):
         if type(from_node) is int:  # pylint: disable=unidiomatic-typecheck
-            from_node = self._kb._project.factory.snippet(from_node)
+            from_node = self._kb.project.factory.snippet(from_node)
         if type(to_node) is int:  # pylint: disable=unidiomatic-typecheck
-            to_node = self._kb._project.factory.snippet(to_node)
+            to_node = self._kb.project.factory.snippet(to_node)
         self._function_map[function_addr].remove_fakeret(from_node, to_node)
 
-    def _add_return_from(self, function_addr, from_node, to_node=None):  # pylint:disable=unused-argument
+    def add_return_from(self, function_addr, from_node, to_node=None):  # pylint:disable=unused-argument
         if isinstance(from_node, self.address_types):  # pylint: disable=unidiomatic-typecheck
-            from_node = self._kb._project.factory.snippet(from_node)
+            from_node = self._kb.project.factory.snippet(from_node)
         self._function_map[function_addr].add_return_site(from_node)
 
-    def _add_transition_to(self, function_addr, from_node, to_node, ins_addr=None, stmt_idx=None, is_exception=False):
+    def add_transition_to(self, function_addr, from_node, to_node, ins_addr=None, stmt_idx=None, is_exception=False):
         if isinstance(from_node, self.address_types):  # pylint: disable=unidiomatic-typecheck
-            from_node = self._kb._project.factory.snippet(from_node)
+            from_node = self._kb.project.factory.snippet(from_node)
         if isinstance(to_node, self.address_types):  # pylint: disable=unidiomatic-typecheck
-            to_node = self._kb._project.factory.snippet(to_node)
+            to_node = self._kb.project.factory.snippet(to_node)
         self._function_map[function_addr].transit_to(
             from_node, to_node, ins_addr=ins_addr, stmt_idx=stmt_idx, is_exception=is_exception
         )
 
-    def _add_outside_transition_to(
+    def add_outside_transition_to(
         self, function_addr, from_node, to_node, to_function_addr=None, ins_addr=None, stmt_idx=None, is_exception=False
     ):
         if type(from_node) is int:  # pylint: disable=unidiomatic-typecheck
-            from_node = self._kb._project.factory.snippet(from_node)
+            from_node = self._kb.project.factory.snippet(from_node)
         if type(to_node) is int:  # pylint: disable=unidiomatic-typecheck
             try:
-                to_node = self._kb._project.factory.snippet(to_node)
+                to_node = self._kb.project.factory.snippet(to_node)
             except SimEngineError:
                 # we cannot get the snippet, but we should at least tell the function that it's going to jump out here
                 self._function_map[function_addr].add_jumpout_site(from_node)
@@ -1144,11 +1154,11 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
             ):
                 self.callgraph.add_edge(function_addr, to_function_addr, **edge_data)
 
-    def _add_return_from_call(self, function_addr, src_function_addr, to_node, to_outside=False):
+    def add_return_from_call(self, function_addr, src_function_addr, to_node, to_outside=False):
         # Note that you will never return to a syscall
 
         if type(to_node) is int:  # pylint: disable=unidiomatic-typecheck
-            to_node = self._kb._project.factory.snippet(to_node)
+            to_node = self._kb.project.factory.snippet(to_node)
         func = self._function_map[function_addr]
         src_funcnode = FuncNode(src_function_addr)
         func.return_from_call(src_funcnode, to_node, to_outside=to_outside)
@@ -1370,7 +1380,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
                 except KeyError:
                     pass
 
-            obj_name = selector or self._kb._project.loader.main_object.binary_basename
+            obj_name = selector or self._kb.project.loader.main_object.binary_basename
             for func in self.get_by_name(name, check_previous_names=check_previous_names):
                 if func.binary_name == obj_name:
                     return func

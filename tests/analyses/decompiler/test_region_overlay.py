@@ -4,7 +4,9 @@ from __future__ import annotations
 
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
+import gc
 import unittest
+import weakref
 
 import networkx
 
@@ -641,6 +643,35 @@ class TestRegionOverlayIdentity(unittest.TestCase):
         mgr = OverlayManager(networkx.DiGraph())
         assert isinstance(hash(mgr.root), int)
         assert len(sorted([mgr.root, Node(1)], key=GraphUtils.sort_node)) == 2
+
+
+class TestRegionOverlayViewLifetime(unittest.TestCase):
+    def test_views_are_freed_without_garbage_collection(self):
+        g, n = diamond()
+        mgr = OverlayManager(g)
+        mgr.root.head = n[1]
+        gc_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            cached = mgr.root.view_graph()
+            temporary = mgr.root.view_graph(blacklisted_edges=frozenset({(n[1], n[2])}))
+            for view in (cached, temporary):
+                assert len(view.nodes) == 6
+                assert len(view.edges) + len(view.in_edges) > 0
+                assert view.in_degree(n[5]) + view.out_degree(n[5]) + view.degree(n[5]) > 0
+            assert (n[1], n[2]) not in temporary.edges
+            cached_ref, temporary_ref = weakref.ref(cached), weakref.ref(temporary)
+            del cached, temporary, view
+
+            assert temporary_ref() is None
+            assert cached_ref() is not None
+            mgr.drop_view_caches()
+            assert cached_ref() is None
+            # the overlay is still usable
+            assert edge_set(mgr.root.view_graph()) == edge_set(g)
+        finally:
+            if gc_enabled:
+                gc.enable()
 
 
 if __name__ == "__main__":

@@ -84,7 +84,7 @@ class KnownStructs(KnowledgeBasePlugin):
         return item in self.known_struct_types
 
     def match_with_known_structs(self, fields) -> RustSimStruct | None:
-        return StructMatcher(self._kb._project).match(fields)
+        return StructMatcher(self._kb.project).match(fields)
 
 
 KnowledgeBasePlugin.register_default("known_structs", KnownStructs)

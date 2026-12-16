@@ -142,7 +142,7 @@ class VariableManagerInternal(Serializable):
         self._variables_to_phivars = defaultdict(set)
         self._phi_variables_by_block = defaultdict(set)
 
-        self.types = TypesStore(self.manager._kb)
+        self.types = TypesStore(self.manager.kb)
         self.variable_to_types: dict[SimVariable, SimType] = {}
         self.variables_with_manual_types = set()
 
@@ -194,7 +194,7 @@ class VariableManagerInternal(Serializable):
         ]
         d = {k: getattr(self, k) for k in attributes}
         d["manager"] = None
-        d["types"]._kb = None
+        d["types"].set_kb(None)
         return d
 
     def copy(self, manager: VariableManager) -> VariableManagerInternal:
@@ -254,7 +254,7 @@ class VariableManagerInternal(Serializable):
         new._phi_variables_by_block = defaultdict(
             set, {k: {var(v) for v in vs} for k, vs in self._phi_variables_by_block.items()}
         )
-        new.types = self.types.copy(manager._kb)
+        new.types = self.types.copy(manager.kb)
         new.variable_to_types = {var(v): t for v, t in self.variable_to_types.items()}
         new.variables_with_manual_types = {var(v) for v in self.variables_with_manual_types}
         new.array_length_exprs = {var(v): e for v, e in self.array_length_exprs.items()}
@@ -264,7 +264,7 @@ class VariableManagerInternal(Serializable):
 
     def set_manager(self, manager: VariableManager):
         self.manager = manager
-        self.types._kb = manager._kb
+        self.types.set_kb(manager.kb)
 
     @classmethod
     def _get_cmsg(cls):
@@ -552,7 +552,7 @@ class VariableManagerInternal(Serializable):
 
         # Types: variable_to_types (keyed by both regular and unified variables) + variables_with_manual_types.
         # Each pooled type JSON is parsed once and shared across the variables that reference it.
-        arch = model.manager._kb._project.arch if model.manager is not None else None
+        arch = model.manager.kb.project.arch if model.manager is not None else None
         type_by_ref: dict[int, SimType] = {}
         for ref, type_json in enumerate(cmsg.type_pool, start=1):
             var_type = SimType.from_json(json.loads(type_json))
@@ -1047,7 +1047,7 @@ class VariableManagerInternal(Serializable):
 
     def find_variables_by_register(self, reg: str | int) -> set[SimVariable]:
         if type(reg) is str:
-            reg_ = self.manager._kb._project.arch.registers.get(reg)
+            reg_ = self.manager.kb.project.arch.registers.get(reg)
             if reg_ is None:
                 raise KeyError(reg)
             reg = reg_[0]
@@ -1377,7 +1377,7 @@ class VariableManagerInternal(Serializable):
             name = self.types.unique_type_name()
         if name in self.types:
             return cast(TypeRef, self.types[name])
-        ty_ref = TypeRef(name, ty).with_arch(self.manager._kb._project.arch)
+        ty_ref = TypeRef(name, ty).with_arch(self.manager.kb.project.arch)
         self.types[name] = ty_ref
         return ty_ref
 
@@ -1392,7 +1392,7 @@ class VariableManagerInternal(Serializable):
     ) -> None:
         # we fall back to assigning a default unsigned integer type for the variable
         if isinstance(ty, SimTypeBottom) and override_bot and var.size is not None:
-            arch = self.manager._kb._project.arch
+            arch = self.manager.kb.project.arch
             size_to_type = {
                 1: SimTypeChar,
                 2: SimTypeShort,
@@ -1408,14 +1408,14 @@ class VariableManagerInternal(Serializable):
 
         if name:
             if name not in self.types:
-                self.types[name] = TypeRef(name, ty).with_arch(self.manager._kb._project.arch)
+                self.types[name] = TypeRef(name, ty).with_arch(self.manager.kb.project.arch)
             ty = self.types[name]
         elif (inner_ty := unpack_pointer(ty, iterative=True)) and isinstance(inner_ty, SimStruct):
             typeref = self._register_struct_type(inner_ty)
             # rebuild the multi-layer pointer type
             replaced_ty = replace_pointer_pts_to(ty, inner_ty, typeref)
             assert replaced_ty is not None
-            ty = replaced_ty.with_arch(self.manager._kb._project.arch)
+            ty = replaced_ty.with_arch(self.manager.kb.project.arch)
         elif isinstance(ty, SimStruct):
             ty = self._register_struct_type(ty, name=name)
 
@@ -1824,8 +1824,8 @@ class VariableManager(KnowledgeBasePlugin):
             manager.add_variable(v.sort, v.addr, simv)
 
     def load_from_dwarf(self, cu_list: list[CompilationUnit] | None = None):
-        assert isinstance(self._kb._project.loader.main_object, cle.ELF)
-        cu_list = cu_list or self._kb._project.loader.main_object.compilation_units
+        assert isinstance(self._kb.project.loader.main_object, cle.ELF)
+        cu_list = cu_list or self._kb.project.loader.main_object.compilation_units
         if cu_list is None:
             l.warning("no CompilationUnit found")
             return

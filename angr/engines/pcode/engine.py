@@ -166,7 +166,7 @@ class HeavyPcodeMixin(
             self._addr = new_ip
 
             # clear the stage before creating the new IRSB
-            self.state.scratch.dirty_addrs.clear()
+            self.state.scratch.clear_dirty_addrs()
             self.state.scratch.irsb = None
         except errors.SimError as ex:
             ex.record_state(self.state)

@@ -308,8 +308,6 @@ class FastConstantPropagation(Analysis):
 
     def _analyze(self):
         # traverse the function graph, collect registers and stack variables that are written to
-        func_graph = self.function.graph
-        func_graph_with_callees = self.function.transition_graph
         startpoint = self.function.startpoint
         bp_as_gpr = self.function.info.get("bp_as_gpr", False)
         replacements = defaultdict(dict)
@@ -325,18 +323,29 @@ class FastConstantPropagation(Analysis):
                 0,
             )
 
-        sorted_nodes = reversed(list(networkx.dfs_postorder_nodes(func_graph, startpoint)))
-        block_addrs = None
-        if self._blocks:
-            block_addrs = {b.addr for b in self._blocks}
+        block_addrs = {b.addr for b in self._blocks} if self._blocks else None
+        # An indirect jump query usually selects only a few blocks. Preserve the DFS order and
+        # intervening joins without building both NetworkX views or merging unrelated states.
+        if (
+            block_addrs
+            and startpoint is not None
+            and isinstance(self.function.addr, int)
+            and all(isinstance(addr, int) and 0 <= addr < 1 << 64 for addr in block_addrs)
+        ):
+            ordered = self.function.local_rpo_dependencies(block_addrs)
+            func_graph_with_callees = None
+        else:
+            func_graph = self.function.graph
+            func_graph_with_callees = self.function.transition_graph
+            sorted_nodes = reversed(list(networkx.dfs_postorder_nodes(func_graph, startpoint)))
+            ordered = ((node, func_graph.predecessors(node)) for node in sorted_nodes)
 
         states: dict[CodeNode, FCPState] = {}
-        for node in sorted_nodes:
-            preds = func_graph.predecessors(node)
+        for node, preds in ordered:
             input_states = [states[pred] for pred in preds if pred in states]
             state = init_state.copy() if not input_states else self._merge_states(input_states)
 
-            if self._blocks and node.addr not in block_addrs:
+            if block_addrs is not None and node.addr not in block_addrs:
                 # skip this block
                 states[node] = state
                 continue
@@ -357,16 +366,18 @@ class FastConstantPropagation(Analysis):
             engine.process(state, block=block)
 
             # if the node ends with a function call, call _handle_function
-            if node in func_graph_with_callees:
-                succs = list(func_graph_with_callees.successors(node))
-                if any(isinstance(succ, (FuncNode, HookNode)) for succ in succs):
-                    callee = next(succ for succ in succs if isinstance(succ, (FuncNode, HookNode)))
-                    # attempt to convert it into a function
-                    if self.kb.functions.contains_addr(callee.addr):
-                        callee = self.kb.functions.get_by_addr(callee.addr, meta_only=True)
-                    else:
-                        callee = None
-                    state = self._handle_function(state, callee)
+            if func_graph_with_callees is None:
+                target = self.function.first_non_block_successor(node)
+            else:
+                succs = func_graph_with_callees.successors(node) if node in func_graph_with_callees else ()
+                target = next((succ for succ in succs if isinstance(succ, (FuncNode, HookNode))), None)
+            if target is not None:
+                callee = (
+                    self.kb.functions.get_by_addr(target.addr, meta_only=True)
+                    if self.kb.functions.contains_addr(target.addr)
+                    else None
+                )
+                state = self._handle_function(state, callee)
 
             states[node] = state
 

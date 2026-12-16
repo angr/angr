@@ -11,7 +11,7 @@ register_node. Each roundtrip added one entry to
 _local_block_addrs.
 
 This shape arises organically when CFGFast calls
-kb.functions._add_fakeret_to(..., confirmed=None), where the underlying
+kb.functions.add_fakeret_to(..., confirmed=None), where the underlying
 Function._fakeret_to(confirmed=None) adds the edge with
 outside=False but does NOT call register_node for the to_node. At save
 the dst goes to cmsg.external_blocks; the edge keeps is_outside=False;
@@ -60,7 +60,7 @@ class TestFunctionParserFakeret(unittest.TestCase):
         func.register_node(True, local_block)
 
         # Synthesize the call + fake_return edge pair that CFGFast can
-        # leave behind via _add_fakeret_to(confirmed=None).
+        # leave behind via add_fakeret_to(confirmed=None).
         call_target = FuncNode(call_dst_addr)
         func.add_graph_node(call_target)
         func.add_graph_edge(

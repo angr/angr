@@ -65,7 +65,8 @@ class ConstantValueManager:
         # - include at most three levels of superblock successors from the entrypoint
         self.mapping = {}
         startpoint = self.func.startpoint
-        if startpoint is None:
+        ij_block = self.func.get_node(self.indirect_jump_addr)
+        if startpoint is None or ij_block is None:
             return
 
         blocks = set()
@@ -79,14 +80,13 @@ class ConstantValueManager:
                 if node.addr == self.indirect_jump_addr:
                     # stop at the indirect jump block
                     continue
-                for _, succ, data in self.func.graph.out_edges(node, data=True):
-                    new_level = level if data.get("type") == "fake_return" else level + 1
+                for succ, kind in self.func.local_successors(node):
+                    new_level = level if kind == "fake_return" else level + 1
                     if new_level <= 3:
                         new_succs.append((succ, new_level))
             succ_and_levels = new_succs
 
         # - include at most six levels of predecessors from the indirect jump block
-        ij_block = self.func.get_node(self.indirect_jump_addr)
         preds = [ij_block]
         for _ in range(6):
             new_preds = []
@@ -94,7 +94,7 @@ class ConstantValueManager:
                 if node in blocks:
                     continue
                 blocks.add(node)
-                new_preds += list(self.func.graph.predecessors(node))
+                new_preds.extend(self.func.local_predecessors(node))
             preds = new_preds
             if not preds:
                 break

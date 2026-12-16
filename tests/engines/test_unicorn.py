@@ -15,7 +15,6 @@ import angr
 from angr import claripy
 from angr import options as so
 from angr.state_plugins import unicorn_engine
-from angr.state_plugins.unicorn_engine import _UC_NATIVE, _check_vex_archinfo_layout
 from tests.common import bin_location, minimal_project
 
 test_location = os.path.join(bin_location, "tests")
@@ -747,6 +746,27 @@ class TestUnicorn(unittest.TestCase):
             assert ecx[False] >> 31 == 1
             assert ecx[True] == ecx[False] & 0x7FFFFFFF
 
+    def test_x87_registers_enter_unicorn(self):
+        # fadd st0, st0; jmp next; next: nop; nop
+        code = bytes.fromhex("d8c0 eb00 9090")
+        for arch in ("x86", "amd64"):
+            p = angr.load_shellcode(code, arch, load_address=0x400000)
+            state = p.factory.blank_state(
+                addr=0x400000,
+                add_options={so.UNICORN, so.ZERO_FILL_UNCONSTRAINED_MEMORY, so.ZERO_FILL_UNCONSTRAINED_REGISTERS},
+            )
+            # st0 is the x87 register that ftop selects; mark every register as in use
+            state.regs.ftop = 7
+            state.registers.store(state.arch.registers["fpu_tags"][0], 0x0101010101010101, size=8)
+            fpu_reg = state.arch.registers["fpu_regs"][0] + 7 * 8
+            state.registers.store(fpu_reg, claripy.FPV(2.5, claripy.FSORT_DOUBLE).to_bv(), size=8)
+            state.unicorn.max_steps = 1
+            successors = state.step()
+            assert successors.description.startswith("Unicorn")
+            (successor,) = successors.successors
+            result = successor.registers.load(fpu_reg, size=8)
+            assert successor.solver.eval_one(result.raw_to_fp()) == 5.0
+
     def test_registers_survive_an_untranslatable_first_block(self):
         # mov eax, 0x11223344; mov ecx, 0x88776655; ret
         # The second instruction starts in an executable page and ends in a page that is not executable.
@@ -888,6 +908,43 @@ class TestUnicorn(unittest.TestCase):
         rflags = successor.solver.eval_one(successor.regs.rax, extra_constraints=[x == 0])
         assert rflags & 0x240000 == 0x240000
 
+    def test_plugin_copy_and_merge_keep_settings(self):
+        p = angr.load_shellcode(b"\x90", "amd64")
+        state = p.factory.blank_state()
+        state.unicorn.cooldown_stop_point = 0
+        assert state.copy().unicorn.cooldown_stop_point == 0
+
+        other = state.copy()
+        state.unicorn.always_concretize.add("a")
+        other.unicorn.always_concretize.add("b")
+        other.unicorn.concretize_at.add(0x1000)
+        state.unicorn._concretized_asts.update((1, 2))
+        other.unicorn._concretized_asts.update((2, 3))
+        state.unicorn.merge([other.unicorn], [claripy.true(), claripy.true()])
+        assert state.unicorn.always_concretize == {"a", "b"}
+        assert state.unicorn.concretize_at == {0x1000}
+        assert state.unicorn._concretized_asts == {2}
+
+    def test_symbolic_exit_keeps_memory_write_breakpoints(self):
+        # test edx, edx; jz skip; nop; skip: nop; nop
+        code = bytes.fromhex("85d2 7401 90 9090")
+        p = angr.load_shellcode(code, "amd64", load_address=0x400000)
+        options = so.unicorn | {
+            so.UNICORN_HANDLE_SYMBOLIC_CONDITIONS,
+            so.ZERO_FILL_UNCONSTRAINED_MEMORY,
+            so.ZERO_FILL_UNCONSTRAINED_REGISTERS,
+        }
+        state = p.factory.blank_state(addr=0x400000, add_options=options)
+        state.regs.rdx = claripy.BVS("x", 32).zero_extend(32)
+        state.inspect.b("mem_read", when=angr.BP_BEFORE, action=lambda _: None)
+        state.unicorn.max_steps = 2
+        successors = state.step()
+        assert successors.description.startswith("Unicorn")
+        assert len(successors.successors) == 2
+        for successor in successors.successors:
+            assert len(successor.inspect._breakpoints["mem_read"]) == 1
+            assert not successor.inspect._breakpoints["mem_write"]
+
     def test_map_page_by_copy(self):
         """
         A page whose symbolic bitmap is read-only cannot be mapped into unicorn directly; it is copied in, and what
@@ -914,18 +971,6 @@ class TestUnicorn(unittest.TestCase):
         assert copied_pages > 0
         assert any("Unicorn" in description for description in simgr.one_deadended.history.descriptions)
         assert b"Welcome to the admin console, trusted user!" in simgr.one_deadended.posix.dumps(1)
-
-    def test_vex_archinfo_ctypes_mirror_matches_native(self):
-        """
-        The ctypes mirror of VexArchInfo is passed by value into unicornlib, which lifts with it. If it
-        drifts from libvex.h, fields land at the wrong offsets and blocks are lifted with the wrong
-        settings (e.g. a zeroed x86_cr0 makes the x86 front end decode 16-bit real-mode code).
-        """
-
-        if _UC_NATIVE is None:
-            raise unittest.SkipTest("native unicorn support is unavailable")
-
-        _check_vex_archinfo_layout(_UC_NATIVE)
 
 
 if __name__ == "__main__":

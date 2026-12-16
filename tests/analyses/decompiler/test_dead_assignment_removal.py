@@ -5,21 +5,32 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import os
+import re
 import time
 import unittest
 from unittest import mock
 
 import archinfo
+import networkx
 
 import angr
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import (
+    BinaryOp,
+    BinaryOpKind,
+    Call,
+    Const,
+    DirtyExpression,
+    Phi,
+    VirtualVariable,
+    VirtualVariableCategory,
+)
 from angr.ailment.manager import Manager
-from angr.ailment.statement import Assignment, Return
+from angr.ailment.statement import Assignment, ConditionalJump, Return, Store
 from angr.analyses.decompiler.ail_simplifier import AILSimplifier
 from angr.analyses.decompiler.clinic import Clinic
 from angr.analyses.s_reaching_definitions.s_rda_model import SRDAModel, populate_model
-from tests.common import bin_location, print_decompilation_result
+from tests.common import bin_location, load_project_with_scoped_cfg, print_decompilation_result
 
 test_location = os.path.join(bin_location, "tests")
 
@@ -93,6 +104,222 @@ class TestDeadAssignmentRemoval(unittest.TestCase):
         assert to_remove == {1}
         assert to_keep == {0}
         assert dead_vvar_ids == {2}
+
+
+def _loop_carried_cycle(middle_src):
+    """
+    entry: rax0 = 0; rbx0 = 0
+    loop:  rax1 = phi(rax0, rax3); rbx1 = phi(rbx0, rbx2); rdi = (rax1 & 0xff) | 1; rax3 = middle_src(rdi);
+           rbx2 = rbx1 + 1; if (rbx1 != 5) goto loop
+    exit:  return
+    rax3 is never read outside the cycle.
+    """
+    entry, loop, exit_ = 0x400000, 0x400010, 0x400020
+    proj = angr.load_shellcode(b"\x90" * 0x30 + b"\xc3", arch="amd64", load_address=entry)
+    proj.analyses.CFGFast(normalize=True, cross_references=False, function_starts=[entry])
+    func = proj.kb.functions[entry]
+
+    def reg(varid, offset):
+        return VirtualVariable(varid, varid, 32, VirtualVariableCategory.REGISTER, oident=offset)
+
+    def c(v):
+        return Const(None, v, 32)
+
+    rax, rbx, rdi = 16, 40, 72
+    t = reg(2, rdi)
+    mask = BinaryOp(
+        None,
+        BinaryOpKind.Or,
+        [BinaryOp(None, BinaryOpKind.And, [reg(1, rax), c(0xFF)], False, bits=32), c(1)],
+        False,
+        bits=32,
+    )
+    blocks = [
+        Block(
+            entry,
+            0x10,
+            idx=0,
+            statements=[
+                Assignment(0, reg(0, rax), c(0), ins_addr=entry),
+                Assignment(1, reg(13, rbx), c(0), ins_addr=entry + 1),
+            ],
+        ),
+        Block(
+            loop,
+            0x10,
+            idx=0,
+            statements=[
+                Assignment(
+                    2, reg(1, rax), Phi(None, 32, [((entry, 0), reg(0, rax)), ((loop, 0), reg(3, rax))]), ins_addr=loop
+                ),
+                Assignment(
+                    3,
+                    reg(11, rbx),
+                    Phi(None, 32, [((entry, 0), reg(13, rbx)), ((loop, 0), reg(12, rbx))]),
+                    ins_addr=loop,
+                ),
+                Assignment(4, t, mask, ins_addr=loop + 3),
+                Assignment(5, reg(3, rax), middle_src(t), ins_addr=loop + 6),
+                Assignment(
+                    6,
+                    reg(12, rbx),
+                    BinaryOp(None, BinaryOpKind.Add, [reg(11, rbx), c(1)], False, bits=32),
+                    ins_addr=loop + 8,
+                ),
+                ConditionalJump(
+                    7,
+                    BinaryOp(None, BinaryOpKind.CmpNE, [reg(11, rbx), c(5)], False, bits=1),
+                    Const(None, loop, 64),
+                    Const(None, exit_, 64),
+                    ins_addr=loop + 0xC,
+                ),
+            ],
+        ),
+        Block(exit_, 4, idx=0, statements=[Return(8, [], ins_addr=exit_)]),
+    ]
+    graph = networkx.DiGraph()
+    graph.add_edge(blocks[0], blocks[1])
+    graph.add_edge(blocks[1], blocks[1])
+    graph.add_edge(blocks[1], blocks[2])
+    simp = proj.analyses.AILSimplifier(func, func_graph=graph, ail_manager=Manager(), fold_expressions=False)
+    loop_block = next(b for b in simp.func_graph if b.addr == loop)
+    return loop_block.statements
+
+
+class TestDeadCycleRemoval(unittest.TestCase):
+    def test_a_cycle_through_a_call_is_kept(self):
+        # the call survives removal, so we must keep the cycle that feeds the argument of the call
+        stmts = _loop_carried_cycle(lambda t: Call(None, Const(None, 0x400028, 64), args=[t], bits=32))
+        calls = [s for s in stmts if isinstance(s, Assignment) and isinstance(s.src, Call)]
+        assert len(calls) == 1
+        defined = {s.dst.varid for s in stmts if isinstance(s, Assignment) and isinstance(s.dst, VirtualVariable)}
+        assert calls[0].src.args[0].varid in defined
+        assert any(isinstance(s, Assignment) and isinstance(s.src, Phi) and s.dst.varid == 1 for s in stmts)
+
+    def test_a_cycle_through_a_dirty_helper_with_side_effects_is_kept(self):
+        stmts = _loop_carried_cycle(
+            lambda t: DirtyExpression(None, "amd64g_dirtyhelper_IN", [t], mfx="Ifx_Write", bits=32)
+        )
+        helpers = [s for s in stmts if isinstance(s, Assignment) and isinstance(s.src, DirtyExpression)]
+        assert len(helpers) == 1
+        defined = {s.dst.varid for s in stmts if isinstance(s, Assignment) and isinstance(s.dst, VirtualVariable)}
+        assert helpers[0].src.operands[0].varid in defined
+
+    def test_loop_carried_argument_of_a_call_is_kept(self):
+        # cp = stpcpy(cp, strs[j]) in a loop, and nothing else reads cp
+        bin_path = os.path.join(test_location, "x86_64", "ld-linux-x86-64.so.2")
+        proj, cfg = load_project_with_scoped_cfg(
+            bin_path, 0x411640, extra_func_addrs=[0x41AB10, 0x419CA0], window=0x800, expand_call_tree=False
+        )
+        dec = proj.analyses.Decompiler(proj.kb.functions[0x411640], cfg=cfg.model, update_cache=False)
+        assert dec.codegen is not None
+        text = dec.codegen.text
+        call = re.search(r"(\w+) = sub_41ab10\(\1, ", text)
+        assert call is not None, text
+        # the destination is also assigned before the loop
+        assert len(re.findall(rf"\b{call.group(1)} = ", text)) == 2, text
+
+    def test_a_cycle_without_a_call_is_removed(self):
+        stmts = _loop_carried_cycle(lambda t: BinaryOp(None, BinaryOpKind.Add, [t, Const(None, 3, 32)], False, bits=32))
+        rax_defs = {1, 2, 3}
+        assert not any(
+            isinstance(s, Assignment) and isinstance(s.dst, VirtualVariable) and s.dst.varid in rax_defs for s in stmts
+        )
+
+
+def _loop_carried_cycle_through_a_temporary(extra_loop_stmts=()):
+    """
+    entry: rax0 = 0; rbx0 = 0
+    loop:  rax1 = phi(rax0, rax3); rbx1 = phi(rbx0, rbx2); t2 = (rax1 & 0xff) | 1; rax3 = t2 + 3;
+           rbx2 = rbx1 + 1; if (rbx1 != 5) goto loop
+    exit:  return
+    Run AILSimplifier and return the statements of the loop block.
+    """
+    entry, loop, exit_ = 0x400000, 0x400010, 0x400020
+    proj = angr.load_shellcode(b"\x90" * 0x30 + b"\xc3", arch="amd64", load_address=entry)
+    proj.analyses.CFGFast(normalize=True, cross_references=False, function_starts=[entry])
+
+    def reg(varid, offset):
+        return VirtualVariable(None, varid, 32, VirtualVariableCategory.REGISTER, oident=offset)
+
+    def c(v):
+        return Const(None, v, 32)
+
+    rax, rbx = 16, 40
+    t2 = VirtualVariable(None, 2, 32, VirtualVariableCategory.TMP, oident=2)
+    masked = BinaryOp(None, BinaryOpKind.And, [reg(1, rax), c(0xFF)], False, bits=32)
+    blocks = [
+        Block(
+            entry,
+            0x10,
+            idx=0,
+            statements=[
+                Assignment(0, reg(0, rax), c(0), ins_addr=entry),
+                Assignment(1, reg(13, rbx), c(0), ins_addr=entry + 1),
+            ],
+        ),
+        Block(
+            loop,
+            0x10,
+            idx=0,
+            statements=[
+                Assignment(
+                    2, reg(1, rax), Phi(None, 32, [((entry, 0), reg(0, rax)), ((loop, 0), reg(3, rax))]), ins_addr=loop
+                ),
+                Assignment(
+                    3,
+                    reg(11, rbx),
+                    Phi(None, 32, [((entry, 0), reg(13, rbx)), ((loop, 0), reg(12, rbx))]),
+                    ins_addr=loop,
+                ),
+                Assignment(4, t2, BinaryOp(None, BinaryOpKind.Or, [masked, c(1)], False, bits=32), ins_addr=loop + 3),
+                Assignment(
+                    5, reg(3, rax), BinaryOp(None, BinaryOpKind.Add, [t2, c(3)], False, bits=32), ins_addr=loop + 6
+                ),
+                *extra_loop_stmts,
+                Assignment(
+                    7,
+                    reg(12, rbx),
+                    BinaryOp(None, BinaryOpKind.Add, [reg(11, rbx), c(1)], False, bits=32),
+                    ins_addr=loop + 8,
+                ),
+                ConditionalJump(
+                    8,
+                    BinaryOp(None, BinaryOpKind.CmpNE, [reg(11, rbx), c(5)], False, bits=1),
+                    Const(None, loop, 64),
+                    Const(None, exit_, 64),
+                    ins_addr=loop + 0xC,
+                ),
+            ],
+        ),
+        Block(exit_, 4, idx=0, statements=[Return(9, [], ins_addr=exit_)]),
+    ]
+    graph = networkx.DiGraph()
+    graph.add_edge(blocks[0], blocks[1])
+    graph.add_edge(blocks[1], blocks[1])
+    graph.add_edge(blocks[1], blocks[2])
+    simp = proj.analyses.AILSimplifier(
+        proj.kb.functions[entry], func_graph=graph, ail_manager=Manager(), fold_expressions=False
+    )
+    return next(b for b in simp.func_graph if b.addr == loop).statements
+
+
+def _assigned_varids(stmts) -> set[int]:
+    return {s.dst.varid for s in stmts if isinstance(s, Assignment) and isinstance(s.dst, VirtualVariable)}
+
+
+class TestDeadCycleThroughTemporary(unittest.TestCase):
+    def test_a_dead_cycle_through_a_temporary_is_removed(self):
+        stmts = _loop_carried_cycle_through_a_temporary()
+        assert not {1, 2, 3} & _assigned_varids(stmts)
+        # the loop counter is live
+        assert {11, 12} <= _assigned_varids(stmts)
+
+    def test_a_cycle_through_a_temporary_that_a_store_reads_is_kept(self):
+        t2 = VirtualVariable(None, 2, 32, VirtualVariableCategory.TMP, oident=2)
+        store = Store(6, Const(None, 0x601000, 64), t2, 4, "Iend_LE", ins_addr=0x400017)
+        stmts = _loop_carried_cycle_through_a_temporary([store])
+        assert {1, 2, 3} <= _assigned_varids(stmts)
 
 
 class TestPackerFillerDecompilation(unittest.TestCase):
