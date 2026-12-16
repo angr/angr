@@ -43,6 +43,7 @@ impl Current<'_> {
 struct Item<'py> {
     /// Index of the replacements dict of the location that the replacement belongs to.
     group: usize,
+    old_obj: Bound<'py, Expression>,
     old: PyRef<'py, Expression>,
     new: PyRef<'py, Expression>,
 }
@@ -136,8 +137,11 @@ fn assignment(stmt: &AilStatement, dst: &Arc<AilExpression>, src: AilExpression)
 ///
 /// Returns `(replaced, block)`, where the block is a new block if a replacement was applied. Raises ValueError on an
 /// input that the implementation does not support.
+///
+/// `limit_rejections` records `(location, old expression)` of each replacement that the depth limit or the statement
+/// size limit rejects.
 #[pyfunction]
-#[pyo3(signature = (block, replacements, ail_manager, replace_assignment_dsts, replace_loads, gp, replace_registers, max_expr_depth, max_stmt_size, growth_watch_min_replacements))]
+#[pyo3(signature = (block, replacements, ail_manager, replace_assignment_dsts, replace_loads, gp, replace_registers, max_expr_depth, max_stmt_size, growth_watch_min_replacements, limit_rejections=None))]
 #[expect(clippy::too_many_arguments)]
 pub fn replace_and_build<'py>(
     py: Python<'py>,
@@ -151,6 +155,7 @@ pub fn replace_and_build<'py>(
     max_expr_depth: Option<i64>,
     max_stmt_size: i64,
     growth_watch_min_replacements: usize,
+    limit_rejections: Option<&Bound<'py, PyList>>,
 ) -> PyResult<Bound<'py, PyTuple>> {
     match run(
         py,
@@ -164,6 +169,7 @@ pub fn replace_and_build<'py>(
         max_expr_depth,
         max_stmt_size,
         growth_watch_min_replacements,
+        limit_rejections,
     ) {
         Ok(r) => Ok(r),
         Err(Stop::Err(e)) => Err(e),
@@ -186,6 +192,7 @@ fn run<'py>(
     max_expr_depth: Option<i64>,
     max_stmt_size: i64,
     growth_watch_min_replacements: usize,
+    limit_rejections: Option<&Bound<'py, PyList>>,
 ) -> ResultAndReason<Bound<'py, PyTuple>> {
     let Ok(rust_block) = block.cast::<Block>() else {
         return Err(Stop::Unsupported("the block is not a Block"));
@@ -212,6 +219,7 @@ fn run<'py>(
 
     // the replacements of each statement, in the order of the first replacement of each statement
     let mut groups: Vec<Bound<'py, PyDict>> = Vec::new();
+    let mut codelocs: Vec<Bound<'py, PyAny>> = Vec::new();
     let mut by_stmt: IndexMap<usize, Vec<Item<'py>>> = IndexMap::new();
     for (codeloc, repls) in replacements.iter() {
         let Ok(repls) = repls.cast_into::<PyDict>() else {
@@ -232,19 +240,28 @@ fn run<'py>(
             else {
                 return Err(Stop::Unsupported("a replacement is not an Expression"));
             };
+            let old_ref = old.borrow();
             by_stmt.entry(stmt_idx).or_default().push(Item {
                 group: groups.len(),
-                old: old.borrow(),
+                old_obj: old,
+                old: old_ref,
                 new: new.borrow(),
             });
         }
         groups.push(repls);
+        codelocs.push(codeloc);
     }
 
     let mut replaced = false;
     let mut sizes: HashMap<usize, i64> = HashMap::new();
     // the statements that have rejected a replacement
     let mut saturated: HashSet<usize> = HashSet::new();
+    let reject = |item: &Item<'py>| -> PyResult<()> {
+        match limit_rejections {
+            Some(rejections) => rejections.append((&codelocs[item.group], &item.old_obj)),
+            None => Ok(()),
+        }
+    };
 
     for (stmt_idx, items) in &by_stmt {
         let stmt_idx = *stmt_idx;
@@ -263,11 +280,17 @@ fn run<'py>(
         }
         if watch_growth && size_of_stmt!() > max_stmt_size {
             // the statement is too large
+            for item in items {
+                reject(item)?;
+            }
             continue;
         }
 
-        for item in items {
+        for (item_idx, item) in items.iter().enumerate() {
             if watch_growth && (saturated.contains(&stmt_idx) || size_of_stmt!() > max_stmt_size) {
+                for item in &items[item_idx..] {
+                    reject(item)?;
+                }
                 break;
             }
             let old = &item.old.expr;
@@ -357,6 +380,7 @@ fn run<'py>(
                     {
                         // a replacement that is too deep is not applied, to prevent exponential blowup
                         r = false;
+                        reject(item)?;
                     }
                     new_stmt = r.then(|| assignment(stmt, dst, new_src));
                 }
@@ -373,6 +397,7 @@ fn run<'py>(
                     };
                     if new_depth >= depth && new_depth as i64 > max - 1 {
                         r = false;
+                        reject(item)?;
                     }
                 }
                 new_stmt = r.then_some(rebuilt);
@@ -386,6 +411,7 @@ fn run<'py>(
                 if grown > max_stmt_size {
                     // the statement rejects the replacement and takes no more replacements
                     saturated.insert(stmt_idx);
+                    reject(item)?;
                     continue;
                 }
                 sizes.insert(stmt_idx, grown);

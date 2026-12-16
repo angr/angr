@@ -1201,42 +1201,111 @@ class AILSimplifier(Analysis):
     def _replace_exprs_in_blocks(
         self, replacements: dict[tuple[int, int], dict[AILCodeLocation, dict[Expression, Expression]]]
     ) -> bool:
+        """
+        Apply replacements and rebuild the blocks.
+
+        The definition of a vvar stays when the depth limit or the statement size limit rejects the replacement at one
+        of its uses. We do not replace such a vvar at any of its uses to avoid computing its value twice.
+        """
         blocks_by_addr_and_idx = {(node.addr, node.idx): node for node in self.func_graph.nodes()}
         insn_addrs_using_stack_args = (
             self._stackarg_offset_manager.get_stackarg_insaddrs() if self._stackarg_offset_manager is not None else None
         )
 
-        replaced = False
-        for (block_addr, block_idx), reps in replacements.items():
-            block = blocks_by_addr_and_idx[(block_addr, block_idx)]
+        skipped_vvar_ids: set[int] = set(self._avoid_vvar_ids)
+        new_blocks: dict[Block, Block] = {}
+        pending = list(replacements)
+        while pending:
+            rejections: list[tuple[AILCodeLocation, Expression]] = []
+            for block_addr, block_idx in pending:
+                block = blocks_by_addr_and_idx[(block_addr, block_idx)]
+                reps = replacements[(block_addr, block_idx)]
 
-            # only replace loads if there are stack arguments in this block
-            replace_loads: bool = insn_addrs_using_stack_args is not None and bool(
-                {stmt.tags.get("ins_addr", None) for stmt in block.statements}.intersection(insn_addrs_using_stack_args)
-            )
+                # only replace loads if there are stack arguments in this block
+                replace_loads: bool = insn_addrs_using_stack_args is not None and bool(
+                    {stmt.tags.get("ins_addr", None) for stmt in block.statements}.intersection(
+                        insn_addrs_using_stack_args
+                    )
+                )
 
-            # remove virtual variables in the avoid list
-            if self._avoid_vvar_ids:
-                filtered_reps = {}
-                for loc, rep_dict in reps.items():
-                    filtered_reps[loc] = {
-                        k: v
-                        for k, v in rep_dict.items()
-                        if not (isinstance(k, VirtualVariable) and k.varid in self._avoid_vvar_ids)
+                if skipped_vvar_ids:
+                    reps = {
+                        loc: {
+                            k: v
+                            for k, v in rep_dict.items()
+                            if not (isinstance(k, VirtualVariable) and k.varid in skipped_vvar_ids)
+                        }
+                        for loc, rep_dict in reps.items()
                     }
-                reps = filtered_reps
 
-            r, new_block = BlockSimplifier.replace_and_build(
-                block, reps, self._ail_manager, gp=self._gp, replace_loads=replace_loads
-            )
-            replaced |= r
-            if r:
-                self.blocks[block] = new_block
+                r, new_block = BlockSimplifier.replace_and_build(
+                    block,
+                    reps,
+                    self._ail_manager,
+                    gp=self._gp,
+                    replace_loads=replace_loads,
+                    limit_rejections=rejections,
+                )
+                if r:
+                    new_blocks[block] = new_block
+                else:
+                    new_blocks.pop(block, None)
 
-        if replaced:
+            rejected_vvar_ids = self._vvars_with_other_replacements(rejections, replacements, blocks_by_addr_and_idx)
+            rejected_vvar_ids -= skipped_vvar_ids
+            if not rejected_vvar_ids:
+                break
+            skipped_vvar_ids |= rejected_vvar_ids
+            pending = [
+                key
+                for key, reps in replacements.items()
+                if any(
+                    isinstance(old, VirtualVariable) and old.varid in rejected_vvar_ids
+                    for rep_dict in reps.values()
+                    for old in rep_dict
+                )
+            ]
+
+        self.blocks.update(new_blocks)
+        if new_blocks:
             # blocks have been rebuilt - expression propagation results are no longer reliable
             self._clear_cache()
-        return replaced
+        return bool(new_blocks)
+
+    @staticmethod
+    def _vvars_with_other_replacements(
+        rejections: list[tuple[AILCodeLocation, Expression]],
+        replacements: dict[tuple[int, int], dict[AILCodeLocation, dict[Expression, Expression]]],
+        blocks: dict[tuple[int, int], Block],
+    ) -> set[int]:
+        """
+        Find the vvars that have a rejected replacement and other replacements.
+
+        :param rejections: The rejected replacements that `BlockSimplifier.replace_and_build` recorded.
+        :return: IDs of the vvars. Rejections at phi statements do not count.
+        """
+        rejected: dict[int, set[tuple[AILCodeLocation, Expression]]] = defaultdict(set)
+        for loc, old in rejections:
+            if not isinstance(old, VirtualVariable):
+                continue
+            assert loc.block_addr is not None and loc.stmt_idx is not None
+            if is_phi_assignment(blocks[(loc.block_addr, loc.block_idx)].statements[loc.stmt_idx]):
+                continue
+            rejected[old.varid].add((loc, old))
+        if not rejected:
+            return set()
+
+        vvar_ids: set[int] = set()
+        for reps in replacements.values():
+            for loc, rep_dict in reps.items():
+                for old in rep_dict:
+                    if (
+                        isinstance(old, VirtualVariable)
+                        and old.varid in rejected
+                        and (loc, old) not in rejected[old.varid]
+                    ):
+                        vvar_ids.add(old.varid)
+        return vvar_ids
 
     #
     # Partial constant expression propagation
