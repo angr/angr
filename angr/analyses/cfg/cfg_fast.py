@@ -4637,6 +4637,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             """
             if type(data_) is pyvex.expr.Const:  # pylint: disable=unidiomatic-typecheck
                 val = data_.con.value
+                if not isinstance(val, int):
+                    # a floating-point immediate (e.g. VFP "vcmp s0, #0") is not an address
+                    return
             elif type(data_) is int:
                 val = data_
             else:
