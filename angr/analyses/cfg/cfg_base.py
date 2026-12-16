@@ -1929,6 +1929,7 @@ class CFGBase(Analysis):
     @staticmethod
     def _clear_function_x87_info(func: Function) -> None:
         func.info.pop("uses_x87_stack", None)
+        func.info.pop("x87_ret_ftops", None)
 
     def _function_add_x87_node(self, func_addr: int, cfg_node: CFGNode) -> None:
         """

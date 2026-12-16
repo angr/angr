@@ -138,6 +138,10 @@ class X87Tracker:
             self.incoming_depth = max(self.incoming_depth, slot + 1)
 
 
+# ftop and the pending call sites at a block of a walk
+_WalkState = tuple[int | None, frozenset[int]]
+
+
 class X87StackModel:
     """
     Net effects of functions and calls on the x87 stack pointer `ftop`, which is 0 at a function entry. We track
@@ -149,6 +153,9 @@ class X87StackModel:
 
     A call or a jump whose effect reaches a return site unchanged is in a tail position. We scan the callee of a call
     in a tail position once, without following the tail positions of the callee.
+
+    We store the result of each scan in `Function.info["x87_ret_ftops"]` together with the callee facts that the scan
+    read. A stored result holds while the graph of the function and these callee facts stay the same.
     """
 
     def __init__(self, project: Project, kb: KnowledgeBase, max_blocks: int = MAX_FUNCTION_BLOCKS):
@@ -159,6 +166,8 @@ class X87StackModel:
         # callees in tail positions -> their net effects on ftop and their numbers of x87 arguments
         self._tail_callees: dict[int, tuple[int | None, int]] = {}
         self._scanning_tail_callee = False
+        # the callee facts that the running scan has read, as a dict of (kind, callee) -> facts
+        self._callee_facts: dict[tuple[str, int], tuple[int | None, int]] | None = None
 
         self._block_tracker = _get_block_tracker(project)
         engine = project.factory.default_engine
@@ -199,12 +208,15 @@ class X87StackModel:
         """
         :return: The net effect on ftop and the number of x87 arguments that the prototype of a callee declares.
         """
+        facts: tuple[int | None, int] = (None, 0)
         callee = self.kb.functions.function(addr=target)
-        if callee is None:
-            return None, 0
-        cc = callee.calling_convention
-        x87_args = cc.x87_args if cc is not None and callee.prototype is not None else 0
-        return self.prototype_delta(callee), x87_args
+        if callee is not None:
+            cc = callee.calling_convention
+            x87_args = cc.x87_args if cc is not None and callee.prototype is not None else 0
+            facts = self.prototype_delta(callee), x87_args
+        if self._callee_facts is not None:
+            self._callee_facts.setdefault(("declared", target), facts)
+        return facts
 
     def _tail_callee_facts(self, func: Function, target: int | None) -> tuple[int | None, int]:
         """
@@ -226,7 +238,10 @@ class X87StackModel:
                 x87_args = self.classify_x87_args(ret_ftops, depth)
                 facts = self._delta_of(ret_ftops), x87_args[0] if x87_args is not None else 0
             self._tail_callees[target] = facts
-        return self._tail_callees[target]
+        facts = self._tail_callees[target]
+        if self._callee_facts is not None:
+            self._callee_facts.setdefault(("tail", target), facts)
+        return facts
 
     def function_delta(self, func: Function, max_blocks: int | None = None) -> int | None:
         """The function's net effect on ftop, or None if unknown or path-dependent."""
@@ -299,7 +314,61 @@ class X87StackModel:
             return None, 0
         if len(func.block_addrs_set) > (self._max_blocks if max_blocks is None else max_blocks):
             return None, 0
-        return self._scan_blocks(func)
+
+        outer_callee_facts = self._callee_facts
+        self._callee_facts = None
+        try:
+            stored = self._stored_result(func)
+            if stored is not None:
+                return stored
+            self._callee_facts = {}
+            ret_ftops, incoming_depth = self._scan_blocks(func)
+            if ret_ftops is not None:
+                self._store_result(func, ret_ftops, incoming_depth, self._callee_facts)
+        finally:
+            self._callee_facts = outer_callee_facts
+        return ret_ftops, incoming_depth
+
+    @property
+    def _result_key(self) -> str:
+        # the scan of a callee in a tail position does not scan the callees in the tail positions of the callee
+        return "tail_callee" if self._scanning_tail_callee else "function"
+
+    @staticmethod
+    def _graph_fingerprint(func: Function) -> list[int]:
+        graph = func._graph
+        return [graph.number_of_edges(), graph.local_count(), graph.local_size()]
+
+    def _stored_result(self, func: Function) -> tuple[dict[int, int | None], int] | None:
+        """
+        :return: The scan result in `func.info`, or None if there is no result or the result no longer holds.
+        """
+        result = func.info.get("x87_ret_ftops", {}).get(self._result_key)
+        if result is None or result["graph"] != self._graph_fingerprint(func):
+            return None
+        # we read the callee facts in the order in which the scan read them
+        for kind, target, delta, x87_args in result["callees"]:
+            declared = kind == "declared"
+            facts = self._declared_callee_facts(target) if declared else self._tail_callee_facts(func, target)
+            if facts != (delta, x87_args):
+                return None
+        return dict(map(tuple, result["ret_ftops"])), result["incoming_depth"]
+
+    def _store_result(
+        self,
+        func: Function,
+        ret_ftops: dict[int, int | None],
+        incoming_depth: int,
+        callee_facts: dict[tuple[str, int], tuple[int | None, int]],
+    ) -> None:
+        results = dict(func.info.get("x87_ret_ftops", {}))
+        results[self._result_key] = {
+            "graph": self._graph_fingerprint(func),
+            "ret_ftops": [[addr, ftop] for addr, ftop in ret_ftops.items()],
+            "incoming_depth": incoming_depth,
+            "callees": [[kind, target, delta, x87_args] for (kind, target), (delta, x87_args) in callee_facts.items()],
+        }
+        func.info["x87_ret_ftops"] = results
 
     def _get_backer(self, addr: int) -> tuple[int, bytes | bytearray] | None:
         backer = self._backer
@@ -411,10 +480,9 @@ class X87StackModel:
         # Block addresses -> ftop at the entry of the block and the pending call sites. A pending call site is the
         # last call on a path to the block, when we assumed that the call does not change ftop. An ftop of None means
         # unknown.
-        State = tuple[int | None, frozenset[int]]
         no_calls: frozenset[int] = frozenset()
-        entry: dict[int, State] = {entry_node.addr: (0, no_calls)}
-        exit_states: dict[int, State] = {}
+        entry: dict[int, _WalkState] = {entry_node.addr: (0, no_calls)}
+        exit_states: dict[int, _WalkState] = {}
         ret_vals: dict[int, int | None] = {}
         # pending call sites -> ftop after the call and the callee
         calls: dict[int, tuple[int, int | None]] = {}
@@ -487,7 +555,7 @@ class X87StackModel:
                 if other_ftop is None or (other_ftop == ftop and pending <= other_pending):
                     continue
                 if ftop is None:
-                    merged: State = (None, no_calls)
+                    merged: _WalkState = (None, no_calls)
                 elif other_ftop == ftop:
                     merged = ftop, pending | other_pending
                 elif pending and (ftop - 1) % 8 == other_ftop:

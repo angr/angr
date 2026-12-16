@@ -2,6 +2,7 @@
 # pylint: disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
+import json
 import os
 import pickle
 import unittest
@@ -132,22 +133,67 @@ class TestX87StackModel(unittest.TestCase):
         assert ftops is not None
         assert set(ftops.values()) == {6}
 
-    def test_scan_does_not_scan_callees(self):
-        proj, funcs = self._load(self._FUNCS)
-        model = X87StackModel(proj, proj.kb)
-        scanned = []
+    @staticmethod
+    def _record_walks(model):
+        walked = []
         scan_blocks = model._scan_blocks
 
         def record(func):
-            scanned.append(func.name)
+            walked.append(func.name)
             return scan_blocks(func)
 
-        with mock.patch.object(model, "_scan_blocks", record):
+        return walked, mock.patch.object(model, "_scan_blocks", record)
+
+    def test_scan_does_not_scan_callees(self):
+        proj, funcs = self._load(self._FUNCS)
+        model = X87StackModel(proj, proj.kb)
+        walked, patch = self._record_walks(model)
+        with patch:
             model.scan(funcs["stores_retval"])
-            assert scanned == [funcs["stores_retval"].name]
-            scanned.clear()
+            assert walked == [funcs["stores_retval"].name]
+            walked.clear()
             model.scan(funcs["calls_calls_float"])
-            assert scanned == [funcs["calls_calls_float"].name, funcs["calls_float"].name]
+            assert walked == [funcs["calls_calls_float"].name, funcs["calls_float"].name]
+
+    def test_scan_result_reuse(self):
+        proj, funcs = self._load(self._FUNCS)
+        caller, callee = funcs["calls_float"], funcs["ret_float"]
+
+        def scan(func):
+            model = X87StackModel(proj, proj.kb)
+            walked, patch = self._record_walks(model)
+            with patch:
+                return model.scan(func), walked
+
+        result, walked = scan(caller)
+        assert result == ({caller.addr + 5: 7}, 0)
+        assert walked == [caller.name, callee.name]
+        stored = caller.info["x87_ret_ftops"]["function"]
+        assert stored["callees"] == [["declared", callee.addr, None, 0], ["tail", callee.addr, -1, 0]]
+        assert "tail_callee" in callee.info["x87_ret_ftops"]
+        # the function info must survive serialization
+        caller.info["x87_ret_ftops"] = json.loads(json.dumps(caller.info["x87_ret_ftops"]))
+
+        # a new model reuses the stored results
+        assert scan(caller) == (result, [])
+        # a scan of the callee itself does not reuse the result of the scan of the callee in a tail position
+        assert scan(callee) == (({callee.addr: 7}, 0), [callee.name])
+
+        # we scan the function again when a callee fact changes
+        callee.prototype = SimTypeFunction([], SimTypeDouble()).with_arch(proj.arch)
+        result, walked = scan(caller)
+        assert result == ({caller.addr + 5: 7}, 0)
+        assert walked == [caller.name]
+        assert caller.info["x87_ret_ftops"]["function"]["callees"] == [["declared", callee.addr, -1, 0]]
+
+    def test_cfgfast_drops_stored_results(self):
+        proj = angr.Project(os.path.join(test_location, "i386", "manyfloatsum"), auto_load_libs=False)
+        proj.analyses.CFGFast(normalize=True)
+        main = proj.kb.functions["main"]
+        X87StackModel(proj, proj.kb).scan(main)
+        assert "x87_ret_ftops" in main.info
+        proj.analyses.CFGFast(normalize=True)
+        assert "x87_ret_ftops" not in proj.kb.functions["main"].info
 
     def test_scan_does_not_build_function_graphs(self):
         proj = angr.Project(os.path.join(test_location, "i386", "manyfloatsum"), auto_load_libs=False)
@@ -214,6 +260,7 @@ class TestX87StackModel(unittest.TestCase):
         without_lifting = {f.addr: X87StackModel(proj, proj.kb).scan(f) for f in funcs}
         for func in funcs:
             del func.info["uses_x87_stack"]
+            del func.info["x87_ret_ftops"]
         assert {f.addr: X87StackModel(proj, proj.kb).scan(f) for f in funcs} == without_lifting
 
 
