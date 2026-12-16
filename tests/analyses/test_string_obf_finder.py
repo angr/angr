@@ -5,6 +5,7 @@ import os
 from unittest import TestCase, main
 
 import angr
+from angr.analyses.decompiler.presets import DECOMPILATION_PRESETS
 from angr.sim_type import parse_signature
 from tests.common import complete_calling_conventions_for
 
@@ -39,8 +40,23 @@ class TestStringObfFinder(TestCase):
         type1_deobfuscator = proj.kb.functions[0x140001A90]
         type2_deobfuscator = proj.kb.functions[0x140001A18]
 
-        # it will update kb.obfuscations
-        _ = proj.analyses.StringObfuscationFinder(functions=[type1_deobfuscator, type2_deobfuscator], fail_fast=True)
+        # it will update kb.obfuscations; decompiler_kwargs must reach every internal Decompiler run so the
+        # finder does not overwrite malware-preset cache entries with default-preset ones (issue #8080)
+        for cache_key in list(proj.kb.decompilations.cached):
+            del proj.kb.decompilations.cached[cache_key]
+        _ = proj.analyses.StringObfuscationFinder(
+            functions=[type1_deobfuscator, type2_deobfuscator],
+            decompiler_kwargs={"preset": "malware"},
+            fail_fast=True,
+        )
+        malware_passes = DECOMPILATION_PRESETS["malware"].get_optimization_passes(proj.arch, proj.simos.name)
+        default_passes = DECOMPILATION_PRESETS["default"].get_optimization_passes(proj.arch, proj.simos.name)
+        cached_passes = [
+            proj.kb.decompilations.cached[key].parameters.get("optimization_passes")
+            for key in list(proj.kb.decompilations.cached)
+        ]
+        assert malware_passes in cached_passes
+        assert default_passes not in cached_passes
         assert proj.kb.obfuscations.type1_deobfuscated_strings
         assert proj.kb.obfuscations.type2_deobfuscated_strings
 
