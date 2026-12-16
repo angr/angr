@@ -15,11 +15,12 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySet};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::cfg_graph::{CfgGraph, EdgeRec, FLAG_SYSCALL, FLAG_THUMB};
+use crate::cfg_graph::{CfgGraph, EdgeRec, FLAG_SYSCALL, FLAG_THUMB, uses_x87_stack_of};
 use crate::cfg_scan::LoaderSnapshot;
 use crate::function_graph::{FunctionGraph, NodeKind};
 use crate::recovery_functions::{
     CG_CALL, CG_EXCEPTION, CG_FAKERET, CG_TRANSITION, InfoValue, NodeSpec, RecoveryFunctions,
+    X87_INFO_KEY,
 };
 
 type Key = (u64, i64);
@@ -524,9 +525,12 @@ impl FunctionsBuilder {
             let Some(k) = known.funcs.get(&addr) else {
                 return Ok(false);
             };
+            // _clear_function_x87_info: the rebuilt function gets its flag from its nodes, and stored scan
+            // results do not describe it any more
             let info: IndexMap<String, InfoValue> = k
                 .info
                 .iter()
+                .filter(|(key, _)| key.as_str() != X87_INFO_KEY && key.as_str() != "x87_ret_ftops")
                 .map(|(key, v)| {
                     let v = match v {
                         InfoValue::Other(o) => InfoValue::Other(o.clone_ref(py)),
@@ -1134,20 +1138,34 @@ impl FunctionsBuilder {
     }
 
     /// The end of `make_functions`: `node.function_address = blockaddr_to_funcaddr[node.addr]` for every CFG node.
-    fn update_node_functions(&self, py: Python<'_>) -> PyResult<()> {
+    /// With `tracks_x87`, also returns `(function address, uses_x87_stack)` of every function that has a node. A
+    /// function uses the x87 register stack when a node of it does or does not know.
+    #[pyo3(signature = (tracks_x87=false))]
+    fn update_node_functions(
+        &self,
+        py: Python<'_>,
+        tracks_x87: bool,
+    ) -> PyResult<Vec<(u64, bool)>> {
         let b2f = &self.b2f;
+        let mut x87: IndexMap<u64, bool> = IndexMap::new();
         self.graph.bind(py).get().with_store(|s| {
             for id in s.nodes() {
                 let (addr, _) = s.node_key(id)?;
-                if let Some(&f) = b2f.get(&addr)
-                    && s.node_func(id)? != Some(f)
-                {
+                let Some(&f) = b2f.get(&addr) else {
+                    continue;
+                };
+                if s.node_func(id)? != Some(f) {
                     s.set_node_func(id, Some(f))?;
                     s.set_node_name(id, None)?;
                 }
+                if tracks_x87 {
+                    *x87.entry(f).or_default() |=
+                        uses_x87_stack_of(s.node_flags(id)?) != Some(false);
+                }
             }
             Ok(())
-        })
+        })?;
+        Ok(x87.into_iter().collect())
     }
 
     fn __repr__(&self) -> String {

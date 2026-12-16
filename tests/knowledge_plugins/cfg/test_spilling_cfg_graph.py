@@ -61,7 +61,7 @@ class TestCFGNodeViews(unittest.TestCase):
         node.function_address = 0x2000
         node.no_ret = True
         node.instruction_addrs = [0x1000, 0x1004]
-        func, base, _, _, _, no_ret, mode, manual, _, _ = g._graph.node_fields(idx)
+        func, base, _, _, _, no_ret, mode, manual, _, _, _ = g._graph.node_fields(idx)
         assert (func, base, no_ret, mode, manual) == (0x2000, 0x1000, True, BYTES_NONE, None)
         assert node.dirty
 

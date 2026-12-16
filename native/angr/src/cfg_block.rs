@@ -27,7 +27,7 @@ use pyo3::{PyTraverseError, PyVisit};
 use rustc_hash::FxHashSet;
 
 use crate::cfb_store::CfbStore;
-use crate::cfg_graph::{BYTES_LOADER, BYTES_MANUAL, CfgGraph, NodeFields};
+use crate::cfg_graph::{BYTES_LOADER, BYTES_MANUAL, CfgGraph, NodeFields, uses_x87_stack_of};
 use crate::cfg_jobs::{
     FuncEdge, JK_BORING, JK_CALL, JK_EXCEPTION, JK_FAKERET, JK_RET, JobRec, JobType, NodeRef,
     ScanState, SrcNode, cpython_set_order, jk_from_vex, jk_intern, jk_name, py_hash_u64,
@@ -91,6 +91,8 @@ struct Config {
     skip_unmapped_addrs: bool,
     resolve_indirect_jumps: bool,
     collect_data_ref: bool,
+    /// The architecture has an `ftop` register.
+    tracks_x87: bool,
     fold_ro_const_loads: bool,
     repeating_threshold: u64,
     nop_byte: Option<u8>,
@@ -874,6 +876,7 @@ impl BlockScanner {
             manual_bytes: None,
             name: None,
             simprocedure_name: None,
+            uses_x87_stack: Some(summary.uses_x87_stack),
         };
         let size = summary.size as i64;
         let id = self
@@ -997,6 +1000,14 @@ impl BlockScanner {
         // _function_add_node
         let spec = self.node_spec(ctx, id)?;
         RecoveryFunctions::add_node(self.store.bind(py), function_addr, spec, None)?;
+        // _function_add_x87_node
+        if self.conf.tracks_x87 {
+            let flags = self.graph.bind(py).get().with_store(|s| s.node_flags(id))?;
+            self.store
+                .bind(py)
+                .borrow_mut()
+                .add_x87_node(function_addr, uses_x87_stack_of(flags))?;
+        }
 
         let returning = self.store.bind(py).borrow().returning(function_addr)?;
         if returning != Some(true)
@@ -2423,6 +2434,7 @@ impl BlockScanner {
             skip_unmapped_addrs: cfg.getattr("_skip_unmapped_addrs")?.is_truthy()?,
             resolve_indirect_jumps: cfg.getattr("_resolve_indirect_jumps")?.is_truthy()?,
             collect_data_ref: cfg.getattr("_collect_data_ref")?.is_truthy()?,
+            tracks_x87: arch_registers.bind(py).contains("ftop")?,
             fold_ro_const_loads: cfg.getattr("_fold_ro_const_loads")?.is_truthy()?,
             repeating_threshold: if threshold.is_truthy()? {
                 threshold.extract()?

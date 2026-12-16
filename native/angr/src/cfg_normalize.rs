@@ -328,6 +328,8 @@ impl<'py> Normalizer<'py> {
                         manual_bytes: None,
                         name: None,
                         simprocedure_name: None,
+                        // the new node takes the flag of the node that is split, as in the Python normalizer
+                        uses_x87_stack: self.objs[n].fields.uses_x87_stack,
                     };
                     let h = self.objs.len();
                     self.objs.push(Obj {

@@ -7079,7 +7079,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 irsb=irsb,
                 thumb=is_thumb,
                 byte_string=irsb_string,
-                uses_x87_stack=irsb.uses_x87_stack if isinstance(irsb, pyvex.IRSB) else None,
+                uses_x87_stack=irsb.uses_x87_stack if isinstance(irsb, (pyvex.IRSB, LiftSummary)) else None,
             )
             if self._cfb is not None:
                 if lifted_block is not None:
