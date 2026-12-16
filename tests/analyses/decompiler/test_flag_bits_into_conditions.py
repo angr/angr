@@ -69,7 +69,7 @@ class TestFlagBitsIntoConditions(unittest.TestCase):
             value = self._op(BinaryOpKind.Or, value, t, 64)
         return value
 
-    def _cond(self, mask, vm_deobfuscation=True, test=None, negated=False, slot_escapes=None):
+    def _cond(self, mask, vm_deobfuscation=True, test=None, negated=False, slot_escapes=None, before=(), after=()):
         if slot_escapes is None:
             flags = VirtualVariable(next(self.idx), 2, 64, VirtualVariableCategory.TMP, oident=2)
             use = lambda: VirtualVariable(next(self.idx), 2, 64, VirtualVariableCategory.TMP, oident=2)
@@ -93,10 +93,12 @@ class TestFlagBitsIntoConditions(unittest.TestCase):
             0x401000,
             0x10,
             statements=[
+                *before,
                 Assignment(0, flags, value, ins_addr=0x401000),
                 # the VM saves the flags in its context, and this second use keeps the definition a variable
                 Store(1, self._c(0x500000, 64), use(), 8, "Iend_LE", ins_addr=0x401004),
                 *([] if not slot_escapes else [self._escape()]),
+                *after,
                 ConditionalJump(3, test, self._c(0x402000, 64), self._c(0x403000, 64), ins_addr=0x401008),
             ],
             idx=0,
@@ -113,12 +115,33 @@ class TestFlagBitsIntoConditions(unittest.TestCase):
         )
         return next(b for b in simp.func_graph if b.addr == 0x401000).statements[-1]
 
-    def _escape(self):
-        # a call that receives the address of the stack slot of the flags value
-        addr = StackBaseOffset(next(self.idx), 64, -0x40)
+    def _escape(self, offset=-0x40):
+        # a call that receives the address of a stack slot, which is the slot of the flags value by default
+        addr = StackBaseOffset(next(self.idx), 64, offset)
         return SideEffectStatement(
             next(self.idx), Call(next(self.idx), "f", args=[addr], bits=64), ins_addr=0x401006
         )
+
+    def _pointer_store(self):
+        ptr = VirtualVariable(next(self.idx), 5, 64, VirtualVariableCategory.REGISTER, oident=72)
+        return Store(next(self.idx), ptr, self._c(0, 32), 4, "Iend_LE", ins_addr=0x401007)
+
+    def test_terms_of_a_register_flags_value_read_a_written_stack_slot(self):
+        # the terms read x, and a call that receives the address of x runs between the definition and the branch
+        for negated in (False, True):
+            cond = str(self._cond(64, negated=negated, after=[self._escape(-24)]).condition)
+            assert "vvar_2" in cond and "CmpEQ 5" not in cond
+        # a call that receives the address of an incoming argument does not write x
+        cond = str(self._cond(64, after=[self._escape(0x10)]).condition)
+        assert "vvar_2" not in cond and "CmpEQ 5" in cond
+
+    def test_terms_read_a_stack_slot_written_through_a_pointer(self):
+        # the address of x escaped before the definition, and a store through a pointer may write x before the branch
+        cond = str(self._cond(64, before=[self._escape(-24)], after=[self._pointer_store()]).condition)
+        assert "vvar_2" in cond and "CmpEQ 5" not in cond
+        # a write before the definition does not matter, because the definition reads x after the write
+        cond = str(self._cond(64, before=[self._escape(-24), self._pointer_store()]).condition)
+        assert "vvar_2" not in cond and "CmpEQ 5" in cond
 
     def test_flags_in_a_stack_slot(self):
         cond = str(self._cond(64, slot_escapes=False).condition)

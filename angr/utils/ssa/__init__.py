@@ -501,6 +501,12 @@ def stack_vvar_reads_in_stmt(stmt: Statement) -> list[VirtualVariable]:
     return walker.vvars
 
 
+def stack_vvar_reads_in_expr(expr: Expression) -> list[VirtualVariable]:
+    walker = _StackVVarReadCollector()
+    walker.walk_expression(expr)
+    return walker.vvars
+
+
 class StackSlotVersions:
     """
     All versions of a stack slot print as the one variable of the slot, so a use of one version may only appear where

@@ -77,6 +77,7 @@ from angr.utils.ssa import (
     has_load_expr_in_between_stmts,
     has_store_stmt_in_between_stmts,
     is_vvar_eliminatable,
+    stack_vvar_reads_in_expr,
     stack_vvar_reads_in_stmt,
 )
 from angr.utils.timing import timethis
@@ -398,7 +399,7 @@ class FlagBitsToCondJumpRewriter(AILBlockRewriter):
         self,
         vvar_terms: dict[int, tuple[bool, list[tuple[Expression, int]]]],
         ail_manager,
-        stack_read_clobbered: Callable[[VirtualVariable, Block, int], bool],
+        stack_read_clobbered: Callable[[VirtualVariable, int, Block, int], bool],
     ):
         super().__init__(update_block=False)
         self.vvar_terms = vvar_terms
@@ -521,13 +522,21 @@ class FlagBitsToCondJumpRewriter(AILBlockRewriter):
         mask = self._demanded[1]
         if terms[0][0].bits != expr.bits or (mask is None and demanded):
             return expr
-        if demanded and expr.was_stack and (block is None or self._stack_read_clobbered(expr, block, stmt_idx)):
-            # a call may have written the slot through an escaped frame address since the definition
-            return expr
         # `~(t0 | t1)` and `~t0` agree on every bit where `t1` is 0, so we reduce a complement in the same way
         kept = [term for term, bits in terms if bits & mask] if demanded else []
         if len(kept) == len(terms):
             return expr
+        if demanded:
+            # We read the flags value and the stack variables of the kept terms at the branch instead of at the
+            # definition, so no statement in between may write their slots
+            stack_reads = [expr] if expr.was_stack else []
+            for term in kept:
+                stack_reads += stack_vvar_reads_in_expr(term)
+            if stack_reads and (
+                block is None
+                or any(self._stack_read_clobbered(v, expr.varid, block, stmt_idx) for v in stack_reads)
+            ):
+                return expr
         if negated and len(kept) > 1:
             # no peephole simplifies the complement of several terms, and FlagsWordBitThroughVVar reads such a test
             return expr
@@ -1982,8 +1991,11 @@ class AILSimplifier(Analysis):
         regs = self._frame_regs()
         graph_defs = GraphVVarDefs(self.func_graph)
 
-        def stack_read_clobbered(vvar: VirtualVariable, block: Block, stmt_idx: int) -> bool:
-            return regs is None or graph_defs.stack_read_clobbered(vvar, block, stmt_idx, regs)
+        def stack_read_clobbered(vvar: VirtualVariable, flags_varid: int, block: Block, stmt_idx: int) -> bool:
+            start = graph_defs.def_location(flags_varid)
+            if regs is None or start is None:
+                return True
+            return graph_defs.stack_read_clobbered(vvar, block, stmt_idx, regs, start=start)
 
         rewriter = FlagBitsToCondJumpRewriter(vvar_terms, self._ail_manager, stack_read_clobbered)
         changed = False

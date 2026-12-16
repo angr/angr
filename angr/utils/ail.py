@@ -311,7 +311,13 @@ class GraphVVarDefs(Mapping[int, Expression]):
         return self._frame_info
 
     def stack_read_clobbered(
-        self, vvar: VirtualVariable, use_block: Block, use_idx: int, frame_regs, phi: bool = False
+        self,
+        vvar: VirtualVariable,
+        use_block: Block,
+        use_idx: int,
+        frame_regs,
+        phi: bool = False,
+        start: tuple[Block, int] | None = None,
     ) -> bool:
         """
         Check whether a statement on some path from the definition of the stack variable to its read at
@@ -320,8 +326,10 @@ class GraphVVarDefs(Mapping[int, Expression]):
         variable that overlaps the slot. A call or a store through a pointer may write the slot when a frame address
         on the same side of the frame base has escaped.
         When `phi` is True, a variable defined by a phi counts as defined at the phi.
+        `start` is the `(block, statement index)` of a statement that replaces the definition as the beginning of the
+        paths, which must be on every path to the read.
         """
-        loc = self.def_location(vvar.varid)
+        loc = start if start is not None else self.def_location(vvar.varid)
         if loc is None and phi and vvar.varid in self._philocs:
             loc = self._philocs[vvar.varid][:2]
         if loc is None:
