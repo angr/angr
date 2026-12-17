@@ -639,6 +639,13 @@ class RecoveryFunctionManager(FunctionManager[int]):
         return self._store
 
     # membership lives in the store, not in the index
+    def release_graphs(self) -> None:
+        """
+        Drop the graphs of all functions and the callgraph. Addresses, flags and info stay readable.
+        """
+        self._views.clear()
+        self.store.drop_graphs()
+
     def changes_cursor(self) -> ChangeCursor:
         return self._store.changes_cursor()
 
