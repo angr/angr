@@ -43,6 +43,8 @@ pub const BYTES_MANUAL: u8 = 2;
 const FLAG_CALL_DST: u16 = 1;
 pub const FLAG_THUMB: u16 = 1 << 1;
 pub const FLAG_SYSCALL: u16 = 1 << 2;
+/// The node that `CFGModel.get_node(addr)` returns: the one that owns the block ID of its address.
+const FLAG_BLOCK_ID: u16 = 1 << 9;
 const NORET_SHIFT: u16 = 3;
 const BYTES_SHIFT: u16 = 5;
 const X87_SHIFT: u16 = 7;
@@ -267,14 +269,13 @@ pub fn uses_x87_stack_of(flags: u16) -> Option<bool> {
     }
 }
 
-fn pack_flags(call_dst: bool, f: &NodeFields) -> u16 {
+fn pack_flags(f: &NodeFields) -> u16 {
     let no_ret: u16 = match f.no_ret {
         Some(false) => 0,
         Some(true) => 1,
         None => 2,
     };
-    (call_dst as u16)
-        | ((f.thumb as u16) << 1)
+    ((f.thumb as u16) << 1)
         | ((f.is_syscall as u16) << 2)
         | (no_ret << NORET_SHIFT)
         | ((f.bytes_mode as u16 & TWO_BITS) << BYTES_SHIFT)
@@ -691,8 +692,8 @@ impl Segment {
     }
 
     fn apply_fields(&mut self, local: u32, f: &NodeFields) {
-        let call_dst = self.flags(local) & FLAG_CALL_DST != 0;
-        let flags = pack_flags(call_dst, f);
+        let kept = self.flags(local) & (FLAG_CALL_DST | FLAG_BLOCK_ID);
+        let flags = pack_flags(f) | kept;
         if let Some(NodeRec::Live {
             func, flags: fl, ..
         }) = self.g.node_mut(local)
@@ -804,6 +805,34 @@ impl Segment {
             cur = self.next_at_addr(cur);
         }
         out
+    }
+
+    /// The node at an address that owns the block ID.
+    fn block_id_local(&self, addr_lo: u32) -> Option<u32> {
+        let mut cur = self.by_addr.get(&addr_lo).copied().unwrap_or(NIL);
+        while cur != NIL {
+            if self.flags(cur) & FLAG_BLOCK_ID != 0 {
+                return Some(cur);
+            }
+            cur = self.next_at_addr(cur);
+        }
+        None
+    }
+
+    /// Makes `owner` the only node at an address that owns the block ID; None leaves no owner.
+    fn set_block_id_local(&mut self, addr_lo: u32, owner: Option<u32>) {
+        let mut cur = self.by_addr.get(&addr_lo).copied().unwrap_or(NIL);
+        while cur != NIL {
+            let own = owner == Some(cur);
+            self.update_flags(cur, |f| {
+                if own {
+                    f | FLAG_BLOCK_ID
+                } else {
+                    f & !FLAG_BLOCK_ID
+                }
+            });
+            cur = self.next_at_addr(cur);
+        }
     }
 
     fn link_addr(&mut self, local: u32, addr_lo: u32) {
@@ -2060,6 +2089,71 @@ impl Store {
         Ok(out)
     }
 
+    /// The node that owns the block ID `addr`.
+    pub fn block_id_node(&mut self, addr: u64) -> SResult<Option<u64>> {
+        let (window, addr_lo) = self.split_addr(addr);
+        let Some(&slot) = self.windows.get(&window) else {
+            return Ok(None);
+        };
+        self.ensure(&[slot])?;
+        Ok(self
+            .seg(slot)
+            .block_id_local(addr_lo)
+            .map(|l| node_id(slot, l)))
+    }
+
+    /// Makes a node the owner of the block ID of its address.
+    pub fn set_block_id_node(&mut self, id: u64) -> SResult<()> {
+        let (slot, local) = self.check_live_loaded(id)?;
+        let addr_lo = self.seg(slot).live_fields(local).0;
+        if self.seg(slot).block_id_local(addr_lo) != Some(local) {
+            self.seg_mut(slot).set_block_id_local(addr_lo, Some(local));
+        }
+        Ok(())
+    }
+
+    /// Leaves the block ID `addr` without an owner.
+    pub fn clear_block_id(&mut self, addr: u64) -> SResult<()> {
+        let (window, addr_lo) = self.split_addr(addr);
+        let Some(&slot) = self.windows.get(&window) else {
+            return Ok(());
+        };
+        self.ensure(&[slot])?;
+        if self.seg(slot).block_id_local(addr_lo).is_some() {
+            self.seg_mut(slot).set_block_id_local(addr_lo, None);
+        }
+        Ok(())
+    }
+
+    /// The largest node address that is not above `addr` (`floor`), or the smallest one that is not below it.
+    pub fn nearest_addr(&mut self, addr: u64, floor: bool) -> SResult<Option<u64>> {
+        let (window, _) = self.split_addr(addr);
+        let mut slots: Vec<(u64, u32)> = self
+            .windows
+            .iter()
+            .filter(|(w, _)| if floor { **w <= window } else { **w >= window })
+            .map(|(&w, &slot)| (w, slot))
+            .collect();
+        slots.sort_unstable();
+        if floor {
+            slots.reverse();
+        }
+        for (_, slot) in slots {
+            self.ensure(&[slot])?;
+            let base = self.base(slot);
+            let addrs = self.seg(slot).by_addr.keys().map(|&lo| base | lo as u64);
+            let found = if floor {
+                addrs.filter(|&a| a <= addr).max()
+            } else {
+                addrs.filter(|&a| a >= addr).min()
+            };
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    }
+
     pub fn has_addr(&mut self, addr: u64) -> SResult<bool> {
         let (window, addr_lo) = self.split_addr(addr);
         let Some(&slot) = self.windows.get(&window) else {
@@ -2666,9 +2760,14 @@ impl CfgGraph {
         self.with_store(|s| s.node_bytes(id))
     }
 
-    /// `add_node_rec` from Rust: inserts (or overwrites) a node record and returns its id.
-    pub fn add_node_fields(&self, addr: u64, size: i64, fields: &NodeFields) -> PyResult<u64> {
-        self.with_store(|s| Ok(s.add_node_rec(addr, size, fields)?.0))
+    /// `CFGModel.add_node` from Rust: inserts (or overwrites) a node record, makes it the owner of the block ID of
+    /// its address, and returns its id.
+    pub fn add_model_node(&self, addr: u64, size: i64, fields: &NodeFields) -> PyResult<u64> {
+        self.with_store(|s| {
+            let id = s.add_node_rec(addr, size, fields)?.0;
+            s.set_block_id_node(id)?;
+            Ok(id)
+        })
     }
 
     fn wrap(py: Python<'_>, store: Store) -> CfgGraph {
@@ -3050,6 +3149,36 @@ impl CfgGraph {
     pub fn addrs(&self) -> PyResult<Vec<u64>> {
         let mut g = self.lock()?;
         Ok(g.store.addrs()?)
+    }
+
+    /// The largest node address that is not above `addr`.
+    pub fn floor_addr(&self, addr: u64) -> PyResult<Option<u64>> {
+        let mut g = self.lock()?;
+        Ok(g.store.nearest_addr(addr, true)?)
+    }
+
+    /// The smallest node address that is not below `addr`.
+    pub fn ceil_addr(&self, addr: u64) -> PyResult<Option<u64>> {
+        let mut g = self.lock()?;
+        Ok(g.store.nearest_addr(addr, false)?)
+    }
+
+    /// The node that owns the block ID `addr`: the one `CFGModel.get_node(addr)` returns.
+    pub fn block_id_node(&self, addr: u64) -> PyResult<Option<u64>> {
+        let mut g = self.lock()?;
+        Ok(g.store.block_id_node(addr)?)
+    }
+
+    /// Makes a node the owner of the block ID of its address.
+    pub fn set_block_id_node(&self, idx: u64) -> PyResult<()> {
+        let mut g = self.lock()?;
+        Ok(g.store.set_block_id_node(idx)?)
+    }
+
+    /// Leaves the block ID `addr` without an owner.
+    pub fn clear_block_id(&self, addr: u64) -> PyResult<()> {
+        let mut g = self.lock()?;
+        Ok(g.store.clear_block_id(addr)?)
     }
 
     // --- node fields -----------------------------------------------------------------------------

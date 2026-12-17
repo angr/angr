@@ -360,8 +360,19 @@ class CFGModel(Serializable):
     #
 
     def add_node(self, block_id: int, node: CFGNode) -> None:
-        self._blockid_to_blockkey[block_id] = get_block_key(node)
-        self.graph.add_node(node)
+        graph = self.graph
+        if graph.owns_block_id(block_id):
+            # the graph marks the node as the owner; the dict is only for a block ID that is not the node's address
+            self._blockid_to_blockkey.pop(block_id, None)
+            graph.add_node(node)
+            if block_id == node.addr:
+                graph.set_block_id_node(node)
+            else:
+                graph.clear_block_id(block_id)
+                self._blockid_to_blockkey[block_id] = get_block_key(node)
+        else:
+            self._blockid_to_blockkey[block_id] = get_block_key(node)
+            graph.add_node(node)
         if self._node_addrs is not None and isinstance(node.addr, int) and node.addr not in self._node_addrs:
             self._node_addrs.add(node.addr)
 
@@ -374,6 +385,8 @@ class CFGModel(Serializable):
         :return:            None
         """
         self._blockid_to_blockkey.pop(block_id, None)
+        if self.graph.owns_block_id(block_id):
+            self.graph.clear_block_id(block_id)
         self.graph.remove_node(node)
         # Only remove from _node_addrs if no other nodes exist at this address
         if (
@@ -389,7 +402,9 @@ class CFGModel(Serializable):
     #
 
     def has_node_id(self, node_id) -> bool:
-        return node_id in self._blockid_to_blockkey
+        if node_id in self._blockid_to_blockkey:
+            return True
+        return self.graph.owns_block_id(node_id) and self.graph.block_id_node(node_id) is not None
 
     def get_node(self, block_id) -> CFGNode | None:
         """
@@ -401,6 +416,8 @@ class CFGModel(Serializable):
         if block_id in self._blockid_to_blockkey:
             block_key = self._blockid_to_blockkey[block_id]
             return self.graph.get_node_by_key(block_key)
+        if self.graph.owns_block_id(block_id):
+            return self.graph.block_id_node(block_id)
         return None
 
     def get_any_node(
@@ -522,6 +539,9 @@ class CFGModel(Serializable):
                  no such address exists.
         """
         if self._node_addrs is None:
+            if self.graph.addr_type == "int":
+                # ask the node store instead of building the sorted list of all addresses
+                return self.graph.floor_node_addr(addr)
             self._build_node_addr_index()
             assert self._node_addrs is not None
 
@@ -539,6 +559,8 @@ class CFGModel(Serializable):
                  no such address exists.
         """
         if self._node_addrs is None:
+            if self.graph.addr_type == "int":
+                return self.graph.ceil_node_addr(addr)
             self._build_node_addr_index()
             assert self._node_addrs is not None
 

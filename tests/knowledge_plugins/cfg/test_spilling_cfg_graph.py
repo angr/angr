@@ -240,10 +240,58 @@ class TestCFGModelIntegration(unittest.TestCase):
 
     def test_get_node(self):
         model = self.model
-        for block_id in model._blockid_to_blockkey:
+        addrs = sorted(model.graph.node_addrs())
+        assert addrs
+        for block_id in addrs:
+            assert model.has_node_id(block_id)
             node = model.get_node(block_id)
             assert node is not None and node.block_id == block_id
-            break
+        assert not model.has_node_id(addrs[-1] + 0x1000)
+        assert model.get_node(addrs[-1] + 0x1000) is None
+        # an integer-keyed graph records the owners; the dict is for other keys
+        assert not model._blockid_to_blockkey
+
+    def test_block_id_owner(self):
+        model = CFGModel("test")
+        a = CFGNode(0x1000, 8, model, block_id=0x1000)
+        b = CFGNode(0x1000, 4, model, block_id=0x1000)
+        model.add_node(0x1000, a)
+        assert model.get_node(0x1000) == a
+        # the last node added with a block ID owns it
+        model.add_node(0x1000, b)
+        assert model.get_node(0x1000).size == 4
+        # overwriting a record through the graph keeps the owner
+        model.graph.add_node(CFGNode(0x1000, 8, model, block_id=0x1000))
+        assert model.get_node(0x1000).size == 4
+        # removing any node with the block ID drops the ID, as the dict did
+        model.remove_node(0x1000, a)
+        assert not model.has_node_id(0x1000) and model.get_node(0x1000) is None
+        assert model.graph.has_node_addr(0x1000)
+        model.add_node(0x1000, a)
+        copy = model.copy()
+        assert copy.get_node(0x1000).size == 8
+
+    def test_block_id_owner_is_serialized(self):
+        model = self.model
+        loaded = CFGModel.parse(model.serialize())
+        addrs = sorted(model.graph.node_addrs())
+        assert [loaded.get_node(a).size for a in addrs] == [model.get_node(a).size for a in addrs]
+        restored = pickle.loads(pickle.dumps(model))
+        assert [restored.get_node(a).size for a in addrs] == [model.get_node(a).size for a in addrs]
+
+    def test_floor_and_ceil_addr_without_the_sorted_list(self):
+        model = self.model
+        addrs = sorted(set(model.graph.node_addrs()))
+        saved, model._node_addrs = model._node_addrs, None
+        try:
+            for i in (0, len(addrs) // 2, len(addrs) - 1):
+                assert model.floor_addr(addrs[i]) == addrs[i]
+                assert model.ceil_addr(addrs[i]) == addrs[i]
+                assert model.floor_addr(addrs[i] - 1) == (addrs[i - 1] if i else None)
+                assert model.ceil_addr(addrs[i] + 1) == (addrs[i + 1] if i + 1 < len(addrs) else None)
+            assert model._node_addrs is None
+        finally:
+            model._node_addrs = saved
 
     def test_lookup_outside_u64_range(self):
         """Addresses outside the u64 range (e.g., a negative loader entry) must miss, not raise."""
