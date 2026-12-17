@@ -467,6 +467,32 @@ class SimStackArg(SimFunctionArgument):
         return SimStackArg(self.stack_offset + offset, size, is_fp)
 
 
+class _BufferArg:
+    """An auxiliary call argument whose bytes are already in memory order."""
+
+    @staticmethod
+    def set_value(state, value, stack_base):
+        from angr.storage import DefaultMemory  # pylint: disable=import-outside-toplevel
+
+        if (
+            type(state.memory) is DefaultMemory
+            and stack_base.op == "BVV"
+            and not stack_base.annotations
+            and stack_base.concrete_value + len(value) // 8 <= 1 << state.arch.bits
+            and not state.supports_inspect
+            and angr.options.AUTO_REFS not in state.options
+            and angr.options.REVERSE_MEMORY_HASH_MAP not in state.options
+            and angr.options.REVERSE_MEMORY_NAME_MAP not in state.options
+            and angr.options.STRICT_PAGE_ACCESS not in state.options
+        ):
+            state.memory.store(stack_base, value, endness=archinfo.Endness.BE)
+            return
+
+        # Preserve per-byte address concretization, inspection, actions and faults.
+        for offset, byte in enumerate(value.chop(8)):
+            SimStackArg(offset, 1).set_value(state, byte, stack_base=stack_base)
+
+
 class SimComboArg[T: SimFunctionArgument](SimFunctionArgument):
     """
     An argument which spans multiple storage locations. Locations should be given least-significant first.
@@ -1214,11 +1240,22 @@ class SimCC:
 
             if arg.buffer:
                 if isinstance(arg.value, claripy.ast.Bits):
-                    real_value = arg.value.chop(state.arch.byte_width)  # type: ignore
+                    buffer = cast(claripy.ast.BV, arg.value)
                 elif type(arg.value) in (bytes, str):
-                    real_value = claripy.BVV(arg.value).chop(8)
+                    buffer = claripy.BVV(arg.value)
                 else:
                     raise TypeError("PointerWrapper(buffer=True) can only be used with a bitvector or a bytestring")
+                # Only coalesce plain byte-aligned leaves. Chopping composite expressions can
+                # expose concrete bytes or carry annotations that a single store would hide.
+                if (
+                    state.arch.byte_width == 8
+                    and buffer.op in ("BVV", "BVS")
+                    and len(buffer) > 0
+                    and len(buffer) % 8 == 0
+                    and not buffer.annotations
+                ):
+                    return alloc(buffer, state, loc=_BufferArg())
+                real_value = buffer.chop(state.arch.byte_width if isinstance(arg.value, claripy.ast.Bits) else 8)
             else:
                 sub = ty.pts_to if isinstance(ty, SimTypePointer) else ty.refs
                 child_type = SimTypeArray(sub) if isinstance(arg.value, (str, bytes, list)) else sub
@@ -1232,7 +1269,7 @@ class SimCC:
             return alloc(real_value, state)
 
         if isinstance(arg, (str, bytes)):
-            # sanitize the argument and request standardization again with SimTypeArray
+            # Include the terminator and any padding required by the declared type.
             if isinstance(arg, str):
                 arg = arg.encode()
             arg += b"\0"
@@ -1252,6 +1289,8 @@ class SimCC:
                     arg = arg.ljust(ty.length + 1, b"\0")
             else:
                 raise TypeError(f"Type mismatch: Expected {ty}, got char*")
+            if state.arch.byte_width == 8 and type(arg) is bytes:
+                return alloc(claripy.BVV(arg), state, loc=_BufferArg())
             return SimCC._standardize_value(list(arg), SimTypeArray(SimTypeChar(), len(arg)), state, alloc)
 
         if isinstance(arg, list):
