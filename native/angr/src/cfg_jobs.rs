@@ -1221,6 +1221,11 @@ impl ScanState {
         for &f in &finished {
             if completed.insert(f) {
                 newly_completed.push(f);
+                if let Some(rec) = store.funcs.get(&f)
+                    && let Ok(mut graph) = rec.graph.bind(py).try_borrow_mut()
+                {
+                    graph.shrink();
+                }
                 if completed_candidate(py, &store, snap, f, filter) {
                     candidates.push(f);
                 }
