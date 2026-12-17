@@ -1586,12 +1586,19 @@ impl Sweep {
         self.regions.get(pos).map(|r| r.0)
     }
 
-    pub fn next_addr(&self) -> Option<i64> {
-        self.resume_from.map(|r| r as i64 - 1)
+    /// `CFGFast._next_addr`, which is -1 when the next candidate is address 0.
+    pub fn next_addr(&self) -> Option<i128> {
+        self.resume_from.map(|r| r as i128 - 1)
     }
 
-    pub fn set_next_addr(&mut self, next_addr: Option<i64>) {
-        self.resume_from = next_addr.map(|n| (n + 1) as u64);
+    pub fn set_next_addr(&mut self, next_addr: Option<i128>) -> PyResult<()> {
+        self.resume_from = match next_addr {
+            None => None,
+            Some(n) => Some(u64::try_from(n + 1).map_err(|_| {
+                PyValueError::new_err(format!("next_addr {n} is not in -1..2^64-1"))
+            })?),
+        };
+        Ok(())
     }
 
     /// `CFGFast._next_unscanned_addr`.
@@ -1960,15 +1967,11 @@ impl Sweep {
     }
 
     /// `CFGFast._nodecode_bytes_ratio`.
-    pub fn nodecode_bytes_ratio(seg_list: &SegmentList, cutoff_addr: i64, window_size: u64) -> f64 {
-        if cutoff_addr - 1 < 0 {
+    pub fn nodecode_bytes_ratio(seg_list: &SegmentList, cutoff_addr: u64, window_size: u64) -> f64 {
+        if cutoff_addr == 0 {
             return 0.0;
         }
-        seg_list.sort_ratio_backwards(
-            (cutoff_addr - 1) as u64,
-            window_size,
-            Some("nodecode".to_owned()),
-        )
+        seg_list.sort_ratio_backwards(cutoff_addr - 1, window_size, Some("nodecode".to_owned()))
     }
 
     /// `CFGFast._next_code_addr_core`.
@@ -2182,15 +2185,16 @@ impl Sweep {
         bytes: &ByteSource<'_>,
         out: &mut Vec<MemReq>,
     ) -> PyResult<Option<u64>> {
-        let ratio = match self.next_addr() {
-            None => 0.0,
-            Some(next_addr) => {
-                Self::nodecode_bytes_ratio(seg_list, next_addr, self.nodecode_window_size)
+        let ratio = match self.resume_from {
+            // `_next_addr` is None, -1 or 0
+            None | Some(0 | 1) => 0.0,
+            Some(resume_from) => {
+                Self::nodecode_bytes_ratio(seg_list, resume_from - 1, self.nodecode_window_size)
             }
         };
-        let next_allowed_addr: i64 = match self.next_addr() {
+        let next_allowed_addr: u64 = match self.next_addr() {
             Some(next_addr) if ratio >= self.nodecode_threshold => {
-                next_addr + self.nodecode_step as i64
+                (next_addr + self.nodecode_step as i128).clamp(0, u64::MAX as i128) as u64
             }
             _ => 0,
         };
@@ -2200,7 +2204,7 @@ impl Sweep {
                 Core::Done => return Ok(None),
                 Core::Addr(addr) => {
                     if !seg_list.is_occupied(addr) {
-                        if (addr as i64) < next_allowed_addr {
+                        if addr < next_allowed_addr {
                             seg_list.occupy(
                                 addr,
                                 self.snap.arch.instruction_alignment,
@@ -2269,13 +2273,13 @@ impl LinearSweep {
     }
 
     #[getter]
-    fn get_next_addr(&self) -> Option<i64> {
+    fn get_next_addr(&self) -> Option<i128> {
         self.inner.next_addr()
     }
 
     #[setter]
-    fn set_next_addr(&mut self, value: Option<i64>) {
-        self.inner.set_next_addr(value);
+    fn set_next_addr(&mut self, value: Option<i128>) -> PyResult<()> {
+        self.inner.set_next_addr(value)
     }
 
     fn inside_regions(&self, addr: u64) -> bool {
@@ -2342,10 +2346,21 @@ impl LinearSweep {
     #[staticmethod]
     fn nodecode_bytes_ratio(
         seg_list: PyRef<'_, SegmentList>,
-        cutoff_addr: i64,
+        cutoff_addr: i128,
         window_size: u64,
-    ) -> f64 {
-        Sweep::nodecode_bytes_ratio(&seg_list, cutoff_addr, window_size)
+    ) -> PyResult<f64> {
+        // `_next_addr` can be -1
+        if cutoff_addr <= 0 {
+            return Ok(0.0);
+        }
+        let cutoff_addr = u64::try_from(cutoff_addr).map_err(|_| {
+            PyValueError::new_err(format!("cutoff_addr {cutoff_addr} is above 2^64-1"))
+        })?;
+        Ok(Sweep::nodecode_bytes_ratio(
+            &seg_list,
+            cutoff_addr,
+            window_size,
+        ))
     }
 
     #[pyo3(signature = (start_addr, min_length_nullterminated=3, min_length_non_nullterminated=13, byte_loader=None))]
@@ -2535,6 +2550,91 @@ mod tests {
         // backwards branch is dropped
         let blob = b"\x49\x3b\x66\x10\x76\xfe";
         assert!(find_go_stack_check_preambles(blob, "AMD64", 0).is_empty());
+    }
+
+    fn sweep_for_tests(regions: Vec<(u64, u64)>) -> Sweep {
+        Sweep {
+            snap: Arc::new(Snapshot::empty_for_tests()),
+            regions,
+            exec_regions: Vec::new(),
+            resume_from: None,
+            nodecode_window_size: 16,
+            nodecode_threshold: 0.6,
+            nodecode_step: 32,
+            is_x86: true,
+            check_xfg: false,
+            is_arm: false,
+            ptr_size: 8,
+            instruction_alignment: 1,
+        }
+    }
+
+    #[test]
+    fn smart_sweep_above_2_63() {
+        const BASE: u64 = 0xffff_ffff_8000_0000;
+        let mut sweep = sweep_for_tests(vec![(BASE, BASE + 0x100)]);
+        let snap = sweep.snap.clone();
+        let bytes = ByteSource {
+            snap: &snap,
+            callback: None,
+        };
+        let mut seg_list = SegmentList::new();
+        let mut out = Vec::new();
+
+        let addr = sweep
+            .next_code_addr_smart(&mut seg_list, &bytes, &mut out)
+            .unwrap();
+        assert_eq!(addr, Some(BASE));
+        assert_eq!(seg_list.occupied_by_sort(BASE), None);
+        assert_eq!(sweep.next_addr(), Some(BASE as i128));
+
+        // a window of undecodable bytes makes the sweep skip `nodecode_step` bytes
+        seg_list.occupy(BASE, 0x40, Some("nodecode".to_owned()));
+        sweep.set_next_addr(Some(BASE as i128 + 0x40)).unwrap();
+        let addr = sweep
+            .next_code_addr_smart(&mut seg_list, &bytes, &mut out)
+            .unwrap();
+        assert_eq!(addr, Some(BASE + 0x60));
+        assert_eq!(
+            seg_list.occupied_by_sort(BASE + 0x5f).as_deref(),
+            Some("skip")
+        );
+        assert_eq!(seg_list.occupied_by_sort(BASE + 0x60), None);
+    }
+
+    #[test]
+    fn next_addr_before_address_zero() {
+        let mut sweep = sweep_for_tests(vec![(0, 0x100)]);
+        sweep.update_unscanned_addr(0);
+        assert_eq!(sweep.next_addr(), None);
+        sweep.set_next_addr(Some(-1)).unwrap();
+        assert_eq!(sweep.next_addr(), Some(-1));
+        sweep.set_next_addr(Some(1 << 63)).unwrap();
+        assert_eq!(sweep.next_addr(), Some(1 << 63));
+        Python::initialize();
+        assert!(sweep.set_next_addr(Some(-2)).is_err());
+        assert!(sweep.set_next_addr(Some(1 << 64)).is_err());
+    }
+
+    #[test]
+    fn nodecode_bytes_ratio_above_2_63() {
+        const BASE: u64 = 0xffff_ffff_8000_0000;
+        let mut seg_list = SegmentList::new();
+        seg_list.occupy(BASE, 0x20, Some("code".to_owned()));
+        seg_list.occupy(BASE + 0x20, 0x20, Some("nodecode".to_owned()));
+        assert_eq!(
+            Sweep::nodecode_bytes_ratio(&seg_list, BASE + 0x40, 0x20),
+            1.0
+        );
+        assert_eq!(
+            Sweep::nodecode_bytes_ratio(&seg_list, BASE + 0x40, 0x40),
+            0.5
+        );
+        assert_eq!(
+            Sweep::nodecode_bytes_ratio(&seg_list, BASE + 0x20, 0x20),
+            0.0
+        );
+        assert_eq!(Sweep::nodecode_bytes_ratio(&seg_list, 0, 0x20), 0.0);
     }
 
     #[test]
