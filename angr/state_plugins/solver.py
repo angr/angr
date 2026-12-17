@@ -932,6 +932,11 @@ class SimSolver(SimStatePlugin, SupportsMerge):
         :return: The value for `e`
         """
         try:
+            # eval_upto would return a singleton for a concrete leaf. Avoid
+            # constructing both the arguments and the result list in that case.
+            concrete = _concrete_value(e)
+            if concrete is not None:
+                return self._cast_to(e, concrete, cast_to)
             return self.eval_exact(e, 1, cast_to, **{k: v for (k, v) in kwargs.items() if k != "default"})[0]
         except (SimUnsatError, SimValueError, SimSolverModeError):
             if "default" in kwargs:

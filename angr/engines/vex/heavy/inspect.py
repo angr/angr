@@ -24,27 +24,33 @@ class SimInspectMixin(VEXMixin):
         return self.state._inspect_getattr("dirty_result", retval)
 
     def _handle_vex_stmt_IMark(self, stmt):
-        if self.stmt_idx != 0:
+        if self.state.supports_inspect and self.stmt_idx != 0:
             self.state._inspect("instruction", BP_AFTER)
         super()._handle_vex_stmt_IMark(stmt)
-        self.state._inspect("instruction", BP_BEFORE, instruction=stmt.addr + stmt.delta)
+        if self.state.supports_inspect:
+            self.state._inspect("instruction", BP_BEFORE, instruction=stmt.addr + stmt.delta)
 
     def _handle_vex_expr(self, expr):
-        self.state._inspect("expr", BP_BEFORE, expr=expr, expr_result=NO_OVERRIDE)
-        expr_result = self.state._inspect_getattr("expr_result", NO_OVERRIDE)
-        if expr_result is not NO_OVERRIDE:
-            return expr_result
+        if self.state.supports_inspect:
+            self.state._inspect("expr", BP_BEFORE, expr=expr, expr_result=NO_OVERRIDE)
+            expr_result = self.state._inspect_getattr("expr_result", NO_OVERRIDE)
+            if expr_result is not NO_OVERRIDE:
+                return expr_result
         return super()._handle_vex_expr(expr)
 
     def _instrument_vex_expr(self, result):
         result = super()._instrument_vex_expr(result)
+        if not self.state.supports_inspect:
+            return result
         self.state._inspect("expr", BP_AFTER, expr_result=result)
         return self.state._inspect_getattr("expr_result", result)
 
     def _handle_vex_stmt(self, stmt):
-        self.state._inspect("statement", BP_BEFORE, statement=self.stmt_idx)
+        if self.state.supports_inspect:
+            self.state._inspect("statement", BP_BEFORE, statement=self.stmt_idx)
         super()._handle_vex_stmt(stmt)
-        self.state._inspect("statement", BP_AFTER)
+        if self.state.supports_inspect:
+            self.state._inspect("statement", BP_AFTER)
 
     def handle_vex_block(self, irsb):
         self.state._inspect("irsb", BP_BEFORE, address=irsb.addr)

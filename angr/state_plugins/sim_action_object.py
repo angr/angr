@@ -17,13 +17,15 @@ if typing.TYPE_CHECKING:
 
 
 def _raw_ast(a):
+    if a is None or type(a) is int or type(a) is claripy.ast.BV:
+        return a
     if isinstance(a, SimActionObject):
         return a.ast
     if isinstance(a, dict):
         return {k: _raw_ast(v) for k, v in a.items()}
-    if isinstance(a, tuple | list | set | frozenset):
+    if isinstance(a, (tuple, list, set, frozenset)):
         return type(a)(_raw_ast(b) for b in a)
-    if isinstance(a, zip | filter | map):
+    if isinstance(a, (zip, filter, map)):
         return (_raw_ast(i) for i in a)
     return a
 

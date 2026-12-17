@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, ClassVar
 from archinfo.arch_arm import is_arm_arch
 from archinfo.arch_soot import ArchSoot, SootAddressDescriptor
 
+import angr.storage
 from angr import claripy
 from angr.sim_state import SimState
 from angr.sim_type import ALL_TYPES, SimTypeFixedSizeArray, SimTypePointer
@@ -32,6 +33,14 @@ class SimRegNameView(SimStatePlugin, SupportsMerge):
         """
 
         state: SimState = super().__getattribute__("state")
+
+        # Engines read _ip several times per block. Only take this shortcut
+        # for silent accesses through the default register file.
+        # Consult the live page each time so alias writes and copies are visible.
+        if k == "_ip" and type(state.registers) is angr.storage.DefaultMemory and "ip" in state.arch.registers:
+            ip = state.registers._concrete_register(*state.arch.registers["ip"])
+            if ip is not None:
+                return ip
 
         if isinstance(k, str) and k.startswith("_"):
             k = k[1:]
