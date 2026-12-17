@@ -17,7 +17,6 @@ import networkx
 import pyvex
 from archinfo import Endness
 from archinfo.arch_arm import ArchARM, get_real_address_if_arm, is_arm_arch
-from archinfo.arch_soot import SootAddressDescriptor
 from pyvex.lifting.libvex import LibVEXLifter, _libvex_lock
 from pyvex.lifting.lift_function import lifters as pyvex_lifters
 from pyvex.lifting.lift_function import postprocessors as pyvex_postprocessors
@@ -626,8 +625,6 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self._known_thunks = {}
         # their addresses: the extra_stop_points of every lift, shared by the lifted Blocks
         self._known_thunk_addrs: set[int] = set()
-        # True while kb.functions is a RecoveryFunctionManager (installed by _pre_analysis)
-        self._recovery_functions = False
 
         # Go runtime functions that never return, that return through gogo without a ret, and the stack-growth
         # stubs, each mapped to the evidence that identified them
@@ -3078,7 +3075,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             # make return edges
             self.make_return_edges()
 
-        if self.project.arch.name != "Soot" and self.project.loader.main_object.sections:
+        if self.project.loader.main_object.sections:
             # this binary has sections
             # make sure we have data entries assigned at the beginning of each data section
             for sec in self.project.loader.main_object.sections:
@@ -4069,41 +4066,23 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 if ij is not None:
                     self._indirect_jumps_to_resolve[ij] = None
 
-        new_function_addr = target_addr.method if isinstance(target_addr, SootAddressDescriptor) else target_addr
+        # We assume the program will always return to the succeeding position
+        return_site = None if irsb is None else addr + irsb.size
 
-        if irsb is None:
-            return_site = None
-        else:
-            if self.project.arch.name != "Soot":
-                return_site = addr + irsb.size  # We assume the program will always return to the succeeding position
-            else:
-                # For Soot, we return to the next statement, which is not necessarily the next block (as Shimple does
-                # not break blocks at calls)
-                assert isinstance(ins_addr, SootAddressDescriptor)
-                soot_block = irsb
-                return_block_idx = ins_addr.block_idx
-                if stmt_idx + 1 >= soot_block.label + len(soot_block.statements):
-                    # tick the block ID
-                    return_block_idx += 1
-                return_site = SootAddressDescriptor(ins_addr.method, return_block_idx, stmt_idx + 1)
-
-        edge = None
-        if new_function_addr is not None:
+        if target_addr is not None:
             edge = FunctionCallEdge(
                 cfg_node,
-                new_function_addr,
+                target_addr,
                 return_site,
                 current_function_addr,
                 syscall=is_syscall,
                 ins_addr=ins_addr,
                 stmt_idx=stmt_idx,
             )
-
-        if new_function_addr is not None:
             # Keep tracing from the call
             ce = CFGJob(
                 target_addr,
-                new_function_addr,
+                target_addr,
                 jumpkind,
                 last_addr=addr,
                 src_node=cfg_node,
@@ -4118,13 +4097,13 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         callee_might_return = True
         callee_function = None
 
-        if new_function_addr is not None:
-            if is_syscall or self.project.is_hooked(new_function_addr):
+        if target_addr is not None:
+            if is_syscall or self.project.is_hooked(target_addr):
                 # we can create the function if it is a syscall or a SimProcedure and it does not exist yet. Note that
                 # syscalls are handled as SimProcedures anyway.
-                callee_function = self.kb.functions.function(addr=new_function_addr, syscall=is_syscall, create=True)
+                callee_function = self.kb.functions.function(addr=target_addr, syscall=is_syscall, create=True)
             else:
-                callee_function = self.kb.functions.function(addr=new_function_addr, syscall=is_syscall)
+                callee_function = self.kb.functions.function(addr=target_addr, syscall=is_syscall)
             if callee_function is not None:
                 callee_might_return = callee_function.returning is not False
 
@@ -4135,15 +4114,13 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 if callee_function is not None:
                     call_returning = self._is_call_returning(cfg_node, callee_function.addr)
                 else:
-                    call_returning = (
-                        True if (new_function_addr is None and self._indirect_calls_always_return) else None
-                    )
+                    call_returning = True if (target_addr is None and self._indirect_calls_always_return) else None
 
                 if call_returning is True:
                     fakeret_edge = FunctionFakeRetEdge(cfg_node, return_site, current_function_addr, confirmed=True)
                     func_edges.append(fakeret_edge)
-                    if new_function_addr is not None:
-                        ret_edge = FunctionReturnEdge(new_function_addr, return_site, current_function_addr)
+                    if target_addr is not None:
+                        ret_edge = FunctionReturnEdge(target_addr, return_site, current_function_addr)
                         func_edges.append(ret_edge)
 
                     # Also, keep tracing from the return site
@@ -4155,7 +4132,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         src_node=cfg_node,
                         src_stmt_idx=stmt_idx,
                         src_ins_addr=ins_addr,
-                        returning_source=new_function_addr,
+                        returning_source=target_addr,
                         syscall=is_syscall,
                         func_edges=func_edges,
                     )
@@ -4163,7 +4140,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     # register this job to this function
                     self._register_analysis_job(current_function_addr, ce)
                     # since the callee must return, we should let the pending_jobs be aware of it
-                    self._pending_jobs.add_returning_function(new_function_addr)
+                    self._pending_jobs.add_returning_function(target_addr)
                 elif call_returning is None:
                     # HACK: We don't know where we are jumping.  Let's assume we fakeret to the
                     # next instruction after the block
@@ -4171,9 +4148,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     # Such as looking for constant values of LR in this block for ARM stuff.
                     fakeret_edge = FunctionFakeRetEdge(cfg_node, return_site, current_function_addr, confirmed=None)
                     func_edges.append(fakeret_edge)
-                    self._function_returns.add_function_return(
-                        new_function_addr, current_function_addr, addr, return_site
-                    )
+                    self._function_returns.add_function_return(target_addr, current_function_addr, addr, return_site)
                     ce = CFGJob(
                         return_site,
                         current_function_addr,
@@ -4182,7 +4157,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         src_node=cfg_node,
                         src_stmt_idx=stmt_idx,
                         src_ins_addr=ins_addr,
-                        returning_source=new_function_addr,
+                        returning_source=target_addr,
                         syscall=is_syscall,
                         func_edges=func_edges,
                     )
@@ -5618,15 +5593,11 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
     def _install_recovery_functions(self) -> None:
         """
         Replace kb.functions with a RecoveryFunctionManager for the duration of the scan. make_functions() builds
-        the final FunctionManager from it. Soot functions are keyed by method descriptors and keep the plain manager.
+        the final FunctionManager from it.
         """
-        if int not in self.project.arch.function_address_types:
-            self._recovery_functions = False
-            return
         existing = self.kb.functions
         if not isinstance(existing, RecoveryFunctionManager):
             self.kb.functions = RecoveryFunctionManager(self.kb, existing=existing)
-        self._recovery_functions = True
 
     def _uninstall_recovery_functions(self) -> None:
         """
@@ -5762,13 +5733,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
     def _snippet_spec(self, cfg_node=None, addr=None, size=None, thumb=False, jumpkind=None, base_state=None):
         """
         The (kind, addr, size, thumb) node spec that _to_snippet() would build a CodeNode for, without the object.
-        Falls back to _to_snippet() when the function manager is not a RecoveryFunctionManager (Soot).
         """
-        if not self._recovery_functions:
-            return self._to_snippet(
-                cfg_node=cfg_node, addr=addr, size=size, thumb=thumb, jumpkind=jumpkind, base_state=base_state
-            )
-
         if cfg_node is not None:
             addr = cfg_node.addr
             size = cfg_node.size

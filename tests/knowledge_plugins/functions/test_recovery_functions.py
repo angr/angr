@@ -245,8 +245,7 @@ class TestRecoveryFunctions(unittest.TestCase):
     def test_cfgfast_uses_and_drops_the_store(self):
         proj = angr.Project(FAUXWARE, auto_load_libs=False)
         proj.kb.functions.function(0x40071D, name="pre_named", create=True)
-        cfg = proj.analyses.CFGFast()
-        assert cfg._recovery_functions
+        proj.analyses.CFGFast()
         assert type(proj.kb.functions) is FunctionManager
         assert proj.kb.functions[0x40071D].name == "pre_named"
         assert isinstance(proj.kb.functions.callgraph, CallGraph)
