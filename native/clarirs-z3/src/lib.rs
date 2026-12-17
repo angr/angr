@@ -1,5 +1,6 @@
 mod astext;
 mod rc;
+mod small_domain;
 mod solver;
 
 pub use solver::Z3Solver;

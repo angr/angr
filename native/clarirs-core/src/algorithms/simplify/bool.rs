@@ -136,6 +136,13 @@ pub(crate) fn simplify_bool<'c>(
             Ok(ctx.and(simplified_args)?)
         }
         AstOp::Or(args) => {
+            // A symbolic read can cover the entire index domain. Check this
+            // before the pairwise rules for large disjunctions below.
+            if state.expr.annotations().is_empty()
+                && crate::algorithms::finite_values::exhaustive(args) == Some(true)
+            {
+                return Ok(ctx.true_()?);
+            }
             let available_args = (0..args.len())
                 .map(|i| state.get_child_available(i))
                 .collect::<Vec<_>>();

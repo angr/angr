@@ -1,5 +1,6 @@
 use crate::astext::AstExtZ3;
 use crate::rc::{RcAst, RcModel, RcOptimize, RcParamSet, RcSolver};
+use clarirs_core::algorithms::finite_values::unconstrained_values;
 use clarirs_core::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -379,6 +380,15 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
     }
 
     fn satisfiable_with_extra(&mut self, extra: &[AstRef<'c>]) -> Result<bool, ClarirsError> {
+        // Repeated wide multiplications can be expensive to bit-blast even
+        // if the path constraints leave just a few possible input values.
+        if let [query] = extra
+            && self.timeout.is_none()
+            && !self.unsat_core
+            && let Some(answer) = crate::small_domain::check(&self.assertions, query)
+        {
+            return Ok(answer);
+        }
         // Check with the extra constraints as assumptions on the persistent
         // incremental solver: no clone, no from-scratch re-assertion. This is
         // angr's hottest solver call (every branch feasibility check).
@@ -404,6 +414,23 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
             return Ok(Vec::new());
         }
         let ctx = self.context();
+
+        // The model cache asks for one row of all constrained variables.
+        // With no assertions, the empty assignment needs no backend.
+        if exprs.is_empty() && self.assertions.is_empty() {
+            return Ok(vec![Vec::new()]);
+        }
+
+        // Only substitute a complete result set. Leave model selection for
+        // partial queries and correlations between columns to Z3.
+        if n > 1
+            && self.assertions.is_empty()
+            && let [expr] = exprs
+            && let Some(values) = unconstrained_values(expr)
+            && values.len() <= n as usize
+        {
+            return values.into_iter().map(|v| Ok(vec![ctx.bvv(v)?])).collect();
+        }
 
         let exprs: Vec<AstRef<'c>> = exprs
             .iter()
@@ -516,6 +543,13 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
     }
 
     fn min_unsigned(&mut self, expr: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError> {
+        if self.assertions.is_empty()
+            && let Some(values) = unconstrained_values(expr)
+            && let Some(v) = values.first()
+        {
+            return self.ctx.bvv(v.clone());
+        }
+
         let mut optimize = self.mk_filled_optimize()?;
         optimize.minimize(&expr.to_z3()?)?;
         match optimize.check()? {
@@ -531,6 +565,13 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
     }
 
     fn max_unsigned(&mut self, expr: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError> {
+        if self.assertions.is_empty()
+            && let Some(values) = unconstrained_values(expr)
+            && let Some(v) = values.last()
+        {
+            return self.ctx.bvv(v.clone());
+        }
+
         let mut optimize = self.mk_filled_optimize()?;
         optimize.maximize(&expr.to_z3()?)?;
         match optimize.check()? {
