@@ -476,16 +476,17 @@ class TestPagedCfgGraph(unittest.TestCase):
         real_begin = proj.kb.rtdb.begin_txn
 
         class _FailSecondPut:
-            def __init__(self, txn):
-                self._txn = txn
+            def __init__(self, begun):
+                self._begun = begun
+                self._txn = None
                 self._puts = 0
 
             def __enter__(self):
-                self._txn.__enter__()
+                self._txn = self._begun.__enter__()
                 return self
 
             def __exit__(self, *exc):
-                return self._txn.__exit__(*exc)
+                return self._begun.__exit__(*exc)
 
             def put(self, key, value):
                 self._puts += 1
