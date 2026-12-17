@@ -24,8 +24,10 @@ class readv(angr.SimProcedure):
         res = 0
         for element in self.state.mem[iovec].struct.iovec.array(iovcnt).resolved:
             tmpres = self.inline_call(read, fd, element.iov_base, element.iov_len).ret_expr
-            if self.state.solver.is_true(claripy.SLT(tmpres, 0)):
+            # a plain int is the -1 that read/write return for a bad file descriptor
+            if not isinstance(tmpres, claripy.ast.BV) or self.state.solver.is_true(claripy.SLT(tmpres, 0)):
                 return tmpres
+            res += tmpres
 
         return res
 
@@ -38,7 +40,9 @@ class writev(angr.SimProcedure):
         res = 0
         for element in self.state.mem[iovec].struct.iovec.array(iovcnt).resolved:
             tmpres = self.inline_call(write, fd, element.iov_base, element.iov_len).ret_expr
-            if self.state.solver.is_true(claripy.SLT(tmpres, 0)):
+            # a plain int is the -1 that read/write return for a bad file descriptor
+            if not isinstance(tmpres, claripy.ast.BV) or self.state.solver.is_true(claripy.SLT(tmpres, 0)):
                 return tmpres
+            res += tmpres
 
         return res
