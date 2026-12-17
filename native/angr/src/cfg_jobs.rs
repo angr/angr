@@ -684,18 +684,43 @@ impl PendingJobs {
     }
 }
 
+/// A callee with more FunctionReturns than this gets a hash set to find duplicates. A tuning value.
+const RETURN_SET_SCAN_LEN: usize = 16;
+
+/// The distinct FunctionReturns of one callee in insertion order. Most callees have a few, which are scanned.
+#[derive(Default)]
+struct ReturnSet {
+    items: Vec<FunctionReturn>,
+    index: Option<Box<FxHashSet<FunctionReturn>>>,
+}
+
+impl ReturnSet {
+    fn add(&mut self, fr: FunctionReturn) {
+        if let Some(index) = self.index.as_mut() {
+            if index.insert(fr) {
+                self.items.push(fr);
+            }
+            return;
+        }
+        if self.items.contains(&fr) {
+            return;
+        }
+        self.items.push(fr);
+        if self.items.len() > RETURN_SET_SCAN_LEN {
+            self.index = Some(Box::new(self.items.iter().copied().collect()));
+        }
+    }
+}
+
 /// `CFGFast._function_returns`: per callee, the distinct FunctionReturns in insertion order.
 #[derive(Default)]
 pub struct FunctionReturns {
-    map: FxHashMap<Option<u64>, OrderedMap<FunctionReturn, ()>>,
+    map: FxHashMap<Option<u64>, ReturnSet>,
 }
 
 impl FunctionReturns {
     pub fn add(&mut self, fr: FunctionReturn) {
-        self.map
-            .entry(fr.0)
-            .or_default()
-            .entry_or_insert_with(fr, || ());
+        self.map.entry(fr.0).or_default().add(fr);
     }
 
     pub fn contains(&self, callee: Option<u64>) -> bool {
@@ -704,8 +729,7 @@ impl FunctionReturns {
 
     /// Removes the callee's FunctionReturns and returns them in the order the Python set iterated them.
     pub fn take(&mut self, callee: Option<u64>) -> Option<Vec<FunctionReturn>> {
-        let set = self.map.remove(&callee)?;
-        let frs: Vec<FunctionReturn> = set.keys().collect();
+        let frs = self.map.remove(&callee)?.items;
         let hashes: Vec<i64> = frs.iter().map(function_return_hash).collect();
         Some(
             cpython_set_order(&hashes)
@@ -2525,6 +2549,25 @@ pub fn cfg_jobs(m: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn return_set_keeps_distinct_items_in_order() {
+        for count in [3u64, 16, 17, 40] {
+            let mut set = ReturnSet::default();
+            for round in 0..2 {
+                for i in 0..count {
+                    set.add((Some(1), i, i + 1, None));
+                    // a duplicate of an earlier item
+                    set.add((Some(1), i / 2, i / 2 + 1, None));
+                }
+                assert_eq!(set.items.len(), count as usize, "round {round}");
+            }
+            let expected: Vec<FunctionReturn> =
+                (0..count).map(|i| (Some(1), i, i + 1, None)).collect();
+            assert_eq!(set.items, expected);
+            assert_eq!(set.index.is_some(), count as usize > RETURN_SET_SCAN_LEN);
+        }
+    }
 
     #[test]
     fn ordered_map_has_dict_semantics() {
