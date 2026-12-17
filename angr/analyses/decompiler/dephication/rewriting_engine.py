@@ -374,6 +374,9 @@ class SimEngineDephiRewriting(SimEngineNostmtAIL[None, Expression | None, Statem
         return None
 
     def _handle_stmt_IncompleteSwitchCaseHeadStatement(self, stmt):
+        new_switch_variable = self._expr(stmt.switch_variable)
+        if new_switch_variable is not None:
+            return stmt.copy_with(switch_variable=new_switch_variable)
         return None
 
     def _handle_expr_String(self, expr):
