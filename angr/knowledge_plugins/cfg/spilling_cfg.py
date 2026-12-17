@@ -951,6 +951,17 @@ class SpillingCFG:
         """The block key of the first node at the given address, or None."""
         return self._keys.first_key_at(addr)
 
+    def first_containing_node(self, addr: int, limit: int) -> CFGNode | None:
+        """Return the first covering block for an integer-keyed graph."""
+        idx = self._graph.first_containing_node(addr, limit)
+        return None if idx is None else self._node_of_id(idx)
+
+    def intersecting_nodes(self, addr: int, size: int | None = None) -> Iterator[CFGNode] | None:
+        """Nodes covering a point or overlapping a region. Return None for the general graph lookup."""
+        if self._addr_type != "int" or not _is_u64(addr) or (size is not None and not _is_u64(size)):
+            return None
+        return map(self._node_of_id, self._graph.intersecting_nodes(addr, size))
+
     def has_node_addr(self, addr: int) -> bool:
         return self._keys.has_addr(addr)
 

@@ -43,9 +43,10 @@ class TestCfgGetAnyNode(unittest.TestCase):
         assert model.get_any_node(26) is None
         assert model._node_addrs is None
         assert model.get_any_node(26, anyaddr=True, force_fastpath=True) is None
-        with patch.object(type(model.graph), "get_node_by_key", wraps=model.graph.get_node_by_key) as load:
+        # Both the key lookup and the native range lookup materialize a node by ID.
+        with patch.object(type(model.graph), "_node_of_id", wraps=model.graph._node_of_id) as load:
             assert model.get_any_node(26, anyaddr=True) is outer
-            load.assert_called_once_with((20, 16))
+            load.assert_called_once_with(model.graph._id_of_node(outer))
         assert model.get_any_node(24, anyaddr=True) is inner
         assert model.get_any_node(24, anyaddr=True, is_syscall=False) is outer
         assert model.get_any_node(26, anyaddr=True, is_syscall=True) is inner

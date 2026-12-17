@@ -439,6 +439,19 @@ class CFGModel(Serializable):
         if force_fastpath or not isinstance(addr, int) or (not anyaddr and not self.is_arm):
             return None
 
+        # The exact lookup above takes priority. Thumb addresses, context and syscall
+        # filtering need the general path below.
+        if (
+            anyaddr
+            and not self.is_arm
+            and is_syscall is None
+            and self.ident != "CFGEmulated"
+            and isinstance(self.graph, SpillingCFG)
+            and self.graph.addr_type == "int"
+            and 0 <= addr < 1 << 64
+        ):
+            return self.graph.first_containing_node(addr, VEX_IRSB_MAX_SIZE)
+
         # Keep the original order for overlapping blocks and multiple contexts. A block key carries
         # the size, so we can reject unrelated blocks without deserializing them from the spill store.
         for start in self.node_addrs.irange(minimum=max(addr - VEX_IRSB_MAX_SIZE, 0)):
@@ -469,10 +482,11 @@ class CFGModel(Serializable):
         :param anyaddr:    Also include blocks containing addr in their interior.
         :return:           all CFGNodes
         """
-        # The integer address index preserves graph insertion order, including blocks of different sizes at
-        # the same address. A graph-wide scan here would reload every spilled node for each block of a reflow.
-        if not anyaddr and isinstance(self.graph, SpillingCFG) and self.graph.addr_type == "int":
-            return [n for n in self.graph.nodes_by_addr(addr) if is_syscall is None or n.is_syscall == is_syscall]
+        # Both integer indexes preserve graph order without reloading unrelated spilled nodes.
+        if isinstance(self.graph, SpillingCFG) and self.graph.addr_type == "int":
+            nodes = self.graph.intersecting_nodes(addr) if anyaddr else self.graph.nodes_by_addr(addr)
+            if nodes is not None:
+                return [n for n in nodes if is_syscall is None or n.is_syscall == is_syscall]
 
         results = []
 
@@ -494,6 +508,10 @@ class CFGModel(Serializable):
         """
         end_addr = addr + size
         if isinstance(self.graph, SpillingCFG) and self.graph.addr_type == "int":
+            nodes = self.graph.intersecting_nodes(addr, size)
+            if nodes is not None:
+                return set(nodes)
+
             # Test the extents in the block keys before loading any spilled nodes.
             matches = set()
             for key in cast("Iterator[CFGNODE_K]", self.graph.node_keys):
