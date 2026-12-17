@@ -2042,17 +2042,26 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             with open(self._rust_ijr_shadow_log, "a", encoding="utf-8") as f:
                 f.writelines(json.dumps(m) + "\n" for m in self._ijr_shadow_mismatches)
 
-    def _release_scan_state(self) -> None:
+    def _release_scan_tables(self) -> None:
+        """
+        Release what only the scan loop and the passes before make_functions() use. The pending jobs and the
+        FunctionReturns stay for _analyze_all_function_features().
+        """
         self._release_block_scanner()
-        self._release_ijr_chain()
-        if self._scan is not None:
-            self._completed_functions = set(self._completed_functions)
+        if self._ijr_chain is not None or self._ijr_fcp is not None:
+            self._release_ijr_chain()
         self._completed_filter = None
         self._returning_analyzer = None
         self._returning_manager = None
+        self._traced_addresses = None  # type: ignore
+        if self._scan is not None:
+            self._completed_functions = set(self._completed_functions)
+            self._scan.release_scan_tables()
+
+    def _release_scan_state(self) -> None:
+        self._release_scan_tables()
         self._scan = None
         self._pending_jobs = None  # type: ignore
-        self._traced_addresses = None  # type: ignore
         self._function_returns = None
 
     # Job queue and job accounting live in the ScanState when there is one
@@ -3363,6 +3372,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self._split_entry_tail_jump_targets()
 
         # Revisit all edges and rebuild all functions to correctly handle returning/non-returning functions.
+        self._release_scan_tables()
         self.make_functions()
         self._calculate_progress_and_notify(skip_percentage=True)
 

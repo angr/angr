@@ -161,6 +161,21 @@ class TestCPythonSetOrder(unittest.TestCase):
             assert scan.take_function_returns(callee) == py.take_function_returns(callee)
             assert not scan.has_function_returns(callee)
 
+    def test_release_scan_tables_keeps_function_returns(self):
+        scan = ScanState()
+        scan.add_function_return(1, 2, 0x10, 0x20)
+        scan.traced.add(0x10)
+        scan.completed.add(0x30)
+        scan.register_job(5, object())
+        scan.pending.add_returning_function(1)
+
+        scan.release_scan_tables()
+
+        assert len(scan.traced) == 0
+        assert not scan.function_has_jobs(5)
+        assert 0x30 in scan.completed
+        assert scan.take_function_returns(1) == [(1, 2, 0x10, 0x20)]
+
 
 class TestScanContainers(unittest.TestCase):
     def test_job_accounting(self):
