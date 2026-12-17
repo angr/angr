@@ -69,7 +69,7 @@ from angr.rustylib.cfg_jobs import (
     ScanState,
 )
 from angr.rustylib.cfg_normalize import normalize_cfg_graph
-from angr.rustylib.cfg_post import OverlapScan, x86_alignment_verdicts
+from angr.rustylib.cfg_post import OverlapScan, release_freed_heap, x86_alignment_verdicts
 from angr.rustylib.cfg_returning import ReturningAnalyzer
 from angr.rustylib.cfg_scan import LinearSweep, func_addrs_from_prologues
 from angr.rustylib.function_graph import NodeKind
@@ -727,6 +727,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
     _rust_normalize = True
     # decide most function alignments of x86 binaries from the bytes (angr.rustylib.cfg_post)
     _rust_alignments = True
+    # return freed heap memory to the operating system when the analysis ends (glibc only)
+    _trim_heap_after_analysis = True
     # skip the _function_completed calls that cannot have an effect (ScanState.take_completed)
     _rust_completed_filter = True
     # run the scan-time returning fixpoint in Rust (angr.rustylib.cfg_returning)
@@ -3485,6 +3487,10 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self._lifter_deregister_readonly_regions()
         # the resolvers' last symbolic step would otherwise keep their states (and what their BPs reference) alive
         self.project.factory.release_default_engine_step()
+
+        if self._trim_heap_after_analysis:
+            # the scan frees much more than later analyses allocate, and glibc keeps freed memory by default
+            release_freed_heap()
 
         self._finish_progress()
 

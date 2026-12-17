@@ -59,3 +59,9 @@ def x86_alignment_verdicts(
     The verdicts of CFGBase.mark_function_alignments() for single-block x86 functions, from the bytes, the
     CFG nodes and the function graphs: True (an alignment), False (not one), or None when only lifting can tell.
     """
+
+def release_freed_heap() -> bool:
+    """
+    Ask the allocator to return freed heap memory to the operating system. Returns whether it did anything. Only
+    glibc has this; elsewhere the function does nothing and returns False.
+    """
