@@ -1152,7 +1152,9 @@ impl FunctionsBuilder {
 
     /// Gives up the callgraph of the new functions.
     fn take_callgraph(&self, py: Python<'_>) -> CallGraph {
-        std::mem::take(&mut self.store.borrow_mut(py).callgraph)
+        let mut callgraph = std::mem::take(&mut self.store.borrow_mut(py).callgraph);
+        callgraph.shrink();
+        callgraph
     }
 
     /// The end of `make_functions`: `node.function_address = blockaddr_to_funcaddr[node.addr]` for every CFG node.

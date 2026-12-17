@@ -115,6 +115,21 @@ impl<K: Copy + Eq + Hash, V> OrderedMap<K, V> {
     pub fn values(&self) -> impl Iterator<Item = &V> {
         self.iter().map(|(_, v)| v)
     }
+
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
+        self.slots
+            .iter_mut()
+            .filter_map(|s| s.as_mut().map(|(_, v)| v))
+    }
+
+    /// Give back the unused capacity of the map.
+    pub fn shrink_to_fit(&mut self) {
+        if self.slots.len() != self.index.len() {
+            self.compact();
+        }
+        self.slots.shrink_to_fit();
+        self.index.shrink_to_fit();
+    }
 }
 
 impl<'a, K: Copy + Eq + Hash, V> IntoIterator for &'a OrderedMap<K, V> {
