@@ -370,7 +370,7 @@ impl FunctionCore {
                 addr,
                 name: r.name.clone(),
                 is_default_name: r.is_default_name,
-                binary_name: r.binary_name.clone(),
+                binary_name: r.binary_name.as_deref().map(str::to_owned),
                 is_syscall: r.is_syscall,
                 is_simprocedure: r.is_simprocedure,
                 is_plt: r.is_plt,
@@ -390,6 +390,61 @@ impl FunctionCore {
             infos.push(info);
         }
         Ok((objs, infos))
+    }
+}
+
+/// The addresses of a name in insertion order. Nearly every name has one address, which needs no allocation.
+#[derive(Clone, Default)]
+enum AddrSet {
+    #[default]
+    Empty,
+    One(u64),
+    Many(Box<IndexSet<u64>>),
+}
+
+impl AddrSet {
+    fn insert(&mut self, addr: u64) {
+        match self {
+            AddrSet::Empty => *self = AddrSet::One(addr),
+            AddrSet::One(first) => {
+                if *first != addr {
+                    let mut set = IndexSet::new();
+                    set.insert(*first);
+                    set.insert(addr);
+                    *self = AddrSet::Many(Box::new(set));
+                }
+            }
+            AddrSet::Many(set) => {
+                set.insert(addr);
+            }
+        }
+    }
+
+    fn shift_remove(&mut self, addr: &u64) {
+        match self {
+            AddrSet::One(first) if first == addr => *self = AddrSet::Empty,
+            AddrSet::Many(set) => {
+                set.shift_remove(addr);
+            }
+            _ => {}
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        match self {
+            AddrSet::Empty => true,
+            AddrSet::One(_) => false,
+            AddrSet::Many(set) => set.is_empty(),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = u64> + '_ {
+        let (one, many) = match self {
+            AddrSet::Empty => (None, None),
+            AddrSet::One(addr) => (Some(*addr), None),
+            AddrSet::Many(set) => (None, Some(set.iter().copied())),
+        };
+        one.into_iter().chain(many.into_iter().flatten())
     }
 }
 
@@ -530,8 +585,8 @@ pub struct FunctionIndex {
     unknown_returning: FxHashSet<u64>,
     block_counts: SeqMap<usize>,
     names: FxHashMap<u64, String>,
-    name_to_addrs: FxHashMap<String, IndexSet<u64>>,
-    old_name_to_addrs: FxHashMap<String, IndexSet<u64>>,
+    name_to_addrs: FxHashMap<String, AddrSet>,
+    old_name_to_addrs: FxHashMap<String, AddrSet>,
     from_signature: SeqMap<Option<String>>,
     /// The FLAG_* bits of each function.
     flags: FxHashMap<u64, u8>,
@@ -798,16 +853,14 @@ impl FunctionIndex {
             .name_to_addrs
             .get(name)
             .into_iter()
-            .flatten()
-            .copied()
+            .flat_map(AddrSet::iter)
             .collect();
         if check_previous_names {
             out.extend(
                 self.old_name_to_addrs
                     .get(name)
                     .into_iter()
-                    .flatten()
-                    .copied(),
+                    .flat_map(AddrSet::iter),
             );
             out.sort_unstable();
             out.dedup();
@@ -826,15 +879,18 @@ impl FunctionIndex {
         name: &str,
         check_previous_names: bool,
     ) -> PyResult<Bound<'py, PySet>> {
-        let cur = self.name_to_addrs.get(name).into_iter().flatten().copied();
+        let cur = self
+            .name_to_addrs
+            .get(name)
+            .into_iter()
+            .flat_map(AddrSet::iter);
         if check_previous_names {
             set_of(
                 py,
                 self.old_name_to_addrs
                     .get(name)
                     .into_iter()
-                    .flatten()
-                    .copied()
+                    .flat_map(AddrSet::iter)
                     .chain(cur),
             )
         } else {
