@@ -60,13 +60,16 @@ class FunctionsBuilder:
     def traversed_keys(self) -> list[BlockKey]: ...
     def updated_nonreturning(self) -> list[int]: ...
     def tail_calls(self) -> list[int]: ...
-    def function_infos(self) -> list[tuple[int, dict[str, Any]]]:
-        """The info copies in the order they were made."""
+    def function_infos(self, start: int, count: int) -> list[tuple[int, dict[str, Any]]]:
+        """Up to ``count`` of the info copies, in the order they were made and beginning with copy ``start``."""
 
-    def take_functions(self, count: int) -> list[tuple[int, FunctionGraph, bool, bool, bool | None, bool | None]]:
+    def take_functions(
+        self, count: int
+    ) -> list[tuple[int, FunctionGraph, bool, bool, bool | None, bool | None, dict[str, Any] | None]]:
         """
         Move the next ``count`` new functions out of the builder, in creation order: (addr, graph, is_syscall,
-        is_simprocedure, is_plt or None, returning). The list is empty when all are taken.
+        is_simprocedure, is_plt or None, returning, last info copy or None). The list is empty when all are taken.
+        The builder cannot traverse or map blocks after the first call.
         """
 
     def take_callgraph(self) -> CallGraph:
