@@ -1227,6 +1227,17 @@ impl ScanState {
         self.function_returns.contains(callee_func_addr)
     }
 
+    /// Drops what only the scan loop uses: the job queue, the job accounting, the traced addresses and the references
+    /// to the graph and the scan-time functions. The pending jobs, the FunctionReturns and the completed functions
+    /// stay.
+    fn release_scan_tables(&mut self) {
+        self.queue = VecDeque::new();
+        self.queued_addrs = FxHashSet::default();
+        self.accounting = JobAccounting::default();
+        self.traced = FxHashSet::default();
+        self.ctx = None;
+    }
+
     /// Removes and returns the callee's `(callee, caller, call_site, return_to)` tuples, or None.
     fn take_function_returns(
         &mut self,
