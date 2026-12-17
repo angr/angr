@@ -105,6 +105,36 @@ class TestCallGraph(unittest.TestCase):
             assert cg.is_native
             assert not cg.has_networkx_graph
 
+    def test_same_answers_with_many_neighbors(self):
+        # node 0 gets more successors and predecessors than the callgraph scans linearly
+        rng = random.Random(7)
+        cg = CallGraph()
+        ref: networkx.MultiDiGraph = networkx.MultiDiGraph()
+        for n in range(1, 60):
+            for u, v in ((0, n), (n, 0), (n, n // 2)):
+                ty = rng.choice(TYPES)
+                assert cg.add_edge(u, v, type=ty) == ref.add_edge(u, v, type=ty)
+        self._assert_same(cg, ref)
+        for n in rng.sample(range(1, 60), 45):
+            if n % 3 == 0:
+                cg.remove_node(n)
+                ref.remove_node(n)
+            else:
+                cg.remove_edge(0, n)
+                ref.remove_edge(0, n)
+                cg.remove_edge(n, 0)
+                ref.remove_edge(n, 0)
+        self._assert_same(cg, ref)
+        for n in range(70, 30, -1):
+            assert cg.add_edge(0, n) == ref.add_edge(0, n)
+            assert cg.add_edge(n, 0, type="call") == ref.add_edge(n, 0, type="call")
+            assert cg.add_edge(n, 0, type="call") == ref.add_edge(n, 0, type="call")
+        self._assert_same(cg, ref)
+        from_ref = CallGraph(ref)
+        assert from_ref.is_native
+        self._assert_same(from_ref, ref)
+        assert _adjacency(cg.to_networkx()) == _adjacency(ref)
+
     def test_networkx_graph_is_built_on_demand(self):
         cg, ref = self._replay(1, 12, 200)
         assert not cg.has_networkx_graph
