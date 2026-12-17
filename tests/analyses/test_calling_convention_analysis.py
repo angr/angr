@@ -1017,6 +1017,49 @@ class TestCallingConventionAnalysis(unittest.TestCase):
             assert type(thunk.calling_convention) is SimCCStdcall
             assert thunk.prototype is not None and len(thunk.prototype.args) == arg_count
 
+    def test_aarch64_tail_jump_passes_through_args_the_target_reads_later(self):
+        # qsort is `mov x4, #0; b qsort_r`. qsort_r reads x3, the comparison function, only after its first block.
+        binary_path = os.path.join(test_location, "aarch64", "libc.so.6")
+        proj, _ = load_project_with_scoped_cfg(binary_path, 0x435854, extra_func_addrs=[0x435560], window=0x400)
+
+        qsort = proj.kb.functions[0x435854]
+        assert qsort.calling_convention is not None and qsort.prototype is not None
+        locs = qsort.calling_convention.arg_locs(qsort.prototype)
+        assert _reg_names(locs) == ["x0", "x1", "x2", "x3"]
+
+    def test_aarch64_go_tail_jump_to_register_saving_helper(self):
+        # runtime.gcWriteBarrier1 to 8 are `mov x25, #N; b gcWriteBarrier`, and gcWriteBarrier saves x2-x15 around its
+        # call to wbBufFlush. Reading that code would give the thunks all sixteen argument registers, and with them
+        # callers such as this function, which calls gcWriteBarrier1, 4 and 5.
+        binary_path = os.path.join(test_location, "aarch64", "go", "go1.22.5", "basics")
+        proj, _ = load_project_with_scoped_cfg(binary_path, 0x16140, extra_func_addrs=[0x6E460], window=0x100)
+
+        enqueue = proj.kb.functions[0x16140]  # func (q *waitq) enqueue(sgp *sudog)
+        assert enqueue.calling_convention is not None and enqueue.prototype is not None
+        assert _reg_names(enqueue.calling_convention.arg_locs(enqueue.prototype)) == ["x0", "x1"]
+
+    def test_amd64_tail_jump_to_variadic_function_passes_only_its_named_args(self):
+        # regerror9 is `mov rsi, rdi; xor eax, eax; mov edi, fmt; jmp FATAL`, and FATAL(fmt, ...) spills rdx, rcx, r8
+        # and r9 into its va_start register save area. Those spills are not arguments that regerror9 passes on.
+        binary_path = os.path.join(test_location, "x86_64", "ALLSTAR_9base_awk")
+        proj, _ = load_project_with_scoped_cfg(binary_path, 0x402570, extra_func_addrs=[0x406110], window=0x100)
+
+        regerror9 = proj.kb.functions[0x402570]
+        assert regerror9.calling_convention is not None and regerror9.prototype is not None
+        assert _reg_names(regerror9.calling_convention.arg_locs(regerror9.prototype)) == ["rdi"]
+
+    def test_amd64_tail_jump_target_does_not_pass_on_its_callees_guesses(self):
+        # __open64_2 is `test sil, 0x40; jne fail; xor eax, eax; jmp open`. open's first block jumps to its syscall
+        # path, which CFGFast makes a function of its own, and that function's guessed prototype takes rdi, rsi and
+        # rdx from the open syscall. __open64_2 refuses O_CREAT, so it passes no mode in rdx: glibc declares it
+        # `int __open64_2 (const char *file, int oflag)`.
+        binary_path = os.path.join(test_location, "x86_64", "libc.so.6")
+        proj, _ = load_project_with_scoped_cfg(binary_path, 0x4EB690, extra_func_addrs=[0x4EB610], window=0x100)
+
+        open64_2 = proj.kb.functions[0x4EB690]
+        assert open64_2.calling_convention is not None and open64_2.prototype is not None
+        assert _reg_names(open64_2.calling_convention.arg_locs(open64_2.prototype)) == ["rdi", "rsi"]
+
     def test_amd64_mixed_int_fp_args_follow_library_prototype(self):
         # int and FP argument registers are separate sequences on SysV amd64; local functions named after libm
         # functions take their parameter order from the library prototype
