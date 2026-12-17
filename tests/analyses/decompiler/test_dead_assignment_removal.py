@@ -26,7 +26,7 @@ from angr.ailment.expression import (
     VirtualVariableCategory,
 )
 from angr.ailment.manager import Manager
-from angr.ailment.statement import Assignment, ConditionalJump, Return, Store
+from angr.ailment.statement import Assignment, ConditionalJump, IncompleteSwitchCaseHeadStatement, Return, Store
 from angr.analyses.decompiler.ail_simplifier import AILSimplifier
 from angr.analyses.decompiler.clinic import Clinic
 from angr.analyses.s_reaching_definitions.s_rda_model import SRDAModel, populate_model
@@ -127,6 +127,18 @@ class TestFindDeadStatements(unittest.TestCase):
                 ins_addr=BLOCK_ADDR + 1,
             ),
             Return(2, [], ins_addr=BLOCK_ADDR + 2),
+        ]
+        to_remove, to_keep, dead_vvar_ids = _find_dead_statements(statements)
+        assert to_remove == {1}
+        assert to_keep == {0}
+        assert dead_vvar_ids == {2}
+
+    def test_switch_head_keeps_the_definition_of_its_variable(self):
+        switch_variable = BinaryOp(20, BinaryOpKind.And, [_vvar(1), Const(21, 0xFF, 32)], False, bits=32)
+        statements = [
+            Assignment(0, _vvar(1), Const(10, 1, 32), ins_addr=BLOCK_ADDR),
+            Assignment(1, _vvar(2), Const(11, 2, 32), ins_addr=BLOCK_ADDR + 1),
+            IncompleteSwitchCaseHeadStatement(2, switch_variable, [], ins_addr=BLOCK_ADDR + 2),
         ]
         to_remove, to_keep, dead_vvar_ids = _find_dead_statements(statements)
         assert to_remove == {1}
@@ -598,6 +610,34 @@ class TestLiftingBookkeeping(unittest.TestCase):
         assert dec.clinic is not None
         assert dec.clinic._cross_insn_opt_for_large_blocks is True, "the function-level heuristic did engage"
         assert not dec.clinic._block_cross_insn_opt, "but no block of real code repeats a stride"
+
+
+class TestSwitchHeadVariable(unittest.TestCase):
+    def test_reaching_definitions_record_the_use(self):
+        head = IncompleteSwitchCaseHeadStatement(1, _vvar(1), [], ins_addr=BLOCK_ADDR + 1)
+        blocks = {
+            BLOCK_KEY: Block(
+                BLOCK_ADDR, 1, statements=[Assignment(0, _vvar(1), Const(10, 1, 32), ins_addr=BLOCK_ADDR), head], idx=0
+            )
+        }
+        model = SRDAModel(None, None, archinfo.ArchAMD64())
+        populate_model(model, blocks, None)
+        assert model.get_vvar_use_locs(1) == [AILCodeLocation(BLOCK_ADDR, 0, 1)]
+        assert model.get_vvar_ids_used_at(AILCodeLocation(BLOCK_ADDR, 0, 1)) == [1]
+
+    def test_lowered_switch_reads_a_defined_expression(self):
+        # the head of the lowered switch is the only reader of the loaded byte
+        proj, cfg = load_project_with_scoped_cfg(os.path.join(test_location, "mips", "busybox"), 0x40A09C, window=0x400)
+        dec = proj.analyses.Decompiler(cfg.functions[0x40A09C], cfg=cfg, fail_fast=True)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        text = dec.codegen.text
+        switch_exprs = re.findall(r"switch \((.*)\)$", text, re.MULTILINE)
+        assert len(switch_exprs) == 1
+        expr = switch_exprs[0]
+        if re.fullmatch(r"v\d+", expr):
+            assert re.search(rf"\b{expr} = ", text)
+        else:
+            assert re.fullmatch(r"\*v\d+", expr)
 
 
 if __name__ == "__main__":
