@@ -970,6 +970,11 @@ impl FunctionsBuilder {
                 .find_node(py, key)?
                 .ok_or_else(|| PyKeyError::new_err(format!("no CFG node {key:?}")))?;
             self.bfs(py, id, &ret)?;
+            if let Some(func) = self.b2f.get(&key.0)
+                && let Some(rec) = self.store.bind(py).borrow().funcs.get(func)
+            {
+                rec.graph.bind(py).borrow_mut().shrink();
+            }
         }
         Ok(())
     }
