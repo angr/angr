@@ -23,8 +23,10 @@ from angr.errors import SimEngineError
 from angr.knowledge_plugins.plugin import KnowledgeBasePlugin
 from angr.protos import function_pb2
 from angr.rustylib.function_graph import FunctionGraph, NodeKind
+from angr.rustylib.recovery_functions import CallGraph as NativeCallGraph  # pylint:disable=import-error
 from angr.utils.smart_cache import SmartLRUCache
 
+from .callgraph import CallGraph
 from .function import Function, FunctionRecord, demangle_function_name
 from .function_index import (
     FLAG_ALIGNMENT,
@@ -915,7 +917,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         else:
             self._function_map = FunctionDict(self, key_types=self.function_address_types, index=self._index)
 
-        self.callgraph: networkx.MultiDiGraph[int] = networkx.MultiDiGraph()
+        self._callgraph = CallGraph()
 
         # Registers used for passing arguments around
         self._arg_registers = kb.project.arch.argument_registers
@@ -995,7 +997,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
             "function_address_types": self.function_address_types,
             "address_types": self.address_types,
             "_function_map": self._function_map,
-            "callgraph": self.callgraph,
+            "callgraph": self._callgraph.copy(),
         }
 
     def copy(self):
@@ -1009,7 +1011,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
             # to fm.
             fm._function_map[k] = v
         fm._function_map._backref = weakref.proxy(fm)
-        fm.callgraph = networkx.MultiDiGraph(self.callgraph)
+        fm._callgraph = self._callgraph.clone()
         fm._arg_registers = self._arg_registers.copy()
 
         # caches; the copied index holds the same addresses as fm's function map
@@ -1032,7 +1034,18 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         else:
             self._function_map = FunctionDict(self, key_types=self.function_address_types, index=self._index)
 
-        self.callgraph = networkx.MultiDiGraph()
+        self._callgraph = CallGraph()
+
+    @property
+    def callgraph(self) -> CallGraph:
+        """
+        The callgraph. It has the interface of a networkx.MultiDiGraph but is not one; see `CallGraph`.
+        """
+        return self._callgraph
+
+    @callgraph.setter
+    def callgraph(self, v: CallGraph | NativeCallGraph | networkx.MultiDiGraph) -> None:
+        self._callgraph = v if isinstance(v, CallGraph) else CallGraph(v)
 
     @property
     def function_map(self) -> FunctionDict[K] | SpillingFunctionDict[K]:
@@ -1276,14 +1289,8 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         if return_to_outside:
             func.add_retout_site(from_node)
 
-        # is there any existing edge on the callgraph?
-        edge_data = {"type": "call"}
-        if to_addr is not None and (
-            function_addr not in self.callgraph
-            or to_addr not in self.callgraph[function_addr]
-            or edge_data not in self.callgraph[function_addr][to_addr].values()
-        ):
-            self.callgraph.add_edge(function_addr, to_addr, **edge_data)
+        if to_addr is not None:
+            self.callgraph.add_edge_once(function_addr, to_addr, "call")
 
     def add_fakeret_to(
         self, function_addr, from_node, to_node, confirmed=None, syscall=None, to_outside=False, to_function_addr=None
@@ -1305,13 +1312,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
 
         if to_outside and to_function_addr is not None:
             # mark it on the callgraph
-            edge_data = {"type": "fakeret"}
-            if (
-                function_addr not in self.callgraph
-                or to_function_addr not in self.callgraph[function_addr]
-                or edge_data not in self.callgraph[function_addr][to_function_addr].values()
-            ):
-                self.callgraph.add_edge(function_addr, to_function_addr, **edge_data)
+            self.callgraph.add_edge_once(function_addr, to_function_addr, "fakeret")
 
     def _remove_fakeret(self, function_addr, from_node, to_node):
         if type(from_node) is tuple:  # pylint:disable=unidiomatic-typecheck
@@ -1371,13 +1372,9 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
 
         if to_function_addr is not None:
             # mark it on the callgraph
-            edge_data = {"type": "transition" if not is_exception else "exception"}
-            if (
-                function_addr not in self.callgraph
-                or to_function_addr not in self.callgraph[function_addr]
-                or edge_data not in self.callgraph[function_addr][to_function_addr].values()
-            ):
-                self.callgraph.add_edge(function_addr, to_function_addr, **edge_data)
+            self.callgraph.add_edge_once(
+                function_addr, to_function_addr, "transition" if not is_exception else "exception"
+            )
 
     def add_return_from_call(self, function_addr, src_function_addr, to_node, to_outside=False):
         # Note that you will never return to a syscall
@@ -1791,7 +1788,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
             func.dbg_draw(filename)
 
     def rebuild_callgraph(self):
-        self.callgraph = networkx.MultiDiGraph()
+        self._callgraph = CallGraph()
         for func_addr in self._function_map:
             self.callgraph.add_node(func_addr)
         for func in self._function_map.values():

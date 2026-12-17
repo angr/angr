@@ -2098,7 +2098,9 @@ class CFGBase(Analysis):
 
         # create the Function objects and the callgraph
         fm = self.kb.functions
-        builder.fill_callgraph(fm.callgraph)
+        if len(fm.callgraph) > 0:
+            raise ValueError("the callgraph is not empty")
+        fm.callgraph = builder.take_callgraph()
         # a later copy replaces the info; key functions are indexed in the order the copies were made
         info_of: dict[int, dict] = {}
         for addr, info in builder.function_infos():

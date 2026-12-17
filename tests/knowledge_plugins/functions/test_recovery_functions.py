@@ -13,6 +13,7 @@ import networkx
 import angr
 from angr.codenode import BlockNode, FuncNode, HookNode
 from angr.knowledge_plugins.functions import FunctionManager
+from angr.knowledge_plugins.functions.callgraph import CallGraph
 from angr.knowledge_plugins.functions.recovery import RecoveryFunction, RecoveryFunctionManager
 from angr.rustylib.function_graph import NodeKind
 from tests.common import bin_location
@@ -248,7 +249,7 @@ class TestRecoveryFunctions(unittest.TestCase):
         assert cfg._recovery_functions
         assert type(proj.kb.functions) is FunctionManager
         assert proj.kb.functions[0x40071D].name == "pre_named"
-        assert isinstance(proj.kb.functions.callgraph, networkx.MultiDiGraph)
+        assert isinstance(proj.kb.functions.callgraph, CallGraph)
         assert proj.kb.functions["pre_named"].returning
 
 

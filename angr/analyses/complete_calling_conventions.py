@@ -155,15 +155,16 @@ class CompleteCallingConventionsAnalysis(Analysis):
         """
 
         # The sorter reads successor addresses, which are unique even with parallel call edges.
-        # Use the call graph directly so a small selection never copies the entire program.
-        directed_callgraph = self.kb.functions.callgraph
+        selected = None
         if self._prioritize_func_addrs and self._skip_other_funcs:
             if len(self._prioritize_func_addrs) == 1:
                 self._func_addrs = list(self._prioritize_func_addrs)
                 self._total_funcs = 1
                 return
-            directed_callgraph = directed_callgraph.subgraph(self._prioritize_func_addrs)
-        sorted_funcs = GraphUtils.quasi_topological_sort_nodes(directed_callgraph)
+            selected = self._prioritize_func_addrs
+        # the successors come from the callgraph without building a networkx graph of the whole program
+        successors = self.kb.functions.callgraph.successor_map(selected)
+        sorted_funcs = GraphUtils.quasi_topological_sort_successors(successors)
 
         total_funcs = 0
         for func_addr in reversed(sorted_funcs):
