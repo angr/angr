@@ -205,9 +205,10 @@ fn stmt_has_call(stmt: &AilStatement) -> bool {
         }
         StmtInner::Return { ret_exprs } => ret_exprs.iter().any(expr_has_call),
         StmtInner::DirtyStatement { dirty } => expr_has_call(dirty),
-        StmtInner::Label { .. }
-        | StmtInner::NoOp
-        | StmtInner::IncompleteSwitchCaseHeadStatement { .. } => false,
+        StmtInner::IncompleteSwitchCaseHeadStatement {
+            switch_variable, ..
+        } => expr_has_call(switch_variable),
+        StmtInner::Label { .. } | StmtInner::NoOp => false,
     }
 }
 
@@ -372,9 +373,10 @@ impl Uses<'_> {
                 }
             }
             StmtInner::DirtyStatement { dirty } => self.expr(dirty, stmt_idx, in_block),
-            StmtInner::Label { .. }
-            | StmtInner::NoOp
-            | StmtInner::IncompleteSwitchCaseHeadStatement { .. } => {}
+            StmtInner::IncompleteSwitchCaseHeadStatement {
+                switch_variable, ..
+            } => self.expr(switch_variable, stmt_idx, in_block),
+            StmtInner::Label { .. } | StmtInner::NoOp => {}
         }
     }
 
@@ -584,9 +586,10 @@ impl ExtraDefs<'_> {
                 }
             }
             StmtInner::DirtyStatement { dirty } => self.expr(dirty, stmt_idx, in_block),
-            StmtInner::Label { .. }
-            | StmtInner::NoOp
-            | StmtInner::IncompleteSwitchCaseHeadStatement { .. } => {}
+            StmtInner::IncompleteSwitchCaseHeadStatement {
+                switch_variable, ..
+            } => self.expr(switch_variable, stmt_idx, in_block),
+            StmtInner::Label { .. } | StmtInner::NoOp => {}
         }
     }
 

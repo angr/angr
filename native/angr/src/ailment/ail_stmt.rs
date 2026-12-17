@@ -677,8 +677,26 @@ impl AilStatement {
                     },
                 )
             }
-            // Label has no expression subtrees to walk, and the variable of a switch-case head
-            // is not rewritten.
+            StmtInner::IncompleteSwitchCaseHeadStatement {
+                switch_variable,
+                cases,
+            } => {
+                let (c, r) = walk(switch_variable);
+                if !c {
+                    return (false, self.clone());
+                }
+                (
+                    true,
+                    AilStatement {
+                        header: self.header.clone(),
+                        inner: StmtInner::IncompleteSwitchCaseHeadStatement {
+                            switch_variable: r,
+                            cases: cases.clone(),
+                        },
+                    },
+                )
+            }
+            // Label and NoOp have no expression subtrees to walk.
             _ => (false, self.clone()),
         }
     }
@@ -1782,7 +1800,9 @@ impl Statement {
                 CFGTarget::Expr(e) => e.header.depth + 1,
                 CFGTarget::Symbol(_) => 1,
             }),
-            StmtInner::IncompleteSwitchCaseHeadStatement { .. } => Ok(1),
+            StmtInner::IncompleteSwitchCaseHeadStatement {
+                switch_variable, ..
+            } => Ok(switch_variable.header.depth + 1),
             _ => Err(PyAttributeError::new_err("no 'depth' on this Statement")),
         }
     }
