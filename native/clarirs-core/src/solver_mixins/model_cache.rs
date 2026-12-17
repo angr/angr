@@ -246,6 +246,10 @@ impl<'c, S: Solver<'c>> Solver<'c> for ModelCacheMixin<'c, S> {
         self.inner.constraints()
     }
 
+    fn plain_constraints(&self) -> Option<&[AstRef<'c>]> {
+        self.inner.plain_constraints()
+    }
+
     fn simplify(&mut self) -> Result<(), ClarirsError> {
         // Simplification rewrites the constraints; drop cached models rather
         // than reason about whether each still applies. Equivalence-preserving

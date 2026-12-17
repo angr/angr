@@ -1,4 +1,7 @@
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::Arc,
+};
 
 use crate::claripy::ast::{and, or};
 use crate::claripy::{dynsolver::DynSolver, prelude::*};
@@ -15,6 +18,9 @@ use pyo3::types::PyTuple;
 #[derive(Debug)]
 pub struct PySolver {
     inner: DynSolver,
+    /// Exact hashes of the persistent constraints, shared until a branch adds
+    /// a constraint. None means the index must be rebuilt from the backend.
+    constraint_hashes: Option<Arc<HashSet<u64>>>,
     #[pyo3(get, set)]
     timeout: Option<u32>,
     #[pyo3(get, set)]
@@ -66,6 +72,7 @@ impl PySolver {
 
     fn blank_copy_solver(&self) -> Result<PySolver, ClaripyError> {
         Ok(PySolver {
+            constraint_hashes: None,
             inner: match &self.inner {
                 DynSolver::Concrete(..) => {
                     DynSolver::Concrete(ConcreteSolver::new(&GLOBAL_CONTEXT))
@@ -166,6 +173,7 @@ impl PySolver {
     #[pyo3(signature = (timeout = None, track = false))]
     fn new(timeout: Option<u32>, track: bool) -> Result<PyClassInitializer<Self>, ClaripyError> {
         Ok(PyClassInitializer::from(PySolver {
+            constraint_hashes: None,
             inner: DynSolver::Z3(wrap_z3_cached(Z3Solver::new_with_options(
                 &GLOBAL_CONTEXT,
                 timeout,
@@ -203,6 +211,7 @@ impl PySolver {
     fn branch<'py>(slf: &Bound<'py, Self>) -> Result<Bound<'py, PySolver>, ClaripyError> {
         let this = slf.borrow();
         let solver = PySolver {
+            constraint_hashes: this.constraint_hashes.clone(),
             inner: this.inner.clone(),
             timeout: this.timeout,
             unsat_core: this.unsat_core,
@@ -247,6 +256,7 @@ impl PySolver {
                 Self::wrap_like(
                     slf,
                     PySolver {
+                        constraint_hashes: None,
                         inner: solver,
                         timeout: this.timeout,
                         unsat_core: this.unsat_core,
@@ -351,24 +361,54 @@ impl PySolver {
         // storing, like claripy's ConstraintDeduplicatorMixin: a merge that re-adds
         // both sides' constraint lists must not double the solver each time.
         // Return only the constraints actually added.
-        let mut seen: std::collections::HashSet<u64> =
-            self.inner.constraints()?.iter().map(|c| c.hash()).collect();
+        // Taking the index also invalidates it on any error partway through a batch.
+        let mut seen = match self.constraint_hashes.take() {
+            Some(hashes) => hashes,
+            None => Arc::new(self.inner.constraints()?.iter().map(|c| c.hash()).collect()),
+        };
+        let mut reusable = true;
         let mut added = Vec::with_capacity(bool_exprs.len());
         for ast in bool_exprs {
-            if !seen.insert(ast.hash()) {
+            if !Arc::make_mut(&mut seen).insert(ast.hash()) {
                 continue;
             }
+            let children_before = match &self.inner {
+                DynSolver::Composite(solver) => solver.num_children(),
+                _ => 0,
+            };
             self.inner.add(&ast)?;
-            if ast.simplify()?.is_true() {
-                continue;
+            let simplified = ast.simplify()?;
+            // Only reuse the batch's raw hashes if they match what was stored.
+            // Replacement keeps originals. Composite drops variable-free inputs.
+            // Merging children re-adds their assertions through the simplifier,
+            // which can change hashes of existing constraints after a Z3 rewrite.
+            reusable &= match &self.inner {
+                DynSolver::Concrete(_) | DynSolver::Vsa(_) => false,
+                DynSolver::Replacement(_) => true,
+                DynSolver::Composite(solver)
+                    if ast.variables().is_empty() || solver.num_children() < children_before =>
+                {
+                    false
+                }
+                DynSolver::Z3(_)
+                | DynSolver::Z3Cacheless(_)
+                | DynSolver::Hybrid(_)
+                | DynSolver::Composite(_) => {
+                    !simplified.is_true() && simplified.hash() == ast.hash()
+                }
+            };
+            if !simplified.is_true() {
+                added.push(Bool::new(py, &ast)?);
             }
-            added.push(Bool::new(py, &ast)?);
         }
-
+        if reusable {
+            self.constraint_hashes = Some(seen);
+        }
         Ok(added)
     }
 
     fn simplify(&mut self) -> Result<(), ClaripyError> {
+        self.constraint_hashes = None;
         self.inner.simplify()?;
         Ok(())
     }
@@ -812,6 +852,7 @@ impl PySolver {
         let approximate_first = flag.unwrap_or(false);
 
         // Create a new solver based on the type
+        self.constraint_hashes = None;
         self.inner = match solver_type.as_str() {
             "Concrete" => DynSolver::Concrete(ConcreteSolver::new(&GLOBAL_CONTEXT)),
             "Z3" => DynSolver::Z3(wrap_z3_cached(Z3Solver::new_with_timeout(
@@ -861,6 +902,7 @@ impl PyConcreteSolver {
     #[new]
     fn new() -> Result<PyClassInitializer<Self>, ClaripyError> {
         Ok(PyClassInitializer::from(PySolver {
+            constraint_hashes: None,
             inner: DynSolver::Concrete(ConcreteSolver::new(&GLOBAL_CONTEXT)),
             timeout: None,
             unsat_core: false,
@@ -877,6 +919,7 @@ impl PyZ3Solver {
     #[new]
     fn new() -> Result<PyClassInitializer<Self>, ClaripyError> {
         Ok(PyClassInitializer::from(PySolver {
+            constraint_hashes: None,
             inner: DynSolver::Z3(wrap_z3_cached(Z3Solver::new_with_options(
                 &GLOBAL_CONTEXT,
                 None,
@@ -898,6 +941,7 @@ impl PyCachelessSolver {
     #[pyo3(signature = (timeout = None, track = false))]
     fn new(timeout: Option<u32>, track: bool) -> Result<PyClassInitializer<Self>, ClaripyError> {
         Ok(PyClassInitializer::from(PySolver {
+            constraint_hashes: None,
             inner: DynSolver::Z3Cacheless(wrap_solver(Z3Solver::new_with_options(
                 &GLOBAL_CONTEXT,
                 timeout,
@@ -918,6 +962,7 @@ impl PyVSASolver {
     #[new]
     fn new() -> Result<PyClassInitializer<Self>, ClaripyError> {
         Ok(PyClassInitializer::from(PySolver {
+            constraint_hashes: None,
             inner: DynSolver::Vsa(wrap_solver(VSASolver::new(&GLOBAL_CONTEXT))),
             timeout: None,
             unsat_core: false,
@@ -939,6 +984,7 @@ impl PyHybridSolver {
         approximate_first: bool,
     ) -> Result<PyClassInitializer<Self>, ClaripyError> {
         Ok(PyClassInitializer::from(PySolver {
+            constraint_hashes: None,
             inner: DynSolver::Hybrid(wrap_solver(HybridSolver::new_with_options(
                 &GLOBAL_CONTEXT,
                 wrap_solver(VSASolver::new(&GLOBAL_CONTEXT)),
@@ -961,6 +1007,7 @@ impl PyReplacementSolver {
     #[pyo3(signature = (auto_replace = true))]
     fn new(auto_replace: bool) -> Result<PyClassInitializer<Self>, ClaripyError> {
         Ok(PyClassInitializer::from(PySolver {
+            constraint_hashes: None,
             inner: DynSolver::Replacement(ReplacementSolver::new_with_options(
                 wrap_z3_cached(Z3Solver::new_with_options(&GLOBAL_CONTEXT, None, false)),
                 auto_replace,
@@ -981,6 +1028,7 @@ impl PyCompositeSolver {
     #[pyo3(signature = (timeout = None, track = false))]
     fn new(timeout: Option<u32>, track: bool) -> Result<PyClassInitializer<Self>, ClaripyError> {
         Ok(PyClassInitializer::from(PySolver {
+            constraint_hashes: None,
             inner: DynSolver::Composite(CompositeSolver::new(
                 &GLOBAL_CONTEXT,
                 wrap_z3_cached(Z3Solver::new_with_options(&GLOBAL_CONTEXT, timeout, track)),
