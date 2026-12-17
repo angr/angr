@@ -8,16 +8,14 @@ import os
 import random
 import unittest
 from collections import defaultdict
-from unittest import mock
 
 import angr
-from angr.analyses.cfg.cfg_fast import (
-    CFGFast,
-    FunctionReturn,
-    PyCFGJob,
-    PyFunctionReturns,
-    PyPendingJobs,
-)
+from angr.analyses.cfg.cfg_fast import CFGFast
+
+# the Python containers of CFGFastSoot are the reference of the Rust containers
+from angr.analyses.cfg.cfg_fast_soot import FunctionReturn
+from angr.analyses.cfg.cfg_fast_soot import FunctionReturns as RefFunctionReturns
+from angr.analyses.cfg.cfg_fast_soot import PendingJobs as RefPendingJobs
 from angr.errors import SimEngineError, SimMemoryError
 from angr.rustylib.cfg_graph import CfgGraph
 from angr.rustylib.cfg_jobs import (
@@ -80,6 +78,16 @@ class _Accounting:
         for f in func_addrs:
             self.jobs.pop(f, None)
             self.without_jobs.pop(f, None)
+
+
+class _RefJob:
+    """What the reference PendingJobs reads from a job."""
+
+    def __init__(self, job: CFGJob):
+        self.addr = job.addr
+        self.func_addr = job.func_addr
+        self.returning_source = job.returning_source
+        self.job_type = job.job_type
 
 
 def _bound_scan(kb) -> ScanState:
@@ -151,7 +159,7 @@ class TestCPythonSetOrder(unittest.TestCase):
     def test_function_returns_take(self):
         rng = random.Random(3)
         scan = ScanState()
-        py = PyFunctionReturns()
+        py = RefFunctionReturns()
         for _ in range(3000):
             args = (rng.choice([None, 1, 2, 3]), rng.randrange(4), rng.randrange(1 << 20), rng.randrange(1 << 20))
             scan.add_function_return(*args)
@@ -208,7 +216,7 @@ class TestScanContainers(unittest.TestCase):
         scan = _bound_scan(kb)
         pending = scan.pending
         ref_acc = _Accounting()
-        ref = PyPendingJobs(kb, ref_acc.deregister)
+        ref = RefPendingJobs(kb, ref_acc.deregister)
 
         def popped(j):
             return None if j is None else (j.addr, j.func_addr, j.returning_source, j.job_type)
@@ -217,16 +225,7 @@ class TestScanContainers(unittest.TestCase):
             op = rng.random()
             if op < 0.5:
                 job_rust = _random_job(rng, CFGJob)
-                job_py = PyCFGJob(
-                    job_rust.addr,
-                    job_rust.func_addr,
-                    job_rust.jumpkind,
-                    last_addr=job_rust.last_addr,
-                    returning_source=job_rust.returning_source,
-                    syscall=job_rust.syscall,
-                    job_type=job_rust.job_type,
-                    gp=job_rust.gp,
-                )
+                job_py = _RefJob(job_rust)
                 pending.add_job(job_rust)
                 ref.add_job(job_py)
                 scan.register_job(job_rust.func_addr, job_rust)
@@ -282,68 +281,7 @@ class TestScanContainers(unittest.TestCase):
         assert len({CFGJobType.NORMAL, CFGJobType.NORMAL, CFGJobType.IFUNC_HINTS}) == 2
 
 
-def _scan_time_functions(cfg) -> list:
-    """Every scan-time function with its transition graph edges, in graph order."""
-    out = []
-    for func in cfg.kb.functions.values():
-        edges = [
-            (type(s).__name__, s.addr, s.size, type(d).__name__, d.addr, d.size, sorted(data.items(), key=str))
-            for s, d, data in func.transition_graph.edges(data=True)
-        ]
-        out.append((func.addr, func.name, func.returning, func.is_plt, sorted(func.block_addrs_set), edges))
-    return out
-
-
-def _digest(cfg) -> tuple:
-    nodes = [(n.addr, n.size, n.function_address, tuple(n.instruction_addrs)) for n in cfg.model.graph]
-    edges = [
-        (s.addr, d.addr, data["jumpkind"], data.get("ins_addr"), str(data.get("stmt_idx")))
-        for s, d, data in cfg.model.graph.edges(data=True)
-    ]
-    funcs = sorted(
-        (f.addr, f.name, f.returning, sorted(f.block_addrs_set), sorted(map(str, f.graph.edges())))
-        for f in cfg.kb.functions.values()
-    )
-    xrefs = sorted(
-        (x.ins_addr, x.block_addr, str(x.stmt_idx), x.dst) for xs in cfg.kb.xrefs.xrefs_by_ins_addr.values() for x in xs
-    )
-    return nodes, edges, funcs, xrefs
-
-
 class TestCFGFastScanState(unittest.TestCase):
-    def _run(self, binary: str, rust: bool):
-        snapshots = []
-        make_functions = CFGFast.make_functions
-
-        def recording_make_functions(cfg):
-            assert type(cfg._pending_jobs).__name__ == ("PendingJobs" if rust else "PyPendingJobs")
-            snapshots.append(_scan_time_functions(cfg))
-            return make_functions(cfg)
-
-        proj = angr.Project(os.path.join(test_location, binary), auto_load_libs=False)
-        with (
-            mock.patch.object(CFGFast, "_rust_scan_state", rust),
-            mock.patch.object(CFGFast, "make_functions", recording_make_functions),
-        ):
-            cfg = proj.analyses.CFGFast(normalize=True, show_progressbar=False, data_references=True)
-        assert cfg._scan is None
-        return _digest(cfg), snapshots
-
-    def _check(self, binary: str):
-        digest_rust, scan_rust = self._run(binary, True)
-        digest_py, scan_py = self._run(binary, False)
-        assert scan_rust == scan_py
-        assert digest_rust == digest_py
-
-    def test_x86_64(self):
-        self._check("x86_64/fauxware")
-
-    def test_armel(self):
-        self._check("armel/fauxware")
-
-    def test_mips(self):
-        self._check("mips/fauxware")
-
     def test_job_views(self):
         proj = angr.Project(os.path.join(test_location, "x86_64/fauxware"), auto_load_libs=False)
         cfg = proj.analyses.CFGFast(normalize=False, show_progressbar=False)

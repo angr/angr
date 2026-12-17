@@ -22,7 +22,6 @@ from angr.engines.vex.lifter import VEXLifter
 from angr.knowledge_plugins.cfg.indirect_jump import IndirectJumpType
 from angr.knowledge_plugins.functions.recovery import RecoveryFunctionManager
 from angr.knowledge_plugins.propagations import PropagationModel
-from angr.rustylib.cfg_jobs import CFGJob, FunctionCallEdge, FunctionTransitionEdge
 from angr.rustylib.ijr import FcpService, FcpTableView, ResolverChain
 from angr.simos import SimWindows
 
@@ -306,17 +305,11 @@ def _ctx(cfg: CFGFast) -> dict[str, Any]:
 def _write_back_ctx(cfg: CFGFast) -> dict[str, Any] | None:
     """
     What the chain needs to write resolved jumps back in Rust, or None when this run must call
-    `_indirect_jump_resolved` (a subclass overrides it, or its jobs and edges are not the Rust classes).
+    `_indirect_jump_resolved` (a subclass overrides it).
     """
     from angr.analyses.cfg.cfg_fast import CFGFast  # pylint:disable=import-outside-toplevel
 
-    if not (
-        cfg._rust_ijr_write_back
-        and type(cfg)._indirect_jump_resolved is CFGFast._indirect_jump_resolved
-        and cfg._job_cls is CFGJob
-        and cfg._transition_edge_cls is FunctionTransitionEdge
-        and cfg._call_edge_cls is FunctionCallEdge
-    ):
+    if not (cfg._rust_ijr_write_back and type(cfg)._indirect_jump_resolved is CFGFast._indirect_jump_resolved):
         return None
     return {"vtable": IndirectJumpType.Vtable}
 

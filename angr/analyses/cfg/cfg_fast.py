@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import bisect
-import heapq
 import itertools
 import json
 import logging
 import math
 import re
 import time
-from collections import OrderedDict, defaultdict
+from collections import defaultdict
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import capstone
@@ -170,248 +169,6 @@ class DecodingAssumption:
         self.data_segs.add((addr, size))
 
 
-class FunctionReturn:
-    """
-    FunctionReturn describes a function call in a specific location and its return location. Hashable and equatable
-    """
-
-    __slots__ = (
-        "call_site_addr",
-        "callee_func_addr",
-        "caller_func_addr",
-        "return_to",
-    )
-
-    def __init__(self, callee_func_addr, caller_func_addr, call_site_addr, return_to):
-        self.callee_func_addr = callee_func_addr
-        self.caller_func_addr = caller_func_addr
-        self.call_site_addr = call_site_addr
-        self.return_to = return_to
-
-    def __eq__(self, other):
-        """
-        Comparison
-
-        :param FunctionReturn other: The other object
-        :return: True if equal, False otherwise
-        """
-        return (
-            self.callee_func_addr == other.callee_func_addr
-            and self.caller_func_addr == other.caller_func_addr
-            and self.call_site_addr == other.call_site_addr
-            and self.return_to == other.return_to
-        )
-
-    def __hash__(self):
-        return hash((self.callee_func_addr, self.caller_func_addr, self.call_site_addr, self.return_to))
-
-
-class PyFunctionReturns:
-    """
-    FunctionReturn records per callee, the Python counterpart of the ScanState FunctionReturn API (CFGFastSoot).
-    """
-
-    __slots__ = ("_frs",)
-
-    def __init__(self):
-        self._frs: defaultdict[Any, set[FunctionReturn]] = defaultdict(set)
-
-    def add_function_return(self, callee_func_addr, caller_func_addr, call_site_addr, return_to) -> None:
-        fr = FunctionReturn(callee_func_addr, caller_func_addr, call_site_addr, return_to)
-        frs = self._frs[callee_func_addr]
-        if fr not in frs:
-            frs.add(fr)
-
-    def has_function_returns(self, callee_func_addr) -> bool:
-        return callee_func_addr in self._frs
-
-    def take_function_returns(self, callee_func_addr) -> list[tuple] | None:
-        frs = self._frs.pop(callee_func_addr, None)
-        if frs is None:
-            return None
-        return [(fr.callee_func_addr, fr.caller_func_addr, fr.call_site_addr, fr.return_to) for fr in frs]
-
-
-class PyPendingJobs:
-    """
-    A collection of pending jobs during CFG recovery. The Python implementation, used by CFGFastSoot; CFGFast keeps
-    pending jobs in its Rust ScanState.
-    """
-
-    def __init__(self, kb, deregister_job_callback):
-        self._jobs = OrderedDict()  # A mapping between function addresses and lists of pending jobs
-        self._job_order: dict = {}  # The order in which the function addresses were added to `self._jobs`
-        # A heap of returning functions with pending jobs. The function that was added last comes first.
-        self._returning_function_queue: list[tuple] = []
-        self._next_order = 0
-        self._kb = kb
-        self._deregister_job_callback = deregister_job_callback
-
-        self._returning_functions = set()
-        self._updated_functions = set()  # Addresses of functions whose returning status have changed between two
-        # consecutive calls to cleanup().
-        self._job_count = 0
-
-    @property
-    def _functions(self):
-        return self._kb.functions
-
-    def __len__(self):
-        return self._job_count
-
-    def __bool__(self):
-        return self._job_count > 0
-
-    __nonzero__ = __bool__
-
-    def _pop_job(self, func_addr: int | None):
-        jobs = self._jobs[func_addr]
-        j = jobs.pop(-1)
-        if not jobs:
-            del self._jobs[func_addr]
-        self._job_count -= 1
-        return j
-
-    def add_job(self, job):
-        func_addr = job.returning_source
-        if func_addr not in self._jobs:
-            self._jobs[func_addr] = []
-            self._job_order[func_addr] = self._next_order
-            self._next_order += 1
-            if func_addr in self._returning_functions:
-                self._enqueue_returning_function(func_addr)
-        self._jobs[func_addr].append(job)
-        self._job_count += 1
-
-    def _enqueue_returning_function(self, func_addr):
-        heapq.heappush(self._returning_function_queue, (-self._job_order[func_addr], func_addr))
-
-    def all_jobs(self):
-        """
-        Iterate over all pending jobs.
-
-        :return: An iterator over all pending CFGJob instances.
-        """
-        for jobs in self._jobs.values():
-            yield from jobs
-
-    def pop_job(self, returning=True):
-        """
-        Pop a job from the pending jobs list.
-
-        When returning == True, we only pop the jobs whose functions are known to be returning (function.returning is
-        True).
-
-        :param bool returning: Only pop a pending job if the corresponding function returns.
-        :return: A pending job if we can find one, or None if we cannot find any that satisfies the requirement.
-        :rtype: angr.analyses.cfg.cfg_fast.CFGJob
-        """
-
-        if not self:
-            return None
-
-        if not returning:
-            if None in self._jobs:
-                # return sites for indirect calls are all put under the None key. in the majority of cases, indirect
-                # calls are returning.
-                return self._pop_job(None)
-            return self._pop_job(next(reversed(self._jobs.keys())))
-
-        while self._returning_function_queue:
-            order, func_addr = self._returning_function_queue[0]
-            if func_addr in self._jobs and self._job_order[func_addr] == -order:
-                return self._pop_job(func_addr)
-            # All pending jobs of this function have been popped or removed
-            heapq.heappop(self._returning_function_queue)
-
-        return None
-
-    def cleanup(self):
-        """
-        Remove those pending exits if:
-        a) they are the return exits of non-returning SimProcedures
-        b) they are the return exits of non-returning syscalls
-        b) they are the return exits of non-returning functions
-
-        :return: None
-        """
-
-        pending_exits_to_remove = defaultdict(list)
-
-        for func_addr in self._updated_functions:
-            if func_addr not in self._jobs:
-                continue
-            jobs = self._jobs[func_addr]
-            for i, pe in enumerate(jobs):
-                if pe.returning_source is None:
-                    # The original call failed. This pending exit must be followed.
-                    continue
-
-                func = self._functions.function(pe.returning_source)
-                if func is None:
-                    # Why does it happen?
-                    l.warning(
-                        "An expected function at %s is not found. Please report it to Fish.",
-                        pe.returning_source if pe.returning_source is not None else "None",
-                    )
-                    continue
-
-                if func.returning is False:
-                    # Oops, it's not returning
-                    # Remove this pending exit
-                    pending_exits_to_remove[pe.returning_source].append(i)
-
-        for func_addr, indices in pending_exits_to_remove.items():
-            jobs = self._jobs[func_addr]
-            for index in reversed(indices):
-                job = jobs[index]
-                self._deregister_job_callback(job.func_addr, job)
-                del jobs[index]
-                self._job_count -= 1
-            if not jobs:
-                del self._jobs[func_addr]
-
-        self.clear_updated_functions()
-
-    def add_returning_function(self, func_addr):
-        """
-        Mark a function as returning.
-
-        :param int func_addr: Address of the function that returns.
-        :return:              None
-        """
-
-        if func_addr not in self._returning_functions:
-            self._returning_functions.add(func_addr)
-            if func_addr in self._jobs:
-                self._enqueue_returning_function(func_addr)
-        self._updated_functions.add(func_addr)
-
-    def add_nonreturning_function(self, func_addr):
-        """
-        Mark a function as not returning.
-
-        :param int func_addr:   Address of the function that does not return.
-        :return:                None
-        """
-
-        self._updated_functions.add(func_addr)
-
-    def clear_updated_functions(self):
-        """
-        Clear the updated_functions set.
-
-        :return:    None
-        """
-
-        self._updated_functions.clear()
-
-
-#
-# Descriptors of edges in individual function graphs
-#
-
-
 class ResumeJob(NamedTuple):
     """
     Describes an unprocessed CFGJob captured when a CFG recovery is aborted, with enough context to faithfully
@@ -447,249 +204,6 @@ class CFGResumeState:
     def __init__(self, jobs: list[ResumeJob] | None = None, indirect_jumps: list[IndirectJump] | None = None):
         self.jobs: list[ResumeJob] = jobs if jobs is not None else []
         self.indirect_jumps: list[IndirectJump] = indirect_jumps if indirect_jumps is not None else []
-
-
-class FunctionEdge:
-    """
-    Describes an edge in functions' transition graphs. Base class for all types of edges.
-    """
-
-    __slots__ = (
-        "ins_addr",
-        "src_func_addr",
-        "stmt_idx",
-    )
-
-    def apply(self, cfg):
-        raise NotImplementedError
-
-
-class PyFunctionTransitionEdge(FunctionEdge):
-    """
-    Describes a transition edge in functions' transition graphs.
-    """
-
-    __slots__ = (
-        "dst_addr",
-        "dst_func_addr",
-        "is_exception",
-        "src_node",
-        "to_outside",
-    )
-
-    def __init__(
-        self,
-        src_node,
-        dst_addr,
-        src_func_addr,
-        to_outside=False,
-        dst_func_addr=None,
-        stmt_idx=None,
-        ins_addr=None,
-        is_exception=False,
-    ):
-        self.src_node = src_node
-        self.dst_addr = dst_addr
-        self.src_func_addr = src_func_addr
-        self.to_outside = to_outside
-        self.dst_func_addr = dst_func_addr
-        self.stmt_idx = stmt_idx
-        self.ins_addr = ins_addr
-        self.is_exception = is_exception
-
-    def apply(self, cfg):
-        to_outside = self.to_outside
-        if not to_outside:
-            # is it jumping to outside? Maybe we are seeing more functions now.
-            dst_node = cfg.model.get_any_node(self.dst_addr, force_fastpath=True)
-            if dst_node is not None and dst_node.function_address != self.src_func_addr:
-                to_outside = True
-        return cfg._function_add_transition_edge(
-            self.dst_addr,
-            self.src_node,
-            self.src_func_addr,
-            to_outside=to_outside,
-            dst_func_addr=self.dst_func_addr,
-            stmt_idx=self.stmt_idx,
-            ins_addr=self.ins_addr,
-            is_exception=self.is_exception,
-        )
-
-
-class PyFunctionCallEdge(FunctionEdge):
-    """
-    Describes a call edge in functions' transition graphs.
-    """
-
-    __slots__ = ("dst_addr", "ret_addr", "src_node", "syscall")
-
-    def __init__(self, src_node, dst_addr, ret_addr, src_func_addr, syscall=False, stmt_idx=None, ins_addr=None):
-        self.src_node = src_node
-        self.dst_addr = dst_addr
-        self.ret_addr = ret_addr
-        self.src_func_addr = src_func_addr
-        self.syscall = syscall
-        self.stmt_idx = stmt_idx
-        self.ins_addr = ins_addr
-
-    def apply(self, cfg):
-        return cfg._function_add_call_edge(
-            self.dst_addr,
-            self.src_node,
-            self.src_func_addr,
-            syscall=self.syscall,
-            stmt_idx=self.stmt_idx,
-            ins_addr=self.ins_addr,
-        )
-
-
-class PyFunctionFakeRetEdge(FunctionEdge):
-    """
-    Describes a FakeReturn (also called fall-through) edge in functions' transition graphs.
-    """
-
-    __slots__ = ("confirmed", "dst_addr", "src_node")
-
-    def __init__(self, src_node, dst_addr, src_func_addr, confirmed=None):
-        self.src_node = src_node
-        self.dst_addr = dst_addr
-        self.src_func_addr = src_func_addr
-        self.confirmed = confirmed
-
-    def apply(self, cfg):
-        return cfg._function_add_fakeret_edge(
-            self.dst_addr,
-            self.src_node,
-            self.src_func_addr,
-            confirmed=self.confirmed,
-        )
-
-
-class PyFunctionReturnEdge(FunctionEdge):
-    """
-    Describes a return (from a function call or a syscall) edge in functions' transition graphs.
-    """
-
-    __slots__ = ("dst_func_addr", "ret_from_addr", "ret_to_addr")
-
-    def __init__(self, ret_from_addr, ret_to_addr, dst_func_addr):
-        self.ret_from_addr = ret_from_addr
-        self.ret_to_addr = ret_to_addr
-        self.dst_func_addr = dst_func_addr
-
-    def apply(self, cfg):
-        return cfg._function_add_return_edge(self.ret_from_addr, self.ret_to_addr, self.dst_func_addr)
-
-
-#
-# CFGJob
-#
-
-
-class PyCFGJob:
-    """
-    Defines a job to work on during the CFG recovery. The Python implementation, used by CFGFastSoot; CFGFast uses
-    angr.rustylib.cfg_jobs.CFGJob.
-    """
-
-    __slots__ = (
-        "_func_edges",
-        "addr",
-        "func_addr",
-        "gp",
-        "job_type",
-        "jumpkind",
-        "last_addr",
-        "ret_target",
-        "returning_source",
-        "src_ins_addr",
-        "src_node",
-        "src_stmt_idx",
-        "syscall",
-    )
-
-    def __init__(
-        self,
-        addr: int,
-        func_addr: int,
-        jumpkind: str,
-        ret_target: int | None = None,
-        last_addr: int | None = None,
-        src_node: CFGNode | None = None,
-        src_ins_addr: int | None = None,
-        src_stmt_idx: int | None = None,
-        returning_source=None,
-        syscall: bool = False,
-        func_edges: list | None = None,
-        job_type: CFGJobType = CFGJobType.NORMAL,
-        gp: int | None = None,
-    ):
-        self.addr = addr
-        self.func_addr = func_addr
-        self.jumpkind = jumpkind
-        self.ret_target = ret_target
-        self.last_addr = last_addr
-        self.src_node = src_node
-        self.src_ins_addr = src_ins_addr
-        self.src_stmt_idx = src_stmt_idx
-        self.returning_source = returning_source
-        self.syscall = syscall
-        self.job_type = job_type
-        self.gp = gp  # Used in MIPS32/MIPS64. Value of the gp register in the caller function. Only set at call sites.
-
-        self._func_edges = func_edges
-
-    def add_function_edge(self, edge):
-        if self._func_edges is None:
-            self._func_edges = []
-        self._func_edges.append(edge)
-
-    def apply_function_edges(self, cfg, clear=False):
-        if not self._func_edges:
-            return
-        for edge in self._func_edges:
-            edge.apply(cfg)
-        if clear:
-            self._func_edges = None
-
-    def __repr__(self):
-        if isinstance(self.addr, SootAddressDescriptor):
-            return f"<CFGJob {self.addr}>"
-        return "<CFGJob{} {:#08x} @ func {:#08x}>".format(" syscall" if self.syscall else "", self.addr, self.func_addr)
-
-    def __eq__(self, other):
-        return (
-            self.addr == other.addr
-            and self.func_addr == other.func_addr
-            and self.jumpkind == other.jumpkind
-            and self.ret_target == other.ret_target
-            and self.last_addr == other.last_addr
-            and self.src_node == other.src_node
-            and self.src_stmt_idx == other.src_stmt_idx
-            and self.src_ins_addr == other.src_ins_addr
-            and self.returning_source == other.returning_source
-            and self.syscall == other.syscall
-            and self.job_type == other.job_type
-            and self.gp == other.gp
-        )
-
-    def __hash__(self):
-        return hash(
-            (
-                self.addr,
-                self.func_addr,
-                self.jumpkind,
-                self.ret_target,
-                self.last_addr,
-                self.src_node,
-                self.src_stmt_idx,
-                self.src_ins_addr,
-                self.returning_source,
-                self.syscall,
-                self.job_type,
-                self.gp,
-            )
-        )
 
 
 class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase):  # pylint: disable=abstract-method
@@ -732,9 +246,6 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
     tag = "CFGFast"
     addr_type = "int"
 
-    # keep the scan state (job queue, pending jobs, job accounting, traced addresses) in a Rust ScanState; False
-    # selects the Python containers that CFGFastSoot uses
-    _rust_scan_state = True
     # process the common-case jobs with the Rust per-block scan (angr.rustylib.cfg_block)
     _rust_block_scan = True
     # rebuild the functions in make_functions() with the Rust FunctionsBuilder (angr.rustylib.cfg_funcs)
@@ -780,11 +291,6 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
     _jt_check_tables: bool | None = None
     # write resolved indirect jumps back (their jobs and job accounting) in the Rust resolver chain
     _rust_ijr_write_back = True
-    _job_cls: type = CFGJob
-    _transition_edge_cls: type = FunctionTransitionEdge
-    _call_edge_cls: type = FunctionCallEdge
-    _fakeret_edge_cls: type = FunctionFakeRetEdge
-    _return_edge_cls: type = FunctionReturnEdge
 
     def __init__(
         self,
@@ -1448,7 +954,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         """
         func_edges = []
         for edge in job._func_edges or ():
-            if isinstance(edge, (FunctionTransitionEdge, PyFunctionTransitionEdge)):
+            if isinstance(edge, FunctionTransitionEdge):
                 func_edges.append(
                     (
                         "transition",
@@ -1461,7 +967,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         edge.is_exception,
                     )
                 )
-            elif isinstance(edge, (FunctionCallEdge, PyFunctionCallEdge)):
+            elif isinstance(edge, FunctionCallEdge):
                 func_edges.append(
                     (
                         "call",
@@ -1473,9 +979,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         edge.ins_addr,
                     )
                 )
-            elif isinstance(edge, (FunctionFakeRetEdge, PyFunctionFakeRetEdge)):
+            elif isinstance(edge, FunctionFakeRetEdge):
                 func_edges.append(("fakeret", edge.dst_addr, edge.src_func_addr, edge.confirmed))
-            elif isinstance(edge, (FunctionReturnEdge, PyFunctionReturnEdge)):
+            elif isinstance(edge, FunctionReturnEdge):
                 func_edges.append(("return", edge.ret_from_addr, edge.ret_to_addr, edge.dst_func_addr))
         # only integer source addresses can be re-resolved against the model when resuming
         src_node_addr = job.src_node.addr if job.src_node is not None else None
@@ -1515,12 +1021,12 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         for desc in rj.func_edges:
             tag = desc[0]
             if tag == "return":
-                func_edges.append(self._return_edge_cls(desc[1], desc[2], desc[3]))
+                func_edges.append(FunctionReturnEdge(desc[1], desc[2], desc[3]))
             elif src_node is None:
                 continue
             elif tag == "transition":
                 func_edges.append(
-                    self._transition_edge_cls(
+                    FunctionTransitionEdge(
                         src_node,
                         desc[1],
                         desc[2],
@@ -1533,14 +1039,14 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 )
             elif tag == "call":
                 func_edges.append(
-                    self._call_edge_cls(
+                    FunctionCallEdge(
                         src_node, desc[1], desc[2], desc[3], syscall=desc[4], stmt_idx=desc[5], ins_addr=desc[6]
                     )
                 )
             elif tag == "fakeret":
-                func_edges.append(self._fakeret_edge_cls(src_node, desc[1], desc[2], confirmed=desc[3]))
+                func_edges.append(FunctionFakeRetEdge(src_node, desc[1], desc[2], confirmed=desc[3]))
 
-        return self._job_cls(
+        return CFGJob(
             rj.addr,
             rj.func_addr,
             rj.jumpkind,
@@ -1590,46 +1096,33 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
     def _init_scan_state(self) -> None:
         """
-        Create the containers of the scan loop: a Rust ScanState for integer-keyed CFGs over a
-        RecoveryFunctionManager, or the Python containers otherwise.
+        Create the ScanState, which holds the containers of the scan loop.
         """
-        if self._rust_scan_state and self._recovery_functions:
-            graph = self.model.graph
-            node_of_id = graph._keys.node_of_id
-            model = self.model
-            scan = ScanState(resolver=lambda idx: node_of_id(idx, model))
-            functions = self.kb.functions
-            assert isinstance(functions, RecoveryFunctionManager)
-            scan.bind(
-                graph._graph,
-                functions.store,
-                functions,
-                self.kb,
-                self.project._sim_procedures,
-                (SimMemoryError, SimEngineError),
-            )
-            scan.traced.update(graph.node_addrs())
-            self._scan = scan
-            self._pending_jobs = scan.pending
-            self._traced_addresses = scan.traced
-            self._function_returns = scan
-            completed = scan.completed
-            for addr in self._completed_functions:
-                completed.add(addr)
-            self._completed_functions = completed
-            self._completed_filter = self._completed_filter_mode()
-            self._init_returning_analyzer(functions)
-            return
-
-        self._scan = None
-        self._pending_jobs = PyPendingJobs(self.kb, self._deregister_analysis_job)
-        self._traced_addresses = set(self.model.graph.node_addrs())
-        self._function_returns = PyFunctionReturns()
-        self._job_cls = PyCFGJob
-        self._transition_edge_cls = PyFunctionTransitionEdge
-        self._call_edge_cls = PyFunctionCallEdge
-        self._fakeret_edge_cls = PyFunctionFakeRetEdge
-        self._return_edge_cls = PyFunctionReturnEdge
+        graph = self.model.graph
+        node_of_id = graph._keys.node_of_id
+        model = self.model
+        scan = ScanState(resolver=lambda idx: node_of_id(idx, model))
+        functions = self.kb.functions
+        assert isinstance(functions, RecoveryFunctionManager)
+        scan.bind(
+            graph._graph,
+            functions.store,
+            functions,
+            self.kb,
+            self.project._sim_procedures,
+            (SimMemoryError, SimEngineError),
+        )
+        scan.traced.update(graph.node_addrs())
+        self._scan = scan
+        self._pending_jobs = scan.pending
+        self._traced_addresses = scan.traced
+        self._function_returns = scan
+        completed = scan.completed
+        for addr in self._completed_functions:
+            completed.add(addr)
+        self._completed_functions = completed
+        self._completed_filter = self._completed_filter_mode()
+        self._init_returning_analyzer(functions)
 
     def _init_block_scanner(self) -> None:
         """
@@ -2079,77 +1572,57 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self._pending_jobs = None  # type: ignore
         self._function_returns = None
 
-    # Job queue and job accounting live in the ScanState when there is one
+    # Job queue and job accounting live in the ScanState
 
     @property
     def jobs(self):
-        if self._scan is None:
-            yield from super().jobs
-        else:
+        if self._scan is not None:
             yield from self._scan.queued_jobs()
 
     def has_job(self, job) -> bool:
-        if self._scan is None:
-            return super().has_job(job)
-        return self._scan.has_job_addr(job.addr)
+        return self._scan is not None and self._scan.has_job_addr(job.addr)
 
     def _has_queued_jobs(self) -> bool:
-        if self._scan is None:
-            return bool(self._job_info_queue)
+        assert self._scan is not None
         return self._scan.queue_len() > 0
 
     def _queued_jobs(self) -> list:
-        if self._scan is None:
-            return [job_info.job for job_info in self._job_info_queue]
+        assert self._scan is not None
         return self._scan.queued_jobs()
 
     def _insert_job(self, job) -> None:
-        if self._scan is None:
-            super()._insert_job(job)
-        else:
-            self._scan.push(job)
+        assert self._scan is not None
+        self._scan.push(job)
 
     def _peek_job(self, pos: int):
-        if self._scan is None:
-            return super()._peek_job(pos)
+        assert self._scan is not None
         return self._scan.peek_at(pos)
 
     def _remove_job(self, predicate) -> None:
-        if self._scan is None:
-            super()._remove_job(predicate)
-        else:
-            self._scan.remove_jobs_by_mask([bool(predicate(job)) for job in self._scan.queued_jobs()])
+        assert self._scan is not None
+        self._scan.remove_jobs_by_mask([bool(predicate(job)) for job in self._scan.queued_jobs()])
 
     def _register_analysis_job(self, func_addr, job):
-        if self._scan is None:
-            super()._register_analysis_job(func_addr, job)
-        else:
-            self._scan.register_job(func_addr, job)
+        assert self._scan is not None
+        self._scan.register_job(func_addr, job)
 
     def _deregister_analysis_job(self, func_addr, job):
-        if self._scan is None:
-            super()._deregister_analysis_job(func_addr, job)
-        else:
-            self._scan.deregister_job(func_addr, job)
+        assert self._scan is not None
+        self._scan.deregister_job(func_addr, job)
 
     def _get_finished_functions(self):
-        if self._scan is None:
-            return super()._get_finished_functions()
+        assert self._scan is not None
         return self._scan.finished_functions()
 
     def _cleanup_analysis_jobs(self, finished_func_addrs=None):
-        if self._scan is None:
-            super()._cleanup_analysis_jobs(finished_func_addrs=finished_func_addrs)
-            return
+        assert self._scan is not None
         if finished_func_addrs is None:
             finished_func_addrs = self._get_finished_functions()
         self._scan.cleanup_analysis_jobs(list(finished_func_addrs))
 
     def _analysis_core_baremetal(self) -> None:
         scan = self._scan
-        if scan is None:
-            super()._analysis_core_baremetal()
-            return
+        assert scan is not None
 
         # ForwardAnalysis._analysis_core_baremetal over the ScanState queue
         if not scan.queue_len():
@@ -2304,7 +1777,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         # Create jobs for all starting points
         for sp in sorted_starting_points:
-            job = self._job_cls(sp, sp, "Ijk_Boring", job_type=CFGJobType.NORMAL)
+            job = CFGJob(sp, sp, "Ijk_Boring", job_type=CFGJobType.NORMAL)
             self._insert_job(job)
             # register the job to function `sp`
             self._register_analysis_job(sp, job)
@@ -2962,7 +2435,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 if self._seg_list.is_occupied(eh_addr):
                     continue
 
-                job = self._job_cls(eh_addr, eh_addr, "Ijk_Boring", job_type=CFGJobType.EH_FRAME_HINTS)
+                job = CFGJob(eh_addr, eh_addr, "Ijk_Boring", job_type=CFGJobType.EH_FRAME_HINTS)
                 self._insert_job(job)
                 self._register_analysis_job(eh_addr, job)
                 return
@@ -2973,7 +2446,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 if self._seg_list.is_occupied(prolog_addr):
                     continue
 
-                job = self._job_cls(prolog_addr, prolog_addr, "Ijk_Boring", job_type=CFGJobType.FUNCTION_PROLOGUE)
+                job = CFGJob(prolog_addr, prolog_addr, "Ijk_Boring", job_type=CFGJobType.FUNCTION_PROLOGUE)
                 self._used_function_prologue_addrs.add(prolog_addr)
                 self._insert_job(job)
                 self._register_analysis_job(prolog_addr, job)
@@ -3007,7 +2480,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         # we are out of the mapped memory range - just return
                         return
 
-                job = self._job_cls(addr, addr, "Ijk_Boring", last_addr=None, job_type=CFGJobType.COMPLETE_SCANNING)
+                job = CFGJob(addr, addr, "Ijk_Boring", last_addr=None, job_type=CFGJobType.COMPLETE_SCANNING)
                 self._insert_job(job)
                 self._register_analysis_job(addr, job)
 
@@ -4402,7 +3875,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                                 # This check corrects situations where such indirect jumps appear at the middle of
                                 # a function, but we incorrectly mark them as starting new functions.
                                 target_func_addr = resolved_target
-                            edge = self._transition_edge_cls(
+                            edge = FunctionTransitionEdge(
                                 cfg_node,
                                 resolved_target,
                                 current_function_addr,
@@ -4411,7 +3884,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                                 ins_addr=ins_addr,
                                 dst_func_addr=target_func_addr,
                             )
-                            ce = self._job_cls(
+                            ce = CFGJob(
                                 resolved_target,
                                 target_func_addr,
                                 jumpkind,
@@ -4443,7 +3916,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                             jump_target = next(iter(ij.resolved_targets))
                             target_func_addr = jump_target  # TODO: FIX THIS
 
-                            edge = self._transition_edge_cls(
+                            edge = FunctionTransitionEdge(
                                 cfg_node,
                                 jump_target,
                                 current_function_addr,
@@ -4452,7 +3925,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                                 stmt_idx=stmt_idx,
                                 ins_addr=ins_addr,
                             )
-                            ce = self._job_cls(
+                            ce = CFGJob(
                                 jump_target,
                                 target_func_addr,
                                 jumpkind,
@@ -4509,7 +3982,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 to_outside, target_func_addr = self._is_branching_to_outside(
                     cfg_node, target_addr, current_function_addr, jumpkind, all_successors, irsb
                 )
-                edge = self._transition_edge_cls(
+                edge = FunctionTransitionEdge(
                     cfg_node,
                     target_addr,
                     current_function_addr,
@@ -4520,7 +3993,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     is_exception=jumpkind == "Ijk_Exception",
                 )
 
-                ce = self._job_cls(
+                ce = CFGJob(
                     target_addr,
                     target_func_addr,
                     jumpkind,
@@ -4616,7 +4089,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         edge = None
         if new_function_addr is not None:
-            edge = self._call_edge_cls(
+            edge = FunctionCallEdge(
                 cfg_node,
                 new_function_addr,
                 return_site,
@@ -4628,7 +4101,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         if new_function_addr is not None:
             # Keep tracing from the call
-            ce = self._job_cls(
+            ce = CFGJob(
                 target_addr,
                 new_function_addr,
                 jumpkind,
@@ -4667,14 +4140,14 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     )
 
                 if call_returning is True:
-                    fakeret_edge = self._fakeret_edge_cls(cfg_node, return_site, current_function_addr, confirmed=True)
+                    fakeret_edge = FunctionFakeRetEdge(cfg_node, return_site, current_function_addr, confirmed=True)
                     func_edges.append(fakeret_edge)
                     if new_function_addr is not None:
-                        ret_edge = self._return_edge_cls(new_function_addr, return_site, current_function_addr)
+                        ret_edge = FunctionReturnEdge(new_function_addr, return_site, current_function_addr)
                         func_edges.append(ret_edge)
 
                     # Also, keep tracing from the return site
-                    ce = self._job_cls(
+                    ce = CFGJob(
                         return_site,
                         current_function_addr,
                         "Ijk_FakeRet",
@@ -4696,12 +4169,12 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     # next instruction after the block
                     # TODO: FIXME: There are arch-specific hints to give the correct ret site
                     # Such as looking for constant values of LR in this block for ARM stuff.
-                    fakeret_edge = self._fakeret_edge_cls(cfg_node, return_site, current_function_addr, confirmed=None)
+                    fakeret_edge = FunctionFakeRetEdge(cfg_node, return_site, current_function_addr, confirmed=None)
                     func_edges.append(fakeret_edge)
                     self._function_returns.add_function_return(
                         new_function_addr, current_function_addr, addr, return_site
                     )
-                    ce = self._job_cls(
+                    ce = CFGJob(
                         return_site,
                         current_function_addr,
                         "Ijk_FakeRet",
@@ -4960,7 +4433,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         return
 
                     # create a new CFG job
-                    ce = self._job_cls(
+                    ce = CFGJob(
                         v,
                         v,
                         "Ijk_Boring",
@@ -5324,7 +4797,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 target_func_addr = jump.func_addr if not to_outside else addr
             src_node = next(self.model.nodes_by_addr(source_addr))
             if jump.jumpkind == "Ijk_Call":
-                func_edge = self._call_edge_cls(
+                func_edge = FunctionCallEdge(
                     src_node,
                     addr,
                     src_node.addr + src_node.size,
@@ -5333,10 +4806,10 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     ins_addr=jump.ins_addr,
                 )
             else:
-                func_edge = self._transition_edge_cls(
+                func_edge = FunctionTransitionEdge(
                     src_node, addr, jump.func_addr, to_outside=to_outside, dst_func_addr=target_func_addr
                 )
-            job = self._job_cls(
+            job = CFGJob(
                 addr,
                 target_func_addr,
                 jump.jumpkind,
@@ -5722,7 +5195,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
             if new_b_size > 0:
                 # there are still some parts left in node b - we don't want to lose it
-                dummy_job = self._job_cls(new_b_addr, a.function_address, "Ijk_Boring", job_type=CFGJobType.NORMAL)
+                dummy_job = CFGJob(new_b_addr, a.function_address, "Ijk_Boring", job_type=CFGJobType.NORMAL)
                 self._scan_block(dummy_job)
 
             return True
@@ -7437,9 +6910,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         if ref.data_addr not in added_addrs:
                             sec = self.project.loader.find_section_containing(ref.data_addr)
                             if sec is not None and sec.is_executable:
-                                job = self._job_cls(
-                                    ref.data_addr, ref.data_addr, "Ijk_Call", job_type=CFGJobType.IFUNC_HINTS
-                                )
+                                job = CFGJob(ref.data_addr, ref.data_addr, "Ijk_Call", job_type=CFGJobType.IFUNC_HINTS)
                                 self._insert_job(job)
                                 added_addrs.add(ref.data_addr)
 
@@ -7631,10 +7102,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         )
 
     def _remove_jobs_by_source_node_addr(self, addr: int):
-        if self._scan is not None:
-            self._scan.remove_jobs_by_src_addr(addr)
-        else:
-            self._remove_job(lambda j: j.src_node is not None and j.src_node.addr == addr)
+        assert self._scan is not None
+        self._scan.remove_jobs_by_src_addr(addr)
 
     def _orphan_scan_node(self, node: CFGNode) -> None:
         """
