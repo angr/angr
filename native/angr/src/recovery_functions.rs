@@ -8,9 +8,10 @@
 //! Every mutating call replicates one of the `Function` mutators (`register`, `transit_to`, `call_to`, ...) on
 //! the graph and records a log entry so the Python view can update its networkx mirrors incrementally.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use indexmap::IndexMap;
 use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyInt, PyString};
@@ -85,17 +86,68 @@ impl InfoValue {
     }
 }
 
+/// `Function.info` of a scan-time function: a few keys in insertion order. Most functions only have the x87 key,
+/// so the keys are scanned and that key is not allocated.
+#[derive(Default)]
+pub struct InfoMap(Vec<(Cow<'static, str>, InfoValue)>);
+
+impl InfoMap {
+    fn with_capacity(n: usize) -> Self {
+        InfoMap(Vec::with_capacity(n))
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(&self, key: &str) -> Option<&InfoValue> {
+        self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    /// Sets a key. An existing key keeps its position.
+    pub fn insert(&mut self, key: &str, value: InfoValue) {
+        if let Some(entry) = self.0.iter_mut().find(|(k, _)| k == key) {
+            entry.1 = value;
+            return;
+        }
+        let key = if key == X87_INFO_KEY {
+            Cow::Borrowed(X87_INFO_KEY)
+        } else {
+            Cow::Owned(key.to_owned())
+        };
+        self.0.push((key, value));
+    }
+
+    pub fn shift_remove(&mut self, key: &str) -> Option<InfoValue> {
+        let pos = self.0.iter().position(|(k, _)| k == key)?;
+        Some(self.0.remove(pos).1)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &InfoValue)> {
+        self.0.iter().map(|(k, v)| (k.as_ref(), v))
+    }
+}
+
 pub struct FuncRecord {
     pub name: String,
     pub is_default_name: bool,
     pub previous_names: Vec<String>,
-    pub binary_name: Option<String>,
+    /// Shared by the functions of a binary.
+    pub binary_name: Option<Arc<str>>,
     pub is_syscall: bool,
     pub is_simprocedure: bool,
     pub is_plt: bool,
     pub is_alignment: bool,
     pub returning: Option<bool>,
-    pub info: IndexMap<String, InfoValue>,
+    pub info: InfoMap,
     pub graph: Py<FunctionGraph>,
     /// Bumped on every graph mutation made through the store.
     pub generation: u64,
@@ -116,7 +168,7 @@ impl FuncRecord {
             is_plt: false,
             is_alignment: false,
             returning: None,
-            info: IndexMap::new(),
+            info: InfoMap::default(),
             graph,
             generation: 0,
             log: Vec::new(),
@@ -529,6 +581,8 @@ pub struct RecoveryFunctions {
     pub plain: Option<PlainFactory>,
     /// Opt-in log of function additions and removals.
     pub changes: ChangeLog,
+    /// The binary name that was set last.
+    last_binary_name: Option<Arc<str>>,
 }
 
 /// What tells whether a missing function is plain: no label, no hook, not a syscall address, and in an object whose
@@ -800,6 +854,19 @@ impl RecoveryFunctions {
         self.funcs.get_mut(&addr).ok_or_else(|| missing(addr))
     }
 
+    /// A binary name as a string that consecutive functions of the same binary share.
+    fn shared_binary_name(&mut self, name: Option<String>) -> Option<Arc<str>> {
+        let name = name?;
+        match &self.last_binary_name {
+            Some(last) if **last == *name => Some(last.clone()),
+            _ => {
+                let shared: Arc<str> = name.into();
+                self.last_binary_name = Some(shared.clone());
+                Some(shared)
+            }
+        }
+    }
+
     pub(crate) fn ops<'a>(&'a mut self, py: Python<'a>, addr: u64) -> PyResult<FuncOps<'a>> {
         let rec = self.funcs.get_mut(&addr).ok_or_else(|| missing(addr))?;
         let g = rec.graph.bind(py).try_borrow_mut()?;
@@ -896,6 +963,7 @@ impl RecoveryFunctions {
         }
         let binary_name = binary_name.map(str::to_owned);
         let name = format!("sub_{addr:x}");
+        let binary_name = slf.borrow_mut().shared_binary_name(binary_name);
         {
             let mut this = slf.borrow_mut();
             this.create_record(py, addr)?;
@@ -924,6 +992,7 @@ impl RecoveryFunctions {
             factory: None,
             plain: None,
             changes: ChangeLog::default(),
+            last_binary_name: None,
         }
     }
 
@@ -1002,7 +1071,7 @@ impl RecoveryFunctions {
         rec.name = name;
         rec.is_default_name = is_default_name;
         rec.previous_names = previous_names;
-        rec.binary_name = binary_name;
+        rec.binary_name = self.shared_binary_name(binary_name);
         rec.is_syscall = is_syscall;
         rec.is_simprocedure = is_simprocedure;
         rec.is_plt = is_plt;
@@ -1010,7 +1079,7 @@ impl RecoveryFunctions {
         rec.returning = returning;
         for (k, v) in info.iter() {
             rec.info
-                .insert(k.extract::<String>()?, InfoValue::from_py(&v));
+                .insert(k.cast::<PyString>()?.to_str()?, InfoValue::from_py(&v));
         }
         self.funcs.insert(addr, rec);
         self.changes.record(addr, true);
@@ -1186,6 +1255,7 @@ impl RecoveryFunctions {
     }
 
     pub fn set_binary_name(&mut self, addr: u64, v: Option<String>) -> PyResult<()> {
+        let v = self.shared_binary_name(v);
         self.rec_mut(addr)?.binary_name = v;
         Ok(())
     }
@@ -1246,7 +1316,7 @@ impl RecoveryFunctions {
             .transpose()
     }
 
-    pub fn info_set(&mut self, addr: u64, key: String, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    pub fn info_set(&mut self, addr: u64, key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.rec_mut(addr)?
             .info
             .insert(key, InfoValue::from_py(value));
@@ -1266,22 +1336,27 @@ impl RecoveryFunctions {
     }
 
     pub fn info_keys(&self, addr: u64) -> PyResult<Vec<String>> {
-        Ok(self.rec(addr)?.info.keys().cloned().collect())
+        Ok(self
+            .rec(addr)?
+            .info
+            .iter()
+            .map(|(k, _)| k.to_owned())
+            .collect())
     }
 
     /// The info of a function as a new dict, in insertion order.
     pub fn info_dict<'py>(&self, py: Python<'py>, addr: u64) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
-        for (k, v) in &self.rec(addr)?.info {
+        for (k, v) in self.rec(addr)?.info.iter() {
             d.set_item(k, v.to_py(py)?)?;
         }
         Ok(d)
     }
 
     pub fn info_replace(&mut self, addr: u64, info: &Bound<'_, PyDict>) -> PyResult<()> {
-        let mut map = IndexMap::with_capacity(info.len());
+        let mut map = InfoMap::with_capacity(info.len());
         for (k, v) in info.iter() {
-            map.insert(k.extract::<String>()?, InfoValue::from_py(&v));
+            map.insert(k.cast::<PyString>()?.to_str()?, InfoValue::from_py(&v));
         }
         self.rec_mut(addr)?.info = map;
         Ok(())
@@ -1292,10 +1367,10 @@ impl RecoveryFunctions {
         let info = &mut self.rec_mut(addr)?.info;
         if uses_x87_stack != Some(false) {
             if !matches!(info.get(X87_INFO_KEY), Some(InfoValue::Bool(true))) {
-                info.insert(X87_INFO_KEY.to_owned(), InfoValue::Bool(true));
+                info.insert(X87_INFO_KEY, InfoValue::Bool(true));
             }
         } else if !info.contains_key(X87_INFO_KEY) {
-            info.insert(X87_INFO_KEY.to_owned(), InfoValue::Bool(false));
+            info.insert(X87_INFO_KEY, InfoValue::Bool(false));
         }
         Ok(())
     }

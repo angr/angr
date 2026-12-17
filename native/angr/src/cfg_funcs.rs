@@ -532,13 +532,13 @@ impl FunctionsBuilder {
             let info: IndexMap<String, InfoValue> = k
                 .info
                 .iter()
-                .filter(|(key, _)| key.as_str() != X87_INFO_KEY && key.as_str() != "x87_ret_ftops")
+                .filter(|(key, _)| *key != X87_INFO_KEY && *key != "x87_ret_ftops")
                 .map(|(key, v)| {
                     let v = match v {
                         InfoValue::Other(o) => InfoValue::Other(o.clone_ref(py)),
                         other => other.clone(),
                     };
-                    (key.clone(), v)
+                    (key.to_owned(), v)
                 })
                 .collect();
             (k.is_plt, info, k.returning == Some(true))

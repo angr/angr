@@ -1230,7 +1230,7 @@ impl BlockScanner {
             self.store
                 .bind(py)
                 .borrow_mut()
-                .info_set(func, "get_pc".to_owned(), ebx.as_any())?;
+                .info_set(func, "get_pc", ebx.as_any())?;
         }
         match self.conf.arch {
             ArchKind::Amd64 | ArchKind::X86 => {
@@ -1308,11 +1308,10 @@ impl BlockScanner {
                     }
                 };
                 let v = PyBool::new(py, bp_as_gpr).to_owned();
-                self.store.bind(py).borrow_mut().info_set(
-                    func,
-                    "bp_as_gpr".to_owned(),
-                    v.as_any(),
-                )?;
+                self.store
+                    .bind(py)
+                    .borrow_mut()
+                    .info_set(func, "bp_as_gpr", v.as_any())?;
                 Ok(())
             }
             ArchKind::Mips => {
@@ -1340,11 +1339,10 @@ impl BlockScanner {
                     };
                     if let Some(v) = gp {
                         let v = v.into_pyobject(py)?;
-                        self.store.bind(py).borrow_mut().info_set(
-                            func,
-                            "gp".to_owned(),
-                            v.as_any(),
-                        )?;
+                        self.store
+                            .bind(py)
+                            .borrow_mut()
+                            .info_set(func, "gp", v.as_any())?;
                     }
                     return Ok(());
                 }
