@@ -15,7 +15,7 @@ import networkx
 from angr import claripy
 from angr.analyses.analysis import Analysis, register_analysis
 from angr.analyses.calling_convention import CallingConventionAnalysis
-from angr.analyses.cfg import CFGFast
+from angr.analyses.cfg import CFGBase
 from angr.analyses.variable_recovery import VariableRecoveryFast
 from angr.errors import AngrRuntimeError
 from angr.knowledge_plugins.cfg import CFGModel
@@ -67,7 +67,7 @@ class CompleteCallingConventionsAnalysis(Analysis):
         recover_variables=False,
         low_priority=False,
         force=False,
-        cfg: CFGFast | CFGModel | None = None,
+        cfg: CFGBase | CFGModel | None = None,
         analyze_callsites: bool = False,
         skip_signature_matched_functions: bool = False,
         max_function_blocks: int | None = None,
@@ -107,7 +107,7 @@ class CompleteCallingConventionsAnalysis(Analysis):
         self._recover_variables = recover_variables
         self._low_priority = low_priority
         self._force = force
-        self._cfg: CFGModel | None = cfg.model if isinstance(cfg, CFGFast) else cfg
+        self._cfg: CFGModel | None = cfg.model if isinstance(cfg, CFGBase) else cfg
         self._analyze_callsites = analyze_callsites
         self._skip_signature_matched_functions = skip_signature_matched_functions
         self._max_function_blocks = max_function_blocks
