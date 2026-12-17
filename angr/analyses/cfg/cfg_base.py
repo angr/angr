@@ -2341,6 +2341,7 @@ class CFGBase(Analysis):
     ) -> None:
         """
         The traversals of make_functions() and everything after them, with a FunctionsBuilder.
+        This method empties `function_nodes`.
         """
         progress_on = self._show_progressbar or self._progress_callback is not None
         low_priority = self._low_priority
@@ -2363,11 +2364,10 @@ class CFGBase(Analysis):
             tmp_functions.release_graphs()
 
         has_return = self.model._block_addrs_with_return
-        builder.traverse(
-            [get_block_key(fn) for fn in sorted(function_nodes, key=lambda n: n.addr)],
-            has_return,
-            _progress(50.0, 90.0, len(function_nodes)),
-        )
+        start_keys = [get_block_key(fn) for fn in sorted(function_nodes, key=lambda n: n.addr)]
+        function_nodes.clear()
+        builder.traverse(start_keys, has_return, _progress(50.0, 90.0, len(start_keys)))
+        del start_keys
 
         keys, ambiguous = builder.secondary_starts()
         if ambiguous:
@@ -2398,10 +2398,11 @@ class CFGBase(Analysis):
             raise ValueError("the callgraph is not empty")
         fm.callgraph = builder.take_callgraph()
         # a later copy replaces the info; key functions are indexed in the order the copies were made
-        info_of: dict[int, dict] = {}
-        for addr, info in builder.function_infos():
-            fm.index_key_func_info(addr, info)
-            info_of[addr] = info
+        info_count = 0
+        while infos := builder.function_infos(info_count, self._FUNCTION_CHUNK_SIZE):
+            for addr, info in infos:
+                fm.index_key_func_info(addr, info)
+            info_count += len(infos)
         # Update CFGNode.function_address. The functions are not stored yet, so their x87 flags go into their records.
         x87_funcs = dict(builder.update_node_functions("ftop" in self.project.arch.registers))
         empty_functions = builder.empty_functions()
@@ -2413,7 +2414,7 @@ class CFGBase(Analysis):
         # the builder gives up the functions in chunks, so that the function manager can spill them as they come
         while funcs := builder.take_functions(self._FUNCTION_CHUNK_SIZE):
             records = []
-            for addr, graph, syscall, simproc, plt, ret in funcs:
+            for addr, graph, syscall, simproc, plt, ret, info in funcs:
                 if fm.is_plt_cached(addr) if plt is None else plt:
                     plt_addrs.add(addr)
                 normalized = (
@@ -2424,9 +2425,9 @@ class CFGBase(Analysis):
                 )
                 if normalized:
                     self._prenormalized_func_addrs.add(addr)
-                info = info_of.get(addr)
                 if addr in x87_funcs:
-                    info = {} if info is None else dict(info)
+                    if info is None:
+                        info = {}
                     info["uses_x87_stack"] = x87_funcs[addr]
                 records.append(
                     FunctionRecord(
