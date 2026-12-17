@@ -969,6 +969,17 @@ class SpillingCFG:
         node_of_id = self._node_of_id
         return [node_of_id(idx) for idx in ids]
 
+    def first_keys_containing(self, addr: int, min_start: int, arm: bool, anyaddr: bool) -> list[K] | None:
+        """
+        Get the block key of the first node at each address in [min_start, addr] whose block starts at or contains
+        `addr`, in address order. A block that does not start at `addr` only counts with `anyaddr`.
+
+        :return: The block keys. None if the block keys are not integer addresses with sizes.
+        """
+        if self._addr_type != "int" or not _is_u64(addr) or not _is_u64(min_start):
+            return None
+        return self._graph.first_keys_containing(addr, min_start, arm, anyaddr)  # type:ignore[return-value]
+
     def node_addrs(self) -> list[int | SootAddressDescriptor]:
         """Distinct addresses of all nodes."""
         return self._keys.addrs()

@@ -441,7 +441,20 @@ class CFGModel(Serializable):
 
         # Keep the original order for overlapping blocks and multiple contexts. A block key carries
         # the size, so we can reject unrelated blocks without deserializing them from the spill store.
-        for start in self.node_addrs.irange(minimum=max(addr - VEX_IRSB_MAX_SIZE, 0)):
+        min_start = max(addr - VEX_IRSB_MAX_SIZE, 0)
+        keys = None
+        if isinstance(self.graph, SpillingCFG):
+            keys = self.graph.first_keys_containing(addr, min_start, self.is_arm, anyaddr)
+        if keys is not None:
+            for key in keys:
+                node = self.graph.get_node_by_key(key)
+                if self.ident == "CFGEmulated" and node.looping_times != 0:
+                    continue
+                if is_syscall is None or node.is_syscall == is_syscall:
+                    return node
+            return None
+
+        for start in self.node_addrs.irange(minimum=min_start):
             actual = start & 0xFFFF_FFFE if self.is_arm else start
             if actual > addr:
                 break

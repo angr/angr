@@ -1978,6 +1978,60 @@ impl Store {
         Ok(Some(out))
     }
 
+    /// Keys of the first node at each address in `[min_start, addr]` whose block starts at or contains `addr`, in
+    /// address order. A node that does not start at `addr` only counts with `anyaddr` and a known size. With `arm`,
+    /// the Thumb bit is not part of the start of a block. Only the segments that can hold such a node are loaded.
+    pub fn first_keys_containing(
+        &mut self,
+        addr: u64,
+        min_start: u64,
+        arm: bool,
+        anyaddr: bool,
+    ) -> SResult<Vec<(u64, i64)>> {
+        let max_start = if arm { addr | 1 } else { addr };
+        let window_mask = (1u64 << self.shift) - 1;
+        let mut out = Vec::new();
+        for window in (min_start >> self.shift)..=(max_start >> self.shift) {
+            let Some(&slot) = self.windows.get(&window) else {
+                continue;
+            };
+            let base = window << self.shift;
+            let exact = window == addr >> self.shift || window == max_start >> self.shift;
+            if !exact && base.saturating_add(self.reach_of(slot)?.end as u64) <= addr {
+                continue;
+            }
+            self.ensure(&[slot])?;
+            let seg = self.seg(slot);
+            let lo = (min_start.max(base) & window_mask) as u32;
+            let hi = (max_start.min(base | window_mask) & window_mask) as u32;
+            let mut heads: Vec<(u32, u32)> = if ((hi - lo) as usize) < seg.by_addr.len() {
+                (lo..=hi)
+                    .filter_map(|a| seg.by_addr.get(&a).map(|&l| (a, l)))
+                    .collect()
+            } else {
+                seg.by_addr
+                    .iter()
+                    .filter(|&(&a, _)| lo <= a && a <= hi)
+                    .map(|(&a, &l)| (a, l))
+                    .collect()
+            };
+            heads.sort_unstable();
+            for (addr_lo, local) in heads {
+                let start = base | addr_lo as u64;
+                let actual = if arm { start & 0xFFFF_FFFE } else { start };
+                if actual > addr {
+                    continue;
+                }
+                let (_, size, _, _) = seg.live_fields(local);
+                let contains = anyaddr && size >= 0 && addr < actual.saturating_add(size as u64);
+                if actual == addr || contains {
+                    out.push((start, size as i64));
+                }
+            }
+        }
+        Ok(out)
+    }
+
     pub fn has_addr(&mut self, addr: u64) -> SResult<bool> {
         let (window, addr_lo) = self.split_addr(addr);
         let Some(&slot) = self.windows.get(&window) else {
@@ -2951,6 +3005,19 @@ impl CfgGraph {
         Ok(g.store.nodes_intersecting(addr, end)?)
     }
 
+    /// Keys of the first node at each address in `[min_start, addr]` whose block starts at or contains `addr`.
+    pub fn first_keys_containing(
+        &self,
+        addr: u64,
+        min_start: u64,
+        arm: bool,
+        anyaddr: bool,
+    ) -> PyResult<Vec<(u64, i64)>> {
+        let mut g = self.lock()?;
+        Ok(g.store
+            .first_keys_containing(addr, min_start, arm, anyaddr)?)
+    }
+
     /// Distinct addresses of live nodes.
     pub fn addrs(&self) -> PyResult<Vec<u64>> {
         let mut g = self.lock()?;
@@ -3815,9 +3882,9 @@ mod tests {
         assert_eq!(cold.copy().unwrap().reach, cold.reach);
     }
 
-    /// The region query agrees with a scan of all node keys under random mutations.
+    /// The region and containing-address queries agree with a scan of all node keys under random mutations.
     #[test]
-    fn region_query_matches_a_full_scan() {
+    fn region_queries_match_a_full_scan() {
         let mut state = 0x2545_f491_4f6c_dd1du64;
         let mut next = move |n: u64| {
             state ^= state << 13;
@@ -3864,11 +3931,28 @@ mod tests {
                 .collect();
             found.sort_unstable();
             assert_eq!(found, expected);
+
+            let min_start = addr.saturating_sub(0x60);
+            let mut firsts: Vec<(u64, i64)> = Vec::new();
+            for &(a, s) in &keys {
+                if !firsts.iter().any(|&(b, _)| b == a) {
+                    firsts.push((a, s));
+                }
+            }
+            firsts.retain(|&(a, s)| {
+                min_start <= a && a <= addr && (a == addr || addr < a + s as u64)
+            });
+            firsts.sort_unstable();
+            assert_eq!(
+                g.first_keys_containing(addr, min_start, false, true)
+                    .unwrap(),
+                firsts
+            );
         }
     }
 
     #[test]
-    fn region_query_loads_only_reachable_segments() {
+    fn region_queries_load_only_reachable_segments() {
         let mut g = Store::new(8);
         g.attach_backend(Box::new(MemoryBackend::default()), usize::MAX)
             .unwrap();
@@ -3895,6 +3979,17 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(g.stats().loads - loads, 0);
+        // the window before the address is loaded only when one of its nodes reaches the address
+        assert_eq!(
+            g.first_keys_containing(0x312, 0x2f0, false, true).unwrap(),
+            vec![(0x310, 4)]
+        );
+        assert_eq!(g.stats().loads - loads, 1);
+        assert_eq!(
+            g.first_keys_containing(0x204, 0x1f0, true, true).unwrap(),
+            vec![(0x1f8, 0x10), (0x204, 4)]
+        );
+
         let (unsized_id, _) = g.add_node(0x320, -1).unwrap();
         assert_eq!(g.nodes_intersecting(0x400, 0x404).unwrap(), None);
         assert!(g.nodes_intersecting(0x204, 0x206).unwrap().is_some());
