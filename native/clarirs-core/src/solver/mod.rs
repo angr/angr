@@ -18,6 +18,14 @@ pub trait Solver<'c>: Clone + HasContext<'c> {
 
     fn constraints(&self) -> Result<Vec<AstRef<'c>>, ClarirsError>;
 
+    /// Return the complete assertions when they alone determine the models.
+    /// This opts into solving scalar comparisons, constructing witnesses and
+    /// renaming bitvector symbols.
+    /// Backends with additional state (e.g. explicit replacements) must opt out.
+    fn plain_constraints(&self) -> Option<&[AstRef<'c>]> {
+        None
+    }
+
     /// Simplify the constraints held internally by the solver
     fn simplify(&mut self) -> Result<(), ClarirsError>;
 
