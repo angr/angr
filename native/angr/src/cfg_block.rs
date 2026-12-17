@@ -127,7 +127,6 @@ enum DataRefRec {
 struct Ctx<'py> {
     cfg: Bound<'py, PyAny>,
     sim_procedures: Bound<'py, PyDict>,
-    blockid_to_blockkey: Bound<'py, PyDict>,
     node_addrs: Option<Bound<'py, PyAny>>,
     updated_nonreturning: Option<Bound<'py, PySet>>,
     function_exits: Bound<'py, PyAny>,
@@ -314,9 +313,6 @@ impl BlockScanner {
             sim_procedures: cfg
                 .getattr(intern!(py, "project"))?
                 .getattr(intern!(py, "_sim_procedures"))?
-                .cast_into::<PyDict>()?,
-            blockid_to_blockkey: model
-                .getattr(intern!(py, "_blockid_to_blockkey"))?
                 .cast_into::<PyDict>()?,
             node_addrs: if node_addrs.is_none() {
                 None
@@ -883,8 +879,7 @@ impl BlockScanner {
             .graph
             .bind(py)
             .get()
-            .add_node_fields(addr, size, &fields)?;
-        ctx.blockid_to_blockkey.set_item(addr, (addr, size))?;
+            .add_model_node(addr, size, &fields)?;
         self.new_node_addrs.push(addr);
         if let Some(blocks) = &mut self.cfb_blocks {
             blocks.push((addr, lifted_size));

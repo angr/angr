@@ -5,8 +5,8 @@
 //! and the record id it is attached to. Graph operations follow `SpillingCFG`: an object is found by its record
 //! id while attached and by its key otherwise, adding a detached object writes its fields into the record of its
 //! key, and a record that is removed or overwritten first detaches its view (the `detach(id)` callback does the
-//! same for the Python view of that id). The side tables the Python code updates (`_blockid_to_blockkey`,
-//! `_block_addrs_with_return`, jump tables, indirect jumps) are returned as event lists for Python to apply.
+//! same for the Python view of that id). The block IDs are updated in the graph. The side tables the Python code
+//! updates (`_block_addrs_with_return`, jump tables, indirect jumps) are returned as event lists for Python to apply.
 
 use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -613,17 +613,12 @@ impl<'py> Normalizer<'py> {
     }
 }
 
-type NormalizeResult = (
-    Vec<(u64, Key)>,
-    Vec<u64>,
-    Vec<(u64, Vec<u64>)>,
-    Vec<(u8, u64, u64)>,
-);
+type NormalizeResult = (Vec<u64>, Vec<(u64, Vec<u64>)>, Vec<(u8, u64, u64)>);
 
 /// `CFGBase.normalize()` on a CfgGraph. `detach(id)` must detach the Python view of a record before Rust removes or
-/// overwrites it. Returns the side-table updates, in order: `_blockid_to_blockkey` assignments `(block_id, key)`,
-/// addresses to drop from `_block_addrs_with_return`, `(smallest node address, other node addresses)` of every
-/// group for the jump-table and indirect-jump updates, and warnings `(kind, addr_a, addr_b)`.
+/// overwrites it. Returns the side-table updates, in order: addresses to drop from `_block_addrs_with_return`,
+/// `(smallest node address, other node addresses)` of every group for the jump-table and indirect-jump updates,
+/// and warnings `(kind, addr_a, addr_b)`.
 #[pyfunction]
 pub fn normalize_cfg_graph(
     py: Python<'_>,
@@ -648,7 +643,17 @@ pub fn normalize_cfg_graph(
         warnings: Vec::new(),
     };
     n.run()?;
-    Ok((n.block_keys, n.no_return, n.groups, n.warnings))
+    // model.remove_node(block_id, ...) and model.add_node(block_id, node) of every split
+    n.graph.with_store(|st| {
+        for &(block_id, (addr, size)) in &n.block_keys {
+            st.clear_block_id(block_id)?;
+            if let Some(id) = st.find_node(addr, size)? {
+                st.set_block_id_node(id)?;
+            }
+        }
+        Ok(())
+    })?;
+    Ok((n.no_return, n.groups, n.warnings))
 }
 
 pub fn cfg_normalize(m: &Bound<'_, PyModule>) -> PyResult<()> {
