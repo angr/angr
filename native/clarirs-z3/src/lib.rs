@@ -81,17 +81,21 @@ pub(crate) fn require<T>(value: Option<T>) -> Result<T, ClarirsError> {
 }
 
 pub(crate) fn check_z3_error() -> Result<(), clarirs_core::error::ClarirsError> {
-    Z3_CONTEXT.with(|z3_ctx| unsafe {
-        let error_code = Z3_get_error_code(*z3_ctx);
+    Z3_CONTEXT.with(|&ctx| check_context_error(ctx))
+}
+
+fn check_context_error(ctx: Z3_context) -> Result<(), ClarirsError> {
+    unsafe {
+        let error_code = Z3_get_error_code(ctx);
         if error_code != ErrorCode::Ok {
-            let err_msg = Z3_get_error_msg(*z3_ctx, error_code);
+            let err_msg = Z3_get_error_msg(ctx, error_code);
             let c_str = std::ffi::CStr::from_ptr(err_msg);
             let msg = c_str.to_string_lossy().into_owned();
             Err(clarirs_core::error::ClarirsError::BackendError("Z3", msg))
         } else {
             Ok(())
         }
-    })
+    }
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ use std::ffi::CStr;
 use std::ops::{Deref, DerefMut};
 use std::rc::{Rc, Weak};
 
-use crate::{Z3_CONTEXT, check_z3_error, release, require};
+use crate::{Z3_CONTEXT, check_context_error, check_z3_error, release, require};
 use clarirs_core::error::ClarirsError;
 use z3_sys::*;
 
@@ -417,6 +417,8 @@ impl Drop for RcParamSet {
 pub struct RcSolver(Z3_solver);
 
 impl RcSolver {
+    pub const MAX_ROUNDS: u32 = 1;
+
     pub fn new() -> Result<Self, ClarirsError> {
         Z3_CONTEXT.with(|&ctx| unsafe {
             let solver = Z3_mk_solver(ctx);
@@ -432,6 +434,16 @@ impl RcSolver {
 
     pub fn assert(&mut self, ast: &RcAst) -> Result<(), ClarirsError> {
         Z3_CONTEXT.with(|&ctx| unsafe { Z3_solver_assert(ctx, self.0, **ast) });
+        check_z3_error()
+    }
+
+    pub fn push(&mut self) -> Result<(), ClarirsError> {
+        Z3_CONTEXT.with(|&ctx| unsafe { Z3_solver_push(ctx, self.0) });
+        check_z3_error()
+    }
+
+    pub fn pop(&mut self, scopes: u32) -> Result<(), ClarirsError> {
+        Z3_CONTEXT.with(|&ctx| unsafe { Z3_solver_pop(ctx, self.0, scopes) });
         check_z3_error()
     }
 
@@ -487,6 +499,60 @@ impl RcSolver {
             let model = Z3_solver_get_model(ctx, self.0);
             check_z3_error()?;
             Ok(RcModel::from(require(model)?))
+        })
+    }
+
+    /// The incremental checker keeps ASTs alive in a different order from
+    /// the final path. Z3 uses AST ids to break ties between models. Import
+    /// the roots in assertion order into a clean context for a fresh model.
+    /// Only the translated result can outlive that context.
+    pub fn isolated_model(roots: &[RcAst]) -> Result<Option<RcModel>, ClarirsError> {
+        struct TemporaryContext(Z3_context);
+        impl Drop for TemporaryContext {
+            fn drop(&mut self) {
+                unsafe { Z3_del_context(self.0) };
+            }
+        }
+
+        Z3_CONTEXT.with(|&source| unsafe {
+            let config = require(Z3_mk_config())?;
+            let ctx = Z3_mk_context_rc(config);
+            Z3_del_config(config);
+            let temporary = TemporaryContext(require(ctx)?);
+            let ctx = temporary.0;
+            Z3_set_error_handler(ctx, None);
+            let solver = require(Z3_mk_solver(ctx))?;
+            Z3_solver_inc_ref(ctx, solver);
+            let params = require(Z3_mk_params(ctx))?;
+            Z3_params_inc_ref(ctx, params);
+            let key = require(Z3_mk_string_symbol(ctx, c"max_rounds".as_ptr()))?;
+            Z3_params_set_uint(ctx, params, key, Self::MAX_ROUNDS);
+            Z3_solver_set_params(ctx, solver, params);
+            check_context_error(ctx)?;
+            Z3_params_dec_ref(ctx, params);
+            for root in roots {
+                let translated = require(Z3_translate(source, **root, ctx))?;
+                Z3_inc_ref(ctx, translated);
+                Z3_solver_assert(ctx, solver, translated);
+                check_context_error(ctx)?;
+                Z3_dec_ref(ctx, translated);
+            }
+            let verdict = Z3_solver_check(ctx, solver);
+            check_context_error(ctx)?;
+            let result = match verdict {
+                Z3_L_TRUE => {
+                    let model = require(Z3_solver_get_model(ctx, solver))?;
+                    Z3_model_inc_ref(ctx, model);
+                    let translated = require(Z3_model_translate(ctx, model, source))?;
+                    let result = RcModel::from(translated);
+                    Z3_model_dec_ref(ctx, model);
+                    Ok(Some(result))
+                }
+                Z3_L_FALSE => Err(ClarirsError::Unsat),
+                _ => Ok(None),
+            };
+            Z3_solver_dec_ref(ctx, solver);
+            result
         })
     }
 }
