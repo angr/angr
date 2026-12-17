@@ -954,6 +954,21 @@ class SpillingCFG:
     def has_node_addr(self, addr: int) -> bool:
         return self._keys.has_addr(addr)
 
+    def nodes_intersecting_region(self, addr: int, end: int) -> list[CFGNode] | None:
+        """
+        Get the nodes that intersect [addr, end) without loading the segments that cannot hold these nodes.
+
+        :return: The nodes. None if the block keys are not integer addresses with sizes, or if a node of unknown size
+                 may intersect the region.
+        """
+        if self._addr_type != "int" or not _is_u64(addr) or not _is_u64(end):
+            return None
+        ids = self._graph.nodes_intersecting(addr, end)
+        if ids is None:
+            return None
+        node_of_id = self._node_of_id
+        return [node_of_id(idx) for idx in ids]
+
     def node_addrs(self) -> list[int | SootAddressDescriptor]:
         """Distinct addresses of all nodes."""
         return self._keys.addrs()
