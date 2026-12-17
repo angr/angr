@@ -18,6 +18,11 @@ use std::sync::{Arc, atomic::Ordering};
 use crate::{cache::Cache, prelude::*};
 
 impl<'c> AstNode<'c> {
+    fn is_cached_simplified(&self) -> bool {
+        let cached = self.simplified.load(Ordering::Relaxed);
+        cached != 0 && cached == self.hash() && !self.has_blocking_annotations
+    }
+
     pub fn simplify(self: &Arc<Self>) -> Result<AstRef<'c>, ClarirsError> {
         self.simplify_ext(true, false)
     }
@@ -27,6 +32,11 @@ impl<'c> AstNode<'c> {
         respect_annotations: bool,
         error_on_dbz: bool,
     ) -> Result<AstRef<'c>, ClarirsError> {
+        // Avoid constructing a work stack and visiting every child of an
+        // already simplified root, particularly a wide Concat.
+        if self.is_cached_simplified() {
+            return Ok(self.clone());
+        }
         simplify(self, respect_annotations, error_on_dbz)
     }
 }
@@ -64,11 +74,7 @@ impl<'c> SimplifyState<'c> {
         // A child that is already its own simplified form is filled in up front.
         let children = expr
             .child_iter()
-            .map(|child| {
-                (!child.has_blocking_annotations
-                    && child.simplified.load(Ordering::Relaxed) == child.hash())
-                .then_some(child)
-            })
+            .map(|child| child.is_cached_simplified().then_some(child))
             .collect();
         Self {
             expr,

@@ -1060,6 +1060,25 @@ pub(crate) fn simplify_bv<'c>(
                     state.rerun(ctx.extract(inner, new_high, new_low)?)
                 }
 
+                // A comparison result represented as 0 or 1 has a known zero sign bit.
+                // Fold only known zeros. Replacing other slices by extracts of the
+                // source loses the shifted index that VSA narrows for jump tables.
+                AstOp::LShR(value, amount) if let AstOp::BVV(n) = amount.op() => {
+                    let significant = match value.op() {
+                        AstOp::ITE(_, a, b)
+                            if let (AstOp::BVV(t), AstOp::BVV(f)) = (a.op(), b.op()) =>
+                        {
+                            t.bits().max(f.bits()) as u32
+                        }
+                        _ => value.size(),
+                    };
+                    if *low >= significant.saturating_sub(n.to_shift_amount()) {
+                        Ok(ctx.bvv(BitVec::zeros(high - low + 1))?)
+                    } else {
+                        Ok(ctx.extract(inner, *high, *low)?)
+                    }
+                }
+
                 // Propagate extract(n, 0, ...) through add/sub
                 // extract(n, 0, a + b + ...) = extract(n, 0, a) + extract(n, 0, b) + ...
                 // This is valid because the low bits of add/sub only depend on the low bits of the operands
@@ -1146,63 +1165,35 @@ pub(crate) fn simplify_bv<'c>(
                     Ok(ctx.concat(sign_bits)?)
                 }
 
-                // N-ary Concat cases
                 AstOp::Concat(args) => {
-                    // Compute cumulative sizes from the right (LSB side)
-                    // For concat(a, b, c), sizes are [a.size()+b.size()+c.size(), b.size()+c.size(), c.size(), 0]
-                    let mut cumulative_sizes: Vec<u32> = Vec::with_capacity(args.len() + 1);
-                    let mut sum = 0u32;
-                    for arg in args.iter().rev() {
-                        cumulative_sizes.push(sum);
-                        sum += arg.size();
-                    }
-                    cumulative_sizes.push(sum);
-                    cumulative_sizes.reverse();
-                    // Now cumulative_sizes[i] = total size of args[i..] (bits from position 0 to end of arg i)
-
-                    // Find which args the extract spans
-                    // The extract covers bits [low, high] inclusive
-                    // arg[i] covers bits [cumulative_sizes[i+1], cumulative_sizes[i] - 1]
-                    let mut first_idx = None;
-                    let mut last_idx = None;
-                    for i in 0..args.len() {
-                        let arg_high = cumulative_sizes[i] - 1; // highest bit of this arg
-                        let arg_low = cumulative_sizes[i + 1]; // lowest bit of this arg
-
-                        if *high >= arg_low && *low <= arg_high {
-                            if first_idx.is_none() {
-                                first_idx = Some(i);
+                    let (first, mut end) = inner.concat_start(*high);
+                    let mut parts = Vec::new();
+                    for arg in &args[first..] {
+                        // This operand occupies [start, end).
+                        let start = end - arg.size();
+                        if start <= *high && start < end {
+                            let h = (*high).min(end - 1) - start;
+                            let l = low.saturating_sub(start);
+                            if parts.is_empty() && *low >= start {
+                                // An exact match can reuse a plain, already simplified
+                                // operand. Otherwise let Extract propagate its annotations.
+                                if l == 0
+                                    && h + 1 == arg.size()
+                                    && arg.annotations().is_empty()
+                                    && arg.is_cached_simplified()
+                                {
+                                    return Ok(arg.clone());
+                                }
+                                return state.rerun(ctx.extract(arg, h, l)?);
                             }
-                            last_idx = Some(i);
+                            parts.push(ctx.extract(arg, h, l)?);
                         }
+                        if start <= *low {
+                            break;
+                        }
+                        end = start;
                     }
-
-                    match (first_idx, last_idx) {
-                        (Some(first), Some(last)) if first == last => {
-                            // Extract is entirely within one arg
-                            let arg_low = cumulative_sizes[first + 1];
-                            state.rerun(ctx.extract(
-                                &args[first],
-                                *high - arg_low,
-                                *low - arg_low,
-                            )?)
-                        }
-                        (Some(first), Some(last)) => {
-                            // Extract spans multiple args
-                            let mut parts = Vec::with_capacity(last - first + 1);
-                            for i in first..=last {
-                                let arg = &args[i];
-                                let arg_high = cumulative_sizes[i] - 1;
-                                let arg_low = cumulative_sizes[i + 1];
-
-                                let extract_high = (*high).min(arg_high) - arg_low;
-                                let extract_low = (*low).max(arg_low) - arg_low;
-                                parts.push(ctx.extract(arg, extract_high, extract_low)?);
-                            }
-                            state.rerun(ctx.concat(parts)?)
-                        }
-                        _ => Ok(ctx.extract(inner, *high, *low)?),
-                    }
+                    state.rerun(ctx.concat(parts)?)
                 }
                 _ => Ok(ctx.extract(inner, *high, *low)?),
             }

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use num_bigint::{BigInt, BigUint, Sign};
 use num_traits::Euclid;
 use pyo3::exceptions::{PyTypeError, PyValueError};
-use pyo3::types::PySlice;
+use pyo3::types::{PyInt, PySlice};
 
 use crate::claripy::ast::fp::{PyFSort, PyRM};
 use crate::claripy::ast::{and, not, or, xor};
@@ -963,11 +963,23 @@ impl BV {
         py: Python<'py>,
         bits: u32,
     ) -> Result<Vec<Bound<'py, BV>>, ClaripyError> {
-        self_.get().inner.chop(bits).map(|r| {
-            r.into_iter()
-                .map(|r| BV::new(py, &r.simplify_ext(true, true)?))
-                .collect::<Result<Vec<_>, _>>()
-        })?
+        let inner = &self_.get().inner;
+        // Splitting an array of plain leaves back into its elements needs
+        // neither temporary Extract nodes nor annotation propagation.
+        if let AstOp::Concat(args) = inner.op()
+            && inner.annotations().is_empty()
+            && args
+                .iter()
+                .all(|a| a.is_leaf() && a.size() == bits && a.annotations().is_empty())
+        {
+            return args.iter().map(|a| BV::new(py, a)).collect();
+        }
+
+        inner
+            .chop(bits)?
+            .into_iter()
+            .map(|r| BV::new(py, &r.simplify_ext(true, true)?))
+            .collect()
     }
 
     // VSA Ops
@@ -1025,6 +1037,17 @@ pub fn BVV<'py>(
     value: Bound<PyAny>,
     size: Option<u32>,
 ) -> Result<Bound<'py, BV>, PyErr> {
+    // Register reads and machine-word constants usually fit in one limb.
+    // Only probe built-in ints so a custom __index__ is never called twice.
+    if let Some(size) = size
+        && value.is_exact_instance_of::<PyInt>()
+        && let Ok(word) = value.extract::<u64>()
+    {
+        let a = GLOBAL_CONTEXT
+            .bvv(BitVec::from((word, size)))
+            .map_err(ClaripyError::from)?;
+        return Ok(BV::new(py, &a)?);
+    }
     if let Ok(int_val) = value.extract::<BigUint>() {
         if let Some(size) = size {
             let a = GLOBAL_CONTEXT

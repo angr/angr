@@ -980,6 +980,58 @@ fn test_concat_constant_runs_around_extracts() -> Result<(), ClarirsError> {
 }
 
 #[test]
+fn test_extract_lshr_known_zeros() -> Result<(), ClarirsError> {
+    let ctx = Context::new();
+    let x = ctx.bvs("x", 8)?;
+    for n in (0u64..=8).chain([255]) {
+        let shifted = ctx.lshr(&x, &ctx.bvv(BitVec::from((n, 8)))?)?;
+        for high in 0..8 {
+            for low in 0..=high {
+                let bits = ctx.extract(&shifted, high, low)?.simplify()?;
+                assert_eq!(bits.size(), high - low + 1);
+                for v in [1u64, 0x5a, 0x80, 0xff] {
+                    let expected = (v >> (n.min(8) + u64::from(low))) & ((1 << bits.size()) - 1);
+                    let result = bits
+                        .replace(&x, &ctx.bvv(BitVec::from((v, 8)))?)?
+                        .simplify()?;
+                    assert_eq!(result, ctx.bvv(BitVec::from((expected, bits.size())))?);
+                }
+            }
+        }
+    }
+
+    // A sign test on a zero-extended comparison cannot take the negative branch.
+    let one = ctx.bvv(BitVec::from((1, 32)))?;
+    let zero = ctx.bvv(BitVec::zeros(32))?;
+    let flag = ctx.ite(&ctx.bools("flag")?, &one, &zero)?;
+    let sign = ctx.lshr(&flag, &ctx.bvv(BitVec::from((31, 32)))?)?;
+    assert_eq!(
+        ctx.extract(&sign, 0, 0)?.simplify()?,
+        ctx.bvv(BitVec::zeros(1))?
+    );
+    // Zero fill and leading zero bits both contribute. A slice that reaches
+    // a differing bit of the two arms must still depend on the condition.
+    let cond = ctx.bools("other")?;
+    let a = ctx.bvv(BitVec::from((0x08, 8)))?;
+    let b = ctx.bvv(BitVec::from((0x13, 8)))?;
+    let choice = ctx.ite(&cond, &a, &b)?;
+    let shifted = ctx.lshr(&choice, ctx.bvv(BitVec::from((2, 8)))?)?;
+    assert_eq!(
+        ctx.extract(&shifted, 6, 3)?.simplify()?,
+        ctx.bvv(BitVec::zeros(4))?
+    );
+    let slice = ctx.extract(&shifted, 6, 2)?.simplify()?;
+    for (truth, expected) in [(true, 0u64), (false, 1u64)] {
+        assert_eq!(
+            slice.replace(&cond, &ctx.boolv(truth)?)?.simplify()?,
+            ctx.bvv(BitVec::from((expected, 5)))?
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
 fn test_extract_concat() -> Result<(), ClarirsError> {
     let ctx = Context::new();
 
@@ -1002,6 +1054,60 @@ fn test_extract_concat() -> Result<(), ClarirsError> {
     let size = middle.size();
     assert_eq!(size, 16); // Should be 16 bits
 
+    Ok(())
+}
+
+#[test]
+fn test_extract_concat_all_ranges() -> Result<(), ClarirsError> {
+    let ctx = Context::new();
+    // Uniform, small mixed, and indexed mixed Concats, including unaligned pieces.
+    for widths in [&[3u32; 9][..], &[5, 1, 7], &[1, 4, 2, 5, 3, 1, 2, 4, 3, 1]] {
+        let mut parts = Vec::new();
+        let mut replacements = Replacements::new();
+        let mut value = 0u64;
+        for (i, &width) in widths.iter().enumerate() {
+            let part = ctx.bvs(format!("part{i}"), width)?;
+            let bits = (i as u64 * 13 + 5) & ((1 << width) - 1);
+            value = (value << width) | bits;
+            replacements.insert(part.clone(), ctx.bvv(BitVec::from((bits, width)))?);
+            parts.push(part);
+        }
+        let concat = ctx.concat(parts)?.simplify()?;
+        for high in 0..concat.size() {
+            for low in 0..=high {
+                let slice = ctx.extract(&concat, high, low)?.simplify()?;
+                let width = high - low + 1;
+                let expected = (value >> low) & ((1 << width) - 1);
+                assert_eq!(
+                    slice.replace_many(&replacements)?.simplify()?,
+                    ctx.bvv(BitVec::from((expected, width)))?,
+                    "widths={widths:?}, high={high}, low={low}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_extract_concat_annotations() -> Result<(), ClarirsError> {
+    let ctx = Context::new();
+    let x = ctx.bvs("x", 8)?;
+    let y = ctx.bvs("y", 8)?;
+    let concat = ctx.concat2(&x, &y)?;
+    let marker = Annotation::new(AnnotationType::Uninitialized, true, true);
+    let marked = ctx.annotate(&concat, [marker.clone()])?;
+    let high = ctx.extract(&marked, 15, 8)?.simplify()?;
+    assert_eq!(high, ctx.annotate(&x, [marker])?);
+    // An exact constructor may leave a marker only on the operand. A slice
+    // selecting that operand must still propagate the marker.
+    let exact = ctx.make_ast_exact(AstOp::Concat(vec![high.clone(), y]), Default::default())?;
+    assert_eq!(ctx.extract(exact, 15, 8)?.simplify()?, high);
+
+    let block = Annotation::new(AnnotationType::SimplificationAvoidance, false, false);
+    let blocked = ctx.annotate(&concat, [block])?;
+    let low = ctx.extract(blocked, 7, 0)?;
+    assert_eq!(low.simplify()?, low);
     Ok(())
 }
 

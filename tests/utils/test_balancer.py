@@ -8,6 +8,20 @@ from angr.utils.balancer import Balancer, constraint_to_si
 
 
 class TestBalancer(unittest.TestCase):
+    def test_shifted_index_bound(self):
+        # CFGFast compares the low word but indexes a jump table with the full shifted register.
+        for width, shift, limit in ((64, 32, 40), (8, 7, 0)):
+            with self.subTest(width=width):
+                packed = claripy.BVS("packed", width)
+                index = claripy.LShR(packed, shift)
+                sat, replacements = constraint_to_si(index[width - shift - 1 : 0] <= limit)
+                assert sat
+                for original, value in replacements:
+                    index = claripy.replace(index, original, value)
+                assert claripy.vsa.min(index) == 0
+                assert claripy.vsa.max(index) == limit
+                assert index.cardinality == limit + 1
+
     def test_complex(self):
         guy_wide = claripy.widen(
             claripy.union(

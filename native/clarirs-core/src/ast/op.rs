@@ -162,20 +162,23 @@ macro_rules! ast_op_arity {
         impl<'c> AstOp<'c> {
             /// Returns the child AST at the given index, or `None` if out of range.
             pub fn get_child(&self, index: usize) -> Option<AstRef<'c>> {
+                self.get_child_ref(index).cloned()
+            }
+
+            fn get_child_ref(&self, index: usize) -> Option<&AstRef<'c>> {
                 match self {
                     $(AstOp::$leaf(..))|* => None,
-                    // N-ary operations index directly into their Vec (O(1))
-                    $(AstOp::$nary(v))|* => v.get(index).cloned(),
-                    $(AstOp::$un(a, ..))|* => (index == 0).then(|| a.clone()),
+                    $(AstOp::$nary(v))|* => v.get(index),
+                    $(AstOp::$un(a, ..))|* => (index == 0).then_some(a),
                     $(AstOp::$bin(a, b, ..))|* => match index {
-                        0 => Some(a.clone()),
-                        1 => Some(b.clone()),
+                        0 => Some(a),
+                        1 => Some(b),
                         _ => None,
                     },
                     $(AstOp::$ter(a, b, c, ..))|* => match index {
-                        0 => Some(a.clone()),
-                        1 => Some(b.clone()),
-                        2 => Some(c.clone()),
+                        0 => Some(a),
+                        1 => Some(b),
+                        2 => Some(c),
                         _ => None,
                     },
                 }
@@ -227,6 +230,11 @@ ast_op_arity! {
 }
 
 impl<'c> AstOp<'c> {
+    /// Inspect operands without incrementing their reference counts.
+    pub(crate) fn child_refs(&self) -> impl Iterator<Item = &AstRef<'c>> {
+        (0..).map_while(|i| self.get_child_ref(i))
+    }
+
     pub fn child_iter(&self) -> AstOpChildIter<'_, 'c> {
         AstOpChildIter { op: self, index: 0 }
     }
@@ -258,7 +266,7 @@ impl<'c> AstOp<'c> {
             }
             _ => {
                 let mut widest: Option<Arc<BTreeSet<InternedString>>> = None;
-                for child in self.child_iter() {
+                for child in self.child_refs() {
                     if let Some(vars) = &child.variables
                         && widest.as_ref().is_none_or(|w| vars.len() > w.len())
                     {
@@ -267,7 +275,7 @@ impl<'c> AstOp<'c> {
                 }
                 let widest = widest?;
                 let mut union: Option<BTreeSet<InternedString>> = None;
-                for child in self.child_iter() {
+                for child in self.child_refs() {
                     if let Some(vars) = &child.variables
                         && !Arc::ptr_eq(vars, &widest)
                         && !vars.is_subset(&widest)
