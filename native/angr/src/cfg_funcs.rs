@@ -19,8 +19,8 @@ use crate::cfg_graph::{CfgGraph, EdgeRec, FLAG_SYSCALL, FLAG_THUMB, uses_x87_sta
 use crate::cfg_scan::LoaderSnapshot;
 use crate::function_graph::{FunctionGraph, NodeKind};
 use crate::recovery_functions::{
-    CG_CALL, CG_EXCEPTION, CG_FAKERET, CG_TRANSITION, InfoValue, NodeSpec, RecoveryFunctions,
-    X87_INFO_KEY,
+    CG_CALL, CG_EXCEPTION, CG_FAKERET, CG_TRANSITION, CallGraph, InfoValue, NodeSpec,
+    RecoveryFunctions, X87_INFO_KEY,
 };
 
 type Key = (u64, i64);
@@ -1100,53 +1100,9 @@ impl FunctionsBuilder {
         Ok(funcs)
     }
 
-    /// Fills an empty networkx MultiDiGraph with the callgraph, with the node, adjacency and key order that
-    /// `FunctionManager`'s `add_node`/`add_edge` calls would have given.
-    fn fill_callgraph(&self, py: Python<'_>, callgraph: &Bound<'_, PyAny>) -> PyResult<()> {
-        let node_d = callgraph.getattr("_node")?.cast_into::<PyDict>()?;
-        let succ_d = callgraph.getattr("_succ")?.cast_into::<PyDict>()?;
-        let pred_d = callgraph.getattr("_pred")?.cast_into::<PyDict>()?;
-        if !node_d.is_empty() {
-            return Err(PyValueError::new_err("the callgraph is not empty"));
-        }
-        let st = self.store.borrow(py);
-        let cg = &st.callgraph;
-        let ty_name = |t: u8| match t {
-            CG_CALL => "call",
-            CG_FAKERET => "fakeret",
-            CG_TRANSITION => "transition",
-            _ => "exception",
-        };
-        let mut succ_of: FxHashMap<u64, Bound<'_, PyDict>> = FxHashMap::default();
-        let mut pred_of: FxHashMap<u64, Bound<'_, PyDict>> = FxHashMap::default();
-        for n in cg.succ.keys() {
-            node_d.set_item(n, PyDict::new(py))?;
-            let s = PyDict::new(py);
-            let p = PyDict::new(py);
-            succ_d.set_item(n, &s)?;
-            pred_d.set_item(n, &p)?;
-            succ_of.insert(*n, s);
-            pred_of.insert(*n, p);
-        }
-        let mut keydicts: FxHashMap<(u64, u64), Bound<'_, PyDict>> = FxHashMap::default();
-        for (u, m) in cg.succ.iter() {
-            for (v, types) in m.iter() {
-                let keydict = PyDict::new(py);
-                for (i, &t) in types.iter().enumerate() {
-                    let data = PyDict::new(py);
-                    data.set_item("type", ty_name(t))?;
-                    keydict.set_item(i, data)?;
-                }
-                succ_of[u].set_item(v, &keydict)?;
-                keydicts.insert((*u, *v), keydict);
-            }
-        }
-        for (v, m) in cg.pred.iter() {
-            for u in m.keys() {
-                pred_of[v].set_item(u, &keydicts[&(*u, *v)])?;
-            }
-        }
-        Ok(())
+    /// Gives up the callgraph of the new functions.
+    fn take_callgraph(&self, py: Python<'_>) -> CallGraph {
+        std::mem::take(&mut self.store.borrow_mut(py).callgraph)
     }
 
     /// The end of `make_functions`: `node.function_address = blockaddr_to_funcaddr[node.addr]` for every CFG node.

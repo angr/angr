@@ -14,6 +14,7 @@ use indexmap::IndexMap;
 use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyInt, PyString};
+use rustc_hash::FxHashMap;
 
 use crate::function_core::{ChangeCursor, ChangeLog, FunctionIndex, NetChanges};
 use crate::function_graph::{
@@ -38,6 +39,8 @@ pub const CG_CALL: u8 = 0;
 pub const CG_FAKERET: u8 = 1;
 pub const CG_TRANSITION: u8 = 2;
 pub const CG_EXCEPTION: u8 = 3;
+/// An edge without a type.
+pub const CG_NONE: u8 = 4;
 
 /// `(kind, addr, size, thumb)`: the identity of a CodeNode without the object.
 pub type NodeSpec = (NodeKind, u64, u32, bool);
@@ -129,14 +132,170 @@ impl FuncRecord {
     }
 }
 
-/// A networkx MultiDiGraph of function addresses with a `type` on every edge; insertion orders are kept.
-#[derive(Default)]
+/// The name of a callgraph edge type; None for `CG_NONE`.
+fn cg_type_name(ty: u8) -> Option<&'static str> {
+    match ty {
+        CG_CALL => Some("call"),
+        CG_FAKERET => Some("fakeret"),
+        CG_TRANSITION => Some("transition"),
+        CG_EXCEPTION => Some("exception"),
+        _ => None,
+    }
+}
+
+fn cg_type_id(name: &str) -> Option<u8> {
+    match name {
+        "call" => Some(CG_CALL),
+        "fakeret" => Some(CG_FAKERET),
+        "transition" => Some(CG_TRANSITION),
+        "exception" => Some(CG_EXCEPTION),
+        _ => None,
+    }
+}
+
+/// A node of a networkx graph as a callgraph node: an int (not a bool) that fits 64 bits.
+fn cg_node(n: &Bound<'_, PyAny>) -> Option<u64> {
+    if n.is_exact_instance_of::<PyInt>() {
+        n.extract().ok()
+    } else {
+        None
+    }
+}
+
+/// A networkx MultiDiGraph of function addresses whose edges have at most a `type`; insertion orders are kept.
+/// The key of an edge is its position among the edges of the same node pair.
+#[pyclass(module = "angr.rustylib.recovery_functions")]
+#[derive(Clone, Default)]
 pub struct CallGraph {
     pub(crate) succ: OrderedMap<u64, OrderedMap<u64, Vec<u8>>>,
     pub(crate) pred: OrderedMap<u64, OrderedMap<u64, ()>>,
 }
 
 impl CallGraph {
+    fn edges_of(&self, u: u64, out: &mut Vec<(u64, u64, u8)>) {
+        if let Some(m) = self.succ.get(&u) {
+            for (v, types) in m.iter() {
+                for &t in types {
+                    out.push((u, *v, t));
+                }
+            }
+        }
+    }
+
+    fn edges_to(&self, v: u64, out: &mut Vec<(u64, u64, u8)>) {
+        if let Some(m) = self.pred.get(&v) {
+            for u in m.keys() {
+                for &t in &self.succ[u][&v] {
+                    out.push((*u, v, t));
+                }
+            }
+        }
+    }
+
+    /// The graph that a MultiDiGraph holds, or None if this class cannot hold it.
+    fn read_networkx(g: &Bound<'_, PyAny>) -> PyResult<Option<CallGraph>> {
+        let (Ok(node_d), Ok(succ_d), Ok(pred_d)) = (
+            g.getattr("_node")?.cast_into::<PyDict>(),
+            g.getattr("_succ")?.cast_into::<PyDict>(),
+            g.getattr("_pred")?.cast_into::<PyDict>(),
+        ) else {
+            return Ok(None);
+        };
+        let mut cg = CallGraph::default();
+        for (n, attrs) in node_d.iter() {
+            let Some(n) = cg_node(&n) else {
+                return Ok(None);
+            };
+            if attrs.len()? != 0 {
+                return Ok(None);
+            }
+            cg.add_node(n);
+        }
+        for (u, nbrs) in succ_d.iter() {
+            let (Some(u), Ok(nbrs)) = (cg_node(&u), nbrs.cast::<PyDict>()) else {
+                return Ok(None);
+            };
+            if !cg.contains(u) {
+                return Ok(None);
+            }
+            for (v, keyed) in nbrs.iter() {
+                let (Some(v), Ok(keyed)) = (cg_node(&v), keyed.cast::<PyDict>()) else {
+                    return Ok(None);
+                };
+                if !cg.contains(v) || keyed.is_empty() {
+                    return Ok(None);
+                }
+                let mut types = Vec::with_capacity(keyed.len());
+                for (i, (key, data)) in keyed.iter().enumerate() {
+                    if cg_node(&key) != Some(i as u64) {
+                        return Ok(None);
+                    }
+                    let Ok(data) = data.cast::<PyDict>() else {
+                        return Ok(None);
+                    };
+                    let ty = match data.len() {
+                        0 => Some(CG_NONE),
+                        1 => match data.get_item("type")? {
+                            Some(name) => match name.cast::<PyString>() {
+                                Ok(name) => cg_type_id(name.to_str()?),
+                                Err(_) => None,
+                            },
+                            None => None,
+                        },
+                        _ => None,
+                    };
+                    let Some(ty) = ty else {
+                        return Ok(None);
+                    };
+                    types.push(ty);
+                }
+                cg.succ.get_mut(&u).unwrap().insert(v, types);
+            }
+        }
+        for (v, nbrs) in pred_d.iter() {
+            let (Some(v), Ok(nbrs)) = (cg_node(&v), nbrs.cast::<PyDict>()) else {
+                return Ok(None);
+            };
+            if !cg.contains(v) {
+                return Ok(None);
+            }
+            for u in nbrs.keys() {
+                let Some(u) = cg_node(&u) else {
+                    return Ok(None);
+                };
+                if !cg.has_edge(u, v) {
+                    return Ok(None);
+                }
+                cg.pred.get_mut(&v).unwrap().insert(u, ());
+            }
+        }
+        Ok(Some(cg))
+    }
+}
+
+#[pymethods]
+impl CallGraph {
+    #[new]
+    fn py_new() -> Self {
+        CallGraph::default()
+    }
+
+    /// The graph that a networkx MultiDiGraph holds, with its node, adjacency and key orders. None if the graph
+    /// has something that this class cannot hold: a node that is not an address, node attributes, edge
+    /// attributes other than a known `type`, or keys other than 0, 1, ...
+    #[staticmethod]
+    fn from_networkx(g: &Bound<'_, PyAny>) -> PyResult<Option<CallGraph>> {
+        Self::read_networkx(g)
+    }
+
+    pub fn copy(&self) -> CallGraph {
+        self.clone()
+    }
+
+    pub fn clear(&mut self) {
+        *self = CallGraph::default();
+    }
+
     pub fn add_node(&mut self, n: u64) {
         self.succ.get_or_insert_default(n);
         self.pred.get_or_insert_default(n);
@@ -147,6 +306,7 @@ impl CallGraph {
     }
 
     /// Adds the edge unless an edge of the same type exists (what `FunctionManager._add_*` check first).
+    #[pyo3(name = "add_edge_once")]
     pub fn add_edge(&mut self, u: u64, v: u64, ty: u8) -> bool {
         self.add_node(u);
         self.add_node(v);
@@ -156,6 +316,36 @@ impl CallGraph {
         }
         types.push(ty);
         self.pred.get_mut(&v).unwrap().get_or_insert_default(u);
+        true
+    }
+
+    /// networkx `add_edge`: adds another edge between the two nodes. Returns its key.
+    #[pyo3(name = "add_edge")]
+    pub fn push_edge(&mut self, u: u64, v: u64, ty: u8) -> PyResult<usize> {
+        if ty > CG_NONE {
+            return Err(PyValueError::new_err(format!(
+                "unknown callgraph edge type {ty}"
+            )));
+        }
+        self.add_node(u);
+        self.add_node(v);
+        let types = self.succ.get_mut(&u).unwrap().get_or_insert_default(v);
+        types.push(ty);
+        let key = types.len() - 1;
+        self.pred.get_mut(&v).unwrap().get_or_insert_default(u);
+        Ok(key)
+    }
+
+    /// networkx `remove_edge(u, v)`: removes the edge that was added last between the two nodes.
+    pub fn remove_edge(&mut self, u: u64, v: u64) -> bool {
+        let Some(types) = self.succ.get_mut(&u).and_then(|m| m.get_mut(&v)) else {
+            return false;
+        };
+        types.pop();
+        if types.is_empty() {
+            self.succ.get_mut(&u).unwrap().shift_remove(&v);
+            self.pred.get_mut(&v).unwrap().shift_remove(&u);
+        }
         true
     }
 
@@ -178,11 +368,152 @@ impl CallGraph {
         true
     }
 
+    pub fn nodes(&self) -> Vec<u64> {
+        self.succ.keys().copied().collect()
+    }
+
+    pub fn number_of_nodes(&self) -> usize {
+        self.succ.len()
+    }
+
     pub fn number_of_edges(&self) -> usize {
         self.succ
             .values()
             .map(|m| m.values().map(Vec::len).sum::<usize>())
             .sum()
+    }
+
+    pub fn predecessors(&self, n: u64) -> PyResult<Vec<u64>> {
+        Ok(self
+            .pred
+            .get(&n)
+            .ok_or_else(|| missing(n))?
+            .keys()
+            .copied()
+            .collect())
+    }
+
+    pub fn successors(&self, n: u64) -> PyResult<Vec<u64>> {
+        Ok(self
+            .succ
+            .get(&n)
+            .ok_or_else(|| missing(n))?
+            .keys()
+            .copied()
+            .collect())
+    }
+
+    /// The successors of every node, in node order.
+    pub fn successor_lists(&self) -> Vec<(u64, Vec<u64>)> {
+        self.succ
+            .iter()
+            .map(|(u, m)| (*u, m.keys().copied().collect()))
+            .collect()
+    }
+
+    pub fn in_degree(&self, n: u64) -> PyResult<usize> {
+        let preds = self.pred.get(&n).ok_or_else(|| missing(n))?;
+        Ok(preds.keys().map(|u| self.succ[u][&n].len()).sum())
+    }
+
+    pub fn out_degree(&self, n: u64) -> PyResult<usize> {
+        let succs = self.succ.get(&n).ok_or_else(|| missing(n))?;
+        Ok(succs.values().map(Vec::len).sum())
+    }
+
+    pub fn has_edge(&self, u: u64, v: u64) -> bool {
+        self.succ.get(&u).is_some_and(|m| m.contains_key(&v))
+    }
+
+    /// `(u, v, type)` of every out-edge of `n`, or of every edge when `n` is None.
+    #[pyo3(signature = (n=None))]
+    pub fn out_edges(&self, n: Option<u64>) -> PyResult<Vec<(u64, u64, u8)>> {
+        let mut out = Vec::new();
+        match n {
+            Some(u) => {
+                if !self.contains(u) {
+                    return Err(missing(u));
+                }
+                self.edges_of(u, &mut out);
+            }
+            None => {
+                for &u in self.succ.keys() {
+                    self.edges_of(u, &mut out);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// `(u, v, type)` of every in-edge of `n`, or of every edge when `n` is None.
+    #[pyo3(signature = (n=None))]
+    pub fn in_edges(&self, n: Option<u64>) -> PyResult<Vec<(u64, u64, u8)>> {
+        let mut out = Vec::new();
+        match n {
+            Some(v) => {
+                if !self.contains(v) {
+                    return Err(missing(v));
+                }
+                self.edges_to(v, &mut out);
+            }
+            None => {
+                for &v in self.pred.keys() {
+                    self.edges_to(v, &mut out);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The edge types of (u, v) in insertion order.
+    pub fn edge_types(&self, u: u64, v: u64) -> Vec<u8> {
+        self.succ
+            .get(&u)
+            .and_then(|m| m.get(&v))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Fills an empty networkx MultiDiGraph with this graph, with the same node, adjacency and key orders.
+    pub fn fill_networkx(&self, py: Python<'_>, graph: &Bound<'_, PyAny>) -> PyResult<()> {
+        let node_d = graph.getattr("_node")?.cast_into::<PyDict>()?;
+        let succ_d = graph.getattr("_succ")?.cast_into::<PyDict>()?;
+        let pred_d = graph.getattr("_pred")?.cast_into::<PyDict>()?;
+        if !node_d.is_empty() {
+            return Err(PyValueError::new_err("the graph is not empty"));
+        }
+        let mut succ_of: FxHashMap<u64, Bound<'_, PyDict>> = FxHashMap::default();
+        let mut pred_of: FxHashMap<u64, Bound<'_, PyDict>> = FxHashMap::default();
+        for n in self.succ.keys() {
+            node_d.set_item(n, PyDict::new(py))?;
+            let s = PyDict::new(py);
+            let p = PyDict::new(py);
+            succ_d.set_item(n, &s)?;
+            pred_d.set_item(n, &p)?;
+            succ_of.insert(*n, s);
+            pred_of.insert(*n, p);
+        }
+        let mut keydicts: FxHashMap<(u64, u64), Bound<'_, PyDict>> = FxHashMap::default();
+        for (u, m) in self.succ.iter() {
+            for (v, types) in m.iter() {
+                let keydict = PyDict::new(py);
+                for (i, &t) in types.iter().enumerate() {
+                    let data = PyDict::new(py);
+                    if let Some(name) = cg_type_name(t) {
+                        data.set_item("type", name)?;
+                    }
+                    keydict.set_item(i, data)?;
+                }
+                succ_of[u].set_item(v, &keydict)?;
+                keydicts.insert((*u, *v), keydict);
+            }
+        }
+        for (v, m) in self.pred.iter() {
+            for u in m.keys() {
+                pred_of[v].set_item(u, &keydicts[&(*u, *v)])?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -578,16 +909,6 @@ impl RecoveryFunctions {
         index.set_from_signature(addr, None);
         index.name_changed(addr, None, &name);
         Ok(true)
-    }
-
-    fn cg_edges_of(&self, u: u64, out: &mut Vec<(u64, u64, u8)>) {
-        if let Some(m) = self.callgraph.succ.get(&u) {
-            for (v, types) in m {
-                for &t in types {
-                    out.push((u, *v, t));
-                }
-            }
-        }
     }
 }
 
@@ -1053,11 +1374,11 @@ impl RecoveryFunctions {
     }
 
     pub fn cg_nodes(&self) -> Vec<u64> {
-        self.callgraph.succ.keys().copied().collect()
+        self.callgraph.nodes()
     }
 
     pub fn cg_number_of_nodes(&self) -> usize {
-        self.callgraph.succ.len()
+        self.callgraph.number_of_nodes()
     }
 
     pub fn cg_number_of_edges(&self) -> usize {
@@ -1065,83 +1386,38 @@ impl RecoveryFunctions {
     }
 
     pub fn cg_predecessors(&self, n: u64) -> PyResult<Vec<u64>> {
-        Ok(self
-            .callgraph
-            .pred
-            .get(&n)
-            .ok_or_else(|| missing(n))?
-            .keys()
-            .copied()
-            .collect())
+        self.callgraph.predecessors(n)
     }
 
     pub fn cg_successors(&self, n: u64) -> PyResult<Vec<u64>> {
-        Ok(self
-            .callgraph
-            .succ
-            .get(&n)
-            .ok_or_else(|| missing(n))?
-            .keys()
-            .copied()
-            .collect())
+        self.callgraph.successors(n)
     }
 
     pub fn cg_in_degree(&self, n: u64) -> PyResult<usize> {
-        let preds = self.callgraph.pred.get(&n).ok_or_else(|| missing(n))?;
-        Ok(preds.keys().map(|u| self.callgraph.succ[u][&n].len()).sum())
+        self.callgraph.in_degree(n)
     }
 
     pub fn cg_out_degree(&self, n: u64) -> PyResult<usize> {
-        let succs = self.callgraph.succ.get(&n).ok_or_else(|| missing(n))?;
-        Ok(succs.values().map(Vec::len).sum())
+        self.callgraph.out_degree(n)
     }
 
     pub fn cg_has_edge(&self, u: u64, v: u64) -> bool {
-        self.callgraph
-            .succ
-            .get(&u)
-            .is_some_and(|m| m.contains_key(&v))
+        self.callgraph.has_edge(u, v)
     }
 
     /// `(u, v, type)` of every out-edge of `n`, or of every edge when `n` is None.
     #[pyo3(signature = (n=None))]
     pub fn cg_out_edges(&self, n: Option<u64>) -> PyResult<Vec<(u64, u64, u8)>> {
-        let mut out = Vec::new();
-        match n {
-            Some(u) => {
-                if !self.callgraph.contains(u) {
-                    return Err(missing(u));
-                }
-                self.cg_edges_of(u, &mut out);
-            }
-            None => {
-                for &u in self.callgraph.succ.keys() {
-                    self.cg_edges_of(u, &mut out);
-                }
-            }
-        }
-        Ok(out)
+        self.callgraph.out_edges(n)
     }
 
     pub fn cg_in_edges(&self, n: u64) -> PyResult<Vec<(u64, u64, u8)>> {
-        let preds = self.callgraph.pred.get(&n).ok_or_else(|| missing(n))?;
-        let mut out = Vec::new();
-        for &u in preds.keys() {
-            for &t in &self.callgraph.succ[&u][&n] {
-                out.push((u, n, t));
-            }
-        }
-        Ok(out)
+        self.callgraph.in_edges(Some(n))
     }
 
     /// The edge types of (u, v) in insertion order.
     pub fn cg_edge_types(&self, u: u64, v: u64) -> Vec<u8> {
-        self.callgraph
-            .succ
-            .get(&u)
-            .and_then(|m| m.get(&v))
-            .cloned()
-            .unwrap_or_default()
+        self.callgraph.edge_types(u, v)
     }
 
     pub fn cg_clear(&mut self) {
@@ -1376,6 +1652,7 @@ impl Default for RecoveryFunctions {
 
 pub fn recovery_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<RecoveryFunctions>()?;
+    m.add_class::<CallGraph>()?;
     m.add("LOG_REGISTER", LOG_REGISTER)?;
     m.add("LOG_GRAPH_NODE", LOG_GRAPH_NODE)?;
     m.add("LOG_ADD_EDGE", LOG_ADD_EDGE)?;
@@ -1387,6 +1664,7 @@ pub fn recovery_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("CG_FAKERET", CG_FAKERET)?;
     m.add("CG_TRANSITION", CG_TRANSITION)?;
     m.add("CG_EXCEPTION", CG_EXCEPTION)?;
+    m.add("CG_NONE", CG_NONE)?;
     Ok(())
 }
 

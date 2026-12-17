@@ -4,7 +4,7 @@ from typing import Any
 from .cfg_graph import CfgGraph
 from .cfg_scan import LoaderSnapshot
 from .function_graph import FunctionGraph, NodeKind
-from .recovery_functions import RecoveryFunctions
+from .recovery_functions import CallGraph, RecoveryFunctions
 
 type BlockKey = tuple[int, int]
 type NodeSpec = tuple[NodeKind, int, int, bool]
@@ -69,8 +69,8 @@ class FunctionsBuilder:
         is_simprocedure, is_plt or None, returning). The list is empty when all are taken.
         """
 
-    def fill_callgraph(self, callgraph: Any) -> None:
-        """Fill an empty networkx MultiDiGraph with the callgraph."""
+    def take_callgraph(self) -> CallGraph:
+        """Give up the callgraph of the new functions."""
 
     def update_node_functions(self, tracks_x87: bool = False) -> list[tuple[int, bool]]:
         """Set the function address of every CFG node whose address is mapped. With tracks_x87, return
