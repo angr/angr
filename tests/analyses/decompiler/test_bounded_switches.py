@@ -55,14 +55,21 @@ class TestBoundedSwitches(unittest.TestCase):
         assert result[0] == index
         assert result[0].operands[0] == call
 
-    def test_relative_entry_widened_before_adding_the_table_address(self):
+    def test_relative_entry_with_and_without_widening(self):
         index = self._shift(32, 30)
-        entry = Convert(7, 32, 64, True, self._jump(index).target)
-        address = Const(8, 0x140000000, 64)
-        for pair in ((entry, address), (address, entry)):
-            target = BinaryOp(9, BinaryOpKind.Add, pair, False, bits=64)
-            result = switch_extract_bitwiseand_jumptable_info(Jump(10, target))
-            assert result == (index, 0, 3)
+        load = self._jump(index).target
+        for entry, base in ((load, 0x400040), (Convert(7, 32, 64, True, load), 0x140000000)):
+            address = Const(8, base, entry.bits)
+            for pair in ((entry, address), (address, entry)):
+                target = BinaryOp(9, BinaryOpKind.Add, pair, False, bits=entry.bits)
+                result = switch_extract_bitwiseand_jumptable_info(Jump(10, target))
+                assert result == (index, 0, 3)
+
+    def test_reject_truncated_relative_entry(self):
+        load = self._jump(self._shift(32, 30)).target
+        entry = Convert(7, 32, 16, False, load)
+        target = BinaryOp(8, BinaryOpKind.Add, [Const(9, 0x4000, 16), entry], False, bits=16)
+        assert switch_extract_bitwiseand_jumptable_info(Jump(10, target)) is None
 
     def test_unsigned_widening(self):
         index = self._shift(32, 31)

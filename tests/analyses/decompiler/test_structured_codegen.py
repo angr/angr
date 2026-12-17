@@ -117,6 +117,25 @@ class TestConvertRendering(unittest.TestCase):
         expr = self.codegen._handle(Expr.Convert(3, 1, 32, False, cmp))
         assert "uint8_t" not in MakeTypecastsImplicit().handle(expr).c_repr()
 
+    def test_widening_logical_and_bitwise_negation(self):
+        # !x is always zero or one, but (int)~x can be negative even when x is unsigned.
+        x = CVariable(SimRegisterVariable(0, 4, name="x"), variable_type=SimTypeInt(signed=False), codegen=self.codegen)
+        y = CVariable(SimRegisterVariable(8, 8, name="y"), variable_type=SimTypeLongLong(), codegen=self.codegen)
+        for op, expected in (("Not", "!x"), ("BitwiseNeg", "(int)~x")):
+            with self.subTest(op=op):
+                unary = CUnaryOp(op, x, codegen=self.codegen)
+                signed = CTypeCast(None, SimTypeInt(), unary, codegen=self.codegen)
+                assignment = CAssignment(y, signed, codegen=self.codegen)
+                assert MakeTypecastsImplicit().handle(assignment).rhs.c_repr() == expected
+
+    def test_assignment_without_a_destination_type_keeps_truncation(self):
+        x = CVariable(SimRegisterVariable(0, 8, name="x"), variable_type=SimTypeLongLong(), codegen=self.codegen)
+        y = CVariable(SimRegisterVariable(8, 8, name="y"), codegen=self.codegen)
+        narrow = CTypeCast(None, SimTypeInt(), x, codegen=self.codegen)
+        wide = CTypeCast(None, SimTypeLongLong(), narrow, codegen=self.codegen)
+        assignment = CAssignment(y, wide, codegen=self.codegen)
+        assert MakeTypecastsImplicit().handle(assignment).rhs.c_repr() == "(int)x"
+
     def test_wide_stack_slot_with_byte_alias(self):
         # A byte alias and a whole-word access can share a stack offset. A signed int is not a byte alias.
         for size, ty, expected in ((1, SimTypeChar(), "unsigned long long"), (4, SimTypeInt(), "int")):
