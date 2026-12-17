@@ -522,6 +522,40 @@ struct SegNodesPrefix {
     nodes: Vec<Option<NodeRec>>,
 }
 
+/// How far the live nodes of a segment reach, measured from the base address of the segment's window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Reach {
+    /// The largest `addr_lo + size` of a live node with a known size.
+    end: u32,
+    /// Whether a live node has an unknown size.
+    unsized_node: bool,
+}
+
+impl Reach {
+    fn add(&mut self, addr_lo: u32, size: i32) {
+        match u32::try_from(size) {
+            Ok(size) => self.end = self.end.max(addr_lo.saturating_add(size)),
+            Err(_) => self.unsized_node = true,
+        }
+    }
+
+    fn of_recs<'a>(recs: impl Iterator<Item = &'a NodeRec>) -> Reach {
+        let mut reach = Reach::default();
+        for rec in recs {
+            if let NodeRec::Live { addr_lo, size, .. } = rec {
+                reach.add(*addr_lo, *size);
+            }
+        }
+        reach
+    }
+
+    fn of_blob(data: &[u8]) -> SResult<Reach> {
+        let (p, _) = postcard::take_from_bytes::<SegNodesPrefix>(data)
+            .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        Ok(Reach::of_recs(p.nodes.iter().flatten()))
+    }
+}
+
 fn rec_has_func(rec: &NodeRec) -> bool {
     !matches!(rec, NodeRec::Live { func: NO_FUNC, .. })
 }
@@ -553,6 +587,10 @@ impl Segment {
                 .values()
                 .map(|v| v.capacity() + 48)
                 .sum::<usize>()
+    }
+
+    fn reach(&self) -> Reach {
+        Reach::of_recs(self.g.node_indices().filter_map(|n| self.g.node(n)))
     }
 
     fn flags(&self, local: u32) -> u16 {
@@ -1132,6 +1170,9 @@ pub struct Store {
     windows: FxHashMap<u64, u32>,
     slot_windows: Vec<u64>,
     slots: Vec<Slot>,
+    /// The reach of each slot. It stays resident when the segment is evicted. A removed node does not lower it
+    /// until the segment is loaded again. None for a cold segment that was not read yet.
+    reach: Vec<Option<Reach>>,
     /// Node ids in insertion order; `NIL_ID` marks a removed node.
     order: Vec<u64>,
     n_live: usize,
@@ -1153,6 +1194,7 @@ impl Store {
             windows: FxHashMap::default(),
             slot_windows: Vec::new(),
             slots: Vec::new(),
+            reach: Vec::new(),
             order: Vec::new(),
             n_live: 0,
             n_edges: 0,
@@ -1257,6 +1299,7 @@ impl Store {
         };
         self.resident_bytes += seg.bytes;
         self.slots.push(Slot::Resident(Box::new(seg)));
+        self.reach.push(Some(Reach::default()));
         s
     }
 
@@ -1313,6 +1356,7 @@ impl Store {
         self.stats.decode_ns += t0.elapsed().as_nanos() as u64;
         seg.last_used = self.tick;
         seg.dirty = from_cold;
+        self.reach[slot as usize] = Some(seg.reach());
         self.resident_bytes += seg.bytes;
         self.stats.loads += 1;
         self.slots[slot as usize] = Slot::Resident(Box::new(seg));
@@ -1596,6 +1640,9 @@ impl Store {
         if let Some(f) = fields {
             seg.apply_fields(local, f);
         }
+        self.reach[slot as usize]
+            .get_or_insert_default()
+            .add(addr_lo, size);
         let id = node_id(slot, local);
         self.order.push(id);
         self.n_live += 1;
@@ -1885,6 +1932,50 @@ impl Store {
             .by_addr
             .get(&addr_lo)
             .map(|&l| node_id(slot, l)))
+    }
+
+    /// The reach of a slot. A cold segment is read from its blob and stays cold.
+    fn reach_of(&mut self, slot: u32) -> SResult<Reach> {
+        if let Some(reach) = self.reach[slot as usize] {
+            return Ok(reach);
+        }
+        let reach = match &self.slots[slot as usize] {
+            Slot::Resident(s) => s.reach(),
+            Slot::Cold(d) => Reach::of_blob(d)?,
+            Slot::Evicted => Reach::of_blob(&self.blob_of(slot)?)?,
+        };
+        self.reach[slot as usize] = Some(reach);
+        Ok(reach)
+    }
+
+    /// Ids of the live nodes that intersect `[addr, end)`. Only the segments that can hold such a node are loaded.
+    /// None if one of these segments has a node of unknown size.
+    pub fn nodes_intersecting(&mut self, addr: u64, end: u64) -> SResult<Option<Vec<u64>>> {
+        let mut out = Vec::new();
+        for slot in 0..self.slots.len() as u32 {
+            let base = self.base(slot);
+            if base >= end {
+                continue;
+            }
+            let reach = self.reach_of(slot)?;
+            if reach.unsized_node {
+                return Ok(None);
+            }
+            if base.saturating_add(reach.end as u64) <= addr {
+                continue;
+            }
+            self.ensure(&[slot])?;
+            let seg = self.seg(slot);
+            for n in seg.g.node_indices() {
+                if let Some(NodeRec::Live { addr_lo, size, .. }) = seg.g.node(n) {
+                    let start = base | *addr_lo as u64;
+                    if start < end && addr < start.saturating_add(*size as u64) {
+                        out.push(node_id(slot, n));
+                    }
+                }
+            }
+        }
+        Ok(Some(out))
     }
 
     pub fn has_addr(&mut self, addr: u64) -> SResult<bool> {
@@ -2276,6 +2367,7 @@ impl Store {
             windows: self.windows.clone(),
             slot_windows: self.slot_windows.clone(),
             slots,
+            reach: self.reach.clone(),
             order: self.order.clone(),
             n_live: self.n_live,
             n_edges: self.n_edges,
@@ -2385,6 +2477,7 @@ impl Store {
             s.windows.insert(w, i as u32);
         }
         s.slot_windows = h.slot_windows;
+        s.reach = vec![None; blobs.len()];
         s.slots = if version == FORMAT_VERSION {
             blobs.into_iter().map(Slot::Cold).collect()
         } else {
@@ -2850,6 +2943,12 @@ impl CfgGraph {
     pub fn has_addr(&self, addr: u64) -> PyResult<bool> {
         let mut g = self.lock()?;
         Ok(g.store.has_addr(addr)?)
+    }
+
+    /// Ids of the live nodes that intersect `[addr, end)`, or None if a node of unknown size may intersect it.
+    pub fn nodes_intersecting(&self, addr: u64, end: u64) -> PyResult<Option<Vec<u64>>> {
+        let mut g = self.lock()?;
+        Ok(g.store.nodes_intersecting(addr, end)?)
     }
 
     /// Distinct addresses of live nodes.
@@ -3672,6 +3771,134 @@ mod tests {
         assert_eq!(q.edges_rec().unwrap(), r.edges_rec().unwrap());
         assert_eq!(q.node_keys().unwrap(), r.node_keys().unwrap());
         assert_eq!(q.predecessors(a).unwrap(), r.predecessors(a).unwrap());
+    }
+
+    fn reach_end(g: &Store, window: u64) -> Option<u32> {
+        g.reach[g.windows[&window] as usize].map(|r| r.end)
+    }
+
+    #[test]
+    fn reach_follows_nodes_evictions_and_blobs() {
+        let mut g = Store::new(8);
+        g.attach_backend(Box::new(MemoryBackend::default()), usize::MAX)
+            .unwrap();
+        g.add_node(0x110, 0x20).unwrap();
+        let (big, _) = g.add_node(0x1f8, 0x300).unwrap();
+        g.add_node(0x900, 4).unwrap();
+        assert_eq!(reach_end(&g, 1), Some(0xf8 + 0x300));
+        assert_eq!(reach_end(&g, 9), Some(4));
+        // a removed node lowers the reach when the segment is loaded again
+        g.remove_node(big).unwrap();
+        assert_eq!(reach_end(&g, 1), Some(0xf8 + 0x300));
+        g.evict_all().unwrap();
+        assert_eq!(reach_end(&g, 1), Some(0xf8 + 0x300));
+        g.has_addr(0x110).unwrap();
+        assert_eq!(reach_end(&g, 1), Some(0x30));
+
+        let (unsized_id, _) = g.add_node(0x120, -1).unwrap();
+        assert!(g.reach[g.windows[&1] as usize].unwrap().unsized_node);
+        g.remove_node(unsized_id).unwrap();
+
+        // a cold segment is read from its blob and stays cold
+        let blobs = g.segment_blobs().unwrap();
+        let mut cold = Store::from_blobs(&g.header_bytes().unwrap(), blobs).unwrap();
+        assert_eq!(reach_end(&cold, 1), None);
+        let slot = cold.windows[&1];
+        assert_eq!(
+            cold.reach_of(slot).unwrap(),
+            Reach {
+                end: 0x30,
+                unsized_node: false
+            }
+        );
+        assert_eq!(cold.resident_segments(), 0);
+        assert_eq!(cold.copy().unwrap().reach, cold.reach);
+    }
+
+    /// The region query agrees with a scan of all node keys under random mutations.
+    #[test]
+    fn region_query_matches_a_full_scan() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let mut g = Store::new(8);
+        g.attach_backend(Box::new(MemoryBackend::default()), 1)
+            .unwrap();
+        let mut ids = Vec::new();
+        for round in 0..400 {
+            let size = if next(20) == 0 {
+                0x100 + next(0x400)
+            } else {
+                1 + next(0x18)
+            };
+            ids.push(g.add_node(next(0x1000), size as i64).unwrap().0);
+            if next(4) == 0 {
+                let victim = ids.swap_remove(next(ids.len() as u64) as usize);
+                g.remove_node(victim).unwrap();
+            }
+            if round % 50 == 49 {
+                let blobs = g.segment_blobs().unwrap();
+                g = Store::from_blobs(&g.header_bytes().unwrap(), blobs).unwrap();
+                g.attach_backend(Box::new(MemoryBackend::default()), 1)
+                    .unwrap();
+            }
+            if round % 5 != 0 {
+                continue;
+            }
+            let keys = g.node_keys().unwrap();
+            let (addr, len) = (next(0x1100), 1 + next(0x40));
+            let mut expected: Vec<(u64, i64)> = keys
+                .iter()
+                .copied()
+                .filter(|&(a, s)| a < addr + len && addr < a + s as u64)
+                .collect();
+            expected.sort_unstable();
+            let found = g.nodes_intersecting(addr, addr + len).unwrap().unwrap();
+            let mut found: Vec<(u64, i64)> = found
+                .into_iter()
+                .map(|id| g.node_key(id).unwrap())
+                .collect();
+            found.sort_unstable();
+            assert_eq!(found, expected);
+        }
+    }
+
+    #[test]
+    fn region_query_loads_only_reachable_segments() {
+        let mut g = Store::new(8);
+        g.attach_backend(Box::new(MemoryBackend::default()), usize::MAX)
+            .unwrap();
+        let (spanning, _) = g.add_node(0x1f8, 0x10).unwrap();
+        let (inside, _) = g.add_node(0x204, 4).unwrap();
+        let (huge, _) = g.add_node(0x080, 0x400).unwrap();
+        g.add_node(0x310, 4).unwrap();
+        g.add_node(0x700, 4).unwrap();
+        g.evict_all().unwrap();
+        let loads = g.stats().loads;
+        let mut found = g.nodes_intersecting(0x204, 0x206).unwrap().unwrap();
+        found.sort_unstable();
+        let mut expected = vec![spanning, inside, huge];
+        expected.sort_unstable();
+        assert_eq!(found, expected);
+        assert_eq!(g.stats().loads - loads, 3);
+
+        g.evict_all().unwrap();
+        let loads = g.stats().loads;
+        assert!(
+            g.nodes_intersecting(0x704, 0x708)
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(g.stats().loads - loads, 0);
+        let (unsized_id, _) = g.add_node(0x320, -1).unwrap();
+        assert_eq!(g.nodes_intersecting(0x400, 0x404).unwrap(), None);
+        assert!(g.nodes_intersecting(0x204, 0x206).unwrap().is_some());
+        g.remove_node(unsized_id).unwrap();
     }
 
     /// `Segment::find` agrees with a walk of the whole out-list under random mutations.
