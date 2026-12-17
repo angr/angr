@@ -454,6 +454,19 @@ class TestPagedCfgGraph(unittest.TestCase):
         assert self._snapshot(g) == self._snapshot(ref)
         assert g.stats()["loads"] > 0 and g.stats()["decode_ns"] > 0
 
+    def test_flush_writes_one_segment_per_backend_write(self):
+        backend = _DictBackend()
+        g = CfgGraph(window_shift=4)
+        g.attach_backend(backend, 1 << 20)
+        self._populate(g)
+        g.flush()
+        st = g.stats()
+        assert st["put_batches"] == 3 and st["writebacks"] == 3 and backend.puts == 3
+        assert st["resident_segments"] == 3 and st["evictions"] == 0
+        # the segments are clean now
+        g.flush()
+        assert g.stats()["put_batches"] == 3
+
     def test_segment_store_put_many_is_all_or_nothing(self):
         binary = os.path.join(test_location, "x86_64", "fauxware")
         proj = angr.Project(binary, auto_load_libs=False)

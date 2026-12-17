@@ -1459,7 +1459,7 @@ impl Store {
     fn evict_many(&mut self, slots: &[u32]) -> SResult<()> {
         let mut start = 0;
         while start < slots.len() {
-            let end = start + self.write_back_batch(&slots[start..])?;
+            let end = start + self.write_back_batch(&slots[start..], PUT_BATCH_BYTES)?;
             for &slot in &slots[start..end] {
                 if let Slot::Resident(seg) = &self.slots[slot as usize] {
                     self.resident_bytes -= seg.bytes;
@@ -1472,13 +1472,13 @@ impl Store {
         Ok(())
     }
 
-    /// Write back the dirty ones of a prefix of `slots` (up to PUT_BATCH_BYTES of blobs) in one backend call; the
+    /// Write back the dirty ones of a prefix of `slots` (up to `batch_bytes` of blobs) in one backend call; the
     /// length of that prefix (at least one).
-    fn write_back_batch(&mut self, slots: &[u32]) -> SResult<usize> {
+    fn write_back_batch(&mut self, slots: &[u32], batch_bytes: usize) -> SResult<usize> {
         let mut n = 0;
         let mut blobs: Vec<(u64, Vec<u8>)> = Vec::new();
         let mut blob_bytes = 0;
-        while n < slots.len() && blob_bytes < PUT_BATCH_BYTES {
+        while n < slots.len() && blob_bytes < batch_bytes {
             let slot = slots[n] as usize;
             if let Slot::Resident(seg) = &self.slots[slot]
                 && seg.dirty
@@ -1549,7 +1549,8 @@ impl Store {
         Ok(())
     }
 
-    /// Write every dirty resident segment back (they stay resident).
+    /// Write every dirty resident segment back (they stay resident). Each segment gets its own backend call, so
+    /// that only one encoded segment is alive at a time.
     pub fn flush(&mut self) -> SResult<()> {
         if self.backend.is_none() {
             return Ok(());
@@ -1560,7 +1561,7 @@ impl Store {
             .collect();
         let mut start = 0;
         while start < dirty.len() {
-            let end = start + self.write_back_batch(&dirty[start..])?;
+            let end = start + self.write_back_batch(&dirty[start..], 1)?;
             for &slot in &dirty[start..end] {
                 if let Slot::Resident(seg) = &mut self.slots[slot as usize] {
                     seg.dirty = false;
