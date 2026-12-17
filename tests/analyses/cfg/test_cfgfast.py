@@ -15,7 +15,8 @@ import archinfo
 
 import angr
 from angr.analyses.cfg.cfg_base import CFGBase
-from angr.analyses.cfg.cfg_fast import CFGFast, CFGJob, PyPendingJobs
+from angr.analyses.cfg.cfg_fast import CFGFast, CFGJob
+from angr.analyses.cfg.cfg_fast_soot import PendingJobs
 from angr.analyses.cfg.indirect_jump_resolvers import mips_elf_fast
 from angr.codenode import FuncNode
 from angr.knowledge_plugins.cfg import CFGModel, CFGNode, IndirectJump
@@ -604,7 +605,7 @@ class TestCfgfast(unittest.TestCase):
 
     def test_pending_jobs_of_returning_functions_are_popped_first(self):
         proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
-        pending_jobs = PyPendingJobs(proj.kb, lambda func_addr, job: None)
+        pending_jobs = PendingJobs(proj.kb, lambda func_addr, job: None)
         for addr, callee in ((0x1, 0x100), (0x2, 0x200), (0x3, 0x300), (0x4, 0x200)):
             pending_jobs.add_job(CFGJob(addr, 0x1000, "Ijk_FakeRet", returning_source=callee))
         pending_jobs.add_returning_function(0x200)
