@@ -6,6 +6,7 @@ mod engine;
 mod vex;
 
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
@@ -168,10 +169,67 @@ struct CalleeArgs {
     clobbers: Vec<(i64, u32)>,
 }
 
+/// A walk into the code of a tail-jump target whose prototype is guessed.
+///
+/// The jumping function passes on the registers and stack slots that the target reads before writing them, but the
+/// target's code alone overstates them: a variadic function spills every argument register into its register save
+/// area, and other reads feed only register saves. The target's guessed prototype has already sorted these out, so
+/// a read inside the target counts only if one of the target's guessed arguments covers it.
+struct TailWalk {
+    /// The address of the target.
+    addr: u64,
+    graph: FunctionGraph,
+    startpoint: u32,
+    bp_as_gpr: bool,
+    /// The [start, end) register offsets of the target's guessed register arguments.
+    reg_spans: Vec<(i64, i64)>,
+    /// The [start, end) stack offsets of the target's guessed stack arguments, in the jumping function's frame.
+    stack_spans: Vec<(i128, i128)>,
+    /// The reads of the jumping function before the tail jump.
+    reg_reads_before: FxHashSet<i64>,
+    reg_lane_reads_before: FxHashSet<i64>,
+    stack_reads_before: FxHashSet<i128>,
+}
+
+impl TailWalk {
+    fn is_reg_argument(&self, offset: i64) -> bool {
+        self.reg_spans
+            .iter()
+            .any(|(start, end)| *start <= offset && offset < *end)
+    }
+
+    fn is_stack_argument(&self, offset: i128) -> bool {
+        self.stack_spans
+            .iter()
+            .any(|(start, end)| *start <= offset && offset < *end)
+    }
+
+    /// Drop the reads made inside the target that none of the target's guessed arguments covers.
+    fn keep_argument_reads(&self, state: &mut State) {
+        state.reg_reads.retain(|offset, _| {
+            self.reg_reads_before.contains(offset) || self.is_reg_argument(*offset)
+        });
+        state.reg_lane_reads.retain(|offset, _| {
+            self.reg_lane_reads_before.contains(offset) || self.is_reg_argument(*offset)
+        });
+        state.stack_reads.retain(|offset, _| {
+            self.stack_reads_before.contains(offset) || self.is_stack_argument(*offset)
+        });
+        let stack_reads = &state.stack_reads;
+        state
+            .stack_reads_fp
+            .retain(|offset| stack_reads.contains_key(offset));
+    }
+}
+
+/// (depth, state, node, the node to return to, is a tail call, the walk whose graph holds the nodes)
+type QueueItem = (u32, State, u32, Option<u32>, bool, Option<Rc<TailWalk>>);
+
 const QUERY_INFO: u8 = 0;
 const QUERY_ARGS: u8 = 1;
 const QUERY_RET_BITS: u8 = 2;
 const QUERY_RET_BITS_DEREF: u8 = 3;
+const QUERY_WALK: u8 = 4;
 
 #[derive(Default)]
 struct RetvalFacts {
@@ -515,7 +573,13 @@ impl FactCollectorCore {
         }
     }
 
-    fn handle_function(&mut self, py: Python<'_>, state: &mut State, addr: u64) -> PyResult<()> {
+    fn handle_function(
+        &mut self,
+        py: Python<'_>,
+        state: &mut State,
+        addr: u64,
+        record_callsite: bool,
+    ) -> PyResult<()> {
         let Some(args) = self.callee_args(py, addr)? else {
             return Ok(());
         };
@@ -560,18 +624,71 @@ impl FactCollectorCore {
                 vals.push(val);
             }
         }
-        if self.track_arg_passthru {
+        if self.track_arg_passthru && record_callsite {
             self.callsites.insert(state.ins_addr, (addr, vals));
         }
         Self::clobber(state, &args.clobbers);
         Ok(())
     }
 
+    /// The walk into the target of a tail jump whose prototype is guessed, or None if the target is not walkable.
+    fn tail_walk(
+        &mut self,
+        py: Python<'_>,
+        addr: u64,
+        state: &State,
+    ) -> PyResult<Option<Rc<TailWalk>>> {
+        let r = self.callee_query.bind(py).call1((addr, QUERY_WALK))?;
+        if r.is_none() {
+            return Ok(None);
+        }
+        let (graph, bp_as_gpr): (Py<FunctionGraph>, bool) = r.extract()?;
+        let graph = graph.borrow(py).clone();
+        let Some(startpoint) = graph.get_startpoint() else {
+            return Ok(None);
+        };
+        let Some(args) = self.callee_args(py, addr)? else {
+            return Ok(None);
+        };
+        let mut reg_spans = Vec::new();
+        let mut stack_spans = Vec::new();
+        for footprint in &args.arg_locs {
+            for loc in footprint {
+                match loc {
+                    ArgLoc::Reg {
+                        base_offset,
+                        reg_offset,
+                        size,
+                    } => {
+                        let start = base_offset + reg_offset;
+                        reg_spans.push((start, start + *size as i64));
+                    }
+                    ArgLoc::Stack { stack_offset, size } => {
+                        // the target starts with our stack pointer: a tail jump pushes nothing
+                        let start = state.sp_value + stack_offset;
+                        stack_spans.push((start, start + *size as i128));
+                    }
+                }
+            }
+        }
+        Ok(Some(Rc::new(TailWalk {
+            addr,
+            graph,
+            startpoint,
+            bp_as_gpr,
+            reg_spans,
+            stack_spans,
+            reg_reads_before: state.reg_reads.keys().copied().collect(),
+            reg_lane_reads_before: state.reg_lane_reads.keys().copied().collect(),
+            stack_reads_before: state.stack_reads.keys().copied().collect(),
+        })))
+    }
+
     fn analyze_startpoint(&mut self, py: Python<'_>) -> PyResult<()> {
-        let graph = Arc::clone(&self.graph);
+        let own_graph = Arc::clone(&self.graph);
         let config = self.config.clone_ref(py);
         let config = config.get();
-        let Some(startpoint) = graph.get_startpoint() else {
+        let Some(startpoint) = own_graph.get_startpoint() else {
             return Ok(());
         };
 
@@ -581,17 +698,22 @@ impl FactCollectorCore {
         }
         init_state.bp_value = init_state.sp_value;
 
-        let mut traversed: FxHashSet<u32> = FxHashSet::default();
-        // (depth, state, node, the node to return to, is a tail call)
-        let mut queue: VecDeque<(u32, State, u32, Option<u32>, bool)> = VecDeque::new();
-        queue.push_back((0, init_state, startpoint, None, false));
-        while let Some((depth, mut state, node, retnode, is_tailcall)) = queue.pop_front() {
-            let (kind, addr, size, _) = graph.node(node)?;
+        // (the tail-jump target whose graph holds the node, or None for our own graph; node)
+        let mut traversed: FxHashSet<(Option<u64>, u32)> = FxHashSet::default();
+        // (depth, state, node, the node to return to, is a tail call, the walk whose graph holds the nodes)
+        let mut queue: VecDeque<QueueItem> = VecDeque::new();
+        queue.push_back((0, init_state, startpoint, None, false, None));
+        while let Some((depth, mut state, mut node, retnode, is_tailcall, mut walk)) =
+            queue.pop_front()
+        {
+            let graph = walk.as_ref().map_or(own_graph.as_ref(), |w| &w.graph);
+            let (mut kind, mut addr, mut size, _) = graph.node(node)?;
             let is_block = kind == NodeKind::Block;
-            if is_block && traversed.contains(&node) {
+            let walk_key = walk.as_ref().map(|w| w.addr);
+            if is_block && traversed.contains(&(walk_key, node)) {
                 continue;
             }
-            traversed.insert(node);
+            traversed.insert((walk_key, node));
 
             if depth > self.max_depth {
                 state.settle_call_ret(config.ret_offset, config.bytes);
@@ -610,22 +732,57 @@ impl FactCollectorCore {
                 }
             }
             if is_tailcall && let Some(tail_func) = self.callee(py, addr)? {
-                self.tail_calls.push((state.sp_value, addr));
-                if func.is_none()
-                    && tail_func.has_cc
-                    && tail_func.has_proto()
-                    && tail_func.proto_trusted
-                {
-                    // A tail jump goes to a block node. We treat it as a call if the prototype of the target is
-                    // trustworthy.
-                    func = Some(tail_func);
+                if walk.is_none() {
+                    self.tail_calls.push((state.sp_value, addr));
+                }
+                if func.is_none() {
+                    if (tail_func.has_cc && tail_func.has_proto() && tail_func.proto_trusted)
+                        || walk.is_some()
+                    {
+                        // A tail jump goes to a block node. We treat it as a call if the prototype of the target is
+                        // trustworthy, or if it leaves a target we are walking: we walk one level only.
+                        func = Some(tail_func);
+                    } else if let Some(w) = self.tail_walk(py, addr, &state)? {
+                        // Otherwise the target's prototype is a guess, which can be too wide, and its first block
+                        // alone misses an argument it reads further on. Walk the target's own graph (in ours, the
+                        // target's entry block has no successors) and keep a read made there only when one of the
+                        // guessed arguments covers it; see `TailWalk`.
+                        node = w.startpoint;
+                        traversed.insert((Some(w.addr), node));
+                        (kind, addr, size, _) = w.graph.node(node)?;
+                        walk = Some(w);
+                        if kind != NodeKind::Block || size == 0 {
+                            self.end_states.push(state);
+                            continue;
+                        }
+                        // The target sees which registers we wrote, not the values we wrote to them, which would
+                        // otherwise feed its frame-pointer and register-save bookkeeping.
+                        let written: Vec<i64> = state
+                            .simple_regs
+                            .keys()
+                            .copied()
+                            .filter(|offset| state.reg_writes.contains(offset))
+                            .collect();
+                        for offset in written {
+                            state.simple_regs.insert(offset, None);
+                        }
+                    }
                 }
             }
             if let Some(func) = func {
                 let known = func.has_cc && func.has_proto();
-                if known {
-                    self.handle_function(py, &mut state, addr)?;
-                } else if self.track_arg_passthru {
+                // Inside a walked target, a callee's prototype is used only when it is trusted and not a guess; any
+                // other call or further tail jump only clobbers. The target's guess, which filters what the walk
+                // keeps, is often built from that same callee, so it would not catch a callee guess that is too wide.
+                let consume = walk.is_none() || (func.proto_trusted && !func.proto_guessed);
+                if consume && known {
+                    // the target's call sites are not ours, and the callee's arguments count only where the target's
+                    // own guessed arguments cover them
+                    self.handle_function(py, &mut state, addr, walk.is_none())?;
+                    if let Some(w) = &walk {
+                        w.keep_argument_reads(&mut state);
+                    }
+                } else if walk.is_none() && self.track_arg_passthru {
                     let mut offsets: Vec<i128> = state
                         .simple_stack
                         .keys()
@@ -643,7 +800,7 @@ impl FactCollectorCore {
                             .insert(state.ins_addr, (addr, pushed_args));
                     }
                 }
-                if !known
+                if (!consume || !known)
                     && !func.is_syscall
                     && let Some(clobbers) = &config.default_cc_clobbers
                 {
@@ -659,7 +816,7 @@ impl FactCollectorCore {
                         if let Some(ret_offset) = config.ret_offset {
                             state.simple_regs.insert(ret_offset, None);
                         }
-                        queue.push_back((depth, state, retnode, None, false));
+                        queue.push_back((depth, state, retnode, None, false, walk));
                     }
                     _ => self.end_states.push(state),
                 }
@@ -672,11 +829,15 @@ impl FactCollectorCore {
                 config,
                 block: &block,
                 track_arg_uses: self.track_arg_uses,
-                bp_as_gpr: self.bp_as_gpr,
+                // a tail-jump target may use the frame pointer differently from us
+                bp_as_gpr: walk.as_ref().map_or(self.bp_as_gpr, |w| w.bp_as_gpr),
                 seen_reg_uses: &mut self.seen_reg_uses,
                 seen_reg_pushes: &mut self.seen_reg_pushes,
             }
             .process(&mut state);
+            if let Some(w) = &walk {
+                w.keep_argument_reads(&mut state);
+            }
             if block.jumpkind == JumpKind::Ret
                 && let Some(ret_offset) = config.ret_offset
             {
@@ -684,6 +845,8 @@ impl FactCollectorCore {
                     .push(state.simple_regs.get(&ret_offset).copied().flatten());
             }
 
+            let graph = walk.as_ref().map_or(own_graph.as_ref(), |w| &w.graph);
+            let walk_key = walk.as_ref().map(|w| w.addr);
             let mut next: Vec<(u32, Option<u32>, bool)> = Vec::new();
             let mut call_succ = None;
             let mut ret_succ = None;
@@ -694,12 +857,12 @@ impl FactCollectorCore {
                     let outside = graph.edge_is_outside(node, succ).unwrap_or(false);
                     match edge_kind {
                         Some(EdgeKind::FakeReturn) => {
-                            if !traversed.contains(&succ) {
+                            if !traversed.contains(&(walk_key, succ)) {
                                 ret_succ = Some(succ);
                             }
                         }
                         Some(EdgeKind::Transition) if !outside => {
-                            if !traversed.contains(&succ) {
+                            if !traversed.contains(&(walk_key, succ)) {
                                 next.push((succ, None, false));
                             }
                         }
@@ -727,7 +890,7 @@ impl FactCollectorCore {
                 } else {
                     state.as_ref().expect("the state is moved last").clone()
                 };
-                queue.push_back((depth + 1, succ_state, succ, retnode, is_tail));
+                queue.push_back((depth + 1, succ_state, succ, retnode, is_tail, walk.clone()));
             }
             if let Some(mut state) = state {
                 state.settle_call_ret(config.ret_offset, config.bytes);
