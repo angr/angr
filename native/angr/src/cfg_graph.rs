@@ -1822,6 +1822,34 @@ impl Store {
         Ok(out)
     }
 
+    /// `(seq, id, addr, size)` of every live node without a SimProcedure name, in insertion order. Segments are
+    /// read one after the other.
+    pub fn node_briefs(&mut self) -> SResult<Vec<(u32, u64, u64, i32)>> {
+        let mut out = Vec::with_capacity(self.n_live);
+        for slot in 0..self.slots.len() as u32 {
+            self.ensure(&[slot])?;
+            let base = self.base(slot);
+            let seg = self.seg(slot);
+            for n in seg.g.node_indices() {
+                if let Some(NodeRec::Live {
+                    addr_lo, size, seq, ..
+                }) = seg.g.node(n)
+                    && !seg.spnames.contains_key(&n)
+                {
+                    out.push((*seq, node_id(slot, n), base | *addr_lo as u64, *size));
+                }
+            }
+        }
+        out.sort_unstable_by_key(|r| r.0);
+        Ok(out)
+    }
+
+    /// The insertion number of a live node; numbers are never reused.
+    pub fn node_seq(&mut self, id: u64) -> SResult<u32> {
+        let (slot, local) = self.check_live_loaded(id)?;
+        Ok(self.seg(slot).live_fields(local).2)
+    }
+
     pub fn find_node(&mut self, addr: u64, size: i64) -> SResult<Option<u64>> {
         let Ok(size) = i32::try_from(size) else {
             return Ok(None);
