@@ -13,6 +13,8 @@ use pyo3::types::{PyBytes, PyDict, PyType};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
+use crate::cfg_scan::signed_distance;
+
 const FORMAT_VERSION: u8 = 2;
 
 /// Function graph edge attributes.
@@ -1740,7 +1742,7 @@ impl FunctionGraph {
                 let n_thumb = self.nodes[n as usize].thumb();
                 let n_delta = self.nodes[n as usize].delta;
                 let new_size =
-                    real(self.nodes[smallest as usize].addr) as i64 - real(n_addr) as i64;
+                    signed_distance(real(self.nodes[smallest as usize].addr), real(n_addr));
                 if new_size <= 0 {
                     continue;
                 }
@@ -1947,6 +1949,40 @@ mod tests {
         let e = back.slot(1, 2).unwrap().edge();
         assert_eq!(e.stmt_idx, Some(-2));
         assert_eq!(e.present, PRESENT_TYPE | PRESENT_STMT_IDX);
+    }
+
+    #[test]
+    fn normalize_splits_a_block_across_2_63() {
+        const BASE: u64 = (1 << 63) - 8;
+        let mut g = FunctionGraph::new(BASE);
+        let (big, _, _, _) = g.register_node(true, NodeKind::Block, BASE, 0x10, false, 0);
+        let (small, _, _, _) = g.register_node(true, NodeKind::Block, BASE + 8, 8, false, 0);
+        let (tail, _, _, _) = g.register_node(true, NodeKind::Block, BASE + 0x10, 4, false, 0);
+        for src in [big, small] {
+            g.add_edge(
+                src,
+                tail,
+                EdgeKind::Transition,
+                PRESENT_TYPE | PRESENT_INS_ADDR,
+                false,
+                Some(BASE + 0xe),
+                None,
+                false,
+            )
+            .unwrap();
+        }
+        Python::initialize();
+        Python::attach(|py| {
+            let branch_ins_addr = py
+                .eval(c"lambda addr, size: addr + size - 2", None, None)
+                .unwrap();
+            g.normalize(false, &branch_ins_addr).unwrap();
+        });
+        assert_eq!(g.block_size(BASE), Some(8));
+        assert_eq!(g.block_size(BASE + 8), Some(8));
+        let head = g.block_node_at(BASE).unwrap();
+        assert_ne!(head, big);
+        assert!(g.find_edge(head, small).is_some());
     }
 
     #[test]

@@ -32,7 +32,7 @@ use crate::cfg_jobs::{
     FuncEdge, JK_BORING, JK_CALL, JK_EXCEPTION, JK_FAKERET, JK_RET, JobRec, JobType, NodeRef,
     ScanState, SrcNode, cpython_set_order, jk_from_vex, jk_intern, jk_name, py_hash_u64,
 };
-use crate::cfg_scan::{BackendKind, LinearSweep, LoaderSnapshot, addr_in_regions};
+use crate::cfg_scan::{BackendKind, LinearSweep, LoaderSnapshot, addr_in_regions, signed_distance};
 use crate::function_graph::NodeKind;
 use crate::ijr::chain::{ResolverChain, TimelessScan};
 use crate::memory_data::{InsnDataMap, MemoryDataStore};
@@ -594,7 +594,8 @@ impl BlockScanner {
                 next_func_adj = 15;
             }
             let nfa_real = if is_arm { nfa & !1 } else { nfa };
-            let distance_to_func = (nfa_real + next_func_adj) as i64 - real_addr as i64;
+            let distance_to_func =
+                signed_distance(nfa_real, real_addr).saturating_add(next_func_adj as i64);
             if distance_to_func != 0 {
                 distance = distance.min(distance_to_func);
             }
@@ -619,7 +620,7 @@ impl BlockScanner {
             seg.next_pos_with_sort_not_in(addr, sorts, Some(distance as u64))
         };
         if let Some(nc) = next_noncode {
-            distance = distance.min(nc as i64 - real_addr as i64);
+            distance = distance.min(signed_distance(nc, real_addr));
         }
 
         if let Some(arm) = &ctx.arm {
