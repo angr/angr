@@ -214,33 +214,220 @@ fn cg_node(n: &Bound<'_, PyAny>) -> Option<u64> {
     }
 }
 
-/// A networkx MultiDiGraph of function addresses whose edges have at most a `type`; insertion orders are kept.
-/// The key of an edge is its position among the edges of the same node pair.
-#[pyclass(module = "angr.rustylib.recovery_functions")]
-#[derive(Clone, Default)]
-pub struct CallGraph {
-    pub(crate) succ: OrderedMap<u64, OrderedMap<u64, Vec<u8>>>,
-    pub(crate) pred: OrderedMap<u64, OrderedMap<u64, ()>>,
+/// The number of neighbors from which a callgraph node keeps its neighbors in a hash-indexed map. A node with
+/// fewer neighbors scans a vector. This is a tuning value.
+const CG_HUB_MIN_LEN: usize = 32;
+
+/// The types of the edges of one node pair, in insertion order.
+#[derive(Clone)]
+enum EdgeTypes {
+    Inline {
+        len: u8,
+        types: [u8; 14],
+    },
+    #[expect(clippy::box_collection, reason = "the box keeps EdgeTypes at 16 bytes")]
+    Heap(Box<Vec<u8>>),
 }
 
-impl CallGraph {
-    fn edges_of(&self, u: u64, out: &mut Vec<(u64, u64, u8)>) {
-        if let Some(m) = self.succ.get(&u) {
-            for (v, types) in m.iter() {
-                for &t in types {
-                    out.push((u, *v, t));
+impl Default for EdgeTypes {
+    fn default() -> Self {
+        EdgeTypes::Inline {
+            len: 0,
+            types: [0; 14],
+        }
+    }
+}
+
+impl EdgeTypes {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            EdgeTypes::Inline { len, types } => &types[..*len as usize],
+            EdgeTypes::Heap(types) => types,
+        }
+    }
+
+    fn push(&mut self, ty: u8) {
+        match self {
+            EdgeTypes::Inline { len, types } => {
+                if (*len as usize) < types.len() {
+                    types[*len as usize] = ty;
+                    *len += 1;
+                } else {
+                    let mut heap = types.to_vec();
+                    heap.push(ty);
+                    *self = EdgeTypes::Heap(Box::new(heap));
+                }
+            }
+            EdgeTypes::Heap(types) => types.push(ty),
+        }
+    }
+
+    fn pop(&mut self) {
+        match self {
+            EdgeTypes::Inline { len, .. } => *len = len.saturating_sub(1),
+            EdgeTypes::Heap(types) => {
+                types.pop();
+            }
+        }
+    }
+}
+
+/// The neighbors of a callgraph node on one side, in insertion order, each with a value.
+#[derive(Clone)]
+enum Adjacency<V> {
+    Small(Vec<(u64, V)>),
+    Hub(Box<OrderedMap<u64, V>>),
+}
+
+impl<V> Default for Adjacency<V> {
+    fn default() -> Self {
+        Adjacency::Small(Vec::new())
+    }
+}
+
+impl<V: Default> Adjacency<V> {
+    fn len(&self) -> usize {
+        match self {
+            Adjacency::Small(items) => items.len(),
+            Adjacency::Hub(map) => map.len(),
+        }
+    }
+
+    fn get(&self, n: u64) -> Option<&V> {
+        match self {
+            Adjacency::Small(items) => items.iter().find(|(k, _)| *k == n).map(|(_, v)| v),
+            Adjacency::Hub(map) => map.get(&n),
+        }
+    }
+
+    fn get_mut(&mut self, n: u64) -> Option<&mut V> {
+        match self {
+            Adjacency::Small(items) => items.iter_mut().find(|(k, _)| *k == n).map(|(_, v)| v),
+            Adjacency::Hub(map) => map.get_mut(&n),
+        }
+    }
+
+    fn contains(&self, n: u64) -> bool {
+        self.get(n).is_some()
+    }
+
+    /// The value of `n`. A missing neighbor is added at the end with the default value first.
+    fn get_or_insert_default(&mut self, n: u64) -> &mut V {
+        if let Adjacency::Small(items) = self
+            && items.len() >= CG_HUB_MIN_LEN
+        {
+            let mut map = OrderedMap::new();
+            for (k, v) in std::mem::take(items) {
+                map.insert(k, v);
+            }
+            *self = Adjacency::Hub(Box::new(map));
+        }
+        match self {
+            Adjacency::Small(items) => {
+                let i = match items.iter().position(|(k, _)| *k == n) {
+                    Some(i) => i,
+                    None => {
+                        if items.len() == items.capacity() && items.len() < 4 {
+                            items.reserve_exact(1);
+                        }
+                        items.push((n, V::default()));
+                        items.len() - 1
+                    }
+                };
+                &mut items[i].1
+            }
+            Adjacency::Hub(map) => map.get_or_insert_default(n),
+        }
+    }
+
+    /// Removes `n` and keeps the order of the remaining neighbors.
+    fn shift_remove(&mut self, n: u64) -> Option<V> {
+        match self {
+            Adjacency::Small(items) => {
+                let i = items.iter().position(|(k, _)| *k == n)?;
+                Some(items.remove(i).1)
+            }
+            Adjacency::Hub(map) => map.shift_remove(&n),
+        }
+    }
+
+    fn for_each(&self, mut f: impl FnMut(u64, &V)) {
+        match self {
+            Adjacency::Small(items) => {
+                for (k, v) in items {
+                    f(*k, v);
+                }
+            }
+            Adjacency::Hub(map) => {
+                for (k, v) in map.iter() {
+                    f(*k, v);
                 }
             }
         }
     }
 
-    fn edges_to(&self, v: u64, out: &mut Vec<(u64, u64, u8)>) {
-        if let Some(m) = self.pred.get(&v) {
-            for u in m.keys() {
-                for &t in &self.succ[u][&v] {
-                    out.push((*u, v, t));
+    fn keys(&self) -> Vec<u64> {
+        let mut keys = Vec::with_capacity(self.len());
+        self.for_each(|k, _| keys.push(k));
+        keys
+    }
+
+    fn shrink(&mut self) {
+        match self {
+            Adjacency::Small(items) => items.shrink_to_fit(),
+            Adjacency::Hub(map) => map.shrink_to_fit(),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct CallGraphNode {
+    succ: Adjacency<EdgeTypes>,
+    pred: Adjacency<()>,
+}
+
+/// A networkx MultiDiGraph of function addresses whose edges have at most a `type`; insertion orders are kept.
+/// The key of an edge is its position among the edges of the same node pair.
+#[pyclass(module = "angr.rustylib.recovery_functions")]
+#[derive(Clone, Default)]
+pub struct CallGraph {
+    nodes: OrderedMap<u64, CallGraphNode>,
+}
+
+impl CallGraph {
+    fn edges_of(&self, u: u64, out: &mut Vec<(u64, u64, u8)>) {
+        if let Some(node) = self.nodes.get(&u) {
+            node.succ.for_each(|v, types| {
+                for &t in types.as_slice() {
+                    out.push((u, v, t));
                 }
-            }
+            });
+        }
+    }
+
+    fn edges_to(&self, v: u64, out: &mut Vec<(u64, u64, u8)>) {
+        if let Some(node) = self.nodes.get(&v) {
+            node.pred.for_each(|u, _| {
+                for &t in self.types_of(u, v) {
+                    out.push((u, v, t));
+                }
+            });
+        }
+    }
+
+    fn types_of(&self, u: u64, v: u64) -> &[u8] {
+        self.nodes
+            .get(&u)
+            .and_then(|node| node.succ.get(v))
+            .map_or(&[], EdgeTypes::as_slice)
+    }
+
+    /// Give back the unused capacity of the tables.
+    pub fn shrink(&mut self) {
+        self.nodes.shrink_to_fit();
+        for node in self.nodes.values_mut() {
+            node.succ.shrink();
+            node.pred.shrink();
         }
     }
 
@@ -277,7 +464,7 @@ impl CallGraph {
                 if !cg.contains(v) || keyed.is_empty() {
                     return Ok(None);
                 }
-                let mut types = Vec::with_capacity(keyed.len());
+                let mut types = EdgeTypes::default();
                 for (i, (key, data)) in keyed.iter().enumerate() {
                     if cg_node(&key) != Some(i as u64) {
                         return Ok(None);
@@ -301,7 +488,7 @@ impl CallGraph {
                     };
                     types.push(ty);
                 }
-                cg.succ.get_mut(&u).unwrap().insert(v, types);
+                *cg.nodes.get_mut(&u).unwrap().succ.get_or_insert_default(v) = types;
             }
         }
         for (v, nbrs) in pred_d.iter() {
@@ -318,7 +505,7 @@ impl CallGraph {
                 if !cg.has_edge(u, v) {
                     return Ok(None);
                 }
-                cg.pred.get_mut(&v).unwrap().insert(u, ());
+                cg.nodes.get_mut(&v).unwrap().pred.get_or_insert_default(u);
             }
         }
         Ok(Some(cg))
@@ -349,12 +536,11 @@ impl CallGraph {
     }
 
     pub fn add_node(&mut self, n: u64) {
-        self.succ.get_or_insert_default(n);
-        self.pred.get_or_insert_default(n);
+        self.nodes.get_or_insert_default(n);
     }
 
     pub fn contains(&self, n: u64) -> bool {
-        self.succ.contains_key(&n)
+        self.nodes.contains_key(&n)
     }
 
     /// Adds the edge unless an edge of the same type exists (what `FunctionManager._add_*` check first).
@@ -362,12 +548,21 @@ impl CallGraph {
     pub fn add_edge(&mut self, u: u64, v: u64, ty: u8) -> bool {
         self.add_node(u);
         self.add_node(v);
-        let types = self.succ.get_mut(&u).unwrap().get_or_insert_default(v);
-        if types.contains(&ty) {
+        let types = self
+            .nodes
+            .get_mut(&u)
+            .unwrap()
+            .succ
+            .get_or_insert_default(v);
+        if types.as_slice().contains(&ty) {
             return false;
         }
         types.push(ty);
-        self.pred.get_mut(&v).unwrap().get_or_insert_default(u);
+        self.nodes
+            .get_mut(&v)
+            .unwrap()
+            .pred
+            .get_or_insert_default(u);
         true
     }
 
@@ -381,100 +576,106 @@ impl CallGraph {
         }
         self.add_node(u);
         self.add_node(v);
-        let types = self.succ.get_mut(&u).unwrap().get_or_insert_default(v);
+        let types = self
+            .nodes
+            .get_mut(&u)
+            .unwrap()
+            .succ
+            .get_or_insert_default(v);
         types.push(ty);
-        let key = types.len() - 1;
-        self.pred.get_mut(&v).unwrap().get_or_insert_default(u);
+        let key = types.as_slice().len() - 1;
+        self.nodes
+            .get_mut(&v)
+            .unwrap()
+            .pred
+            .get_or_insert_default(u);
         Ok(key)
     }
 
     /// networkx `remove_edge(u, v)`: removes the edge that was added last between the two nodes.
     pub fn remove_edge(&mut self, u: u64, v: u64) -> bool {
-        let Some(types) = self.succ.get_mut(&u).and_then(|m| m.get_mut(&v)) else {
+        let Some(succ) = self.nodes.get_mut(&u).map(|node| &mut node.succ) else {
+            return false;
+        };
+        let Some(types) = succ.get_mut(v) else {
             return false;
         };
         types.pop();
-        if types.is_empty() {
-            self.succ.get_mut(&u).unwrap().shift_remove(&v);
-            self.pred.get_mut(&v).unwrap().shift_remove(&u);
+        if types.as_slice().is_empty() {
+            succ.shift_remove(v);
+            self.nodes.get_mut(&v).unwrap().pred.shift_remove(u);
         }
         true
     }
 
     pub fn remove_node(&mut self, n: u64) -> bool {
-        let Some(succs) = self.succ.shift_remove(&n) else {
+        let Some(node) = self.nodes.shift_remove(&n) else {
             return false;
         };
-        for v in succs.keys() {
-            if let Some(p) = self.pred.get_mut(v) {
-                p.shift_remove(&n);
+        node.succ.for_each(|v, _| {
+            if let Some(other) = self.nodes.get_mut(&v) {
+                other.pred.shift_remove(n);
             }
-        }
-        if let Some(preds) = self.pred.shift_remove(&n) {
-            for u in preds.keys() {
-                if let Some(s) = self.succ.get_mut(u) {
-                    s.shift_remove(&n);
-                }
+        });
+        node.pred.for_each(|u, _| {
+            if let Some(other) = self.nodes.get_mut(&u) {
+                other.succ.shift_remove(n);
             }
-        }
+        });
         true
     }
 
     pub fn nodes(&self) -> Vec<u64> {
-        self.succ.keys().copied().collect()
+        self.nodes.keys().copied().collect()
     }
 
     pub fn number_of_nodes(&self) -> usize {
-        self.succ.len()
+        self.nodes.len()
     }
 
     pub fn number_of_edges(&self) -> usize {
-        self.succ
-            .values()
-            .map(|m| m.values().map(Vec::len).sum::<usize>())
-            .sum()
+        let mut count = 0;
+        for node in self.nodes.values() {
+            node.succ
+                .for_each(|_, types| count += types.as_slice().len());
+        }
+        count
     }
 
     pub fn predecessors(&self, n: u64) -> PyResult<Vec<u64>> {
-        Ok(self
-            .pred
-            .get(&n)
-            .ok_or_else(|| missing(n))?
-            .keys()
-            .copied()
-            .collect())
+        Ok(self.nodes.get(&n).ok_or_else(|| missing(n))?.pred.keys())
     }
 
     pub fn successors(&self, n: u64) -> PyResult<Vec<u64>> {
-        Ok(self
-            .succ
-            .get(&n)
-            .ok_or_else(|| missing(n))?
-            .keys()
-            .copied()
-            .collect())
+        Ok(self.nodes.get(&n).ok_or_else(|| missing(n))?.succ.keys())
     }
 
     /// The successors of every node, in node order.
     pub fn successor_lists(&self) -> Vec<(u64, Vec<u64>)> {
-        self.succ
+        self.nodes
             .iter()
-            .map(|(u, m)| (*u, m.keys().copied().collect()))
+            .map(|(u, node)| (*u, node.succ.keys()))
             .collect()
     }
 
     pub fn in_degree(&self, n: u64) -> PyResult<usize> {
-        let preds = self.pred.get(&n).ok_or_else(|| missing(n))?;
-        Ok(preds.keys().map(|u| self.succ[u][&n].len()).sum())
+        let node = self.nodes.get(&n).ok_or_else(|| missing(n))?;
+        let mut degree = 0;
+        node.pred
+            .for_each(|u, _| degree += self.types_of(u, n).len());
+        Ok(degree)
     }
 
     pub fn out_degree(&self, n: u64) -> PyResult<usize> {
-        let succs = self.succ.get(&n).ok_or_else(|| missing(n))?;
-        Ok(succs.values().map(Vec::len).sum())
+        let node = self.nodes.get(&n).ok_or_else(|| missing(n))?;
+        let mut degree = 0;
+        node.succ
+            .for_each(|_, types| degree += types.as_slice().len());
+        Ok(degree)
     }
 
     pub fn has_edge(&self, u: u64, v: u64) -> bool {
-        self.succ.get(&u).is_some_and(|m| m.contains_key(&v))
+        self.nodes.get(&u).is_some_and(|node| node.succ.contains(v))
     }
 
     /// `(u, v, type)` of every out-edge of `n`, or of every edge when `n` is None.
@@ -489,7 +690,7 @@ impl CallGraph {
                 self.edges_of(u, &mut out);
             }
             None => {
-                for &u in self.succ.keys() {
+                for &u in self.nodes.keys() {
                     self.edges_of(u, &mut out);
                 }
             }
@@ -509,7 +710,7 @@ impl CallGraph {
                 self.edges_to(v, &mut out);
             }
             None => {
-                for &v in self.pred.keys() {
+                for &v in self.nodes.keys() {
                     self.edges_to(v, &mut out);
                 }
             }
@@ -519,11 +720,7 @@ impl CallGraph {
 
     /// The edge types of (u, v) in insertion order.
     pub fn edge_types(&self, u: u64, v: u64) -> Vec<u8> {
-        self.succ
-            .get(&u)
-            .and_then(|m| m.get(&v))
-            .cloned()
-            .unwrap_or_default()
+        self.types_of(u, v).to_vec()
     }
 
     /// Fills an empty networkx MultiDiGraph with this graph, with the same node, adjacency and key orders.
@@ -536,7 +733,7 @@ impl CallGraph {
         }
         let mut succ_of: FxHashMap<u64, Bound<'_, PyDict>> = FxHashMap::default();
         let mut pred_of: FxHashMap<u64, Bound<'_, PyDict>> = FxHashMap::default();
-        for n in self.succ.keys() {
+        for n in self.nodes.keys() {
             node_d.set_item(n, PyDict::new(py))?;
             let s = PyDict::new(py);
             let p = PyDict::new(py);
@@ -546,10 +743,10 @@ impl CallGraph {
             pred_of.insert(*n, p);
         }
         let mut keydicts: FxHashMap<(u64, u64), Bound<'_, PyDict>> = FxHashMap::default();
-        for (u, m) in self.succ.iter() {
-            for (v, types) in m.iter() {
+        for (u, node) in self.nodes.iter() {
+            for v in node.succ.keys() {
                 let keydict = PyDict::new(py);
-                for (i, &t) in types.iter().enumerate() {
+                for (i, &t) in self.types_of(*u, v).iter().enumerate() {
                     let data = PyDict::new(py);
                     if let Some(name) = cg_type_name(t) {
                         data.set_item("type", name)?;
@@ -557,12 +754,12 @@ impl CallGraph {
                     keydict.set_item(i, data)?;
                 }
                 succ_of[u].set_item(v, &keydict)?;
-                keydicts.insert((*u, *v), keydict);
+                keydicts.insert((*u, v), keydict);
             }
         }
-        for (v, m) in self.pred.iter() {
-            for u in m.keys() {
-                pred_of[v].set_item(u, &keydicts[&(*u, *v)])?;
+        for (v, node) in self.nodes.iter() {
+            for u in node.pred.keys() {
+                pred_of[v].set_item(u, &keydicts[&(u, *v)])?;
             }
         }
         Ok(())
@@ -1754,10 +1951,222 @@ mod tests {
         assert!(!cg.add_edge(1, 2, CG_CALL));
         assert!(cg.add_edge(1, 2, CG_FAKERET));
         assert!(cg.add_edge(3, 2, CG_CALL));
-        assert_eq!(cg.pred[&2].keys().copied().collect::<Vec<_>>(), vec![1, 3]);
+        assert_eq!(cg.predecessors(2).unwrap(), vec![1, 3]);
         assert_eq!(cg.number_of_edges(), 3);
         assert!(cg.remove_node(1));
-        assert_eq!(cg.pred[&2].keys().copied().collect::<Vec<_>>(), vec![3]);
+        assert_eq!(cg.predecessors(2).unwrap(), vec![3]);
         assert!(!cg.contains(1));
+    }
+
+    /// The callgraph layout before the compact one: two insertion-ordered maps of insertion-ordered maps.
+    #[derive(Default)]
+    struct ReferenceCallGraph {
+        succ: OrderedMap<u64, OrderedMap<u64, Vec<u8>>>,
+        pred: OrderedMap<u64, OrderedMap<u64, ()>>,
+    }
+
+    impl ReferenceCallGraph {
+        fn add_node(&mut self, n: u64) {
+            self.succ.get_or_insert_default(n);
+            self.pred.get_or_insert_default(n);
+        }
+
+        fn add_edge(&mut self, u: u64, v: u64, ty: u8) -> bool {
+            self.add_node(u);
+            self.add_node(v);
+            let types = self.succ.get_mut(&u).unwrap().get_or_insert_default(v);
+            if types.contains(&ty) {
+                return false;
+            }
+            types.push(ty);
+            self.pred.get_mut(&v).unwrap().get_or_insert_default(u);
+            true
+        }
+
+        fn push_edge(&mut self, u: u64, v: u64, ty: u8) -> usize {
+            self.add_node(u);
+            self.add_node(v);
+            let types = self.succ.get_mut(&u).unwrap().get_or_insert_default(v);
+            types.push(ty);
+            let key = types.len() - 1;
+            self.pred.get_mut(&v).unwrap().get_or_insert_default(u);
+            key
+        }
+
+        fn remove_edge(&mut self, u: u64, v: u64) -> bool {
+            let Some(types) = self.succ.get_mut(&u).and_then(|m| m.get_mut(&v)) else {
+                return false;
+            };
+            types.pop();
+            if types.is_empty() {
+                self.succ.get_mut(&u).unwrap().shift_remove(&v);
+                self.pred.get_mut(&v).unwrap().shift_remove(&u);
+            }
+            true
+        }
+
+        fn remove_node(&mut self, n: u64) -> bool {
+            let Some(succs) = self.succ.shift_remove(&n) else {
+                return false;
+            };
+            for v in succs.keys() {
+                if let Some(p) = self.pred.get_mut(v) {
+                    p.shift_remove(&n);
+                }
+            }
+            if let Some(preds) = self.pred.shift_remove(&n) {
+                for u in preds.keys() {
+                    if let Some(s) = self.succ.get_mut(u) {
+                        s.shift_remove(&n);
+                    }
+                }
+            }
+            true
+        }
+
+        fn out_edges(&self, u: u64) -> Vec<(u64, u64, u8)> {
+            let mut out = Vec::new();
+            for (v, types) in self.succ[&u].iter() {
+                out.extend(types.iter().map(|&t| (u, *v, t)));
+            }
+            out
+        }
+
+        fn in_edges(&self, v: u64) -> Vec<(u64, u64, u8)> {
+            let mut out = Vec::new();
+            for u in self.pred[&v].keys() {
+                out.extend(self.succ[u][&v].iter().map(|&t| (*u, v, t)));
+            }
+            out
+        }
+    }
+
+    fn assert_same_callgraph(cg: &CallGraph, reference: &ReferenceCallGraph, node_count: u64) {
+        let nodes: Vec<u64> = reference.succ.keys().copied().collect();
+        assert_eq!(cg.nodes(), nodes);
+        assert_eq!(nodes, reference.pred.keys().copied().collect::<Vec<_>>());
+        assert_eq!(cg.number_of_nodes(), nodes.len());
+        let mut all_out = Vec::new();
+        let mut all_in = Vec::new();
+        let mut succ_lists = Vec::new();
+        for &n in &nodes {
+            let succs: Vec<u64> = reference.succ[&n].keys().copied().collect();
+            let preds: Vec<u64> = reference.pred[&n].keys().copied().collect();
+            assert_eq!(cg.successors(n).unwrap(), succs);
+            assert_eq!(cg.predecessors(n).unwrap(), preds);
+            let out_edges = reference.out_edges(n);
+            let in_edges = reference.in_edges(n);
+            assert_eq!(cg.out_edges(Some(n)).unwrap(), out_edges);
+            assert_eq!(cg.in_edges(Some(n)).unwrap(), in_edges);
+            assert_eq!(cg.out_degree(n).unwrap(), out_edges.len());
+            assert_eq!(cg.in_degree(n).unwrap(), in_edges.len());
+            for v in 0..node_count {
+                let types = reference.succ[&n].get(&v).cloned().unwrap_or_default();
+                assert_eq!(cg.has_edge(n, v), reference.succ[&n].contains_key(&v));
+                assert_eq!(cg.edge_types(n, v), types);
+            }
+            all_out.extend(out_edges);
+            all_in.extend(in_edges);
+            succ_lists.push((n, succs));
+        }
+        assert_eq!(cg.out_edges(None).unwrap(), all_out);
+        assert_eq!(cg.in_edges(None).unwrap(), all_in);
+        assert_eq!(cg.number_of_edges(), all_out.len());
+        assert_eq!(cg.successor_lists(), succ_lists);
+        for n in node_count..node_count + 3 {
+            assert!(!cg.contains(n));
+            assert!(!cg.has_edge(n, 0));
+            assert!(cg.edge_types(n, 0).is_empty());
+        }
+    }
+
+    /// Replays random mutations on the compact callgraph and on the layout before it. The hub ratio makes some
+    /// nodes cross `CG_HUB_MIN_LEN` neighbors on both sides, and removals bring them below it again.
+    #[test]
+    fn callgraph_answers_like_the_ordered_map_layout() {
+        for (seed, node_count, hubs, op_count) in [
+            (1u64, 12u64, 0u64, 400usize),
+            (2, 90, 3, 6000),
+            (3, 150, 2, 9000),
+            (4, 60, 6, 5000),
+        ] {
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut next = |bound: u64| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 11) % bound
+            };
+            let mut cg = CallGraph::default();
+            let mut reference = ReferenceCallGraph::default();
+            let mut hub_succ = false;
+            let mut hub_pred = false;
+            for step in 0..op_count {
+                let mut u = next(node_count);
+                let mut v = next(node_count);
+                // a few nodes take part in most edges
+                if hubs > 0 && next(2) == 0 {
+                    u = next(hubs);
+                }
+                if hubs > 0 && next(2) == 0 {
+                    v = next(hubs);
+                }
+                let ty = next(5) as u8;
+                match next(100) {
+                    0..5 => {
+                        cg.add_node(u);
+                        reference.add_node(u);
+                    }
+                    5..55 => assert_eq!(cg.add_edge(u, v, ty), reference.add_edge(u, v, ty)),
+                    55..70 => {
+                        assert_eq!(
+                            cg.push_edge(u, v, ty).unwrap(),
+                            reference.push_edge(u, v, ty)
+                        )
+                    }
+                    70..92 => assert_eq!(cg.remove_edge(u, v), reference.remove_edge(u, v)),
+                    92..97 => {
+                        // twenty parallel edges do not fit the inline edge types
+                        for _ in 0..20 {
+                            assert_eq!(
+                                cg.push_edge(u, v, ty).unwrap(),
+                                reference.push_edge(u, v, ty)
+                            );
+                        }
+                    }
+                    _ => {
+                        let n = next(node_count);
+                        assert_eq!(cg.remove_node(n), reference.remove_node(n));
+                    }
+                }
+                if step % 500 == 499 {
+                    for node in cg.nodes.values() {
+                        hub_succ |= matches!(node.succ, Adjacency::Hub(_));
+                        hub_pred |= matches!(node.pred, Adjacency::Hub(_));
+                    }
+                    let copy = cg.copy();
+                    cg.shrink();
+                    assert_same_callgraph(&cg, &reference, node_count);
+                    assert_same_callgraph(&copy, &reference, node_count);
+                }
+            }
+            assert_same_callgraph(&cg, &reference, node_count);
+            assert_eq!(hub_succ && hub_pred, hubs > 0);
+        }
+    }
+
+    #[test]
+    fn callgraph_edge_types_are_small() {
+        assert_eq!(std::mem::size_of::<EdgeTypes>(), 16);
+        let mut types = EdgeTypes::default();
+        for i in 0..40u8 {
+            types.push(i % 5);
+            assert_eq!(types.as_slice().len(), i as usize + 1);
+        }
+        for i in (0..40usize).rev() {
+            assert_eq!(types.as_slice()[i], (i % 5) as u8);
+            types.pop();
+        }
+        assert!(types.as_slice().is_empty());
     }
 }
