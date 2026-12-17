@@ -833,6 +833,18 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         assert cca.prototype is not None
         assert all(isinstance(a, SimTypeFloat) for a in cca.prototype.args)
 
+    def test_amd64_scalar_sqrt_into_unwritten_register_is_not_an_arg(self):
+        """sqrtss xmm2, xmm1 writes only the low lane of xmm2 and keeps its upper lanes, so VEX reads xmm2 whole
+        (SetV128lo32(GET:V128(xmm2), ...)). __asinf_finite takes one float; keeping the upper lanes of xmm2 is not a
+        read of a second argument."""
+        binary = os.path.join(test_location, "x86_64", "libm.so.6")
+        project = angr.Project(binary, auto_load_libs=False)
+        cfg = project.analyses.CFGFast(normalize=True)
+
+        for name in ("__asinf_finite", "__acosf_finite"):
+            facts = project.analyses.FunctionFactCollector(cfg.kb.functions[name])
+            assert [(a.reg_name, a.size) for a in facts.input_args] == [("xmm0", 4)], name
+
     def test_amd64_movmsk_lane_reads_are_one_arg(self):
         """movmskps/movmskpd read xmm0 as GET:I32 lanes at +0/+4/+8/+12; the upper lanes are not extra arguments."""
         binary = os.path.join(test_location, "decompiler_fp", "sse_movmsk_amd64.o")

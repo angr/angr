@@ -6,7 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::ailment::vex_ffi::{self, JumpKind};
 
 use super::FactCollectorConfig;
-use super::vex::{ConstVal, DirtyHelper, Expr, ExprId, OpPrefix, Stmt, VexBlock};
+use super::vex::{ConstVal, DirtyHelper, ExactOp, Expr, ExprId, OpPrefix, Stmt, VexBlock};
 
 pub const KIND_SP: u8 = 0;
 pub const KIND_REG: u8 = 1;
@@ -491,6 +491,9 @@ impl Engine<'_> {
                 None
             }
             Expr::Binop { op, args } => {
+                if matches!(op.exact, ExactOp::SetV128lo32 | ExactOp::SetV128lo64) {
+                    self.undo_kept_upper_lanes_read(state, args[0]);
+                }
                 self.record_scalar_in_vector_lanes(state, op.lane_bits, args);
                 if op.prefix == OpPrefix::Other {
                     return None;
@@ -539,6 +542,27 @@ impl Engine<'_> {
             | Expr::Ite { .. }
             | Expr::CCall { .. }
             | Expr::Opaque => None,
+        }
+    }
+
+    /// `SetV128lo64(GET:V128(xmm4), x)` replaces the low lane of xmm4 and keeps its upper lanes, which is how VEX
+    /// lifts a scalar SSE instruction such as `sqrtsd xmm4, xmm1` that writes only the low lane of its destination.
+    /// A scalar argument in xmm4 lives in the low lane, so when the block uses the entry value of xmm4 nowhere else,
+    /// the instruction does not read an argument and we revert the read.
+    fn undo_kept_upper_lanes_read(&self, state: &mut State, kept: ExprId) {
+        let Expr::RdTmp(tmp) = self.block.expr(kept) else {
+            return;
+        };
+        let Some(reg) = self.is_fp_arg_reg_value(state.tmps.get(tmp).copied().flatten()) else {
+            return;
+        };
+        let read_whole_reg = self.block.stmts.iter().any(|stmt| {
+            matches!(stmt, Stmt::WrTmp { tmp: t, data } if t == tmp
+                && matches!(self.block.expr(*data), Expr::Get { offset, .. } if *offset == reg)
+                && self.size_of(*data) == 16)
+        });
+        if read_whole_reg && self.block.tmp_uses(*tmp) == 1 {
+            state.register_read_undo(reg);
         }
     }
 

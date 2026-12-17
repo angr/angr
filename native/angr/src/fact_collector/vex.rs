@@ -44,6 +44,8 @@ pub enum ExactOp {
     Xor64,
     S32to64,
     U32to64,
+    SetV128lo32,
+    SetV128lo64,
     Other,
 }
 
@@ -78,6 +80,8 @@ fn classify_op(name: &str, result_ty: u32) -> OpInfo {
         "Iop_Xor64" => ExactOp::Xor64,
         "Iop_32Sto64" => ExactOp::S32to64,
         "Iop_32Uto64" => ExactOp::U32to64,
+        "Iop_SetV128lo32" => ExactOp::SetV128lo32,
+        "Iop_SetV128lo64" => ExactOp::SetV128lo64,
         _ => ExactOp::Other,
     };
     let lane_bits = SCALAR_IN_VECTOR
@@ -304,6 +308,22 @@ impl VexBlock {
             self.children(id, &mut stack);
         }
         false
+    }
+
+    /// How many times the block reads temporary `tmp`.
+    pub fn tmp_uses(&self, tmp: u32) -> usize {
+        let mut uses = 0;
+        let mut stack = Vec::new();
+        for stmt in &self.stmts {
+            self.stmt_roots(stmt, &mut stack);
+            while let Some(id) = stack.pop() {
+                if matches!(self.expr(id), Expr::RdTmp(t) if *t == tmp) {
+                    uses += 1;
+                }
+                self.children(id, &mut stack);
+            }
+        }
+        uses
     }
 
     /// The address of the last instruction in this block.
