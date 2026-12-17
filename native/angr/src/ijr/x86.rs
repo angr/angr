@@ -40,9 +40,7 @@ fn decode_x86_abs_operand(bytes: &[u8]) -> Option<Option<u64>> {
         if bytes.len() != i + 6 {
             return None;
         }
-        let disp = u32::from_le_bytes(bytes[i + 2..i + 6].try_into().ok()?);
-        // capstone sign-extends disp; the slot read uses its value as an address
-        let disp = disp as i32 as i64 as u64;
+        let disp = u32::from_le_bytes(bytes[i + 2..i + 6].try_into().ok()?) as u64;
         return Some((disp != 0).then_some(disp));
     }
     let sib = rm == 4;
@@ -298,6 +296,11 @@ mod tests {
         assert_eq!(
             decode_x86_abs_operand(&[0xff, 0x25, 0, 0, 0, 0]),
             Some(None)
+        );
+        // a slot at or above 2^31 is not sign-extended
+        assert_eq!(
+            decode_x86_abs_operand(&[0xff, 0x15, 0x10, 0x20, 0x40, 0x80]),
+            Some(Some(0x8040_2010))
         );
         assert_eq!(decode_x86_abs_operand(&[0xff, 0xd0]), Some(None));
         assert_eq!(decode_x86_abs_operand(&[0xff, 0x50, 0x08]), Some(None));
