@@ -260,9 +260,10 @@ pub(crate) fn walk_stmt(
         }
         StmtInner::Return { ret_exprs } => ret_exprs.iter().any(|e| walk_expr(e, f)),
         StmtInner::DirtyStatement { dirty } => walk_expr(dirty, f),
-        StmtInner::Label { .. }
-        | StmtInner::NoOp
-        | StmtInner::IncompleteSwitchCaseHeadStatement { .. } => false,
+        StmtInner::IncompleteSwitchCaseHeadStatement {
+            switch_variable, ..
+        } => walk_expr(switch_variable, f),
+        StmtInner::Label { .. } | StmtInner::NoOp => false,
     }
 }
 

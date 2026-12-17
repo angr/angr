@@ -68,6 +68,7 @@ _DEFAULT_STMT_HANDLER_TYPES = {
     Jump,
     Return,
     DirtyStatement,
+    IncompleteSwitchCaseHeadStatement,
 }
 
 _DEFAULT_EXPR_HANDLER_TYPES = {
@@ -402,6 +403,12 @@ class AILBlockWalker[ExprType, StmtType, BlockType]:
         self._handle_expr(0, stmt.dirty, stmt_idx, stmt, block)
         return self._stmt_top(stmt_idx, stmt, block)
 
+    def _handle_IncompleteSwitchCaseHeadStatement(
+        self, stmt_idx: int, stmt: IncompleteSwitchCaseHeadStatement, block: Block | None
+    ) -> StmtType:
+        self._handle_expr(0, stmt.switch_variable, stmt_idx, stmt, block)
+        return self._stmt_top(stmt_idx, stmt, block)
+
     def _handle_Load(
         self, expr_idx: int, expr: Load, stmt_idx: int, stmt: Statement | None, block: Block | None
     ) -> ExprType:
@@ -631,6 +638,11 @@ class AILBlockViewer(AILBlockWalker[None, None, None]):
 
     def _handle_DirtyStatement(self, stmt_idx: int, stmt: DirtyStatement, block: Block | None):
         self._handle_expr(0, stmt.dirty, stmt_idx, stmt, block)
+
+    def _handle_IncompleteSwitchCaseHeadStatement(
+        self, stmt_idx: int, stmt: IncompleteSwitchCaseHeadStatement, block: Block | None
+    ):
+        self._handle_expr(0, stmt.switch_variable, stmt_idx, stmt, block)
 
     def _handle_Load(self, expr_idx: int, expr: Load, stmt_idx: int, stmt: Statement | None, block: Block | None):
         self._handle_expr(0, expr.addr, stmt_idx, stmt, block)
@@ -992,6 +1004,15 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
 
         if changed:
             return DirtyStatement(stmt.idx, dirty, **stmt.tags)
+        return stmt
+
+    def _handle_IncompleteSwitchCaseHeadStatement(
+        self, stmt_idx: int, stmt: IncompleteSwitchCaseHeadStatement, block: Block | None
+    ) -> Statement:
+        switch_variable_in = stmt.switch_variable
+        switch_variable = self._handle_expr(0, switch_variable_in, stmt_idx, stmt, block)
+        if switch_variable != switch_variable_in:
+            return stmt.copy_with(switch_variable=switch_variable)
         return stmt
 
     #
