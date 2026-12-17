@@ -7,9 +7,8 @@ __package__ = __package__ or "tests.knowledge_plugins"  # pylint:disable=redefin
 import os
 import unittest
 
-import networkx
-
 import angr
+from angr.knowledge_plugins.functions.callgraph import CallGraph
 from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")
@@ -25,7 +24,7 @@ class TestKbPlugins(unittest.TestCase):
         assert isinstance(p.kb.labels, angr.knowledge_plugins.Labels)
         assert isinstance(p.kb.comments, angr.knowledge_plugins.Comments)
 
-        assert isinstance(p.kb.callgraph, networkx.Graph)
+        assert isinstance(p.kb.callgraph, CallGraph)
         assert isinstance(p.kb.resolved_indirect_jumps, dict)
         assert isinstance(p.kb.unresolved_indirect_jumps, set)
 
