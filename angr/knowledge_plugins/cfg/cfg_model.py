@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterator, Mapping
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import cle
 import networkx
@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from angr.rustylib import SegmentList
     from angr.rustylib.cfg_scan import LoaderSnapshot
 
-    from .types import CFG_ADDR_TYPES, CFGNODE_K
+    from .types import CFG_ADDR_TYPES
 
 l = logging.getLogger(name=__name__)
 
@@ -493,17 +493,10 @@ class CFGModel(Serializable):
         :param size: Size of region, in bytes.
         """
         end_addr = addr + size
-        if isinstance(self.graph, SpillingCFG) and self.graph.addr_type == "int":
-            # Test the extents in the block keys before loading any spilled nodes.
-            matches = set()
-            for key in cast("Iterator[CFGNODE_K]", self.graph.node_keys):
-                start, length = key
-                if length == -1:  # Unknown size. Fall back to the node-based check.
-                    break
-                if start < end_addr and addr < start + length:
-                    matches.add(self.graph.get_node_by_key(key))
-            else:
-                return matches
+        if isinstance(self.graph, SpillingCFG):
+            nodes = self.graph.nodes_intersecting_region(addr, end_addr)
+            if nodes is not None:
+                return set(nodes)
 
         return {n for n in self.nodes() if not (addr >= (n.addr + n.size) or n.addr >= end_addr)}
 

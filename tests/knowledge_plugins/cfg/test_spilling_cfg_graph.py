@@ -302,16 +302,57 @@ class TestCFGModelIntegration(unittest.TestCase):
         covering = CFGNode(0x1000, 12, model, block_id=0x1000)
         inside = CFGNode(0x1006, 2, model, block_id=0x1006)
         right = CFGNode(0x1008, 4, model, block_id=0x1008)
-        for node in (left, covering, inside, right):
+        others = [CFGNode(addr, 4, model, block_id=addr) for addr in (0x200000, 0x300000, 0x500000)]
+        for node in (left, covering, inside, right, *others):
             model.graph.add_node(node)
-        # the block keys live in the segments, so the query reads every segment
         model.graph._graph.evict_all()
-        assert model.graph.segment_stats()["resident_segments"] == 0
+        loads = model.graph.segment_stats()["loads"]
 
         self.assertEqual(model.get_all_nodes_intersecting_region(0x1004, 4), {covering, inside})
+        # only the segment of the region is loaded
+        stats = model.graph.segment_stats()
+        self.assertEqual((stats["loads"] - loads, stats["resident_segments"]), (1, 1))
         model.remove_node_and_graph_node(covering)
         self.assertEqual(model.get_all_nodes_intersecting_region(0x1004, 4), {inside})
         self.assertEqual(model.get_all_nodes(0x1000), [left])
+        self.assertEqual(model.get_all_nodes_intersecting_region(0x400000, 0x1000), set())
+        self.assertEqual(model.graph.segment_stats()["loads"] - loads, 1)
+
+    def test_intersecting_region_across_segments(self):
+        model = minimal_project(cache_limits={"cfg_segment_bytes": 1 << 20}).kb.cfgs["CFGFast"]
+        spanning = CFGNode(0x1FFFF8, 0x10, model, block_id=0x1FFFF8)
+        huge = CFGNode(0x80000, 0x300000, model, block_id=0x80000)
+        inside = CFGNode(0x200004, 4, model, block_id=0x200004)
+        far = CFGNode(0x700000, 4, model, block_id=0x700000)
+        for node in (spanning, huge, inside, far):
+            model.graph.add_node(node)
+        model.graph._graph.evict_all()
+        loads = model.graph.segment_stats()["loads"]
+
+        # the segments of the two blocks that start before the region and the segment of the region
+        self.assertEqual(model.get_all_nodes_intersecting_region(0x200004, 2), {spanning, huge, inside})
+        self.assertEqual(model.graph.segment_stats()["loads"] - loads, 3)
+        self.assertEqual(model.get_all_nodes_intersecting_region(0x300000, 8), {huge})
+        model.remove_node_and_graph_node(huge)
+        self.assertEqual(model.get_all_nodes_intersecting_region(0x300000, 8), set())
+        self.assertEqual(model.get_all_nodes_intersecting_region(0x1FFFFF, 1), {spanning})
+
+        # a copy and a serialized graph give the same answers, and a loaded graph keeps the other segments cold
+        self.assertEqual(model.copy().get_all_nodes_intersecting_region(0x200004, 2), {spanning, inside})
+        loaded = pickle.loads(pickle.dumps(model.graph))
+        self.assertEqual(
+            {(n.addr, n.size) for n in loaded.nodes_intersecting_region(0x700002, 0x700003)}, {(0x700000, 4)}
+        )
+        self.assertEqual(loaded.segment_stats()["resident_segments"], 1)
+
+    def test_intersecting_region_unknown_size(self):
+        model = minimal_project().kb.cfgs["CFGFast"]
+        sized = CFGNode(0x1000, 8, model, block_id=0x1000)
+        model.graph.add_node(sized)
+        # only a bare block key can have an unknown size in a graph with integer addresses
+        model.graph._graph.add_node(0x300000, -1)
+        self.assertEqual(model.get_all_nodes_intersecting_region(0x1004, 4), {sized})
+        self.assertIsNone(model.graph.nodes_intersecting_region(0x300004, 0x300008))
 
     def test_get_any_node(self):
         model = self.model
