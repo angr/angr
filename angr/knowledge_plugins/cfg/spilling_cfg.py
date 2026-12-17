@@ -954,6 +954,36 @@ class SpillingCFG:
     def has_node_addr(self, addr: int) -> bool:
         return self._keys.has_addr(addr)
 
+    # The owner of a block ID is the node that CFGModel.get_node(block_id) returns. An integer-keyed graph keeps it
+    # in the node records, for the block IDs that are node addresses.
+
+    def owns_block_id(self, block_id: object) -> bool:
+        """
+        Whether this graph keeps the owner of the given block ID.
+        """
+        return self.addr_type == "int" and type(block_id) is int and _is_u64(block_id)
+
+    def block_id_node(self, block_id: int) -> CFGNode | None:
+        idx = self._graph.block_id_node(block_id)
+        return None if idx is None else self._node_of_id(idx)
+
+    def set_block_id_node(self, node: CFGNode) -> None:
+        idx = self._id_of_node(node)
+        if idx is None:
+            raise networkx.NetworkXError(f"The node {node} is not in the digraph.")
+        self._graph.set_block_id_node(idx)
+
+    def clear_block_id(self, block_id: int) -> None:
+        self._graph.clear_block_id(block_id)
+
+    def floor_node_addr(self, addr: int) -> int | None:
+        """The largest node address of an integer-keyed graph that is not above ``addr``."""
+        return self._graph.floor_addr(min(addr, 0xFFFF_FFFF_FFFF_FFFF)) if addr >= 0 else None
+
+    def ceil_node_addr(self, addr: int) -> int | None:
+        """The smallest node address of an integer-keyed graph that is not below ``addr``."""
+        return self._graph.ceil_addr(max(addr, 0)) if addr <= 0xFFFF_FFFF_FFFF_FFFF else None
+
     def nodes_intersecting_region(self, addr: int, end: int) -> list[CFGNode] | None:
         """
         Get the nodes that intersect [addr, end) without loading the segments that cannot hold these nodes.

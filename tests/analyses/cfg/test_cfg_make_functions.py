@@ -84,7 +84,11 @@ def _graph_snapshot(cfg) -> dict:
         "edge_data": [
             (s.addr, s.size, d.addr, d.size, list(data.items())) for s, d, data in model.graph.edges(data=True)
         ],
-        "blockid_to_blockkey": list(model._blockid_to_blockkey.items()),
+        "block_id_nodes": [
+            (addr, None if node is None else node.size)
+            for addr in sorted(set(model.graph.node_addrs()))
+            for node in [model.get_node(addr)]
+        ],
         "block_addrs_with_return": sorted(model._block_addrs_with_return),
         "jump_tables": [(a, j.addr) for a, j in model.jump_tables.items()],
         "indirect_jumps": [(a, j.addr) for a, j in cfg.indirect_jumps.items()],

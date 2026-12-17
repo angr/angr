@@ -1593,7 +1593,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 self.project._sim_procedures,
                 (SimMemoryError, SimEngineError),
             )
-            scan.traced.update(model.node_addrs)
+            scan.traced.update(graph.node_addrs())
             self._scan = scan
             self._pending_jobs = scan.pending
             self._traced_addresses = scan.traced
@@ -1608,7 +1608,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         self._scan = None
         self._pending_jobs = PyPendingJobs(self.kb, self._deregister_analysis_job)
-        self._traced_addresses = set(self.model.node_addrs)
+        self._traced_addresses = set(self.model.graph.node_addrs())
         self._function_returns = PyFunctionReturns()
         self._job_cls = PyCFGJob
         self._transition_edge_cls = PyFunctionTransitionEdge
@@ -3543,14 +3543,15 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 last_ins_ref_funcs: set[int] | None = None
                 if self.normalized:
                     last_ins_ref_funcs = set()
-                    graph = self.model.graph._graph
-                    node_addrs = self.model.node_addrs
                     for ins_addr in ref_ins_addrs:
-                        for node_addr in node_addrs.irange(max(ins_addr - VEX_IRSB_MAX_SIZE, 0), ins_addr):
-                            if not any(
-                                node_addr + graph.node_key(nid)[1] > ins_addr for nid in graph.nodes_at_addr(node_addr)
-                            ):
-                                continue
+                        # the addresses with a block that contains the instruction
+                        min_addr = max(ins_addr - VEX_IRSB_MAX_SIZE, 0)
+                        node_addrs = {
+                            n.addr
+                            for n in self.model.get_all_nodes_intersecting_region(ins_addr)
+                            if min_addr <= n.addr <= ins_addr
+                        }
+                        for node_addr in node_addrs:
                             for node in self.model.nodes_by_addr(node_addr):
                                 if node.instruction_addrs and node.instruction_addrs[-1] == ins_addr:
                                     last_ins_ref_funcs.add(node.function_address)
@@ -5968,14 +5969,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             if node is not None:
                 node._detach()
 
-        block_keys, no_return, groups, warnings = normalize_cfg_graph(
-            graph._graph, _detach, is_arm_arch(self.project.arch)
-        )
+        no_return, groups, warnings = normalize_cfg_graph(graph._graph, _detach, is_arm_arch(self.project.arch))
         model = self.model
-        blockid_to_blockkey = model._blockid_to_blockkey
-        for block_id, key in block_keys:
-            blockid_to_blockkey.pop(block_id, None)
-            blockid_to_blockkey[block_id] = key
         for addr in no_return:
             model.mark_node_addr_has_return(addr, has_return=False)
         for smallest_addr, other_addrs in groups:
