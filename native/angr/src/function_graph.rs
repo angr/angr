@@ -476,6 +476,15 @@ impl<'a> Iterator for EdgeIter<'a> {
 }
 
 impl FunctionGraph {
+    /// Give back the unused capacity of the tables.
+    pub fn shrink(&mut self) {
+        self.nodes.shrink_to_fit();
+        self.edges.shrink_to_fit();
+        self.addrs.shrink_to_fit();
+        self.locals.shrink_to_fit();
+        self.call_sites.shrink_to_fit();
+    }
+
     pub fn new(func_addr: u64) -> Self {
         FunctionGraph {
             func_addr,
@@ -2022,6 +2031,50 @@ mod tests {
         assert_eq!(e.ins_addr, Some(7));
         assert_eq!(e.present, PRESENT_TYPE | PRESENT_OUTSIDE | PRESENT_INS_ADDR);
         assert_eq!(g.number_of_edges(), 1);
+    }
+
+    #[test]
+    fn shrink_keeps_the_graph() {
+        let mut g = FunctionGraph::new(0x10);
+        let mut prev = None;
+        for i in 0..20u64 {
+            let (n, _, _, _) = g.register_node(true, NodeKind::Block, 0x10 + i, 1, false, 0);
+            if let Some(p) = prev {
+                g.add_edge(
+                    p,
+                    n,
+                    EdgeKind::Transition,
+                    PRESENT_TYPE,
+                    false,
+                    None,
+                    None,
+                    false,
+                )
+                .unwrap();
+            }
+            g.add_call_site(0x10 + i, Some(0x1000), None);
+            prev = Some(n);
+        }
+        let before = postcard::to_stdvec(&g.to_payload()).unwrap();
+        g.shrink();
+        assert_eq!(g.nodes.capacity(), g.nodes.len());
+        assert_eq!(g.edges.capacity(), g.edges.len());
+        assert_eq!(postcard::to_stdvec(&g.to_payload()).unwrap(), before);
+        // the graph grows again after a shrink
+        let (n, _, _, _) = g.register_node(true, NodeKind::Block, 0x100, 1, false, 0);
+        g.add_edge(
+            prev.unwrap(),
+            n,
+            EdgeKind::Transition,
+            PRESENT_TYPE,
+            false,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(g.number_of_edges(), 20);
+        assert_eq!(g.local_at(0x100), Some(n));
     }
 
     #[test]
