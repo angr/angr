@@ -123,6 +123,13 @@ class TestRustMakeFunctions(_Compare):
     def test_x86_64_not_normalized(self):
         self._check(os.path.join(test_location, "x86_64", "fauxware"), normalize=False)
 
+    def test_functions_added_in_small_chunks(self):
+        path = os.path.join(test_location, "x86_64", "fauxware")
+        expected = _run(path, True, normalize=True)
+        with mock.patch.object(CFGBase, "_FUNCTION_CHUNK_SIZE", 3):
+            actual = _run(path, True, normalize=True)
+        assert actual == expected
+
     def test_armel(self):
         self._check(os.path.join(test_location, "armel", "fauxware"), normalize=True)
 

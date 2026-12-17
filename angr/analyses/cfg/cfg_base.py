@@ -2326,6 +2326,9 @@ class CFGBase(Analysis):
             if self.kb.functions.contains_addr(func_addr):
                 self.kb.functions.get_by_addr(func_addr).info["uses_x87_stack"] = uses_x87_stack
 
+    # how many functions _make_functions_in_rust() moves into the function manager at a time
+    _FUNCTION_CHUNK_SIZE = 4096
+
     def _functions_builder(self, tmp_functions: FunctionManager) -> FunctionsBuilder | None:  # pylint:disable=unused-argument
         """
         The Rust builder that make_functions() uses for blockaddr_to_funcaddr and the traversal, or None to run the
@@ -2390,52 +2393,57 @@ class CFGBase(Analysis):
         self._tail_calls.update(builder.tail_calls())
 
         # create the Function objects and the callgraph
-        funcs, infos = builder.functions()
         fm = self.kb.functions
         builder.fill_callgraph(fm.callgraph)
         # a later copy replaces the info; key functions are indexed in the order the copies were made
         info_of: dict[int, dict] = {}
-        for addr, info in infos:
+        for addr, info in builder.function_infos():
             fm.index_key_func_info(addr, info)
             info_of[addr] = info
         # Update CFGNode.function_address. The functions are not stored yet, so their x87 flags go into their records.
         x87_funcs = dict(builder.update_node_functions("ftop" in self.project.arch.registers))
+        empty_functions = builder.empty_functions()
         # _post_analysis normalizes each function; one without blocks sharing an end address only gets the flag
         prenormalize = self._normalize and self.normalized
         project = self.project
-        records = []
         plt_addrs = set()
-        for addr, graph, syscall, simproc, plt, ret in funcs:
-            if fm.is_plt_cached(addr) if plt is None else plt:
-                plt_addrs.add(addr)
-            normalized = (
-                prenormalize
-                and graph.startpoint is not None
-                and not graph.has_same_end_blocks()
-                and not project.is_hooked(addr)
-            )
-            if normalized:
-                self._prenormalized_func_addrs.add(addr)
-            info = info_of.get(addr)
-            if addr in x87_funcs:
-                info = {} if info is None else dict(info)
-                info["uses_x87_stack"] = x87_funcs[addr]
-            records.append(
-                FunctionRecord(
-                    addr,
-                    graph=graph,
-                    syscall=syscall,
-                    is_simprocedure=simproc,
-                    is_plt=plt,
-                    returning=ret,
-                    info=info,
-                    normalized=normalized,
+        func_count = 0
+        # the builder gives up the functions in chunks, so that the function manager can spill them as they come
+        while funcs := builder.take_functions(self._FUNCTION_CHUNK_SIZE):
+            records = []
+            for addr, graph, syscall, simproc, plt, ret in funcs:
+                if fm.is_plt_cached(addr) if plt is None else plt:
+                    plt_addrs.add(addr)
+                normalized = (
+                    prenormalize
+                    and graph.startpoint is not None
+                    and not graph.has_same_end_blocks()
+                    and not project.is_hooked(addr)
                 )
-            )
-        fm.bulk_add_functions(records)
+                if normalized:
+                    self._prenormalized_func_addrs.add(addr)
+                info = info_of.get(addr)
+                if addr in x87_funcs:
+                    info = {} if info is None else dict(info)
+                    info["uses_x87_stack"] = x87_funcs[addr]
+                records.append(
+                    FunctionRecord(
+                        addr,
+                        graph=graph,
+                        syscall=syscall,
+                        is_simprocedure=simproc,
+                        is_plt=plt,
+                        returning=ret,
+                        info=info,
+                        normalized=normalized,
+                    )
+                )
+            func_count += len(records)
+            del funcs
+            fm.bulk_add_functions(records)
 
         # the PLT addresses are complete only if every function comes from the records
-        self._remove_stub_and_empty_functions(builder.empty_functions(), plt_addrs if len(fm) == len(records) else None)
+        self._remove_stub_and_empty_functions(empty_functions, plt_addrs if len(fm) == func_count else None)
 
     def _remove_stub_and_empty_functions(
         self, empty_functions: list[int] | None = None, plt_addrs: set[int] | None = None

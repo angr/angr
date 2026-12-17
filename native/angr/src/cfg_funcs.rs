@@ -4,8 +4,8 @@
 //! `CfgGraph` and the scan-time `RecoveryFunctions` store: the block-to-function map, `_addr_to_funcaddr`, the
 //! traversal of `_graph_bfs_custom` / `_graph_traversal_handler` and the `FunctionManager._add_*` calls it makes.
 //! The new functions are records of a private `RecoveryFunctions` store (graphs, flags, callgraph, all with the
-//! mutation semantics of `Function` and `FunctionManager`). `finish` hands them to Python in creation order, so
-//! Python can create the `Function` objects in one bulk call and fill the networkx callgraph.
+//! mutation semantics of `Function` and `FunctionManager`). `take_functions` hands them to Python in creation order
+//! and in chunks, so Python can create and store the `Function` objects of one chunk at a time.
 
 use std::collections::VecDeque;
 
@@ -83,6 +83,8 @@ pub struct FunctionsBuilder {
     store: Py<RecoveryFunctions>,
     /// new function addresses in creation order
     order: Vec<u64>,
+    /// how many of `order` `take_functions` has moved out
+    taken: usize,
     /// `is_plt` copied from a known function
     is_plt: FxHashMap<u64, bool>,
     /// `info` copies, in the order they were made
@@ -848,6 +850,7 @@ impl FunctionsBuilder {
             known,
             store: Py::new(py, RecoveryFunctions::new())?,
             order: Vec::new(),
+            taken: 0,
             is_plt: FxHashMap::default(),
             info_events: Vec::new(),
             names: FxHashMap::default(),
@@ -1046,37 +1049,8 @@ impl FunctionsBuilder {
         self.tail_calls.clone()
     }
 
-    /// The new functions in creation order:
-    /// `[(addr, graph, is_syscall, is_simprocedure, is_plt or None, returning)]`, and the `info` copies in the
-    /// order they were made: `[(addr, info dict)]`.
-    #[expect(clippy::type_complexity)]
-    fn functions<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> PyResult<(
-        Vec<(
-            u64,
-            Py<FunctionGraph>,
-            bool,
-            bool,
-            Option<bool>,
-            Option<bool>,
-        )>,
-        Vec<(u64, Bound<'py, PyDict>)>,
-    )> {
-        let st = self.store.borrow(py);
-        let mut funcs = Vec::with_capacity(self.order.len());
-        for &addr in &self.order {
-            let r = st.rec(addr)?;
-            funcs.push((
-                addr,
-                r.graph.clone_ref(py),
-                r.is_syscall,
-                r.is_simprocedure,
-                self.is_plt.get(&addr).copied(),
-                r.returning,
-            ));
-        }
+    /// The `info` copies in the order they were made: `[(addr, info dict)]`.
+    fn function_infos<'py>(&self, py: Python<'py>) -> PyResult<Vec<(u64, Bound<'py, PyDict>)>> {
         let mut infos = Vec::with_capacity(self.info_events.len());
         for (addr, info) in &self.info_events {
             let d = PyDict::new(py);
@@ -1085,7 +1059,45 @@ impl FunctionsBuilder {
             }
             infos.push((*addr, d));
         }
-        Ok((funcs, infos))
+        Ok(infos)
+    }
+
+    /// Moves the next `count` new functions out of the builder, in creation order:
+    /// `[(addr, graph, is_syscall, is_simprocedure, is_plt or None, returning)]`. The list is empty when all are
+    /// taken. The builder cannot traverse after the first call.
+    #[expect(clippy::type_complexity)]
+    fn take_functions(
+        &mut self,
+        py: Python<'_>,
+        count: usize,
+    ) -> PyResult<
+        Vec<(
+            u64,
+            Py<FunctionGraph>,
+            bool,
+            bool,
+            Option<bool>,
+            Option<bool>,
+        )>,
+    > {
+        let mut st = self.store.bind(py).borrow_mut();
+        let end = self.order.len().min(self.taken + count);
+        let mut funcs = Vec::with_capacity(end - self.taken);
+        for &addr in &self.order[self.taken..end] {
+            let r = st.funcs.remove(&addr).ok_or_else(|| {
+                PyValueError::new_err(format!("function {addr:#x} is not in the builder"))
+            })?;
+            funcs.push((
+                addr,
+                r.graph,
+                r.is_syscall,
+                r.is_simprocedure,
+                self.is_plt.get(&addr).copied(),
+                r.returning,
+            ));
+        }
+        self.taken = end;
+        Ok(funcs)
     }
 
     /// Fills an empty networkx MultiDiGraph with the callgraph, with the node, adjacency and key order that
