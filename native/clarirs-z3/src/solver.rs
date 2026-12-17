@@ -353,18 +353,19 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
     }
 
     fn simplify(&mut self) -> Result<(), ClarirsError> {
-        self.assertions = self
-            .assertions
-            .iter()
-            .filter_map(|c| {
-                let simplified = c.simplify_z3().ok()?;
-                if simplified.is_true() {
-                    None
-                } else {
-                    Some(Ok(simplified))
-                }
-            })
-            .collect::<Result<Vec<_>, ClarirsError>>()?;
+        // Z3 otherwise sorts disjunctions by internal AST ids. Unrelated
+        // solver calls can then change the hashes of stored constraints
+        // and whether adding a constraint again is considered a duplicate.
+        let mut params = RcParamSet::new()?;
+        params.set_bool("sort_disjunctions", false)?;
+        let mut assertions = Vec::with_capacity(self.assertions.len());
+        for c in &self.assertions {
+            let simplified = c.simplify_z3_with(Some(&params))?;
+            if !simplified.is_true() {
+                assertions.push(simplified);
+            }
+        }
+        self.assertions = assertions;
         // The assertion set changed in place; the cached solver is now stale.
         self.invalidate_cache();
         Ok(())
