@@ -15,6 +15,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::cfg_graph::{
     BYTES_NONE, CfgGraph, EdgeRec, NodeFields, PRESENT_INS_ADDR, PRESENT_JUMPKIND,
 };
+use crate::cfg_scan::signed_distance;
 use crate::ordered_map::OrderedMap;
 
 type Key = (u64, i64);
@@ -403,8 +404,10 @@ impl<'py> Normalizer<'py> {
     fn normalize_core(&mut self, smallest: usize, others: &[usize]) -> PyResult<()> {
         for &n in others {
             let n_addr = self.objs[n].addr;
-            let new_size =
-                self.real_addr(self.objs[smallest].addr) as i64 - self.real_addr(n_addr) as i64;
+            let new_size = signed_distance(
+                self.real_addr(self.objs[smallest].addr),
+                self.real_addr(n_addr),
+            );
             if new_size == 0 {
                 continue;
             }

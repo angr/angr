@@ -501,7 +501,7 @@ impl Snapshot {
     pub fn floor_symbol(&self, addr: u64) -> Option<&SymbolInfo> {
         let oi = self.find_object_containing(addr, true)?;
         let obj = &self.objects[oi];
-        let rva = addr as i64 - obj.mapped_base as i64;
+        let rva = signed_distance(addr, obj.mapped_base);
         let mut idx = obj.symbols.partition_point(|s| s.relative_addr <= rva);
         while idx > 0 {
             idx -= 1;
@@ -515,7 +515,7 @@ impl Snapshot {
     /// `loader.find_symbol(addr)`: a non-import symbol at exactly `addr`, searching every loader object.
     pub fn symbol_at(&self, addr: u64) -> Option<&SymbolInfo> {
         for obj in &self.objects[..self.loader_object_count] {
-            let rva = addr as i64 - obj.mapped_base as i64;
+            let rva = signed_distance(addr, obj.mapped_base);
             let mut idx = obj.symbols.partition_point(|s| s.relative_addr <= rva);
             while idx > 0 && obj.symbols[idx - 1].rebased_addr == addr {
                 idx -= 1;
@@ -531,7 +531,7 @@ impl Snapshot {
     pub fn ceiling_symbol(&self, addr: u64) -> Option<&SymbolInfo> {
         let oi = self.find_object_containing(addr, true)?;
         let obj = &self.objects[oi];
-        let rva = addr as i64 - obj.mapped_base as i64;
+        let rva = signed_distance(addr, obj.mapped_base);
         let idx = obj.symbols.partition_point(|s| s.relative_addr < rva);
         obj.symbols[idx..].iter().find(|s| !s.is_import)
     }
@@ -1343,6 +1343,11 @@ pub fn find_go_stack_check_preambles(
 // ---------------------------------------------------------------------------------------------------------------
 
 const PROLOGUE_SCAN_PADDING: usize = 64;
+
+/// `to - from` as a signed integer, saturated to the range of an i64.
+pub(crate) fn signed_distance(to: u64, from: u64) -> i64 {
+    (to as i128 - from as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64
+}
 
 pub(crate) fn addr_in_regions(regions: &[(u64, u64)], addr: u64) -> bool {
     regions.iter().any(|&(s, e)| s <= addr && addr < e)
@@ -2635,6 +2640,19 @@ mod tests {
             0.0
         );
         assert_eq!(Sweep::nodecode_bytes_ratio(&seg_list, 0, 0x20), 0.0);
+    }
+
+    #[test]
+    fn signed_distance_across_2_63() {
+        let (below, above) = ((1u64 << 63) - 8, (1u64 << 63) + 8);
+        assert_eq!(signed_distance(above, below), 16);
+        assert_eq!(signed_distance(below, above), -16);
+        assert_eq!(
+            signed_distance(0xffff_ffff_8000_1000, 0xffff_ffff_8000_0000),
+            0x1000
+        );
+        assert_eq!(signed_distance(u64::MAX, 0), i64::MAX);
+        assert_eq!(signed_distance(0, u64::MAX), i64::MIN);
     }
 
     #[test]
