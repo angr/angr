@@ -78,7 +78,9 @@ CACHE_CONFIG_KEYS = {"functions", "cfg_nodes", "cfg_segment_bytes"}
 # Graphs of binaries with more executable code than this are paged to the RuntimeDb.
 CFG_PAGED_EXECUTABLE_BYTES = 1024 * 1024
 CFG_SEGMENT_BUDGET_MIN = 128 * 1024 * 1024
-CFG_SEGMENT_BUDGET_MAX = 512 * 1024 * 1024
+CFG_SEGMENT_BUDGET_MAX = 1024 * 1024 * 1024
+# The default budget for resident CFG graph segments in bytes per byte of executable code.
+CFG_SEGMENT_BUDGET_PER_CODE_BYTE = 32
 _SIM_LIBRARY_COMPATIBILITY_ALIASES = {"wsock32.dll": "ws2_32.dll"}
 
 _UNSET = object()
@@ -1096,11 +1098,13 @@ class Project:
         """
         Byte budget for resident CFG graph segments (cache_limits key ``cfg_segment_bytes``); a graph with a budget
         is paged to the RuntimeDb from the start. None keeps the graph fully resident. By default only binaries with
-        more than CFG_PAGED_EXECUTABLE_BYTES of executable code are paged.
+        more than CFG_PAGED_EXECUTABLE_BYTES of executable code are paged, and their budget is
+        CFG_SEGMENT_BUDGET_PER_CODE_BYTE times the executable code size, limited to the range between
+        CFG_SEGMENT_BUDGET_MIN and CFG_SEGMENT_BUDGET_MAX.
         """
         if "cfg_segment_bytes" in self.cache_limits:
             return self.cache_limits["cfg_segment_bytes"]
         code = self.executable_bytes()
         if code <= CFG_PAGED_EXECUTABLE_BYTES:
             return None
-        return min(max(CFG_SEGMENT_BUDGET_MIN, code * 16), CFG_SEGMENT_BUDGET_MAX)
+        return min(max(CFG_SEGMENT_BUDGET_MIN, code * CFG_SEGMENT_BUDGET_PER_CODE_BYTE), CFG_SEGMENT_BUDGET_MAX)

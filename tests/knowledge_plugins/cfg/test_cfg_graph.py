@@ -589,6 +589,11 @@ class TestPagedCfgGraph(unittest.TestCase):
         assert ref_proj.executable_bytes() < 1024 * 1024 and ref_proj.get_cfg_segment_budget() is None
         with mock.patch.object(angr.Project, "executable_bytes", return_value=2 * 1024 * 1024):
             assert ref_proj.get_cfg_segment_budget() == 128 * 1024 * 1024
+        # the default budget is 32 bytes per byte of code, up to 1 GiB
+        with mock.patch.object(angr.Project, "executable_bytes", return_value=16 * 1024 * 1024):
+            assert ref_proj.get_cfg_segment_budget() == 512 * 1024 * 1024
+        with mock.patch.object(angr.Project, "executable_bytes", return_value=64 * 1024 * 1024):
+            assert ref_proj.get_cfg_segment_budget() == 1024 * 1024 * 1024
         resident = angr.Project(binary, auto_load_libs=False, cache_limits={"cfg_segment_bytes": None})
         assert resident.get_cfg_segment_budget() is None
         assert not resident.analyses.CFGFast(normalize=True).model.graph.paged
