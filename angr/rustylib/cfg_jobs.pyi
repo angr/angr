@@ -128,7 +128,7 @@ class CFGJob:
         """Add the function edges to the scan-time functions (in Rust while kb.functions is the scan's store)."""
 
 class PendingJobs:
-    """The pending return-site jobs of a ScanState, with the interface of cfg_fast.PyPendingJobs."""
+    """The pending return-site jobs of a ScanState, with the interface of cfg_fast_soot.PendingJobs."""
 
     def __len__(self) -> int: ...
     def __bool__(self) -> bool: ...
