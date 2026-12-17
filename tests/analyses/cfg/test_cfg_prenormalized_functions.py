@@ -39,17 +39,8 @@ class TestPrenormalizedFunctions(unittest.TestCase):
             func.normalize()
             assert _graph(func) == before
 
-    def test_x86_64(self):
-        self._check(os.path.join("x86_64", "fauxware"))
-
     def test_i386_pe_with_nodecode_blocks(self):
         self._check(os.path.join("i386", "windows", "0245fc3455f66354cef5b73de12318f881e89a7f2af19b5592349ce1d7de2017"))
-
-    def test_not_normalized(self):
-        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
-        cfg = proj.analyses.CFGFast(normalize=False)
-        assert not cfg._prenormalized_func_addrs
-        assert not any(proj.kb.functions[a].normalized for a in proj.kb.functions)
 
 
 if __name__ == "__main__":

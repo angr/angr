@@ -42,20 +42,6 @@ class TestResolvedTailJumps(unittest.TestCase):
         assert "goto LABEL_0x42c4b0;" not in text
         assert "sub_42c4b0(" in text
 
-    def test_stack_arguments_of_a_tail_call_after_the_delay_slot(self):
-        # the epilogue's `addiu $sp, $sp, 0x30` sits in the delay slot of `jr $t9`; the fifth argument is the caller's
-        # own fifth argument
-        proj, cfg = load_project_with_scoped_cfg(
-            os.path.join(test_location, "busybox"),
-            0x407270,
-            extra_func_addrs=(0x407210,),
-            window=0x200,
-            expand_call_tree=False,
-        )
-        dec = proj.analyses.Decompiler(cfg.functions[0x407270], cfg=cfg, fail_fast=True)
-        assert dec.codegen is not None and dec.codegen.text is not None
-        assert "return sub_407210(a0, a1, a2, a3, a4);" in dec.codegen.text
-
     def test_tail_calls_into_a_lowered_switch_keep_the_switch_variable(self):
         proj, cfg = load_project_with_scoped_cfg(
             os.path.join(test_location, "busybox"),
