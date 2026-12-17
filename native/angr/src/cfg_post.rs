@@ -554,6 +554,26 @@ fn py_x86_all_nops(bytes: &[u8], is_64: bool) -> Option<bool> {
     x86_all_nops(bytes, is_64)
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+unsafe extern "C" {
+    fn malloc_trim(pad: usize) -> std::ffi::c_int;
+}
+
+/// Asks the allocator to return freed heap memory to the operating system. Returns whether it did anything.
+/// Only glibc has this; elsewhere the function does nothing and returns False.
+#[pyfunction]
+fn release_freed_heap() -> bool {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: malloc_trim takes no pointers and may be called at any time
+        unsafe { malloc_trim(0) != 0 }
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    {
+        false
+    }
+}
+
 pub fn cfg_post(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<OverlapScan>()?;
     m.add(
@@ -563,5 +583,6 @@ pub fn cfg_post(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_x86_leading_nop_len, m)?)?;
     m.add_function(wrap_pyfunction!(py_x86_all_nops, m)?)?;
     m.add_function(wrap_pyfunction!(x86_alignment_verdicts, m)?)?;
+    m.add_function(wrap_pyfunction!(release_freed_heap, m)?)?;
     Ok(())
 }
