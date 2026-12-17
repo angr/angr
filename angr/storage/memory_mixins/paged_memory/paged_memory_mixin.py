@@ -29,6 +29,7 @@ class PagedMemoryMixin[PageType: PageBase](
 
     SUPPORTS_CONCRETE_LOAD = True
     PAGE_TYPE: type[PageType]  # must be provided in subclass
+    _page_owner: object | None = None
 
     def __init__(self, page_size=0x1000, default_permissions=3, permissions_map=None, page_kwargs=None, **kwargs):
         super().__init__(**kwargs)
@@ -38,6 +39,8 @@ class PagedMemoryMixin[PageType: PageBase](
         self._permissions_map = permissions_map if permissions_map is not None else {}
         self._default_permissions = default_permissions
         self._pages: dict[int, PageType | None] = {}
+        if self.PAGE_TYPE is UltraPage:
+            self._page_owner = object()
 
     @MemoryMixin.memo
     def copy(self, memo):
@@ -50,18 +53,32 @@ class PagedMemoryMixin[PageType: PageBase](
         o._permissions_map = self._permissions_map
         o._pages = dict(self._pages)
 
-        for page in o._pages.values():
-            if page is not None:
-                page.acquire_shared()
+        if self._page_owner is not None:
+            # Revoke both memories' write access to the inherited pages in
+            # one operation. Each will copy just the pages it writes. A page
+            # holds only the token, never a reference to its owning state.
+            self._page_owner = object()
+            o._page_owner = object()
+        else:
+            for page in o._pages.values():
+                if page is not None:
+                    page.acquire_shared()
 
         return o
 
     def __del__(self):
+        if self._page_owner is not None:
+            return
         # a thought: we could support mapping pages in multiple places in memory if here we just kept a set of released
         # page ids and never released any page more than once
         for page in self._pages.values():
             if page is not None:
                 page.release_shared()
+
+    def _acquire_page(self, page: PageType) -> PageType:
+        if self._page_owner is not None:
+            return page.acquire_unique(owner=self._page_owner)
+        return page.acquire_unique()
 
     def _get_page(self, pageno: int, writing: bool, **kwargs) -> PageType:
         force_default = True
@@ -78,7 +95,7 @@ class PagedMemoryMixin[PageType: PageBase](
             self._pages[pageno] = page
 
         if writing:
-            page = page.acquire_unique()
+            page = self._acquire_page(page)
             self._pages[pageno] = page
         return page
 
@@ -385,7 +402,8 @@ class PagedMemoryMixin[PageType: PageBase](
     def _unmap_page(self, pageno, **kwargs):  # pylint:disable=unused-argument
         try:
             if self._pages[pageno] is not None:
-                self._pages[pageno].release_shared()
+                if self._page_owner is None:
+                    self._pages[pageno].release_shared()
                 self._pages[pageno] = None
         except KeyError:
             pass
@@ -609,14 +627,15 @@ class PagedMemoryMixin[PageType: PageBase](
         return changes
 
     def _replace_all(self, addrs: Iterable[int], old: claripy.ast.BV, new: claripy.ast.BV):
-        page_offsets: dict[set[int]] = defaultdict(set)
+        page_offsets: dict[int, set[int]] = defaultdict(set)
         for addr in addrs:
             page_no, page_offset = self._divide_addr(addr)
             page_offsets[page_no].add(page_offset)
 
         for page_no, offsets in page_offsets.items():
             page = self._pages[page_no]
-            page = page.acquire_unique()
+            assert page is not None  # The reverse mapping just located the old expression on this page.
+            page = self._acquire_page(page)
             self._pages[page_no] = page
             page.replace_all_with_offsets(offsets, old, new, memory=self)
 
