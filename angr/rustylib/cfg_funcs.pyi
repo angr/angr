@@ -51,8 +51,11 @@ class FunctionsBuilder:
     def secondary_starts(self) -> tuple[list[BlockKey], bool]:
         """The secondary start nodes, sorted by address, and whether two of them share an address."""
 
-    def function_node_keys(self, removed: set[int]) -> list[BlockKey]:
-        """Keys of the CFG nodes, in node order, whose address is a known function or in removed."""
+    def function_node_keys(self, removed: set[int]) -> list[tuple[int, int, str | None]]:
+        """
+        (addr, size, SimProcedure name) of the CFG nodes, in node order, whose address is a known function or in
+        removed.
+        """
 
     def empty_functions(self) -> list[int]:
         """Addresses of the new functions without a startpoint."""
