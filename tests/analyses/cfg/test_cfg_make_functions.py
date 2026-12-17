@@ -175,6 +175,18 @@ class TestRustNormalize(_Compare):
         ]
         assert (0x400010, 1, 0x400011, 2, [("jumpkind", "Ijk_Boring"), ("ins_addr", 0x400010)]) in snap["edge_data"]
 
+    # three calls into 0x400015 (nop; nop; nop; ret), one instruction apart
+    OVERLAP3 = bytes.fromhex("e810000000e80c000000e808000000c3cccccccccc909090c3")
+
+    def test_three_blocks_with_one_end(self):
+        self._check(self.OVERLAP3, normalize=True)
+        snap = _run(self.OVERLAP3, True, self.flag, normalize=True)
+        assert [(a, s) for a, s, *_ in snap["node_fields"] if a >= 0x400015] == [
+            (0x400017, 2),
+            (0x400016, 1),
+            (0x400015, 1),
+        ]
+
     def test_x86_64_pe(self):
         self._check(
             os.path.join(

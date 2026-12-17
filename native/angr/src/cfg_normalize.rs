@@ -10,7 +10,7 @@
 
 use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::cfg_graph::{
     BYTES_NONE, CfgGraph, EdgeRec, NodeFields, PRESENT_INS_ADDR, PRESENT_JUMPKIND,
@@ -19,11 +19,16 @@ use crate::ordered_map::OrderedMap;
 
 type Key = (u64, i64);
 
+/// The record id of a handle that is not attached.
+const DETACHED: u64 = u64::MAX;
+
+/// A handle without its fields. The fields of a handle are read from its record when the algorithm first needs
+/// them or right before the handle is detached, so only the nodes that take part in a split have a copy.
+#[derive(Clone, Copy)]
 struct Obj {
     addr: u64,
     size: i64,
-    fields: NodeFields,
-    attached: Option<u64>,
+    attached: u64,
 }
 
 impl Obj {
@@ -34,7 +39,15 @@ impl Obj {
     fn end(&self) -> u64 {
         self.addr.wrapping_add(self.size as u64)
     }
+}
 
+/// A handle with its fields.
+struct Full<'a> {
+    obj: Obj,
+    fields: &'a NodeFields,
+}
+
+impl Full<'_> {
     fn ins_len(&self) -> usize {
         self.fields.ins_sizes.len()
     }
@@ -53,7 +66,7 @@ impl Obj {
             return None;
         }
         let last = self.ins_last();
-        if last < self.end() {
+        if last < self.obj.end() {
             return Some(last);
         }
         if n == 1 {
@@ -79,13 +92,86 @@ impl Obj {
         false
     }
 
-    fn ins_iter(&self) -> impl Iterator<Item = u64> + '_ {
+    fn ins_addrs(&self) -> Vec<u64> {
         let mut cur = self.fields.ins_base;
-        self.fields.ins_sizes.iter().map(move |&s| {
-            let a = cur;
-            cur = cur.wrapping_add(s as u64);
-            a
-        })
+        self.fields
+            .ins_sizes
+            .iter()
+            .map(|&s| {
+                let a = cur;
+                cur = cur.wrapping_add(s as u64);
+                a
+            })
+            .collect()
+    }
+}
+
+/// End address -> the only node with that end (`smallest_nodes`), with the iteration order of a dict. The entries
+/// of the initial graph are a sorted array; changes are kept beside it.
+#[derive(Default)]
+struct Smallest {
+    /// `(end, handle)` sorted by end; the handle is also the insertion position
+    base: Vec<(u64, u32)>,
+    /// replaced values of `base` entries; the position stays
+    replaced: FxHashMap<u64, usize>,
+    removed: FxHashSet<u64>,
+    /// entries inserted later, or again after their removal
+    tail: OrderedMap<u64, usize>,
+}
+
+impl Smallest {
+    fn base_get(&self, k: u64) -> Option<usize> {
+        if self.removed.contains(&k) {
+            return None;
+        }
+        let i = self.base.binary_search_by_key(&k, |e| e.0).ok()?;
+        Some(
+            self.replaced
+                .get(&k)
+                .copied()
+                .unwrap_or(self.base[i].1 as usize),
+        )
+    }
+
+    fn get(&self, k: u64) -> Option<usize> {
+        self.tail.get(&k).copied().or_else(|| self.base_get(k))
+    }
+
+    fn contains_key(&self, k: u64) -> bool {
+        self.get(k).is_some()
+    }
+
+    fn insert(&mut self, k: u64, v: usize) {
+        if !self.tail.contains_key(&k) && self.base_get(k).is_some() {
+            self.replaced.insert(k, v);
+        } else {
+            self.tail.insert(k, v);
+        }
+    }
+
+    fn remove(&mut self, k: u64) {
+        if self.tail.shift_remove(&k).is_none() && self.base_get(k).is_some() {
+            self.replaced.remove(&k);
+            self.removed.insert(k);
+        }
+    }
+
+    /// `(position, handle)` of every entry; sorting by position gives the iteration order.
+    fn entries(&self) -> impl Iterator<Item = (u64, usize)> + '_ {
+        let base = self
+            .base
+            .iter()
+            .filter(|e| !self.removed.contains(&e.0))
+            .map(|e| {
+                let v = self.replaced.get(&e.0).copied().unwrap_or(e.1 as usize);
+                (e.1 as u64, v)
+            });
+        let tail = self
+            .tail
+            .values()
+            .enumerate()
+            .map(|(i, &v)| ((1u64 << 32) + i as u64, v));
+        base.chain(tail)
     }
 }
 
@@ -111,10 +197,13 @@ struct Normalizer<'py> {
     detach_cb: Bound<'py, PyAny>,
     is_arm: bool,
     objs: Vec<Obj>,
-    /// record id -> the object attached to it
+    /// insertion numbers of the records of the first `seqs.len()` handles, ascending
+    seqs: Vec<u32>,
+    /// record id -> the later handle attached to it
     by_id: FxHashMap<u64, usize>,
+    fields: FxHashMap<usize, NodeFields>,
     end_to_nodes: OrderedMap<u64, Vec<usize>>,
-    smallest: OrderedMap<u64, usize>,
+    smallest: Smallest,
     // results
     block_keys: Vec<(u64, Key)>,
     no_return: Vec<u64>,
@@ -128,36 +217,69 @@ const WARN_OVERLAP: u8 = 1;
 
 impl<'py> Normalizer<'py> {
     fn id_of(&self, h: usize) -> PyResult<Option<u64>> {
-        if let Some(id) = self.objs[h].attached {
-            return Ok(Some(id));
+        if self.objs[h].attached != DETACHED {
+            return Ok(Some(self.objs[h].attached));
         }
         let (a, s) = self.objs[h].key();
         self.graph.with_store(|st| st.find_node(a, s))
     }
 
+    /// Reads the fields of an attached handle from its record, once.
+    fn load(&mut self, h: usize) -> PyResult<()> {
+        if !self.fields.contains_key(&h) {
+            let id = self.objs[h].attached;
+            let fields = self.graph.with_store(|st| st.node_fields(id))?;
+            self.fields.insert(h, fields);
+        }
+        Ok(())
+    }
+
+    /// A loaded handle.
+    fn full(&self, h: usize) -> Full<'_> {
+        Full {
+            obj: self.objs[h],
+            fields: &self.fields[&h],
+        }
+    }
+
+    /// The handle attached to a record.
+    fn handle_of(&self, id: u64) -> PyResult<Option<usize>> {
+        if let Some(&h) = self.by_id.get(&id) {
+            return Ok(Some(h));
+        }
+        let seq = self.graph.with_store(|st| st.node_seq(id))?;
+        Ok(self
+            .seqs
+            .binary_search(&seq)
+            .ok()
+            .filter(|&h| self.objs[h].attached == id))
+    }
+
     /// Detach the views of a record that is about to be removed or overwritten.
     fn detach_id(&mut self, id: u64) -> PyResult<()> {
         self.detach_cb.call1((id,))?;
-        if let Some(h) = self.by_id.remove(&id) {
-            self.objs[h].attached = None;
+        if let Some(h) = self.handle_of(id)? {
+            self.load(h)?;
+            self.by_id.remove(&id);
+            self.objs[h].attached = DETACHED;
         }
         Ok(())
     }
 
     /// `_IntKeys.add_node`
     fn add_node(&mut self, h: usize) -> PyResult<u64> {
-        if let Some(id) = self.objs[h].attached {
-            return Ok(id);
+        if self.objs[h].attached != DETACHED {
+            return Ok(self.objs[h].attached);
         }
         let (a, s) = self.objs[h].key();
         if let Some(existing) = self.graph.with_store(|st| st.find_node(a, s))? {
             self.detach_id(existing)?;
         }
-        let fields = &self.objs[h].fields;
+        let fields = &self.fields[&h];
         let id = self
             .graph
             .with_store(|st| Ok(st.add_node_rec(a, s, fields)?.0))?;
-        self.objs[h].attached = Some(id);
+        self.objs[h].attached = id;
         self.by_id.insert(id, h);
         Ok(id)
     }
@@ -204,40 +326,38 @@ impl<'py> Normalizer<'py> {
 
     fn run(&mut self) -> PyResult<()> {
         // bucket the nodes by end address
-        let recs = self.graph.with_store(|st| st.node_records())?;
-        let mut end_to_node: OrderedMap<u64, usize> = OrderedMap::new();
-        for (id, addr, size, fields) in recs {
-            if fields.simprocedure_name.is_some() {
-                continue;
-            }
-            let h = self.objs.len();
+        let briefs = self.graph.with_store(|st| st.node_briefs())?;
+        self.objs.reserve_exact(briefs.len());
+        self.seqs.reserve_exact(briefs.len());
+        for &(seq, id, addr, size) in &briefs {
+            self.seqs.push(seq);
             self.objs.push(Obj {
                 addr,
-                size,
-                fields,
-                attached: Some(id),
+                size: size as i64,
+                attached: id,
             });
-            self.by_id.insert(id, h);
-            let end = self.objs[h].end();
-            match end_to_node.get(&end) {
-                None => {
-                    end_to_node.insert(end, h);
-                }
-                Some(&first) => {
-                    let list = self.end_to_nodes.get_or_insert_default(end);
-                    if list.is_empty() {
-                        list.push(first);
-                    }
-                    list.push(h);
-                }
-            }
         }
-        for (&k, &h) in end_to_node.iter() {
-            if !self.end_to_nodes.contains_key(&k) {
-                self.smallest.insert(k, h);
-            }
+        drop(briefs);
+        let mut by_end: Vec<(u64, u32)> = self
+            .objs
+            .iter()
+            .enumerate()
+            .map(|(h, o)| (o.end(), h as u32))
+            .collect();
+        by_end.sort_unstable();
+        // ends with several nodes, in the order in which their second node was inserted
+        let mut groups: Vec<&[(u64, u32)]> = by_end
+            .chunk_by(|a, b| a.0 == b.0)
+            .filter(|g| g.len() > 1)
+            .collect();
+        groups.sort_unstable_by_key(|g| g[1].1);
+        for g in groups {
+            self.end_to_nodes
+                .insert(g[0].0, g.iter().map(|e| e.1 as usize).collect());
         }
-        drop(end_to_node);
+        by_end.retain(|e| !self.end_to_nodes.contains_key(&e.0));
+        by_end.shrink_to_fit();
+        self.smallest.base = by_end;
 
         while !self.end_to_nodes.is_empty() {
             let snapshot: Vec<u64> = self.end_to_nodes.keys().copied().collect();
@@ -249,14 +369,17 @@ impl<'py> Normalizer<'py> {
                 }
                 progressed = true;
                 let mut all = list;
+                for &h in &all {
+                    self.load(h)?;
+                }
                 all.sort_by(|&a, &b| self.objs[b].addr.cmp(&self.objs[a].addr));
                 let smallest = all[0];
                 let mut others: Vec<usize> = all[1..].to_vec();
-                if self.objs[smallest].ins_len() > 0 {
+                if self.full(smallest).ins_len() > 0 {
                     others.retain(|&n| {
-                        self.objs[n]
+                        self.full(n)
                             .ins_last_decoded()
-                            .is_some_and(|a| self.objs[smallest].ins_contains(a))
+                            .is_some_and(|a| self.full(smallest).ins_contains(a))
                     });
                 }
                 if others.is_empty() {
@@ -292,17 +415,20 @@ impl<'py> Normalizer<'py> {
                 .get(&key)
                 .and_then(|l| l.iter().copied().find(|&i| self.objs[i].addr == n_addr));
             if new_node.is_none()
-                && let Some(&s) = self.smallest.get(&key)
+                && let Some(s) = self.smallest.get(key)
                 && self.objs[s].addr == n_addr
             {
                 new_node = Some(s);
             }
             let new_node = match new_node {
-                Some(h) => h,
+                Some(h) => {
+                    self.load(h)?;
+                    h
+                }
                 None => {
                     let end = n_addr.wrapping_add(new_size as u64);
                     let mut ins: Vec<u64> = Vec::new();
-                    for a in self.objs[n].ins_iter() {
+                    for a in self.full(n).ins_addrs() {
                         if n_addr <= a && a < end {
                             ins.push(a);
                         } else if a == end {
@@ -317,11 +443,12 @@ impl<'py> Normalizer<'py> {
                         }
                     }
                     let (ins_base, ins_sizes) = ins_from_addrs(&ins)?;
+                    let n_fields = &self.fields[&n];
                     let fields = NodeFields {
-                        func: self.objs[n].fields.func,
+                        func: n_fields.func,
                         ins_base,
                         ins_sizes,
-                        thumb: self.objs[n].fields.thumb,
+                        thumb: n_fields.thumb,
                         is_syscall: false,
                         no_ret: Some(false),
                         bytes_mode: BYTES_NONE,
@@ -329,16 +456,16 @@ impl<'py> Normalizer<'py> {
                         name: None,
                         simprocedure_name: None,
                         // the new node takes the flag of the node that is split, as in the Python normalizer
-                        uses_x87_stack: self.objs[n].fields.uses_x87_stack,
+                        uses_x87_stack: n_fields.uses_x87_stack,
                     };
                     let h = self.objs.len();
                     self.objs.push(Obj {
                         addr: n_addr,
                         size: new_size,
-                        fields,
-                        attached: None,
+                        attached: DETACHED,
                     });
-                    if let Some(&s) = self.smallest.get(&key) {
+                    self.fields.insert(h, fields);
+                    if let Some(s) = self.smallest.get(key) {
                         let (sk, hk) = (self.objs[s].key(), self.objs[h].key());
                         let list = self.end_to_nodes.get_or_insert_default(key);
                         if !Self::contains_key(list, &self.objs, sk) {
@@ -360,7 +487,7 @@ impl<'py> Normalizer<'py> {
                 .with_store(|st| preds.iter().map(|(p, _)| st.node_key(*p)).collect())?;
             let succs = self.edges(n, false)?;
             // `d is n`: the view of n's record is n itself while n is attached
-            let n_id_then = self.objs[n].attached;
+            let n_id_then = Some(self.objs[n].attached).filter(|&id| id != DETACHED);
             if !self.in_graph(smallest)? {
                 continue;
             }
@@ -423,11 +550,11 @@ impl<'py> Normalizer<'py> {
                 }
             }
 
-            let nn = &self.objs[new_node];
+            let nn = self.full(new_node);
             let ins_addr = if nn.ins_len() > 0 {
                 nn.ins_last()
             } else {
-                nn.addr
+                nn.obj.addr
             };
             let src = self.add_node(new_node)?;
             let dst = self.add_node(smallest)?;
@@ -451,10 +578,15 @@ impl<'py> Normalizer<'py> {
 
     /// Overlapping smallest nodes with different end addresses (blocks cut short by the VEX limits).
     fn corner_case(&mut self) {
-        let mut lst: Vec<usize> = self.smallest.values().copied().collect();
-        lst.sort_by_key(|&h| self.objs[h].addr);
+        // sorted(smallest_nodes.values(), key=addr): nodes at one address stay in dict order
+        let mut lst: Vec<(u64, u64, usize)> = self
+            .smallest
+            .entries()
+            .map(|(pos, h)| (self.objs[h].addr, pos, h))
+            .collect();
+        lst.sort_unstable();
         for i in 0..lst.len().saturating_sub(1) {
-            let (node, next) = (lst[i], lst[i + 1]);
+            let (node, next) = (lst[i].2, lst[i + 1].2);
             let (na, ns) = self.objs[node].key();
             let nxa = self.objs[next].addr;
             if node != next && na <= nxa && (nxa as i128) < na as i128 + ns as i128 {
@@ -464,7 +596,7 @@ impl<'py> Normalizer<'py> {
                     self.warnings.push((WARN_OVERLAP, na, nxa));
                     continue;
                 }
-                if self.smallest.contains_key(&a) && self.smallest.contains_key(&b) {
+                if self.smallest.contains_key(a) && self.smallest.contains_key(b) {
                     let (nk, xk) = (self.objs[node].key(), self.objs[next].key());
                     let list = self.end_to_nodes.get_or_insert_default(a);
                     if !Self::contains_key(list, &self.objs, nk) {
@@ -474,8 +606,8 @@ impl<'py> Normalizer<'py> {
                         list.push(next);
                     }
                 }
-                self.smallest.shift_remove(&a);
-                self.smallest.shift_remove(&b);
+                self.smallest.remove(a);
+                self.smallest.remove(b);
             }
         }
     }
@@ -505,9 +637,11 @@ pub fn normalize_cfg_graph(
         detach_cb: detach.clone(),
         is_arm,
         objs: Vec::new(),
+        seqs: Vec::new(),
         by_id: FxHashMap::default(),
+        fields: FxHashMap::default(),
         end_to_nodes: OrderedMap::new(),
-        smallest: OrderedMap::new(),
+        smallest: Smallest::default(),
         block_keys: Vec::new(),
         no_return: Vec::new(),
         groups: Vec::new(),
