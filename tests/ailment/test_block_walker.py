@@ -19,7 +19,10 @@ from angr.ailment.expression import (
     VirtualVariable,
     VirtualVariableCategory,
 )
-from angr.ailment.statement import Assignment, Statement
+from angr.ailment.manager import Manager
+from angr.ailment.statement import Assignment, IncompleteSwitchCaseHeadStatement, Statement
+from angr.analyses.decompiler.block_simplifier import BlockSimplifier
+from angr.code_location import AILCodeLocation
 
 
 class RecordingWalker(AILBlockWalker[None, None, list[str]]):
@@ -104,6 +107,60 @@ def test_block_rewriter_rebuilds_rust_ail_expression_containers():
     assert not new_enum.likes(enum)
     assert not new_struct.likes(struct)
     assert new_struct.fields[0].value == 2
+
+
+def _switch_head() -> tuple[VirtualVariable, Statement]:
+    vvar = VirtualVariable(0, 7, 32, VirtualVariableCategory.REGISTER, 16)
+    switch_variable = BinaryOp(2, BinaryOpKind.Add, [vvar, Const(1, 1, 32)], False, bits=32)
+    return vvar, IncompleteSwitchCaseHeadStatement(3, switch_variable, [], ins_addr=0x400020)
+
+
+def test_block_viewer_visits_the_variable_of_a_switch_head():
+    vvar, head = _switch_head()
+    seen = []
+    viewer = AILBlockViewer()
+    viewer.expr_handlers[VirtualVariable] = lambda expr_idx, expr, stmt_idx, stmt, block: seen.append(expr)
+    viewer.walk(Block(0x400020, 0, statements=[head]))
+    assert seen == [vvar]
+
+    assert "VirtualVariable" in RecordingWalker().walk(Block(0x400020, 0, statements=[head]))
+
+
+def test_block_rewriter_rebuilds_a_switch_head():
+    _, head = _switch_head()
+    new_block = ConstIncrementingRewriter(update_block=False).walk(Block(0x400020, 0, statements=[head]))
+    new_head = new_block.statements[0]
+    assert isinstance(new_head, IncompleteSwitchCaseHeadStatement)
+    assert new_head.switch_variable.operands[1].value == 2
+    assert new_head.case_addrs == [] and new_head.tags["ins_addr"] == 0x400020
+    assert head.switch_variable.operands[1].value == 1
+
+
+def test_replacing_the_variable_of_a_switch_head():
+    vvar, head = _switch_head()
+    load_like = BinaryOp(11, BinaryOpKind.Mul, [Register(10, 16, 32), Const(12, 4, 32)], False, bits=32)
+
+    replaced, new_head = head.replace(vvar, load_like)
+    assert replaced
+    assert new_head.switch_variable.operands[0].likes(load_like)
+    # the depth of a switch head follows its variable
+    assert head.depth == 2 and new_head.depth == 3
+    assert head.replace(Register(13, 24, 32), load_like) == (False, head)
+
+    # the propagator replaces expressions through replace_and_build
+    block = Block(0x400020, 0, statements=[head])
+    loc = AILCodeLocation(0x400020, 0, 0)
+    changed, new_block = BlockSimplifier.replace_and_build(block, {loc: {vvar: load_like}}, Manager())
+    assert changed
+    assert new_block.statements[0].switch_variable.operands[0].likes(load_like)
+
+    # the depth limit applies to a switch head
+    deep = BinaryOp(14, BinaryOpKind.Add, [load_like, Const(15, 8, 32)], False, bits=32)
+    rejections = []
+    changed, _ = BlockSimplifier.replace_and_build(
+        block, {loc: {vvar: deep}}, Manager(), max_expr_depth=3, limit_rejections=rejections
+    )
+    assert not changed and rejections == [(loc, vvar)]
 
 
 def _add_block() -> Block:
