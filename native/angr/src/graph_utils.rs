@@ -278,10 +278,15 @@ impl Keys {
 }
 
 /// An iterative implementation of Tarjan's algorithm.
-/// Each component is a list of local ids in ascending order.
-fn strongly_connected_components(g: &Csr) -> Vec<Vec<u32>> {
+/// Return components of at least two nodes, each in ascending local id order.
+/// `exclude` lets us try a loop head without rebuilding the graph minus that node.
+fn nontrivial_sccs(g: &Csr, exclude: Option<u32>) -> Vec<Vec<u32>> {
     let n = g.len();
     let mut index = vec![u32::MAX; n];
+    if let Some(v) = exclude {
+        // A previously visited vertex off the stack is ignored by Tarjan's DFS.
+        index[v as usize] = 0;
+    }
     let mut lowlink = vec![0u32; n];
     let mut on_stack = vec![false; n];
     let mut stack: Vec<u32> = Vec::new();
@@ -319,6 +324,11 @@ fn strongly_connected_components(g: &Csr) -> Vec<Vec<u32>> {
                 lowlink[parent as usize] = lowlink[parent as usize].min(lowlink[v as usize]);
             }
             if lowlink[v as usize] == index[v as usize] {
+                if stack.last() == Some(&v) {
+                    on_stack[v as usize] = false;
+                    stack.pop();
+                    continue;
+                }
                 let mut comp = Vec::new();
                 loop {
                     let w = stack.pop().unwrap();
@@ -334,6 +344,86 @@ fn strongly_connected_components(g: &Csr) -> Vec<Vec<u32>> {
         }
     }
     sccs
+}
+
+/// Remove a proposed head and count the remaining nontrivial SCCs. Each must
+/// have a unique entry in the parent (including edges from the removed head).
+/// Queue those subproblems so deeply nested loops need no recursion.
+fn nested_loops(g: &Csr, head: u32, pending: &mut Vec<(Csr, u32)>) -> Option<usize> {
+    let components = nontrivial_sccs(g, Some(head));
+    let count = components.len();
+    if count == 0 {
+        return Some(0);
+    }
+
+    let mut owner = vec![usize::MAX; g.len()];
+    for (i, component) in components.iter().enumerate() {
+        for &v in component {
+            owner[v as usize] = i;
+        }
+    }
+    let mut entries = vec![None; count];
+    for u in 0..g.len() {
+        for &v in g.succ(u) {
+            let i = owner[v as usize];
+            if i != usize::MAX && i != owner[u] && *entries[i].get_or_insert(v) != v {
+                return None;
+            }
+        }
+    }
+
+    for (component, entry) in components.into_iter().zip(entries) {
+        let local_head = component.binary_search(&entry?).ok()? as u32;
+        // Removing the entry from a pair can only leave a singleton.
+        if component.len() > 2 {
+            pending.push((g.induced(&component, &FxHashSet::default()), local_head));
+        }
+    }
+    Some(count)
+}
+
+/// Score only the first level. Deeper components determine eligibility.
+fn loop_head_score(g: &Csr, head: u32) -> Option<usize> {
+    let mut pending = Vec::new();
+    let score = nested_loops(g, head, &mut pending)?;
+    while let Some((inner, entry)) = pending.pop() {
+        nested_loops(&inner, entry, &mut pending)?;
+    }
+    Some(score)
+}
+
+/// Pick a replacement head for a multi-entry SCC, preserving the structurer's
+/// preference for existing entries, then fewer nested loops, then node order.
+#[pyfunction]
+fn select_loop_head<'py>(
+    successors: &Bound<'py, PyAny>,
+    entries: Vec<Bound<'py, PyAny>>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let enc = Encoded::from_successors(successors)?;
+    let mut is_entry = vec![false; enc.csr.len()];
+    for entry in entries {
+        let id = enc.require(&entry)?;
+        if loop_head_score(&enc.csr, id).is_some() {
+            // An existing entry works. Keep the original back-edge targets.
+            return Ok(None);
+        }
+        is_entry[id as usize] = true;
+    }
+    let mut best = None;
+    let mut best_score = usize::MAX;
+    for (i, &entry) in is_entry.iter().enumerate() {
+        if !entry
+            && let Some(score) = loop_head_score(&enc.csr, i as u32)
+            && score < best_score
+        {
+            best = Some(enc.nodes[i].clone());
+            best_score = score;
+            if score == 0 {
+                break;
+            }
+        }
+    }
+    Ok(best)
 }
 
 /// `GraphUtils.dfs_postorder_nodes_deterministic_multi` with a custom successor function.
@@ -468,14 +558,12 @@ fn quasi_topological_sort(
 
     // collect non-trivial SCCs and sort them by size and then by the minimum address
     let mut sccs: Vec<(Vec<u32>, i64)> = Vec::new();
-    for comp in strongly_connected_components(g) {
-        if comp.len() > 1 {
-            let mut min_addr = i64::MAX;
-            for &v in &comp {
-                min_addr = min_addr.min(keys.edge_key(node_ids[v as usize])?);
-            }
-            sccs.push((comp, min_addr));
+    for comp in nontrivial_sccs(g, None) {
+        let mut min_addr = i64::MAX;
+        for &v in &comp {
+            min_addr = min_addr.min(keys.edge_key(node_ids[v as usize])?);
         }
+        sccs.push((comp, min_addr));
     }
     sccs.sort_by_key(|(comp, min_addr)| (comp.len(), *min_addr));
     let mut comp_index = vec![-1i64; m];
@@ -920,5 +1008,6 @@ pub fn graph_utils(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dfs_postorder_nodes_deterministic, m)?)?;
     m.add_function(wrap_pyfunction!(dfs_back_edges, m)?)?;
     m.add_function(wrap_pyfunction!(immediate_dominators, m)?)?;
+    m.add_function(wrap_pyfunction!(select_loop_head, m)?)?;
     Ok(())
 }

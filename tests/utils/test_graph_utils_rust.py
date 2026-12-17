@@ -9,6 +9,7 @@ import unittest
 
 import networkx as nx
 
+from angr.rustylib.graph_utils import select_loop_head
 from angr.utils.graph import GraphUtils, _dfs_back_edges_py, dfs_back_edges, immediate_dominators
 
 
@@ -62,6 +63,38 @@ class TestGraphUtilsRust(unittest.TestCase):
     def setUp(self):
         self.rng = random.Random(0x5EED)
         self.graphs = [random_graph(self.rng, self.rng.randint(2, 60)) for _ in range(120)]
+
+    def test_select_loop_head(self):
+        # Removing 2 leaves no inner loops. Removing 0 leaves one.
+        graph = {0: [2], 1: [2, 0, 3], 2: [0, 3, 1], 3: [2, 0]}
+        assert select_loop_head(graph, [1, 3]) == 2
+        # Keep a valid existing entry even if a non-entry would score better.
+        assert select_loop_head(graph, [0, 1]) is None
+        # Both 1 and 2 are valid and leave one inner loop. The input order breaks ties.
+        tied = {0: [3, 1, 2], 1: [2], 2: [1, 3], 3: [2, 0]}
+        assert select_loop_head(tied, [0, 3]) == 1
+        assert select_loop_head(dict(reversed(tied.items())), [0, 3]) == 2
+
+    def test_select_loop_head_matches_nested_components(self):
+        def score(graph, component, head):
+            inner = [c for c in nx.strongly_connected_components(graph.subgraph(component - {head})) if len(c) > 1]
+            for loop in inner:
+                entries = {n for n in loop if any(p in component - loop for p in graph.predecessors(n))}
+                if len(entries) != 1 or score(graph, loop, next(iter(entries))) is None:
+                    return None
+            return len(inner)
+
+        for graph in self.graphs:
+            for component in nx.strongly_connected_components(graph):
+                if len(component) < 3:
+                    continue
+                order = [n for n in graph if n in component]
+                entries = self.rng.sample(order, 2)
+                scores = {n: score(graph, component, n) for n in order}
+                valid = {n: s for n, s in scores.items() if s is not None}
+                expected = None if any(n in valid for n in entries) else min(valid, key=valid.__getitem__, default=None)
+                successors = {n: [v for v in graph[n] if v in component] for n in order}
+                assert select_loop_head(successors, entries) == expected
 
     def test_quasi_topological_sort_nodes(self):
         for g in self.graphs:

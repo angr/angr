@@ -1,6 +1,9 @@
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+def select_loop_head[T](successors: Mapping[T, Sequence[T]], entries: Sequence[T]) -> T | None:
+    """Select a replacement head in an SCC, breaking ties in mapping order. None keeps the existing heads."""
+
 def quasi_topological_sort_nodes(
     successors: Mapping[Any, Mapping[Any, Any]],
     loop_heads: Sequence[Any] | None = None,
