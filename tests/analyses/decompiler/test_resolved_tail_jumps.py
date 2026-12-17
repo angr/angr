@@ -68,9 +68,9 @@ class TestResolvedTailJumps(unittest.TestCase):
         assert dec.codegen is not None and dec.codegen.text is not None
         text = dec.codegen.text
         assert "return sub_4c2c00(" in text
-        switch_vars = re.findall(r"switch \((v\d+)\)", text)
-        assert len(switch_vars) == 1
-        assert f"{switch_vars[0]} = *iter;" in text
+        # the switch reads the byte that the loop iterates over, not a variable without a definition
+        assert re.findall(r"switch \((.*)\)$", text, re.MULTILINE) == ["*iter"]
+        assert "iter = " in text
 
 
 if __name__ == "__main__":
