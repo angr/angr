@@ -21,8 +21,87 @@ use crate::recovery_functions::RecoveryFunctions;
 use crate::vexir::{Expr, ExprId, IrConst, Stmt, VexIrsb, op_name};
 use crate::vexlift::jumpkind_name;
 
+/// The `ins_addr` of a `CodeLocation`. `NONE` is Python's -1, which is the value before the first IMark of a block.
+/// We pack it into 12 bytes so that `CodeLoc` stays at 24 bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(Rust, packed(4))]
+pub struct InsAddr {
+    /// 0 when `known` is false.
+    addr: u64,
+    known: bool,
+}
+
+impl InsAddr {
+    pub const NONE: InsAddr = InsAddr {
+        addr: 0,
+        known: false,
+    };
+
+    pub const fn new(addr: u64) -> Self {
+        InsAddr { addr, known: true }
+    }
+
+    pub const fn get(self) -> Option<u64> {
+        if self.known { Some(self.addr) } else { None }
+    }
+}
+
+impl<'py> FromPyObject<'_, 'py> for InsAddr {
+    type Error = PyErr;
+
+    /// Python's -1 is `NONE` and an integer in 0..2^64 is an address. We raise for every other object.
+    fn extract(obj: Borrowed<'_, 'py, PyAny>) -> Result<Self, Self::Error> {
+        match obj.extract::<u64>() {
+            Ok(addr) => Ok(InsAddr::new(addr)),
+            Err(e) => match obj.extract::<i64>() {
+                Ok(-1) => Ok(InsAddr::NONE),
+                _ => Err(e),
+            },
+        }
+    }
+}
+
+impl<'py> IntoPyObject<'py> for InsAddr {
+    type Target = PyAny;
+    type Output = Bound<'py, PyAny>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
+        Ok(match self.get() {
+            Some(addr) => addr.into_pyobject(py)?.into_any(),
+            None => (-1i64).into_pyobject(py)?.into_any(),
+        })
+    }
+}
+
 /// `CodeLocation(block_addr, stmt_idx, ins_addr=ins_addr)`.
-pub type CodeLoc = (u64, i32, i64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CodeLoc {
+    pub block_addr: u64,
+    pub stmt_idx: i32,
+    pub ins_addr: InsAddr,
+}
+
+impl CodeLoc {
+    pub const fn new(block_addr: u64, stmt_idx: i32, ins_addr: InsAddr) -> Self {
+        CodeLoc {
+            block_addr,
+            stmt_idx,
+            ins_addr,
+        }
+    }
+}
+
+/// The Python tuple `(block_addr, stmt_idx, ins_addr)`.
+impl<'py> IntoPyObject<'py> for CodeLoc {
+    type Target = pyo3::types::PyTuple;
+    type Output = Bound<'py, pyo3::types::PyTuple>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
+        (self.block_addr, self.stmt_idx, self.ins_addr).into_pyobject(py)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Var {
@@ -267,12 +346,12 @@ struct Engine<'a> {
     tmps: Vec<Option<Val>>,
     block_addr: u64,
     stmt_idx: i32,
-    ins_addr: i64,
+    ins_addr: InsAddr,
 }
 
 impl Engine<'_> {
     fn loc(&self) -> CodeLoc {
-        (self.block_addr, self.stmt_idx, self.ins_addr)
+        CodeLoc::new(self.block_addr, self.stmt_idx, self.ins_addr)
     }
 
     fn size_bytes(&self, e: ExprId) -> u32 {
@@ -494,11 +573,11 @@ impl Engine<'_> {
 
     fn run(&mut self) -> Result<(), Decline> {
         self.stmt_idx = -1;
-        self.ins_addr = -1;
+        self.ins_addr = InsAddr::NONE;
         for (i, s) in self.ir.stmts.iter().enumerate() {
             self.stmt_idx = i as i32;
             if let Stmt::IMark { addr, delta, .. } = s {
-                self.ins_addr = (*addr + *delta as u64) as i64;
+                self.ins_addr = InsAddr::new(addr.wrapping_add(*delta as u64));
             }
             self.stmt(s)?;
         }
@@ -662,7 +741,7 @@ pub fn run_fcp(
             tmps: vec![None; ir.tyenv.len()],
             block_addr: info.addr,
             stmt_idx: -1,
-            ins_addr: -1,
+            ins_addr: InsAddr::NONE,
         };
         if let Err(d) = eng.run() {
             return Ok(Err(d));
@@ -712,4 +791,57 @@ pub fn table_rows<'py>(py: Python<'py>, t: &FcpTable) -> PyResult<Bound<'py, pyo
         out.append((*loc, row))?;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_loc_size() {
+        assert_eq!(std::mem::size_of::<InsAddr>(), 12);
+        assert_eq!(std::mem::size_of::<CodeLoc>(), 24);
+    }
+
+    #[test]
+    fn ins_addr_python_round_trip() {
+        Python::initialize();
+        Python::attach(|py| {
+            let cases = [
+                (-1i128, InsAddr::NONE),
+                (0, InsAddr::new(0)),
+                (1 << 63, InsAddr::new(1 << 63)),
+                ((1 << 64) - 1, InsAddr::new(u64::MAX)),
+            ];
+            for (int, ins_addr) in cases {
+                let obj = int.into_pyobject(py).unwrap();
+                assert_eq!(obj.extract::<InsAddr>().unwrap(), ins_addr);
+                assert!(ins_addr.into_pyobject(py).unwrap().eq(&obj).unwrap());
+            }
+            assert_ne!(InsAddr::NONE, InsAddr::new(0));
+            for bad in [-2i128, i64::MIN as i128, 1 << 64] {
+                assert!(bad.into_pyobject(py).unwrap().extract::<InsAddr>().is_err());
+            }
+            assert!(py.None().bind(py).extract::<InsAddr>().is_err());
+        });
+    }
+
+    #[test]
+    fn table_get_high_address() {
+        let block_addr = 0xffff_ffff_8000_1000u64;
+        let loc = CodeLoc::new(block_addr, 3, InsAddr::new(block_addr + 4));
+        let mut table = FcpTable::default();
+        table.put(loc, Var::Reg(16, 8), U256::from_u64(0x1234));
+        assert_eq!(
+            table.get(&loc, &Var::Reg(16, 8)),
+            Some(U256::from_u64(0x1234))
+        );
+        assert_eq!(
+            table.get(
+                &CodeLoc::new(block_addr, 3, InsAddr::NONE),
+                &Var::Reg(16, 8)
+            ),
+            None
+        );
+    }
 }

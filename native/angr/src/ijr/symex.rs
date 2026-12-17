@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 
 use rustc_hash::FxHashMap;
 
-use super::fcp::{FcpTable, Var};
+use super::fcp::{CodeLoc, FcpTable, InsAddr, Var};
 use crate::ailment::vex_ffi::JumpKind;
 use crate::ailment::vex_ffi::{self, IEND_BE};
 use crate::cfg_scan::Snapshot;
@@ -951,7 +951,7 @@ pub struct PathState<'a> {
     epoch: u32,
     pub guards: Vec<(Id, bool)>,
     after_call: bool,
-    loc: (u64, i32, i64),
+    loc: CodeLoc,
     pub cvm_hits: u32,
     /// Why the path could not be executed.
     pub why: &'static str,
@@ -976,7 +976,7 @@ impl<'a> PathState<'a> {
             epoch: 0,
             guards: Vec::new(),
             after_call: false,
-            loc: (0, 0, 0),
+            loc: CodeLoc::new(0, 0, InsAddr::new(0)),
             cvm_hits: 0,
             why: "",
         }
@@ -1366,9 +1366,9 @@ impl<'a> PathState<'a> {
         let mut ins: u64 = ir.addr;
         for (idx, st) in ir.stmts.iter().enumerate() {
             if let Stmt::IMark { addr, delta, .. } = st {
-                ins = addr + *delta as u64;
+                ins = addr.wrapping_add(*delta as u64);
             }
-            self.loc = (ir.addr, idx as i32, ins as i64);
+            self.loc = CodeLoc::new(ir.addr, idx as i32, InsAddr::new(ins));
             match st {
                 Stmt::WrTmp { tmp, data } => {
                     let v = self.ex(ir, &tmps, *data);

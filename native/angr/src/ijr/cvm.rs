@@ -11,7 +11,7 @@ use pyo3::types::{PyDict, PyTuple};
 use rustc_hash::FxHashSet;
 
 use super::cx::ResolveCx;
-use super::fcp::{FcpRequest, FcpTable, LoadPolicy, Var, run_fcp, table_rows};
+use super::fcp::{CodeLoc, FcpRequest, FcpTable, InsAddr, LoadPolicy, Var, run_fcp, table_rows};
 use super::u256::U256;
 use crate::cfg_scan::LoaderSnapshot;
 use crate::function_graph::EdgeKind;
@@ -30,12 +30,14 @@ impl CvmMapping {
         &self,
         block_addr: u64,
         stmt_idx: i32,
-        ins_addr: i64,
+        ins_addr: InsAddr,
         offset: i32,
         size: u32,
     ) -> Option<U256> {
-        self.table
-            .get(&(block_addr, stmt_idx, ins_addr), &Var::Reg(offset, size))
+        self.table.get(
+            &CodeLoc::new(block_addr, stmt_idx, ins_addr),
+            &Var::Reg(offset, size),
+        )
     }
 
     fn rows<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyList>> {

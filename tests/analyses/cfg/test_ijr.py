@@ -145,21 +145,29 @@ class TestResolverChain(unittest.TestCase):
         cfg = _cfg(angr.Project(os.path.join(test_location, "x86_64/fauxware"), auto_load_libs=False))
         assert cfg._ijr_stats.get("MemoryLoadResolver:rust", 0) > 0
 
+    def _compare_tables(self, name: str, base_addr: int | None = None):
+        main_opts = {} if base_addr is None else {"base_addr": base_addr}
+        cmp = _Compare()
+        with mock.patch.object(CFGBase, "_process_unresolved_indirect_jumps", cmp.method()):
+            _cfg(angr.Project(os.path.join(test_location, name), auto_load_libs=False, main_opts=main_opts))
+        assert cmp.fcp, name
+        for func_addr, rust, python in cmp.fcp:
+            assert list(rust) == python, (name, hex(func_addr))
+        assert any(python for _, _, python in cmp.fcp)
+        assert cmp.blade, name
+        for addr, rust, python in cmp.blade:
+            assert rust == python, (name, hex(addr))
+        assert cmp.cvm, name
+        for addr, rust, python in cmp.cvm:
+            assert list(rust) == python, (name, hex(addr))
+
     def test_fcp_and_blade_match_python(self):
         for name in ("x86_64/fauxware", "mips/fauxware", "armel/fauxware", "i386/fauxware"):
-            cmp = _Compare()
-            with mock.patch.object(CFGBase, "_process_unresolved_indirect_jumps", cmp.method()):
-                _cfg(angr.Project(os.path.join(test_location, name), auto_load_libs=False))
-            assert cmp.fcp, name
-            for func_addr, rust, python in cmp.fcp:
-                assert list(rust) == python, (name, hex(func_addr))
-            assert any(python for _, _, python in cmp.fcp)
-            assert cmp.blade, name
-            for addr, rust, python in cmp.blade:
-                assert rust == python, (name, hex(addr))
-            assert cmp.cvm, name
-            for addr, rust, python in cmp.cvm:
-                assert list(rust) == python, (name, hex(addr))
+            self._compare_tables(name)
+
+    def test_fcp_and_blade_match_python_above_2_63(self):
+        # instruction addresses do not fit in an i64
+        self._compare_tables("x86_64/switch_0", base_addr=0xFFFFFFFF80000000)
 
     def test_blade_keeps_base_register_live_after_partial_write(self):
         # xor ecx, ecx; cmp esi, eax; setb cl; jmp [ecx*4+0x441a70]
