@@ -2328,6 +2328,8 @@ class CFGBase(Analysis):
 
     # how many functions _make_functions_in_rust() moves into the function manager at a time
     _FUNCTION_CHUNK_SIZE = 4096
+    # after how many of these chunks _make_functions_in_rust() releases the mapped pages of the RuntimeDb
+    _RTDB_RELEASE_CHUNKS = 4
 
     def _functions_builder(self, tmp_functions: FunctionManager) -> FunctionsBuilder | None:  # pylint:disable=unused-argument
         """
@@ -2411,6 +2413,7 @@ class CFGBase(Analysis):
         project = self.project
         plt_addrs = set()
         func_count = 0
+        chunk_count = 0
         # the builder gives up the functions in chunks, so that the function manager can spill them as they come
         while funcs := builder.take_functions(self._FUNCTION_CHUNK_SIZE):
             records = []
@@ -2444,6 +2447,9 @@ class CFGBase(Analysis):
             func_count += len(records)
             del funcs
             fm.bulk_add_functions(records)
+            chunk_count += 1
+            if chunk_count % self._RTDB_RELEASE_CHUNKS == 0:
+                self.kb.rtdb.release_mapped_pages()
 
         # the PLT addresses are complete only if every function comes from the records
         self._remove_stub_and_empty_functions(empty_functions, plt_addrs if len(fm) == func_count else None)

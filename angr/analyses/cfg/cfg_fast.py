@@ -3640,6 +3640,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         CFGBase._post_analysis(self)
 
+        self.kb.rtdb.release_mapped_pages()
         # paged graph store: write dirty segments back so that the runtime db holds a complete copy
         self.model.graph.flush()
 

@@ -591,6 +591,21 @@ class RuntimeDb(KnowledgeBasePlugin):
         if write:
             self._write_lock.release()
 
+    def release_mapped_pages(self) -> bool:
+        """
+        Map the LMDB file again, so that the pages that were read through the old map no longer count as resident
+        memory of this process. We only map the file again when no transaction of begin_txn() is open, because an
+        open transaction reads through the old map.
+
+        :return: True if the LMDB file was mapped again. False otherwise.
+        """
+        with self._txn_gate:
+            if self._lmdb_env is None or self._open_txns_by_thread or self._resizing:
+                return False
+            self._lmdb_env.set_mapsize(self._lmdb_mapsize)
+            self.reopen_lmdb_databases()
+        return True
+
     def drop_db(self, db_name: str) -> None:
         db = self._dbs[db_name]
         if self._lmdb_env is None:
