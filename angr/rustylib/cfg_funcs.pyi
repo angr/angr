@@ -60,12 +60,13 @@ class FunctionsBuilder:
     def traversed_keys(self) -> list[BlockKey]: ...
     def updated_nonreturning(self) -> list[int]: ...
     def tail_calls(self) -> list[int]: ...
-    def functions(
-        self,
-    ) -> tuple[list[tuple[int, FunctionGraph, bool, bool, bool | None, bool | None]], list[tuple[int, dict[str, Any]]]]:
+    def function_infos(self) -> list[tuple[int, dict[str, Any]]]:
+        """The info copies in the order they were made."""
+
+    def take_functions(self, count: int) -> list[tuple[int, FunctionGraph, bool, bool, bool | None, bool | None]]:
         """
-        The new functions in creation order (addr, graph, is_syscall, is_simprocedure, is_plt or None, returning), and
-        the info copies in the order they were made.
+        Move the next ``count`` new functions out of the builder, in creation order: (addr, graph, is_syscall,
+        is_simprocedure, is_plt or None, returning). The list is empty when all are taken.
         """
 
     def fill_callgraph(self, callgraph: Any) -> None:
