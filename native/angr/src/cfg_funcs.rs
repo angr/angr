@@ -8,6 +8,7 @@
 //! and in chunks, so Python can create and store the `Function` objects of one chunk at a time.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
@@ -71,6 +72,9 @@ enum Snip {
     Addr(u64),
 }
 
+/// An `info` copy; the keys are shared between the copies.
+type InfoCopy = Box<[(Arc<str>, InfoValue)]>;
+
 /// `(addr, size, flags, instruction count, has a simprocedure name)`
 type Brief = (u64, i64, u16, usize, bool);
 
@@ -88,7 +92,11 @@ pub struct FunctionsBuilder {
     /// `is_plt` copied from a known function
     is_plt: FxHashMap<u64, bool>,
     /// `info` copies, in the order they were made
-    info_events: Vec<(u64, IndexMap<String, InfoValue>)>,
+    info_events: Vec<(u64, InfoCopy)>,
+    /// one string per distinct `info` key
+    info_keys: FxHashSet<Arc<str>>,
+    /// function -> its last entry in `info_events`; built by the first `take_functions`
+    info_last: FxHashMap<u64, u32>,
     /// names of functions created through `new_function` (hooks and syscalls); others have default names
     names: FxHashMap<u64, String>,
     b2f: FxHashMap<u64, u64>,
@@ -123,6 +131,14 @@ const SNIP_FM: u8 = 2;
 const SNIP_FM_MAY_FAIL: u8 = 3;
 
 impl FunctionsBuilder {
+    fn info_dict<'py>(py: Python<'py>, info: &InfoCopy) -> PyResult<Bound<'py, PyDict>> {
+        let d = PyDict::new(py);
+        for (k, v) in info {
+            d.set_item(&**k, v.to_py(py)?)?;
+        }
+        Ok(d)
+    }
+
     // --- CFG queries ----------------------------------------------------------------------------
 
     fn brief(&self, py: Python<'_>, id: u64) -> PyResult<Brief> {
@@ -529,7 +545,8 @@ impl FunctionsBuilder {
             };
             // _clear_function_x87_info: the rebuilt function gets its flag from its nodes, and stored scan
             // results do not describe it any more
-            let info: IndexMap<String, InfoValue> = k
+            let info_keys = &mut self.info_keys;
+            let info: InfoCopy = k
                 .info
                 .iter()
                 .filter(|(key, _)| *key != X87_INFO_KEY && *key != "x87_ret_ftops")
@@ -538,7 +555,15 @@ impl FunctionsBuilder {
                         InfoValue::Other(o) => InfoValue::Other(o.clone_ref(py)),
                         other => other.clone(),
                     };
-                    (key.to_owned(), v)
+                    let key = match info_keys.get(key) {
+                        Some(shared) => shared.clone(),
+                        None => {
+                            let shared: Arc<str> = Arc::from(key);
+                            info_keys.insert(shared.clone());
+                            shared
+                        }
+                    };
+                    (key, v)
                 })
                 .collect();
             (k.is_plt, info, k.returning == Some(true))
@@ -853,6 +878,8 @@ impl FunctionsBuilder {
             taken: 0,
             is_plt: FxHashMap::default(),
             info_events: Vec::new(),
+            info_keys: FxHashSet::default(),
+            info_last: FxHashMap::default(),
             names: FxHashMap::default(),
             b2f: FxHashMap::default(),
             traversed: FxHashSet::default(),
@@ -884,7 +911,7 @@ impl FunctionsBuilder {
             visit.call(s)?;
         }
         for (_, info) in &self.info_events {
-            for v in info.values() {
+            for (_, v) in info {
                 if let InfoValue::Other(o) = v {
                     visit.call(o)?;
                 }
@@ -1054,26 +1081,31 @@ impl FunctionsBuilder {
         self.tail_calls.clone()
     }
 
-    /// The `info` copies in the order they were made: `[(addr, info dict)]`.
-    fn function_infos<'py>(&self, py: Python<'py>) -> PyResult<Vec<(u64, Bound<'py, PyDict>)>> {
-        let mut infos = Vec::with_capacity(self.info_events.len());
-        for (addr, info) in &self.info_events {
-            let d = PyDict::new(py);
-            for (k, v) in info {
-                d.set_item(k, v.to_py(py)?)?;
-            }
-            infos.push((*addr, d));
+    /// Up to `count` of the `info` copies, in the order they were made and beginning with copy `start`:
+    /// `[(addr, info dict)]`.
+    fn function_infos<'py>(
+        &self,
+        py: Python<'py>,
+        start: usize,
+        count: usize,
+    ) -> PyResult<Vec<(u64, Bound<'py, PyDict>)>> {
+        let end = self.info_events.len().min(start.saturating_add(count));
+        let events = self.info_events.get(start..end).unwrap_or(&[]);
+        let mut infos = Vec::with_capacity(events.len());
+        for (addr, info) in events {
+            infos.push((*addr, Self::info_dict(py, info)?));
         }
         Ok(infos)
     }
 
     /// Moves the next `count` new functions out of the builder, in creation order:
-    /// `[(addr, graph, is_syscall, is_simprocedure, is_plt or None, returning)]`. The list is empty when all are
-    /// taken. The builder cannot traverse after the first call.
+    /// `[(addr, graph, is_syscall, is_simprocedure, is_plt or None, returning, last info copy or None)]`. The list
+    /// is empty when all are taken. The first call frees the block-to-function map and the traversed nodes, so the
+    /// builder cannot traverse or map blocks after it.
     #[expect(clippy::type_complexity)]
-    fn take_functions(
+    fn take_functions<'py>(
         &mut self,
-        py: Python<'_>,
+        py: Python<'py>,
         count: usize,
     ) -> PyResult<
         Vec<(
@@ -1083,8 +1115,17 @@ impl FunctionsBuilder {
             bool,
             Option<bool>,
             Option<bool>,
+            Option<Bound<'py, PyDict>>,
         )>,
     > {
+        if self.taken == 0 {
+            self.b2f = FxHashMap::default();
+            self.traversed = FxHashSet::default();
+            self.jk_cache = Vec::new();
+            for (i, (addr, _)) in self.info_events.iter().enumerate() {
+                self.info_last.insert(*addr, i as u32);
+            }
+        }
         let mut st = self.store.bind(py).borrow_mut();
         let end = self.order.len().min(self.taken + count);
         let mut funcs = Vec::with_capacity(end - self.taken);
@@ -1099,6 +1140,10 @@ impl FunctionsBuilder {
                 r.is_simprocedure,
                 self.is_plt.get(&addr).copied(),
                 r.returning,
+                match self.info_last.get(&addr) {
+                    Some(&i) => Some(Self::info_dict(py, &self.info_events[i as usize].1)?),
+                    None => None,
+                },
             ));
         }
         self.taken = end;
