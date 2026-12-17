@@ -70,6 +70,37 @@ if TYPE_CHECKING:
 l = logging.getLogger(name=__name__)
 
 
+class _NodeIdentity:
+    """
+    The address, the size and the SimProcedure name of a CFGNode. It hashes and compares like the CFGNode, so a set of
+    node identities has the iteration order of the same set of CFGNodes.
+    """
+
+    __slots__ = ("_hash", "addr", "simprocedure_name", "size")
+
+    def __init__(self, addr: int, size: int, simprocedure_name: str | None):
+        self.addr = addr
+        self.size = size
+        self.simprocedure_name = simprocedure_name
+        self._hash = hash((addr, simprocedure_name))
+
+    @classmethod
+    def of(cls, node: CFGNode) -> _NodeIdentity:
+        return cls(node.addr, get_block_key(node)[1], node.simprocedure_name)
+
+    @property
+    def key(self) -> tuple[int, int]:
+        return self.addr, self.size
+
+    def __hash__(self):
+        return self._hash
+
+    def __eq__(self, other):
+        if type(other) is not _NodeIdentity:
+            return False
+        return self.addr == other.addr and self.size == other.size and self.simprocedure_name == other.simprocedure_name
+
+
 class CFGBase(Analysis):
     """
     The base class for control flow graphs.
@@ -1864,15 +1895,16 @@ class CFGBase(Analysis):
         blockaddr_to_funcaddr = {} if builder is None else builder
         traversed_cfg_node_keys = set()
 
-        function_nodes = set()
+        # with a builder, the set holds node identities in place of the nodes
+        function_nodes: set = set()
 
         # Find nodes for beginnings of all functions
         for node in self.graph.call_destination_nodes():
-            function_nodes.add(node)
+            function_nodes.add(node if builder is None else _NodeIdentity.of(node))
 
         entry_node = self.model.get_any_node(self._binary.entry, force_fastpath=True)
         if entry_node is not None:
-            function_nodes.add(entry_node)
+            function_nodes.add(entry_node if builder is None else _NodeIdentity.of(entry_node))
 
         # aggressively remove and merge functions
         # For any function, if there is a call to it, it won't be removed
@@ -1900,11 +1932,12 @@ class CFGBase(Analysis):
         removed_functions = removed_functions_a | removed_functions_b
 
         # Remove all nodes that are adjusted
-        function_nodes.difference_update(adjusted_cfgnodes)
         if builder is not None:
-            for node_key in builder.function_node_keys(removed_functions):
-                function_nodes.add(self.graph.get_node_by_key(node_key))
+            function_nodes.difference_update(_NodeIdentity.of(node) for node in adjusted_cfgnodes)
+            for node_addr, node_size, simprocedure_name in builder.function_node_keys(removed_functions):
+                function_nodes.add(_NodeIdentity(node_addr, node_size, simprocedure_name))
         else:
+            function_nodes.difference_update(adjusted_cfgnodes)
             for node_key in self.graph.node_keys:
                 node_addr = block_key_to_addr(node_key)
                 if node_addr in tmp_functions or node_addr in removed_functions:
@@ -1933,14 +1966,16 @@ class CFGBase(Analysis):
         # Pre-identify thunk targets: for each function node that is a single-instruction thunk (jmp <target>),
         # register the target as a separate function BEFORE BFS so that it won't be incorrectly absorbed into
         # another function during traversal.
-        thunk_targets: set[CFGNode] = set()
+        thunk_targets: set = set()
         for fn in function_nodes:
+            if isinstance(fn, _NodeIdentity):
+                fn = self.graph.get_node_by_key(fn.key)
             if self._is_likely_function_thunk(fn, fn.addr, list(self.graph.out_edges(fn, data=True))):
                 for _, dst, data in self.graph.out_edges(fn, data=True):
                     if data.get("jumpkind", "") != "Ijk_FakeRet":
                         if dst.addr not in blockaddr_to_funcaddr and dst.addr in tmp_functions:
                             self._addr_to_funcaddr(dst.addr, blockaddr_to_funcaddr, tmp_functions)
-                            thunk_targets.add(dst)
+                            thunk_targets.add(dst if builder is None else _NodeIdentity.of(dst))
                         break
         function_nodes |= thunk_targets
 
@@ -2043,7 +2078,7 @@ class CFGBase(Analysis):
         return None
 
     def _make_functions_in_rust(
-        self, builder: FunctionsBuilder, tmp_functions: FunctionManager, function_nodes: set[CFGNode]
+        self, builder: FunctionsBuilder, tmp_functions: FunctionManager, function_nodes: set[_NodeIdentity]
     ) -> None:
         """
         The traversals of make_functions() and everything after them, with a FunctionsBuilder.
@@ -2070,7 +2105,7 @@ class CFGBase(Analysis):
             tmp_functions.release_graphs()
 
         has_return = self.model._block_addrs_with_return
-        start_keys = [get_block_key(fn) for fn in sorted(function_nodes, key=lambda n: n.addr)]
+        start_keys = [fn.key for fn in sorted(function_nodes, key=lambda n: n.addr)]
         function_nodes.clear()
         builder.traverse(start_keys, has_return, _progress(50.0, 90.0, len(start_keys)))
         del start_keys
@@ -2489,6 +2524,12 @@ class CFGBase(Analysis):
                     break
             if abort:
                 continue
+
+            if isinstance(functions, RecoveryFunctionManager):
+                # the checks on the blocks and the jumpout sites of the function below, without a function view
+                graph_0 = functions.store.graph(addr_0)
+                if graph_0.local_count() == 0 or len(graph_0.sites(SiteKind.JUMPOUT)) != 1:
+                    continue
 
             func_0 = functions.get_by_addr(addr_0)
 

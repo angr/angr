@@ -1041,14 +1041,26 @@ impl FunctionsBuilder {
         Ok((ids.into_iter().map(|(a, s, _)| (a, s)).collect(), ambiguous))
     }
 
-    /// Keys of the CFG nodes, in node order, whose address is a known function or in `removed`.
-    fn function_node_keys(&self, py: Python<'_>, removed: FxHashSet<u64>) -> PyResult<Vec<Key>> {
+    /// `(addr, size, SimProcedure name)` of the CFG nodes, in node order, whose address is a known function or in
+    /// `removed`.
+    fn function_node_keys(
+        &self,
+        py: Python<'_>,
+        removed: FxHashSet<u64>,
+    ) -> PyResult<Vec<(u64, i64, Option<String>)>> {
         let known = self.known.borrow(py);
         self.graph.bind(py).get().with_store(|s| {
-            Ok(s.node_keys()?
-                .into_iter()
-                .filter(|(a, _)| known.funcs.contains_key(a) || removed.contains(a))
-                .collect())
+            let mut out = Vec::new();
+            for (addr, size) in s.node_keys()? {
+                if known.funcs.contains_key(&addr) || removed.contains(&addr) {
+                    let name = match s.find_node(addr, size)? {
+                        Some(id) => s.node_simprocedure_name(id)?,
+                        None => None,
+                    };
+                    out.push((addr, size, name));
+                }
+            }
+            Ok(out)
         })
     }
 
