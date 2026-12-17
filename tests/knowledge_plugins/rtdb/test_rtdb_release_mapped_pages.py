@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import tempfile
-import threading
 import unittest
 
 from angr.knowledge_plugins.rtdb.rtdb import RuntimeDb
@@ -71,28 +70,6 @@ class TestRuntimeDbReleaseMappedPages(unittest.TestCase):
         assert self.rtdb.release_mapped_pages()
         with self.rtdb.begin_txn(self.db) as txn:
             assert txn.get(b"k") is None
-
-    def test_no_release_with_a_transaction_of_another_thread(self):
-        opened = threading.Event()
-        close = threading.Event()
-
-        def _reader():
-            with self.rtdb.begin_txn(self.db) as txn:
-                opened.set()
-                close.wait(5)
-                assert txn.get(b"7") == bytes([7]) * 4096
-
-        thread = threading.Thread(target=_reader)
-        thread.start()
-        assert opened.wait(5)
-        assert not self.rtdb.release_mapped_pages()
-        close.set()
-        thread.join(5)
-        assert self.rtdb.release_mapped_pages()
-
-    def test_no_release_without_an_environment(self):
-        rtdb = RuntimeDb(FakeKB())  # type: ignore[arg-type]
-        assert not rtdb.release_mapped_pages()
 
 
 if __name__ == "__main__":

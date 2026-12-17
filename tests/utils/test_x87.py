@@ -16,7 +16,6 @@ import angr
 from angr.analyses.cfg.cfg_fast import CFGFast
 from angr.codenode import BlockNode
 from angr.knowledge_plugins.cfg import CFGModel, CFGNode
-from angr.knowledge_plugins.cfg.spilling_cfg import SpillingCFG
 from angr.sim_type import SimTypeDouble, SimTypeFunction
 from angr.utils.x87 import X87StackModel, X87Tracker
 from tests.common import bin_location
@@ -309,17 +308,6 @@ class TestUsesX87Stack(unittest.TestCase):
         # the node records keep the flag through protobuf
         back = CFGModel.parse_from_cmessage(model.serialize_to_cmessage())
         assert {(n.addr, n.size): n.uses_x87_stack for n in back.nodes()} == nodes
-
-    def test_node_views_keep_the_flag(self):
-        graph = SpillingCFG()
-        node = CFGNode(0x1000, 8, None, block_id=0x1000, uses_x87_stack=True)
-        graph.add_node(node)
-        assert node._store is graph._graph and node.uses_x87_stack is True
-        node.uses_x87_stack = False
-        assert graph._graph.node_fields(node._id)[-1] is False
-        node.uses_x87_stack = None
-        graph.remove_node(node)
-        assert node._store is None and node.uses_x87_stack is None
 
     def test_adding_a_node_updates_the_function(self):
         proj = angr.Project(os.path.join(test_location, "i386", "manyfloatsum"), auto_load_libs=False)

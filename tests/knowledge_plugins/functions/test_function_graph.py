@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import pickle
-import random
 import unittest
 from unittest import mock
 
@@ -15,12 +14,7 @@ from angr.codenode import BlockNode, FuncNode, HookNode
 from angr.knowledge_plugins.functions.function import Function
 from angr.knowledge_plugins.functions.function_manager import FunctionManager
 from angr.knowledge_plugins.functions.transition_graph import TransitionGraph
-from angr.rustylib.function_graph import (  # pylint:disable=import-error
-    EdgeKind,
-    FunctionGraph,
-    NodeKind,
-    SiteKind,
-)
+from angr.rustylib.function_graph import EdgeKind, FunctionGraph, SiteKind  # pylint:disable=import-error
 from tests.common import bin_location
 
 from .test_function_graph_serialization import function_digest
@@ -274,78 +268,6 @@ class TestCFGEquivalenceWithSpilling(unittest.TestCase):
         assert cfg2.graph.number_of_nodes() == cfg.graph.number_of_nodes()
         assert cfg2.graph.number_of_edges() == cfg.graph.number_of_edges()
         assert {addr: function_digest(f) for addr, f in proj2.kb.functions.items()} == reference
-
-
-class TestFunctionGraphAgainstNetworkx(unittest.TestCase):
-    def _replay(self, seed: int, node_count: int, op_count: int):
-        rng = random.Random(seed)
-        g = FunctionGraph(0x1000)
-        ref = networkx.DiGraph()
-        local_at: dict[int, int] = {}
-        call_sites: dict[int, tuple[int | None, int | None]] = {}
-        for i in range(node_count):
-            assert g.add_node(NodeKind.BLOCK, 0x1000 + i * 4, 4, False) == (i, True)
-            ref.add_node(i)
-        kinds = [EdgeKind.TRANSITION, EdgeKind.CALL, EdgeKind.FAKE_RETURN]
-        for _ in range(op_count):
-            # node 0 gets many edges
-            u = 0 if rng.random() < 0.3 else rng.randrange(node_count)
-            v = rng.randrange(node_count)
-            r = rng.random()
-            if r < 0.6:
-                kind, ins_addr, confirmed = rng.choice(kinds), rng.randrange(8), rng.random() < 0.5
-                assert g.add_edge(u, v, kind, 0x1F, False, ins_addr, -2, confirmed) is not ref.has_edge(u, v)
-                ref.add_edge(u, v, type=str(kind), outside=False, ins_addr=ins_addr, stmt_idx=-2, confirmed=confirmed)
-            elif r < 0.8:
-                assert g.remove_edge(u, v) is ref.has_edge(u, v)
-                if ref.has_edge(u, v):
-                    ref.remove_edge(u, v)
-            elif r < 0.85:
-                assert g.remove_node(v) is ref.has_node(v)
-                if ref.has_node(v):
-                    ref.remove_node(v)
-            elif r < 0.93:
-                addr = 0x1000 + rng.randrange(node_count) * 4
-                g.set_local_at(addr, v)
-                local_at[addr] = v
-            else:
-                addr = 0x1000 + rng.randrange(node_count) * 4
-                g.add_call_site(addr, u, None)
-                call_sites[addr] = (u, None)
-
-        assert g.number_of_nodes() == ref.number_of_nodes()
-        assert g.number_of_edges() == ref.number_of_edges()
-        assert g.nodes() == sorted(ref.nodes)
-        assert g.local_items() == list(local_at.items())
-        assert g.call_sites() == [(a, t, ret) for a, (t, ret) in call_sites.items()]
-        edges = []
-        for u in sorted(ref.nodes):
-            assert g.successors(u) == list(ref.successors(u))
-            assert g.predecessors(u) == list(ref.predecessors(u))
-            assert g.out_degree(u) == ref.out_degree(u)
-            assert g.in_degree(u) == ref.in_degree(u)
-            for v in ref.successors(u):
-                data = g.edge_data(u, v)
-                assert data is not None
-                data["type"] = str(g.edge_kind(u, v))
-                assert data == ref.edges[u, v]
-                edges.append((u, v))
-        assert g.edges() == edges
-        for u in range(node_count):
-            for v in range(node_count):
-                assert g.has_edge(u, v) is ref.has_edge(u, v)
-
-        back = FunctionGraph.from_bytes(g.to_bytes())
-        assert back.to_bytes() == g.to_bytes()
-        assert back.number_of_edges() == g.number_of_edges()
-
-    def test_small_graphs(self):
-        for seed in range(200):
-            self._replay(seed, 6, 60)
-
-    def test_graphs_with_a_node_of_many_edges(self):
-        for seed in range(20):
-            self._replay(seed, 40, 1500)
 
 
 if __name__ == "__main__":

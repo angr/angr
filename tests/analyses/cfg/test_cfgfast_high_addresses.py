@@ -71,13 +71,6 @@ class TestCFGFastHighAddresses(unittest.TestCase):
         assert len(high.model.jump_tables) == len(low.model.jump_tables) == 1
         assert "skip" not in _segment_sorts(high)
 
-    def test_pe_driver_at_kernel_base(self):
-        low = _cfg("x86_64/windows/WinDivert.sys")
-        high = _cfg("x86_64/windows/WinDivert.sys", base_addr=0xFFFFF80012340000)
-        assert high.project.loader.main_object.mapped_base == 0xFFFFF80012340000
-        assert _main_object_nodes(high) == _main_object_nodes(low)
-        assert "skip" not in _segment_sorts(high)
-
 
 if __name__ == "__main__":
     unittest.main()

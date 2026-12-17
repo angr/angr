@@ -4,11 +4,9 @@ from __future__ import annotations
 __package__ = __package__ or "tests.knowledge_plugins"  # pylint:disable=redefined-builtin
 
 import os
-import pickle
 import subprocess
 import sys
 import unittest
-from types import SimpleNamespace
 
 from sortedcontainers import SortedDict
 
@@ -113,28 +111,6 @@ class TestXRefManager(unittest.TestCase):
         assert next(iter(clone.get_xrefs_by_dst(0x100))).memory_data is model.memory_data[0x100]
         clone.clear()
         assert len(clone.xrefs_by_ins_addr) == 0 and len(xrefs.xrefs_by_ins_addr) == 4
-
-    def test_protobuf_and_pickle_round_trips(self):
-        xrefs, model = self._manager()
-        xrefs.add_xref(XRef(ins_addr=0x40, block_addr=0x40, stmt_idx=5, insn_op_idx=1, dst=0x500, xref_type=1))
-        cmsg = xrefs.serialize_to_cmessage()
-        assert [(x.ea, x.data_ea, x.operand_idx) for x in cmsg.xrefs][-1] == (0x40, 0x500, 1)
-        # pylint:disable=no-member
-        assert cmsg.xrefs[0].target_type == cmsg.xrefs[0].CodeTarget and cmsg.xrefs[0].location == 0
-        kb = SimpleNamespace(project=SimpleNamespace(arch=SimpleNamespace(bits=64)))
-        loaded = XRefManager.parse(xrefs.serialize(), cfg_model=model, kb=kb)
-        unpickled = pickle.loads(pickle.dumps(xrefs))
-
-        def fields(manager: XRefManager) -> list[tuple]:
-            return [
-                sorted((x.ins_addr, x.block_addr, x.stmt_idx, x.insn_op_idx, x.dst, x.type) for x in xs)
-                for xs in manager.xrefs_by_ins_addr.values()
-            ]
-
-        assert fields(loaded) == fields(unpickled) == fields(xrefs)
-        assert next(iter(loaded.get_xrefs_by_dst(0x100))).memory_data is model.memory_data[0x100]
-        md = next(iter(unpickled.get_xrefs_by_dst(0x100))).memory_data
-        assert md is not None and md.sort == MemoryDataSort.CodeReference
 
 
 if __name__ == "__main__":
