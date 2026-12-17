@@ -787,6 +787,20 @@ impl RecoveryFunctions {
         Ok(graph)
     }
 
+    /// Drops the graph of every function and the callgraph; all functions then share one empty graph. For a store
+    /// that is only read for its addresses and flags from here on.
+    pub fn drop_graphs(&mut self, py: Python<'_>) -> PyResult<()> {
+        let empty = FunctionGraph::untracked(py, FunctionGraph::new(0))?;
+        for rec in self.funcs.values_mut() {
+            rec.graph = empty.clone_ref(py);
+            rec.generation += 1;
+            rec.log = Vec::new();
+            rec.log_enabled = false;
+        }
+        self.callgraph = CallGraph::default();
+        Ok(())
+    }
+
     pub fn generation(&self, addr: u64) -> PyResult<u64> {
         Ok(self.rec(addr)?.generation)
     }

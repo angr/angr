@@ -46,6 +46,7 @@ from angr.knowledge_plugins.cfg import CFGENode, CFGModel, CFGNode, IndirectJump
 from angr.knowledge_plugins.cfg.spilling_cfg import block_key_to_addr, block_key_to_size, get_block_key
 from angr.knowledge_plugins.functions.function import Function, FunctionRecord
 from angr.knowledge_plugins.functions.function_manager import FunctionManager
+from angr.knowledge_plugins.functions.recovery import RecoveryFunctionManager
 from angr.knowledge_plugins.functions.soot_function import SootFunction
 from angr.procedures.procedure_dict import SIM_PROCEDURES
 from angr.rustylib.cfg_funcs import FunctionsBuilder
@@ -2353,6 +2354,10 @@ class CFGBase(Analysis):
                     self._update_progress(lo + (hi - lo) * (i * 1.0 / count))
 
             return _on_start
+
+        # the builder reads only addresses, flags and info of the old functions
+        if isinstance(tmp_functions, RecoveryFunctionManager):
+            tmp_functions.release_graphs()
 
         has_return = self.model._block_addrs_with_return
         builder.traverse(

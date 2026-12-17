@@ -91,6 +91,26 @@ class TestRecoveryFunctions(unittest.TestCase):
         assert rec.floor_addr(fb - 1) == plain.floor_addr(fb - 1) == fa
         assert list(rec._function_map.irange(minimum=fa + 1, maximum=fb)) == [fb]
 
+    def test_release_graphs_keeps_addresses_and_flags(self):
+        proj = angr.Project(FAUXWARE, auto_load_libs=False)
+        rec = RecoveryFunctionManager(proj.kb)
+        fa, fb = 0x1000, 0x2000
+        _drive(rec, fa, fb)
+        rec.get_by_addr(fa).is_plt = True
+        rec.get_by_addr(fa).info["gp"] = 0x30
+        returning = rec.get_by_addr(fb).returning
+
+        rec.release_graphs()
+
+        assert sorted(rec) == [fa, fb]
+        func = rec.get_by_addr(fa)
+        assert func.is_plt is True
+        assert func.info["gp"] == 0x30
+        assert rec.get_by_addr(fb).returning == returning
+        assert not func.block_addrs_set
+        assert func.startpoint is None
+        assert rec.callgraph.number_of_edges() == 0
+
     def test_mirrors_update_incrementally(self):
         proj = angr.Project(FAUXWARE, auto_load_libs=False)
         rec = RecoveryFunctionManager(proj.kb)
