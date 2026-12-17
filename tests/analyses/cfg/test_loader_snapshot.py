@@ -14,9 +14,9 @@ import unittest
 import archinfo
 
 import angr
-from angr.analyses.cfg.loader_snapshot import build_loader_snapshot
+from angr.analyses.cfg.loader_snapshot import arch_spec, build_loader_snapshot
 from angr.rustylib import SegmentList
-from angr.rustylib.cfg_scan import LinearSweep, regex_find_all
+from angr.rustylib.cfg_scan import LinearSweep, LoaderSnapshot, regex_find_all
 from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")
@@ -212,6 +212,52 @@ class TestLinearSweep(unittest.TestCase):
         assert sweep.repeating_byte_run_length(BLOB_BASE + 9, 16, ignore=0xAB) == 0
         # a callback overrides snapshot reads (CFGFast with a base state)
         assert sweep.scan_for_repeating_bytes(BLOB_BASE, 0x90, 2, byte_loader=lambda _addr: 0x90) == len(data)
+
+    def test_adjacent_and_overlapping_regions(self):
+        snapshot = LoaderSnapshot([], 0, [(0, b"A" * 151), (151, b"A" * 300)], arch_spec(archinfo.ArchAMD64()))
+        regions = [(0, 100), (100, 300), (150, 200), (250, 400)]
+        sweep = LinearSweep(snapshot, regions, [], 2048, 0.6, 16483, False)
+        assert sweep.scan_for_repeating_bytes(1, 65) == 199
+        assert sweep.scan_for_repeating_bytes(200, 65) == 0
+        assert sweep.scan_for_repeating_bytes(250, 65) == 150
+        assert sweep.scan_for_printable_strings(1) == 400
+        assert sweep.repeating_byte_run_length(100, 200) == 200
+        assert sweep.repeating_byte_run_length(100, 200, ignore=65) == 0
+
+    def test_backer_boundaries(self):
+        data = [(0, b"abcdep"), (6, b"G1234"), (12, b"A" * 8193), (8205, b"A" * 2 + b"\x0b")]
+        snap = LoaderSnapshot([], 0, data, arch_spec(archinfo.ArchARMEL()))
+        sweep = LinearSweep(snap, [(0, 9000)], [], 2048, 0.6, 16483, False)
+        assert sweep.scan_for_printable_strings(0) == 5
+        assert sweep.scan_for_printable_strings(0, 12, 12) == 0
+        assert sweep.scan_for_printable_strings(6) == 6  # a gap is an implicit terminator
+        assert sweep.scan_for_printable_strings(12) == 8195
+        assert sweep.scan_for_printable_strings(12, 3, 8196) == 0
+        assert sweep.scan_for_repeating_bytes(12, 65) == 8195
+        assert sweep.scan_for_repeating_bytes(12, None) == 8194
+        assert sweep.scan_for_repeating_bytes(12, None, 8195) == 0
+        assert sweep.repeating_byte_run_length(12, 0) == 0
+        assert sweep.repeating_byte_run_length(12, 8194) == 8195
+        assert sweep.repeating_byte_run_length(12, 8196) == 0
+        assert sweep.scan_for_repeating_bytes(11, None) == 0
+
+    def test_shadowed_backers_and_base_state(self):
+        # The earlier backer takes precedence as soon as its start is reached.
+        snap = LoaderSnapshot([], 0, [(5, b"\0"), (0, b"X" * 30)], arch_spec(archinfo.ArchAMD64()))
+        sweep = LinearSweep(snap, [(0, 30)], [], 2048, 0.6, 16483, False)
+        assert sweep.scan_for_repeating_bytes(0, ord("X")) == 5
+        assert sweep.scan_for_printable_strings(0) == 6
+        calls = []
+
+        def load(addr):
+            calls.append(addr)
+            return ord("Y") if addr < 7 else 0
+
+        assert sweep.scan_for_repeating_bytes(0, None, byte_loader=load) == 6
+        assert calls == list(range(8))
+        calls.clear()
+        assert sweep.scan_for_printable_strings(0, byte_loader=load) == 8
+        assert calls == list(range(8))
 
     def test_strings(self):
         data = b"\x01" + b"Hello, world!\x00" + "Wide one".encode("utf-16-le") + b"\x00\x00" + b"ABCDEpG12345\x00"
