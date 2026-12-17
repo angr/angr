@@ -9,8 +9,8 @@ import unittest
 from unittest import mock
 
 import angr
-from angr.analyses.cfg.indirect_jump_resolvers.constant_value_manager import ConstantValueManager
 from angr.analyses.cfg.cfg_fast import CFGFast
+from angr.analyses.cfg.indirect_jump_resolvers.constant_value_manager import ConstantValueManager
 from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")
