@@ -205,6 +205,16 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
         assert "openat(" in text, text
         assert "0xffffffff00000000" not in text, text
 
+    def test_at_fdcwd_passed_as_an_fd_prints_as_an_int(self):
+        # openat takes dfd as an fd_t, a 32-bit type with no sign of its own. A file descriptor is
+        # an int, so open()'s AT_FDCWD prints as -0x64, as it did under libc's int declaration,
+        # not as 0xffffff9c.
+        proj, cfg, func = self._aarch64_libc_function("open")
+        dec = proj.analyses.Decompiler(func, cfg=cfg.model)
+        assert dec.codegen is not None
+        text = dec.codegen.text
+        assert "openat(-0x64, " in text, text
+
     def test_an_aarch64_syscall_wrapper_takes_the_syscall_s_arguments(self):
         # These wrappers pass their arguments straight to the svc, and the syscalls declare
         # them int, so the only reads of x0, x1 and x2 are of their 32-bit halves w0, w1 and w2.
