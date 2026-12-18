@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use fixedbitset::FixedBitSet;
 use indexmap::IndexMap;
-use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PySet, PyString};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -30,6 +30,9 @@ use crate::recovery_functions::{
 };
 
 type Key = (u64, i64);
+
+/// `(addr, size, SimProcedure name)` of a CFG node
+type NodeIdentity = (u64, i64, Option<String>);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Jk {
@@ -1113,6 +1116,77 @@ impl FunctionsBuilder {
             self.updated_nonreturning.push(addr);
         }
         Ok(())
+    }
+
+    /// The loop over `predetermined_function_addrs` in `make_functions`.
+    fn add_predetermined_all(&mut self, py: Python<'_>, addrs: Vec<u64>) -> PyResult<()> {
+        for addr in addrs {
+            self.add_predetermined(py, addr)?;
+        }
+        Ok(())
+    }
+
+    /// `(addr, size, SimProcedure name)` of the call destination nodes, in node order.
+    fn call_destination_keys(&self, py: Python<'_>) -> PyResult<Vec<NodeIdentity>> {
+        self.graph.bind(py).get().with_store(|s| {
+            let ids = s.call_destinations()?;
+            let mut out = Vec::with_capacity(ids.len());
+            for id in ids {
+                let (addr, size) = s.node_key(id)?;
+                out.push((addr, size, s.node_simprocedure_name(id)?));
+            }
+            Ok(out)
+        })
+    }
+
+    /// The thunk loop of `make_functions` over the function nodes with the given keys. A function node is a thunk
+    /// as `CFGBase._is_likely_function_thunk` decides. The jump target of each thunk is mapped to its known
+    /// function when it is not mapped yet. Returns `(addr, size, SimProcedure name)` of the targets that were mapped.
+    fn map_thunk_targets(&mut self, py: Python<'_>, keys: Vec<Key>) -> PyResult<Vec<NodeIdentity>> {
+        let mut out = Vec::new();
+        // (dst, dst address, whether the edge is a FakeRet edge, or None without a jumpkind)
+        let mut edges: Vec<(u64, u64, Option<bool>)> = Vec::new();
+        for key in keys {
+            let id = self
+                .find_node(py, key)?
+                .ok_or_else(|| PyKeyError::new_err(format!("no CFG node {key:?}")))?;
+            let (addr, size, _, instruction_count, _) = self.brief(py, id)?;
+            if instruction_count != 1 {
+                continue;
+            }
+            edges.clear();
+            self.graph.bind(py).get().with_store(|s| {
+                for (dst, rec) in s.out_edges_rec(id)? {
+                    let fakeret = rec
+                        .jumpkind_code()
+                        .map(|code| s.jumpkind_str(code) == Some("Ijk_FakeRet"));
+                    edges.push((dst, s.node_key(dst)?.0, fakeret));
+                }
+                Ok(())
+            })?;
+            if edges.iter().any(|e| e.2.is_none()) {
+                return Err(PyKeyError::new_err("jumpkind"));
+            }
+            let mut targets = edges.iter().filter(|e| e.2 == Some(false));
+            let (Some(&(dst, dst_addr, _)), None) = (targets.next(), targets.next()) else {
+                continue;
+            };
+            if size < 0 {
+                return Err(PyTypeError::new_err("the size of the node is unknown"));
+            }
+            // a jump to the next instruction is not a thunk
+            if addr as i128 + size as i128 == dst_addr as i128 {
+                continue;
+            }
+            if !self.b2f.contains(dst_addr) && self.known_contains(py, dst_addr) {
+                self.addr_to_funcaddr_impl(py, dst_addr)?;
+                out.push(self.graph.bind(py).get().with_store(|s| {
+                    let (addr, size) = s.node_key(dst)?;
+                    Ok((addr, size, s.node_simprocedure_name(dst)?))
+                })?);
+            }
+        }
+        Ok(out)
     }
 
     /// `_graph_bfs_custom` from each start key in turn. `has_return` is `model._block_addrs_with_return`;

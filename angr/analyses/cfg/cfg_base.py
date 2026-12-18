@@ -2234,8 +2234,12 @@ class CFGBase(Analysis):
         function_nodes: set = set()
 
         # Find nodes for beginnings of all functions
-        for node in self.graph.call_destination_nodes():
-            function_nodes.add(node if builder is None else _NodeIdentity.of(node))
+        if builder is None:
+            for node in self.graph.call_destination_nodes():
+                function_nodes.add(node)
+        else:
+            for addr, size, simprocedure_name in builder.call_destination_keys():
+                function_nodes.add(_NodeIdentity(addr, size, simprocedure_name))
 
         entry_node = self.model.get_any_node(self._binary.entry, force_fastpath=True)
         if entry_node is not None:
@@ -2281,39 +2285,43 @@ class CFGBase(Analysis):
                     function_nodes.add(self.graph.get_node_by_key(node_key))
 
         # ensure all function nodes are mapped to their function addresses
-        for func_addr in predetermined_function_addrs:
-            if builder is not None:
-                builder.add_predetermined(func_addr)
-                continue
-            self.kb.functions.function(func_addr, create=True)
-            func = self.kb.functions.get_by_addr(func_addr)
-            # copy over existing metadata if any
-            if tmp_functions.contains_addr(func_addr):
-                kf_meta = tmp_functions.get_by_addr(func_addr, meta_only=True)
-                func.is_plt = kf_meta.is_plt
-                func.info = kf_meta.info.copy(func)
-                self._clear_function_x87_info(func)
-                if kf_meta.returning:
-                    func.returning = True
-            blockaddr_to_funcaddr[func_addr] = func_addr
-            # update self._update_nonreturning_functions so that function feature analysis can pick it up later
-            if func.returning is not True and self._updated_nonreturning_functions is not None:
-                self._updated_nonreturning_functions.add(func_addr)
+        if builder is not None:
+            builder.add_predetermined_all(list(predetermined_function_addrs))
+        else:
+            for func_addr in predetermined_function_addrs:
+                self.kb.functions.function(func_addr, create=True)
+                func = self.kb.functions.get_by_addr(func_addr)
+                # copy over existing metadata if any
+                if tmp_functions.contains_addr(func_addr):
+                    kf_meta = tmp_functions.get_by_addr(func_addr, meta_only=True)
+                    func.is_plt = kf_meta.is_plt
+                    func.info = kf_meta.info.copy(func)
+                    self._clear_function_x87_info(func)
+                    if kf_meta.returning:
+                        func.returning = True
+                blockaddr_to_funcaddr[func_addr] = func_addr
+                # update self._update_nonreturning_functions so that function feature analysis can pick it up later
+                if func.returning is not True and self._updated_nonreturning_functions is not None:
+                    self._updated_nonreturning_functions.add(func_addr)
 
         # Pre-identify thunk targets: for each function node that is a single-instruction thunk (jmp <target>),
         # register the target as a separate function BEFORE BFS so that it won't be incorrectly absorbed into
         # another function during traversal.
         thunk_targets: set = set()
-        for fn in function_nodes:
-            if isinstance(fn, _NodeIdentity):
-                fn = self.graph.get_node_by_key(fn.key)
-            if self._is_likely_function_thunk(fn, fn.addr, list(self.graph.out_edges(fn, data=True))):
-                for _, dst, data in self.graph.out_edges(fn, data=True):
-                    if data.get("jumpkind", "") != "Ijk_FakeRet":
-                        if dst.addr not in blockaddr_to_funcaddr and dst.addr in tmp_functions:
-                            self._addr_to_funcaddr(dst.addr, blockaddr_to_funcaddr, tmp_functions)
-                            thunk_targets.add(dst if builder is None else _NodeIdentity.of(dst))
-                        break
+        if builder is not None and type(self)._is_likely_function_thunk is CFGBase._is_likely_function_thunk:
+            for addr, size, simprocedure_name in builder.map_thunk_targets([fn.key for fn in function_nodes]):
+                thunk_targets.add(_NodeIdentity(addr, size, simprocedure_name))
+        else:
+            for fn in function_nodes:
+                if isinstance(fn, _NodeIdentity):
+                    fn = self.graph.get_node_by_key(fn.key)
+                if self._is_likely_function_thunk(fn, fn.addr, list(self.graph.out_edges(fn, data=True))):
+                    for _, dst, data in self.graph.out_edges(fn, data=True):
+                        if data.get("jumpkind", "") != "Ijk_FakeRet":
+                            if dst.addr not in blockaddr_to_funcaddr and dst.addr in tmp_functions:
+                                self._addr_to_funcaddr(dst.addr, blockaddr_to_funcaddr, tmp_functions)
+                                thunk_targets.add(dst if builder is None else _NodeIdentity.of(dst))
+                            break
         function_nodes |= thunk_targets
 
         # traverse the graph starting from each node, not following call edges
