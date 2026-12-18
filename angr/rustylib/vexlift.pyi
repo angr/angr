@@ -123,6 +123,15 @@ class VexLifter:
         with ``in`` for the stop-point cut.
         """
 
+    def lift_exit_summary(
+        self, addr: int, opt_level: int, strict_block_end: bool, hooks: Any
+    ) -> tuple[int, str, int | None] | None:
+        """
+        The instruction count, the jumpkind and the constant ``next`` target of ``factory.block(addr).vex``. None when
+        the block must take the Python lifting path. ``hooks`` is ``project._sim_procedures``, and the block ends
+        before the first hooked address after its first instruction.
+        """
+
     @property
     def last_fallback(self) -> str | None: ...
     def load(self, addr: int, n: int) -> bytes | None:

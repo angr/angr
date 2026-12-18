@@ -1186,6 +1186,65 @@ impl VexLifter {
         }
     }
 
+    /// The instruction count, the jumpkind and the constant `next` target of `factory.block(addr).vex`. None when the
+    /// Python path must be taken. `hooks` is `project._sim_procedures`, and the block ends before the first hooked
+    /// address after its first instruction.
+    fn lift_exit_summary(
+        &mut self,
+        py: Python<'_>,
+        addr: u64,
+        opt_level: i32,
+        strict_block_end: bool,
+        hooks: Bound<'_, PyAny>,
+    ) -> PyResult<Option<(u32, &'static str, Option<u64>)>> {
+        let opts = LiftOptions {
+            opt_level,
+            traceflags: 0,
+            strict_block_end,
+            collect_data_refs: false,
+            load_from_ro_regions: false,
+            const_prop: false,
+            cross_insn_opt: true,
+            max_inst: VEX_MAX_INSTRUCTIONS,
+        };
+        let mut hook_error = None;
+        let mut is_stop = |a: u64| match hooks.contains(a) {
+            Ok(found) => found,
+            Err(e) => {
+                hook_error.get_or_insert(e);
+                false
+            }
+        };
+        let lock = self.lock.bind(py);
+        lock.call_method0("acquire")?;
+        let result = self
+            .core
+            .lift_ir(addr, VEX_IRSB_MAX_SIZE as i64, &[], &opts, &mut is_stop);
+        lock.call_method0("release")?;
+        if let Some(e) = hook_error {
+            return Err(e);
+        }
+        let result = result.and_then(|ir| {
+            let next = match ir.expr(ir.next) {
+                Some(crate::vexir::Expr::Const(c)) => {
+                    Some(c.int_value().ok_or(Fallback::UnsupportedConst)?)
+                }
+                _ => None,
+            };
+            Ok((ir.instructions, jumpkind_name(ir.jumpkind), next))
+        });
+        match result {
+            Ok(summary) => {
+                self.last_fallback = None;
+                Ok(Some(summary))
+            }
+            Err(fb) => {
+                self.last_fallback = Some(fb);
+                Ok(None)
+            }
+        }
+    }
+
     /// Why the last `lift` returned None.
     #[getter]
     fn last_fallback(&self) -> Option<&'static str> {

@@ -2519,6 +2519,16 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         somewhere (i.e. it "simply jumps to another function and does nothing else"), return the jump target
         address; otherwise None.
         """
+        lifter = self._rust_lifter
+        if lifter is not None:
+            engine = self.project.factory.default_engine
+            assert isinstance(engine, VEXLifter)
+            summary = lifter.lift_exit_summary(
+                addr, engine._default_opt_level, engine.default_strict_block_end, self.project._sim_procedures
+            )
+            if summary is not None:
+                instructions, jumpkind, target = summary
+                return target if instructions == 1 and jumpkind == "Ijk_Boring" else None
         try:
             block = self.project.factory.block(addr)
             # accessing .instructions / .vex triggers lazy lifting, which may raise -- keep it inside the try
