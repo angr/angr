@@ -4498,7 +4498,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         base_expr = expr.operand if isinstance(expr, CUnaryOp) and expr.op == "Reference" else None
 
         array_type = unpack_typeref(base_expr.type) if base_expr is not None and base_expr.type is not None else None
-        if isinstance(array_type, SimTypeArray):
+        if base_expr is not None and isinstance(array_type, SimTypeArray):
             # &array is typed as a pointer to the array's first element, as it prints (CUnaryOp). At the array's start,
             # an access of the array's type is the array, and another access at least as wide reads through its address;
             # a narrower one is into its elements, so it goes on from &array[0]. The access type is not renegotiated to
@@ -5284,7 +5284,9 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         return CExpressionStatement(call_expr, returning=returning, tags=stmt.tags, codegen=self)
 
     @staticmethod
-    def _fd_argument(arg: Expr.Const, type_: SimType | None) -> dict[SimType, int] | None:
+    def _fd_argument(
+        arg: Expr.Const, type_: SimType | None
+    ) -> dict[SimType, str | bytes | int | float | Function | MemoryData] | None:
         """
         The value of a constant passed for a file descriptor parameter, which is an int: AT_FDCWD is -100, not
         0xffffff9c. Only an argument: a comparison of an fd keeps the sign its operator uses, as in the unsigned

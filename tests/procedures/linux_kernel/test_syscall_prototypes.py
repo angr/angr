@@ -12,7 +12,7 @@ import archinfo
 
 import angr
 from angr.procedures.definitions import SIM_LIBRARIES, SimSyscallLibrary
-from angr.sim_type import SimTypeFunction
+from angr.sim_type import SimStruct, SimTypeFunction, SimTypePointer
 from tests.common import bin_location
 
 
@@ -28,6 +28,12 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
         lib = SIM_LIBRARIES["linux"][0]
         assert isinstance(lib, SimSyscallLibrary)
         return lib
+
+    @staticmethod
+    def _pointee_struct(proto: SimTypeFunction, index: int) -> SimStruct:
+        arg = proto.args[index]
+        assert isinstance(arg, SimTypePointer) and isinstance(arg.pts_to, SimStruct), arg
+        return arg.pts_to
 
     def test_every_numbered_abi_has_prototypes(self):
         lib = self._linux_syscall_library()
@@ -87,10 +93,10 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
         for abi in ("aarch64", "amd64", "i386"):
             proto = lib.get_prototype(abi, "sched_setscheduler")
             assert proto is not None, abi
-            assert list(proto.args[2].pts_to.fields) == ["sched_priority"], abi
+            assert list(self._pointee_struct(proto, 2).fields) == ["sched_priority"], abi
             proto = lib.get_prototype(abi, "prlimit64")
             assert proto is not None, abi
-            assert list(proto.args[2].pts_to.fields) == ["rlim_cur", "rlim_max"], abi
+            assert list(self._pointee_struct(proto, 2).fields) == ["rlim_cur", "rlim_max"], abi
 
     def test_a_struct_angr_does_not_define_has_the_kernel_layout(self):
         lib = self._linux_syscall_library()
@@ -104,7 +110,7 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
         ):
             proto = lib.get_prototype(abi, "sigaltstack", arch=arch)
             assert proto is not None, abi
-            offsets = proto.args[0].pts_to.offsets
+            offsets = self._pointee_struct(proto, 0).offsets
             assert (offsets["ss_sp"], offsets["ss_flags"], offsets["ss_size"]) == (0, flags, size), abi
         for abi, arch, expected in (
             ("aarch64", archinfo.ArchAArch64(), (8, 80, 88, 104)),
@@ -112,11 +118,11 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
         ):
             proto = lib.get_prototype(abi, "sysinfo", arch=arch)
             assert proto is not None, abi
-            offsets = proto.args[0].pts_to.offsets
+            offsets = self._pointee_struct(proto, 0).offsets
             assert (offsets["loads"], offsets["procs"], offsets["totalhigh"], offsets["mem_unit"]) == expected, abi
         proto = lib.get_prototype("i386", "oldolduname", arch=archinfo.ArchX86())
         assert proto is not None
-        uts = proto.args[0].pts_to
+        uts = self._pointee_struct(proto, 0)
         assert (uts.name, uts.offsets["machine"], uts.size) == ("oldold_utsname", 36, 45 * 8)
 
     def test_fcntl_s_argument_is_a_word(self):
@@ -137,7 +143,7 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
         for name, index in (("fstat", 1), ("newfstatat", 2)):
             proto = lib.get_prototype("aarch64", name, arch=arch)
             assert proto is not None, name
-            stat = proto.args[index].pts_to
+            stat = self._pointee_struct(proto, index)
             assert stat.name == "stat", name
             offsets = stat.offsets
             assert (offsets["st_dev"], offsets["st_ino"], offsets["st_mode"], offsets["st_nlink"]) == (0, 8, 16, 20)
@@ -156,7 +162,7 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
         proto = lib.get_prototype("aarch64", "rt_sigaction", arch=archinfo.ArchAArch64())
         assert proto is not None
         for index in (1, 2):
-            sigaction = proto.args[index].pts_to
+            sigaction = self._pointee_struct(proto, index)
             assert sigaction.name == "sigaction"
             offsets = sigaction.offsets
             assert (offsets["sa_handler"], offsets["sa_flags"], offsets["sa_restorer"], offsets["sa_mask"]) == (
@@ -180,7 +186,8 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
             proto = lib.get_prototype(abi, "rt_sigprocmask", arch=arch)
             assert proto is not None, abi
             for index in (1, 2):
-                assert proto.args[index].pts_to.size == 64, (abi, index)
+                arg = proto.args[index]
+                assert isinstance(arg, SimTypePointer) and arg.pts_to.size == 64, (abi, index)
 
     def test_every_declaration_can_call_its_procedure(self):
         lib = self._linux_syscall_library()
@@ -233,7 +240,7 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
         # `v32 = (unsigned long long)openat(0xffffff9c, a0, v22, v31) | 0xffffffff00000000;`
         proj, cfg, func = self._aarch64_libc_function("open")
         dec = proj.analyses.Decompiler(func, cfg=cfg.model)
-        assert dec.codegen is not None
+        assert dec.codegen is not None and dec.codegen.text is not None
         text = dec.codegen.text
         assert "openat(" in text, text
         assert "0xffffffff00000000" not in text, text
@@ -244,7 +251,7 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
         # not as 0xffffff9c.
         proj, cfg, func = self._aarch64_libc_function("open")
         dec = proj.analyses.Decompiler(func, cfg=cfg.model)
-        assert dec.codegen is not None
+        assert dec.codegen is not None and dec.codegen.text is not None
         text = dec.codegen.text
         assert "openat(-0x64, " in text, text
 
