@@ -142,6 +142,7 @@ struct Callee {
     ret_kind: RetKind,
     proto_guessed: bool,
     is_security_check_cookie: bool,
+    clobbers: Option<Vec<(i64, u32)>>,
 }
 
 impl Callee {
@@ -172,6 +173,17 @@ const QUERY_INFO: u8 = 0;
 const QUERY_ARGS: u8 = 1;
 const QUERY_RET_BITS: u8 = 2;
 const QUERY_RET_BITS_DEREF: u8 = 3;
+
+type RawCalleeInfo = (
+    bool,
+    bool,
+    bool,
+    bool,
+    u8,
+    bool,
+    bool,
+    Option<Vec<(i64, u32)>>,
+);
 
 #[derive(Default)]
 struct RetvalFacts {
@@ -422,15 +434,16 @@ impl FactCollectorCore {
         let callee = if r.is_none() {
             None
         } else {
-            let (has_cc, proto_trusted, is_syscall, never_returns, ret_kind, proto_guessed, cookie): (
-                bool,
-                bool,
-                bool,
-                bool,
-                u8,
-                bool,
-                bool,
-            ) = r.extract()?;
+            let (
+                has_cc,
+                proto_trusted,
+                is_syscall,
+                never_returns,
+                ret_kind,
+                proto_guessed,
+                cookie,
+                clobbers,
+            ): RawCalleeInfo = r.extract()?;
             Some(Arc::new(Callee {
                 has_cc,
                 proto_trusted,
@@ -445,6 +458,7 @@ impl FactCollectorCore {
                 },
                 proto_guessed,
                 is_security_check_cookie: cookie,
+                clobbers,
             }))
         };
         self.callees.insert(addr, callee.clone());
@@ -643,7 +657,10 @@ impl FactCollectorCore {
                 }
                 if !known
                     && !func.is_syscall
-                    && let Some(clobbers) = &config.default_cc_clobbers
+                    && let Some(clobbers) = func
+                        .clobbers
+                        .as_deref()
+                        .or(config.default_cc_clobbers.as_deref())
                 {
                     Self::clobber(&mut state, clobbers);
                 }
