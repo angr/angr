@@ -65,7 +65,7 @@ pub struct ResolverChain {
     timeless: Vec<Entry>,
     deferred: Vec<Entry>,
     rust_precheck: bool,
-    /// `IndirectJumpType.Vtable` when resolved jumps are written back in Rust (`CFGFast._rust_ijr_write_back`).
+    /// `IndirectJumpType.Vtable` when resolved jumps are written back in Rust.
     write_back: Option<Py<PyAny>>,
 }
 

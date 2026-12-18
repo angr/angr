@@ -244,43 +244,14 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
     tag = "CFGFast"
     addr_type = "int"
 
-    # process the common-case jobs with the Rust per-block scan (angr.rustylib.cfg_block)
-    _rust_block_scan = True
-    # rebuild the functions in make_functions() with the Rust FunctionsBuilder (angr.rustylib.cfg_funcs)
-    _rust_make_functions = True
-    # normalize the graph in Rust (angr.rustylib.cfg_normalize)
-    _rust_normalize = True
-    # decide most function alignments of x86 binaries from the bytes (angr.rustylib.cfg_post)
-    _rust_alignments = True
     # return freed heap memory to the operating system when the analysis ends (glibc only)
     _trim_heap_after_analysis = True
-    # skip the _function_completed calls that cannot have an effect (ScanState.take_completed)
-    _rust_completed_filter = True
-    # run the scan-time returning fixpoint in Rust (angr.rustylib.cfg_returning)
-    _rust_returning = True
-    # dispatch indirect-jump resolution through the Rust resolver chain (angr.rustylib.ijr); the kinds listed in
-    # _rust_ijr_kinds run in Rust, everything else in Python
-    _rust_ijr = True
+    # The resolver kinds that the Rust resolver chain runs. Every other resolver runs in Python.
     _rust_ijr_kinds: frozenset[str] = RUST_IJR_KINDS
-    # let the Rust block scan resolve indirect exits through the chain instead of escaping to _create_jobs
-    _rust_ijr_scan = True
-    # the architectures the Rust JumpTableResolver handles; other jumps decline to the Python resolver
+    # The architectures on which the Rust JumpTableResolver resolves jump tables.
+    # On every architecture, the Rust JumpTableResolver answers a jump as unresolved when the jump target is a
+    # register, a field load, or a table with a non-constant base. The Python resolver gets all other jumps.
     _rust_jt_arches: frozenset[str] = frozenset({"AMD64", "X86", "ARMEL", "ARMHF", "ARMCortexM", "AARCH64", "MIPS32"})
-    # on every architecture, answer jumps whose target is not table-shaped (a register, a field load, a word load
-    # with an unbounded base, a table with a non-constant base) as unresolved without the Python resolver
-    _rust_jt_skip = True
-    # also answer table jumps whose index no path bounds as unresolved (K1; loses tables Python resolves)
-    _rust_jt_skip_unbounded = False
-    # if not None, overrides JumpTableResolver.deeper_lower_bound (the Python resolver's deeper slices for a table's
-    # lower bound). A resolver left at None gets it off when the Rust JumpTableResolver runs in front of it (the Rust
-    # resolver always looks deeper) and on otherwise
-    _jt_deeper_lower_bound: bool | None = None
-    # if not None, overrides JumpTableResolver.check_tables (reject the Python resolver's tables that the Rust
-    # resolver's acceptance checks reject). A resolver left at None gets it on behind the Rust JumpTableResolver and
-    # off otherwise, so Python-only runs keep Python's answers
-    _jt_check_tables: bool | None = None
-    # write resolved indirect jumps back (their jobs and job accounting) in the Rust resolver chain
-    _rust_ijr_write_back = True
 
     def __init__(
         self,
@@ -575,13 +546,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         for ijr in self.indirect_jump_resolvers:
             if isinstance(ijr, JumpTableResolver):
                 ijr.resolve_calls = self._jumptable_resolver_resolve_calls
-                if self._jt_deeper_lower_bound is not None:
-                    ijr.deeper_lower_bound = self._jt_deeper_lower_bound
-                elif ijr.deeper_lower_bound is None:
+                if ijr.deeper_lower_bound is None:
                     ijr.deeper_lower_bound = not self._rust_jt_in_front(ijr)
-                if self._jt_check_tables is not None:
-                    ijr.check_tables = self._jt_check_tables
-                elif ijr.check_tables is None:
+                if ijr.check_tables is None:
                     ijr.check_tables = self._rust_jt_in_front(ijr)
 
         if heuristic_plt_resolving is None:
@@ -1115,7 +1082,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         """
         self._drain_new_memory_data_addrs()
         self._block_scanner = None
-        if not self._rust_block_scan or self._scan is None or self._rust_lifter is None or self._sweep is None:
+        if self._scan is None or self._rust_lifter is None or self._sweep is None:
             return
         cls = type(self)
         for name in (
@@ -1291,8 +1258,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         simos = self.project.simos
         cls = type(self)
         if (
-            not self._rust_returning
-            or self._scan is None
+            self._scan is None
             or self._sweep is None
             or simos is None
             or cls._determine_function_returning is not CFGBase._determine_function_returning
@@ -1348,7 +1314,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         The ScanState.take_completed filter for this run: 1 (AMD64), 2 (X86), 0 (no _function_completed work), or None
         for the Python path (an overridden _function_completed, or Clinic data references on pcode arches).
         """
-        if not self._rust_completed_filter or type(self)._function_completed is not CFGFast._function_completed:
+        if type(self)._function_completed is not CFGFast._function_completed:
             return None
         arch_name = self.project.arch.name
         if self._collect_data_ref and ":" in arch_name:
@@ -1396,8 +1362,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         Whether the Rust JumpTableResolver answers this run's tables before the Python resolver does.
         """
         return (
-            self._rust_ijr
-            and self._resolve_indirect_jumps
+            self._resolve_indirect_jumps
             and "JumpTableResolver" in self._rust_ijr_kinds
             and type(resolver) is JumpTableResolver
             and resolver.use_rust
@@ -1410,7 +1375,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         """
         self._ijr_chain = None
         self._ijr_fcp = None
-        if not self._rust_ijr or not self._resolve_indirect_jumps:
+        if not self._resolve_indirect_jumps:
             return
         cls = type(self)
         for name in (
@@ -1429,7 +1394,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 return
         self._ijr_chain = build_ijr_chain(self)
         self._ijr_fcp = build_ijr_fcp_service(self)
-        if self._rust_ijr_scan and self._ijr_chain is not None and self._block_scanner is not None:
+        if self._ijr_chain is not None and self._block_scanner is not None:
             elf_objects = self.project.loader.all_elf_objects
             self._block_scanner.set_ijr(
                 self._ijr_chain,
@@ -5557,8 +5522,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
     def _functions_builder(self, tmp_functions) -> FunctionsBuilder | None:
         if (
-            not self._rust_make_functions
-            or not isinstance(tmp_functions, RecoveryFunctionManager)
+            not isinstance(tmp_functions, RecoveryFunctionManager)
             or self._detect_tail_calls
             or self.graph.addr_type != "int"
             or self.graph._extra_edge_attrs
@@ -5584,8 +5548,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
     def _normalize_with_rust(self) -> bool:
         graph = self.graph
         if (
-            not self._rust_normalize
-            or graph.addr_type != "int"
+            graph.addr_type != "int"
             or graph._extra_edge_attrs
             or graph._node_attrs
             or type(self)._normalize_core is not CFGBase._normalize_core
@@ -5621,8 +5584,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
     def _alignment_verdicts(self, func_addrs: list[int]) -> list[bool | None] | None:
         arch = self.project.arch
         if (
-            not self._rust_alignments
-            or arch.name not in ("X86", "AMD64")
+            arch.name not in ("X86", "AMD64")
             or self._loader_snapshot is None
             or self.project.kb.patches.values()
             or type(self)._is_noop_block is not CFGBase._is_noop_block
