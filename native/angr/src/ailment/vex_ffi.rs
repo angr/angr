@@ -839,6 +839,10 @@ pub type RegisterReadonlyRegionFn =
     unsafe extern "C" fn(start: u64, size: u64, content: *const u8) -> u8;
 /// `void deregister_all_readonly_regions(void)`.
 pub type DeregisterAllReadonlyRegionsFn = unsafe extern "C" fn();
+/// `Bool register_data_ref_window(ULong start, ULong end)`.
+pub type RegisterDataRefWindowFn = unsafe extern "C" fn(start: u64, end: u64) -> u8;
+/// `void deregister_all_data_ref_windows(void)`.
+pub type DeregisterAllDataRefWindowsFn = unsafe extern "C" fn();
 /// `Bool register_initial_register_value(UInt offset, UInt size, ULong value)`.
 pub type RegisterInitialRegisterValueFn =
     unsafe extern "C" fn(offset: u32, size: u32, value: u64) -> u8;
@@ -850,6 +854,8 @@ struct Symbols {
     type_of_primop: Option<TypeOfPrimopFn>,
     register_readonly_region: Option<RegisterReadonlyRegionFn>,
     deregister_all_readonly_regions: Option<DeregisterAllReadonlyRegionsFn>,
+    register_data_ref_window: Option<RegisterDataRefWindowFn>,
+    deregister_all_data_ref_windows: Option<DeregisterAllDataRefWindowsFn>,
     register_initial_register_value: Option<RegisterInitialRegisterValueFn>,
     reset_initial_register_values: Option<ResetInitialRegisterValuesFn>,
 }
@@ -904,6 +910,14 @@ fn resolve_all(py: pyo3::Python<'_>) -> Symbols {
             handle,
             "deregister_all_readonly_regions",
         ),
+        register_data_ref_window: sym_as::<RegisterDataRefWindowFn>(
+            handle,
+            "register_data_ref_window",
+        ),
+        deregister_all_data_ref_windows: sym_as::<DeregisterAllDataRefWindowsFn>(
+            handle,
+            "deregister_all_data_ref_windows",
+        ),
         register_initial_register_value: sym_as::<RegisterInitialRegisterValueFn>(
             handle,
             "register_initial_register_value",
@@ -937,6 +951,15 @@ pub fn deregister_all_readonly_regions_fn() -> Option<DeregisterAllReadonlyRegio
     SYMBOLS
         .get()
         .and_then(|s| s.deregister_all_readonly_regions)
+}
+
+/// The two data reference window functions. None with a libpyvex that does not have them.
+pub fn data_ref_window_fns() -> Option<(RegisterDataRefWindowFn, DeregisterAllDataRefWindowsFn)> {
+    let s = SYMBOLS.get()?;
+    Some((
+        s.register_data_ref_window?,
+        s.deregister_all_data_ref_windows?,
+    ))
 }
 
 pub fn register_initial_register_value_fn() -> Option<RegisterInitialRegisterValueFn> {

@@ -32,15 +32,17 @@ use crate::cfg_jobs::{
     FuncEdge, JK_BORING, JK_CALL, JK_EXCEPTION, JK_FAKERET, JK_RET, JobRec, JobType, NodeRef,
     ScanState, SrcNode, cpython_set_order, jk_from_vex, jk_intern, jk_name, py_hash_u64,
 };
-use crate::cfg_scan::{BackendKind, LinearSweepState, LoaderSnapshot, addr_in_regions, signed_distance};
+use crate::cfg_scan::{
+    BackendKind, LinearSweepState, LoaderSnapshot, Snapshot, addr_in_regions, signed_distance,
+};
 use crate::function_graph::NodeKind;
 use crate::ijr::chain::{ResolverChain, TimelessScan};
 use crate::memory_data::{InsnDataMap, MemoryDataStore};
 use crate::recovery_functions::{NodeSpec, RecoveryFunctions};
 use crate::segmentlist::SegmentList;
 use crate::vexlift::{
-    IJK_BORING, IJK_NODECODE, LiftOptions, LiftSummary, NextExpr, VexLifter, data_ref_type_str,
-    jumpkind_from_name,
+    DataRefWindows, IJK_BORING, IJK_NODECODE, LiftOptions, LiftSummary, NextExpr, VexLifter,
+    data_ref_type_str, jumpkind_from_name,
 };
 use crate::x86_frame;
 use crate::xrefs::{XRec, XRefStore};
@@ -225,6 +227,9 @@ pub struct BlockScanner {
     /// `project.arch.registers`: name -> (offset, size)
     arch_registers: Py<PyAny>,
     conf: Config,
+    /// The address ranges outside of which `add_data_reference` drops every data reference. None if the ranges
+    /// cannot be data reference windows of libpyvex.
+    data_ref_windows: Option<Vec<(u64, u64)>>,
     data_refs: Vec<DataRefRec>,
     /// Addresses of the memory data of the recorded references, for `CFGFast._new_memory_data_addrs`.
     new_memory_data_addrs: Vec<u64>,
@@ -2338,6 +2343,45 @@ impl BlockScanner {
     }
 }
 
+/// The address ranges outside of which `BlockScanner::add_data_reference` drops every data reference. These are
+/// the segments of each object, or the sections of an object without segments, and the end address of each segment
+/// of the main object.
+///
+/// Returns None if an end address cannot be the start of a window.
+fn data_ref_windows(snap: &Snapshot) -> Option<Vec<(u64, u64)>> {
+    let mut windows: Vec<(u64, u64)> = Vec::new();
+    for obj in &snap.objects {
+        if obj.kind == BackendKind::Pseudo {
+            continue;
+        }
+        let regions = if obj.segments.is_empty() {
+            &obj.sections
+        } else {
+            &obj.segments
+        };
+        windows.extend(
+            regions
+                .iter()
+                .filter(|r| r.vaddr < r.end())
+                .map(|r| (r.vaddr, r.end())),
+        );
+        if obj.is_main {
+            for seg in &obj.segments {
+                windows.push((seg.end(), seg.end().checked_add(1)?));
+            }
+        }
+    }
+    windows.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(windows.len());
+    for (start, end) in windows {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    Some(merged)
+}
+
 #[pymethods]
 impl BlockScanner {
     /// :param cfg:         The CFGFast object (only read here; `run` takes it again).
@@ -2435,6 +2479,11 @@ impl BlockScanner {
             big_endian: a.big_endian,
         };
         let _ = conf.arch_bytes;
+        let data_ref_windows = if conf.collect_data_ref {
+            data_ref_windows(&snapshot.bind(py).get().inner)
+        } else {
+            None
+        };
         Ok(BlockScanner {
             scan,
             graph,
@@ -2445,6 +2494,7 @@ impl BlockScanner {
             resolver,
             arch_registers,
             conf,
+            data_ref_windows,
             data_refs: Vec::new(),
             new_memory_data_addrs: Vec::new(),
             new_node_addrs: Vec::new(),
@@ -2519,6 +2569,10 @@ impl BlockScanner {
         let ctx = this.fetch(cfg)?;
         let deadline =
             budget_ns.map(|ns| std::time::Instant::now() + std::time::Duration::from_nanos(ns));
+        let _windows = this
+            .data_ref_windows
+            .as_deref()
+            .and_then(DataRefWindows::register);
         let r = this.run_inner(&ctx, deadline);
         let f = this.flush(&ctx);
         drop(this);
