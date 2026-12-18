@@ -16,6 +16,7 @@ from angr.storage.file import SimFile
 from angr.storage.memory_mixins import (
     AddressConcretizationMixin,
     DataNormalizationMixin,
+    LabeledMemory,
     ListPagesMixin,
     MultiValuedMemory,
     MVListPagesMixin,
@@ -70,6 +71,61 @@ class TestMemory(unittest.TestCase):
         assert s.memory.load(0x800, 4) is claripy.Concat(*chunks[:4])
         assert s.memory.load(0x800 + 0xFFC, 4) is claripy.Concat(*chunks[0xFFC:])
         assert s.memory.load(0x800 + 0x7FE, 4) is claripy.Concat(*chunks[0x7FE:0x802])
+
+    def test_store_concat_split_inside_operand(self):
+        # The page boundary falls inside a single operand, not between Concat arguments.
+        state = minimal_project("AMD64").factory.blank_state()
+        payload = bytes(range(251)) * 37
+        tag = claripy.BVS("tag", 16)
+        value = claripy.Concat(claripy.BVV(payload), tag)
+        for endness in ("Iend_BE", "Iend_LE"):
+            with self.subTest(endness=endness):
+                state.memory.store(0x1ED0, value, endness=endness)
+                result = state.memory.load(0x1ED0, len(payload) + 2, endness=endness)
+                assert result[15:0] is tag
+                assert result.get_bytes(0, len(payload)).concrete_value == int.from_bytes(payload, "big")
+
+    def test_store_concat_wraps_address_space(self):
+        for arch in ("X86", "AMD64"):
+            state = minimal_project(arch).factory.blank_state()
+            addr = (1 << state.arch.bits) - 2
+            tag = claripy.BVS("tag", 32)
+            value = claripy.Concat(tag, claripy.BVV(b"abc"))
+            for endness in ("Iend_BE", "Iend_LE"):
+                with self.subTest(arch=arch, endness=endness):
+                    state.memory.store(addr, value, endness=endness)
+                    result = state.memory.load(addr, 7, endness=endness)
+                    assert state.solver.is_true(result == value)
+
+    def test_store_concat_label_offsets(self):
+        state = minimal_project("AMD64").factory.blank_state()
+        memory = LabeledMemory(memory_id="mem")
+        memory.set_state(state)
+        value = claripy.Concat(claripy.BVS("first", 32), claripy.BVS("second", 32))
+        label = {"id": 1}
+        memory.store(0x1FFE, value, size=8, label=label)
+        result, labels = memory.load_with_labels(0x1FFE, 8)
+        assert result is value
+        assert labels == ((0, 0, 8, label),)
+        _, labels = memory.load_with_labels(0x2001, 4)
+        assert labels == ((0, 3, 4, label),)
+
+    def test_partial_store_split_inside_symbolic_field(self):
+        state = minimal_project("AMD64").factory.blank_state()
+        tag = claripy.BVS("tag", 12)
+        header = claripy.Concat(claripy.BVV(0xA, 4), tag)
+        payload = claripy.BVV(b"xyz" * 200)
+        for order, value in (
+            ("Iend_BE", claripy.Concat(header, payload)),
+            ("Iend_LE", claripy.Concat(payload, header)),
+        ):
+            with self.subTest(order=order):
+                state.memory.store(0x1FFF, b".......")
+                state.memory.store(0x1FFF, value, size=5, endness=order)
+                result = state.memory.load(0x1FFF, 2, endness=order)
+                assert state.solver.eval_one(result, extra_constraints=[tag == 0x123]) == 0xA123
+                assert state.memory.load(0x2001, 3, endness=order).concrete_value == int.from_bytes(b"xyz", "big")
+                assert state.memory.load(0x2004, 2).concrete_value == 0x2E2E
 
     def test_copy(self):
         s = SimState(project=minimal_project("AMD64"), mode="symbolic")

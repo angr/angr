@@ -267,6 +267,22 @@ class TestLibcExtras(unittest.TestCase):
         # *n is the capacity of the grown buffer, not the line length
         assert self._load_ptr(st, PTR_SLOTS + 8) >= 8
 
+    def test_getline_across_pages(self):
+        # Growing the line buffer copies the prefix together with an uninitialized tail.
+        first = bytes(range(32, 127)) * 100 + b"\n"
+        state = self._stdin_state(first + b"next\n")
+        st = self._call("getline", PTR_SLOTS, PTR_SLOTS + 8, FILE_PTR, state=state)
+        line = self._load_ptr(st, PTR_SLOTS)
+        assert self._ret(st) == len(first)
+        assert self._load_ptr(st, PTR_SLOTS + 8) == 15487
+        assert st.solver.eval_one(st.posix.stdin.pos) == len(first)
+        assert self._bytes(st, line, len(first) + 1) == first + b"\0"
+
+        st = self._call("getline", PTR_SLOTS, PTR_SLOTS + 8, FILE_PTR, state=st)
+        assert self._ret(st) == 5
+        assert self._load_ptr(st, PTR_SLOTS) == line
+        assert self._bytes(st, line, 6) == b"next\n\0"
+
     def test_getline_symbolic_long_line(self):
         # with a symbolic input length, the allocation must not pin the line length
         size = claripy.BVS("size", 64)

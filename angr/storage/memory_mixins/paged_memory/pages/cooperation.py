@@ -128,40 +128,47 @@ class MemoryObjectMixin(CooperationBase[SimMemoryObject]):
         else:
             memory_object = SimLabeledMemoryObject(data, cur_addr, endness, byte_width=byte_width, label=label)
 
-        next_elem_size_left = 0
-        next_elem_index = 0
-        concat_args = data.args if data.symbolic and data.op == "Concat" else None
-        if concat_args is not None:
-            next_elem_size_left = concat_args[0].size() // 8
-
         size = yield NotImplemented, NotImplemented, NotImplemented
-        max_size = kwargs.get("max_size", size)
+        # A label's offset is relative to the original base, even on later pages.
+        if (
+            label is None
+            and data.symbolic
+            and data.op == "Concat"
+            and not data.annotations
+            and size < memory_object.length
+        ):
+            # Visit operands once in memory order. A page can end inside an operand,
+            # in which case the next page starts with its remaining bits.
+            little = endness == "Iend_LE"
+            address_mask = (1 << memory.state.arch.bits) - 1 if memory is not None else -1
+            args = reversed(data.args) if little else iter(data.args)
+            arg = next(args)
+            available = len(arg)
+            while True:
+                needed = size * byte_width
+                parts = []
+                while needed:
+                    if not available:
+                        arg = next(args)
+                        available = len(arg)
+                    take = min(needed, available)
+                    if take == len(arg):
+                        parts.append(arg)
+                    else:
+                        low = len(arg) - available if little else available - take
+                        parts.append(arg[low + take - 1 : low])
+                    needed -= take
+                    available -= take
+
+                if little:
+                    parts.reverse()
+                piece = parts[0] if len(parts) == 1 else claripy.Concat(*parts)
+                obj = SimMemoryObject(piece, cur_addr, endness, byte_width=byte_width)
+                cur_addr = (cur_addr + size) & address_mask
+                size = yield obj, obj.base, obj.length
+
         while True:
-            if concat_args is not None and data.size() > max_size:
-                # Generate new memory object with only size bytes to speed up extracting bytes
-                cur_data_size_bits = 0
-                requested_size_bits = size * 8
-                cur_data = []
-                while cur_data_size_bits < requested_size_bits:
-                    if next_elem_size_left == 0:
-                        next_elem_index += 1
-
-                    next_elem = concat_args[next_elem_index]
-                    cur_data.append(next_elem)
-                    next_elem_size_left = next_elem.size()
-                    added_size = min(requested_size_bits - cur_data_size_bits, next_elem.size())
-                    cur_data_size_bits += added_size
-                    next_elem_size_left = next_elem_size_left - added_size
-
-                cur_data = claripy.Concat(*cur_data)
-                if label is None:
-                    memory_object = SimMemoryObject(cur_data, cur_addr, endness, byte_width=byte_width)
-                else:
-                    memory_object = SimLabeledMemoryObject(
-                        cur_data, cur_addr, endness, byte_width=byte_width, label=label
-                    )
-            cur_addr += size
-            size = yield memory_object, memory_object.base, memory_object.length
+            yield memory_object, memory_object.base, memory_object.length
 
     @classmethod
     def _zero_objects(cls, addr, size, memory=None, **kwargs):
