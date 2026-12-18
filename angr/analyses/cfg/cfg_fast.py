@@ -3039,6 +3039,23 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 else:
                     l.exception("Error collecting XRefs for function %#x.", f_addr, exc_info=True)
 
+    def _funcs_with_last_ins_at(self, ins_addrs: set[int]) -> set[int]:
+        """
+        The functions with a block whose last instruction is at one of the given addresses.
+        """
+        funcs = set()
+        for ins_addr in ins_addrs:
+            # the addresses with a block that contains the instruction
+            min_addr = max(ins_addr - VEX_IRSB_MAX_SIZE, 0)
+            node_addrs = {
+                n.addr for n in self.model.get_all_nodes_intersecting_region(ins_addr) if min_addr <= n.addr <= ins_addr
+            }
+            for node_addr in node_addrs:
+                for node in self.model.nodes_by_addr(node_addr):
+                    if node.instruction_addrs and node.instruction_addrs[-1] == ins_addr:
+                        funcs.add(node.function_address)
+        return funcs
+
     def _rename_common_functions_and_symbols(self):
         """
         This function implements logic for renaming some commonly seen functions in an architecture- and OS-specific
@@ -3065,19 +3082,10 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 ref_ins_addrs = {xref.ins_addr for xref in xrefs}
                 last_ins_ref_funcs: set[int] | None = None
                 if self.normalized:
-                    last_ins_ref_funcs = set()
-                    for ins_addr in ref_ins_addrs:
-                        # the addresses with a block that contains the instruction
-                        min_addr = max(ins_addr - VEX_IRSB_MAX_SIZE, 0)
-                        node_addrs = {
-                            n.addr
-                            for n in self.model.get_all_nodes_intersecting_region(ins_addr)
-                            if min_addr <= n.addr <= ins_addr
-                        }
-                        for node_addr in node_addrs:
-                            for node in self.model.nodes_by_addr(node_addr):
-                                if node.instruction_addrs and node.instruction_addrs[-1] == ins_addr:
-                                    last_ins_ref_funcs.add(node.function_address)
+                    last_ins_ref_funcs = self.graph.funcs_with_last_ins_at(sorted(ref_ins_addrs), VEX_IRSB_MAX_SIZE)
+                    if last_ins_ref_funcs is None:
+                        # A node has an unknown size, so we look up the nodes around each instruction
+                        last_ins_ref_funcs = self._funcs_with_last_ins_at(ref_ins_addrs)
                 tested_func_addrs = set()
                 for xref in xrefs:
                     assert xref.block_addr is not None

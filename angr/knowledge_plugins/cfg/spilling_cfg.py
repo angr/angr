@@ -999,6 +999,18 @@ class SpillingCFG:
         node_of_id = self._node_of_id
         return [node_of_id(idx) for idx in ids]
 
+    def funcs_with_last_ins_at(self, ins_addrs: list[int], max_span: int) -> set[int] | None:
+        """
+        Get the function addresses of the nodes whose last instruction is at one of the given addresses. We only
+        check the nodes at the addresses in [ins_addr - max_span, ins_addr] where a node contains ins_addr.
+
+        :return: The function addresses. None if nodes_intersecting_region() returns None for one of the addresses.
+        """
+        if self._addr_type != "int" or not all(_is_u64(a) for a in ins_addrs):
+            return None
+        funcs = self._graph.funcs_with_last_ins_at(ins_addrs, max_span)
+        return None if funcs is None else set(funcs)
+
     def first_keys_containing(self, addr: int, min_start: int, arm: bool, anyaddr: bool) -> list[K] | None:
         """
         Get the block key of the first node at each address in [min_start, addr] whose block starts at or contains

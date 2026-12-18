@@ -2036,6 +2036,73 @@ impl Store {
         Ok(Some(out))
     }
 
+    /// Function addresses of the nodes whose last instruction is at one of `ins_addrs`. We only check the nodes at
+    /// the addresses in `[ins_addr - max_span, ins_addr]` where a node contains `ins_addr`. None if
+    /// `nodes_intersecting` returns None for one of the addresses.
+    pub fn funcs_with_last_ins_at(
+        &mut self,
+        ins_addrs: &[u64],
+        max_span: u64,
+    ) -> SResult<Option<Vec<u64>>> {
+        let Some(&max_addr) = ins_addrs.iter().max() else {
+            return Ok(Some(Vec::new()));
+        };
+        if max_addr == u64::MAX {
+            return Ok(None);
+        }
+        for slot in 0..self.slots.len() as u32 {
+            if self.base(slot) <= max_addr && self.reach_of(slot)?.unsized_node {
+                return Ok(None);
+            }
+        }
+        let window_mask = (1u64 << self.shift) - 1;
+        let mut out = Vec::new();
+        for &addr in ins_addrs {
+            let min_start = addr.saturating_sub(max_span);
+            for window in (min_start >> self.shift)..=(addr >> self.shift) {
+                let Some(&slot) = self.windows.get(&window) else {
+                    continue;
+                };
+                let base = window << self.shift;
+                if base.saturating_add(self.reach_of(slot)?.end as u64) <= addr {
+                    continue;
+                }
+                self.ensure(&[slot])?;
+                let seg = self.seg(slot);
+                let lo = (min_start.max(base) & window_mask) as u32;
+                let hi = (addr.min(base | window_mask) & window_mask) as u32;
+                for addr_lo in lo..=hi {
+                    let locals = seg.locals_at(addr_lo);
+                    let start = base | addr_lo as u64;
+                    let contains = |&l: &u32| {
+                        let size = seg.live_fields(l).1;
+                        addr < start.saturating_add(size as u64)
+                    };
+                    if !locals.iter().any(contains) {
+                        continue;
+                    }
+                    for l in locals {
+                        let (ins_base, sizes) = seg.ins(l);
+                        let Some((_, before_last)) = sizes.split_last() else {
+                            continue;
+                        };
+                        let last = before_last
+                            .iter()
+                            .fold(ins_base, |a, &size| a.wrapping_add(size as u64));
+                        if last == addr
+                            && let Some(func) = seg.func(l)
+                        {
+                            out.push(func);
+                        }
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        Ok(Some(out))
+    }
+
     /// Keys of the first node at each address in `[min_start, addr]` whose block starts at or contains `addr`, in
     /// address order. A node that does not start at `addr` only counts with `anyaddr` and a known size. With `arm`,
     /// the Thumb bit is not part of the start of a block. Only the segments that can hold such a node are loaded.
@@ -3131,6 +3198,16 @@ impl CfgGraph {
     pub fn nodes_intersecting(&self, addr: u64, end: u64) -> PyResult<Option<Vec<u64>>> {
         let mut g = self.lock()?;
         Ok(g.store.nodes_intersecting(addr, end)?)
+    }
+
+    /// See `Store::funcs_with_last_ins_at`.
+    pub fn funcs_with_last_ins_at(
+        &self,
+        ins_addrs: Vec<u64>,
+        max_span: u64,
+    ) -> PyResult<Option<Vec<u64>>> {
+        let mut g = self.lock()?;
+        Ok(g.store.funcs_with_last_ins_at(&ins_addrs, max_span)?)
     }
 
     /// Keys of the first node at each address in `[min_start, addr]` whose block starts at or contains `addr`.
