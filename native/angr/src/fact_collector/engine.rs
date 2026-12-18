@@ -69,6 +69,8 @@ pub struct State {
     pub tmps: FxHashMap<u32, Fact>,
     pub simple_stack: FxHashMap<i128, Fact>,
     pub simple_regs: FxHashMap<i64, Fact>,
+    /// Stack offsets whose recorded values may be stale because a wider store started at a lower offset.
+    pub overlapped_stack_offsets: FxHashSet<i128>,
     pub ins_addr: u64,
 
     /// Register offset -> the stack offset where the function stores the entry value of the register.
@@ -240,6 +242,7 @@ impl Engine<'_> {
             && t.kind == KIND_REG
             && t.sub == offset as i128
         {
+            let t = *t;
             let mut same_ins_read = false;
             for prev in block.stmts[..=stmt_idx].iter().rev() {
                 match prev {
@@ -258,6 +261,13 @@ impl Engine<'_> {
                 // We revert the read as well
                 state.register_read_undo(offset);
             }
+            if t.off == 0
+                && state.simple_regs.contains_key(&offset)
+                && !self.loaded_from_overlapped_slot(state, stmt_idx, *data_tmp)
+            {
+                // The register was overwritten and gets its entry value back, reloaded or copied.
+                state.simple_regs.insert(offset, Some(t));
+            }
             return;
         }
 
@@ -273,6 +283,37 @@ impl Engine<'_> {
                 state.simple_regs.insert(offset, v);
             }
         }
+    }
+
+    /// Whether `tmp` was loaded in this block from a stack slot that a wider store wrote over.
+    fn loaded_from_overlapped_slot(&self, state: &State, stmt_idx: usize, tmp: u32) -> bool {
+        for stmt in &self.block.stmts[..stmt_idx] {
+            let Stmt::WrTmp {
+                tmp: defined_tmp,
+                data,
+            } = stmt
+            else {
+                continue;
+            };
+            if *defined_tmp != tmp {
+                continue;
+            }
+            let Expr::Load { addr, .. } = self.block.expr(*data) else {
+                return false;
+            };
+            let Expr::RdTmp(addr_tmp) = self.block.expr(*addr) else {
+                return false;
+            };
+            return state
+                .tmps
+                .get(addr_tmp)
+                .copied()
+                .flatten()
+                .is_some_and(|addr| {
+                    addr.kind == KIND_SP && state.overlapped_stack_offsets.contains(&addr.off)
+                });
+        }
+        false
     }
 
     /// Record a load or a store of `size` bytes through a pointer argument.
@@ -307,6 +348,9 @@ impl Engine<'_> {
                     .insert(reg, u2s(addr_v.off, self.config.bits));
                 *self.seen_reg_pushes.entry(reg).or_insert(0) += 1;
             }
+            state
+                .overlapped_stack_offsets
+                .extend(addr_v.off + 1..addr_v.off + size as i128);
             state.simple_stack.insert(addr_v.off, data_v);
         } else {
             self.pointer_arg_deref(state, Some(addr_v), DEREF_STORE, size);
