@@ -44,6 +44,7 @@ from angr.analyses.decompiler.utils import (
     extract_jump_targets,
     first_nonlabel_nonphi_statement,
     has_nonlabel_nonphi_statements,
+    is_empty_node,
     is_empty_or_label_only_node,
     last_node,
     remove_last_statement,
@@ -4365,19 +4366,59 @@ class PhoenixStructurer(StructurerBase):
 
     def _all_paths_transfer_control(self, node) -> bool:
         """
-        Whether every exit path of node ends with a return, a direct jump, a break, a continue, or a call to a function
-        known not to return.
+        Whether control cannot fall through the end of this node. A break transfers control out of a case or a
+        loop body, but it can reach the statement after the enclosing switch or loop.
         """
-        try:
-            last_stmts = self.cond_proc.get_last_statements(node)
-        except EmptyBlockNotice:
+        if isinstance(node, (SequenceNode, MultiNode)):
+            for child in reversed(node.nodes):
+                if not is_empty_node(child):
+                    return self._all_paths_transfer_control(child)
             return False
-        return bool(last_stmts) and all(
-            isinstance(stmt, (Return, BreakNode, ContinueNode))
-            or (isinstance(stmt, Jump) and isinstance(stmt.target, Const))
-            or self._calls_non_returning_function(stmt)
-            for stmt in last_stmts
-        )
+        if isinstance(node, ConditionNode):
+            return all(self._all_paths_transfer_control(arm) for arm in (node.true_node, node.false_node))
+        if isinstance(node, LoopNode):
+            # The loop test or a break anywhere in the body can exit even if the last statement is a jump.
+            endless = node.condition is None or (
+                isinstance(node.condition, claripy.ast.Bool) and claripy.is_true(node.condition)
+            )
+            return endless and not self._has_break(node.sequence_node)
+        if isinstance(node, SwitchCaseNode):
+            return node.default_node is not None and all(
+                self._all_paths_transfer_control(case) and not self._has_break(case)
+                for case in (*node.cases.values(), node.default_node)
+            )
+        if isinstance(node, Block) and node.statements:
+            stmt = node.statements[-1]
+            return (
+                isinstance(stmt, Return)
+                or (isinstance(stmt, Jump) and isinstance(stmt.target, Const))
+                or self._calls_non_returning_function(stmt)
+            )
+        # A ConditionalBreakNode is a BreakNode whose false branch falls through.
+        return type(node) in {BreakNode, ContinueNode}
+
+    @staticmethod
+    def _has_break(node) -> bool:
+        """Look for a break in this scope, skipping breaks belonging to nested loops and switches."""
+        found = False
+
+        def record_break(*args, **kwargs):
+            nonlocal found
+            found = True
+
+        def skip(*args, **kwargs):
+            pass
+
+        SequenceWalker(
+            handlers={
+                BreakNode: record_break,
+                ConditionalBreakNode: record_break,
+                LoopNode: skip,
+                SwitchCaseNode: skip,
+                IncompleteSwitchCaseNode: skip,
+            }
+        ).walk(node)
+        return found
 
     def _calls_non_returning_function(self, stmt) -> bool:
         """Whether stmt is a call to a function known not to return, on its own or assigned to a variable."""
