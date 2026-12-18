@@ -31,6 +31,11 @@ class BlockScanner:
         Hand each new node to the CFBlanket at every flush: into the store that `cfg._cfb_scan_args()` returns, then
         `cfg._cfb_deliver_events()`.
         """
+    def set_extern_jobs(self, enabled: bool) -> None:
+        """
+        Process the jobs at hooked addresses whose node exists and is traced here instead of in
+        ``CFGFast._scan_procedure``.
+        """
     def run(self, cfg: Any, budget_ns: int | None = None) -> bool:
         """
         Process queued jobs until the queue is empty or ``budget_ns`` has elapsed (False), or the front job needs
