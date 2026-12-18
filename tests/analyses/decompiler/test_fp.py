@@ -678,9 +678,7 @@ class TestFPDecompilation:
         sig = _sig(text)
         if bin_name not in I386_BINS:
             _check_no_x87_artifacts(text)
-        assert sig.count(",") == 1
-        params = sig.split("(")[1]
-        assert "double" in params and "long double" in params
+        assert re.fullmatch(r"double mixed_f64_f64_f80\(double \w+, long double \w+\)", sig), text
 
     def test_mixed_f80_f64_f80(self, bin_name):
         text = _env(bin_name).get_text("mixed_f80_f64_f80")
@@ -2268,6 +2266,27 @@ class TestX87NarrowStore:
     def test_fistp_converts_long_double_directly(self):
         text = _decompile_asm_func(self._BIN, "narrow_fistp")
         assert re.search(r"v\d+ = \(int\)9\.\d+e\+3999L;", text), text
+
+    @pytest.mark.parametrize("func", ["rounding_error", "spilled_rounding_error"])
+    def test_fst_rounds_only_the_stack_copy(self, func):
+        text = _decompile_asm_func("x87_rounding_i386_O1.o", func, cca=True)
+        assert "return a0 - (double)a0;" in text, text
+
+    def test_fst_keeps_register_live_across_copy_reuse(self):
+        text = _decompile_asm_func("x87_rounding_i386_O1.o", "split_rounding", cca=True)
+        copy = re.search(r"(v\d+) = \(double\)a0;", text)
+        assert copy is not None, text
+        assert f"*(long double *)a1 = a0 - {copy[1]};" in text, text
+        assert f"*a2 = {copy[1]};" in text, text
+
+    def test_go_mixed_precision_sum(self):
+        env = _Env("i386_O1")
+        func = env.cfg.functions["mixed_f64_f64_f80"]
+        dec = env.project.analyses[Decompiler].prep(fail_fast=True)(func, cfg=env.cfg.model, flavor="go")
+        assert dec.codegen is not None
+        text = dec.codegen.text
+        assert text is not None
+        assert "float80(" in text and "float64(" in text and "uint128" not in text, text
 
 
 def test_x87_store_in_both_sibling_blocks():
