@@ -44,6 +44,19 @@ class FunctionsBuilder:
     def add_predetermined(self, addr: int) -> None:
         """One iteration of the loop over predetermined_function_addrs in make_functions()."""
 
+    def add_predetermined_all(self, addrs: list[int]) -> None:
+        """The loop over predetermined_function_addrs in make_functions()."""
+
+    def call_destination_keys(self) -> list[tuple[int, int, str | None]]:
+        """(addr, size, SimProcedure name) of the call destination nodes, in node order."""
+
+    def map_thunk_targets(self, keys: list[BlockKey]) -> list[tuple[int, int, str | None]]:
+        """
+        The thunk loop of make_functions() over the function nodes with the given keys. A function node is a thunk
+        as CFGBase._is_likely_function_thunk() decides. The jump target of each thunk is mapped to its known function
+        when it is not mapped yet. Returns (addr, size, SimProcedure name) of the targets that were mapped.
+        """
+
     def traverse(
         self, starts: list[BlockKey], has_return: set[int], progress: Callable[[int], Any] | None = None
     ) -> None:
