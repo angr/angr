@@ -540,20 +540,6 @@ fn x86_alignment_verdict(
     ))
 }
 
-/// `x86_leading_nop_len` for Python tests.
-#[pyfunction]
-#[pyo3(name = "x86_leading_nop_len")]
-fn py_x86_leading_nop_len(bytes: &[u8], max_size: usize, is_64: bool) -> Option<usize> {
-    x86_leading_nop_len(bytes, max_size, is_64)
-}
-
-/// `x86_all_nops` for Python tests.
-#[pyfunction]
-#[pyo3(name = "x86_all_nops")]
-fn py_x86_all_nops(bytes: &[u8], is_64: bool) -> Option<bool> {
-    x86_all_nops(bytes, is_64)
-}
-
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 unsafe extern "C" {
     fn malloc_trim(pad: usize) -> std::ffi::c_int;
@@ -580,8 +566,6 @@ pub fn cfg_post(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "X86_NOPS",
         X86_NOPS.iter().map(|n| n.to_vec()).collect::<Vec<_>>(),
     )?;
-    m.add_function(wrap_pyfunction!(py_x86_leading_nop_len, m)?)?;
-    m.add_function(wrap_pyfunction!(py_x86_all_nops, m)?)?;
     m.add_function(wrap_pyfunction!(x86_alignment_verdicts, m)?)?;
     m.add_function(wrap_pyfunction!(release_freed_heap, m)?)?;
     Ok(())
