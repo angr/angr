@@ -132,11 +132,24 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                     BinaryOpKind.CmpLT,
                     BinaryOpKind.CmpLE,
                 } and Convert.TYPE_FP not in (expr.operands[0].from_type, expr.operands[0].to_type):
-                    if 0 <= expr.operands[1].value <= ((1 << from_bits) - 1) or (
-                        expr.operands[0].is_signed and expr.operands[1].value >= (1 << to_bits) - (1 << (from_bits - 1))
-                    ):
+                    # Keep this conservative: the extension must be able to produce the constant. A zero-extended
+                    # value is never negative, so its signed ordering comparisons cannot be narrowed.
+                    value = expr.operands[1].value
+                    if not isinstance(value, int) or isinstance(value, bool):
+                        return None
+                    if expr.operands[0].is_signed:
+                        half = 1 << (from_bits - 1)
+                        extended = 0 <= value < half or (1 << to_bits) - half <= value < (1 << to_bits)
+                    else:
+                        extended = 0 <= value < (1 << from_bits) and (
+                            expr.op in {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE} or not expr.signed
+                        )
+                    if extended:
                         con = Const(
-                            self.manager.next_atom(), expr.operands[1].value, from_bits, **expr.operands[1].tags
+                            self.manager.next_atom(),
+                            value & ((1 << from_bits) - 1),
+                            from_bits,
+                            **expr.operands[1].tags,
                         )
                         return BinaryOp(
                             expr.idx,
