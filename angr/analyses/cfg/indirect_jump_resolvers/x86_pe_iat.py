@@ -32,7 +32,8 @@ class X86PeIatResolver(IndirectJumpResolver):
         return bool(opnd.type == X86_OP_MEM and opnd.mem.disp and not opnd.mem.base and not opnd.mem.index)
 
     def resolve(self, cfg, addr, func_addr, block, jumpkind, func_graph_complete: bool = True, **kwargs):  # pylint:disable=unused-argument
-        slot = self.project.factory.block(addr).capstone.insns[-1].insn.disp
+        # capstone sign-extends the displacement
+        slot = self.project.factory.block(addr).capstone.insns[-1].insn.disp & ((1 << self.project.arch.bits) - 1)
         target = cfg._fast_memory_load_pointer(slot)
         if target is None:
             l.warning("Address %#x does not appear to be mapped", slot)
