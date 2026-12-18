@@ -203,6 +203,8 @@ struct Normalizer<'py> {
     /// record id -> the later handle attached to it
     by_id: FxHashMap<u64, usize>,
     fields: FxHashMap<usize, NodeFields>,
+    /// handles that got their fields while the current group is processed
+    group_fields: Vec<usize>,
     end_to_nodes: OrderedMap<u64, Vec<usize>>,
     smallest: Smallest,
     // results
@@ -231,8 +233,19 @@ impl<'py> Normalizer<'py> {
             let id = self.objs[h].attached;
             let fields = self.graph.with_store(|st| st.node_fields(id))?;
             self.fields.insert(h, fields);
+            self.group_fields.push(h);
         }
         Ok(())
+    }
+
+    /// Drops the fields that the finished group read or created for handles that are attached now. The record of
+    /// an attached handle holds the same fields.
+    fn drop_group_fields(&mut self) {
+        for h in self.group_fields.drain(..) {
+            if self.objs[h].attached != DETACHED {
+                self.fields.remove(&h);
+            }
+        }
     }
 
     /// A loaded handle.
@@ -385,11 +398,13 @@ impl<'py> Normalizer<'py> {
                 }
                 if others.is_empty() {
                     self.end_to_nodes.shift_remove(&key);
+                    self.drop_group_fields();
                     continue;
                 }
                 self.normalize_core(smallest, &others)?;
                 self.end_to_nodes.shift_remove(&key);
                 self.smallest.insert(key, smallest);
+                self.drop_group_fields();
                 if self.end_to_nodes.is_empty() {
                     self.corner_case();
                 }
@@ -468,6 +483,7 @@ impl<'py> Normalizer<'py> {
                         attached: DETACHED,
                     });
                     self.fields.insert(h, fields);
+                    self.group_fields.push(h);
                     if let Some(s) = self.smallest.get(key) {
                         let (sk, hk) = (self.objs[s].key(), self.objs[h].key());
                         let list = self.end_to_nodes.get_or_insert_default(key);
@@ -638,6 +654,7 @@ pub fn normalize_cfg_graph(
         seqs: Vec::new(),
         by_id: FxHashMap::default(),
         fields: FxHashMap::default(),
+        group_fields: Vec::new(),
         end_to_nodes: OrderedMap::new(),
         smallest: Smallest::default(),
         block_keys: Vec::new(),
