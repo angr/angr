@@ -57,6 +57,16 @@ class FunctionsBuilder:
         when it is not mapped yet. Returns (addr, size, SimProcedure name) of the targets that were mapped.
         """
 
+    def begin_irrational_starts(self, predetermined: set[int]) -> None:
+        """Collect the function addresses that CFGBase._process_irrational_function_starts() walks in pairs."""
+
+    def next_irrational_start(self, pos: int) -> tuple[int, int, int] | None:
+        """
+        The next pair of adjacent function addresses, at or after index ``pos``, that passes the checks of
+        CFGBase._process_irrational_function_starts() before the first function is looked at as a Function: (index,
+        first address, second address). The checks read the current CFG. None when no pair is left.
+        """
+
     def traverse(
         self, starts: list[BlockKey], has_return: set[int], progress: Callable[[int], Any] | None = None
     ) -> None:
