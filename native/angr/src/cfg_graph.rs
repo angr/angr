@@ -322,12 +322,12 @@ fn with_ins_off(rec: NodeRec, off: u32) -> NodeRec {
 }
 
 #[inline]
-fn node_id(slot: u32, local: u32) -> u64 {
+pub(crate) fn node_id(slot: u32, local: u32) -> u64 {
     ((slot as u64) << 32) | local as u64
 }
 
 #[inline]
-fn split_id(id: u64) -> (u32, u32) {
+pub(crate) fn split_id(id: u64) -> (u32, u32) {
     ((id >> 32) as u32, id as u32)
 }
 
