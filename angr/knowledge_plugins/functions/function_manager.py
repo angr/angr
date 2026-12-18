@@ -34,9 +34,12 @@ from .function_index import (
     FLAG_ALIGNMENT,
     FLAG_SIMPROCEDURE,
     FLAG_SYSCALL,
+    MAX_ADDR,
     AnyFunctionIndex,
     ChangeCursor,
     FunctionAddrsView,
+    addr_overflow,
+    clamp_irange,
     function_flags,
     make_function_index,
     make_function_index_for_keys,
@@ -111,19 +114,24 @@ class FunctionDictBase[K: (int, SootMethodDescriptor)]:
             addr = nxt(addr)
 
     def floor_addr(self, addr: K):
-        r = self._index.floor(addr)
+        side = addr_overflow(addr)
+        r = None if side < 0 else self._index.floor(MAX_ADDR if side else addr)
         if r is None:
             raise KeyError(addr)
         return r
 
     def ceiling_addr(self, addr):
-        r = self._index.ceiling(addr)
+        side = addr_overflow(addr)
+        r = None if side > 0 else self._index.ceiling(0 if side else addr)
         if r is None:
             raise KeyError(addr)
         return r
 
     def irange(self, minimum=None, maximum=None, inclusive=(True, True), reverse=False) -> Iterator[K]:
-        return iter(self._index.irange(minimum, maximum, inclusive, reverse))
+        bounds = clamp_irange(minimum, maximum, (inclusive[0], inclusive[1]))
+        if bounds is None:
+            return iter(())
+        return iter(self._index.irange(*bounds, reverse))
 
     def __setitem__(self, addr: K, value: Function):
         raise NotImplementedError
@@ -1182,6 +1190,8 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
             f.writelines(f"{src:#x}\tDirectEdge\t{dst:#x}\n" for src, dst in self.callgraph.edges())
 
     def is_plt_cached(self, addr: int) -> bool:
+        if addr_overflow(addr):
+            return False
         cached = self._index.plt_cached(addr)
         if cached is not None:
             return cached
@@ -1219,6 +1229,8 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         func = function_map.data.get(addr)
         if func is not None:
             return func.size, func.cyclomatic_complexity
+        if addr_overflow(addr):
+            return None
         info = self._index.size_info(addr)
         if info is None:
             func = function_map.get(addr, None, meta_only=True)
@@ -1263,6 +1275,8 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         self._index.set_flags(addr, flags)
 
     def _flag_cached(self, addr: K, flag: int) -> bool:
+        if addr_overflow(addr):
+            return False
         flags = self._index.flags(addr)
         if flags is None:
             func = self._function_map.get(addr, None, meta_only=True)
@@ -1291,6 +1305,8 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         return self._flag_cached(addr, FLAG_ALIGNMENT)
 
     def get_binary_name_cached(self, addr: int) -> str | None:
+        if addr_overflow(addr):
+            return None
         found, name = self._index.binary_name_cached(addr)
         if found:
             return name
@@ -1526,6 +1542,8 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
             raise TypeError("FunctionManager.__setitem__ keys must be an int")
 
     def __delitem__(self, k):
+        if addr_overflow(k):
+            return
         if isinstance(k, self.function_address_types):
             func_meta = self._function_map.get(k, None, meta_only=True)
             if k in self._function_map:
@@ -1792,7 +1810,10 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         :return:         A Function instance, or None if there is no other function after `addr`.
         """
 
-        return self._index.ceiling(addr)
+        side = addr_overflow(addr)
+        if side > 0:
+            return None
+        return self._index.ceiling(0 if side else addr)
 
     def ceiling_func(self, addr) -> Function | None:
         """
@@ -1802,7 +1823,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         :return:         A Function instance, or None if there is no other function after `addr`.
         """
 
-        next_addr = self._index.ceiling(addr)
+        next_addr = self.ceiling_addr(addr)
         return None if next_addr is None else self._function_map.get(next_addr)
 
     def floor_addr(self, addr: K) -> K | None:
@@ -1813,7 +1834,10 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         :return:         An address, or None if there is no other function before `addr`.
         """
 
-        return self._index.floor(addr)
+        side = addr_overflow(addr)
+        if side < 0:
+            return None
+        return self._index.floor(MAX_ADDR if side else addr)
 
     def floor_func(self, addr):
         """
@@ -1824,7 +1848,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         :rtype:          Function or None
         """
 
-        prev_addr = self._index.floor(addr)
+        prev_addr = self.floor_addr(addr)
         return None if prev_addr is None else self._function_map.get(prev_addr)
 
     def query(self, query: str, check_previous_names: bool = False) -> Function | None:
@@ -1940,6 +1964,8 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
 
     def set_function_returning(self, addr: K, v: bool | None) -> None:
         # anything other than True and False means unknown
+        if addr_overflow(addr):
+            return
         self._index.set_returning(addr, v if type(v) is bool else None)  # pylint:disable=unidiomatic-typecheck
 
     def nonreturning_func_addrs(self) -> Generator[int]:
@@ -1961,7 +1987,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         :param addr:    Address of the function.
         :return:        True if non-returning, False if returning or unknown.
         """
-        return self._index.is_nonreturning(addr)
+        return not addr_overflow(addr) and self._index.is_nonreturning(addr)
 
     def is_func_returning_unknown(self, addr: K) -> bool:
         """
@@ -1970,7 +1996,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         :param addr:    Address of the function.
         :return:        True if returning status is unknown, False otherwise.
         """
-        return self._index.is_returning_unknown(addr)
+        return not addr_overflow(addr) and self._index.is_returning_unknown(addr)
 
     #
     # Function block count cache
@@ -1983,7 +2009,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         :param addr:    Address of the function.
         :return:        Number of blocks, or None if unknown.
         """
-        return self._index.block_count(addr)
+        return None if addr_overflow(addr) else self._index.block_count(addr)
 
     def set_func_block_count(self, addr: K, count: int) -> None:
         """
@@ -2015,7 +2041,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         :param addr:    Address of the function.
         :return:        The function's name, or None if unknown.
         """
-        return self._index.name(addr)
+        return None if addr_overflow(addr) else self._index.name(addr)
 
     def get_func_demangled_name(self, addr: K) -> str | None:
         """
@@ -2024,7 +2050,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         :param addr:    Address of the function.
         :return:        The function's demangled name, or None if the function is unknown.
         """
-        name = self._index.name(addr)
+        name = self.get_func_name(addr)
         return None if name is None else demangle_function_name(name)
 
     def get_from_signature(self, addr: K) -> str | None:
@@ -2035,7 +2061,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         :param addr:    Address of the function.
         :return:        The function's ``from_signature`` value (e.g. ``"flirt"``), or None.
         """
-        return self._index.from_signature(addr)
+        return None if addr_overflow(addr) else self._index.from_signature(addr)
 
     def set_from_signature(self, addr: K, from_signature: str | None) -> None:
         """
