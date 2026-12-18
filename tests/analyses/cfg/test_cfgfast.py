@@ -485,6 +485,23 @@ class TestCfgfast(unittest.TestCase):
 
         assert 0x140015683 not in cfg.kb.functions
 
+    def test_leading_nops_in_go_binary(self):
+        path = os.path.join(test_location, "x86_64", "go", "go1.27.1", "basics")
+        proj = angr.Project(path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast()
+
+        # runtime.goexit is 32-byte aligned and starts with a NOP that belongs to it (src/runtime/asm_amd64.s)
+        goexit = cfg.kb.functions[0x486C80]
+        assert goexit.name == "runtime.goexit.abi0"
+        assert goexit.size == 6
+        assert 0x486C81 not in cfg.kb.functions
+
+        # runtime.spanOf ends with a call that does not return and the NOP Go emits after it, and int3 fill runs from
+        # there to runtime.spanOfUnchecked at 0x43b760: neither byte is a function to decompile
+        for addr in (0x43B75E, 0x43B75F):
+            func = cfg.kb.functions.function(addr=addr)
+            assert func is None or func.is_alignment
+
     #
     # Indirect jump resolvers
     #
