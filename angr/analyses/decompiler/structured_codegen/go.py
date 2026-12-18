@@ -5845,7 +5845,7 @@ class GoStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializa
         child = self._handle(expr.operand)
 
         from_fp = expr.from_type == Expr.ConvertType.TYPE_FP
-        if expr.to_type == Expr.ConvertType.TYPE_FP and expr.to_bits in (32, 64):
+        if expr.to_type == Expr.ConvertType.TYPE_FP and expr.to_bits in (32, 64, 80):
             # INT->FP or FP->FP
             dst_fp = GoSimTypeFloat(expr.to_bits).with_arch(self.project.arch)
             return GoTypeCast(None, dst_fp, child, tags=expr.tags, codegen=self)
