@@ -27,19 +27,22 @@ class select(angr.SimProcedure):
         for offset in range(long_array_size):
             long = self.state.memory.load(readfds + offset * arch_bytes, arch_bytes, endness=self.arch.memory_endness)
             long_array.append(long)
-        for i in range(nfds_v - 1):
+        # the sets cover file descriptors 0 to nfds - 1
+        for i in range(nfds_v):
             # get a bit
             long_pos = i // arch_bits
             bit_offset = i % arch_bits
-            bit = long_array[long_pos][bit_offset]
+            long = long_array[long_pos]
+            bit = long[bit_offset]
 
             if bit.symbolic or self.state.solver.eval(bit) == 1:
-                # set this bit to symbolic
-                long_array[long_pos] = (
-                    long_array[long_pos][arch_bits - 1 : bit_offset + 1]
-                    .concat(claripy.BVS("fd_state", 1))
-                    .concat(long_array[long_pos][bit_offset - 1 :])
-                )
+                # set this bit to symbolic, keeping the bits on either side of it
+                pieces = [claripy.BVS("fd_state", 1)]
+                if bit_offset < arch_bits - 1:
+                    pieces.insert(0, long[arch_bits - 1 : bit_offset + 1])
+                if bit_offset > 0:
+                    pieces.append(long[bit_offset - 1 : 0])
+                long_array[long_pos] = claripy.Concat(*pieces)
 
         # write things back
         for offset in range(long_array_size):
