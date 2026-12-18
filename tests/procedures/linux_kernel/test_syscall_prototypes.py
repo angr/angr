@@ -78,6 +78,26 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
             assert got is not None and want is not None, (abi, name, entry)
             assert got.c_repr(name) == want.c_repr(name), (abi, name, entry)
 
+    def test_a_struct_angr_defines_with_the_kernel_layout_keeps_its_members(self):
+        lib = self._linux_syscall_library()
+        # The declarations were generated with no struct definitions in scope, so each
+        # struct they name was empty, and a decompiled sched_setscheduler call printed
+        # `typedef struct sched_param { }` where angr's own sched_param has the kernel's
+        # one int member.
+        for abi in ("aarch64", "amd64", "i386"):
+            proto = lib.get_prototype(abi, "sched_setscheduler")
+            assert proto is not None, abi
+            assert list(proto.args[2].pts_to.fields) == ["sched_priority"], abi
+            proto = lib.get_prototype(abi, "prlimit64")
+            assert proto is not None, abi
+            assert list(proto.args[2].pts_to.fields) == ["rlim_cur", "rlim_max"], abi
+        # angr's stat is glibc's generic listing, not the kernel's layout on any ABI, so
+        # the kernel's fstat keeps an empty struct rather than members at wrong offsets.
+        proto = lib.get_prototype("aarch64", "fstat")
+        assert proto is not None
+        assert proto.args[1].pts_to.name == "stat"
+        assert not proto.args[1].pts_to.fields
+
     def test_every_declaration_can_call_its_procedure(self):
         lib = self._linux_syscall_library()
         # SimProcedure.execute builds one argument per declared parameter and calls
