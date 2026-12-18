@@ -1,6 +1,8 @@
 //! The returning fixpoint of CFGFast's scan: `CFGBase._analyze_function_features` and
 //! `_determine_function_returning` over the RecoveryFunctions store, statement for statement.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple, PyType};
 use pyo3::{PyTraverseError, PyVisit, intern};
@@ -38,9 +40,16 @@ pub struct ReturningAnalyzer {
     syscall: SyscallCheck,
     /// `syscall_returning(addr) -> bool | None`: `not NO_RET` of `syscall_from_addr(addr, allow_unsupported=False)`.
     syscall_returning: Py<PyAny>,
+    /// How often the analysis ran Python code.
+    python_calls: AtomicU64,
 }
 
 impl ReturningAnalyzer {
+    /// A counter that changes whenever the analysis ran Python code.
+    pub(crate) fn python_calls(&self) -> u64 {
+        self.python_calls.load(Ordering::Relaxed)
+    }
+
     fn maybe_syscall(&self, py: Python<'_>, addr: u64) -> PyResult<bool> {
         Ok(match &self.syscall {
             SyscallCheck::Never => false,
@@ -55,7 +64,10 @@ impl ReturningAnalyzer {
                 }
             }
             SyscallCheck::Dict(d) => d.bind(py).contains(addr)?,
-            SyscallCheck::Callback(f) => f.call1(py, (addr,))?.extract(py)?,
+            SyscallCheck::Callback(f) => {
+                self.python_calls.fetch_add(1, Ordering::Relaxed);
+                f.call1(py, (addr,))?.extract(py)?
+            }
             SyscallCheck::Always => true,
         })
     }
@@ -92,6 +104,7 @@ impl ReturningAnalyzer {
                 None => None,
             },
             None if self.maybe_syscall(py, addr)? => {
+                self.python_calls.fetch_add(1, Ordering::Relaxed);
                 self.syscall_returning.call1(py, (addr,))?.extract(py)?
             }
             None => None,
@@ -202,6 +215,7 @@ impl ReturningAnalyzer {
             unresolvable_jump_target,
             syscall,
             syscall_returning,
+            python_calls: AtomicU64::new(0),
         })
     }
 

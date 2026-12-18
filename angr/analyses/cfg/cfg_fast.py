@@ -63,6 +63,7 @@ from angr.rustylib.cfg_block import (
     RUN_QUEUE_EMPTY,
     RUN_SEED_STAGE,
     RUN_SLICE_END,
+    AbortFlag,
     BlockScanner,
 )
 from angr.rustylib.cfg_funcs import FunctionsBuilder
@@ -731,7 +732,26 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         return d
 
     def __setstate__(self, d):
+        d = dict(d)
+        # a pickle from before _abort_flag has the flag under the name of the property
+        should_abort = d.pop("_should_abort", None)
         self.__dict__.update(d)
+        if should_abort is not None:
+            self._should_abort = should_abort
+
+    @property
+    def _should_abort(self) -> bool:
+        return self._abort_flag.get()
+
+    @_should_abort.setter
+    def _should_abort(self, value: bool) -> None:
+        # ForwardAnalysis.__init__ assigns the flag before this class can create it
+        flag: AbortFlag | None = self.__dict__.get("_abort_flag")
+        if flag is None:
+            # the Rust block scan reads the flag before every job
+            self._abort_flag = AbortFlag(bool(value))
+        else:
+            flag.set(bool(value))
 
     #
     # Utils
@@ -1123,6 +1143,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 if is_arm_arch(self.project.arch)
                 else None
             ),
+            self._abort_flag,
         )
         if self._cfb is not None:
             self._block_scanner.set_cfb(True)
@@ -7314,6 +7335,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 continue
             setattr(n, attr, value)
 
+        n._abort_flag = AbortFlag(self._abort_flag.get())
         n._exec_mem_regions = self._exec_mem_regions[::]
         n._seg_list = self._seg_list.copy()
         n._function_addresses_from_symbols = self._function_addresses_from_symbols.copy()

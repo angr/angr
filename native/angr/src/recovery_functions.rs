@@ -11,6 +11,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
@@ -780,6 +781,8 @@ pub struct RecoveryFunctions {
     pub changes: ChangeLog,
     /// The binary name that was set last.
     last_binary_name: Option<Arc<str>>,
+    /// How often creating a missing function ran Python code.
+    python_calls: AtomicU64,
 }
 
 /// What tells whether a missing function is plain: no label, no hook, not a syscall address, and in an object whose
@@ -1043,6 +1046,11 @@ impl FuncOps<'_> {
 }
 
 impl RecoveryFunctions {
+    /// A counter that changes whenever creating a missing function ran Python code.
+    pub(crate) fn python_calls(&self) -> u64 {
+        self.python_calls.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn rec(&self, addr: u64) -> PyResult<&FuncRecord> {
         self.funcs.get(&addr).ok_or_else(|| missing(addr))
     }
@@ -1109,6 +1117,7 @@ impl RecoveryFunctions {
             if this.funcs.contains_key(&addr) {
                 return Ok(());
             }
+            this.python_calls.fetch_add(1, Ordering::Relaxed);
             match &this.factory {
                 Some(f) => f.clone_ref(slf.py()),
                 None => return Err(missing(addr)),
@@ -1190,6 +1199,7 @@ impl RecoveryFunctions {
             plain: None,
             changes: ChangeLog::default(),
             last_binary_name: None,
+            python_calls: AtomicU64::new(0),
         }
     }
 
