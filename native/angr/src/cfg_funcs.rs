@@ -10,13 +10,16 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use fixedbitset::FixedBitSet;
 use indexmap::IndexMap;
 use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySet};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::cfg_graph::{CfgGraph, EdgeRec, FLAG_SYSCALL, FLAG_THUMB, uses_x87_stack_of};
+use crate::cfg_graph::{
+    CfgGraph, EdgeRec, FLAG_SYSCALL, FLAG_THUMB, node_id, split_id, uses_x87_stack_of,
+};
 use crate::cfg_scan::LoaderSnapshot;
 use crate::function_graph::{FunctionGraph, NodeKind};
 use crate::recovery_functions::{
@@ -78,6 +81,99 @@ type InfoCopy = Box<[(Arc<str>, InfoValue)]>;
 /// `(addr, size, flags, instruction count, has a simprocedure name)`
 type Brief = (u64, i64, u16, usize, bool);
 
+/// A map of block addresses -> function addresses. An entry takes 8 bytes: the block addresses are split into
+/// their upper and lower halves, and the functions are numbered.
+#[derive(Default)]
+struct BlockFuncs {
+    /// upper half of the block address -> lower half -> index into `funcs`
+    maps: FxHashMap<u32, FxHashMap<u32, u32>>,
+    funcs: Vec<u64>,
+    func_ids: FxHashMap<u64, u32>,
+    len: usize,
+}
+
+impl BlockFuncs {
+    fn get(&self, addr: u64) -> Option<u64> {
+        let i = *self.maps.get(&((addr >> 32) as u32))?.get(&(addr as u32))?;
+        Some(self.funcs[i as usize])
+    }
+
+    fn contains(&self, addr: u64) -> bool {
+        self.maps
+            .get(&((addr >> 32) as u32))
+            .is_some_and(|m| m.contains_key(&(addr as u32)))
+    }
+
+    fn insert(&mut self, addr: u64, func: u64) {
+        let i = match self.func_ids.get(&func) {
+            Some(&i) => i,
+            None => {
+                let i = u32::try_from(self.funcs.len()).expect("too many functions");
+                self.funcs.push(func);
+                self.func_ids.insert(func, i);
+                i
+            }
+        };
+        let map = self.maps.entry((addr >> 32) as u32).or_default();
+        if map.insert(addr as u32, i).is_none() {
+            self.len += 1;
+        }
+    }
+
+    /// Returns whether the address was mapped.
+    fn remove(&mut self, addr: u64) -> bool {
+        let removed = self
+            .maps
+            .get_mut(&((addr >> 32) as u32))
+            .is_some_and(|m| m.remove(&(addr as u32)).is_some());
+        if removed {
+            self.len -= 1;
+        }
+        removed
+    }
+}
+
+/// A set of CFG node ids with one bitset per segment of the graph.
+#[derive(Default)]
+struct NodeSet {
+    segs: Vec<FixedBitSet>,
+    len: usize,
+}
+
+impl NodeSet {
+    fn contains(&self, id: u64) -> bool {
+        let (slot, local) = split_id(id);
+        self.segs
+            .get(slot as usize)
+            .is_some_and(|bits| bits.contains(local as usize))
+    }
+
+    /// Returns whether the id was added.
+    fn insert(&mut self, id: u64) -> bool {
+        let (slot, local) = split_id(id);
+        let (slot, local) = (slot as usize, local as usize);
+        if self.segs.len() <= slot {
+            self.segs.resize_with(slot + 1, FixedBitSet::new);
+        }
+        let bits = &mut self.segs[slot];
+        if bits.len() <= local {
+            bits.grow((local + 1).next_power_of_two());
+        }
+        let added = !bits.put(local);
+        if added {
+            self.len += 1;
+        }
+        added
+    }
+
+    fn iter(&self) -> impl Iterator<Item = u64> + '_ {
+        self.segs.iter().enumerate().flat_map(|(slot, bits)| {
+            bits.ones()
+                .map(move |local| node_id(slot as u32, local as u32))
+        })
+    }
+}
+
 #[pyclass(module = "angr.rustylib.cfg_funcs")]
 pub struct FunctionsBuilder {
     graph: Py<CfgGraph>,
@@ -99,8 +195,8 @@ pub struct FunctionsBuilder {
     info_last: FxHashMap<u64, u32>,
     /// names of functions created through `new_function` (hooks and syscalls); others have default names
     names: FxHashMap<u64, String>,
-    b2f: FxHashMap<u64, u64>,
-    traversed: FxHashSet<u64>,
+    b2f: BlockFuncs,
+    traversed: NodeSet,
     updated_nonreturning: Vec<u64>,
     /// hooked address -> length of the hook node
     hooks: FxHashMap<u64, u32>,
@@ -583,7 +679,7 @@ impl FunctionsBuilder {
 
     /// `CFGBase._addr_to_funcaddr`
     fn addr_to_funcaddr_impl(&mut self, py: Python<'_>, addr: u64) -> PyResult<u64> {
-        if let Some(&f) = self.b2f.get(&addr) {
+        if let Some(f) = self.b2f.get(addr) {
             return Ok(f);
         }
         let is_syscall = self.is_syscall_addr(py, addr)?;
@@ -629,7 +725,7 @@ impl FunctionsBuilder {
                 self.handle(py, key, Some(e), Some(e.jk), &edges)?;
                 if !matches!(e.jk, Jk::Call | Jk::Ret | Jk::Sys)
                     && !queued.contains(&e.dst)
-                    && !self.traversed.contains(&e.dst)
+                    && !self.traversed.contains(e.dst)
                 {
                     queue.push_back(e.dst);
                     queued.insert(e.dst);
@@ -699,14 +795,14 @@ impl FunctionsBuilder {
                 let mut returning_snippet: Option<NodeSpec> = None;
                 if dst_returning == Some(true) && fakeret_dst.is_some() {
                     let returning_target = (src_addr as i128 + src_key.1 as i128) as u64;
-                    if !self.b2f.contains_key(&returning_target) {
+                    if !self.b2f.contains(returning_target) {
                         if !self.known_contains(py, returning_target) {
                             self.b2f.insert(returning_target, src_func);
                         } else {
                             self.addr_to_funcaddr_impl(py, returning_target)?;
                         }
                     }
-                    return_to_outside = self.b2f[&returning_target] != src_func;
+                    return_to_outside = self.b2f.get(returning_target) != Some(src_func);
                     returning_snippet = match self.any_node(py, returning_target, None)? {
                         None => {
                             self.call_snippet(py, returning_target, None, false, SNIP_CFG_MAY_FAIL)?
@@ -760,7 +856,7 @@ impl FunctionsBuilder {
                 if self.skip_unmapped_addrs && !self.same_section(py, src_addr, dst_addr)? {
                     self.addr_to_funcaddr_impl(py, dst_addr)?;
                 }
-                if self.b2f.get(&dst_addr) == Some(&dst_addr) {
+                if self.b2f.get(dst_addr) == Some(dst_addr) {
                     // a tail call: detect_tail_calls is handled in Python
                     self.addr_to_funcaddr_impl(py, dst_addr)?;
                     self.add_outside_transition_to(
@@ -776,7 +872,7 @@ impl FunctionsBuilder {
                     self.tail_calls.push(dst_addr);
                 }
                 let is_known = self.known_contains(py, dst_addr);
-                let b2f_dst = self.b2f.get(&dst_addr).copied();
+                let b2f_dst = self.b2f.get(dst_addr);
                 if (is_known && dst_addr != src_func) || b2f_dst.is_some_and(|f| f != src_func) {
                     let dst_function_addr = b2f_dst.unwrap_or(dst_addr);
                     self.add_outside_transition_to(
@@ -791,7 +887,9 @@ impl FunctionsBuilder {
                     )?;
                     self.addr_to_funcaddr_impl(py, dst_addr)?;
                 } else {
-                    self.b2f.entry(dst_addr).or_insert(src_func);
+                    if b2f_dst.is_none() {
+                        self.b2f.insert(dst_addr, src_func);
+                    }
                     self.add_transition_to(
                         py,
                         src_func,
@@ -806,8 +904,8 @@ impl FunctionsBuilder {
             Jk::FakeRet => {
                 let src_node = self.snippet_at(py, src_addr)?;
                 let dst_node = self.snippet_at(py, dst_addr)?;
-                let target_func = match self.b2f.get(&dst_addr) {
-                    Some(&f) => f,
+                let target_func = match self.b2f.get(dst_addr) {
+                    Some(f) => f,
                     None => {
                         if !self.known_contains(py, dst_addr) {
                             self.b2f.insert(dst_addr, src_func);
@@ -819,7 +917,7 @@ impl FunctionsBuilder {
                 };
                 let mut called: Option<u64> = None;
                 for e in all_edges {
-                    if e.jk == Jk::Call && self.b2f.contains_key(&e.dst_addr) {
+                    if e.jk == Jk::Call && self.b2f.contains(e.dst_addr) {
                         self.function_create(py, e.dst_addr, false)?;
                         called = Some(e.dst_addr);
                         break;
@@ -881,8 +979,8 @@ impl FunctionsBuilder {
             info_keys: FxHashSet::default(),
             info_last: FxHashMap::default(),
             names: FxHashMap::default(),
-            b2f: FxHashMap::default(),
-            traversed: FxHashSet::default(),
+            b2f: BlockFuncs::default(),
+            traversed: NodeSet::default(),
             updated_nonreturning: Vec::new(),
             hooks,
             syscall_from,
@@ -923,14 +1021,11 @@ impl FunctionsBuilder {
     // --- blockaddr_to_funcaddr as a mapping, for the Python helpers -------------------------------
 
     fn __contains__(&self, addr: u64) -> bool {
-        self.b2f.contains_key(&addr)
+        self.b2f.contains(addr)
     }
 
     fn __getitem__(&self, addr: u64) -> PyResult<u64> {
-        self.b2f
-            .get(&addr)
-            .copied()
-            .ok_or_else(|| PyKeyError::new_err(addr))
+        self.b2f.get(addr).ok_or_else(|| PyKeyError::new_err(addr))
     }
 
     fn __setitem__(&mut self, addr: u64, func: u64) {
@@ -938,19 +1033,20 @@ impl FunctionsBuilder {
     }
 
     fn __delitem__(&mut self, addr: u64) -> PyResult<()> {
-        self.b2f
-            .remove(&addr)
-            .map(|_| ())
-            .ok_or_else(|| PyKeyError::new_err(addr))
+        if self.b2f.remove(addr) {
+            Ok(())
+        } else {
+            Err(PyKeyError::new_err(addr))
+        }
     }
 
     fn __len__(&self) -> usize {
-        self.b2f.len()
+        self.b2f.len
     }
 
     #[pyo3(signature = (addr, default=None))]
     fn get(&self, addr: u64, default: Option<u64>) -> Option<u64> {
-        self.b2f.get(&addr).copied().or(default)
+        self.b2f.get(addr).or(default)
     }
 
     // --- make_functions steps ----------------------------------------------------------------------
@@ -997,8 +1093,8 @@ impl FunctionsBuilder {
                 .find_node(py, key)?
                 .ok_or_else(|| PyKeyError::new_err(format!("no CFG node {key:?}")))?;
             self.bfs(py, id, &ret)?;
-            if let Some(func) = self.b2f.get(&key.0)
-                && let Some(rec) = self.store.bind(py).borrow().funcs.get(func)
+            if let Some(func) = self.b2f.get(key.0)
+                && let Some(rec) = self.store.bind(py).borrow().funcs.get(&func)
             {
                 rec.graph.bind(py).borrow_mut().shrink();
             }
@@ -1020,13 +1116,13 @@ impl FunctionsBuilder {
             for a in known_addrs {
                 if let Some(id) = s.first_node_at_addr(a)? {
                     let (addr, size) = s.node_key(id)?;
-                    if !b2f.contains_key(&addr) && seen.insert(id) {
+                    if !b2f.contains(addr) && seen.insert(id) {
                         out.push((addr, size, id));
                     }
                 }
             }
             for id in s.nodes() {
-                if traversed.contains(&id) || s.node_func(id)?.is_none() {
+                if traversed.contains(id) || s.node_func(id)?.is_none() {
                     continue;
                 }
                 if seen.insert(id) {
@@ -1078,7 +1174,7 @@ impl FunctionsBuilder {
 
     /// Keys of the traversed nodes.
     fn traversed_keys(&self, py: Python<'_>) -> PyResult<Vec<Key>> {
-        let ids: Vec<u64> = self.traversed.iter().copied().collect();
+        let ids: Vec<u64> = self.traversed.iter().collect();
         self.graph
             .bind(py)
             .get()
@@ -1131,8 +1227,8 @@ impl FunctionsBuilder {
         )>,
     > {
         if self.taken == 0 {
-            self.b2f = FxHashMap::default();
-            self.traversed = FxHashSet::default();
+            self.b2f = BlockFuncs::default();
+            self.traversed = NodeSet::default();
             self.jk_cache = Vec::new();
             for (i, (addr, _)) in self.info_events.iter().enumerate() {
                 self.info_last.insert(*addr, i as u32);
@@ -1183,7 +1279,7 @@ impl FunctionsBuilder {
         self.graph.bind(py).get().with_store(|s| {
             for id in s.nodes() {
                 let (addr, _) = s.node_key(id)?;
-                let Some(&f) = b2f.get(&addr) else {
+                let Some(f) = b2f.get(addr) else {
                     continue;
                 };
                 if s.node_func(id)? != Some(f) {
@@ -1204,8 +1300,8 @@ impl FunctionsBuilder {
         format!(
             "<FunctionsBuilder: {} functions, {} mapped blocks, {} traversed nodes>",
             self.order.len(),
-            self.b2f.len(),
-            self.traversed.len()
+            self.b2f.len,
+            self.traversed.len
         )
     }
 }
