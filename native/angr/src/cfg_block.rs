@@ -28,7 +28,9 @@ use rustc_hash::FxHashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::cfb_store::CfbStore;
-use crate::cfg_graph::{BYTES_LOADER, BYTES_MANUAL, CfgGraph, NodeFields, uses_x87_stack_of};
+use crate::cfg_graph::{
+    BYTES_LOADER, BYTES_MANUAL, CfgGraph, FLAG_SYSCALL, FLAG_THUMB, NodeFields, uses_x87_stack_of,
+};
 use crate::cfg_jobs::{
     FuncEdge, JK_BORING, JK_CALL, JK_EXCEPTION, JK_FAKERET, JK_RET, JobRec, JobType, NodeRef,
     PyIntSet, ScanState, SrcNode, cpython_set_order, jk_from_vex, jk_intern, jk_name, py_hash_u64,
@@ -1222,23 +1224,26 @@ impl BlockScanner {
         Ok(Some(id))
     }
 
-    fn node_spec(&mut self, ctx: &Ctx<'_>, id: u64) -> PyResult<NodeSpec> {
+    /// The node spec and the flags of a node.
+    fn node_spec(&mut self, ctx: &Ctx<'_>, id: u64) -> PyResult<(NodeSpec, u16)> {
         let py = ctx.cfg.py();
         let g = self.graph.bind(py).get();
-        let (addr, size, simprocedure_name) = g.node_view(id)?;
+        let (addr, size, flags, has_simprocedure_name) = g.node_spec_fields(id)?;
         if let Some(length) = self.hooks.length(py, addr)? {
-            return Ok((NodeKind::Hook, addr, length, false));
+            return Ok(((NodeKind::Hook, addr, length, false), flags));
         }
-        if simprocedure_name.is_none() && !g.node_is_syscall(id)? {
-            return Ok((NodeKind::Block, addr, size as u32, g.node_thumb(id)?));
+        if !has_simprocedure_name && flags & FLAG_SYSCALL == 0 {
+            let spec = (NodeKind::Block, addr, size as u32, flags & FLAG_THUMB != 0);
+            return Ok((spec, flags));
         }
-        self.call_py(ctx, |me| {
+        let spec = self.call_py(ctx, |me| {
             let kwargs = PyDict::new(py);
             kwargs.set_item(intern!(py, "cfg_node"), me.resolver.bind(py).call1((id,))?)?;
             ctx.cfg
                 .call_method(intern!(py, "_snippet_spec"), (), Some(&kwargs))?
                 .extract()
-        })
+        })?;
+        Ok((spec, flags))
     }
 
     /// Runs a function store operation that creates missing functions. Creating one may run Python code.
@@ -1314,17 +1319,11 @@ impl BlockScanner {
                         rec.src_stmt_idx,
                     )?;
                 }
-                let spec = self.node_spec(ctx, id)?;
+                let (spec, flags) = self.node_spec(ctx, id)?;
+                let x87 = self.conf.tracks_x87.then(|| uses_x87_stack_of(flags));
                 self.with_functions(ctx, |me| {
-                    RecoveryFunctions::add_node(me.store.bind(py), cur, spec, None)
+                    RecoveryFunctions::add_scanned_node(me.store.bind(py), cur, spec, x87)
                 })?;
-                if self.conf.tracks_x87 {
-                    let flags = self.graph.bind(py).get().with_store(|s| s.node_flags(id))?;
-                    self.store
-                        .bind(py)
-                        .borrow_mut()
-                        .add_x87_node(cur, uses_x87_stack_of(flags))?;
-                }
                 if !rec.func_edges.is_empty() {
                     self.apply_edges(ctx, &rec.func_edges)?;
                 }
@@ -1385,20 +1384,12 @@ impl BlockScanner {
         }
 
         // _function_add_node
-        let spec = self.node_spec(ctx, id)?;
-        self.with_functions(ctx, |me| {
-            RecoveryFunctions::add_node(me.store.bind(py), function_addr, spec, None)
-        })?;
+        let (spec, flags) = self.node_spec(ctx, id)?;
         // _function_add_x87_node
-        if self.conf.tracks_x87 {
-            let flags = self.graph.bind(py).get().with_store(|s| s.node_flags(id))?;
-            self.store
-                .bind(py)
-                .borrow_mut()
-                .add_x87_node(function_addr, uses_x87_stack_of(flags))?;
-        }
-
-        let returning = self.store.bind(py).borrow().returning(function_addr)?;
+        let x87 = self.conf.tracks_x87.then(|| uses_x87_stack_of(flags));
+        let returning = self.with_functions(ctx, |me| {
+            RecoveryFunctions::add_scanned_node(me.store.bind(py), function_addr, spec, x87)
+        })?;
         if returning != Some(true)
             && let Some(set) = &ctx.updated_nonreturning
             && self.nonret_added.insert(function_addr)
@@ -2650,7 +2641,7 @@ impl BlockScanner {
         // _function_add_return_site
         match self.graph.bind(py).get().first_node_at_addr(b.addr)? {
             Some(n) => {
-                let spec = self.node_spec(ctx, n)?;
+                let (spec, _) = self.node_spec(ctx, n)?;
                 self.with_functions(ctx, |me| {
                     RecoveryFunctions::add_return_from(me.store.bind(py), cur, spec)
                 })?;
@@ -3171,7 +3162,7 @@ impl BlockScanner {
             None => None,
         };
         if let Some(id) = node {
-            return self.node_spec(ctx, id);
+            return Ok(self.node_spec(ctx, id)?.0);
         }
         self.call_cfg(ctx, |cfg| {
             let kwargs = PyDict::new(py);
