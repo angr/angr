@@ -51,6 +51,7 @@ from angr.knowledge_plugins.functions.soot_function import SootFunction
 from angr.procedures.procedure_dict import SIM_PROCEDURES
 from angr.procedures.stubs.UnresolvableJumpTarget import UnresolvableJumpTarget
 from angr.rustylib.cfg_funcs import FunctionsBuilder
+from angr.rustylib.cfg_post import release_freed_heap  # pylint:disable=import-error,no-name-in-module
 from angr.rustylib.function_core import FunctionIndex  # pylint:disable=import-error,no-name-in-module
 from angr.rustylib.function_graph import FunctionGraph, NodeKind, SiteKind  # pylint:disable=import-error,no-name-in-module
 from angr.utils.constants import DEFAULT_STATEMENT
@@ -2308,6 +2309,8 @@ class CFGBase(Analysis):
             chunk_count += 1
             if chunk_count % self._RTDB_RELEASE_CHUNKS == 0:
                 self.kb.rtdb.release_mapped_pages()
+                # the FunctionsBuilder frees the graph of every stored function, and glibc keeps freed memory
+                release_freed_heap()
         return func_count, plt_addrs
 
     def _remove_stub_and_empty_functions(
