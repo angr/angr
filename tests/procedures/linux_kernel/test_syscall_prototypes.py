@@ -167,6 +167,21 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
             )
             assert sigaction.size == 32 * 8
 
+    def test_a_kernel_sigset_t_is_eight_bytes(self):
+        lib = self._linux_syscall_library()
+        # The kernel's sigset_t holds 64 signals: one unsigned long on a 64-bit ABI, two on a
+        # 32-bit one. Declared as a four-byte int, a set its caller wrote with one 64-bit store
+        # printed as `int v2[2];` and `*(uint64_t *)v2 = 32; rt_sigprocmask(1, v2, NULL, 8);`.
+        for abi, arch in (
+            ("aarch64", archinfo.ArchAArch64()),
+            ("amd64", archinfo.ArchAMD64()),
+            ("i386", archinfo.ArchX86()),
+        ):
+            proto = lib.get_prototype(abi, "rt_sigprocmask", arch=arch)
+            assert proto is not None, abi
+            for index in (1, 2):
+                assert proto.args[index].pts_to.size == 64, (abi, index)
+
     def test_every_declaration_can_call_its_procedure(self):
         lib = self._linux_syscall_library()
         # SimProcedure.execute builds one argument per declared parameter and calls

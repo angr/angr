@@ -682,7 +682,7 @@ _base_syscall_decls = {
     # long sys_rt_sigsuspend(sigset_t *unewset, size_t sigsetsize);
     "rt_sigsuspend": SimTypeFunction(
         [
-            SimTypePointer(SimTypeInt(signed=True, label="sigset_t"), offset=0),
+            SimTypePointer(SimTypeLongLong(signed=False, label="sigset_t"), offset=0),
             SimTypeLong(signed=False, label="size_t"),
         ],
         SimTypeLong(signed=True),
@@ -713,8 +713,8 @@ _base_syscall_decls = {
     "rt_sigprocmask": SimTypeFunction(
         [
             SimTypeInt(signed=True),
-            SimTypePointer(SimTypeInt(signed=True, label="sigset_t"), offset=0),
-            SimTypePointer(SimTypeInt(signed=True, label="sigset_t"), offset=0),
+            SimTypePointer(SimTypeLongLong(signed=False, label="sigset_t"), offset=0),
+            SimTypePointer(SimTypeLongLong(signed=False, label="sigset_t"), offset=0),
             SimTypeLong(signed=False, label="size_t"),
         ],
         SimTypeLong(signed=True),
@@ -723,7 +723,7 @@ _base_syscall_decls = {
     # long sys_rt_sigpending(sigset_t *set, size_t sigsetsize);
     "rt_sigpending": SimTypeFunction(
         [
-            SimTypePointer(SimTypeInt(signed=True, label="sigset_t"), offset=0),
+            SimTypePointer(SimTypeLongLong(signed=False, label="sigset_t"), offset=0),
             SimTypeLong(signed=False, label="size_t"),
         ],
         SimTypeLong(signed=True),
@@ -732,7 +732,7 @@ _base_syscall_decls = {
     # long sys_rt_sigtimedwait(const sigset_t *uthese, siginfo_t *uinfo, const struct timespec *uts, size_t sigsetsize);
     "rt_sigtimedwait": SimTypeFunction(
         [
-            SimTypePointer(SimTypeInt(signed=True, label="sigset_t"), offset=0),
+            SimTypePointer(SimTypeLongLong(signed=False, label="sigset_t"), offset=0),
             SimTypePointer(SimStruct({}, name="siginfo", pack=False, align=None), offset=0),
             SimTypePointer(
                 SimStruct(
@@ -1971,7 +1971,7 @@ _base_syscall_decls = {
             SimTypePointer(SimStruct({}, name="epoll_event", pack=False, align=None), offset=0),
             SimTypeInt(signed=True),
             SimTypeInt(signed=True),
-            SimTypePointer(SimTypeInt(signed=True, label="sigset_t"), offset=0),
+            SimTypePointer(SimTypeLongLong(signed=False, label="sigset_t"), offset=0),
             SimTypeLong(signed=False, label="size_t"),
         ],
         SimTypeLong(signed=True),
@@ -2710,7 +2710,7 @@ _base_syscall_decls = {
     "signalfd": SimTypeFunction(
         [
             SimTypeFd(),
-            SimTypePointer(SimTypeInt(signed=True, label="sigset_t"), offset=0),
+            SimTypePointer(SimTypeLongLong(signed=False, label="sigset_t"), offset=0),
             SimTypeLong(signed=False, label="size_t"),
         ],
         SimTypeFd(),
@@ -2720,7 +2720,7 @@ _base_syscall_decls = {
     "signalfd4": SimTypeFunction(
         [
             SimTypeFd(),
-            SimTypePointer(SimTypeInt(signed=True, label="sigset_t"), offset=0),
+            SimTypePointer(SimTypeLongLong(signed=False, label="sigset_t"), offset=0),
             SimTypeLong(signed=False, label="size_t"),
             SimTypeInt(signed=True),
         ],
@@ -2817,7 +2817,7 @@ _base_syscall_decls = {
                 ),
                 offset=0,
             ),
-            SimTypePointer(SimTypeInt(signed=True, label="sigset_t"), offset=0),
+            SimTypePointer(SimTypeLongLong(signed=False, label="sigset_t"), offset=0),
             SimTypeLong(signed=False, label="size_t"),
         ],
         SimTypeLong(signed=True),
