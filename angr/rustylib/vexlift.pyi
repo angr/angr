@@ -59,11 +59,11 @@ class LiftSummary:
     statements: None
     has_statements: bool
 
-    def conditional_successors(self, branch_delay_slot: bool) -> list[tuple[int, int, int, str]]:
+    def conditional_successors(self, branch_delay_slot: bool, is_arm: bool) -> list[tuple[int, int, int, str]]:
         """
         The conditional successors as ``CFGFast._scan_irsb`` enumerates them from a statement-less IRSB:
-        (stmt_idx, branch instruction address, target, jumpkind), with delay-slot attribution and VEX-artifact
-        exits (a non-final Boring exit back to its own instruction) dropped.
+        (stmt_idx, branch instruction address, target, jumpkind), with delay-slot attribution. Division-fault exits
+        and VEX-artifact exits (a non-final Boring exit back to its own instruction) are dropped.
         """
 
 class VexLifter:

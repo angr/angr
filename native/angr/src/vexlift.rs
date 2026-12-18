@@ -37,6 +37,7 @@ pub const IJK_BORING: u32 = JumpKind::Boring as u32;
 pub const IJK_CALL: u32 = JumpKind::Call as u32;
 pub const IJK_RET: u32 = JumpKind::Ret as u32;
 pub const IJK_NODECODE: u32 = JumpKind::NoDecode as u32;
+pub const IJK_SIGFPE_INTDIV: u32 = JumpKind::SigFPEIntDiv as u32;
 
 /// `VexRegisterUpdates` values (pyvex.lifting.libvex.VexRegisterUpdates).
 pub const PX_UNWINDREGS_AT_MEM_ACCESS: u32 = 0x702;
@@ -335,12 +336,26 @@ impl LiftSummary {
             && exit.jumpkind == IJK_BORING
     }
 
+    /// `CFGFast._is_division_fault_exit`: the exit that pyvex adds before an integer division.
+    pub fn is_division_fault_exit(is_arm: bool, exit: &Exit) -> bool {
+        let real_ins_addr = if is_arm {
+            exit.ins_addr & !1
+        } else {
+            exit.ins_addr
+        };
+        exit.jumpkind == IJK_SIGFPE_INTDIV && exit.dst == real_ins_addr
+    }
+
     /// The conditional successors of the block, exactly as the statement-less branch of `CFGFast._scan_irsb`
-    /// derives them: delay-slot attribution of the branch instruction and VEX-artifact exits dropped.
-    pub fn conditional_successors(&self, branch_delay_slot: bool) -> Vec<Successor> {
+    /// derives them: delay-slot attribution of the branch instruction, and division-fault and VEX-artifact exits
+    /// dropped.
+    pub fn conditional_successors(&self, branch_delay_slot: bool, is_arm: bool) -> Vec<Successor> {
         let ia = &self.instruction_addresses;
         let mut out = Vec::with_capacity(self.exits.len());
         for e in &self.exits {
+            if Self::is_division_fault_exit(is_arm, e) {
+                continue;
+            }
             let mut branch_ins_addr = e.ins_addr;
             let pos = if branch_delay_slot {
                 ia.iter().position(|&a| a == e.ins_addr)
@@ -448,8 +463,9 @@ impl LiftSummary {
     fn py_conditional_successors(
         &self,
         branch_delay_slot: bool,
+        is_arm: bool,
     ) -> Vec<(i32, u64, u64, &'static str)> {
-        self.conditional_successors(branch_delay_slot)
+        self.conditional_successors(branch_delay_slot, is_arm)
             .into_iter()
             .map(|s| (s.stmt_idx, s.ins_addr, s.dst, jumpkind_name(s.jumpkind)))
             .collect()
