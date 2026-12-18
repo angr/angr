@@ -122,6 +122,18 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
         proj.analyses.CompleteCallingConventions(recover_variables=True, cfg=cfg.model)
         return proj, cfg, cfg.functions[symbol.rebased_addr]
 
+    def test_an_aarch64_syscall_result_has_no_bits_of_the_register_s_old_value(self):
+        # open() calls openat with AT_FDCWD (-100) in x0. openat returns an fd_t, a 32-bit int,
+        # and the kernel writes all of x0; while the svc was not known to write x0, the 64-bit
+        # copy of the result took its upper half from the -100:
+        # `v32 = (unsigned long long)openat(0xffffff9c, a0, v22, v31) | 0xffffffff00000000;`
+        proj, cfg, func = self._aarch64_libc_function("open")
+        dec = proj.analyses.Decompiler(func, cfg=cfg.model)
+        assert dec.codegen is not None
+        text = dec.codegen.text
+        assert "openat(" in text, text
+        assert "0xffffffff00000000" not in text, text
+
     def test_an_aarch64_syscall_wrapper_takes_the_syscall_s_arguments(self):
         # These wrappers pass their arguments straight to the svc, and the syscalls declare
         # them int, so the only reads of x0, x1 and x2 are of their 32-bit halves w0, w1 and w2.
