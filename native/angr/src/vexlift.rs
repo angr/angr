@@ -1018,6 +1018,9 @@ pub struct VexLifter {
     last_fallback: Option<Fallback>,
 }
 
+/// The size, the instruction count, the jumpkind and the constant `next` target of a lifted block.
+type ExitSummary = (u32, u32, &'static str, Option<u64>);
+
 #[pymethods]
 impl VexLifter {
     /// :param vex_arch:        `arch.vex_arch` ("VexArchAMD64", ...).
@@ -1186,9 +1189,9 @@ impl VexLifter {
         }
     }
 
-    /// The instruction count, the jumpkind and the constant `next` target of `factory.block(addr).vex`. None when the
-    /// Python path must be taken. `hooks` is `project._sim_procedures`, and the block ends before the first hooked
-    /// address after its first instruction.
+    /// The size, the instruction count, the jumpkind and the constant `next` target of `factory.block(addr).vex`.
+    /// None when the Python path must be taken. `hooks` is `project._sim_procedures`, and the block ends before the
+    /// first hooked address after its first instruction.
     fn lift_exit_summary(
         &mut self,
         py: Python<'_>,
@@ -1196,7 +1199,7 @@ impl VexLifter {
         opt_level: i32,
         strict_block_end: bool,
         hooks: Bound<'_, PyAny>,
-    ) -> PyResult<Option<(u32, &'static str, Option<u64>)>> {
+    ) -> PyResult<Option<ExitSummary>> {
         let opts = LiftOptions {
             opt_level,
             traceflags: 0,
@@ -1231,7 +1234,7 @@ impl VexLifter {
                 }
                 _ => None,
             };
-            Ok((ir.instructions, jumpkind_name(ir.jumpkind), next))
+            Ok((ir.size, ir.instructions, jumpkind_name(ir.jumpkind), next))
         });
         match result {
             Ok(summary) => {

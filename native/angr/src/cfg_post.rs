@@ -203,6 +203,16 @@ pub fn x86_all_nops(bytes: &[u8], is_64: bool) -> Option<bool> {
     Some(true)
 }
 
+/// What `_split_leading_nops` does with a function head.
+enum Head {
+    /// It leaves the head alone.
+    Untouched,
+    /// The head starts with this many bytes of nops, and no node starts after them.
+    Split(u64),
+    /// Only lifting can tell.
+    Unknown,
+}
+
 #[pyclass(module = "angr.rustylib.cfg_post")]
 pub struct OverlapScan {
     /// Sorted node keys; `append_keys` adds the nodes created by the first walk.
@@ -243,28 +253,33 @@ impl OverlapScan {
         Some((snap.load_bytes(addr, n)?, *is_64))
     }
 
-    /// Whether `_split_leading_nops` would leave the head at `addr` (first node `id`) alone; false if unknown.
-    fn head_is_untouched(&self, graph: &CfgGraph, addr: u64, id: u64) -> PyResult<bool> {
+    /// What `_split_leading_nops` does with the head at `addr` (first node `id`), as far as the bytes tell.
+    fn classify_head(&self, graph: &CfgGraph, addr: u64, id: u64) -> PyResult<Head> {
         let max_size = (self.function_alignment - addr % self.function_alignment) as usize;
         // a hook inside the block ends it early
         if (1..max_size as u64).any(|d| self.hooked.contains(&addr.wrapping_add(d))) {
-            return Ok(false);
+            return Ok(Head::Unknown);
         }
         let Some((bytes, is_64)) = self.x86_bytes(addr, max_size + 16) else {
-            return Ok(false);
+            return Ok(Head::Unknown);
         };
         let Some(nop_length) = x86_leading_nop_len(&bytes, max_size, is_64) else {
-            return Ok(false);
+            return Ok(Head::Unknown);
         };
         if nop_length == 0 {
-            return Ok(true);
+            return Ok(Head::Untouched);
         }
-        graph.with_store(|s| {
+        let untouched = graph.with_store(|s| {
             let (_, a_size) = s.node_key(id)?;
             if nop_length as i64 >= a_size {
                 return Ok(true);
             }
             s.has_addr(addr + nop_length as u64)
+        })?;
+        Ok(if untouched {
+            Head::Untouched
+        } else {
+            Head::Split(nop_length as u64)
         })
     }
 
@@ -342,14 +357,15 @@ impl OverlapScan {
     }
 
     /// The next function head (in key order) that is not a PLT stub, hook or syscall and has no incoming call edge:
-    /// `(addr, id of model.get_any_node(addr))`. Heads that cannot start with alignment nops are skipped on x86.
+    /// `(addr, id of model.get_any_node(addr), length of the leading nops)`. The length is None if the block must
+    /// be lifted to find it. Heads that `_split_leading_nops` would leave alone are skipped on x86.
     /// `functions` is the scan-time function store or any object supporting `in`.
     fn next_head(
         &mut self,
         py: Python<'_>,
         graph: &CfgGraph,
         functions: &Bound<'_, PyAny>,
-    ) -> PyResult<Option<(u64, u64)>> {
+    ) -> PyResult<Option<(u64, u64, Option<u64>)>> {
         let store = functions.cast::<RecoveryFunctions>().ok();
         while self.head_pos < self.keys.len() {
             let addr = self.keys[self.head_pos].0;
@@ -370,10 +386,16 @@ impl OverlapScan {
             let Some(id) = found else {
                 continue;
             };
-            if self.x86.is_some() && self.head_is_untouched(graph, addr, id)? {
-                continue;
+            let head = if self.x86.is_some() {
+                self.classify_head(graph, addr, id)?
+            } else {
+                Head::Unknown
+            };
+            match head {
+                Head::Untouched => continue,
+                Head::Split(nop_length) => return Ok(Some((addr, id, Some(nop_length)))),
+                Head::Unknown => return Ok(Some((addr, id, None))),
             }
-            return Ok(Some((addr, id)));
         }
         Ok(None)
     }
