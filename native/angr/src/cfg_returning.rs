@@ -7,7 +7,7 @@ use pyo3::{PyTraverseError, PyVisit, intern};
 use rustc_hash::FxHashSet;
 
 use crate::cfg_jobs::ScanState;
-use crate::cfg_scan::LinearSweep;
+use crate::cfg_scan::LinearSweepState;
 use crate::function_graph::{FunctionGraph, NodeKind, SiteKind};
 use crate::recovery_functions::RecoveryFunctions;
 
@@ -32,7 +32,7 @@ enum SyscallCheck {
 pub struct ReturningAnalyzer {
     scan: Py<ScanState>,
     store: Py<RecoveryFunctions>,
-    sweep: Py<LinearSweep>,
+    sweep: Py<LinearSweepState>,
     sim_procedures: Py<PyDict>,
     unresolvable_jump_target: Py<PyType>,
     syscall: SyscallCheck,
@@ -176,7 +176,7 @@ impl ReturningAnalyzer {
     fn new(
         scan: Py<ScanState>,
         store: Py<RecoveryFunctions>,
-        sweep: Py<LinearSweep>,
+        sweep: Py<LinearSweepState>,
         sim_procedures: Py<PyDict>,
         unresolvable_jump_target: Py<PyType>,
         syscall: &Bound<'_, PyTuple>,

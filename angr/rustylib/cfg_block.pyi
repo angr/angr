@@ -3,7 +3,7 @@ from typing import Any
 
 from .cfg_graph import CfgGraph
 from .cfg_jobs import ScanState
-from .cfg_scan import LinearSweep, LoaderSnapshot
+from .cfg_scan import LinearSweepState, LoaderSnapshot
 from .recovery_functions import RecoveryFunctions
 from .vexlift import VexLifter
 
@@ -18,7 +18,7 @@ class BlockScanner:
         store: RecoveryFunctions,
         lifter: VexLifter,
         snapshot: LoaderSnapshot,
-        sweep: LinearSweep,
+        sweep: LinearSweepState,
         resolver: Callable[[int], Any],
         syscall: tuple,
         exc_by_end: list[tuple[int, int | None]],

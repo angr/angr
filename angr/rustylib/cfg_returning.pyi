@@ -2,7 +2,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .cfg_jobs import ScanState
-from .cfg_scan import LinearSweep
+from .cfg_scan import LinearSweepState
 from .recovery_functions import RecoveryFunctions
 
 class ReturningAnalyzer:
@@ -15,7 +15,7 @@ class ReturningAnalyzer:
         self,
         scan: ScanState,
         store: RecoveryFunctions,
-        sweep: LinearSweep,
+        sweep: LinearSweepState,
         sim_procedures: dict[int, Any],
         unresolvable_jump_target: type,
         syscall: tuple,

@@ -69,7 +69,7 @@ from angr.rustylib.cfg_jobs import (
 from angr.rustylib.cfg_normalize import normalize_cfg_graph
 from angr.rustylib.cfg_post import OverlapScan, release_freed_heap, x86_alignment_verdicts
 from angr.rustylib.cfg_returning import ReturningAnalyzer
-from angr.rustylib.cfg_scan import LinearSweep, func_addrs_from_prologues
+from angr.rustylib.cfg_scan import LinearSweepState, func_addrs_from_prologues
 from angr.rustylib.function_graph import NodeKind
 from angr.rustylib.vexlift import LiftSummary, VexLifter, deregister_all_readonly_regions, register_readonly_region
 from angr.simos import SimOS, SimUserland, SimWindows
@@ -610,7 +610,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         check_xfg = self.project.arch.name in {"X86", "AMD64"} and not (
             self.project.simos is not None and self.project.simos.name == "Linux"
         )
-        self._sweep = LinearSweep(
+        self._sweep_state = LinearSweepState(
             self._loader_snapshot,
             list(self._regions.items()),
             list(self._exec_mem_regions),
@@ -666,7 +666,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         #
         # Variables used during analysis
         #
-        self._scan: ScanState | None = None
+        self._scan_state: ScanState | None = None
         # ScanState.take_completed filter mode; None selects CFGBase._make_completed_functions
         self._completed_filter: int | None = None
         self._returning_analyzer: ReturningAnalyzer | None = None
@@ -699,7 +699,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         finally:
             # the snapshot pins the loader's backer buffers; it is analysis-time only
             self._loader_snapshot = None
-            self._sweep = None
+            self._sweep_state: LinearSweepState | None = None
 
     def __getstate__(self):
         self._drain_new_memory_data_addrs()
@@ -707,9 +707,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         d["_progress_callback"] = None
         d["_rust_lifter"] = None
         d["_loader_snapshot"] = None
-        d["_sweep"] = None
-        if self._scan is not None:
-            d["_scan"] = d["_pending_jobs"] = d["_traced_addresses"] = d["_function_returns"] = None
+        d["_sweep_state"] = None
+        if self._scan_state is not None:
+            d["_scan_state"] = d["_pending_jobs"] = d["_traced_addresses"] = d["_function_returns"] = None
             d["_completed_functions"] = set(self._completed_functions)
         d["_block_scanner"] = None
         d["_ijr_chain"] = d["_ijr_fcp"] = None
@@ -835,10 +835,10 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         :return: An address to process next, or None if all addresses have been processed
         """
 
-        return self._sweep.next_unscanned_addr(self._seg_list, alignment)
+        return self._sweep_state.next_unscanned_addr(self._seg_list, alignment)
 
     def _update_unscanned_addr(self, new_addr: int):
-        self._sweep.update_unscanned_addr(new_addr)
+        self._sweep_state.update_unscanned_addr(new_addr)
 
     def _load_a_byte_as_int(self, addr):
         if self._base_state is not None:
@@ -869,7 +869,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         :return:            The length of the run, or 0 if it is shorter than ``min_length``.
         """
 
-        return self._sweep.repeating_byte_run_length(start_addr, min_length, ignore)
+        return self._sweep_state.repeating_byte_run_length(start_addr, min_length, ignore)
 
     def _apply_memory_data_requests(self, requests: list[tuple[int, int, str]]) -> None:
         """
@@ -883,12 +883,12 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             self.model.memory_data[addr] = md
 
     def _next_code_addr(self):
-        addr, requests = self._sweep.next_code_addr(self._seg_list, self._byte_loader)
+        addr, requests = self._sweep_state.next_code_addr(self._seg_list, self._byte_loader)
         self._apply_memory_data_requests(requests)
         return addr
 
     def _next_code_addr_smart(self) -> int | None:
-        addr, requests = self._sweep.next_code_addr_smart(self._seg_list, self._byte_loader)
+        addr, requests = self._sweep_state.next_code_addr_smart(self._seg_list, self._byte_loader)
         self._apply_memory_data_requests(requests)
         return addr
 
@@ -1063,7 +1063,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             (SimMemoryError, SimEngineError),
         )
         scan.traced.update(graph.node_addrs())
-        self._scan = scan
+        self._scan_state = scan
         self._pending_jobs = scan.pending
         self._traced_addresses = scan.traced
         self._function_returns = scan
@@ -1081,49 +1081,20 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         """
         self._drain_new_memory_data_addrs()
         self._block_scanner = None
-        if self._scan is None or self._rust_lifter is None or self._sweep is None:
+        if self._scan_state is None or self._rust_lifter is None or self._sweep_state is None:
             return
-        cls = type(self)
-        for name in (
-            "_pre_job_handling",
-            "_get_successors",
-            "_handle_successor",
-            "_post_job_handling",
-            "_intra_analysis",
-            "_scan_block",
-            "_scan_irsb",
-            "_scan_procedure",
-            "_generate_cfgnode",
-            "_create_jobs",
-            "_create_job_call",
-            "_is_branching_to_outside",
-            "_process_block_arch_specific",
-            "_collect_data_references",
-            "_add_data_reference",
-            "_get_initial_registers",
-            "_is_call_returning",
-            "_graph_add_edge",
-            "_function_add_node",
-            "_function_add_return_site",
-            "_post_process_successors",
-            "_block_restores_lr",
-            "_job_queue_empty",
-            "_pop_pending_job",
-        ):
-            if getattr(cls, name) is not getattr(CFGFast, name):
-                return
         syscall = self._syscall_check_spec()
         graph = self.model.graph
         node_of_id = graph._keys.node_of_id
         model = self.model
         self._block_scanner = BlockScanner(
             self,
-            self._scan,
+            self._scan_state,
             graph._graph,
             self.kb.functions.store,
             self._rust_lifter,
             self._loader_snapshot,
-            self._sweep,
+            self._sweep_state,
             lambda idx: node_of_id(idx, model),
             syscall,
             [(end, exc.handler_addr) for end, exc in self._exception_handling_by_endaddr.items()],
@@ -1257,8 +1228,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         simos = self.project.simos
         cls = type(self)
         if (
-            self._scan is None
-            or self._sweep is None
+            self._scan_state is None
+            or self._sweep_state is None
             or simos is None
             or cls._determine_function_returning is not CFGBase._determine_function_returning
             or cls._inside_regions is not CFGBase._inside_regions
@@ -1274,9 +1245,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         else:
             syscall = ("always",)
         self._returning_analyzer = ReturningAnalyzer(
-            self._scan,
+            self._scan_state,
             functions.store,
-            self._sweep,
+            self._sweep_state,
             self.project._sim_procedures,
             UnresolvableJumpTarget,
             syscall,
@@ -1325,7 +1296,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         return 0
 
     def _make_completed_functions(self):
-        scan = self._scan
+        scan = self._scan_state
         if (
             scan is not None
             and self._completed_filter is not None
@@ -1468,13 +1439,13 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self._returning_analyzer = None
         self._returning_manager = None
         self._traced_addresses = None  # type: ignore
-        if self._scan is not None:
+        if self._scan_state is not None:
             self._completed_functions = set(self._completed_functions)
-            self._scan.release_scan_tables()
+            self._scan_state.release_scan_tables()
 
     def _release_scan_state(self) -> None:
         self._release_scan_tables()
-        self._scan = None
+        self._scan_state = None
         self._pending_jobs = None  # type: ignore
         self._function_returns = None
 
@@ -1482,52 +1453,52 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
     @property
     def jobs(self):
-        if self._scan is not None:
-            yield from self._scan.queued_jobs()
+        if self._scan_state is not None:
+            yield from self._scan_state.queued_jobs()
 
     def has_job(self, job) -> bool:
-        return self._scan is not None and self._scan.has_job_addr(job.addr)
+        return self._scan_state is not None and self._scan_state.has_job_addr(job.addr)
 
     def _has_queued_jobs(self) -> bool:
-        assert self._scan is not None
-        return self._scan.queue_len() > 0
+        assert self._scan_state is not None
+        return self._scan_state.queue_len() > 0
 
     def _queued_jobs(self) -> list:
-        assert self._scan is not None
-        return self._scan.queued_jobs()
+        assert self._scan_state is not None
+        return self._scan_state.queued_jobs()
 
     def _insert_job(self, job) -> None:
-        assert self._scan is not None
-        self._scan.push(job)
+        assert self._scan_state is not None
+        self._scan_state.push(job)
 
     def _peek_job(self, pos: int):
-        assert self._scan is not None
-        return self._scan.peek_at(pos)
+        assert self._scan_state is not None
+        return self._scan_state.peek_at(pos)
 
     def _remove_job(self, predicate) -> None:
-        assert self._scan is not None
-        self._scan.remove_jobs_by_mask([bool(predicate(job)) for job in self._scan.queued_jobs()])
+        assert self._scan_state is not None
+        self._scan_state.remove_jobs_by_mask([bool(predicate(job)) for job in self._scan_state.queued_jobs()])
 
     def _register_analysis_job(self, func_addr, job):
-        assert self._scan is not None
-        self._scan.register_job(func_addr, job)
+        assert self._scan_state is not None
+        self._scan_state.register_job(func_addr, job)
 
     def _deregister_analysis_job(self, func_addr, job):
-        assert self._scan is not None
-        self._scan.deregister_job(func_addr, job)
+        assert self._scan_state is not None
+        self._scan_state.deregister_job(func_addr, job)
 
     def _get_finished_functions(self):
-        assert self._scan is not None
-        return self._scan.finished_functions()
+        assert self._scan_state is not None
+        return self._scan_state.finished_functions()
 
     def _cleanup_analysis_jobs(self, finished_func_addrs=None):
-        assert self._scan is not None
+        assert self._scan_state is not None
         if finished_func_addrs is None:
             finished_func_addrs = self._get_finished_functions()
-        self._scan.cleanup_analysis_jobs(list(finished_func_addrs))
+        self._scan_state.cleanup_analysis_jobs(list(finished_func_addrs))
 
     def _analysis_core_baremetal(self) -> None:
-        scan = self._scan
+        scan = self._scan_state
         assert scan is not None
 
         # ForwardAnalysis._analysis_core_baremetal over the ScanState queue
@@ -6745,19 +6716,19 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         )
 
     def _remove_jobs_by_source_node_addr(self, addr: int):
-        assert self._scan is not None
-        self._scan.remove_jobs_by_src_addr(addr)
+        assert self._scan_state is not None
+        self._scan_state.remove_jobs_by_src_addr(addr)
 
     def _orphan_scan_node(self, node: CFGNode) -> None:
         """
         Call before removing a node from the graph during the scan: queued and pending jobs that reference it keep
         the (then detached) node object, as they did when jobs held CFGNode objects.
         """
-        if self._scan is None:
+        if self._scan_state is None:
             return
         idx = self.graph._id_of_node(node)
         if idx is not None:
-            self._scan.orphan_node(idx, node)
+            self._scan_state.orphan_node(idx, node)
 
     def _cascading_remove_lifted_blocks(self, addr: int):
         # first let's consider both predecessors and successors

@@ -32,7 +32,7 @@ use crate::cfg_jobs::{
     FuncEdge, JK_BORING, JK_CALL, JK_EXCEPTION, JK_FAKERET, JK_RET, JobRec, JobType, NodeRef,
     ScanState, SrcNode, cpython_set_order, jk_from_vex, jk_intern, jk_name, py_hash_u64,
 };
-use crate::cfg_scan::{BackendKind, LinearSweep, LoaderSnapshot, addr_in_regions, signed_distance};
+use crate::cfg_scan::{BackendKind, LinearSweepState, LoaderSnapshot, addr_in_regions, signed_distance};
 use crate::function_graph::NodeKind;
 use crate::ijr::chain::{ResolverChain, TimelessScan};
 use crate::memory_data::{InsnDataMap, MemoryDataStore};
@@ -220,7 +220,7 @@ pub struct BlockScanner {
     store: Py<RecoveryFunctions>,
     lifter: Py<VexLifter>,
     snapshot: Py<LoaderSnapshot>,
-    sweep: Py<LinearSweep>,
+    sweep: Py<LinearSweepState>,
     resolver: Py<PyAny>,
     /// `project.arch.registers`: name -> (offset, size)
     arch_registers: Py<PyAny>,
@@ -2356,7 +2356,7 @@ impl BlockScanner {
         store: Py<RecoveryFunctions>,
         lifter: Py<VexLifter>,
         snapshot: Py<LoaderSnapshot>,
-        sweep: Py<LinearSweep>,
+        sweep: Py<LinearSweepState>,
         resolver: Py<PyAny>,
         syscall: &Bound<'_, PyTuple>,
         exc_by_end: Vec<(u64, Option<u64>)>,

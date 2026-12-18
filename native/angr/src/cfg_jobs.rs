@@ -1648,7 +1648,7 @@ fn scan_of<'py>(
     py: Python<'py>,
     cfg: &Bound<'py, PyAny>,
 ) -> PyResult<Option<Bound<'py, ScanState>>> {
-    let scan = cfg.getattr(intern!(py, "_scan"))?;
+    let scan = cfg.getattr(intern!(py, "_scan_state"))?;
     if scan.is_none() {
         return Ok(None);
     }

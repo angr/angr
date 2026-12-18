@@ -4,7 +4,7 @@
 //! cle: objects, sections, segments, symbols, arch constants, and zero-copy references to the loader's memory
 //! backers. Queries mirror the cle methods they replace, without cle's last-hit caches.
 //!
-//! `LinearSweep` ports CFGFast's linear-sweep address selection (`_next_unscanned_addr`, `_next_code_addr*`) and
+//! `LinearSweepState` ports CFGFast's linear-sweep address selection (`_next_unscanned_addr`, `_next_code_addr*`) and
 //! the byte classifiers (`_scan_for_*`), writing `SegmentList` directly and returning `MemoryData` creation
 //! requests for Python to apply in order. `func_addrs_from_prologues` and the Go stack-check preamble matcher
 //! port the regex-over-backers prologue scan.
@@ -2227,7 +2227,7 @@ impl Sweep {
 
 /// The linear-sweep state of one CFGFast run.
 #[pyclass(module = "angr.rustylib.cfg_scan")]
-pub struct LinearSweep {
+pub struct LinearSweepState {
     pub(crate) inner: Sweep,
 }
 
@@ -2239,7 +2239,7 @@ fn sweep_bytes<'a>(sweep: &'a Sweep, callback: Option<&'a Bound<'a, PyAny>>) -> 
 }
 
 #[pymethods]
-impl LinearSweep {
+impl LinearSweepState {
     /// `check_xfg` is `arch in {X86, AMD64} and not (simos is Linux)`.
     #[new]
     #[pyo3(signature = (snapshot, regions, exec_regions, nodecode_window_size, nodecode_threshold, nodecode_step, check_xfg))]
@@ -2520,7 +2520,7 @@ fn regex_find_all(pattern: &[u8], blob: &[u8]) -> Option<Vec<usize>> {
 #[pymodule]
 pub fn cfg_scan(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<LoaderSnapshot>()?;
-    m.add_class::<LinearSweep>()?;
+    m.add_class::<LinearSweepState>()?;
     m.add_function(wrap_pyfunction!(py_go_preamble_supported, m)?)?;
     m.add_function(wrap_pyfunction!(py_find_go_stack_check_preambles, m)?)?;
     m.add_function(wrap_pyfunction!(py_func_addrs_from_prologues, m)?)?;
