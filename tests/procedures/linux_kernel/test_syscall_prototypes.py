@@ -119,6 +119,15 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
         uts = proto.args[0].pts_to
         assert (uts.name, uts.offsets["machine"], uts.size) == ("oldold_utsname", 36, 45 * 8)
 
+    def test_fcntl_s_argument_is_a_word(self):
+        lib = self._linux_syscall_library()
+        # fcntl's arg is often a pointer, such as F_SETLK's struct flock *. Declared int, an
+        # aarch64 caller passing one printed it truncated, as (unsigned int)&v3.
+        for abi, arch in (("aarch64", archinfo.ArchAArch64()), ("amd64", archinfo.ArchAMD64())):
+            proto = lib.get_prototype(abi, "fcntl", arch=arch)
+            assert proto is not None, abi
+            assert proto.args[2].size == arch.bits, abi
+
     def test_aarch64_fstat_fills_the_kernel_s_struct_stat(self):
         lib = self._linux_syscall_library()
         # aarch64 fstat used to take libc's declaration, with angr's stat: glibc's generic

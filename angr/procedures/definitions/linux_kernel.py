@@ -1238,8 +1238,12 @@ _base_syscall_decls = {
         [SimTypeFd(), SimTypeInt(signed=False, label="umode_t")], SimTypeLong(signed=True), arg_names=["fd", "mode"]
     ),
     # long sys_fcntl(unsigned int fd, unsigned int cmd, unsigned long arg);
+    # arg is often a pointer, so it is a word, as declared; the result stays the
+    # int that angr's fcntl procedure returns
     "fcntl": SimTypeFunction(
-        [SimTypeFd(), SimTypeInt(signed=False), SimTypeInt()], SimTypeInt(), arg_names=["fd", "cmd", "arg"]
+        [SimTypeFd(), SimTypeInt(signed=False), SimTypeLong(signed=False)],
+        SimTypeInt(),
+        arg_names=["fd", "cmd", "arg"],
     ),
     # long sys_fcntl64(unsigned int fd, unsigned int cmd, unsigned long arg);
     "fcntl64": SimTypeFunction(
