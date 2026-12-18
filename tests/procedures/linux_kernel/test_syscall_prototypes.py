@@ -149,6 +149,24 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
             )
             assert stat.size == 128 * 8, name
 
+    def test_aarch64_rt_sigaction_reads_the_kernel_s_struct_sigaction(self):
+        lib = self._linux_syscall_library()
+        # With the empty struct sigaction, a caller that zeroes one on the stack
+        # printed `v3 = (sigaction)0;`, a cast to a struct.
+        proto = lib.get_prototype("aarch64", "rt_sigaction", arch=archinfo.ArchAArch64())
+        assert proto is not None
+        for index in (1, 2):
+            sigaction = proto.args[index].pts_to
+            assert sigaction.name == "sigaction"
+            offsets = sigaction.offsets
+            assert (offsets["sa_handler"], offsets["sa_flags"], offsets["sa_restorer"], offsets["sa_mask"]) == (
+                0,
+                8,
+                16,
+                24,
+            )
+            assert sigaction.size == 32 * 8
+
     def test_every_declaration_can_call_its_procedure(self):
         lib = self._linux_syscall_library()
         # SimProcedure.execute builds one argument per declared parameter and calls
