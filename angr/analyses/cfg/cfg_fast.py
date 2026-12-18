@@ -49,7 +49,7 @@ from angr.knowledge_plugins.cfg import (
 )
 from angr.knowledge_plugins.cfg.spilling_cfg import block_key_to_addr, block_key_to_size, get_block_key
 from angr.knowledge_plugins.functions.function import Function
-from angr.knowledge_plugins.functions.recovery import RecoveryFunctionManager, node_spec
+from angr.knowledge_plugins.functions.recovery import NodeSpec, RecoveryFunctionManager, node_spec
 from angr.knowledge_plugins.xrefs import XRef, XRefType
 from angr.misc.ux import once
 from angr.procedures.stubs.UnresolvableJumpTarget import UnresolvableJumpTarget
@@ -2662,16 +2662,10 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         address; otherwise None. On MIPS, the function also has the delay slot of the jump.
         """
         num_insns = 2 if self.project.arch.branch_delay_slot else 1
-        lifter = self._rust_lifter
-        if lifter is not None:
-            engine = self.project.factory.default_engine
-            assert isinstance(engine, VEXLifter)
-            summary = lifter.lift_exit_summary(
-                addr, engine._default_opt_level, engine.default_strict_block_end, self.project._sim_procedures
-            )
-            if summary is not None:
-                instructions, jumpkind, target = summary
-                return target if instructions == num_insns and jumpkind == "Ijk_Boring" else None
+        summary = self._lift_exit_summary(addr)
+        if summary is not None:
+            _, instructions, jumpkind, target = summary
+            return target if instructions == num_insns and jumpkind == "Ijk_Boring" else None
         try:
             block = self.project.factory.block(addr)
             # accessing .instructions / .vex triggers lazy lifting, which may raise -- keep it inside the try
@@ -4869,7 +4863,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         # nop instruction
         node_keys_to_append = {}
         while (head := scan.next_head(self.graph._graph, functions_store)) is not None:
-            self._split_leading_nops(head[0], function_alignment, is_arm, node_keys_to_append)
+            self._split_leading_nops(head[0], function_alignment, is_arm, node_keys_to_append, nop_length=head[2])
 
         # append all new nodes to sorted nodes
         if node_keys_to_append:
@@ -4897,42 +4891,23 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         return 0
 
     def _split_leading_nops(
-        self, addr: int, function_alignment: int, is_arm: bool, node_keys_to_append: dict[int, CFGNODE_K]
+        self,
+        addr: int,
+        function_alignment: int,
+        is_arm: bool,
+        node_keys_to_append: dict[int, CFGNODE_K],
+        nop_length: int | None = None,
     ) -> None:
         """
         If the function at `addr` (not called by anyone) starts with alignment nops, create a node and a function
-        that start right after the nops.
+        that start right after the nops. The block is lifted to find the length of the leading nops if `nop_length` is
+        None.
         """
 
         a = self.model.get_any_node(addr)
         assert a is not None
-        # this function might be created from linear sweeping
-        a_real_addr = a.addr & 0xFFFF_FFFE if is_arm else a.addr
-        try:
-            block = self._lift(a.addr, size=function_alignment - (a_real_addr % function_alignment))
-        except SimTranslationError:
-            return
-
-        nop_length = None
-
-        if self._is_noop_block(self.project.arch, block):
-            # fast path: in most cases, the entire block is a single byte or multi-byte nop, which VEX
-            # optimizer is able to tell
-            nop_length = block.size
-
-        else:
-            # this is not a no-op block. Determine where nop instructions terminate.
-            insns = block.capstone.insns
-            if insns:
-                if self.project.simos is not None and self.project.simos.name == "Win32" and insns[0].mnemonic == "mov":
-                    op0, op1 = insns[0].operands
-                    if op0.type == 1 and op1.type == 1 and op0.reg == op1.reg:
-                        # hot-patch points on Windows DLLs
-                        # https://devblogs.microsoft.com/oldnewthing/20110921-00/?p=9583
-                        nop_length = None
-                else:
-                    nop_length = self._get_nop_length(insns)
-
+        if nop_length is None:
+            nop_length = self._leading_nop_length(a, function_alignment, is_arm)
         if nop_length is None or nop_length <= 0:
             return
 
@@ -4971,17 +4946,45 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     snippet = self._to_snippet(addr=next_node_addr, size=next_node_size, base_state=self._base_state)
                     self.functions.add_node(next_node_addr, snippet)
                     # create function edges going to the next node as outside transitions
+                    native_specs = isinstance(self.functions, RecoveryFunctionManager)
                     for _, dst, _ in all_out_edges:
+                        dst_spec = self._block_node_spec(dst.addr) if native_specs else None
                         self.functions.add_outside_transition_to(
                             next_node_addr,
                             snippet,
-                            dst.addr,
+                            dst.addr if dst_spec is None else dst_spec,
                             to_function_addr=dst.function_address,
                             ins_addr=next_node.instruction_addrs[-1] if next_node.instruction_addrs else next_node.addr,
                             stmt_idx=DEFAULT_STATEMENT,
                         )
                 except (SimEngineError, SimMemoryError):
                     return
+
+    def _leading_nop_length(self, a: CFGNode, function_alignment: int, is_arm: bool) -> int | None:
+        """
+        The length of the alignment nops that the block of the node starts with, up to the next aligned address.
+        """
+        # this function might be created from linear sweeping
+        a_real_addr = a.addr & 0xFFFF_FFFE if is_arm else a.addr
+        try:
+            block = self._lift(a.addr, size=function_alignment - (a_real_addr % function_alignment))
+        except SimTranslationError:
+            return None
+
+        if self._is_noop_block(self.project.arch, block):
+            # fast path: in most cases, the entire block is a single byte or multi-byte nop, which VEX
+            # optimizer is able to tell
+            return block.size
+
+        # this is not a no-op block. Determine where nop instructions terminate.
+        insns = block.capstone.insns
+        if not insns:
+            return None
+        if self.project.simos is not None and self.project.simos.name == "Win32" and insns[0].mnemonic == "mov":
+            # hot-patch points on Windows DLLs
+            # https://devblogs.microsoft.com/oldnewthing/20110921-00/?p=9583
+            return None
+        return self._get_nop_length(insns)
 
     def _resolve_overlapping_blocks(self, a_key: CFGNODE_K, b_key: CFGNODE_K, big_nop: bool | None = None) -> bool:
         """
@@ -6095,6 +6098,34 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             if jumpkind is not None:
                 return jumpkind
         return self._lift(addr).vex.jumpkind
+
+    def _lift_exit_summary(self, addr: int) -> tuple[int, int, str, int | None] | None:
+        """
+        The size, the instruction count, the jumpkind and the constant default exit target of
+        ``project.factory.block(addr).vex`` through the Rust lifter. None when the block must take the Python lifting
+        path.
+        """
+        lifter = self._rust_lifter
+        if lifter is None:
+            return None
+        engine = self.project.factory.default_engine
+        assert isinstance(engine, VEXLifter)
+        return lifter.lift_exit_summary(
+            addr, engine._default_opt_level, engine.default_strict_block_end, self.project._sim_procedures
+        )
+
+    def _block_node_spec(self, addr: int) -> NodeSpec | None:
+        """
+        The node spec of ``project.factory.snippet(addr)`` if it is a block that the Rust lifter can lift. None
+        otherwise.
+        """
+        simos = self.project.simos
+        if simos is None or self.project.is_hooked(addr) or simos.is_syscall_addr(addr):
+            return None
+        summary = self._lift_exit_summary(addr)
+        if summary is None:
+            return None
+        return NodeKind.BLOCK, addr, summary[0], isinstance(self.project.arch, ArchARM) and addr & 1 == 1
 
     def _lift_summary(self, addr: int, max_size: int, initial_regs) -> tuple[LiftSummary | None, bytes | None]:
         """

@@ -25,9 +25,10 @@ class OverlapScan:
         x86_snapshot: LoaderSnapshot | None = None,
         x86_64: bool = False,
     ) -> None: ...
-    def next_head(self, graph: CfgGraph, functions: Any) -> tuple[int, int] | None:
+    def next_head(self, graph: CfgGraph, functions: Any) -> tuple[int, int, int | None] | None:
         """
-        The next function head that is not a PLT stub, hook or syscall and has no incoming call edge: (addr, node id).
+        The next function head that is not a PLT stub, hook or syscall and has no incoming call edge: (addr, node id,
+        length of the leading nops). The length is None if the block must be lifted to find it.
         `functions` is a RecoveryFunctions store or any container of function addresses.
         """
 
