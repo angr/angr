@@ -12,8 +12,17 @@ import networkx
 
 from angr import claripy
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, MultiStatementExpression, UnaryOp, UnaryOpKind
-from angr.ailment.statement import ConditionalJump, IncompleteSwitchCaseHeadStatement, Jump, Label, Return, Statement
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, MultiStatementExpression, UnaryOp, UnaryOpKind
+from angr.ailment.statement import (
+    Assignment,
+    ConditionalJump,
+    IncompleteSwitchCaseHeadStatement,
+    Jump,
+    Label,
+    Return,
+    SideEffectStatement,
+    Statement,
+)
 from angr.analyses.decompiler.counters.call_counter import AILCallCounter
 from angr.analyses.decompiler.node_replacer import NodeReplacer
 from angr.analyses.decompiler.region_overlay import RegionOverlay, RegionOverlayGraph
@@ -35,6 +44,7 @@ from angr.analyses.decompiler.utils import (
     extract_jump_targets,
     first_nonlabel_nonphi_statement,
     has_nonlabel_nonphi_statements,
+    is_empty_node,
     is_empty_or_label_only_node,
     last_node,
     remove_last_statement,
@@ -4295,7 +4305,8 @@ class PhoenixStructurer(StructurerBase):
                     block.addr, nodes=[self._copy_without_last_statement(block), cond_node, goto1_node]
                 )
         elif isinstance(last_stmt, Jump) and (
-            not isinstance(last_stmt.target, Const) or last_stmt.target.value == target_addr
+            not isinstance(last_stmt.target, Const)
+            or (last_stmt.target.value == target_addr and not (detach and self._falls_through_to(block, target_addr)))
         ):
             # the jump already goes to dst
             pass
@@ -4342,17 +4353,85 @@ class PhoenixStructurer(StructurerBase):
         final_src = src if owner is not None else (new_src if new_src is not None else block)
         return not self._region.view_with_successors().has_edge(final_src, dst)
 
-    def _all_paths_transfer_control(self, node) -> bool:
-        """Whether every exit path of node ends with a return, an unconditional jump, a break, or a continue."""
-        try:
-            last_stmts = self.cond_proc.get_last_statements(node)
-        except EmptyBlockNotice:
+    def _falls_through_to(self, node, target_addr) -> bool:
+        """
+        Whether some exit path of node may end without transferring control and so continue to node's only successor,
+        which starts at target_addr. get_last_statement() may return the jump of one arm of a condition whose other
+        arm falls through to the same successor.
+        """
+        if self._all_paths_transfer_control(node):
             return False
-        return bool(last_stmts) and all(
-            isinstance(stmt, (Return, BreakNode, ContinueNode))
-            or (isinstance(stmt, Jump) and isinstance(stmt.target, Const))
-            for stmt in last_stmts
-        )
+        successors = list(self._region.manager.graph.successors(node))
+        return len(successors) == 1 and successors[0].addr == target_addr
+
+    def _all_paths_transfer_control(self, node) -> bool:
+        """
+        Whether control cannot fall through the end of this node. A break transfers control out of a case or a
+        loop body, but it can reach the statement after the enclosing switch or loop.
+        """
+        if isinstance(node, (SequenceNode, MultiNode)):
+            for child in reversed(node.nodes):
+                if not is_empty_node(child):
+                    return self._all_paths_transfer_control(child)
+            return False
+        if isinstance(node, ConditionNode):
+            return all(self._all_paths_transfer_control(arm) for arm in (node.true_node, node.false_node))
+        if isinstance(node, LoopNode):
+            # The loop test or a break anywhere in the body can exit even if the last statement is a jump.
+            endless = node.condition is None or (
+                isinstance(node.condition, claripy.ast.Bool) and claripy.is_true(node.condition)
+            )
+            return endless and not self._has_break(node.sequence_node)
+        if isinstance(node, SwitchCaseNode):
+            return node.default_node is not None and all(
+                self._all_paths_transfer_control(case) and not self._has_break(case)
+                for case in (*node.cases.values(), node.default_node)
+            )
+        if isinstance(node, Block) and node.statements:
+            stmt = node.statements[-1]
+            return (
+                isinstance(stmt, Return)
+                or (isinstance(stmt, Jump) and isinstance(stmt.target, Const))
+                or self._calls_non_returning_function(stmt)
+            )
+        # A ConditionalBreakNode is a BreakNode whose false branch falls through.
+        return type(node) in {BreakNode, ContinueNode}
+
+    @staticmethod
+    def _has_break(node) -> bool:
+        """Look for a break in this scope, skipping breaks belonging to nested loops and switches."""
+        found = False
+
+        def record_break(*args, **kwargs):
+            nonlocal found
+            found = True
+
+        def skip(*args, **kwargs):
+            pass
+
+        SequenceWalker(
+            handlers={
+                BreakNode: record_break,
+                ConditionalBreakNode: record_break,
+                LoopNode: skip,
+                SwitchCaseNode: skip,
+                IncompleteSwitchCaseNode: skip,
+            }
+        ).walk(node)
+        return found
+
+    def _calls_non_returning_function(self, stmt) -> bool:
+        """Whether stmt is a call to a function known not to return, on its own or assigned to a variable."""
+        if isinstance(stmt, Assignment):
+            call = stmt.src
+        elif isinstance(stmt, SideEffectStatement):
+            call = stmt.expr
+        else:
+            return False
+        if not isinstance(call, Call) or not isinstance(call.target, Const):
+            return False
+        func = self.kb.functions.function(addr=call.target.value)
+        return func is not None and func.returning is False
 
     def _should_use_multistmtexprs(self, node: Block | BaseNode) -> bool:
         """
