@@ -223,7 +223,7 @@ impl ReturningAnalyzer {
     /// One `_analyze_function_features` pass seeded with `seeds` (`_updated_nonreturning_functions`). Returning
     /// statuses are written to the store as they are determined. Returns the `functions_return` and
     /// `functions_do_not_return` lists.
-    fn analyze(
+    pub(crate) fn analyze(
         &self,
         py: Python<'_>,
         seeds: Vec<u64>,

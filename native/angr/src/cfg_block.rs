@@ -30,8 +30,9 @@ use crate::cfb_store::CfbStore;
 use crate::cfg_graph::{BYTES_LOADER, BYTES_MANUAL, CfgGraph, NodeFields, uses_x87_stack_of};
 use crate::cfg_jobs::{
     FuncEdge, JK_BORING, JK_CALL, JK_EXCEPTION, JK_FAKERET, JK_RET, JobRec, JobType, NodeRef,
-    ScanState, SrcNode, cpython_set_order, jk_from_vex, jk_intern, jk_name, py_hash_u64,
+    PyIntSet, ScanState, SrcNode, cpython_set_order, jk_from_vex, jk_intern, jk_name, py_hash_u64,
 };
+use crate::cfg_returning::ReturningAnalyzer;
 use crate::cfg_scan::{
     BackendKind, LinearSweepState, LoaderSnapshot, Snapshot, addr_in_regions, signed_distance,
 };
@@ -153,6 +154,81 @@ struct ArmCtx<'py> {
     prologue_addrs: Bound<'py, PyAny>,
 }
 
+/// What `run` returns.
+/// The time budget has elapsed or the analysis was aborted.
+const RUN_SLICE_END: u8 = 0;
+/// The front job needs Python. It is still queued and untouched.
+const RUN_FRONT_JOB: u8 = 1;
+/// The queue is empty and CFGFast runs `_job_queue_empty`.
+const RUN_QUEUE_EMPTY: u8 = 2;
+/// The queue is empty, the returning stage found no job, and CFGFast continues at `_queue_empty_ijr_stage`.
+const RUN_IJR_STAGE: u8 = 3;
+/// The queue is empty, no pending job is left, and CFGFast continues at `_queue_empty_seed_stage`.
+const RUN_SEED_STAGE: u8 = 4;
+
+/// The outcome of the queue-empty stages.
+enum Step {
+    /// A job was queued.
+    Queued,
+    /// `run` returns this code.
+    Return(u8),
+}
+
+/// What the queue-empty stages need besides the scan state.
+struct QueueEmpty {
+    analyzer: Py<ReturningAnalyzer>,
+    /// The `ScanState.take_completed` filter.
+    completed_filter: u8,
+}
+
+/// Counters of the branches of `CFGFast._job_queue_empty` that ran here.
+#[derive(Default)]
+struct QueueEmptyStats {
+    calls: u64,
+    a_pending_nonempty: u64,
+    a_clean1: u64,
+    a_clean1_removed_jobs: u64,
+    b_newly_completed: u64,
+    b_candidates: u64,
+    c_seeds_total: u64,
+    c_inner_passes: u64,
+    c_returning: u64,
+    c_nonreturning: u64,
+    c_calls_with_change: u64,
+    d_pending_nonempty: u64,
+    d_clean2_removed_jobs: u64,
+    d_pop_returning: u64,
+    e_ijr: u64,
+    f_pending_nonempty: u64,
+    f_pop_undecided: u64,
+    seed_stage_in_python: u64,
+}
+
+impl QueueEmptyStats {
+    fn items(&self) -> [(&'static str, u64); 18] {
+        [
+            ("qe:calls", self.calls),
+            ("qe:A.pending_nonempty", self.a_pending_nonempty),
+            ("qe:A.clean1", self.a_clean1),
+            ("qe:A.clean1_removed_jobs", self.a_clean1_removed_jobs),
+            ("qe:B.newly_completed", self.b_newly_completed),
+            ("qe:B.function_completed", self.b_candidates),
+            ("qe:C.seeds_total", self.c_seeds_total),
+            ("qe:C.inner_passes", self.c_inner_passes),
+            ("qe:C.returning", self.c_returning),
+            ("qe:C.nonreturning", self.c_nonreturning),
+            ("qe:C.calls_with_change", self.c_calls_with_change),
+            ("qe:D.pending_nonempty", self.d_pending_nonempty),
+            ("qe:D.clean2_removed_jobs", self.d_clean2_removed_jobs),
+            ("qe:D.pop_returning", self.d_pop_returning),
+            ("qe:E.ijr", self.e_ijr),
+            ("qe:F.pending_nonempty", self.f_pending_nonempty),
+            ("qe:F.pop_undecided", self.f_pop_undecided),
+            ("qe:seed_stage_in_python", self.seed_stage_in_python),
+        ]
+    }
+}
+
 /// How many jobs `run` processes between two checks of its time budget.
 const BUDGET_CHECK_JOBS: u64 = 64;
 
@@ -234,8 +310,9 @@ pub struct BlockScanner {
     /// cannot be data reference windows of libpyvex.
     data_ref_windows: Option<Vec<(u64, u64)>>,
     data_refs: Vec<DataRefRec>,
-    /// Addresses of the memory data of the recorded references, for `CFGFast._new_memory_data_addrs`.
-    new_memory_data_addrs: Vec<u64>,
+    /// Addresses of the memory data of the recorded references, for `CFGFast._new_memory_data_addrs`. CFGFast
+    /// holds this list and empties it.
+    new_memory_data_addrs: Py<PyList>,
     new_node_addrs: Vec<u64>,
     /// `(addr, lifted size)` of each new node in creation order, for the CFBlanket; None without a CFB.
     cfb_blocks: Option<Vec<(u64, u32)>>,
@@ -245,6 +322,11 @@ pub struct BlockScanner {
     eh_list: Option<Py<PyAny>>,
     /// The Rust resolver chain, when indirect jumps can be resolved without escaping to `_create_jobs`.
     ijr: Option<IjrHook>,
+    /// None when CFGFast runs every queue-empty stage.
+    queue_empty: Option<QueueEmpty>,
+    qe: QueueEmptyStats,
+    /// Functions whose returning status was decided here. `flush` marks their Python views dirty.
+    dirty_views: Vec<u64>,
     /// Nanoseconds spent in: lifting, Python callbacks, flushes.
     t_lift: std::sync::atomic::AtomicU64,
     t_callback: std::sync::atomic::AtomicU64,
@@ -414,15 +496,38 @@ impl BlockScanner {
             }
         }
         if !self.data_refs.is_empty() {
-            self.record_data_refs(ctx);
+            self.record_data_refs(ctx)?;
+        }
+        if !self.dirty_views.is_empty() {
+            let addrs = std::mem::take(&mut self.dirty_views);
+            ctx.cfg
+                .call_method1(intern!(py, "_mark_function_views_dirty"), (addrs,))?;
         }
         Ok(())
     }
 
+    /// Calls CFGFast code from inside a run slice. We flush the buffered effects first because the callee may read
+    /// them.
+    fn call_cfg<'py, R>(
+        &mut self,
+        ctx: &Ctx<'py>,
+        f: impl FnOnce(&Bound<'py, PyAny>) -> PyResult<R>,
+    ) -> PyResult<R> {
+        self.flush(ctx)?;
+        let t0 = Instant::now();
+        let r = f(&ctx.cfg);
+        self.t_callback.fetch_add(
+            t0.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        r
+    }
+
     /// What `_add_data_reference` does with the model, the xref manager and `insn_addr_to_memory_data`. The segment
     /// list is already updated.
-    fn record_data_refs(&mut self, ctx: &Ctx<'_>) {
+    fn record_data_refs(&mut self, ctx: &Ctx<'_>) -> PyResult<()> {
         let is_arm = self.conf.arch == ArchKind::Arm;
+        let mut new_memory_data_addrs = Vec::new();
         let mut mds = ctx.md_store.borrow_mut();
         let mut xrefs = ctx.xref_store.borrow_mut();
         let mut insn_to_data = ctx.insn_to_data.borrow_mut();
@@ -439,7 +544,7 @@ impl BlockScanner {
                 }
                 DataRefRec::Memory(irsb_addr, stmt_idx, ins_addr, data_addr, size, sort) => {
                     mds.add_memory_data(data_addr, sort.as_deref(), size.map(i128::from));
-                    self.new_memory_data_addrs.push(data_addr);
+                    new_memory_data_addrs.push(data_addr);
                     xrefs.inner.add(XRec::offset(
                         ins_addr,
                         irsb_addr,
@@ -456,6 +561,12 @@ impl BlockScanner {
                 }
             }
         }
+        if !new_memory_data_addrs.is_empty() {
+            self.new_memory_data_addrs
+                .bind(ctx.cfg.py())
+                .call_method1(intern!(ctx.cfg.py(), "extend"), (new_memory_data_addrs,))?;
+        }
+        Ok(())
     }
 
     fn py_set_contains(set: &Bound<'_, PyAny>, addr: u64) -> PyResult<bool> {
@@ -2565,13 +2676,16 @@ impl BlockScanner {
             conf,
             data_ref_windows,
             data_refs: Vec::new(),
-            new_memory_data_addrs: Vec::new(),
+            new_memory_data_addrs: PyList::empty(py).unbind(),
             new_node_addrs: Vec::new(),
             cfb_blocks: None,
             stats: IndexMap::new(),
             eh_sorted: Vec::new(),
             eh_list: None,
             ijr: None,
+            queue_empty: None,
+            qe: QueueEmptyStats::default(),
+            dirty_views: Vec::new(),
             t_lift: Default::default(),
             t_callback: Default::default(),
             t_flush: Default::default(),
@@ -2588,6 +2702,15 @@ impl BlockScanner {
     /// `CFGFast._scan_procedure`.
     fn set_extern_jobs(&mut self, enabled: bool) {
         self.conf.extern_jobs = enabled;
+    }
+
+    /// Run the queue-empty stages before the indirect jump stage here when `run` is told so. `completed_filter` is
+    /// the `ScanState.take_completed` filter.
+    fn set_queue_empty(&mut self, analyzer: Py<ReturningAnalyzer>, completed_filter: u8) {
+        self.queue_empty = Some(QueueEmpty {
+            analyzer,
+            completed_filter,
+        });
     }
 
     /// Resolve indirect jumps through `chain` without escaping to `_create_jobs` where possible. `plt_all` and
@@ -2614,6 +2737,7 @@ impl BlockScanner {
         visit.call(&self.lifter)?;
         visit.call(&self.snapshot)?;
         visit.call(&self.sweep)?;
+        visit.call(&self.new_memory_data_addrs)?;
         visit.call(&self.resolver)?;
         visit.call(&self.arch_registers)?;
         if let Some(l) = &self.eh_list {
@@ -2623,6 +2747,9 @@ impl BlockScanner {
             visit.call(&h.chain)?;
             visit.call(&h.indirect_jumps)?;
         }
+        if let Some(q) = &self.queue_empty {
+            visit.call(&q.analyzer)?;
+        }
         match &self.conf.syscall {
             SyscallCheck::Dict(d) => visit.call(d)?,
             SyscallCheck::Callback(f) => visit.call(f)?,
@@ -2631,15 +2758,19 @@ impl BlockScanner {
         Ok(())
     }
 
-    /// Processes jobs until the queue is empty or `budget_ns` has elapsed (False), or the front job needs Python (True;
-    /// it is still queued and untouched).
-    #[pyo3(signature = (cfg, budget_ns=None))]
+    /// Processes jobs until `budget_ns` has elapsed, the analysis is aborted or Python has to continue. Returns one
+    /// of the `RUN_*` codes of this module.
+    ///
+    /// :param queue_empty: Run the queue-empty stages here instead of returning `RUN_QUEUE_EMPTY`.
+    /// :param resume_seed: Continue the queue-empty stages after `CFGFast._queue_empty_ijr_stage` queued no job.
+    #[pyo3(signature = (cfg, budget_ns=None, queue_empty=false, resume_seed=false))]
     fn run(
         slf: &Bound<'_, Self>,
         cfg: &Bound<'_, PyAny>,
         budget_ns: Option<u64>,
-    ) -> PyResult<bool> {
-        let py = slf.py();
+        queue_empty: bool,
+        resume_seed: bool,
+    ) -> PyResult<u8> {
         let mut this = slf.borrow_mut();
         let ctx = this.fetch(cfg)?;
         let deadline =
@@ -2648,18 +2779,20 @@ impl BlockScanner {
             .data_ref_windows
             .as_deref()
             .and_then(DataRefWindows::register);
-        let r = this.run_inner(&ctx, deadline);
+        let queue_empty =
+            queue_empty && this.queue_empty.is_some() && ctx.updated_nonreturning.is_some();
+        let r = this.run_inner(&ctx, deadline, queue_empty, queue_empty && resume_seed);
         let f = this.flush(&ctx);
         drop(this);
         let r = r?;
         f?;
-        let _ = py;
         Ok(r)
     }
 
-    /// The addresses of the memory data that the scan recorded since the last call, in order.
-    fn take_new_memory_data_addrs(&mut self) -> Vec<u64> {
-        std::mem::take(&mut self.new_memory_data_addrs)
+    /// The list that receives the addresses of the memory data that the scan records, in order.
+    #[getter]
+    fn new_memory_data_addrs(&self, py: Python<'_>) -> Py<PyList> {
+        self.new_memory_data_addrs.clone_ref(py)
     }
 
     /// Counters of Rust-handled jobs and of escapes/callbacks by reason.
@@ -2667,6 +2800,11 @@ impl BlockScanner {
         let d = PyDict::new(py);
         for (k, v) in &self.stats {
             d.set_item(k, v)?;
+        }
+        if self.queue_empty.is_some() {
+            for (k, v) in self.qe.items() {
+                d.set_item(k, v)?;
+            }
         }
         d.set_item(
             "ns:lift",
@@ -2685,8 +2823,8 @@ impl BlockScanner {
 }
 
 impl BlockScanner {
-    /// `_pop_pending_job(returning=True)`
-    fn pop_returning_pending_job(&mut self, ctx: &Ctx<'_>) -> PyResult<Option<JobRec>> {
+    /// `_pop_pending_job`
+    fn pop_pending_job(&mut self, ctx: &Ctx<'_>, returning: bool) -> PyResult<Option<JobRec>> {
         let py = ctx.cfg.py();
         let scan = self.scan.bind(py);
         loop {
@@ -2694,7 +2832,7 @@ impl BlockScanner {
             if st.pending.is_empty() {
                 return Ok(None);
             }
-            let job = st.pending.pop(true);
+            let job = st.pending.pop(returning);
             drop(st);
             if let Some(j) = &job
                 && j.job_type == JobType::DatarefHints
@@ -2706,39 +2844,257 @@ impl BlockScanner {
         }
     }
 
-    fn run_inner(&mut self, ctx: &Ctx<'_>, deadline: Option<std::time::Instant>) -> PyResult<bool> {
+    fn pending_len(&self, py: Python<'_>) -> usize {
+        self.scan.bind(py).borrow().pending.len()
+    }
+
+    /// `_clean_pending_exits`. Returns the number of removed jobs.
+    fn clean_pending_exits(&self, py: Python<'_>) -> PyResult<u64> {
+        let before = self.pending_len(py);
+        ScanState::cleanup_pending(self.scan.bind(py))?;
+        Ok((before - self.pending_len(py)) as u64)
+    }
+
+    /// `CFGFast._make_completed_functions`
+    fn make_completed_functions(&mut self, ctx: &Ctx<'_>) -> PyResult<()> {
         let py = ctx.cfg.py();
+        let Some(filter) = self.queue_empty.as_ref().map(|q| q.completed_filter) else {
+            return Ok(());
+        };
+        let completed = self.scan.bind(py).borrow_mut().take_completed(
+            py,
+            &self.snapshot.bind(py).get().inner,
+            filter,
+        )?;
+        let Some((candidates, newly_completed)) = completed else {
+            // kb.functions is not the scan-time manager any more
+            return self.call_cfg(ctx, |cfg| {
+                cfg.call_method0(intern!(py, "_make_completed_functions"))
+                    .map(drop)
+            });
+        };
+        self.qe.b_newly_completed += newly_completed.len() as u64;
+        self.qe.b_candidates += candidates.len() as u64;
+        if !newly_completed.is_empty() {
+            self.call_cfg(ctx, |cfg| {
+                cfg.call_method1(
+                    intern!(py, "_discard_constant_propagations"),
+                    (newly_completed,),
+                )
+                .map(drop)
+            })?;
+        }
+        for func_addr in candidates {
+            self.call_cfg(ctx, |cfg| {
+                cfg.call_method1(intern!(py, "_function_completed"), (func_addr,))
+                    .map(drop)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The node spec of the return site of a call, as `_analyze_all_function_features` builds it.
+    fn return_to_spec(&mut self, ctx: &Ctx<'_>, return_to: Option<u64>) -> PyResult<NodeSpec> {
+        let py = ctx.cfg.py();
+        let node = match return_to {
+            Some(addr) => self.graph.bind(py).get().first_node_at_addr(addr)?,
+            None => None,
+        };
+        if let Some(id) = node {
+            return self.node_spec(ctx, id);
+        }
+        self.call_cfg(ctx, |cfg| {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item(intern!(py, "addr"), return_to)?;
+            kwargs.set_item(
+                intern!(py, "base_state"),
+                cfg.getattr(intern!(py, "_base_state"))?,
+            )?;
+            cfg.call_method(intern!(py, "_snippet_spec"), (), Some(&kwargs))?
+                .extract()
+        })
+    }
+
+    /// `CFGFast._analyze_all_function_features` during the scan.
+    fn analyze_all_function_features(&mut self, ctx: &Ctx<'_>) -> PyResult<()> {
+        let py = ctx.cfg.py();
+        let (Some(q), Some(seeds)) = (&self.queue_empty, &ctx.updated_nonreturning) else {
+            return Ok(());
+        };
+        let analyzer = q.analyzer.clone_ref(py);
+        let scan = self.scan.bind(py).clone();
+        let store = self.store.bind(py).clone();
+        self.qe.c_seeds_total += seeds.len() as u64;
+        let mut changed = false;
+        loop {
+            // _iteratively_analyze_function_features. The decisions are visited in the order of its two sets.
+            let mut returning = PyIntSet::default();
+            let mut nonreturning = PyIntSet::default();
+            loop {
+                let work = seeds
+                    .iter()
+                    .map(|a| a.extract())
+                    .collect::<PyResult<Vec<u64>>>()?;
+                let (ret, noret) = analyzer.borrow(py).analyze(py, work, false)?;
+                self.qe.c_inner_passes += 1;
+                self.qe.c_returning += ret.len() as u64;
+                self.qe.c_nonreturning += noret.len() as u64;
+                self.dirty_views.extend(ret.iter().chain(&noret));
+                nonreturning.merge(&PyIntSet::from_keys(&noret));
+                returning.merge(&PyIntSet::from_keys(&ret));
+                if ret.is_empty() && noret.is_empty() {
+                    break;
+                }
+            }
+            if returning.is_empty() && nonreturning.is_empty() {
+                break;
+            }
+            changed = true;
+
+            for func_addr in returning.iter() {
+                let frs = {
+                    let mut st = scan.borrow_mut();
+                    st.pending.add_returning_function(Some(func_addr));
+                    st.function_returns.take(Some(func_addr))
+                };
+                for (_, caller, _, return_to) in frs.into_iter().flatten() {
+                    if !store.borrow().contains(caller) {
+                        continue;
+                    }
+                    if store.borrow().returning(caller)? != Some(true) {
+                        seeds.add(caller)?;
+                    }
+                    let spec = self.return_to_spec(ctx, return_to)?;
+                    RecoveryFunctions::add_return_from_call(
+                        &store, caller, func_addr, spec, false,
+                    )?;
+                }
+            }
+
+            for func_addr in nonreturning.iter() {
+                let frs = {
+                    let mut st = scan.borrow_mut();
+                    st.pending.add_nonreturning_function(Some(func_addr));
+                    st.function_returns.take(Some(func_addr))
+                };
+                for (_, caller, _, _) in frs.into_iter().flatten() {
+                    let st = store.borrow();
+                    if st.contains(caller) && st.returning(caller)? != Some(true) {
+                        seeds.add(caller)?;
+                    }
+                }
+            }
+        }
+        if changed {
+            self.qe.c_calls_with_change += 1;
+        }
+        Ok(())
+    }
+
+    /// `CFGFast._job_queue_empty` up to the stage that Python has to run. `resume_seed` skips the stages before
+    /// `_queue_empty_seed_stage`.
+    fn queue_empty_step(&mut self, ctx: &Ctx<'_>, resume_seed: bool) -> PyResult<Step> {
+        let py = ctx.cfg.py();
+        if !resume_seed {
+            // _queue_empty_returning_stage
+            self.qe.calls += 1;
+            if self.pending_len(py) > 0 {
+                self.qe.a_pending_nonempty += 1;
+                if let Some(job) = self.pop_pending_job(ctx, true)? {
+                    self.count("pending:returning");
+                    self.scan.bind(py).borrow_mut().push_job(job);
+                    return Ok(Step::Queued);
+                }
+                self.qe.a_clean1 += 1;
+                self.qe.a_clean1_removed_jobs += self.clean_pending_exits(py)?;
+            }
+            self.make_completed_functions(ctx)?;
+            self.analyze_all_function_features(ctx)?;
+            if let Some(seeds) = &ctx.updated_nonreturning {
+                seeds.clear();
+            }
+            if self.pending_len(py) > 0 {
+                self.qe.d_pending_nonempty += 1;
+                self.qe.d_clean2_removed_jobs += self.clean_pending_exits(py)?;
+                if let Some(job) = self.pop_pending_job(ctx, true)? {
+                    self.qe.d_pop_returning += 1;
+                    self.scan.bind(py).borrow_mut().push_job(job);
+                    return Ok(Step::Queued);
+                }
+            }
+
+            // _queue_empty_ijr_stage
+            if self.conf.resolve_indirect_jumps
+                && ctx
+                    .cfg
+                    .getattr(intern!(py, "_indirect_jumps_to_resolve"))?
+                    .len()?
+                    > 0
+            {
+                self.qe.e_ijr += 1;
+                return Ok(Step::Return(RUN_IJR_STAGE));
+            }
+        }
+
+        // _queue_empty_seed_stage
+        if self.pending_len(py) > 0 {
+            self.qe.f_pending_nonempty += 1;
+            if let Some(job) = self.pop_pending_job(ctx, false)? {
+                self.qe.f_pop_undecided += 1;
+                self.scan.bind(py).borrow_mut().push_job(job);
+                return Ok(Step::Queued);
+            }
+        }
+        self.qe.seed_stage_in_python += 1;
+        Ok(Step::Return(RUN_SEED_STAGE))
+    }
+
+    fn run_inner(
+        &mut self,
+        ctx: &Ctx<'_>,
+        deadline: Option<std::time::Instant>,
+        queue_empty: bool,
+        resume_seed: bool,
+    ) -> PyResult<u8> {
+        let py = ctx.cfg.py();
+        if resume_seed && let Step::Return(code) = self.queue_empty_step(ctx, true)? {
+            return Ok(code);
+        }
         let mut processed: u64 = 0;
         let result = loop {
             if ctx.cfg.getattr(intern!(py, "_should_abort"))?.is_truthy()? {
-                break false;
-            }
-            if let Some(d) = deadline
-                && processed.is_multiple_of(BUDGET_CHECK_JOBS)
-                && processed > 0
-                && std::time::Instant::now() >= d
-            {
-                break false;
+                break RUN_SLICE_END;
             }
             let front = self.scan.bind(py).borrow().queue.front().cloned();
             let rec = match front {
                 Some(rec) => rec,
+                None if queue_empty => match self.queue_empty_step(ctx, false)? {
+                    Step::Queued => continue,
+                    Step::Return(code) => break code,
+                },
                 None => {
                     // the fast path of _job_queue_empty: a pending job returning from a returning function
-                    match self.pop_returning_pending_job(ctx)? {
+                    match self.pop_pending_job(ctx, true)? {
                         Some(job) => {
                             self.count("pending:returning");
                             self.scan.bind(py).borrow_mut().push_job(job);
                             continue;
                         }
-                        None => break false,
+                        None => break RUN_QUEUE_EMPTY,
                     }
                 }
             };
+            if let Some(d) = deadline
+                && processed.is_multiple_of(BUDGET_CHECK_JOBS)
+                && processed > 0
+                && std::time::Instant::now() >= d
+            {
+                break RUN_SLICE_END;
+            }
             let plan = self.plan(ctx, &rec)?;
             if let Plan::Escape(reason) = plan {
                 self.count(&format!("escape:{reason}"));
-                break true;
+                break RUN_FRONT_JOB;
             }
             // _pre_job_handling
             {
@@ -2753,9 +3109,10 @@ impl BlockScanner {
                     .getattr(intern!(py, "_last_progress_notify"))?
                     .extract()?;
                 if now - last >= *interval {
-                    self.flush(ctx)?;
-                    ctx.cfg
-                        .call_method0(intern!(py, "_calculate_progress_and_notify"))?;
+                    self.call_cfg(ctx, |cfg| {
+                        cfg.call_method0(intern!(py, "_calculate_progress_and_notify"))
+                            .map(drop)
+                    })?;
                 }
             }
             self.scan.bind(py).borrow_mut().pop_front(rec.addr);
@@ -2786,6 +3143,11 @@ impl BlockScanner {
 
 pub fn cfg_block(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<BlockScanner>()?;
+    m.add("RUN_SLICE_END", RUN_SLICE_END)?;
+    m.add("RUN_FRONT_JOB", RUN_FRONT_JOB)?;
+    m.add("RUN_QUEUE_EMPTY", RUN_QUEUE_EMPTY)?;
+    m.add("RUN_IJR_STAGE", RUN_IJR_STAGE)?;
+    m.add("RUN_SEED_STAGE", RUN_SEED_STAGE)?;
     let _ = jk_intern;
     let _ = JK_CALL;
     Ok(())
