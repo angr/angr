@@ -7,14 +7,12 @@ __package__ = __package__ or "tests.analyses.cfg"  # pylint:disable=redefined-bu
 import json
 import os
 import unittest
-from unittest import mock
 
 import angr
 from angr.analyses.cfg.cfg_fast import CFGFast
 from angr.analyses.cfg.indirect_jump_resolvers import ConstantResolver, MemoryLoadResolver
-from angr.analyses.cfg.indirect_jump_resolvers.default_resolvers import default_indirect_jump_resolvers
 from angr.rustylib import ijr
-from tests.common import bin_location
+from tests.common import bin_location, python_indirect_jump_resolvers
 
 test_location = os.path.join(bin_location, "tests")
 
@@ -84,8 +82,10 @@ class TestResolverChain(unittest.TestCase):
                 return False
 
         name = os.path.join(test_location, "x86_64/fauxware")
-        with mock.patch.object(CFGFast, "_rust_ijr", False):
-            base = _digest(_cfg(angr.Project(name, auto_load_libs=False)))
+        base_cfg = _cfg(angr.Project(name, auto_load_libs=False))
+        assert base_cfg._ijr_stats["MemoryLoadResolver:rust"] > 0
+        assert base_cfg._ijr_stats["ConstantResolver:rust"] > 0
+        base = _digest(base_cfg)
 
         proj = angr.Project(name, auto_load_libs=False)
         cfg = _cfg(proj, indirect_jump_resolvers=[Spy(proj), MyMemoryLoad(proj)])
@@ -95,10 +95,7 @@ class TestResolverChain(unittest.TestCase):
         assert _digest(cfg)[3] == base[3]
 
         proj = angr.Project(name, auto_load_libs=False)
-        resolvers = default_indirect_jump_resolvers(proj.loader.main_object, proj)
-        for r in resolvers:
-            if isinstance(r, (MemoryLoadResolver, ConstantResolver)):
-                r.use_rust = False
+        resolvers = python_indirect_jump_resolvers(proj, MemoryLoadResolver, ConstantResolver)
         cfg = _cfg(proj, indirect_jump_resolvers=resolvers)
         assert "MemoryLoadResolver:rust" not in cfg._ijr_stats
         assert "ConstantResolver:rust" not in cfg._ijr_stats

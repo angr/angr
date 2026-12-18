@@ -15,10 +15,10 @@ import archinfo
 
 import angr
 from angr.analyses.cfg.cfg_fast import CFGFast
-from angr.analyses.cfg.indirect_jump_resolvers import mips_elf_fast
+from angr.analyses.cfg.indirect_jump_resolvers import ConstantResolver, mips_elf_fast
 from angr.codenode import FuncNode
 from angr.knowledge_plugins.cfg import CFGModel, CFGNode
-from tests.common import bin_location, broken
+from tests.common import bin_location, broken, python_indirect_jump_resolvers
 
 l = logging.getLogger("angr.tests.test_cfgfast")
 
@@ -716,8 +716,7 @@ class TestCfgfast(unittest.TestCase):
         propagations.update = record_update
         propagations.discard = record_discard
         # the Python ConstantResolver caches its results in kb.propagations
-        with mock.patch.object(CFGFast, "_rust_ijr", False):
-            proj.analyses.CFGFast()
+        proj.analyses.CFGFast(indirect_jump_resolvers=python_indirect_jump_resolvers(proj, ConstantResolver))
 
         assert cached_func_addrs
         # the cached result of each function is discarded when the function is completed

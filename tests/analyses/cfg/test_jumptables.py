@@ -8,7 +8,6 @@ import os
 import struct
 import unittest
 from typing import TYPE_CHECKING
-from unittest import mock
 
 import pyvex
 
@@ -20,7 +19,7 @@ from angr.knowledge_plugins.cfg import IndirectJumpType
 if TYPE_CHECKING:
     from angr.knowledge_plugins.cfg import IndirectJump
 
-from tests.common import bin_location
+from tests.common import bin_location, python_indirect_jump_resolvers
 
 test_location = os.path.join(bin_location, "tests")
 l = logging.getLogger("angr.tests.test_jumptables")
@@ -3050,23 +3049,30 @@ class TestJumpTableResolver(unittest.TestCase):
         # ACLSetUserStringError: `cmp eax, 1; jle` sits one block above `cmp eax, 0x16; ja`, so the index is in
         # [2, 22] and the table starts at its third entry
         p = angr.Project(os.path.join(test_location, "x86_64", "decompiler", "redis_server_O2"), auto_load_libs=False)
-        with mock.patch.object(CFGFast, "_rust_ijr_kinds", CFGFast._rust_ijr_kinds - {"JumpTableResolver"}):
-            cfg = p.analyses[CFGFast].prep()(
-                regions=[(0xA05380, 0xA05440)], function_starts=[0xA05380], start_at_entry=False, normalize=True
-            )
+        cfg = p.analyses[CFGFast].prep()(
+            regions=[(0xA05380, 0xA05440)],
+            function_starts=[0xA05380],
+            start_at_entry=False,
+            normalize=True,
+            indirect_jump_resolvers=python_indirect_jump_resolvers(p, JumpTableResolver),
+        )
         jt = cfg.model.jump_tables[0xA0539A]
         assert (jt.jumptable_addr, jt.jumptable_size, jt.jumptable_entry_size) == (0xC171F8, 21 * 8, 8)
         assert len(jt.jumptable_entries) == 21
 
         # with the deeper slices off, the table starts at index 0 as before
         p = angr.Project(os.path.join(test_location, "x86_64", "decompiler", "redis_server_O2"), auto_load_libs=False)
-        with (
-            mock.patch.object(CFGFast, "_rust_ijr_kinds", CFGFast._rust_ijr_kinds - {"JumpTableResolver"}),
-            mock.patch.object(CFGFast, "_jt_deeper_lower_bound", False),
-        ):
-            cfg = p.analyses[CFGFast].prep()(
-                regions=[(0xA05380, 0xA05440)], function_starts=[0xA05380], start_at_entry=False, normalize=True
-            )
+        resolvers = python_indirect_jump_resolvers(p, JumpTableResolver)
+        for resolver in resolvers:
+            if isinstance(resolver, JumpTableResolver):
+                resolver.deeper_lower_bound = False
+        cfg = p.analyses[CFGFast].prep()(
+            regions=[(0xA05380, 0xA05440)],
+            function_starts=[0xA05380],
+            start_at_entry=False,
+            normalize=True,
+            indirect_jump_resolvers=resolvers,
+        )
         jt = cfg.model.jump_tables[0xA0539A]
         assert (jt.jumptable_addr, jt.jumptable_size, jt.jumptable_entry_size) == (0xC171E8, 23 * 8, 8)
 
