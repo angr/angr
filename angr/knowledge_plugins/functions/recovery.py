@@ -38,7 +38,15 @@ from angr.rustylib.recovery_functions import (
 )
 
 from .function import Function, FunctionInfo, PrototypeSource, _node_key
-from .function_index import FLAG_ALIGNMENT, FLAG_SYSCALL, ChangeCursor, FunctionIndex
+from .function_index import (
+    FLAG_ALIGNMENT,
+    FLAG_SYSCALL,
+    MAX_ADDR,
+    ChangeCursor,
+    FunctionIndex,
+    addr_overflow,
+    clamp_irange,
+)
 from .function_manager import FunctionManager, _missing
 
 if TYPE_CHECKING:
@@ -441,7 +449,7 @@ class RecoveryCallGraph:
         self._store = store
 
     def __contains__(self, n) -> bool:
-        return isinstance(n, int) and self._store.cg_contains(n)
+        return isinstance(n, int) and not addr_overflow(n) and self._store.cg_contains(n)
 
     def __len__(self) -> int:
         return self._store.cg_number_of_nodes()
@@ -450,7 +458,7 @@ class RecoveryCallGraph:
         return iter(self._store.cg_nodes())
 
     def __getitem__(self, u: int) -> dict[int, dict[int, dict[str, str]]]:
-        if not self._store.cg_contains(u):
+        if u not in self:
             raise KeyError(u)
         out: dict[int, dict[int, dict[str, str]]] = {}
         for _, v, ty in self._store.cg_out_edges(u):
@@ -474,19 +482,23 @@ class RecoveryCallGraph:
         self._store.cg_add_edge(u, v, _CG_TYPE_IDS[type])
 
     def remove_node(self, n: int) -> None:
-        if not self._store.cg_remove_node(n):
+        if addr_overflow(n) or not self._store.cg_remove_node(n):
             raise networkx.NetworkXError(f"The node {n} is not in the graph.")
 
     def has_edge(self, u: int, v: int) -> bool:
-        return self._store.cg_has_edge(u, v)
+        return not addr_overflow(u) and not addr_overflow(v) and self._store.cg_has_edge(u, v)
 
     def predecessors(self, n: int) -> Iterator[int]:
+        if addr_overflow(n):
+            raise networkx.NetworkXError(f"The node {n} is not in the digraph.")
         try:
             return iter(self._store.cg_predecessors(n))
         except KeyError as err:
             raise networkx.NetworkXError(f"The node {n} is not in the digraph.") from err
 
     def successors(self, n: int) -> Iterator[int]:
+        if addr_overflow(n):
+            raise networkx.NetworkXError(f"The node {n} is not in the digraph.")
         try:
             return iter(self._store.cg_successors(n))
         except KeyError as err:
@@ -498,9 +510,13 @@ class RecoveryCallGraph:
         return [(u, v) for u, v, _ in raw]
 
     def out_edges(self, nbunch: int | None = None, data: bool = False) -> list:
+        if addr_overflow(nbunch):
+            raise KeyError(nbunch)
         return self._edge_list(self._store.cg_out_edges(nbunch), data)
 
     def in_edges(self, nbunch: int, data: bool = False) -> list:
+        if addr_overflow(nbunch):
+            raise KeyError(nbunch)
         return self._edge_list(self._store.cg_in_edges(nbunch), data)
 
     def edges(self, data: bool = False) -> list:
@@ -532,10 +548,12 @@ class _CallGraphDegree:
         self._f = f
 
     def __getitem__(self, n: int) -> int:
+        if addr_overflow(n):
+            raise KeyError(n)
         return self._f(n)
 
     def __call__(self, n: int) -> int:
-        return self._f(n)
+        return self[n]
 
 
 class RecoveryFunctionMap:
@@ -549,7 +567,7 @@ class RecoveryFunctionMap:
         self._manager = manager
 
     def __contains__(self, addr) -> bool:
-        return isinstance(addr, int) and self._manager._store.contains(addr)
+        return isinstance(addr, int) and self._manager.contains_addr(addr)
 
     def __len__(self) -> int:
         return len(self._manager._store)
@@ -582,16 +600,19 @@ class RecoveryFunctionMap:
             yield addr, self._manager._get_or_create(addr)
 
     def irange(self, minimum=None, maximum=None, inclusive=(True, True), reverse=False) -> Iterator[int]:
-        return iter(self._manager._store.addrs_in_range(minimum, maximum, tuple(inclusive), reverse))
+        bounds = clamp_irange(minimum, maximum, (inclusive[0], inclusive[1]))
+        if bounds is None:
+            return iter(())
+        return iter(self._manager._store.addrs_in_range(*bounds, reverse))
 
     def floor_addr(self, addr: int) -> int:
-        r = self._manager._store.floor_addr(addr)
+        r = self._manager.floor_addr(addr)
         if r is None:
             raise KeyError(addr)
         return r
 
     def ceiling_addr(self, addr: int) -> int:
-        r = self._manager._store.ceiling_addr(addr)
+        r = self._manager.ceiling_addr(addr)
         if r is None:
             raise KeyError(addr)
         return r
@@ -731,7 +752,7 @@ class RecoveryFunctionManager(FunctionManager[int]):
 
     def _view(self, addr) -> RecoveryFunction | None:
         view = self._views.get(addr)
-        if view is None and self._store.contains(addr):
+        if view is None and self.contains_addr(addr):
             view = RecoveryFunction._attach(self, addr)
             self._views[addr] = view
         return view
@@ -743,6 +764,8 @@ class RecoveryFunctionManager(FunctionManager[int]):
         return view
 
     def _create(self, addr: int, syscall: bool | None = None) -> RecoveryFunction:
+        if addr_overflow(addr):
+            raise ValueError(f"A function address must be in [0, {MAX_ADDR:#x}], not {addr}")
         view = RecoveryFunction(self, addr, syscall=syscall)
         self._views[addr] = view
         self._function_added(view)
@@ -758,7 +781,7 @@ class RecoveryFunctionManager(FunctionManager[int]):
 
     def _flag_cached(self, addr: int, flag: int) -> bool:
         store = self._store
-        if not store.contains(addr):
+        if not self.contains_addr(addr):
             return False
         if flag == FLAG_ALIGNMENT:
             return store.is_alignment(addr)
@@ -767,7 +790,7 @@ class RecoveryFunctionManager(FunctionManager[int]):
         return store.is_simprocedure(addr)
 
     def _func_size_info(self, addr: int) -> tuple[int, int] | None:
-        if not self._store.contains(addr):
+        if not self.contains_addr(addr):
             return None
         func = self._get_or_create(addr)
         return func.size, func.cyclomatic_complexity
@@ -854,7 +877,7 @@ class RecoveryFunctionManager(FunctionManager[int]):
 
     def __contains__(self, item):
         if type(item) is int:  # pylint:disable=unidiomatic-typecheck
-            return self._store.contains(item)
+            return self.contains_addr(item)
         try:
             _ = self[item]
             return True
@@ -866,7 +889,7 @@ class RecoveryFunctionManager(FunctionManager[int]):
             raise TypeError("FunctionManager.__setitem__ keys must be an int")
         if not isinstance(v, Function):
             raise TypeError("FunctionManager.__setitem__ values must be Functions")
-        if self._store.contains(k):
+        if self.contains_addr(k):
             del self[k]
         view = v if isinstance(v, RecoveryFunction) and v._store is self._store else RecoveryFunction._adopt(self, v)
         self._views[k] = view
@@ -875,6 +898,8 @@ class RecoveryFunctionManager(FunctionManager[int]):
     def __delitem__(self, k):
         if not isinstance(k, int):
             raise TypeError("FunctionManager.__delitem__ only accepts int addresses")
+        if addr_overflow(k):
+            return
         self._views.pop(k, None)
         previous_names = self._store.previous_names(k) if self._store.contains(k) else []
         self._store.remove(k)
@@ -901,20 +926,26 @@ class RecoveryFunctionManager(FunctionManager[int]):
         return view
 
     def contains_addr(self, addr):
-        return self._store.contains(addr)
+        return not addr_overflow(addr) and self._store.contains(addr)
 
     def ceiling_addr(self, addr: int) -> int | None:
-        return self._store.ceiling_addr(addr)
+        side = addr_overflow(addr)
+        if side > 0:
+            return None
+        return self._store.ceiling_addr(0 if side else addr)
 
     def ceiling_func(self, addr) -> Function | None:
-        next_addr = self._store.ceiling_addr(addr)
+        next_addr = self.ceiling_addr(addr)
         return None if next_addr is None else self._view(next_addr)
 
     def floor_addr(self, addr: int) -> int | None:
-        return self._store.floor_addr(addr)
+        side = addr_overflow(addr)
+        if side < 0:
+            return None
+        return self._store.floor_addr(MAX_ADDR if side else addr)
 
     def floor_func(self, addr):
-        prev_addr = self._store.floor_addr(addr)
+        prev_addr = self.floor_addr(addr)
         return None if prev_addr is None else self._view(prev_addr)
 
     def function(
@@ -972,7 +1003,7 @@ class RecoveryFunctionManager(FunctionManager[int]):
     #
 
     def set_function_returning(self, addr: int, v: bool | None) -> None:
-        if self._store.contains(addr):
+        if self.contains_addr(addr):
             self._store.set_returning(addr, v)
 
     def nonreturning_func_addrs(self) -> Generator[int]:
@@ -982,13 +1013,13 @@ class RecoveryFunctionManager(FunctionManager[int]):
         yield from self._store.unknown_returning_addrs()
 
     def is_func_nonreturning(self, addr: int) -> bool:
-        return self._store.is_nonreturning(addr)
+        return not addr_overflow(addr) and self._store.is_nonreturning(addr)
 
     def is_func_returning_unknown(self, addr: int) -> bool:
-        return self._store.is_returning_unknown(addr)
+        return not addr_overflow(addr) and self._store.is_returning_unknown(addr)
 
     def get_func_block_count(self, addr: int) -> int | None:
-        return self._store.block_count(addr)
+        return None if addr_overflow(addr) else self._store.block_count(addr)
 
     def set_func_block_count(self, addr: int, count: int) -> None:
         pass
