@@ -5,6 +5,7 @@ import copy
 from collections.abc import Iterator, Mapping, MutableMapping
 from typing import TYPE_CHECKING
 
+from angr.knowledge_plugins.native_addr import clamp_irange, is_native_addr
 from angr.protos import cfg_pb2
 from angr.rustylib.memory_data import InsnDataMap, MemoryDataStore
 from angr.serializable import Serializable
@@ -346,12 +347,9 @@ class MemoryData(Serializable):
         )
 
 
-_U64 = 1 << 64
-
-
 def _is_addr(addr) -> bool:
     """Whether `addr` can be a key of the store (other keys are never in it)."""
-    return type(addr) is int and 0 <= addr < _U64  # pylint:disable=unidiomatic-typecheck
+    return type(addr) is int and is_native_addr(addr)  # pylint:disable=unidiomatic-typecheck
 
 
 class MemoryDataDict:
@@ -481,13 +479,10 @@ class MemoryDataDict:
 
     def irange(self, minimum=None, maximum=None, inclusive=(True, True), reverse=False) -> Iterator[int]:
         """`SortedDict.irange`: the addresses in [minimum, maximum]."""
-        if (minimum is not None and minimum >= _U64) or (maximum is not None and maximum < 0):
+        bounds = clamp_irange(minimum, maximum, (inclusive[0], inclusive[1]))
+        if bounds is None:
             return iter(())
-        if minimum is not None and minimum < 0:
-            minimum, inclusive = None, (True, inclusive[1])
-        if maximum is not None and maximum >= _U64:
-            maximum, inclusive = None, (inclusive[0], True)
-        return iter(self._store.irange(minimum, maximum, inclusive, reverse))
+        return iter(self._store.irange(*bounds, reverse))
 
     def bisect_left(self, addr: int) -> int:
         return len(list(self.irange(None, addr, (True, False))))

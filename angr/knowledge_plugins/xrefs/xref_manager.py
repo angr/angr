@@ -4,6 +4,7 @@ import logging
 from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
+from angr.knowledge_plugins.native_addr import MAX_ADDR, clamp_irange, is_native_addr
 from angr.knowledge_plugins.plugin import KnowledgeBasePlugin
 from angr.protos import xrefs_pb2
 from angr.rustylib.xrefs import XRefStore
@@ -16,12 +17,6 @@ if TYPE_CHECKING:
     from angr.knowledge_plugins.cfg.memory_data import MemoryDataDict
 
 l = logging.getLogger(name=__name__)
-
-_MAX_ADDR = 2**64 - 1
-
-
-def _is_addr(addr) -> bool:
-    return isinstance(addr, int) and 0 <= addr <= _MAX_ADDR
 
 
 class XRefsView:
@@ -41,12 +36,12 @@ class XRefsView:
         return self.get(key, set())
 
     def get(self, key: int, default=None):
-        if not _is_addr(key) or not self._manager._store.contains(self._by_dst, key):
+        if not is_native_addr(key) or not self._manager._store.contains(self._by_dst, key):
             return default
         return self._manager._store.get(self._by_dst, key, self._manager.memory_data_source)
 
     def __contains__(self, key) -> bool:
-        return _is_addr(key) and self._manager._store.contains(self._by_dst, key)
+        return is_native_addr(key) and self._manager._store.contains(self._by_dst, key)
 
     def __len__(self) -> int:
         return self._manager._store.num_keys(self._by_dst)
@@ -64,22 +59,19 @@ class XRefsView:
         return list(zip(self.keys(), self.values(), strict=True))
 
     def irange(self, minimum=None, maximum=None, inclusive=(True, True), reverse=False) -> Iterator[int]:
-        if (minimum is not None and minimum > _MAX_ADDR) or (maximum is not None and maximum < 0):
+        bounds = clamp_irange(minimum, maximum, (inclusive[0], inclusive[1]))
+        if bounds is None:
             return iter(())
-        if minimum is not None and minimum < 0:
-            minimum, inclusive = None, (True, inclusive[1])
-        if maximum is not None and maximum > _MAX_ADDR:
-            maximum, inclusive = None, (inclusive[0], True)
-        return iter(self._manager._store.irange(self._by_dst, minimum, maximum, inclusive, reverse))
+        return iter(self._manager._store.irange(self._by_dst, *bounds, reverse))
 
     def get_xrefs_in_range(self, start: int, end: int) -> set[XRef]:
         """
         Get a set of XRef objects at the addresses in [start, end). The end is not included.
         """
-        if end <= 0 or start >= end or start > _MAX_ADDR:
+        if end <= 0 or start >= end or start > MAX_ADDR:
             return set()
         return self._manager._store.in_range(
-            self._by_dst, max(start, 0), min(end - 1, _MAX_ADDR), self._manager.memory_data_source
+            self._by_dst, max(start, 0), min(end - 1, MAX_ADDR), self._manager.memory_data_source
         )
 
 
@@ -136,12 +128,12 @@ class XRefManager(KnowledgeBasePlugin, Serializable):
             self.add_xref(xref)
 
     def get_xrefs_by_ins_addr(self, ins_addr) -> set[XRef]:
-        if not _is_addr(ins_addr):
+        if not is_native_addr(ins_addr):
             return set()
         return self._store.get(False, ins_addr, self.memory_data_source)
 
     def get_xrefs_by_dst(self, dst) -> set[XRef]:
-        if not _is_addr(dst):
+        if not is_native_addr(dst):
             return set()
         return self._store.get(True, dst, self.memory_data_source)
 
@@ -157,7 +149,7 @@ class XRefManager(KnowledgeBasePlugin, Serializable):
         Get the next XRef object whose address is greater than or equal to the given address.
         Will only return absolute xrefs, not relative ones (like SP offsets)
         """
-        if addr > _MAX_ADDR:
+        if addr > MAX_ADDR:
             return None
         return self._store.next_key(True, max(addr, 0))
 

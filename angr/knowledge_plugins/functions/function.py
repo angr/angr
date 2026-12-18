@@ -27,6 +27,7 @@ from angr.codenode import BlockNode, CodeNode, FuncNode, HookNode, SyscallNode
 from angr.enums import Flavors
 from angr.errors import AngrValueError, SimEngineError, SimMemoryError
 from angr.knowledge_plugins.cfg.memory_data import MemoryDataSort
+from angr.knowledge_plugins.native_addr import addr_overflow
 from angr.knowledge_plugins.xrefs.xref import XRef
 from angr.procedures import SIM_LIBRARIES
 from angr.procedures.definitions import SimLibrary, SimSyscallLibrary
@@ -51,7 +52,7 @@ from angr.utils.library import get_cpp_function_name_and_metadata
 from angr.utils.types import dereference_simtype, find_type_refs, type_collections_for_lib
 from angr.utils.vex import block_branch_ins_addr, block_ends_with_branch
 
-from .function_index import FLAG_ALIGNMENT, FLAG_SIMPROCEDURE, FLAG_SYSCALL, addr_overflow
+from .function_index import FLAG_ALIGNMENT, FLAG_SIMPROCEDURE, FLAG_SYSCALL
 from .function_parser import FunctionParser
 from .transition_graph import TransitionGraph
 
