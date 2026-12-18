@@ -1446,7 +1446,7 @@ impl BlockScanner {
 
         // successors
         let mut succs: Vec<Succ> = summary
-            .conditional_successors(self.conf.branch_delay_slot)
+            .conditional_successors(self.conf.branch_delay_slot, is_arm)
             .into_iter()
             .map(|s| Succ {
                 stmt_idx: s.stmt_idx as i64,

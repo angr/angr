@@ -3483,7 +3483,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         if isinstance(irsb, LiftSummary):
             # the statement-less summary: targets are ints (or None for a non-constant default exit)
-            successors = irsb.conditional_successors(self.project.arch.branch_delay_slot)
+            successors = irsb.conditional_successors(
+                self.project.arch.branch_delay_slot, is_arm_arch(self.project.arch)
+            )
         elif irsb.statements:
             last_ins_addr = None
             ins_addr = addr
