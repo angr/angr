@@ -65,11 +65,8 @@ pub enum Outcome {
     Deferred,
 }
 
-/// A difference the shadow mode found beyond the answers: `(what, rust, python)`.
-pub type ShadowDiff = (&'static str, String, String);
-
 pub trait Resolver {
-    /// The Python class name ("MemoryLoadResolver", ...); used for flags, stats and shadow logs.
+    /// The Python class name ("MemoryLoadResolver", ...); used for flags and stats.
     fn kind(&self) -> &'static str;
     fn timeless(&self) -> bool;
     /// `IndirectJumpResolver.filter`; must have no side effects. `cfg` is the CFGFast object.
@@ -89,16 +86,6 @@ pub trait Resolver {
         j: &JumpSite,
         fx: &mut Effects,
     ) -> PyResult<Decision<Outcome>>;
-    /// Shadow mode, after the twin answered the same call: compare internal results (caches, slices) too.
-    fn shadow_diffs(
-        &mut self,
-        _py: Python<'_>,
-        _cx: &mut ResolveCx,
-        _cfg: &Bound<'_, PyAny>,
-        _j: &JumpSite,
-    ) -> PyResult<Vec<ShadowDiff>> {
-        Ok(Vec::new())
-    }
     /// Around a call handed to the twin (a decline): sync state the twin reads or writes (caches in the KB).
     fn before_twin(
         &mut self,
@@ -125,11 +112,6 @@ pub trait Resolver {
     /// The functions that the resolver holds a cached result for.
     fn cached_functions(&self) -> Vec<u64> {
         Vec::new()
-    }
-    /// Shadow mode: a JSON description of the last answer; when Some, every shadowed call is recorded (classified
-    /// offline) instead of comparing answers.
-    fn shadow_detail(&self) -> Option<String> {
-        None
     }
 }
 
@@ -193,16 +175,11 @@ pub fn make_resolver(
             let max_func_nodes: usize = twin
                 .getattr(pyo3::intern!(py, "max_func_nodes"))?
                 .extract()?;
-            let shadow_blade = ctx
-                .get_item("shadow_blade")?
-                .filter(|b| !b.is_none())
-                .map(Bound::unbind);
             let publish = ctx
                 .get_item("publish_fcp")?
                 .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err("publish_fcp"))?;
             Some(Box::new(const_resolver::ConstantResolver::new(
                 max_func_nodes,
-                shadow_blade,
                 publish.unbind(),
             )))
         }

@@ -605,7 +605,7 @@ impl Arena {
         }
     }
 
-    /// A short rendering for logs and shadow records.
+    /// A short rendering for logs and trace records.
     pub fn render(&self, e: Id, depth: u32) -> String {
         if depth > 6 {
             return "...".into();

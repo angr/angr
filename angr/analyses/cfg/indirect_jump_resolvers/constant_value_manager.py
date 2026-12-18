@@ -6,22 +6,10 @@ from typing import TYPE_CHECKING, Any
 import networkx
 
 from angr import claripy
-from angr.analyses.propagator.vex_vars import VEXReg, VEXTmp
+from angr.analyses.propagator.vex_vars import VEXReg
 from angr.code_location import CodeLocation
 
 from .propagator_utils import PropagatorLoadCallback
-
-
-def fcp_rows(replacements) -> list:
-    """
-    FCP replacements as the rows the Rust FCP tables give (shadow-mode comparisons).
-    """
-    rows = []
-    for loc, d in replacements.items():
-        row = [((("tmp", k.tmp, 0) if isinstance(k, VEXTmp) else ("reg", k.offset, k.size)), v) for k, v in d.items()]
-        rows.append(((loc.block_addr, loc.stmt_idx, loc.ins_addr), row))
-    return rows
-
 
 if TYPE_CHECKING:
     from angr import SimState
@@ -142,11 +130,7 @@ class ConstantValueManager:
         if self._fcp is not None and self._cfg is not None:
             rust = self._fcp.cvm_mapping(self._cfg, self.func.addr, self.indirect_jump_addr)
             if not isinstance(rust, str):
-                if not self._fcp.shadow:
-                    self._rust_mapping = rust
-                    return
-                self._build_python_mapping()
-                self._fcp.shadow_compare(self.func.addr, self.indirect_jump_addr, rust, fcp_rows(self.mapping))
+                self._rust_mapping = rust
                 return
         self._build_python_mapping()
 

@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple};
+use pyo3::types::PyDict;
 use rustc_hash::FxHashSet;
 
 use super::cx::ResolveCx;
@@ -140,10 +140,6 @@ pub fn cvm_table(
 #[pyclass(module = "angr.rustylib.ijr", unsendable)]
 pub struct FcpService {
     cx: ResolveCx,
-    mismatches: Vec<Py<PyAny>>,
-    /// Shadow mode: the caller keeps the Python mapping and compares.
-    #[pyo3(get)]
-    shadow: bool,
 }
 
 #[pymethods]
@@ -154,14 +150,8 @@ impl FcpService {
         snapshot: &LoaderSnapshot,
         ctx: &Bound<'_, PyDict>,
     ) -> PyResult<Self> {
-        let shadow = match ctx.get_item("shadow")? {
-            Some(v) => v.is_truthy()?,
-            None => false,
-        };
         Ok(FcpService {
             cx: ResolveCx::new(snapshot.inner.clone(), lifter, ctx)?,
-            mismatches: Vec::new(),
-            shadow,
         })
     }
 
@@ -214,42 +204,11 @@ impl FcpService {
         .into_any())
     }
 
-    /// Shadow mode: record a difference between a Rust mapping and the Python one's rows.
-    fn shadow_compare(
-        &mut self,
-        py: Python<'_>,
-        func_addr: u64,
-        ij_addr: u64,
-        rust: &CvmMapping,
-        python: Bound<'_, PyAny>,
-    ) -> PyResult<bool> {
-        let rows = table_rows(py, &rust.table)?;
-        let same = rows.eq(&python)?;
-        if same {
-            self.cx.count("ConstantValueManager:shadow_same");
-        } else {
-            let d = PyDict::new(py);
-            d.set_item("phase", "deferred")?;
-            d.set_item("kind", "ConstantValueManager")?;
-            d.set_item("addr", ij_addr)?;
-            d.set_item("func_addr", func_addr)?;
-            d.set_item("what", "mapping")?;
-            d.set_item("rust", rows.len())?;
-            d.set_item("python", python.len()?)?;
-            self.mismatches.push(d.into_any().unbind());
-        }
-        Ok(same)
-    }
-
     fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
         for (k, v) in &self.cx.stats {
             d.set_item(k, *v)?;
         }
         Ok(d)
-    }
-
-    fn mismatches<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        PyTuple::new(py, self.mismatches.iter().map(|m| m.bind(py)))
     }
 }

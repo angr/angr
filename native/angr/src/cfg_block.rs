@@ -110,8 +110,6 @@ struct Config {
     /// MIPS32: ($gp offset, $t9 offset) for the $gp prologue scan.
     mips32_gp: Option<(i32, i32)>,
     big_endian: bool,
-    /// `CFGFast._rust_bp_as_gpr_shadow`: ask capstone about every block and count where the Rust verdict differs.
-    bp_as_gpr_shadow: bool,
 }
 
 /// A data reference that `flush` records.
@@ -1271,31 +1269,18 @@ impl BlockScanner {
                     }
                 };
                 let bp_as_gpr = match decided {
-                    Some(v) if !self.conf.bp_as_gpr_shadow => {
+                    Some(v) => {
                         if candidate {
                             self.count("bp_as_gpr:rust");
                         }
                         v
                     }
-                    _ => {
+                    None => {
                         self.count("callback:bp_as_gpr");
                         self.flush(ctx)?;
-                        let py_v = ctx
-                            .cfg
+                        ctx.cfg
                             .call_method1(intern!(py, "_bp_as_gpr_by_capstone"), (addr, size))?
-                            .is_truthy()?;
-                        if self.conf.bp_as_gpr_shadow {
-                            let what = if candidate { "decoder" } else { "prefilter" };
-                            match decided {
-                                Some(v) if v == py_v => {
-                                    self.count(&format!("bp_as_gpr:shadow_same:{what}"))
-                                }
-                                Some(_) => self
-                                    .count(&format!("bp_as_gpr:shadow_mismatch:{what}@{addr:#x}")),
-                                None => self.count("bp_as_gpr:shadow_unsure"),
-                            }
-                        }
-                        py_v
+                            .is_truthy()?
                     }
                 };
                 let v = PyBool::new(py, bp_as_gpr).to_owned();
@@ -2446,7 +2431,6 @@ impl BlockScanner {
                 None
             },
             big_endian: a.big_endian,
-            bp_as_gpr_shadow: cfg.getattr("_rust_bp_as_gpr_shadow")?.is_truthy()?,
         };
         let _ = conf.arch_bytes;
         Ok(BlockScanner {
@@ -2669,7 +2653,6 @@ impl BlockScanner {
 
 pub fn cfg_block(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<BlockScanner>()?;
-    m.add_function(wrap_pyfunction!(x86_frame::py_bp_as_gpr, m)?)?;
     let _ = jk_intern;
     let _ = JK_CALL;
     Ok(())

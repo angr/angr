@@ -17,7 +17,7 @@ use super::cx::IrSpec;
 use super::fcp::{CodeLoc, FcpRequest, FcpTable, InsAddr, LoadPolicy, Var, run_fcp, table_rows};
 use super::memload::{const_word_load, is_boring_or_call};
 use super::u256::U256;
-use super::{Decision, Effects, JumpSite, Outcome, ResolveCx, Resolver, ShadowDiff};
+use super::{Decision, Effects, JumpSite, Outcome, ResolveCx, Resolver};
 use crate::vexir::{Expr, Stmt, VexIrsb, op_name};
 use crate::vexlift::VEX_IRSB_MAX_SIZE;
 
@@ -31,11 +31,6 @@ pub struct ConstantResolver {
     pub max_func_nodes: usize,
     /// `kb.propagations` FCP models in first-insertion order.
     pub cache: IndexMap<u64, FcpEntry>,
-    /// Shadow mode: `shadow_blade(cfg, addr)` returns the Python Blade's slice nodes and edges.
-    shadow_blade: Option<Py<PyAny>>,
-    /// The function whose FCP ran in the last resolve, and the last slice, for shadow comparisons.
-    last_fcp_func: Option<u64>,
-    last_slice: Option<(u64, SliceGraph)>,
     /// Per function, the last `kb.propagations` model seen (compared, imported or published).
     models: FxHashMap<u64, Py<PyAny>>,
     /// Functions whose Rust entry is newer than `kb.propagations`.
@@ -45,13 +40,10 @@ pub struct ConstantResolver {
 }
 
 impl ConstantResolver {
-    pub fn new(max_func_nodes: usize, shadow_blade: Option<Py<PyAny>>, publish: Py<PyAny>) -> Self {
+    pub fn new(max_func_nodes: usize, publish: Py<PyAny>) -> Self {
         ConstantResolver {
             max_func_nodes,
             cache: IndexMap::new(),
-            shadow_blade,
-            last_fcp_func: None,
-            last_slice: None,
             models: FxHashMap::default(),
             rust_newer: indexmap::IndexSet::new(),
             publish,
@@ -427,7 +419,6 @@ impl Resolver for ConstantResolver {
         j: &JumpSite,
         _fx: &mut Effects,
     ) -> PyResult<Decision<Outcome>> {
-        self.last_fcp_func = None;
         let Some(store) = cx.functions(py, cfg)? else {
             return Ok(Decision::Python("no_store"));
         };
@@ -459,11 +450,9 @@ impl Resolver for ConstantResolver {
             return Ok(Decision::Done(Outcome::Unresolved));
         }
 
-        self.last_slice = None;
         // a full-function propagation that has no valid target for the jump answers Unresolved whatever the slice
-        // checks find, so the slice is skipped (it is kept in shadow mode, which compares it)
-        if self.shadow_blade.is_none()
-            && let Some(e) = self.cache.get(&j.func_addr)
+        // checks find, so the slice is skipped
+        if let Some(e) = self.cache.get(&j.func_addr)
             && let Ok(rec) = store.bind(py).borrow().rec(j.func_addr)
             && rec.graph.bind(py).borrow().local_count() == e.function_block_count
         {
@@ -486,9 +475,6 @@ impl Resolver for ConstantResolver {
             Ok(s) => s,
             Err(d) => return Ok(Decision::Python(d)),
         };
-        if self.shadow_blade.is_some() {
-            self.last_slice = Some((j.addr, slice.clone()));
-        }
         let loc = (j.addr, DEFAULT_STATEMENT);
         match loaded_from_dynamic_addr(py, cx, &slice, loc)? {
             Ok(true) => return Ok(Decision::Done(Outcome::Unresolved)),
@@ -538,7 +524,6 @@ impl Resolver for ConstantResolver {
                     self.cache.insert(j.func_addr, entry);
                 }
             }
-            self.last_fcp_func = Some(j.func_addr);
             self.rust_newer.insert(j.func_addr);
         }
         if let Some(v) = resolved
@@ -591,72 +576,5 @@ impl Resolver for ConstantResolver {
             self.publish_one(py, cfg, f)?;
         }
         Ok(())
-    }
-
-    fn shadow_diffs(
-        &mut self,
-        py: Python<'_>,
-        cx: &mut ResolveCx,
-        cfg: &Bound<'_, PyAny>,
-        j: &JumpSite,
-    ) -> PyResult<Vec<ShadowDiff>> {
-        let mut out = Vec::new();
-        if let (Some((addr, slice)), Some(f)) = (self.last_slice.take(), &self.shadow_blade) {
-            let r = f.bind(py).call1((cfg, addr))?;
-            let (nodes, edges): (Vec<SliceLoc>, Vec<(SliceLoc, SliceLoc)>) = r.extract()?;
-            cx.count("ConstantResolver:shadow_blade_compared");
-            let rn: Vec<SliceLoc> = slice.nodes.keys().copied().collect();
-            let re = slice.edges();
-            if rn != nodes || re != edges {
-                out.push((
-                    "blade",
-                    format!("{rn:?} {re:?}"),
-                    format!("{nodes:?} {edges:?}"),
-                ));
-            }
-        }
-        let func = j.func_addr;
-        let model = Self::py_model(py, cfg, func)?;
-        let python_changed = !model.is_none()
-            && !self
-                .models
-                .get(&func)
-                .is_some_and(|m| m.bind(py).is(&model));
-        let rust_changed = self.last_fcp_func.take() == Some(func);
-        if python_changed || rust_changed {
-            let py_rows = if model.is_none() {
-                None
-            } else {
-                let count: usize = model
-                    .getattr(intern!(py, "function_block_count"))?
-                    .extract()?;
-                table_from_py(&model.getattr(intern!(py, "replacements"))?)?.map(|r| (count, r))
-            };
-            let rust_rows = self.cache.get(&func).map(|e| {
-                let rows: TableRows = e
-                    .table
-                    .entries
-                    .iter()
-                    .map(|(k, v)| (*k, v.iter().map(|(a, b)| (*a, *b)).collect()))
-                    .collect();
-                (e.function_block_count, rows)
-            });
-            cx.count("ConstantResolver:shadow_fcp_compared");
-            if py_rows != rust_rows {
-                let summary = |x: &Option<(usize, TableRows)>| match x {
-                    None => "none".to_string(),
-                    Some((c, rows)) => format!(
-                        "count={c} locs={} vars={}",
-                        rows.len(),
-                        rows.iter().map(|r| r.1.len()).sum::<usize>()
-                    ),
-                };
-                out.push(("fcp_table", summary(&rust_rows), summary(&py_rows)));
-            }
-            if !model.is_none() {
-                self.models.insert(func, model.unbind());
-            }
-        }
-        Ok(out)
     }
 }

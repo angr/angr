@@ -175,66 +175,6 @@ def publish_fcp(cfg: CFGFast, func_addr: int, view: FcpTableView, function_block
     return model
 
 
-def shadow_blade(cfg: CFGFast, addr: int) -> tuple[list, list]:
-    """
-    The slice ConstantResolver's Python implementation builds for the jump at addr (shadow mode).
-    """
-    from angr.blade import Blade  # pylint:disable=import-outside-toplevel
-
-    b = Blade(
-        cfg.graph,
-        addr,
-        -1,
-        cfg=cfg,
-        project=cfg.project,
-        ignore_bp=False,
-        ignore_sp=False,
-        max_level=3,
-        stop_at_calls=True,
-        cross_insn_opt=True,
-        control_dependence=False,
-    )
-    return list(b.slice.nodes()), list(b.slice.edges())
-
-
-def jt_py_shadow(
-    cfg: CFGFast,
-    resolver: JumpTableResolver,
-    addr: int,
-    func_addr: int,
-    block,
-    jumpkind: str,
-    func_graph_complete: bool,
-) -> tuple[bool, bool, list[int] | None, list[dict]]:
-    """
-    Run the Python JumpTableResolver on a jump the Rust one answered, for comparison: its writes to the IndirectJump
-    are undone. Returns (resolved, deferred, targets, table records).
-    """
-    ij = cfg.indirect_jumps.get(addr)
-    saved = None if ij is None else (ij.jumptable, list(ij.jumptables), ij.resolved_targets, ij.type)
-    resolved, targets, deferred = False, None, False
-    if resolver.filter(cfg, addr, func_addr, block, jumpkind):
-        resolved, targets = resolver.resolve(
-            cfg, addr, func_addr, block, jumpkind, func_graph_complete=func_graph_complete
-        )
-        deferred = not resolved and resolver.deferred
-    tables = []
-    if ij is not None:
-        tables = [
-            {
-                "addr": ji.addr,
-                "size": ji.size,
-                "entry_size": ji.entry_size,
-                "entries_guessed": ji.entries_guessed,
-                "n": len(ji.entries),
-            }
-            for ji in ij.jumptables
-        ]
-        assert saved is not None
-        ij.jumptable, ij.jumptables, ij.resolved_targets, ij.type = saved
-    return bool(resolved), bool(deferred), list(targets) if resolved and targets is not None else None, tables
-
-
 def _arch_ctx(cfg: CFGFast) -> dict[str, Any]:
     project = cfg.project
     arch = project.arch
@@ -290,13 +230,10 @@ def _ctx(cfg: CFGFast) -> dict[str, Any]:
         "functions_store": functions.store if isinstance(functions, RecoveryFunctionManager) else None,
         "callee_caller_saved": functools.partial(callee_caller_saved, functions, arch_ctx["registers"]),
         "publish_fcp": publish_fcp,
-        "shadow_blade": shadow_blade if cfg._rust_ijr_shadow else None,
-        "shadow": cfg._rust_ijr_shadow,
         "simos_windows": isinstance(cfg.project.simos, SimWindows),
         "jt_arches": sorted(cfg._rust_jt_arches),
         "jt_skip": cfg._rust_jt_skip,
         "jt_skip_unbounded": cfg._rust_jt_skip_unbounded,
-        "jt_py_shadow": jt_py_shadow if cfg._rust_jt_py_shadow else None,
         "indirect_jump_target_limit": cfg._indirect_jump_target_limit,
         "write_back": _write_back_ctx(cfg),
     }
@@ -326,9 +263,7 @@ def build_chain(cfg: CFGFast) -> ResolverChain | None:
     rust_precheck = PRECHECK in kinds
     if not rust_precheck and all(kind is None for kind, _ in timeless + deferred):
         return None
-    return ResolverChain(
-        cfg._rust_lifter, cfg._loader_snapshot, _ctx(cfg), rust_precheck, timeless, deferred, cfg._rust_ijr_shadow
-    )
+    return ResolverChain(cfg._rust_lifter, cfg._loader_snapshot, _ctx(cfg), rust_precheck, timeless, deferred)
 
 
 def build_fcp_service(cfg: CFGFast) -> FcpService | None:
