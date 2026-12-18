@@ -174,6 +174,149 @@ pub fn cpython_set_order(hashes: &[i64]) -> Vec<usize> {
     table.into_iter().flatten().map(|(i, _)| i).collect()
 }
 
+const SET_LINEAR_PROBES: usize = 9;
+const SET_PERTURB_SHIFT: u32 = 5;
+const SET_MINSIZE: usize = 8;
+
+/// A CPython `set` of non-negative ints that never loses an element, slot for slot (setobject.c of CPython 3.14).
+/// Its iteration order is the order of the real set after the same `add` and `|=` operations.
+pub struct PyIntSet {
+    table: Vec<Option<u64>>,
+    used: usize,
+}
+
+impl Default for PyIntSet {
+    fn default() -> Self {
+        PyIntSet {
+            table: vec![None; SET_MINSIZE],
+            used: 0,
+        }
+    }
+}
+
+impl PyIntSet {
+    /// `set(keys)`
+    pub fn from_keys(keys: &[u64]) -> Self {
+        let mut s = Self::default();
+        for &k in keys {
+            s.add(k);
+        }
+        s
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.used == 0
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = u64> + '_ {
+        self.table.iter().flatten().copied()
+    }
+
+    /// `set_insert_clean`
+    fn insert_clean(table: &mut [Option<u64>], key: u64) {
+        let mask = table.len() - 1;
+        let hash = py_hash_u64(key) as u64;
+        let mut perturb = hash;
+        let mut i = hash as usize & mask;
+        loop {
+            let probes = if i + SET_LINEAR_PROBES <= mask {
+                SET_LINEAR_PROBES
+            } else {
+                0
+            };
+            if let Some(slot) = table[i..=i + probes].iter_mut().find(|s| s.is_none()) {
+                *slot = Some(key);
+                return;
+            }
+            perturb >>= SET_PERTURB_SHIFT;
+            i = i
+                .wrapping_mul(5)
+                .wrapping_add(1)
+                .wrapping_add(perturb as usize)
+                & mask;
+        }
+    }
+
+    /// `set_table_resize` of a set without dummy entries.
+    fn resize(&mut self, minused: usize) {
+        let mut newsize = SET_MINSIZE;
+        while newsize <= minused {
+            newsize <<= 1;
+        }
+        if newsize == SET_MINSIZE && self.table.len() == SET_MINSIZE {
+            return;
+        }
+        let mut table = vec![None; newsize];
+        for &key in self.table.iter().flatten() {
+            Self::insert_clean(&mut table, key);
+        }
+        self.table = table;
+    }
+
+    /// `set_add_entry`
+    pub fn add(&mut self, key: u64) {
+        let mask = self.table.len() - 1;
+        let hash = py_hash_u64(key) as u64;
+        let mut perturb = hash;
+        let mut i = hash as usize & mask;
+        'probe: loop {
+            let probes = if i + SET_LINEAR_PROBES <= mask {
+                SET_LINEAR_PROBES
+            } else {
+                0
+            };
+            for slot in &mut self.table[i..=i + probes] {
+                match slot {
+                    None => {
+                        *slot = Some(key);
+                        break 'probe;
+                    }
+                    Some(k) if *k == key => return,
+                    Some(_) => {}
+                }
+            }
+            perturb >>= SET_PERTURB_SHIFT;
+            i = i
+                .wrapping_mul(5)
+                .wrapping_add(1)
+                .wrapping_add(perturb as usize)
+                & mask;
+        }
+        self.used += 1;
+        if self.used * 5 >= mask * 3 {
+            self.resize(if self.used > 50000 {
+                self.used * 2
+            } else {
+                self.used * 4
+            });
+        }
+    }
+
+    /// `self |= other` (`set_merge`)
+    pub fn merge(&mut self, other: &PyIntSet) {
+        if other.used == 0 {
+            return;
+        }
+        if (self.used + other.used) * 5 >= (self.table.len() - 1) * 3 {
+            self.resize((self.used + other.used) * 2);
+        }
+        if self.used == 0 {
+            if self.table.len() == other.table.len() {
+                self.table.copy_from_slice(&other.table);
+            } else {
+                for &key in other.table.iter().flatten() {
+                    Self::insert_clean(&mut self.table, key);
+                }
+            }
+            self.used = other.used;
+            return;
+        }
+        for &key in other.table.iter().flatten() {
+            self.add(key);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Insertion-ordered map with Python dict deletion semantics
 // ---------------------------------------------------------------------------------------------------------------
@@ -1190,49 +1333,14 @@ impl ScanState {
     /// and cleans up their jobs. Returns the newly completed ones whose `_function_completed` can have an effect,
     /// and all newly completed ones, both in finished order. `filter`: 0 none, 1 AMD64, 2 X86. None (nothing done)
     /// while kb.functions is not the store's.
-    fn take_completed(
+    #[pyo3(name = "take_completed")]
+    fn py_take_completed(
         &mut self,
         py: Python<'_>,
         snapshot: &Bound<'_, LoaderSnapshot>,
         filter: u8,
     ) -> PyResult<Option<(Vec<u64>, Vec<u64>)>> {
-        let ScanState {
-            accounting,
-            completed,
-            ctx,
-            ..
-        } = self;
-        let Some(ctx) = ctx.as_ref() else {
-            return Ok(None);
-        };
-        if !ctx
-            .kb
-            .bind(py)
-            .getattr(intern!(py, "functions"))?
-            .is(ctx.manager.bind(py))
-        {
-            return Ok(None);
-        }
-        let finished = accounting.finished();
-        let store = ctx.store.bind(py).borrow();
-        let snap: &Snapshot = &snapshot.get().inner;
-        let mut candidates = Vec::new();
-        let mut newly_completed = Vec::new();
-        for &f in &finished {
-            if completed.insert(f) {
-                newly_completed.push(f);
-                if let Some(rec) = store.funcs.get(&f)
-                    && let Ok(mut graph) = rec.graph.bind(py).try_borrow_mut()
-                {
-                    graph.shrink();
-                }
-                if completed_candidate(py, &store, snap, f, filter) {
-                    candidates.push(f);
-                }
-            }
-        }
-        accounting.cleanup(&finished);
-        Ok(Some((candidates, newly_completed)))
+        self.take_completed(py, &snapshot.get().inner, filter)
     }
 
     // --- FunctionReturns -------------------------------------------------------------------------------------
@@ -1656,6 +1764,101 @@ fn scan_of<'py>(
 }
 
 impl ScanState {
+    /// `take_completed` of the Python API.
+    pub(crate) fn take_completed(
+        &mut self,
+        py: Python<'_>,
+        snap: &Snapshot,
+        filter: u8,
+    ) -> PyResult<Option<(Vec<u64>, Vec<u64>)>> {
+        let ScanState {
+            accounting,
+            completed,
+            ctx,
+            ..
+        } = self;
+        let Some(ctx) = ctx.as_ref() else {
+            return Ok(None);
+        };
+        if !ctx
+            .kb
+            .bind(py)
+            .getattr(intern!(py, "functions"))?
+            .is(ctx.manager.bind(py))
+        {
+            return Ok(None);
+        }
+        let finished = accounting.finished();
+        let store = ctx.store.bind(py).borrow();
+        let mut candidates = Vec::new();
+        let mut newly_completed = Vec::new();
+        for &f in &finished {
+            if completed.insert(f) {
+                newly_completed.push(f);
+                if let Some(rec) = store.funcs.get(&f)
+                    && let Ok(mut graph) = rec.graph.bind(py).try_borrow_mut()
+                {
+                    graph.shrink();
+                }
+                if completed_candidate(py, &store, snap, f, filter) {
+                    candidates.push(f);
+                }
+            }
+        }
+        accounting.cleanup(&finished);
+        Ok(Some((candidates, newly_completed)))
+    }
+
+    /// `PendingJobs.cleanup` and the deregistration of the dropped jobs.
+    pub(crate) fn cleanup_pending(slf: &Bound<'_, Self>) -> PyResult<()> {
+        let py = slf.py();
+        let refs = slf.borrow().refs(py);
+        let ctx = refs
+            .ctx
+            .as_ref()
+            .ok_or_else(|| PyTypeError::new_err("the scan state is not bound"))?;
+        let functions = ctx.kb.bind(py).getattr(intern!(py, "functions"))?;
+        let ours = functions.is(ctx.manager.bind(py));
+        let store = ctx.store.bind(py);
+        let returning_of = |addr: u64| -> PyResult<Option<Option<bool>>> {
+            if ours {
+                return Ok(store.borrow().funcs.get(&addr).map(|r| r.returning));
+            }
+            let f = functions.call_method1(intern!(py, "function"), (addr,))?;
+            if f.is_none() {
+                return Ok(None);
+            }
+            let r = f.getattr(intern!(py, "returning"))?;
+            Ok(Some(if r.is_none() {
+                None
+            } else {
+                Some(r.is_truthy()?)
+            }))
+        };
+        let warn = |addr: u64| -> PyResult<()> {
+            let logger = py
+                .import(intern!(py, "logging"))?
+                .call_method1(intern!(py, "getLogger"), ("angr.analyses.cfg.cfg_fast",))?;
+            logger.call_method1(
+                intern!(py, "warning"),
+                (
+                    "An expected function at %s is not found. Please report it to Fish.",
+                    addr,
+                ),
+            )?;
+            Ok(())
+        };
+        let mut scan = slf.borrow_mut();
+        let ScanState {
+            pending,
+            accounting,
+            ..
+        } = &mut *scan;
+        pending.cleanup(returning_of, warn, |job| {
+            accounting.deregister(job.func_addr, &JobItem::Job(job.key()));
+        })
+    }
+
     /// Applies function edges of a stored record (nodes bound) in order.
     pub fn apply_edges(
         slf: &Bound<'_, Self>,
@@ -2338,51 +2541,7 @@ impl PendingJobsView {
 
     /// Drops the pending jobs of callees now known not to return and deregisters them.
     fn cleanup(&self, py: Python<'_>) -> PyResult<()> {
-        let refs = self.scan.borrow(py).refs(py);
-        let ctx = refs
-            .ctx
-            .as_ref()
-            .ok_or_else(|| PyTypeError::new_err("the scan state is not bound"))?;
-        let functions = ctx.kb.bind(py).getattr(intern!(py, "functions"))?;
-        let ours = functions.is(ctx.manager.bind(py));
-        let store = ctx.store.bind(py);
-        let returning_of = |addr: u64| -> PyResult<Option<Option<bool>>> {
-            if ours {
-                return Ok(store.borrow().funcs.get(&addr).map(|r| r.returning));
-            }
-            let f = functions.call_method1(intern!(py, "function"), (addr,))?;
-            if f.is_none() {
-                return Ok(None);
-            }
-            let r = f.getattr(intern!(py, "returning"))?;
-            Ok(Some(if r.is_none() {
-                None
-            } else {
-                Some(r.is_truthy()?)
-            }))
-        };
-        let warn = |addr: u64| -> PyResult<()> {
-            let logger = py
-                .import(intern!(py, "logging"))?
-                .call_method1(intern!(py, "getLogger"), ("angr.analyses.cfg.cfg_fast",))?;
-            logger.call_method1(
-                intern!(py, "warning"),
-                (
-                    "An expected function at %s is not found. Please report it to Fish.",
-                    addr,
-                ),
-            )?;
-            Ok(())
-        };
-        let mut scan = self.scan.borrow_mut(py);
-        let ScanState {
-            pending,
-            accounting,
-            ..
-        } = &mut *scan;
-        pending.cleanup(returning_of, warn, |job| {
-            accounting.deregister(job.func_addr, &JobItem::Job(job.key()));
-        })
+        ScanState::cleanup_pending(self.scan.bind(py))
     }
 }
 
@@ -2529,6 +2688,16 @@ fn set_iteration_order(hashes: Vec<i64>) -> Vec<usize> {
     cpython_set_order(&hashes)
 }
 
+/// Test hook: the iteration order of a Python set built by `s |= set(batch)` for each batch.
+#[pyfunction]
+fn set_union_order(batches: Vec<Vec<u64>>) -> Vec<u64> {
+    let mut s = PyIntSet::default();
+    for batch in &batches {
+        s.merge(&PyIntSet::from_keys(batch));
+    }
+    s.iter().collect()
+}
+
 /// Test hook: `hash((callee, caller, call_site, return_to))`.
 #[pyfunction]
 fn function_return_hash_of(fr: FunctionReturn) -> i64 {
@@ -2547,6 +2716,7 @@ pub fn cfg_jobs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<TracedAddresses>()?;
     m.add_class::<CompletedFunctions>()?;
     m.add_function(wrap_pyfunction!(set_iteration_order, m)?)?;
+    m.add_function(wrap_pyfunction!(set_union_order, m)?)?;
     m.add_function(wrap_pyfunction!(function_return_hash_of, m)?)?;
     Ok(())
 }

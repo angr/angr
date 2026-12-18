@@ -55,7 +55,14 @@ from angr.misc.ux import once
 from angr.procedures.stubs.UnresolvableJumpTarget import UnresolvableJumpTarget
 from angr.rustylib import SegmentList
 from angr.rustylib.cfb import CfbStore
-from angr.rustylib.cfg_block import BlockScanner
+from angr.rustylib.cfg_block import (
+    RUN_FRONT_JOB,
+    RUN_IJR_STAGE,
+    RUN_QUEUE_EMPTY,
+    RUN_SEED_STAGE,
+    RUN_SLICE_END,
+    BlockScanner,
+)
 from angr.rustylib.cfg_funcs import FunctionsBuilder
 from angr.rustylib.cfg_jobs import (
     CFGJob,
@@ -105,6 +112,8 @@ from .pe_msvc_eh_structs import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from angr.block import Block
     from angr.engines.pcode.lifter import IRSB as PcodeIRSB
     from angr.knowledge_plugins.cfg.spilling_cfg import SpillingCFG
@@ -672,6 +681,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self._returning_analyzer: ReturningAnalyzer | None = None
         self._returning_manager: RecoveryFunctionManager | None = None
         self._block_scanner: BlockScanner | None = None
+        # Addresses of the memory data that the Rust block scan recorded and that are not in
+        # `_new_memory_data_addrs` yet
+        self._scanned_memory_data_addrs: list[int] = []
         self._block_scan_stats: dict[str, int] = {}
         self._ijr_stats: dict[str, int] = {}
         self._pending_jobs = None  # type: ignore
@@ -1112,8 +1124,29 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         )
         if self._cfb is not None:
             self._block_scanner.set_cfb(True)
+        self._scanned_memory_data_addrs = self._block_scanner.new_memory_data_addrs
         if self._methods_unchanged("_pre_job_handling", "_scan_block", "_scan_procedure", "_function_add_node"):
             self._block_scanner.set_extern_jobs(type(self)._cle_pseudo_objects is CFGBase._cle_pseudo_objects)
+        if (
+            self._returning_analyzer is not None
+            and self._completed_filter is not None
+            and self._loader_snapshot is not None
+            and self._methods_unchanged(
+                "_job_queue_empty",
+                "_queue_empty_returning_stage",
+                "_queue_empty_ijr_stage",
+                "_queue_empty_seed_stage",
+                "_make_completed_functions",
+                "_analyze_all_function_features",
+                "_iteratively_analyze_function_features",
+                "_analyze_function_features",
+                "_pop_pending_job",
+                "_clean_pending_exits",
+                "_insert_job",
+                "_snippet_spec",
+            )
+        ):
+            self._block_scanner.set_queue_empty(self._returning_analyzer, self._completed_filter)
 
     def _methods_unchanged(self, *names: str) -> bool:
         """
@@ -1194,8 +1227,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         """
         Move the addresses of the memory data that the Rust block scan recorded into _new_memory_data_addrs.
         """
-        if self._block_scanner is not None:
-            self._new_memory_data_addrs.update(self._block_scanner.take_new_memory_data_addrs())
+        if self._scanned_memory_data_addrs:
+            self._new_memory_data_addrs.update(self._scanned_memory_data_addrs)
+            self._scanned_memory_data_addrs.clear()
 
     def record_memory_data_addr(self, addr: int) -> None:
         # keep the order in which the addresses were found
@@ -1203,8 +1237,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         super().record_memory_data_addr(addr)
 
     def reset_memory_data_addrs(self) -> None:
-        if self._block_scanner is not None:
-            self._block_scanner.take_new_memory_data_addrs()
+        self._scanned_memory_data_addrs.clear()
         super().reset_memory_data_addrs()
 
     def _syscall_check_spec(self) -> tuple:
@@ -1280,13 +1313,26 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             return super()._analyze_function_features(all_funcs_completed=all_funcs_completed)
         assert isinstance(functions, RecoveryFunctionManager)
         ret, noret = analyzer.analyze(list(self._updated_nonreturning_functions), all_funcs_completed)
-        # the RecoveryFunction.returning setter marks the view dirty
+        self._mark_function_views_dirty(itertools.chain(ret, noret))
+        return {"functions_return": ret, "functions_do_not_return": noret}
+
+    def _mark_function_views_dirty(self, addrs: Iterable[int]) -> None:
+        """
+        Mark the views of functions whose returning status was written to the store directly as dirty.
+        """
+        functions = self.kb.functions
+        assert isinstance(functions, RecoveryFunctionManager)
         views = functions._views
-        for addr in itertools.chain(ret, noret):
+        for addr in addrs:
             view = views.get(addr)
             if view is not None:
                 view.mark_dirty()
-        return {"functions_return": ret, "functions_do_not_return": noret}
+
+    def _queue_empty_in_rust(self) -> bool:
+        """
+        Whether the Rust block scan may run the queue-empty stages now.
+        """
+        return self.kb.functions is self._returning_manager and not self.project.kb.patches.values()
 
     def _completed_filter_mode(self) -> int | None:
         """
@@ -1521,21 +1567,29 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             if self.should_abort:
                 return
 
-            if not scan.queue_len():
-                self._job_queue_empty()
+            runner = self._block_scanner if self._status_callback is None else None
+            if runner is None:
+                if not scan.queue_len():
+                    self._job_queue_empty()
 
-            if not scan.queue_len():
-                break
-
-            # the Rust per-block scan processes jobs until the queue runs empty or the front job needs Python; under
-            # low_priority it also returns after a time budget so that other threads get the GIL
-            runner = self._block_scanner
-            if runner is not None and self._status_callback is None:
-                if not self._low_priority:
-                    if not runner.run(self):
-                        continue
-                elif not runner.run(self, RUST_SCAN_BUDGET_NS):
-                    self._release_gil(1, 1, 0.001)
+                if not scan.queue_len():
+                    break
+            else:
+                # the Rust per-block scan processes jobs and runs the queue-empty stages until Python has to
+                # continue; under low_priority it also returns after a time budget so that other threads get the GIL
+                budget = RUST_SCAN_BUDGET_NS if self._low_priority else None
+                code = runner.run(self, budget, self._queue_empty_in_rust())
+                while code == RUN_IJR_STAGE:
+                    code = RUN_SLICE_END if self._queue_empty_ijr_stage() else runner.run(self, budget, True, True)
+                if code != RUN_FRONT_JOB:
+                    if code == RUN_QUEUE_EMPTY:
+                        self._job_queue_empty()
+                    elif code == RUN_SEED_STAGE:
+                        self._queue_empty_seed_stage()
+                    if code != RUN_SLICE_END and not scan.queue_len():
+                        break
+                    if self._low_priority:
+                        self._release_gil(1, 1, 0.001)
                     continue
 
             job = scan.peek()
@@ -2239,6 +2293,20 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 self._seg_list.occupy(scopetable_addr, st.total_size, MemoryDataSort.EH4ScopeTable)
 
     def _job_queue_empty(self):
+        # the Rust block scan runs these stages by itself when it can; see BlockScanner.run()
+        if self._queue_empty_returning_stage():
+            return
+        if self._queue_empty_ijr_stage():
+            return
+        self._queue_empty_seed_stage()
+
+    def _queue_empty_returning_stage(self) -> bool:
+        """
+        Update the completed functions and the returning status of functions, and queue a pending job of a returning
+        callee.
+
+        :return: True if a job was queued. False otherwise.
+        """
         if self._pending_jobs:
             # fastpath
             # look for a job that comes from a function that must return
@@ -2246,7 +2314,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             job = self._pop_pending_job(returning=True)
             if job is not None:
                 self._insert_job(job)
-                return
+                return True
 
             self._clean_pending_exits()
 
@@ -2266,8 +2334,16 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             job = self._pop_pending_job(returning=True)
             if job is not None:
                 self._insert_job(job)
-                return
+                return True
 
+        return False
+
+    def _queue_empty_ijr_stage(self) -> bool:
+        """
+        Resolve the indirect jumps that are waiting.
+
+        :return: True if a job was queued. False otherwise.
+        """
         # Try to see if there is any indirect jump left to be resolved
         # it's possible that certain indirect jumps must be resolved before the returning status of a function can be
         # determined. e.g., in AArch64
@@ -2284,8 +2360,15 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             self._transitory_resolved_indirect_jumps = self._transitory_unresolved_indirect_jumps = 0
 
             if self._has_queued_jobs():
-                return
+                return True
 
+        return False
+
+    def _queue_empty_seed_stage(self) -> None:
+        """
+        Queue a job from the next source that has one. The sources are the undecided pending jobs, exception handling
+        data, function prologues and the force scan.
+        """
         if self._pending_jobs:
             job = self._pop_pending_job(returning=False)
             if job is not None:

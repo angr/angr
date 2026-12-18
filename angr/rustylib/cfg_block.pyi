@@ -3,9 +3,16 @@ from typing import Any
 
 from .cfg_graph import CfgGraph
 from .cfg_jobs import ScanState
+from .cfg_returning import ReturningAnalyzer
 from .cfg_scan import LinearSweepState, LoaderSnapshot
 from .recovery_functions import RecoveryFunctions
 from .vexlift import VexLifter
+
+RUN_SLICE_END: int
+RUN_FRONT_JOB: int
+RUN_QUEUE_EMPTY: int
+RUN_IJR_STAGE: int
+RUN_SEED_STAGE: int
 
 class BlockScanner:
     """CFGFast's per-block scan in Rust; Python handles the jobs and successors it hands back."""
@@ -36,10 +43,18 @@ class BlockScanner:
         Process the jobs at hooked addresses whose node exists and is traced here instead of in
         ``CFGFast._scan_procedure``.
         """
-    def run(self, cfg: Any, budget_ns: int | None = None) -> bool:
+    def set_queue_empty(self, analyzer: ReturningAnalyzer, completed_filter: int) -> None:
         """
-        Process queued jobs until the queue is empty or ``budget_ns`` has elapsed (False), or the front job needs
-        Python (True; it is still queued and untouched).
+        Run the queue-empty stages before the indirect jump stage here when ``run`` is told so. ``completed_filter``
+        is the ``ScanState.take_completed`` filter.
+        """
+    def run(self, cfg: Any, budget_ns: int | None = None, queue_empty: bool = False, resume_seed: bool = False) -> int:
+        """
+        Process queued jobs until ``budget_ns`` has elapsed, the analysis is aborted or Python has to continue.
+
+        :param queue_empty: Run the queue-empty stages here instead of returning ``RUN_QUEUE_EMPTY``.
+        :param resume_seed: Continue the queue-empty stages after ``CFGFast._queue_empty_ijr_stage`` queued no job.
+        :return:            One of the ``RUN_*`` codes.
         """
     def set_ijr(self, chain: Any, plt_all: bool, reverse_plt: list[int], indirect_jumps: dict[int, Any]) -> None:
         """
@@ -47,8 +62,9 @@ class BlockScanner:
         ``plt_all``/``reverse_plt`` say where ``_resolve_plt`` would run.
         """
 
-    def take_new_memory_data_addrs(self) -> list[int]:
-        """The addresses of the memory data that the scan recorded since the last call, in order."""
+    @property
+    def new_memory_data_addrs(self) -> list[int]:
+        """The list that receives the addresses of the memory data that the scan records, in order."""
 
     def stats(self) -> dict[str, int]:
         """Counters of Rust-processed jobs and of escapes and callbacks by reason."""
