@@ -59,7 +59,7 @@ pub enum InfoValue {
 }
 
 impl InfoValue {
-    fn from_py(obj: &Bound<'_, PyAny>) -> Self {
+    pub(crate) fn from_py(obj: &Bound<'_, PyAny>) -> Self {
         if let Ok(b) = obj.cast::<PyBool>() {
             return InfoValue::Bool(b.is_true());
         }

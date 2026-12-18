@@ -60,7 +60,7 @@ fn read_varint(data: &[u8], pos: &mut usize) -> Result<u64, RecordError> {
     Err(RecordError::BadVarint)
 }
 
-fn write_varint(out: &mut Vec<u8>, mut value: u64) {
+pub(crate) fn write_varint(out: &mut Vec<u8>, mut value: u64) {
     while value >= 0x80 {
         out.push(value as u8 | 0x80);
         value >>= 7;

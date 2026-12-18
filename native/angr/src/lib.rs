@@ -14,6 +14,7 @@ pub mod fact_collector;
 pub mod function_core;
 pub mod function_graph;
 pub mod function_record;
+pub mod function_record_encode;
 pub mod fuzzer;
 pub mod graph_utils;
 pub mod icicle;
