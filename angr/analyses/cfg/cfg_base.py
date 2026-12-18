@@ -51,7 +51,7 @@ from angr.knowledge_plugins.functions.soot_function import SootFunction
 from angr.procedures.procedure_dict import SIM_PROCEDURES
 from angr.procedures.stubs.UnresolvableJumpTarget import UnresolvableJumpTarget
 from angr.rustylib.cfg_funcs import FunctionsBuilder
-from angr.rustylib.function_graph import NodeKind, SiteKind  # pylint:disable=import-error,no-name-in-module
+from angr.rustylib.function_graph import FunctionGraph, NodeKind, SiteKind  # pylint:disable=import-error,no-name-in-module
 from angr.utils.constants import DEFAULT_STATEMENT
 from angr.utils.orderedset import OrderedSet
 from angr.utils.vex import block_branch_ins_addr, block_is_single_instruction
@@ -1795,13 +1795,40 @@ class CFGBase(Analysis):
         cache_limit = fm.cache_limit
         chunk_size = max(1, len(single_block_funcs) if cache_limit is None else cache_limit // 4)
         for start in range(0, len(single_block_funcs), chunk_size):
+            chunk = single_block_funcs[start : start + chunk_size]
+            if self._mark_function_alignments_from_graphs(chunk):
+                continue
             candidates = []
-            for func_addr in single_block_funcs[start : start + chunk_size]:
+            for func_addr in chunk:
                 func = fm.get_by_addr(func_addr)
                 if func.is_simprocedure or func.is_syscall or func.is_plt:
                     continue
                 candidates.append(func_addr)
             self._mark_function_alignments_in(candidates)
+
+    def _mark_function_alignments_from_graphs(self, func_addrs: list[int]) -> bool:
+        """
+        Mark the alignments among the given single-block functions without loading spilled functions.
+
+        :return: True if the functions were checked. False if all of them must be checked in Python.
+        """
+        if self._alignment_verdicts([]) is None:
+            return False
+        fm = self.kb.functions
+        candidates = []
+        graphs = []
+        for func_addr, (graph, special) in zip(func_addrs, fm.read_graphs(func_addrs), strict=True):
+            if not special:
+                candidates.append(func_addr)
+                graphs.append(graph)
+        verdicts = self._alignment_verdicts_from_graphs(graphs)
+        if verdicts is None:
+            return False
+        fm.mark_alignments([func_addr for func_addr, verdict in zip(candidates, verdicts, strict=True) if verdict])
+        undecided = [func_addr for func_addr, verdict in zip(candidates, verdicts, strict=True) if verdict is None]
+        if undecided:
+            self._mark_function_alignments_in(undecided)
+        return True
 
     def _mark_function_alignments_in(self, candidates: list[int]) -> None:
         """
@@ -1837,6 +1864,12 @@ class CFGBase(Analysis):
         """
         For each single-block function in func_addrs: True if mark_function_alignments() marks it as an alignment,
         False if it does not, None if it must be checked in Python. None to check all of them in Python.
+        """
+        return None
+
+    def _alignment_verdicts_from_graphs(self, graphs: list[FunctionGraph]) -> list[bool | None] | None:  # pylint:disable=unused-argument
+        """
+        _alignment_verdicts() for single-block functions with the given graphs.
         """
         return None
 

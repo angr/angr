@@ -70,7 +70,7 @@ from angr.rustylib.cfg_normalize import normalize_cfg_graph
 from angr.rustylib.cfg_post import OverlapScan, release_freed_heap, x86_alignment_verdicts
 from angr.rustylib.cfg_returning import ReturningAnalyzer
 from angr.rustylib.cfg_scan import LinearSweepState, func_addrs_from_prologues
-from angr.rustylib.function_graph import NodeKind
+from angr.rustylib.function_graph import FunctionGraph, NodeKind
 from angr.rustylib.vexlift import LiftSummary, VexLifter, deregister_all_readonly_regions, register_readonly_region
 from angr.simos import SimOS, SimUserland, SimWindows
 from angr.utils.constants import DEFAULT_STATEMENT
@@ -5353,6 +5353,10 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         return True
 
     def _alignment_verdicts(self, func_addrs: list[int]) -> list[bool | None] | None:
+        fm = self.kb.functions
+        return self._alignment_verdicts_from_graphs([fm.get_by_addr(a)._graph for a in func_addrs])
+
+    def _alignment_verdicts_from_graphs(self, graphs: list[FunctionGraph]) -> list[bool | None] | None:
         arch = self.project.arch
         if (
             arch.name not in ("X86", "AMD64")
@@ -5362,13 +5366,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             or type(self)._is_noop_insn is not CFGBase._is_noop_insn
         ):
             return None
-        fm = self.kb.functions
-        return x86_alignment_verdicts(
-            self._loader_snapshot,
-            self.graph._graph,
-            [fm.get_by_addr(a)._graph for a in func_addrs],
-            arch.name == "AMD64",
-        )
+        return x86_alignment_verdicts(self._loader_snapshot, self.graph._graph, graphs, arch.name == "AMD64")
 
     def _make_functions_methods_unchanged(self) -> bool:
         """

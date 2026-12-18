@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import collections.abc
+import contextlib
 import logging
 import os
 import re
@@ -22,6 +23,7 @@ from angr.codenode import BlockNode, CodeNode, FuncNode, HookNode, SyscallNode
 from angr.errors import SimEngineError
 from angr.knowledge_plugins.plugin import KnowledgeBasePlugin
 from angr.protos import function_pb2
+from angr.rustylib import function_record
 from angr.rustylib.function_graph import FunctionGraph, NodeKind
 from angr.rustylib.recovery_functions import CallGraph as NativeCallGraph  # pylint:disable=import-error
 from angr.utils.smart_cache import SmartLRUCache
@@ -513,6 +515,83 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
                     value, self._backref, self._backref._kb._project if self._backref is not None else None
                 )
         raise KeyError(addr)
+
+    def read_graphs(self, addrs: list[K]) -> list[tuple[FunctionGraph, bool]]:
+        """
+        For each function, get its graph and whether the function is a SimProcedure, a syscall or a PLT stub. A
+        spilled function is read from LMDB without being loaded into the cache, and the LRU order is left alone.
+        """
+        out: list[tuple[FunctionGraph, bool] | None] = []
+        with self._db_load_lock, contextlib.ExitStack() as stack:
+            txn = None if self._funcsdb is None else stack.enter_context(self.rtdb.begin_txn(self._funcsdb))
+            for addr in addrs:
+                func = self.data.get(addr)
+                if func is not None:
+                    out.append((func._graph, func.is_simprocedure or func.is_syscall or func.is_plt))
+                    continue
+                value = txn.get(str(addr).encode("utf-8")) if txn is not None and addr in self._spilled_keys else None
+                if value is None:
+                    out.append(None)
+                    continue
+                cmsg = function_pb2.Function()  # type: ignore  # pylint:disable=no-member
+                cmsg.ParseFromString(value)
+                if not cmsg.graph_blob:
+                    out.append(None)
+                    continue
+                special = cmsg.is_simprocedure or cmsg.is_syscall or cmsg.is_plt
+                out.append((FunctionGraph.from_bytes(cmsg.graph_blob), special))
+        graphs = []
+        for addr, entry in zip(addrs, out, strict=True):
+            if entry is None:
+                func = self[addr]
+                entry = func._graph, func.is_simprocedure or func.is_syscall or func.is_plt
+            graphs.append(entry)
+        return graphs
+
+    # The number of the `alignment` field of Function in function.proto.
+    # We use this number to set the field in a stored function without parsing the function.
+    # Remember to update this number if the number of the `alignment` field changes.
+    _ALIGNMENT_FIELD = 14
+
+    def mark_alignments(self, addrs: list[K]) -> None:
+        """
+        Set `is_alignment` of each function to True. The record of a spilled function is updated in LMDB, and the
+        function is not loaded.
+        """
+        spilled = []
+        for addr in addrs:
+            func = self.data.get(addr)
+            if func is not None:
+                func.is_alignment = True
+            elif addr in self._spilled_keys and self._funcsdb is not None:
+                spilled.append(addr)
+            else:
+                self[addr].is_alignment = True
+        if not spilled:
+            return
+        while True:
+            missing = []
+            try:
+                with self._db_store_lock, self.rtdb.begin_txn(self._funcsdb, write=True) as txn:
+                    for addr in spilled:
+                        key = str(addr).encode("utf-8")
+                        value = txn.get(key)
+                        if value is None:
+                            missing.append(addr)
+                        else:
+                            txn.put(key, function_record.set_bool(value, self._ALIGNMENT_FIELD, True))
+                break
+            except lmdb.MapFullError:
+                if not self.rtdb.increase_lmdb_map_size():
+                    raise
+        for addr in spilled:
+            if addr in missing:
+                self[addr].is_alignment = True
+                continue
+            if addr in self._meta_func_cache:
+                del self._meta_func_cache[addr]
+            if self._backref is not None:
+                self._backref.set_function_flag(addr, FLAG_ALIGNMENT, True)
 
     def keys(self) -> list[K]:  # type: ignore[override]
         return self._index.addrs()
@@ -1472,6 +1551,32 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
 
     def get_by_addr(self, addr, meta_only: bool = False) -> Function:
         return self._function_map.get(addr, meta_only=meta_only)
+
+    def read_graphs(self, addrs: list[K]) -> list[tuple[FunctionGraph, bool]]:
+        """
+        For each function, get its graph and whether the function is a SimProcedure, a syscall or a PLT stub. Spilled
+        functions are not loaded into the cache.
+        """
+        fmap = self._function_map
+        if isinstance(fmap, SpillingFunctionDict):
+            return fmap.read_graphs(addrs)
+        out = []
+        for addr in addrs:
+            func = fmap[addr]
+            out.append((func._graph, func.is_simprocedure or func.is_syscall or func.is_plt))
+        return out
+
+    def mark_alignments(self, addrs: list[K]) -> None:
+        """
+        Set `is_alignment` of each function to True. Spilled functions are not loaded into the cache.
+        """
+        addrs = [addr for addr in addrs if not self.is_alignment_cached(addr)]
+        fmap = self._function_map
+        if isinstance(fmap, SpillingFunctionDict):
+            fmap.mark_alignments(addrs)
+            return
+        for addr in addrs:
+            fmap[addr].is_alignment = True
 
     def get_by_name(self, name: str, check_previous_names: bool = False) -> Generator[Function]:
         for addr in self._index.addrs_by_name(name, check_previous_names):

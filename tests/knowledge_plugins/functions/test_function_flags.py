@@ -74,6 +74,35 @@ class TestFunctionFlags(unittest.TestCase):
         assert fm.get_func_demangled_name(ALIGNMENT) == "plain_name"
         assert fm.get_func_demangled_name(0x12345) is None
 
+    def test_mark_alignments_of_spilled_function(self):
+        proj = angr.Project(self.bin_path, auto_load_libs=False)
+        proj.analyses.CFGFast(normalize=True)
+        fm = proj.kb.functions
+        main = fm["main"].addr
+        authenticate = fm["authenticate"].addr
+        expected = fm[main].serialize_to_cmessage()
+        assert not expected.alignment
+        expected.alignment = True
+
+        fm.cache_limit = 2
+        function_map = fm._function_map
+        assert isinstance(function_map, SpillingFunctionDict)
+        function_map.evict_all_cached()
+        _ = fm[authenticate]
+        fm.mark_alignments([main, authenticate])
+        # the spilled function is updated in LMDB
+        assert not function_map.is_cached(main)
+        assert fm.is_alignment_cached(main)
+        assert fm[authenticate].is_alignment
+        # the stored function is what angr serializes for the function with the flag set
+        with function_map.rtdb.begin_txn(function_map._funcsdb) as txn:
+            stored = bytes(txn.get(str(main).encode("utf-8")))
+        assert stored == expected.SerializeToString()
+        func = fm[main]
+        assert func.is_alignment
+        assert not func.dirty
+        assert func.serialize() == stored
+
 
 if __name__ == "__main__":
     unittest.main()
