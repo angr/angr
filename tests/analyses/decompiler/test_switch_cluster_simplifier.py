@@ -11,12 +11,13 @@ from collections import OrderedDict
 
 from angr.ailment import Manager
 from angr.ailment.block import Block
-from angr.ailment.expression import Const
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Register
 from angr.ailment.statement import Jump
 from angr.analyses.decompiler.region_simplifiers.switch_cluster_simplifier import (
     CmpOp,
     ConditionalRegion,
     SwitchCaseRegion,
+    simplify_lowered_switches_core,
     simplify_switch_clusters,
 )
 from angr.analyses.decompiler.structurer_nodes import ConditionNode, SequenceNode, SwitchCaseNode
@@ -93,6 +94,45 @@ class TestSwitchClusterSimplifier(unittest.TestCase):
         # the accumulator. CASIntrinsics used to skip that shape, and the surviving CAS statement aborted codegen.
         assert "atomic_compare_exchange" in text
         assert "CAS(" not in text
+
+    def _lowered_switch_on(self, with_case_0):
+        """
+        `if (v != 0) { if (v == 1) {case_1} else {default_} }`, with an outer else branch `case_0` if asked for.
+        """
+        m = Manager()
+
+        def block(addr, target):
+            return Block(addr, 1, statements=[Jump(m.next_atom(), Const(m.next_atom(), target, 64))])
+
+        def cmp(op, value):
+            return BinaryOp(
+                m.next_atom(), op, [Register(m.next_atom(), 16, 32), Const(m.next_atom(), value, 32)], False, bits=1
+            )
+
+        case_1, default_ = block(0x120, 0x1000), block(0x130, 0x1000)
+        case_0 = block(0x140, 0x1000) if with_case_0 else None
+        inner = ConditionNode(0x110, None, cmp(BinaryOpKind.CmpEQ, 1), case_1, false_node=default_)
+        outer = ConditionNode(0x100, None, cmp(BinaryOpKind.CmpNE, 0), inner, false_node=case_0)
+        region = SequenceNode(0x100, nodes=[outer])
+        condnodes = [
+            ConditionalRegion("v", CmpOp.NE, 0, outer, parent=region),
+            ConditionalRegion("v", CmpOp.EQ, 1, inner, parent=outer),
+        ]
+        return m, region, outer, condnodes
+
+    def test_lowered_switch_keeps_values_that_fall_through(self):
+        # v == 0 takes the missing else branch and runs nothing. A switch on v would send it to the default node.
+        m, region, outer, condnodes = self._lowered_switch_on(False)
+        assert not simplify_lowered_switches_core(region, "v", condnodes, None, m)
+        assert region.nodes == [outer]
+
+    def test_lowered_switch_with_every_branch_present(self):
+        m, region, _, condnodes = self._lowered_switch_on(True)
+        assert simplify_lowered_switches_core(region, "v", condnodes, None, m)
+        switch = region.nodes[0]
+        assert isinstance(switch, SwitchCaseNode)
+        assert sorted(switch.cases) == [0, 1]
+        assert switch.default_node is not None and switch.default_node.addr == 0x130
 
 
 if __name__ == "__main__":
