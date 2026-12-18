@@ -103,6 +103,37 @@ class TestConvertRendering(unittest.TestCase):
         assert self._render(32, 8) == "(char)4660"
         assert self._render(32, 16) == "(unsigned short)4660"
 
+    def test_signed_and_unsigned_short_loads(self):
+        # rust_eh_personality reads three offsets using either zero or sign extension.
+        path = os.path.join(test_location, "x86_64", "rust", "fmt_arguments", "fmtdemo-1.98.1")
+        proj, cfg = load_project_with_scoped_cfg(
+            path, 0x420390, expand_call_tree=False, project_kwargs={"auto_load_libs": False}
+        )
+        dec = proj.analyses.Decompiler(cfg.functions[0x420390], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        text = dec.codegen.text
+        assert re.search(r"case 2:(?:\s+\w+ = \(unsigned short\)\*\(short \*\)[^;]+;){3}", text)
+        assert re.search(r"case 10:(?:\s+\w+ = \*\(short \*\)[^;]+;){3}", text)
+
+    def test_negative_index_offset_requires_integer_promotion(self):
+        gen = self.codegen
+        elem = SimTypeInt().with_arch(gen.project.arch)
+        ptr = CVariable(SimRegisterVariable(0, 8, name="p"), variable_type=SimTypePointer(elem), codegen=gen)
+
+        def read(ty, offset):
+            index = CVariable(SimRegisterVariable(8, ty.size // 8, name="i"), variable_type=ty, codegen=gen)
+            scaled = CBinaryOp("Mul", index, CConstant(4, elem, codegen=gen), codegen=gen)
+            addr = CBinaryOp("Add", ptr, scaled, codegen=gen)
+            addr = CBinaryOp("Sub", addr, CConstant(offset, elem, codegen=gen), codegen=gen)
+            return gen._access(addr, elem, False).c_repr()
+
+        byte = SimTypeChar(signed=False).with_arch(gen.project.arch)
+        assert read(byte, 4) == "p[i - 1]"
+        assert "p[" not in read(byte, 1)
+        assert "p[" not in read(byte, 1 << 33)
+        assert "p[" not in read(SimTypeInt(signed=False).with_arch(gen.project.arch), 4)
+
     def test_zero_extended_byte_in_comparison(self):
         load = Expr.Load(0, Expr.Const(1, 0x601080, 64), 1, "Iend_LE")
         extended = Expr.Convert(2, 8, 32, False, load)
