@@ -1331,7 +1331,8 @@ class CallingConventionAnalysis(Analysis):
     ) -> set[SimRegArg | SimStackArg]:
         """
         Normalize FP sub-registers (``xmm0lq`` -> ``xmm0``, ``s0`` -> ``d0``) so they match FP_ARG_REGS, and on
-        AMD64/X86 expand GPR sub-registers (``edi`` -> ``rdi``).
+        AMD64/X86/AArch64 expand GPR sub-registers (``edi`` -> ``rdi``, ``w0`` -> ``x0``), which ``SimCC._match``
+        would otherwise drop as registers that pass no argument.
 
         On S390X with ``for_matching``, also expand GPR sub-registers (``r2_32`` -> ``r2``) and move stack args that
         sit in the low half of a big-endian 8-byte slot (``[0xa4]``) to the slot (``[0xa0]``), which is what
@@ -1355,7 +1356,9 @@ class CallingConventionAnalysis(Analysis):
                         if arg not in new_input_args:
                             new_input_args.add(arg)
                         continue
-                elif a.size < self.project.arch.bytes and self.project.arch.name != "AARCH64":
+                elif a.size < self.project.arch.bytes:
+                    # On AArch64 the lifter reads all of x0 even for a 32-bit operation, so w0 is read only through
+                    # the footprint of a callee's 32-bit argument, such as the fd a syscall wrapper passes on.
                     full_reg_offset, full_reg_size = get_reg_offset_base_and_size(
                         reg_offset, self.project.arch, size=reg_size
                     )
