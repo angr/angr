@@ -3,6 +3,7 @@ from typing import Any
 
 from .cfg_graph import CfgGraph
 from .cfg_scan import LoaderSnapshot
+from .function_core import FunctionCore, FunctionIndex
 from .function_graph import FunctionGraph, NodeKind
 from .recovery_functions import CallGraph, RecoveryFunctions
 
@@ -73,6 +74,46 @@ class FunctionsBuilder:
         Move the next ``count`` new functions out of the builder, in creation order: (addr, graph, is_syscall,
         is_simprocedure, is_plt or None, returning, last info copy or None). The list is empty when all are taken.
         The builder cannot traverse or map blocks after the first call.
+        """
+
+    def take_records(
+        self,
+        count: int,
+        index: FunctionIndex,
+        labels: dict[int, str],
+        x87_funcs: dict[int, bool],
+        prenormalize: bool,
+        binary_name_of: Callable[[int], str | None],
+        is_plt_of: Callable[[int], bool],
+    ) -> (
+        tuple[
+            list[tuple[bytes, bytes]],
+            list[int],
+            list[tuple[int, FunctionGraph, bool, bool, bool | None, bool | None, dict[str, Any] | None]],
+            list[int],
+            list[int],
+        ]
+        | None
+    ):
+        """
+        Like take_functions(), but the functions that are not hooked, not syscalls, and only have bool, int and str
+        info values are returned as serialized records: (records as (LMDB key, serialized function), their addresses,
+        the other functions as take_functions() returns them, the addresses of the records that are normalized, the
+        addresses of the records that are PLT stubs). None when all are taken.
+
+        The first call indexes the key functions of all info copies in ``index``. ``labels`` is ``dict(kb.labels)``
+        and ``x87_funcs`` the dict of update_node_functions(). With ``prenormalize``, a record without blocks sharing
+        an end address is stored as normalized. ``binary_name_of`` and ``is_plt_of`` are
+        FunctionManager.get_binary_name_cached and FunctionManager.is_plt_cached.
+
+        register_records() must be called before the next call.
+        """
+
+    def register_records(self, index: FunctionIndex, others: list[FunctionCore]) -> None:
+        """
+        Register the functions of the last take_records() call in ``index``, in creation order, as
+        FunctionManager._function_added() does. The addresses of the records are also added to the index.
+        ``others`` are the Function objects of the functions that were not returned as records.
         """
 
     def take_callgraph(self) -> CallGraph:

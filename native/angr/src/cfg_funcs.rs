@@ -14,14 +14,16 @@ use fixedbitset::FixedBitSet;
 use indexmap::IndexMap;
 use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PySet};
+use pyo3::types::{PyBytes, PyDict, PySet, PyString};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::cfg_graph::{
     CfgGraph, EdgeRec, FLAG_SYSCALL, FLAG_THUMB, node_id, split_id, uses_x87_stack_of,
 };
 use crate::cfg_scan::LoaderSnapshot;
+use crate::function_core::{FunctionCore, FunctionIndex};
 use crate::function_graph::{FunctionGraph, NodeKind};
+use crate::function_record_encode::{PlainFunction, encode, put_info_json};
 use crate::recovery_functions::{
     CG_CALL, CG_EXCEPTION, CG_FAKERET, CG_TRANSITION, CallGraph, InfoValue, NodeSpec,
     RecoveryFunctions, X87_INFO_KEY,
@@ -215,7 +217,50 @@ pub struct FunctionsBuilder {
     skip_unmapped_addrs: bool,
     jk_cache: Vec<Option<Jk>>,
     tail_calls: Vec<u64>,
+    /// the functions that `take_records` moved out and `register_records` has not registered, in creation order
+    pending: Vec<PendingFunction>,
 }
+
+/// What the function index records of a function that `take_records` stored as a record.
+struct RecordMeta {
+    name: String,
+    returning: Option<bool>,
+    block_count: usize,
+    size: u64,
+    cyclomatic_complexity: i64,
+}
+
+struct PendingFunction {
+    addr: u64,
+    /// None for a function that Python creates as an object
+    record: Option<RecordMeta>,
+}
+
+/// `(addr, graph, is_syscall, is_simprocedure, is_plt or None, returning, last info copy or None)`
+type TakenFunction<'py> = (
+    u64,
+    Py<FunctionGraph>,
+    bool,
+    bool,
+    Option<bool>,
+    Option<bool>,
+    Option<Bound<'py, PyDict>>,
+);
+
+/// `(records as (LMDB key, serialized function), their addresses, the other functions, the addresses of the
+/// records that are normalized, the addresses of the records that are PLT stubs)`
+type TakenRecords<'py> = (
+    Vec<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)>,
+    Vec<u64>,
+    Vec<TakenFunction<'py>>,
+    Vec<u64>,
+    Vec<u64>,
+);
+
+/// The FLAG_* bits of `FunctionIndex`.
+const INDEX_FLAG_SYSCALL: u8 = 1;
+const INDEX_FLAG_SIMPROCEDURE: u8 = 2;
+const INDEX_FLAG_ALIGNMENT: u8 = 4;
 
 /// `CFGBase._to_snippet(addr=..., size=..., thumb=..., base_state=...)`
 const SNIP_CFG: u8 = 0;
@@ -994,6 +1039,7 @@ impl FunctionsBuilder {
             skip_unmapped_addrs,
             jk_cache: Vec::new(),
             tail_calls: Vec::new(),
+            pending: Vec::new(),
         })
     }
 
@@ -1210,22 +1256,11 @@ impl FunctionsBuilder {
     /// `[(addr, graph, is_syscall, is_simprocedure, is_plt or None, returning, last info copy or None)]`. The list
     /// is empty when all are taken. The first call frees the block-to-function map and the traversed nodes, so the
     /// builder cannot traverse or map blocks after it.
-    #[expect(clippy::type_complexity)]
     fn take_functions<'py>(
         &mut self,
         py: Python<'py>,
         count: usize,
-    ) -> PyResult<
-        Vec<(
-            u64,
-            Py<FunctionGraph>,
-            bool,
-            bool,
-            Option<bool>,
-            Option<bool>,
-            Option<Bound<'py, PyDict>>,
-        )>,
-    > {
+    ) -> PyResult<Vec<TakenFunction<'py>>> {
         if self.taken == 0 {
             self.b2f = BlockFuncs::default();
             self.traversed = NodeSet::default();
@@ -1256,6 +1291,241 @@ impl FunctionsBuilder {
         }
         self.taken = end;
         Ok(funcs)
+    }
+
+    /// Like `take_functions`, but the plain functions are returned as serialized records: the functions that are not
+    /// hooked, not syscalls, and whose `info` only has bool, int and str values. None when all are taken.
+    ///
+    /// The first call indexes the key functions of all `info` copies in `index`. `labels` is `dict(kb.labels)`,
+    /// `x87_funcs` the dict of `update_node_functions`, `prenormalize` whether a function without blocks sharing an
+    /// end address is stored as normalized, and `binary_name_of` and `is_plt_of` are
+    /// `FunctionManager.get_binary_name_cached` and `FunctionManager.is_plt_cached`.
+    ///
+    /// `register_records` must be called before the next call.
+    #[expect(clippy::too_many_arguments)]
+    fn take_records<'py>(
+        &mut self,
+        py: Python<'py>,
+        count: usize,
+        index: &Bound<'py, FunctionIndex>,
+        labels: &Bound<'py, PyDict>,
+        x87_funcs: &Bound<'py, PyDict>,
+        prenormalize: bool,
+        binary_name_of: &Bound<'py, PyAny>,
+        is_plt_of: &Bound<'py, PyAny>,
+    ) -> PyResult<Option<TakenRecords<'py>>> {
+        if !self.pending.is_empty() {
+            return Err(PyRuntimeError::new_err("register_records() was not called"));
+        }
+        if self.taken == 0 {
+            // frees the traversal tables and finds the last info copy of each function
+            self.take_functions(py, 0)?;
+            // a later copy replaces the info, and the key functions of every copy are indexed
+            let mut index = index.borrow_mut();
+            for (addr, info) in &self.info_events {
+                for (key, value) in info {
+                    if let Some(func_type) = key.strip_prefix("is_")
+                        && matches!(value, InfoValue::Bool(true))
+                    {
+                        index.add_key_func(func_type, *addr);
+                    }
+                }
+            }
+        }
+        if self.taken == self.order.len() {
+            return Ok(None);
+        }
+        let end = self.order.len().min(self.taken + count);
+        let mut items = Vec::with_capacity(end - self.taken);
+        let mut addrs = Vec::with_capacity(end - self.taken);
+        let mut others = Vec::new();
+        let mut normalized_addrs = Vec::new();
+        let mut plt_addrs = Vec::new();
+        let mut info_json = Vec::new();
+        let mut record = Vec::new();
+        for i in self.taken..end {
+            let addr = self.order[i];
+            let r = self
+                .store
+                .bind(py)
+                .borrow_mut()
+                .funcs
+                .remove(&addr)
+                .ok_or_else(|| {
+                    PyValueError::new_err(format!("function {addr:#x} is not in the builder"))
+                })?;
+            let is_syscall_addr = self.is_syscall_addr(py, addr)?;
+            let info = self
+                .info_last
+                .get(&addr)
+                .map(|&i| &self.info_events[i as usize].1);
+            let x87 = match x87_funcs.get_item(addr)? {
+                Some(v) => Some(v.extract::<bool>()?),
+                None => None,
+            };
+            let x87_value = x87.map(InfoValue::Bool);
+            // None for a label that is not a str: Python decides the name of the function
+            let label = match labels.get_item(addr)? {
+                None => Some(None),
+                Some(v) if v.is_none() => Some(None),
+                Some(v) => match v.cast_exact::<PyString>() {
+                    Ok(s) => s.to_str().ok().map(|s| Some(s.to_owned())),
+                    Err(_) => None,
+                },
+            };
+            info_json.clear();
+            let plain = !r.is_syscall
+                && !r.is_simprocedure
+                && label.is_some()
+                && !self.hooks.contains_key(&addr)
+                && !is_syscall_addr
+                && !info.is_some_and(|info| info.iter().any(|(k, _)| **k == *X87_INFO_KEY))
+                && put_info_json(
+                    &mut info_json,
+                    info.into_iter()
+                        .flatten()
+                        .map(|(k, v)| (&**k, v))
+                        .chain(x87_value.as_ref().map(|v| (X87_INFO_KEY, v))),
+                );
+            let Some(label) = label.filter(|_| plain) else {
+                others.push((
+                    addr,
+                    r.graph,
+                    r.is_syscall,
+                    r.is_simprocedure,
+                    self.is_plt.get(&addr).copied(),
+                    r.returning,
+                    match info {
+                        Some(info) => Some(Self::info_dict(py, info)?),
+                        None => None,
+                    },
+                ));
+                self.pending.push(PendingFunction { addr, record: None });
+                continue;
+            };
+            let is_plt = match self.is_plt.get(&addr) {
+                Some(&v) => v,
+                None => {
+                    let cached = index.borrow().plt_cached(addr);
+                    match cached {
+                        Some(v) => v,
+                        None => is_plt_of.call1((addr,))?.extract()?,
+                    }
+                }
+            };
+            let binary_name = {
+                let cached = match index.borrow().binary_name_cached(addr) {
+                    (true, name) => Some(name.map(str::to_owned)),
+                    (false, _) => None,
+                };
+                match cached {
+                    Some(name) => name,
+                    None => binary_name_of.call1((addr,))?.extract::<Option<String>>()?,
+                }
+            };
+            let is_default_name = label.is_none();
+            let name = label.unwrap_or_else(|| format!("sub_{addr:x}"));
+            let graph = r.graph.bind(py).borrow();
+            let normalized =
+                prenormalize && graph.get_startpoint().is_some() && !graph.has_same_end_blocks();
+            let graph_blob = graph.encode()?;
+            record.clear();
+            encode(
+                &PlainFunction {
+                    ea: addr,
+                    name: &name,
+                    is_default_name,
+                    is_plt,
+                    returning: r.returning,
+                    binary_name: binary_name.as_deref(),
+                    normalized,
+                    info_json: &info_json,
+                    graph_blob: &graph_blob,
+                },
+                &mut record,
+            );
+            items.push((
+                PyBytes::new(py, addr.to_string().as_bytes()),
+                PyBytes::new(py, &record),
+            ));
+            addrs.push(addr);
+            if normalized {
+                normalized_addrs.push(addr);
+            }
+            if is_plt {
+                plt_addrs.push(addr);
+            }
+            self.pending.push(PendingFunction {
+                addr,
+                record: Some(RecordMeta {
+                    name,
+                    returning: r.returning,
+                    block_count: graph.local_count(),
+                    size: graph.local_size(),
+                    cyclomatic_complexity: graph.cyclomatic_complexity(),
+                }),
+            });
+        }
+        self.taken = end;
+        Ok(Some((items, addrs, others, normalized_addrs, plt_addrs)))
+    }
+
+    /// Registers the functions of the last `take_records` call in `index`, in creation order, as
+    /// `FunctionManager._function_added` does. The addresses of the records are also added to the index.
+    /// `others` are the `Function` objects of the functions that were not returned as records, in the order
+    /// `take_records` returned them.
+    fn register_records(
+        &mut self,
+        py: Python<'_>,
+        index: &Bound<'_, FunctionIndex>,
+        others: Vec<PyRef<'_, FunctionCore>>,
+    ) -> PyResult<()> {
+        let mut index = index.borrow_mut();
+        let mut others = others.into_iter();
+        for p in self.pending.drain(..) {
+            let Some(meta) = p.record else {
+                let func = others.next().filter(|f| f.addr == p.addr).ok_or_else(|| {
+                    PyValueError::new_err(format!("function {:#x} is expected", p.addr))
+                })?;
+                let block_count = match &func.graph {
+                    Some(g) => g.bind(py).borrow().local_count(),
+                    None => 0,
+                };
+                let flags = if func.is_syscall {
+                    INDEX_FLAG_SYSCALL
+                } else {
+                    0
+                } | if func.is_simprocedure {
+                    INDEX_FLAG_SIMPROCEDURE
+                } else {
+                    0
+                } | if func.is_alignment {
+                    INDEX_FLAG_ALIGNMENT
+                } else {
+                    0
+                };
+                index.function_added(
+                    p.addr,
+                    func.returning,
+                    block_count,
+                    func.from_signature.clone(),
+                    &func.name,
+                    flags,
+                );
+                continue;
+            };
+            index.function_added(
+                p.addr,
+                meta.returning,
+                meta.block_count,
+                None,
+                &meta.name,
+                0,
+            );
+            index.set_size_info(p.addr, meta.size, meta.cyclomatic_complexity);
+            index.add(p.addr);
+        }
+        Ok(())
     }
 
     /// Gives up the callgraph of the new functions.
