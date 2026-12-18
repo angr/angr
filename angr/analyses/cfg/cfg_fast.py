@@ -56,6 +56,8 @@ from angr.procedures.stubs.UnresolvableJumpTarget import UnresolvableJumpTarget
 from angr.rustylib import SegmentList
 from angr.rustylib.cfb import CfbStore
 from angr.rustylib.cfg_block import (
+    RUN_DEFERRED_IJR_STAGE,
+    RUN_EH_PARSE_STAGE,
     RUN_FRONT_JOB,
     RUN_IJR_STAGE,
     RUN_QUEUE_EMPTY,
@@ -1143,7 +1145,25 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 "_snippet_spec",
             )
         ):
-            self._block_scanner.set_queue_empty(self._returning_analyzer, self._completed_filter)
+            seed_stage = None
+            if self._base_state is None and self._methods_unchanged(
+                "_queue_empty_eh_parse_stage",
+                "_queue_empty_deferred_ijr_stage",
+                "_tidy_new_memory_data",
+                "_force_scan_arm_addr",
+                "_register_analysis_job",
+                "_has_queued_jobs",
+                "_next_code_addr",
+                "_next_code_addr_smart",
+                "_apply_memory_data_requests",
+            ):
+                seed_stage = (
+                    self._use_eh_frame,
+                    self._use_function_prologues,
+                    self._force_complete_scan,
+                    self._force_smart_scan,
+                )
+            self._block_scanner.set_queue_empty(self._returning_analyzer, self._completed_filter, seed_stage)
 
     def _methods_unchanged(self, *names: str) -> bool:
         """
@@ -1576,13 +1596,20 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 # continue; under low_priority it also returns after a time budget so that other threads get the GIL
                 budget = RUST_SCAN_BUDGET_NS if self._low_priority else None
                 code = runner.run(self, budget, self._queue_empty_in_rust())
-                while code == RUN_IJR_STAGE:
-                    code = RUN_SLICE_END if self._queue_empty_ijr_stage() else runner.run(self, budget, True, True)
+                while code in (RUN_IJR_STAGE, RUN_EH_PARSE_STAGE):
+                    # the Rust scan continues behind the stage that Python ran when the stage queued no job
+                    if code == RUN_IJR_STAGE:
+                        queued = self._queue_empty_ijr_stage()
+                    else:
+                        queued = self._queue_empty_eh_parse_stage()
+                    code = RUN_SLICE_END if queued else runner.run(self, budget, True, code)
                 if code != RUN_FRONT_JOB:
                     if code == RUN_QUEUE_EMPTY:
                         self._job_queue_empty()
                     elif code == RUN_SEED_STAGE:
                         self._queue_empty_seed_stage()
+                    elif code == RUN_DEFERRED_IJR_STAGE:
+                        self._queue_empty_deferred_ijr_stage()
                     if code != RUN_SLICE_END and not scan.queue_len():
                         break
                     if self._low_priority:
@@ -2379,22 +2406,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 self._insert_job(job)
                 return
 
-        if self._use_eh_frame:
-            jobs = self._parse_eh_prolog3_arg()
-            if jobs:
-                for job in jobs:
-                    self._insert_job(job)
-                    self._register_analysis_job(job.func_addr, job)
-                return
-
-            jobs = self._parse_cxx_frame_handler3_data()
-            if jobs:
-                for job in jobs:
-                    self._insert_job(job)
-                    self._register_analysis_job(job.func_addr, job)
-                return
-
-            self._parse_seh_prolog4_scopetables()
+        if self._queue_empty_eh_parse_stage():
+            return
 
         if self._use_eh_frame and self._remaining_eh_frame_addrs:
             while self._remaining_eh_frame_addrs:
@@ -2420,18 +2433,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 return
 
         if self._force_complete_scan or self._force_smart_scan:
-            self._drain_new_memory_data_addrs()
-            if self._new_memory_data_addrs:
-                new_mem_data_addrs = set()
-                self.model.tidy_data_references(
-                    memory_data_addrs=list(self._new_memory_data_addrs),
-                    seg_list=self._seg_list,
-                    fill_gaps=False,
-                    new_mem_data_addrs=new_mem_data_addrs,
-                    snapshot=self._loader_snapshot,
-                )
-                self.reset_memory_data_addrs()
-                self._new_memory_data_addrs |= new_mem_data_addrs
+            self._tidy_new_memory_data()
 
             addr = self._next_code_addr_smart() if self._force_smart_scan else self._next_code_addr()
 
@@ -2451,10 +2453,55 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 self._insert_job(job)
                 self._register_analysis_job(addr, job)
 
-        if self._deferred_indirect_jumps and not self._has_queued_jobs():
-            # Nothing else is left to traverse, so the data references that bound unbounded jump tables are as
-            # complete as they will get. Resolve the jump tables that were postponed for that reason.
-            self._resolve_deferred_indirect_jumps()
+        self._queue_empty_deferred_ijr_stage()
+
+    def _queue_empty_eh_parse_stage(self) -> bool:
+        """
+        Parse the exception handling data of X86 binaries that the callers of the known prologue functions refer to.
+
+        :return: True if a job was queued. False otherwise.
+        """
+        if not self._use_eh_frame:
+            return False
+
+        jobs = self._parse_eh_prolog3_arg()
+        if jobs:
+            for job in jobs:
+                self._insert_job(job)
+                self._register_analysis_job(job.func_addr, job)
+            return True
+
+        jobs = self._parse_cxx_frame_handler3_data()
+        if jobs:
+            for job in jobs:
+                self._insert_job(job)
+                self._register_analysis_job(job.func_addr, job)
+            return True
+
+        self._parse_seh_prolog4_scopetables()
+        return False
+
+    def _tidy_new_memory_data(self) -> int:
+        """
+        Determine the sizes and the types of the memory data that were found since the last call.
+
+        :return: The number of memory data addresses that were tidied.
+        """
+        self._drain_new_memory_data_addrs()
+        if not self._new_memory_data_addrs:
+            return 0
+        memory_data_addrs = list(self._new_memory_data_addrs)
+        new_mem_data_addrs = set()
+        self.model.tidy_data_references(
+            memory_data_addrs=memory_data_addrs,
+            seg_list=self._seg_list,
+            fill_gaps=False,
+            new_mem_data_addrs=new_mem_data_addrs,
+            snapshot=self._loader_snapshot,
+        )
+        self.reset_memory_data_addrs()
+        self._new_memory_data_addrs |= new_mem_data_addrs
+        return len(memory_data_addrs)
 
     def _force_scan_arm_addr(self, addr: int) -> int | None:
         """
@@ -2618,6 +2665,12 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         if isinstance(obj, cle.MetaELF):
             addrs.update(obj.reverse_plt)
         return addrs
+
+    def _queue_empty_deferred_ijr_stage(self) -> None:
+        if self._deferred_indirect_jumps and not self._has_queued_jobs():
+            # Nothing else is left to traverse, so the data references that bound unbounded jump tables are as
+            # complete as they will get. Resolve the jump tables that were postponed for that reason.
+            self._resolve_deferred_indirect_jumps()
 
     def _resolve_deferred_indirect_jumps(self):
         """
