@@ -5,6 +5,7 @@ import os
 from unittest import TestCase, main
 
 import angr
+from angr.analyses.decompiler.presets import DECOMPILATION_PRESETS
 from angr.sim_type import parse_signature
 from tests.common import complete_calling_conventions_for
 
@@ -39,8 +40,22 @@ class TestStringObfFinder(TestCase):
         type1_deobfuscator = proj.kb.functions[0x140001A90]
         type2_deobfuscator = proj.kb.functions[0x140001A18]
 
-        # it will update kb.obfuscations
-        _ = proj.analyses.StringObfuscationFinder(functions=[type1_deobfuscator, type2_deobfuscator], fail_fast=True)
+        # it will update kb.obfuscations; decompiler_kwargs must reach every internal Decompiler run so the
+        # finder does not add default-preset cache entries next to malware-preset ones (issue #8080)
+        _ = proj.analyses.Decompiler(type1_deobfuscator, preset="malware", fail_fast=True)
+        _ = proj.analyses.StringObfuscationFinder(
+            functions=[type1_deobfuscator, type2_deobfuscator],
+            decompiler_kwargs={"preset": "malware"},
+            fail_fast=True,
+        )
+        malware_passes = DECOMPILATION_PRESETS["malware"].get_optimization_passes(proj.arch, proj.simos.name)
+        default_passes = DECOMPILATION_PRESETS["default"].get_optimization_passes(proj.arch, proj.simos.name)
+        cached_passes = [
+            proj.kb.decompilations.cached[key].parameters.get("optimization_passes")
+            for key in list(proj.kb.decompilations.cached)
+        ]
+        assert malware_passes in cached_passes
+        assert default_passes not in cached_passes
         assert proj.kb.obfuscations.type1_deobfuscated_strings
         assert proj.kb.obfuscations.type2_deobfuscated_strings
 
@@ -63,6 +78,21 @@ class TestStringObfFinder(TestCase):
         assert dec.codegen is not None and dec.codegen.text is not None
         # print(dec.codegen.text)
         assert "\\\\Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Internet Settings" in dec.codegen.text
+
+    def test_reserved_decompiler_kwargs_are_rejected(self):
+        # func, cfg, and fail_fast are set by the finder itself, so passing them
+        # through decompiler_kwargs would collide with its Decompiler calls
+        bin_path = os.path.join(binaries_base, "x86_64", "netfilter_b64.sys")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+
+        for reserved in ("func", "cfg", "fail_fast"):
+            with (
+                self.subTest(reserved=reserved),
+                self.assertRaisesRegex(
+                    TypeError, f"StringObfuscationFinder sets the Decompiler argument '{reserved}' itself"
+                ),
+            ):
+                proj.analyses.StringObfuscationFinder(decompiler_kwargs={reserved: None})
 
     def test_find_obfuscated_strings_543991(self):
         bin_path = os.path.join(

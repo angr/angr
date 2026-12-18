@@ -87,7 +87,20 @@ class StringObfuscationFinder(Analysis):
     An analysis that automatically finds string obfuscation routines.
     """
 
-    def __init__(self, functions: list[Function] | None = None):
+    def __init__(self, functions: list[Function] | None = None, decompiler_kwargs: dict[str, Any] | None = None):
+        """
+        :param functions:           Functions to analyze. By default, all functions are analyzed.
+        :param decompiler_kwargs:   Additional keyword arguments for every Decompiler run this analysis performs,
+                                    for example ``{"preset": "malware"}``. This lets callers keep the same
+                                    decompilation settings (and therefore the same decompilation cache entries) as
+                                    a preceding BinaryDecompiler run instead of silently falling back to the
+                                    default preset. ``func``, ``cfg``, and ``fail_fast`` are set by this analysis
+                                    and must not be included.
+        """
+        self._decompiler_kwargs = dict(decompiler_kwargs) if decompiler_kwargs else {}
+        for reserved in ("func", "cfg", "fail_fast"):
+            if reserved in self._decompiler_kwargs:
+                raise TypeError(f"StringObfuscationFinder sets the Decompiler argument {reserved!r} itself.")
         self._functions_to_analyze = functions
         self._function_addrs_to_analyze = None if functions is None else {f.addr for f in functions}
 
@@ -184,7 +197,9 @@ class StringObfuscationFinder(Analysis):
 
             # decompile this function and see if it "looks like" a deobfuscation function
             with self._resilience():
-                dec = self.project.analyses.Decompiler(func, cfg=cfg, fail_fast=self._fail_fast)  # type: ignore
+                dec = self.project.analyses.Decompiler(  # type: ignore
+                    func, cfg=cfg, fail_fast=self._fail_fast, **self._decompiler_kwargs
+                )
             if (
                 dec.codegen is None
                 or not dec.codegen.text
@@ -482,11 +497,11 @@ class StringObfuscationFinder(Analysis):
 
             # decompile this function and see if it "looks like" a deobfuscation function
             with self._resilience():
-                dec = self.project.analyses.Decompiler(
+                dec = self.project.analyses.Decompiler(  # type: ignore
                     func,
                     cfg=cfg,
-                    expr_collapse_depth=64,
-                    fail_fast=self._fail_fast,  # type: ignore
+                    fail_fast=self._fail_fast,
+                    **{**self._decompiler_kwargs, "expr_collapse_depth": 64},
                 )
             if (
                 dec.codegen is None
@@ -689,7 +704,9 @@ class StringObfuscationFinder(Analysis):
             # take a look at the content
             with self._resilience():
                 # catch all exceptions
-                dec = self.project.analyses.Decompiler(func, cfg=cfg, fail_fast=self._fail_fast)  # type: ignore
+                dec = self.project.analyses.Decompiler(  # type: ignore
+                    func, cfg=cfg, fail_fast=self._fail_fast, **self._decompiler_kwargs
+                )
             if dec.codegen is None or not dec.codegen.text:
                 continue
 
