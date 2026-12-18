@@ -23,7 +23,7 @@ use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 use pyo3::{PyTraverseError, PyVisit, intern};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
-use crate::cfg_graph::CfgGraph;
+use crate::cfg_graph::{CfgGraph, FLAG_SYSCALL, FLAG_THUMB};
 use crate::cfg_mirror::HookMirror;
 use crate::cfg_scan::{LoaderSnapshot, Snapshot};
 use crate::function_graph::{FunctionGraph, NodeKind};
@@ -1457,8 +1457,8 @@ impl Refs<'_> {
     }
 }
 
-fn first_node_at(ctx: &CtxRefs, py: Python<'_>, addr: u64) -> PyResult<Option<u64>> {
-    ctx.graph.bind(py).get().first_node_at_addr(addr)
+fn first_node_at(ctx: &CtxRefs, py: Python<'_>, addr: u64) -> PyResult<Option<(u64, Option<u64>)>> {
+    ctx.graph.bind(py).get().first_node_and_func_at_addr(addr)
 }
 
 fn py_spec(v: Bound<'_, PyAny>) -> PyResult<NodeSpec> {
@@ -1474,7 +1474,7 @@ fn spec_of_id(
     id: u64,
 ) -> PyResult<NodeSpec> {
     let g = ctx.graph.bind(py).get();
-    let (addr, size, simprocedure_name) = g.node_view(id)?;
+    let (addr, size, flags, has_simprocedure_name) = g.node_spec_fields(id)?;
     if let Some(hooks) = refs.hooks {
         if let Some(length) = hooks.length(py, addr)? {
             return Ok((NodeKind::Hook, addr, length, false));
@@ -1490,8 +1490,8 @@ fn spec_of_id(
         };
         return Ok((NodeKind::Hook, addr, length, false));
     }
-    if simprocedure_name.is_none() && !g.node_is_syscall(id)? {
-        return Ok((NodeKind::Block, addr, size as u32, g.node_thumb(id)?));
+    if !has_simprocedure_name && flags & FLAG_SYSCALL == 0 {
+        return Ok((NodeKind::Block, addr, size as u32, flags & FLAG_THUMB != 0));
     }
     let kwargs = PyDict::new(py);
     kwargs.set_item(intern!(py, "cfg_node"), refs.resolve(py, id)?)?;
@@ -1546,12 +1546,11 @@ fn apply_edge<'py>(
             is_exception,
             ..
         } => {
-            let g = ctx.graph.bind(py).get();
             let dst_node = first_node_at(ctx, py, dst_addr)?;
             let mut to_outside = to_outside;
             if !to_outside
-                && let Some(n) = dst_node
-                && g.node_func(n)? != Some(src_func_addr)
+                && let Some((_, func)) = dst_node
+                && func != Some(src_func_addr)
             {
                 to_outside = true;
             }
@@ -1559,7 +1558,7 @@ fn apply_edge<'py>(
             let r = (|| {
                 let target = match dst_node {
                     None => spec_of_addr(py, cfg, dst_addr)?,
-                    Some(n) => spec_of_id(ctx, refs, py, cfg, n)?,
+                    Some((n, _)) => spec_of_id(ctx, refs, py, cfg, n)?,
                 };
                 let from = spec_of_id(ctx, refs, py, cfg, src_id.unwrap())?;
                 if to_outside {
@@ -1619,7 +1618,7 @@ fn apply_edge<'py>(
             ..
         } => {
             // _function_add_fakeret_edge: next(nodes_by_addr(addr)) without a default
-            let Some(n) = first_node_at(ctx, py, dst_addr)? else {
+            let Some((n, _)) = first_node_at(ctx, py, dst_addr)? else {
                 return Err(PyStopIteration::new_err(()));
             };
             let target = spec_of_id(ctx, refs, py, cfg, n)?;
@@ -1643,13 +1642,10 @@ fn apply_edge<'py>(
             // _function_add_return_edge
             let (target, to_outside) = match first_node_at(ctx, py, ret_to_addr)? {
                 None => (spec_of_addr(py, cfg, ret_to_addr)?, false),
-                Some(n) => {
-                    let func = ctx.graph.bind(py).get().node_func(n)?;
-                    (
-                        spec_of_id(ctx, refs, py, cfg, n)?,
-                        func != Some(dst_func_addr),
-                    )
-                }
+                Some((n, func)) => (
+                    spec_of_id(ctx, refs, py, cfg, n)?,
+                    func != Some(dst_func_addr),
+                ),
             };
             RecoveryFunctions::add_return_from_call(
                 store,

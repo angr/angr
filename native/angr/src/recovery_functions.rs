@@ -9,7 +9,7 @@
 //! the graph and records a log entry so the Python view can update its networkx mirrors incrementally.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -177,11 +177,92 @@ impl FuncRecord {
         }
     }
 
+    fn add_x87_node(&mut self, uses_x87_stack: Option<bool>) {
+        let info = &mut self.info;
+        if uses_x87_stack != Some(false) {
+            if !matches!(info.get(X87_INFO_KEY), Some(InfoValue::Bool(true))) {
+                info.insert(X87_INFO_KEY, InfoValue::Bool(true));
+            }
+        } else if !info.contains_key(X87_INFO_KEY) {
+            info.insert(X87_INFO_KEY, InfoValue::Bool(false));
+        }
+    }
+
     fn log(&mut self, op: u8, a: u32, b: u32) {
         self.generation += 1;
         if self.log_enabled {
             self.log.push((op, a, b));
         }
+    }
+}
+
+/// The function records by address. The addresses are also kept in order.
+#[derive(Default)]
+pub struct FuncMap {
+    recs: FxHashMap<u64, Box<FuncRecord>>,
+    order: BTreeSet<u64>,
+}
+
+impl FuncMap {
+    pub fn get(&self, addr: &u64) -> Option<&FuncRecord> {
+        self.recs.get(addr).map(|r| &**r)
+    }
+
+    pub fn get_mut(&mut self, addr: &u64) -> Option<&mut FuncRecord> {
+        self.recs.get_mut(addr).map(|r| &mut **r)
+    }
+
+    pub fn contains_key(&self, addr: &u64) -> bool {
+        self.recs.contains_key(addr)
+    }
+
+    pub fn insert(&mut self, addr: u64, rec: FuncRecord) {
+        self.recs.insert(addr, Box::new(rec));
+        self.order.insert(addr);
+    }
+
+    pub fn remove(&mut self, addr: &u64) -> Option<FuncRecord> {
+        let rec = self.recs.remove(addr)?;
+        self.order.remove(addr);
+        Some(*rec)
+    }
+
+    pub fn len(&self) -> usize {
+        self.recs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.recs.is_empty()
+    }
+
+    /// The addresses in ascending order.
+    pub fn keys(&self) -> impl DoubleEndedIterator<Item = &u64> {
+        self.order.iter()
+    }
+
+    /// The addresses of a range in ascending order.
+    pub fn range_keys(
+        &self,
+        range: impl std::ops::RangeBounds<u64>,
+    ) -> impl DoubleEndedIterator<Item = u64> {
+        self.order.range(range).copied()
+    }
+
+    /// The records in ascending order of their addresses.
+    pub fn iter(&self) -> impl Iterator<Item = (&u64, &FuncRecord)> {
+        self.order.iter().map(|a| (a, &*self.recs[a]))
+    }
+
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut FuncRecord> {
+        self.recs.values_mut().map(|r| &mut **r)
+    }
+}
+
+impl std::ops::Index<&u64> for FuncMap {
+    type Output = FuncRecord;
+
+    fn index(&self, addr: &u64) -> &FuncRecord {
+        &self.recs[addr]
     }
 }
 
@@ -769,7 +850,7 @@ impl CallGraph {
 
 #[pyclass(module = "angr.rustylib.recovery_functions")]
 pub struct RecoveryFunctions {
-    pub funcs: BTreeMap<u64, FuncRecord>,
+    pub funcs: FuncMap,
     pub nonreturning: BTreeSet<u64>,
     pub unknown_returning: BTreeSet<u64>,
     pub callgraph: CallGraph,
@@ -1072,6 +1153,30 @@ impl RecoveryFunctions {
         }
     }
 
+    /// `add_node` of a block that the scan created or reached, then `add_x87_node` if the scan tracks the x87
+    /// stack. Returns `returning` of the function.
+    pub(crate) fn add_scanned_node(
+        slf: &Bound<'_, Self>,
+        function_addr: u64,
+        node: NodeSpec,
+        uses_x87_stack: Option<Option<bool>>,
+    ) -> PyResult<Option<bool>> {
+        let py = slf.py();
+        let mut this = slf.borrow_mut();
+        if !this.funcs.contains_key(&function_addr) {
+            drop(this);
+            Self::ensure_function(slf, function_addr, false)?;
+            this = slf.borrow_mut();
+        }
+        let rec = this.rec_mut(function_addr)?;
+        let g = rec.graph.bind(py).try_borrow_mut()?;
+        FuncOps { rec: &mut *rec, g }.register(true, node);
+        if let Some(uses_x87_stack) = uses_x87_stack {
+            rec.add_x87_node(uses_x87_stack);
+        }
+        Ok(rec.returning)
+    }
+
     pub(crate) fn ops<'a>(&'a mut self, py: Python<'a>, addr: u64) -> PyResult<FuncOps<'a>> {
         let rec = self.funcs.get_mut(&addr).ok_or_else(|| missing(addr))?;
         let g = rec.graph.bind(py).try_borrow_mut()?;
@@ -1191,7 +1296,7 @@ impl RecoveryFunctions {
     #[new]
     pub fn new() -> Self {
         RecoveryFunctions {
-            funcs: BTreeMap::new(),
+            funcs: FuncMap::default(),
             nonreturning: BTreeSet::new(),
             unknown_returning: BTreeSet::new(),
             callgraph: CallGraph::default(),
@@ -1353,7 +1458,7 @@ impl RecoveryFunctions {
         {
             return Vec::new();
         }
-        let it = self.funcs.range((lo, hi)).map(|(&a, _)| a);
+        let it = self.funcs.range_keys((lo, hi));
         if reverse {
             it.rev().collect()
         } else {
@@ -1362,11 +1467,11 @@ impl RecoveryFunctions {
     }
 
     pub fn ceiling_addr(&self, addr: u64) -> Option<u64> {
-        self.funcs.range(addr..).next().map(|(&a, _)| a)
+        self.funcs.range_keys(addr..).next()
     }
 
     pub fn floor_addr(&self, addr: u64) -> Option<u64> {
-        self.funcs.range(..=addr).next_back().map(|(&a, _)| a)
+        self.funcs.range_keys(..=addr).next_back()
     }
 
     pub fn graph(&self, addr: u64) -> PyResult<Py<FunctionGraph>> {
@@ -1571,14 +1676,7 @@ impl RecoveryFunctions {
 
     /// `CFGBase._function_add_x87_node`: update `info["uses_x87_stack"]` with the flag of a node of the function.
     pub fn add_x87_node(&mut self, addr: u64, uses_x87_stack: Option<bool>) -> PyResult<()> {
-        let info = &mut self.rec_mut(addr)?.info;
-        if uses_x87_stack != Some(false) {
-            if !matches!(info.get(X87_INFO_KEY), Some(InfoValue::Bool(true))) {
-                info.insert(X87_INFO_KEY, InfoValue::Bool(true));
-            }
-        } else if !info.contains_key(X87_INFO_KEY) {
-            info.insert(X87_INFO_KEY, InfoValue::Bool(false));
-        }
+        self.rec_mut(addr)?.add_x87_node(uses_x87_stack);
         Ok(())
     }
 

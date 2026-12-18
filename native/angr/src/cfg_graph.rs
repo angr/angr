@@ -1730,6 +1730,36 @@ impl Store {
         ))
     }
 
+    /// `(addr, size, flags)` of a node and whether the node has a SimProcedure name.
+    pub fn node_spec_fields(&mut self, id: u64) -> SResult<(u64, i64, u16, bool)> {
+        let (slot, local) = self.check_live_loaded(id)?;
+        let seg = self.seg(slot);
+        let (addr_lo, size, _, _) = seg.live_fields(local);
+        Ok((
+            self.base(slot) | addr_lo as u64,
+            size as i64,
+            seg.flags(local),
+            seg.spnames.contains_key(&local),
+        ))
+    }
+
+    /// The first node at an address with the function of the node.
+    pub fn first_node_and_func_at_addr(
+        &mut self,
+        addr: u64,
+    ) -> SResult<Option<(u64, Option<u64>)>> {
+        let (window, addr_lo) = self.split_addr(addr);
+        let Some(&slot) = self.windows.get(&window) else {
+            return Ok(None);
+        };
+        self.ensure(&[slot])?;
+        let seg = self.seg(slot);
+        Ok(seg
+            .by_addr
+            .get(&addr_lo)
+            .map(|&l| (node_id(slot, l), seg.func(l))))
+    }
+
     pub fn node_flags(&mut self, id: u64) -> SResult<u16> {
         let (slot, local) = self.check_live_loaded(id)?;
         Ok(self.seg(slot).flags(local))
@@ -2809,6 +2839,21 @@ impl Drop for Locked<'_> {
 }
 
 impl CfgGraph {
+    /// `(addr, size, flags)` of a node and whether the node has a SimProcedure name.
+    pub(crate) fn node_spec_fields(&self, id: u64) -> PyResult<(u64, i64, u16, bool)> {
+        let mut g = self.lock()?;
+        Ok(g.store.node_spec_fields(id)?)
+    }
+
+    /// The first node at an address with the function of the node.
+    pub(crate) fn first_node_and_func_at_addr(
+        &self,
+        addr: u64,
+    ) -> PyResult<Option<(u64, Option<u64>)>> {
+        let mut g = self.lock()?;
+        Ok(g.store.first_node_and_func_at_addr(addr)?)
+    }
+
     /// Interns the Python strings of jumpkinds that Rust callers added through `with_store`.
     pub fn sync_jumpkinds(&self, py: Python<'_>) -> PyResult<()> {
         let mut g = self.lock()?;
