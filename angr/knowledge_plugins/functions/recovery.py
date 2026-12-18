@@ -638,12 +638,19 @@ class RecoveryFunctionManager(FunctionManager[int]):
     def store(self) -> RecoveryFunctions:
         return self._store
 
+    def release_views(self) -> None:
+        """
+        Drop all function views. A view that is created later does not have the calling convention, the prototypes
+        and the other Python-side attributes of the dropped view.
+        """
+        self._views.clear()
+
     # membership lives in the store, not in the index
     def release_graphs(self) -> None:
         """
         Drop the graphs of all functions and the callgraph. Addresses, flags and info stay readable.
         """
-        self._views.clear()
+        self.release_views()
         self.store.drop_graphs()
 
     def changes_cursor(self) -> ChangeCursor:
@@ -868,8 +875,8 @@ class RecoveryFunctionManager(FunctionManager[int]):
     def __delitem__(self, k):
         if not isinstance(k, int):
             raise TypeError("FunctionManager.__delitem__ only accepts int addresses")
-        view = self._views.pop(k, None)
-        previous_names = view.previous_names if view is not None else []
+        self._views.pop(k, None)
+        previous_names = self._store.previous_names(k) if self._store.contains(k) else []
         self._store.remove(k)
         self._index.function_removed(k, previous_names)
 
