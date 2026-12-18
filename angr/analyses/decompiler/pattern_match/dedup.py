@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING
 from angr.ailment import Block
 from angr.ailment.block_walker import AILBlockRewriter, AILBlockViewer, AILBlockWalker
 from angr.ailment.expression import Call, Const, Phi, VirtualVariable, VirtualVariableCategory
-from angr.ailment.statement import Assignment, ConditionalJump, Jump, Return, Statement
+from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label, Return, Statement
 from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.analyses.outliner import Outliner
 from angr.utils.ail import same_statements
@@ -259,9 +259,28 @@ def graph_problems(graph: networkx.DiGraph[Block], func_addr: int | None = None)
         if len(entries) != 1:
             problems.append(f"expected exactly one entry block at {func_addr:#x}, found {len(entries)}")
 
+    # SwitchReusedEntryRewriter points a switch head at a goto node that jumps to a case block without an edge to it.
+    # The head still reaches the case block, so it may remain a source of the case block's phis.
+    goto_preds: dict[Address, set[Address]] = {}
+    for block in graph:
+        if block.original_size != 0 or graph.out_degree(block):
+            continue
+        stmts = [stmt for stmt in block.statements if not isinstance(stmt, Label)]
+        if len(stmts) != 1 or not isinstance(stmts[0], Jump):
+            continue
+        stmt = stmts[0]
+        if (
+            isinstance(stmt.target, Const)
+            and stmt.target.value == block.addr
+            and stmt.target_idx is not None
+            and stmt.target_idx != block.idx
+        ):
+            target = (block.addr, stmt.target_idx)
+            goto_preds.setdefault(target, set()).update((p.addr, p.idx) for p in graph.predecessors(block))
+
     defs: dict[int, list[str]] = {}
     for block in graph:
-        preds = {(p.addr, p.idx) for p in graph.predecessors(block)}
+        preds = {(p.addr, p.idx) for p in graph.predecessors(block)} | goto_preds.get((block.addr, block.idx), set())
         for i, stmt in enumerate(block.statements):
             if isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable):
                 defs.setdefault(stmt.dst.varid, []).append(f"{block.addr:#x}.{block.idx}[{i}]")

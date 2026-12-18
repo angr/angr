@@ -466,7 +466,23 @@ def _is_niche_decoded_index(expr) -> bool:
     return False
 
 
-def switch_extract_bitwiseand_jumptable_info(last_stmt: ailment.Stmt.Jump) -> tuple[Any, int, int | None] | None:
+def vvar_definitions(node) -> dict[int, ailment.Expr.Expression]:
+    """
+    The virtual variables that the blocks of a node assign, by variable ID, with their definitions.
+    """
+    blocks = node.nodes if isinstance(node, MultiNode) else [node]
+    return {
+        stmt.dst.varid: stmt.src
+        for block in blocks
+        if isinstance(block, ailment.Block)
+        for stmt in block.statements
+        if isinstance(stmt, ailment.Stmt.Assignment) and isinstance(stmt.dst, ailment.Expr.VirtualVariable)
+    }
+
+
+def switch_extract_bitwiseand_jumptable_info(
+    last_stmt: ailment.Stmt.Jump, vvar_defs: dict[int, ailment.Expr.Expression] | None = None
+) -> tuple[Any, int, int | None] | None:
     """
     Check the last statement of the switch-case header node (whose address is loaded from a jump table and computed
     using an index) and extract necessary information for rebuilding the switch-case construct.
@@ -489,6 +505,12 @@ def switch_extract_bitwiseand_jumptable_info(last_stmt: ailment.Stmt.Jump) -> tu
     A niche-decoded index (see ``_is_niche_decoded_index``) is bounded only by the jump table itself, so its upper bound
     is None.
 
+    :param vvar_defs:   The virtual variables the header node assigns, by variable ID, with their definitions. The
+                        jump target, or the index inside it, may be read through one of them instead of being
+                        computed inline, e.g. when case blocks shared with another jump table read the index or the
+                        target register too. An index variable is then the index expression, and its definition only
+                        gives the bounds.
+
     :return:            A tuple of ``(index expression, lower bound, upper bound)``, or None.
     """
 
@@ -497,6 +519,8 @@ def switch_extract_bitwiseand_jumptable_info(last_stmt: ailment.Stmt.Jump) -> tu
 
     # unpack the target expression
     target = last_stmt.target
+    if vvar_defs is not None and isinstance(target, ailment.Expr.VirtualVariable) and target.varid in vvar_defs:
+        target = vvar_defs[target.varid]
     jump_addr_offset = None
     jumptable_load_addr = None
     while True:
@@ -546,9 +570,13 @@ def switch_extract_bitwiseand_jumptable_info(last_stmt: ailment.Stmt.Jump) -> tu
     index_expr = None
     lb = None
     ub: int | None = None
+    index_vvar = None
     while expr is not None:
         if isinstance(expr, ailment.Expr.BinaryOp):
             if expr.op == BinaryOpKind.Mul:
+                if index_vvar is not None:
+                    # the variable holds a scaled value, not the index
+                    return None
                 if isinstance(expr.operands[1], ailment.Expr.Const):
                     coeff = expr.operands[1].value
                     expr = expr.operands[0]
@@ -593,12 +621,23 @@ def switch_extract_bitwiseand_jumptable_info(last_stmt: ailment.Stmt.Jump) -> tu
         elif _is_niche_decoded_index(expr):
             if coeff is None:
                 return None
-            return expr, 0, None
+            return (index_vvar if index_vvar is not None else expr), 0, None
+        elif (
+            vvar_defs is not None
+            and index_vvar is None
+            and coeff is not None
+            and isinstance(expr, ailment.Expr.VirtualVariable)
+            and expr.varid in vvar_defs
+        ):
+            # the header node assigned the index to a variable: switch on the variable, and read its
+            # definition only for the bounds
+            index_vvar = expr
+            expr = vvar_defs[expr.varid]
         else:
             break
 
     if coeff is not None and index_expr is not None and lb is not None and ub is not None:
-        return index_expr, lb, ub
+        return (index_vvar if index_vvar is not None else index_expr), lb, ub
     return None
 
 

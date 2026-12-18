@@ -31,7 +31,9 @@ class SwitchReusedEntryRewriter(OptimizationPass):
 
     ARCHES = None
     PLATFORMS = None
-    STAGE = OptimizationPassStage.AFTER_AIL_GRAPH_CREATION
+    # the goto nodes have no edge to the entry node, so data-flow passes running after this rewrite would treat
+    # whatever a head computes for the entry as dead
+    STAGE = OptimizationPassStage.BEFORE_REGION_IDENTIFICATION
     NAME = "Rewrite switch-case entry nodes with multiple predecessors into goto statements."
     DESCRIPTION = (__doc__ or "").strip()
 
@@ -58,19 +60,27 @@ class SwitchReusedEntryRewriter(OptimizationPass):
         if not jump_node_addrs:
             return False, None
 
+        def dispatches(node: Block) -> bool:
+            # earlier passes may have folded a jump-table block's jump into a direct jump; it no longer dispatches
+            last = node.statements[-1] if node.statements else None
+            return node.addr in switch_jump_block_addrs and not (
+                isinstance(last, Jump) and isinstance(last.target, Const)
+            )
+
         # ensure each jump table entry node has only one predecessor
         reused_entries: dict[Block, set[Block]] = {}
         for jumptable in jumptables.values():
             for entry_addr in sorted(set(jumptable.jumptable_entries)):
                 entry_nodes = self._get_blocks(entry_addr)
                 for entry_node in entry_nodes:
+                    if entry_node not in self._graph:
+                        # an earlier pass of this stage, such as DeadblockRemover, removed it
+                        continue
                     preds = list(self._graph.predecessors(entry_node))
                     if len(preds) > 1:
                         non_current_jumptable_preds = [pred for pred in preds if pred.addr != jumptable.addr]
-                        if any(p.addr in switch_jump_block_addrs for p in non_current_jumptable_preds):
-                            reused_entries[entry_node] = {
-                                pred for pred in preds if pred.addr in switch_jump_block_addrs
-                            }
+                        if any(dispatches(p) for p in non_current_jumptable_preds):
+                            reused_entries[entry_node] = {pred for pred in preds if dispatches(pred)}
 
         if not reused_entries:
             return False, None
@@ -104,6 +114,8 @@ class SwitchReusedEntryRewriter(OptimizationPass):
             # we assign the entry node to the predecessor with the lowest address
             sorted_pred_nodes = sorted(pred_nodes, key=lambda x: (x.addr, x.idx))
 
+            # earlier passes may have copied blocks at this address already
+            used_idx = {node.idx for node in self._graph if node.addr == entry_node.addr}
             for head_node in sorted_pred_nodes[1:]:
                 # create the new goto node
                 goto_stmt = Jump(
@@ -117,11 +129,14 @@ class SwitchReusedEntryRewriter(OptimizationPass):
                     target_idx=entry_node.idx,
                     ins_addr=entry_node.addr,
                 )
+                goto_idx = next(self.node_idx)
+                while goto_idx in used_idx:
+                    goto_idx = next(self.node_idx)
                 goto_node = Block(
                     entry_node.addr,
                     0,
                     statements=[goto_stmt],
-                    idx=next(self.node_idx),
+                    idx=goto_idx,
                 )
 
                 if out_graph is None:
@@ -129,6 +144,7 @@ class SwitchReusedEntryRewriter(OptimizationPass):
                 out_graph.remove_edge(head_node, entry_node)
                 out_graph.add_edge(head_node, goto_node)
                 update_jump_target_idx(head_node, entry_node.addr, entry_node.idx, goto_node.idx)
-                # we are virtualizing these edges, so we don't need to add the edge from goto_node to the entry_node
+                # we are virtualizing these edges, so we don't need to add the edge from goto_node to the entry_node.
+                # head_node still reaches entry_node through goto_node, so it stays a source of entry_node's phis
 
         self.out_graph = out_graph
