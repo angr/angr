@@ -3662,13 +3662,59 @@ _legacy_syscall_decls = {
 # sys_select. SimProcedure.execute builds one argument per declared
 # parameter, so declaring the entry point would make it raise. The number
 # keeps sys_select's declaration until the procedure implements the old form.
+#
+# aarch64's sys_newfstat and sys_newfstatat fill the struct stat of
+# include/uapi/asm-generic/stat.h. angr's own stat is glibc's generic listing,
+# which starts with st_mode, so it cannot stand in for this one.
+_asm_generic_stat = SimStruct(
+    {
+        "st_dev": SimTypeLong(signed=False),
+        "st_ino": SimTypeLong(signed=False),
+        "st_mode": SimTypeInt(signed=False),
+        "st_nlink": SimTypeInt(signed=False),
+        "st_uid": SimTypeInt(signed=False),
+        "st_gid": SimTypeInt(signed=False),
+        "st_rdev": SimTypeLong(signed=False),
+        "__pad1": SimTypeLong(signed=False),
+        "st_size": SimTypeLong(signed=True),
+        "st_blksize": SimTypeInt(signed=True),
+        "__pad2": SimTypeInt(signed=True),
+        "st_blocks": SimTypeLong(signed=True),
+        "st_atime": SimTypeLong(signed=True),
+        "st_atime_nsec": SimTypeLong(signed=False),
+        "st_mtime": SimTypeLong(signed=True),
+        "st_mtime_nsec": SimTypeLong(signed=False),
+        "st_ctime": SimTypeLong(signed=True),
+        "st_ctime_nsec": SimTypeLong(signed=False),
+        "__unused4": SimTypeInt(signed=False),
+        "__unused5": SimTypeInt(signed=False),
+    },
+    name="stat",
+    pack=False,
+    align=None,
+)
+
 _syscall_abis: dict[str, dict[str, SimTypeFunction]] = {
     "aarch64": {
         # the generic ABI names these after their modern entry point: 80 fstat
         # is sys_newfstat, 71 sendfile is sys_sendfile64, 160 uname is
         # sys_newuname, 223 fadvise64 is sys_fadvise64_64, 39 umount2 is
         # sys_umount
-        "fstat": _base_syscall_decls["newfstat"],
+        "fstat": SimTypeFunction(
+            [SimTypeInt(signed=False), SimTypePointer(_asm_generic_stat, offset=0)],
+            SimTypeLong(signed=True),
+            arg_names=["fd", "statbuf"],
+        ),
+        "newfstatat": SimTypeFunction(
+            [
+                SimTypeInt(signed=True),
+                SimTypePointer(SimTypeChar(), offset=0),
+                SimTypePointer(_asm_generic_stat, offset=0),
+                SimTypeInt(signed=True),
+            ],
+            SimTypeLong(signed=True),
+            arg_names=["dfd", "filename", "statbuf", "flag"],
+        ),
         "sendfile": _base_syscall_decls["sendfile64"],
         "uname": _base_syscall_decls["newuname"],
         "fadvise64": _base_syscall_decls["fadvise64_64"],
@@ -8616,7 +8662,8 @@ lib.add_number_mapping_from_dict(
 # definition in angr.sim_type has the kernel's layout on every ABI
 # (include/uapi/linux/{resource,sched,sem,socket,time,utime}.h). The others stay
 # empty because angr's layout is not the kernel's: stat and stat64 are glibc's
-# generic listing, sigevent has its members out of order, tms has a 32-bit
+# generic listing (aarch64's stat is declared above, as _asm_generic_stat),
+# sigevent has its members out of order, tms has a 32-bit
 # clock_t, and rusage, itimerval and timex have 64-bit times on 32-bit ABIs.
 _KERNEL_LAYOUT_STRUCTS = ("rlimit", "rlimit64", "sched_param", "sembuf", "sockaddr", "timezone", "utimbuf")
 
