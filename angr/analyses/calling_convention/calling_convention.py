@@ -2351,8 +2351,11 @@ class CallingConventionAnalysis(Analysis):
         # If the CC has a real FP return register (not x87 stack) and the function
         # has FP register args but neither the integer nor FP return register is
         # written, the function likely returns its FP input unchanged (passthrough).
+        # A function with no return and no tail jump, whose every exit is a call
+        # that never comes back, passes nothing through.
         if (
             self._input_args
+            and (self._function.ret_sites or self._function.jumpout_sites)
             and isinstance(cc.FP_RETURN_VAL, SimRegArg)
             and cc.FP_RETURN_VAL.reg_name in self.project.arch.registers
         ):
