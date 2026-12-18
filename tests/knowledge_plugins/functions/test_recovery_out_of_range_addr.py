@@ -87,13 +87,20 @@ class TestOutOfRangeAddr(unittest.TestCase):
     def test_recovery_manager_floor_ceiling(self):
         self._check_floor_ceiling(self._recovery_manager())
 
-    def test_recovery_manager_create(self):
-        fm = self._recovery_manager()
+    def _check_create(self, fm: FunctionManager):
         for addr in OUT_OF_RANGE:
             with self.assertRaises(ValueError):
                 fm.function(addr=addr, create=True)
+            with self.assertRaises(ValueError):
+                fm._function_map[addr]  # pylint:disable=pointless-statement
             assert addr not in fm
         assert len(fm) == 2
+
+    def test_recovery_manager_create(self):
+        self._check_create(self._recovery_manager())
+
+    def test_plain_manager_create(self):
+        self._check_create(self._plain_manager())
 
     def test_plain_manager_lookups(self):
         self._check_lookups(self._plain_manager())

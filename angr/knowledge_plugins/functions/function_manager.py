@@ -96,6 +96,8 @@ class FunctionDictBase[K: (int, SootMethodDescriptor)]:
 
     def _getitem_create_new_function(self, addr: K) -> Function:
         # Create a new function
+        if addr_overflow(addr):
+            raise ValueError(f"A function address must be in [0, {MAX_ADDR:#x}], not {addr}")
         if isinstance(addr, SootMethodDescriptor):
             t = SootFunction(self._backref, addr)
         else:
