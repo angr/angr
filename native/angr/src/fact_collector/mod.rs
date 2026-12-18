@@ -142,6 +142,7 @@ struct Callee {
     ret_kind: RetKind,
     proto_guessed: bool,
     is_security_check_cookie: bool,
+    is_deferreturn: bool,
 }
 
 impl Callee {
@@ -422,15 +423,16 @@ impl FactCollectorCore {
         let callee = if r.is_none() {
             None
         } else {
-            let (has_cc, proto_trusted, is_syscall, never_returns, ret_kind, proto_guessed, cookie): (
-                bool,
-                bool,
-                bool,
-                bool,
-                u8,
-                bool,
-                bool,
-            ) = r.extract()?;
+            let (
+                has_cc,
+                proto_trusted,
+                is_syscall,
+                never_returns,
+                ret_kind,
+                proto_guessed,
+                cookie,
+                deferreturn,
+            ): (bool, bool, bool, bool, u8, bool, bool, bool) = r.extract()?;
             Some(Arc::new(Callee {
                 has_cc,
                 proto_trusted,
@@ -445,6 +447,7 @@ impl FactCollectorCore {
                 },
                 proto_guessed,
                 is_security_check_cookie: cookie,
+                is_deferreturn: deferreturn,
             }))
         };
         self.callees.insert(addr, callee.clone());
@@ -987,9 +990,23 @@ impl FactCollectorCore {
                 }
                 if let [succ_addr] = func_succs[..]
                     && let Some(func_succ) = self.callee(py, succ_addr)?
-                    && !func_succ.is_security_check_cookie
                 {
-                    if func_succ.has_cc && func_succ.ret_kind == RetKind::Other {
+                    if func_succ.is_deferreturn {
+                        let preds = graph.predecessors(node)?;
+                        if !preds.is_empty()
+                            && preds.iter().all(|pred| {
+                                graph.edge_kind(*pred, node) == Some(EdgeKind::Exception)
+                            })
+                        {
+                            // A recovered Go panic resumes at an exit that returns whatever the function's result
+                            // slots hold. deferreturn's guessed result says nothing about them.
+                            continue;
+                        }
+                    }
+                    if !func_succ.is_security_check_cookie
+                        && func_succ.has_cc
+                        && func_succ.ret_kind == RetKind::Other
+                    {
                         let retval_size = match self.callee_ret_bits(py, succ_addr, true)? {
                             Some(bits) => bits / 8,
                             // We cannot resolve the type. We fall back to the size of a machine word.
@@ -999,7 +1016,10 @@ impl FactCollectorCore {
                         incidental_flags.push(depth > 0);
                         continue;
                     }
-                    if func_succ.has_proto() && func_succ.ret_kind != RetKind::Other {
+                    if !func_succ.is_security_check_cookie
+                        && func_succ.has_proto()
+                        && func_succ.ret_kind != RetKind::Other
+                    {
                         // The callee is void or returns in a floating-point register
                         if func_succ.ret_kind != RetKind::Float && !func_succ.proto_guessed {
                             incidental_flags.push(true);
