@@ -10,6 +10,8 @@ import unittest
 import networkx
 
 import angr
+from angr.codenode import BlockNode
+from angr.knowledge_plugins.functions.function import Function
 from angr.knowledge_plugins.functions.function_manager import FunctionManager
 from angr.knowledge_plugins.functions.recovery import RecoveryFunctionManager
 from tests.common import bin_location
@@ -107,6 +109,28 @@ class TestOutOfRangeAddr(unittest.TestCase):
 
     def test_plain_manager_floor_ceiling(self):
         self._check_floor_ceiling(self._plain_manager())
+
+    def _check_block_lookups(self, func: Function):
+        for addr in (*OUT_OF_RANGE, UNKNOWN):
+            assert func.get_node(addr) is None
+            assert func.get_block_size(addr) is None
+            assert func.get_call_target(addr) is None
+            assert func.get_call_return(addr) is None
+            assert addr not in func
+            node = BlockNode(addr, 1)
+            assert not func.has_node(node)
+            assert func.local_successors(node) == []
+            with self.assertRaises(networkx.NetworkXError):
+                func.transition_out_edges(node)
+            # no bytes are mapped at the address
+            with self.assertRaises(angr.errors.SimEngineError):
+                func.get_block(addr)
+
+    def test_recovery_function_block_lookups(self):
+        self._check_block_lookups(self._recovery_manager().get_by_addr(FIRST))
+
+    def test_plain_function_block_lookups(self):
+        self._check_block_lookups(self._plain_manager().get_by_addr(FIRST))
 
     def test_disassembly_operand_during_recovery(self):
         proj = angr.Project(os.path.join(bin_location, "tests", "x86_64", "fauxware"), auto_load_libs=False)

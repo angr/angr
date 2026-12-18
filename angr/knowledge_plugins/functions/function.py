@@ -51,7 +51,7 @@ from angr.utils.library import get_cpp_function_name_and_metadata
 from angr.utils.types import dereference_simtype, find_type_refs, type_collections_for_lib
 from angr.utils.vex import block_branch_ins_addr, block_ends_with_branch
 
-from .function_index import FLAG_ALIGNMENT, FLAG_SIMPROCEDURE, FLAG_SYSCALL
+from .function_index import FLAG_ALIGNMENT, FLAG_SIMPROCEDURE, FLAG_SYSCALL, addr_overflow
 from .function_parser import FunctionParser
 from .transition_graph import TransitionGraph
 
@@ -1022,7 +1022,7 @@ class Function(FunctionCore, Serializable):
         return idx
 
     def _find_node(self, node: CodeNode) -> int | None:
-        return self._graph.find_node(*_node_key(node))
+        return None if addr_overflow(node.addr) else self._graph.find_node(*_node_key(node))
 
     def _add_edge(self, src: int, dst: int, kind: EdgeKind, present: int, **data) -> None:
         self._graph.add_edge(src, dst, kind, present, **data)
@@ -1111,7 +1111,7 @@ class Function(FunctionCore, Serializable):
 
     @staticmethod
     def _local_view_index(graph: FunctionGraph, node: CodeNode | None) -> int:
-        idx = None if node is None else graph.find_node(*_node_key(node))
+        idx = None if node is None or addr_overflow(node.addr) else graph.find_node(*_node_key(node))
         if idx is None or not graph.in_local_view(idx):
             raise networkx.NetworkXError(f"The node {node} is not in the digraph.")
         return idx
@@ -1375,13 +1375,14 @@ class Function(FunctionCore, Serializable):
         :param byte_string:
         :return:
         """
-        if size is None and self._graph.is_local(addr):
+        in_range = not addr_overflow(addr)
+        if size is None and in_range and self._graph.is_local(addr):
             # we know the size
             size = self._graph.block_size(addr)
 
         assert self.project is not None
         block = self.project.factory.block(addr, size=size, byte_string=byte_string)
-        if size is None:
+        if size is None and in_range:
             # update block_size dict
             self._graph.set_block_size(addr, block.size)
         return block
@@ -1390,14 +1391,14 @@ class Function(FunctionCore, Serializable):
     _get_block = get_block
 
     def get_block_size(self, addr: int) -> int | None:
-        return self._graph.block_size(addr)
+        return None if addr_overflow(addr) else self._graph.block_size(addr)
 
     @property
     def nodes(self) -> Iterable[CodeNode]:
         return self.transition_graph.nodes()
 
     def get_node(self, addr) -> BlockNode | None:
-        idx = self._graph.block_node_at(addr)
+        idx = None if addr_overflow(addr) else self._graph.block_node_at(addr)
         if idx is None:
             return None
         node = self._node_obj(idx)
@@ -1589,7 +1590,7 @@ class Function(FunctionCore, Serializable):
         return len(self._argument_registers or ()) + len(self._argument_stack_variables or ())
 
     def __contains__(self, val):
-        if isinstance(val, int):
+        if isinstance(val, int) and not addr_overflow(val):
             return self._graph.has_block_size(val)
         return False
 
@@ -2327,8 +2328,13 @@ class Function(FunctionCore, Serializable):
         :return:                    The target of said call, or None if callsite_addr is not a
                                     callsite.
         """
-        site = self._graph.call_site(callsite_addr) if isinstance(callsite_addr, int) else None
+        site = self._call_site(callsite_addr)
         return None if site is None else site[0]
+
+    def _call_site(self, callsite_addr) -> tuple[int | None, int | None] | None:
+        if isinstance(callsite_addr, int) and not addr_overflow(callsite_addr):
+            return self._graph.call_site(callsite_addr)
+        return None
 
     def get_call_return(self, callsite_addr):
         """
@@ -2338,7 +2344,7 @@ class Function(FunctionCore, Serializable):
         :return:                    The likely return target of said call, or None if callsite_addr
                                     is not a callsite.
         """
-        site = self._graph.call_site(callsite_addr) if isinstance(callsite_addr, int) else None
+        site = self._call_site(callsite_addr)
         return None if site is None else site[1]
 
     @property
