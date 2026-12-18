@@ -85,7 +85,7 @@ class LoaderSnapshot:
     ) -> list[tuple[int, int]]:
         """``CFGBase._executable_memory_regions``."""
 
-class LinearSweep:
+class LinearSweepState:
     """
     The linear-sweep state of one CFGFast run: ``_next_unscanned_addr``, ``_next_code_addr*`` and the byte
     classifiers. ``byte_loader`` overrides snapshot byte reads (CFGFast with a base state).

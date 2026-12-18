@@ -615,7 +615,7 @@ impl ResolverChain {
         let Some(vtable) = &self.write_back else {
             return Ok(false);
         };
-        let scan = cfg.getattr(intern!(py, "_scan"))?;
+        let scan = cfg.getattr(intern!(py, "_scan_state"))?;
         let Ok(scan) = scan.cast::<ScanState>() else {
             return Ok(false);
         };
