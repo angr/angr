@@ -942,16 +942,18 @@ class TestDecompiler(unittest.TestCase):
         # a time into a char[64], and doit passes the address of an element of one, not a cast of it to char [64].
         p, cfg, f = self._setup_decompiling_1after909_verify_password()
         dec = p.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model)
-        assert dec.codegen is not None, f"Failed to decompile function {f!r}."
+        assert dec.codegen is not None and dec.codegen.text is not None, f"Failed to decompile function {f!r}."
         print_decompilation_result(dec)
-        assert re.search(r'sprintf\(&v\d+\[2 \* \w+\], "%02x"', dec.codegen.text), dec.codegen.text
+        text = dec.codegen.text
+        assert re.search(r'sprintf\(&v\d+\[2 \* \w+\], "%02x"', text), text
 
         p, cfg, f, optimization_passes = self._setup_decompiling_1after909_doit()
         dec = p.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, optimization_passes=optimization_passes)
-        assert dec.codegen is not None, f"Failed to decompile function {f!r}."
+        assert dec.codegen is not None and dec.codegen.text is not None, f"Failed to decompile function {f!r}."
         print_decompilation_result(dec)
-        assert re.search(r'sprintf\(v\d+, "%lx", &v\d+\[v\d+\]\);', dec.codegen.text), dec.codegen.text
-        assert re.search(r"\(char \[\d+\]\)", dec.codegen.text) is None, dec.codegen.text
+        text = dec.codegen.text
+        assert re.search(r'sprintf\(v\d+, "%lx", &v\d+\[v\d+\]\);', text), text
+        assert re.search(r"\(char \[\d+\]\)", text) is None, text
 
     def test_decompiling_an_offset_into_a_struct_s_array_field(self):
         # pthread_getconcurrency reads the int 77295 bytes into the thread descriptor, which the recovered struct
@@ -962,10 +964,11 @@ class TestDecompiler(unittest.TestCase):
         cfg = p.analyses[CFGFast].prep()(normalize=True, data_references=True)
         f = p.kb.functions["pthread_getconcurrency"]
         dec = p.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model)
-        assert dec.codegen is not None, f"Failed to decompile function {f!r}."
+        assert dec.codegen is not None and dec.codegen.text is not None, f"Failed to decompile function {f!r}."
         print_decompilation_result(dec)
-        assert re.search(r"padding_0\)\[", dec.codegen.text) is None, dec.codegen.text
-        assert re.search(r"->padding_0\[77295\]|->field_12def", dec.codegen.text), dec.codegen.text
+        text = dec.codegen.text
+        assert re.search(r"padding_0\)\[", text) is None, text
+        assert re.search(r"->padding_0\[77295\]|->field_12def", text), text
 
     def _setup_decompiling_1after909_doit(self):
         bin_path = os.path.join(test_location, "x86_64", "1after909")
