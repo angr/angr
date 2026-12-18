@@ -53,6 +53,9 @@ def get_function_name(s):
 
 
 def register_kernel_types():
+    # The kernel's sigset_t holds _NSIG = 64 signals (include/uapi/asm-generic/signal.h): one unsigned long on a
+    # 64-bit ABI and two on a 32-bit one, eight bytes either way. Read as angr's int, a write of a whole set gave
+    # its variable the type int[2]. mips has 128 signals and keeps these eight bytes.
     register_types(
         parse_types("""
     typedef int mode_t;
@@ -69,6 +72,7 @@ def register_kernel_types():
     typedef int32_t __s32;
     typedef int64_t loff_t;
     typedef unsigned long old_sigset_t;
+    typedef unsigned long long sigset_t;
     typedef unsigned long aio_context_t;
     typedef int key_serial_t;
     typedef struct __user_cap_header_struct *cap_user_header_t;
