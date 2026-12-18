@@ -24,7 +24,7 @@ from angr import claripy
 from angr.calling_conventions import DEFAULT_CC, SimCC, default_cc_for_project
 from angr.codenode import BlockNode, CodeNode, FuncNode, HookNode, SyscallNode
 from angr.enums import Flavors
-from angr.errors import AngrValueError, SimEngineError, SimMemoryError
+from angr.errors import AngrMetaOnlyFunctionError, AngrValueError, SimEngineError, SimMemoryError
 from angr.knowledge_plugins.cfg.memory_data import MemoryDataSort
 from angr.knowledge_plugins.xrefs.xref import XRef
 from angr.procedures import SIM_LIBRARIES
@@ -204,7 +204,9 @@ class Function(Serializable):
     """
     A representation of a function and various information about it.
 
-    :ivar meta_only:            Whether this function only contains meta-information and in read-only mode.
+    :ivar meta_only:            Whether this function only contains meta-information and in read-only mode. A
+                                meta-only function does not have a graph. Reading its blocks, edges, endpoints, call
+                                sites, size, or cyclomatic complexity raises AngrMetaOnlyFunctionError.
     :ivar _dirty:                Whether this function has been modified since last serialization.
     :ivar evicted:              Whether this function has been evicted from FunctionManager to external storage.
     """
@@ -219,8 +221,8 @@ class Function(Serializable):
         "_cyclomatic_complexity",
         "_dirty",
         "_from_signature",
+        "_function_graph",
         "_function_manager",
-        "_graph",
         "_info",
         "_is_alignment",
         "_is_plt",
@@ -389,7 +391,7 @@ class Function(Serializable):
         Initialize every slot to its default. Shared by __init__ and FunctionParser, which fills in the stored values
         afterwards instead of letting __init__ derive them from the project.
         """
-        self._graph = graph
+        self._function_graph = graph
         # the networkx view of the store, created on-demand
         self._transition_graph: TransitionGraph | None = None
         # CodeNode objects, created on demand
@@ -446,6 +448,24 @@ class Function(Serializable):
         self._dirty: bool = True
         self.meta_only: bool = False
         self.evicted: bool = False
+
+    @property
+    def _graph(self) -> FunctionGraph:
+        if self.meta_only:
+            raise self._meta_only_error()
+        return self._function_graph
+
+    @_graph.setter
+    def _graph(self, graph: FunctionGraph) -> None:
+        if self.meta_only:
+            raise self._meta_only_error()
+        self._function_graph = graph
+
+    def _meta_only_error(self) -> AngrMetaOnlyFunctionError:
+        return AngrMetaOnlyFunctionError(
+            f"Function {self._name} ({self.addr:#x}) was loaded with meta_only=True and has no graph. Load it with "
+            f"kb.functions.get_by_addr({self.addr:#x}) to access its blocks, edges, endpoints or call sites."
+        )
 
     @property
     def name(self):
@@ -1355,6 +1375,19 @@ class Function(Serializable):
         return False
 
     def __str__(self):
+        if self.meta_only:
+            summary = (
+                f"Function {self.name} [{self.addr:#x}] (meta-only)\n"
+                f"  Syscall: {self.is_syscall}\n"
+                f"  SP difference: {self.sp_delta}\n"
+                f"  Returning: {'Unknown' if self.returning is None else self.returning}\n"
+                f"  Alignment: {self.is_alignment}\n"
+                f"  Arguments: reg: {self._argument_registers}, stack: {self._argument_stack_variables}\n"
+                f"  Calling convention: {self.calling_convention}"
+            )
+            if (prototype := self.prototype) is not None:
+                summary += f"\n  Prototype: {prototype.c_repr(self.name, name_parens=False)}"
+            return summary
         summary = (
             f"Function {self.name} [{self.addr:#x}]\n"
             f"  Syscall: {self.is_syscall}\n"
@@ -1378,6 +1411,9 @@ class Function(Serializable):
 
     def __setstate__(self, state):
         self._block_ranges = None
+        # a pickled function always has its graph
+        self.meta_only = False
+        state.pop("meta_only", None)
         if "_prototype" in state:
             # pickled before prototypes became per-flavor
             state["_prototypes"] = {Flavors.DEFAULT_FLAVOR: state.pop("_prototype")}
@@ -1448,7 +1484,12 @@ class Function(Serializable):
     def __getstate__(self):
         # the networkx views and node objects are caches. don't pickle them
         # Omit the new index slot entirely so earlier readers can still restore the function.
-        d = {k: getattr(self, k) for k in self.__slots__ if k not in {"__weakref__", "_block_ranges"}}
+        graph = self._graph
+        d = {
+            k: getattr(self, k) for k in self.__slots__ if k not in {"__weakref__", "_block_ranges", "_function_graph"}
+        }
+        # earlier readers expect the graph under this key
+        d["_graph"] = graph
         d["_local_transition_graph"] = None
         d["_transition_graph"] = None
         d["_node_objs"] = {}
@@ -2702,8 +2743,9 @@ class Function(Serializable):
         return holes
 
     def copy(self):
+        graph = self._graph.copy()
         func = Function(self._function_manager, self.addr, name=self.name, syscall=self.is_syscall)
-        func._graph = self._graph.copy()
+        func._graph = graph
         func.normalized = self.normalized
         func._project = self._project
         func.previous_names = list(self.previous_names)

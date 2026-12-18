@@ -11,6 +11,7 @@ import angr
 from angr.angrdb import AngrDB
 from angr.angrdb.v1 import AngrDbV1
 from angr.codenode import BlockNode
+from angr.errors import AngrMetaOnlyFunctionError
 from angr.knowledge_plugins.functions.function import Function
 from angr.knowledge_plugins.functions.function_parser import FunctionParser
 from angr.protos import function_pb2
@@ -168,12 +169,12 @@ class TestFunctionGraphSerialization(unittest.TestCase):
         )
         assert meta.meta_only is True
         assert meta.dirty is False
-        assert meta.block_addrs_set == func.block_addrs_set
-        assert {n.addr for n in meta.endpoints} == {n.addr for n in func.endpoints}
-        assert meta.startpoint is not None and meta.startpoint.addr == func.addr
-        # the blob is decoded whole, so a meta-only function carries the same graph as a full load
-        assert set(meta.block_addrs) == func.block_addrs_set
-        assert meta._graph.number_of_edges() == func._graph.number_of_edges()
+        assert meta.name == func.name and meta.returning == func.returning
+        # the blob is not decoded, so a meta-only function does not have a graph
+        with self.assertRaises(AngrMetaOnlyFunctionError):
+            _ = meta.block_addrs_set
+        with self.assertRaises(AngrMetaOnlyFunctionError):
+            _ = meta._graph
 
     def test_legacy_format_load(self):
         proj = self.proj

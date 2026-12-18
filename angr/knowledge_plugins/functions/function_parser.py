@@ -172,6 +172,7 @@ class FunctionParser:
     def parse_from_cmsg(cmsg, function_manager=None, project=None, meta_only: bool = False):
         """
         :param cmsg: The data to instantiate the <Function> from.
+        :param meta_only: Only load the metadata of the function. The graph of the function is not decoded.
 
         :return Function:
         """
@@ -187,7 +188,7 @@ class FunctionParser:
         if cmsg.HasField("returning"):
             returning = cmsg.returning
 
-        if cmsg.graph_blob:
+        if cmsg.graph_blob and not meta_only:
             graph = FunctionGraph.from_bytes(cmsg.graph_blob)
             if graph.func_addr != cmsg.ea:
                 raise ValueError(f"Function graph of {graph.func_addr:#x} stored under {cmsg.ea:#x}")
@@ -246,16 +247,19 @@ class FunctionParser:
         else:
             raise ValueError(f"Cannot convert SignatureSource enum {cmsg.matched_from} to Function.from_signature.")
 
+        if meta_only:
+            # a meta-only function does not have a graph
+            obj.meta_only = True
+            obj._dirty = False
+            return obj
+
         if cmsg.graph_blob:
             obj._block_addrs_cache = None
-            if meta_only:
-                obj.meta_only = True  # can't be serialized again when evicted from the cache
-            else:
-                obj.update_func_block_count()
+            obj.update_func_block_count()
             obj._dirty = False
             return obj
 
         # Fall back to angrDb V1 legacy function record.
         from angr.angrdb.v1 import AngrDbV1  # pylint:disable=import-outside-toplevel
 
-        return AngrDbV1.parse_function(cmsg, obj, project, meta_only)
+        return AngrDbV1.parse_function(cmsg, obj, project)
