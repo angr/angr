@@ -51,6 +51,7 @@ from angr.knowledge_plugins.functions.soot_function import SootFunction
 from angr.procedures.procedure_dict import SIM_PROCEDURES
 from angr.procedures.stubs.UnresolvableJumpTarget import UnresolvableJumpTarget
 from angr.rustylib.cfg_funcs import FunctionsBuilder
+from angr.rustylib.function_core import FunctionIndex  # pylint:disable=import-error,no-name-in-module
 from angr.rustylib.function_graph import FunctionGraph, NodeKind, SiteKind  # pylint:disable=import-error,no-name-in-module
 from angr.utils.constants import DEFAULT_STATEMENT
 from angr.utils.orderedset import OrderedSet
@@ -2178,60 +2179,128 @@ class CFGBase(Analysis):
         if len(fm.callgraph) > 0:
             raise ValueError("the callgraph is not empty")
         fm.callgraph = builder.take_callgraph()
+        # Update CFGNode.function_address. The functions are not stored yet, so their x87 flags go into their records.
+        x87_funcs = dict(builder.update_node_functions("ftop" in self.project.arch.registers))
+        empty_functions = builder.empty_functions()
+        # _post_analysis normalizes each function; one without blocks sharing an end address only gets the flag
+        prenormalize = self._normalize and self.normalized
+        index = fm._index
+        if fm.cache_limit is not None and isinstance(index, FunctionIndex):
+            func_count, plt_addrs = self._store_functions_of_builder(builder, index, x87_funcs, prenormalize)
+        else:
+            func_count, plt_addrs = self._create_functions_of_builder(builder, x87_funcs, prenormalize)
+
+        # the PLT addresses are complete only if every function comes from the builder
+        self._remove_stub_and_empty_functions(empty_functions, plt_addrs if len(fm) == func_count else None)
+
+    def _function_records_of_builder(
+        self, funcs: list[tuple], x87_funcs: dict[int, bool], prenormalize: bool, plt_addrs: set[int]
+    ) -> list[FunctionRecord]:
+        """
+        The records of the functions that a FunctionsBuilder gave up. This method adds the PLT functions to
+        `plt_addrs`.
+        """
+        fm = self.kb.functions
+        project = self.project
+        records = []
+        for addr, graph, syscall, simproc, plt, ret, info in funcs:
+            if fm.is_plt_cached(addr) if plt is None else plt:
+                plt_addrs.add(addr)
+            normalized = (
+                prenormalize
+                and graph.startpoint is not None
+                and not graph.has_same_end_blocks()
+                and not project.is_hooked(addr)
+            )
+            if normalized:
+                self._prenormalized_func_addrs.add(addr)
+            if addr in x87_funcs:
+                if info is None:
+                    info = {}
+                info["uses_x87_stack"] = x87_funcs[addr]
+            records.append(
+                FunctionRecord(
+                    addr,
+                    graph=graph,
+                    syscall=syscall,
+                    is_simprocedure=simproc,
+                    is_plt=plt,
+                    returning=ret,
+                    info=info,
+                    normalized=normalized,
+                )
+            )
+        return records
+
+    def _create_functions_of_builder(
+        self, builder: FunctionsBuilder, x87_funcs: dict[int, bool], prenormalize: bool
+    ) -> tuple[int, set[int]]:
+        """
+        Create the Function objects of a FunctionsBuilder.
+
+        :return: The number of functions and the addresses of the PLT functions.
+        """
+        fm = self.kb.functions
         # a later copy replaces the info; key functions are indexed in the order the copies were made
         info_count = 0
         while infos := builder.function_infos(info_count, self._FUNCTION_CHUNK_SIZE):
             for addr, info in infos:
                 fm.index_key_func_info(addr, info)
             info_count += len(infos)
-        # Update CFGNode.function_address. The functions are not stored yet, so their x87 flags go into their records.
-        x87_funcs = dict(builder.update_node_functions("ftop" in self.project.arch.registers))
-        empty_functions = builder.empty_functions()
-        # _post_analysis normalizes each function; one without blocks sharing an end address only gets the flag
-        prenormalize = self._normalize and self.normalized
-        project = self.project
-        plt_addrs = set()
+        plt_addrs: set[int] = set()
         func_count = 0
         chunk_count = 0
         # the builder gives up the functions in chunks, so that the function manager can spill them as they come
         while funcs := builder.take_functions(self._FUNCTION_CHUNK_SIZE):
-            records = []
-            for addr, graph, syscall, simproc, plt, ret, info in funcs:
-                if fm.is_plt_cached(addr) if plt is None else plt:
-                    plt_addrs.add(addr)
-                normalized = (
-                    prenormalize
-                    and graph.startpoint is not None
-                    and not graph.has_same_end_blocks()
-                    and not project.is_hooked(addr)
-                )
-                if normalized:
-                    self._prenormalized_func_addrs.add(addr)
-                if addr in x87_funcs:
-                    if info is None:
-                        info = {}
-                    info["uses_x87_stack"] = x87_funcs[addr]
-                records.append(
-                    FunctionRecord(
-                        addr,
-                        graph=graph,
-                        syscall=syscall,
-                        is_simprocedure=simproc,
-                        is_plt=plt,
-                        returning=ret,
-                        info=info,
-                        normalized=normalized,
-                    )
-                )
+            records = self._function_records_of_builder(funcs, x87_funcs, prenormalize, plt_addrs)
             func_count += len(records)
             del funcs
             fm.bulk_add_functions(records)
             chunk_count += 1
             if chunk_count % self._RTDB_RELEASE_CHUNKS == 0:
                 self.kb.rtdb.release_mapped_pages()
+        return func_count, plt_addrs
 
-        # the PLT addresses are complete only if every function comes from the records
-        self._remove_stub_and_empty_functions(empty_functions, plt_addrs if len(fm) == func_count else None)
+    def _store_functions_of_builder(
+        self, builder: FunctionsBuilder, index: FunctionIndex, x87_funcs: dict[int, bool], prenormalize: bool
+    ) -> tuple[int, set[int]]:
+        """
+        Store the functions of a FunctionsBuilder in the function manager as serialized records, so that a Function
+        object is only created when the function is accessed. Hooked functions, syscalls and functions with info
+        values that are not plain are created as Function objects.
+
+        :return: The number of functions and the addresses of the PLT functions.
+        """
+        fm = self.kb.functions
+        labels = dict(self.kb.labels.items())
+        plt_addrs: set[int] = set()
+        func_count = 0
+        chunk_count = 0
+        while (
+            chunk := builder.take_records(
+                self._FUNCTION_CHUNK_SIZE,
+                index,
+                labels,
+                x87_funcs,
+                prenormalize,
+                fm.get_binary_name_cached,
+                fm.is_plt_cached,
+            )
+        ) is not None:
+            items, addrs, funcs, normalized_addrs, stored_plt_addrs = chunk
+            del chunk
+            records = self._function_records_of_builder(funcs, x87_funcs, prenormalize, plt_addrs)
+            del funcs
+            self._prenormalized_func_addrs.update(normalized_addrs)
+            plt_addrs.update(stored_plt_addrs)
+            func_count += len(addrs) + len(records)
+            fm.bulk_add_stored_functions(
+                items, addrs, records, lambda created: builder.register_records(index, created)
+            )
+            chunk_count += 1
+            if chunk_count % self._RTDB_RELEASE_CHUNKS == 0:
+                self.kb.rtdb.release_mapped_pages()
+        return func_count, plt_addrs
 
     def _remove_stub_and_empty_functions(
         self, empty_functions: list[int] | None = None, plt_addrs: set[int] | None = None

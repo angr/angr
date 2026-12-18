@@ -9,7 +9,7 @@ import re
 import threading
 import weakref
 from collections import OrderedDict, UserDict
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
 
 import cle
@@ -895,6 +895,31 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
                 if addr in self._meta_func_cache:
                     del self._meta_func_cache[addr]
 
+    def store_serialized(self, items: list[tuple[bytes, bytes]], addrs: list[K]) -> None:
+        """
+        Store the serialized records of new functions in LMDB and mark the functions as spilled. This method does not
+        update the function index.
+
+        :param items:   A list of (LMDB key, serialized function bytes) tuples.
+        :param addrs:   The addresses of the functions.
+        """
+        if not items:
+            return
+
+        self._init_lmdb()
+        assert self._funcsdb is not None
+
+        with self._db_store_lock:
+            while True:
+                try:
+                    with self.rtdb.begin_txn(self._funcsdb, write=True) as txn:
+                        txn.cursor().putmulti(items)
+                    break
+                except lmdb.MapFullError:
+                    if not self.rtdb.increase_lmdb_map_size():
+                        raise
+            self._spilled_keys.update(addrs)
+
     def export_serialized(self) -> list[tuple[K, bytes, bool]]:
         """
         Export all functions as serialized bytes, e.g., for dumping into an angr database.
@@ -1632,6 +1657,32 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         funcs = Function._bulk_create(self, records)
         self._add_new_functions(funcs)
         return funcs
+
+    def bulk_add_stored_functions(
+        self,
+        items: list[tuple[bytes, bytes]],
+        addrs: list[K],
+        records: Iterable[FunctionRecord],
+        register: Callable[[list[Function]], None],
+    ) -> None:
+        """
+        Add many new functions in one call. Most of them are given as serialized records and become spilled functions,
+        which are loaded when they are first accessed. The function manager must spill functions.
+
+        :param items:       A list of (LMDB key, serialized function bytes) tuples of the spilled functions.
+        :param addrs:       The addresses of the spilled functions.
+        :param records:     The other functions. They are created as in bulk_add_functions().
+        :param register:    A callable that takes the functions created from `records`. It must register all new
+                            functions in the function index in the order of their creation.
+        """
+        function_map = self._function_map
+        if not isinstance(function_map, SpillingFunctionDict):
+            raise TypeError("The function manager does not spill functions")
+        funcs = Function._bulk_create(self, records)
+        # a spilled function must be loadable before the function index lists its address
+        function_map.store_serialized(items, addrs)
+        register(funcs)
+        self._add_new_functions(funcs)
 
     def _add_new_functions(self, funcs: list[Function]) -> None:
         function_map = self._function_map
