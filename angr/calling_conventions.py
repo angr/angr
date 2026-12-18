@@ -3460,6 +3460,122 @@ class SimCCPowerPC64(SimCC):
     FP_RETURN_VAL = SimLyingRegArg("fpr1")  # single-precision values travel as doubles
     ARCH = archinfo.ArchPPC64
 
+    # ELFv2: https://openpowerfoundation.org/specifications/64bitelfabi/ section 2.2.3
+    # ELFv1: https://refspecs.linuxfoundation.org/ELF/ppc64/PPC-elf64abi.html section 3.2.3
+    def next_arg(self, session: ArgSession, arg_type: SimType) -> SimFunctionArgument:
+        if isinstance(arg_type, TypeRef):
+            arg_type = arg_type.type
+        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray)):  # hack, as in SimCC.next_arg
+            arg_type = SimTypePointer(arg_type.elem_type).with_arch(self.arch)
+        if arg_type._arch is None:
+            arg_type = arg_type.with_arch(self.arch)
+        if opaque_cpp_class(arg_type):
+            # A class sim_type could not resolve has a size and no members. Pass it as an integer of
+            # that size, which is what SimCCSystemVAMD64._classify calls it: refine_locs_with_struct_type
+            # would lay it out as a 32-bit int whatever its size.
+            assert arg_type.size is not None
+            arg_type = SimTypeNum(arg_type.size, signed=False).with_arch(self.arch)
+        aggregate = isinstance(arg_type, (SimStruct, SimUnion))
+        wide_integer = (
+            isinstance(arg_type, (SimTypeReg, SimTypeNum))
+            and not isinstance(arg_type, SimTypeFloat)
+            and arg_type.size is not None
+            and arg_type.size > self.arch.bits
+        )
+        if arg_type.size is None or not (aggregate or wide_integer):
+            # A scalar that fits one doubleword, any floating-point value, and a type with no layout of
+            # its own (a string, whose size is a placeholder) are placed by the base class as before.
+            return super().next_arg(session, arg_type)
+
+        # An integer wider than a doubleword, and any struct or union, is passed by value in as many
+        # consecutive doublewords of the parameter save area as it needs. The first eight are r3-r10
+        # and the rest are memory, and an argument may take the last register and carry on into memory.
+        size = (arg_type.size + self.arch.byte_width - 1) // self.arch.byte_width
+        if aggregate and not size:
+            # Only "each parameter of a non-zero size is allocated to at least one doubleword", so an
+            # empty aggregate takes none, as it does in SimCCSystemVAMD64.
+            return refine_locs_with_struct_type(self.arch, [], arg_type)
+        alignment = self._aggregate_alignment(arg_type) if aggregate else 1
+        # The size of an aggregate "is always a multiple of the alignment of the object", which includes
+        # its tail padding. SimUnion's size leaves that padding out (union {int; char[5]} is 5 bytes to it
+        # and 8 to C), and SimStruct's did too before SimStruct.size learned to add it, so round the size
+        # up here; a size that already includes the padding is unchanged. Without it every later argument
+        # lands a doubleword early and a short aggregate sits at the wrong end of its doubleword on
+        # big-endian.
+        size = (size + alignment - 1) // alignment * alignment
+        first = self._next_doubleword(session)
+        if alignment > self.arch.bytes and self._save_area_index(first) % 2:
+            # An aggregate is aligned by its own alignment, so one that needs more than a doubleword
+            # starts on an even one and the doubleword before it is skipped.
+            first = self._next_doubleword(session)
+        locs = [first] + [self._next_doubleword(session) for _ in range(self._doublewords(size) - 1)]
+        if not aggregate:
+            loc: SimFunctionArgument = SimComboArg(locs)
+        else:
+            # An aggregate smaller than a doubleword sits in the least-significant bits of it, which is
+            # the highest-addressed bytes on big-endian. One a doubleword or wider is padded at its tail
+            # and starts at offset 0.
+            big_endian = self.arch.memory_endness == archinfo.Endness.BE
+            offset = self.arch.bytes - size if big_endian and size < self.arch.bytes else 0
+            loc = refine_locs_with_struct_type(self.arch, locs, arg_type, offset=offset)
+        if self.arch.memory_endness == archinfo.Endness.BE:
+            loc = self._most_significant_first(loc)
+        return loc
+
+    def _doublewords(self, size: int) -> int:
+        """How many doublewords of the parameter save area an argument of ``size`` bytes occupies."""
+        return (size + self.arch.bytes - 1) // self.arch.bytes
+
+    @staticmethod
+    def _aggregate_alignment(arg_type: SimType) -> int:
+        """An aggregate's alignment in bytes, which its size is rounded up to.
+
+        It also decides whether the aggregate starts on an even doubleword: gcc's
+        ``rs6000_function_arg_boundary`` returns 128 for an aggregate aligned to more than 64 bits, and
+        ``PARM_BOUNDARY`` for a scalar, which is why only an aggregate is asked. A packed struct is
+        aligned to a byte and has no tail padding, whatever its members are. A type that cannot say how
+        it is aligned is taken as byte-aligned: this must not become a way to refuse one.
+        """
+        if isinstance(arg_type, SimStruct) and arg_type.packed and arg_type.align is None:
+            return 1
+        try:
+            alignment = arg_type.alignment
+        except Exception:  # pylint:disable=broad-exception-caught
+            return 1
+        return alignment if isinstance(alignment, int) and alignment > 0 else 1
+
+    def _save_area_index(self, loc: SimFunctionArgument) -> int:
+        """Which doubleword of the parameter save area a location is, counting from zero."""
+        if isinstance(loc, SimRegArg):
+            return self.ARG_REGS.index(loc.reg_name)
+        assert isinstance(loc, SimStackArg)
+        offset = loc.stack_offset - self.STACKARG_SP_BUFF - self.STACKARG_SP_DIFF
+        return len(self.ARG_REGS) + offset // self.arch.bytes
+
+    def _next_doubleword(self, session: ArgSession) -> SimFunctionArgument:
+        """The next doubleword of the parameter save area: a register while there is one, then memory."""
+        try:
+            return next(session.int_iter)
+        except StopIteration:
+            return next(session.both_iter)
+
+    @classmethod
+    def _most_significant_first(cls, loc: SimFunctionArgument) -> SimFunctionArgument:
+        """Reorder every multi-doubleword value in ``loc`` for big-endian.
+
+        Its doublewords are listed in address order, by this class for a scalar and by
+        refine_locs_with_struct_type for a member of an aggregate, and on big-endian the lowest
+        address holds the most significant one. SimComboArg takes its locations least-significant
+        first, so they are reversed.
+        """
+        if isinstance(loc, SimComboArg):
+            return SimComboArg(loc.locations[::-1], is_fp=loc.is_fp)
+        if isinstance(loc, SimStructArg):
+            return SimStructArg(loc.struct, {name: cls._most_significant_first(sub) for name, sub in loc.locs.items()})
+        if isinstance(loc, SimArrayArg):
+            return SimArrayArg([cls._most_significant_first(sub) for sub in loc.locs])
+        return loc
+
 
 class SimCCPowerPC64LinuxSyscall(SimCCSyscall):
     # TODO: Make sure all the information is correct
