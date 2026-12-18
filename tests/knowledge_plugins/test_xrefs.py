@@ -90,8 +90,8 @@ class TestXRefManager(unittest.TestCase):
     def test_region_queries(self):
         xrefs, _ = self._manager()
         ref = SortedDict({**xrefs.xrefs_by_dst})
-        for start in (0, 0x100, 0x101, 0x300, 0x400, 0x401):
-            for end in (-1, 0, 0x100, 0x250, 0x300, 0x400, 0x500):
+        for start in (-8, 0, 0x100, 0x101, 0x300, 0x400, 0x401, 2**64):
+            for end in (-1, 0, 0x100, 0x250, 0x300, 0x400, 0x500, 2**64, 2**64 + 8):
                 expected = set()
                 for k in ref.irange(start, end, inclusive=(True, False)):
                     expected |= ref[k]
@@ -102,6 +102,8 @@ class TestXRefManager(unittest.TestCase):
         assert {x.ins_addr for x in xrefs.get_xrefs_by_ins_addr_region(0x11, 0x21)} == {0x14, 0x20}
         assert xrefs.get_xrefs_by_ins_addr_region(0x15, 0x20) == set()
         assert xrefs.get_xrefs_by_ins_addr_region(0x14, 0x14) == set()
+        for minimum, maximum in ((-8, None), (None, 2**64), (-8, 2**64), (2**64, None), (None, -8)):
+            assert list(xrefs.xrefs_by_dst.irange(minimum, maximum)) == list(ref.irange(minimum, maximum))
 
     def test_copy_and_clear(self):
         xrefs, model = self._manager()
