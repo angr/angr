@@ -129,3 +129,18 @@ class FunctionIndex:
     def cache_plt_range(self, min_addr: int, max_addr: int, plt_addrs: list[int] | None = None) -> None: ...
 
 def new_change_epoch() -> int: ...
+def encode_function_record(
+    ea: int,
+    name: str,
+    is_default_name: bool,
+    is_plt: bool,
+    returning: bool | None,
+    binary_name: str | None,
+    normalized: bool,
+    info: dict[str, Any],
+    graph: FunctionGraph,
+) -> bytes | None:
+    """
+    The serialized angr.protos.Function message of a plain function, as FunctionParser.serialize() writes it. None
+    if info has a key that is not a str or a value that is not a bool, an int or a str.
+    """

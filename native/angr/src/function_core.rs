@@ -1106,6 +1106,10 @@ pub fn function_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<FunctionCore>()?;
     m.add_class::<FunctionIndex>()?;
     m.add_function(wrap_pyfunction!(new_change_epoch, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        crate::function_record_encode::encode_function_record,
+        m
+    )?)?;
     Ok(())
 }
 

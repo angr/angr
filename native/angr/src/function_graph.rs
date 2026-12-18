@@ -1049,6 +1049,14 @@ impl FunctionGraph {
         }
     }
 
+    /// The bytes of `to_bytes`.
+    pub(crate) fn encode(&self) -> PyResult<Vec<u8>> {
+        let mut out = vec![FORMAT_VERSION];
+        postcard::to_io(&self.to_payload(), &mut out)
+            .map_err(|e| PyValueError::new_err(format!("FunctionGraph.to_bytes: {e}")))?;
+        Ok(out)
+    }
+
     pub(crate) fn decode(data: &[u8]) -> PyResult<Self> {
         match data.split_first() {
             Some((&FORMAT_VERSION, rest)) => {
@@ -1850,10 +1858,7 @@ impl FunctionGraph {
     // --- serialization -------------------------------------------------------------------------
 
     pub fn to_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        let mut out = vec![FORMAT_VERSION];
-        postcard::to_io(&self.to_payload(), &mut out)
-            .map_err(|e| PyValueError::new_err(format!("FunctionGraph.to_bytes: {e}")))?;
-        Ok(PyBytes::new(py, &out))
+        Ok(PyBytes::new(py, &self.encode()?))
     }
 
     #[classmethod]
