@@ -147,28 +147,25 @@ class FlirtAnalysis(Analysis):
                 while True:
                     matched = False
 
-                    funcs = (
-                        self.project.kb.functions.values(meta_only=True)
-                        if not updated_funcs
-                        else {
-                            self.project.kb.functions.get_by_addr(a, meta_only=True)
-                            for a in self._get_caller_funcs(updated_funcs)
-                        }
+                    func_addrs = (
+                        list(self.project.kb.functions) if not updated_funcs else self._get_caller_funcs(updated_funcs)
                     )
                     updated_funcs = set()
 
-                    for func in funcs:
-                        func: Function
-                        if not func.block_addrs_set:
-                            # empty function
+                    for func_addr in func_addrs:
+                        func_meta = self.project.kb.functions.get_by_addr(func_addr, meta_only=True)
+                        if func_meta.is_simprocedure or func_meta.is_plt:
                             continue
-                        if func.is_simprocedure or func.is_plt:
-                            continue
-                        if func.addr in self._suggestions:
+                        if func_addr in self._suggestions:
                             # we already have a suggestion for this function
                             continue
-                        if not self._match_named_functions and not func.is_default_name:
+                        if not self._match_named_functions and not func_meta.is_default_name:
                             # it already has a name. skip
+                            continue
+                        # matching reads the blocks and the call sites
+                        func = self.project.kb.functions.get_by_addr(func_addr)
+                        if not func.block_addrs_set:
+                            # empty function
                             continue
 
                         # print(tolerance, repr(func))

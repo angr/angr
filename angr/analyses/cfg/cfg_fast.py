@@ -2428,7 +2428,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 if exc_block_addr is None:
                     continue
 
-                the_func = self.kb.functions.get_by_addr(func_addr, meta_only=True)
+                the_func = self.kb.functions.get_by_addr(func_addr)
                 if exc_block_addr in the_func.block_addrs_set:
                     continue
                 jobs += self._create_jobs(
@@ -5504,7 +5504,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 # TODO: Include conditional jumps that jump to data
 
         for func_addr in full_funcs_to_remove:
-            func = self.kb.functions.get_by_addr(func_addr, meta_only=True)
+            func = self.kb.functions.get_by_addr(func_addr)
             for block_addr in list(func.block_addrs_set):
                 cfg_node = self.model.get_any_node(block_addr)
                 if cfg_node is not None:
@@ -5652,7 +5652,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             for jumpout_func_addr in jumpout_targets:
                 if jumpout_func_addr in self.functions:
                     jumpout_target_endpoints |= set(
-                        self._get_return_endpoints(self.functions.get_by_addr(jumpout_func_addr, meta_only=True))
+                        self._get_return_endpoints(self.functions.get_by_addr(jumpout_func_addr))
                     )
 
             endpoints = jumpout_target_endpoints
@@ -5701,19 +5701,20 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 continue
 
             func_addr_str = hex(func_addr) if isinstance(func_addr, int) else str(func_addr)
+            func = self.functions.get_by_addr(func_addr)
 
             # get the node on CFG
-            if func_meta.startpoint is None:
+            if func.startpoint is None:
                 l.warning("Function %s does not have a startpoint (yet).", func_addr_str)
                 continue
 
-            startpoint = self.model.get_any_node(func_meta.startpoint.addr)
+            startpoint = self.model.get_any_node(func.startpoint.addr)
             if startpoint is None:
                 # weird...
                 l.warning("No CFGNode is found for function %s in make_return_edges().", func_addr_str)
                 continue
 
-            endpoints = self._get_return_sources(func_meta)
+            endpoints = self._get_return_sources(func)
 
             # get all callers
             callers = self.model.get_predecessors(startpoint, jumpkind="Ijk_Call")
