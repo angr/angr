@@ -423,6 +423,16 @@ options = [
         clears_cache=True,
     ),
     O(
+        "Recover MOVfuscator entry points",
+        "Recover C pseudocode for verified i386 ELF MOV programs. Unsupported inputs use normal decompilation.",
+        bool,
+        "decompiler",
+        "demovfuscate",
+        category="Patterns",
+        default_value=True,
+        clears_cache=True,
+    ),
+    O(
         "Maximum number of basic blocks per function",
         "Refuse to decompile a function whose CFG has more basic blocks than this. The limit is checked before any "
         "AIL is built, and exceeding it aborts decompilation with an AngrDecompilationComplexityError that names the "

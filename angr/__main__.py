@@ -16,6 +16,7 @@ from rich.table import Column
 
 import angr
 from angr.analyses.decompiler.decompilation_options import PARAM_TO_OPTION
+from angr.analyses.decompiler.movfuscator import DEFAULT_MAX_INSTRUCTIONS
 from angr.analyses.decompiler.presets import DECOMPILATION_PRESETS
 from angr.analyses.decompiler.structuring import DEFAULT_STRUCTURER, STRUCTURER_CLASSES
 from angr.enums import Flavors
@@ -291,6 +292,25 @@ def disassemble(args):
             err.print(f"Disassembled {success_count} functions")
 
 
+def _print_movfuscator(proj, args, should_highlight, functions=None):
+    """Strict entry-only recovery, or automatic recovery when all functions are accounted for."""
+    result = proj.analyses.MovfuscatorDecompiler(
+        max_instructions=args.movfuscator_budget or DEFAULT_MAX_INSTRUCTIONS,
+        codegen_options={"show_casts": not args.no_casts},
+    )
+    if result.text is None or result.program is None:
+        if functions is None:
+            raise SystemExit(f"MOVfuscator recovery failed: {result.reason}")
+        return False
+    if functions is not None and not result.program.covers(proj, functions):
+        return False
+    if should_highlight:
+        Console(highlight=False).print(Syntax(result.text, "c", theme=args.theme))
+    else:
+        print(result.text, end="")
+    return True
+
+
 def decompile(args):
     """
     Decompile functions.
@@ -315,6 +335,10 @@ def decompile(args):
 
     # Load binary
     proj = angr.Project(args.binary, auto_load_libs=False, main_opts=loader_main_opts_kwargs)
+
+    if args.movfuscator:
+        _print_movfuscator(proj, args, should_highlight)
+        return
 
     if rust_mode and show_status and not proj.is_rust_binary:
         err.print(
@@ -424,6 +448,15 @@ def decompile(args):
         dec_options.append(("llm_refine", True))
 
     out = Console(highlight=False)
+    # A MOV stream can contain many apparent functions. Only suppress them
+    # after verifying that all are runtime stubs or internal return labels.
+    if args.movfuscator is False:
+        dec_options.append(("demovfuscate", False))
+    elif not (rust_mode or go_mode or args.functions or args.llm) and proj.arch.name == "X86":
+        if any(f.addr == proj.entry for f in funcs) and _print_movfuscator(proj, args, should_highlight, funcs):
+            return
+        dec_options.append(("demovfuscate", False))
+
     success_count = 0
     error_count = 0
 
@@ -615,6 +648,18 @@ def main():
         default=False,
     )
     decompile_cmd_parser.add_argument(
+        "--movfuscator",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Recover only a MOVfuscator i386 ELF entry as C, or disable automatic recovery with --no-movfuscator.",
+    )
+    decompile_cmd_parser.add_argument(
+        "--movfuscator-budget",
+        type=int,
+        metavar="N",
+        help="Allow up to N interpreted instructions across all paths. Implies --movfuscator.",
+    )
+    decompile_cmd_parser.add_argument(
         "--rust",
         help="Decompile to Rust pseudocode (Oxidizer). Implies full-binary calling-convention recovery and runs the "
         "Rust symbol-recovery and type-database analyses before decompilation. Intended for binaries built from Rust "
@@ -660,6 +705,18 @@ def main():
     )
 
     args = parser.parse_args()
+
+    if getattr(args, "movfuscator_budget", None) is not None:
+        if args.movfuscator is False or args.movfuscator_budget < 1:
+            parser.error("--movfuscator-budget requires a positive limit and cannot be used with --no-movfuscator")
+        args.movfuscator = True
+    if getattr(args, "movfuscator", None) is not None:
+        if args.rust or args.go:
+            parser.error("MOVfuscator options apply only to C pseudocode")
+        if args.movfuscator and (args.functions or args.scope_to_functions or args.blob or args.llm):
+            parser.error(
+                "--movfuscator requires a whole i386 ELF entry without --functions, --scope-to-functions, --blob or --llm"
+            )
 
     if args.blob:
         if args.arch is None:
