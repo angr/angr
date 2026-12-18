@@ -3778,6 +3778,22 @@ _oldolduname = SimTypeFunction(
     arg_names=["name"],
 )
 
+# sys_rt_sigaction reads the struct sigaction of include/linux/signal_types.h.
+# arm64 defines SA_RESTORER, so it has sa_restorer, and its sigset_t is one
+# unsigned long. Other ABIs keep the empty struct: mips puts sa_flags first,
+# riscv has no sa_restorer, and a 32-bit sigset_t is two words
+_aarch64_sigaction = SimStruct(
+    {
+        "sa_handler": SimTypePointer(SimTypeBottom(label="void"), offset=0),
+        "sa_flags": SimTypeLong(signed=False),
+        "sa_restorer": SimTypePointer(SimTypeBottom(label="void"), offset=0),
+        "sa_mask": SimTypeLong(signed=False),
+    },
+    name="sigaction",
+    pack=False,
+    align=None,
+)
+
 _syscall_abis: dict[str, dict[str, SimTypeFunction]] = {
     "aarch64": {
         # the generic ABI names these after their modern entry point: 80 fstat
@@ -3803,6 +3819,16 @@ _syscall_abis: dict[str, dict[str, SimTypeFunction]] = {
         "uname": _base_syscall_decls["newuname"],
         "fadvise64": _base_syscall_decls["fadvise64_64"],
         "umount2": _base_syscall_decls["umount"],
+        "rt_sigaction": SimTypeFunction(
+            [
+                SimTypeInt(signed=True),
+                SimTypePointer(_aarch64_sigaction, offset=0),
+                SimTypePointer(_aarch64_sigaction, offset=0),
+                SimTypeLong(signed=False, label="size_t"),
+            ],
+            SimTypeLong(signed=True),
+            arg_names=["sig", "act", "oact", "sigsetsize"],
+        ),
     },
     "amd64": {},
     "arm": {},
