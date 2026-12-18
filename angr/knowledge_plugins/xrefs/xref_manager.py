@@ -64,13 +64,19 @@ class XRefsView:
         return list(zip(self.keys(), self.values(), strict=True))
 
     def irange(self, minimum=None, maximum=None, inclusive=(True, True), reverse=False) -> Iterator[int]:
+        if (minimum is not None and minimum > _MAX_ADDR) or (maximum is not None and maximum < 0):
+            return iter(())
+        if minimum is not None and minimum < 0:
+            minimum, inclusive = None, (True, inclusive[1])
+        if maximum is not None and maximum > _MAX_ADDR:
+            maximum, inclusive = None, (inclusive[0], True)
         return iter(self._manager._store.irange(self._by_dst, minimum, maximum, inclusive, reverse))
 
     def get_xrefs_in_range(self, start: int, end: int) -> set[XRef]:
         """
         Get a set of XRef objects at the addresses in [start, end). The end is not included.
         """
-        if end <= 0 or start >= end:
+        if end <= 0 or start >= end or start > _MAX_ADDR:
             return set()
         return self._manager._store.in_range(
             self._by_dst, max(start, 0), min(end - 1, _MAX_ADDR), self._manager.memory_data_source
