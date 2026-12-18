@@ -103,6 +103,33 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
                     uncallable.append((abi, number, name, len(prototype.args), str(signature)))
         assert not uncallable, uncallable
 
+    @staticmethod
+    def _aarch64_libc_function(name: str):
+        proj = angr.Project(os.path.join(bin_location, "tests", "aarch64", "libc.so.6"), auto_load_libs=False)
+        symbol = proj.loader.main_object.get_symbol(name)
+        assert symbol is not None, name
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            data_references=False,
+            function_starts=[symbol.rebased_addr],
+            regions=[(symbol.rebased_addr, symbol.rebased_addr + symbol.size)],
+            start_at_entry=False,
+            symbols=False,
+            function_prologues=False,
+            force_smart_scan=False,
+            force_complete_scan=False,
+        )
+        proj.analyses.CompleteCallingConventions(recover_variables=True, cfg=cfg.model)
+        return proj, cfg, cfg.functions[symbol.rebased_addr]
+
+    def test_an_aarch64_syscall_wrapper_takes_the_syscall_s_arguments(self):
+        # These wrappers pass their arguments straight to the svc, and the syscalls declare
+        # them int, so the only reads of x0, x1 and x2 are of their 32-bit halves w0, w1 and w2.
+        for name, nargs in (("dup", 1), ("listen", 2), ("socket", 3)):
+            _, _, func = self._aarch64_libc_function(name)
+            assert func.prototype is not None, name
+            assert len(func.prototype.args) == nargs, (name, func.prototype.c_repr(name))
+
     def test_an_aarch64_futex_wake_adds_no_parameters(self):
         # random() and funlockfile() each make a FUTEX_WAKE call that leaves x4 and x5
         # unset; rand() only calls random().
