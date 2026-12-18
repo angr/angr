@@ -2219,6 +2219,11 @@ class CFGBase(Analysis):
         # Clear old functions dict by creating a new function manager
         self.kb.functions = FunctionManager(self.kb)
 
+        # We drop the views of the old functions here. Only read what the store of the old functions holds after
+        # this point.
+        if isinstance(tmp_functions, RecoveryFunctionManager):
+            tmp_functions.release_views()
+
         # the Rust builder, when available, holds blockaddr_to_funcaddr, the traversed nodes and the new functions
         builder = self._functions_builder(tmp_functions)
         blockaddr_to_funcaddr = {} if builder is None else builder
@@ -2259,6 +2264,8 @@ class CFGBase(Analysis):
             blockaddr_to_funcaddr,
         )
         removed_functions = removed_functions_a | removed_functions_b
+        if isinstance(tmp_functions, RecoveryFunctionManager):
+            tmp_functions.release_views()
 
         # Remove all nodes that are adjusted
         if builder is not None:
