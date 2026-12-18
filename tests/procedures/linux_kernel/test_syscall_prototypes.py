@@ -91,12 +91,27 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
             proto = lib.get_prototype(abi, "prlimit64")
             assert proto is not None, abi
             assert list(proto.args[2].pts_to.fields) == ["rlim_cur", "rlim_max"], abi
-        # angr's stat is glibc's generic listing, not the kernel's layout on any ABI, so
-        # the kernel's fstat keeps an empty struct rather than members at wrong offsets.
-        proto = lib.get_prototype("aarch64", "fstat")
-        assert proto is not None
-        assert proto.args[1].pts_to.name == "stat"
-        assert not proto.args[1].pts_to.fields
+
+    def test_aarch64_fstat_fills_the_kernel_s_struct_stat(self):
+        lib = self._linux_syscall_library()
+        # aarch64 fstat used to take libc's declaration, with angr's stat: glibc's generic
+        # listing, which starts with st_mode, so a decompiled fstat caller's read of offset
+        # 16 printed as st_dev. The kernel's struct stat is asm-generic's.
+        arch = archinfo.ArchAArch64()
+        for name, index in (("fstat", 1), ("newfstatat", 2)):
+            proto = lib.get_prototype("aarch64", name, arch=arch)
+            assert proto is not None, name
+            stat = proto.args[index].pts_to
+            assert stat.name == "stat", name
+            offsets = stat.offsets
+            assert (offsets["st_dev"], offsets["st_ino"], offsets["st_mode"], offsets["st_nlink"]) == (0, 8, 16, 20)
+            assert (offsets["st_size"], offsets["st_blocks"], offsets["st_atime"], offsets["st_ctime"]) == (
+                48,
+                64,
+                72,
+                104,
+            )
+            assert stat.size == 128 * 8, name
 
     def test_every_declaration_can_call_its_procedure(self):
         lib = self._linux_syscall_library()
