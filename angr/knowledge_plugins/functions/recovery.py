@@ -20,6 +20,7 @@ import networkx
 
 from angr.codenode import CodeNode
 from angr.errors import SimEngineError
+from angr.knowledge_plugins.native_addr import MAX_ADDR, addr_overflow, clamp_irange
 from angr.knowledge_plugins.plugin import KnowledgeBasePlugin
 from angr.rustylib.function_graph import NodeKind
 from angr.rustylib.recovery_functions import (
@@ -38,15 +39,7 @@ from angr.rustylib.recovery_functions import (
 )
 
 from .function import Function, FunctionInfo, PrototypeSource, _node_key
-from .function_index import (
-    FLAG_ALIGNMENT,
-    FLAG_SYSCALL,
-    MAX_ADDR,
-    ChangeCursor,
-    FunctionIndex,
-    addr_overflow,
-    clamp_irange,
-)
+from .function_index import FLAG_ALIGNMENT, FLAG_SYSCALL, ChangeCursor, FunctionIndex
 from .function_manager import FunctionManager, _missing
 
 if TYPE_CHECKING:

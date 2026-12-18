@@ -21,6 +21,7 @@ from cachetools import LRUCache
 
 from angr.codenode import BlockNode, CodeNode, FuncNode, HookNode, SyscallNode
 from angr.errors import SimEngineError
+from angr.knowledge_plugins.native_addr import MAX_ADDR, addr_overflow, clamp_irange
 from angr.knowledge_plugins.plugin import KnowledgeBasePlugin
 from angr.protos import function_pb2
 from angr.rustylib import function_record
@@ -34,12 +35,9 @@ from .function_index import (
     FLAG_ALIGNMENT,
     FLAG_SIMPROCEDURE,
     FLAG_SYSCALL,
-    MAX_ADDR,
     AnyFunctionIndex,
     ChangeCursor,
     FunctionAddrsView,
-    addr_overflow,
-    clamp_irange,
     function_flags,
     make_function_index,
     make_function_index_for_keys,

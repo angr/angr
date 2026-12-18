@@ -6,6 +6,7 @@ from typing import Any
 
 import networkx
 
+from angr.knowledge_plugins.native_addr import is_native_addr
 from angr.rustylib.recovery_functions import (  # pylint:disable=import-error
     CG_CALL,
     CG_EXCEPTION,
@@ -24,7 +25,6 @@ _TYPE_NAMES: dict[int, str] = {
     CG_EXCEPTION: "exception",
 }
 _TYPE_IDS: dict[str, int] = {v: k for k, v in _TYPE_NAMES.items()}
-_MAX_ADDR = 0xFFFF_FFFF_FFFF_FFFF
 
 # networkx methods that change the graph and that CallGraph does not implement
 _NETWORKX_MUTATORS = frozenset(
@@ -38,10 +38,6 @@ _NETWORKX_MUTATORS = frozenset(
         "clear_edges",
     }
 )
-
-
-def _is_addr(n: object) -> bool:
-    return isinstance(n, int) and 0 <= n <= _MAX_ADDR
 
 
 def _data_of(ty: int) -> dict[str, str]:
@@ -169,7 +165,7 @@ class CallGraph:
         native = self._native
         if native is None:
             return n in self._nx  # type: ignore[operator]
-        return _is_addr(n) and native.contains(n)  # type: ignore[arg-type]
+        return is_native_addr(n) and native.contains(n)  # type: ignore[arg-type]
 
     has_node = __contains__
 
@@ -185,7 +181,7 @@ class CallGraph:
         native = self._native
         if native is None:
             return self._nx[u]  # type: ignore[index]
-        if not (_is_addr(u) and native.contains(u)):
+        if not (is_native_addr(u) and native.contains(u)):
             raise KeyError(u)
         out: dict[int, dict[int, dict[str, str]]] = {}
         for _, v, ty in native.out_edges(u):
@@ -202,7 +198,7 @@ class CallGraph:
             return self._nx.number_of_edges(u, v)  # type: ignore[union-attr]
         if u is None:
             return native.number_of_edges()
-        if not (_is_addr(u) and _is_addr(v)):
+        if not (is_native_addr(u) and is_native_addr(v)):
             return 0
         return len(native.edge_types(u, v))  # type: ignore[arg-type]
 
@@ -210,7 +206,7 @@ class CallGraph:
         native = self._native
         if native is None:
             return self._nx.has_edge(u, v, key)  # type: ignore[union-attr]
-        if not (_is_addr(u) and _is_addr(v)):
+        if not (is_native_addr(u) and is_native_addr(v)):
             return False
         if key is None:
             return native.has_edge(u, v)
@@ -220,7 +216,7 @@ class CallGraph:
         native = self._native
         if native is None:
             return self._nx.successors(n)  # type: ignore[union-attr]
-        if not (_is_addr(n) and native.contains(n)):
+        if not (is_native_addr(n) and native.contains(n)):
             raise networkx.NetworkXError(f"The node {n} is not in the digraph.")
         return iter(native.successors(n))
 
@@ -230,7 +226,7 @@ class CallGraph:
         native = self._native
         if native is None:
             return self._nx.predecessors(n)  # type: ignore[union-attr]
-        if not (_is_addr(n) and native.contains(n)):
+        if not (is_native_addr(n) and native.contains(n)):
             raise networkx.NetworkXError(f"The node {n} is not in the digraph.")
         return iter(native.predecessors(n))
 
@@ -305,7 +301,7 @@ class CallGraph:
 
     def add_node(self, n: int, **attr) -> None:
         native = self._native
-        if native is not None and not attr and _is_addr(n):
+        if native is not None and not attr and is_native_addr(n):
             native.add_node(n)
             self._nx = None
             return
@@ -313,7 +309,7 @@ class CallGraph:
 
     def add_edge(self, u: int, v: int, key: int | None = None, **attr) -> int:
         native = self._native
-        if native is not None and _is_addr(u) and _is_addr(v):
+        if native is not None and is_native_addr(u) and is_native_addr(v):
             ty = None
             if not attr:
                 ty = CG_NONE
@@ -329,7 +325,7 @@ class CallGraph:
         Add an edge of the given type unless the two nodes have one.
         """
         native = self._native
-        if native is not None and _is_addr(u) and _is_addr(v):
+        if native is not None and is_native_addr(u) and is_native_addr(v):
             if native.add_edge_once(u, v, _TYPE_IDS[type]):
                 self._nx = None
             return
@@ -343,13 +339,13 @@ class CallGraph:
         if native is None:
             self._nx.remove_node(n)  # type: ignore[union-attr]
             return
-        if not (_is_addr(n) and native.remove_node(n)):
+        if not (is_native_addr(n) and native.remove_node(n)):
             raise networkx.NetworkXError(f"The node {n} is not in the digraph.")
         self._nx = None
 
     def remove_edge(self, u: int, v: int, key: int | None = None) -> None:
         native = self._native
-        if native is not None and _is_addr(u) and _is_addr(v):
+        if native is not None and is_native_addr(u) and is_native_addr(v):
             count = len(native.edge_types(u, v))
             if count == 0 or (key is not None and not (isinstance(key, int) and 0 <= key < count)):
                 raise networkx.NetworkXError(f"The edge {u}-{v} is not in the graph.")

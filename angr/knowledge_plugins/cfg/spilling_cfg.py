@@ -19,6 +19,7 @@ import lmdb
 import networkx
 from archinfo.arch_soot import SootAddressDescriptor
 
+from angr.knowledge_plugins.native_addr import MAX_ADDR, is_native_addr
 from angr.rustylib.cfg_graph import PRESENT_INS_ADDR, PRESENT_JUMPKIND, PRESENT_STMT_IDX, CfgGraph
 
 from .block_id import BlockID
@@ -31,11 +32,6 @@ if TYPE_CHECKING:
     from .cfg_model import CFGModel
 
 l = logging.getLogger(name=__name__)
-
-
-def _is_u64(addr: object) -> bool:
-    # check if addr is an int and if it's within the u64 range
-    return isinstance(addr, int) and 0 <= addr < (1 << 64)
 
 
 class _IntKeys:
@@ -113,7 +109,7 @@ class _IntKeys:
             # views are recreated as plain CFGNodes
             raise TypeError(f"an integer-keyed graph only holds CFGNode instances, not {type(node).__name__}")
         addr = node.addr
-        if not _is_u64(addr):
+        if not is_native_addr(addr):
             raise TypeError(f"node address {addr!r} is not an integer address")
         block_id = node.block_id
         if block_id is not None and block_id != addr:
@@ -157,13 +153,13 @@ class _IntKeys:
     #
 
     def id_of(self, key: K) -> int | None:
-        if not _is_u64(key[0]):  # type:ignore[index]
+        if not is_native_addr(key[0]):  # type:ignore[index]
             return None
         return self._g.find_node(key[0], key[1])  # type:ignore[index]
 
     def add_key(self, key: K) -> int:
         """Insert a node by key only (default record fields)."""
-        if not _is_u64(key[0]):  # type:ignore[index]
+        if not is_native_addr(key[0]):  # type:ignore[index]
             raise TypeError(f"block key {key!r} does not start with an integer address")
         return self._g.add_node(key[0], key[1])[0]  # type:ignore[index]
 
@@ -174,7 +170,7 @@ class _IntKeys:
         return self._g.node_keys()  # type:ignore[return-value]
 
     def ids_at(self, addr: int | SootAddressDescriptor) -> list[int]:
-        if not _is_u64(addr):
+        if not is_native_addr(addr):
             return []
         return self._g.nodes_at_addr(addr)  # type:ignore[arg-type]
 
@@ -183,13 +179,13 @@ class _IntKeys:
         return [g.node_key(i) for i in self.ids_at(addr)]
 
     def first_key_at(self, addr: int | SootAddressDescriptor) -> K | None:
-        if not _is_u64(addr):
+        if not is_native_addr(addr):
             return None
         idx = self._g.first_node_at_addr(addr)  # type:ignore[arg-type]
         return None if idx is None else self._g.node_key(idx)
 
     def has_addr(self, addr: int | SootAddressDescriptor) -> bool:
-        if not _is_u64(addr):
+        if not is_native_addr(addr):
             return False
         return self._g.has_addr(addr)  # type:ignore[arg-type]
 
@@ -961,7 +957,7 @@ class SpillingCFG:
         """
         Whether this graph keeps the owner of the given block ID.
         """
-        return self.addr_type == "int" and type(block_id) is int and _is_u64(block_id)
+        return self.addr_type == "int" and type(block_id) is int and is_native_addr(block_id)
 
     def block_id_node(self, block_id: int) -> CFGNode | None:
         idx = self._graph.block_id_node(block_id)
@@ -978,11 +974,11 @@ class SpillingCFG:
 
     def floor_node_addr(self, addr: int) -> int | None:
         """The largest node address of an integer-keyed graph that is not above ``addr``."""
-        return self._graph.floor_addr(min(addr, 0xFFFF_FFFF_FFFF_FFFF)) if addr >= 0 else None
+        return self._graph.floor_addr(min(addr, MAX_ADDR)) if addr >= 0 else None
 
     def ceil_node_addr(self, addr: int) -> int | None:
         """The smallest node address of an integer-keyed graph that is not below ``addr``."""
-        return self._graph.ceil_addr(max(addr, 0)) if addr <= 0xFFFF_FFFF_FFFF_FFFF else None
+        return self._graph.ceil_addr(max(addr, 0)) if addr <= MAX_ADDR else None
 
     def nodes_intersecting_region(self, addr: int, end: int) -> list[CFGNode] | None:
         """
@@ -991,7 +987,7 @@ class SpillingCFG:
         :return: The nodes. None if the block keys are not integer addresses with sizes, or if a node of unknown size
                  may intersect the region.
         """
-        if self._addr_type != "int" or not _is_u64(addr) or not _is_u64(end):
+        if self._addr_type != "int" or not is_native_addr(addr) or not is_native_addr(end):
             return None
         ids = self._graph.nodes_intersecting(addr, end)
         if ids is None:
@@ -1006,7 +1002,7 @@ class SpillingCFG:
 
         :return: The function addresses. None if nodes_intersecting_region() returns None for one of the addresses.
         """
-        if self._addr_type != "int" or not all(_is_u64(a) for a in ins_addrs):
+        if self._addr_type != "int" or not all(is_native_addr(a) for a in ins_addrs):
             return None
         funcs = self._graph.funcs_with_last_ins_at(ins_addrs, max_span)
         return None if funcs is None else set(funcs)
@@ -1018,7 +1014,7 @@ class SpillingCFG:
 
         :return: The block keys. None if the block keys are not integer addresses with sizes.
         """
-        if self._addr_type != "int" or not _is_u64(addr) or not _is_u64(min_start):
+        if self._addr_type != "int" or not is_native_addr(addr) or not is_native_addr(min_start):
             return None
         return self._graph.first_keys_containing(addr, min_start, arm, anyaddr)  # type:ignore[return-value]
 
