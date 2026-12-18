@@ -1393,6 +1393,7 @@ class CFGBase(Analysis):
             all_func_addrs = sorted(functions.function_addrs_set)
 
         analyzed_functions = set()
+        read_count = 0
 
         while all_func_addrs:
             func_addr: int | SootMethodDescriptor = all_func_addrs.pop(-1)
@@ -1401,6 +1402,10 @@ class CFGBase(Analysis):
             if not functions.is_func_returning_unknown(func_addr):
                 # It has been determined before. Skip it
                 continue
+
+            read_count += 1
+            if read_count % self._RTDB_RELEASE_READS == 0:
+                self.kb.rtdb.release_mapped_pages()
 
             func = functions.get_by_addr(func_addr)
             returning = self._determine_function_returning(func, all_funcs_completed=all_funcs_completed)
@@ -2087,15 +2092,15 @@ class CFGBase(Analysis):
         chunk_size = max(1, len(single_block_funcs) if cache_limit is None else cache_limit // 4)
         for start in range(0, len(single_block_funcs), chunk_size):
             chunk = single_block_funcs[start : start + chunk_size]
-            if self._mark_function_alignments_from_graphs(chunk):
-                continue
-            candidates = []
-            for func_addr in chunk:
-                func = fm.get_by_addr(func_addr)
-                if func.is_simprocedure or func.is_syscall or func.is_plt:
-                    continue
-                candidates.append(func_addr)
-            self._mark_function_alignments_in(candidates)
+            if not self._mark_function_alignments_from_graphs(chunk):
+                candidates = []
+                for func_addr in chunk:
+                    func = fm.get_by_addr(func_addr)
+                    if func.is_simprocedure or func.is_syscall or func.is_plt:
+                        continue
+                    candidates.append(func_addr)
+                self._mark_function_alignments_in(candidates)
+            self.kb.rtdb.release_mapped_pages()
 
     def _mark_function_alignments_from_graphs(self, func_addrs: list[int]) -> bool:
         """
@@ -2415,6 +2420,8 @@ class CFGBase(Analysis):
     _FUNCTION_CHUNK_SIZE = 4096
     # after how many of these chunks _make_functions_in_rust() releases the mapped pages of the RuntimeDb
     _RTDB_RELEASE_CHUNKS = 4
+    # after how many functions read from the RuntimeDb a pass over the functions releases its mapped pages
+    _RTDB_RELEASE_READS = 1024
 
     def _functions_builder(self, tmp_functions: FunctionManager) -> FunctionsBuilder | None:  # pylint:disable=unused-argument
         """
@@ -2603,8 +2610,8 @@ class CFGBase(Analysis):
                 items, addrs, records, lambda created: builder.register_records(index, created)
             )
             chunk_count += 1
+            self.kb.rtdb.release_mapped_pages()
             if chunk_count % self._RTDB_RELEASE_CHUNKS == 0:
-                self.kb.rtdb.release_mapped_pages()
                 # the FunctionsBuilder frees the graph of every stored function, and glibc keeps freed memory
                 release_freed_heap()
         return func_count, plt_addrs

@@ -3074,6 +3074,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self.kb.rtdb.release_mapped_pages()
 
         # Scan all functions, and make sure all fake ret edges are either confirmed or removed
+        read_count = 0
         for nonreturning_func_addr in sorted(self.functions.nonreturning_func_addrs()):
             callers = {
                 pred
@@ -3085,6 +3086,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 if not self.functions.contains_addr(caller_addr):
                     continue
                 f = self.functions.get_by_addr(caller_addr)
+                read_count += 1
+                if read_count % self._RTDB_RELEASE_READS == 0:
+                    self.kb.rtdb.release_mapped_pages()
 
                 callsites_to_functions = defaultdict(list)  # callsites to functions mapping
                 for src_addr, dst_addr in f.call_edge_addrs():
@@ -3117,6 +3121,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 if f.returning is None:
                     # An unresolvable call is not an endpoint, but its callee may return
                     f.returning = f.has_endpoints() or self._ends_with_unresolvable_call(f, True)
+                read_count += 1
+                if read_count % self._RTDB_RELEASE_READS == 0:
+                    self.kb.rtdb.release_mapped_pages()
 
             # optional: find and mark functions that must be alignments
             self.mark_function_alignments()
