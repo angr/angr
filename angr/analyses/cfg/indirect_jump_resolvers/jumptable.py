@@ -982,27 +982,27 @@ class JumpTableResolver(IndirectJumpResolver):
         self,
         project,
         resolve_calls: bool = True,
-        deeper_lower_bound: bool | None = None,
+        deeper_lower_bound: bool = False,
         check_tables: bool | None = None,
     ):
         """
         :param resolve_calls:       Resolve indirect calls through call tables too.
         :param deeper_lower_bound:  When a table is bounded with index 0 as its first entry, also run the deeper
                                     slices for a lower bound, so the table starts at the first reachable entry (as the
-                                    Rust resolver does). Costs one or two extra slice runs per such table. None:
-                                    on, unless CFGFast runs this resolver behind the Rust JumpTableResolver (which
-                                    always looks deeper itself), where it is off.
+                                    Rust resolver does). Costs one or two extra slice runs per such table.
         :param check_tables:        Check tables as the Rust resolver does: reject more than MAX_TABLE_ENTRIES entries;
                                     a table that runs past the next referenced data with a target that does not decode
                                     is cut at that data when every entry before it decodes and the bound is at most
-                                    twice the kept entries, and rejected otherwise. Vtables are exempt. None: on behind
-                                    the Rust JumpTableResolver, off otherwise.
+                                    twice the kept entries, and rejected otherwise. Vtables are exempt. None: on in a
+                                    CFGFast run where the Rust JumpTableResolver answers first, off otherwise.
         """
         super().__init__(project, timeless=False)
 
         self.resolve_calls = resolve_calls
         self.deeper_lower_bound = deeper_lower_bound
         self.check_tables = check_tables
+        # what a check_tables of None means in the current CFGFast run
+        self.check_tables_in_run = False
         # (jump, table, entries, entry size, reason) of every table check_tables rejected
         self.rejected_tables: list[tuple[int, int, int, int, str]] = []
         # (jump, table, entries, entries kept, entry size) of every table check_tables truncated
@@ -1117,7 +1117,7 @@ class JumpTableResolver(IndirectJumpResolver):
             )
             if r:
                 if (
-                    self.deeper_lower_bound is not False
+                    self.deeper_lower_bound
                     and self._last_bounds is not None
                     and self._last_bounds[5]
                     and slice_steps < 4
@@ -1579,7 +1579,8 @@ class JumpTableResolver(IndirectJumpResolver):
                 if needs_two_targets and len(set(all_targets)) != 2:
                     l.debug("Jump table at %#x does not select between two targets in its own block. Skip.", addr)
                     continue
-                if self.check_tables and load_stmt is not None and sort != "vtable" and jumptable_addr is not None:
+                check_tables = self.check_tables_in_run if self.check_tables is None else self.check_tables
+                if check_tables and load_stmt is not None and sort != "vtable" and jumptable_addr is not None:
                     checked = self._check_table(
                         cfg, jumptable_addr, entry_size, jump_table, all_targets if jt2 is None else None
                     )
