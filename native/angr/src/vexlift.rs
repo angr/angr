@@ -1265,6 +1265,29 @@ impl VexLifter {
     }
 }
 
+/// The data reference windows of libpyvex. libpyvex only records a data reference of an unknown size if its address
+/// is inside a window. The windows are deregistered when this object is dropped.
+pub(crate) struct DataRefWindows(vex_ffi::DeregisterAllDataRefWindowsFn);
+
+impl DataRefWindows {
+    /// Returns None if libpyvex does not support data reference windows or does not take every window. No window
+    /// is registered in that case.
+    pub(crate) fn register(windows: &[(u64, u64)]) -> Option<Self> {
+        let (register, deregister_all) = vex_ffi::data_ref_window_fns()?;
+        let registered = Self(deregister_all);
+        windows
+            .iter()
+            .all(|&(start, end)| unsafe { register(start, end) } != 0)
+            .then_some(registered)
+    }
+}
+
+impl Drop for DataRefWindows {
+    fn drop(&mut self) {
+        unsafe { (self.0)() };
+    }
+}
+
 /// Buffers registered as read-only regions, kept alive until deregistration (pyvex's `_ro_region_cdata_cache`).
 static RO_REGION_BUFFERS: Mutex<Vec<PyBuffer<u8>>> = Mutex::new(Vec::new());
 
