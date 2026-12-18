@@ -95,9 +95,13 @@ class SequenceWalker:
     """
 
     # A subclass that replaces _handle keeps the recursive walk, because only that walk passes every node through
-    # _handle. Set this to False on a subclass whose _handle only adds node types this class does not walk itself,
+    # _handle. One that only needs to see or replace each node before it is walked overrides _visit instead and stays
+    # on the stack. Set this to False on a subclass whose _handle only adds node types this class does not walk itself,
     # such as AIL expressions and statements: those already reach it, and its children stay on the stack.
     HANDLE_SEES_EVERY_NODE = True
+
+    # What _visit returns to have a node walked as usual.
+    WALK = object()
 
     def __init__(
         self,
@@ -146,7 +150,17 @@ class SequenceWalker:
     # Handlers
     #
 
+    def _visit(self, node, **kwargs) -> Any:
+        """
+        Called with every node before it is walked. Return WALK to walk the node as usual, or its replacement (None
+        for no change) to leave the node and everything under it unwalked.
+        """
+        return self.WALK
+
     def _handle(self, node, **kwargs):
+        replacement = self._visit(node, **kwargs)
+        if replacement is not self.WALK:
+            return replacement
         walker = self._walkers.get(node.__class__, None)
         if walker is not None:
             return self._drive(walker(self, node, **kwargs))
@@ -175,7 +189,9 @@ class SequenceWalker:
             walker = None if self._walk_children_through_handle else self._walkers.get(child.__class__, None)
             if walker is None:
                 replacement = self._handle(child, **child_kwargs)
-            else:
+                continue
+            replacement = self._visit(child, **child_kwargs)
+            if replacement is self.WALK:
                 stack.append(walker(self, child, **child_kwargs))
                 replacement = None
         return replacement

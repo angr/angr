@@ -155,11 +155,11 @@ class StructurerBase(Analysis):
         inner_addrs: set[int] = set()
 
         class _Walker(SequenceWalker):
-            def _handle(self, node, **kwargs):
+            def _visit(self, node, **kwargs):
                 # loop and condition nodes have no block of their own at their address
                 if isinstance(node, (BaseNode, ailment.Block)):
                     inner_addrs.add(node.addr)
-                return super()._handle(node, **kwargs)
+                return self.WALK
 
         def _find_gotos(block, **kwargs):
             if block.statements:

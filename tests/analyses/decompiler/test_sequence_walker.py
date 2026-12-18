@@ -12,8 +12,12 @@ import weakref
 import angr
 from angr import claripy
 from angr.ailment import Block
+from angr.ailment.expression import Const
+from angr.ailment.statement import Jump, Statement
+from angr.analyses.decompiler.node_replacer import NodeReplacer
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
 from angr.analyses.decompiler.structurer_nodes import ConditionNode, SequenceNode
+from angr.analyses.decompiler.structuring.structurer_base import StructurerBase
 from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")
@@ -202,6 +206,66 @@ class TestSequenceWalker(unittest.TestCase):
             "Block",
             "Bool",
         ]
+
+    def test_a_replaced_visit_sees_every_node_on_the_stack(self):
+        seen = []
+
+        class RecordingWalker(SequenceWalker):
+            def _visit(self, node, **kwargs):
+                seen.append(node.__class__.__name__)
+                return self.WALK
+
+        RecordingWalker().walk(nested_conditions(LEVELS)[0])
+
+        # every condition, its condition expression, its body and its block, and the innermost block
+        assert len(seen) == 4 * LEVELS + 1
+        assert seen[:2] == ["ConditionNode", "SequenceNode"]
+
+    def test_visit_returning_a_replacement_stops_the_walk_there(self):
+        visited = []
+
+        class StoppingWalker(SequenceWalker):
+            def _visit(self, node, **kwargs):
+                if isinstance(node, ConditionNode) and node.addr == 2:
+                    return None
+                return self.WALK
+
+        StoppingWalker(handlers={Block: lambda block, **kwargs: visited.append(block.addr)}).walk(
+            nested_conditions(3)[0]
+        )
+
+        assert visited == [3]
+
+    def test_node_replacer_replaces_a_node_deep_in_the_tree(self):
+        root, _ = nested_conditions(LEVELS)
+        assert isinstance(root, ConditionNode)
+        node = root
+        while node.addr > 1:
+            node = node.true_node.nodes[1]
+            assert isinstance(node, ConditionNode)
+        replacement = Block(0x10000, 1, statements=[])
+
+        new_root = NodeReplacer(root, {node: replacement}).result
+
+        node = new_root
+        for level in range(LEVELS, 1, -1):
+            assert isinstance(node, ConditionNode)
+            assert node.addr == level
+            node = node.true_node.nodes[1]
+        assert node is replacement
+
+    def test_switch_end_is_found_below_a_deeply_nested_case(self):
+        # the innermost block leaves the switch, and the block of level 7 jumps to level 3, which is inside the case
+        # and so cannot be where the switch ends
+        leave: list[Statement] = [Jump(0, Const(1, 0x9999, 64), ins_addr=0)]
+        node: Block | ConditionNode = Block(0, 1, statements=leave)
+        for level in range(1, LEVELS + 1):
+            statements: list[Statement] = [Jump(0, Const(1, 3, 64), ins_addr=level)] if level == 7 else []
+            body = SequenceNode(level, nodes=[Block(level, 1, statements=statements), node])
+            node = ConditionNode(level, None, claripy.BoolS(f"cond_{level}"), body)
+        assert isinstance(node, ConditionNode)
+
+        assert StructurerBase._switch_find_switch_end_addr({0: node}, None, set()) == 0x9999
 
 
 if __name__ == "__main__":

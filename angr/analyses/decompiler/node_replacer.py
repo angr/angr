@@ -18,8 +18,8 @@ class NodeReplacer(SequenceWalker):
         self.replacements = replacements
         self.result: BaseNode = self.walk(self.root)  # type: ignore
 
-    def _handle(self, node: BaseNode, **kwargs):
-        return self.replacements[node] if node in self.replacements else super()._handle(node, **kwargs)
+    def _visit(self, node: BaseNode, **kwargs):
+        return self.replacements.get(node, self.WALK)
 
     def _handle_MultiNode(self, node: MultiNode, **kwargs):
         changed = False
