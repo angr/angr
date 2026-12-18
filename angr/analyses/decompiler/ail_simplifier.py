@@ -659,6 +659,10 @@ class AILSimplifier(Analysis):
                 skip_def = False
                 reg = None
                 if not def_.atom.was_tmp:
+                    # Variable recovery keeps the link register as a physical register. Narrowing a definition
+                    # can separate its subregister writes from full-width reads at a phi.
+                    if def_.atom.was_reg and def_.atom.reg_offset == self.project.arch.lr_offset:
+                        continue
                     for reg in self.project.arch.register_list:
                         if reg.vex_offset == def_.atom.reg_offset:
                             if not reg.artificial and not reg.general_purpose and not reg.vector:

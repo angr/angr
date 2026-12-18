@@ -11,6 +11,7 @@ from angr.ailment.expression import (
     Call,
     Const,
     Convert,
+    Expression,
     Insert,
     Reinterpret,
     UnaryOp,
@@ -42,8 +43,6 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp, Convert)
     expr_ops = (
         BinaryOpKind.And,
-        BinaryOpKind.Add,
-        BinaryOpKind.Sub,
         BinaryOpKind.CmpEQ,
         BinaryOpKind.CmpNE,
         BinaryOpKind.CmpLT,
@@ -76,6 +75,24 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
         if struct.unpack("<f", packed)[0] != value and not math.isnan(value):
             return None
         return Const(self.manager.next_atom(), struct.unpack("<I", packed)[0], from_bits, **const.tags)
+
+    @staticmethod
+    def _low_arithmetic(expr: Expression, bits: int) -> BinaryOp | None:
+        # Moving an addition or subtraction inside an extension loses the carry or borrow.
+        # Only do so when the consumer discards all bits above the original operand width.
+        if not isinstance(expr, BinaryOp) or expr.op not in {BinaryOpKind.Add, BinaryOpKind.Sub}:
+            return None
+        extended, constant = expr.operands
+        if (
+            isinstance(extended, Convert)
+            and extended.from_type == extended.to_type == Convert.TYPE_INT
+            and 8 <= bits == extended.from_bits < extended.to_bits == expr.bits
+            and isinstance(constant, Const)
+            and isinstance(constant.value, int)
+        ):
+            value = Const(constant.idx, constant.value & ((1 << bits) - 1), bits, **constant.tags)
+            return BinaryOp(expr.idx, expr.op, [extended.operand, value], expr.signed, bits=bits, **expr.tags)
+        return None
 
     def _optimize_BinaryOp(self, expr: BinaryOp):
         # TODO make this lhs/rhs agnostic
@@ -132,12 +149,11 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                     BinaryOpKind.CmpLT,
                     BinaryOpKind.CmpLE,
                 } and Convert.TYPE_FP not in (expr.operands[0].from_type, expr.operands[0].to_type):
-                    if 0 <= expr.operands[1].value <= ((1 << from_bits) - 1) or (
-                        expr.operands[0].is_signed and expr.operands[1].value >= (1 << to_bits) - (1 << (from_bits - 1))
+                    value = expr.operands[1].value
+                    if 0 <= value <= ((1 << from_bits) - 1) or (
+                        expr.operands[0].is_signed and value >= (1 << to_bits) - (1 << (from_bits - 1))
                     ):
-                        con = Const(
-                            self.manager.next_atom(), expr.operands[1].value, from_bits, **expr.operands[1].tags
-                        )
+                        con = Const(self.manager.next_atom(), value, from_bits, **expr.operands[1].tags)
                         return BinaryOp(
                             expr.idx,
                             expr.op,
@@ -146,27 +162,6 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                             bits=1,
                             **expr.tags,
                         )
-
-                elif (
-                    expr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}
-                    and from_bits >= 8
-                    and Convert.TYPE_FP not in (expr.operands[0].from_type, expr.operands[0].to_type)
-                ):
-                    # Add(Conv(32->64, expr), A) ==> Conv(32->64, Add(expr, A))
-                    # sub-byte operands (booleans) have no C type of that width; keep the wider add
-                    # a floating-point conversion stays outside: the rebuilt Convert and Add would be integer ones
-                    op0, op1 = expr.operands
-                    con = Const(op1.idx, op1.value, op0.from_bits)
-                    return Convert(
-                        op0.idx,
-                        op0.from_bits,
-                        op0.to_bits,
-                        op0.is_signed,
-                        BinaryOp(
-                            expr.idx, expr.op, [op0.operand, con], expr.signed, bits=op0.operand.bits, **expr.tags
-                        ),
-                        **op0.tags,
-                    )
 
         # a more complex case
         # (Conv(expr) >> A) & B == C  ==>  (expr >> A) & B == C
@@ -220,6 +215,14 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                                 bits=1,
                                 **expr.tags,
                             )
+
+        # A low mask zero-extends the truncated result, even if the operand was sign-extended.
+        if expr.op == BinaryOpKind.And and isinstance(expr.operands[1], Const):
+            mask = expr.operands[1].value
+            if isinstance(mask, int) and mask == (1 << mask.bit_length()) - 1:
+                narrowed = self._low_arithmetic(expr.operands[0], mask.bit_length())
+                if narrowed is not None:
+                    return Convert(expr.idx, narrowed.bits, expr.bits, False, narrowed, **expr.tags)
 
         # simpler cases
         # (A & mask) & mask  ==>  A & mask
@@ -298,6 +301,10 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                     bits=expr.to_bits,
                     ins_addr=operand_expr.tags.get("ins_addr"),
                 )
+        if expr.from_type == expr.to_type == Convert.TYPE_INT and expr.to_bits < expr.from_bits:
+            narrowed = self._low_arithmetic(operand_expr, expr.to_bits)
+            if narrowed is not None:
+                return narrowed
         if isinstance(operand_expr, BinaryOp) and not (
             operand_expr.op in FLOAT_OPS and expr.from_type == Convert.TYPE_INT
         ):
@@ -319,6 +326,9 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                 if (
                     isinstance(op0, Convert)
                     and isinstance(op1, Convert)
+                    # Only the low bits of a full-width product agree with the narrow product.
+                    # A sign extension reads the top bit of that narrow result.
+                    and not (operand_expr.op == BinaryOpKind.Mul and expr.is_signed and expr.from_bits < expr.to_bits)
                     and op0.from_bits == op1.from_bits
                     and op0.to_bits == op1.to_bits
                     and expr.from_bits == op0.to_bits

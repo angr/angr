@@ -7139,7 +7139,7 @@ class TestDecompiler(unittest.TestCase):
                 \1 \+= 8;
                 \1 \+= 9;
             \}
-            .*g\(\1\)
+            .*g\((?:\(unsigned int\))?\1\)
             """)
 
         assert re.search(expected, text) is not None

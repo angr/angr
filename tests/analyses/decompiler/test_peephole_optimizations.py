@@ -65,6 +65,46 @@ test_location = os.path.join(bin_location, "tests")
 
 
 class TestPeepholeOptimizations(unittest.TestCase):
+    def test_wide_constant_stays_outside_the_extension(self):
+        opt = RemoveRedundantConversions(None, None, Manager())
+        for signed, value in ((False, 1 << 32), (True, 1 << 32), (True, 1)):
+            extended = Convert(1, 32, 64, signed, Register(0, 8, 32))
+            for op in (BinaryOpKind.Add, BinaryOpKind.Sub):
+                expr = BinaryOp(3, op, [extended, Const(2, value, 64)], False, bits=64)
+                assert opt.optimize(expr) is None
+
+    def test_arithmetic_after_zero_extension(self):
+        # A constant that fits in a byte can still cause a carry or borrow out of the byte.
+        opt = RemoveRedundantConversions(None, None, Manager())
+        extended = Convert(1, 8, 32, False, Register(0, 8, 8))
+        for op in (BinaryOpKind.Sub, BinaryOpKind.Add):
+            with self.subTest(op=op):
+                expr = BinaryOp(3, op, [extended, Const(2, 3, 32)], False, bits=32)
+                assert opt.optimize(expr) is None
+
+    def test_truncated_extended_arithmetic(self):
+        opt = RemoveRedundantConversions(None, None, Manager())
+        byte = Register(0, 8, 8)
+        extended = Convert(1, 8, 32, True, byte)
+        sub = BinaryOp(3, BinaryOpKind.Sub, [extended, Const(2, 259, 32)], False, bits=32)
+        narrow = opt.optimize(Convert(4, 32, 8, False, sub))
+        assert isinstance(narrow, BinaryOp) and narrow.op == BinaryOpKind.Sub and narrow.bits == 8
+        assert narrow.operands[0].likes(byte)
+        assert isinstance(narrow.operands[1], Const) and narrow.operands[1].value == 3
+        masked = BinaryOp(5, BinaryOpKind.And, [sub, Const(6, 255, 32)], False, bits=32)
+        result = opt.optimize(masked)
+        assert isinstance(result, Convert) and not result.is_signed and result.operand.likes(narrow)
+        for mask in (0xFE, 0xFFFF):
+            assert opt.optimize(BinaryOp(7, BinaryOpKind.And, [sub, Const(8, mask, 32)], False, bits=32)) is None
+
+    def test_sign_extension_of_narrow_product(self):
+        opt = RemoveRedundantConversions(None, None, Manager())
+        # 0xffffffff * 1 sign-extends to -1, whereas a 64-bit multiply would give 4294967295.
+        lhs = Convert(1, 64, 32, False, Register(0, 8, 64))
+        rhs = Convert(3, 64, 32, False, Register(2, 16, 64))
+        mul = BinaryOp(4, BinaryOpKind.Mul, [lhs, rhs], False, bits=32)
+        assert opt.optimize(Convert(5, 32, 64, True, mul)) is None
+
     def test_narrow_division_preserves_signedness(self):
         manager = Manager()
         opt = RemoveRedundantConversions(None, None, manager)

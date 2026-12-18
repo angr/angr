@@ -26,7 +26,15 @@ from angr.ailment.expression import (
 )
 from angr.ailment.statement import CAS, DirtyStatement, WeakAssignment
 from angr.analyses.decompiler.structured_codegen.c import CStructuredCodeGenerator
-from angr.analyses.decompiler.structured_codegen.go import GoStructuredCodeGenerator, GoVariable, go_type_str
+from angr.analyses.decompiler.structured_codegen.go import (
+    GoBinaryOp,
+    GoConstant,
+    GoStructuredCodeGenerator,
+    GoTypeCast,
+    GoVariable,
+    MakeTypecastsImplicit,
+    go_type_str,
+)
 from angr.go.sim_type import GoSimStruct
 from angr.sim_type import (
     SimStruct,
@@ -101,6 +109,17 @@ class TestGoCodegenHandlers(unittest.TestCase):
     def _reg(self, m, name, bits=64):
         offset = self.proj.arch.registers[name][0]
         return Register(m.next_atom(), offset, bits, reg_name=name)
+
+    def test_widening_before_arithmetic_with_literal(self):
+        x = GoVariable(
+            SimRegisterVariable(0, 1, name="x"), variable_type=SimTypeChar(signed=True), codegen=self.codegen
+        )
+        byte = GoTypeCast(None, SimTypeChar(signed=False), x, codegen=self.codegen)
+        wide = GoTypeCast(None, SimTypeInt(signed=False), byte, codegen=self.codegen)
+        literal = GoConstant(32, wide.type, codegen=self.codegen)
+        for lhs, rhs, expected in ((wide, literal, "uint32(byte(x)) - 32"), (literal, wide, "32 - uint32(byte(x))")):
+            sub = GoBinaryOp("Sub", lhs, rhs, codegen=self.codegen)
+            assert _render(MakeTypecastsImplicit().handle(sub)) == expected
 
     def test_unmapped_register_virtual_variable(self):
         m = Manager()
