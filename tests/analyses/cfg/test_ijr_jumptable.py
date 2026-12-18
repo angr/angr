@@ -6,20 +6,19 @@ __package__ = __package__ or "tests.analyses.cfg"  # pylint:disable=redefined-bu
 
 import os
 import unittest
-from unittest import mock
 
 import angr
 from angr.analyses.cfg.cfg_fast import CFGFast
-from tests.common import bin_location
+from angr.analyses.cfg.indirect_jump_resolvers import JumpTableResolver
+from tests.common import bin_location, python_indirect_jump_resolvers
 
 test_location = os.path.join(bin_location, "tests")
 
-JT = "JumpTableResolver"
-NO_RUST_JT = CFGFast._rust_ijr_kinds - {JT}
 
-
-def _cfg(name: str, **kwargs) -> CFGFast:
+def _cfg(name: str, python_jumptables: bool = False, **kwargs) -> CFGFast:
     proj = angr.Project(os.path.join(test_location, name), auto_load_libs=False)
+    if python_jumptables:
+        kwargs["indirect_jump_resolvers"] = python_indirect_jump_resolvers(proj, JumpTableResolver)
     return proj.analyses.CFGFast(normalize=True, **kwargs)
 
 
@@ -32,8 +31,7 @@ class TestRustJumpTableResolver(unittest.TestCase):
             "function_starts": [0x52694B, 0x41A860],
             "start_at_entry": False,
         }
-        with mock.patch.object(CFGFast, "_rust_ijr_kinds", NO_RUST_JT):
-            base = _cfg(name, **kwargs)
+        base = _cfg(name, python_jumptables=True, **kwargs)
         assert not base.indirect_jumps[0x41A8E7].jumptable
         cfg = _cfg(name, **kwargs)
         ij = cfg.indirect_jumps[0x41A8E7]

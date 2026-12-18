@@ -9,10 +9,8 @@ import io
 import os
 import struct
 import unittest
-from unittest import mock
 
 import angr
-from angr.analyses.cfg.cfg_fast import CFGFast
 from angr.analyses.cfg.indirect_jump_resolvers import X86PeIatResolver
 from tests.common import bin_location
 
@@ -50,10 +48,9 @@ class TestIatResolver(unittest.TestCase):
                 main_opts={"backend": "blob", "arch": "x86", "base_addr": base, "entry_point": base},
             )
             p.hook(stub_addr, angr.SIM_PROCEDURES["stubs"]["ReturnUnconstrained"]())
-            with mock.patch.object(CFGFast, "_rust_ijr", rust):
-                cfg = p.analyses.CFGFast(
-                    normalize=True, function_starts=[base], indirect_jump_resolvers=[X86PeIatResolver(p)]
-                )
+            resolver = X86PeIatResolver(p)
+            resolver.use_rust = rust
+            cfg = p.analyses.CFGFast(normalize=True, function_starts=[base], indirect_jump_resolvers=[resolver])
             caller = cfg.model.get_any_node(base)
             assert [(n.addr, n.is_simprocedure) for n in caller.successors] == [(stub_addr, True)], rust
             assert cfg._ijr_stats.get("X86PeIatResolver:resolved", 0) == (1 if rust else 0)
