@@ -3652,9 +3652,14 @@ _legacy_syscall_decls = {
 
 # A number whose name in the numbering is not the name of the entry point the
 # kernel dispatches for it would take another function's declaration from the
-# shared table above. These are those numbers, from the kernel's own tables:
+# shared table above. These are those numbers among the names that had no
+# declaration before: every aarch64 name and the names the shared table gained,
+# from the kernel's own tables:
 # arch/{x86/entry/syscalls/syscall_32,arm/tools/syscall,powerpc/kernel/syscalls/syscall}.tbl
-# and include/uapi/asm-generic/unistd.h.
+# and include/uapi/asm-generic/unistd.h. A name declared before keeps its
+# declaration even where the entry point differs: elsewhere than aarch64, stat,
+# lstat and fstat dispatch sys_newstat, sys_newlstat and sys_newfstat but keep
+# the __old_kernel_stat declarations of sys_stat, sys_lstat and sys_fstat.
 #
 # 82 "select" is one of those numbers and is not corrected here: the entry
 # point is sys_old_select, which takes one pointer to a packed argument
