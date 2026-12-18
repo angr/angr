@@ -5232,6 +5232,14 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 # skip all removed nodes
                 continue
 
+            # _scan_block() below may remove other nodes as a side effect (via _cascading_remove_lifted_blocks()).
+            # Those nodes are not in removed_node_keys, and either a or b may be one of them.
+            if not self.graph.has_node_key(b_key):
+                continue
+            if not self.graph.has_node_key(a_key):
+                a_key = b_key
+                continue
+
             a_addr = block_key_to_addr(a_key)
             b_addr = block_key_to_addr(b_key)
             a_size = block_key_to_size(a_key)
