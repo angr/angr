@@ -2291,14 +2291,28 @@ class CIndexedVariable(CExpression, IndexedVariableNode):
             return
 
         bracket = CClosingObject("[")
-        if not isinstance(self.variable, (CVariable, CVariableField)):
+        paren = not self._prints_as_a_name(self.variable)
+        if paren:
             yield "(", None
         yield from self.variable.c_repr_chunks()
-        if not isinstance(self.variable, (CVariable, CVariableField)):
+        if paren:
             yield ")", None
         yield "[", bracket
         yield from CExpression._try_c_repr_chunks(self.index)
         yield "]", bracket
+
+    @staticmethod
+    def _prints_as_a_name(expr: CExpression) -> bool:
+        if isinstance(expr, (CVariable, CVariableField)):
+            return True
+        # &array prints as the array's own name (CUnaryOp._c_repr_chunks_reference)
+        return (
+            isinstance(expr, CUnaryOp)
+            and expr.op == "Reference"
+            and isinstance(expr.operand, (CVariable, CVariableField))
+            and expr.operand.type is not None
+            and isinstance(unpack_typeref(expr.operand.type), SimTypeArray)
+        )
 
 
 class CVariableField(CExpression, VariableFieldNode):
@@ -2373,7 +2387,12 @@ class CUnaryOp(CExpression, UnaryOpNode):
         elif operand.type is not None:
             var_type = unpack_typeref(operand.type)
             if op == "Reference":
-                self._type = SimTypePointer(var_type).with_arch(self.codegen.project.arch)
+                if isinstance(var_type, SimTypeArray):
+                    # &array prints as the array itself (_c_repr_chunks_reference), which in C decays to a pointer
+                    # to its first element, so that is its type: offsetting it steps by the element, not the array
+                    self._type = SimTypePointer(var_type.elem_type).with_arch(self.codegen.project.arch)
+                else:
+                    self._type = SimTypePointer(var_type).with_arch(self.codegen.project.arch)
             elif op == "Dereference":
                 if isinstance(var_type, SimTypePointer):
                     self._type = unpack_typeref(var_type.pts_to)
@@ -4476,6 +4495,24 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             )
 
         base_expr = expr.operand if isinstance(expr, CUnaryOp) and expr.op == "Reference" else None
+
+        array_type = unpack_typeref(base_expr.type) if base_expr is not None and base_expr.type is not None else None
+        if isinstance(array_type, SimTypeArray):
+            # &array is typed as a pointer to the array's first element, as it prints (CUnaryOp). At the array's start,
+            # an access of the array's type is the array, and another access at least as wide reads through its address;
+            # a narrower one is into its elements, so it goes on from &array[0]. The access type is not renegotiated to
+            # the array's: a load never yields an array, which in C stands for its address
+            if offset == 0 and (
+                type_equals(array_type, data_type)
+                or (array_type.size is not None and data_type.size is not None and array_type.size <= data_type.size)
+            ):
+                if not type_equals(array_type, data_type):
+                    return _force_type_cast(array_type, data_type, base_expr)
+                return base_expr
+            base_expr = CIndexedVariable(
+                base_expr, CConstant(0, SimTypeInt(), codegen=self), variable_type=array_type.elem_type, codegen=self
+            )
+            expr = CUnaryOp("Reference", base_expr, codegen=self)
 
         if isinstance(base_type, SimTypeArray) and base_type.length is None and base_type.elem_type.size:
             # An unknown-length array does not have a size, so we index it using its element size
