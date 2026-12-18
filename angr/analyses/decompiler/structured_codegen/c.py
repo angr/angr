@@ -55,6 +55,7 @@ from angr.sim_type import (
     SimTypeChar,
     SimTypeDouble,
     SimTypeEnum,
+    SimTypeFd,
     SimTypeFixedSizeArray,
     SimTypeFloat,
     SimTypeFloat128,
@@ -5240,7 +5241,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                     ):
                         type_ = guess_value_type(arg.value, self.project) or type_
 
-                    new_arg = self._handle_Expr_Const(arg, type_=type_)
+                    new_arg = self._handle_Expr_Const(arg, type_=type_, reference_values=self._fd_argument(arg, type_))
                 else:
                     new_arg = self._handle(arg, type_=type_)
                 args.append(new_arg)
@@ -5282,6 +5283,17 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         # Standalone call statement
         return CExpressionStatement(call_expr, returning=returning, tags=stmt.tags, codegen=self)
 
+    @staticmethod
+    def _fd_argument(arg: Expr.Const, type_: SimType | None) -> dict[SimType, int] | None:
+        """
+        The value of a constant passed for a file descriptor parameter, which is an int: AT_FDCWD is -100, not
+        0xffffff9c. Only an argument: a comparison of an fd keeps the sign its operator uses, as in the unsigned
+        syscall error check `fd > 0xfffff000`.
+        """
+        if isinstance(type_, SimTypeFd) and isinstance(arg.value, int) and not isinstance(arg.value, bool):
+            return {type_: u2s(arg.value, arg.bits)}
+        return None
+
     def _handle_Expr_Call(self, expr: Expr.Call, **kwargs):
         """Handle a Call expression (not wrapped in SideEffectStatement)."""
         try:
@@ -5317,7 +5329,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                         type_ is None or is_machine_word_size_type(type_, self.project.arch)
                     ):
                         type_ = guess_value_type(arg.value, self.project) or type_
-                    new_arg = self._handle_Expr_Const(arg, type_=type_)
+                    new_arg = self._handle_Expr_Const(arg, type_=type_, reference_values=self._fd_argument(arg, type_))
                 else:
                     new_arg = self._handle(arg, type_=type_)
                 args.append(new_arg)
