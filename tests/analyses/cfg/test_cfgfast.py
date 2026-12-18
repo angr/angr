@@ -1282,6 +1282,15 @@ class TestCfgfast(unittest.TestCase):
                 assert after_hint in func.block_addrs_set
                 assert func.ret_sites
 
+    def test_division_fault_exits(self):
+        # push {r4, lr}; sdiv r0, r0, r1; pop {r4, lr}; b 0x14; bx lr; bx lr
+        # The division-by-zero exit must not hide the tail call to 0x14.
+        proj = self._blob_project(bytes.fromhex("10402de910f110e71040bde8000000ea1eff2fe11eff2fe1"), arch="ARMEL")
+        cfg = proj.analyses.CFGFast(
+            function_starts=[0], symbols=False, function_prologues=False, force_complete_scan=False, normalize=True
+        )
+        assert cfg.kb.functions.contains_addr(0x14)
+
 
 if __name__ == "__main__":
     unittest.main()
