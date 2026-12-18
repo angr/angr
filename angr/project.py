@@ -344,6 +344,9 @@ class Project:
         This scans through an objects imports and hooks them with simprocedures from our library whenever possible
         """
 
+        # the size of wchar_t in library prototypes depends on the target's OS
+        os_name = self.simos.name if self.simos is not None else None
+
         # Step 1: get the set of libraries we are allowed to use to resolve unresolved symbols
         missing_libs = []
         missing_wincore_dlls = False
@@ -434,7 +437,7 @@ class Project:
                     if not sim_lib.has_implementation(export.name):
                         continue
                     l.info("Using builtin SimProcedure for %s from %s", export.name, sim_lib.name)
-                    self.hook_symbol(export.rebased_addr, sim_lib.get(export.name, sim_proc_arch))
+                    self.hook_symbol(export.rebased_addr, sim_lib.get(export.name, sim_proc_arch, os_name=os_name))
                     break
 
             # Step 2.3: If 2.2 didn't work, check if the symbol wants to be resolved
@@ -452,10 +455,12 @@ class Project:
                 if self._check_user_blacklists(export.name):
                     if not func.is_weak:
                         l.info("Using stub SimProcedure for unresolved %s from %s", func.name, sim_lib.name)
-                        self.hook_symbol(export.rebased_addr, sim_lib.get_stub(export.name, sim_proc_arch))
+                        self.hook_symbol(
+                            export.rebased_addr, sim_lib.get_stub(export.name, sim_proc_arch, os_name=os_name)
+                        )
                 else:
                     l.info("Using builtin SimProcedure for unresolved %s from %s", export.name, sim_lib.name)
-                    self.hook_symbol(export.rebased_addr, sim_lib.get(export.name, sim_proc_arch))
+                    self.hook_symbol(export.rebased_addr, sim_lib.get(export.name, sim_proc_arch, os_name=os_name))
 
             # Step 2.4: If 2.3 didn't work (the symbol didn't request a provider we know of), try
             # looking through each of the SimLibraries we're using to resolve unresolved
@@ -468,10 +473,14 @@ class Project:
                         if self._check_user_blacklists(export.name):
                             if not func.is_weak:
                                 l.info("Using stub SimProcedure for unresolved %s from %s", export.name, sim_lib.name)
-                                self.hook_symbol(export.rebased_addr, sim_lib.get_stub(export.name, sim_proc_arch))
+                                self.hook_symbol(
+                                    export.rebased_addr, sim_lib.get_stub(export.name, sim_proc_arch, os_name=os_name)
+                                )
                         else:
                             l.info("Using builtin SimProcedure for unresolved %s from %s", export.name, sim_lib.name)
-                            self.hook_symbol(export.rebased_addr, sim_lib.get(export.name, sim_proc_arch))
+                            self.hook_symbol(
+                                export.rebased_addr, sim_lib.get(export.name, sim_proc_arch, os_name=os_name)
+                            )
                         break
                 else:
                     if not func.is_weak:
@@ -488,7 +497,7 @@ class Project:
                                     export.name,
                                 )
 
-                        self.hook_symbol(export.rebased_addr, the_lib.get(export.name, sim_proc_arch))
+                        self.hook_symbol(export.rebased_addr, the_lib.get(export.name, sim_proc_arch, os_name=os_name))
 
             # Step 2.5: If the requesting object wants us to guess simprocedures, do the guessing
             elif reloc.owner.guess_simprocs and self._guess_simprocedure(func, reloc.owner.guess_simprocs_hint):
@@ -519,7 +528,8 @@ class Project:
                 if simlib.has_implementation(f.name):
                     l.debug("Found implementation for %s in %s", f, lib)
                     hook_at = f.resolvedby.rebased_addr if f.resolvedby else f.relative_addr  # ????
-                    self.hook_symbol(hook_at, (simlib.get(f.name, self.arch)))
+                    os_name = self.simos.name if self.simos is not None else None
+                    self.hook_symbol(hook_at, (simlib.get(f.name, self.arch, os_name=os_name)))
                     return True
 
         l.debug("Could not find matching SimProcedure for %s, ignoring.", f.name)
