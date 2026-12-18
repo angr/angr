@@ -17,6 +17,15 @@ RUN_EH_PARSE_STAGE: int
 RUN_DEFERRED_IJR_STAGE: int
 RUN_NO_JOB: int
 
+class AbortFlag:
+    """``CFGFast._should_abort``, which the block scan reads before every job."""
+
+    def __init__(self, value: bool = False) -> None: ...
+    def get(self) -> bool: ...
+    def set(self, value: bool) -> None: ...
+    def __bool__(self) -> bool: ...
+    def __eq__(self, other: object) -> bool: ...
+
 class BlockScanner:
     """CFGFast's per-block scan in Rust; Python handles the jobs and successors it hands back."""
 
@@ -35,6 +44,7 @@ class BlockScanner:
         memory_data_sorts: list[str],
         arch_registers: dict[str, tuple[int, int]],
         arm_options: tuple[bool, bool, bool] | None,
+        abort: AbortFlag,
     ) -> None: ...
     def set_cfb(self, enabled: bool) -> None:
         """

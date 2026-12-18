@@ -24,6 +24,7 @@ use pyo3::{PyTraverseError, PyVisit, intern};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use crate::cfg_graph::CfgGraph;
+use crate::cfg_mirror::HookMirror;
 use crate::cfg_scan::{LoaderSnapshot, Snapshot};
 use crate::function_graph::{FunctionGraph, NodeKind};
 use crate::recovery_functions::{NodeSpec, RecoveryFunctions};
@@ -1031,8 +1032,9 @@ impl ScanState {
         }
     }
 
-    fn refs(&self, py: Python<'_>) -> Refs {
+    fn refs(&self, py: Python<'_>) -> Refs<'static> {
         Refs {
+            hooks: None,
             resolver: self.resolver.as_ref().map(|r| r.clone_ref(py)),
             ctx: self.ctx.as_ref().map(|c| CtxRefs {
                 graph: c.graph.clone_ref(py),
@@ -1141,9 +1143,11 @@ impl ScanState {
 }
 
 /// Cloned references out of a ScanState, so no borrow is held while Python runs.
-struct Refs {
+struct Refs<'a> {
     resolver: Option<Py<PyAny>>,
     ctx: Option<CtxRefs>,
+    /// The block scan's copy of `sim_procedures`.
+    hooks: Option<&'a HookMirror>,
 }
 
 struct CtxRefs {
@@ -1340,7 +1344,7 @@ impl ScanState {
         snapshot: &Bound<'_, LoaderSnapshot>,
         filter: u8,
     ) -> PyResult<Option<(Vec<u64>, Vec<u64>)>> {
-        self.take_completed(py, &snapshot.get().inner, filter)
+        self.take_completed(py, &snapshot.get().inner, filter, None)
     }
 
     // --- FunctionReturns -------------------------------------------------------------------------------------
@@ -1425,7 +1429,7 @@ enum Src<'py> {
     Obj(Bound<'py, PyAny>),
 }
 
-impl Refs {
+impl Refs<'_> {
     /// Edges take the Rust path only while `kb.functions` is the scan's RecoveryFunctionManager (make_functions
     /// replaces it); otherwise the context is dropped and the `_function_add_*` helpers run.
     fn for_apply(mut self, py: Python<'_>) -> PyResult<Self> {
@@ -1464,14 +1468,18 @@ fn py_spec(v: Bound<'_, PyAny>) -> PyResult<NodeSpec> {
 /// `CFGFast._snippet_spec(cfg_node=...)` for a node of the scan graph.
 fn spec_of_id(
     ctx: &CtxRefs,
-    refs: &Refs,
+    refs: &Refs<'_>,
     py: Python<'_>,
     cfg: &Bound<'_, PyAny>,
     id: u64,
 ) -> PyResult<NodeSpec> {
     let g = ctx.graph.bind(py).get();
     let (addr, size, simprocedure_name) = g.node_view(id)?;
-    if let Some(hooker) = ctx.sim_procedures.bind(py).get_item(addr)? {
+    if let Some(hooks) = refs.hooks {
+        if let Some(length) = hooks.length(py, addr)? {
+            return Ok((NodeKind::Hook, addr, length, false));
+        }
+    } else if let Some(hooker) = ctx.sim_procedures.bind(py).get_item(addr)? {
         let length = hooker
             .getattr(intern!(py, "kwargs"))?
             .call_method1(intern!(py, "get"), (intern!(py, "length"), 0))?;
@@ -1510,7 +1518,7 @@ fn swallow(py: Python<'_>, ctx: &CtxRefs, r: PyResult<()>) -> PyResult<()> {
 
 fn apply_edge<'py>(
     py: Python<'py>,
-    refs: &Refs,
+    refs: &Refs<'_>,
     cfg: &Bound<'py, PyAny>,
     e: &FuncEdge,
     src: Option<Src<'py>>,
@@ -1657,7 +1665,7 @@ fn apply_edge<'py>(
 /// The edge `apply` methods of cfg_fast.py, through the CFGFast `_function_add_*` helpers.
 fn apply_edge_py<'py>(
     py: Python<'py>,
-    refs: &Refs,
+    refs: &Refs<'_>,
     cfg: &Bound<'py, PyAny>,
     e: &FuncEdge,
     src: Option<Src<'py>>,
@@ -1770,7 +1778,12 @@ impl ScanState {
         py: Python<'_>,
         snap: &Snapshot,
         filter: u8,
+        ours: Option<bool>,
     ) -> PyResult<Option<(Vec<u64>, Vec<u64>)>> {
+        let ours = match ours {
+            Some(v) => v,
+            None => self.functions_are_ours(py)?,
+        };
         let ScanState {
             accounting,
             completed,
@@ -1780,12 +1793,7 @@ impl ScanState {
         let Some(ctx) = ctx.as_ref() else {
             return Ok(None);
         };
-        if !ctx
-            .kb
-            .bind(py)
-            .getattr(intern!(py, "functions"))?
-            .is(ctx.manager.bind(py))
-        {
+        if !ours {
             return Ok(None);
         }
         let finished = accounting.finished();
@@ -1810,20 +1818,24 @@ impl ScanState {
     }
 
     /// `PendingJobs.cleanup` and the deregistration of the dropped jobs.
-    pub(crate) fn cleanup_pending(slf: &Bound<'_, Self>) -> PyResult<()> {
+    pub(crate) fn cleanup_pending(slf: &Bound<'_, Self>, ours: Option<bool>) -> PyResult<()> {
         let py = slf.py();
         let refs = slf.borrow().refs(py);
         let ctx = refs
             .ctx
             .as_ref()
             .ok_or_else(|| PyTypeError::new_err("the scan state is not bound"))?;
-        let functions = ctx.kb.bind(py).getattr(intern!(py, "functions"))?;
-        let ours = functions.is(ctx.manager.bind(py));
+        // Some(true): the caller knows that kb.functions is the scan's manager
+        let functions = match ours {
+            Some(true) => None,
+            _ => Some(ctx.kb.bind(py).getattr(intern!(py, "functions"))?),
+        };
+        let functions = functions.filter(|f| !f.is(ctx.manager.bind(py)));
         let store = ctx.store.bind(py);
         let returning_of = |addr: u64| -> PyResult<Option<Option<bool>>> {
-            if ours {
+            let Some(functions) = &functions else {
                 return Ok(store.borrow().funcs.get(&addr).map(|r| r.returning));
-            }
+            };
             let f = functions.call_method1(intern!(py, "function"), (addr,))?;
             if f.is_none() {
                 return Ok(None);
@@ -1859,14 +1871,46 @@ impl ScanState {
         })
     }
 
-    /// Applies function edges of a stored record (nodes bound) in order.
+    /// Whether `kb.functions` is the scan's RecoveryFunctionManager.
+    pub(crate) fn functions_are_ours(&self, py: Python<'_>) -> PyResult<bool> {
+        let Some(ctx) = &self.ctx else {
+            return Ok(false);
+        };
+        let kb = ctx.kb.bind(py);
+        // a registered plugin is found without running KnowledgeBase.__getattr__
+        if let Ok(plugins) = kb.getattr(intern!(py, "_plugins"))
+            && let Ok(plugins) = plugins.cast::<PyDict>()
+            && let Some(functions) = plugins.get_item(intern!(py, "functions"))?
+        {
+            return Ok(functions.is(ctx.manager.bind(py)));
+        }
+        Ok(kb
+            .getattr(intern!(py, "functions"))?
+            .is(ctx.manager.bind(py)))
+    }
+
+    /// Applies function edges of a stored record (nodes bound) in order. `scan` is what the block scan knows
+    /// already: whether `kb.functions` is the scan's manager, and the hooks.
     pub fn apply_edges(
         slf: &Bound<'_, Self>,
         cfg: &Bound<'_, PyAny>,
         edges: &[FuncEdge],
+        scan: Option<(bool, &HookMirror)>,
     ) -> PyResult<()> {
         let py = slf.py();
-        let refs = slf.borrow().refs(py).for_apply(py)?;
+        let refs = match scan {
+            Some((ours, hooks)) => {
+                let mut refs = slf.borrow().refs(py);
+                if !ours {
+                    refs.ctx = None;
+                }
+                Refs {
+                    hooks: Some(hooks),
+                    ..refs
+                }
+            }
+            None => slf.borrow().refs(py).for_apply(py)?,
+        };
         for e in edges {
             let src = match e.src() {
                 None => None,
@@ -1886,12 +1930,13 @@ impl ScanState {
     }
 }
 
-fn refs_of(py: Python<'_>, cfg: &Bound<'_, PyAny>) -> PyResult<Refs> {
+fn refs_of(py: Python<'_>, cfg: &Bound<'_, PyAny>) -> PyResult<Refs<'static>> {
     match scan_of(py, cfg)? {
         Some(scan) => scan.borrow().refs(py).for_apply(py),
         None => Ok(Refs {
             resolver: None,
             ctx: None,
+            hooks: None,
         }),
     }
 }
@@ -1899,7 +1944,7 @@ fn refs_of(py: Python<'_>, cfg: &Bound<'_, PyAny>) -> PyResult<Refs> {
 /// The source of an edge held by a Python object: a node attached to the scan graph goes by id (the Rust path).
 fn src_for<'py>(
     py: Python<'py>,
-    refs: &Refs,
+    refs: &Refs<'_>,
     e: &FuncEdge,
     obj: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Option<Src<'py>>> {
@@ -2541,7 +2586,7 @@ impl PendingJobsView {
 
     /// Drops the pending jobs of callees now known not to return and deregisters them.
     fn cleanup(&self, py: Python<'_>) -> PyResult<()> {
-        ScanState::cleanup_pending(self.scan.bind(py))
+        ScanState::cleanup_pending(self.scan.bind(py), None)
     }
 }
 

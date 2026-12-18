@@ -130,6 +130,9 @@ class Project:
     arch: archinfo.Arch
     # class-level default so that projects unpickled from before this attribute existed still work
     _language_confidence: str | None = None
+    # The number of changes of `_sim_procedures`. CFGFast uses this value to tell when its copy of the hooks is stale.
+    # Remember to update this number if you add code that changes `_sim_procedures`.
+    _hook_version: int = 0
 
     def __init__(
         self,
@@ -616,6 +619,7 @@ class Project:
         #    l.error("Consider also using angr.SIM_LIBRARIES instead of angr.SIM_PROCEDURES or angr.procedures.")
 
         self._sim_procedures[addr] = hook
+        self._hook_version += 1
         return None
 
     def is_hooked(self, addr) -> bool:
@@ -653,6 +657,7 @@ class Project:
             return
 
         del self._sim_procedures[addr]
+        self._hook_version += 1
 
     def hook_symbol(self, symbol_name, simproc, kwargs=None, replace: bool | None = None):
         """
@@ -777,6 +782,7 @@ class Project:
                 new_sim_procedures[key_address] = simproc_obj
 
         self._sim_procedures = new_sim_procedures
+        self._hook_version += 1
 
     #
     # A convenience API (in the style of triton and manticore) for symbolic execution.

@@ -5,6 +5,7 @@ pub mod cfg_block;
 pub mod cfg_funcs;
 pub mod cfg_graph;
 pub mod cfg_jobs;
+pub mod cfg_mirror;
 pub mod cfg_normalize;
 pub mod cfg_post;
 pub mod cfg_returning;
