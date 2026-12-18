@@ -4718,9 +4718,6 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         # step 1 is split expr into a sum of terms, each of which is a product of a constant stride and an index
         # also identify the "kernel", the root of the expression
         constant, terms = o_constant, list(o_terms)
-        if constant < 0:
-            return bail_out()
-
         i = 0
         kernel = None
         while i < len(terms):
@@ -4742,6 +4739,9 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
 
         if kernel is None:
             # Dereferencing a plain integer
+            return bail_out()
+
+        if constant < 0 and len(terms) != 1:
             return bail_out()
 
         terms.sort(key=lambda x: x[0])
@@ -4771,6 +4771,20 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
 
             # next, uh, check if there's an appropriately sized stride term that we can apply
             next_stride, next_term = terms[-1]
+            if constant < 0:
+                # Fold p + i * stride - k into p[i - k / stride] only for whole elements.
+                # A narrow i promotes to int. Even its minimum value must leave room to subtract.
+                if next_stride != kernel_stride or constant % kernel_stride:
+                    return bail_out()
+                index_ty = int_width_and_signedness(next_term.type)
+                int_bits = self.project.arch.sizeof["int"]
+                if index_ty is None or not 0 < index_ty[0] < int_bits:
+                    return bail_out()
+                delta = -constant // kernel_stride
+                if delta + (1 << (index_ty[0] - 1)) > 1 << (int_bits - 1):
+                    return bail_out()
+                next_term = CBinaryOp("Sub", next_term, CConstant(delta, SimTypeInt(), codegen=self), codegen=self)
+                constant = 0
             if next_stride % kernel_stride == 0:
                 index_multiplier = next_stride // kernel_stride
                 if index_multiplier != 1:
