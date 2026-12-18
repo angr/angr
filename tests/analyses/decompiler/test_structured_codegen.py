@@ -988,6 +988,20 @@ class TestPointerStepInCommaExpression(unittest.TestCase):
 
 
 class TestWideningKeepsCast(unittest.TestCase):
+    def test_sign_extension_before_square(self):
+        # fmt_paragraph twice sign-extends r14d before squaring r14 and shifting right by one.
+        path = os.path.join(test_location, "x86_64", "decompiler", "fmt")
+        proj, cfg = load_project_with_scoped_cfg(
+            path, 0x401F00, window=0x200, expand_call_tree=False, project_kwargs={"auto_load_libs": False}
+        )
+        dec = proj.analyses.Decompiler(cfg.functions[0x401F00], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        # Both unsigned operands need the signed interpretation. One widening promotes the other operand.
+        squares = re.findall(r"(\(long long\))?\(int\)(\w+) \* (\(long long\))?\(int\)\2 >> 1;", dec.codegen.text)
+        assert len(squares) == 2
+        assert all(left or right for left, _, right in squares)
+
     def test_int_sum_stored_to_long_long_is_sign_extended(self):
         # known_patterns_stl4's main initializes a Pair's long long field from argc + 2 (lea eax, [r12 + 2]; cdqe).
         # the decompiled code keeps argc in an unsigned int variable, so without its (int) cast the sum zero-extends.
