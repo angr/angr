@@ -92,6 +92,33 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
             assert proto is not None, abi
             assert list(proto.args[2].pts_to.fields) == ["rlim_cur", "rlim_max"], abi
 
+    def test_a_struct_angr_does_not_define_has_the_kernel_layout(self):
+        lib = self._linux_syscall_library()
+        # These syscalls had no declaration on aarch64 or as oldolduname on i386, and their
+        # first one named an empty struct, so a decompiled sigaltstack wrapper's read of
+        # ss_flags printed as *(int *)&a0[8], an index into a struct of no size.
+        for abi, arch, flags, size in (
+            ("aarch64", archinfo.ArchAArch64(), 8, 16),
+            ("i386", archinfo.ArchX86(), 4, 8),
+            ("mips-n64", archinfo.ArchMIPS64(), 16, 8),
+        ):
+            proto = lib.get_prototype(abi, "sigaltstack", arch=arch)
+            assert proto is not None, abi
+            offsets = proto.args[0].pts_to.offsets
+            assert (offsets["ss_sp"], offsets["ss_flags"], offsets["ss_size"]) == (0, flags, size), abi
+        for abi, arch, expected in (
+            ("aarch64", archinfo.ArchAArch64(), (8, 80, 88, 104)),
+            ("i386", archinfo.ArchX86(), (4, 40, 44, 52)),
+        ):
+            proto = lib.get_prototype(abi, "sysinfo", arch=arch)
+            assert proto is not None, abi
+            offsets = proto.args[0].pts_to.offsets
+            assert (offsets["loads"], offsets["procs"], offsets["totalhigh"], offsets["mem_unit"]) == expected, abi
+        proto = lib.get_prototype("i386", "oldolduname", arch=archinfo.ArchX86())
+        assert proto is not None
+        uts = proto.args[0].pts_to
+        assert (uts.name, uts.offsets["machine"], uts.size) == ("oldold_utsname", 36, 45 * 8)
+
     def test_aarch64_fstat_fills_the_kernel_s_struct_stat(self):
         lib = self._linux_syscall_library()
         # aarch64 fstat used to take libc's declaration, with angr's stat: glibc's generic

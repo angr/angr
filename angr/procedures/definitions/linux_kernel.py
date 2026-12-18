@@ -7,6 +7,7 @@ from angr.procedures.procedure_dict import SIM_PROCEDURES as P
 from angr.sim_type import (
     ALL_TYPES,
     SimStruct,
+    SimTypeArray,
     SimTypeBottom,
     SimTypeChar,
     SimTypeFd,
@@ -15,6 +16,7 @@ from angr.sim_type import (
     SimTypeLong,
     SimTypeLongLong,
     SimTypePointer,
+    SimTypeShort,
 )
 
 from . import SimSyscallLibrary
@@ -3699,6 +3701,79 @@ _asm_generic_stat = SimStruct(
     align=None,
 )
 
+
+def _stack_t(*order: str) -> SimStruct:
+    members = {
+        "ss_sp": SimTypePointer(SimTypeBottom(label="void"), offset=0),
+        "ss_flags": SimTypeInt(signed=True),
+        "ss_size": SimTypeLong(signed=False),
+    }
+    return SimStruct({name: members[name] for name in order}, name="sigaltstack", pack=False, align=None)
+
+
+# Structs the declarations name that angr.sim_type does not define, with the
+# kernel's layout; _resolve_known_structs below fills them in by name. long,
+# unsigned long and size_t are a word on every ABI here, as SimTypeLong is.
+_KERNEL_STRUCTS = {
+    # stack_t of include/uapi/asm-generic/signal.h and of the asm/signal.h of
+    # every other ABI here but mips, whose order is below
+    "sigaltstack": _stack_t("ss_sp", "ss_flags", "ss_size"),
+    # include/uapi/linux/sysinfo.h. Its last member, libc5's padding _f, is left
+    # out: it is eight bytes on a 32-bit ABI and none on a 64-bit one
+    "sysinfo": SimStruct(
+        {
+            "uptime": SimTypeLong(signed=True),
+            "loads": SimTypeArray(SimTypeLong(signed=False), 3),
+            "totalram": SimTypeLong(signed=False),
+            "freeram": SimTypeLong(signed=False),
+            "sharedram": SimTypeLong(signed=False),
+            "bufferram": SimTypeLong(signed=False),
+            "totalswap": SimTypeLong(signed=False),
+            "freeswap": SimTypeLong(signed=False),
+            "procs": SimTypeShort(signed=False),
+            "pad": SimTypeShort(signed=False),
+            "totalhigh": SimTypeLong(signed=False),
+            "freehigh": SimTypeLong(signed=False),
+            "mem_unit": SimTypeInt(signed=False),
+        },
+        name="sysinfo",
+        pack=False,
+        align=None,
+    ),
+}
+
+# arch/mips/include/uapi/asm/signal.h puts ss_size before ss_flags
+_mips_sigaltstack = SimTypeFunction(
+    [
+        SimTypePointer(_stack_t("ss_sp", "ss_size", "ss_flags"), offset=0),
+        SimTypePointer(_stack_t("ss_sp", "ss_size", "ss_flags"), offset=0),
+    ],
+    SimTypeLong(signed=True),
+    arg_names=["uss", "uoss"],
+)
+
+# sys_olduname fills the struct oldold_utsname of include/uapi/linux/utsname.h.
+# It is given here rather than by name: 109 "olduname" keeps this declaration
+# where its entry point is sys_uname, which fills a struct old_utsname
+_oldolduname = SimTypeFunction(
+    [
+        SimTypePointer(
+            SimStruct(
+                {
+                    name: SimTypeArray(SimTypeChar(), 9)
+                    for name in ("sysname", "nodename", "release", "version", "machine")
+                },
+                name="oldold_utsname",
+                pack=False,
+                align=None,
+            ),
+            offset=0,
+        )
+    ],
+    SimTypeLong(signed=True),
+    arg_names=["name"],
+)
+
 _syscall_abis: dict[str, dict[str, SimTypeFunction]] = {
     "aarch64": {
         # the generic ABI names these after their modern entry point: 80 fstat
@@ -3729,10 +3804,11 @@ _syscall_abis: dict[str, dict[str, SimTypeFunction]] = {
     "arm": {},
     "armhf": {},
     # 59 oldolduname is sys_olduname
-    "i386": {"oldolduname": _base_syscall_decls["olduname"]},
-    "mips-n32": {},
-    "mips-n64": {},
+    "i386": {"oldolduname": _oldolduname},
+    "mips-n32": {"sigaltstack": _mips_sigaltstack},
+    "mips-n64": {"sigaltstack": _mips_sigaltstack},
     "mips-o32": {
+        "sigaltstack": _mips_sigaltstack,
         "set_thread_area": SimTypeFunction([SimTypeLong(signed=False)], SimTypeInt(signed=True), arg_names=["addr"]),
         "fstat64": SimTypeFunction(
             [SimTypeFd(), SimTypePointer(SimStruct({}, name="stat64", pack=False, align=None), offset=0)],
@@ -3742,7 +3818,7 @@ _syscall_abis: dict[str, dict[str, SimTypeFunction]] = {
     },
     # 59 oldolduname is sys_olduname, as on i386; on ppc64 that number is
     # sys_ni_syscall
-    "ppc": {"oldolduname": _base_syscall_decls["olduname"]},
+    "ppc": {"oldolduname": _oldolduname},
     "ppc64": {},
     "s390": {},
     "s390x": {},
@@ -8670,12 +8746,16 @@ lib.add_number_mapping_from_dict(
 # generic listing (aarch64's stat is declared above, as _asm_generic_stat),
 # sigevent has its members out of order, tms has a 32-bit
 # clock_t, and rusage, itimerval and timex have 64-bit times on 32-bit ABIs.
+# Of the structs angr does not define, those in _KERNEL_STRUCTS above get the
+# kernel's layout and the rest stay empty.
 _KERNEL_LAYOUT_STRUCTS = ("rlimit", "rlimit64", "sched_param", "sembuf", "sockaddr", "timezone", "utimbuf")
 
 
 def _resolve_known_structs(ty):
     if isinstance(ty, SimStruct) and not ty.fields and ty.name in _KERNEL_LAYOUT_STRUCTS:
         return ALL_TYPES[ty.name]
+    if isinstance(ty, SimStruct) and not ty.fields and ty.name in _KERNEL_STRUCTS:
+        return _KERNEL_STRUCTS[ty.name]
     if isinstance(ty, SimTypePointer):
         ty.pts_to = _resolve_known_structs(ty.pts_to)
     elif isinstance(ty, SimTypeFunction):
