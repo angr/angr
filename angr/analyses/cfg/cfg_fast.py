@@ -2662,6 +2662,16 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         address; otherwise None. On MIPS, the function also has the delay slot of the jump.
         """
         num_insns = 2 if self.project.arch.branch_delay_slot else 1
+        lifter = self._rust_lifter
+        if lifter is not None:
+            engine = self.project.factory.default_engine
+            assert isinstance(engine, VEXLifter)
+            summary = lifter.lift_exit_summary(
+                addr, engine._default_opt_level, engine.default_strict_block_end, self.project._sim_procedures
+            )
+            if summary is not None:
+                instructions, jumpkind, target = summary
+                return target if instructions == num_insns and jumpkind == "Ijk_Boring" else None
         try:
             block = self.project.factory.block(addr)
             # accessing .instructions / .vex triggers lazy lifting, which may raise -- keep it inside the try
