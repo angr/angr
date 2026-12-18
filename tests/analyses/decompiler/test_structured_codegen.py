@@ -26,6 +26,7 @@ from angr.analyses.decompiler.structured_codegen.c import (
     CReturn,
     CStructField,
     CStructuredCodeGenerator,
+    CStructuredCodeWalker,
     CTypeCast,
     CUnaryOp,
     CVariable,
@@ -434,6 +435,63 @@ class TestStoreWidth(unittest.TestCase):
 
     def test_value_typed_correctly_is_left_alone(self):
         assert self._dst_bits(4, SimTypeLongLong(signed=False), 64, 8) == 64
+
+
+class TestIndexExtension(unittest.TestCase):
+    """An array index narrower than a pointer has to read with the signedness the machine extends it with."""
+
+    @staticmethod
+    def _indexes(bin_path: str, func_addr: int, window: int) -> list[CExpression]:
+        proj, cfg = load_project_with_scoped_cfg(bin_path, func_addr, window=window)
+        dec = proj.analyses[angr.analyses.Decompiler].prep(fail_fast=True)(cfg.functions[func_addr], cfg=cfg.model)
+        assert isinstance(dec.codegen, CStructuredCodeGenerator) and dec.codegen.cfunc is not None
+        print_decompilation_result(dec)
+        found = []
+
+        class Indexes(CStructuredCodeWalker):
+            def handle_CIndexedVariable(self, obj):
+                found.append(obj.index)
+                return super().handle_CIndexedVariable(obj)
+
+        Indexes().handle(dec.codegen.cfunc)
+        return found
+
+    def test_sign_extended_int_index(self):
+        # local_strcat indexes both strings with int counters, which the machine sign-extends (movsxd)
+        indexes = self._indexes(os.path.join(test_location, "x86_64", "decompiler", "adams"), 0x4015C0, 0x200)
+        assert indexes
+        for index in indexes:
+            ty = index.type
+            assert isinstance(ty, SimTypeInt) and (ty.size, ty.signed) == (32, True), index.c_repr()
+
+    def test_zero_extended_halfword_index(self):
+        # sub_42a2cc loads every halfword with ldrh, which zero-extends, so a 16-bit index has to read as unsigned
+        indexes = self._indexes(os.path.join(test_location, "aarch64", "libc.so.6"), 0x42A2CC, 0x800)
+        halfwords = [index for index in indexes if isinstance(index.type, SimTypeInt) and index.type.size == 16]
+        assert halfwords
+        for index in halfwords:
+            ty = index.type
+            assert isinstance(ty, SimTypeInt) and not ty.signed, index.c_repr()
+
+    def test_sign_extended_operand_of_index_arithmetic(self):
+        # gen_codes reads and writes next_code[len] with an int len, which the machine sign-extends (cdqe, movsxd)
+        # before scaling it by 2, so every variable in the arithmetic of an index has to read as signed
+        indexes = self._indexes(
+            os.path.join(test_location, "x86_64", "decompiler", "decbench_gzip_O0"), 0x40B76A, 0x200
+        )
+
+        def operands(expr: CExpression) -> list[CExpression]:
+            if isinstance(expr, CBinaryOp) and expr.op in {"Add", "Sub", "Mul"}:
+                return operands(expr.lhs) + operands(expr.rhs)
+            return [] if isinstance(expr, CConstant) else [expr]
+
+        products = [index for index in indexes if isinstance(index, CBinaryOp) and index.op == "Mul"]
+        assert any(operands(index) for index in products)
+        for index in indexes:
+            if isinstance(index, CBinaryOp):
+                for op in operands(index):
+                    ty = op.type
+                    assert isinstance(ty, SimTypeInt) and ty.signed, index.c_repr()
 
 
 class TestClassDefinitionRendering(unittest.TestCase):
