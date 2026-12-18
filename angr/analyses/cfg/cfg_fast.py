@@ -56,6 +56,8 @@ from angr.procedures.stubs.UnresolvableJumpTarget import UnresolvableJumpTarget
 from angr.rustylib import SegmentList
 from angr.rustylib.cfb import CfbStore
 from angr.rustylib.cfg_block import (
+    RUN_DEFERRED_IJR_STAGE,
+    RUN_EH_PARSE_STAGE,
     RUN_FRONT_JOB,
     RUN_IJR_STAGE,
     RUN_QUEUE_EMPTY,
@@ -1146,7 +1148,25 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 "_snippet_spec",
             )
         ):
-            self._block_scanner.set_queue_empty(self._returning_analyzer, self._completed_filter)
+            seed_stage = None
+            if self._base_state is None and self._methods_unchanged(
+                "_queue_empty_eh_parse_stage",
+                "_queue_empty_deferred_ijr_stage",
+                "_tidy_new_memory_data",
+                "_force_scan_arm_addr",
+                "_register_analysis_job",
+                "_has_queued_jobs",
+                "_next_code_addr",
+                "_next_code_addr_smart",
+                "_apply_memory_data_requests",
+            ):
+                seed_stage = (
+                    self._use_eh_frame,
+                    self._use_function_prologues,
+                    self._force_complete_scan,
+                    self._force_smart_scan,
+                )
+            self._block_scanner.set_queue_empty(self._returning_analyzer, self._completed_filter, seed_stage)
 
     def _methods_unchanged(self, *names: str) -> bool:
         """
@@ -1579,13 +1599,20 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 # continue; under low_priority it also returns after a time budget so that other threads get the GIL
                 budget = RUST_SCAN_BUDGET_NS if self._low_priority else None
                 code = runner.run(self, budget, self._queue_empty_in_rust())
-                while code == RUN_IJR_STAGE:
-                    code = RUN_SLICE_END if self._queue_empty_ijr_stage() else runner.run(self, budget, True, True)
+                while code in (RUN_IJR_STAGE, RUN_EH_PARSE_STAGE):
+                    # the Rust scan continues behind the stage that Python ran when the stage queued no job
+                    if code == RUN_IJR_STAGE:
+                        queued = self._queue_empty_ijr_stage()
+                    else:
+                        queued = self._queue_empty_eh_parse_stage()
+                    code = RUN_SLICE_END if queued else runner.run(self, budget, True, code)
                 if code != RUN_FRONT_JOB:
                     if code == RUN_QUEUE_EMPTY:
                         self._job_queue_empty()
                     elif code == RUN_SEED_STAGE:
                         self._queue_empty_seed_stage()
+                    elif code == RUN_DEFERRED_IJR_STAGE:
+                        self._queue_empty_deferred_ijr_stage()
                     if code != RUN_SLICE_END and not scan.queue_len():
                         break
                     if self._low_priority:
@@ -2375,22 +2402,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 self._insert_job(job)
                 return
 
-        if self._use_eh_frame:
-            jobs = self._parse_eh_prolog3_arg()
-            if jobs:
-                for job in jobs:
-                    self._insert_job(job)
-                    self._register_analysis_job(job.func_addr, job)
-                return
-
-            jobs = self._parse_cxx_frame_handler3_data()
-            if jobs:
-                for job in jobs:
-                    self._insert_job(job)
-                    self._register_analysis_job(job.func_addr, job)
-                return
-
-            self._parse_seh_prolog4_scopetables()
+        if self._queue_empty_eh_parse_stage():
+            return
 
         if self._use_eh_frame and self._remaining_eh_frame_addrs:
             while self._remaining_eh_frame_addrs:
@@ -2416,18 +2429,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 return
 
         if self._force_complete_scan or self._force_smart_scan:
-            self._drain_new_memory_data_addrs()
-            if self._new_memory_data_addrs:
-                new_mem_data_addrs = set()
-                self.model.tidy_data_references(
-                    memory_data_addrs=list(self._new_memory_data_addrs),
-                    seg_list=self._seg_list,
-                    fill_gaps=False,
-                    new_mem_data_addrs=new_mem_data_addrs,
-                    snapshot=self._loader_snapshot,
-                )
-                self.reset_memory_data_addrs()
-                self._new_memory_data_addrs |= new_mem_data_addrs
+            self._tidy_new_memory_data()
 
             addr = self._next_code_addr_smart() if self._force_smart_scan else self._next_code_addr()
 
@@ -2437,41 +2439,98 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 l.debug("Force-scanning to %#x", addr)
 
             if addr is not None:
-                # if this is ARM and addr % 4 != 0, it has to be THUMB
                 if is_arm_arch(self.project.arch):
-                    if (
-                        "has_arm_code" in self._arch_options
-                        and self._arch_options["has_arm_code"] is False
-                        and addr % 2 == 0
-                    ):
-                        addr |= 1
-
-                    if addr % 2 == 0 and addr % 4 != 0:
-                        # it's not aligned by 4, so it's definitely not ARM mode
-                        addr |= 1
-                    else:
-                        # load 8 bytes and test with THUMB-mode prologues
-                        bytes_prefix = self._fast_memory_load_bytes(addr, 8)
-                        if bytes_prefix is None:
-                            # we are out of the mapped memory range - just return
-                            return
-                        if any(re.match(prolog, bytes_prefix) for prolog in self.project.arch.thumb_prologs):
-                            addr |= 1
-
-                    if addr % 2 == 0:
-                        # another heuristics: take a look at the closest function. if it's THUMB mode, this address
-                        # should be THUMB, too.
-                        func = self.functions.floor_func(addr)
-                        if func is None:
-                            func = self.functions.ceiling_func(addr)
-                        if func is not None and func.addr % 2 == 1:
-                            addr |= 1
-                            # print(f"GUESSING: {hex(addr)} because of function {repr(func)}.")
+                    addr = self._force_scan_arm_addr(addr)
+                    if addr is None:
+                        # we are out of the mapped memory range - just return
+                        return
 
                 job = CFGJob(addr, addr, "Ijk_Boring", last_addr=None, job_type=CFGJobType.COMPLETE_SCANNING)
                 self._insert_job(job)
                 self._register_analysis_job(addr, job)
 
+        self._queue_empty_deferred_ijr_stage()
+
+    def _queue_empty_eh_parse_stage(self) -> bool:
+        """
+        Parse the exception handling data of X86 binaries that the callers of the known prologue functions refer to.
+
+        :return: True if a job was queued. False otherwise.
+        """
+        if not self._use_eh_frame:
+            return False
+
+        jobs = self._parse_eh_prolog3_arg()
+        if jobs:
+            for job in jobs:
+                self._insert_job(job)
+                self._register_analysis_job(job.func_addr, job)
+            return True
+
+        jobs = self._parse_cxx_frame_handler3_data()
+        if jobs:
+            for job in jobs:
+                self._insert_job(job)
+                self._register_analysis_job(job.func_addr, job)
+            return True
+
+        self._parse_seh_prolog4_scopetables()
+        return False
+
+    def _tidy_new_memory_data(self) -> int:
+        """
+        Determine the sizes and the types of the memory data that were found since the last call.
+
+        :return: The number of memory data addresses that were tidied.
+        """
+        self._drain_new_memory_data_addrs()
+        if not self._new_memory_data_addrs:
+            return 0
+        memory_data_addrs = list(self._new_memory_data_addrs)
+        new_mem_data_addrs = set()
+        self.model.tidy_data_references(
+            memory_data_addrs=memory_data_addrs,
+            seg_list=self._seg_list,
+            fill_gaps=False,
+            new_mem_data_addrs=new_mem_data_addrs,
+            snapshot=self._loader_snapshot,
+        )
+        self.reset_memory_data_addrs()
+        self._new_memory_data_addrs |= new_mem_data_addrs
+        return len(memory_data_addrs)
+
+    def _force_scan_arm_addr(self, addr: int) -> int | None:
+        """
+        Decide whether the force scan decodes the code at an address of an ARM binary in THUMB mode.
+
+        :return: The address with the THUMB bit set or cleared. None if the address is not mapped.
+        """
+        if "has_arm_code" in self._arch_options and self._arch_options["has_arm_code"] is False and addr % 2 == 0:
+            addr |= 1
+
+        if addr % 2 == 0 and addr % 4 != 0:
+            # it's not aligned by 4, so it's definitely not ARM mode
+            addr |= 1
+        else:
+            # load 8 bytes and test with THUMB-mode prologues
+            bytes_prefix = self._fast_memory_load_bytes(addr, 8)
+            if bytes_prefix is None:
+                return None
+            if any(re.match(prolog, bytes_prefix) for prolog in self.project.arch.thumb_prologs):
+                addr |= 1
+
+        if addr % 2 == 0:
+            # another heuristics: take a look at the closest function. if it's THUMB mode, this address
+            # should be THUMB, too.
+            func = self.functions.floor_func(addr)
+            if func is None:
+                func = self.functions.ceiling_func(addr)
+            if func is not None and func.addr % 2 == 1:
+                addr |= 1
+
+        return addr
+
+    def _queue_empty_deferred_ijr_stage(self) -> None:
         if self._deferred_indirect_jumps and not self._has_queued_jobs():
             # Nothing else is left to traverse, so the data references that bound unbounded jump tables are as
             # complete as they will get. Resolve the jump tables that were postponed for that reason.

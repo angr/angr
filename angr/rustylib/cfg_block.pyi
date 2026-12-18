@@ -13,6 +13,9 @@ RUN_FRONT_JOB: int
 RUN_QUEUE_EMPTY: int
 RUN_IJR_STAGE: int
 RUN_SEED_STAGE: int
+RUN_EH_PARSE_STAGE: int
+RUN_DEFERRED_IJR_STAGE: int
+RUN_NO_JOB: int
 
 class BlockScanner:
     """CFGFast's per-block scan in Rust; Python handles the jobs and successors it hands back."""
@@ -43,17 +46,24 @@ class BlockScanner:
         Process the jobs at hooked addresses whose node exists and is traced here instead of in
         ``CFGFast._scan_procedure``.
         """
-    def set_queue_empty(self, analyzer: ReturningAnalyzer, completed_filter: int) -> None:
+    def set_queue_empty(
+        self,
+        analyzer: ReturningAnalyzer,
+        completed_filter: int,
+        seed_stage: tuple[bool, bool, bool, bool] | None = None,
+    ) -> None:
         """
-        Run the queue-empty stages before the indirect jump stage here when ``run`` is told so. ``completed_filter``
-        is the ``ScanState.take_completed`` filter.
+        Run the queue-empty stages here when ``run`` is told so. ``completed_filter`` is the
+        ``ScanState.take_completed`` filter. ``seed_stage`` is ``(_use_eh_frame, _use_function_prologues,
+        _force_complete_scan, _force_smart_scan)``, or None when CFGFast runs ``_queue_empty_seed_stage``.
         """
-    def run(self, cfg: Any, budget_ns: int | None = None, queue_empty: bool = False, resume_seed: bool = False) -> int:
+    def run(self, cfg: Any, budget_ns: int | None = None, queue_empty: bool = False, resume: int = 0) -> int:
         """
         Process queued jobs until ``budget_ns`` has elapsed, the analysis is aborted or Python has to continue.
 
         :param queue_empty: Run the queue-empty stages here instead of returning ``RUN_QUEUE_EMPTY``.
-        :param resume_seed: Continue the queue-empty stages after ``CFGFast._queue_empty_ijr_stage`` queued no job.
+        :param resume:      ``RUN_IJR_STAGE`` or ``RUN_EH_PARSE_STAGE`` to continue the queue-empty stages after
+                            CFGFast ran this stage and the stage queued no job.
         :return:            One of the ``RUN_*`` codes.
         """
     def set_ijr(self, chain: Any, plt_all: bool, reverse_plt: list[int], indirect_jumps: dict[int, Any]) -> None:

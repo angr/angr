@@ -1514,6 +1514,16 @@ pub struct ByteSource<'a> {
     callback: Option<&'a Bound<'a, PyAny>>,
 }
 
+impl<'a> ByteSource<'a> {
+    /// Reads from the snapshot only.
+    pub fn from_snapshot(snap: &'a Snapshot) -> Self {
+        ByteSource {
+            snap,
+            callback: None,
+        }
+    }
+}
+
 impl ByteSource<'_> {
     pub fn byte(&self, addr: u64) -> PyResult<Option<u8>> {
         match self.callback {
