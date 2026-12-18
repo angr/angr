@@ -5,8 +5,6 @@
 //! capstone agrees on, and every instruction must start where VEX says one does; anything else is None (ask
 //! capstone).
 
-use pyo3::prelude::*;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Other,
@@ -274,12 +272,6 @@ pub fn bp_as_gpr(bytes: &[u8], addr: u64, insn_addrs: &[u64], amd64: bool) -> Op
         k += 1;
     }
     (k == insn_addrs.len()).then_some(true)
-}
-
-/// `bp_as_gpr(block bytes, block addr, VEX instruction addresses, is AMD64)`: what capstone decides, or None.
-#[pyfunction(name = "bp_as_gpr")]
-pub fn py_bp_as_gpr(bytes: &[u8], addr: u64, insn_addrs: Vec<u64>, amd64: bool) -> Option<bool> {
-    bp_as_gpr(bytes, addr, &insn_addrs, amd64)
 }
 
 #[cfg(test)]

@@ -10,7 +10,6 @@ use std::rc::Rc;
 
 use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::cvm::cvm_table;
@@ -90,7 +89,7 @@ pub struct Answer {
     pub stride: u64,
     /// The first entry is index 0: the lowest address is the constant base the index is added to.
     pub index_at_zero: bool,
-    /// The constant the scaled index is added to, when there is one (shadow records).
+    /// The constant the scaled index is added to, when there is one (trace records).
     pub base: Option<u64>,
     /// The lower bound came from deeper paths (`raise_lower_bound`).
     pub raised: bool,
@@ -115,7 +114,7 @@ enum Try {
     Shape(Shape),
 }
 
-/// What `resolve` decided, for stats and shadow records.
+/// What `resolve` decided, for stats and trace records.
 #[derive(Clone, Debug)]
 pub enum Verdict {
     Resolved(Answer),
@@ -127,7 +126,7 @@ pub enum Verdict {
     },
 }
 
-// --- debug traces (`ResolverChain.debug_jumptable`) ----------------------------------------------------------------
+// --- debug traces (`jt_trace_addr`) -----------------------------------------------------------------------------------
 
 thread_local! {
     static TRACE: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
@@ -473,8 +472,6 @@ pub struct JumpTableResolver {
     /// `__x86.get_pc_thunk.bx` functions seen so far (and functions known not to be one).
     thunks: Rc<FxHashSet<u64>>,
     not_thunks: FxHashSet<u64>,
-    /// The last call's verdict (shadow records).
-    pub last: Option<Verdict>,
 }
 
 /// Results of one path.
@@ -582,7 +579,6 @@ impl JumpTableResolver {
             pic: FxHashMap::default(),
             thunks: Rc::new(FxHashSet::default()),
             not_thunks: FxHashSet::default(),
-            last: None,
         }
     }
 
@@ -1898,7 +1894,7 @@ impl JumpTableResolver {
     }
 }
 
-/// A JSON object for shadow records.
+/// A JSON object for trace records.
 pub fn verdict_json(v: &Option<Verdict>) -> String {
     match v {
         None => "{\"cls\": \"none\"}".into(),
@@ -1955,7 +1951,6 @@ impl Resolver for JumpTableResolver {
         j: &JumpSite,
         fx: &mut Effects,
     ) -> PyResult<Decision<Outcome>> {
-        self.last = None;
         if !self.enabled_arch && !self.skip {
             return Ok(Decision::Python("arch"));
         }
@@ -2046,33 +2041,6 @@ impl Resolver for JumpTableResolver {
             lines.push(format!("verdict {}", verdict_json(&Some(v.clone()))));
             TRACE_OUT.with(|t| t.borrow_mut().extend(lines));
         }
-        self.last = Some(v);
         Ok(out)
     }
-
-    fn shadow_detail(&self) -> Option<String> {
-        Some(verdict_json(&self.last))
-    }
-}
-
-/// Python-side view of a jump's records, for shadow classification.
-pub fn py_jumptables<'py>(cfg: &Bound<'py, PyAny>, addr: u64) -> PyResult<Bound<'py, PyAny>> {
-    let py = cfg.py();
-    let ij = cfg
-        .getattr(intern!(py, "indirect_jumps"))?
-        .call_method1(intern!(py, "get"), (addr,))?;
-    let out = pyo3::types::PyList::empty(py);
-    if ij.is_none() {
-        return Ok(out.into_any());
-    }
-    for ji in ij.getattr(intern!(py, "jumptables"))?.try_iter()? {
-        let ji = ji?;
-        let d = PyDict::new(py);
-        for k in ["addr", "size", "entry_size", "entries_guessed"] {
-            d.set_item(k, ji.getattr(k)?)?;
-        }
-        d.set_item("n", ji.getattr("entries")?.len()?)?;
-        out.append(d)?;
-    }
-    Ok(out.into_any())
 }

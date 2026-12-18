@@ -52,14 +52,6 @@ impl SliceGraph {
     pub fn predecessors(&self, n: &SliceLoc) -> Option<&IndexSet<SliceLoc>> {
         self.nodes.get(n).map(|x| &x.preds)
     }
-
-    /// Edges in `networkx.DiGraph.edges()` order.
-    pub fn edges(&self) -> Vec<(SliceLoc, SliceLoc)> {
-        self.nodes
-            .iter()
-            .flat_map(|(u, n)| n.succs.iter().map(move |v| (*u, *v)))
-            .collect()
-    }
 }
 
 #[derive(Clone, Debug)]

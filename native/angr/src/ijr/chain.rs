@@ -3,7 +3,7 @@
 
 use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PySet, PyTuple};
+use pyo3::types::{PyDict, PyList, PySet};
 
 use super::{
     Decision, Effects, IrSpec, JumpSite, Outcome, Phase, ResolveCx, Resolver, make_resolver,
@@ -12,9 +12,7 @@ use crate::cfg_jobs::{
     FuncEdge, JobRec, ScanState, SrcNode, cpython_set_order, jk_intern, py_hash_u64,
 };
 use crate::cfg_scan::LoaderSnapshot;
-use crate::vexlift::{
-    NextExpr, VEX_IRSB_MAX_SIZE, VexLifter, jumpkind, jumpkind_from_name, jumpkind_name,
-};
+use crate::vexlift::{NextExpr, VEX_IRSB_MAX_SIZE, VexLifter, jumpkind, jumpkind_from_name};
 
 enum Entry {
     Rust {
@@ -67,11 +65,6 @@ pub struct ResolverChain {
     timeless: Vec<Entry>,
     deferred: Vec<Entry>,
     rust_precheck: bool,
-    shadow: bool,
-    /// Rust-first runs with a Python comparison: `jt_py_shadow(cfg, twin, addr, func_addr, block, jumpkind,
-    /// func_graph_complete)` runs the twin with its effects undone and returns its answer.
-    py_shadow: Option<Py<PyAny>>,
-    mismatches: Vec<Py<PyAny>>,
     /// `IndirectJumpType.Vtable` when resolved jumps are written back in Rust (`CFGFast._rust_ijr_write_back`).
     write_back: Option<Py<PyAny>>,
 }
@@ -81,27 +74,6 @@ fn targets_vec(t: &Bound<'_, PyAny>) -> Option<Vec<u64>> {
         .ok()?
         .map(|x| x.ok()?.extract::<u64>().ok())
         .collect()
-}
-
-fn outcome_repr(o: &Outcome) -> String {
-    match o {
-        Outcome::Resolved(t) => format!(
-            "resolved {:?}",
-            t.iter().map(|x| format!("{x:#x}")).collect::<Vec<_>>()
-        ),
-        Outcome::Unresolved => "unresolved".into(),
-        Outcome::Deferred => "deferred".into(),
-    }
-}
-
-fn answer_outcome(a: &PyAnswer<'_>) -> Option<Outcome> {
-    Some(if a.resolved {
-        Outcome::Resolved(targets_vec(&a.targets)?)
-    } else if a.deferred {
-        Outcome::Deferred
-    } else {
-        Outcome::Unresolved
-    })
 }
 
 impl ResolverChain {
@@ -122,82 +94,6 @@ impl ResolverChain {
             });
         }
         Ok(out)
-    }
-
-    fn record(
-        mismatches: &mut Vec<Py<PyAny>>,
-        py: Python<'_>,
-        j: &JumpSite,
-        kind: &str,
-        what: &str,
-        rust: String,
-        python: String,
-    ) -> PyResult<()> {
-        let d = PyDict::new(py);
-        d.set_item(
-            "phase",
-            if j.phase == Phase::Timeless {
-                "timeless"
-            } else {
-                "deferred"
-            },
-        )?;
-        d.set_item("kind", kind)?;
-        d.set_item("addr", j.addr)?;
-        d.set_item("func_addr", j.func_addr)?;
-        d.set_item("jumpkind", jumpkind_name(j.jumpkind))?;
-        d.set_item("what", what)?;
-        d.set_item("rust", rust)?;
-        d.set_item("python", python)?;
-        mismatches.push(d.into_any().unbind());
-        Ok(())
-    }
-
-    /// A shadow record of a resolver whose answers may legitimately differ (JumpTableResolver): both answers and
-    /// Python's table records, classified offline.
-    #[expect(clippy::too_many_arguments)]
-    fn record_classified(
-        mismatches: &mut Vec<Py<PyAny>>,
-        cfg: &Bound<'_, PyAny>,
-        j: &JumpSite,
-        kind: &str,
-        rust: String,
-        resolved: bool,
-        deferred: bool,
-        targets: Option<Vec<u64>>,
-        tables: Bound<'_, PyAny>,
-        python_authoritative: bool,
-    ) -> PyResult<()> {
-        let py = cfg.py();
-        let d = PyDict::new(py);
-        d.set_item(
-            "phase",
-            if j.phase == Phase::Timeless {
-                "timeless"
-            } else {
-                "deferred"
-            },
-        )?;
-        d.set_item("kind", kind)?;
-        d.set_item("addr", j.addr)?;
-        d.set_item("func_addr", j.func_addr)?;
-        d.set_item("jumpkind", jumpkind_name(j.jumpkind))?;
-        d.set_item("what", "classified")?;
-        d.set_item(
-            "final_pass",
-            cfg.getattr(intern!(py, "_unbounded_jumptable_final_pass"))?
-                .is_truthy()?,
-        )?;
-        d.set_item("rust", rust)?;
-        d.set_item("python_authoritative", python_authoritative)?;
-        let p = PyDict::new(py);
-        p.set_item("resolved", resolved)?;
-        p.set_item("deferred", deferred)?;
-        p.set_item("targets", targets)?;
-        p.set_item("tables", tables)?;
-        d.set_item("python", p)?;
-        mismatches.push(d.into_any().unbind());
-        Ok(())
     }
 
     fn py_filter<'py>(
@@ -263,13 +159,9 @@ impl ResolverChain {
         })
     }
 
-    /// One Rust entry: its own answer, or the twin's when it declines. Shadow mode runs both and keeps the twin's.
-    #[expect(clippy::too_many_arguments)]
+    /// One Rust entry: its own answer, or the twin's when it declines.
     fn run_rust<'py>(
         cx: &mut ResolveCx,
-        mismatches: &mut Vec<Py<PyAny>>,
-        shadow: bool,
-        py_shadow: Option<&Py<PyAny>>,
         imp: &mut dyn Resolver,
         twin: &Bound<'py, PyAny>,
         cfg: &Bound<'py, PyAny>,
@@ -279,88 +171,6 @@ impl ResolverChain {
     ) -> PyResult<Option<PyAnswer<'py>>> {
         let py = cfg.py();
         let kind = imp.kind();
-
-        if shadow {
-            // Rust first, so that it sees the state the twin sees; the twin's answer is the one kept
-            let rust: Result<(bool, Option<Outcome>), &'static str> =
-                match imp.filter(py, cx, cfg, j)? {
-                    Decision::Python(r) => Err(r),
-                    Decision::Done(false) => Ok((false, None)),
-                    Decision::Done(true) => {
-                        let mut fx = Effects::default();
-                        match imp.resolve(py, cx, cfg, j, &mut fx)? {
-                            Decision::Python(r) => Err(r),
-                            Decision::Done(o) => Ok((true, Some(o))),
-                        }
-                    }
-                };
-            let pf = Self::py_filter(twin, cfg, j, jumpkind, block)?;
-            let pa = if pf {
-                Some(Self::py_resolve(twin, cfg, j, jumpkind, block)?)
-            } else {
-                None
-            };
-            if let Some(detail) = imp.shadow_detail() {
-                if let Some(a) = &pa {
-                    let targets = if a.resolved {
-                        targets_vec(&a.targets)
-                    } else {
-                        None
-                    };
-                    let tables = super::jumptable::py_jumptables(cfg, j.addr)?;
-                    Self::record_classified(
-                        mismatches, cfg, j, kind, detail, a.resolved, a.deferred, targets, tables,
-                        true,
-                    )?;
-                }
-                return Ok(pa);
-            }
-            match &rust {
-                Err(reason) => {
-                    cx.count(&format!("{kind}:shadow_decline:{reason}"));
-                    imp.after_twin(py, cfg, j)?;
-                }
-                Ok((rf, ro)) => {
-                    if *rf != pf {
-                        Self::record(
-                            mismatches,
-                            py,
-                            j,
-                            kind,
-                            "filter",
-                            rf.to_string(),
-                            pf.to_string(),
-                        )?;
-                    } else if let (Some(o), Some(a)) = (ro, &pa) {
-                        let po = answer_outcome(a);
-                        if po.as_ref() != Some(o) {
-                            let prepr = match &po {
-                                Some(p) => outcome_repr(p),
-                                None => format!("unparsed {}", a.targets.repr()?),
-                            };
-                            Self::record(
-                                mismatches,
-                                py,
-                                j,
-                                kind,
-                                "resolve",
-                                outcome_repr(o),
-                                prepr,
-                            )?;
-                        } else {
-                            cx.count(&format!("{kind}:shadow_same"));
-                        }
-                    } else {
-                        cx.count(&format!("{kind}:shadow_same"));
-                    }
-                    for (what, r, p) in imp.shadow_diffs(py, cx, cfg, j)? {
-                        Self::record(mismatches, py, j, kind, what, r, p)?;
-                    }
-                }
-            }
-            return Ok(pa);
-        }
-
         match imp.filter(py, cx, cfg, j)? {
             Decision::Done(false) => return Ok(None),
             Decision::Done(true) => {}
@@ -383,49 +193,10 @@ impl ResolverChain {
                 imp.before_twin(py, cfg, j)?;
                 let a = Self::py_resolve(twin, cfg, j, jumpkind, block)?;
                 imp.after_twin(py, cfg, j)?;
-                if py_shadow.is_some()
-                    && let Some(detail) = imp.shadow_detail()
-                {
-                    let targets = if a.resolved {
-                        targets_vec(&a.targets)
-                    } else {
-                        None
-                    };
-                    let tables = super::jumptable::py_jumptables(cfg, j.addr)?;
-                    Self::record_classified(
-                        mismatches, cfg, j, kind, detail, a.resolved, a.deferred, targets, tables,
-                        true,
-                    )?;
-                }
                 Ok(Some(a))
             }
             Decision::Done(o) => {
                 cx.count(&format!("{kind}:rust"));
-                if let Some(f) = py_shadow
-                    && let Some(detail) = imp.shadow_detail()
-                {
-                    // the twin's answer on the same state; its effects on the IndirectJump are undone
-                    let fgc = match j.phase {
-                        Phase::Deferred {
-                            func_graph_complete,
-                        } => func_graph_complete,
-                        Phase::Timeless => true,
-                    };
-                    let b = block.get()?;
-                    let r = f
-                        .bind(py)
-                        .call1((cfg, twin, j.addr, j.func_addr, b, jumpkind, fgc))?;
-                    let (resolved, deferred, targets, tables): (
-                        bool,
-                        bool,
-                        Option<Vec<u64>>,
-                        Bound<'py, PyAny>,
-                    ) = r.extract()?;
-                    Self::record_classified(
-                        mismatches, cfg, j, kind, detail, resolved, deferred, targets, tables,
-                        false,
-                    )?;
-                }
                 if let Outcome::Resolved(_) = o {
                     cx.count(&format!("{kind}:resolved"));
                 }
@@ -485,9 +256,6 @@ impl ResolverChain {
         size: u32,
         ins_addrs: &[u64],
     ) -> PyResult<TimelessScan> {
-        if self.shadow {
-            return Ok(TimelessScan::Escape("shadow"));
-        }
         if !self.rust_precheck || self.timeless.iter().any(|e| matches!(e, Entry::Py(_))) {
             return Ok(TimelessScan::Escape("python_entry"));
         }
@@ -564,8 +332,7 @@ impl ResolverChain {
     /// :param timeless:   ``(kind or None, resolver)`` per entry of ``cfg.timeless_indirect_jump_resolvers``.
     /// :param deferred:   The same for ``cfg.indirect_jump_resolvers``.
     #[new]
-    #[pyo3(signature = (lifter, snapshot, ctx, rust_precheck, timeless, deferred, shadow))]
-    #[expect(clippy::too_many_arguments)]
+    #[pyo3(signature = (lifter, snapshot, ctx, rust_precheck, timeless, deferred))]
     fn new(
         py: Python<'_>,
         lifter: Py<VexLifter>,
@@ -574,26 +341,18 @@ impl ResolverChain {
         rust_precheck: bool,
         timeless: Vec<(Option<String>, Py<PyAny>)>,
         deferred: Vec<(Option<String>, Py<PyAny>)>,
-        shadow: bool,
     ) -> PyResult<Self> {
         let cx = ResolveCx::new(snapshot.inner.clone(), lifter, ctx)?;
-        let py_shadow = ctx
-            .get_item("jt_py_shadow")?
-            .filter(|f| !f.is_none())
-            .map(Bound::unbind);
         let write_back = match ctx.get_item("write_back")? {
             Some(wb) if !wb.is_none() => Some(wb.get_item("vtable")?.unbind()),
             _ => None,
         };
         Ok(ResolverChain {
-            py_shadow,
             write_back,
             cx,
             timeless: Self::build_entries(py, timeless, ctx)?,
             deferred: Self::build_entries(py, deferred, ctx)?,
             rust_precheck,
-            shadow,
-            mismatches: Vec::new(),
         })
     }
 
@@ -635,67 +394,18 @@ impl ResolverChain {
                 Ok(Some((a.is_truthy()?, b)))
             };
         let decided = if self.rust_precheck {
-            let rust = self.rust_precheck(py, block_addr, block_size)?;
-            if self.shadow {
-                let p = python_precheck(&block)?;
-                match &rust {
-                    Err(reason) => self.cx.count(&format!("precheck:shadow_decline:{reason}")),
-                    Ok(r) => {
-                        let pr: Option<Option<u64>> = match &p {
-                            None => Some(None),
-                            Some((true, t)) => {
-                                targets_vec(t).and_then(|v| (v.len() == 1).then(|| Some(v[0])))
-                            }
-                            Some((false, _)) => None,
-                        };
-                        if pr.as_ref() != Some(r) {
-                            let site = JumpSite {
-                                addr,
-                                func_addr,
-                                jumpkind: jumpkind_from_name(&jumpkind.extract::<String>()?)
-                                    .unwrap_or(u32::MAX),
-                                phase: Phase::Timeless,
-                                block: IrSpec {
-                                    addr: block_addr,
-                                    max_size: block_size,
-                                    opt_level: 1,
-                                    cross_insn_opt: true,
-                                    extra_stops: false,
-                                },
-                            };
-                            let prepr = match &p {
-                                None => "continue".to_string(),
-                                Some((b, t)) => format!("{b} {}", t.repr()?),
-                            };
-                            Self::record(
-                                &mut self.mismatches,
-                                py,
-                                &site,
-                                "precheck",
-                                "precheck",
-                                format!("{r:?}"),
-                                prepr,
-                            )?;
-                        } else {
-                            self.cx.count("precheck:shadow_same");
-                        }
-                    }
+            match self.rust_precheck(py, block_addr, block_size)? {
+                Ok(Some(t)) => {
+                    self.cx.count("precheck:rust");
+                    Some((true, PyList::new(py, [t])?.into_any()))
                 }
-                p
-            } else {
-                match rust {
-                    Ok(Some(t)) => {
-                        self.cx.count("precheck:rust");
-                        Some((true, PyList::new(py, [t])?.into_any()))
-                    }
-                    Ok(None) => {
-                        self.cx.count("precheck:rust");
-                        None
-                    }
-                    Err(reason) => {
-                        self.cx.count(&format!("precheck:decline:{reason}"));
-                        python_precheck(&block)?
-                    }
+                Ok(None) => {
+                    self.cx.count("precheck:rust");
+                    None
+                }
+                Err(reason) => {
+                    self.cx.count(&format!("precheck:decline:{reason}"));
+                    python_precheck(&block)?
                 }
             }
         } else {
@@ -752,29 +462,11 @@ impl ResolverChain {
                 }
                 Some(Self::py_resolve(&obj, cfg, &site, &jumpkind, &mut pyblock)?)
             } else {
-                let ResolverChain {
-                    cx,
-                    timeless,
-                    mismatches,
-                    shadow,
-                    py_shadow,
-                    ..
-                } = self;
+                let ResolverChain { cx, timeless, .. } = self;
                 let Entry::Rust { imp, .. } = &mut timeless[idx] else {
                     unreachable!()
                 };
-                Self::run_rust(
-                    cx,
-                    mismatches,
-                    *shadow,
-                    py_shadow.as_ref(),
-                    imp.as_mut(),
-                    &obj,
-                    cfg,
-                    &site,
-                    &jumpkind,
-                    &mut pyblock,
-                )?
+                Self::run_rust(cx, imp.as_mut(), &obj, cfg, &site, &jumpkind, &mut pyblock)?
             };
             if let Some(a) = answer
                 && a.resolved
@@ -836,26 +528,12 @@ impl ResolverChain {
                 let ResolverChain {
                     cx,
                     deferred: entries,
-                    mismatches,
-                    shadow,
-                    py_shadow,
                     ..
                 } = self;
                 let Entry::Rust { imp, .. } = &mut entries[idx] else {
                     unreachable!()
                 };
-                Self::run_rust(
-                    cx,
-                    mismatches,
-                    *shadow,
-                    py_shadow.as_ref(),
-                    imp.as_mut(),
-                    &obj,
-                    cfg,
-                    &site,
-                    &jumpkind,
-                    &mut pyblock,
-                )?
+                Self::run_rust(cx, imp.as_mut(), &obj, cfg, &site, &jumpkind, &mut pyblock)?
             };
             let Some(a) = answer else { continue };
             if a.resolved {
@@ -1085,11 +763,6 @@ impl ResolverChain {
         d.set_item("ir_cache:hit", h)?;
         d.set_item("ir_cache:miss", m)?;
         Ok(d)
-    }
-
-    /// Shadow-mode mismatches, one dict each.
-    fn mismatches<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        PyTuple::new(py, self.mismatches.iter().map(|m| m.bind(py)))
     }
 }
 

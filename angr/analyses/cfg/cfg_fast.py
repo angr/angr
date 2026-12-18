@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import bisect
 import itertools
-import json
 import logging
 import math
 import re
@@ -265,12 +264,6 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
     _rust_ijr_kinds: frozenset[str] = RUST_IJR_KINDS
     # let the Rust block scan resolve indirect exits through the chain instead of escaping to _create_jobs
     _rust_ijr_scan = True
-    # shadow mode: the Python resolvers stay authoritative and every Rust answer is compared against them
-    _rust_ijr_shadow = False
-    # append shadow-mode mismatches to this JSONL file
-    _rust_ijr_shadow_log: str | None = None
-    # the Rust block scan asks capstone about bp_as_gpr for every block it decides, and counts disagreements
-    _rust_bp_as_gpr_shadow = False
     # the architectures the Rust JumpTableResolver handles; other jumps decline to the Python resolver
     _rust_jt_arches: frozenset[str] = frozenset({"AMD64", "X86", "ARMEL", "ARMHF", "ARMCortexM", "AARCH64", "MIPS32"})
     # on every architecture, answer jumps whose target is not table-shaped (a register, a field load, a word load
@@ -278,8 +271,6 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
     _rust_jt_skip = True
     # also answer table jumps whose index no path bounds as unresolved (K1; loses tables Python resolves)
     _rust_jt_skip_unbounded = False
-    # Rust-first runs: also run the Python JumpTableResolver (its writes undone) and record both answers
-    _rust_jt_py_shadow = False
     # if not None, overrides JumpTableResolver.deeper_lower_bound (the Python resolver's deeper slices for a table's
     # lower bound). A resolver left at None gets it off when the Rust JumpTableResolver runs in front of it (the Rust
     # resolver always looks deeper) and on otherwise
@@ -720,8 +711,6 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self._block_scanner: BlockScanner | None = None
         self._block_scan_stats: dict[str, int] = {}
         self._ijr_stats: dict[str, int] = {}
-        self._ijr_shadow_mismatches: list[dict] = []
-        self._ijr_jt_records: list[dict] = []
         self._pending_jobs = None  # type: ignore
         self._traced_addresses = None  # type: ignore
         self._function_returns = None  # type: ignore
@@ -1499,20 +1488,11 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         if chain is None and fcp is None:
             return
         stats: dict[str, int] = {}
-        mismatches: list[dict] = []
         if chain is not None:
             stats.update(chain.stats())
-            mismatches += [dict(m) for m in chain.mismatches()]
         if fcp is not None:
             stats.update(fcp.stats())
-            mismatches += [dict(m) for m in fcp.mismatches()]
         self._ijr_stats = stats
-        # resolvers whose answers may differ (JumpTableResolver) record every shadowed jump, classified offline
-        self._ijr_shadow_mismatches = [m for m in mismatches if m["what"] != "classified"]
-        self._ijr_jt_records = [m for m in mismatches if m["what"] == "classified"]
-        if self._rust_ijr_shadow_log is not None and self._ijr_shadow_mismatches:
-            with open(self._rust_ijr_shadow_log, "a", encoding="utf-8") as f:
-                f.writelines(json.dumps(m) + "\n" for m in self._ijr_shadow_mismatches)
 
     def _release_scan_tables(self) -> None:
         """
