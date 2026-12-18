@@ -5,6 +5,7 @@ import logging
 from angr.calling_conventions import SYSCALL_CC
 from angr.procedures.procedure_dict import SIM_PROCEDURES as P
 from angr.sim_type import (
+    ALL_TYPES,
     SimStruct,
     SimTypeBottom,
     SimTypeChar,
@@ -8607,6 +8608,33 @@ lib.add_number_mapping_from_dict(
         439: "faccessat2",
     },
 )
+
+
+# The declarations above were generated with no struct definitions in scope, so
+# every struct they name is empty, and a decompiled call prints that empty struct
+# where angr already defines one of the same name. These are the structs whose
+# definition in angr.sim_type has the kernel's layout on every ABI
+# (include/uapi/linux/{resource,sched,sem,socket,time,utime}.h). The others stay
+# empty because angr's layout is not the kernel's: stat and stat64 are glibc's
+# generic listing, sigevent has its members out of order, tms has a 32-bit
+# clock_t, and rusage, itimerval and timex have 64-bit times on 32-bit ABIs.
+_KERNEL_LAYOUT_STRUCTS = ("rlimit", "rlimit64", "sched_param", "sembuf", "sockaddr", "timezone", "utimbuf")
+
+
+def _resolve_known_structs(ty):
+    if isinstance(ty, SimStruct) and not ty.fields and ty.name in _KERNEL_LAYOUT_STRUCTS:
+        return ALL_TYPES[ty.name]
+    if isinstance(ty, SimTypePointer):
+        ty.pts_to = _resolve_known_structs(ty.pts_to)
+    elif isinstance(ty, SimTypeFunction):
+        ty.args = tuple(_resolve_known_structs(arg) for arg in ty.args)
+        ty.returnty = _resolve_known_structs(ty.returnty)
+    return ty
+
+
+for _decls in (_base_syscall_decls, _legacy_syscall_decls, *_syscall_abis.values()):
+    for _proto in _decls.values():
+        _resolve_known_structs(_proto)
 
 
 for _abi in sorted(set(lib.syscall_number_mapping) | set(_syscall_abis)):
