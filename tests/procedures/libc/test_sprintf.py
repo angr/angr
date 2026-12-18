@@ -150,6 +150,22 @@ class TestSprintf(unittest.TestCase):
         assert self._sprintf(b"%.3s", b"hello") == b"hel"
         assert self._sprintf(b"%.s!", b"hello") == b"!"
 
+    def test_sprintf_width_and_left_justify(self):
+        assert self._sprintf(b"%10s|", b"Hello") == b"     Hello|"
+        assert self._sprintf(b"%-10s|", b"Hello") == b"Hello     |"
+        assert self._sprintf(b"%-3s|", b"Hello") == b"Hello|"
+        assert self._sprintf(b"%-6d|", 1234) == b"1234  |"
+        assert self._sprintf(b"%-6d|", 0xFFFFFFFF) == b"-1    |"
+        assert self._sprintf(b"%-06x|", 0xAB) == b"ab    |"
+        assert self._sprintf(b"%-.3d|", 7) == b"007|"
+
+        state = angr.load_shellcode(b"\x90", arch="amd64").factory.blank_state()
+        state.memory.store(0x200000, b"%-10s %d\n\0")
+        state.memory.store(0x210000, b"Hello\0")
+        args = [0x300000, 0x200000, 0x210000, claripy.BVV(1234, 64)]
+        angr.SIM_PROCEDURES["libc"]["sprintf"]().execute(state, arguments=args)
+        assert state.solver.eval(state.memory.load(0x300000, 17), cast_to=bytes) == b"Hello      1234\n\0"
+
     def test_sprintf_ptrdiff_unsigned(self):
         assert self._sprintf(b"%tu", 0xFFFFFFFFFFFFFFFF) == b"18446744073709551615"
         assert self._sprintf(b"%td", 0xFFFFFFFFFFFFFFFF) == b"-1"
