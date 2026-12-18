@@ -3049,23 +3049,10 @@ class TestJumpTableResolver(unittest.TestCase):
         # ACLSetUserStringError: `cmp eax, 1; jle` sits one block above `cmp eax, 0x16; ja`, so the index is in
         # [2, 22] and the table starts at its third entry
         p = angr.Project(os.path.join(test_location, "x86_64", "decompiler", "redis_server_O2"), auto_load_libs=False)
-        cfg = p.analyses[CFGFast].prep()(
-            regions=[(0xA05380, 0xA05440)],
-            function_starts=[0xA05380],
-            start_at_entry=False,
-            normalize=True,
-            indirect_jump_resolvers=python_indirect_jump_resolvers(p, JumpTableResolver),
-        )
-        jt = cfg.model.jump_tables[0xA0539A]
-        assert (jt.jumptable_addr, jt.jumptable_size, jt.jumptable_entry_size) == (0xC171F8, 21 * 8, 8)
-        assert len(jt.jumptable_entries) == 21
-
-        # with the deeper slices off, the table starts at index 0 as before
-        p = angr.Project(os.path.join(test_location, "x86_64", "decompiler", "redis_server_O2"), auto_load_libs=False)
         resolvers = python_indirect_jump_resolvers(p, JumpTableResolver)
         for resolver in resolvers:
             if isinstance(resolver, JumpTableResolver):
-                resolver.deeper_lower_bound = False
+                resolver.deeper_lower_bound = True
         cfg = p.analyses[CFGFast].prep()(
             regions=[(0xA05380, 0xA05440)],
             function_starts=[0xA05380],
@@ -3074,7 +3061,31 @@ class TestJumpTableResolver(unittest.TestCase):
             indirect_jump_resolvers=resolvers,
         )
         jt = cfg.model.jump_tables[0xA0539A]
+        assert (jt.jumptable_addr, jt.jumptable_size, jt.jumptable_entry_size) == (0xC171F8, 21 * 8, 8)
+        assert len(jt.jumptable_entries) == 21
+
+        # the deeper slices are off by default: the table starts at index 0
+        p = angr.Project(os.path.join(test_location, "x86_64", "decompiler", "redis_server_O2"), auto_load_libs=False)
+        cfg = p.analyses[CFGFast].prep()(
+            regions=[(0xA05380, 0xA05440)],
+            function_starts=[0xA05380],
+            start_at_entry=False,
+            normalize=True,
+            indirect_jump_resolvers=python_indirect_jump_resolvers(p, JumpTableResolver),
+        )
+        jt = cfg.model.jump_tables[0xA0539A]
         assert (jt.jumptable_addr, jt.jumptable_size, jt.jumptable_entry_size) == (0xC171E8, 23 * 8, 8)
+
+    def test_table_checks_only_behind_the_rust_resolver(self):
+        # a base state turns the Rust resolvers off for the run; the Python resolver then works as on its own
+        for with_base_state, expected in ((False, True), (True, False)):
+            p = angr.Project(os.path.join(test_location, "x86_64", "switch_0"), auto_load_libs=False)
+            resolvers = python_indirect_jump_resolvers(p)
+            base_state = p.factory.blank_state() if with_base_state else None
+            cfg = p.analyses[CFGFast].prep()(normalize=True, indirect_jump_resolvers=resolvers, base_state=base_state)
+            assert len(cfg.model.jump_tables) == 1
+            checks = [r.check_tables_in_run for r in resolvers if isinstance(r, JumpTableResolver)]
+            assert checks == [expected]
 
     def test_amd64_rust_jumptable_single_block_no_overbound_check(self):
         p = angr.Project(

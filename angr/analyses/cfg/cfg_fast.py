@@ -546,10 +546,6 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         for ijr in self.indirect_jump_resolvers:
             if isinstance(ijr, JumpTableResolver):
                 ijr.resolve_calls = self._jumptable_resolver_resolve_calls
-                if ijr.deeper_lower_bound is None:
-                    ijr.deeper_lower_bound = not self._rust_jt_in_front(ijr)
-                if ijr.check_tables is None:
-                    ijr.check_tables = self._rust_jt_in_front(ijr)
 
         if heuristic_plt_resolving is None:
             # If unspecified, we only enable heuristic PLT resolving when there is at least one binary loaded with the
@@ -1361,9 +1357,10 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         """
         Whether the Rust JumpTableResolver answers this run's tables before the Python resolver does.
         """
+        chain = self._ijr_chain
         return (
-            self._resolve_indirect_jumps
-            and "JumpTableResolver" in self._rust_ijr_kinds
+            chain is not None
+            and any("JumpTableResolver" in kinds for kinds in chain.rust_kinds())
             and type(resolver) is JumpTableResolver
             and resolver.use_rust
             and self.project.arch.name in self._rust_jt_arches
@@ -1731,6 +1728,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         self._init_block_scanner()
         self._init_ijr_chain()
+        for ijr in self.indirect_jump_resolvers:
+            if isinstance(ijr, JumpTableResolver):
+                ijr.check_tables_in_run = self._rust_jt_in_front(ijr)
 
         self.stage = "Analysis (Stage 1)"
 
