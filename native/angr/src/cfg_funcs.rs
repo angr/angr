@@ -22,7 +22,7 @@ use crate::cfg_graph::{
 };
 use crate::cfg_scan::LoaderSnapshot;
 use crate::function_core::{FunctionCore, FunctionIndex};
-use crate::function_graph::{FunctionGraph, NodeKind};
+use crate::function_graph::{FunctionGraph, NodeKind, SiteKind};
 use crate::function_record_encode::{PlainFunction, encode, put_info_json};
 use crate::recovery_functions::{
     CG_CALL, CG_EXCEPTION, CG_FAKERET, CG_TRANSITION, CallGraph, InfoValue, NodeSpec,
@@ -222,6 +222,14 @@ pub struct FunctionsBuilder {
     tail_calls: Vec<u64>,
     /// the functions that `take_records` moved out and `register_records` has not registered, in creation order
     pending: Vec<PendingFunction>,
+    /// what `begin_irrational_starts` collected
+    irrational_starts: Option<IrrationalStarts>,
+}
+
+struct IrrationalStarts {
+    /// the known functions that are not hooked and not syscalls, in ascending order
+    addrs: Vec<u64>,
+    predetermined: FxHashSet<u64>,
 }
 
 /// What the function index records of a function that `take_records` stored as a record.
@@ -1043,6 +1051,7 @@ impl FunctionsBuilder {
             jk_cache: Vec::new(),
             tail_calls: Vec::new(),
             pending: Vec::new(),
+            irrational_starts: None,
         })
     }
 
@@ -1187,6 +1196,91 @@ impl FunctionsBuilder {
             }
         }
         Ok(out)
+    }
+
+    /// Collects the function addresses that `CFGBase._process_irrational_function_starts` walks in pairs.
+    fn begin_irrational_starts(
+        &mut self,
+        py: Python<'_>,
+        predetermined: &Bound<'_, PySet>,
+    ) -> PyResult<()> {
+        let known: Vec<u64> = self.known.borrow(py).funcs.keys().copied().collect();
+        let mut addrs = Vec::with_capacity(known.len());
+        for addr in known {
+            if !self.hooks.contains_key(&addr) && !self.is_syscall_addr(py, addr)? {
+                addrs.push(addr);
+            }
+        }
+        let mut addr_set = FxHashSet::default();
+        for addr in predetermined.iter() {
+            if let Ok(addr) = addr.extract::<u64>() {
+                addr_set.insert(addr);
+            }
+        }
+        self.irrational_starts = Some(IrrationalStarts {
+            addrs,
+            predetermined: addr_set,
+        });
+        Ok(())
+    }
+
+    /// The next pair of adjacent function addresses, at or after index `pos`, that passes the checks of
+    /// `CFGBase._process_irrational_function_starts` before the first function is looked at as a `Function`:
+    /// `(index, first address, second address)`. The second function is not predetermined, its node has
+    /// predecessors over edges that are not FakeRet edges, all these edges are Ijk_Boring, and the first function
+    /// has blocks and exactly one jumpout site. The checks read the current CFG. None, which also frees the
+    /// addresses, when no pair is left.
+    fn next_irrational_start(
+        &mut self,
+        py: Python<'_>,
+        pos: usize,
+    ) -> PyResult<Option<(usize, u64, u64)>> {
+        let Some(starts) = &self.irrational_starts else {
+            return Err(PyRuntimeError::new_err(
+                "begin_irrational_starts() was not called",
+            ));
+        };
+        let known = self.known.borrow(py);
+        let found = self.graph.bind(py).get().with_store(|s| {
+            for i in pos..starts.addrs.len().saturating_sub(1) {
+                let (addr_0, addr_1) = (starts.addrs[i], starts.addrs[i + 1]);
+                if starts.predetermined.contains(&addr_1) {
+                    continue;
+                }
+                let Some(node_1) = s.first_node_at_addr(addr_1)? else {
+                    continue;
+                };
+                let mut has_predecessor = false;
+                let mut all_boring = true;
+                for (_, rec) in s.in_edges_rec(node_1)? {
+                    match rec.jumpkind_code().and_then(|code| s.jumpkind_str(code)) {
+                        Some("Ijk_FakeRet") => {}
+                        Some("Ijk_Boring") => has_predecessor = true,
+                        _ => {
+                            all_boring = false;
+                            break;
+                        }
+                    }
+                }
+                if !has_predecessor || !all_boring {
+                    continue;
+                }
+                let Some(func_0) = known.funcs.get(&addr_0) else {
+                    continue;
+                };
+                let graph_0 = func_0.graph.borrow(py);
+                if graph_0.local_count() == 0 || graph_0.sites(SiteKind::Jumpout).len() != 1 {
+                    continue;
+                }
+                return Ok(Some((i, addr_0, addr_1)));
+            }
+            Ok(None)
+        })?;
+        drop(known);
+        if found.is_none() {
+            self.irrational_starts = None;
+        }
+        Ok(found)
     }
 
     /// `_graph_bfs_custom` from each start key in turn. `has_return` is `model._block_addrs_with_return`;

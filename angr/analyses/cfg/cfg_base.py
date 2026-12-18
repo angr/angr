@@ -2615,13 +2615,17 @@ class CFGBase(Analysis):
         :rtype:                             set
         """
 
-        addrs = sorted(
-            k for k in functions if not self.project.is_hooked(k) and not self.project.simos.is_syscall_addr(k)
-        )
+        if isinstance(blockaddr_to_funcaddr, FunctionsBuilder):
+            addr_pairs = self._irrational_start_candidates(blockaddr_to_funcaddr, predetermined_function_addrs)
+        else:
+            addrs = sorted(
+                k for k in functions if not self.project.is_hooked(k) and not self.project.simos.is_syscall_addr(k)
+            )
+            addr_pairs = zip(addrs[:-1], addrs[1:])
         functions_to_remove = set()
         adjusted_cfgnodes = set()
 
-        for addr_0, addr_1 in zip(addrs[:-1], addrs[1:]):
+        for addr_0, addr_1 in addr_pairs:
             if addr_1 in predetermined_function_addrs:
                 continue
             if addr_0 in functions_to_remove:
@@ -2740,6 +2744,22 @@ class CFGBase(Analysis):
             del functions[to_remove]
 
         return functions_to_remove, adjusted_cfgnodes
+
+    @staticmethod
+    def _irrational_start_candidates(
+        builder: FunctionsBuilder, predetermined_function_addrs: set[int]
+    ) -> Iterator[tuple[int, int]]:
+        """
+        The pairs of adjacent functions that _process_irrational_function_starts() must look at. The FunctionsBuilder
+        runs the checks on the CFG nodes and on the graph of the first function for each pair when the pair is
+        reached, because merging two CFG nodes updates the CFG.
+        """
+        builder.begin_irrational_starts(predetermined_function_addrs)
+        pos = 0
+        while (candidate := builder.next_irrational_start(pos)) is not None:
+            idx, addr_0, addr_1 = candidate
+            yield addr_0, addr_1
+            pos = idx + 1
 
     def _process_jump_table_targeted_functions(
         self, functions, predetermined_function_addrs, blockaddr_to_funcaddr
