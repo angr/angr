@@ -23,6 +23,7 @@ from angr.analyses.decompiler.structured_codegen.c import (
     CConstant,
     CExpression,
     CGoto,
+    CIndexedVariable,
     CReturn,
     CStructField,
     CStructuredCodeGenerator,
@@ -121,10 +122,10 @@ class TestConvertRendering(unittest.TestCase):
         elem = SimTypeInt().with_arch(gen.project.arch)
         ptr = CVariable(SimRegisterVariable(0, 8, name="p"), variable_type=SimTypePointer(elem), codegen=gen)
 
-        def read(ty, offset):
+        def read(ty, offset, base: CExpression = ptr):
             index = CVariable(SimRegisterVariable(8, ty.size // 8, name="i"), variable_type=ty, codegen=gen)
             scaled = CBinaryOp("Mul", index, CConstant(4, elem, codegen=gen), codegen=gen)
-            addr = CBinaryOp("Add", ptr, scaled, codegen=gen)
+            addr = CBinaryOp("Add", base, scaled, codegen=gen)
             addr = CBinaryOp("Sub", addr, CConstant(offset, elem, codegen=gen), codegen=gen)
             return gen._access(addr, elem, False).c_repr()
 
@@ -132,7 +133,13 @@ class TestConvertRendering(unittest.TestCase):
         assert read(byte, 4) == "p[i - 1]"
         assert "p[" not in read(byte, 1)
         assert "p[" not in read(byte, 1 << 33)
-        assert "p[" not in read(SimTypeInt(signed=False).with_arch(gen.project.arch), 4)
+        unsigned = SimTypeInt(signed=False).with_arch(gen.project.arch)
+        assert "p[" not in read(unsigned, 4)
+
+        # With i = j = 0, &p[j] - 1 is p - 1, but j + (i - 1) wraps to UINT_MAX.
+        j = CVariable(SimRegisterVariable(16, 4, name="j"), variable_type=unsigned, codegen=gen)
+        base = CUnaryOp("Reference", CIndexedVariable(ptr, j, codegen=gen), codegen=gen)
+        assert "&p[j]" in read(byte, 4, base)
 
     def test_zero_extended_byte_in_comparison(self):
         load = Expr.Load(0, Expr.Const(1, 0x601080, 64), 1, "Iend_LE")

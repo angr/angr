@@ -4801,6 +4801,9 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                     old_index = kernel.operand.index
                     kernel = kernel.operand.variable
                     if not isinstance(old_index, CConstant) or old_index.value != 0:
+                        # Combining indices can undo the promotion above, e.g. when old_index is unsigned.
+                        if o_constant < 0:
+                            return bail_out()
                         index = CBinaryOp("Add", old_index, index, codegen=self)
                 kernel = CUnaryOp("Reference", CIndexedVariable(kernel, index, codegen=self), codegen=self)
                 terms.pop()
