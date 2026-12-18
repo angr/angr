@@ -47,7 +47,6 @@ if TYPE_CHECKING:
 
     from angr import KnowledgeBase
     from angr.knowledge_plugins.rtdb import RuntimeDb
-    from angr.rustylib.recovery_functions import RecoveryFunctions  # pylint:disable=no-name-in-module
 
 K = TypeVar("K", int, SootMethodDescriptor)
 
@@ -1530,24 +1529,6 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
             if r.addr in self._function_map:
                 raise ValueError(f"Function {r.addr:#x} already exists")
         funcs = Function._bulk_create(self, records)
-        self._add_new_functions(funcs)
-        return funcs
-
-    def bulk_import_store(self, store: RecoveryFunctions, addrs: Iterable[int] | None = None) -> list[Function]:
-        """
-        Create and add functions from the records of a RecoveryFunctions store (all of them, or the given addresses):
-        name, previous names, binary name, flags, returning status and info are copied, and the graphs are shared
-        with the store. Nothing is derived from the project, and prototypes and calling conventions are left unset.
-
-        :return: The new functions, in address order (or in the order of ``addrs``).
-        """
-        funcs, infos = Function._bulk_from_store(store, None if addrs is None else list(addrs))
-        for func, info in zip(funcs, infos):
-            if func.addr in self._function_map:
-                raise ValueError(f"Function {func.addr:#x} already exists")
-            func._init_py_slots(self)
-            if info:
-                func.info.data = info
         self._add_new_functions(funcs)
         return funcs
 

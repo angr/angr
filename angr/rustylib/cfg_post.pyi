@@ -46,12 +46,6 @@ class OverlapScan:
 X86_NOPS: list[bytes]
 """The x86 nop encodings on which pyvex and capstone agree; the overlap pass classifies them without lifting."""
 
-def x86_leading_nop_len(bytes: bytes, max_size: int, is_64: bool) -> int | None:
-    """The nop length the overlap pass computes for a block of at most max_size bytes, if the bytes decide it."""
-
-def x86_all_nops(bytes: bytes, is_64: bool) -> bool | None:
-    """Whether capstone decodes the bytes into nothing but nops, if the bytes decide it."""
-
 def x86_alignment_verdicts(
     snapshot: LoaderSnapshot, cfg_graph: CfgGraph, graphs: list[FunctionGraph], is_64: bool
 ) -> list[bool | None]:

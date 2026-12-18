@@ -618,8 +618,6 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self._cfb = cfb
         # the CFBlanket's lift profile id per const_prop value (see _cfb_profile)
         self._cfb_profiles: dict[bool, int] = {}
-        # whether the CFBlanket gets native records for _cfb_block's blocks; decided when the scan starts
-        self._cfb_native_blocks = False
 
         # mapping to all known thunks
         self._known_thunks = {}
@@ -1187,37 +1185,11 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             ),
         )
         if self._cfb is not None:
-            self._block_scanner.set_cfb(True, self._cfb_native_blocks)
-
-    def _cfb_block(self, addr: int, size: int) -> Block:
-        """
-        The Block that the Python path hands to the CFBlanket for a block the Rust lifter lifted: the same lift
-        options, lifted lazily.
-        """
-        # self._lift() with its defaults spelled out: one Block per Rust-lifted node, so skip the kwargs plumbing
-        return self.project.factory.block(
-            addr,
-            size=size,
-            collect_data_refs=True,
-            strict_block_end=True,
-            load_from_ro_regions=True,
-            const_prop=self._fold_ro_const_loads,
-            extra_stop_points=self._known_thunk_addrs,
-            backup_state=self._base_state,
-            opt_level=1,
-            cross_insn_opt=False,
-        )
-
-    def _cfb_native(self) -> bool:
-        """
-        Whether the CFBlanket gets native records for the blocks _cfb_block would create. A Block created with a
-        backup state, or while there are patches, reads its bytes at once, so those are created eagerly.
-        """
-        return self._base_state is None and not self.project.kb.patches.has_patches()
+            self._block_scanner.set_cfb(True)
 
     def _cfb_profile(self) -> int:
         """
-        The CFBlanket lift profile of _cfb_block with the current options.
+        The CFBlanket lift profile of the blocks that the Rust lifter lifted.
         """
         const_prop = self._fold_ro_const_loads
         profile = self._cfb_profiles.get(const_prop)
@@ -1258,14 +1230,6 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
     def _cfb_end_scan_batch(self) -> None:
         assert self._cfb is not None
         self._cfb._bulk_exit()
-
-    def _cfb_add_rust_blocks(self, blocks: list[tuple[int, int]]) -> None:
-        """
-        Add the blocks of the nodes that the Rust per-block scan created to the CFBlanket, in creation order.
-        """
-        assert self._cfb is not None
-        is_arm = is_arm_arch(self.project.arch)
-        self._cfb.add_objs((addr & ~1 if is_arm else addr, self._cfb_block(addr, size)) for addr, size in blocks)
 
     def _rust_decoding_assumption(
         self, src_realaddr: int | None, real_addr: int, size: int, is_thumb: bool, jumpkind: str
@@ -1820,8 +1784,6 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         self._job_ctr = 0
 
-        if self._cfb is not None:
-            self._cfb_native_blocks = self._cfb_native()
         self._init_block_scanner()
         self._init_ijr_chain()
 
@@ -6166,7 +6128,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         for every block: the Rust lifter reproduces exactly one configuration of ``Block.vex_nostmt`` (the default
         VEX engine lifting from the loader's read-only memory view with libVEX as the first registered lifter and no
         post-processors), and anything else (pcode, self-modifying code, patches/base state, extra lifters) keeps
-        the Python path. A CFBlanket gets lazily lifted Blocks for the Rust-lifted blocks (_cfb_block).
+        the Python path. A CFBlanket gets lazily lifted Blocks for the Rust-lifted blocks (_cfb_profile).
         """
         engine = self.project.factory.default_engine
         if not isinstance(engine, VEXLifter) or engine.selfmodifying_code or engine._single_step:
@@ -6802,10 +6764,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             if self._cfb is not None:
                 if lifted_block is not None:
                     self._cfb.add_obj(real_addr, lifted_block)
-                elif self._cfb_native_blocks:
-                    self._cfb.add_scan_block(real_addr, addr, cfb_block_size, self._cfb_profile())
                 else:
-                    self._cfb.add_obj(real_addr, self._cfb_block(addr, cfb_block_size))
+                    # the Rust lifter lifted the block
+                    self._cfb.add_scan_block(real_addr, addr, cfb_block_size, self._cfb_profile())
 
             self._model.add_node(addr, cfg_node)
 
