@@ -3022,6 +3022,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         # analysis re-runs this pass with complete knowledge.
         if not model_is_partial:
             self._analyze_all_function_features(all_funcs_completed=True)
+        # this pass and the alignment pass below read many functions back
+        self.kb.rtdb.release_mapped_pages()
 
         # Scan all functions, and make sure all fake ret edges are either confirmed or removed
         for nonreturning_func_addr in sorted(self.functions.nonreturning_func_addrs()):
@@ -3070,6 +3072,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
             # optional: find and mark functions that must be alignments
             self.mark_function_alignments()
+        self.kb.rtdb.release_mapped_pages()
 
         if self._retedges:
             # make return edges
