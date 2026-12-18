@@ -458,10 +458,6 @@ pub struct JumpTableResolver {
     pub is_mips: bool,
     /// Resolve tables on this architecture (otherwise only the skip classes are answered in Rust).
     pub enabled_arch: bool,
-    /// Answer the not-a-jump-table classes (`CFGFast._rust_jt_skip`).
-    pub skip: bool,
-    /// Also answer tables with an unbounded index (`CFGFast._rust_jt_skip_unbounded`).
-    pub skip_unbounded: bool,
     pub instruction_alignment: u64,
     pub target_limit: u64,
     sym: Option<Rc<SymArch>>,
@@ -560,8 +556,6 @@ impl JumpTableResolver {
         resolve_calls: bool,
         arch_name: &str,
         enabled_arch: bool,
-        skip: bool,
-        skip_unbounded: bool,
         instruction_alignment: u64,
         target_limit: u64,
     ) -> Self {
@@ -570,8 +564,6 @@ impl JumpTableResolver {
             is_arm: arch_name.starts_with("ARM"),
             is_mips: arch_name.starts_with("MIPS"),
             enabled_arch,
-            skip,
-            skip_unbounded,
             instruction_alignment,
             target_limit,
             sym: None,
@@ -1810,30 +1802,21 @@ impl JumpTableResolver {
             Try::Fail { why, .. } => Verdict::Decline(why.into()),
             // where Python would defer, whether it does depends on its slice; let it decide
             Try::Unbounded { base: true, .. } | Try::Shape(Shape::Field | Shape::FieldOfLoad)
-                if self.skip && py_defers =>
+                if py_defers =>
             {
                 Verdict::Decline("skip_class_deferred".into())
             }
-            Try::Unbounded { base: true, .. } if self.skip && shape0 == Shape::Table => {
-                Verdict::Skip {
-                    class: "table_base",
-                }
-            }
-            Try::Unbounded { base: false, .. }
-                if self.skip_unbounded && shape0 == Shape::Table && !py_defers =>
-            {
-                Verdict::Skip {
-                    class: "unbounded_table",
-                }
-            }
+            Try::Unbounded { base: true, .. } if shape0 == Shape::Table => Verdict::Skip {
+                class: "table_base",
+            },
             Try::Unbounded { base_leaf, .. } => Verdict::Decline(format!(
                 "unbounded:{}{}",
                 shape0.name(),
                 if base_leaf { ":base" } else { "" }
             )),
             // `add pc, pc, r` computed jumps on ARM look like `reg`
-            Try::Shape(Shape::Reg) if self.skip && !self.is_arm => Verdict::Skip { class: "reg" },
-            Try::Shape(s @ (Shape::Field | Shape::FieldOfLoad)) if self.skip => {
+            Try::Shape(Shape::Reg) if !self.is_arm => Verdict::Skip { class: "reg" },
+            Try::Shape(s @ (Shape::Field | Shape::FieldOfLoad)) => {
                 Verdict::Skip { class: s.name() }
             }
             Try::Shape(s) => Verdict::Decline(format!("shape:{}", s.name())),
@@ -1951,9 +1934,6 @@ impl Resolver for JumpTableResolver {
         j: &JumpSite,
         fx: &mut Effects,
     ) -> PyResult<Decision<Outcome>> {
-        if !self.enabled_arch && !self.skip {
-            return Ok(Decision::Python("arch"));
-        }
         // fix for angr issue #3768: the function must exist
         let contains = cfg
             .getattr(intern!(py, "kb"))?

@@ -232,8 +232,6 @@ def _ctx(cfg: CFGFast) -> dict[str, Any]:
         "publish_fcp": publish_fcp,
         "simos_windows": isinstance(cfg.project.simos, SimWindows),
         "jt_arches": sorted(cfg._rust_jt_arches),
-        "jt_skip": cfg._rust_jt_skip,
-        "jt_skip_unbounded": cfg._rust_jt_skip_unbounded,
         "indirect_jump_target_limit": cfg._indirect_jump_target_limit,
         "write_back": _write_back_ctx(cfg),
     }
@@ -246,7 +244,7 @@ def _write_back_ctx(cfg: CFGFast) -> dict[str, Any] | None:
     """
     from angr.analyses.cfg.cfg_fast import CFGFast  # pylint:disable=import-outside-toplevel
 
-    if not (cfg._rust_ijr_write_back and type(cfg)._indirect_jump_resolved is CFGFast._indirect_jump_resolved):
+    if type(cfg)._indirect_jump_resolved is not CFGFast._indirect_jump_resolved:
         return None
     return {"vtable": IndirectJumpType.Vtable}
 
