@@ -1109,6 +1109,15 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         )
         if self._cfb is not None:
             self._block_scanner.set_cfb(True)
+        if self._methods_unchanged("_pre_job_handling", "_scan_block", "_scan_procedure", "_function_add_node"):
+            self._block_scanner.set_extern_jobs(type(self)._cle_pseudo_objects is CFGBase._cle_pseudo_objects)
+
+    def _methods_unchanged(self, *names: str) -> bool:
+        """
+        Whether this class keeps the CFGFast versions of the named methods, which a Rust path replaces.
+        """
+        cls = type(self)
+        return all(getattr(cls, name) is getattr(CFGFast, name) for name in names)
 
     def _cfb_profile(self) -> int:
         """

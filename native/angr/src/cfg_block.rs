@@ -109,6 +109,8 @@ struct Config {
     arm_ret_heuristics: bool,
     arm_pattern_match_ifuncs: bool,
     arm_has_arm_code: bool,
+    /// Known-node jobs at hooked addresses are processed here.
+    extern_jobs: bool,
     /// MIPS32: ($gp offset, $t9 offset) for the $gp prologue scan.
     mips32_gp: Option<(i32, i32)>,
     big_endian: bool,
@@ -160,6 +162,8 @@ enum Plan {
     Escape(&'static str),
     /// A node exists at the job address already.
     Existing { cur: u64, id: u64, func: u64 },
+    /// A hooked address whose node exists and is traced (`_scan_procedure` without its first-visit part).
+    Extern { cur: u64, id: u64 },
     /// `_generate_cfgnode` gives up without creating a node; `occupy` is its only effect.
     NoNode {
         occupy: Option<(u64, u64, &'static str)>,
@@ -472,6 +476,14 @@ impl BlockScanner {
         let sweep = self.sweep.bind(py).borrow();
         let sweep = &sweep.inner;
         if !sweep.inside_regions(addr) {
+            // _pre_job_handling lets only the jobs in pseudo objects through
+            let snap = &self.snapshot.bind(py).get().inner;
+            let pseudo = snap
+                .find_object_containing(addr, true)
+                .is_some_and(|oi| snap.objects[oi].kind == BackendKind::Pseudo);
+            if pseudo && let Some(plan) = self.plan_extern(ctx, rec)? {
+                return Ok(plan);
+            }
             return Ok(Plan::Escape("outside_regions"));
         }
         if let Some(src) = &rec.src
@@ -488,6 +500,9 @@ impl BlockScanner {
             cur = addr;
         }
         if Self::is_hooked(ctx, addr)? || self.is_syscall_addr(py, addr)? {
+            if let Some(plan) = self.plan_extern(ctx, rec)? {
+                return Ok(plan);
+            }
             return Ok(Plan::Escape("hooked_or_syscall"));
         }
 
@@ -724,6 +739,30 @@ impl BlockScanner {
         }
     }
 
+    /// A job at a hooked address that `_scan_procedure` only adds edges for: the node exists and is traced. First
+    /// visits, syscall addresses without a hook and jobs without a source node in the graph stay in Python.
+    fn plan_extern(&self, ctx: &Ctx<'_>, rec: &JobRec) -> PyResult<Option<Plan>> {
+        let py = ctx.cfg.py();
+        let addr = rec.addr;
+        if !self.conf.extern_jobs
+            || !matches!(rec.src.map(|s| s.node), Some(NodeRef::Id(_)))
+            || !Self::is_hooked(ctx, addr)?
+            || !self.scan.bind(py).borrow().traced.contains(&addr)
+        {
+            return Ok(None);
+        }
+        let Some(id) = self.graph.bind(py).get().first_node_at_addr(addr)? else {
+            return Ok(None);
+        };
+        let mut cur = rec.func_addr;
+        if Self::py_set_contains(&ctx.func_addrs_from_symbols, addr)?
+            || Self::py_set_contains(&ctx.eh_frame_boundary_addrs, addr)?
+        {
+            cur = addr;
+        }
+        Ok(Some(Plan::Extern { cur, id }))
+    }
+
     // ------------------------------------------------------------------------------------------------------------
     // Committing a job
     // ------------------------------------------------------------------------------------------------------------
@@ -930,6 +969,37 @@ impl BlockScanner {
             Plan::Existing { cur, id, func } => {
                 let func = self.cxx_frame_handler3(ctx, rec.addr, id, func)?;
                 self.scan_tail(ctx, rec, cur, id, func, None)?;
+                Ok(Vec::new())
+            }
+            Plan::Extern { cur, id } => {
+                // _scan_procedure up to its traced check: CFG edge, function node, then the function edges
+                if let Some(SrcNode {
+                    node: NodeRef::Id(src_id),
+                    ..
+                }) = rec.src
+                {
+                    self.graph.bind(py).get().add_edge(
+                        py,
+                        src_id,
+                        id,
+                        7,
+                        Some(jk_name(rec.jumpkind)),
+                        rec.src_ins_addr,
+                        rec.src_stmt_idx,
+                    )?;
+                }
+                let spec = self.node_spec(ctx, id)?;
+                RecoveryFunctions::add_node(self.store.bind(py), cur, spec, None)?;
+                if self.conf.tracks_x87 {
+                    let flags = self.graph.bind(py).get().with_store(|s| s.node_flags(id))?;
+                    self.store
+                        .bind(py)
+                        .borrow_mut()
+                        .add_x87_node(cur, uses_x87_stack_of(flags))?;
+                }
+                if !rec.func_edges.is_empty() {
+                    ScanState::apply_edges(self.scan.bind(py), &ctx.cfg, &rec.func_edges)?;
+                }
                 Ok(Vec::new())
             }
             Plan::Lifted {
@@ -2466,6 +2536,7 @@ impl BlockScanner {
             arm_ret_heuristics: arm_options.is_some_and(|o| o.0),
             arm_pattern_match_ifuncs: arm_options.is_some_and(|o| o.1),
             arm_has_arm_code: arm_options.is_none_or(|o| o.2),
+            extern_jobs: false,
             mips32_gp: if arch == ArchKind::Mips && a.bits == 32 {
                 let regs = arch_registers.bind(py);
                 let (gp_off, _): (i32, u32) = regs.get_item("gp")?.extract()?;
@@ -2511,6 +2582,12 @@ impl BlockScanner {
     /// into the store returned by `cfg._cfb_scan_args()`, then `cfg._cfb_deliver_events()`.
     fn set_cfb(&mut self, enabled: bool) {
         self.cfb_blocks = enabled.then(Vec::new);
+    }
+
+    /// Process the jobs at hooked addresses whose node exists and is traced here instead of in
+    /// `CFGFast._scan_procedure`.
+    fn set_extern_jobs(&mut self, enabled: bool) {
+        self.conf.extern_jobs = enabled;
     }
 
     /// Resolve indirect jumps through `chain` without escaping to `_create_jobs` where possible. `plt_all` and
@@ -2684,8 +2761,10 @@ impl BlockScanner {
             self.scan.bind(py).borrow_mut().pop_front(rec.addr);
             processed += 1;
             self.count("rust");
-            if matches!(plan, Plan::Lifted { .. }) {
-                self.count("lift:rust");
+            match plan {
+                Plan::Lifted { .. } => self.count("lift:rust"),
+                Plan::Extern { .. } => self.count("extern:known"),
+                _ => {}
             }
 
             let entries = self.commit(ctx, &rec, plan)?;
