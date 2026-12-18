@@ -3031,6 +3031,33 @@ def prefix_unary_operand_needs_parens(operand: CExpression, op: str) -> bool:
     )
 
 
+def addressed_array(cexpr: CExpression) -> SimTypeArray | None:
+    """
+    The array an address points to as a whole: the pointee of a pointer to an array, or the operand of &array, which
+    is typed as a pointer to the array's first element because it prints as the array (CUnaryOp).
+    """
+    if isinstance(cexpr, CUnaryOp) and cexpr.op == "Reference" and cexpr.operand is not None:
+        operand_ty = unpack_typeref(cexpr.operand.type) if cexpr.operand.type is not None else None
+        if isinstance(operand_ty, SimTypeArray):
+            return operand_ty
+    ty = unpack_typeref(cexpr.type) if cexpr.type is not None else None
+    if isinstance(ty, SimTypePointer):
+        pointee = unpack_typeref(ty.pts_to)
+        if isinstance(pointee, SimTypeArray):
+            return pointee
+    return None
+
+
+def prints_as_an_array(cexpr: CExpression) -> bool:
+    """
+    Whether the expression prints as an array: an array-typed expression, or its address, which prints as the array
+    itself (CUnaryOp._c_repr_chunks_reference).
+    """
+    if isinstance(cexpr, CUnaryOp) and cexpr.op == "Reference":
+        cexpr = cexpr.operand
+    return cexpr is not None and cexpr.type is not None and isinstance(unpack_typeref(cexpr.type), SimTypeArray)
+
+
 def is_addressable_lvalue(cexpr: CExpression) -> bool:
     """
     Whether the expression names memory: a stack or global variable, an array element, a dereference, or a field of
@@ -6138,10 +6165,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             child_ref = child.operand
             while isinstance(child_ref, CTypeCast) and isinstance(child_ref.type, SimTypePointer):
                 child_ref = child_ref.expr
-            ref_ty = unpack_typeref(child_ref.type)
-            if isinstance(ref_ty, SimTypePointer) and isinstance(
-                array_ty := unpack_typeref(ref_ty.pts_to), SimTypeArray
-            ):
+            if (array_ty := addressed_array(child_ref)) is not None:
                 end_bits = None if offset is None else offset * self.project.arch.byte_width + expr.bits
                 if end_bits is None or array_ty.size is None or array_ty.size < end_bits:
                     # We do not add an offset to a pointer to an array that does not hold the extracted bytes
@@ -6643,6 +6667,8 @@ class PointerArithmeticFixer(CStructuredCodeWalker):
                 and out.op == "Reference"
                 and isinstance(out.operand, CIndexedVariable)
                 and isinstance(out.operand.index, CConstant)
+                # an element of an array stays &array[1]: the rewrite is for a pointer
+                and not prints_as_an_array(out.operand.variable)
             ):
                 # rewrite &a[1] to a + 1
                 const = out.operand.index
