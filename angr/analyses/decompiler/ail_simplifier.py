@@ -80,6 +80,7 @@ from .block_walkers import HasCallExprWalker, HasCallNotification
 from .ccall_rewriters import CCALL_REWRITERS
 from .counters.expression_counters import SingleExpressionCounter
 from .dirty_rewriters import DIRTY_REWRITERS
+from angr.rustylib.ailment import narrow_exprs as _rust_narrow_exprs
 from .expression_narrower import EffectiveSizeExtractor, ExpressionNarrower, ExprNarrowingInfo
 from .stackarg_offset_manager import StackArgOffsetManager
 
@@ -631,120 +632,43 @@ class AILSimplifier(Analysis):
         Note that at this point, we must account for all uses of any narrowed expressions. This means expression
         narrowing must be done _after_ making call sites instead of before making call sites.
         """
-
-        narrowed = False
-
-        addr_and_idx_to_block: dict[tuple[int, int], Block] = {}
-        for block in self.func_graph.nodes():
-            addr_and_idx_to_block[(block.addr, block.idx)] = block
-
         rd = self._compute_reaching_definitions()
-        sorted_defs = sorted(rd.all_definitions, key=lambda d: d.codeloc, reverse=True)
 
-        # compute effective sizes for each vvar
-        effective_sizes = self._compute_effective_sizes(rd, sorted_defs, addr_and_idx_to_block)
+        blocks = [(old_block, self.blocks.get(old_block, old_block)) for old_block in self.func_graph.nodes()]
 
-        # per-statement EffectiveSizeExtractor cache; the blocks do not change while we collect narrowing candidates,
-        # so one walk per statement serves the queries of all definitions
-        extractor_cache: dict[AILCodeLocation, EffectiveSizeExtractor] = {}
+        seen_offsets: set[int] = set()
+        skipped_reg_offsets: set[int] = set()
+        for reg in self.project.arch.register_list:
+            if reg.vex_offset not in seen_offsets:
+                seen_offsets.add(reg.vex_offset)
+                if not reg.artificial and not reg.general_purpose and not reg.vector:
+                    skipped_reg_offsets.add(reg.vex_offset)
 
-        narrowing_candidates: dict[int, tuple[Definition, ExprNarrowingInfo]] = {}
-        for def_ in sorted_defs:
-            if isinstance(def_.atom, atoms.VirtualVariable) and (
-                def_.atom.was_reg
-                or def_.atom.was_parameter
-                or (def_.atom.was_tmp and self._is_zero_extended_call_def(def_, addr_and_idx_to_block))
-            ):
-                # only do this for general purpose register
-                skip_def = False
-                reg = None
-                if not def_.atom.was_tmp:
-                    for reg in self.project.arch.register_list:
-                        if reg.vex_offset == def_.atom.reg_offset:
-                            if not reg.artificial and not reg.general_purpose and not reg.vector:
-                                skip_def = True
-                            break
-
-                if skip_def:
-                    continue
-
-                # never narrow 80-bit parameter vvars (x87 long double stack args): VEX models x87 as F64, so all
-                # uses appear 64-bit, but narrowing loses the long double type
-                if def_.atom.was_parameter and def_.size == 10:
-                    continue
-
-                narrow = self._narrowing_needed(def_, rd, addr_and_idx_to_block, effective_sizes, extractor_cache)
-                if narrow.narrowable:
-                    # we cannot narrow it immediately because any definition that is used by phi variables must be
-                    # narrowed together with all other definitions that can reach the phi variables.
-                    # so we record the information and decide if we are going to narrow these expressions or not at the
-                    # end of the loop.
-                    narrowing_candidates[def_.atom.varid] = def_, narrow
-
-        # first, determine which phi vars need to be narrowed and can be narrowed.
-        # a phi var can only be narrowed if all its source vvars are narrowable
-        vvar_to_narrowing_size = {}
-        for def_varid, (_, narrow_info) in narrowing_candidates.items():
-            vvar_to_narrowing_size[def_varid] = narrow_info.to_size
-
-        blacklist_varids = set()
-        while True:
-            while True:
-                repeat, narrowables = self._compute_narrowables_once(
-                    rd, narrowing_candidates, vvar_to_narrowing_size, blacklist_varids
-                )
-                if not repeat:
-                    break
-
-            if not narrowables:
-                # nothing to narrow
-                return False
-
-            # one more step: compute the maximum size we can narrow to for each variable equivalence class defined by
-            # phi equivalence.
-            narrowables = self._update_narrowing_sizes_for_phi_classes(narrowables, rd, dict(vvar_to_narrowing_size))
-            if not narrowables:
-                # nothing to narrow
-                return False
-
-            # a use as the base of an lsb Insert is only ignorable if the Insert result is narrowed to the inserted bits
-            final_sizes = {def_.atom.varid: info.to_size for def_, info in narrowables}
-            unsatisfied = {
-                def_.atom.varid
-                for def_, info in narrowables
-                if info.insert_deps
-                and any(
-                    (size := final_sizes.get(dep_varid)) is None or size > max_size
-                    for dep_varid, max_size in info.insert_deps
-                )
-            }
-            if not unsatisfied:
-                break
-            blacklist_varids |= unsatisfied
-
-        # let's narrow them (finally)
-
-        narrower = ExpressionNarrower(
-            self.project, rd, self._ail_manager, narrowables, addr_and_idx_to_block, self.blocks
+        narrowed, updated_blocks, replacement_param_vvars = _rust_narrow_exprs(
+            blocks,
+            rd.current_sites,
+            rd._func_args,
+            rd._fix_undefined_vvars,
+            rd._implicit_use_locs,
+            skipped_reg_offsets,
+            self.project.arch.byte_width,
+            self._ail_manager,
+            self.project.arch.translate_register_name,
         )
-        for old_block in addr_and_idx_to_block.values():
-            new_block = self.blocks.get(old_block, old_block)
-            new_block = narrower.walk(new_block)
-            if narrower.narrowed_any:
-                narrowed = True
-                self.blocks[old_block] = new_block
+
+        for old_block, new_block in updated_blocks:
+            self.blocks[old_block] = new_block
 
         # update self._arg_vvars if necessary
-        for new_vvars in narrower.replacement_core_vvars.values():
-            for new_vvar in new_vvars:
-                if new_vvar.was_parameter and self._arg_vvars:
-                    for func_arg_idx in list(self._arg_vvars):
-                        vvar, simvar = self._arg_vvars[func_arg_idx]
-                        if vvar.varid == new_vvar.varid:
-                            simvar_new = simvar.copy()
-                            simvar_new.size = new_vvar.size
-                            simvar_new.clear_hash()
-                            self._arg_vvars[func_arg_idx] = new_vvar, simvar_new
+        if replacement_param_vvars and self._arg_vvars:
+            for new_vvar in replacement_param_vvars:
+                for func_arg_idx in list(self._arg_vvars):
+                    vvar, simvar = self._arg_vvars[func_arg_idx]
+                    if vvar.varid == new_vvar.varid:
+                        simvar_new = simvar.copy()
+                        simvar_new.size = new_vvar.size
+                        simvar_new.clear_hash()
+                        self._arg_vvars[func_arg_idx] = new_vvar, simvar_new
 
         return narrowed
 

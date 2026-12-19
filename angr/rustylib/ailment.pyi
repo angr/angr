@@ -1784,3 +1784,15 @@ class UsesDefs:
         ``((addr, idx), statement index of the definition, {(Tmp, statement index of a use)})`` of every tmp that
         is defined and used in the same block.
         """
+
+def narrow_exprs(
+    blocks: list[tuple[Block, Block]],
+    sites: UsesDefs,
+    func_args: Iterable[Expression] | None,
+    fix_undefined_vvars: bool,
+    implicit_uses: dict[int, list[Any]],
+    skipped_reg_offsets: set[int],
+    byte_width: int,
+    manager: Manager,
+    translate_reg_name: Any,
+) -> tuple[bool, list[tuple[Block, Block]], list[Expression]]: ...

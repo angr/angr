@@ -16,6 +16,7 @@ pub mod const_value;
 pub mod convert_vex;
 pub mod enums;
 pub mod manager;
+pub mod narrow_exprs;
 pub mod ops;
 pub mod replace_and_build;
 pub mod spropagator;
@@ -95,6 +96,7 @@ pub fn ailment(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ssa::UsesDefs>()?;
     m.add_function(wrap_pyfunction!(spropagator::spropagator_run, m)?)?;
     m.add_function(wrap_pyfunction!(replace_and_build::replace_and_build, m)?)?;
+    m.add_function(wrap_pyfunction!(narrow_exprs::narrow_exprs, m)?)?;
 
     // Manager.
     m.add_class::<manager::Manager>()?;
