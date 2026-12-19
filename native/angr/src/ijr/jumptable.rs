@@ -1148,7 +1148,11 @@ impl Job<'_> {
         }
         if let Some(&s0) = non_table.first() {
             // a skip class needs every path to agree on it
-            if non_table.iter().any(|&s| s != s0) || unbounded.is_some() || table.is_some() {
+            if non_table.iter().any(|&s| s != s0)
+                || unbounded.is_some()
+                || table.is_some()
+                || !const_targets.is_empty()
+            {
                 return Ok(Try::Fail {
                     why: "mixed_shapes",
                     stop: false,
@@ -1745,9 +1749,9 @@ impl JumpTableResolver {
             {
                 Verdict::Decline("skip_class_deferred".into())
             }
-            Try::Unbounded { base: true, .. } if shape0 == Shape::Table => Verdict::Skip {
-                class: "table_base",
-            },
+            Try::Unbounded { base: true, .. } if shape0 == Shape::Table => {
+                Verdict::Decline("table_base".into())
+            }
             Try::Unbounded { base_leaf, .. } => Verdict::Decline(format!(
                 "unbounded:{}{}",
                 shape0.name(),
@@ -1755,9 +1759,7 @@ impl JumpTableResolver {
             )),
             // `add pc, pc, r` computed jumps on ARM look like `reg`
             Try::Shape(Shape::Reg) if !self.is_arm => Verdict::Skip { class: "reg" },
-            Try::Shape(s @ (Shape::Field | Shape::FieldOfLoad)) => {
-                Verdict::Skip { class: s.name() }
-            }
+            Try::Shape(Shape::Field) => Verdict::Skip { class: "field" },
             Try::Shape(s) => Verdict::Decline(format!("shape:{}", s.name())),
         })
     }

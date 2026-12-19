@@ -46,6 +46,22 @@ class TestRustJumpTableResolver(unittest.TestCase):
         assert [(t.addr, len(t.entries)) for t in ij.jumptables] == [(0x42C1CC, 33)]
         assert 0x40B57E in ij.resolved_targets
 
+    def test_mips_table_base_from_writable_got(self):
+        # The base of the jump table is loaded from the GOT, which is in a writable segment of a binary without
+        # sections
+        cfg = _cfg(
+            "mipsel/darpa_ping", regions=[(0x402200, 0x402600)], function_starts=[0x40224C], start_at_entry=False
+        )
+        ij = cfg.indirect_jumps[0x40227C]
+        assert [len(t.entries) for t in ij.jumptables] == [19]
+
+    def test_call_through_pointers_in_data(self):
+        # `call [[0x410550] + off]`, where both loads read pointers in .data
+        cfg = _cfg("x86_64/dwdiff")
+        node = cfg.model.get_any_node(0x40AD98)
+        assert node is not None
+        assert [succ.addr for succ in node.successors] == [0x40A874]
+
 
 if __name__ == "__main__":
     unittest.main()

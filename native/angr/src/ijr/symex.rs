@@ -11,7 +11,7 @@ use rustc_hash::FxHashMap;
 use super::fcp::{CodeLoc, FcpTable, InsAddr, Var};
 use crate::ailment::vex_ffi::JumpKind;
 use crate::ailment::vex_ffi::{self, IEND_BE};
-use crate::cfg_scan::Snapshot;
+use crate::cfg_scan::{RegionInfo, Snapshot};
 use crate::vexir::{Expr, ExprId, IrConst, NO_EXPR, Stmt, VexIrsb, op_name};
 use crate::vexlift::{IJK_BORING, jumpkind};
 
@@ -1091,7 +1091,29 @@ impl<'a> PathState<'a> {
         self.regs.insert(off, (bits, v));
     }
 
-    /// A constant load from memory that cannot change (read-only sections/segments, `.got`, `.data.rel.ro`).
+    /// Whether `a` is in an initialized, writable and non-executable region of the main object. The regions are
+    /// the segments when the main object has no sections.
+    fn in_initialized_data(&self, a: u64) -> bool {
+        let snap = self.snap;
+        let Some(obj) = snap.objects[..snap.loader_object_count]
+            .iter()
+            .find(|o| o.is_main)
+        else {
+            return false;
+        };
+        let data =
+            |r: &RegionInfo| r.memsize > 0 && r.is_writable && !r.is_executable && r.contains(a);
+        if obj.sections.is_empty() {
+            obj.segments.iter().any(data)
+        } else {
+            obj.sections
+                .iter()
+                .any(|r| data(r) && !r.only_uninit && r.name.as_deref() != Some(".bss"))
+        }
+    }
+
+    /// A constant load from memory that cannot change (read-only sections/segments, `.got`, `.data.rel.ro`), or a
+    /// pointer-sized load from initialized data whose initial value is an address inside a loaded object.
     fn read_const(&self, a: u64, size: usize, be: bool) -> Option<u64> {
         let snap = self.snap;
         snap.find_object_containing(a, true)?;
@@ -1105,20 +1127,26 @@ impl<'a> PathState<'a> {
                 None => false,
             },
         };
-        if !ro {
+        let pointer = !ro && size as u64 == snap.arch.bytes && self.in_initialized_data(a);
+        if !ro && !pointer {
             return None;
         }
         let data = snap.load_bytes(a, size)?;
         if data.len() != size {
             return None;
         }
-        Some(if be {
+        let v = if be {
             data.iter().fold(0u64, |acc, &x| (acc << 8) | x as u64)
         } else {
             data.iter()
                 .rev()
                 .fold(0u64, |acc, &x| (acc << 8) | x as u64)
-        })
+        };
+        // a MIPS GOT entry may hold a page address that is not mapped, so we do not check the membership
+        if pointer && snap.find_object_containing(v, false).is_none() {
+            return None;
+        }
+        Some(v)
     }
 
     fn load(&mut self, addr: Id, w: u32, be: bool) -> Id {
